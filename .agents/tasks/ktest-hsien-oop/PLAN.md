@@ -14,13 +14,14 @@ The user (2026-11-18): "refactor ktest and hsien. Use OOP not POP." Scope is `ke
 | Starting point | continue the uncommitted half-finished refactor / restart from HEAD | continue | None | continue, 2026-11-18 |
 | `hsien::Reporter` polymorphism | concept + template parameter / abstract base class with virtual `report()` / function pointer wrapped in a class | concept + template | None | abstract base class, 2026-11-18 |
 | Where `Environment` lives | keep in ktest / move into hsien | keep in ktest | None | move into hsien, 2026-11-18 |
+| How much of the environment hsien owns | class and registry / the walk too | class and registry | None | class and registry, 2026-11-21 |
 
 ## Steps
 
 1. Finish the half-done refactor so it builds, passes and boots: revert the unfinished `Environment` rename, add `override` to test environments, drop the unused second `gktl::Options`. Verified by `boot_check.py` and `ktest all` on dbg. Commit `refactor(ktest): the runner becomes a Run object, records move into their classes`.
 2. Fix the `sel=list`/`sel=death` word count (was `docs/repairs/261118/ktest.md` item 1). Commit `fix(ktest): sel=list and sel=death stop rejecting their own word`.
 3. hsien's `Reporter` becomes an abstract base class, `TestRecord::run` and `TestRegistry` replace `run`/`section_*`, and ktest's `Run` owns its reporter. Commit `refactor(hsien): Reporter is an abstract class, TestRegistry owns the record loop`.
-4. Move `Environment` and its registry into hsien.
+4. Move `Environment` and its registry into hsien; ktest keeps the walk and its framing, and the unused stage virtuals go. Commit `refactor(hsien): Environment and its registry move into hsien`.
 5. Remaining OOP steps, each introduced to the user before it starts: ktest's published test state behind one `ActiveTest` object; run options as methods on an object instead of free functions over `ACTIVE`; the command as an object that builds a `RunPlan`.
 
 ## Files

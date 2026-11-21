@@ -4,82 +4,55 @@
 // The global stage around a whole `ktest` run. An environment is what every
 // test shares but no fixture should have to rebuild: SetUp runs once before
 // the run's first test and TearDown once after its last, however the run went.
-// Kept free of kernel headers so the host tests exercise the same registry.
+// Kept free of kernel headers so the host tests exercise the same walk.
 #ifndef KTEST_ENVIRONMENT_HPP
 #define KTEST_ENVIRONMENT_HPP 1
 
+#include <hsien/environment.hpp>
 #include <hsien/test.hpp>
 
 namespace ktest {
 
-/// One global stage. Registered before the run that uses it — in the kernel a
-/// test file does it at namespace scope, whose initializer runs with the
-/// kernel's other boot-time constructors, and stores one pointer. A fixture is
-/// the per-test shape of the same idea; an environment is the per-run one.
-class Environment {
-  public:
-    // Out of line (environment.cpp): a trivial default body never lands a
-    // coverage counter in the header, and the stages that override nothing
-    // would show this line forever unreached.
-    virtual ~Environment();
+/// One global stage. The class and its registry are hsien's; ktest adds the
+/// walk that frames each stage the way the runner frames a hook, which is
+/// what lets an assertion inside SetUp record against the run. A test file
+/// registers one at namespace scope, whose initializer runs with the kernel's
+/// other boot-time constructors and stores one pointer.
+using Environment = ::hsien::Environment;
 
-    /// Runs once before the run's first test. The defaults are no-ops: an
-    /// environment overrides only the stage it actually has.
-    virtual auto SetUp() -> void;
-    virtual auto TearDown() -> void;
-
-    /// Runs the SetUp stage, framed the way the runner frames a hook, and
-    /// answers whether the stage recorded no failure — the answer that stops
-    /// the SetUp pass. The default frames SetUp(); an environment replaces
-    /// the whole stage only when its work is not a SetUp call.
-    virtual auto set_up_stage(hsien::Reporter &reporter) -> bool;
-
-    /// Runs the TearDown stage the same way. The answer is ignored: a failed
-    /// TearDown has nothing left to undo. The default frames TearDown() and
-    /// reports a stage that failed, per the walk's contract.
-    virtual auto tear_down_stage(hsien::Reporter &reporter) -> void;
-};
-
-/// How many environments one registry holds. Every table here is fixed-size;
-/// a run that finds a dropped registration reports it rather than passing
-/// without the stage the tests were written against.
-inline constexpr usize MAX_ENVIRONMENTS = 8;
-
-/// Registers |environment| for the next and every later run, in registration
-/// order. False when the registry is full, which the runner reports as a
-/// framework error instead of silently running without the environment.
+/// Registers |environment| in the image's registry for the next and every
+/// later run, in registration order. False when the registry is full, which
+/// the runner reports as a framework error instead of silently running
+/// without the environment.
 [[nodiscard]]
 auto add_environment(Environment &environment) -> bool;
 
 namespace internal {
 
-    /// The registry the runner walks and the host tests reset between cases.
-    struct EnvironmentRegistry {
-        Environment *entries[MAX_ENVIRONMENTS]{};
-        usize count{};
-        usize dropped{};
-    };
-
-    auto environments() -> EnvironmentRegistry &;
-
     /// One run's environments: the SetUps it ran and how far it got, so the
     /// TearDowns unwind exactly the prefix that was set up, in reverse. The
-    /// runner holds one per run and calls set_up() before its tests and
-    /// tear_down() after them; the host tests drive the same two calls and
-    /// check the order.
+    /// runner holds one per run over the image's registry and calls
+    /// set_up() before its tests and tear_down() after them; the host tests
+    /// drive the same two calls over a registry of their own.
     class EnvironmentRun {
       public:
+        explicit EnvironmentRun(::hsien::EnvironmentRegistry const &registry)
+            : m_registry(&registry) {}
+
         /// SetUp on each registered environment, in registration order,
-        /// stopping at the first whose stage answers false. True when every
+        /// stopping at the first that recorded a failure. True when every
         /// registered environment was set up.
+        [[nodiscard]]
         auto set_up(hsien::Reporter &reporter) -> bool;
 
         /// TearDown in reverse over the environments whose SetUp ran,
-        /// including the one that failed — which is what makes TearDown the
-        /// place to undo a half-finished SetUp.
+        /// including the one that failed -- which is what makes TearDown the
+        /// place to undo a half-finished SetUp. A failed TearDown is
+        /// reported and the unwind goes on: it has nothing left to undo.
         auto tear_down(hsien::Reporter &reporter) -> void;
 
       private:
+        ::hsien::EnvironmentRegistry const *m_registry;
         usize m_attempted{};
     };
 

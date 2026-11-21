@@ -111,14 +111,14 @@ class Run {
         }
 
         auto &reporter = m_reporter;
-        auto &registry = internal::environments();
-        if (registry.dropped != 0) {
+        auto const &registry = hsien::EnvironmentRegistry::image();
+        if (registry.dropped() != 0) {
             m_services.error(
                 "ktest: ERROR {} test environment(s) were dropped at boot: the registry "
                 "holds at most {}",
-                registry.dropped, MAX_ENVIRONMENTS);
+                registry.dropped(), hsien::EnvironmentRegistry::CAPACITY);
         }
-        auto environment_run = internal::EnvironmentRun{};
+        auto environment_run = internal::EnvironmentRun{registry};
         auto const environments_ok = environment_run.set_up(reporter);
         if (!environments_ok) {
             m_services.error(

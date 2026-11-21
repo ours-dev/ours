@@ -29,12 +29,15 @@ cpp_interface("headers") {
   visibility = [ "*" ]
 }
 
-# The environment registry. One fixed table with no kernel dependency, so the
+# The environment walk, over hsien's registry. No kernel dependency, so the
 # host tests link the same definition the runner walks.
 source_set("environment") {
   testonly = true
   sources = [ "src/environment.cpp" ]
-  public_deps = [ ":headers" ]
+  public_deps = [
+    ":headers",
+    "//system/lib/hsien",
+  ]
   visibility = [ "*" ]
 }
 

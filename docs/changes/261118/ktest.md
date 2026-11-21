@@ -124,3 +124,66 @@ None.
 - Why could the function-pointer Reporter not reach the right run's logger without a global slot, and why can the class version?
 - Why is `Reporter`'s destructor protected and non-virtual, and what would a virtual one buy here?
 - Why is `TestRecord` left an aggregate with public fields while `Reporter` and `TestRegistry` are classes?
+
+## Environment and its registry move into hsien, and ktest keeps only the walk (2026-11-21)
+
+**Files**
+- `system/lib/hsien/include/hsien/environment.hpp`, `src/environment.cpp` — new: `hsien::Environment` (virtual `SetUp`/`TearDown`, no-op defaults) and `hsien::EnvironmentRegistry`, a fixed table of `CAPACITY` 8 with `add()`, `entries()`, `dropped()` and `image()`, the image's one constant-initialized registry; copy and move deleted
+- `system/lib/hsien/BUILD.gn` — the header joins `headers`, the source joins `hsien`
+- `kernel/lib/ktest/include/ktest/environment.hpp`, `src/environment.cpp` — `ktest::Environment` is `using Environment = ::hsien::Environment`; `add_environment` forwards to `EnvironmentRegistry::image().add()`; `MAX_ENVIRONMENTS`, `internal::EnvironmentRegistry`, `internal::environments()` and the virtual `set_up_stage`/`tear_down_stage` are gone; `internal::EnvironmentRun` takes the registry it walks and frames each stage itself
+- `kernel/lib/ktest/BUILD.gn` — `:environment` depends on `//system/lib/hsien` for the class and registry definitions
+- `kernel/lib/ktest/include/ktest/session.hpp` — `Run::execute` reads the image's registry through its methods and hands it to the walk
+- `kernel/lib/ktest/test/fixture_test.cpp` — each environment case builds a registry of its own instead of saving and restoring the global one; `RegistryReset` is gone
+
+**Symptom**
+None, a design request: the user (2026-11-18) chose to move `Environment` into hsien, and on 2026-11-21 chose to move only the class and the registry, leaving the walk in ktest.
+
+**Cause**
+The registry was a plain struct (`entries`, `count`, `dropped`) reached through a free function `internal::environments()` that returned a mutable reference to the global. Anything could write `count` without touching `entries`, and the host tests did exactly that: they copied the whole struct out and assigned it back to keep cases apart. The invariant "the first `count` slots are registered environments, the rest are empty" had no owner. The class and its registry also sat in ktest although nothing in them is kernel-specific: an environment is part of the test model, like a record, so a user-space framework over hsien would have had to copy them.
+
+The stage virtuals `set_up_stage`/`tear_down_stage` were a second customization point that nothing in the tree overrode. Each existed only to frame `SetUp()`/`TearDown()` through ktest's `run_hook`, which is the walk's job.
+
+**Change**
+The registry is a class whose only writer is `add()`:
+
+```cpp
+// before
+struct EnvironmentRegistry { Environment *entries[MAX_ENVIRONMENTS]{}; usize count{}; usize dropped{}; };
+auto environments() -> EnvironmentRegistry &;
+// after
+class EnvironmentRegistry final {
+  public:
+    static constexpr std::size_t CAPACITY = 8;
+    static auto image() noexcept -> EnvironmentRegistry &;
+    auto add(Environment &environment) noexcept -> bool;
+    auto entries() const noexcept -> std::span<Environment *const>;
+    auto dropped() const noexcept -> std::size_t;
+  ...
+};
+```
+
+The image's registry is `constinit`, because registrations come from other files' dynamic initializers and the table must not wait for one of its own. Copy and move are deleted: the table holds addresses, so a copy would register every environment twice. That is also why the host tests stopped saving and restoring the global. `EnvironmentRun` now takes the registry it walks, so a case builds its own and never touches the image's.
+
+The walk stays in ktest. Framing a stage means publishing ktest's run state so that a `KTEST_EXPECT` inside `SetUp` records against the run, and that state is ktest's. Moving the walk too would have needed a stage-framing interface in hsien for ktest to implement: one more base class and an indirect call, for a lifecycle no second framework uses yet. The stage names stay `SetUp`/`TearDown`, matching the fixtures, although hsien's other methods are snake_case.
+
+**Reference**
+GoogleTest's `testing::Environment` and `AddGlobalTestEnvironment` (`vendor/googletest/googletest/include/gtest/gtest.h`): the environment is part of the test model, and the runner walks it SetUp forward, TearDown in reverse.
+
+**Verification**
+Host `ktest-test` 71/71. `boot_check.py --out out/ktest-oop`: build ok, dbg PASS 46/5/0, rel PASS 44/8/0 (7/7 required), host-tests 185/0. On dbg with `kshell_run.py`: `ktest all` gives `ran=101 passed=84 failed=0 skipped=17`, `ktest sel=all shuffle repeat=2 shard=0/2` gives `failed=0`, `ktest sel=Ktest*` gives `ran=21 failed=0` (it includes the kernel test that asserts its environment was set up), and `ktest sel=death` passes on a fresh boot. clang-tidy reports nothing in the two new sources.
+
+**Deliberately not done**
+- The walk (`EnvironmentRun`) and its framing stay in ktest, per the user's choice.
+- `ktest::add_environment` is no longer covered by a host test, since the cases now use registries of their own. It is a one-line forward, and the kernel test `ktest_fixture_test.cpp` registers through it and asserts that it was set up.
+- `docs/design/261105/kernel-test-framework.md` still says `ktest::Environment`, which remains true as an alias; it is an accepted design and is not rewritten.
+
+**How it was found**
+None.
+
+**The user's prediction**
+None.
+
+**Three questions you should be able to answer**
+- Why must the image's registry be `constinit`, and what could go wrong if it had a constructor that ran at boot?
+- Why does deleting the registry's copy constructor force the host tests to change, and why is that change an improvement?
+- Why does framing a stage belong to ktest and not to hsien?

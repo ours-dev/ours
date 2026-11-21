@@ -10,8 +10,8 @@
 // runner.cpp defines, stood in host_shim.hpp — is shared with the suite's
 // other file, so that both drive records the same way the booted runner
 // does. The stage framing itself is the shared stage runner's
-// (<ktest/run_stage.hpp>): the same code the environment's default stages run
-// on the kernel.
+// (<ktest/run_stage.hpp>): the same code the environment walk runs on the
+// kernel.
 //
 // This file includes ktest.hpp first, so the fixture bodies write the
 // KTEST_-prefixed assertion spellings — the machinery under test — while the
@@ -37,6 +37,7 @@
 #include <type_traits>
 #include <vector>
 
+#include <hsien/environment.hpp>
 #include <hsien/runner.hpp>
 
 namespace {
@@ -59,15 +60,6 @@ auto run_suite_hook(ktest::internal::SuiteHook const &hook) -> void {
 auto take_all(::hsien::TestRecord const &, usize const) -> bool {
     return true;
 }
-
-/// Gives a case an empty registry and puts back what it had afterwards,
-/// so the cases cannot leak registrations into each other.
-struct RegistryReset {
-    ktest::internal::EnvironmentRegistry const saved = ktest::internal::environments();
-    ~RegistryReset() {
-        ktest::internal::environments() = saved;
-    }
-};
 
 /// A test environment with a name in the log and an optional broken
 /// SetUp, for the walk-order cases. A broken SetUp fails the way a real
@@ -569,45 +561,46 @@ TEST(KtestFixtureSuitePlan, MoreSuitesThanTheTableTracksIsReported) {
 }
 
 TEST(KtestEnvironment, RegistrationKeepsOrder) {
-    auto reset = RegistryReset{};
+    auto registry = hsien::EnvironmentRegistry{};
     NamedEnvironment a{"a"};
     NamedEnvironment b{"b"};
     NamedEnvironment c{"c"};
-    EXPECT_TRUE(ktest::add_environment(a));
-    EXPECT_TRUE(ktest::add_environment(b));
-    EXPECT_TRUE(ktest::add_environment(c));
-    auto &registry = ktest::internal::environments();
-    ASSERT_EQ(registry.count, usize{3});
-    EXPECT_TRUE(registry.entries[0] == &a);
-    EXPECT_TRUE(registry.entries[1] == &b);
-    EXPECT_TRUE(registry.entries[2] == &c);
-    EXPECT_EQ(registry.dropped, usize{0});
+    EXPECT_TRUE(registry.add(a));
+    EXPECT_TRUE(registry.add(b));
+    EXPECT_TRUE(registry.add(c));
+    auto const entries = registry.entries();
+    ASSERT_EQ(entries.size(), usize{3});
+    EXPECT_TRUE(entries[0] == &a);
+    EXPECT_TRUE(entries[1] == &b);
+    EXPECT_TRUE(entries[2] == &c);
+    EXPECT_EQ(registry.dropped(), usize{0});
 }
 
 TEST(KtestEnvironment, FullRegistryDropsAndCountsTheDrop) {
-    auto reset = RegistryReset{};
-    std::array<NamedEnvironment, ktest::MAX_ENVIRONMENTS + 1> environments{};
-    for (auto i = usize{0}; i < ktest::MAX_ENVIRONMENTS; ++i) {
-        EXPECT_TRUE(ktest::add_environment(environments[i]));
+    auto registry = hsien::EnvironmentRegistry{};
+    std::array<NamedEnvironment, hsien::EnvironmentRegistry::CAPACITY + 1> environments{};
+    for (auto i = usize{0}; i < hsien::EnvironmentRegistry::CAPACITY; ++i) {
+        EXPECT_TRUE(registry.add(environments[i]));
     }
-    EXPECT_FALSE(ktest::add_environment(environments.back()));
+    EXPECT_FALSE(registry.add(environments.back()));
     // The drop is visible to the run, which reports it rather than
     // passing without the stage.
-    EXPECT_EQ(ktest::internal::environments().dropped, usize{1});
+    EXPECT_EQ(registry.dropped(), usize{1});
+    EXPECT_EQ(registry.entries().size(), hsien::EnvironmentRegistry::CAPACITY);
 }
 
 TEST(KtestEnvironment, SetUpRunsForwardTeardownReverses) {
-    auto reset = RegistryReset{};
+    auto registry = hsien::EnvironmentRegistry{};
     LOG.clear();
     FAILURES.clear();
     NamedEnvironment a{"a"};
     NamedEnvironment b{"b"};
     NamedEnvironment c{"c"};
-    ASSERT_TRUE(ktest::add_environment(a));
-    ASSERT_TRUE(ktest::add_environment(b));
-    ASSERT_TRUE(ktest::add_environment(c));
+    ASSERT_TRUE(registry.add(a));
+    ASSERT_TRUE(registry.add(b));
+    ASSERT_TRUE(registry.add(c));
 
-    auto run = ktest::internal::EnvironmentRun{};
+    auto run = ktest::internal::EnvironmentRun{registry};
     EXPECT_TRUE(run.set_up(REPORTER));
     run.tear_down(REPORTER);
 
@@ -621,17 +614,17 @@ TEST(KtestEnvironment, SetUpRunsForwardTeardownReverses) {
 }
 
 TEST(KtestEnvironment, FailedSetUpStopsAndTeardownUnwindsThePrefix) {
-    auto reset = RegistryReset{};
+    auto registry = hsien::EnvironmentRegistry{};
     LOG.clear();
     FAILURES.clear();
     NamedEnvironment a{"a"};
     NamedEnvironment b{"b", false};
     NamedEnvironment c{"c"};
-    ASSERT_TRUE(ktest::add_environment(a));
-    ASSERT_TRUE(ktest::add_environment(b));
-    ASSERT_TRUE(ktest::add_environment(c));
+    ASSERT_TRUE(registry.add(a));
+    ASSERT_TRUE(registry.add(b));
+    ASSERT_TRUE(registry.add(c));
 
-    auto run = ktest::internal::EnvironmentRun{};
+    auto run = ktest::internal::EnvironmentRun{registry};
     // The run learns the stage never came up: the failed check the broken
     // SetUp recorded is the walk-stopping answer.
     EXPECT_FALSE(run.set_up(REPORTER));
@@ -647,24 +640,24 @@ TEST(KtestEnvironment, FailedSetUpStopsAndTeardownUnwindsThePrefix) {
 }
 
 TEST(KtestEnvironment, NothingRegisteredIsAnEmptyRun) {
-    auto reset = RegistryReset{};
+    auto registry = hsien::EnvironmentRegistry{};
     LOG.clear();
-    auto run = ktest::internal::EnvironmentRun{};
+    auto run = ktest::internal::EnvironmentRun{registry};
     EXPECT_TRUE(run.set_up(REPORTER));
     run.tear_down(REPORTER);
     EXPECT_TRUE(LOG.empty());
 }
 
 TEST(KtestEnvironment, AnEnvironmentMayOverrideNothing) {
-    auto reset = RegistryReset{};
+    auto registry = hsien::EnvironmentRegistry{};
     LOG.clear();
     FAILURES.clear();
     NamedEnvironment named{"named"};
     SilentEnvironment silent;
-    ASSERT_TRUE(ktest::add_environment(named));
-    ASSERT_TRUE(ktest::add_environment(silent));
+    ASSERT_TRUE(registry.add(named));
+    ASSERT_TRUE(registry.add(silent));
 
-    auto run = ktest::internal::EnvironmentRun{};
+    auto run = ktest::internal::EnvironmentRun{registry};
     EXPECT_TRUE(run.set_up(REPORTER));
     run.tear_down(REPORTER);
 
@@ -676,16 +669,16 @@ TEST(KtestEnvironment, AnEnvironmentMayOverrideNothing) {
 }
 
 TEST(KtestEnvironment, FailedTearDownIsReportedAndTheUnwindContinues) {
-    auto reset = RegistryReset{};
+    auto registry = hsien::EnvironmentRegistry{};
     LOG.clear();
     FAILURES.clear();
     auto const framework_errors_before = FRAMEWORK_ERRORS;
     NamedEnvironment a{"a"};
     FailingTearDownEnvironment failing;
-    ASSERT_TRUE(ktest::add_environment(a));
-    ASSERT_TRUE(ktest::add_environment(failing));
+    ASSERT_TRUE(registry.add(a));
+    ASSERT_TRUE(registry.add(failing));
 
-    auto run = ktest::internal::EnvironmentRun{};
+    auto run = ktest::internal::EnvironmentRun{registry};
     EXPECT_TRUE(run.set_up(REPORTER));
     run.tear_down(REPORTER);
 

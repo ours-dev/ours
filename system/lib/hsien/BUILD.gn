@@ -7,6 +7,7 @@ declare_args() {
 
 cpp_interface("headers") {
   public = [
+    "include/hsien/environment.hpp",
     "include/hsien/runner.hpp",
     "include/hsien/test.hpp",
   ]
@@ -16,7 +17,10 @@ cpp_interface("headers") {
 
 source_set("hsien") {
   testonly = true
-  sources = [ "src/runner.cpp" ]
+  sources = [
+    "src/environment.cpp",
+    "src/runner.cpp",
+  ]
   if (toolchain_environment == "kernel") {
     sources += [ "src/section.cpp" ]
   }
