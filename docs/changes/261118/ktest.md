@@ -371,3 +371,49 @@ None.
 - Why does `ktest::options()` return a const reference, and who is the one writer of the table?
 - What made `get_usize` testable on the host after this change, when `option_usize` was not?
 - Why does `add()` answer a bool even though the runner bounds the word count before calling it?
+
+## The option bound stops counting the selection word (2026-11-22)
+
+**Files**
+- `kernel/lib/ktest/src/runner.cpp` — the `MAX_RUN_OPTIONS` check moves after the parse and counts the words besides `sel=`
+
+**Symptom**
+A run could carry at most 13 options alongside `sel=`, not 14: `ktest sel=X a1 ... a13 expected=42` (15 words, the console's full line) was refused with `at most 14 options, got 15`.
+
+**Cause**
+The bound was checked before the parse against `invocation.words().size()`, which includes the `sel=` word. The table it protects, the tests' options, holds every word except `sel=`. The check measured one thing and protected another, which is the same mistake the `sel=list` word count made (fixed 2026-11-18).
+
+**Change**
+The check now runs after the parse, against `other_words`, the count the list and death shapes already use:
+
+```cpp
+// before, ahead of the parse
+if (word_count > MAX_RUN_OPTIONS) { ... word_count); return 1; }
+// after, once the selection is known
+if (other_words > MAX_RUN_OPTIONS) { ... other_words); return 1; }
+```
+
+A line longer than the console allows is still refused by the parse itself (`TooManyWords`), so moving the check after the parse leaves no gap.
+
+**Reference**
+None, this project's own design.
+
+**Verification**
+`boot_check.py --out out/ktest-oop`: build ok, dbg PASS 46/5/0, rel PASS 44/8/0 (7/7 required), host-tests 185/0. The build included other sessions' uncommitted build-config edits in this worktree. On dbg with `kshell_run.py`:
+
+- `ktest sel=Ktest.ReadsRunOptions a1 ... a13 expected=42` (`sel=` plus 14 options) runs and passes.
+- `ktest a1 ... a14 expected=42` (15 options, no `sel=`) is refused with `ktest: ERROR at most 14 options, got 15`.
+
+**Deliberately not done**
+- The command becoming a planning object is the next commit.
+
+**How it was found**
+Recorded as left over when the `sel=list` word count was fixed, and confirmed while introducing the command-object step.
+
+**The user's prediction**
+None.
+
+**Three questions you should be able to answer**
+- Which table does `MAX_RUN_OPTIONS` protect, and which words go into it?
+- Why is it safe to move the bound after the parse?
+- What other check in this command made the same mistake, and how was it fixed?

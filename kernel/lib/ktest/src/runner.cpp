@@ -166,16 +166,7 @@ namespace {
         LeaveRun const leave;
         ACTIVE.adopt(RunPlan{});
 
-        // The console bounds a command line at 16 words including the
-        // command and the selection, so the words a run takes fit the fixed
-        // array the plan records them into; a longer list is refused here,
-        // with the count the line actually carried.
         auto const word_count = invocation.words().size();
-        if (word_count > MAX_RUN_OPTIONS) {
-            log::error("ktest: ERROR at most {} options, got {}", MAX_RUN_OPTIONS, word_count);
-            return 1;
-        }
-
         RUN_OPTIONS.planned = RUN_OPTIONS.options.parse(invocation);
         if (RUN_OPTIONS.planned.is_err()) {
             report_rejection(RUN_OPTIONS.planned.unwrap_err());
@@ -195,6 +186,15 @@ namespace {
         auto other_words = word_count;
         if (values.has("sel")) {
             other_words -= 1;
+        }
+
+        // The options table holds every word but the selection, so that is
+        // what the bound counts: a line of the console's full 15 words is
+        // the selection and 14 options. The parse above has already refused
+        // a line longer than the console allows.
+        if (other_words > MAX_RUN_OPTIONS) {
+            log::error("ktest: ERROR at most {} options, got {}", MAX_RUN_OPTIONS, other_words);
+            return 1;
         }
 
         // The runner's own options belong to the all-selection alone: a run
@@ -285,7 +285,7 @@ namespace {
             // The word count was bounded above, so the table has room;
             // a refusal here would be that bound drifting from the table's.
             if (!built.options.add(word->name, word->value)) {
-                log::error("ktest: ERROR at most {} options, got {}", MAX_RUN_OPTIONS, word_count);
+                log::error("ktest: ERROR at most {} options, got {}", MAX_RUN_OPTIONS, other_words);
                 return 1;
             }
         }
