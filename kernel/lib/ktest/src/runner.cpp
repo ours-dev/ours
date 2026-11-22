@@ -272,8 +272,17 @@ namespace {
             }
             built.shard = shard.unwrap();
         }
-        for (auto const &word: values.passthrough()) {
-            built.options[built.option_count] = Option{.name = word.name, .value = word.value};
+        // Every word but the selection, the runner's own included: a test can
+        // read back what shaped its run, and the OPTION lines list all of it.
+        // passthrough() would drop shuffle, repeat and shard, which the
+        // declarations claimed. The parse above has accepted every word, so
+        // each one splits.
+        for (auto const token: invocation.words()) {
+            auto const word = gktl::parse_word(token);
+            if (word.is_none() || word->name == "sel") {
+                continue;
+            }
+            built.options[built.option_count] = Option{.name = word->name, .value = word->value};
             built.option_count += 1;
         }
         ACTIVE.adopt(built);

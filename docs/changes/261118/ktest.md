@@ -258,3 +258,54 @@ None.
 - Why does storing the owner last in `begin()` matter, and what could a reader on the owning thread see if it were stored first?
 - Why is one static `ActiveTest` enough, and what change to the runner would make it wrong?
 - Why can every access to `m_owner` be relaxed?
+
+## The runner's own words reach the tests' options again (2026-11-21)
+
+**Files**
+- `kernel/lib/ktest/src/runner.cpp` — the plan's option table is built from every word of the line except `sel=`, not from `values.passthrough()`
+
+**Symptom**
+`Ktest.ReadsShuffleOption`, `Ktest.ReadsRepeatOption` and `Ktest.ReadsShardOption` passed whatever the line said: `ktest sel=all shuffle=0x10 seed=17` reported OK although the seed it names (16) is not 17. The `ktest: OPTION` lines never listed `shuffle`, `repeat` or `shard`.
+
+**Cause**
+When the command moved onto `gktl::Options`, the table the tests read was filled from `Parsed::passthrough()`. Pass-through holds only the words no declaration claimed, and `shuffle`, `repeat` and `shard` are declared, so they never reached the table. Each of the three tests opens with `if (!ktest::has_option("shuffle")) return;`, a guard meant for runs that do not carry the word. With the word always missing, the guard always fired, and a test that checks nothing reports OK. This is the dangerous shape of a guard: it makes the test vacuous instead of failing. `RunPlan`'s own comment still promised "every word the run carried".
+
+**Change**
+The loop walks `invocation.words()` and splits each with `gktl::parse_word`, the same splitter the options parse uses, skipping only the selection:
+
+```cpp
+// before
+for (auto const &word: values.passthrough()) { ... }
+// after
+for (auto const token: invocation.words()) {
+    auto const word = gktl::parse_word(token);
+    if (word.is_none() || word->name == "sel") continue;
+    ...
+}
+```
+
+`sel=` stays out because it names what to run, not how. The table's bound still holds: the line is refused earlier when it carries more than `MAX_RUN_OPTIONS` words.
+
+**Reference**
+None, this project's own design.
+
+**Verification**
+`boot_check.py --out out/ktest-oop`: build ok, dbg PASS 46/5/0, rel PASS 44/8/0 (7/7 required), host-tests 185/0. On dbg with `kshell_run.py`:
+
+- `ktest sel=all shuffle=0x10 seed=16 repeat=2 expected_repeat=2 shard=0/1` prints an `OPTION` line for all five words, the three tests run and pass in both passes, and the summary is `ran=202 failed=0`.
+- `ktest sel=all shuffle=0x10 seed=17` fails `Ktest.ReadsShuffleOption` with `expected 16, actual 17`. This shows the check now runs, and it is the first time the kernel's `FailureLines::report` was seen printing a `FAIL` line.
+
+**Deliberately not done**
+- The three tests still return silently when their word is absent instead of skipping. That is right for a plain `ktest all`, which carries no words.
+- The option table becoming an object is the next commit.
+
+**How it was found**
+Reading the run-options code to introduce step 5b of the OOP refactor: `RunPlan`'s comment said every word, and the loop read `passthrough()`.
+
+**The user's prediction**
+None.
+
+**Three questions you should be able to answer**
+- Why did a missing word make the three tests pass instead of fail?
+- What does `passthrough()` hold, and why is it the wrong source for this table?
+- Why is `sel=` left out of the table?
