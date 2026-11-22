@@ -9,6 +9,7 @@ cpp_interface("headers") {
   public = [
     "include/ktest/active_test.hpp",
     "include/ktest/assertions.hpp",
+    "include/ktest/command_line.hpp",
     "include/ktest/environment.hpp",
     "include/ktest/filter.hpp",
     "include/ktest/fixture.hpp",
@@ -41,6 +42,15 @@ source_set("environment") {
   visibility = [ "*" ]
 }
 
+# The command line's rules. Pure decisions with no kernel dependency, so the
+# host tests link the same definition the command runs.
+source_set("command_line") {
+  testonly = true
+  sources = [ "src/command_line.cpp" ]
+  public_deps = [ ":headers" ]
+  visibility = [ "*" ]
+}
+
 # The runner and the console command. Linked only into a kernel that carries
 # tests, which is what keeps the command out of production kernels.
 source_set("ktest") {
@@ -53,6 +63,7 @@ source_set("ktest") {
     # request through the object layer's.
     "//kernel/mm:headers",
     "//kernel/object:headers",
+    ":command_line",
     ":environment",
     "//system/lib/hsien",
     "//system/lib/logz4:headers",

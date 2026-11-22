@@ -51,19 +51,34 @@ class Run {
         return reject_duplicates(tests);
     }
 
-    /// One run at a time. False when a run is already entered.
-    [[nodiscard]]
-    auto enter() -> bool {
-        if (m_running) {
-            return false;
+    /// One run at a time. Constructing an Entry enters the run unless one
+    /// is already entered, and its destructor leaves what it entered, on
+    /// every return from the command.
+    class Entry final {
+      public:
+        explicit Entry(Run &run) : m_run(&run), m_entered(!run.m_running) {
+            run.m_running = true;
         }
-        m_running = true;
-        return true;
-    }
+        ~Entry() {
+            if (m_entered) {
+                m_run->m_running = false;
+            }
+        }
+        Entry(Entry const &) = delete;
+        auto operator=(Entry const &) -> Entry & = delete;
+        Entry(Entry &&) = delete;
+        auto operator=(Entry &&) -> Entry & = delete;
 
-    auto leave() -> void {
-        m_running = false;
-    }
+        /// False when another run already held the command.
+        [[nodiscard]]
+        auto entered() const -> bool {
+            return m_entered;
+        }
+
+      private:
+        Run *m_run;
+        bool m_entered;
+    };
 
     [[nodiscard]]
     auto list(hsien::TestRegistry const tests, hsien::TestRegistry const deaths) -> int {

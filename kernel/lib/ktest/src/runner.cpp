@@ -8,6 +8,7 @@
 // `TEST`, `ERROR`, the `SHUFFLE` line a shuffled run opens with, and the
 // final `SUMMARY`.
 #include <ktest/active_test.hpp>
+#include <ktest/command_line.hpp>
 #include <ktest/environment.hpp>
 #include <ktest/filter.hpp>
 #include <ktest/fixture.hpp>
@@ -83,218 +84,60 @@ namespace {
         return hsien::TestRegistry{ktest_death_start, ktest_death_end};
     }
 
-    /// Leaves the run on every return from the command.
-    struct LeaveRun final {
-        LeaveRun() = default;
-        ~LeaveRun() {
-            ACTIVE.leave();
-        }
-        LeaveRun(LeaveRun const &) = delete;
-        auto operator=(LeaveRun const &) -> LeaveRun & = delete;
-    };
+    /// The command line's checker. Static for the reason the run is: the
+    /// whole test run nests below this command's frame on one kernel stack.
+    /// The run's Entry makes it exclusive, as it does the shuffle order.
+    CommandLine COMMAND_LINE;
 
-    /// Logs the one console line a rejection maps to, quoting the word that
-    /// broke its rule where the line does. The texts are the host's
-    /// contract: kshell_run.py judges a run by its error lines, and the
-    /// change record pins them. The builder's BadValue is the runner's own
-    /// three option faults, named by the option the word carried.
-    auto report_rejection(gktl::Rejection const &rejection) -> void {
-        switch (rejection.fault) {
-            case gktl::OptionFault::UnknownOption:
-            case gktl::OptionFault::BadChoice:
-            case gktl::OptionFault::MissingRequired:
-                // Unreachable: the words the declarations did not claim are
-                // the tests', nothing is required, and no option takes
-                // choices. They stand in the switch so a fault the builder
-                // grows cannot pass silently.
-                log::error("ktest: ERROR usage: ktest sel=<all|list|?|death|<filter>> "
-                           "[filter=<glob>] [name=value ...]");
-                return;
-            case gktl::OptionFault::TooManyWords:
-            case gktl::OptionFault::MalformedWord:
-                log::error("ktest: ERROR usage: ktest sel=<all|list|?|death|<filter>> "
-                           "[filter=<glob>] [name=value ...]");
-                return;
-            case gktl::OptionFault::BadValue:
-                break;
+    /// The registry the live and death selections both need intact: present,
+    /// and with no name twice. The death run reads its own section but
+    /// checks the live one too, so a duplicate is caught whichever selection
+    /// the host boots with.
+    [[nodiscard]]
+    auto live_tests_usable(hsien::TestRegistry const tests) -> bool {
+        if (tests.empty()) {
+            log::error("ktest: ERROR no tests are linked into this kernel");
+            return false;
         }
-        if (rejection.name == "shuffle") {
-            log::error("ktest: ERROR shuffle seed is not a number: \"{}\"", rejection.word);
-        } else if (rejection.name == "repeat") {
-            log::error("ktest: ERROR repeat is not a count of at least 1: \"{}\"", rejection.word);
-        } else if (rejection.name == "shard") {
-            log::error("ktest: ERROR shard is not M/N with 0 <= M < N: \"{}\"", rejection.word);
-        } else {
-            log::error("ktest: ERROR usage: ktest sel=<all|list|?|death|<filter>> "
-                       "[filter=<glob>] [name=value ...]");
-        }
+        return !ACTIVE.names_repeat(tests);
     }
 
-    /// The ktest command's declared options and the parse they answer.
-    /// Namespace-scope rather than frame-resident because the whole test run
-    /// happens inside this command's frame -- every test body nests below it
-    /// on the same 16 KiB kernel stack -- and that stack should not carry
-    /// what only one console command can use. The one-run-at-a-time guard
-    /// (Run::enter) makes the storage exclusive, as it already does for the
-    /// shuffle order.
-    struct RunOptions {
-        gktl::Options options{"ktest"};
-        ustl::Result<gktl::Parsed, gktl::Rejection> planned{ustl::ok(gktl::Parsed{})};
-
-        RunOptions() {
-            options.add<std::string_view>("sel").help(
-                "all, list, ?, death, or a filter glob naming the tests to run");
-            options.add<std::string_view>("filter").help("the filter of a sel=death run");
-            options.add<u64>("shuffle")
-                .defaults_to(DEFAULT_SHUFFLE_SEED)
-                .parse(&parse_seed)
-                .help("run the selection in a shuffled order, with this seed");
-            options.add<u64>("repeat").help("run the selection this many times");
-            options.add<std::string_view>("shard").help("run only shard M of N, as shard=M/N");
-            // Every word the declarations did not claim belongs to the tests.
-            options.pass_through();
-        }
-    };
-
-    RunOptions RUN_OPTIONS;
-
+    /// Enters the run, checks the line, and hands the request to the run.
+    /// Every decision about the words is the command line's; this function
+    /// holds only what needs the kernel: the run, the linked sections, the
+    /// console.
     auto ktest_command(gktl::Invocation const &invocation) -> int {
-        if (!ACTIVE.enter()) {
+        auto const entry = Run<KernelServices>::Entry{ACTIVE};
+        if (!entry.entered()) {
             log::error("ktest: ERROR a test run is already in progress");
             return 1;
         }
-        LeaveRun const leave;
         ACTIVE.adopt(RunPlan{});
 
-        auto const word_count = invocation.words().size();
-        RUN_OPTIONS.planned = RUN_OPTIONS.options.parse(invocation);
-        if (RUN_OPTIONS.planned.is_err()) {
-            report_rejection(RUN_OPTIONS.planned.unwrap_err());
+        auto const request = COMMAND_LINE.plan(invocation.words());
+        if (request.is_none()) {
+            log::error("ktest: ERROR {}", COMMAND_LINE.refusal());
             return 1;
-        }
-        auto const &values = RUN_OPTIONS.planned.unwrap();
-
-        // Which selection the line named. A bare `ktest` is still sel=all:
-        // it is what triage types, and what the older notes in docs/ record.
-        auto const selection =
-            values.has("sel") ? values.get<std::string_view>("sel") : std::string_view{"all"};
-        auto const all_selected = selection == "all";
-
-        // The words besides the selection. words() carries the sel= word
-        // too, and the list and death shapes are rules about what comes
-        // with the selection, not about the selection itself.
-        auto other_words = word_count;
-        if (values.has("sel")) {
-            other_words -= 1;
-        }
-
-        // The options table holds every word but the selection, so that is
-        // what the bound counts: a line of the console's full 15 words is
-        // the selection and 14 options. The parse above has already refused
-        // a line longer than the console allows.
-        if (other_words > MAX_RUN_OPTIONS) {
-            log::error("ktest: ERROR at most {} options, got {}", MAX_RUN_OPTIONS, other_words);
-            return 1;
-        }
-
-        // The runner's own options belong to the all-selection alone: a run
-        // that asked for a part of the registry asked for it as it stands.
-        auto const runner_word =
-            values.has("shuffle") || values.has("repeat") || values.has("shard");
-        if (runner_word && !all_selected) {
-            log::error("ktest: ERROR shuffle, repeat and shard need \"ktest sel=all\"");
-            return 1;
-        }
-
-        // The list selections print the registry and take no other word.
-        if (selection == "list" || selection == "?") {
-            if (other_words != 0) {
-                log::error("ktest: ERROR ktest sel=list takes no options");
-                return 1;
-            }
-            return ACTIVE.list(hsien::TestRegistry::linked(), death_tests());
-        }
-
-        // The death selection is its own command shape: one boot per test,
-        // the filter word its own, and nothing of the live run's plan. It
-        // reads its own section, so a kernel without live tests still runs
-        // its death tests.
-        if (selection == "death") {
-            auto const carries_filter = values.has("filter");
-            if (other_words != (carries_filter ? 1 : 0) || runner_word) {
-                log::error("ktest: ERROR usage: ktest sel=death [filter=<glob>]");
-                return 1;
-            }
-            auto const tests = hsien::TestRegistry::linked();
-            if (tests.empty()) {
-                log::error("ktest: ERROR no tests are linked into this kernel");
-                return 1;
-            }
-            if (ACTIVE.names_repeat(tests)) {
-                return 1;
-            }
-            auto death_filter = std::string_view{};
-            if (carries_filter) {
-                death_filter = values.get<std::string_view>("filter");
-            }
-            return ACTIVE.execute_death(death_tests(), death_filter);
         }
 
         auto const tests = hsien::TestRegistry::linked();
-        if (tests.empty()) {
-            log::error("ktest: ERROR no tests are linked into this kernel");
-            return 1;
+        switch (request->selection) {
+            case Selection::List:
+                return ACTIVE.list(tests, death_tests());
+            case Selection::Death:
+                if (!live_tests_usable(tests)) {
+                    return 1;
+                }
+                return ACTIVE.execute_death(death_tests(), request->filter);
+            case Selection::Live:
+                if (!live_tests_usable(tests)) {
+                    return 1;
+                }
+                ACTIVE.adopt(request->plan);
+                return ACTIVE.execute(tests, ktest_suite_hooks_start, ktest_suite_hooks_end,
+                                      request->filter);
         }
-        // The plan: the runner's own words set its fields, and every word
-        // the tests own is recorded for them, in the order given. A bare
-        // number that means a count -- repeat -- is checked here, where its
-        // word is at hand, rather than in the builder, whose shapes are the
-        // console's, not the run's.
-        auto built = RunPlan{};
-        built.shuffle = values.has("shuffle");
-        if (built.shuffle) {
-            built.seed = values.get<u64>("shuffle");
-        }
-        if (values.has("repeat")) {
-            auto const passes = values.get<u64>("repeat");
-            if (passes == 0) {
-                log::error("ktest: ERROR repeat is not a count of at least 1: \"0\"");
-                return 1;
-            }
-            built.repeat = static_cast<usize>(passes);
-        }
-        if (values.has("shard")) {
-            auto const word = values.get<std::string_view>("shard");
-            auto const shard = Shard::parse(word);
-            if (shard.is_err()) {
-                log::error("ktest: ERROR shard is not M/N with 0 <= M < N: \"{}\"", word);
-                return 1;
-            }
-            built.shard = shard.unwrap();
-        }
-        // Every word but the selection, the runner's own included: a test can
-        // read back what shaped its run, and the OPTION lines list all of it.
-        // passthrough() would drop shuffle, repeat and shard, which the
-        // declarations claimed. The parse above has accepted every word, so
-        // each one splits.
-        for (auto const token: invocation.words()) {
-            auto const word = gktl::parse_word(token);
-            if (word.is_none() || word->name == "sel") {
-                continue;
-            }
-            // The word count was bounded above, so the table has room;
-            // a refusal here would be that bound drifting from the table's.
-            if (!built.options.add(word->name, word->value)) {
-                log::error("ktest: ERROR at most {} options, got {}", MAX_RUN_OPTIONS, other_words);
-                return 1;
-            }
-        }
-        ACTIVE.adopt(built);
-
-        // The filter a run selects with is the sel word itself when it names
-        // no reserved selection: ktest sel=Ktest.* runs what matches.
-        auto const filter = all_selected ? std::string_view{} : selection;
-        return ACTIVE.execute(tests, ktest_suite_hooks_start, ktest_suite_hooks_end, filter);
+        return 1;
     }
 
 } // namespace

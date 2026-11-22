@@ -417,3 +417,73 @@ None.
 - Which table does `MAX_RUN_OPTIONS` protect, and which words go into it?
 - Why is it safe to move the bound after the parse?
 - What other check in this command made the same mistake, and how was it fixed?
+
+## The ktest command line becomes a pure CommandLine object, and the command only enters, prints and dispatches (2026-11-22)
+
+**Files**
+- `kernel/lib/ktest/include/ktest/command_line.hpp`, `src/command_line.cpp` — new: `Selection`, `Request` (selection, filter, plan) and `class CommandLine`, whose `plan(words)` answers a `Request` or none with `refusal()` holding the console line; it owns the declared options, the parse and the answer
+- `kernel/lib/ktest/BUILD.gn` — the header joins `headers`; a host-safe `:command_line` source set, linked by `:ktest`
+- `kernel/lib/ktest/include/ktest/session.hpp` — `enter()`/`leave()` become the RAII `Run::Entry`
+- `kernel/lib/ktest/src/runner.cpp` — `ktest_command` shrinks from about 130 lines of mixed checks to entering the run, printing a refusal, and dispatching on the selection; `RunOptions`, `LeaveRun` and `report_rejection` are gone
+- `kernel/lib/ktest/test/command_line_test.cpp`, `test/BUILD.gn` — new: 11 host cases covering every selection and every refusal line
+- `kernel/lib/ktest/include/ktest/active_test.hpp` — a comment names `Run::Entry`
+
+**Symptom**
+None, a design request (the last step of the OOP refactor). The user chose on 2026-11-22 the pure planning object with host tests over wrapping the function in a class.
+
+**Cause**
+`ktest_command` mixed three kinds of work in one function:
+
+- decisions about the words: which selection, whether the shape fits it, and the plan's values
+- effects: log lines and the global run
+- kernel facts: the linked sections
+
+Every rule's console line was a hard-coded `log::error` in the middle of it. The only way to test a rule was to boot a kernel and type the line. None of the ten-odd refusal lines had a host test, which is how the `sel=list` word count and the option bound each stayed wrong until someone booted the exact line.
+
+**Change**
+The decisions move into an object that has no side effect:
+
+```cpp
+// runner.cpp, after
+auto const entry = Run<KernelServices>::Entry{ACTIVE};
+if (!entry.entered()) { ... }
+auto const request = COMMAND_LINE.plan(invocation.words());
+if (request.is_none()) {
+    log::error("ktest: ERROR {}", COMMAND_LINE.refusal());
+    return 1;
+}
+switch (request->selection) { case Selection::List: ... case Selection::Death: ... case Selection::Live: ... }
+```
+
+`plan()` keeps the rules in the order the command applied them, so each line is refused for the same reason as before. The answer lives inside the static `CommandLine`, returned as `ustl::Option<Request const &>`, and `refusal()` gives its text, because the plan and the parse are a few kilobytes. Returning them by value would leave them in the command's frame for the whole run, on the one kernel stack every test body nests below. The linked-registry checks ("no tests are linked", duplicate names) stay in the command, since they need the kernel's sections.
+
+`Run::Entry` replaces `enter()`/`leave()` plus the separate `LeaveRun` guard. Entering and leaving are now one object's constructor and destructor, so a return path that forgets to leave cannot exist.
+
+Option A, splitting the same function into private methods, would have left every rule testable only by booting.
+
+**Reference**
+None, this project's own design. The split is the "functional core, imperative shell" pattern: decide in pure code, act at the edge.
+
+**Verification**
+Host `ktest-test` 84/84 (11 new `KtestCommandLine` cases). Writing them showed that gktl's rejection quotes a bad value without its name (`"0xzz"`, not `"shuffle=0xzz"`); the tests pin that. `boot_check.py --out out/ktest-oop`: build ok, dbg PASS 46/5/0, rel PASS 44/8/0 (7/7 required), host-tests 185/0. On dbg with `kshell_run.py`:
+
+- `ktest all` gives `ran=101 failed=0`.
+- `ktest sel=all shuffle=0x10 seed=16 repeat=2 expected_repeat=2 shard=0/2` gives `failed=0`.
+- `ktest sel=Ktest*` gives `ran=21 failed=0`.
+- `ktest sel=death` passes on a fresh boot.
+- `ktest sel=list rounds=4`, `ktest sel=Ktest.* repeat=2` and `ktest sel=all shard=3/2` print the same refusal lines as before.
+
+**Deliberately not done**
+- On a kernel with no live tests, a line that breaks a rule is now refused for the rule before "no tests are linked" is reported; the old code reported the missing tests first for live runs. No image in the tree links no tests.
+- The FAILED line's check count is still `docs/repairs/261121/ktest.md` item 1.
+
+**How it was found**
+None.
+
+**The user's prediction**
+None.
+
+**Three questions you should be able to answer**
+- Why does `plan()` answer a reference into the object instead of returning the `Request` by value?
+- Which checks stayed in `runner.cpp`, and what makes them impossible to move into `CommandLine`?
+- What bug class does `Run::Entry` remove that `enter()` plus `LeaveRun` allowed?

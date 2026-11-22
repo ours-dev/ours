@@ -3,7 +3,7 @@
 //
 // The test a runner is executing, as the assertions see it. There is one
 // ActiveTest per image, in static storage: a run executes one test or stage at
-// a time (Run::enter keeps runs exclusive, and no hook nests inside a test), so
+// a time (Run::Entry keeps runs exclusive, and no hook nests inside a test), so
 // one slot is enough, and the assertion macros reach it without a parameter,
 // which keeps a test body in the plain `void()` shape.
 //

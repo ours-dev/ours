@@ -1,11 +1,12 @@
-# Host-side tests. These link googletest and run on the build machine, so
-# they exercise the parts of the interface that need no booted kernel: the
-# selection grammar, the failure-message formatting, the counting the
-# SUMMARY line reports, the fixture lifecycle the KTEST_F adapters run, and
-# the instantiation records the KTEST_P/KTEST_T families declare.
+# Host-side tests. These link googletest and run on the build machine, so they
+# exercise the parts of the interface that need no booted kernel: the selection
+# grammar, the command line's rules, the failure-message formatting, the
+# counting the SUMMARY line reports, the fixture lifecycle the KTEST_F adapters
+# run, and the instantiation records the KTEST_P/KTEST_T families declare.
 executable("ktest-test") {
   testonly = true
   sources = [
+    "command_line_test.cpp",
     "filter_test.cpp",
     "format_test.cpp",
     "fixture_test.cpp",
@@ -20,6 +21,7 @@ executable("ktest-test") {
     # hsien's runner, so the fixture tests drive the real macro expansions
     # through the runtime's own record loop.
     "//system/lib/hsien",
+    "//kernel/lib/ktest:command_line",
     "//kernel/lib/ktest:environment",
     "//kernel/lib/ktest:headers",
     "//vendor/googletest:gtest",
