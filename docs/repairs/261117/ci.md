@@ -26,23 +26,3 @@ None, this project's own design. Toolchains that ship their own libc++ headers m
 
 **Acceptance**
 `.github/workflows/ci.yaml` back on `runs-on: macos-15` builds and passes `python3 scripts/ci.py all`, and `otool -L out/ci.x86/host/obj/kernel/lib/obi/cli/obit` lists no `libc++.1.dylib`.
-
-## 2. .gitmodules still declares system/lib/bits, which the tree no longer has
-
-**Severity**
-Low: git ignores a declaration without a gitlink, so no checkout, clone or CI run fails today.
-
-**Symptom**
-`git config -f .gitmodules --get-regexp 'submodule\.system/lib/bits\..*'` prints a path and an SSH URL, while `git ls-files -s system/lib/bits` prints nothing and the directory does not exist. A clean clone with `--recurse-submodules` (the CI dry run of 2026-11-17) fetches six submodules and silently skips this one.
-
-**Cause**
-The library was removed from the tree, or never committed as a gitlink, without its `.gitmodules` entry. A reader of `.gitmodules` takes it for a dependency the build has, which it does not.
-
-**Change**
-Delete the `system/lib/bits` section from `.gitmodules` (`git config -f .gitmodules --remove-section submodule.system/lib/bits`), after checking with the user that `bits` is not about to come back as a gitlink.
-
-**Reference**
-None, this project's own design.
-
-**Acceptance**
-`git config -f .gitmodules --get-regexp 'submodule\..*\.path'` lists exactly the paths `git ls-files -s | grep ^160000` lists.

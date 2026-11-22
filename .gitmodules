@@ -4,9 +4,6 @@
 [submodule "system/lib/concurrent"]
 	path = system/lib/concurrent
 	url = git@github.com:ours-dev/concurrent.git
-[submodule "system/lib/bits"]
-	path = system/lib/bits
-	url = git@github.com:ours-dev/bits.git
 [submodule "vendor/cxxopt"]
 	path = vendor/cxxopt
 	url = https://github.com/jarro2783/cxxopts.git
