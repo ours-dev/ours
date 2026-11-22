@@ -94,8 +94,8 @@ class Run {
         auto const *const begin = records.data();
         auto const *const end = begin + records.size();
         m_summary = Summary{};
-        for (auto i = usize{0}; i < m_plan.option_count; ++i) {
-            m_services.info("ktest: OPTION {}={}", m_plan.options[i].name, m_plan.options[i].value);
+        for (auto const &entry: m_plan.options.entries()) {
+            m_services.info("ktest: OPTION {}={}", entry.name, entry.value);
         }
 
         auto const count = records.size();

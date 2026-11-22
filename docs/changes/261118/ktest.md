@@ -309,3 +309,65 @@ None.
 - Why did a missing word make the three tests pass instead of fail?
 - What does `passthrough()` hold, and why is it the wrong source for this table?
 - Why is `sel=` left out of the table?
+
+## Run options become a TestOptions object that tests reach through ktest::options() (2026-11-22)
+
+**Files**
+- `kernel/lib/ktest/include/ktest/options.hpp` — `Option`, `parse_option`, `find_option` and the three free readers `has_option`, `option`, `option_usize` are replaced by `class TestOptions` (`add`, `has`, `get`, `get_usize`, `entries`) and the accessor `ktest::options()`
+- `kernel/lib/ktest/include/ktest/run_plan.hpp` — `RunPlan` holds a `TestOptions` instead of a raw array and count
+- `kernel/lib/ktest/include/ktest/session.hpp` — the `OPTION` lines walk `entries()`
+- `kernel/lib/ktest/src/runner.cpp` — fills the table through `add()`, refusing the run if it is ever full; defines `options()`; the three free readers are gone
+- `kernel/tests/ktest_test.cpp`, `ktest_fixture_test.cpp`, `port_test.cpp`, `thread_join_test.cpp`, `pm_node_test.cpp`, `timer_share_test.cpp` — read through `ktest::options().has/get/get_usize`
+- `kernel/lib/ktest/test/options_test.cpp` — tests the class: order, the first of a repeated name, a full table, and both number faults
+- `kernel/lib/ktest/test/plan_test.cpp`, `README.md` — the new spelling
+
+**Symptom**
+None, a design request (step 5b of the OOP refactor). The user chose on 2026-11-21 that tests read options through `ktest::options()` rather than keeping the free functions.
+
+**Cause**
+The table was a raw `Option[14]` plus a count inside `RunPlan`, written field by field by the runner, and read by three free functions that each reached into the global `ACTIVE.plan()` and repeated the same lookup. Nothing owned "the first `count` entries are the run's words". `parse_option` had been dead since gktl took over splitting, except for its own host test. `option_usize` printed through the kernel logger, so the number-parsing path could not be tested on the host at all.
+
+**Change**
+One class owns the table and its reads:
+
+```cpp
+// before
+auto const rounds = ktest::option_usize("rounds", DEFAULT_ROUNDS);
+if (ktest::has_option("big")) { ... }
+// after
+auto const rounds = ktest::options().get_usize("rounds", DEFAULT_ROUNDS);
+if (ktest::options().has("big")) { ... }
+```
+
+`ktest::options()` is the one global entry point, like `ACTIVE_TEST`. It returns a const reference, so a test can read the run's words but not change them. `get_usize` reports a bad number through `internal::framework_error`, which the kernel prints as `ktest: ERROR ...`, so the console line is unchanged:
+
+- `ktest: ERROR option "expected" is not a number: "many"`
+
+That makes the class free of kernel headers, and the host suite now checks both fault lines. Option A, keeping the three free functions as forwards, would have left the test-facing interface as it was, and the step would have been a rename inside ktest.
+
+**Reference**
+None, this project's own design.
+
+**Verification**
+Host `ktest-test` 73/73 (two cases added). `boot_check.py --out out/ktest-oop`: build ok, dbg PASS 46/5/0, rel PASS 44/8/0 (7/7 required), host-tests 185/0. On dbg with `kshell_run.py`:
+
+- `ktest all` gives `ran=101 passed=84 failed=0 skipped=17`.
+- `ktest sel=all shuffle=0x10 seed=16 repeat=2 expected_repeat=2 shard=0/2` gives `failed=0`.
+- `ktest sel=Ktest.ReadsRunOptions expected=42` passes.
+- `ktest sel=Ktest.ReadsRunOptions expected=many` prints `ktest: ERROR option "expected" is not a number: "many"`. kshell_run counts that as a FAIL, because an ERROR line ends its read of the run; this is the intended outcome of a bad option.
+- `ktest sel=death` passes on a fresh boot.
+
+**Deliberately not done**
+- `MAX_RUN_OPTIONS` is still compared against a word count that includes `sel=`; that belongs to the next step, the command as an object.
+- The FAILED line's check count is still `docs/repairs/261121/ktest.md` item 1.
+
+**How it was found**
+None.
+
+**The user's prediction**
+None.
+
+**Three questions you should be able to answer**
+- Why does `ktest::options()` return a const reference, and who is the one writer of the table?
+- What made `get_usize` testable on the host after this change, when `option_usize` was not?
+- Why does `add()` answer a bool even though the runner bounds the word count before calling it?

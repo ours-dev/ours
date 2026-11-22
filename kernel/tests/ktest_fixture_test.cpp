@@ -86,7 +86,7 @@ KTEST_F(KtestFixture, ReadsWhatSetUpWrote) {
     // check to fail, so a manual run can see TearDown run after a failure
     // and the suite teardown still come after it. The default run stays
     // green.
-    if (ktest::has_option("fail")) {
+    if (ktest::options().has("fail")) {
         ADD_FAILURE("the run options asked for a failure");
     }
 }

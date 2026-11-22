@@ -52,10 +52,10 @@ KTEST(Ktest, Names_MayHaveUnderscores) {
 /// passed `expected=<n>` after the selection, so the default run stays
 /// deterministic and the option path is testable from the console.
 KTEST(Ktest, ReadsRunOptions) {
-    EXPECT_EQ(ktest::option_usize("absent_option", usize{7}), usize{7},
+    EXPECT_EQ(ktest::options().get_usize("absent_option", usize{7}), usize{7},
               "an absent option takes its fallback");
-    if (ktest::has_option("expected")) {
-        EXPECT_EQ(ktest::option_usize("expected", usize{0}), usize{42},
+    if (ktest::options().has("expected")) {
+        EXPECT_EQ(ktest::options().get_usize("expected", usize{0}), usize{42},
                   "the run option is visible to the test");
     }
 }
@@ -94,13 +94,13 @@ KTEST(Ktest, MatcherSmoke) {
 /// the same parser the runner uses reads it back to what the host named. A
 /// bare `shuffle` carries no value and parses to the runner's default seed.
 KTEST(Ktest, ReadsShuffleOption) {
-    if (!ktest::has_option("shuffle")) {
+    if (!ktest::options().has("shuffle")) {
         return;
     }
-    auto const seed = ktest::parse_seed(ktest::option("shuffle"));
+    auto const seed = ktest::parse_seed(ktest::options().get("shuffle"));
     ASSERT_TRUE(seed.is_ok(), "the seed text parses");
-    if (ktest::has_option("seed")) {
-        EXPECT_EQ(seed.unwrap(), ktest::option_usize("seed", usize{0}),
+    if (ktest::options().has("seed")) {
+        EXPECT_EQ(seed.unwrap(), ktest::options().get_usize("seed", usize{0}),
                   "the seed is what the host passed");
     }
 }
@@ -109,13 +109,13 @@ KTEST(Ktest, ReadsShuffleOption) {
 /// the tests, and the run's SUMMARY shows N times the plain selection's
 /// count, which is how the runner's pass loop is seen from outside.
 KTEST(Ktest, ReadsRepeatOption) {
-    if (!ktest::has_option("repeat")) {
+    if (!ktest::options().has("repeat")) {
         return;
     }
-    auto const passes = ktest::option_usize("repeat", usize{0});
+    auto const passes = ktest::options().get_usize("repeat", usize{0});
     EXPECT_GE(passes, usize{1}, "repeat carries the pass count");
-    if (ktest::has_option("expected_repeat")) {
-        EXPECT_EQ(passes, ktest::option_usize("expected_repeat", usize{0}),
+    if (ktest::options().has("expected_repeat")) {
+        EXPECT_EQ(passes, ktest::options().get_usize("expected_repeat", usize{0}),
                   "the pass count is what the host passed");
     }
 }
@@ -124,10 +124,10 @@ KTEST(Ktest, ReadsRepeatOption) {
 /// inside the registry. Which tests the shard selects is the runner's
 /// arithmetic over the registry indices; the SUMMARY shows its share.
 KTEST(Ktest, ReadsShardOption) {
-    if (!ktest::has_option("shard")) {
+    if (!ktest::options().has("shard")) {
         return;
     }
-    auto const shard = ktest::Shard::parse(ktest::option("shard"));
+    auto const shard = ktest::Shard::parse(ktest::options().get("shard"));
     ASSERT_TRUE(shard.is_ok(), "the shard text parses and names a range inside the registry");
 }
 

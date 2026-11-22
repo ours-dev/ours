@@ -1931,7 +1931,7 @@ namespace {
     // memory-only node -- being absent skips this alone rather than the
     // whole of MatchesTheMachineItRunsOn.
     KTEST(PmNode, FallsBackFromAnExhaustedRemoteNode) {
-        if (!ktest::has_option("exhaust-remote")) {
+        if (!ktest::options().has("exhaust-remote")) {
             KTEST_SKIP("needs the exhaust-remote option");
         }
         check_remote_exhaustion();

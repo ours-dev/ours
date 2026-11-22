@@ -371,8 +371,8 @@ namespace {
         // The old command ran the stress rounds only when the console line
         // said `stress ROUNDS`; the option keeps that, with `n` for the round
         // count.
-        if (ktest::option_usize("stress", 0) != 0) {
-            check_stress(ktest::option_usize("n", DEFAULT_STRESS_ROUNDS));
+        if (ktest::options().get_usize("stress", 0) != 0) {
+            check_stress(ktest::options().get_usize("n", DEFAULT_STRESS_ROUNDS));
         }
     }
 } // namespace

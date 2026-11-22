@@ -390,7 +390,7 @@ namespace {
     }
 
     KTEST(Port, TearDownRacesItsObservers) {
-        auto const rounds = ktest::option_usize("rounds", DEFAULT_ROUNDS);
+        auto const rounds = ktest::options().get_usize("rounds", DEFAULT_ROUNDS);
         if (rounds == 0) {
             FAIL("rounds must be at least one");
         }

@@ -139,8 +139,8 @@ ktest death [filter]  run the death tests; the first panic ends the machine
 ```
 
 A run may carry options after its selection: `name=value` tokens, or a bare
-`name` for a presence-only flag. A test reads them through `ktest::option`,
-`ktest::option_usize` and `ktest::has_option`, always with a fallback of its
+`name` for a presence-only flag. A test reads them through `ktest::options()`
+-- `.get()`, `.get_usize()` and `.has()` -- always with a fallback of its
 own, so `ktest all` and a bare `ktest <filter>` still run the ordinary
 configuration:
 

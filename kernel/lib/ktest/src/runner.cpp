@@ -282,8 +282,12 @@ namespace {
             if (word.is_none() || word->name == "sel") {
                 continue;
             }
-            built.options[built.option_count] = Option{.name = word->name, .value = word->value};
-            built.option_count += 1;
+            // The word count was bounded above, so the table has room;
+            // a refusal here would be that bound drifting from the table's.
+            if (!built.options.add(word->name, word->value)) {
+                log::error("ktest: ERROR at most {} options, got {}", MAX_RUN_OPTIONS, word_count);
+                return 1;
+            }
         }
         ACTIVE.adopt(built);
 
@@ -307,36 +311,8 @@ namespace internal {
 
 } // namespace internal
 
-auto has_option(std::string_view const name) -> bool {
-    return find_option(ACTIVE.plan().options, ACTIVE.plan().option_count, name) != nullptr;
-}
-
-auto option(std::string_view const name, std::string_view const fallback) -> std::string_view {
-    auto const *const found = find_option(ACTIVE.plan().options, ACTIVE.plan().option_count, name);
-    if (found == nullptr) {
-        return fallback;
-    }
-    return found->value;
-}
-
-auto option_usize(std::string_view const name, usize const fallback) -> usize {
-    auto const *const found = find_option(ACTIVE.plan().options, ACTIVE.plan().option_count, name);
-    if (found == nullptr) {
-        return fallback;
-    }
-    // The one digit primitive: an empty value and a non-number come out of
-    // the same parse as different console lines, so the caller can say which
-    // shape it saw.
-    auto const parsed = parse_u64(found->value);
-    if (parsed.is_err()) {
-        if (found->value.empty()) {
-            log::error("ktest: ERROR option \"{}\" needs a number", name);
-        } else {
-            log::error("ktest: ERROR option \"{}\" is not a number: \"{}\"", name, found->value);
-        }
-        return fallback;
-    }
-    return static_cast<usize>(parsed.unwrap());
+auto options() -> TestOptions const & {
+    return ACTIVE.plan().options;
 }
 
 } // namespace ktest

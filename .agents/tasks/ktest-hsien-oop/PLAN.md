@@ -15,6 +15,7 @@ The user (2026-11-18): "refactor ktest and hsien. Use OOP not POP." Scope is `ke
 | `hsien::Reporter` polymorphism | concept + template parameter / abstract base class with virtual `report()` / function pointer wrapped in a class | concept + template | None | abstract base class, 2026-11-18 |
 | Where `Environment` lives | keep in ktest / move into hsien | keep in ktest | None | move into hsien, 2026-11-18 |
 | How much of the environment hsien owns | class and registry / the walk too | class and registry | None | class and registry, 2026-11-21 |
+| How tests read run options | keep free functions / `ktest::options()` returning an object | `ktest::options()` | None | `ktest::options()`, 2026-11-21 |
 | Where the active test's state lives | inside `ActiveTest`, static / on the runner's stack, `ActiveTest` a slot | inside, static | None | inside, static, 2026-11-21 |
 
 ## Steps
@@ -24,7 +25,9 @@ The user (2026-11-18): "refactor ktest and hsien. Use OOP not POP." Scope is `ke
 3. hsien's `Reporter` becomes an abstract base class, `TestRecord::run` and `TestRegistry` replace `run`/`section_*`, and ktest's `Run` owns its reporter. Commit `refactor(hsien): Reporter is an abstract class, TestRegistry owns the record loop`.
 4. Move `Environment` and its registry into hsien; ktest keeps the walk and its framing, and the unused stage virtuals go. Commit `refactor(hsien): Environment and its registry move into hsien`.
 5. ktest's published test state becomes one `ActiveTest` object in static storage. Commit `refactor(ktest): the published test state becomes one ActiveTest object`.
-6. Remaining OOP steps, each introduced to the user before it starts: run options as methods on an object instead of free functions over `ACTIVE`; the command as an object that builds a `RunPlan`.
+6. Fix the runner's own words missing from the tests' options. Commit `fix(ktest): the runner's own words reach the tests' options again`.
+7. Run options become a `TestOptions` object read through `ktest::options()`. Commit `refactor(ktest): run options become a TestOptions object`.
+8. Remaining OOP step, introduced to the user before it starts: the command as an object that builds a `RunPlan`.
 
 ## Files
 

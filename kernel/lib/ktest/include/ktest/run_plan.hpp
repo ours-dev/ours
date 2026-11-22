@@ -105,12 +105,10 @@ struct RunPlan {
     usize repeat{1};
     Shard shard{};
 
-    /// Every word the run carried, in the order given: the ones the runner
-    /// acted on set the fields above on the way through, and all of them sit
-    /// here for the runner to log and the tests to read.
-    Option options[MAX_RUN_OPTIONS]{};
-    usize option_count{};
-
+    /// Every word the run carried but the selection, in the order given:
+    /// the ones the runner acted on set the fields above on the way through,
+    /// and all of them sit here for the runner to log and the tests to read.
+    TestOptions options{};
 };
 
 /// One splitmix64 step: the state advances by the golden-ratio constant, and

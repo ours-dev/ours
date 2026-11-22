@@ -1,70 +1,129 @@
 /// SPDX-License-Identifier: MIT
 /// Copyright (c) 2026 ours Developers
 //
-// Run options: the `name=value` tokens the `ktest` command was given after its
+// Run options: the `name=value` words the `ktest` command was given besides its
 // selection. They exist for the few tests whose behaviour needs a value per
 // run -- a round count, a size -- and a test that reads one always supplies a
 // fallback, so `ktest all` and a bare `ktest <filter>` still run the ordinary
-// configuration.
+// configuration. Free of kernel headers, so the host tests exercise the same
+// table.
 #ifndef KTEST_OPTIONS_HPP
 #define KTEST_OPTIONS_HPP 1
 
+#include <ktest/active_test.hpp>
+#include <ktest/format.hpp>
+
+#include <span>
 #include <string_view>
 
-namespace ktest {
+#include <gktl/options.hpp>
 
-struct Option {
-    std::string_view name;
-    std::string_view value;
-};
+namespace ktest {
 
 /// A run carries at most this many options: the console passes at most 16
 /// arguments including the command and the selection, and every table here is
 /// fixed-size.
 inline constexpr usize MAX_RUN_OPTIONS = 14;
 
-/// Parses one token: `name=value`, or `name` alone for a presence-only option
-/// (an empty value). False when the name is empty; the shell has already
-/// removed the spaces, so everything else is part of the token.
-[[nodiscard]]
-constexpr auto parse_option(std::string_view const token, Option &out) -> bool {
-    auto const equals = token.find('=');
-    auto const name = equals == std::string_view::npos ? token : token.substr(0, equals);
-    if (name.empty()) {
-        return false;
-    }
-    out.name = name;
-    out.value = equals == std::string_view::npos ? std::string_view{} : token.substr(equals + 1);
-    return true;
-}
+/// The `name=value` words one run carried, in the order given: a bare `name`
+/// is a presence-only option with an empty value. The runner fills the table
+/// once before the first test and the tests only read it, through
+/// ktest::options(). The values point into the console line, so they are only
+/// valid while the run is.
+class TestOptions final {
+  public:
+    struct Entry {
+        std::string_view name;
+        std::string_view value;
+    };
 
-/// The first option named |name| among |entries|, or null.
-[[nodiscard]]
-constexpr auto find_option(Option const *const entries, usize const count,
-                           std::string_view const name) -> Option const * {
-    for (auto i = usize{0}; i < count; ++i) {
-        if (entries[i].name == name) {
-            return &entries[i];
+    constexpr TestOptions() noexcept = default;
+
+    /// Appends one word. False when the table is full.
+    [[nodiscard]]
+    constexpr auto add(std::string_view const name, std::string_view const value) -> bool {
+        if (m_count == MAX_RUN_OPTIONS) {
+            return false;
         }
+        m_entries[m_count] = Entry{.name = name, .value = value};
+        ++m_count;
+        return true;
     }
-    return nullptr;
-}
 
-/// Whether the running test's invocation was given |name|.
-[[nodiscard]]
-auto has_option(std::string_view name) -> bool;
+    /// Whether the run was given |name|.
+    [[nodiscard]]
+    constexpr auto has(std::string_view const name) const -> bool {
+        return find(name) != nullptr;
+    }
 
-/// |name|'s value, or |fallback| when the invocation did not carry it. The
-/// value is part of the console line and is only valid while the test runs.
-[[nodiscard]]
-auto option(std::string_view name, std::string_view fallback = {}) -> std::string_view;
+    /// |name|'s value, or |fallback| when the run did not carry it. A name
+    /// given twice answers with its first value.
+    [[nodiscard]]
+    constexpr auto get(std::string_view const name, std::string_view const fallback = {}) const
+        -> std::string_view {
+        auto const *const found = find(name);
+        if (found == nullptr) {
+            return fallback;
+        }
+        return found->value;
+    }
 
-/// |name| parsed as an unsigned decimal, or |fallback| when the invocation did
-/// not carry it. A value that is not a number is reported at error level and
-/// |fallback| is used, so the run fails on the report rather than on a
-/// silently different test.
+    /// |name| parsed as an unsigned decimal, or |fallback| when the run did
+    /// not carry it. A value that is not a number is reported as a framework
+    /// error and |fallback| is used, so the run fails on the report rather
+    /// than on a silently different test. An empty value and a non-number are
+    /// different console lines, so the caller can say which shape it saw.
+    [[nodiscard]]
+    auto get_usize(std::string_view const name, usize const fallback) const -> usize {
+        auto const *const found = find(name);
+        if (found == nullptr) {
+            return fallback;
+        }
+        auto const parsed = gktl::parse_u64(found->value);
+        if (parsed.is_ok()) {
+            return static_cast<usize>(parsed.unwrap());
+        }
+        char storage[internal::MESSAGE_ROOM];
+        auto buffer = internal::make_buffer(storage, sizeof(storage));
+        internal::append(buffer, "option \"");
+        internal::append(buffer, name);
+        if (found->value.empty()) {
+            internal::append(buffer, "\" needs a number");
+        } else {
+            internal::append(buffer, "\" is not a number: \"");
+            internal::append(buffer, found->value);
+            internal::append(buffer, "\"");
+        }
+        internal::framework_error(internal::finish(buffer).data());
+        return fallback;
+    }
+
+    /// Every word, in the order given, for the runner's OPTION lines.
+    [[nodiscard]]
+    constexpr auto entries() const -> std::span<Entry const> {
+        return std::span<Entry const>{m_entries, m_count};
+    }
+
+  private:
+    [[nodiscard]]
+    constexpr auto find(std::string_view const name) const -> Entry const * {
+        for (auto const &entry: entries()) {
+            if (entry.name == name) {
+                return &entry;
+            }
+        }
+        return nullptr;
+    }
+
+    Entry m_entries[MAX_RUN_OPTIONS]{};
+    usize m_count{};
+};
+
+/// The options of the run in progress, for the tests to read. Every reader
+/// supplies a fallback of its own, so `ktest all` and a bare filter run still
+/// run the ordinary configuration.
 [[nodiscard]]
-auto option_usize(std::string_view name, usize fallback) -> usize;
+auto options() -> TestOptions const &;
 
 } // namespace ktest
 

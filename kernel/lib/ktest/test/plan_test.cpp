@@ -13,7 +13,7 @@ TEST(KtestRunPlan, DefaultPlanIsThePlainRun) {
     EXPECT_EQ(plan.repeat, usize{1});
     EXPECT_EQ(plan.shard.m, usize{0});
     EXPECT_EQ(plan.shard.n, usize{1});
-    EXPECT_EQ(plan.option_count, usize{0});
+    EXPECT_TRUE(plan.options.entries().empty());
 }
 
 TEST(KtestRunPlan, ParsesSeeds) {

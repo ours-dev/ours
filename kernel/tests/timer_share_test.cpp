@@ -375,7 +375,7 @@ namespace {
         auto const cpu = static_cast<CpuNum>(num_cpus - 1);
 
         // The same loop for both lists, over a pointer and a count.
-        auto const big = ktest::has_option("big");
+        auto const big = ktest::options().has("big");
         u64 const *costs = std::data(COSTS_NS);
         usize num_costs = std::size(COSTS_NS);
         auto give_up_targets = GIVE_UP_TARGETS;
