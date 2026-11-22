@@ -32,12 +32,11 @@ permissions:
 
 jobs:
   verify:
-    # macOS 26 on Apple silicon. The tools in build/prebuilt.json run from
-    # macOS 15 on (the Homebrew bottles are arm64_sequoia), but the host
-    # tools the build links pair LLVM 23's libc++ headers with the system's
-    # libc++, which exports what those headers call (std::__hash_memory)
-    # only from macOS 26 (docs/repairs/261117/ci.md).
-    runs-on: macos-26
+    # macOS 15 on Apple silicon, the oldest macOS the tools in
+    # build/prebuilt.json run on (the Homebrew bottles are arm64_sequoia).
+    # Host tools link the prebuilt's own static libc++, so the system's
+    # libc++ sets no floor of its own (//build/config:mac_host_libcxx).
+    runs-on: macos-15
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1

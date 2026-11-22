@@ -73,3 +73,21 @@ if (host_os == "mac") {
 } else {
   mac_sdk_path = ""
 }
+
+# The C++ runtime archives a macOS host tool links in place of the system's
+# libc++ (see //build/config:mac_host_libcxx). The clang driver compiles host
+# C++ against the libc++ headers beside it (<bin>/../include/c++/v1), which
+# come from a newer libc++ than the one in the SDK, and those headers call
+# functions that only a libc++ of the same release is sure to define. The
+# archives beside the same clang (<bin>/../lib) are that release, so linking
+# them keeps headers and library in step on any macOS, whatever its own
+# libc++ exports.
+if (host_os == "mac") {
+  _clang_root = get_path_info(clang_tool_dir, "dir")
+  mac_host_libcxx_archives = [
+    "$_clang_root/lib/libc++.a",
+    "$_clang_root/lib/libc++abi.a",
+  ]
+} else {
+  mac_host_libcxx_archives = []
+}

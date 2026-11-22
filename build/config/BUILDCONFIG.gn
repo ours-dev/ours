@@ -234,6 +234,14 @@ if (is_kernel) {
     "//build/config:default_libs",
   ]
 }
+
+# See //build/config:mac_host_libcxx: a macOS host executable links the C++
+# runtime of the same libc++ release as the headers it compiled with.
+# Executables only, because the config also stops the executable exporting
+# symbols, which a shared library exists to do.
+if (is_host_toolchain) {
+  default_executable_configs += [ "//build/config:mac_host_libcxx" ]
+}
 default_executable_configs -= toolchain_variant.remove_executable_configs
 default_executable_configs += toolchain_variant.executable_configs
 

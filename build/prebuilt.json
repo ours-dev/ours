@@ -31,7 +31,9 @@
             "bin/llvm-strip",
             "include/c++",
             "lib/clang/23/include",
-            "lib/clang/23/lib/darwin/libclang_rt.profile_osx.a"
+            "lib/clang/23/lib/darwin/libclang_rt.profile_osx.a",
+            "lib/libc++.a",
+            "lib/libc++abi.a"
           ]
         },
         {

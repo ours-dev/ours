@@ -97,6 +97,31 @@ config("mac_host_sysroot") {
   }
 }
 
+# A macOS host executable's C++ runtime: the static libc++ and libc++abi of
+# the compiler's own release in place of the system's /usr/lib/libc++.1.dylib
+# (see mac_host_libcxx_archives in clang.gni for why). -nostdlib++ stops the
+# driver adding -lc++; the archives go in as ordinary inputs, so the linker
+# pulls in only the members a tool uses.
+#
+# Linking the archives is not enough on its own. System libraries load
+# libc++.1.dylib into every process anyway, and dyld merges a C++ weak
+# definition (an inline function or template instantiation, such as
+# basic_filebuf's virtual functions) that the executable exports with the
+# same-named one in a loaded dylib, so a tool ends up running half its
+# iostreams on each runtime: a locale its own copy allocated is freed by the
+# system's. -no_exported_symbols keeps every definition inside the
+# executable, which then binds only to itself. Host executables only
+# (BUILDCONFIG.gn), since a shared library has to export.
+config("mac_host_libcxx") {
+  if (mac_host_libcxx_archives != []) {
+    ldflags = [
+      "-nostdlib++",
+      "-Wl,-no_exported_symbols",
+    ]
+    libs = mac_host_libcxx_archives
+  }
+}
+
 config("color_diagnostics") {
   if (is_clang) {
     cflags = [ "-fcolor-diagnostics" ]

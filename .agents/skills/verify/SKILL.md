@@ -145,8 +145,11 @@ SHIM=$PWD/rel/bootshim IMAGE=$PWD/rel/kernel.dev.obi \
   python3 scripts/qemu_boot.py
 ```
 
-CI runs on `macos-26`, not older: the host tools link the system libc++
-against LLVM 23's headers (`docs/repairs/261117/ci.md`).
+CI runs on `macos-15`, the oldest macOS the pinned tools run on. Host
+executables link the compiler's own static libc++
+(`//build/config:mac_host_libcxx`), so `otool -L` on one lists no
+`libc++.1.dylib`; one that does was built from a `prebuilt/` without
+`lib/libc++.a`, which `fetch_prebuilt.py --check` reports.
 
 ## Kernel tests
 
