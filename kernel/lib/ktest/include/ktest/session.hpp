@@ -1,8 +1,8 @@
 /// SPDX-License-Identifier: MIT
 /// Copyright (c) 2026 ours Developers
 //
-// One test run. It owns the plan, the shuffle order, the summary and the
-// state the test currently running publishes. Logging and the steady clock
+// One test run. It owns the plan, the shuffle order and the summary, and
+// publishes each test it runs on the image's active test. Logging and the steady clock
 // come from the Services member: the kernel supplies its logger and clock,
 // and the algorithm does not name either. The object is large on purpose
 // (the shuffle buffer), so the one console command keeps it in static
@@ -17,7 +17,6 @@
 #include <ktest/run_stage.hpp>
 #include <ktest/summary.hpp>
 
-#include <atomic>
 #include <span>
 #include <string_view>
 #include <utility>
@@ -209,9 +208,10 @@ class Run {
                 continue;
             }
             m_services.info("ktest: DEATH {}", record.name);
-            publish();
-            static_cast<void>(record.run(m_reporter));
-            unpublish();
+            {
+                internal::ActiveTest::Publish const published(internal::ACTIVE_TEST);
+                static_cast<void>(record.run(m_reporter));
+            }
             m_services.error("ktest: FAILED {} (a death test must panic; it returned)",
                              record.name);
             m_summary.record(true, false);
@@ -258,17 +258,6 @@ class Run {
         return false;
     }
 
-    auto publish() -> void {
-        m_state = internal::RunState{};
-        internal::CURRENT_STATE.store(&m_state, std::memory_order_relaxed);
-        internal::bind_stage_thread();
-    }
-
-    auto unpublish() -> void {
-        internal::CURRENT_STATE.store(nullptr, std::memory_order_relaxed);
-        internal::unbind_stage_thread();
-    }
-
     auto run_test(hsien::TestRecord const &record, hsien::Reporter &reporter,
                   char const *const pre_failed) -> void {
         m_services.info("ktest: RUN {}", record.name);
@@ -278,17 +267,19 @@ class Run {
             return;
         }
 
-        publish();
-        auto const started = m_services.now();
-        auto const failures = record.run(reporter);
-        auto const elapsed_us = m_services.microseconds_since(started);
-        auto const checks = m_state.checks;
-        auto const skipped = m_state.skipped;
-        char reason[internal::SKIP_REASON_ROOM];
-        for (auto i = usize{0}; i < sizeof(reason); ++i) {
-            reason[i] = m_state.skip_reason[i];
+        auto failures = usize{};
+        auto elapsed_us = u64{};
+        {
+            internal::ActiveTest::Publish const published(internal::ACTIVE_TEST);
+            auto const started = m_services.now();
+            failures = record.run(reporter);
+            elapsed_us = m_services.microseconds_since(started);
         }
-        unpublish();
+        // The results outlive the publish, until the next test is published.
+        auto const &test = internal::ACTIVE_TEST;
+        auto const checks = test.checks();
+        auto const skipped = test.skipped();
+        auto const *const reason = test.skip_reason();
 
         auto const failed = failures != 0;
         if (failed) {
@@ -350,7 +341,6 @@ class Run {
     FailureLines m_reporter{m_services};
     RunPlan m_plan{};
     Summary m_summary{};
-    internal::RunState m_state{};
     bool m_running{false};
     usize m_order[MAX_SHUFFLE_TESTS]{};
     char m_shuffle_text[MAX_SHUFFLE_TESTS * 4 + 1]{};

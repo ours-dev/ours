@@ -12,8 +12,8 @@
 #ifndef KTEST_ASSERTIONS_HPP
 #define KTEST_ASSERTIONS_HPP 1
 
+#include <ktest/active_test.hpp>
 #include <ktest/format.hpp>
-#include <ktest/run_state.hpp>
 
 #include <format>
 #include <source_location>
@@ -24,28 +24,11 @@
 
 namespace ktest::internal {
 
-/// Records one failed check. Every assertion path ends here; it owns the
-/// run-state lookup, the wrong-thread guard, and the call into the runtime
-/// that counts failures and reports them.
+/// Records one failed check against the active test. Every assertion path
+/// ends here.
 inline auto record_failure(std::source_location const location, std::string_view const message)
     -> void {
-    auto *const state = current_state();
-    if (state == nullptr) {
-        framework_error("an assertion ran with no test running");
-        return;
-    }
-    // Ask before touching |state|: it lives on the runner thread's stack, and
-    // a worker thread that reads here must be told off, not dereferenced.
-    if (!on_test_thread()) {
-        framework_error("an assertion ran on a thread that is not running the test");
-        return;
-    }
-    if (state->context == nullptr) {
-        framework_error("an assertion ran before the test context was bound");
-        return;
-    }
-    ++state->checks;
-    state->context->check(false, location, message.data());
+    ACTIVE_TEST.record_failure(location, message);
 }
 
 /// Records a failed comparison: the expression's text, then both values.
@@ -282,11 +265,11 @@ auto record_status(std::source_location const location, std::string_view const e
         return;                                                                                    \
     } while (false)
 
-/// Ends the current test as skipped. The reason is copied into the run state,
+/// Ends the current test as skipped. The reason is copied into the active test,
 /// so a temporary string is fine; a longer one is truncated.
 #define KTEST_SKIP(reason)                                                                         \
     do {                                                                                           \
-        ::ktest::internal::record_skip(reason);                                                    \
+        ::ktest::internal::ACTIVE_TEST.skip(reason);                                               \
         return;                                                                                    \
     } while (false)
 

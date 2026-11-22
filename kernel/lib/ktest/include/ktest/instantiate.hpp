@@ -16,8 +16,8 @@
 #ifndef KTEST_INSTANTIATE_HPP
 #define KTEST_INSTANTIATE_HPP 1
 
+#include <ktest/active_test.hpp>
 #include <ktest/fixture.hpp>
-#include <ktest/run_state.hpp>
 
 #include <source_location>
 #include <utility>

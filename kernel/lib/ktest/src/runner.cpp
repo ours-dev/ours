@@ -7,16 +7,15 @@
 // lines are the host's contract: `RUN`, `OK`, `FAIL`, `FAILED`, `SKIP`,
 // `TEST`, `ERROR`, the `SHUFFLE` line a shuffled run opens with, and the
 // final `SUMMARY`.
+#include <ktest/active_test.hpp>
 #include <ktest/environment.hpp>
 #include <ktest/filter.hpp>
 #include <ktest/fixture.hpp>
 #include <ktest/options.hpp>
 #include <ktest/run_plan.hpp>
-#include <ktest/run_state.hpp>
 #include <ktest/session.hpp>
 #include <ktest/summary.hpp>
 
-#include <atomic>
 #include <span>
 #include <string_view>
 #include <utility>
@@ -83,14 +82,6 @@ namespace {
     auto death_tests() -> hsien::TestRegistry {
         return hsien::TestRegistry{ktest_death_start, ktest_death_end};
     }
-
-    /// The thread the published test or stage runs on, for the wrong-thread
-    /// guard. The stage runner publishes it around each hook and test through
-    /// bind_stage_thread()/unbind_stage_thread(); only the runner thread
-    /// writes it, but a worker thread that asserts by mistake reads it, so it
-    /// is atomic: the read that is there to diagnose the mistake must not race
-    /// the store.
-    std::atomic<::ours::task::Thread *> OWNER_THREAD{nullptr};
 
     /// Leaves the run on every return from the command.
     struct LeaveRun final {
@@ -297,64 +288,12 @@ namespace {
 
 namespace internal {
 
-    auto current_state() -> RunState * {
-        return CURRENT_STATE.load(std::memory_order_relaxed);
-    }
-
-    auto on_test_thread() -> bool {
-        auto *const owner = OWNER_THREAD.load(std::memory_order_relaxed);
-        return owner != nullptr && ::ours::task::Thread::Current::get() == owner;
+    auto current_thread() -> void const * {
+        return ::ours::task::Thread::Current::get();
     }
 
     auto framework_error(char const *const what) -> void {
         log::error("ktest: ERROR {}", what);
-    }
-
-    auto bind_stage_thread() -> void {
-        OWNER_THREAD.store(::ours::task::Thread::Current::get(), std::memory_order_relaxed);
-    }
-
-    auto unbind_stage_thread() -> void {
-        OWNER_THREAD.store(nullptr, std::memory_order_relaxed);
-    }
-
-    auto bind_context(::hsien::Context &context) -> void {
-        auto *const state = CURRENT_STATE.load(std::memory_order_relaxed);
-        if (state == nullptr) {
-            framework_error("a test body ran with no test state published");
-            return;
-        }
-        state->context = &context;
-    }
-
-    auto unbind_context() -> void {
-        auto *const state = CURRENT_STATE.load(std::memory_order_relaxed);
-        if (state != nullptr) {
-            state->context = nullptr;
-        }
-    }
-
-    auto record_skip(char const *const reason) -> void {
-        auto *const state = CURRENT_STATE.load(std::memory_order_relaxed);
-        if (state == nullptr) {
-            framework_error("KTEST_SKIP ran with no test running");
-            return;
-        }
-        if (!on_test_thread()) {
-            framework_error("KTEST_SKIP ran on a thread that is not running the test");
-            return;
-        }
-        // The runner prints the reason after the body has returned, so it
-        // cannot keep the caller's pointer: copy it into the state, truncated
-        // to fit.
-        auto const text = std::string_view{reason};
-        auto const room = sizeof(state->skip_reason) - 1;
-        auto const count = text.size() < room ? text.size() : room;
-        for (auto i = usize{0}; i < count; ++i) {
-            state->skip_reason[i] = text[i];
-        }
-        state->skip_reason[count] = '\0';
-        state->skipped = true;
     }
 
 } // namespace internal

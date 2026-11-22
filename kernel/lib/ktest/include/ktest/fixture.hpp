@@ -12,7 +12,7 @@
 #ifndef KTEST_FIXTURE_HPP
 #define KTEST_FIXTURE_HPP 1
 
-#include <ktest/run_state.hpp>
+#include <ktest/active_test.hpp>
 
 #include <memory>
 #include <source_location>
@@ -290,9 +290,8 @@ namespace internal {
             std::construct_at(static_cast<Test *>(storage), std::forward<Args>(args)...);
         auto const failures_before_setup = context.failure_count();
         test->SetUp();
-        auto *const state = ::ktest::internal::current_state();
-        auto const setup_broke = state != nullptr && (state->skipped || context.failure_count() !=
-                                                                            failures_before_setup);
+        auto const setup_broke =
+            ACTIVE_TEST.skipped() || context.failure_count() != failures_before_setup;
         if (!setup_broke) {
             body(*test);
         }
@@ -336,10 +335,8 @@ namespace internal {
             ::ktest::internal::BindScope const scope(context);                                     \
             auto const failures_before = context.failure_count();                                  \
             instance.run_set_up();                                                                 \
-            auto *const state = ::ktest::internal::current_state();                                \
-            auto const setup_broke =                                                               \
-                state != nullptr &&                                                                \
-                (state->skipped || context.failure_count() != failures_before);                    \
+            auto const setup_broke = ::ktest::internal::ACTIVE_TEST.skipped() ||                   \
+                                     context.failure_count() != failures_before;                   \
             if (!setup_broke) {                                                                    \
                 instance.ktest_body();                                                             \
             }                                                                                      \

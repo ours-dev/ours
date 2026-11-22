@@ -2,11 +2,12 @@
 /// Copyright (c) 2026 ours Developers
 //
 // The stand-in runner's definitions: the shared state the host suite's cases
-// reset between themselves, the reporter that captures failures, and the
-// ktest::internal seam functions the booted runner defines in runner.cpp —
-// the wrong-thread guard, whose answer is fixed here because the host runs
-// one thread, and the framework-error channel, which counts instead of
-// logging. The published state itself is the shared stage runner's.
+// reset between themselves, the reporter that captures failures, and the two
+// ktest::internal seams the booted runner defines in runner.cpp -- the
+// calling thread, a fixed token here because the host runs one thread, and
+// the framework-error channel, which counts instead of logging. The active
+// test itself is the shared header's, the same object the booted runner
+// publishes.
 #include "host_shim.hpp"
 
 #include <ktest/run_stage.hpp>
@@ -35,12 +36,10 @@ NoteFailures REPORTER;
 
 namespace ktest::internal {
 
-auto current_state() -> RunState * {
-    return CURRENT_STATE.load(std::memory_order_relaxed);
-}
-
-auto on_test_thread() -> bool {
-    return true;
+auto current_thread() -> void const * {
+    // One thread: any fixed address names it.
+    static char const THE_THREAD{};
+    return &THE_THREAD;
 }
 
 auto framework_error(char const *what) -> void {
@@ -48,54 +47,15 @@ auto framework_error(char const *what) -> void {
     FAILURES.push_back(std::string{"framework: "} + what);
 }
 
-auto bind_stage_thread() -> void {}
-
-auto unbind_stage_thread() -> void {}
-
-auto bind_context(::hsien::Context &context) -> void {
-    auto *const state = CURRENT_STATE.load(std::memory_order_relaxed);
-    if (state != nullptr) {
-        state->context = &context;
-    }
-}
-
-auto unbind_context() -> void {
-    auto *const state = CURRENT_STATE.load(std::memory_order_relaxed);
-    if (state != nullptr) {
-        state->context = nullptr;
-    }
-}
-
-auto record_skip(char const *reason) -> void {
-    auto *const state = CURRENT_STATE.load(std::memory_order_relaxed);
-    if (state == nullptr) {
-        framework_error("KTEST_SKIP ran with no test running");
-        return;
-    }
-    // The runner prints the reason after the body has returned, so it cannot
-    // keep the caller's pointer: copy it into the state, truncated to fit.
-    auto const text = std::string_view{reason};
-    auto const room = sizeof(state->skip_reason) - 1;
-    auto count = text.size();
-    if (count > room) {
-        count = room;
-    }
-    for (auto i = usize{0}; i < count; ++i) {
-        state->skip_reason[i] = text[i];
-    }
-    state->skip_reason[count] = '\0';
-    state->skipped = true;
-}
-
 } // namespace ktest::internal
 
 auto run_record(hsien::TestRecord const &record) -> RunOutcome {
-    ktest::internal::RunState state;
-    ktest::internal::CURRENT_STATE.store(&state, std::memory_order_relaxed);
-    static_cast<void>(record.run(REPORTER));
-    ktest::internal::CURRENT_STATE.store(nullptr, std::memory_order_relaxed);
+    {
+        ktest::internal::ActiveTest::Publish const published(ktest::internal::ACTIVE_TEST);
+        static_cast<void>(record.run(REPORTER));
+    }
     auto outcome = RunOutcome{};
-    outcome.failures = state.checks;
-    outcome.skipped = state.skipped;
+    outcome.failures = ktest::internal::ACTIVE_TEST.checks();
+    outcome.skipped = ktest::internal::ACTIVE_TEST.skipped();
     return outcome;
 }

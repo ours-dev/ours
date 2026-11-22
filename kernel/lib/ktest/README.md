@@ -16,7 +16,7 @@ the assertions, the selection grammar and the command.
 `filter.hpp`, `format.hpp`, `summary.hpp`, `fixture.hpp`, `instantiate.hpp` and
 `environment.hpp` include no kernel header, so the host tests exercise them
 without a booted kernel — the fixture and instantiation tests there drive the
-real macro expansions; `ktest.hpp`, `assertions.hpp` and `run_state.hpp` are
+real macro expansions; `ktest.hpp`, `assertions.hpp` and `active_test.hpp` are
 the kernel-facing half and are compiled only for the kernel toolchain.
 
 ## Writing a test

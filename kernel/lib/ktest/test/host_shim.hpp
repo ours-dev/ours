@@ -5,8 +5,8 @@
 // assertion machinery calls through and the failure capture the stand-in's
 // reporter fills. The suite's host tests share it so that every file can run
 // real macro expansions through hsien's own record loop, which is the seam
-// the booted runner implements. The published state itself is the shared
-// stage runner's (<ktest/run_stage.hpp>), the same slot the booted runner
+// the booted runner implements. The active test itself is the shared
+// header's (<ktest/active_test.hpp>), the same object the booted runner
 // publishes.
 #ifndef KTEST_TEST_HOST_SHIM_HPP
 #define KTEST_TEST_HOST_SHIM_HPP 1
@@ -48,8 +48,8 @@ struct RunOutcome {
     bool skipped{};
 };
 
-/// Runs one record the way the runner frames a test: publish the state,
-/// hand the record to hsien's loop, publish nothing again.
+/// Runs one record the way the runner frames a test: publish the active
+/// test, hand the record to hsien's loop, and read its results.
 auto run_record(hsien::TestRecord const &record) -> RunOutcome;
 
 #endif // #ifndef KTEST_TEST_HOST_SHIM_HPP

@@ -7,6 +7,7 @@ import("//build/cpp/cpp_interface.gni")
 # what a kernel test needs from them and nothing at boot.
 cpp_interface("headers") {
   public = [
+    "include/ktest/active_test.hpp",
     "include/ktest/assertions.hpp",
     "include/ktest/environment.hpp",
     "include/ktest/filter.hpp",
@@ -18,7 +19,6 @@ cpp_interface("headers") {
     "include/ktest/options.hpp",
     "include/ktest/run_plan.hpp",
     "include/ktest/run_stage.hpp",
-    "include/ktest/run_state.hpp",
     "include/ktest/session.hpp",
     "include/ktest/summary.hpp",
   ]

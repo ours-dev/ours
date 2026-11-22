@@ -187,3 +187,74 @@ None.
 - Why must the image's registry be `constinit`, and what could go wrong if it had a constructor that ran at boot?
 - Why does deleting the registry's copy constructor force the host tests to change, and why is that change an improvement?
 - Why does framing a stage belong to ktest and not to hsien?
+
+## The published test state becomes one ActiveTest object in static storage (2026-11-21)
+
+**Files**
+- `kernel/lib/ktest/include/ktest/active_test.hpp` — renamed from `run_state.hpp`: the `RunState` struct, the global `CURRENT_STATE` and seven `internal::` functions become `class ActiveTest` with a `Publish` scope, `bind`/`unbind`, `record_failure`, `skip` and read-only results, plus the image's one `inline constinit ActiveTest ACTIVE_TEST`; the seams left are `current_thread()` and `framework_error()`
+- `kernel/lib/ktest/include/ktest/run_stage.hpp` — `run_hook` publishes through `ActiveTest::Publish`
+- `kernel/lib/ktest/include/ktest/assertions.hpp` — `record_failure` forwards to the active test; `KTEST_SKIP` calls `ACTIVE_TEST.skip()`
+- `kernel/lib/ktest/include/ktest/fixture.hpp` — SetUp's "did it skip" reads `ACTIVE_TEST.skipped()`
+- `kernel/lib/ktest/include/ktest/session.hpp` — `run_test` and `execute_death` publish through the scope; the `RunState` member, `publish()`/`unpublish()` and the skip-reason copy loop are gone
+- `kernel/lib/ktest/src/runner.cpp` — `OWNER_THREAD` and six seam functions are gone; it defines `current_thread()` and `framework_error()`
+- `kernel/lib/ktest/test/host_shim.cpp`, `host_shim.hpp` — the duplicated `bind_context`/`record_skip` are gone; the shim defines the same two seams
+- `kernel/lib/ktest/include/ktest/instantiate.hpp`, `BUILD.gn`, `README.md` — the header's new name
+- `docs/repairs/261121/ktest.md` — new: the FAILED line's check count, found while moving the counter
+
+**Symptom**
+None, a design request (step 5a of the OOP refactor). The user chose on 2026-11-21 to keep the state inside the object in static storage rather than on the runner's stack.
+
+**Cause**
+The state a running test shares with its assertions was a public-field struct on the runner's stack, a global atomic pointer to it, a second global atomic for the owning thread, and seven free functions. Two invariants had no owner:
+
+- "A test is published exactly when its owner thread is set" was kept by hand, as two stores in a row, in two places: `Run::publish`/`unpublish` and `run_hook`.
+- "Only the owning thread touches the fields" depended on each caller checking the owner before dereferencing a pointer into another thread's stack. A worker thread that asserted after the runner had moved on would hold a pointer to a dead frame; only the order of the checks kept it from reading through it.
+
+The kernel's `bind_context` and `record_skip` and the host shim's copies differed only in how they learned the current thread, so the logic was written twice.
+
+**Change**
+One object owns all of it:
+
+```cpp
+// before
+struct RunState { hsien::Context *context; usize checks; bool skipped; char skip_reason[96]; };
+inline std::atomic<RunState *> CURRENT_STATE{nullptr};
+std::atomic<Thread *> OWNER_THREAD{nullptr};   // runner.cpp
+// after
+class ActiveTest final {
+    class Publish;                              // begin() on entry, end() on exit
+    std::atomic<void const *> m_owner{nullptr}; // null = nothing published
+    hsien::Context *m_context{};
+    usize m_checks{}; bool m_skipped{}; char m_skip_reason[96]{};
+};
+inline constinit ActiveTest ACTIVE_TEST;
+```
+
+Publishing and naming the owner are now one store, so the first invariant holds by construction. The state lives in static storage, so the only thing a stray worker thread ever reads is `m_owner`, an atomic in memory that always exists, and it is rejected there. The second invariant becomes "only `m_owner` is shared", which the class's layout states. One slot is enough because a run executes one test or stage at a time: `Run::enter` keeps runs exclusive, and no hook runs inside a test. The results stay readable after the `Publish` scope closes, which is what removed the runner's copy of the skip reason.
+
+Option B, keeping the state on the runner's stack with `ActiveTest` holding only the pointer, was the smaller change, but it keeps the dangling-frame hazard that the order of checks guards against.
+
+`begin()` resets the fields first and stores the owner last, so the owner never names a test whose fields are still the previous one's. Every access stays relaxed: the fields are read only on the owning thread, and a worker's read of `m_owner` only has to be untorn, not ordered.
+
+The kernel's behaviour on misuse is the shared behaviour now. On the host, a body bound with no test published is reported instead of ignored, and `KTEST_SKIP` checks the owning thread too.
+
+**Reference**
+None, this project's own design. GoogleTest's `UnitTest::GetInstance()->current_test_info()` is the same idea, a process-wide current test that assertions reach without a parameter.
+
+**Verification**
+Host `ktest-test` 71/71. `boot_check.py --out out/ktest-oop`: build ok, dbg PASS 46/5/0, rel PASS 44/8/0 (7/7 required), host-tests 185/0. On dbg with `kshell_run.py`: `ktest all` gives `ran=101 passed=84 failed=0 skipped=17`, `ktest sel=all shuffle repeat=2 shard=0/2` gives `failed=0`, `ktest sel=Ktest*` gives `ran=21 failed=0`, and `ktest sel=death` passes on a fresh boot. `Ktest.SkipIsReported` prints its reason, which the runner now reads after the publish has closed.
+
+**Deliberately not done**
+- The wrong-thread path was not driven: no test asserts from a worker thread.
+- The FAILED line's check count, which counts only failures, is filed as `docs/repairs/261121/ktest.md` item 1 rather than fixed here.
+
+**How it was found**
+None.
+
+**The user's prediction**
+None.
+
+**Three questions you should be able to answer**
+- Why does storing the owner last in `begin()` matter, and what could a reader on the owning thread see if it were stored first?
+- Why is one static `ActiveTest` enough, and what change to the runner would make it wrong?
+- Why can every access to `m_owner` be relaxed?
