@@ -62,3 +62,40 @@ None
 - Why can headers and library from two libc++ releases compile cleanly yet fail to link, and why only on an older macOS?
 - An executable that links libc++ statically and lists no `libc++.1.dylib` still ran code from it: by what mechanism, and why does `-no_exported_symbols` stop it?
 - Why does the config apply to executables but not to shared libraries?
+
+## The static libc++ fix boots and passes its host tests on a macos-15 runner (2026-11-23)
+
+**Files**
+- `docs/changes/261122/ci.md` — this entry, the result the entry above left open.
+- `docs/repairs/261123/ci.md` — new item: a new branch's first push is checked against `origin/main`.
+
+**Symptom**
+None. This entry records the runner result of the change above.
+
+**Cause**
+None
+
+**Change**
+None. A probe branch, `ci/macos15-libcxx`, carried only ca505d2d and 6a96ebf2, cherry-picked onto the published baseline (4a766e27), to a real `macos-15` runner.
+
+**Reference**
+None, this project's own tooling.
+
+**Verification**
+- Run 45034236775 on `macos-15`: the toolchain fetch with the new pin took 5 min 17 s (cold cache, the manifest changed); the build took 457.5 s, with `obit` and every other host tool linking without `__hash_memory`; dbg PASS (46 passed, 5 skipped), rel PASS (44 passed, 8 skipped, 7/7 required); host-tests PASS (185); artifacts PASS (33 files).
+- The run is red for a reason that has nothing to do with the fix: `check` judged 3124 files, because a new branch's first push has no "before" commit and `ci.py` then compares with `origin/main`, whose merge base with the baseline is 1387a1a3. Recorded as `docs/repairs/261123/ci.md` item 1.
+- `python3 scripts/ci.py check --base origin/baseline/20260824` on the probe commit: 9 files, format-cpp, format-gn, lint-docs and script-tests all PASS.
+
+**Deliberately not done**
+- The first-push base is not fixed here; which branch a new branch should be judged against is a policy choice of its own.
+
+**How it was found**
+`gh run view 45034236775 --log-failed`, then the `check: 3124 file(s) changed since 1387a1a39ef9` line.
+
+**The user's prediction**
+None
+
+**Three questions you should be able to answer**
+- Why did a push that changed nine files get checked as if it changed 3124?
+- Which part of the run proves the libc++ fix, and which part says nothing about it?
+- Why does a probe branch carry cherry-picks onto the published baseline rather than the local branch tip?
