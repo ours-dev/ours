@@ -54,12 +54,37 @@ class BaseTest(Repo):
         self.assertEqual(start, self.first)
         self.assertEqual(ci.changed_paths(start, cwd=self.repo), ["a.cpp", "b.gn"])
 
-    def test_a_first_push_compares_with_main(self):
+    def first_push(self, pushed=None):
+        env = {"GITHUB_REF_NAME": pushed} if pushed else {}
+        with mock.patch.object(ci, "FIRST_PUSH_CANDIDATES", ("refs/heads/main", "refs/heads/baseline/")), \
+                mock.patch.object(ci, "PUSHED_BRANCH", "refs/heads/{}"), \
+                mock.patch.dict(os.environ, env, clear=False):
+            if not pushed:
+                os.environ.pop("GITHUB_REF_NAME", None)
+            return ci.merge_base(ci.NO_COMMIT, cwd=self.repo), ci.merge_base("", cwd=self.repo)
+
+    def test_a_first_push_off_main_compares_with_main(self):
         git(self.repo, "checkout", "-q", "-b", "topic")
         self.commit({"c.cpp": "int c;\n"})
-        with mock.patch.object(ci, "FIRST_PUSH_BASE", "main"):
-            self.assertEqual(ci.merge_base(ci.NO_COMMIT, cwd=self.repo), self.first)
-            self.assertEqual(ci.merge_base("", cwd=self.repo), self.first)
+        self.assertEqual(self.first_push(), (self.first, self.first))
+
+    def test_a_first_push_off_a_diverged_baseline_compares_with_the_baseline(self):
+        git(self.repo, "checkout", "-q", "-b", "baseline/1")
+        for n in range(3):
+            self.commit({f"base{n}.md": "# b\n"})
+        fork = git(self.repo, "rev-parse", "HEAD")
+        git(self.repo, "checkout", "-q", "main")
+        self.commit({"main-only.md": "# m\n"})
+        git(self.repo, "checkout", "-q", "-b", "topic", "baseline/1")
+        self.commit({"c.cpp": "int c;\n"})
+        self.assertEqual(self.first_push(), (fork, fork))
+        self.assertEqual(ci.changed_paths(fork, cwd=self.repo), ["c.cpp"])
+
+    def test_the_pushed_branch_is_never_its_own_base(self):
+        git(self.repo, "checkout", "-q", "-b", "baseline/2")
+        self.commit({"c.cpp": "int c;\n"})
+        # Unexcluded, baseline/2 is HEAD and the push would be judged on nothing.
+        self.assertEqual(self.first_push(pushed="baseline/2"), (self.first, self.first))
 
     def test_an_unknown_base_is_an_error(self):
         with self.assertRaises(ci.CiError):

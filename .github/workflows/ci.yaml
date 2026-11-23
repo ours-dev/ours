@@ -43,7 +43,8 @@ jobs:
         with:
           # check measures from the merge base with the push's base, which
           # needs the history, and the first push of a branch compares with
-          # origin/main.
+          # the nearest of origin/main and origin/baseline/*, which needs
+          # every branch.
           fetch-depth: 0
           # Every submodule is a public repository. .gitmodules names the
           # ours-dev ones by SSH URL, which the action rewrites to https.

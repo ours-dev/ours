@@ -17,7 +17,9 @@ scripts' own unit tests. "Since REV" is from the merge base of REV and HEAD, so
 a branch is judged on its own commits, not on what its base gained since. The
 checkers compare against HEAD by themselves; here OURS_DIFF_BASE points them at
 that merge base instead (scripts/gitdiff.py). A REV of all zeros, which GitHub
-sends for the first push of a branch, means origin/main. Unlike the hook, a
+sends for the first push of a branch, means the line of history the branch
+was cut from: of origin/main and every origin/baseline/*, the one whose merge
+base with HEAD is fewest commits behind it. Unlike the hook, a
 checker that cannot run fails the check: on a CI runner that is a broken
 setup, not a missing tool on somebody's laptop.
 
@@ -67,7 +69,14 @@ PRODUCT = "bringup.x86"
 DEFAULT_TIMEOUT = 180
 # What GitHub sends as the "before" commit of a branch's first push.
 NO_COMMIT = "0" * 40
-FIRST_PUSH_BASE = "origin/main"
+# The lines of history a new branch can have been cut from, as ref prefixes
+# for git for-each-ref. A branch off the baseline has to be judged from the
+# baseline: it diverged from main long ago, and a diff from main would hold
+# thousands of files the branch never touched.
+FIRST_PUSH_CANDIDATES = ("refs/remotes/origin/main", "refs/remotes/origin/baseline/")
+# The remote-tracking ref of the branch being pushed, which is HEAD itself and
+# so never its base. GitHub names the branch in GITHUB_REF_NAME.
+PUSHED_BRANCH = "refs/remotes/origin/{}"
 
 SOURCE_SUFFIXES = (".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx", ".inc")
 GN_SUFFIXES = (".gn", ".gni")
@@ -85,9 +94,31 @@ def git(*args: str, cwd: Path = ROOT) -> str:
     return result.stdout
 
 
+def first_push_base(cwd: Path = ROOT) -> str:
+    """The merge base with whichever candidate line HEAD is fewest commits past."""
+    refs = git("for-each-ref", "--format=%(refname)", *FIRST_PUSH_CANDIDATES, cwd=cwd).split()
+    pushed = os.environ.get("GITHUB_REF_NAME")
+    if pushed:
+        refs = [ref for ref in refs if ref != PUSHED_BRANCH.format(pushed)]
+    if not refs:
+        raise CiError(f"first push: none of {', '.join(FIRST_PUSH_CANDIDATES)} exists")
+    nearest = None
+    for ref in refs:
+        try:
+            start = git("merge-base", ref, "HEAD", cwd=cwd).strip()
+        except CiError:
+            continue  # no history in common
+        behind = int(git("rev-list", "--count", f"{start}..HEAD", cwd=cwd))
+        if nearest is None or behind < nearest[0]:
+            nearest = (behind, start)
+    if nearest is None:
+        raise CiError(f"first push: HEAD shares no history with {', '.join(refs)}")
+    return nearest[1]
+
+
 def merge_base(base: str, cwd: Path = ROOT) -> str:
     if not base or base == NO_COMMIT:
-        base = FIRST_PUSH_BASE
+        return first_push_base(cwd=cwd)
     return git("merge-base", base, "HEAD", cwd=cwd).strip()
 
 
