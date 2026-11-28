@@ -7,13 +7,10 @@
 #include <ours/mm/types.hpp>
 #include <ours/mm/vm_page.hpp>
 #include <ours/sync/spin_lock.hpp>
-#include <ours/task/types.hpp>
 
 #include <array>
 #include <atomic>
 #include <utility>
-
-#include <ustl/rc.hpp>
 
 namespace ours::mm {
 /// The set of lists a VMM page can sit on while it is owned by a VMO.
@@ -25,10 +22,17 @@ namespace ours::mm {
 /// here therefore *moves* a page rather than inserting it, and the queue a
 /// page currently sits on is recorded in the descriptor so the move can find
 /// the list it has to leave.
-class PageQueues {
+class PageQueues final {
     using Self = PageQueues;
 
   public:
+    PageQueues() = default;
+    ~PageQueues() = default;
+
+    PageQueues(Self const &) = delete;
+    auto operator=(Self const &) -> Self & = delete;
+    PageQueues(Self &&) = delete;
+    auto operator=(Self &&) -> Self & = delete;
     /// How many generations the reclaimable ring holds. Aging advances the
     /// most-recently-used generation into the next slot, so this is also the
     /// number of distinct ages a page can be told apart by before the oldest
@@ -92,9 +96,9 @@ class PageQueues {
     auto mark_accessed(VmPage *page) -> void;
 
     /// Starts the thread that ages this node's reclaimable pages by one
-    /// generation every |period|. Once, at boot. OutOfMem when there is no
-    /// thread for it.
-    auto start_runners(Duration period) -> Status;
+    /// generation every |period|. Once, at boot. BadState if already started,
+    /// OutOfMem when there is no thread for it.
+    auto start_aging(Duration period) -> Status;
 
     /// Harvests and then ages the reclaimable pages by one generation now, as
     /// the thread does every period, and puts the thread's next rotation a
@@ -136,15 +140,6 @@ class PageQueues {
         return m_mrugen.load(std::memory_order_relaxed);
     }
 
-    PageQueues();
-
-    /// Both defined out-of-line in page_queues.cpp: m_mru_runner and
-    /// m_lru_runner are Arc<> of MruRunner/LruRunner, which are only
-    /// defined in that file. An implicit destructor would be emitted
-    /// wherever PageQueues is destroyed -- PmNode holds one by value --
-    /// and Arc's destructor needs the complete type to run ~T().
-    ~PageQueues();
-
   private:
     /// Narrow on purpose: the value is mirrored into a byte of the frame
     /// descriptor's VMM payload, whose budget is counted in pm_frame.hpp.
@@ -158,12 +153,13 @@ class PageQueues {
         NumTypes,
     };
 
-    class MruRunner;
-    class LruRunner;
-
     /// A reclaimable page and the reference to its owner that was taken with
     /// it; defined where VmCowPages is complete.
     struct Candidate;
+
+    /// The aging thread's loop: sleeps until the next rotation deadline,
+    /// harvests accessed bits, and advances the ring by one generation.
+    auto run_aging() -> void;
 
     /// The oldest reclaimable page whose owner can be held, into |out|, or
     /// false when there is none. A page whose owner is dying is passed over:
@@ -174,16 +170,19 @@ class PageQueues {
     auto oldest_zero_fork(Candidate *out) -> bool;
 
     /// The first page of |list| whose owner can be held, into |out|.
+    TA_REQUIRES(m_lock)
     auto adopt_first_locked(VmPage::List &list, Candidate *out) -> bool;
 
+    TA_REQUIRES(m_lock)
     auto set_queue_backlink_locked(VmPage *, VmCowPages *, PgOff, QueueType) -> void;
 
     /// Detaches |page| from its queue and marks it unqueued. Leaves the
     /// backlink alone: the setters call this to vacate the hook before
     /// re-inserting, and they are about to overwrite the backlink anyway.
+    TA_REQUIRES(m_lock)
     auto dequeue_locked(VmPage *page) -> void;
 
-    enum class AgeReason {
+    enum class AgeReason : u8 {
         Timeout,
         Manual,
     };
@@ -211,14 +210,9 @@ class PageQueues {
     /// Empties the oldest generation into the next one and retires its slot.
     ///
     /// Called only when the ring is full, because it is the one operation here
-    /// that is not O(1): every page it hands over has to be re-tagged. It is
-    /// also where reclaim would go if this kernel had anywhere to reclaim to
-    /// -- see the comment on the definition.
+    /// that is not O(1): every page it hands over has to be re-tagged.
+    TA_REQUIRES(m_lock)
     auto advance_lru_locked() -> void;
-
-    auto get_lock() const -> sync::SpinLock & {
-        return m_lock;
-    }
 
     /// When the thread rotates next: a period after the last rotation, the
     /// thread's or rotate()'s.
@@ -231,23 +225,15 @@ class PageQueues {
     /// The ring slot holding generation |gen|.
     ///
     /// The generation counters are free-running u32s while the ring has only
-    /// NUM_RECLAIMABLE slots, so the mapping has to be modular. Without the
-    /// wrap the index walks straight past ReclaimableEnd on the eighth
-    /// rotation and starts writing off the end of m_queues -- which is what
-    /// the previous `ReclaimableStart + m_mrugen` did.
+    /// NUM_RECLAIMABLE slots, so the mapping has to be modular.
     static constexpr auto reclaimable_queue(u32 gen) -> QueueType {
         return QueueType(std::to_underlying(QueueType::ReclaimableStart) + gen % NUM_RECLAIMABLE);
     }
 
     /// The generation new and freshly-accessed pages are filed into.
-    auto mru_queue() const -> QueueType {
+    TA_REQUIRES(m_lock)
+    auto mru_queue_locked() const -> QueueType {
         return reclaimable_queue(m_mrugen.load(std::memory_order_relaxed));
-    }
-
-    /// The oldest generation still held, i.e. the one reclaim would look at
-    /// first.
-    auto lru_queue() const -> QueueType {
-        return reclaimable_queue(m_lrugen.load(std::memory_order_relaxed));
     }
 
     /// Spelled out rather than routed through queue_index(): an inline member
@@ -257,19 +243,23 @@ class PageQueues {
     static constexpr auto NUM_QUEUES = std::to_underlying(QueueType::NumTypes);
 
     mutable sync::SpinLock m_lock;
-    std::array<VmPage::List, NUM_QUEUES> m_queues;
-    std::array<std::atomic<usize>, NUM_QUEUES> m_sizes;
-    std::atomic<u32> m_lrugen;
-    std::atomic<u32> m_mrugen;
+    std::array<VmPage::List, NUM_QUEUES> m_queues TA_GUARDED(m_lock);
+    std::array<std::atomic<usize>, NUM_QUEUES> m_sizes{};
 
-    /// When the ring last rotated, under m_lock.
-    TimePoint<> m_last_age_time;
+    /// Both generation counters start equal: `mru - lru + 1` is the number of
+    /// occupied slots. Only m_mrugen is read lock-free (by rotations());
+    /// m_lrugen is touched solely under m_lock.
+    u32 m_lrugen TA_GUARDED(m_lock) = 0;
+    std::atomic<u32> m_mrugen{0};
 
-    ustl::Arc<MruRunner> m_mru_runner;
-    ustl::Arc<LruRunner> m_lru_runner;
+    /// Value-initialized to the clock's epoch: this runs from PmNode's
+    /// constructor before the platform clock is up; start_aging() resets it.
+    TimePoint<> m_last_age_time TA_GUARDED(m_lock){};
 
     /// How often the thread rotates the ring, set when it starts.
-    Duration m_aging_period;
+    Duration m_aging_period TA_GUARDED(m_lock){Duration::zero()};
+
+    std::atomic<bool> m_started{false};
 };
 
 } // namespace ours::mm

@@ -16,156 +16,64 @@
 #include <utility>
 
 #include <gktl/init_hook.hpp>
-#include <heap/new.hpp>
 #include <logz4/log.hpp>
 #include <ustl/rc.hpp>
 
 namespace ours::mm {
-/// Held through Arc<> by PageQueues, so it has to be reference counted.
-///
-/// Empty on purpose. The work splits across two threads: an MRU thread that
-/// ages on a clock, and an LRU thread that retires the oldest generation when a
-/// reclaimer asks to see pages older than it currently can. Only the first half
-/// exists here, and the skeleton put run() on LruRunner, so that is where the
-/// aging loop is for now. When a reclaimer arrives it takes the second half and
-/// the loop below moves here, where it belongs by that split.
-class PageQueues::MruRunner: public ustl::RefCounted<MruRunner, ustl::sync::ThreadSafePolicy> {
-    using Self = PageQueues::MruRunner;
 
-  public:
-  private:
-    [[maybe_unused]]
-    task::Thread *m_thread;
-};
-
-/// Held through Arc<> by PageQueues, so it has to be reference counted.
-class PageQueues::LruRunner: public ustl::RefCounted<LruRunner, ustl::sync::ThreadSafePolicy> {
-    using Self = PageQueues::LruRunner;
-
-  public:
-    /// The three states a shutdown handshake needs, and no fewer.
-    ///
-    /// The pair this replaces was RequestShutdown and Shutdown, with nothing
-    /// that meant "running" -- so whichever way the loop condition was written,
-    /// one of the two states could never be the state the loop was actually in.
-    /// Telling "someone has asked us to stop" from "the loop has left and is
-    /// touching nothing" is the entire point of the handshake: only the second
-    /// is safe to tear the queues down after.
-    enum class State {
-        Running,
-        ShutdownRequested,
-        Shutdown,
-    };
-
-    explicit LruRunner(PageQueues *owner) : m_owner(owner), m_state(State::Running), m_thread() {}
-
-    /// Starts the thread that runs run(). The runner outlives it: PageQueues
-    /// holds the runner for the life of the node, and nothing stops either.
-    auto start() -> Status;
-
-    auto run() -> void;
-
-    auto request_shutdown() -> void;
-
-    auto state() const -> State {
-        return m_state.load(std::memory_order_acquire);
-    }
-
-  private:
-    PageQueues *m_owner;
-    std::atomic<State> m_state;
-    task::Thread *m_thread;
-};
-
-auto PageQueues::LruRunner::start() -> Status {
-    // Thread::spawn() takes a plain function: this one finds the runner it
-    // was handed and runs it.
-    m_thread = task::Thread::spawn(
-        "page-aging",
-        [](void *const self) -> i32 {
-            static_cast<Self *>(self)->run();
-            return 0;
-        },
-        this, task::DEFAULT_PRIORITY);
-    if (m_thread == nullptr) {
-        return Status::OutOfMem;
-    }
-    auto _ = m_thread->detach();
-    auto _ = m_thread->resume();
-    return Status::Ok;
-}
-
-auto PageQueues::LruRunner::run() -> void {
-    // A worker loop runs *until* it is shut down. What stood here --
-    // `while (State::Shutdown == m_state.load(Relaxed)) {}` -- spun while the
-    // runner was already shut down and left the instant it was not, which is
-    // the condition inverted; and being an empty body it was not a loop that
-    // did anything either way, just a CPU held at 100%.
-    while (State::Running == m_state.load(std::memory_order_acquire)) {
+auto PageQueues::run_aging() -> void {
+    while (true) {
         // Sleep to an instant rather than for an interval. The next rotation
         // is due one period after the last one actually happened, so this
         // cadence does not drift by however long a rotation took, and a
         // manual rotation pushes the next automatic one out instead of the
         // two landing on top of each other.
-        auto const next = m_owner->next_rotation_due();
-        // Whether it slept the whole way or was woken is read from m_state
-        // below, not from the answer.
+        auto const next = next_rotation_due();
         auto _ =
             task::Thread::Current::sleep_until(time::Deadline::at(next), task::Interruptible::Yes);
 
-        // Re-read rather than falling through to the loop condition: an
-        // interruptible sleep is how a shutdown request cuts the wait short,
-        // and one more rotation on the way out would be work against queues
-        // the caller is already tearing down.
-        if (State::Running != m_state.load(std::memory_order_acquire)) {
-            break;
-        }
-
         // A manual rotation may have moved the deadline while this slept.
-        if (time::SteadyClock::now() < m_owner->next_rotation_due()) {
+        if (time::SteadyClock::now() < next_rotation_due()) {
             continue;
         }
         // Harvested first, so that a page used through a mapping in the
         // period that ends is in the newest generation when it becomes one
         // older, as one the kernel used is.
-        auto _ = m_owner->harvest_accessed();
-        m_owner->rotate_reclaimable_queues(AgeReason::Timeout);
+        auto _ = harvest_accessed();
+        rotate_reclaimable_queues(AgeReason::Timeout);
+    }
+}
+
+auto PageQueues::start_aging(Duration const period) -> Status {
+    if (m_started.exchange(true, std::memory_order_acq_rel)) {
+        return Status::BadState;
     }
 
-    // Release, paired with the Acquire in state(): everything this loop did to
-    // the queues happens-before an observer sees Shutdown, which is what makes
-    // that state mean "nothing is still touching them".
-    m_state.store(State::Shutdown, std::memory_order_release);
-}
-
-auto PageQueues::LruRunner::request_shutdown() -> void {
-    // Only Running may be asked out of. Storing unconditionally would let a
-    // second request overwrite the Shutdown the loop has already published,
-    // un-telling a waiter something it has already been told.
-    auto expected = State::Running;
-    m_state.compare_exchange_strong(expected, State::ShutdownRequested, std::memory_order_acq_rel,
-                                    std::memory_order_acquire);
-}
-
-auto PageQueues::start_runners(Duration const period) -> Status {
-    DEBUG_ASSERT(!m_lru_runner, "the page queues' thread started twice");
     {
-        Guard<sync::SpinLock, IrqSave> guard{get_lock()};
+        Guard<sync::SpinLock, IrqSave> guard{m_lock};
         m_aging_period = period;
         // The first rotation one period from now, not at once: a page filed
         // during boot is as young as the clock says.
         m_last_age_time = time::SteadyClock::now();
     }
 
-    auto runner = ustl::Arc<LruRunner>::adopt(new (ALLOC_KERNEL) LruRunner(this));
-    if (!runner) {
+    auto *const thread = task::Thread::spawn(
+        "page-aging",
+        [](void *const self) -> i32 {
+            static_cast<Self *>(self)->run_aging();
+            return 0;
+        },
+        this, task::DEFAULT_PRIORITY);
+    if (thread == nullptr) {
+        m_started.store(false, std::memory_order_release);
         return Status::OutOfMem;
     }
-    if (auto const status = runner->start(); Status::Ok != status) {
-        return status;
+    auto _ = thread->detach();
+    auto const status = thread->resume();
+    if (status != Status::Ok) {
+        m_started.store(false, std::memory_order_release);
     }
-    m_lru_runner = ustl::move(runner);
-    return Status::Ok;
+    return status;
 }
 
 auto PageQueues::rotate() -> void {
@@ -181,8 +89,11 @@ struct PageQueues::Candidate {
 
 auto PageQueues::adopt_first_locked(VmPage::List &list, Candidate *const out) -> bool {
     for (auto &page: list) {
-        auto adopted =
-            ustl::Arc<VmCowPages>::try_adopt(static_cast<VmCowPages *>(page.get_object()));
+        auto *const owner = static_cast<VmCowPages *>(page.get_object());
+        if (owner == nullptr) {
+            continue;
+        }
+        auto adopted = ustl::Arc<VmCowPages>::try_adopt(owner);
         if (!adopted) {
             continue;
         }
@@ -195,13 +106,12 @@ auto PageQueues::adopt_first_locked(VmPage::List &list, Candidate *const out) ->
 }
 
 auto PageQueues::oldest_reclaimable(Candidate *const out) -> bool {
-    Guard<sync::SpinLock, IrqSave> guard{get_lock()};
+    Guard<sync::SpinLock, IrqSave> guard{m_lock};
 
     // Generations [lru, mru] are live, the oldest first, and in each the page
     // filed first is first.
-    auto const lru = m_lrugen.load(std::memory_order_relaxed);
     auto const mru = m_mrugen.load(std::memory_order_relaxed);
-    for (auto gen = lru; gen != mru + 1; ++gen) {
+    for (auto gen = m_lrugen; gen != mru + 1; ++gen) {
         if (adopt_first_locked(m_queues[queue_index(reclaimable_queue(gen))], out)) {
             return true;
         }
@@ -210,7 +120,7 @@ auto PageQueues::oldest_reclaimable(Candidate *const out) -> bool {
 }
 
 auto PageQueues::oldest_zero_fork(Candidate *const out) -> bool {
-    Guard<sync::SpinLock, IrqSave> guard{get_lock()};
+    Guard<sync::SpinLock, IrqSave> guard{m_lock};
 
     return adopt_first_locked(m_queues[queue_index(QueueType::AnonymousZeroFork)], out);
 }
@@ -288,7 +198,7 @@ auto PageQueues::take_accessed(PhysAddr const pa, usize const size) -> bool {
 }
 
 auto PageQueues::age_of(VmPage const &page) const -> usize {
-    Guard<sync::SpinLock, IrqSave> guard{get_lock()};
+    Guard<sync::SpinLock, IrqSave> guard{m_lock};
     auto const type = QueueType(page.page_queue());
     DEBUG_ASSERT(type >= QueueType::ReclaimableStart && type <= QueueType::ReclaimableEnd,
                  "the age of a page that is not reclaimable");
@@ -298,7 +208,7 @@ auto PageQueues::age_of(VmPage const &page) const -> usize {
 }
 
 auto PageQueues::next_rotation_due() const -> TimePoint<> {
-    Guard<sync::SpinLock, IrqSave> guard{get_lock()};
+    Guard<sync::SpinLock, IrqSave> guard{m_lock};
     return m_last_age_time + m_aging_period;
 }
 
@@ -312,55 +222,32 @@ auto to_string(PageQueues::AgeReason const reason) -> char const * {
     return "?";
 }
 
-/// The two generation counters have to start equal: `mru - lru + 1` is the
-/// number of occupied slots, and every decision about the ring is made from
-/// it, so they are spelled out here rather than left to the default.
-///
-/// This used to be load-bearing in a stronger sense: ustl::sync::Atomic's
-/// default constructor was `= default`, which left its storage indeterminate,
-/// and a PageQueues outside .bss would have started out claiming an arbitrary
-/// number of live generations. std::atomic value-initialises since C++20, so
-/// the explicit zeros now say what the code means rather than repairing the
-/// type.
-PageQueues::PageQueues()
-    : m_lrugen(0)
-    , m_mrugen(0)
-    ,
-    // Value-initialised, i.e. the clock's epoch, not "now": this runs from
-    // PmNode's constructor, which is far too early to read a clock that the
-    // platform has not brought up. start_runners() sets it when the clock is
-    // there.
-    m_last_age_time()
-    , m_aging_period(Duration::zero()) {}
-
-PageQueues::~PageQueues() = default;
-
 auto PageQueues::set_pinned(VmPage *page, VmCowPages *object, PgOff pgoff) -> void {
-    Guard<sync::SpinLock, IrqSave> guard{get_lock()};
+    Guard<sync::SpinLock, IrqSave> guard{m_lock};
 
     return set_queue_backlink_locked(page, object, pgoff, QueueType::Pinned);
 }
 
 auto PageQueues::set_anonymous(VmPage *page, VmCowPages *object, PgOff pgoff) -> void {
-    Guard<sync::SpinLock, IrqSave> guard{get_lock()};
+    Guard<sync::SpinLock, IrqSave> guard{m_lock};
 
     return set_queue_backlink_locked(page, object, pgoff, QueueType::Anonymous);
 }
 
 auto PageQueues::set_anonymous_zero_fork(VmPage *page, VmCowPages *object, PgOff pgoff) -> void {
-    Guard<sync::SpinLock, IrqSave> guard{get_lock()};
+    Guard<sync::SpinLock, IrqSave> guard{m_lock};
 
     return set_queue_backlink_locked(page, object, pgoff, QueueType::AnonymousZeroFork);
 }
 
 auto PageQueues::set_reclaimable(VmPage *page, VmCowPages *object, PgOff pgoff) -> void {
-    Guard<sync::SpinLock, IrqSave> guard{get_lock()};
+    Guard<sync::SpinLock, IrqSave> guard{m_lock};
 
-    return set_queue_backlink_locked(page, object, pgoff, mru_queue());
+    return set_queue_backlink_locked(page, object, pgoff, mru_queue_locked());
 }
 
 auto PageQueues::set_owner(VmPage *page, VmCowPages *object, PgOff pgoff) -> void {
-    Guard<sync::SpinLock, IrqSave> guard{get_lock()};
+    Guard<sync::SpinLock, IrqSave> guard{m_lock};
 
     if (QueueType::None == QueueType(page->page_queue())) {
         return;
@@ -372,7 +259,7 @@ auto PageQueues::set_owner(VmPage *page, VmCowPages *object, PgOff pgoff) -> voi
 }
 
 auto PageQueues::kind_of(VmPage const &page) const -> PageKind {
-    Guard<sync::SpinLock, IrqSave> guard{get_lock()};
+    Guard<sync::SpinLock, IrqSave> guard{m_lock};
     auto const type = QueueType(page.page_queue());
     switch (type) {
         case QueueType::None:
@@ -416,7 +303,7 @@ auto PageQueues::count(PageKind const kind) const -> usize {
 }
 
 auto PageQueues::remove(VmPage *page) -> void {
-    Guard<sync::SpinLock, IrqSave> guard{get_lock()};
+    Guard<sync::SpinLock, IrqSave> guard{m_lock};
 
     if (QueueType::None == QueueType(page->page_queue())) {
         return;
@@ -476,7 +363,7 @@ auto PageQueues::dequeue_locked(VmPage *page) -> void {
 }
 
 auto PageQueues::mark_accessed(VmPage *page) -> void {
-    Guard<sync::SpinLock, IrqSave> guard{get_lock()};
+    Guard<sync::SpinLock, IrqSave> guard{m_lock};
 
     auto const current = QueueType(page->page_queue());
     if (current < QueueType::ReclaimableStart) {
@@ -486,7 +373,7 @@ auto PageQueues::mark_accessed(VmPage *page) -> void {
         return;
     }
 
-    auto const mru = mru_queue();
+    auto const mru = mru_queue_locked();
     if (current == mru) {
         return;
     }
@@ -504,9 +391,8 @@ auto PageQueues::mark_accessed(VmPage *page) -> void {
 }
 
 auto PageQueues::advance_lru_locked() -> void {
-    auto const gen = m_lrugen.load(std::memory_order_relaxed);
-    auto const older = reclaimable_queue(gen);
-    auto const newer = reclaimable_queue(gen + 1);
+    auto const older = reclaimable_queue(m_lrugen);
+    auto const newer = reclaimable_queue(m_lrugen + 1);
     auto const from = queue_index(older);
     auto const to = queue_index(newer);
 
@@ -527,36 +413,32 @@ auto PageQueues::advance_lru_locked() -> void {
 
     m_sizes[to].fetch_add(moved, std::memory_order_relaxed);
     m_sizes[from].fetch_sub(moved, std::memory_order_relaxed);
-    m_lrugen.store(gen + 1, std::memory_order_relaxed);
+    m_lrugen += 1;
 }
 
 auto PageQueues::rotate_reclaimable_queues(AgeReason reason) -> void {
-    Guard<sync::SpinLock, IrqSave> guard{get_lock()};
+    Guard<sync::SpinLock, IrqSave> guard{m_lock};
 
     auto const mru = m_mrugen.load(std::memory_order_relaxed);
-    auto const lru = m_lrugen.load(std::memory_order_relaxed);
 
     // Generations [lru, mru] are live, so this is how many slots they occupy.
     // The subtraction is deliberately done on the free-running counters and
     // not on the wrapped slot indices: u32 arithmetic keeps the difference
     // right across the counters' own wrap, while two slot indices could not
     // tell "full" from "empty" apart at all.
-    if (usize(mru - lru) + 1 == NUM_RECLAIMABLE) {
+    if (usize(mru - m_lrugen) + 1 == NUM_RECLAIMABLE) {
         // The ring is full, so the new generation has nowhere to go until the
         // oldest one is retired. Once there is somewhere to put pages, this
         // is where reclaim happens: retiring a generation evicts what it can
-        // and only folds the rest forward. There is no swap, no pager and no
-        // compression here, so everything folds forward: the oldest pages get
-        // one generation younger than they deserve, which costs accuracy at
-        // the far end of the ring and nothing else.
+        // and only folds the rest forward.
         advance_lru_locked();
     }
 
     m_mrugen.store(mru + 1, std::memory_order_relaxed);
 
     m_last_age_time = time::SteadyClock::now();
-    log::trace("mm: page queues aged ({}), generations {}..{}", to_string(reason),
-               m_lrugen.load(std::memory_order_relaxed), mru + 1);
+    log::trace("mm: page queues aged ({}), generations {}..{}", to_string(reason), m_lrugen,
+               mru + 1);
 }
 
 namespace {
@@ -566,8 +448,7 @@ namespace {
         auto const seconds = boot::options().page_aging_seconds();
         auto const period = duration_cast<Duration>(Seconds(seconds));
         for_each_node(NodeState::Online, [seconds, period](PmNode &node) {
-            if (auto const status = node.page_queues().start_runners(period);
-                Status::Ok != status) {
+            if (auto const status = node.page_queues().start_aging(period); Status::Ok != status) {
                 log::error("mm: no page aging thread for node {}: {}", node.nid(),
                            to_string(status));
                 return;

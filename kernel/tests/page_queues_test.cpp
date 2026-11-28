@@ -220,9 +220,9 @@ namespace {
         using mm::test::AllocationFailure;
         using mm::test::AllocationSite;
         mm::PageQueues queues;
-        for (auto const site: {AllocationSite::Object, AllocationSite::Heap}) {
+        for (auto const site: {AllocationSite::Object, AllocationSite::Frame}) {
             AllocationFailure failure(site);
-            auto const status = queues.start_runners(Seconds(1));
+            auto const status = queues.start_aging(Seconds(1));
             ASSERT(status != Status::Ok, "a test queue must not leave a live aging thread");
             EXPECT_TRUE(status == Status::OutOfMem && failure.triggered(),
                         "starting an aging thread can be retried after allocation failure");

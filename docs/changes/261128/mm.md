@@ -623,3 +623,81 @@ User instructed refactoring from first principles rather than patching symptoms 
 1. Why did `VmArea::reserve()` previously need a dummy 0-byte `VmObjectPaged`, and what makes `m_vmo == nullptr` safe in `VmMapping::protect_locked()` and `unmap_locked()`?
 2. Why does `ProtectionRanges::PendingUpdate` make two-phase updates safer than exposing `prepare_update()` / `apply_update()` / `coalesce()` via `friend class VmMapping`?
 3. Why did rounding `base` down and `size` up independently drop the trailing page for `[0x1800, 0x2800)`?
+
+## PageQueues: drop MruRunner and LruRunner scaffolding and tighten lock invariants (2026-11-29)
+
+**Files**
+- `kernel/mm/include/ours/mm/page_queues.hpp` — delete `MruRunner`/`LruRunner`, mark `PageQueues final` and non-copyable/non-movable, rename `start_runners()` to `start_aging()`, make `m_lrugen` plain `u32 TA_GUARDED(m_lock)`, add `TA_GUARDED`/`TA_REQUIRES` across queue fields and locked helpers, drop unused `lru_queue()`, `get_lock()`, and out-of-line ctor/dtor
+- `kernel/mm/page_queues.cpp` — delete `MruRunner`/`LruRunner` classes and heap allocation, run `run_aging()` directly on `PageQueues` with `std::atomic<bool> m_started` rollback on spawn/resume failure, guard null `page.get_object()` in `adopt_first_locked()`
+- `kernel/tests/page_queues_test.cpp` — update `check_aging_start_failure()` to call `start_aging()` and inject `{AllocationSite::Object, AllocationSite::Frame}`
+
+**Symptom**
+Every `PmNode` embedded two `ustl::Arc<>` pointers (`m_mru_runner` and `m_lru_runner`) for private nested classes `PageQueues::MruRunner` and `PageQueues::LruRunner`, forcing an out-of-line `~PageQueues()` and `<ustl/rc.hpp>` in the header. `MruRunner` was an empty dead class never instantiated anywhere; `LruRunner` was misnamed (running the MRU aging loop), allocated on the kernel heap during boot solely to wrap a `PageQueues *` and `Thread *`, and carried an unused three-state shutdown handshake (`request_shutdown()` / `state()`). Meanwhile, `m_queues`, `m_last_age_time`, `m_aging_period`, and all `*_locked()` helpers lacked Clang thread-safety annotations, `m_lrugen` was atomic despite being accessed exclusively under `m_lock`, `lru_queue()` was dead, and `adopt_first_locked()` passed `page.get_object()` straight to `Arc::try_adopt()` without checking for null.
+
+**Cause**
+The aging thread was wrapped in reference-counted runner scaffolding copied from an earlier multi-runner skeleton, even though `PageQueues` lives inside `PmNode` for the lifetime of the kernel (identical to `MemoryWatchdog` and `MemoryReclaimer`) and only needs one aging thread.
+
+**Change**
+- Deleted `PageQueues::MruRunner`, `PageQueues::LruRunner`, `m_mru_runner`, `m_lru_runner`, `lru_queue()`, private `get_lock()`, and the out-of-line `PageQueues()` / `~PageQueues()` definitions; dropped `<ustl/rc.hpp>` and `<ours/task/types.hpp>` from `kernel/mm/include/ours/mm/page_queues.hpp` and `<heap/new.hpp>` from `kernel/mm/page_queues.cpp`.
+- Marked `PageQueues final` and explicitly non-copyable / non-movable.
+- Moved the aging loop directly onto `PageQueues::run_aging()` and replaced `start_runners()` with `start_aging()`, guarded by `std::atomic<bool> m_started{false}` (returning `Status::BadState` on double start and rolling back to `false` if `Thread::spawn()` or `resume()` fails so retry remains safe).
+- Converted `m_lrugen` to plain `u32 TA_GUARDED(m_lock)`, annotated `m_queues`, `m_last_age_time`, `m_aging_period` with `TA_GUARDED(m_lock)` and all `*_locked()` helpers (including `mru_queue_locked()`) with `TA_REQUIRES(m_lock)`.
+- Guarded `page.get_object() == nullptr` in `adopt_first_locked()` before calling `Arc<VmCowPages>::try_adopt()`.
+- Updated `kernel/tests/page_queues_test.cpp::check_aging_start_failure()` to call `start_aging()` and inject `{AllocationSite::Object, AllocationSite::Frame}` (the actual allocation sites in `Thread::spawn()` now that the unnecessary heap allocation is gone).
+
+```cpp
+// kernel/mm/page_queues.cpp
+auto PageQueues::start_aging(Duration const period) -> Status {
+    if (m_started.exchange(true, std::memory_order_acq_rel)) {
+        return Status::BadState;
+    }
+    {
+        Guard<sync::SpinLock, IrqSave> guard{m_lock};
+        m_aging_period = period;
+        m_last_age_time = time::SteadyClock::now();
+    }
+    auto *const thread = task::Thread::spawn(
+        "page-aging",
+        [](void *const self) -> i32 {
+            static_cast<Self *>(self)->run_aging();
+            return 0;
+        },
+        this, task::DEFAULT_PRIORITY);
+    if (thread == nullptr) {
+        m_started.store(false, std::memory_order_release);
+        return Status::OutOfMem;
+    }
+    auto _ = thread->detach();
+    auto const status = thread->resume();
+    if (status != Status::Ok) {
+        m_started.store(false, std::memory_order_release);
+    }
+    return status;
+}
+```
+
+**Reference**
+`MemoryWatchdog::start()` and `MemoryReclaimer::start()` (`kernel/mm/memory_watchdog.cpp`, `kernel/mm/memory_reclaimer.cpp`), and Zircon `PageQueues` (`zircon/kernel/vm/page_queues.cc`): owning the aging thread directly on the immortal queue object rather than heap-allocating refcounted runner wrappers.
+
+**Verification**
+- `prebuilt/clang/llvm-23/bin/clang-format --dry-run -Werror` on `page_queues.hpp`, `page_queues.cpp`, and `page_queues_test.cpp`, plus `clang-tidy -p out/mm-oop-review --header-filter='kernel/mm/' kernel/mm/page_queues.cpp`: 0 diagnostics.
+- `python3 .agents/skills/verify/scripts/boot_check.py --out out/mm-oop-review`:
+  - `build ok (out/mm-oop-review, 25.1s)`
+  - `dbg PASS (6.0s, 46 passed, 5 skipped, 0 failed, 0 error lines)`
+  - `rel PASS (5.0s, 44 passed, 8 skipped, 0 failed, 7/7 required, 0 error lines)`
+  - `host-tests PASS (185 passed, 0 failed, 4.7s)`
+- `python3 scripts/kshell_run.py --out out/mm-oop-review "ktest sel=PageQueues.*" "ktest sel=PageReclaim.*"`: both passed (1/1 each, 0 failed, 0 skipped).
+
+**Deliberately not done**
+Did not optimize `PageQueues::take_accessed()` acquiring `m_lock` 512 times per 2 MiB leaf (recorded separately as a performance item rather than changed silently during structural refactoring).
+
+**How it was found**
+`kernel/mm` OOP and first-principles review (`.agents/tasks/mm-oop-review/REVIEW.md`, M2).
+
+**The user's prediction**
+None.
+
+**Three questions you should be able to answer**
+1. Why is `m_mrugen` still `std::atomic<u32>` while `m_lrugen` can be a plain `u32 TA_GUARDED(m_lock)`?
+2. Why does `start_aging()` roll `m_started` back to `false` when `Thread::spawn()` returns null?
+3. Why did removing `MruRunner` and `LruRunner` allow removing the out-of-line `~PageQueues()` and `AllocationSite::Heap` from `check_aging_start_failure()`?
