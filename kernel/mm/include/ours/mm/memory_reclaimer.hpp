@@ -27,10 +27,10 @@ class PmNode;
 ///
 /// The watchdog requests global background work at Warning and Critical and
 /// reclaims synchronously at OutOfMemory. A zone an allocation finds short is
-/// recorded on its node by the PMM, which wakes the thread through the event
-/// the reclaimer registers (set_reclaim_signal()); the thread then walks that
-/// node alone. One reclaim walk runs at a time.
-class MemoryReclaimer {
+/// recorded on its node by the PMM, which wakes the thread directly via
+/// wake(); the thread then walks that node alone. One reclaim walk runs at a
+/// time.
+class MemoryReclaimer final {
     using Self = MemoryReclaimer;
 
   public:
@@ -40,8 +40,16 @@ class MemoryReclaimer {
     MemoryReclaimer(Self const &) = delete;
     auto operator=(Self const &) -> Self & = delete;
 
-    /// Starts its thread. OutOfMem when there is none for it.
+    /// Starts its thread. BadState if already started, OutOfMem when there is
+    /// none for it.
     auto start() -> Status;
+
+    /// Wakes the reclaimer thread (e.g. after a node records its first zone
+    /// shortage). Safe to call before start(): the AutoUnsignal event latches
+    /// the wakeup until the thread begins running.
+    auto wake() -> void {
+        m_signal.signal();
+    }
 
     /// Asks the thread to give back |frames| frames, and returns. Two asks
     /// the thread has not taken keep the larger. Each is a distance from the
@@ -79,7 +87,7 @@ class MemoryReclaimer {
     /// What had already started runs to its end: a walk under way, and the
     /// walk of a record the thread took before the Pause began (a record is
     /// never taken and then dropped).
-    class Pause {
+    class Pause final {
       public:
         explicit Pause(MemoryReclaimer &reclaimer);
         ~Pause();
@@ -113,6 +121,8 @@ class MemoryReclaimer {
 
     /// What wakes the thread. Auto-unsignal, so each wakes it once.
     sync::Event m_signal{sync::Event::Options::AutoUnsignal};
+
+    std::atomic<bool> m_started{false};
 
     /// What has been asked and not yet taken by the thread.
     std::atomic<usize> m_wanted{0};

@@ -5,6 +5,7 @@
 #include <ours/mm/cpu_node_map.hpp>
 #include <ours/mm/early_mem.hpp>
 #include <ours/mm/memmap.hpp>
+#include <ours/mm/memory_reclaimer.hpp>
 #include <ours/mm/physmap.hpp>
 #include <ours/mm/pm_node.hpp>
 #include <ours/mm/pm_zone.hpp>
@@ -120,67 +121,74 @@ namespace {
 
     FrameWaiters WAITERS;
 
-    /// The reclaimer's wake (set_reclaim_signal()); null until it starts.
-    std::atomic<sync::Event *> RECLAIM_SIGNAL{nullptr};
-
     /// The gate in front of the allocations that can wait (alloc_frames()
-    /// with Gaf::CanWait), and the signal for whoever watches free memory
-    /// (set_free_memory_signal()). The mm:: functions own admission, and
-    /// observe_pressure() below samples the watcher's bounds once at the end
-    /// of each of their allocations or returns. PmNode and PmZone never reach
-    /// it.
+    /// with Gaf::CanWait), and the immortal event that wakes whoever watches
+    /// free memory (set_free_memory_gate()). The mm:: functions own admission,
+    /// and observe_pressure() below samples the watcher's bounds once at the
+    /// end of each of their allocations or returns. PmNode and PmZone never
+    /// reach it.
     ///
-    /// Every allocation and free asks it something, so what they read takes
-    /// no lock: atomics, each loaded on its own. The watcher's lock is taken
-    /// by the watcher and by the rare allocation that shuts the gate. The
-    /// waiters are not the gate's (FrameWaiters): it only wakes one when it is
-    /// armed again.
-    class FreeMemoryGate {
+    /// Owning m_signal inside GATE (rather than borrowing a caller's raw
+    /// sync::Event *) makes disarming structurally UAF-free: a CPU that takes
+    /// the armed bit right before disarm still signals immortal storage.
+    class FreeMemoryGate final {
       public:
         /// Whether a CanWait allocation may go ahead: Ok, ShouldWait while the
         /// gate is shut, or OutOfMem while delayed allocations are refused.
         auto admit() -> Status;
 
-        /// After every allocation and free: signals the watcher's event, once,
-        /// when free memory has left its bounds. One load when nothing is armed.
+        /// After every allocation and free: signals m_signal once when free
+        /// memory has left the armed bounds. One load when disarmed.
         auto check_signal() -> void;
 
         /// Whether a request put off now has something bound to end its wait:
         /// the watchdog has armed the gate, so it will shut it, open it, or
-        /// refuse its waiters as free memory moves. Before the watchdog starts,
-        /// or with none (levels the command line gave that do not nest), the
-        /// delay level is zero and only a release could end a wait, which need
-        /// never come.
+        /// refuse its waiters as free memory moves.
         [[nodiscard]]
         auto ends_waits() const -> bool {
             return m_delay_level.load(std::memory_order_relaxed) != 0;
         }
 
-        /// What set_free_memory_signal() does; see there.
-        auto set(usize lower, usize upper, usize delay_level, sync::Event *event,
+        /// What set_free_memory_gate() does; see there.
+        auto set(usize lower, usize upper, usize delay_level, WatchSignal watch,
                  DelayedAllocations delayed) -> bool;
+
+        [[nodiscard]]
+        auto wait_signal(time::Deadline const &deadline) -> Status {
+            return m_signal.wait(deadline);
+        }
+
+        auto clear_signal() -> void {
+            m_signal.unsignal();
+        }
+
+        auto wake_watcher() -> void {
+            m_signal.signal();
+        }
 
       private:
         /// Whether |free| frames lie outside the bounds [|lower|, |upper|],
-        /// which is when the watcher's event is signalled. set() asks it of the
-        /// bounds it is about to store, check_signal() of the stored ones.
+        /// which is when m_signal is signalled. set() asks it of the bounds it
+        /// is about to store, check_signal() of the stored ones.
         [[nodiscard]]
         static auto outside(usize const free, usize const lower, usize const upper) -> bool {
             return free < lower || free > upper;
         }
 
-        /// admit()'s slow path, for an allocation that found free memory
-        /// below the level with the gate open: decides again under the
-        /// watcher's lock, and shuts the gate if that still holds.
+        /// admit()'s slow path, for an allocation that found free memory below
+        /// the level: verifies state and level together under m_watcher_lock
+        /// so a concurrent Refusing -> Open transition cannot tear.
         auto shut() -> Status;
 
         enum class State : u8 {
             /// A CanWait allocation that finds free memory below the delay
             /// level shuts the gate.
             Open,
+
             /// Every CanWait allocation answers ShouldWait, whatever free
             /// memory is now, until the watcher opens the gate.
             Shut,
+
             /// A CanWait allocation that finds free memory below the delay
             /// level fails, and a waiter wakes with OutOfMem.
             Refusing,
@@ -189,19 +197,21 @@ namespace {
         std::atomic<State> m_state{State::Open};
         std::atomic<usize> m_delay_level{0};
 
-        /// The watcher's bounds, in frames, and its event, published last: an
-        /// event read with acquire comes with bounds at least as new as the
-        /// ones it was armed with. Null when nothing is armed, which is also
-        /// after it has been signalled once.
+        /// The watcher's bounds, in frames, and armed flag, published last:
+        /// reading m_armed == true with acquire sees bounds at least as new as
+        /// the ones armed with. False when disarmed or after signalling once.
         std::atomic<usize> m_signal_lower{0};
         std::atomic<usize> m_signal_upper{0};
-        std::atomic<sync::Event *> m_signal_event{nullptr};
+        std::atomic<bool> m_armed{false};
+
+        /// Owned watcher wake event (manual-reset, cleared explicitly when the
+        /// watcher begins a look). Lives for the kernel's entire lifetime, so
+        /// signalling it outside m_watcher_lock can never race with
+        /// destruction, and a thread parked on MemoryWatchdog::Hold cannot
+        /// steal a wakeup from a test inspecting the signal.
+        sync::Event m_signal{sync::Event::Options::None};
 
         /// Orders set() and shut(): every write of m_state is made under it.
-        /// So a shut is decided against the delay level set() last stored,
-        /// and set() cannot land between the decision and the shut. Only the
-        /// allocation that shuts the gate takes it on the allocation side,
-        /// which is the rare path; the reads stay lock-free.
         sync::SpinLock m_watcher_lock;
     };
 
@@ -218,22 +228,14 @@ namespace {
         if (level == 0 || approx_free_frame_count() >= level) {
             return Status::Ok;
         }
-        if (state == State::Refusing) {
-            return Status::OutOfMem;
-        }
+        // Both Open and Refusing below |level| verify under m_watcher_lock so a
+        // concurrent Refusing(low) -> Open(high) transition cannot cause a torn
+        // read to return OutOfMem on an open gate.
         return shut();
     }
 
     auto FreeMemoryGate::shut() -> Status {
-        // The reads above were each a moment apart, and a watcher may have
-        // armed the gate again since: with a lower level, or open again with
-        // the same Open value, which a compare-and-swap on the state alone
-        // cannot tell from the one it read. A gate shut on such stale reads
-        // stays shut with free memory inside the watcher's bounds, where
-        // nothing signals it and so nothing opens it. Under the lock set()
-        // writes under, the state, the level and the free count read here
-        // are the ones in force when the gate shuts.
-        sync::Event *armed = nullptr;
+        auto notify = false;
         {
             Guard<sync::SpinLock, IrqSave> guard{m_watcher_lock};
             auto const state = m_state.load(std::memory_order_relaxed);
@@ -248,27 +250,16 @@ namespace {
                 return Status::OutOfMem;
             }
             m_state.store(State::Shut, std::memory_order_release);
-            // The watcher is told of every shut, whatever free memory does
-            // next. Not through check_signal(), which looks at the bounds
-            // again: frees can bring free memory back inside them before it
-            // looks (at Critical the lower bound is the delay level itself),
-            // and then nobody signals, and the gate stays shut on a count
-            // the watcher would have opened it at. Taken under the lock, so
-            // the event is the one in force at the shut; a set() after this
-            // arms a new one and opens the gate itself.
-            armed = m_signal_event.exchange(nullptr, std::memory_order_acq_rel);
+            notify = m_armed.exchange(false, std::memory_order_acq_rel);
         }
-        // Outside the lock, as every signal is. With no event armed (a test
-        // driving the gate by hand) nothing is told, and the next set()
-        // opens the gate.
-        if (armed) {
-            armed->signal();
+        if (notify) {
+            m_signal.signal();
         }
         return Status::ShouldWait;
     }
 
     auto FreeMemoryGate::check_signal() -> void {
-        if (m_signal_event.load(std::memory_order_acquire) == nullptr) {
+        if (!m_armed.load(std::memory_order_acquire)) {
             return;
         }
         auto const free = approx_free_frame_count();
@@ -276,36 +267,33 @@ namespace {
                      m_signal_upper.load(std::memory_order_relaxed))) {
             return;
         }
-        // Two CPUs may both see the bounds left; the one that takes the event
-        // signals it, and the other finds it gone.
-        if (auto *const event = m_signal_event.exchange(nullptr, std::memory_order_acq_rel)) {
-            event->signal();
+        if (m_armed.exchange(false, std::memory_order_acq_rel)) {
+            m_signal.signal();
         }
     }
 
     auto FreeMemoryGate::set(usize const lower, usize const upper, usize const delay_level,
-                             sync::Event *const event, DelayedAllocations const delayed) -> bool {
+                             WatchSignal const watch, DelayedAllocations const delayed) -> bool {
         auto state = State::Open;
         if (delayed == DelayedAllocations::Refuse) {
             state = State::Refusing;
         }
         {
             Guard<sync::SpinLock, IrqSave> guard{m_watcher_lock};
-            if (event) {
+            if (watch == WatchSignal::Arm) {
                 if (outside(approx_free_frame_count(), lower, upper)) {
                     return false;
                 }
             }
-            // Disarmed while the bounds change. A CPU that read the old event
-            // just before may still compare free memory with the new bounds and
-            // signal the old event once more; that only makes the watcher look
-            // again.
-            m_signal_event.store(nullptr, std::memory_order_relaxed);
+            m_armed.store(false, std::memory_order_relaxed);
             m_signal_lower.store(lower, std::memory_order_relaxed);
             m_signal_upper.store(upper, std::memory_order_relaxed);
             m_delay_level.store(delay_level, std::memory_order_relaxed);
             m_state.store(state, std::memory_order_release);
-            m_signal_event.store(event, std::memory_order_release);
+            m_armed.store(watch == WatchSignal::Arm, std::memory_order_release);
+        }
+        if (watch == WatchSignal::Disarm) {
+            m_signal.unsignal();
         }
         // Outside the lock: a signal wakes a thread, and the scheduler's lock
         // is not one to take inside a spinlock of the PMM's. The first waiter
@@ -396,14 +384,11 @@ namespace {
             return;
         }
         // The node records the shortage, and the first mark since the record
-        // was last taken wakes whoever registered to take it. The mark is
-        // made whether or not anyone has: the reclaimer takes what was
-        // recorded before it registered, and what is recorded while it is
-        // paused once the last Pause ends.
+        // was last taken wakes the reclaimer directly. Because the reclaimer's
+        // AutoUnsignal event is immortal, a shortage marked before start()
+        // latches and runs as soon as the thread starts.
         if (find_node(depleted_zone->which_node())->mark_short(*depleted_zone)) {
-            if (auto *const event = RECLAIM_SIGNAL.load(std::memory_order_acquire)) {
-                event->signal();
-            }
+            MemoryReclaimer::get().wake();
         }
     }
 
@@ -772,17 +757,26 @@ auto wait_for_frame_allocation(Gaf const alloc_flags, time::Deadline const &dead
                                    [alloc_flags] { return alloc_frames(alloc_flags); });
 }
 
-auto set_free_memory_signal(usize const lower, usize const upper, usize const delay_level,
-                            sync::Event *const event, DelayedAllocations const delayed) -> bool {
+auto set_free_memory_gate(usize const lower, usize const upper, usize const delay_level,
+                          WatchSignal const watch, DelayedAllocations const delayed) -> bool {
     DEBUG_ASSERT(lower <= upper, "free-memory bounds {}..{} the wrong way round", lower, upper);
-    DEBUG_ASSERT(!event || delayed == DelayedAllocations::Refuse || delay_level <= lower,
+    DEBUG_ASSERT(watch == WatchSignal::Disarm || delayed == DelayedAllocations::Refuse ||
+                     delay_level <= lower,
                  "a delay level {} above the lower bound {}: the gate could shut unsignalled",
                  delay_level, lower);
-    return GATE.set(lower, upper, delay_level, event, delayed);
+    return GATE.set(lower, upper, delay_level, watch, delayed);
 }
 
-auto set_reclaim_signal(sync::Event *const event) -> void {
-    RECLAIM_SIGNAL.store(event, std::memory_order_release);
+auto wait_for_free_memory_signal(time::Deadline const &deadline) -> Status {
+    return GATE.wait_signal(deadline);
+}
+
+auto clear_free_memory_signal() -> void {
+    GATE.clear_signal();
+}
+
+auto wake_free_memory_watcher() -> void {
+    GATE.wake_watcher();
 }
 
 /// The node the calling CPU belongs to. Called from kmalloc and

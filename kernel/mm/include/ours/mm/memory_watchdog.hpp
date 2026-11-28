@@ -6,7 +6,6 @@
 #include <ours/chrono.hpp>
 #include <ours/lockdep.hpp>
 #include <ours/status.hpp>
-#include <ours/sync/event.hpp>
 #include <ours/sync/mutex.hpp>
 #include <ours/time/clock.hpp>
 #include <ours/time/timer.hpp>
@@ -44,7 +43,7 @@ class CoveredLevels;
 /// of its own the debounce does not swallow. make() is the only way to build
 /// one and refuses levels that do not; a bad command line is refused there,
 /// by the watchdog's init hook, and reported, not repaired.
-class MemoryPressureLevels {
+class MemoryPressureLevels final {
   public:
     /// The free memory the PMM keeps quiet about at one pressure, in frames.
     struct Bounds {
@@ -171,7 +170,7 @@ class CoveredLevels {
 class MemoryReclaimer;
 
 /// A kernel thread that watches how much memory is free, through the PMM's
-/// free-memory signal (set_free_memory_signal()), and turns it into a
+/// free-memory gate (set_free_memory_gate()), and turns it into a
 /// pressure. It sets the PMM's gate for the allocations that can wait: they
 /// wait below the delay level until the watchdog has looked; and once it has
 /// declared OutOfMemory, with nothing to reclaim, they are refused. Each
@@ -179,7 +178,7 @@ class MemoryReclaimer;
 ///
 /// Started at boot with the levels the `kernel.oom.*` boot options give,
 /// raised where the zones' floors need it.
-class MemoryWatchdog {
+class MemoryWatchdog final {
     using Self = MemoryWatchdog;
 
   public:
@@ -212,21 +211,17 @@ class MemoryWatchdog {
     /// While one is alive the watchdog arms nothing: for a test that drives
     /// the PMM's gate and signal by hand. The guard is what lockdep records.
     /// It is dropped before the signal, so the woken thread can take the mutex.
-    class TA_SCOPED_CAPABILITY Hold {
+    class TA_SCOPED_CAPABILITY Hold final {
       public:
         explicit Hold(MemoryWatchdog &watchdog) TA_ACQUIRE(watchdog.m_lock)
-            : m_watchdog(watchdog), m_guard(watchdog.m_lock) {}
+            : m_guard(watchdog.m_lock) {}
 
-        ~Hold() TA_RELEASE() {
-            m_guard.unlock();
-            m_watchdog.m_signal.signal();
-        }
+        ~Hold() TA_RELEASE();
 
         Hold(Hold const &) = delete;
         auto operator=(Hold const &) -> Hold & = delete;
 
       private:
-        MemoryWatchdog &m_watchdog;
         Guard<sync::Mutex> m_guard;
     };
 
@@ -248,9 +243,6 @@ class MemoryWatchdog {
     /// with follows the free memory found, not the pressure declared: the gate
     /// opens as soon as memory is back, the log waits.
     auto look() -> ustl::Option<time::Deadline>;
-
-    /// What wakes the thread. Auto-unsignal, so each wakes it once.
-    sync::Event m_signal{sync::Event::Options::AutoUnsignal};
 
     /// The reclaimer look() asks. Bound when the watchdog is made, so a look
     /// does not go and find the singleton.

@@ -78,20 +78,21 @@ namespace {
 
     /// The gate as boot leaves it.
     auto open_gate() -> void {
-        auto _ = mm::set_free_memory_signal(0, NO_BOUND, 0, nullptr, mm::DelayedAllocations::Wait);
+        auto _ = mm::set_free_memory_gate(0, NO_BOUND, 0, mm::WatchSignal::Disarm,
+                                          mm::DelayedAllocations::Wait);
     }
 
     /// Delayed allocations refused, with a level no free count can reach.
     auto refuse() -> void {
-        auto _ = mm::set_free_memory_signal(0, NO_BOUND, NO_BOUND, nullptr,
-                                            mm::DelayedAllocations::Refuse);
+        auto _ = mm::set_free_memory_gate(0, NO_BOUND, NO_BOUND, mm::WatchSignal::Disarm,
+                                          mm::DelayedAllocations::Refuse);
     }
 
     /// A gate shut by a CanWait allocation, with a level no free count can
     /// reach. Whether it answered ShouldWait.
     auto shut_gate() -> bool {
-        auto _ = mm::set_free_memory_signal(0, NO_BOUND, NO_BOUND, nullptr,
-                                            mm::DelayedAllocations::Wait);
+        auto _ = mm::set_free_memory_gate(0, NO_BOUND, NO_BOUND, mm::WatchSignal::Disarm,
+                                          mm::DelayedAllocations::Wait);
         auto const delayed = mm::alloc_frames(WAITABLE);
         if (delayed) {
             mm::free_frames(*delayed);
@@ -275,18 +276,16 @@ namespace {
     }
 
     auto check_signal() -> void {
-        sync::Event watched;
-        sync::Event rejected;
-        // Declared after the events, so the signal is disarmed before they go.
         GateRestore restore;
+        open_gate();
         // Free memory pushed below the lower bound by allocations.
         auto const before = mm::approx_free_frame_count();
-        auto const armed_low = mm::set_free_memory_signal(before - MARGIN, NO_BOUND, 0, &watched,
-                                                          mm::DelayedAllocations::Wait);
-        auto const stale_low = mm::set_free_memory_signal(NO_BOUND, NO_BOUND, 0, &rejected,
-                                                          mm::DelayedAllocations::Wait);
+        auto const armed_low = mm::set_free_memory_gate(
+            before - MARGIN, NO_BOUND, 0, mm::WatchSignal::Arm, mm::DelayedAllocations::Wait);
+        auto const stale_low = mm::set_free_memory_gate(NO_BOUND, NO_BOUND, 0, mm::WatchSignal::Arm,
+                                                        mm::DelayedAllocations::Wait);
         auto const stale_high =
-            mm::set_free_memory_signal(0, 0, 0, &rejected, mm::DelayedAllocations::Wait);
+            mm::set_free_memory_gate(0, 0, 0, mm::WatchSignal::Arm, mm::DelayedAllocations::Wait);
         // The first fragment crosses the lower bound before the second fails.
         constexpr auto ROLLBACK = NR_CROSSING | (usize{1} << (MAX_FRAME_ORDER + 1));
         auto rolled_back = mm::alloc_frames_fragment(mm::ALLOC_KERNEL, ROLLBACK);
@@ -294,24 +293,25 @@ namespace {
         if (rolled_back) {
             mm::free_frames(&*rolled_back);
         }
-        auto const quiet = watched.wait(deadline_after(SETTLE)) == Status::TimeOut;
+        auto const quiet =
+            mm::wait_for_free_memory_signal(deadline_after(SETTLE)) == Status::TimeOut;
         EXPECT_TRUE(armed_low && invalid && quiet,
                     "a partial withdrawal is rolled back before pressure is sampled");
 
         auto batch = mm::alloc_frames_bulk(mm::ALLOC_USER, NR_CROSSING);
-        auto const low = watched.wait(deadline_after(SETTLE)) == Status::Ok;
+        auto const low = mm::wait_for_free_memory_signal(deadline_after(SETTLE)) == Status::Ok;
         EXPECT_TRUE(armed_low && batch && batch->size() == NR_CROSSING && low,
                     "a batch below the lower bound signals the event");
-        watched.unsignal();
+        mm::clear_free_memory_signal();
 
         // And above the upper bound by frees.
         auto const during = mm::approx_free_frame_count();
-        auto const armed_high = mm::set_free_memory_signal(0, during + MARGIN, 0, &watched,
-                                                           mm::DelayedAllocations::Wait);
+        auto const armed_high = mm::set_free_memory_gate(
+            0, during + MARGIN, 0, mm::WatchSignal::Arm, mm::DelayedAllocations::Wait);
         if (batch) {
             mm::free_frames(&*batch);
         }
-        auto const high = watched.wait(deadline_after(SETTLE)) == Status::Ok;
+        auto const high = mm::wait_for_free_memory_signal(deadline_after(SETTLE)) == Status::Ok;
         EXPECT_TRUE(armed_high && high, "a list return above the upper bound signals the event");
         EXPECT_TRUE(!stale_low && !stale_high && low,
                     "stale bounds are rejected without replacing the armed event");
@@ -623,10 +623,10 @@ namespace {
         usize stale = 0;
         auto running = true;
         for (usize round = 0; round < ROUNDS && running; ++round) {
-            auto _ = mm::set_free_memory_signal(0, NO_BOUND, NO_BOUND, nullptr,
-                                                mm::DelayedAllocations::Wait);
-            auto _ =
-                mm::set_free_memory_signal(0, NO_BOUND, 0, nullptr, mm::DelayedAllocations::Wait);
+            auto _ = mm::set_free_memory_gate(0, NO_BOUND, NO_BOUND, mm::WatchSignal::Disarm,
+                                              mm::DelayedAllocations::Wait);
+            auto _ = mm::set_free_memory_gate(0, NO_BOUND, 0, mm::WatchSignal::Disarm,
+                                              mm::DelayedAllocations::Wait);
             running = wait_for_attempts(admitter, 2);
             auto const probe = mm::alloc_frames(WAITABLE | mm::Gaf::ThisNode);
             if (probe) {

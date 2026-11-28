@@ -1213,8 +1213,8 @@ namespace {
         // frame, which free memory never reaches, so the gate itself never
         // shuts. When the Hold goes the watchdog looks and arms it as it was.
         mm::MemoryWatchdog::Hold const no_watchdog{mm::MemoryWatchdog::get()};
-        auto const armed =
-            mm::set_free_memory_signal(0, ~usize{0}, 1, nullptr, mm::DelayedAllocations::Wait);
+        auto const armed = mm::set_free_memory_gate(0, ~usize{0}, 1, mm::WatchSignal::Disarm,
+                                                    mm::DelayedAllocations::Wait);
         if (!armed) {
             FAIL("arm the gate by hand");
         }
@@ -1313,8 +1313,8 @@ namespace {
         // watchdog looks and arms the gate again. Before the trial, so that
         // the zone is whole again first.
         mm::MemoryWatchdog::Hold const no_watchdog{mm::MemoryWatchdog::get()};
-        auto const disarmed =
-            mm::set_free_memory_signal(0, ~usize{0}, 0, nullptr, mm::DelayedAllocations::Wait);
+        auto const disarmed = mm::set_free_memory_gate(0, ~usize{0}, 0, mm::WatchSignal::Disarm,
+                                                       mm::DelayedAllocations::Wait);
         ZoneTrial trial{zone};
 
         // The node set stands in for a machine that is this node alone, as in

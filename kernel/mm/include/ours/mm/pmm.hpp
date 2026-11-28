@@ -318,35 +318,50 @@ auto wait_for_frame_allocation(Gaf alloc_flags, time::Deadline const &deadline,
 enum class DelayedAllocations : u8 {
     /// Told to wait (ShouldWait), and the gate shuts behind it.
     Wait,
+
     /// Refused (OutOfMem), and so is every waiter: for whoever watches
     /// memory, when nothing can be given back.
     Refuse,
 };
 
-/// For whoever watches memory. Signals |event| once, the first time an
-/// allocation or a free leaves free memory outside [lower, upper] frames;
-/// sets the delay level to |delay_level| frames and what an allocation below
-/// it gets to |delayed|; and opens the gate, waking the waiters, which
-/// retry, or with Refuse are refused. A delay level of 0 never shuts the
-/// gate; a null |event| asks for no signal.
-///
-/// With Wait, the level must not be above |lower| when an event is given: a
-/// shut gate then always means the event has been signalled, so the watcher
-/// is never asleep while allocations wait for it. With Refuse nobody waits.
-///
-/// Answers false, and arms nothing, when free memory is already outside
-/// [lower, upper]: the caller has missed the change it wants to hear about,
-/// and works out its bounds again.
-auto set_free_memory_signal(usize lower, usize upper, usize delay_level, sync::Event *event,
-                            DelayedAllocations delayed) -> bool;
+/// Whether set_free_memory_gate() arms the gate's internal watcher signal.
+enum class WatchSignal : u8 {
+    /// Disarm the signal and clear any unconsumed wakeup.
+    Disarm,
 
-/// For the reclaimer. Signals |event| when an allocation finds a zone short
-/// and that zone's node had nothing recorded since the reclaimer last took its
-/// record (PmNode::mark_short()): one wake for each record waiting to be
-/// taken. A null |event| asks for none. The shortage is recorded on its node
-/// either way, so whoever sets the event has to take what was recorded before
-/// it did; the reclaimer wakes itself once when it starts.
-auto set_reclaim_signal(sync::Event *event) -> void;
+    /// Arm the signal to fire once free memory leaves [lower, upper].
+    Arm,
+};
+
+/// Configures the PMM free-memory gate and its owned watcher signal.
+///
+/// When |watch| is WatchSignal::Arm, the gate's internal event fires once the
+/// first time an allocation or free leaves free memory outside [lower, upper]
+/// frames (or when a CanWait allocation shuts the gate). Sets the delay level
+/// to |delay_level| frames and what an allocation below it gets to |delayed|,
+/// and opens the gate, waking waiters to retry or be refused. A delay level of
+/// 0 never shuts the gate.
+///
+/// With Wait and WatchSignal::Arm, |delay_level| must not exceed |lower|: a
+/// shut gate then always signals the watcher so it never sleeps while waiters
+/// block. Answers false, leaving the gate unchanged, when |watch| is Arm and
+/// free memory is already outside [lower, upper].
+[[nodiscard]]
+auto set_free_memory_gate(usize lower, usize upper, usize delay_level, WatchSignal watch,
+                          DelayedAllocations delayed) -> bool;
+
+/// Sleeps until the free-memory gate's owned signal is set,
+/// wake_free_memory_watcher() is called, or |deadline| expires.
+[[nodiscard]]
+auto wait_for_free_memory_signal(time::Deadline const &deadline) -> Status;
+
+/// Clears the free-memory gate's manual-reset signal before the watcher reads
+/// free memory and re-arms bounds.
+auto clear_free_memory_signal() -> void;
+
+/// Wakes whoever is waiting in wait_for_free_memory_signal() without changing
+/// gate bounds (used by MemoryWatchdog::set_levels() and Hold teardown).
+auto wake_free_memory_watcher() -> void;
 
 /// Holds |frame| in place: until the matching unpin_frame() it keeps its
 /// physical address and its content, so nothing may reclaim it, replace it or

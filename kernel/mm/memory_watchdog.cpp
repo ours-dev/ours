@@ -124,12 +124,20 @@ auto MemoryWatchdog::get() -> Self & {
     return WATCHDOG;
 }
 
+MemoryWatchdog::Hold::~Hold() {
+    m_guard.unlock();
+    wake_free_memory_watcher();
+}
+
 auto MemoryWatchdog::start(CoveredLevels const &levels) -> Status {
     // Set before the thread exists, which looks at them first thing; taken
     // back if it never runs, so that "levels set" keeps meaning "watchdog
     // running" (set_levels() asserts on it).
     {
         Guard guard{m_lock};
+        if (m_levels.is_some()) {
+            return Status::BadState;
+        }
         m_levels = levels.levels();
     }
     auto const unstart = [this] {
@@ -168,85 +176,94 @@ auto MemoryWatchdog::set_levels(CoveredLevels const &levels) -> void {
         m_levels = levels.levels();
         m_skip_hysteresis = true;
     }
-    m_signal.signal();
+    wake_free_memory_watcher();
 }
 
 auto MemoryWatchdog::run() -> i32 {
     while (true) {
         if (auto const deadline = look(); deadline.is_some()) {
-            auto _ = m_signal.wait(deadline.value());
+            auto _ = wait_for_free_memory_signal(deadline.value());
         }
     }
 }
 
 auto MemoryWatchdog::look() -> ustl::Option<time::Deadline> {
-    // The count is taken under the lock. The walk sleeps in the page owner's
-    // lock, and m_lock guards only the levels and the declaration, so it is
-    // dropped for the walk. Hold and set_levels() can run then. What is
-    // declared below reads the levels and the free memory again.
-    usize frames = 0;
-    {
-        Guard guard{m_lock};
-        // The thread is started by start(), which sets the levels first.
-        DEBUG_ASSERT(m_levels.is_some(), "the watchdog looks before it was started");
-        auto const free = approx_free_frame_count();
-        auto const found = m_levels->pressure_at(free);
-        if (found == MemoryPressure::OutOfMemory) {
-            // Nothing waits for a thread here: the allocations that could wait
-            // are about to be refused, so what can be given back is given back
-            // first, on this thread.
-            frames = reclaim_distance(*m_levels, found, free);
+    // Keep m_lock held across the whole decision on the normal path; drop it
+    // only once when OutOfMemory requires a synchronous reclaim walk (which
+    // sleeps on VMO locks), then re-acquire and re-read free memory.
+    auto reclaimed = false;
+    while (true) {
+        usize frames = 0;
+        {
+            Guard guard{m_lock};
+            // Clear the manual-reset signal before reading levels/free memory:
+            // any change or set_levels() after this point sets it again so
+            // run() never sleeps past an update.
+            clear_free_memory_signal();
+            // The thread is started by start(), which sets the levels first.
+            DEBUG_ASSERT(m_levels.is_some(), "the watchdog looks before it was started");
+            auto const free = approx_free_frame_count();
+            auto const found = m_levels->pressure_at(free);
+            if (found == MemoryPressure::OutOfMemory && !reclaimed) {
+                // Nothing waits for a thread here: the allocations that could
+                // wait are about to be refused, so what can be given back is
+                // given back first, on this thread.
+                frames = reclaim_distance(*m_levels, found, free);
+                if (frames != 0) {
+                    reclaimed = true;
+                }
+            }
+
+            if (frames == 0) {
+                if (found == MemoryPressure::Warning || found == MemoryPressure::Critical) {
+                    m_reclaimer.request(reclaim_distance(*m_levels, found, free));
+                }
+                auto const now = time::SteadyClock::now();
+
+                auto deadline = time::Deadline::infinite();
+                auto declare = !m_declared || m_skip_hysteresis || found > m_declared->pressure;
+                if (!declare && found < m_declared->pressure) {
+                    if (now - m_declared->at >= m_levels->hysteresis()) {
+                        declare = true;
+                    } else {
+                        deadline = time::Deadline::at(m_declared->at + m_levels->hysteresis());
+                    }
+                }
+                m_skip_hysteresis = false;
+                if (declare && (!m_declared || found != m_declared->pressure)) {
+                    log::info("mm: memory pressure {}, {} MiB free", to_string(found),
+                              free / FRAMES_PER_MIB);
+                    if (found == MemoryPressure::OutOfMemory) {
+                        log::warn("mm: out of memory, and nothing to reclaim: allocations that "
+                                  "could wait are refused");
+                    }
+                    m_declared = ustl::some(Declaration{.pressure = found, .at = now});
+                    m_pressure.store(found, std::memory_order_release);
+                }
+
+                // At OutOfMemory there is nothing to wait for: the waiters are
+                // refused, and the frames below the delay level stay the
+                // kernel's.
+                auto delayed = DelayedAllocations::Wait;
+                if (found == MemoryPressure::OutOfMemory) {
+                    delayed = DelayedAllocations::Refuse;
+                }
+                auto const bounds = m_levels->bounds_of(found);
+                if (!set_free_memory_gate(bounds.lower, bounds.upper, m_levels->delay_level(),
+                                          WatchSignal::Arm, delayed)) {
+                    return ustl::NONE;
+                }
+                return ustl::some(deadline);
+            }
         }
-    }
-    if (frames != 0) {
-        // This walk has its own count, in place of any ask the thread has
-        // not taken (reclaim_superseding()).
+
+        // This walk has its own count, in place of any ask the thread has not
+        // taken (reclaim_superseding()).
         auto const freed = m_reclaimer.reclaim_superseding(frames);
         if (freed != 0) {
             log::info("mm: out of memory: gave back {} frames before refusing anything", freed);
         }
     }
-
-    Guard guard{m_lock};
-    auto free = approx_free_frame_count();
-    auto found = m_levels->pressure_at(free);
-    if (found == MemoryPressure::Warning || found == MemoryPressure::Critical) {
-        m_reclaimer.request(reclaim_distance(*m_levels, found, free));
-    }
-    auto const now = time::SteadyClock::now();
-
-    auto deadline = time::Deadline::infinite();
-    auto declare = !m_declared || m_skip_hysteresis || found > m_declared->pressure;
-    if (!declare && found < m_declared->pressure) {
-        if (now - m_declared->at >= m_levels->hysteresis()) {
-            declare = true;
-        } else {
-            deadline = time::Deadline::at(m_declared->at + m_levels->hysteresis());
-        }
-    }
-    m_skip_hysteresis = false;
-    if (declare && (!m_declared || found != m_declared->pressure)) {
-        log::info("mm: memory pressure {}, {} MiB free", to_string(found), free / FRAMES_PER_MIB);
-        if (found == MemoryPressure::OutOfMemory) {
-            log::warn("mm: out of memory, and nothing to reclaim: allocations that could wait "
-                      "are refused");
-        }
-        m_declared = ustl::some(Declaration{.pressure = found, .at = now});
-        m_pressure.store(found, std::memory_order_release);
-    }
-
-    // At OutOfMemory there is nothing to wait for: the waiters are refused,
-    // and the frames below the delay level stay the kernel's.
-    auto delayed = DelayedAllocations::Wait;
-    if (found == MemoryPressure::OutOfMemory) {
-        delayed = DelayedAllocations::Refuse;
-    }
-    auto const bounds = m_levels->bounds_of(found);
-    if (!set_free_memory_signal(bounds.lower, bounds.upper, m_levels->delay_level(), &m_signal,
-                                delayed)) {
-        return ustl::NONE;
-    }
-    return ustl::some(deadline);
 }
 
 namespace {

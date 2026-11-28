@@ -433,3 +433,64 @@ None
 1. Why did `INDEX_BITS = (64 - 27 + 3) / 3 = 13` silently pass on QEMU today, and at what physical address would it first index out of bounds?
 2. Why does value-constructing `PmFrame` via `new (&storage[i]) PmFrame()` satisfy C++23 object-lifetime rules when `std::memset(storage, 0, ...)` does not?
 3. Why was `frame->stamp_role(Role::Mmu)` unsafe without `frame->become<page::MmuBody>()`?
+
+## Invert `FreeMemoryGate` and `MemoryReclaimer` signal ownership and fix `MemoryWatchdog::look()` (2026-11-28)
+
+**Files**
+- `kernel/mm/include/ours/mm/pmm.hpp` — replace `set_free_memory_signal(..., sync::Event *, ...)` and `set_reclaim_signal(sync::Event *)` with `WatchSignal::{Disarm, Arm}`, `set_free_memory_gate()`, `wait_for_free_memory_signal()`, `clear_free_memory_signal()`, and `wake_free_memory_watcher()`
+- `kernel/mm/pmm.cpp` — move the watcher `sync::Event` (manual-reset) inside `FreeMemoryGate`, remove `RECLAIM_SIGNAL` and call `MemoryReclaimer::get().wake()` directly, and route `FreeMemoryGate::admit()`'s slow `free < level` path through `shut()` so `Refusing -> Open` transitions cannot tear
+- `kernel/mm/include/ours/mm/memory_reclaimer.hpp`, `kernel/mm/memory_reclaimer.cpp` — add `MemoryReclaimer::wake()`, double-start guard `m_started`, and `final` qualifiers
+- `kernel/mm/include/ours/mm/memory_watchdog.hpp`, `kernel/mm/memory_watchdog.cpp` — remove duplicate `m_signal`, delegate waiting/waking to `FreeMemoryGate`, guard `start()` against double-start, mark classes `final`, and keep `m_lock` held across non-OOM looks so `OutOfMemory` never skips `reclaim_superseding()`
+- `kernel/tests/memory_pressure_test.cpp`, `kernel/tests/pm_node_test.cpp` — update tests to `set_free_memory_gate()` and remove stack-allocated `watched`/`rejected` `sync::Event` locals
+
+**Symptom**
+Three concurrency bugs across PMM pressure gating and the watchdog: (1) disarming `set_free_memory_signal(..., nullptr, ...)` or `set_reclaim_signal(nullptr)` returned without waiting for CPUs that had already exchanged the raw `sync::Event *` and were about to call `event->signal()` (UAF on stack-allocated `sync::Event watched` in `memory_pressure_test.cpp`); (2) `FreeMemoryGate::admit()` returned `Status::OutOfMem` on unsynchronized loads of `m_state` and `m_delay_level`, so a concurrent `Refusing(low) -> Open(high)` transition could falsely fail allocations on an open gate; (3) `MemoryWatchdog::look()` unconditionally dropped and re-acquired `m_lock` even when not at `OutOfMemory`, allowing memory dropping to `OutOfMemory` in that gap to declare `DelayedAllocations::Refuse` without running `reclaim_superseding()`.
+
+**Cause**
+Both `FreeMemoryGate` and `RECLAIM_SIGNAL` borrowed raw `sync::Event *` pointers from callers even though each had only one real production consumer (`MemoryWatchdog` and `MemoryReclaimer`, both immortal singletons inside `kernel/mm`). Meanwhile `admit()` split `Open` and `Refusing` handling across unlocked and locked paths, and `look()` split its OOM check into two separate `Guard{m_lock}` scopes.
+
+**Change**
+Inverted ownership so no raw `sync::Event *` ever crosses into global PMM state: `FreeMemoryGate` now owns an immortal manual-reset `sync::Event m_signal` plus `std::atomic<bool> m_armed` (manual-reset so a `MemoryWatchdog` parked on `Hold`'s mutex cannot steal an `AutoUnsignal` wakeup from `check_signal()`), and `observe_pressure()` calls `MemoryReclaimer::get().wake()` directly. In `FreeMemoryGate::admit()`, removed the unlocked `Refusing` early return so every `free < level` slow path verifies `(m_state, m_delay_level, free)` atomically under `m_watcher_lock` in `shut()`:
+
+```cpp
+// kernel/mm/pmm.cpp
+auto FreeMemoryGate::admit() -> Status {
+    auto const state = m_state.load(std::memory_order_acquire);
+    if (state == State::Shut) {
+        return Status::ShouldWait;
+    }
+    auto const level = m_delay_level.load(std::memory_order_relaxed);
+    if (level == 0 || approx_free_frame_count() >= level) {
+        return Status::Ok;
+    }
+    return shut();
+}
+```
+
+In `MemoryWatchdog::look()`, kept a single `Guard{m_lock}` for the non-OOM path and unlocked only once when `found == MemoryPressure::OutOfMemory` needs `m_reclaimer.reclaim_superseding(frames)`.
+
+**Reference**
+Zircon `PmmNode::InitReclamation()` / `MemoryWatchdog` (`zircon/kernel/vm/pmm_node.cc`, `zircon/kernel/object/memory_watchdog.cc`): keeping pressure signaling and gate state inside PMM-owned synchronization primitives rather than passing transient stack events into global PMM state.
+
+**Verification**
+- `prebuilt/clang/llvm-23/bin/clang-format --dry-run -Werror` on all 6 `kernel/mm` files and edited lines of `memory_pressure_test.cpp`/`pm_node_test.cpp`, plus `clang-tidy -p out/mm-oop-review --header-filter='kernel/mm/'` on `pmm.cpp`, `memory_reclaimer.cpp`, `memory_watchdog.cpp`: 0 diagnostics.
+- `python3 .agents/skills/verify/scripts/boot_check.py --out out/mm-oop-review`:
+  - `build ok (out/mm-oop-review, 26.8s)`
+  - `dbg PASS (6.0s, 46 passed, 5 skipped, 0 failed, 0 error lines)`
+  - `rel PASS (5.0s, 44 passed, 8 skipped, 0 failed, 7/7 required, 0 error lines)`
+  - `host-tests PASS (185 passed, 0 failed, 4.9s)`
+- `python3 scripts/kshell_run.py --out out/mm-oop-review` on `MemoryPressure.*` (3 passed, 0 failed, including 40,000 gate-race rounds), `PageReclaim.*` (1 passed), `PmNode.*` (6 passed, 15 skipped, 0 failed).
+
+**Deliberately not done**
+Kept `MemoryReclaimer::take_node_target()` public because `kernel/tests/pm_node_test.cpp` tests `Pause` behavior through it directly.
+
+**How it was found**
+`kernel/mm` concurrency review (`.agents/tasks/mm-oop-review/REVIEW.md`, H8), followed by stepping back from an in-flight spin-drain wrapper to eliminate borrowed raw `sync::Event *` pointers altogether.
+
+**The user's prediction**
+User pushed back on adding a synchronization wrapper around borrowed `sync::Event *` pointers and asked for a cleaner replacement design; ownership inversion removed both raw pointers and the duplicate watchdog event.
+
+**Three questions you should be able to answer**
+1. Why does owning `m_signal` inside `FreeMemoryGate` eliminate the disarm UAF without adding any lock or spin-wait drain?
+2. Why did `GATE.m_signal` have to be manual-reset (`Options::None`) instead of `AutoUnsignal` once `MemoryWatchdog` and `check_signal()` shared it?
+3. What interleaving in `FreeMemoryGate::admit()` caused a false `Status::OutOfMem` on an open gate before routing `Refusing` through `shut()`?

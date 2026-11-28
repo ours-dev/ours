@@ -19,6 +19,10 @@ auto MemoryReclaimer::get() -> Self & {
 }
 
 auto MemoryReclaimer::start() -> Status {
+    if (m_started.exchange(true, std::memory_order_acq_rel)) {
+        return Status::BadState;
+    }
+
     // Thread::spawn() takes a plain function: this one only finds the
     // reclaimer it was handed and runs it.
     auto *const thread = task::Thread::spawn(
@@ -26,17 +30,13 @@ auto MemoryReclaimer::start() -> Status {
         [](void *const self) -> i32 { return static_cast<Self *>(self)->run(); }, this,
         task::DEFAULT_PRIORITY);
     if (thread == nullptr) {
+        m_started.store(false, std::memory_order_release);
         return Status::OutOfMem;
     }
     auto _ = thread->detach();
     auto const status = thread->resume();
-    if (status == Status::Ok) {
-        // From here a node's first mark wakes the thread. Woken once now as
-        // well, for the marks made before: the PMM records a short zone
-        // whether or not anyone is registered, and those records found no
-        // one to wake.
-        set_reclaim_signal(&m_signal);
-        m_signal.signal();
+    if (status != Status::Ok) {
+        m_started.store(false, std::memory_order_release);
     }
     return status;
 }
