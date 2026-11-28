@@ -15,21 +15,17 @@
 #include <ustl/mem/align.hpp>
 
 namespace ours::mm {
-namespace {
-    /// The key comparison for PageRequest::Outstanding: whether |offset| comes
-    /// before the end of |request|. upper_bound() with it finds the first
-    /// primary whose end is past |offset|, the only one that can contain it.
-    struct EndIsPast {
-        auto operator()(u64 const offset, u64 const end) const noexcept -> bool {
-            return offset < end;
-        }
-    };
-} // namespace
 
 auto PageRequest::trim_to_request(u64 const start, u64 const end) const -> ustl::Pair<u64, u64> {
     DEBUG_ASSERT(overlaps(start, end));
-    auto const first = start > m_offset ? start - m_offset : 0;
-    auto const last = end < this->end() ? end - m_offset : m_len;
+    u64 first = 0;
+    if (start > m_offset) {
+        first = start - m_offset;
+    }
+    u64 last = m_len;
+    if (end < this->end()) {
+        last = end - m_offset;
+    }
     return {first, last};
 }
 
@@ -37,24 +33,28 @@ PageRequest::~PageRequest() {
     cancel();
 }
 
-/// m_source is read without the source's lock: only the owning thread sets
-/// it, through request_pages(), and only the owning thread calls this.
+/// m_source is moved out without the source's lock: only the owning thread
+/// sets it (through request_pages()), and only the owning thread calls this.
+/// Clearing m_source here drops the reference outside m_lock and lets
+/// ~PageRequest() skip taking m_lock on the normal completed path.
 auto PageRequest::cancel() -> void {
-    if (!m_source) {
+    auto source = ustl::move(m_source);
+    if (!source) {
         return;
     }
-    m_source->cancel_request(this);
+    source->cancel_request(this);
 }
 
 auto PageRequest::wait(bool const suspendable) -> Status {
     DEBUG_ASSERT(m_source, "waited on a request that was never raised");
 
-    auto const status = m_source->wait_on_request(this, suspendable);
+    auto source = ustl::move(m_source);
+    auto const status = source->wait_on_request(this, suspendable);
     // A request completed with a failure is no longer raised, and withdrawing
     // it does nothing. One whose wait was cut short -- the thread was
     // interrupted -- is still raised, and nobody will wait on it now.
     if (Status::Ok != status) {
-        m_source->cancel_request(this);
+        source->cancel_request(this);
     }
     return status;
 }
@@ -141,7 +141,7 @@ PageSource::PageSource(ustl::Arc<PageProvider> provider) : m_provider(ustl::move
 /// One that was never closed is a VMO that forgot to.
 PageSource::~PageSource() {
     Guard guard{m_lock};
-    DEBUG_ASSERT(!!(m_flags & Flags::Closed), "a page source destroyed without being closed");
+    DEBUG_ASSERT(m_state == State::Closed, "a page source destroyed without being closed");
     DEBUG_ASSERT(m_outstanding.empty());
 }
 
@@ -151,6 +151,11 @@ auto PageSource::request_pages(u64 const offset, u64 const len, PageRequest *con
     DEBUG_ASSERT(len > 0);
     DEBUG_ASSERT(ustl::is_aligned(offset, PAGE_SIZE) && ustl::is_aligned(len, PAGE_SIZE));
     DEBUG_ASSERT(offset + len > offset, "the range wraps");
+
+    // Release any lingering reference to a previous PageSource outside m_lock
+    // so ~PageSource() can never acquire another source's m_lock nested inside
+    // this one.
+    auto prev_source = ustl::move(request->m_source);
 
     Guard guard{m_lock};
     if (is_detached_locked()) {
@@ -165,10 +170,7 @@ auto PageSource::request_pages(u64 const offset, u64 const len, PageRequest *con
 }
 
 auto PageSource::primary_containing_locked(u64 const offset) -> PageRequest::Outstanding::IterMut {
-    auto const end_is_past = [](u64 const key, PageRequest const &request) noexcept {
-        return EndIsPast{}(key, request.end());
-    };
-    auto it = m_outstanding.upper_bound(offset, end_is_past);
+    auto it = m_outstanding.upper_bound(offset, PageRequest::ByEnd{});
     if (it != m_outstanding.end() && it->m_offset <= offset) {
         return it;
     }
@@ -190,35 +192,23 @@ auto PageSource::populate_request_locked(u64 const offset, u64 const len,
     request->m_source = ustl::Arc<Self>::adopt(this);
     request->m_offset = offset;
     request->m_len = len;
+    request->m_waiter_offset = offset;
     request->m_status = Status::Ok;
     // A completion this request was signalled with and never waited on --
     // it was withdrawn instead -- must not satisfy the wait for this one.
     request->m_event.unsignal();
 
     auto const end = offset + len;
-    auto const end_is_past = [](u64 const key, PageRequest const &other) noexcept {
-        return EndIsPast{}(key, other.end());
-    };
-    auto const next = m_outstanding.upper_bound(offset, end_is_past);
-    if (next != m_outstanding.end()) {
-        if (offset >= next->m_offset) {
-            request->m_len = std::min(end, next->end()) - offset;
-        } else if (end > next->m_offset) {
-            request->m_len = next->m_offset - offset;
-        }
-    }
-
-    send_request_locked(request);
-}
-
-auto PageSource::send_request_locked(PageRequest *const request) -> void {
-    auto const primary = primary_containing_locked(request->m_offset);
-    if (primary != m_outstanding.end()) {
-        // Contained, by populate_request_locked(): what it asks for is already
-        // asked for.
-        DEBUG_ASSERT(request->end() <= primary->end());
-        primary->m_overlap.push_back(*request);
+    auto const next = m_outstanding.upper_bound(offset, PageRequest::ByEnd{});
+    if (next != m_outstanding.end() && offset >= next->m_offset) {
+        // Contained inside an existing primary: wait on it instead of asking
+        // the provider twice.
+        request->m_len = std::min(end, next->end()) - offset;
+        next->m_overlap.push_back(*request);
         return;
+    }
+    if (next != m_outstanding.end() && end > next->m_offset) {
+        request->m_len = next->m_offset - offset;
     }
 
     request->m_pending = request->m_len;
@@ -231,9 +221,9 @@ auto PageSource::send_request_locked(PageRequest *const request) -> void {
 /// Taken back from the provider before anyone is woken: once a waiter runs it
 /// may raise the request again, and the provider must not be holding it then.
 ///
-/// Every request here may be freed by its thread as soon as it is signalled,
-/// but not before this returns: the thread's next step is ~PageRequest(),
-/// which takes this source's lock to withdraw it, and the lock is held here.
+/// Event::signal() finishes touching m_event before unparking or unlocking the
+/// waiter, so the owning thread may destroy its stack PageRequest as soon as
+/// wait() returns.
 auto PageSource::complete_request_locked(PageRequest *const request) -> void {
     DEBUG_ASSERT(request->m_provider_owned);
     DEBUG_ASSERT(!request->m_source_hook.is_linked());
@@ -244,42 +234,41 @@ auto PageSource::complete_request_locked(PageRequest *const request) -> void {
     while (auto waiter = request->m_overlap.front()) {
         request->m_overlap.pop_front();
         waiter->m_offset = PageRequest::NOT_RAISED;
+        waiter->m_waiter_offset = PageRequest::NOT_RAISED;
         waiter->m_event.signal(waiter->m_status);
     }
     request->m_offset = PageRequest::NOT_RAISED;
+    request->m_waiter_offset = PageRequest::NOT_RAISED;
     request->m_event.signal(request->m_status);
 }
 
 /// Every primary [offset, offset + len) touches has that much less to wait
 /// for; the ones with nothing left are completed.
 ///
-/// A failure is recorded only on the requests whose first page it covers.
-/// A waiter needs its first page and nothing past it: a failure further on is
-/// not its failure, and the retry asks for those pages again if they are
-/// still needed.
+/// A failure is recorded only on the requests whose waiter's own first page
+/// (m_waiter_offset) it covers. A waiter needs its first page and nothing past
+/// it: a failure further on, or earlier in a primary range inherited via heir
+/// promotion, is not its failure, and the retry asks for any remaining pages.
 auto PageSource::resolve_requests_locked(u64 const offset, u64 const len, Status const status)
     -> void {
-    if (is_detached_locked()) {
+    if (is_detached_locked() || len == 0) {
         return;
     }
+    DEBUG_ASSERT(offset + len > offset, "the range wraps");
 
     auto const end = offset + len;
-    auto const end_is_past = [](u64 const key, PageRequest const &request) noexcept {
-        return EndIsPast{}(key, request.end());
-    };
-    auto it = m_outstanding.upper_bound(offset, end_is_past);
+    auto it = m_outstanding.upper_bound(offset, PageRequest::ByEnd{});
     while (it != m_outstanding.end() && it->m_offset < end) {
         auto &request = *it;
         ++it;
 
         auto const [first, last] = request.trim_to_request(offset, end);
         if (Status::Ok != status) {
-            if (0 == first) {
+            if (request.covers_waiter_first_page(offset, end)) {
                 request.m_status = status;
             }
             for (auto &waiter: request.m_overlap) {
-                if (waiter.overlaps(offset, end) &&
-                    0 == waiter.trim_to_request(offset, end).first) {
+                if (waiter.covers_waiter_first_page(offset, end)) {
                     waiter.m_status = status;
                 }
             }
@@ -299,6 +288,11 @@ auto PageSource::resolve_requests_locked(u64 const offset, u64 const len, Status
 }
 
 auto PageSource::on_pages_supplied(u64 const offset, u64 const len) -> void {
+    if (len == 0) {
+        return;
+    }
+    DEBUG_ASSERT(offset + len > offset, "the range wraps");
+
     Guard guard{m_lock};
     resolve_requests_locked(offset, len, Status::Ok);
 }
@@ -306,6 +300,10 @@ auto PageSource::on_pages_supplied(u64 const offset, u64 const len) -> void {
 auto PageSource::on_pages_failed(u64 const offset, u64 const len, Status const status) -> void {
     DEBUG_ASSERT(Status::Ok != status && Status::ShouldWait != status,
                  "a failure that is not one: {}", to_string(status));
+    if (len == 0) {
+        return;
+    }
+    DEBUG_ASSERT(offset + len > offset, "the range wraps");
 
     Guard guard{m_lock};
     resolve_requests_locked(offset, len, status);
@@ -318,7 +316,7 @@ auto PageSource::detach() -> void {
     if (is_detached_locked()) {
         return;
     }
-    m_flags |= Flags::Detached;
+    m_state = State::Detached;
 
     while (!m_outstanding.empty()) {
         auto &request = *m_outstanding.begin();
@@ -333,11 +331,11 @@ auto PageSource::close() -> void {
     detach();
 
     Guard guard{m_lock};
-    if (!!(m_flags & Flags::Closed)) {
+    if (m_state == State::Closed) {
         return;
     }
-    DEBUG_ASSERT(!!(m_flags & Flags::Detached));
-    m_flags = (m_flags & ~Flags::Detached) | Flags::Closed;
+    DEBUG_ASSERT(m_state == State::Detached);
+    m_state = State::Closed;
     m_provider->on_close();
 }
 
@@ -410,6 +408,7 @@ auto PageSource::cancel_request_locked(PageRequest *const request) -> void {
     }
 
     request->m_offset = PageRequest::NOT_RAISED;
+    request->m_waiter_offset = PageRequest::NOT_RAISED;
 }
 
 } // namespace ours::mm

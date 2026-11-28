@@ -118,7 +118,7 @@ class PageProvider: public ustl::RefCounted<PageProvider, ustl::sync::ThreadSafe
 ///
 /// Every field is guarded by the source's lock while the request is raised,
 /// and belongs to the owning thread otherwise.
-class PageRequest {
+class PageRequest final {
     using Self = PageRequest;
 
   public:
@@ -157,10 +157,19 @@ class PageRequest {
         return m_offset + m_len;
     }
 
-    /// Whether [start, end) shares a byte with this request.
+    /// Whether the non-empty range [start, end) shares a byte with this
+    /// request's provider-facing window.
     [[nodiscard]]
     auto overlaps(u64 const start, u64 const end) const -> bool {
-        return end > m_offset && start < this->end();
+        return start < end && end > m_offset && start < this->end();
+    }
+
+    /// Whether [start, end) covers the first page this waiting thread actually
+    /// faulted on (m_waiter_offset), independent of any wider primary range it
+    /// may have inherited as an heir.
+    [[nodiscard]]
+    auto covers_waiter_first_page(u64 const start, u64 const end) const -> bool {
+        return start <= m_waiter_offset && m_waiter_offset < end;
     }
 
     /// [start, end) cut down to this request and moved into its own
@@ -168,10 +177,15 @@ class PageRequest {
     [[nodiscard]]
     auto trim_to_request(u64 start, u64 end) const -> ustl::Pair<u64, u64>;
 
-    /// Where the request starts, in bytes of the VMO; NOT_RAISED when it is not
-    /// raised.
+    /// Provider-facing range in bytes of the VMO; NOT_RAISED when not raised.
+    /// When an overlap is promoted to heir, these take over the cancelled
+    /// primary's range while m_waiter_offset stays fixed.
     u64 m_offset = NOT_RAISED;
     u64 m_len = 0;
+
+    /// First page offset this thread faulted on; set when raised and never
+    /// overwritten by heir promotion, so failure attribution stays exact.
+    u64 m_waiter_offset = NOT_RAISED;
 
     /// How much of a primary is still to be supplied. A supply may cover only
     /// part of it, and the request completes when this reaches zero.
@@ -214,6 +228,9 @@ class PageRequest {
         auto operator()(Self const &left, Self const &right) const noexcept -> bool {
             return left.end() < right.end();
         }
+        auto operator()(u64 const offset, Self const &right) const noexcept -> bool {
+            return offset < right.end();
+        }
     };
     USTL_DECLARE_HOOK_OPTION(Self, m_source_hook, SourceOption);
     using Outstanding =
@@ -253,7 +270,7 @@ inline auto PageProvider::is_queued(PageRequest const &request) -> bool {
 ///
 /// It lives on the stack of the thread that waits, beside its PageRequest in
 /// a MultiPageRequest, and is used by that thread alone.
-class AnonymousPageRequest {
+class AnonymousPageRequest final {
     using Self = AnonymousPageRequest;
 
   public:
@@ -323,7 +340,7 @@ class AnonymousPageRequest {
 /// A bundle of the typed sub-requests one page fault may need to raise: the
 /// caller hands the whole bundle down and each layer picks out the slot it
 /// knows how to fill.
-class MultiPageRequest {
+class MultiPageRequest final {
     using Self = MultiPageRequest;
 
   public:
@@ -411,7 +428,6 @@ class PageSource final: public ustl::RefCounted<PageSource, ustl::sync::ThreadSa
 
     TA_REQUIRES(m_lock)
     auto populate_request_locked(u64 offset, u64 len, PageRequest *request) -> void;
-    TA_REQUIRES(m_lock) auto send_request_locked(PageRequest *request) -> void;
     TA_REQUIRES(m_lock) auto complete_request_locked(PageRequest *request) -> void;
     TA_REQUIRES(m_lock) auto resolve_requests_locked(u64 offset, u64 len, Status status) -> void;
     TA_REQUIRES(m_lock) auto cancel_request_locked(PageRequest *request) -> void;
@@ -420,23 +436,25 @@ class PageSource final: public ustl::RefCounted<PageSource, ustl::sync::ThreadSa
     TA_REQUIRES(m_lock)
     auto primary_containing_locked(u64 offset) -> PageRequest::Outstanding::IterMut;
 
-    /// The lifecycle bits are mutually exclusive. None accepts requests.
-    /// Under m_lock, detach() sets Detached and drains requests. close()
-    /// replaces Detached with Closed after the provider's detach callback.
-    /// Both bits stop new requests. Only these transitions write the flags.
-    enum class Flags : u8 {
-        None = 0,
-        Detached = 0_bit,
-        Closed = 1_bit,
+    /// Lifecycle states of a PageSource. Transitions are monotonic:
+    /// Active -> Detached -> Closed, all written under m_lock.
+    enum class State : u8 {
+        /// Accepting new requests and forwarding them to the provider.
+        Active,
+
+        /// VMO stopped accepting pages; outstanding requests drained.
+        Detached,
+
+        /// VMO destroyed and provider notified via on_close().
+        Closed,
     };
-    USTL_ENABLE_INNER_ENUM_BITMASK(Flags);
 
     TA_REQUIRES(m_lock) auto is_detached_locked() const -> bool {
-        return !!(m_flags & (Flags::Detached | Flags::Closed));
+        return m_state != State::Active;
     }
 
     mutable sync::Mutex m_lock;
-    Flags m_flags TA_GUARDED(m_lock) = Flags::None;
+    State m_state TA_GUARDED(m_lock) = State::Active;
     PageRequest::Outstanding m_outstanding TA_GUARDED(m_lock);
     /// Set once, by the constructor. Not const: ustl::Arc passes its own
     /// constness through to the provider, whose methods change it.

@@ -494,3 +494,60 @@ User pushed back on adding a synchronization wrapper around borrowed `sync::Even
 1. Why does owning `m_signal` inside `FreeMemoryGate` eliminate the disarm UAF without adding any lock or spin-wait drain?
 2. Why did `GATE.m_signal` have to be manual-reset (`Options::None`) instead of `AutoUnsignal` once `MemoryWatchdog` and `check_signal()` shared it?
 3. What interleaving in `FreeMemoryGate::admit()` caused a false `Status::OutOfMem` on an open gate before routing `Refusing` through `shut()`?
+
+## Separate `PageRequest` waiter offset from primary range and clean up `PageSource` (2026-11-28)
+
+**Files**
+- `kernel/mm/include/ours/mm/page_request.hpp` — add immutable `m_waiter_offset` and `covers_waiter_first_page()` on `PageRequest`, guard `overlaps()` against empty ranges, add transparent `u64` overload to `ByEnd`, replace `PageSource::Flags` bitmask with `State { Active, Detached, Closed }`, remove `send_request_locked()`, and mark `PageRequest`/`AnonymousPageRequest`/`MultiPageRequest` `final`
+- `kernel/mm/page_request.cpp` — release `PageRequest::m_source` outside `m_lock` in `wait()`, `cancel()`, and `request_pages()`; remove `EndIsPast` and duplicate `upper_bound()` search; attribute failures via `covers_waiter_first_page()` so heir promotion never corrupts failure status; guard `on_pages_supplied()`/`on_pages_failed()` against zero-length/wrapping ranges; remove ternaries in `trim_to_request()`
+
+**Symptom**
+When a primary `PageRequest` for `[0, 8192)` was cancelled and an overlap `heir` faulting on `[4096, 8192)` was promoted, overwriting `heir.m_offset` with `0` caused `resolve_requests_locked()` to misattribute failures on `[0, 4096)` to `heir` and silently drop failures on `[4096, 8192)`. Separately, `populate_request_locked()` overwrote `request->m_source` while holding `this->m_lock` (risking a nested `~PageSource()` lock acquisition on a reused request), and `~PageRequest()` re-acquired `m_source->m_lock` even after a normally completed `wait()`.
+
+**Cause**
+`PageRequest::m_offset` was overloaded to represent both the provider-facing primary window (which changes on heir promotion) and the waiting thread's own fault page (which must stay fixed for failure attribution). `m_source` was also retained on completed requests until the next `request_pages()` call.
+
+**Change**
+Split the waiter's own fault offset (`m_waiter_offset`) from the provider-facing window (`m_offset`, `m_len`), evaluating failure attribution through `covers_waiter_first_page(offset, end)` for both primaries (including promoted heirs) and overlaps:
+
+```cpp
+// kernel/mm/page_request.cpp
+if (Status::Ok != status) {
+    if (request.covers_waiter_first_page(offset, end)) {
+        request.m_status = status;
+    }
+    for (auto &waiter: request.m_overlap) {
+        if (waiter.covers_waiter_first_page(offset, end)) {
+            waiter.m_status = status;
+        }
+    }
+}
+```
+
+Moved `m_source` out to a stack local in `PageRequest::wait()` and `cancel()` (plus a defensive move before `Guard{m_lock}` in `request_pages()`), replaced `PageSource::Flags` with `enum class State : u8`, and folded `send_request_locked()` into `populate_request_locked()` using a transparent `ByEnd` comparator.
+
+**Reference**
+Zircon `PageSource` / `PageRequest` (`zircon/kernel/vm/page_source.cc`): keeping the waiter's requested offset distinct from the provider-facing batch range when transferring a cancelled primary to an overlapping waiter.
+
+**Verification**
+- `prebuilt/clang/llvm-23/bin/clang-format --dry-run -Werror` and `clang-tidy -p out/mm-oop-review --header-filter='kernel/mm/'` on `page_request.hpp` and `page_request.cpp`: 0 diagnostics.
+- `python3 .agents/skills/verify/scripts/boot_check.py --out out/mm-oop-review`:
+  - `build ok (out/mm-oop-review, 24.8s)`
+  - `dbg PASS (5.9s, 46 passed, 5 skipped, 0 failed, 0 error lines)`
+  - `rel PASS (5.0s, 44 passed, 8 skipped, 0 failed, 7/7 required, 0 error lines)`
+  - `host-tests PASS (185 passed, 0 failed, 4.7s)`
+- `python3 scripts/kshell_run.py --out out/mm-oop-review` on `PageSource.*` (1/1 passed), `Pager.*` (1/1 passed), `PageReclaim.*` (1/1 passed).
+
+**Deliberately not done**
+Did not change `MultiPageRequest::wait(bool suspendable)`'s kill-interruptibility behavior for `suspendable = false`, which depends on the broader thread-kill/wait policy outside `kernel/mm`.
+
+**How it was found**
+`kernel/mm` review (`.agents/tasks/mm-oop-review/REVIEW.md`, H9), tracing `cancel_request_locked()`'s heir promotion against `resolve_requests_locked()`.
+
+**The user's prediction**
+None
+
+**Three questions you should be able to answer**
+1. Why did overwriting `heir.m_offset = request->m_offset` break failure attribution in `resolve_requests_locked()` for both `[0, 4096)` and `[4096, 8192)`?
+2. Why is moving `m_source` to a local in `PageRequest::wait()` safe even though `complete_request_locked()` signals `m_event` under `m_lock`?
+3. What extra lock acquisition did clearing `m_source` at the end of `wait()` eliminate on every completed page fault?
