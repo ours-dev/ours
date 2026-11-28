@@ -569,7 +569,7 @@ auto MemCache::CpuCache::on_mem_cache_free(MemCache &cache) -> void {
         }
     });
 
-    CpuLocal::free(ustl::move(cache.m_cpu_caches));
+    cache.m_cpu_caches.reset();
 }
 
 auto MemCache::CpuCache::allocate_from_active() -> void * {

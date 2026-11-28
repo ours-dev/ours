@@ -5,15 +5,15 @@
 
 #include <ours/arch/cpu_local.hpp>
 #include <ours/assert.hpp>
+#include <ours/compiler.hpp>
 #include <ours/cpu.hpp>
 #include <ours/cpu_mask.hpp>
 #include <ours/lockdep.hpp>
-#include <ours/mm/cpu_local_defs.hpp>
 #include <ours/task/types.hpp>
 
 #include <array>
+#include <atomic>
 #include <new>
-#include <tuple>
 #include <type_traits>
 
 #include <arch/auto_interrupt_disabler.hpp>
@@ -22,6 +22,9 @@
 #include <ustl/util/move.hpp>
 #include <ustl/util/nonconstructible.hpp>
 #include <ustl/util/noncopyable.hpp>
+
+#define CPU_LOCAL LINK_SECTION(".init.data.cpu_local") USED
+#define CPU_LOCAL_SPECIAL(GROUP) LINK_SECTION(".init.data.cpu_local" GROUP) USED
 
 namespace ours::mm {
 /// Per-CPU storage.
@@ -115,7 +118,7 @@ class CpuLocal {
 
     class ScopedInstall;
 
-    template <typename T, typename... Options>
+    template <typename T, typename Option>
     class Pinned;
 
     /// The two below take a CPU_LOCAL variable and reach *this CPU's copy*.
@@ -140,23 +143,17 @@ class CpuLocal {
     /// the address of a unit's copy, with the compiler unable to tell they are
     /// related.
     ///
-    /// The barrier is the whole point, and it is not optional. `&t + offset`
-    /// walks out of `t`, and the optimiser is entitled to assume a pointer
-    /// derived from an object still designates that object -- so it folds the
-    /// arithmetic away and reads the template copy, which is a zeroed image
-    /// that nothing ever writes. It really does: before this, `Thread::Current`
-    /// wrote through the %gs path (inline asm, opaque) and read back through
-    /// here, and clang proved the result null at compile time -- it emitted the
-    /// panic branch of `DEBUG_ASSERT(thread)` with no test at all.
-    ///
-    /// An empty asm with the pointer in and out launders it: the compiler must
-    /// then treat the result as unrelated to `t`.
+    /// The addition is done in integer space rather than on `u8 *` so the
+    /// offset never forms an out-of-bounds pointer derived from `&t`, and the
+    /// empty asm barrier launders the resulting address before converting back
+    /// to a pointer so the optimizer cannot fold the load back to the template
+    /// object.
     [[nodiscard]]
     FORCE_INLINE
     static auto relocate(void *base, isize offset) -> void * {
-        auto *address = static_cast<u8 *>(base) + offset;
+        auto address = reinterpret_cast<usize>(base) + usize(offset);
         asm("" : "+r"(address));
-        return address;
+        return reinterpret_cast<void *>(address);
     }
 
     template <typename T>
@@ -185,7 +182,7 @@ class CpuLocal {
     [[nodiscard]]
     FORCE_INLINE
     static auto has_unit(CpuNum cpu) -> bool {
-        return STATES[usize(State::Online)].test(cpu);
+        return ONLINE_UNITS.load(std::memory_order_acquire).test(cpu);
     }
 
     template <typename T, typename F>
@@ -260,24 +257,16 @@ class CpuLocal {
         return acc;
     }
 
-    /// Marks `cpus` as carrying a live unit. Called once the units built by
-    /// `init()` have been handed to the CPUs that own them.
-    static auto bootstrap(CpuMask const &cpus) -> void;
-
     /// Reserves `n` objects of `T` on every CPU slot and value-initializes each
-    /// copy. The result is empty if the dynamic area is exhausted.
+    /// copy. The result is empty if `n == 0`, the size overflows, the alignment
+    /// is invalid, or the dynamic area is exhausted.
     ///
     /// Every slot up to MAX_CPU is constructed, not just the possible ones: the
     /// first chunk is built before the MADT has been parsed, so `possible_mask`
     /// is not yet meaningful when the slab calls this. Constructing the full
     /// range keeps a CPU that comes online later from finding raw storage.
     template <typename T>
-    static auto allocate(usize n, usize align) -> PerCpu<T>;
-
-    template <typename T>
-    static auto free(PerCpu<T> percpu) -> void {
-        percpu.reset();
-    }
+    static auto allocate(usize n = 1, usize align = alignof(T)) -> PerCpu<T>;
 
     /// Opaque here on purpose: both are defined in cpu_local.cpp, so an
     /// outside translation unit can never do anything with the names. They are
@@ -289,11 +278,9 @@ class CpuLocal {
     class Mapper;
 
   private:
-    enum class State : u8 {
-        Offline,
-        Online,
-        NumStates,
-    };
+    /// Marks `cpu` as carrying a live unit (lock-free, safe under concurrent
+    /// secondary CPU bring-up).
+    static auto mark_unit_online(CpuNum cpu) -> void;
 
     /// `cpunum`'s offset, checked.
     ///
@@ -339,7 +326,7 @@ class CpuLocal {
     static Dyn *DYN;
 
     static std::array<isize, MAX_CPU> CPU_OFFSETS;
-    static std::array<CpuMask, usize(State::NumStates)> STATES;
+    static std::atomic<CpuMask> ONLINE_UNITS;
     static isize CURRENT_CPU_OFFSET;
     static CpuNum CURRENT_CPUNUM;
 };
@@ -371,7 +358,7 @@ class CpuLocal {
 /// directly rather than through offset_of(), whose "this CPU has a unit"
 /// assertion is false before CpuLocal::init_early(), when the boot CPU runs on
 /// the template with offset 0 and an NMI is no less possible.
-class CpuLocal::ScopedInstall {
+class CpuLocal::ScopedInstall final {
   public:
     FORCE_INLINE
     explicit ScopedInstall(CpuNum cpu)
@@ -399,13 +386,12 @@ class CpuLocal::ScopedInstall {
 /// than one of them. Nothing has to stop callers dereferencing it: the type
 /// simply never offers a way to.
 template <typename T>
-class CpuLocal::PerCpu {
+class CpuLocal::PerCpu final {
     using Self = PerCpu;
+    friend class CpuLocal;
 
   public:
     PerCpu() : m_handle(NOWHERE), m_count(0) {}
-
-    PerCpu(VirtAddr handle, usize count) : m_handle(handle), m_count(count) {}
 
     PerCpu(Self &&other) : m_handle(other.m_handle), m_count(other.m_count) {
         other.m_handle = NOWHERE;
@@ -430,7 +416,10 @@ class CpuLocal::PerCpu {
     /// The calling CPU's copy.
     FORCE_INLINE
     auto ptr_mut() -> T * {
-        return m_handle == NOWHERE ? nullptr : reinterpret_cast<T *>(CpuLocal::resolve(m_handle));
+        if (m_handle == NOWHERE) {
+            return nullptr;
+        }
+        return reinterpret_cast<T *>(CpuLocal::resolve(m_handle));
     }
 
     FORCE_INLINE
@@ -495,6 +484,8 @@ class CpuLocal::PerCpu {
     }
 
   private:
+    PerCpu(VirtAddr handle, usize count) : m_handle(handle), m_count(count) {}
+
     USTL_NOCOPYABLE(PerCpu);
     VirtAddr m_handle;
     usize m_count;
@@ -502,7 +493,22 @@ class CpuLocal::PerCpu {
 
 template <typename T>
 auto CpuLocal::allocate(usize n, usize align) -> PerCpu<T> {
-    auto const handle = Self::allocate_raw(n * sizeof(T), align);
+    if (n == 0 || n > ~usize{0} / sizeof(T)) {
+        return PerCpu<T>();
+    }
+    if (align == 0 || (align & (align - 1)) != 0 || align > ArchCpuLocal::UNIT_ALIGN) {
+        DEBUG_ASSERT(false, "Invalid alignment {} for CpuLocal::allocate", align);
+        return PerCpu<T>();
+    }
+    auto effective_align = align;
+    if (effective_align < alignof(T)) {
+        effective_align = alignof(T);
+    }
+    if (effective_align > ArchCpuLocal::UNIT_ALIGN) {
+        return PerCpu<T>();
+    }
+
+    auto const handle = Self::allocate_raw(n * sizeof(T), effective_align);
     if (Self::NOWHERE == handle) {
         return PerCpu<T>();
     }
@@ -573,25 +579,21 @@ auto CpuLocal::allocate(usize n, usize align) -> PerCpu<T> {
 /// is what Current<T>::get() does for a T that fits in a register. Pinning
 /// is for a copy the caller goes on using, where the CPU it belongs to
 /// matters.
-template <typename T, typename... Options>
-class CpuLocal::Pinned {
-    static_assert(sizeof...(Options) > 0,
-                  "CpuLocal::Pinned needs an option: PreemptDisable, IrqSave or "
-                  "IrqSaveAndPreemptDisable; with none it protects nothing");
-
+template <typename T, typename Option>
+class CpuLocal::Pinned final {
   public:
     /// The calling CPU's copy of a CPU_LOCAL variable.
     FORCE_INLINE
     explicit Pinned(T &var)
-        : m_savers(), m_cpu(CpuLocal::current_cpu()), m_object(&CpuLocal::access(var, m_cpu)) {}
+        : m_saver(), m_cpu(CpuLocal::current_cpu()), m_object(&CpuLocal::access(var, m_cpu)) {}
 
     /// The calling CPU's copy of a dynamic allocation.
     FORCE_INLINE
     explicit Pinned(PerCpu<T> &percpu)
-        : m_savers(), m_cpu(CpuLocal::current_cpu()), m_object(&percpu.ref_mut(m_cpu)) {}
+        : m_saver(), m_cpu(CpuLocal::current_cpu()), m_object(&percpu.ref_mut(m_cpu)) {}
 
     /// The body runs before any member is destroyed, so the check is made
-    /// while the savers are still holding: the CPU seen here is the one the
+    /// while the saver is still holding: the CPU seen here is the one the
     /// whole scope ran on unless the scope itself gave the CPU away.
     FORCE_INLINE
     ~Pinned() {
@@ -622,13 +624,11 @@ class CpuLocal::Pinned {
     USTL_NO_MOVEABLE_AND_COPYABLE(Pinned);
 
     /// Declared first because members are initialised in declaration order
-    /// and destroyed in reverse: this is what puts the savers' construction
-    /// ahead of the resolve below and their destruction after everything
+    /// and destroyed in reverse: this is what puts the saver's construction
+    /// ahead of the resolve below and its destruction after everything
     /// else. Moving it down would resolve with nothing held.
-    ///
-    /// One saver per option, from CpuLocal::PinnedSaver.
     [[no_unique_address]]
-    std::tuple<typename CpuLocal::PinnedSaver<Options>::Type...> m_savers;
+    typename CpuLocal::PinnedSaver<Option>::Type m_saver;
 
     CpuNum m_cpu;
     T *m_object;
@@ -648,10 +648,10 @@ class CpuLocal::Pinned {
 /// Pinned<T, PreemptDisable> needs <ours/task/auto_preempt_disabler.hpp>
 /// where it is used, as a Guard<SpinLock, PreemptDisable> does.
 ///
-/// IrqSaveAndPreemptDisable is a tuple for the order it destroys in, the
-/// same as SpinLock's: preemption is re-enabled first, so a reschedule that
-/// was held back runs with interrupts still off, and interrupts come back
-/// last.
+/// IrqSaveAndPreemptDisable uses an explicit two-member struct rather than
+/// std::tuple so C++ member declaration order guarantees construction and
+/// destruction order across standard libraries: interrupts disable first and
+/// restore last, while preemption re-enables first with interrupts still off.
 template <>
 struct CpuLocal::PinnedSaver<IrqSave> {
     using Type = ::arch::AutoInterruptDisabler;
@@ -664,7 +664,12 @@ struct CpuLocal::PinnedSaver<PreemptDisable> {
 
 template <>
 struct CpuLocal::PinnedSaver<IrqSaveAndPreemptDisable> {
-    using Type = std::tuple<::arch::AutoInterruptDisabler, task::AutoPreemptDisabler>;
+    template <typename First, typename Second>
+    struct Pair final {
+        First first;
+        Second second;
+    };
+    using Type = Pair<::arch::AutoInterruptDisabler, task::AutoPreemptDisabler>;
 };
 
 template <typename T, typename... Options>

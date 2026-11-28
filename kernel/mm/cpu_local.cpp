@@ -13,9 +13,11 @@
 #include <array>
 #include <atomic>
 
+#include <logz4/log.hpp>
 #include <ustl/bit.hpp>
 #include <ustl/collections/intrusive/list.hpp>
 #include <ustl/mem/align.hpp>
+#include <ustl/option.hpp>
 #include <ustl/views/span.hpp>
 
 using ustl::round_up;
@@ -39,12 +41,8 @@ namespace {
 
     constexpr auto MAP_FLAGS = MmuFlags::Present | MmuFlags::Readable | MmuFlags::Writable;
 
-    /// Growth runs under Dyn's spin lock, i.e. with preemption off, so it must
-    /// not take a path that can reclaim or wait. Nothing in the allocator waits
-    /// today whichever way it is asked, so leaving Gaf::CanBlock out --
-    /// ALLOC_KERNEL carries it -- is what keeps that true once a reclaimer exists
-    /// and the bit means something again. A refusal here only means the growth
-    /// fails, which this caller is written to handle.
+    /// Dynamic chunk growth stays non-blocking so callers that allocate
+    /// per-CPU storage before full reclaim/blocking paths are up never wait.
     constexpr auto ALLOC_GROW = Gaf::Zero;
 
     FORCE_INLINE
@@ -78,61 +76,33 @@ namespace {
     }
 } // namespace
 
-struct DynChunk: ustl::collections::intrusive::ListBaseHook<> {
-    /// Handle naming the first byte this chunk manages.
-    VirtAddr base;
-    usize size;
-
-    /// One bit per `DYN_CELL_SIZE` bytes; set means taken.
-    ustl::views::Span<usize> bitmap;
-
-    usize num_cells;
-    usize num_cells_used;
-};
-
-/// Places the per-CPU units.
+/// Places the per-CPU units and manages the virtual window used for dynamic
+/// chunks (and for chunk 0 when the embedded layout cannot be used).
 ///
-/// A *chunk* is one reservation covering every CPU at once, divided into
-/// `MAX_CPU` units of `unit_size` each:
-///
-///     chunk_base
-///     |
-///     +----------+----------+-----+----------+
-///     |  unit 0  |  unit 1  | ... |  unit N  |
-///     +----------+----------+-----+----------+
-///      \_unit_size_/
-///
-/// Every chunk repeats that spacing, which is the whole trick: an object at
-/// `B + n * unit_size + d` is named by `handle = origin + (B - m_base) + d`,
-/// with the per-CPU term cancelled. `handle + offset(cpu)` is then correct on
-/// every CPU, in any chunk, without the caller or the allocator knowing which
-/// chunk it fell in.
-///
-/// Reproducing the spacing requires being able to *choose* where a chunk's
-/// units land, so the units are packed densely in **address space** while
-/// each one's frames still come from its owner's node. Locality is paid for
-/// by the page tables, not by scattering the layout.
-///
-/// `Scattered` is the fallback for an architecture with no window to spare:
-/// one buddy allocation per node, units contiguous only within a node. The
-/// resulting table cannot be reproduced by a later chunk -- the span from
-/// the lowest allocation to the highest is unbounded -- so that layout gets
-/// the first chunk and no growth, and `can_grow()` says so rather than
-/// failing silently later.
-class CpuLocal::Mapper {
+/// Chunk 0 prefers the embedded physmap layout so units ride the large physmap
+/// mappings without allocating extra page tables. A max-distance guard checks
+/// that the span from the lowest node group to the end of the highest fits in
+/// one virtual chunk slot (`ARCH_CPU_LOCAL_CHUNK_SLOT`): if it does, every
+/// later dynamic chunk reproduces the exact same `m_unit_offset` table inside
+/// a virtual slot so `handle + CPU_OFFSETS[cpu]` resolves uniformly across all
+/// chunks. If the embedded layout exceeds that distance or fails contiguous
+/// allocation, chunk 0 falls back to page-table mapping in slot 0.
+class CpuLocal::Mapper final {
     using Self = CpuLocal::Mapper;
 
   public:
     enum class Layout : u8 {
-        Dense,
-        Scattered,
+        Embedded,
+        Paged,
     };
+
+    /// How many chunks the reserved window can ever hold. Public because Dyn
+    /// sizes its extent table by it.
+    constexpr static auto NUM_SLOTS = usize(ARCH_CPU_LOCAL_SIZE) / usize(ARCH_CPU_LOCAL_CHUNK_SLOT);
 
     Mapper()
         : m_aspace(ARCH_CPU_LOCAL_VIRT_BASE, ARCH_CPU_LOCAL_SIZE, VmasKind::Kernel)
-        , m_c2u()
         , m_u2c()
-        , m_n2g()
         , m_g2n()
         , m_unit_group()
         , m_unit_offset()
@@ -140,12 +110,14 @@ class CpuLocal::Mapper {
         , m_group_frames()
         , m_base{}
         , m_replica{}
+        , m_chunk_span(0)
+        , m_slot_mask(0)
         , m_num_units(0)
         , m_num_groups(0)
-        , m_next_slot(0)
-        , m_layout(Layout::Scattered) {}
+        , m_aspace_ready(false)
+        , m_layout(Layout::Embedded) {}
 
-    /// Bytes one CPU owns in a chunk, and the spacing every chunk repeats.
+    /// Bytes one CPU owns in a chunk.
     ///
     /// `static_span()` is a multiple of `UNIT_ALIGN` and `DYN_FIRST_CHUNK_SIZE`
     /// is a multiple of a page, so this is exactly
@@ -156,85 +128,93 @@ class CpuLocal::Mapper {
                         ArchCpuLocal::UNIT_ALIGN);
     }
 
-    /// What one chunk spans: every unit, back to back.
-    static auto chunk_span() -> usize {
+    /// What a densely packed chunk spans: every unit, back to back.
+    static auto dense_span() -> usize {
         return unit_size() * MAX_CPU;
     }
 
     /// The provisional unit, rounded to a whole buddy order.
-    ///
-    /// Only this allocation is rounded. It was, so that init() could hand it
-    /// back with a single `free_frames`; init() now gives it to the buddy with
-    /// adopt_frames(), which takes any range, so the rounding buys nothing
-    /// and costs up to one unit of boot memory. Kept until it is measured
-    /// against the unrounded size (docs/repairs/261112/mm.md).
     static auto replica_span() -> usize {
         auto const pages = round_up(unit_size(), PAGE_SIZE) / PAGE_SIZE;
         return (usize{1} << mm::get_order(pages)) * PAGE_SIZE;
     }
 
     /// Claims the boot CPU's provisional unit from the boot allocator.
-    ///
-    /// One unit, for CPU 0, and nothing else -- no other CPU is enumerated
-    /// this early, and there is no PMM to map anything with yet.
     auto init_early() -> Status;
 
     /// Builds chunk 0 and the unit table.
     auto init() -> Status;
 
+    [[nodiscard]]
     auto replica() const -> VirtAddr {
         return m_replica;
     }
 
+    [[nodiscard]]
     auto num_units() const -> u32 {
         return m_num_units;
     }
 
+    [[nodiscard]]
     auto unit_to_cpu(u32 unit) const -> CpuNum {
         return CpuNum(m_u2c[unit]);
     }
 
+    [[nodiscard]]
     auto unit_base(u32 unit) const -> VirtAddr {
         return m_base + usize(m_unit_offset[unit]);
     }
 
     /// `CPU_OFFSETS[cpu]` for a unit -- what `access()` adds.
+    [[nodiscard]]
     auto offset_of_unit(u32 unit) const -> isize {
         return isize(unit_base(unit) - canonical_base());
     }
 
-    /// The handle naming an address in CPU 0's slice of some chunk.
+    /// The handle naming an address at the base of some chunk.
+    [[nodiscard]]
     auto handle_of_address(VirtAddr real) const -> VirtAddr {
+        DEBUG_ASSERT(real >= m_base, "Chunk address precedes chunk 0 base");
         return canonical_base() + (real - m_base);
     }
 
-    /// Offset at which every unit's dynamic area begins.
+    /// Offset at which every unit's dynamic area begins in chunk 0.
     static auto dyn_offset() -> usize {
         return static_span();
     }
 
-    /// Takes another chunk, laid out like the first. Returns its base, or 0.
-    auto alloc_chunk(Gaf alloc_flags) -> VirtAddr;
-
-    auto can_grow() const -> bool {
-        return Layout::Dense == m_layout && m_next_slot < NUM_SLOTS;
-    }
-
-    /// How many chunks the reserved window can ever hold. Public because Dyn
-    /// sizes its extent table by it.
-    constexpr static auto NUM_SLOTS = usize(ARCH_CPU_LOCAL_SIZE) / usize(ARCH_CPU_LOCAL_CHUNK_SLOT);
-
-  private:
-    auto build_map_info() -> void;
-
-    auto build_dense(VirtAddr slot, Gaf alloc_flags) -> Status;
-
-    auto build_scattered() -> Status;
-
+    [[nodiscard]]
     auto slot_at(usize index) const -> VirtAddr {
         return ARCH_CPU_LOCAL_VIRT_BASE + index * usize(ARCH_CPU_LOCAL_CHUNK_SLOT);
     }
 
+    /// Reserves a virtual chunk slot index for growth. Caller serializes via
+    /// Dyn::m_lock so slot allocation is O(1) and never holds the lock across
+    /// PMM or page-table work.
+    [[nodiscard]]
+    auto reserve_slot() -> ustl::Option<usize>;
+
+    /// Returns a reserved slot index after a failed growth attempt.
+    auto release_slot(usize index) -> void;
+
+    /// Maps a previously reserved virtual slot, reproducing chunk 0's unit
+    /// offsets. Rolls back every frame and mapping on partial failure.
+    auto map_slot(usize index, Gaf alloc_flags) -> Status;
+
+  private:
+    static_assert(usize(ARCH_CPU_LOCAL_SIZE) % usize(ARCH_CPU_LOCAL_CHUNK_SLOT) == 0,
+                  "The cpu local window must divide into whole slots");
+    static_assert(NUM_SLOTS <= 64, "m_slot_mask tracks one bit per virtual chunk slot");
+
+    auto build_map_info() -> void;
+    auto build_embedded() -> Status;
+    auto build_paged() -> Status;
+    auto free_group_frames(u32 count) -> void;
+
+    auto map_chunk(VirtAddr slot, Gaf alloc_flags) -> Status;
+    auto unmap_chunk(VirtAddr slot, u32 end_unit, usize end_done) -> void;
+
+    [[nodiscard]]
     auto node_of_unit(u32 unit) const -> NodeId {
         return NodeId(m_g2n[m_unit_group[unit]]);
     }
@@ -245,9 +225,7 @@ class CpuLocal::Mapper {
     /// the PGD kernel.phys already installed.
     ArchVmAspace m_aspace;
 
-    std::array<i32, MAX_CPU> m_c2u;        // CPU   -> unit
     std::array<i32, MAX_CPU> m_u2c;        // unit  -> CPU
-    std::array<i32, MAX_NODES> m_n2g;      // node  -> group
     std::array<i32, MAX_NODES> m_g2n;      // group -> node
     std::array<u32, MAX_CPU> m_unit_group; // unit  -> group
     std::array<isize, MAX_CPU> m_unit_offset;
@@ -256,9 +234,11 @@ class CpuLocal::Mapper {
 
     VirtAddr m_base;
     VirtAddr m_replica;
+    usize m_chunk_span;
+    u64 m_slot_mask;
     u32 m_num_units;
     u32 m_num_groups;
-    usize m_next_slot;
+    bool m_aspace_ready;
     Layout m_layout;
 };
 
@@ -279,26 +259,18 @@ auto CpuLocal::Mapper::init_early() -> Status {
 /// A unit is created for all `MAX_CPU` slots, not just the CPUs that are
 /// currently possible: chunk 0 is built before the MADT is parsed, so
 /// `possible_mask()` is not yet meaningful, and `allocate()` constructs on
-/// every slot. Leaving a slot without a unit would leave its offset at zero,
-/// which resolves into the template -- the one region that must never be
-/// written.
-///
-/// Groups exist to source frames per node. `node_hard_affinity()` is
-/// consulted where it answers, and the rest are spread round-robin over the
-/// nodes that have memory; real affinity has to wait for CPU enumeration to
-/// move ahead of the PMM.
+/// every slot.
 auto CpuLocal::Mapper::build_map_info() -> void {
     auto const &nodes = mm::node_possible_mask();
 
     m_num_groups = 0;
     for (auto nid = usize(0); nid < nodes.size() && m_num_groups < MAX_NODES; ++nid) {
         if (nodes.test(nid)) {
-            m_n2g[nid] = i32(m_num_groups);
             m_g2n[m_num_groups] = i32(nid);
             ++m_num_groups;
         }
     }
-    if (!m_num_groups) {
+    if (m_num_groups == 0) {
         m_g2n[0] = 0;
         m_num_groups = 1;
     }
@@ -309,7 +281,6 @@ auto CpuLocal::Mapper::build_map_info() -> void {
 
     for (auto unit = u32(0); unit < MAX_CPU; ++unit) {
         auto const cpu = CpuNum(unit);
-        m_c2u[cpu] = i32(unit);
         m_u2c[unit] = i32(cpu);
 
         auto group = u32(unit % m_num_groups);
@@ -321,24 +292,59 @@ auto CpuLocal::Mapper::build_map_info() -> void {
             }
         }
 
-        m_unit_group[unit] = u32(group);
+        m_unit_group[unit] = group;
         ++m_group_num_units[group];
     }
 
     m_num_units = MAX_CPU;
 }
 
-/// Units packed back to back in the reserved window, each backed from its
-/// own node.
-///
-/// The packing is what makes the table reproducible; the per-unit node is
-/// what keeps allocation local. Both at once is only possible because the
-/// address and the frames are chosen independently.
-auto CpuLocal::Mapper::build_dense(VirtAddr slot, Gaf alloc_flags) -> Status {
+auto CpuLocal::Mapper::free_group_frames(u32 const count) -> void {
+    for (auto done = u32(0); done < count; ++done) {
+        free_frames(&m_group_frames[done]);
+    }
+}
+
+/// Rolls back units `[0, end_unit)` and `[0, end_done)` pages of `end_unit`
+/// that `map_chunk()` mapped into `slot`, returning every physical block to
+/// the buddy allocator.
+auto CpuLocal::Mapper::unmap_chunk(VirtAddr const slot, u32 const end_unit, usize const end_done)
+    -> void {
+    auto const pages = round_up(unit_size(), PAGE_SIZE) / PAGE_SIZE;
+
+    for (auto unit = u32(0); unit <= end_unit; ++unit) {
+        auto limit = pages;
+        if (unit == end_unit) {
+            limit = end_done;
+        }
+        auto const va = slot + usize(m_unit_offset[unit]);
+        for (auto done = usize(0); done < limit;) {
+            auto const remaining = pages - done;
+            auto const order =
+                std::min(usize(ustl::bit_width(remaining)) - 1, usize(MAX_FRAME_ORDER));
+            auto const n = usize{1} << order;
+
+            PhysAddr pa{};
+            MmuFlags flags{};
+            auto const queried = m_aspace.query(va + done * PAGE_SIZE, &pa, &flags);
+            DEBUG_ASSERT(Status::Ok == queried, "Rollback expected mapped cpu-local block");
+            auto _ = m_aspace.unmap(va + done * PAGE_SIZE, n, UnmapOptions::None, nullptr);
+            if (Status::Ok == queried) {
+                free_frames(phys_to_frame(pa));
+            }
+            done += n;
+        }
+    }
+}
+
+/// Maps every unit into `slot` at its `m_unit_offset[unit]`, each backed by
+/// frames from its own NUMA node. Rolls back completely on any failure so no
+/// frames leak and the slot remains clean for reuse.
+auto CpuLocal::Mapper::map_chunk(VirtAddr const slot, Gaf const alloc_flags) -> Status {
     auto const pages = round_up(unit_size(), PAGE_SIZE) / PAGE_SIZE;
 
     for (auto unit = u32(0); unit < MAX_CPU; ++unit) {
-        auto const va = slot + usize(unit) * unit_size();
+        auto const va = slot + usize(m_unit_offset[unit]);
         auto const nid = node_of_unit(unit);
 
         // Exactly `pages`, walked with descending power-of-two blocks:
@@ -352,8 +358,7 @@ auto CpuLocal::Mapper::build_dense(VirtAddr slot, Gaf alloc_flags) -> Status {
 
             auto const frame = alloc_frames(alloc_flags, order, nid);
             if (!frame) {
-                // Earlier units stay mapped. Nothing here is ever torn down,
-                // and the only caller that can fail is init(), which panics.
+                unmap_chunk(slot, unit, done);
                 return Status::OutOfMem;
             }
 
@@ -362,6 +367,8 @@ auto CpuLocal::Mapper::build_dense(VirtAddr slot, Gaf alloc_flags) -> Status {
                 va + done * PAGE_SIZE, frame_to_phys(*frame), n, MAP_FLAGS,
                 ArchMapOptions::ErrorIfExisting | ArchMapOptions::UndoOnFailure, &mapped);
             if (Status::Ok != status) {
+                free_frames(*frame);
+                unmap_chunk(slot, unit, done);
                 return status;
             }
 
@@ -372,43 +379,63 @@ auto CpuLocal::Mapper::build_dense(VirtAddr slot, Gaf alloc_flags) -> Status {
     return Status::Ok;
 }
 
-/// One buddy allocation per node, units contiguous only within a node.
-///
-/// Costs no address space and touches no page table, which is the point --
-/// but the table it produces spans from the lowest allocation to the
-/// highest, so no later chunk can reproduce it. This layout gets chunk 0
-/// and nothing more.
-auto CpuLocal::Mapper::build_scattered() -> Status {
+/// One contiguous zeroed physmap block per node group, subject to the
+/// max-distance guard so dynamic chunks can reproduce the exact same unit
+/// offsets inside one virtual chunk slot.
+auto CpuLocal::Mapper::build_embedded() -> Status {
     auto const size = unit_size();
+    auto have_group = false;
+    auto min_base = VirtAddr{0};
+    auto max_end = VirtAddr{0};
 
-    m_base = ustl::NumericLimits<VirtAddr>::max();
     for (auto group = u32(0); group < m_num_groups; ++group) {
         auto const nr_units = m_group_num_units[group];
-        if (!nr_units) {
+        if (nr_units == 0) {
             continue;
         }
 
         auto const nid = NodeId(m_g2n[group]);
-        auto const order = mm::get_order(round_up(size * nr_units, PAGE_SIZE) / PAGE_SIZE);
+        auto const group_bytes = size * nr_units;
+        auto const order = mm::get_order(round_up(group_bytes, PAGE_SIZE) / PAGE_SIZE);
         if (order > MAX_FRAME_ORDER) {
+            free_group_frames(group);
             return Status::OutOfRange;
         }
 
         // Zeroed, so a unit's dynamic area starts clean.
         auto const frame = alloc_frames(mm::ALLOC_KERNEL | mm::Gaf::Zero, order, nid);
         if (!frame) {
-            for (auto done = u32(0); done < group; ++done) {
-                free_frames(&m_group_frames[done]);
-            }
+            free_group_frames(group);
             return Status::OutOfMem;
         }
 
         m_group_frames[group].push_back(**frame);
-        m_base = std::min(m_base, frame_to_virt(*frame));
+        auto const virt = frame_to_virt(*frame);
+        auto const end = virt + group_bytes;
+        if (!have_group) {
+            min_base = virt;
+            max_end = end;
+            have_group = true;
+        } else {
+            min_base = std::min(min_base, virt);
+            max_end = std::max(max_end, end);
+        }
     }
 
+    if (!have_group) {
+        return Status::InvArgs;
+    }
+
+    auto const distance = max_end - min_base;
+    if (m_aspace_ready && distance > usize(ARCH_CPU_LOCAL_CHUNK_SLOT)) {
+        free_group_frames(m_num_groups);
+        return Status::OutOfRange;
+    }
+
+    m_base = min_base;
+    m_chunk_span = distance;
     for (auto group = u32(0); group < m_num_groups; ++group) {
-        if (!m_group_num_units[group]) {
+        if (m_group_num_units[group] == 0) {
             continue;
         }
 
@@ -422,50 +449,86 @@ auto CpuLocal::Mapper::build_scattered() -> Status {
         }
     }
 
+    m_slot_mask = 0;
+    m_layout = Layout::Embedded;
+    log::info("mm: cpu-local chunk 0 embedded in physmap ({} KiB span, {} groups)", distance / 1024,
+              m_num_groups);
+    return Status::Ok;
+}
+
+/// Fallback when the embedded layout exceeds `ARCH_CPU_LOCAL_CHUNK_SLOT` or
+/// cannot claim contiguous group blocks: packs all units back-to-back in slot
+/// 0 of the reserved virtual window.
+auto CpuLocal::Mapper::build_paged() -> Status {
+    if (!m_aspace_ready || dense_span() > usize(ARCH_CPU_LOCAL_CHUNK_SLOT)) {
+        return Status::OutOfRange;
+    }
+
+    for (auto unit = u32(0); unit < MAX_CPU; ++unit) {
+        m_unit_offset[unit] = isize(usize(unit) * unit_size());
+    }
+    m_chunk_span = dense_span();
+
+    auto const slot = slot_at(0);
+    if (auto const status = map_chunk(slot, mm::ALLOC_KERNEL | mm::Gaf::Zero);
+        Status::Ok != status) {
+        return status;
+    }
+
+    m_base = slot;
+    m_slot_mask = u64{1};
+    m_layout = Layout::Paged;
+    log::info("mm: cpu-local chunk 0 paged in virtual window ({} KiB span)", m_chunk_span / 1024);
     return Status::Ok;
 }
 
 auto CpuLocal::Mapper::init() -> Status {
-    static_assert(usize(ARCH_CPU_LOCAL_SIZE) % usize(ARCH_CPU_LOCAL_CHUNK_SLOT) == 0,
-                  "The cpu local window must divide into whole slots");
-
     build_map_info();
-    if (!m_num_units) {
+    if (m_num_units == 0) {
         return Status::InvArgs;
     }
 
     if constexpr (ArchCpuLocal::HAS_RESERVED_WINDOW) {
-        if (chunk_span() <= usize(ARCH_CPU_LOCAL_CHUNK_SLOT) && Status::Ok == m_aspace.init()) {
-            auto const slot = slot_at(m_next_slot);
-            // Zeroed, so a unit's dynamic area starts clean.
-            if (Status::Ok == build_dense(slot, mm::ALLOC_KERNEL | mm::Gaf::Zero)) {
-                ++m_next_slot;
-                m_base = slot;
-                for (auto unit = u32(0); unit < MAX_CPU; ++unit) {
-                    m_unit_offset[unit] = isize(usize(unit) * unit_size());
-                }
-                m_layout = Layout::Dense;
-                return Status::Ok;
-            }
+        m_aspace_ready = (Status::Ok == m_aspace.init());
+    }
+
+    if (Status::Ok == build_embedded()) {
+        return Status::Ok;
+    }
+
+    if constexpr (ArchCpuLocal::HAS_RESERVED_WINDOW) {
+        return build_paged();
+    }
+
+    return Status::OutOfMem;
+}
+
+auto CpuLocal::Mapper::reserve_slot() -> ustl::Option<usize> {
+    if (!m_aspace_ready || m_chunk_span > usize(ARCH_CPU_LOCAL_CHUNK_SLOT)) {
+        return ustl::NONE;
+    }
+
+    for (auto idx = usize(0); idx < NUM_SLOTS; ++idx) {
+        auto const bit = u64{1} << idx;
+        if ((m_slot_mask & bit) == 0) {
+            m_slot_mask |= bit;
+            return ustl::some(idx);
         }
     }
 
-    m_layout = Layout::Scattered;
-    return build_scattered();
+    return ustl::NONE;
 }
 
-auto CpuLocal::Mapper::alloc_chunk(Gaf alloc_flags) -> VirtAddr {
-    if (!can_grow()) {
-        return VirtAddr{0};
-    }
+auto CpuLocal::Mapper::release_slot(usize const index) -> void {
+    DEBUG_ASSERT(index < NUM_SLOTS, "Invalid cpu-local slot index {}", index);
+    auto const bit = u64{1} << index;
+    DEBUG_ASSERT((m_slot_mask & bit) != 0, "Releasing an unreserved cpu-local slot {}", index);
+    m_slot_mask &= ~bit;
+}
 
-    auto const slot = slot_at(m_next_slot);
-    if (Status::Ok != build_dense(slot, alloc_flags)) {
-        return VirtAddr{0};
-    }
-
-    ++m_next_slot;
-    return slot;
+auto CpuLocal::Mapper::map_slot(usize const index, Gaf const alloc_flags) -> Status {
+    DEBUG_ASSERT(index < NUM_SLOTS, "Invalid cpu-local slot index {}", index);
+    return map_chunk(slot_at(index), alloc_flags);
 }
 
 /// Runtime cpu local allocator.
@@ -473,7 +536,7 @@ auto CpuLocal::Mapper::alloc_chunk(Gaf alloc_flags) -> VirtAddr {
 /// Hands out handles, not pointers. One reservation covers all CPUs at once
 /// -- it is the same slice of every unit -- so a single bitmap describes
 /// them all and the allocator never needs to know how many CPUs there are.
-class CpuLocal::Dyn {
+class CpuLocal::Dyn final {
     using Self = CpuLocal::Dyn;
 
   public:
@@ -483,11 +546,27 @@ class CpuLocal::Dyn {
 
     auto deallocate(VirtAddr handle, usize size) -> void;
 
+    [[nodiscard]]
     auto owns(VirtAddr handle) const -> bool;
 
   private:
-    auto grow() -> bool;
+    struct DynChunk final: ustl::collections::intrusive::ListBaseHook<> {
+        /// Handle naming the first byte this chunk manages.
+        VirtAddr base{};
+        usize size = 0;
 
+        /// One bit per `DYN_CELL_SIZE` bytes; set means taken.
+        ustl::views::Span<usize> bitmap{};
+
+        usize num_cells = 0;
+        usize num_cells_used = 0;
+    };
+
+    /// Allocates metadata and maps a previously reserved virtual slot outside
+    /// `m_lock`. Returns nullptr on failure after rolling back all allocations.
+    auto prepare_chunk(usize slot_idx) -> DynChunk *;
+
+    TA_REQUIRES(m_lock)
     auto allocate_locked(usize cells, usize align_bytes) -> VirtAddr;
 
     static auto test(DynChunk const &chunk, usize cell) -> bool {
@@ -509,15 +588,15 @@ class CpuLocal::Dyn {
         usize size;
     };
 
-    /// Chunk 0 plus every slot the window can hold. The Scattered layout gets
-    /// chunk 0 and no growth, so this bound covers both layouts.
+    /// Chunk 0 plus every slot the window can hold.
     constexpr static usize MAX_EXTENTS = Mapper::NUM_SLOTS + 1;
 
     /// Publishes `chunk`'s range so owns() can see it.
     ///
     /// Called with m_lock held, which is what lets the unlocked acquire load in
     /// owns() pair with this store: there is exactly one writer.
-    auto publish(DynChunk const &chunk) -> void {
+    TA_REQUIRES(m_lock)
+    auto publish_locked(DynChunk const &chunk) -> void {
         auto const index = m_num_extents.load(std::memory_order_relaxed);
         DEBUG_ASSERT(index < MAX_EXTENTS, "More cpu local chunks than the window can hold");
 
@@ -529,17 +608,18 @@ class CpuLocal::Dyn {
     }
 
     mutable sync::SpinLock m_lock;
-    Mapper *m_mapper;
-    ustl::collections::intrusive::List<DynChunk> m_dynchunks;
+    Mapper *m_mapper = nullptr;
+    ustl::collections::intrusive::List<DynChunk> m_dynchunks TA_GUARDED(m_lock);
     DynChunk m_first_chunk;
-    std::array<usize, DYN_WORDS> m_first_bitmap;
+    std::array<usize, DYN_WORDS> m_first_bitmap{};
 
-    /// Read without m_lock; see owns().
-    std::array<Extent, MAX_EXTENTS> m_extents;
-    std::atomic<usize> m_num_extents;
+    /// Read without m_lock; written only under m_lock in publish_locked().
+    std::array<Extent, MAX_EXTENTS> m_extents{};
+    std::atomic<usize> m_num_extents{0};
 };
 
 auto CpuLocal::Dyn::init(Mapper &mapper) -> void {
+    Guard<sync::SpinLock, IrqSave> guard{m_lock};
     m_mapper = &mapper;
 
     for (auto &word: m_first_bitmap) {
@@ -556,28 +636,25 @@ auto CpuLocal::Dyn::init(Mapper &mapper) -> void {
     m_first_chunk.num_cells_used = 0;
 
     m_dynchunks.push_back(m_first_chunk);
-    publish(m_first_chunk);
+    publish_locked(m_first_chunk);
 }
 
-/// Takes another chunk and puts a DynChunk over it.
+/// Allocates the metadata page first, then maps the reserved virtual slot.
 ///
-/// Later chunks carry no static copy, so the whole unit is dynamic. The
-/// chunk header and its bitmap share one buddy page rather than coming from
-/// the slab: CpuLocal must not depend on an allocator it is a prerequisite
-/// of, and that stays true after boot, not just during it.
-auto CpuLocal::Dyn::grow() -> bool {
-    if (!m_mapper->can_grow()) {
-        return false;
-    }
-
-    auto const base = m_mapper->alloc_chunk(ALLOC_GROW);
-    if (base == VirtAddr{}) {
-        return false;
-    }
-
+/// Later chunks carry no static copy, so the whole unit is dynamic. The chunk
+/// header and its bitmap share one buddy page rather than coming from the
+/// slab: CpuLocal must not depend on an allocator it is a prerequisite of.
+/// Runs completely outside `m_lock` so PMM allocation, page-table mapping, and
+/// rollback TLB shootdowns never execute with IRQs disabled under Dyn's lock.
+auto CpuLocal::Dyn::prepare_chunk(usize const slot_idx) -> DynChunk * {
     auto const frame = alloc_frames(ALLOC_GROW);
     if (!frame) {
-        return false;
+        return nullptr;
+    }
+
+    if (Status::Ok != m_mapper->map_slot(slot_idx, ALLOC_GROW)) {
+        free_frames(*frame);
+        return nullptr;
     }
 
     auto *page = reinterpret_cast<u8 *>(frame_to_virt(*frame));
@@ -587,7 +664,7 @@ auto CpuLocal::Dyn::grow() -> bool {
     auto *chunk = new (static_cast<void *>(page)) DynChunk();
     auto *bits = reinterpret_cast<usize *>(page + header);
 
-    chunk->base = m_mapper->handle_of_address(base);
+    chunk->base = m_mapper->handle_of_address(m_mapper->slot_at(slot_idx));
     chunk->size = Mapper::unit_size();
     chunk->num_cells = chunk->size / DYN_CELL_SIZE;
     chunk->num_cells_used = 0;
@@ -596,25 +673,15 @@ auto CpuLocal::Dyn::grow() -> bool {
     // misconfiguration, not a runtime condition.
     DEBUG_ASSERT(chunk->num_cells <= words * WORD_BITS, "Unit size outruns its bitmap");
     chunk->bitmap = ustl::views::make_span(bits, words);
-
-    m_dynchunks.push_back(*chunk);
-    publish(*chunk);
-    return true;
+    return chunk;
 }
 
 /// Deliberately lock-free.
 ///
 /// This answers resolve()'s debug assert, which sits under every per-CPU
-/// access, so taking m_lock here put one global lock on that path -- and closed
-/// a cycle with it: allocate() holds m_lock across grow(), grow() calls into the
-/// buddy allocator, and the buddy reaches a PerCpu whose resolve() lands back
-/// here asking for the same lock. In a KERNEL_DEBUG_LEVEL build that is a
-/// self-deadlock on the first dynamic per-CPU allocation that has to grow.
-///
-/// No lock is needed because a chunk is only ever appended -- grow() is the one
-/// writer, nothing removes a chunk -- and an entry's base and size never change
-/// once published. Reading the count with acquire is therefore enough: every
-/// entry below it is finished and immutable.
+/// access. No lock is needed because a chunk is only ever appended and an
+/// entry's base and size never change once published. Reading the count with
+/// acquire guarantees every entry below it is finished and immutable.
 auto CpuLocal::Dyn::owns(VirtAddr handle) const -> bool {
     auto const num_extents = m_num_extents.load(std::memory_order_acquire);
     for (auto i = usize(0); i < num_extents; ++i) {
@@ -630,7 +697,7 @@ auto CpuLocal::Dyn::allocate_locked(usize cells, usize align_bytes) -> VirtAddr 
     auto const step = align_bytes / DYN_CELL_SIZE;
 
     for (auto &chunk: m_dynchunks) {
-        if (chunk.num_cells_used + cells > chunk.num_cells) {
+        if (cells > chunk.num_cells - chunk.num_cells_used) {
             continue;
         }
 
@@ -666,27 +733,52 @@ auto CpuLocal::Dyn::allocate_locked(usize cells, usize align_bytes) -> VirtAddr 
 }
 
 auto CpuLocal::Dyn::allocate(usize size, usize align) -> VirtAddr {
-    if (!size) {
+    if (size == 0 || size > ~usize{0} - (DYN_CELL_SIZE - 1)) {
         return NOWHERE;
     }
 
     auto const cells = round_up(size, DYN_CELL_SIZE) / DYN_CELL_SIZE;
     auto const align_bytes = std::max(align, DYN_CELL_SIZE);
-    DEBUG_ASSERT(!(align_bytes & (align_bytes - 1)), "Alignment must be a power of two");
-    DEBUG_ASSERT(align_bytes <= ArchCpuLocal::UNIT_ALIGN,
-                 "Alignment beyond a unit boundary is not supported");
-
-    Guard<sync::SpinLock, IrqSave> guard{m_lock};
-
-    auto found = allocate_locked(cells, align_bytes);
-    if (NOWHERE == found && grow()) {
-        found = allocate_locked(cells, align_bytes);
+    if ((align_bytes & (align_bytes - 1)) != 0 || align_bytes > ArchCpuLocal::UNIT_ALIGN) {
+        DEBUG_ASSERT(false, "Invalid alignment {} for cpu local allocation", align_bytes);
+        return NOWHERE;
     }
-    return found;
+
+    for (;;) {
+        usize slot_idx = 0;
+        {
+            Guard<sync::SpinLock, IrqSave> guard{m_lock};
+            if (auto const found = allocate_locked(cells, align_bytes); found != NOWHERE) {
+                return found;
+            }
+            if (cells > Mapper::unit_size() / DYN_CELL_SIZE) {
+                return NOWHERE;
+            }
+            auto const reserved = m_mapper->reserve_slot();
+            if (!reserved) {
+                return NOWHERE;
+            }
+            slot_idx = *reserved;
+        }
+
+        auto *const chunk = prepare_chunk(slot_idx);
+        if (chunk == nullptr) {
+            Guard<sync::SpinLock, IrqSave> guard{m_lock};
+            m_mapper->release_slot(slot_idx);
+            return allocate_locked(cells, align_bytes);
+        }
+
+        Guard<sync::SpinLock, IrqSave> guard{m_lock};
+        m_dynchunks.push_back(*chunk);
+        publish_locked(*chunk);
+        if (auto const found = allocate_locked(cells, align_bytes); found != NOWHERE) {
+            return found;
+        }
+    }
 }
 
 auto CpuLocal::Dyn::deallocate(VirtAddr handle, usize size) -> void {
-    if (handle == NOWHERE || !size) {
+    if (handle == NOWHERE || size == 0) {
         return;
     }
 
@@ -712,7 +804,7 @@ auto CpuLocal::Dyn::deallocate(VirtAddr handle, usize size) -> void {
     DEBUG_ASSERT(false, "Freeing an address that is not cpu local storage");
 }
 
-decltype(CpuLocal::STATES) CpuLocal::STATES;
+decltype(CpuLocal::ONLINE_UNITS) CpuLocal::ONLINE_UNITS{};
 decltype(CpuLocal::CPU_OFFSETS) CpuLocal::CPU_OFFSETS;
 
 /// Zero rather than INVALID_CPU_NUM: the template is what CPU 0 reads until
@@ -732,6 +824,19 @@ namespace {
 CpuLocal::Mapper *CpuLocal::MAPPER;
 CpuLocal::Dyn *CpuLocal::DYN;
 
+auto CpuLocal::mark_unit_online(CpuNum const cpu) -> void {
+    DEBUG_ASSERT(cpu < MAX_CPU, "Invalid CPU Number");
+    auto expected = ONLINE_UNITS.load(std::memory_order_relaxed);
+    for (;;) {
+        auto desired = expected;
+        desired.set(cpu);
+        if (ONLINE_UNITS.compare_exchange_weak(expected, desired, std::memory_order_acq_rel,
+                                               std::memory_order_relaxed)) {
+            return;
+        }
+    }
+}
+
 /// Order matters: the base register has to be live before any `read`/`write`
 /// can reach the unit, so it is installed first and the bookkeeping written
 /// through it afterwards. Writing first would land in the template, which is
@@ -745,17 +850,6 @@ auto CpuLocal::attach_to_unit(CpuNum cpunum, isize offset) -> void {
     Self::write(CURRENT_CPUNUM, cpunum);
 }
 
-/// Gets the boot CPU onto a unit of its own, as early as possible.
-///
-/// It cannot simply run on the template itself. That memory belongs
-/// to the `.init` area and is handed back to the allocator by
-/// reclaim_init_area(); it is a read-only image of the defaults, not
-/// storage. So chunk 0 is claimed from the boot allocator here and CPU 0 is
-/// seeded from the template and moved onto it straight away.
-///
-/// Only CPU 0. The other units in the chunk stay untouched until init()
-/// seeds them -- from the template, so that they get pristine defaults
-/// rather than whatever CPU 0 has been accumulating in the meantime.
 /// Gets the boot CPU onto storage of its own, as early as possible.
 ///
 /// It cannot run on the linker template. That is a read-only image of the
@@ -784,15 +878,13 @@ auto CpuLocal::init_early() -> void {
 
     CPU_OFFSETS[boot] = offset;
     attach_to_unit(boot, offset);
+    ONLINE_UNITS.store(CpuMask::of(boot), std::memory_order_release);
 
     // The first dynamic chunk lives in the tail of this unit. It is recorded
     // as a handle, so it survives the migration in init() untouched -- the
     // same handle simply resolves against a different unit base.
     DYN = &DYN_STORAGE;
     DYN->init(*MAPPER);
-
-    STATES[usize(State::Online)].reset().set(boot);
-    STATES[usize(State::Offline)].reset();
 }
 
 /// Builds the real per-CPU areas, once the PMM exists.
@@ -840,15 +932,11 @@ auto CpuLocal::init() -> void {
     }
 
     // Move CPU 0 onto its real unit and give the provisional one to the buddy.
-    // It came from the boot allocator before there was a buddy, so it is
-    // adopted, not freed: no allocation ever made a block of it. Only that
-    // allocation was rounded to a whole buddy order, so this hands over
-    // exactly what was taken without inflating unit_size() everywhere.
     attach_to_unit(0, CPU_OFFSETS[0]);
     auto const replica_pfn = frame_to_pfn(virt_to_frame(replica));
     adopt_frames(replica_pfn, replica_pfn + Mapper::replica_span() / PAGE_SIZE);
 
-    bootstrap(CpuMask::of(0));
+    mark_unit_online(0);
 }
 
 auto CpuLocal::init_percpu(CpuNum cpu) -> void {
@@ -856,16 +944,7 @@ auto CpuLocal::init_percpu(CpuNum cpu) -> void {
     DEBUG_ASSERT(DYN, "Bringing up a CPU before CpuLocal::init()");
 
     attach_to_unit(cpu, CPU_OFFSETS[cpu]);
-
-    STATES[usize(State::Online)].set(cpu);
-    STATES[usize(State::Offline)].set(cpu, false);
-}
-
-auto CpuLocal::bootstrap(CpuMask const &cpus) -> void {
-    cpus.for_each([](CpuNum cpu) {
-        STATES[usize(State::Online)].set(cpu);
-        STATES[usize(State::Offline)].set(cpu, false);
-    });
+    mark_unit_online(cpu);
 }
 
 auto CpuLocal::origin() -> VirtAddr {

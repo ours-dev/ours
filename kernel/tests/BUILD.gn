@@ -79,6 +79,11 @@ kernel_test("page_queues") {
   deps = _HEADER_DEPS
 }
 
+kernel_test("cpu_local") {
+  sources = [ "cpu_local_test.cpp" ]
+  deps = _HEADER_DEPS
+}
+
 kernel_test("irq_controller") {
   sources = [ "irq_controller_test.cpp" ]
   deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
@@ -319,6 +324,7 @@ source_set("kernel.tests") {
     ":bti_stress",
     ":irq_controller",
     ":page_queues",
+    ":cpu_local",
     ":pin_lines",
     ":bti",
     ":hotplug",

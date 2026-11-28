@@ -701,3 +701,66 @@ None.
 1. Why is `m_mrugen` still `std::atomic<u32>` while `m_lrugen` can be a plain `u32 TA_GUARDED(m_lock)`?
 2. Why does `start_aging()` roll `m_started` back to `false` when `Thread::spawn()` returns null?
 3. Why did removing `MruRunner` and `LruRunner` allow removing the out-of-line `~PageQueues()` and `AllocationSite::Heap` from `check_aging_start_failure()`?
+
+## CpuLocal: align to embed-first layout with max-distance guard, move growth outside Dyn::m_lock with full rollback, and fix concurrency and UB (2026-11-29)
+
+**Files**
+- `kernel/arch/x86/kernel/include/ours/arch/cpu_local.hpp` — update `HAS_RESERVED_WINDOW` documentation to reflect embed-first chunk 0 with virtual-window growth and paged fallback
+- `kernel/mm/include/ours/mm/cpu_local.hpp` — fold `CPU_LOCAL` and `CPU_LOCAL_SPECIAL` from `cpu_local_defs.hpp`, drop `<tuple>`, replace `STATES` with `std::atomic<CpuMask> ONLINE_UNITS`, fix `relocate()` pointer-provenance arithmetic in integer space, privatize `PerCpu(VirtAddr, usize)` (`friend class CpuLocal`), validate size/overflow/alignment in `allocate<T>()`, simplify `Pinned<T, Option>` with an explicit two-member `Pair` struct for `IrqSaveAndPreemptDisable`, mark `ScopedInstall`/`PerCpu`/`Pinned` `final`, delete `CpuLocal::free()` and `CpuLocal::bootstrap()`
+- `kernel/mm/include/ours/mm/cpu_local_defs.hpp` — delete two-macro header included only by `cpu_local.hpp`
+- `kernel/mm/cpu_local.cpp` — implement embed-first `Mapper::build_embedded()` (physmap default with `ARCH_CPU_LOCAL_CHUNK_SLOT` max-distance guard and group-frame rollback) with `build_paged()` fallback; unify growth via `map_slot()`/`map_chunk()` with full `unmap_chunk()` rollback on partial failure; replace monotonic `m_next_slot` with `u64 m_slot_mask` (`reserve_slot()`/`release_slot()`); move metadata-page allocation and chunk mapping (`prepare_chunk()`) completely outside `Dyn::m_lock`; add `TA_GUARDED`/`TA_REQUIRES`; remove dead `m_c2u`/`m_n2g`; set `ONLINE_UNITS` atomically right after `attach_to_unit()` in `init_early()` and `init_percpu()`
+- `kernel/mm/object_cache.cpp` — replace the lone `CpuLocal::free(ustl::move(cache.m_cpu_caches))` call with `cache.m_cpu_caches.reset()`
+- `kernel/tests/cpu_local_test.cpp`, `kernel/tests/BUILD.gn` — add `CpuLocal.GrowsIntoVirtualWindowAndRollsBackOnOom` covering degenerate sizes, dynamic growth from embedded chunk 0 into the reserved virtual window, per-CPU isolation, `Pinned` savers, and frame-OOM rollback under `MM_TEST_ALLOC_FAILURE`
+
+**Symptom**
+`CpuLocal` had drifted from the settled embed-first design (`mm.md`) by defaulting chunk 0 to page-table-mapped `Dense` while leaving the physmap fallback (`Scattered`) non-growable and missing both a max-distance guard and rollback on `order > MAX_FRAME_ORDER` (and initializing `min_base` with `NumericLimits<VirtAddr>::max()`, which evaluates to `0` for strong-typedef `VirtAddr`). On dynamic growth, `Dyn::allocate()` held `Guard<SpinLock, IrqSave> m_lock` across `O(MAX_CPU)` PMM allocations and `ArchVmAspace::map()` calls (which can trigger synchronous TLB shootdown IPIs on `UndoOnFailure` while IRQs are disabled); `build_dense()` leaked mapped frames and wedged the virtual slot forever on mid-loop OOM; and metadata-page OOM leaked the entire mapped chunk. Separately, `STATES` was a non-atomic `CpuMask` written concurrently in `init_percpu()` while read by `has_unit()`, `relocate()` performed out-of-bounds pointer arithmetic before the `asm` barrier, `PerCpu(VirtAddr, usize)` was public, `allocate<T>()` skipped overflow/alignment validation, and `PinnedSaver<IrqSaveAndPreemptDisable>` relied on `std::tuple` destruction order.
+
+**Cause**
+`Mapper` and `Dyn` coupled slot reservation with page allocation under a single IRQ spinlock and treated failure paths as fatal boot-only events even though `Dyn::grow()` runs dynamically at runtime.
+
+**Change**
+- Switched `Mapper::init()` to try `build_embedded()` first (one zeroed physmap buddy block per node group, verified against `ARCH_CPU_LOCAL_CHUNK_SLOT` max-distance, freeing all prior group frames on any error) and fall back to `build_paged()` in slot 0 when embedded exceeds the distance guard or cannot claim contiguous blocks. Both layouts share `map_chunk()` (mapping each unit at `slot + m_unit_offset[unit]`) and `unmap_chunk()` (querying, unmapping, and freeing every previously mapped block on mid-loop OOM).
+- Split `Dyn::allocate()` into O(1) slot reservation (`reserve_slot()`) under `m_lock`, lock-free `prepare_chunk(slot_idx)` outside `m_lock` (allocating the metadata page first, then `map_slot()`, freeing metadata on map failure), and short locked commit (`m_dynchunks.push_back()` + `publish_locked()`), releasing the slot on failure.
+- Replaced `STATES[Online/Offline]` with lock-free `std::atomic<CpuMask> ONLINE_UNITS`, moved `relocate()` arithmetic into `usize` before `asm("" : "+r"(address))`, privatized `PerCpu(VirtAddr, usize)`, validated `allocate<T>()`, and replaced `std::tuple` in `PinnedSaver<IrqSaveAndPreemptDisable>` with an explicit two-member `Pair` template struct.
+
+```cpp
+// kernel/mm/cpu_local.cpp
+auto CpuLocal::Dyn::prepare_chunk(usize const slot_idx) -> DynChunk * {
+    auto const frame = alloc_frames(ALLOC_GROW);
+    if (!frame) {
+        return nullptr;
+    }
+    if (Status::Ok != m_mapper->map_slot(slot_idx, ALLOC_GROW)) {
+        free_frames(*frame);
+        return nullptr;
+    }
+    // ... construct DynChunk in frame ...
+}
+```
+
+**Reference**
+Linux `pcpu_embed_first_chunk()` / `pcpu_page_first_chunk()` (`mm/percpu.c`) and `.agents/skills/kernel-design/references/mm.md` (`CpuLocal`): embed-first physmap chunk 0 with a `max_distance` guard so both embedded and paged layouts can grow into the reserved virtual window.
+
+**Verification**
+- `prebuilt/clang/llvm-23/bin/clang-format --dry-run -Werror` on `arch/cpu_local.hpp`, `cpu_local.hpp`, `cpu_local.cpp`, `object_cache.cpp`, `cpu_local_test.cpp`; `scripts/format_gn.py kernel/tests/BUILD.gn`: clean.
+- `prebuilt/clang/llvm-23/bin/clang-tidy -p out/mm-oop-review --header-filter='kernel/mm/' kernel/mm/cpu_local.cpp`: 0 diagnostics.
+- `python3 .agents/skills/verify/scripts/boot_check.py --out out/mm-oop-review`:
+  - `build ok (out/mm-oop-review, 1.4s)`
+  - `dbg PASS (5.9s, 46 passed, 5 skipped, 0 failed, 0 error lines)` — confirmed boot log `mm: cpu-local chunk 0 embedded in physmap (1472 KiB span, 1 groups)`
+  - `rel PASS (4.9s, 44 passed, 8 skipped, 0 failed, 7/7 required, 0 error lines)`
+  - `host-tests PASS (185 passed, 0 failed, 4.7s)`
+- `python3 scripts/kshell_run.py --out out/mm-oop-review` on `CpuLocal.*` (1/1 passed), `PmNode.*` (6/6 passed, 15 NUMA/fault-injection skipped), and `Hotplug.*` (1/1 passed).
+
+**Deliberately not done**
+Did not trim excess tail pages from the buddy-rounded `build_embedded()` group allocation or `replica_span()`, which remains tracked as a memory-footprint item in `docs/repairs/261112/mm.md`.
+
+**How it was found**
+`kernel/mm` OOP and first-principles review (`.agents/tasks/mm-oop-review/REVIEW.md`, H11, M8) plus settled-design comparison against `mm.md`.
+
+**The user's prediction**
+User selected Option B to align the implementation with the settled embed-first `mm.md` design rather than loosening the design document.
+
+**Three questions you should be able to answer**
+1. Why can a dynamic chunk mapped into `ARCH_CPU_LOCAL_VIRT_BASE` resolve through the exact same `handle + CPU_OFFSETS[cpu]` equation even when chunk 0 is embedded in the physmap?
+2. What breaks in SMP if `Dyn::m_lock` (`SpinLock + IrqSave`) is held across `ArchVmAspace::map()` when `UndoOnFailure` triggers a TLB shootdown?
+3. Why did `build_embedded()` silently fail the `max_distance` check when `min_base` was initialized with `ustl::NumericLimits<VirtAddr>::max()`?

@@ -18,13 +18,16 @@ struct ArchCpuLocal {
 
     constexpr static usize UNIT_ALIGN = PAGE_SIZE;
 
-    /// Whether this architecture can spare a contiguous virtual window for the
-    /// per-CPU units (see ARCH_CPU_LOCAL_VIRT_BASE).
+    /// Whether this architecture reserves a contiguous virtual window for
+    /// per-CPU chunks (see ARCH_CPU_LOCAL_VIRT_BASE).
     ///
-    /// True here because a 64-bit kernel address space has room to burn. An
-    /// architecture that says false gets the embedded layout instead: units come
-    /// straight out of the physmap at unrelated addresses, which costs no address
-    /// space but fixes the dynamic area at DYN_FIRST_CHUNK_SIZE forever.
+    /// Chunk 0 prefers the embedded physmap layout so units ride the large
+    /// physmap mappings, subject to a max-distance guard matching one window
+    /// slot. When this is true, later dynamic chunks map into the reserved
+    /// window reproducing chunk 0's unit offsets, and chunk 0 itself falls
+    /// back to page-table mapping in slot 0 if the embedded layout exceeds
+    /// that distance or fails contiguous allocation. When false, only the
+    /// embedded chunk 0 exists and dynamic growth is disabled.
     constexpr static bool HAS_RESERVED_WINDOW = true;
 
     /// `offset` is `CpuLocal::base(cpu) - CpuLocal::origin()`, not the unit
