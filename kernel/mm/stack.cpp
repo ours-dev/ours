@@ -1,3 +1,4 @@
+#include <ours/assert.hpp>
 #include <ours/mm/stack.hpp>
 #include <ours/mm/vm_area.hpp>
 #include <ours/mm/vm_aspace.hpp>
@@ -6,21 +7,35 @@
 #include <logz4/log.hpp>
 
 namespace ours::mm {
-// This is relative with the boot stack, so marked INIT_DATA
-extern "C" INIT_DATA
-VirtAddr KERNEL_STACK_BOTTOM{};
-
-extern "C" INIT_DATA
-usize KERNEL_STACK_SIZE = 0;
+extern char const KERNEL_STACK[] LINK_NAME("KERNEL_STACK");
+extern char const KERNEL_STACK_END[] LINK_NAME("KERNEL_STACK_END");
 
 Stack::Stack() : m_stack(), m_base{}, m_size(0) {}
 
+Stack::~Stack() {
+    if (m_stack) {
+        auto rvma = VmAspace::kernel_aspace()->root_vma();
+        DEBUG_ASSERT(rvma);
+        // Unlinks the mapping from the kernel root VMA so the mapping, its
+        // page tables, its VA range, and its pinned backing pages are freed
+        // once m_stack is cleared below.
+        auto _ = rvma->destroy_child(*m_stack);
+        m_stack = {};
+    }
+    m_base = {};
+    m_size = 0;
+}
+
+INIT_CODE
 auto Stack::init_first() -> void {
-    m_base = KERNEL_STACK_BOTTOM;
-    m_size = KERNEL_STACK_SIZE;
+    DEBUG_ASSERT(!m_stack && m_size == 0, "Stack initialized twice");
+    m_base = VirtAddr{reinterpret_cast<usize>(KERNEL_STACK)};
+    m_size = static_cast<usize>(KERNEL_STACK_END - KERNEL_STACK);
 }
 
 auto Stack::init(usize size) -> Status {
+    DEBUG_ASSERT(!m_stack && m_size == 0, "Stack initialized twice");
+
     ustl::Arc<VmObjectPaged> vmo;
     auto status = VmObjectPaged::create(ALLOC_KERNEL, size, VmoFlags::Pinned, &vmo);
     if (Status::Ok != status) {
@@ -33,9 +48,9 @@ auto Stack::init(usize size) -> Status {
     DEBUG_ASSERT(rvma);
 
     // Every page must be the stack's own and mapped before the stack is used.
-    auto mapping =
-        rvma->map_vmo(VirtAddr::Anywhere, size, 0, MmuFlags::Readable | MmuFlags::Writable,
-                      VmaFlags::PermMask, ustl::move(vmo), MapOptions::Commit, "k-stack-mapping");
+    auto mapping = rvma->map_vmo(
+        VirtAddr::Anywhere, size, 0, MmuFlags::Readable | MmuFlags::Writable,
+        VmaFlags::Read | VmaFlags::Write, ustl::move(vmo), MapOptions::Commit, "k-stack-mapping");
     if (mapping.is_err()) {
         return mapping.unwrap_err();
     }

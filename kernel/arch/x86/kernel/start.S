@@ -7,7 +7,6 @@
 /// controlling the size of them for difference in 32-bits and 64-bits platform.
 .extern KERNEL_VIRT_BASE
 .extern KERNEL_PHYS_BASE
-.extern KERNEL_STACK_BOTTOM
 
 // Kernel entry point
 .extern start_kernel
@@ -35,7 +34,6 @@
     lea KERNEL_STACK_END(%rip), %rsp
     xor %rbp, %rbp
 
-    mov %rsp, KERNEL_STACK_BOTTOM(%rip)
     mov %cr3, %rax
     mov %rax, KERNEL_PGD(%rip)
 

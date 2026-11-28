@@ -3,13 +3,14 @@
 #ifndef OURS_MM_STACK_HPP
 #define OURS_MM_STACK_HPP 1
 
+#include <ours/init.hpp>
 #include <ours/mm/types.hpp>
 #include <ours/mm/vm_mapping.hpp>
 
 #include <ustl/util/noncopyable.hpp>
 
 namespace ours::mm {
-class Stack {
+class Stack final {
     using Self = Stack;
 
   public:
@@ -17,10 +18,12 @@ class Stack {
 
     Stack();
 
-    ~Stack() = default;
+    ~Stack();
 
+    [[nodiscard]]
     auto init(usize size = DEFAULT_STACK_SIZE) -> Status;
 
+    INIT_CODE
     auto init_first() -> void;
 
     [[nodiscard]]
@@ -33,6 +36,12 @@ class Stack {
     FORCE_INLINE
     auto base() const -> VirtAddr {
         return m_base;
+    }
+
+    [[nodiscard]]
+    FORCE_INLINE
+    auto size() const -> usize {
+        return m_size;
     }
 
   private:

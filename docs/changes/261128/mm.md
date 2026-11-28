@@ -129,3 +129,59 @@ None
 1. Why could `EarlyMem::BOOTMEM` not be cleared in `EarlyMem::do_handoff()` even though all free memory has already been handed to the buddy allocator?
 2. Why was `EarlyMem::BOOTMEM == nullptr` still unsafe after boot even if `reclaim_init_area()` cleared `BOOTMEM` while `BOOTMEM` itself remained in `INIT_DATA`?
 3. Why does `FORCE_INLINE` not make calling an `INIT_CODE` helper from `EarlyMem::reclaim_init_area()` safe?
+
+## Fix `Stack` teardown leak, boot-stack bounds, and permission ceiling (2026-11-28)
+
+**Files**
+- `kernel/mm/include/ours/mm/stack.hpp` — mark `Stack` `final`, declare out-of-line `~Stack()`, mark `init()` `[[nodiscard]]`, mark `init_first()` `INIT_CODE`, and add `size()`
+- `kernel/mm/stack.cpp` — destroy `m_stack` from `VmAspace::kernel_aspace()->root_vma()` in `~Stack()`, derive boot stack bounds directly from `KERNEL_STACK`/`KERNEL_STACK_END`, tighten `init()` ceiling to `VmaFlags::Read | VmaFlags::Write`, and add double-init assertions
+- `kernel/arch/x86/kernel/start.S` — remove unused `KERNEL_STACK_BOTTOM` extern and write
+
+**Symptom**
+Every exited kernel/user thread permanently leaked its 4-page `VmoFlags::Pinned` kernel stack mapping, page tables, kernel VA range, and backing frames. Separately, the boot thread's `Stack::init_first()` produced an empty range `[KERNEL_STACK_END, KERNEL_STACK_END)`, breaking stack-bounds checks in `faults.cpp`, `sampler`, and `lockup_detector`. Finally, kernel stacks were mapped with a `VmaFlags::PermMask` (`Exec | Share`) ceiling.
+
+**Cause**
+`Stack::init()` registers a `VmMapping` inside `VmAspace::kernel_aspace()->root_vma()->m_subvmas`, which holds its own `Arc<VmMapping>`. Because `~Stack()` was defaulted, destroying a `Stack` only dropped its own `Arc` (refcount 2 -> 1), leaving the mapping live in the kernel root VMA forever. Meanwhile, `start.S` stored `KERNEL_STACK_END` (the top) into `KERNEL_STACK_BOTTOM`, and nothing ever initialized `KERNEL_STACK_SIZE` (which stayed `0`), while both globals also lived in `INIT_DATA`.
+
+**Change**
+Implemented an idempotent `~Stack()` (idempotence is required because `Thread::destroy()` invokes `this->~Self()` before `ThreadCache::put(this)` destroys it again):
+
+```cpp
+Stack::~Stack() {
+    if (m_stack) {
+        auto rvma = VmAspace::kernel_aspace()->root_vma();
+        DEBUG_ASSERT(rvma);
+        auto _ = rvma->destroy_child(*m_stack);
+        m_stack = {};
+    }
+    m_base = {};
+    m_size = 0;
+}
+```
+
+Replaced `KERNEL_STACK_BOTTOM`/`KERNEL_STACK_SIZE` with direct linker symbol references `KERNEL_STACK` and `KERNEL_STACK_END` in `Stack::init_first()`, and narrowed `Stack::init()`'s VMA ceiling from `VmaFlags::PermMask` to `VmaFlags::Read | VmaFlags::Write`.
+
+**Reference**
+Zircon `KernelStack::Teardown()` (`zircon/kernel/kernel/owned_wait_queue.cc` / `zircon/kernel/kernel/thread.cc` -> `vm_kernel_stack`): destroys the kernel stack's `VmMapping` explicitly when the thread is reaped rather than relying on dropping the caller's mapping pointer alone.
+
+**Verification**
+- `prebuilt/clang/llvm-23/bin/clang-format --dry-run -Werror` and `clang-tidy -p out/mm-oop-review` on `stack.hpp` and `stack.cpp`: 0 diagnostics.
+- `python3 .agents/skills/verify/scripts/boot_check.py --out out/mm-oop-review`:
+  - `build ok (out/mm-oop-review, 1.4s)`
+  - `dbg PASS (5.7s, 46 passed, 5 skipped, 0 failed, 0 error lines)`
+  - `rel PASS (4.8s, 44 passed, 8 skipped, 0 failed, 7/7 required, 0 error lines)`
+  - `host-tests PASS (185 passed, 0 failed, 4.7s)`
+
+**Deliberately not done**
+Did not add unmapped guard pages below kernel stacks (separate hardening feature) and did not touch `Thread::destroy()`'s double destructor invocation (`kernel/kernel/task/thread.cpp:510-512`), which is outside `kernel/mm/`.
+
+**How it was found**
+`kernel/mm` OOP and lifetime review (`.agents/tasks/mm-oop-review/REVIEW.md`, H6), verified by cross-checking `stack.cpp`, `start.S`, `VmaSet::insert()`, and `Thread::destroy()`.
+
+**The user's prediction**
+None
+
+**Three questions you should be able to answer**
+1. Why did `~Stack() = default;` leak the stack VMO even though `m_stack` is an `ustl::Arc<VmMapping>`?
+2. Why must `Stack::~Stack()` clear `m_stack` and stay idempotent given `Thread::destroy()` today?
+3. Why was `Stack::top()` accidentally right for the boot thread even though `m_base` held `KERNEL_STACK_END` and `m_size` was `0`?
