@@ -101,7 +101,9 @@ namespace {
 
     INIT_CODE
     auto enroll_preset_vma(PhysVma const &phys_vma) -> void {
-        auto const [base, size] = resolve_page_range(phys_vma.base, phys_vma.size);
+        auto const range = resolve_page_range(phys_vma.base, phys_vma.size);
+        DEBUG_ASSERT(range, "preset VMA {} has invalid range", phys_vma.name);
+        auto const [base, size] = *range;
         log::trace("Reserve area {}: [{:X}, {:X})", phys_vma.name, base, base + size);
 
         auto kaspace = VmAspace::kernel_aspace();

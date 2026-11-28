@@ -8,9 +8,11 @@
 
 #include <algorithm>
 #include <functional>
+#include <utility>
 
 #include <ustl/collections/allocator.hpp>
 #include <ustl/collections/btree.hpp>
+#include <ustl/result.hpp>
 
 namespace ours::mm {
 /// Tracks which MMU protection flags govern each sub-range of one VmMapping.
@@ -25,19 +27,64 @@ namespace ours::mm {
 /// and merged wherever two neighbours agree on their flags -- so enumerating
 /// any range within the window never observes a gap, and every address is
 /// covered by exactly one region's flags.
-class ProtectionRanges {
+class ProtectionRanges final {
   public:
     class Enumerator;
 
+    /// RAII two-phase update transaction: prepare_update() allocates any
+    /// boundary splits while leaving permissions intact; commit() applies the
+    /// new flags and coalesces; destroying an uncommitted PendingUpdate
+    /// automatically coalesces away any unused boundary splits.
+    class PendingUpdate final {
+      public:
+        ~PendingUpdate() {
+            if (m_ranges != nullptr) {
+                m_ranges->coalesce();
+            }
+        }
+
+        PendingUpdate(PendingUpdate const &) = delete;
+        auto operator=(PendingUpdate const &) -> PendingUpdate & = delete;
+
+        PendingUpdate(PendingUpdate &&other) noexcept
+            : m_ranges(std::exchange(other.m_ranges, nullptr))
+            , m_base(other.m_base)
+            , m_end(other.m_end)
+            , m_mmuf(other.m_mmuf) {}
+
+        auto operator=(PendingUpdate &&) -> PendingUpdate & = delete;
+
+        auto commit() -> void {
+            DEBUG_ASSERT(m_ranges != nullptr, "committing a finished PendingUpdate");
+            auto *const ranges = std::exchange(m_ranges, nullptr);
+            ranges->apply_update(m_base, m_end, m_mmuf);
+        }
+
+      private:
+        friend class ProtectionRanges;
+
+        PendingUpdate(ProtectionRanges *ranges, VirtAddr base, VirtAddr end, MmuFlags mmuf)
+            : m_ranges(ranges), m_base(base), m_end(end), m_mmuf(mmuf) {}
+
+        ProtectionRanges *m_ranges = nullptr;
+        VirtAddr m_base{};
+        VirtAddr m_end{};
+        MmuFlags m_mmuf{};
+    };
+
     /// Claim the window [base, base + size) and give it |mmuf| throughout.
     auto init(VirtAddr base, usize size, MmuFlags mmuf) -> Status;
+
+    /// Reserve the boundary splits needed to change [base, base + size) to
+    /// |mmuf| without allocating after hardware page tables are modified.
+    [[nodiscard]]
+    auto prepare_update(VirtAddr base, usize size, MmuFlags mmuf)
+        -> ustl::Result<PendingUpdate, Status>;
 
     /// Set the flags of [base, base + size) to |mmuf|. The range must fall
     /// inside the window claimed by init(). Boundary regions are split and
     /// equal-flag neighbours merged, so the region count stays proportional
     /// to the number of distinct flag regimes, not to the number of updates.
-    /// On OutOfMem at most one benign boundary split may linger: it changes
-    /// no flag and the next update coalesces it away.
     auto update(VirtAddr base, usize size, MmuFlags mmuf) -> Status;
 
     /// Make an Enumerator over the regions intersecting [base, base + size),
@@ -51,12 +98,6 @@ class ProtectionRanges {
     auto validate() const -> void;
 
   private:
-    friend class VmMapping;
-
-    /// Reserve the boundaries needed to change permissions without allocating
-    /// after the caller changes its page tables. Leaves every permission intact.
-    auto prepare_update(VirtAddr base, VirtAddr end, MmuFlags mmuf) -> Status;
-
     /// Commit an update whose boundaries have already been prepared.
     auto apply_update(VirtAddr base, VirtAddr end, MmuFlags mmuf) -> void;
 

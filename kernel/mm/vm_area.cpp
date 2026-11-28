@@ -94,21 +94,7 @@ auto VmArea::create_subvma(VirtAddr where, usize requested_size, VmaFlags vmaf, 
     }
 
     auto const [base, size] = *result;
-
-    // No VMO offset here: a sub-area is not backed by an object at all, and
-    // Builder ignores the field unless a VMO was set. It used to be handed the
-    // *VMA* offset, which is the mix-up the absolute-address convention exists
-    // to stop -- harmless here only by accident.
-    ustl::Arc<VmAreaOrMapping> aom;
-    auto const status =
-        Builder(&m_aspace, vmaf, size).set_parent(this).set_base(base).set_name(name).build(&aom);
-
-    if (Status::Ok != status) {
-        return status;
-    }
-    *out = ustl::downcast<VmArea>(ustl::move(aom));
-
-    return Status::Ok;
+    return VmArea::create(base, size, vmaf, this, m_aspace.as_ptr_mut(), name, out);
 }
 
 auto VmArea::create_mapping(VirtAddr where, usize requested_size, usize vmo_ofs, MmuFlags mmuf,
@@ -173,27 +159,7 @@ auto VmArea::create_mapping(VirtAddr where, usize requested_size, usize vmo_ofs,
     if (!!(option & MapOptions::Sealed)) {
         vmaf |= VmaFlags::Sealed;
     }
-    ustl::Arc<VmAreaOrMapping> out_aom;
-    auto const status = Builder(&m_aspace, vmaf, size)
-                            .set_parent(this)
-                            .set_base(base)
-                            .set_vmo(ustl::move(vmo))
-                            // |vmo_ofs|, not the address: this indexes into the
-                            // object. The VMA offset used to be passed here,
-                            // and |vmo_ofs| was accepted and dropped -- the two
-                            // were both bare u64 and nothing at the call site
-                            // could tell them apart. Latent only because every
-                            // caller so far asks for offset 0 of a fresh VMO.
-                            .set_vmo_offset(vmo_ofs)
-                            .set_name(name)
-                            .set_mmuf(mmuf)
-                            .build(&out_aom);
-
-    if (Status::Ok != status) {
-        return status;
-    }
-    *out = ustl::downcast<VmMapping>(ustl::move(out_aom));
-    return Status::Ok;
+    return VmMapping::create(this, base, size, vmaf, ustl::move(vmo), vmo_ofs, mmuf, name, out);
 }
 
 auto VmArea::link_child_locked(VmAreaOrMapping &child) -> Status {
@@ -260,10 +226,11 @@ auto VmArea::resolve_range_locked(VirtAddr where, usize size, ustl::Option<usize
         return ktl::ok(ustl::make_pair(*spot, size_aligned));
     }
 
-    auto const [base_aligned, aligned] = resolve_page_range(where, size);
-    if (!aligned) {
+    auto const range = resolve_page_range(where, size);
+    if (!range) {
         return ktl::err(Status::InvArgs);
     }
+    auto const [base_aligned, aligned] = *range;
 
     // A place the caller chose, which only an area made to take one accepts
     // (VmaFlags::CanMapSpecific). Checked after the alignment and before the
@@ -396,10 +363,11 @@ auto VmArea::unmap(VirtAddr base, usize size, UnmapScope const scope) -> Status 
     // A length that rounds up to nothing -- 0, or one so close to 2^64 that
     // rounding wraps -- is refused before the lock: the answer depends on
     // nothing the lock protects.
-    auto [aligned_base, aligned_size] = resolve_page_range(base, size);
-    if (!aligned_size) {
+    auto const range = resolve_page_range(base, size);
+    if (!range) {
         return Status::InvArgs;
     }
+    auto const [aligned_base, aligned_size] = *range;
 
     Guard guard{get_lock()};
 
@@ -602,10 +570,11 @@ auto VmArea::protect(VirtAddr base, usize size, MmuFlags mmuf) -> Status {
         return Status::BadState;
     }
 
-    auto [aligned_base, aligned_size] = resolve_page_range(base, size);
-    if (!aligned_size) {
+    auto const range = resolve_page_range(base, size);
+    if (!range) {
         return Status::InvArgs;
     }
+    auto const [aligned_base, aligned_size] = *range;
 
     if (!check_range(aligned_base, aligned_size)) {
         return Status::InvArgs;
@@ -774,13 +743,12 @@ auto VmArea::protect_locked(VirtAddr base, usize size, MmuFlags mmuf) -> Status 
 
 auto VmArea::reserve(VirtAddr base, usize size_bytes, MmuFlags mmuf, char const *name) -> Status {
     m_canary.verify<Self>();
-    auto [aligned_base, size] = resolve_page_range(base, size_bytes);
-    if (!size) {
+    auto const range = resolve_page_range(base, size_bytes);
+    if (!range) {
         return Status::InvArgs;
     }
+    auto const [aligned_base, size] = *range;
 
-    // The offset form could not ask this: `m_base + vma_off` names an address
-    // inside some area, just not necessarily this one, and nothing here noticed.
     if (!check_range(aligned_base, size)) {
         return Status::InvArgs;
     }
@@ -789,43 +757,34 @@ auto VmArea::reserve(VirtAddr base, usize size_bytes, MmuFlags mmuf, char const 
         return Status::InvArgs;
     }
 
-    // TODO(SmallHuaZi) Should we provide a specific way to make these kind of zero length VMO.
-    ustl::Arc<VmObjectPaged> vmo;
-    auto status = VmObjectPaged::create(ALLOC_KERNEL, 0, VmoFlags::Pinned, &vmo);
-    if (Status::Ok != status) {
-        return status;
+    // Register a VMO-less reserved mapping and stamp page-table permissions
+    // atomically under one address-space lock hold; roll back on error so a
+    // failed protect never leaves an orphan mapping behind.
+    Guard guard{get_lock()};
+    if (!is_active()) {
+        return Status::BadState;
+    }
+    if (!(m_vmaf & VmaFlags::CanMapSpecific)) {
+        return Status::AccessDenied;
+    }
+    if (m_subvmas.has_range(aligned_base, size)) {
+        return Status::AlreadyExists;
     }
 
-    // Created under the address space lock, as create_mapping() does, and
-    // released before protect() below takes it again for itself. A
-    // reservation is a mapping at a place chosen for it, so this area must
-    // take one: it meets the same CanMapSpecific check as any other mapping
-    // placed at a fixed address.
     ustl::Arc<VmMapping> mapping;
-    {
-        Guard guard{get_lock()};
-        if (!(m_vmaf & VmaFlags::CanMapSpecific)) {
-            return Status::AccessDenied;
-        }
-        if (m_subvmas.has_range(aligned_base, size)) {
-            return Status::AlreadyExists;
-        }
-        status = VmMapping::create(this, aligned_base, size, m_vmaf & ~VmaFlags::CanMapSpecific,
-                                   ustl::move(vmo), 0, mmuf, name, &mapping);
-    }
-    if (Status::Ok != status) {
+    if (auto const status = VmMapping::create_reserved(
+            this, aligned_base, size, m_vmaf & ~VmaFlags::CanMapSpecific, mmuf, name, &mapping);
+        Status::Ok != status) {
         return status;
     }
 
-    // Through the mapping, not around it. The pages are already mapped -- this
-    // only has to stamp the permissions on them -- but the mapping is what owns
-    // that decision: VmMapping::create() above has already recorded |mmuf| for
-    // the whole range in the mapping's ProtectionRanges, and reaching past it
-    // to the arch aspace would write page tables the mapping believes it
-    // governs. It also picks up the one case the direct call gets wrong, where
-    // a range carrying no permission at all is meant to be unmapped rather
-    // than protected.
-    return mapping->protect(aligned_base, size, mmuf);
+    mapping->get_lock().assert_held();
+    if (auto const status = mapping->protect_locked(aligned_base, size, mmuf);
+        Status::Ok != status) {
+        auto _ = mapping->destroy();
+        return status;
+    }
+    return Status::Ok;
 }
 
 /// Tears down this area and everything under it, deepest first.
@@ -950,10 +909,8 @@ auto VmArea::dump_locked() const -> void {
     }
 }
 
-/// TODO(SmallHuaZi): should take the aspace lock and then defer, but the lock
-/// is not reachable from here yet, and its current callers (init_vmm) do not
-/// hold it. Left as a plain forward so the two spellings cannot drift apart.
 auto VmArea::dump() const -> void {
+    Guard guard{get_lock()};
     dump_locked();
 }
 

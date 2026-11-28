@@ -292,12 +292,10 @@ namespace {
         auto apart = make_vmo(2);
         auto together = make_vmo(2);
         auto const committed =
-            fill && apart && together &&
-            apart->commit_range(0, P, mm::VmObject::CommitOptions::None) == Status::Ok &&
-            fill->commit_range(0, P, mm::VmObject::CommitOptions::None) == Status::Ok &&
-            apart->commit_range(P, P, mm::VmObject::CommitOptions::None) == Status::Ok &&
-            fill->commit_range(P, P, mm::VmObject::CommitOptions::None) == Status::Ok &&
-            together->commit_range(0, 2 * P, mm::VmObject::CommitOptions::None) == Status::Ok;
+            fill && apart && together && apart->commit_range(0, P) == Status::Ok &&
+            fill->commit_range(0, P) == Status::Ok && apart->commit_range(P, P) == Status::Ok &&
+            fill->commit_range(P, P) == Status::Ok &&
+            together->commit_range(0, 2 * P) == Status::Ok;
         EXPECT_TRUE(committed, "two VMOs of two pages are committed, in two orders");
         if (committed) {
             for (auto layout: {apart, together}) {
@@ -432,10 +430,8 @@ namespace {
         {
             auto parent = make_vmo(4);
             ustl::Arc<mm::VmObjectPaged> child;
-            auto const made =
-                parent &&
-                parent->commit_range(0, 4 * P, mm::VmObject::CommitOptions::None) == Status::Ok &&
-                parent->create_clone(P, 2 * P, &child) == Status::Ok && child;
+            auto const made = parent && parent->commit_range(0, 4 * P) == Status::Ok &&
+                              parent->create_clone(P, 2 * P, &child) == Status::Ok && child;
             EXPECT_TRUE(made, "a VMO of four pages is committed and a clone of two made at page 1");
             if (made) {
                 auto slice = pin(bti, child, 0, 2 * P, RW);

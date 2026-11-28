@@ -10,11 +10,6 @@
 #include <ustl/mem/align.hpp>
 
 namespace ours::mm {
-auto VmAreaOrMapping::Builder::set_vmo(ustl::Arc<VmObject> vmo) -> Self & {
-    m_vmo = ustl::move(vmo);
-    return *this;
-}
-
 VmAreaOrMapping::VmAreaOrMapping(u32 magic, VirtAddr base, usize size, VmaFlags vmaf,
                                  VmArea *parent, VmAspace *aspace, char const *name)
     : m_canary(magic)
@@ -303,35 +298,6 @@ auto VmaSet::find_spot(usize size, usize align, VirtAddr low_limit, VirtAddr hig
         return ustl::ok(seeker.m_found);
     }
     return ustl::err(Status::NotFound);
-}
-
-VmAreaOrMapping::Builder::Builder(ustl::Arc<VmAspace> *aspace, VmaFlags vmaf, usize size)
-    : m_size(size), m_vmaf(vmaf), m_aspace(aspace) {}
-
-auto VmAreaOrMapping::Builder::build(ustl::Arc<VmAreaOrMapping> *out) -> Status {
-    if (!out) {
-        return Status::InvArgs;
-    }
-
-    if (m_vmo) {
-        ustl::Arc<VmMapping> mapping;
-        auto status = VmMapping::create(m_parent, m_base, m_size, m_vmaf, ustl::move(m_vmo),
-                                        m_vmo_ofs, m_mmuf, m_name, &mapping);
-        if (Status::Ok != status) {
-            return status;
-        }
-        *out = ustl::adopt<VmAreaOrMapping>(ustl::move(mapping));
-    } else {
-        ustl::Arc<VmArea> vma;
-        auto status =
-            VmArea::create(m_base, m_size, m_vmaf, m_parent, m_aspace->as_ptr_mut(), m_name, &vma);
-        if (Status::Ok != status) {
-            return status;
-        }
-        *out = ustl::adopt<VmAreaOrMapping>(ustl::move(vma));
-    }
-
-    return Status::Ok;
 }
 
 } // namespace ours::mm

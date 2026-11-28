@@ -35,12 +35,6 @@ class VmArea final: public VmAreaOrMapping {
         Subarea,
     };
 
-    static constexpr std::uintptr_t TYPE_TAG = 2;
-    [[nodiscard]]
-    auto rc_type_tag() const noexcept -> std::uintptr_t override {
-        return TYPE_TAG;
-    }
-
     FORCE_INLINE
     static auto create(VirtAddr va, usize size, VmaFlags vmaf, VmArea *parent, VmAspace *aspace,
                        char const *name, ustl::Arc<Self> *out) -> Status {

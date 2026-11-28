@@ -832,8 +832,7 @@ namespace {
                         buffer[0] == 1 && buffer[1] == 2 &&
                         parent->read(&tail, TAIL, sizeof(tail)) == Status::Ok && tail == OLD,
                     "a copy beyond the slice leaves both the buffer and the backing intact");
-        EXPECT_TRUE(slice->commit_range(0, 2 * PAGE_SIZE, mm::VmObject::CommitOptions::None) ==
-                            Status::OutOfRange &&
+        EXPECT_TRUE(slice->commit_range(0, 2 * PAGE_SIZE) == Status::OutOfRange &&
                         parent->committed_pages(PAGE_SIZE, PAGE_SIZE) == 0 &&
                         slice->committed_pages(PAGE_SIZE, PAGE_SIZE) == 0,
                     "commit and committed-page queries stay inside the slice");

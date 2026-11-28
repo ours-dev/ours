@@ -133,7 +133,7 @@ class VmObjectPaged: public VmObject {
         return m_cow_pages;
     }
 
-    auto commit_range(usize offset, usize size, CommitOptions option) -> Status override;
+    auto commit_range(usize offset, usize size) -> Status override;
 
     ///
     auto decommit(usize offset, usize size) -> Status override;

@@ -24,19 +24,24 @@ auto ProtectionRanges::init(VirtAddr base, usize size, MmuFlags mmuf) -> Status 
 }
 
 auto ProtectionRanges::update(VirtAddr base, usize size, MmuFlags mmuf) -> Status {
-    auto const end = base + size;
-    if (auto const status = prepare_update(base, end, mmuf); Status::Ok != status) {
-        return status;
+    auto pending = prepare_update(base, size, mmuf);
+    if (pending.is_err()) {
+        return pending.unwrap_err();
     }
-    apply_update(base, end, mmuf);
+    pending.unwrap().commit();
     return Status::Ok;
 }
 
-auto ProtectionRanges::prepare_update(VirtAddr base, VirtAddr end, MmuFlags mmuf) -> Status {
+auto ProtectionRanges::prepare_update(VirtAddr base, usize size, MmuFlags mmuf)
+    -> ustl::Result<PendingUpdate, Status> {
     DEBUG_ASSERT(!m_regions.empty(), "update before init");
 
-    if (end <= base || base < m_base || end > m_end) {
-        return Status::InvArgs;
+    if (size == 0 || size > ~usize{0} - std::to_underlying(base)) {
+        return ustl::err(Status::InvArgs);
+    }
+    auto const end = base + size;
+    if (base < m_base || end > m_end) {
+        return ustl::err(Status::InvArgs);
     }
 
     // Detach the partial overlaps at the boundaries of the range: a boundary
@@ -49,9 +54,7 @@ auto ProtectionRanges::prepare_update(VirtAddr base, VirtAddr end, MmuFlags mmuf
         auto const b_base = b->base;
         auto split = m_regions.insert(Region{end, b->end, b->mmuf});
         if (split.is_err()) {
-            // Nothing destructive has happened yet, so the range keeps its
-            // old flags wholesale.
-            return Status::OutOfMem;
+            return ustl::err(Status::OutOfMem);
         }
         DEBUG_ASSERT(split.unwrap().second, "the end boundary already exists");
         m_regions.find(b_base).value()->end = end;
@@ -61,9 +64,10 @@ auto ProtectionRanges::prepare_update(VirtAddr base, VirtAddr end, MmuFlags mmuf
         auto const a_base = a->base;
         auto split = m_regions.insert(Region{base, a->end, a->mmuf});
         if (split.is_err()) {
-            // At worst the boundary split above lingers; it changed no flag
-            // and the next update coalesces it away.
-            return Status::OutOfMem;
+            // Undo any boundary split made at |end| above so the tree stays
+            // coalesced even on OOM.
+            coalesce();
+            return ustl::err(Status::OutOfMem);
         }
         DEBUG_ASSERT(split.unwrap().second, "the base boundary already exists");
         // Re-locate by the original region's key: the split piece keyed at
@@ -71,7 +75,7 @@ auto ProtectionRanges::prepare_update(VirtAddr base, VirtAddr end, MmuFlags mmuf
         // leave an empty region behind.
         m_regions.find(a_base).value()->end = base;
     }
-    return Status::Ok;
+    return ustl::ok(PendingUpdate{this, base, end, mmuf});
 }
 
 auto ProtectionRanges::apply_update(VirtAddr base, VirtAddr end, MmuFlags mmuf) -> void {

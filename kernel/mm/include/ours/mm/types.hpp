@@ -12,6 +12,7 @@
 #include <arch/paging/controls.hpp>
 #include <arch/paging/mmu_flags.hpp>
 #include <gktl/range.hpp>
+#include <ustl/option.hpp>
 #include <ustl/views/span.hpp>
 
 namespace ours::mm {
@@ -79,10 +80,26 @@ struct PageRange {
     usize size;
 };
 
+/// Expands [base, base + size) outward to page boundaries, or returns NONE
+/// when |size| is zero or rounding would overflow the address space.
+[[nodiscard]]
 FORCE_INLINE
-constexpr auto resolve_page_range(VirtAddr const base, usize const size) -> PageRange {
-    return {VirtAddr{(std::to_underlying(base) >> PAGE_SHIFT) << PAGE_SHIFT},
-            ((size + PAGE_SIZE - 1) >> PAGE_SHIFT) << PAGE_SHIFT};
+constexpr auto resolve_page_range(VirtAddr const base, usize const size)
+    -> ustl::Option<PageRange> {
+    if (size == 0) {
+        return ustl::NONE;
+    }
+    auto const raw_base = std::to_underlying(base);
+    if (size > ~usize{0} - raw_base) {
+        return ustl::NONE;
+    }
+    auto const raw_end = raw_base + size;
+    if (raw_end > ~usize{0} - (PAGE_SIZE - 1)) {
+        return ustl::NONE;
+    }
+    auto const aligned_base = raw_base & ~(PAGE_SIZE - 1);
+    auto const aligned_end = (raw_end + (PAGE_SIZE - 1)) & ~(PAGE_SIZE - 1);
+    return ustl::some(PageRange{VirtAddr{aligned_base}, aligned_end - aligned_base});
 }
 
 enum class VmasFlags : usize;

@@ -482,8 +482,7 @@ namespace {
                 }
                 break;
             case Access::Kind::VmoCommit:
-                access.status = access.vmo->commit_range(access.offset, access.len,
-                                                         mm::VmObject::CommitOptions::None);
+                access.status = access.vmo->commit_range(access.offset, access.len);
                 break;
             case Access::Kind::VmoPin:
                 access.status = access.vmo->pin_range(access.offset, access.len);

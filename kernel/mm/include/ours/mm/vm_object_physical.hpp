@@ -7,15 +7,14 @@
 
 namespace ours::mm {
 /// The object to describe a section of physical memory (Unpaged RAM fragment, Device Memory and e.g.)
-class VmObjectPhysical: public VmObject {
+class VmObjectPhysical final: public VmObject {
     using Self = VmObjectPhysical;
     using Base = VmObject;
 
   public:
     static auto create(PhysAddr pa, usize size, Flags flags, ustl::Arc<Self> *out) -> Status;
 
-    ///
-    auto commit_range(usize offset, usize size, CommitOptions option) -> Status override {
+    auto commit_range(usize offset, usize size) -> Status override {
         m_canary.verify<Self>();
 
         if (!check_range(offset, size)) {

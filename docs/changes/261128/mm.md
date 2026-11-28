@@ -551,3 +551,75 @@ None
 1. Why did overwriting `heir.m_offset = request->m_offset` break failure attribution in `resolve_requests_locked()` for both `[0, 4096)` and `[4096, 8192)`?
 2. Why is moving `m_source` to a local in `PageRequest::wait()` safe even though `complete_request_locked()` signals `m_event` under `m_lock`?
 3. What extra lock acquisition did clearing `m_source` at the end of `wait()` eliminate on every completed page fault?
+
+## Refactor VMM reservations, remove `Builder`/dual RTTI, add `ProtectionRanges::PendingUpdate`, and fix range rounding (2026-11-29)
+
+**Files**
+- `kernel/mm/include/ours/mm/types.hpp` — fix `resolve_page_range()` to expand `[base, base + size)` outward to page boundaries with overflow checks, returning `ustl::Option<PageRange>`
+- `kernel/mm/include/ours/mm/protection_ranges.hpp`, `kernel/mm/protection_ranges.cpp` — replace friend-gated 3-step `prepare_update`/`apply_update`/`coalesce` protocol with RAII `ProtectionRanges::PendingUpdate`, mark `ProtectionRanges` `final`, and drop `friend class VmMapping`
+- `kernel/mm/include/ours/mm/vm_area_or_mapping.hpp`, `kernel/mm/vm_area_or_mapping.cpp` — delete `VmAreaOrMapping::Builder` and `TYPE_TAG`/`rc_type_tag()`
+- `kernel/mm/include/ours/mm/vm_area.hpp`, `kernel/mm/vm_area.cpp` — remove `TYPE_TAG`/`rc_type_tag()`, call `VmArea::create()` and `VmMapping::create()` directly without `Builder`/`downcast`, rewrite `VmArea::reserve()` to create a VMO-less `VmMapping::create_reserved()` and stamp permissions atomically under one lock with rollback, lock `get_lock()` in `VmArea::dump()`, and use overflow-safe `resolve_page_range()`
+- `kernel/mm/include/ours/mm/vm_mapping.hpp`, `kernel/mm/vm_mapping.cpp` — remove `TYPE_TAG`/`rc_type_tag()` and dead `m_policy`, make constructor private (`friend class ObjectCache<VmMapping>`), add `create_reserved()` supporting `m_vmo == nullptr`, skip zero-permission holes in `map_paged()` and `map_physical()`, adopt `ProtectionRanges::PendingUpdate` in both `protect_locked()` and `unmap_locked()`, and use `resolve_page_range()` in `map()`, `protect()`, `unmap()`
+- `kernel/mm/include/ours/mm/vm_object.hpp`, `kernel/mm/vm_object.cpp`, `kernel/mm/include/ours/mm/vm_object_paged.hpp`, `kernel/mm/vm_object_paged.cpp`, `kernel/mm/include/ours/mm/vm_object_physical.hpp` — remove redundant `CommitOptions`, dead `commit_range_pinned()`, and unused `VmObject::m_children`; make `as<Derived>(VmObject *)` null-safe; expand and validate ranges in `VmObjectPaged::commit_range()` via `resolve_page_range()`
+- `kernel/mm/init_vmm.cpp`, `kernel/object/process_dispatcher.cpp` — adapt to `ustl::Option<PageRange>` and guard null `m_vmo` for reserved mappings
+- `kernel/tests/bti_test.cpp`, `kernel/tests/memory_pressure_test.cpp`, `kernel/tests/page_source_test.cpp`, `kernel/tests/vmo_pin_test.cpp`, `kernel/tests/vmo_snapshot_test.cpp` — drop removed `CommitOptions::None` argument from `commit_range()` calls
+
+**Symptom**
+Multiple structural and correctness issues across the VMM layer: (1) `VmArea::reserve()` allocated a dummy 0-byte `VmObjectPaged` (`HierarchyState` + `VmCowPages` + `VmObjectPaged`) for every pre-mapped boot region, dropped `get_lock()` between `create()` and `protect()`, missed `is_active()`, and leaked the mapping if `protect()` failed; (2) `VmMapping::map_paged()` and `map_physical()` committed pages and installed zero-permission PTEs into unmapped interior holes; (3) `resolve_page_range(base, size)` (and 3 copy-pasted copies in `VmMapping`) rounded `base` down and `size` up independently, silently dropping trailing pages on unaligned cross-page spans like `[0x1800, 0x2800)` and overflowing near `usize::max()`; (4) `VmObjectPaged::commit_range()` ignored `CommitOptions::Pin` and skipped page-alignment checks, leaving unaligned cross-page commits incomplete; (5) `VmAreaOrMapping::Builder` forced a redundant upcast/downcast and dual RTTI (`TYPE_TAG` beside `is_mapping()`); (6) `ProtectionRanges` exposed a manual 3-step friend protocol that `protect_locked()` bypassed.
+
+**Cause**
+Over-indirected abstractions (`VmAreaOrMapping::Builder`, `CommitOptions`, friend-gated 3-step `ProtectionRanges`) coexisted with missing core invariants (`VmMapping` had no VMO-less reserved mode, and page-range alignment had no single overflow-safe source of truth).
+
+**Change**
+Refactored the VMM abstractions from first principles:
+- Added `VmMapping::create_reserved()` (`m_vmo == nullptr`) and rewrote `VmArea::reserve()` under a single `Guard{get_lock()}` with `destroy()` rollback on `protect_locked()` failure.
+- Replaced `ProtectionRanges`'s friend-only `prepare_update`/`apply_update`/`coalesce` protocol with RAII `ProtectionRanges::PendingUpdate`, used by both `unmap_locked()` and `protect_locked()`.
+- Deleted `VmAreaOrMapping::Builder`, `TYPE_TAG`/`rc_type_tag()`, `VmObject::CommitOptions`, `commit_range_pinned()`, `VmObject::m_children`, and `VmMapping::m_policy`.
+- Fixed `resolve_page_range()` to expand `[base, base + size)` outward without overflow and routed `VmMapping::{map, protect, unmap}`, `VmArea::{unmap, protect, reserve}`, and `VmObjectPaged::commit_range()` through it; skipped `!(mmuf & MmuFlags::PermMask)` holes in `map_paged()` and `map_physical()`.
+
+```cpp
+// kernel/mm/include/ours/mm/types.hpp
+constexpr auto resolve_page_range(VirtAddr const base, usize const size)
+    -> ustl::Option<PageRange> {
+    if (size == 0) {
+        return ustl::NONE;
+    }
+    auto const raw_base = std::to_underlying(base);
+    if (size > ~usize{0} - raw_base) {
+        return ustl::NONE;
+    }
+    auto const raw_end = raw_base + size;
+    if (raw_end > ~usize{0} - (PAGE_SIZE - 1)) {
+        return ustl::NONE;
+    }
+    auto const aligned_base = raw_base & ~(PAGE_SIZE - 1);
+    auto const aligned_end = (raw_end + (PAGE_SIZE - 1)) & ~(PAGE_SIZE - 1);
+    return ustl::some(PageRange{VirtAddr{aligned_base}, aligned_end - aligned_base});
+}
+```
+
+**Reference**
+Zircon `VmMapping::ProtectLocked()` / `VmAddressRegion::ReserveSpace()` (`zircon/kernel/vm/vm_mapping.cc`, `vm_address_region.cc`): keeping protection-range updates transactional under lock and avoiding dummy VMO allocation / redundant builder wrappers.
+
+**Verification**
+- `prebuilt/clang/llvm-23/bin/clang-format --dry-run -Werror` on all 15 touched `kernel/mm` files and edited test lines, plus `clang-tidy -p out/mm-oop-review --header-filter='kernel/mm/'` on all 7 edited MM `.cpp` files: 0 diagnostics.
+- `python3 .agents/skills/verify/scripts/boot_check.py --out out/mm-oop-review`:
+  - `build ok (out/mm-oop-review, 30.8s)`
+  - `dbg PASS (6.4s, 46 passed, 5 skipped, 0 failed, 0 error lines)`
+  - `rel PASS (5.2s, 44 passed, 8 skipped, 0 failed, 7/7 required, 0 error lines)`
+  - `host-tests PASS (185 passed, 0 failed, 5.5s)`
+- `python3 scripts/kshell_run.py --out out/mm-oop-review` on all 11 VMA/VMO suites (`VmaPhys.*`, `VmaPhysical.*`, `VmaSeal.*`, `VmaUndo.*`, `VmaWx.*`, `VmAddress.*`, `VmoContiguous.*`, `VmoPin.*`, `VmoSnapshot.*`, `LargePage.*`, `Bti.*`): all 11 passed (0 failed, 0 skipped).
+
+**Deliberately not done**
+Left `VmObject::Builder` (declared in `vm_object.hpp:403` and named in `mm.md:239`) untouched pending user decision.
+
+**How it was found**
+`kernel/mm` OOP and first-principles review (`.agents/tasks/mm-oop-review/REVIEW.md`, H10, H12 range rounding, M1, M6, M8).
+
+**The user's prediction**
+User instructed refactoring from first principles rather than patching symptoms on top of broken VMM abstractions.
+
+**Three questions you should be able to answer**
+1. Why did `VmArea::reserve()` previously need a dummy 0-byte `VmObjectPaged`, and what makes `m_vmo == nullptr` safe in `VmMapping::protect_locked()` and `unmap_locked()`?
+2. Why does `ProtectionRanges::PendingUpdate` make two-phase updates safer than exposing `prepare_update()` / `apply_update()` / `coalesce()` via `friend class VmMapping`?
+3. Why did rounding `base` down and `size` up independently drop the trailing page for `[0x1800, 0x2800)`?

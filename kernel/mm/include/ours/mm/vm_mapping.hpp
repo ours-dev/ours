@@ -3,7 +3,6 @@
 #ifndef OURS_MM_VM_MAPPING_HPP
 #define OURS_MM_VM_MAPPING_HPP 1
 
-#include <ours/mm/priv/alloc_policy.hpp>
 #include <ours/mm/protection_ranges.hpp>
 #include <ours/mm/types.hpp>
 #include <ours/mm/vm_area_or_mapping.hpp>
@@ -18,6 +17,9 @@
 #include <ustl/util/pair.hpp>
 
 namespace ours::mm {
+template <typename T>
+class ObjectCache;
+
 /// VmMapping is the representation of a or a group of area which has been mapped in
 /// virtual memory address space.
 ///
@@ -27,14 +29,14 @@ class VmMapping final: public VmAreaOrMapping {
     using Self = VmMapping;
 
   public:
-    static constexpr std::uintptr_t TYPE_TAG = 3;
-    [[nodiscard]]
-    auto rc_type_tag() const noexcept -> std::uintptr_t override {
-        return TYPE_TAG;
-    }
-
+    /// Creates a mapping backed by |vmo| and links it into |parent| and |vmo|.
     static auto create(VmArea *, VirtAddr, usize, VmaFlags, ustl::Arc<VmObject>, usize, MmuFlags,
                        char const *, ustl::Arc<Self> *) -> Status;
+
+    /// Creates a reserved mapping with no backing VMO (m_vmo == nullptr), for
+    /// pre-mapped kernel address ranges claimed by VmArea::reserve().
+    static auto create_reserved(VmArea *, VirtAddr, usize, VmaFlags, MmuFlags, char const *,
+                                ustl::Arc<Self> *) -> Status;
 
     /// [base, base + size) is an absolute address range, as it is throughout
     /// VmArea and as it already was in the unmap_locked()/protect_locked()
@@ -84,12 +86,16 @@ class VmMapping final: public VmAreaOrMapping {
         }
     }
 
+  private:
+    friend class ObjectCache<VmMapping>;
+    friend class VmArea;
+    friend class VmObject;
+
     VmMapping(VmArea *, VirtAddr, usize, VmaFlags, ustl::Arc<VmObject>, usize, char const *);
     ~VmMapping() override = default;
 
-  private:
-    friend class VmArea;
-    friend class VmObject;
+    static auto create_common(VmArea *, VirtAddr, usize, VmaFlags, ustl::Arc<VmObject>, usize,
+                              MmuFlags, char const *, ustl::Arc<Self> *) -> Status;
 
     /// Under the address space lock map() holds.
     TA_REQUIRES(get_lock())
@@ -162,11 +168,6 @@ class VmMapping final: public VmAreaOrMapping {
 
     ustl::Arc<VmObject> m_vmo TA_GUARDED(get_lock());
     usize m_vmo_ofs;
-    // TODO: m_policy (AllocPolicy) is stored but never read by
-    // any code path.  It is intended to guide NUMA / page-coloring
-    // decisions during commit — either implement the integration or remove
-    // the field to avoid dead weight.
-    ustl::Arc<AllocPolicy> m_policy;
     ProtectionRanges m_protection_ranges;
     ustl::collections::intrusive::ListMemberHook<> m_list_hook;
     USTL_DECLARE_HOOK_OPTION(Self, m_list_hook, VmoListOption);

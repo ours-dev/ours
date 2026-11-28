@@ -126,12 +126,7 @@ auto VmObjectPaged::create(Gaf alloc_flags, usize size, VmoFlags vmof,
     // VMO for every reservation it records -- and while the commit status was
     // ignored, nobody saw that its commit had always failed.
     if (!(vmof & VmoFlags::Lazy) && size != 0) {
-        CommitOptions options{};
-        if (!!(vmof & VmoFlags::Pinned)) {
-            options |= CommitOptions::Pin;
-        }
-
-        auto const commit_status = vmo_ref->commit_range(0, size, options);
+        auto const commit_status = vmo_ref->commit_range(0, size);
         if (Status::Ok != commit_status) {
             return commit_status;
         }
@@ -401,15 +396,19 @@ auto VmObjectPaged::commit_range_internal(usize const offset, usize const size,
     return status;
 }
 
-auto VmObjectPaged::commit_range(usize const offset, usize const size, CommitOptions const option)
-    -> Status {
+auto VmObjectPaged::commit_range(usize const offset, usize const size) -> Status {
     m_canary.verify<Self>();
 
     log::trace("VMO Commit Action: [ofs: {:X}, size: {:X}]", offset, size);
     if (size == 0) {
-        return !!(option & CommitOptions::Pin) ? Status::InvArgs : Status::Ok;
+        return Status::Ok;
     }
-    return commit_range_internal(offset, size, VmCowPages::CommitMode::Owned);
+    auto const range = resolve_page_range(VirtAddr{offset}, size);
+    if (!range) {
+        return Status::OutOfRange;
+    }
+    auto const aligned_offset = std::to_underlying(range->base);
+    return commit_range_internal(aligned_offset, range->size, VmCowPages::CommitMode::Owned);
 }
 
 auto VmObjectPaged::decommit(usize offset, usize size) -> Status {

@@ -116,8 +116,7 @@ namespace {
         }
 
         // ---- the zero dedup: the same page, pinned and not
-        EXPECT_TRUE(vmo->commit_range(0, P, mm::VmObject::CommitOptions::None) == Status::Ok,
-                    "page 0 is committed, and holds no pin");
+        EXPECT_TRUE(vmo->commit_range(0, P) == Status::Ok, "page 0 is committed, and holds no pin");
         auto const loose = filed_at(*vmo, 0);
         auto &node = const_cast<ustl::Arc<mm::VmCowPages> &>(vmo->cow_pages());
         EXPECT_TRUE(loose.page && loose.kind == Kind::AnonymousZeroFork,

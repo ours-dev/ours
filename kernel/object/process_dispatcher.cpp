@@ -552,8 +552,11 @@ namespace {
         mapping.get_lock().assert_held();
         auto vmo = mapping.vmo_locked();
         char vmo_name[MAX_NAME_LEN] = {};
-        vmo->get_name(vmo_name, sizeof(vmo_name));
-        auto const vmo_koid = vmo->user_id();
+        u64 vmo_koid = 0;
+        if (vmo) {
+            vmo->get_name(vmo_name, sizeof(vmo_name));
+            vmo_koid = vmo->user_id();
+        }
         mapping.for_each_protection_range_locked([&](VirtAddr const base, usize const size,
                                                      mm::MmuFlags const mmuf) {
             auto const vmo_offset = mapping.vmo_offset() + (base - mapping.base());
@@ -568,7 +571,7 @@ namespace {
             record.u.mapping.mmu_flags = to_vm_options(mmuf);
             record.u.mapping.vmo_koid = vmo_koid;
             record.u.mapping.vmo_offset = vmo_offset;
-            if (kept) {
+            if (kept && vmo) {
                 record.u.mapping.committed_pages = vmo->committed_pages(vmo_offset, size);
             }
             keep(pass, record);

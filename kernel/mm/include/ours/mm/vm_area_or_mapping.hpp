@@ -139,14 +139,6 @@ class VmAreaOrMapping: public ustl::RefCounted<VmAreaOrMapping, ustl::sync::Thre
     friend Base;
 
   public:
-    class Builder;
-
-    static constexpr std::uintptr_t TYPE_TAG = 1;
-    [[nodiscard]]
-    auto rc_type_tag() const noexcept -> std::uintptr_t override {
-        return TYPE_TAG;
-    }
-
     using Flags = VmaFlags;
 
     FORCE_INLINE
@@ -462,64 +454,6 @@ struct VmaBaseOfPointer final {
     auto operator()(VmAreaOrMapping *area) const noexcept -> VirtAddr {
         return area->base();
     }
-};
-
-class VmAreaOrMapping::Builder {
-    using Self = VmAreaOrMapping::Builder;
-
-  public:
-    Builder(ustl::Arc<VmAspace> *aspace, VmaFlags vmaf, usize size);
-    ~Builder() = default;
-
-    auto build(ustl::Arc<VmAreaOrMapping> *out) -> Status;
-
-    auto set_base(VirtAddr base) -> Self & {
-        m_base = base;
-        return *this;
-    }
-
-    auto set_parent(VmArea *parent) -> Self & {
-        m_parent = parent;
-        return *this;
-    }
-
-    auto set_aspace(ustl::Arc<VmAspace> *aspace) -> Self & {
-        m_aspace = aspace;
-        return *this;
-    }
-
-    auto set_vmo(ustl::Arc<VmObject> vmo) -> Self &;
-
-    auto set_vmo_offset(usize vmo_ofs) -> Self & {
-        m_vmo_ofs = vmo_ofs;
-        return *this;
-    }
-
-    auto set_name(char const *nm) -> Self & {
-        m_name = nm;
-        return *this;
-    }
-
-    auto set_mmuf(MmuFlags mmuf) -> Self & {
-        m_mmuf = mmuf;
-        return *this;
-    }
-
-  private:
-    // Default-initialised because not every path sets every field: a sub-area
-    // has no VMO and therefore no VMO offset and no MMU flags, and build()
-    // never reads those in that branch. Leaving them indeterminate meant the
-    // only thing keeping the sub-area path honest was that it happened to set
-    // the VMO offset to something -- the VMA offset, as it turned out.
-    VirtAddr m_base{};
-    usize m_size{};
-    VmaFlags m_vmaf{};
-    MmuFlags m_mmuf{};
-    VmArea *m_parent{};
-    ustl::Arc<VmAspace> *m_aspace{};
-    char const *m_name{};
-    usize m_vmo_ofs{};
-    ustl::Arc<VmObject> m_vmo;
 };
 
 /// The set of areas a `VmArea` owns, keyed by base address.

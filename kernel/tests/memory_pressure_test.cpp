@@ -347,8 +347,7 @@ namespace {
                 access.status = access.vmo->write(&access.value, access.offset, sizeof(u64));
                 break;
             case VmoAccess::Kind::Commit:
-                access.status = access.vmo->commit_range(access.offset, PAGE_SIZE,
-                                                         mm::VmObject::CommitOptions::None);
+                access.status = access.vmo->commit_range(access.offset, PAGE_SIZE);
                 break;
         }
         return 0;

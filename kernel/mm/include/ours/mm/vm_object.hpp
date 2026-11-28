@@ -62,23 +62,9 @@ class VmObject: public ustl::RefCounted<VmObject, ustl::sync::ThreadSafePolicy> 
     };
     USTL_ENABLE_INNER_ENUM_BITMASK(Flags);
 
-    enum class CommitOptions {
-        /// No any effect, just for semantics.
-        None,
-
-        /// The pages mapped will not be swaped out.
-        Pin = 0_bit,
-
-        /// Map imediately but wait a page access fault come.
-        Write = 1_bit,
-    };
-    USTL_ENABLE_INNER_ENUM_BITMASK(CommitOptions);
-
-    /// Commit the given range [offset, offset + size) to address space with |options|.
-    ///
-    /// Return Status::Ok if successfully commited. Otherwise failed to.
-    virtual auto commit_range(usize offset, usize size, CommitOptions options = CommitOptions::None)
-        -> Status {
+    /// Commit the given range [offset, offset + size) by materializing backing
+    /// pages. Use pin_range() when physical residency must also be pinned.
+    virtual auto commit_range(usize offset, usize size) -> Status {
         return Status::Unimplemented;
     }
 
@@ -226,15 +212,6 @@ class VmObject: public ustl::RefCounted<VmObject, ustl::sync::ThreadSafePolicy> 
     }
 
     FORCE_INLINE
-    auto commit_range_pinned(usize offset, usize len, bool write) -> Status {
-        auto options = CommitOptions::Pin;
-        if (write) {
-            options |= CommitOptions::Write;
-        }
-        return commit_range(offset, len, options);
-    }
-
-    FORCE_INLINE
     auto set_name(char const *name) -> void {
         // set() refuses only a null name, which it records as empty; a long
         // one is cut short, and a name is only ever read in dumps.
@@ -368,10 +345,6 @@ class VmObject: public ustl::RefCounted<VmObject, ustl::sync::ThreadSafePolicy> 
 
     ktl::Name<MAX_NAME_LEN> m_name;
     std::atomic<u64> m_user_id{0};
-
-    ustl::collections::intrusive::ListMemberHook<> m_children_hook;
-    USTL_DECLARE_HOOK_OPTION(Self, m_children_hook, ChildrenOptions);
-    ustl::collections::intrusive::List<Self, ChildrenOptions> m_children;
 };
 
 using VmoFlags = VmObject::Flags;
@@ -381,6 +354,9 @@ FORCE_INLINE
 constexpr auto as(VmObject *vmo) -> Derived * {
     using ustl::traits::IsSameV;
 
+    if (!vmo) {
+        return nullptr;
+    }
     auto const type = vmo->m_type;
     if constexpr (IsSameV<Derived, VmObjectPaged>) {
         if (type == VmObject::Type::Paged) {
