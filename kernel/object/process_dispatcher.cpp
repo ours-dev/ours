@@ -550,7 +550,7 @@ namespace {
 
         auto &mapping = static_cast<mm::VmMapping &>(node);
         mapping.get_lock().assert_held();
-        auto vmo = mapping.vmo();
+        auto vmo = mapping.vmo_locked();
         char vmo_name[MAX_NAME_LEN] = {};
         vmo->get_name(vmo_name, sizeof(vmo_name));
         auto const vmo_koid = vmo->user_id();
@@ -650,6 +650,9 @@ auto ProcessDispatcher::read_memory(VirtAddr const va, user_copy::UserOutPtr<u8>
         return Status::InvArgs;
     }
     auto vmo = mapping->vmo();
+    if (!vmo) {
+        return Status::NotFound;
+    }
     if (length > vmo->size() || offset > vmo->size() - length) {
         return Status::OutOfRange;
     }

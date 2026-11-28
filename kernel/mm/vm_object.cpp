@@ -15,7 +15,7 @@ VmObject::VmObject(u32 magic, Type type, Flags vmof, sync::Mutex &lock)
 
 auto VmObject::range_change_locked(usize const offset, usize const len, RangeOp const op) -> void {
     for (auto &mapping: m_mappings) {
-        mapping.range_change_locked_object(offset, len, op);
+        mapping.range_change_locked_object(*this, offset, len, op);
     }
 }
 } // namespace ours::mm

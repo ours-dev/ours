@@ -185,3 +185,62 @@ None
 1. Why did `~Stack() = default;` leak the stack VMO even though `m_stack` is an `ustl::Arc<VmMapping>`?
 2. Why must `Stack::~Stack()` clear `m_stack` and stay idempotent given `Thread::destroy()` today?
 3. Why was `Stack::top()` accidentally right for the boot thread even though `m_base` held `KERNEL_STACK_END` and `m_size` was `0`?
+
+## Guard `VmMapping::m_vmo` and `VmAspace::m_root_vma` under the address-space lock (2026-11-28)
+
+**Files**
+- `kernel/mm/include/ours/mm/vm_aspace.hpp` — make `get_lock()` `const` and annotate `m_root_vma` with `TA_GUARDED(m_lock)`
+- `kernel/mm/vm_aspace.cpp` — lock `m_lock` in `root_vma()` and when installing `m_root_vma` in `init()` (preserving `create_root()`'s status), and use `mapping.vmo_locked()` in `harvest_accessed()`
+- `kernel/mm/include/ours/mm/vm_area_or_mapping.hpp` — make `get_lock()` `const`
+- `kernel/mm/include/ours/mm/vm_mapping.hpp` — annotate `m_vmo` with `TA_GUARDED(get_lock())`, add `vmo_locked() TA_REQUIRES(get_lock())`, and pass `VmObject &` into `range_change_locked_object()`
+- `kernel/mm/vm_mapping.cpp` — lock `get_lock()` in `vmo()`, define `vmo_locked()`, and assert `object.lock().assert_held()` in `range_change_locked_object()` without reading `m_vmo` unlocked
+- `kernel/mm/vm_object.cpp` — pass `*this` to `mapping.range_change_locked_object()`
+- `kernel/object/process_dispatcher.cpp` — call `mapping.vmo_locked()` under the aspace lock in `info_maps`, and return `Status::NotFound` if `mapping->vmo()` is empty in `read_memory()`
+
+**Symptom**
+Latent data race, use-after-free, and null-pointer dereference whenever a thread runs `ProcessDispatcher::read_memory()` (or `VmAspace::root_vma()`) concurrently with `unmap()` or `VmAspace::destroy()`.
+
+**Cause**
+The invariant is that every non-null `Arc` copied out of `VmMapping::m_vmo` or `VmAspace::m_root_vma` must see a stable pointer whose refcount cannot drop to zero mid-copy. Both `VmMapping::destroy()` (`m_vmo = {}`) and `VmAspace::destroy()` (`root = ustl::move(m_root_vma)`) mutate those `Arc`s under `m_aspace->m_lock`, yet `VmMapping::vmo()` and `VmAspace::root_vma()` copied them without taking `m_lock`. Worst interleaving: `read_memory()` finds `mapping`, drops `m_lock`, and enters `mapping->vmo()`; concurrently `destroy()` clears `m_vmo = {}` and drops the last reference to the `VmObject` right as `vmo()` loads the raw pointer before incrementing its refcount (UAF) — or clears it first so `read_memory()` immediately dereferences null in `vmo->size()`.
+
+**Change**
+Chose Option A (user decision) over making `m_vmo` immutable until `~VmMapping()`, preserving immediate VMO release on unmap so lingering `Arc<VmMapping>` handles cannot pin a program's image pages. Annotated both members `TA_GUARDED` so `-Wthread-safety` enforces lock coverage statically:
+
+```cpp
+// kernel/mm/vm_mapping.cpp
+auto VmMapping::vmo() const -> ustl::Arc<VmObject> {
+    Guard<sync::Mutex> guard{get_lock()};
+    return m_vmo;
+}
+
+auto VmMapping::vmo_locked() const -> ustl::Arc<VmObject> {
+    return m_vmo;
+}
+```
+
+In `VmMapping::range_change_locked_object()`, passed `VmObject &object` from `VmObject::range_change_locked()` so the callback verifies `object.lock().assert_held()` directly without reading `m_vmo` outside `get_lock()`.
+
+**Reference**
+Zircon `VmMapping::vmo()` (`zircon/kernel/vm/vm_mapping.cc`) and `VmAspace::RootVmar()` (`zircon/kernel/vm/vm_aspace.cc`), which enforce lock protection on mapping/aspace state rather than reading mutable `fbl::RefPtr` members unlocked.
+
+**Verification**
+- `prebuilt/clang/llvm-23/bin/clang-format --dry-run -Werror` on all touched `kernel/mm` files and `clang-tidy -p out/mm-oop-review` on all touched `.cpp` files: 0 diagnostics in `kernel/mm` and on changed lines.
+- `python3 .agents/skills/verify/scripts/boot_check.py --out out/mm-oop-review`:
+  - `build ok (out/mm-oop-review, 23.1s)`
+  - `dbg PASS (5.9s, 46 passed, 5 skipped, 0 failed, 0 error lines)`
+  - `rel PASS (4.8s, 44 passed, 8 skipped, 0 failed, 7/7 required, 0 error lines)`
+  - `host-tests PASS (185 passed, 0 failed, 4.7s)`
+
+**Deliberately not done**
+Did not defer dropping `m_vmo` outside `m_aspace->get_lock()` in `VmMapping::destroy()` (M9); keeping this commit focused on closing the data race and null dereference.
+
+**How it was found**
+Concurrency review of `kernel/mm` (`.agents/tasks/mm-oop-review/REVIEW.md`, H2), tracing `VmMapping::vmo()`'s unlocked comment against `VmMapping::destroy()`'s `m_vmo = {}` and `ProcessDispatcher::read_memory()`.
+
+**The user's prediction**
+User selected Option A (guard `m_vmo` under `get_lock()` with `vmo_locked()` for locked callers and null-checked `vmo()` for `read_memory()`).
+
+**Three questions you should be able to answer**
+1. Why is copying an `ustl::Arc<T>` concurrently with `m_vmo = {}` a use-after-free even though `Arc`'s reference count itself is atomic?
+2. Why did `VmMapping::range_change_locked_object()` not need `get_lock()` to assert the VMO lock once `VmObject &` was passed in?
+3. What is the lifetime trade-off between Option A (`m_vmo = {}` under `get_lock()` in `destroy()`) and Option B (keeping `m_vmo` immutable until `~VmMapping()`)?

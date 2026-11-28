@@ -81,7 +81,7 @@ class VmAspace: public ustl::RefCounted<VmAspace, ustl::sync::ThreadSafePolicy> 
 
     auto accessed_fault(VirtAddr va) -> Status;
 
-    TA_RETURN_CAPABILITY(m_lock) FORCE_INLINE auto get_lock() -> sync::Mutex & {
+    TA_RETURN_CAPABILITY(m_lock) FORCE_INLINE auto get_lock() const -> sync::Mutex & {
         return m_lock;
     }
 
@@ -328,7 +328,7 @@ class VmAspace: public ustl::RefCounted<VmAspace, ustl::sync::ThreadSafePolicy> 
     std::atomic<usize> m_vdso_code_size{0};
 
     /// The only root region.
-    ustl::Arc<VmArea> m_root_vma;
+    ustl::Arc<VmArea> m_root_vma TA_GUARDED(m_lock);
     ustl::Arc<VmMapping> m_last_fault TA_GUARDED(m_lock);
 
     AslrConfig m_aslr_config;

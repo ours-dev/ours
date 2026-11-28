@@ -189,11 +189,14 @@ auto VmAspace::init() -> Status {
     // (VmaFlags::CanMapSpecific).
     constexpr auto ROOT_VMAF = VmaFlags::PermMask | VmaFlags::Share | VmaFlags::CanMapSpecific;
 
-    status = VmArea::create_root(m_base, m_size, ROOT_VMAF, this, "Root", &m_root_vma);
+    ustl::Arc<VmArea> root;
+    status = VmArea::create_root(m_base, m_size, ROOT_VMAF, this, "Root", &root);
     if (status != Status::Ok) {
-        return Status::OutOfMem;
+        return status;
     }
 
+    Guard<sync::Mutex> guard{m_lock};
+    m_root_vma = ustl::move(root);
     return Status::Ok;
 }
 
@@ -316,15 +319,15 @@ auto VmAspace::withdraw_vdso_locked() -> void {
     m_vdso_mapping = {};
 }
 
-/// Because of cyclic dependency between VmAspace and VmArea, there is not yet
-/// a better way to inline it.
+/// Out of line because VmArea is incomplete in the header. Takes m_lock so
+/// copying m_root_vma cannot race VmAspace::destroy() moving it out.
 auto VmAspace::root_vma() -> ustl::Arc<VmArea> {
+    Guard<sync::Mutex> guard{m_lock};
     return m_root_vma;
 }
 
 /// The root is read under the lock, after the Destroyed check, as the fault
-/// path reads it: destroy() moves it out under the same lock, so a read
-/// without it, as root_vma() does, could find it gone mid-walk.
+/// path reads it.
 auto VmAspace::for_each_node(void *const context, NodeVisitor const visit) -> Status {
     m_canary.verify<Self>();
 
@@ -357,8 +360,9 @@ auto VmAspace::harvest_accessed(AccessedVisitor const visit, void *const context
         auto operator()(VmArea &) -> void {}
 
         auto operator()(VmMapping &mapping) -> void {
-            auto vmo = mapping.vmo();
-            if (as<VmObjectPaged>(vmo.as_ptr_mut()) == nullptr) {
+            mapping.get_lock().assert_held();
+            auto vmo = mapping.vmo_locked();
+            if (!vmo || as<VmObjectPaged>(vmo.as_ptr_mut()) == nullptr) {
                 return;
             }
             usize here = 0;

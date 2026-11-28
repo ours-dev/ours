@@ -116,6 +116,11 @@ VmMapping::VmMapping(VmArea *parent, VirtAddr base, usize size, VmaFlags vmaf,
 /// Out of line: the copy retains the object, which needs its whole type, and
 /// vm_object.hpp includes this header rather than the other way round.
 auto VmMapping::vmo() const -> ustl::Arc<VmObject> {
+    Guard<sync::Mutex> guard{get_lock()};
+    return m_vmo;
+}
+
+auto VmMapping::vmo_locked() const -> ustl::Arc<VmObject> {
     return m_vmo;
 }
 
@@ -509,11 +514,10 @@ auto VmMapping::protect_locked(VirtAddr base, usize size, MmuFlags mmuf) -> Stat
     return first_failure;
 }
 
-auto VmMapping::range_change_locked_object(usize const vmo_offset, usize const len,
-                                           RangeOp const op) -> void {
+auto VmMapping::range_change_locked_object(VmObject &object, usize const vmo_offset,
+                                           usize const len, RangeOp const op) -> void {
     m_canary.verify<Self>();
-    DEBUG_ASSERT(m_vmo);
-    m_vmo->lock().assert_held();
+    object.lock().assert_held();
 
     // The part of the range this mapping shows, in the object's bytes and then
     // as addresses. |len| may reach the end of the address space, so the end is

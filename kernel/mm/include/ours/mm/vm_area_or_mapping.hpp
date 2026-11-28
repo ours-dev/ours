@@ -198,7 +198,7 @@ class VmAreaOrMapping: public ustl::RefCounted<VmAreaOrMapping, ustl::sync::Thre
         return !!(m_vmaf & VmaFlags::Mapping);
     }
 
-    TA_RETURN_CAPABILITY(m_aspace->get_lock()) FORCE_INLINE auto get_lock() -> sync::Mutex & {
+    TA_RETURN_CAPABILITY(m_aspace->get_lock()) FORCE_INLINE auto get_lock() const -> sync::Mutex & {
         return m_aspace->get_lock();
     }
 

@@ -56,12 +56,15 @@ class VmMapping final: public VmAreaOrMapping {
     TA_REQUIRES(get_lock())
     auto page_fault(VmFault *vmf) -> ustl::Pair<Status, usize>;
 
-    /// The object this mapping shows, and where in it the mapping starts.
-    /// Both are fixed when the mapping is made, so they are read without a
-    /// lock. A reference of the caller's own, which keeps the object for a
-    /// caller that goes on after the mapping is gone.
+    /// The object this mapping shows, or empty once the mapping is destroyed.
+    /// Acquires the address space lock so it cannot race destroy()'s release
+    /// of m_vmo. Callers already holding the lock use vmo_locked().
     [[nodiscard]]
     auto vmo() const -> ustl::Arc<VmObject>;
+
+    /// The object this mapping shows, for callers already holding get_lock().
+    [[nodiscard]]
+    TA_REQUIRES(get_lock()) auto vmo_locked() const -> ustl::Arc<VmObject>;
 
     [[nodiscard]]
     auto vmo_offset() const -> usize {
@@ -130,7 +133,8 @@ class VmMapping final: public VmAreaOrMapping {
     ///
     /// A failure would leave a shared page writable, or an entry to a frame
     /// the object no longer has, and cannot be undone, so it stops the kernel.
-    auto range_change_locked_object(usize vmo_offset, usize len, RangeOp op) -> void;
+    auto range_change_locked_object(VmObject &object, usize vmo_offset, usize len, RangeOp op)
+        -> void;
 
     /// Gives a present entry a permission an access needs and it lacks; see the
     /// definition. Part of page_fault(), split out for its length.
@@ -156,7 +160,7 @@ class VmMapping final: public VmAreaOrMapping {
     TA_REQUIRES(get_lock())
     auto destroy() -> Status override;
 
-    ustl::Arc<VmObject> m_vmo;
+    ustl::Arc<VmObject> m_vmo TA_GUARDED(get_lock());
     usize m_vmo_ofs;
     // TODO: m_policy (AllocPolicy) is stored but never read by
     // any code path.  It is intended to guide NUMA / page-coloring
