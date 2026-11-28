@@ -40,6 +40,7 @@ class AllocState {
         std::atomic_signal_fence(std::memory_order_seq_cst);
     }
 
+    [[nodiscard]]
     auto is_enabled() const -> bool {
         std::atomic_signal_fence(std::memory_order_seq_cst);
         return !m_disable_count;
@@ -51,6 +52,7 @@ class AllocState {
 
     /// The turn of the next allocation the thread's policy places: how many
     /// it has placed since the policy was set (AllocPolicy::place()).
+    [[nodiscard]]
     auto policy_turn() const -> usize {
         return m_policy_turns;
     }

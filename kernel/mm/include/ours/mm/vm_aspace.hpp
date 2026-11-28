@@ -250,13 +250,13 @@ class VmAspace: public ustl::RefCounted<VmAspace, ustl::sync::ThreadSafePolicy> 
     }
 
     VmAspace(VirtAddr, usize, Kind, Flags, char const *);
-    ~VmAspace();
+    ~VmAspace() override;
 
   private:
     friend class VmArea;
     friend class VmMapping;
 
-    struct AlsrConfig {
+    struct AslrConfig {
         u8 entropy_bits;
         u8 compact_entropy_bits;
         // We record the PRNG seed to enable reproducible debugging.
@@ -331,7 +331,7 @@ class VmAspace: public ustl::RefCounted<VmAspace, ustl::sync::ThreadSafePolicy> 
     ustl::Arc<VmArea> m_root_vma;
     ustl::Arc<VmMapping> m_last_fault TA_GUARDED(m_lock);
 
-    AlsrConfig m_alsr_config;
+    AslrConfig m_aslr_config;
 
     ustl::collections::intrusive::ListMemberHook<> m_managed_hook;
     USTL_DECLARE_HOOK_OPTION(Self, m_managed_hook, ManagedOptions);

@@ -1216,7 +1216,7 @@ auto VmCowPages::Cursor::require_owned_page(usize nr_pages, MultiPageRequest *re
 
     // Replace page refernece with a real page.
     if (is_type_reference()) {
-        auto const status = convert_reference_to_page(request->get_anonymous());
+        auto const status = convert_reference_to_page(request->anonymous());
         if (Status::Ok != status) {
             return ktl::err(status);
         }
@@ -1250,7 +1250,7 @@ auto VmCowPages::Cursor::require_owned_page(usize nr_pages, MultiPageRequest *re
             return ktl::ok(handed_out({.page = found.page, .writable = true}));
         }
 
-        auto owned = m_target->cow_page(m_offset, found, request->get_anonymous());
+        auto owned = m_target->cow_page(m_offset, found, request->anonymous());
         if (!owned) {
             return ktl::err(owned.unwrap_err());
         }
@@ -1264,7 +1264,7 @@ auto VmCowPages::Cursor::require_owned_page(usize nr_pages, MultiPageRequest *re
     // once the page is there.
     if (found.zero_marker && found.owner == m_target) {
         VmPage *page = nullptr;
-        if (auto const status = m_target->alloc_pages(0, &page, request->get_anonymous());
+        if (auto const status = m_target->alloc_pages(0, &page, request->anonymous());
             Status::Ok != status) {
             return ktl::err(status);
         }
@@ -1289,7 +1289,7 @@ auto VmCowPages::Cursor::require_owned_page(usize nr_pages, MultiPageRequest *re
     //     synchronous, never ShouldWait. The ancestor's marker stays, for the
     //     other nodes that see it.
     if (m_target->m_page_source && !found.zero_marker) {
-        return ktl::err(create_read_request(nr_pages, request->get_read()));
+        return ktl::err(create_read_request(nr_pages, request->read()));
     }
 
     // A node that takes 2 MiB blocks fills the hole with the block it lies in,
@@ -1302,7 +1302,7 @@ auto VmCowPages::Cursor::require_owned_page(usize nr_pages, MultiPageRequest *re
     }
 
     VmPage *page = nullptr;
-    if (auto const status = m_target->alloc_pages(0, &page, request->get_anonymous());
+    if (auto const status = m_target->alloc_pages(0, &page, request->anonymous());
         Status::Ok != status) {
         return ktl::err(status);
     }

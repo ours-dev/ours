@@ -303,7 +303,7 @@ auto VmObjectPaged::create_from_wired_pages(Gaf const alloc_flags, PhysAddr cons
 /// The child keeps the parent's flags. For a Pinned parent every page of the
 /// window is already committed, and stays so; for a Lazy one the child
 /// commits into the shared tree as it is touched, which the parent then sees.
-auto VmObjectPaged::create_slice(u64 const offset, u64 const size,
+auto VmObjectPaged::create_slice(usize const offset, usize const size,
                                  ustl::Arc<VmObjectPaged> *const out) -> Status {
     m_canary.verify<Self>();
 
@@ -315,8 +315,8 @@ auto VmObjectPaged::create_slice(u64 const offset, u64 const size,
         return Status::InvArgs;
     }
 
-    auto child = VmoPagedCache::get(ALLOC_KERNEL, m_flags, m_cow_pages,
-                                    m_cow_offset + usize(offset), usize(size));
+    auto child =
+        VmoPagedCache::get(ALLOC_KERNEL, m_flags, m_cow_pages, m_cow_offset + offset, size);
     if (!child) {
         return Status::OutOfMem;
     }
@@ -324,7 +324,7 @@ auto VmObjectPaged::create_slice(u64 const offset, u64 const size,
     return Status::Ok;
 }
 
-auto VmObjectPaged::create_clone(u64 const offset, u64 const size,
+auto VmObjectPaged::create_clone(usize const offset, usize const size,
                                  ustl::Arc<VmObjectPaged> *const out) -> Status {
     m_canary.verify<Self>();
 
@@ -352,7 +352,7 @@ auto VmObjectPaged::create_clone(u64 const offset, u64 const size,
     // pages, under that lock. If it cannot be made the clone goes with |pages|,
     // and this object's pages stay as the clone left them, which is consistent:
     // the hidden node is merged away when the clone that hung under it is gone.
-    auto child = VmoPagedCache::get(ALLOC_KERNEL, m_flags, ustl::move(pages), 0, usize(size));
+    auto child = VmoPagedCache::get(ALLOC_KERNEL, m_flags, ustl::move(pages), 0, size);
     if (!child) {
         return Status::OutOfMem;
     }
@@ -497,11 +497,11 @@ auto VmObjectPaged::take_pages(usize const offset, usize const size, VmPageSplic
 }
 
 auto VmObjectPaged::supply_pages(usize const offset, usize const size,
-                                 VmPageSpliceList *const pages, SupplyOption const options)
+                                 VmPageSpliceList *const pages, SupplyOptions const options)
     -> Status {
     m_canary.verify<Self>();
 
-    if (!!(options & SupplyOption::TransferData)) {
+    if (!!(options & SupplyOptions::TransferData)) {
         return Status::NotSupported;
     }
     if (!ustl::is_aligned(offset, PAGE_SIZE) || !ustl::is_aligned(size, PAGE_SIZE) || !size ||
@@ -688,11 +688,11 @@ auto VmObjectPaged::copy_page_by_page(usize const offset, usize const size, bool
 /// The window is clipped to this object first, as lookup_cursor_locked() checks it:
 /// the page tree is a slice's parent's too, and its pages past the slice's
 /// end are not the slice's to count.
-auto VmObjectPaged::committed_pages(u64 const offset, u64 const len) -> usize {
+auto VmObjectPaged::committed_pages(usize const offset, usize const len) -> usize {
     if (offset >= m_size) {
         return 0;
     }
-    auto const clipped = std::min<u64>(len, m_size - offset);
+    auto const clipped = std::min<usize>(len, m_size - offset);
     Guard guard{m_cow_pages->lock()};
     m_cow_pages->lock().assert_held();
     return m_cow_pages->nr_pages_in_locked(m_cow_offset + offset, clipped);
@@ -756,7 +756,7 @@ INIT_CODE
 static auto init_vmo_paged_cache() -> void {
     auto const status = VmoPagedCache::init("vmo-paged-cache", ObjectCache::Flags::Folio);
     if (Status::Ok != status) {
-        panic("Failed to create object cache for VmArea");
+        panic("Failed to create object cache for VmObjectPaged");
     }
     log::trace("VmoPagedCache has been created");
 }

@@ -27,7 +27,7 @@ namespace ours::mm {
 namespace {
     struct PhysVma {
         /// What already stands behind the range when the VMM comes up. It
-        /// decides how far entrol_preset_vma() goes: every entry claims its
+        /// decides how far enroll_preset_vma() goes: every entry claims its
         /// range, but only a Mapped one has page tables to stamp.
         enum class Backing {
             /// Mapped before the VMM existed -- by physboot, or by the PMM --
@@ -100,7 +100,7 @@ namespace {
     };
 
     INIT_CODE
-    auto entrol_preset_vma(PhysVma const &phys_vma) -> void {
+    auto enroll_preset_vma(PhysVma const &phys_vma) -> void {
         auto const [base, size] = resolve_page_range(phys_vma.base, phys_vma.size);
         log::trace("Reserve area {}: [{:X}, {:X})", phys_vma.name, base, base + size);
 
@@ -171,8 +171,8 @@ namespace {
     /// kernel's own data, taken where the knowledge is.
     [[nodiscard]]
     INIT_CODE
-    auto tighten_init_rodata(phys::MappingPerms const perms, VirtAddr const base,
-                             usize const size) -> phys::MappingPerms {
+    auto tighten_init_rodata(phys::MappingPerms const perms, VirtAddr const base, usize const size)
+        -> phys::MappingPerms {
         auto const first = VirtAddr{reinterpret_cast<usize>(KERNEL_INIT_RODATA_START)};
         auto const last = VirtAddr{reinterpret_cast<usize>(KERNEL_INIT_RODATA_END)};
         if (base >= last || first >= base + size) {
@@ -220,12 +220,12 @@ namespace {
 
         for (auto const &mapping: mappings) {
             // The permissions the VMA will carry *and* stamp into the page
-            // tables: entrol_preset_vma() reserves with extract_permissions() of
+            // tables: enroll_preset_vma() reserves with extract_permissions() of
             // exactly these flags, so tightening here keeps the VMA and the
             // hardware saying the same thing. Re-protecting afterwards would
             // leave the VMA claiming Write on pages that no longer have it.
             auto const perms = tighten_init_rodata(mapping.perms, mapping.base, mapping.size);
-            entrol_preset_vma({
+            enroll_preset_vma({
                 .name = name_of(perms),
                 .base = mapping.base,
                 .size = mapping.size,
@@ -241,7 +241,7 @@ namespace {
 
         enrol_handoff_mappings();
         for (usize i = 0; i < std::size(PRESET_VMAS); ++i) {
-            entrol_preset_vma(PRESET_VMAS[i]);
+            enroll_preset_vma(PRESET_VMAS[i]);
         }
 
         // Gaf::Zero is asked for by name: ALLOC_KERNEL does not imply it (only

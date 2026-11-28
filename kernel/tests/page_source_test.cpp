@@ -422,7 +422,7 @@ namespace {
             // Room was made for every page, so this cannot fail.
             auto _ = pages.append_page((at - offset) / PAGE_SIZE, frame);
         }
-        return vmo.supply_pages(offset, len, &pages, mm::VmObject::SupplyOption::Default);
+        return vmo.supply_pages(offset, len, &pages, mm::VmObject::SupplyOptions::Default);
     }
 
     /// One access to a page that may not be there yet, by a thread of its own,
@@ -910,7 +910,7 @@ namespace {
                 !present_at(aux_base + 3 * P, &unused),
             "take_pages() leaves the object nothing in the range, and its mapping no entry");
         auto const sent_before = provider.nr_sent();
-        EXPECT_TRUE(dst->supply_pages(0, 4 * P, &pages, mm::VmObject::SupplyOption::Default) ==
+        EXPECT_TRUE(dst->supply_pages(0, 4 * P, &pages, mm::VmObject::SupplyOptions::Default) ==
                         Status::Ok,
                     "what it took is supplied to the object with the source");
 

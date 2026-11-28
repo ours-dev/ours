@@ -82,7 +82,7 @@ class VmMapping final: public VmAreaOrMapping {
     }
 
     VmMapping(VmArea *, VirtAddr, usize, VmaFlags, ustl::Arc<VmObject>, usize, char const *);
-    virtual ~VmMapping() = default;
+    ~VmMapping() override = default;
 
   private:
     friend class VmArea;
@@ -154,7 +154,7 @@ class VmMapping final: public VmAreaOrMapping {
     TA_REQUIRES(get_lock())
     auto activate() -> Status;
     TA_REQUIRES(get_lock())
-    virtual auto destroy() -> Status override;
+    auto destroy() -> Status override;
 
     ustl::Arc<VmObject> m_vmo;
     usize m_vmo_ofs;

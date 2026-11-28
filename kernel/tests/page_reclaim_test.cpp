@@ -148,7 +148,7 @@ namespace {
             }
         }
         return vmo.supply_pages(first * P, count * P, &pages,
-                                mm::VmObject::SupplyOption::Default) == Status::Ok;
+                                mm::VmObject::SupplyOptions::Default) == Status::Ok;
     }
 
     /// The page |vmo| holds at page |index|, and what kind of queue it is on.

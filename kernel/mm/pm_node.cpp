@@ -43,7 +43,7 @@ auto ZoneList::connect(ustl::views::Span<NodeId const> const order) -> void {
 auto ZoneList::dump_fallback() const -> void {
     log::debug("Node[{}-fallback]", m_nid);
     for (auto const *const zone: m_fallback) {
-        log::debug("    None-{}| ZoneType-{:<6}| [0x{:X}, 0x{:X})", zone->which_node(),
+        log::debug("    Node-{}| ZoneType-{:<6}| [0x{:X}, 0x{:X})", zone->which_node(),
                    to_string(zone->zone_type()), zone->start_pfn(), zone->end_pfn());
     }
 }

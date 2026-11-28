@@ -128,7 +128,7 @@ class VmObject: public ustl::RefCounted<VmObject, ustl::sync::ThreadSafePolicy> 
         return Status::Unsupported;
     }
 
-    enum class SupplyOption : u8 {
+    enum class SupplyOptions : u8 {
         /// Overwrite those pages which already exists.
         TransferData = 0_bit,
 
@@ -138,7 +138,7 @@ class VmObject: public ustl::RefCounted<VmObject, ustl::sync::ThreadSafePolicy> 
         Default = AutoRelease,
     };
     /// Using enum bitflags for the extension in future.
-    USTL_ENABLE_INNER_ENUM_BITMASK(SupplyOption);
+    USTL_ENABLE_INNER_ENUM_BITMASK(SupplyOptions);
 
     /// Stops this object's pages coming from its page source: the waiters on
     /// pages not supplied fail, and so does every later fault on one. What was
@@ -158,7 +158,7 @@ class VmObject: public ustl::RefCounted<VmObject, ustl::sync::ThreadSafePolicy> 
     /// provider answers a request with. |pages| has to be unread and exactly
     /// size / PAGE_SIZE slots long.
     virtual auto supply_pages(usize offset, usize size, VmPageSpliceList *pages,
-                              SupplyOption = SupplyOption::Default) -> Status {
+                              SupplyOptions = SupplyOptions::Default) -> Status {
         return Status::Unsupported;
     }
 
@@ -281,7 +281,7 @@ class VmObject: public ustl::RefCounted<VmObject, ustl::sync::ThreadSafePolicy> 
     /// hold an address space's lock (the documented order) but not this one.
     /// None for an object without pages of its own.
     [[nodiscard]]
-    virtual auto committed_pages(u64 offset, u64 len) -> usize {
+    virtual auto committed_pages(usize offset, usize len) -> usize {
         return 0;
     }
 
@@ -340,7 +340,7 @@ class VmObject: public ustl::RefCounted<VmObject, ustl::sync::ThreadSafePolicy> 
     /// this object, which it does by being the derived class's to keep.
     VmObject(u32 magic, Type type, Flags vmof, sync::Mutex &lock);
 
-    virtual ~VmObject() = default;
+    ~VmObject() override = default;
     USTL_NO_MOVEABLE_AND_COPYABLE(VmObject);
 
     /// Under the object's lock, because the mappings of one object can belong

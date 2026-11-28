@@ -329,11 +329,11 @@ class MultiPageRequest {
   public:
     auto wait(bool suspendable) -> Status;
 
-    auto get_anonymous() -> AnonymousPageRequest * {
+    auto anonymous() -> AnonymousPageRequest * {
         return &m_anonymous;
     }
 
-    auto get_read() -> PageRequest * {
+    auto read() -> PageRequest * {
         return &m_read;
     }
 

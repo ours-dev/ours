@@ -94,7 +94,6 @@ auto node_soft_affinity(NodeId nid) -> CpuMask const *;
 [[nodiscard]]
 auto node_hard_affinity(NodeId nid) -> CpuMask const *;
 
-
 /// Using constexpr to make those pre-culcalate requests able to
 /// convert the order of frames requested at compiling time.
 FORCE_INLINE

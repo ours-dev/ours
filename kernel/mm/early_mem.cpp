@@ -164,22 +164,21 @@ static auto retire_bootmem() -> void {
         auto first = bootmem::Range{};
         auto found = false;
         [[maybe_unused]]
-        auto const status = EarlyMem::visit_free(
-            EarlyMem::min_address(), EarlyMem::max_address(), bootmem::ANY_NODE,
-            [&](bootmem::MemoryRegion const region) {
-                first = region.range;
-                found = true;
-                // The first one is enough: reserving it is what makes the next
-                // call see the one after.
-                return false;
-            });
+        auto const status =
+            EarlyMem::visit_free(EarlyMem::min_address(), EarlyMem::max_address(),
+                                 bootmem::ANY_NODE, [&](bootmem::MemoryRegion const region) {
+                                     first = region.range;
+                                     found = true;
+                                     // The first one is enough: reserving it is what makes the next
+                                     // call see the one after.
+                                     return false;
+                                 });
         DEBUG_ASSERT(status == Status::Ok, "Failed to enumerate the released memory");
         if (!found) {
             return;
         }
 
-        auto const reserved =
-            EarlyMem::reserve(first.base, first.size, bootmem::MemoryType::Mmu);
+        auto const reserved = EarlyMem::reserve(first.base, first.size, bootmem::MemoryType::Mmu);
         // A hard failure, not a log line. Carrying on would leave bootmem
         // willing to hand out memory the buddy owns, which is the state this
         // exists to end -- and the loop would not terminate either.

@@ -404,7 +404,7 @@ class VmAreaOrMapping: public ustl::RefCounted<VmAreaOrMapping, ustl::sync::Thre
     /// longer exists to be written.
     VmAreaOrMapping(u32 magic, VirtAddr base, usize size, VmaFlags vmaf, VmArea *, VmAspace *,
                     char const *);
-    ~VmAreaOrMapping() = default;
+    ~VmAreaOrMapping() override = default;
 
     /// Check whether a given `|mmuflags|` is valid. True if valid, otherwise invalid.
     auto validate_mmuflags(MmuFlags mmuf) const -> bool;

@@ -43,8 +43,7 @@ GKTL_INIT_HOOK(VmaCacheInit, init_vma_cache, gktl::InitLevel::Heap);
 
 VmArea::VmArea(VirtAddr base, usize size, VmaFlags vmaf, Self *parent, VmAspace *aspace,
                char const *name)
-    : Base(gktl::magic<Self>(), base, size, vmaf, parent, aspace, name)
-    , m_subvmas() {}
+    : Base(gktl::magic<Self>(), base, size, vmaf, parent, aspace, name), m_subvmas() {}
 
 auto VmArea::create_common(VirtAddr base, usize size, VmaFlags vmaf, VmArea *parent,
                            VmAspace *aspace, char const *name, ustl::Arc<Self> *out) -> Status {
@@ -110,11 +109,8 @@ auto VmArea::create_subvma(VirtAddr where, usize requested_size, VmaFlags vmaf, 
     // *VMA* offset, which is the mix-up the absolute-address convention exists
     // to stop -- harmless here only by accident.
     ustl::Arc<VmAreaOrMapping> aom;
-    auto const status = Builder(&m_aspace, vmaf, size)
-                            .set_parent(this)
-                            .set_base(base)
-                            .set_name(name)
-                            .build(&aom);
+    auto const status =
+        Builder(&m_aspace, vmaf, size).set_parent(this).set_base(base).set_name(name).build(&aom);
 
     if (Status::Ok != status) {
         return status;
@@ -349,7 +345,7 @@ auto VmArea::map_anon(VirtAddr where, usize size, MmuFlags mmuf, MapOptions opti
     return map_vmo(where, size, 0, mmuf, VmaFlags::PermMask, ustl::move(vmo), options, name);
 }
 
-auto VmArea::map_vmo(VirtAddr where, usize size, u64 vmo_ofs, MmuFlags mmuf, VmaFlags ceiling,
+auto VmArea::map_vmo(VirtAddr where, usize size, usize vmo_ofs, MmuFlags mmuf, VmaFlags ceiling,
                      ustl::Arc<VmObject> vmo, MapOptions option, char const *name)
     -> ktl::Result<ustl::Arc<VmMapping>> {
     m_canary.verify<Self>();

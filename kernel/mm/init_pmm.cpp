@@ -56,7 +56,7 @@ auto init_pmm(ustl::views::Span<Pfn> max_zone_pfn) -> void {
     auto const visit_status =
         EarlyMem::visit_free(EarlyMem::min_address(), EarlyMem::max_address(), bootmem::ANY_NODE,
                              [](bootmem::MemoryRegion const region) {
-                                 log::debug("    None-{}| [0x{:X}, 0x{:X})", region.node,
+                                 log::debug("    Node-{}| [0x{:X}, 0x{:X})", region.node,
                                             region.range.base, region.range.end());
                                  return true;
                              });

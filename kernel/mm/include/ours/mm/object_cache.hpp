@@ -33,7 +33,7 @@ class MemCache: public ustl::RefCounted<MemCache, ustl::sync::ThreadSafePolicy> 
     /// reclaimable objects.
     /// RedZone and Poison went with the layout they reserved room in: nothing
     /// ever wrote the guard bytes or checked them.
-    enum class Option {
+    enum class Options {
         /// Requires to align objects on cache line boundaries.
         CacheAlign = 4_bit,
 
@@ -44,21 +44,21 @@ class MemCache: public ustl::RefCounted<MemCache, ustl::sync::ThreadSafePolicy> 
         /// exists because every ObjectCache call site asks for it by name.
         Folio = 13_bit,
     };
-    USTL_ENABLE_INNER_ENUM_BITMASK(Option);
+    USTL_ENABLE_INNER_ENUM_BITMASK(Options);
 
     static auto init() -> Status;
 
-    static auto create(char const *name, usize size, usize align, Option, ustl::Arc<Self> *)
+    static auto create(char const *name, usize size, usize align, Options, ustl::Arc<Self> *)
         -> Status;
 
-    static auto create_boot(Self &self, char const *name, usize size, usize align, Option)
+    static auto create_boot(Self &self, char const *name, usize size, usize align, Options)
         -> Status;
 
     auto allocate(Gaf alloc_flags, NodeId nid = MAX_NODES) -> void *;
 
     auto free(void *) -> void;
 
-    auto alias(char const *name, usize size, usize align, Option, ustl::Arc<Self> *) -> Status;
+    auto alias(char const *name, usize size, usize align, Options, ustl::Arc<Self> *) -> Status;
 
     FORCE_INLINE
     auto name() const -> char const * {
@@ -71,14 +71,14 @@ class MemCache: public ustl::RefCounted<MemCache, ustl::sync::ThreadSafePolicy> 
 
     friend class ustl::RefCounted<MemCache, ustl::sync::ThreadSafePolicy>;
 
-    MemCache(char const *name, usize size, usize align, Option);
-    ~MemCache();
+    MemCache(char const *name, usize size, usize align, Options);
+    ~MemCache() override;
 
     /// Storage reclaim for MemCache instances: return the storage to the
     /// self-cache (`SELF_CACHE->free`). Set by the constructor.
     static auto reclaim_storage(void *pointer) noexcept -> void;
 
-    auto init(char const *name, usize size, usize align, Option) -> Status;
+    auto init(char const *name, usize size, usize align, Options) -> Status;
 
     auto compute_layout(usize size) -> Status;
 
@@ -86,7 +86,7 @@ class MemCache: public ustl::RefCounted<MemCache, ustl::sync::ThreadSafePolicy> 
 
     gktl::Canary m_canary;
     char const *m_name;
-    Option m_option;
+    Options m_options;
 
     /// The size of bytes ocuppied by the object including metadata.
     u32 m_phys_size;
@@ -143,7 +143,7 @@ class ObjectCache {
   public:
     /// Cache creation flags. These are MemCache's own options; ObjectCache
     /// adds no policy of its own.
-    using Flags = MemCache::Option;
+    using Flags = MemCache::Options;
 
     struct Option;
 

@@ -103,7 +103,7 @@ class VmObjectPaged: public VmObject {
     /// InvArgs unless both ends are page-aligned and the range lies wholly
     /// inside this object; a slice of a slice is a slice of the first
     /// object's pages at the sum of the offsets.
-    auto create_slice(u64 offset, u64 size, ustl::Arc<VmObjectPaged> *out) -> Status;
+    auto create_slice(usize offset, usize size, ustl::Arc<VmObjectPaged> *out) -> Status;
 
     /// A copy-on-write clone of [offset, offset + size) of this object, as an
     /// object of its own: it reads what this one holds there, and neither ever
@@ -123,7 +123,7 @@ class VmObjectPaged: public VmObject {
     /// its flags are this object's.
     ///
     /// Its sibling for a window with no copy-on-write is create_slice().
-    auto create_clone(u64 offset, u64 size, ustl::Arc<VmObjectPaged> *out) -> Status;
+    auto create_clone(usize offset, usize size, ustl::Arc<VmObjectPaged> *out) -> Status;
 
     /// The pages this object is over, for an operation that acts on the tree of
     /// them: the clone. Not for reaching into the pages, which are under the
@@ -165,10 +165,10 @@ class VmObjectPaged: public VmObject {
     /// by with_source(), and wakes the faults waiting on them (see
     /// VmCowPages::supply_pages_locked()). Page aligned, an unread list of
     /// size / PAGE_SIZE slots, InvArgs otherwise; OutOfRange past the end.
-    /// Only SupplyOption::AutoRelease: a slot already full keeps what it has
+    /// Only SupplyOptions::AutoRelease: a slot already full keeps what it has
     /// and the supplied page is freed. TransferData, which would replace it,
     /// is NotSupported.
-    auto supply_pages(usize, usize, VmPageSpliceList *, SupplyOption) -> Status override;
+    auto supply_pages(usize, usize, VmPageSpliceList *, SupplyOptions) -> Status override;
 
     /// See VmCowPages::detach_source_locked(). Every object over the same
     /// pages, a slice included, is detached with it: the source is the pages'.
@@ -190,7 +190,7 @@ class VmObjectPaged: public VmObject {
     /// included, that its own node of the page tree holds. A range past the
     /// end counts as far as the end.
     [[nodiscard]]
-    auto committed_pages(u64 offset, u64 len) -> usize override;
+    auto committed_pages(usize offset, usize len) -> usize override;
 
     /// Commits every page the range touches.
     auto write(void const *in, usize offset, usize size) -> Status override;

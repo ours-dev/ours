@@ -23,11 +23,13 @@ class Stack {
 
     auto init_first() -> void;
 
+    [[nodiscard]]
     FORCE_INLINE
     auto top() const -> VirtAddr {
         return m_base + m_size;
     }
 
+    [[nodiscard]]
     FORCE_INLINE
     auto base() const -> VirtAddr {
         return m_base;

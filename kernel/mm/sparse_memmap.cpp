@@ -67,7 +67,7 @@ auto SparseMemMap::dump() -> void {
 
             log::debug("{}L{}[{}]: {:X}", format_auxiliary_spaces[level + 1], level, i,
                        usize(section));
-            if (section[i].is_termianl()) {
+            if (section[i].is_terminal()) {
                 auto submap = section[i].memmap().data();
                 log::debug("{}F: {:X}", format_auxiliary_spaces[0], usize(submap));
             } else {
@@ -126,7 +126,7 @@ auto SparseMemMap::init_index(usize level, SecNum secnum, NodeId nid)
             section->set_secmap(submap);
             section->set_level(i);
             section->set_state_present();
-            section->mark_interminal();
+            section->mark_non_terminal();
             section = submap;
         }
     }
@@ -138,7 +138,7 @@ auto SparseMemMap::init_index(usize level, SecNum secnum, NodeId nid)
     //   1) Normalizing the ranges in same section, make them was commited at once to avoid
     //      re-commit.
     section = ustl::mem::address_of(section[secnum_to_index(level, secnum)]);
-    if (!section->is_termianl()) {
+    if (!section->is_terminal()) {
         section->set_level(level);
         section->mark_terminal();
     }
@@ -185,7 +185,7 @@ auto SparseMemMap::descend(SecNum begin, SecNum end, F &&f) -> Status {
     for (isize level = MAPPING_LEVEL - 1; level >= 0; --level) {
         for (auto this_end = begin + LEAVES_PER_LEVEL[level]; this_end <= end;
              this_end += LEAVES_PER_LEVEL[level]) {
-            auto status = ustl::function::invoke(ustl::forward<F>(f), level, begin);
+            auto status = ustl::function::invoke(f, level, begin);
             if (Status::Ok != status) {
                 return status;
             }

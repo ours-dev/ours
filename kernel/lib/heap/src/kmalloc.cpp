@@ -108,7 +108,7 @@ auto init_kmalloc() -> void {
         [[maybe_unused]]
         auto const status = MemCache::create_boot(*KMALLOC_CACHE[i].data(), MALLOC_CACHE_NAMES[i],
                                                   usize{1} << (i + MALLOC_MIN_ORDER),
-                                                  alignof(usize), MemCache::Option::CacheAlign);
+                                                  alignof(usize), MemCache::Options::CacheAlign);
         DEBUG_ASSERT(Status::Ok == status);
     }
 }

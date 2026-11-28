@@ -187,8 +187,8 @@ namespace {
                 mm::alloc_frames(mm::ALLOC_KERNEL | mm::Gaf::Zero).value_or(nullptr);
             supplied = frame && pages.append_page(i, frame) == Status::Ok;
         }
-        if (!supplied || vmo->supply_pages(0, 2 * P, &pages, mm::VmObject::SupplyOption::Default) !=
-                             Status::Ok) {
+        if (!supplied || vmo->supply_pages(0, 2 * P, &pages,
+                                           mm::VmObject::SupplyOptions::Default) != Status::Ok) {
             return {};
         }
         return vmo;

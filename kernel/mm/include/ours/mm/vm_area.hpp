@@ -116,7 +116,7 @@ class VmArea final: public VmAreaOrMapping {
     /// The mapping is registered before the selected mode installs entries.
     /// Lazy registers it for demand faults. A failed immediate installation
     /// tears the mapping down before returning its error.
-    auto map_vmo(VirtAddr where, usize size, u64 vmo_ofs, MmuFlags mmuf, VmaFlags ceiling,
+    auto map_vmo(VirtAddr where, usize size, usize vmo_ofs, MmuFlags mmuf, VmaFlags ceiling,
                  ustl::Arc<VmObject> vmo, MapOptions option, char const *name)
         -> ktl::Result<ustl::Arc<VmMapping>>;
 
@@ -256,7 +256,7 @@ class VmArea final: public VmAreaOrMapping {
     auto can_protect_locked(VirtAddr base, usize size, MmuFlags mmuf) -> bool;
 
     TA_REQUIRES(get_lock())
-    virtual auto destroy() -> Status override;
+    auto destroy() -> Status override;
 
   private:
     /// Registers a mapping and leaves page-table installation to the caller.

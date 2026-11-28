@@ -431,7 +431,7 @@ class VmCowPages: public ustl::RefCounted<VmCowPages, ustl::sync::ThreadSafePoli
     VmCowPages(Gaf alloc_flags, usize size, ustl::Arc<HierarchyState> hierarchy,
                ustl::Arc<VmCowPages> parent, u64 parent_offset, u64 parent_limit, Flags flags);
 
-    ~VmCowPages();
+    ~VmCowPages() override;
 
     /// A zeroed frame of |order| for this node, with its flags. A node that can
     /// wait (Gaf::CanWait) may be told to while free memory is short: then
@@ -793,6 +793,7 @@ class VmCowPages::Cursor {
     auto handed_out(PageLookup result) -> PageLookup;
 
     /// Whether a page found in the node's own store may be mapped writable.
+    [[nodiscard]]
     auto writable_here(FoundContent const &found) const -> bool;
 
     [[nodiscard]]

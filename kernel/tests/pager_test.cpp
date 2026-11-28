@@ -112,7 +112,7 @@ namespace {
             }
             auto _ = pages.append_page((at - offset) / P, frame);
         }
-        return vmo.supply_pages(offset, len, &pages, mm::VmObject::SupplyOption::Default);
+        return vmo.supply_pages(offset, len, &pages, mm::VmObject::SupplyOptions::Default);
     }
 
     /// A load from |va| by a thread of its own, which may sleep in the fault.

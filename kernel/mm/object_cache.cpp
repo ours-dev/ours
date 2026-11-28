@@ -435,7 +435,7 @@ sync::Mutex MemCache::CACHE_LOCK;
 MemCache::List MemCache::GLOBAL_CACHES;
 NodeMask MemCache::SLAB_NODES;
 
-MemCache::MemCache(char const *name, usize size, usize align, Option option)
+MemCache::MemCache(char const *name, usize size, usize align, Options options)
     // Initializer order follows the member declaration order in the header.
     //
     // Everything compute_layout() derives is zeroed here rather than left
@@ -444,7 +444,7 @@ MemCache::MemCache(char const *name, usize size, usize align, Option option)
     // read as an alignment, so a garbage value either skewed the object stride
     // or, at zero, collapsed it to nothing and divided by it.
     : m_name(name)
-    , m_option(option)
+    , m_options(options)
     , m_phys_size(0)
     , m_user_size(static_cast<u32>(size))
     , m_next_offset(0)
@@ -480,11 +480,11 @@ auto MemCache::init() -> Status {
     for_each_nid(NodeState::Memory, [](NodeId nid) { SLAB_NODES.set(nid); });
 
     if (auto const status =
-            Self::create_boot(*NODE_CACHE, "cache:node", sizeof(NodeCache), 0, Option::CacheAlign);
+            Self::create_boot(*NODE_CACHE, "cache:node", sizeof(NodeCache), 0, Options::CacheAlign);
         Status::Ok != status) {
         return status;
     }
-    return Self::create_boot(*SELF_CACHE, "cache:self", sizeof(MemCache), 0, Option::CacheAlign);
+    return Self::create_boot(*SELF_CACHE, "cache:self", sizeof(MemCache), 0, Options::CacheAlign);
 }
 
 auto MemCache::compute_layout(usize size) -> Status {
@@ -516,7 +516,7 @@ auto MemCache::compute_layout(usize size) -> Status {
     return Status::Ok;
 }
 
-auto MemCache::init(char const *name, usize size, usize align, Option option) -> Status {
+auto MemCache::init(char const *name, usize size, usize align, Options options) -> Status {
     if (auto const status = compute_layout(size); Status::Ok != status) {
         return status;
     }
@@ -548,14 +548,14 @@ auto MemCache::init(char const *name, usize size, usize align, Option option) ->
     return Status::Ok;
 }
 
-auto MemCache::alias(const char *name, usize size, usize align, Option, ustl::Arc<Self> *)
+auto MemCache::alias(const char *name, usize size, usize align, Options, ustl::Arc<Self> *)
     -> Status {
     // TODO(SmallHuaZi): unimplemented -- nothing creates an aliasing cache
     // yet.
     return Status::Unimplemented;
 }
 
-auto MemCache::create(char const *name, usize size, usize align, Option option,
+auto MemCache::create(char const *name, usize size, usize align, Options options,
                       ustl::Arc<Self> *out) -> Status {
     // No CACHE_LOCK here. It guards GLOBAL_CACHES, which init() below
     // appends to under that same lock -- and Mutex is a plain CAS lock that
@@ -569,9 +569,9 @@ auto MemCache::create(char const *name, usize size, usize align, Option option,
 
     auto cleanup = gktl::defer([raw_self]() { SELF_CACHE->free(raw_self); });
 
-    auto self = new (raw_self) Self(name, size, align, option);
+    auto self = new (raw_self) Self(name, size, align, options);
 
-    auto status = self->init(name, size, align, option);
+    auto status = self->init(name, size, align, options);
     if (Status::Ok != status) {
         return status;
     }
@@ -581,7 +581,7 @@ auto MemCache::create(char const *name, usize size, usize align, Option option,
     return Status::Ok;
 }
 
-auto MemCache::create_boot(Self &self, char const *name, usize size, usize align, Option options)
+auto MemCache::create_boot(Self &self, char const *name, usize size, usize align, Options options)
     -> Status {
     // |self| is raw storage. The two bootstrap caches live in LazyInit slots
     // that were deliberately never constructed, because constructing one the

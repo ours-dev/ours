@@ -27,7 +27,7 @@
 namespace ours::mm {
 template <usize MaxOrder>
 class FramePcpuCache {
-    std::array<PmFrame::List, MaxOrder> lists_;
+    std::array<PmFrame::List, MaxOrder> m_lists;
 };
 
 /// `PmZone` describes a memory zone with a specific responsibility and

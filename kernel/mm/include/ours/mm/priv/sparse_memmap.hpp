@@ -81,12 +81,13 @@ class MemSection {
     enum class Type : u32 {
         Unknown,
         Terminal,
-        Interminal,
+        NonTerminal,
         Count,
     };
 
     constexpr static auto MAX_LEVEL = 3;
 
+    [[nodiscard]]
     FORCE_INLINE
     constexpr auto state() const -> State {
         return m_value.get<Index::State>();
@@ -97,6 +98,7 @@ class MemSection {
         m_value.set<Index::State>(state);
     }
 
+    [[nodiscard]]
     FORCE_INLINE
     constexpr auto type() const -> Type {
         return m_value.get<Index::Type>();
@@ -107,6 +109,7 @@ class MemSection {
         m_value.set<Index::Type>(type);
     }
 
+    [[nodiscard]]
     FORCE_INLINE
     constexpr auto level() const -> usize {
         return m_value.get<Index::Level>();
@@ -133,51 +136,57 @@ class MemSection {
     }
 
     FORCE_INLINE
-    constexpr auto mark_interminal() -> void {
-        m_value.set<Index::Type>(Type::Interminal);
+    constexpr auto mark_non_terminal() -> void {
+        m_value.set<Index::Type>(Type::NonTerminal);
     }
 
+    [[nodiscard]]
     FORCE_INLINE
     constexpr auto memmap() const -> FrameSpan {
-        DEBUG_ASSERT(is_termianl());
+        DEBUG_ASSERT(is_terminal());
         return {static_cast<PmFrame *>(m_value.get<Index::Map>()), PAGE_SIZE / sizeof(FrameSpan *)};
     }
 
     FORCE_INLINE
     constexpr auto set_memmap(PmFrame *map) -> void {
-        DEBUG_ASSERT(is_termianl());
+        DEBUG_ASSERT(is_terminal());
         m_value.set<Index::Map>(map);
     }
 
+    [[nodiscard]]
     FORCE_INLINE
     constexpr auto secmap() const -> SecMap {
-        DEBUG_ASSERT(is_termianl() == false);
+        DEBUG_ASSERT(is_terminal() == false);
         return {static_cast<Self *>(m_value.get<Index::Map>()), PAGE_SIZE / sizeof(*this)};
     }
 
     FORCE_INLINE
     constexpr auto set_secmap(Self *map) -> void {
-        DEBUG_ASSERT(is_termianl() == false);
+        DEBUG_ASSERT(is_terminal() == false);
         m_value.set<Index::Map>(map);
     }
 
+    [[nodiscard]]
     FORCE_INLINE
     constexpr auto has_map() const -> bool {
         return m_value.get<Index::Map>() == nullptr;
     }
 
+    [[nodiscard]]
     FORCE_INLINE
     constexpr auto is_state_present() const -> bool {
         return state() == State::Present;
     }
 
+    [[nodiscard]]
     FORCE_INLINE
     constexpr auto is_state_online() const -> bool {
         return state() == State::Online;
     }
 
+    [[nodiscard]]
     FORCE_INLINE
-    constexpr auto is_termianl() const -> bool {
+    constexpr auto is_terminal() const -> bool {
         return type() == Type::Terminal;
     }
 
@@ -271,6 +280,7 @@ class SparseMemMap {
 
     /// Estimate whether the frame descriptor of given pfn exist. It is do not means that
     /// the memory that descriptor represents is available (may hole).
+    [[nodiscard]]
     auto exist(Pfn pfn) const -> bool {
         auto section = pfn_to_section(pfn);
         if (!section) {
@@ -280,13 +290,16 @@ class SparseMemMap {
         return section->is_state_present();
     }
 
+    [[nodiscard]]
     auto exist(Pfn start, Pfn end) const -> bool;
 
+    [[nodiscard]]
     FORCE_INLINE
     constexpr auto pfn_to_section(Pfn pfn) const -> MemSection * {
         return secnum_to_section(pfn_to_secnum(pfn));
     }
 
+    [[nodiscard]]
     FORCE_INLINE
     constexpr auto secnum_to_section(SecNum secnum) const -> MemSection * {
         return priv_secnum_to_section(secnum);
@@ -375,6 +388,7 @@ class SparseMemMap {
         return (secnum >> SHIFT[level]) & ((usize{1} << INDEX_BITS) - 1);
     }
 
+    [[nodiscard]]
     FORCE_INLINE
     constexpr auto priv_secnum_to_section(SecNum secnum) const -> MemSection * {
         DEBUG_ASSERT(m_root_section);
@@ -386,7 +400,7 @@ class SparseMemMap {
             if (!section->is_state_present()) {
                 return nullptr;
             }
-            if (section->is_termianl()) {
+            if (section->is_terminal()) {
                 return section;
             }
             section = section->secmap().data();

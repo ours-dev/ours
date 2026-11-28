@@ -44,7 +44,7 @@ auto Stack::init(usize size) -> Status {
     m_base = m_stack->base();
     m_size = m_stack->size();
 
-    log::trace("Allcoated Kernel stack:[{:X}, {:X})", m_base, top());
+    log::trace("Allocated Kernel stack:[{:X}, {:X})", m_base, top());
     return Status::Ok;
 }
 

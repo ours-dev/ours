@@ -132,7 +132,7 @@ auto VmAspace::create(VirtAddr base, usize size, Kind kind, Flags flags, char co
         return status;
     }
     {
-        // Entrollment into the global list.
+        // Enrollment into the global list.
         Guard<sync::SpinLock, IrqSave> guard{ALL_ASPACE_LIST_LOCK};
         ALL_ASPACE_LIST.push_back(*aspace);
     }
