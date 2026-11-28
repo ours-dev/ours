@@ -96,7 +96,6 @@ class PageFrame;
 using PmFrame = PageFrame;
 using PmFolio = PageFrame;
 using Slab = PageFrame;
-class MemSection;
 class PmZone;
 class PmNode;
 class MemCache;

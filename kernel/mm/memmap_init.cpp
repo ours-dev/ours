@@ -94,7 +94,10 @@ namespace {
     [[nodiscard]]
     INIT_CODE
     auto role_of(bootmem::MemoryType const type) -> page::Role {
-        return type == bootmem::MemoryType::PageTable ? page::Role::Mmu : page::Role::None;
+        if (type == bootmem::MemoryType::PageTable) {
+            return page::Role::Mmu;
+        }
+        return page::Role::None;
     }
 
     /// Stamps every frame the boot chain claimed with what it holds.
@@ -180,8 +183,8 @@ namespace {
                 } else {
                     frame->mark_reserved(priv::MemmapInit::wire_key());
                 }
-                if (role != page::Role::None) {
-                    frame->stamp_role(role);
+                if (role == page::Role::Mmu) {
+                    frame->become<page::MmuBody>();
                 }
                 if (node == nullptr) {
                     continue;

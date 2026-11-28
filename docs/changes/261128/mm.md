@@ -370,3 +370,66 @@ None
 1. Under the lock order `LocalLock(IrqSave) -> NodeCache::m_lock`, what stops a same-CPU IRQ and a remote-CPU `free()` from destroying `CpuCache::m_active` mid-allocation?
 2. Why did the old `if (was_full) ... else if (is_empty && is_linked ...)` in `MemCache::free()` leak 1-object slabs permanently, and how does switching on `SlabState` fix it?
 3. Why does `ObjectCache<T>::get_on_node()` need a separate name from `get(Gaf, Args...)`?
+
+## Replace `SparseMemMap` with a fixed 3-level radix tree and fix `MmuBody` boot lifetime (2026-11-28)
+
+**Files**
+- `kernel/mm/include/ours/mm/priv/sparse_memmap.hpp` — replace `MemSection` bitfield pointer packing, variable-level leaves, dead anonymous namespace, and `SparseMemMap::Impl` with a fixed-depth 3-level 9+9+9 radix tree (`L2Table -> L1Table -> L0Table -> PmFrame *`)
+- `kernel/mm/sparse_memmap.cpp` — implement `init()`, `ensure_section()`, half-open `add_range()`, and `dump()` with proper in-place value-construction of `PmFrame` arrays on the `EarlyMem` path
+- `kernel/mm/include/ours/mm/types.hpp` — remove dead `class MemSection;` forward declaration
+- `kernel/mm/memmap_init.cpp` — call `frame->become<page::MmuBody>()` instead of bare `frame->stamp_role(role)` for boot page-table reservations
+- `kernel/mm/init_pmm.cpp` — update comment referencing `MemMap::Impl::allocate()`
+
+**Symptom**
+Multiple latent memory-corruption and C++23 lifetime bugs in the default sparse memory model: (1) `INDEX_BITS` evaluated to `13` (0..8191) while every section table held only 512 entries (9 bits), causing an out-of-bounds read/write at physical addresses `>= 64 GiB`; (2) `MemSection::memmap()` constructed a `FrameSpan` of length `PAGE_SIZE / sizeof(FrameSpan *) = 512` instead of `FRAMES_PER_SECTION = 32768`; (3) `descend()` promoted large ranges to L1/L2 terminal leaves without alignment checks while `pfn_to_frame()`/`frame_to_pfn()` only handled L0 masks; (4) `add_range()` used `phys_to_secnum(end) + 1` on a half-open range `[start, end)`, wasting a 2 MiB `PmFrame` array on every section-aligned end; (5) heap-allocated tables ignored `PAGE_SIZE` alignment required by 58-bit pointer packing, and `MemSection::has_map()` was inverted (`== nullptr`); (6) boot-allocated `PmFrame` arrays were zeroed raw bytes without beginning C++ lifetimes for non-trivial `ListMemberHook<AutoUnlinkMode>`, and `memmap_init.cpp` stamped `Role::Mmu` without starting a `page::MmuBody` lifetime.
+
+**Cause**
+`SparseMemMap` attempted to pack state/type/level bits into a 64-bit `MemSection` bitfield and support variable-level huge leaf sections even though no external code touched `MemSection` and every lookup masked only L0 offsets (`PFN_SECTION_MASK`).
+
+**Change**
+Replaced `MemSection` and `descend()` with a fixed-depth 3-level radix tree (`ENTRIES_PER_TABLE = 512`, `INDEX_BITS = 9`, `TREE_LEVELS = 3`, covering 54-bit physical address space = 16 PiB) enforced by `static_assert`s:
+
+```cpp
+// kernel/mm/include/ours/mm/priv/sparse_memmap.hpp
+auto section_frames(SecNum secnum) const -> PmFrame * {
+    if (!m_root || secnum >= MAX_SECTIONS) {
+        return nullptr;
+    }
+    auto *const l1 = m_root->entries[index_at<2>(secnum)];
+    if (!l1) {
+        return nullptr;
+    }
+    auto *const l0 = l1->entries[index_at<1>(secnum)];
+    if (!l0) {
+        return nullptr;
+    }
+    return l0->entries[index_at<0>(secnum)];
+}
+```
+
+`add_range()` now handles half-open `[start, end)` via `phys_to_secnum(end - 1) + 1`, `allocate_array<T>()` placement-value-constructs each element on the `EarlyMem` path, and `stamp_reserved_frames()` initializes boot page-table descriptors through `frame->become<page::MmuBody>()`.
+
+**Reference**
+Linux `SPARSEMEM_EXTREME` (`mm/sparse.c`, `__section_nr` / `mem_section` two-level directory): fixed-depth pointer directory indexed by section number rather than variable-depth huge descriptor leaves.
+
+**Verification**
+- `prebuilt/clang/llvm-23/bin/clang-format --dry-run -Werror` on all 5 touched files and `clang-tidy -p out/mm-oop-review --header-filter='kernel/mm/'` on `sparse_memmap.cpp`, `memmap_init.cpp`, `init_pmm.cpp`: 0 diagnostics.
+- `python3 .agents/skills/verify/scripts/boot_check.py --out out/mm-oop-review`:
+  - `build ok (out/mm-oop-review, 26.1s)`
+  - `dbg PASS (6.0s, 46 passed, 5 skipped, 0 failed, 0 error lines)`
+  - `rel PASS (5.0s, 44 passed, 8 skipped, 0 failed, 7/7 required, 0 error lines)`
+  - `host-tests PASS (185 passed, 0 failed, 5.0s)`
+
+**Deliberately not done**
+Kept `SparseMemMap::remove_range()` declared to match `VflatMemMap` for future memory hot-remove work; did not touch `VflatMemMap`.
+
+**How it was found**
+`kernel/mm` review (`.agents/tasks/mm-oop-review/REVIEW.md`, H7 and M6), stepping back from patching `MemSection` bitfields to replace the variable-level directory with a fixed-depth radix tree.
+
+**The user's prediction**
+None
+
+**Three questions you should be able to answer**
+1. Why did `INDEX_BITS = (64 - 27 + 3) / 3 = 13` silently pass on QEMU today, and at what physical address would it first index out of bounds?
+2. Why does value-constructing `PmFrame` via `new (&storage[i]) PmFrame()` satisfy C++23 object-lifetime rules when `std::memset(storage, 0, ...)` does not?
+3. Why was `frame->stamp_role(Role::Mmu)` unsafe without `frame->become<page::MmuBody>()`?

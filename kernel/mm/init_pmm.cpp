@@ -130,8 +130,8 @@ auto init_cache() -> void {
     // kernel heap now that it is up.
     ktl::init_memory_resource();
 
-    // The heap exists now, which is what MemMap::Impl::allocate() waits for:
-    // its non-early path is `new`, not a page allocation, so it needs this
+    // The heap exists now, which is what SparseMemMap's non-early allocation
+    // path waits for: it uses `new`, not a page allocation, so it needs this
     // stage rather than InitStage::Pmm. The two used to be the same value, and
     // that is the whole of the bug described on InitStage::Pmm -- one stage
     // cannot answer both "the buddy owns the frames" (true since
