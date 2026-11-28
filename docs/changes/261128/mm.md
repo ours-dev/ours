@@ -79,3 +79,53 @@ None
 1. Why is `std::forward<F>(f)` inside a loop a bug even when current callers pass an lvalue lambda?
 2. Why does the repo require naming and static-analysis baseline fixes to land before structural OOP refactors and concurrency fixes?
 3. Why does `VmObject` type byte offsets as `usize` rather than `VirtAddr` or `u64`?
+
+## Keep bootstrap slab caches and `EarlyMem::BOOTMEM` out of reclaimed `.init*` sections (2026-11-28)
+
+**Files**
+- `kernel/mm/object_cache.cpp` — remove `INIT_DATA` from `BOOTSTRAP_SELF_CACHE` and `BOOTSTRAP_NODE_CACHE`
+- `kernel/mm/include/ours/mm/early_mem.hpp` — convert `EarlyMem` into a non-constructible `class final`, encapsulate `BOOTMEM` privately in `.bss` (removing `INIT_DATA`), and add `EarlyMem::attach()`
+- `kernel/mm/early_mem.cpp` — remove `INIT_CODE` from `free_frames_phys_range()` and clear `BOOTMEM = nullptr` in `reclaim_init_area()` before freeing `.init*`
+- `kernel/mm/init_pmm.cpp` — attach bootmem through `EarlyMem::attach(bootmem)` instead of writing a public global pointer
+
+**Symptom**
+Latent live use-after-free after boot finishes (`EarlyMem::reclaim_init_area()` in `kernel/top/main.cpp:62`). Any post-boot `MemCache::create()`, `~MemCache()`, `GLOBAL_CACHES` walk, or late `EarlyMem` query reads or writes `.init.data` frames that have already been unwired and handed back to the buddy allocator, and an out-of-line emission of `free_frames_phys_range()` would execute out of `.init.text` while freeing it.
+
+**Cause**
+`EarlyMem::reclaim_init_area()` returns `[KERNEL_INIT_START, KERNEL_INIT_END)` (both `.init.text` and `.init.data`) to the buddy allocator once boot completes. Three objects with post-boot lifetimes had been placed in those sections: (1) `BOOTSTRAP_SELF_CACHE` and `BOOTSTRAP_NODE_CACHE` are pointed to permanently by `SELF_CACHE`/`NODE_CACHE` and remain linked on `GLOBAL_CACHES`; (2) `EarlyMem::BOOTMEM` lived in `.init.data` and was never cleared before reclaim, so every `BOOTMEM == nullptr` guard read reused RAM instead of `nullptr`; and (3) `free_frames_phys_range()` was marked `INIT_CODE` despite being called by non-`INIT_CODE` `EarlyMem::reclaim_init_area()`. Meanwhile `EarlyMem` exposed `BOOTMEM` as a public mutable field of a `struct`, letting callers bypass lifecycle invariants.
+
+**Change**
+Removed `INIT_DATA` from `BOOTSTRAP_SELF_CACHE`, `BOOTSTRAP_NODE_CACHE`, and `EarlyMem::BOOTMEM`, and removed `INIT_CODE` from `free_frames_phys_range()`. Encapsulated `EarlyMem::BOOTMEM` as a private member with `EarlyMem::attach()` and cleared it in `reclaim_init_area()` right before freeing `.init*` (not in `do_handoff()`, because `platform/mmio.cpp`'s `KernelRamSnapshot` hook still reads `EarlyMem::visit_usable()` at `InitLevel::Vmm`):
+
+```cpp
+// kernel/mm/early_mem.cpp (EarlyMem::reclaim_init_area)
+BOOTMEM = nullptr;
+free_frames_phys_range(start, end);
+```
+
+Rejected clearing `BOOTMEM` in `EarlyMem::do_handoff()` because `kernel/platform/mmio.cpp:87` snapshots usable RAM from `EarlyMem` at `InitLevel::Vmm` before `reclaim_init_area()` runs; `retire_bootmem()` already prevents late allocations in that window while keeping `visit_usable()` working.
+
+**Reference**
+Linux `free_initmem()` (`mm/init.c`) and `__initdata` section rules: any data still reachable from live lists or global pointers after `free_initmem()` must live in normal `.bss`/`.data`, never `.init.data`.
+
+**Verification**
+- `prebuilt/clang/llvm-23/bin/clang-format --dry-run -Werror` and `clang-tidy -p out/mm-oop-review` on all four touched files: 0 diagnostics.
+- `python3 .agents/skills/verify/scripts/boot_check.py --out out/mm-oop-review`:
+  - `build ok (out/mm-oop-review, 27.5s)`
+  - `dbg PASS (6.1s, 46 passed, 5 skipped, 0 failed, 0 error lines)`
+  - `rel PASS (4.9s, 44 passed, 8 skipped, 0 failed, 7/7 required, 0 error lines)`
+  - `host-tests PASS (185 passed, 0 failed, 4.7s)`
+
+**Deliberately not done**
+Did not replace the pre-existing ternary operators in `early_mem.hpp` or remove `EarlyMem::deallocate()` in this commit; keeping this change focused on the `.init*` UAF and `BOOTMEM` encapsulation keeps the bug fix isolated and easy to revert or bisect.
+
+**How it was found**
+Audit of `.init*` lifetime boundaries during the `kernel/mm` review (`.agents/tasks/mm-oop-review/REVIEW.md`, H1 and M6), cross-checking `EarlyMem::reclaim_init_area()` against all `INIT_DATA` / `INIT_CODE` symbols in `kernel/mm/`.
+
+**The user's prediction**
+None
+
+**Three questions you should be able to answer**
+1. Why could `EarlyMem::BOOTMEM` not be cleared in `EarlyMem::do_handoff()` even though all free memory has already been handed to the buddy allocator?
+2. Why was `EarlyMem::BOOTMEM == nullptr` still unsafe after boot even if `reclaim_init_area()` cleared `BOOTMEM` while `BOOTMEM` itself remained in `INIT_DATA`?
+3. Why does `FORCE_INLINE` not make calling an `INIT_CODE` helper from `EarlyMem::reclaim_init_area()` safe?

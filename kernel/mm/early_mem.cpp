@@ -76,7 +76,9 @@ auto EarlyMem::count_present_frames(Pfn start, Pfn end) -> usize {
 /// overwrite the image's tail while the kernel still read it (userboot_init()
 /// reads it, then gives its frames to userboot). A partial frame is not free,
 /// so it is not given away.
-INIT_CODE FORCE_INLINE
+/// Deliberately not INIT_CODE: EarlyMem::reclaim_init_area() calls this while
+/// freeing `.init.text`, so it must stay in plain text even if not inlined.
+FORCE_INLINE
 static auto free_frames_phys_range(PhysAddr start, PhysAddr end) -> usize {
     auto const start_pfn = phys_to_pfn(ustl::round_up(start, PAGE_SIZE));
     auto const end_pfn = std::min(phys_to_pfn(end), max_pfn());
@@ -232,6 +234,11 @@ auto EarlyMem::reclaim_init_area() -> void {
             unwire_frame(frame);
         }
     }
+
+    // Detach the boot memory map before returning `.init.data` (where
+    // KERNEL_BOOTMEM and its backing arrays live) to the buddy allocator, so
+    // any late EarlyMem query sees nullptr rather than reused RAM.
+    BOOTMEM = nullptr;
 
     free_frames_phys_range(start, end);
 }

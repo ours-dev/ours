@@ -171,7 +171,7 @@ auto handoff_early_pmm(phys::MemoryHandoff const &mh) -> Status {
         }
     }
 
-    EarlyMem::BOOTMEM = bootmem;
+    EarlyMem::attach(bootmem);
     mm::KERNEL_PHYS_BASE = mh.kernel_load_addr;
     // Where the image actually landed after KASLR: physboot relocated it, so
     // the linker symbol already carries the runtime address.

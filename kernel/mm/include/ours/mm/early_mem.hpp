@@ -3,6 +3,7 @@
 #ifndef OURS_MM_EARLY_HPP
 #define OURS_MM_EARLY_HPP 1
 
+#include <ours/assert.hpp>
 #include <ours/init.hpp>
 #include <ours/mm/cfg.hpp>
 #include <ours/mm/physmap.hpp>
@@ -24,7 +25,21 @@
 #endif
 
 namespace ours::mm {
-struct EarlyMem {
+class EarlyMem final {
+  public:
+    EarlyMem() = delete;
+
+    /// Binds the boot memory map constructed during PMM handoff. Called once
+    /// before any EarlyMem query or allocation; cleared when
+    /// reclaim_init_area() returns `.init.data` (where that map lives) to the
+    /// buddy allocator.
+    INIT_CODE
+    static auto attach(phys::BootMem *const bootmem) -> void {
+        DEBUG_ASSERT(bootmem != nullptr, "EarlyMem::attach() requires a non-null bootmem");
+        DEBUG_ASSERT(BOOTMEM == nullptr, "EarlyMem::attach() called twice");
+        BOOTMEM = bootmem;
+    }
+
     static auto dump() -> void;
 
     [[nodiscard]]
@@ -160,8 +175,11 @@ struct EarlyMem {
         return BOOTMEM == nullptr ? PhysAddr{} : BOOTMEM->max_address();
     }
 
-    INIT_DATA
-    static inline phys::BootMem *BOOTMEM;
+  private:
+    /// Deliberately not INIT_DATA: reclaim_init_area() clears this to nullptr
+    /// before freeing `.init.data` (which owns the backing BootMem storage),
+    /// so every guard checking `BOOTMEM == nullptr` stays valid after boot.
+    static inline phys::BootMem *BOOTMEM = nullptr;
 };
 
 } // namespace ours::mm

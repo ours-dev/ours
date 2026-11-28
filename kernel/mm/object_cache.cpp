@@ -29,10 +29,13 @@ namespace {
 
     MemCache *NODE_CACHE;
 
-    INIT_DATA
+    /// Permanent storage for the two bootstrap caches (SELF_CACHE and
+    /// NODE_CACHE). Must not live in INIT_DATA: both stay linked in
+    /// GLOBAL_CACHES and serve every MemCache::create()/destroy() for the
+    /// entire lifetime of the kernel, long after EarlyMem::reclaim_init_area()
+    /// returns `.init.data` to the buddy allocator.
     ustl::LazyInit<MemCache> BOOTSTRAP_SELF_CACHE;
 
-    INIT_DATA
     ustl::LazyInit<MemCache> BOOTSTRAP_NODE_CACHE;
 
     u32 SLAB_MIN_ORDER;
