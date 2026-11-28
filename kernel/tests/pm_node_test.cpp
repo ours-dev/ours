@@ -802,39 +802,6 @@ namespace {
         KTEST_SKIP("remote exhaustion needs a memory-only node");
     }
 
-    auto check_count_helpers() -> void {
-        auto const check = [](u8 *const bytes, NodeId const expected_node, char const *const name) {
-            if (!bytes) {
-                FAIL("{}", name);
-            }
-
-            auto *const frame = mm::virt_to_frame(bytes);
-            auto const order = frame->order();
-            auto ok = order == 2;
-            if (ok) {
-                constexpr auto NR_FRAMES = usize{4};
-                constexpr auto SIZE = NR_FRAMES * PAGE_SIZE;
-                ok = mm::frame_to_pfn(frame) % NR_FRAMES == 0 &&
-                     std::all_of(bytes, bytes + SIZE, [](u8 const value) { return value == 0; });
-                if (expected_node < MAX_NODES) {
-                    ok = ok && frame->nid() == expected_node;
-                }
-                bytes[SIZE - 1] = 0x5a;
-            }
-
-            // Release the actual allocation even if its geometry was wrong.
-            mm::free_frames(frame);
-            EXPECT_TRUE(ok, "{}", name);
-        };
-
-        auto const alloc_flags = mm::ALLOC_KERNEL | mm::Gaf::Zero;
-        check(mm::get_frames_n<u8>(alloc_flags, 3), MAX_NODES,
-              "get_frames_n() returns a usable zeroed block of at least three pages");
-        auto const nid = mm::current_node();
-        check(mm::get_frames_n<u8>(alloc_flags | mm::Gaf::ThisNode, 3, nid), nid,
-              "node-specific get_frames_n() honors the node and rounds the count");
-    }
-
     /// Allocation disabled for the calling thread while one lives, and enabled
     /// again after, however the scope ends, so that a check cannot leave the
     /// thread unable to allocate.
@@ -863,17 +830,13 @@ namespace {
             ktl::Result<PmFrame *> nodeless;
             ktl::Result<PmFrame *> by_node;
             PhysAddr table;
-            u8 *bytes;
-            u8 *local_bytes;
         };
-        auto const [nodeless, by_node, table, bytes, local_bytes] = [] {
+        auto const [nodeless, by_node, table] = [] {
             AllocationsDisabled const disabled{task::Thread::Current::alloc_state()};
             return Refused{
                 .nodeless = mm::alloc_frames(mm::ALLOC_KERNEL),
                 .by_node = mm::alloc_frames(mm::ALLOC_KERNEL, 0, mm::current_node()),
                 .table = mm::alloc_page_table(PAGE_SIZE, PAGE_SIZE),
-                .bytes = mm::get_frames<u8>(mm::ALLOC_KERNEL),
-                .local_bytes = mm::get_frames<u8>(mm::ALLOC_KERNEL, 0, mm::current_node()),
             };
         }();
 
@@ -885,12 +848,6 @@ namespace {
         EXPECT_TRUE(table == PhysAddr{0}, "page-table allocation respects disabled allocation");
         if (table != PhysAddr{0}) {
             mm::free_page_table(table, PAGE_SIZE);
-        }
-        EXPECT_TRUE(!bytes && !local_bytes, "typed allocation returns nullptr when disabled");
-        for (auto *const ptr: {bytes, local_bytes}) {
-            if (ptr) {
-                mm::free_frames(mm::virt_to_frame(ptr));
-            }
         }
 
         // Freed even if the check above failed, so the test leaks nothing.
@@ -1001,7 +958,7 @@ namespace {
         // A role is put on over the pins and does not forget them.
         frame->become<mm::page::MmuBody>();
         EXPECT_TRUE(frame->pin_count() == 2, "a change of role keeps the pins");
-        frame->stamp_role(mm::page::Role::None);
+        frame->clear_role();
 
         auto const undone = mm::unpin_frame(frame);
         auto const undone_again = mm::unpin_frame(frame);
@@ -1922,7 +1879,6 @@ namespace {
         check_fragment_and_bulk();
         check_batch_errors();
         check_node_queries();
-        check_count_helpers();
         check_home_allocation();
         check_disabled_allocation();
     }

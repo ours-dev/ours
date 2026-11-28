@@ -43,21 +43,21 @@ auto EarlyMem::get_pfn_range_node(NodeId nid) -> gktl::Range<Pfn> {
 }
 
 INIT_CODE
-auto EarlyMem::count_present_frames(Pfn start, Pfn end) -> usize {
+auto EarlyMem::count_present_frames(Pfn start, Pfn end, NodeId const nid) -> usize {
     auto nr_presents = usize{0};
     [[maybe_unused]]
     auto const status =
-        visit_usable(pfn_to_phys(start), pfn_to_phys(end), bootmem::ANY_NODE,
+        visit_usable(pfn_to_phys(start), pfn_to_phys(end), nid,
                      [&nr_presents](bootmem::MemoryRegion const region) {
                          if (region.range.size < PAGE_SIZE) {
                              return true;
                          }
                          auto const base = ustl::round_up(region.range.base, PAGE_SIZE);
-                         auto const end = ustl::round_down(region.range.end(), PAGE_SIZE);
-                         if (end <= base) {
+                         auto const region_end = ustl::round_down(region.range.end(), PAGE_SIZE);
+                         if (region_end <= base) {
                              return true;
                          }
-                         nr_presents += (end - base) / PAGE_SIZE;
+                         nr_presents += (region_end - base) / PAGE_SIZE;
                          return true;
                      });
     DEBUG_ASSERT(status == Status::Ok, "Failed to count early-memory frames");

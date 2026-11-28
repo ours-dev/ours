@@ -16,7 +16,6 @@
 
 #include <algorithm>
 
-#include <arch/x86/cache.hpp>
 #include <heap/kmalloc.hpp>
 #include <ktl/memory_resource.hpp>
 #include <logz4/log.hpp>
@@ -178,7 +177,6 @@ auto handoff_early_pmm(phys::MemoryHandoff const &mh) -> Status {
     mm::KERNEL_VIRT_BASE = VirtAddr{reinterpret_cast<usize>(IMAGE_START)};
 
     mm::priv::MAX_PHYS_ADDR = bootmem->max_address();
-    mm::priv::MIN_PHYS_ADDR = bootmem->min_address();
 
     return Status::Ok;
 }

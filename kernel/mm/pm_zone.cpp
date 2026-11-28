@@ -128,6 +128,16 @@ PmZone::PmZone(NodeId nid, ZoneType type, Pfn start_pfn, Pfn end_pfn, usize pres
 
 PmZone::~PmZone() {}
 
+namespace {
+    struct ZoneBound {
+        Pfn lower = 0;
+        Pfn upper = 0;
+    };
+
+    /// PFN bounds for each zone type, installed once by PmZone::create_all().
+    std::array<ZoneBound, NR_ZONES_PER_NODE> ZONE_BOUNDS{};
+} // namespace
+
 INIT_CODE
 auto PmZone::create_all(ustl::views::Span<Pfn> const max_zone_pfn, NodeMask const &nodes) -> void {
     ASSERT(max_zone_pfn.size() == NR_ZONES_PER_NODE,
@@ -137,22 +147,21 @@ auto PmZone::create_all(ustl::views::Span<Pfn> const max_zone_pfn, NodeMask cons
     // The types end to end from the lowest usable PFN, each up to its bound. A
     // type whose bound is 0, or below where the types before it end, comes out
     // empty there.
-    std::array<Pfn, NR_ZONES_PER_NODE> lower{};
-    std::array<Pfn, NR_ZONES_PER_NODE> upper{};
     auto start_pfn = phys_to_pfn(EarlyMem::min_address());
     for (usize i = 0; i < NR_ZONES_PER_NODE; ++i) {
         auto const end_pfn = std::max(max_zone_pfn[i], start_pfn);
-        lower[i] = start_pfn;
-        upper[i] = end_pfn;
+        ZONE_BOUNDS[i] = ZoneBound{.lower = start_pfn, .upper = end_pfn};
         start_pfn = end_pfn;
     }
 
-    nodes.for_each([&lower, &upper](NodeId const nid) {
+    nodes.for_each([](NodeId const nid) {
         auto const [node_start_pfn, node_end_pfn] = EarlyMem::get_pfn_range_node(nid);
         for (usize i = 0; i < NR_ZONES_PER_NODE; ++i) {
             auto const ztype = ZoneType(i);
-            auto const zone_start_pfn = std::clamp(node_start_pfn, lower[i], upper[i]);
-            auto const zone_end_pfn = std::clamp(node_end_pfn, lower[i], upper[i]);
+            auto const zone_start_pfn =
+                std::clamp(node_start_pfn, ZONE_BOUNDS[i].lower, ZONE_BOUNDS[i].upper);
+            auto const zone_end_pfn =
+                std::clamp(node_end_pfn, ZONE_BOUNDS[i].lower, ZONE_BOUNDS[i].upper);
             if (zone_end_pfn <= zone_start_pfn) {
                 continue;
             }
@@ -161,11 +170,11 @@ auto PmZone::create_all(ustl::views::Span<Pfn> const max_zone_pfn, NodeMask cons
             // a type the node has no memory of, which every reader of the
             // table already allows for.
             auto const num_present_frames =
-                EarlyMem::count_present_frames(zone_start_pfn, zone_end_pfn);
+                EarlyMem::count_present_frames(zone_start_pfn, zone_end_pfn, nid);
             if (num_present_frames == 0) {
                 continue;
             }
-            ASSERT(num_present_frames > 1);
+            ASSERT(num_present_frames > 0);
 
             // From the node's own memory: the boot allocator searches only the
             // node it is given.
@@ -178,6 +187,21 @@ auto PmZone::create_all(ustl::views::Span<Pfn> const max_zone_pfn, NodeMask cons
             TABLE[nid][i] = zone;
         }
     });
+}
+
+auto PmZone::zone_type_for_pfn(Pfn const pfn) -> ZoneType {
+    auto fallback = ZoneType::Dma;
+    for (usize i = 0; i < NR_ZONES_PER_NODE; ++i) {
+        auto const &bound = ZONE_BOUNDS[i];
+        if (bound.lower >= bound.upper) {
+            continue;
+        }
+        fallback = ZoneType(i);
+        if (pfn < bound.upper) {
+            return fallback;
+        }
+    }
+    return fallback;
 }
 
 auto PmZone::setup_all_watermarks() -> void {

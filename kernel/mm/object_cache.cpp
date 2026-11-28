@@ -149,7 +149,6 @@ class MemCache::SlabHandle final {
             return nullptr;
         }
 
-        frame->get();
         return frame;
     }
 
@@ -157,7 +156,6 @@ class MemCache::SlabHandle final {
         DEBUG_ASSERT(slab->as<Body>().num_inuse == 0);
         DEBUG_ASSERT(!slab->is_linked());
 
-        slab->put();
         // Handed back still tagged Slab: FrameBuddy::is_mergeable() reads
         // Role::Pmm as "on my free list", so only insert_frame() under the zone
         // lock may stamp Role::Pmm.

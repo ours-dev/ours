@@ -29,28 +29,17 @@ class Deadline;
 
 namespace ours::mm {
 namespace priv {
-    extern "C" PhysAddr MAX_PHYS_ADDR;
-    extern "C" PhysAddr MIN_PHYS_ADDR;
+    extern PhysAddr MAX_PHYS_ADDR;
 } // namespace priv
 
 FORCE_INLINE
-constexpr auto max_phys_addr() -> PhysAddr {
+inline auto max_phys_addr() -> PhysAddr {
     return priv::MAX_PHYS_ADDR;
 }
 
 FORCE_INLINE
-constexpr auto min_phys_addr() -> PhysAddr {
-    return priv::MIN_PHYS_ADDR;
-}
-
-FORCE_INLINE
-constexpr auto max_pfn() -> Pfn {
+inline auto max_pfn() -> Pfn {
     return phys_to_pfn(max_phys_addr());
-}
-
-FORCE_INLINE
-constexpr auto min_pfn() -> Pfn {
-    return phys_to_pfn(min_phys_addr());
 }
 
 /// Whether the real page allocator has taken over from EarlyMem.
@@ -75,9 +64,6 @@ FORCE_INLINE
 inline auto heap_enabled() -> bool {
     return get_init_stage() >= InitStage::Heap;
 }
-
-[[nodiscard]]
-auto cpu_to_node(CpuNum cpunum) -> NodeId;
 
 [[nodiscard]]
 auto current_node() -> NodeId;
@@ -147,32 +133,6 @@ auto alloc_frames_fragment(Gaf flags, usize n, NodeId home = bootmem::ANY_NODE)
 [[nodiscard]]
 auto alloc_frames_contiguous(Gaf flags, usize n, usize align_log2, NodeId home = bootmem::ANY_NODE)
     -> ktl::Result<PmFrame::List>;
-
-/// Allocate one power-of-two block large enough for the requested page count.
-FORCE_INLINE [[nodiscard]]
-inline auto alloc_frames_n(Gaf alloc_flags, usize nr_frames, NodeId home = bootmem::ANY_NODE)
-    -> ktl::Result<PmFrame *> {
-    return alloc_frames(alloc_flags, get_order(nr_frames), home);
-}
-
-template <typename T = u8>
-[[nodiscard("OM-API: Ignoring the return value will lead to memory leaks.")]]
-FORCE_INLINE
-auto get_frames(Gaf alloc_flags, usize order = 0, NodeId home = bootmem::ANY_NODE) -> T * {
-    DEBUG_ASSERT(!(alloc_flags & Gaf::CanWait), "use alloc_frames() to handle ShouldWait");
-    if (auto frame = alloc_frames(alloc_flags, order, home)) {
-        return PhysMap::phys_to_virt<T>(frame_to_phys(*frame));
-    }
-
-    return nullptr;
-}
-
-template <typename T = u8>
-[[nodiscard("OM-API: Ignoring the return value will lead to memory leaks.")]]
-FORCE_INLINE
-auto get_frames_n(Gaf alloc_flags, usize nr_frames, NodeId home = bootmem::ANY_NODE) -> T * {
-    return get_frames<T>(alloc_flags, get_order(nr_frames), home);
-}
 
 /// A fresh, zeroed page-table page, from whichever allocator is up.
 ///
@@ -256,11 +216,6 @@ auto split_block(PmFrame *frame, usize order = 0) -> void;
 /// accept Role::Mmu, and the page-table free path to tell a boot table apart
 /// by its Reserved flag.
 auto unwire_frame(PmFrame *frame) -> void;
-
-FORCE_INLINE
-inline auto free_frames(VirtAddr virt_addr) -> void {
-    return free_frames(virt_to_frame(virt_addr));
-}
 
 auto free_frames(PmFrame::List *list) -> void;
 

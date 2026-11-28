@@ -78,6 +78,12 @@ class PmZone {
     /// anything reads the table; nothing writes it afterwards.
     static auto create_all(ustl::views::Span<Pfn> max_zone_pfn, NodeMask const &nodes) -> void;
 
+    /// The zone type whose physical PFN range contains |pfn|, derived from the
+    /// bounds installed by create_all(). Above the highest populated zone,
+    /// returns that highest populated zone type.
+    [[nodiscard]]
+    static auto zone_type_for_pfn(Pfn pfn) -> ZoneType;
+
     /// The zone of node |nid| and type |type|, or null when the node has no
     /// memory of that type.
     [[nodiscard]]

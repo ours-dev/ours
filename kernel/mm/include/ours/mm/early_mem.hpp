@@ -49,7 +49,10 @@ class EarlyMem final {
         if (range.is_err()) {
             return range.unwrap_err();
         }
-        return BOOTMEM == nullptr ? Status::BadState : BOOTMEM->reserve(range.unwrap(), type);
+        if (BOOTMEM == nullptr) {
+            return Status::BadState;
+        }
+        return BOOTMEM->reserve(range.unwrap(), type);
     }
 
     [[nodiscard]]
@@ -58,7 +61,10 @@ class EarlyMem final {
         if (range.is_err()) {
             return range.unwrap_err();
         }
-        return BOOTMEM == nullptr ? Status::BadState : BOOTMEM->assign_node(range.unwrap(), node);
+        if (BOOTMEM == nullptr) {
+            return Status::BadState;
+        }
+        return BOOTMEM->assign_node(range.unwrap(), node);
     }
 
     /// Every overload takes the type explicitly rather than defaulting it. A
@@ -94,7 +100,10 @@ class EarlyMem final {
             .direction = bootmem::AllocationDirection::TopDown,
             .type = type,
         });
-        return allocation.is_ok() ? PhysMap::phys_to_virt<T>(allocation.unwrap().base) : nullptr;
+        if (allocation.is_ok()) {
+            return PhysMap::phys_to_virt<T>(allocation.unwrap().base);
+        }
+        return nullptr;
     }
 
     template <typename T>
@@ -159,7 +168,7 @@ class EarlyMem final {
 
     static auto get_pfn_range_node(NodeId nid) -> gktl::Range<Pfn>;
 
-    static auto count_present_frames(Pfn start, Pfn end) -> usize;
+    static auto count_present_frames(Pfn start, Pfn end, NodeId nid = bootmem::ANY_NODE) -> usize;
 
     static auto do_handoff() -> void;
 
@@ -167,12 +176,18 @@ class EarlyMem final {
 
     [[nodiscard]]
     static auto min_address() -> PhysAddr {
-        return BOOTMEM == nullptr ? PhysAddr{} : BOOTMEM->min_address();
+        if (BOOTMEM == nullptr) {
+            return PhysAddr{};
+        }
+        return BOOTMEM->min_address();
     }
 
     [[nodiscard]]
     static auto max_address() -> PhysAddr {
-        return BOOTMEM == nullptr ? PhysAddr{} : BOOTMEM->max_address();
+        if (BOOTMEM == nullptr) {
+            return PhysAddr{};
+        }
+        return BOOTMEM->max_address();
     }
 
   private:

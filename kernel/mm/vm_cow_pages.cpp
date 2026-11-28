@@ -305,8 +305,9 @@ auto VmCowPages::release_viewed_pages_locked() -> void {
 auto VmCowPages::stop_viewing_locked(FoundContent const &found) -> void {
     DEBUG_ASSERT(found.page && found.owner->is_hidden(), "only a hidden node's page has viewers");
     auto *const page = found.page;
-    if (page->share_count() > 0) {
-        page->drop_share();
+    auto &vmm = page->as<page::VmmBody>();
+    if (vmm.share_count > 0) {
+        vmm.drop_share();
         return;
     }
 
@@ -374,7 +375,7 @@ auto VmCowPages::merge_into_only_child_locked() -> void {
 
         // Only the survivor sees this page now, so it has no count to keep,
         // unless the survivor is itself a hidden node that leaves below it see.
-        DEBUG_ASSERT(survivor.is_hidden() || 0 == page->share_count(),
+        DEBUG_ASSERT(survivor.is_hidden() || 0 == page->as<page::VmmBody>().share_count,
                      "a page with another viewer in a hidden node with one child");
 
         // Into the survivor first and out of this node after, so that a failed
@@ -654,7 +655,7 @@ auto VmCowPages::create_clone_locked(u64 const offset, usize const size, u64 con
     for (u64 at_clone = 0; at_clone < visible; at_clone += PAGE_SIZE) {
         if (auto const found = clone->find_content(at_clone);
             found.page && found.owner->is_hidden()) {
-            found.page->add_share();
+            found.page->as<page::VmmBody>().add_share();
         }
     }
 
@@ -1165,7 +1166,7 @@ auto VmCowPages::cow_page(u64 const offset, FoundContent const &found,
     // The last viewer takes the page. Put into this node's store before it is
     // taken out of the hidden node's, so that when the insertion fails, which
     // is the only way this can, the page is still where it was.
-    if (holder->is_hidden() && 0 == source->share_count()) {
+    if (holder->is_hidden() && 0 == source->as<page::VmmBody>().share_count) {
         if (auto const status =
                 m_pages.insert_page(PgOff(offset >> PAGE_SHIFT), source, VmPageList::Tag::Owned);
             Status::Ok != status) {
@@ -1201,7 +1202,7 @@ auto VmCowPages::cow_page(u64 const offset, FoundContent const &found,
     // Only a hidden node's page carries a count; a page a plain node holds
     // has no other viewer to lose.
     if (holder->is_hidden()) {
-        source->drop_share();
+        source->as<page::VmmBody>().drop_share();
     }
     return ktl::ok(copy);
 }

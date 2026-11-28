@@ -33,6 +33,7 @@
 #include <ours/mm/memmap.hpp>
 #include <ours/mm/pm_node.hpp>
 #include <ours/mm/pm_zone.hpp>
+#include <ours/mm/pmm.hpp>
 #include <ours/mm/test/layer_keys.hpp>
 
 #include <ktest/ktest.hpp>
@@ -64,7 +65,7 @@ namespace {
         // release brought the zone back above Low wakes nobody here. Split
         // first: a block is freed by its head, at the order the head records,
         // so each frame freed alone has to be a block of its own.
-        block->split(0);
+        mm::split_block(block);
         constexpr auto HALF = BLOCK_FRAMES / 2;
         for (auto i = HALF; i > 0; --i) {
             auto _ = zone.free_frames(block[i - 1], mm::test::LayerKeys::zone());

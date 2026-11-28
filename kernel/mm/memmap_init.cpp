@@ -27,25 +27,6 @@ namespace priv {
 } // namespace priv
 
 namespace {
-    /// The frames in a hole. They get a descriptor too -- marked reserved, so
-    /// nothing hands them out -- because a pfn inside a zone's span has to
-    /// resolve to something.
-    ///
-    /// Unlike the range below, a hole may genuinely have no descriptor behind
-    /// it, so this asks pfn_valid() first instead of asserting.
-    INIT_CODE
-    auto init_memmap_reserved(Pfn start_pfn, Pfn end_pfn, ZoneType ztype, NodeId nid) -> void {
-        for (auto pfn = start_pfn; pfn < end_pfn; ++pfn) {
-            if (!pfn_valid(pfn)) {
-                continue;
-            }
-
-            auto frame = pfn_to_frame(pfn);
-            frame->init(ztype, pfn_to_secnum(pfn), nid);
-            frame->mark_reserved(priv::MemmapInit::wire_key());
-        }
-    }
-
     INIT_CODE
     auto init_memmap_range(Pfn start_pfn, Pfn end_pfn, ZoneType ztype, NodeId nid) -> void {
         for (auto pfn = start_pfn; pfn < end_pfn; ++pfn) {
@@ -56,32 +37,39 @@ namespace {
         }
     }
 
-    /// Descriptors for the overlap between [start, end) and the part of `zone`
-    /// that is really there. Returns the first pfn it did not initialise.
+    /// Descriptors for the overlap between [start, end) and `zone`.
     INIT_CODE
-    auto init_memmap_zone(ZoneType zone, Pfn zone_start, Pfn zone_end, Pfn start, Pfn end,
-                          Pfn hole_start, NodeId nid) -> Pfn {
+    auto init_memmap_zone(ZoneType const zone, Pfn const zone_start, Pfn const zone_end,
+                          Pfn const start, Pfn const end, NodeId const nid) -> void {
         auto const first = std::clamp(start, zone_start, zone_end);
         auto const last = std::clamp(end, zone_start, zone_end);
-
-        if (first >= last) {
-            // This zone does not reach the part of the region that is left, so
-            // nothing was initialised and the caller's cursor has not moved.
-            //
-            // `start`, not `first`: the clamped value is a *zone* boundary and
-            // says nothing about the region. Returning it walked the cursor
-            // backwards for every region that lies above the zone -- the DMA
-            // pass over a region at 0x1EF02 handed back 0x1000, and the DMA32
-            // pass that followed then re-initialised everything from 0x1000 up,
-            // which is what tripped "Duplicated to initialize a frame".
-            return start;
+        if (first < last) {
+            init_memmap_range(first, last, zone, nid);
         }
-        init_memmap_range(first, last, zone, nid);
+    }
 
-        if (hole_start < first) {
-            init_memmap_reserved(hole_start, first, zone, nid);
+    /// Which node owns a hole at |pfn| in zone type |ztype|: prefers a zone
+    /// whose span contains |pfn|, otherwise falls back to the highest node
+    /// whose zone precedes |pfn| (or node 0).
+    [[nodiscard]]
+    INIT_CODE
+    auto hole_node_for_pfn(Pfn const pfn, ZoneType const ztype) -> NodeId {
+        NodeId fallback = 0;
+        Pfn best_end = 0;
+        for (NodeId nid = 0; nid < MAX_NODES; ++nid) {
+            auto const *const zone = PmZone::at(nid, ztype);
+            if (!zone) {
+                continue;
+            }
+            if (zone->start_pfn() <= pfn && pfn < zone->end_pfn()) {
+                return nid;
+            }
+            if (zone->end_pfn() <= pfn && zone->end_pfn() >= best_end) {
+                best_end = zone->end_pfn();
+                fallback = nid;
+            }
         }
-        return last;
+        return fallback;
     }
 
     /// What a frame inside a reservation of |type| is.
@@ -240,48 +228,52 @@ auto build_memmap() -> Status {
 
 INIT_CODE
 auto init_memmap() -> void {
-    Pfn hole_start_pfn = 0, start_pfn = 0, end_pfn = 0;
+    auto max_end_pfn = Pfn{0};
+
+    // Pass 1: initialize every usable frame with its exact (zone, node).
     [[maybe_unused]]
     auto const status = EarlyMem::visit_usable(
         EarlyMem::min_address(), EarlyMem::max_address(), bootmem::ANY_NODE,
         [&](bootmem::MemoryRegion const region) {
-            auto const node = find_node(region.node);
-            DEBUG_ASSERT(node != nullptr, "");
+            auto const *const node = find_node(region.node);
+            DEBUG_ASSERT(node != nullptr, "usable region references unregistered node {}",
+                         region.node);
 
-            start_pfn = phys_to_pfn(region.range.base);
-            end_pfn = phys_to_pfn(region.range.end());
+            auto const start_pfn = phys_to_pfn(region.range.base);
+            auto const end_pfn = phys_to_pfn(region.range.end());
+            max_end_pfn = std::max(max_end_pfn, end_pfn);
+
             node->zone_list().for_each_local_zone([&](PmZone &zone) {
-                start_pfn = init_memmap_zone(zone.zone_type(), zone.start_pfn(), zone.end_pfn(),
-                                             start_pfn, end_pfn, hole_start_pfn, region.node);
-
-                // The cursor, not the region end. The hole mark says how far
-                // descriptors actually reach, and a zone that does not reach
-                // what is left of this region hands the cursor back unmoved --
-                // so it must not move either.
-                //
-                // Pushing it to end_pfn regardless was wrong in exactly one
-                // case, and that case is the common one: zones are walked in
-                // type order, so for a region lying entirely above Dma, the Dma
-                // pass initialises nothing yet still advanced the mark to the
-                // end of the region. The Dma32 pass that really covers the
-                // region then saw `hole_start >= first` and concluded there was
-                // no hole in front of it, leaving the gap between this region
-                // and the previous one with no reserved descriptors at all --
-                // frames left all-zero, without even Flags::Initialized, which
-                // is what hands the buddy a descriptor it should never see.
-                hole_start_pfn = start_pfn;
+                init_memmap_zone(zone.zone_type(), zone.start_pfn(), zone.end_pfn(), start_pfn,
+                                 end_pfn, region.node);
             });
             return true;
         });
     DEBUG_ASSERT(status == Status::Ok, "Failed to enumerate early memory");
 
-    // A gift for zero number of node.
-    end_pfn = ustl::round_up(end_pfn, MemMap::FRAMES_PER_MEMMAP_CHUNK);
-    if (hole_start_pfn < end_pfn) {
-        init_memmap_reserved(hole_start_pfn, end_pfn, ZoneType::Normal, 0);
+    // Pass 2: every remaining uninitialized descriptor in any present memmap
+    // chunk (leading, inter-region, cross-zone, or trailing padding) is a hole
+    // and gets initialized as Reserved under the zone and node for its PFN.
+    auto const chunk_limit = ustl::round_up(max_end_pfn, MemMap::FRAMES_PER_MEMMAP_CHUNK);
+    for (auto chunk_start = Pfn{0}; chunk_start < chunk_limit;
+         chunk_start += MemMap::FRAMES_PER_MEMMAP_CHUNK) {
+        if (!pfn_valid(chunk_start)) {
+            continue;
+        }
+        auto const chunk_end = chunk_start + MemMap::FRAMES_PER_MEMMAP_CHUNK;
+        for (auto pfn = chunk_start; pfn < chunk_end; ++pfn) {
+            auto *const frame = pfn_to_frame(pfn);
+            if (!!(frame->flags() & page::Flags::Initialized)) {
+                continue;
+            }
+            auto const ztype = PmZone::zone_type_for_pfn(pfn);
+            auto const nid = hole_node_for_pfn(pfn, ztype);
+            frame->init(ztype, pfn_to_secnum(pfn), nid);
+            frame->mark_reserved(priv::MemmapInit::wire_key());
+        }
     }
 
-    // Last, because it reads the descriptors the walk above created.
+    // Pass 3: stamp boot reservations over the initialized descriptors.
     stamp_reserved_frames();
 }
 

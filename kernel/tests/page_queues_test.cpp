@@ -82,10 +82,11 @@ namespace {
             return {};
         }
         auto *const page = found.value().page;
+        auto const &vmm = page->as<mm::page::VmmBody>();
         return {.page = page,
                 .kind = mm::find_node(page->nid())->page_queues().kind_of(*page),
-                .owner = page->get_object(),
-                .index = page->get_pgoff()};
+                .owner = vmm.owner,
+                .index = vmm.pgoff};
     }
 
     /// The node |vmo| sees its pages through, to compare a backlink with.

@@ -49,17 +49,16 @@ namespace priv {
         static auto wire_key() -> WireKey {
             return WireKey{};
         }
+
+        [[nodiscard]]
+        static auto block_key() -> PipelineKey {
+            return PipelineKey{};
+        }
     };
 } // namespace priv
 
 namespace priv {
-    // These carry the names pmm.hpp declares and init_pmm.cpp assigns. They
-    // were left behind under their old g_-prefixed spelling when the header
-    // was renamed, so the definitions the whole tree refers to did not exist.
-    extern "C" {
     PhysAddr MAX_PHYS_ADDR;
-    PhysAddr MIN_PHYS_ADDR;
-    }
 } // namespace priv
 
 auto approx_free_frame_count() -> usize {
@@ -331,7 +330,7 @@ namespace {
         // The block's layout: its order on the head and each tail's distance
         // from it, so that any frame of the block leads back to the head and
         // only the head can be freed (prepare_free()).
-        frame.make_block(request.order());
+        frame.make_block(request.order(), priv::Pipeline::block_key());
 
         if (request.zeroes()) {
             std::fill_n(frame_to_virt<isize>(&frame),
@@ -359,7 +358,7 @@ namespace {
         DEBUG_ASSERT(!(frame.flags() & page::Flags::Reserved),
                      "frame {:#x} is reserved; unwire_frame() it before freeing",
                      frame_to_phys(&frame));
-        DEBUG_ASSERT(!frame.is_role(page::Role::Vmm) || 0 == frame.page_queue(),
+        DEBUG_ASSERT(!frame.is_role(page::Role::Vmm) || 0 == frame.as<page::VmmBody>().queue,
                      "frame {:#x} is freed while still on a page queue", frame_to_phys(&frame));
         // Whatever its role: a pin says the frame stays where it is, and a
         // frame on a free list is about to be someone else's.
@@ -371,7 +370,7 @@ namespace {
         // the parts of a block apart.
         DEBUG_ASSERT(frame.is_head(), "frame {:#x} is frame {} of a block, not its head",
                      frame_to_phys(&frame), frame.compound_offset());
-        frame.clear_block();
+        frame.clear_block(priv::Pipeline::block_key());
     }
 
     /// Looks at free memory once, after a whole allocation or return and with
@@ -919,16 +918,19 @@ auto alloc_frames_fragment(Gaf const flags, usize const n, NodeId const home)
 auto alloc_frames_contiguous(Gaf const flags, usize const n, usize const align_log2,
                              NodeId const home) -> ktl::Result<PmFrame::List> {
     DEBUG_ASSERT(!(flags & Gaf::CanWait), "contiguous allocation is immediate");
-    if (n == 0) {
+    if (n == 0 || n > (usize{1} << MAX_FRAME_ORDER)) {
         return ustl::err(Status::InvArgs);
     }
 
     // A block is aligned to its own size, so one big enough for the alignment
     // is aligned as asked: the order is the larger of what the count and the
-    // alignment need. An order no block has is refused by alloc_frames().
+    // alignment need. Bound both before get_order() so large counts never UB.
     usize align_order = 0;
     if (align_log2 > PAGE_SHIFT) {
         align_order = align_log2 - PAGE_SHIFT;
+        if (align_order > MAX_FRAME_ORDER) {
+            return ustl::err(Status::InvArgs);
+        }
     }
     auto const order = std::max(get_order(n), align_order);
 
@@ -939,8 +941,8 @@ auto alloc_frames_contiguous(Gaf const flags, usize const n, usize const align_l
     auto *const block = *allocated;
 
     // Each frame is its own from here, as if it had been allocated alone. The
-    // first |n| are the run; the rest of the block goes back now, one frame at
-    // a time.
+    // first |n| are the run; the rest of the block goes back directly via
+    // free_block() with a single pressure observation at the end.
     split_block(block);
     PmFrame::List run;
     for (usize index = 0; index < n; ++index) {
@@ -948,7 +950,10 @@ auto alloc_frames_contiguous(Gaf const flags, usize const n, usize const align_l
     }
     auto const nr_frames = usize{1} << order;
     for (usize index = n; index < nr_frames; ++index) {
-        free_frames(&block[index]);
+        free_block(block[index]);
+    }
+    if (n < nr_frames) {
+        observe_pressure();
     }
     return ustl::ok(ustl::move(run));
 }
@@ -1018,7 +1023,7 @@ auto split_block(PmFrame *const frame, usize const order) -> void {
     // No lock: the block is the caller's, and nothing else reads the layout
     // of a block that is on no free list. The frame does the work: the new
     // heads' orders and their tails' offsets (PmFrame::split()).
-    frame->split(order);
+    frame->split(order, priv::Pipeline::block_key());
 }
 
 auto free_frames(PmFrame::List *list) -> void {

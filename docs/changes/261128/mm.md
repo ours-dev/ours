@@ -764,3 +764,74 @@ User selected Option B to align the implementation with the settled embed-first 
 1. Why can a dynamic chunk mapped into `ARCH_CPU_LOCAL_VIRT_BASE` resolve through the exact same `handle + CPU_OFFSETS[cpu]` equation even when chunk 0 is embedded in the physmap?
 2. What breaks in SMP if `Dyn::m_lock` (`SpinLock + IrqSave`) is held across `ArchVmAspace::map()` when `UndoOnFailure` triggers a TLB shootdown?
 3. Why did `build_embedded()` silently fail the `max_distance` check when `min_base` was initialized with `ustl::NumericLimits<VirtAddr>::max()`?
+
+## PMM core and PageFrame: pure role-slot container, cursor-free memmap hole init, and single PMM contract (2026-11-29)
+
+**Files**
+- `kernel/mm/include/ours/mm/pm_frame.hpp`, `kernel/mm/pm_frame.cpp` — strip all 14 VMM/Slab forwarding methods and dead `m_references`/`get()`/`put()` from `PageFrame`, move VMM ownership/share invariants onto typed `page::VmmBody` (`VmCowPages *owner`, full 64-bit `PgOff pgoff`, drop dead `num_users`/`num_mappings`), replace `stamp_role(Role)` with `clear_role()`, gate `make_block()`/`split()`/`clear_block()` behind `PipelineKey` with `order <= MAX_FRAME_ORDER` and `is_head()` checks, add `BODY_ALIGNMENT` check in `become<Body>()`, remove `page::Flags::Count` and the empty `cmd_dump_frame` command stub
+- `kernel/mm/include/ours/mm/early_mem.hpp`, `kernel/mm/early_mem.cpp` — filter `count_present_frames(start, end, nid)` by `nid` instead of `bootmem::ANY_NODE`, replace ternary expressions with explicit `if` statements
+- `kernel/mm/include/ours/mm/pm_zone.hpp`, `kernel/mm/pm_zone.cpp` — pass `nid` into `count_present_frames()`, fix `ASSERT(num_present_frames > 0)`, publish shared `PmZone::zone_type_for_pfn(Pfn)` from `create_all()`'s `ZONE_BOUNDS`
+- `kernel/mm/memmap_init.cpp` — replace fragile `hole_start_pfn` cursor and hardcoded `(ZoneType::Normal, 0)` tail with a two-pass walk (usable regions first, then every uninitialized descriptor in every present memmap chunk stamped Reserved under `zone_type_for_pfn(pfn)` and `hole_node_for_pfn(pfn, ztype)`)
+- `kernel/mm/include/ours/mm/pmm.hpp`, `kernel/mm/pmm.cpp` — remove dead/redundant wrappers (`get_frames<T>()`, `get_frames_n<T>()`, `alloc_frames_n()`, `free_frames(VirtAddr)`, `min_phys_addr()`, `min_pfn()`, `MIN_PHYS_ADDR`, undefined `cpu_to_node()`), fix `constexpr` -> `inline` and drop `extern "C"` on `priv::MAX_PHYS_ADDR`, add `priv::Pipeline::block_key()`, bounds-check `n` and `align_order` before `get_order(n)` in `alloc_frames_contiguous()` and free surplus pages via `free_block()` with a single `observe_pressure()`
+- `kernel/mm/node_table.cpp` — bounds-check `state < NodeState::Count` and clear `NodeState::Memory` when `NodeState::Online` is cleared
+- `kernel/mm/init_pmm.cpp`, `kernel/mm/init_vmm.cpp` — remove unused `<arch/x86/cache.hpp>` includes and `MIN_PHYS_ADDR` assignment
+- `kernel/mm/page_queues.cpp`, `kernel/mm/vm_cow_pages.cpp`, `kernel/mm/object_cache.cpp`, `kernel/lib/heap/src/kmalloc.cpp` — access `VmmBody` and `SlabBody` directly through `as<>()`/`try_as<>()` and drop the two dead `frame->get()`/`slab->put()` calls in `SlabHandle`
+- `kernel/tests/page_queues_test.cpp`, `kernel/tests/pm_node_test.cpp`, `kernel/tests/pm_zone_test.cpp`, `kernel/tests/vmo_snapshot_test.cpp` — adapt tests to `VmmBody`, `clear_role()`, `mm::split_block()`, and removed `get_frames*` wrappers
+
+**Symptom**
+Three foundational PMM abstractions had drifted from their true invariants: (1) `PageFrame` mixed a clean `as<Body>()`/`try_as<Body>()` payload interface with 14 VMM/Slab forwarding methods, an unused refcount (`m_references`), dead `VmmBody::num_users`/`num_mappings`, a 32-bit `vmo_index` that truncated `PgOff` at 16 TiB, an unrestricted `stamp_role(Role)` that bypassed `become<Body>()`, and unguarded `make_block()`/`split()`/`clear_block()`; (2) `EarlyMem::count_present_frames()` ignored `nid` (over-counting interleaved NUMA zones), `PmZone::create_all()` panicked on valid 1-frame zones (`> 1`), and `init_memmap()` inferred holes via a `hole_start_pfn` cursor that misattributed cross-zone/cross-node gaps and stamped trailing chunk padding as `(ZoneType::Normal, 0)`; (3) `pmm.hpp` kept zero-production-caller wrappers (`get_frames*`, `alloc_frames_n`, `free_frames(VirtAddr)`, `min_*`) that swallowed `ktl::Result` errors, `alloc_frames_contiguous()` invoked `get_order(n)` before validating `n` and called public `free_frames()` per surplus page, and `node_table.cpp` omitted `NodeState` bounds checks and allowed `Memory` to remain set on offline nodes.
+
+**Cause**
+Incremental patches accumulated role-specific helpers, legacy refcount/wrapper shims, and cursor-based boot heuristics instead of keeping each type to a single source of truth.
+
+**Change**
+- Made `PageFrame` a `final` pure physical-frame container + typed role slot (`become<Body>()`, `as<Body>()`, `try_as<Body>()`, `clear_role()`, passkey-gated `PipelineKey` block transitions) and placed VMM state and share invariants directly on `page::VmmBody` (24 bytes, full 64-bit `PgOff`, typed `VmCowPages *owner`).
+- Made `PmZone::zone_type_for_pfn(Pfn)` the single source of truth for physical zone classification and rewrote `init_memmap()` as a cursor-free two-pass walk over usable regions followed by uninitialized chunk holes, plus per-node `EarlyMem::count_present_frames(start, end, nid)`.
+- Collapsed `pmm.hpp` onto the `PmFrame *` / `ktl::Result` contract, hardened `alloc_frames_contiguous()` bounds and single pressure observation, and enforced `NodeState` invariants in `node_table.cpp`.
+
+```cpp
+// kernel/mm/memmap_init.cpp
+auto const chunk_limit = ustl::round_up(max_end_pfn, MemMap::FRAMES_PER_MEMMAP_CHUNK);
+for (auto chunk_start = Pfn{0}; chunk_start < chunk_limit;
+     chunk_start += MemMap::FRAMES_PER_MEMMAP_CHUNK) {
+    if (!pfn_valid(chunk_start)) {
+        continue;
+    }
+    for (auto pfn = chunk_start; pfn < chunk_start + MemMap::FRAMES_PER_MEMMAP_CHUNK; ++pfn) {
+        auto *const frame = pfn_to_frame(pfn);
+        if (!!(frame->flags() & page::Flags::Initialized)) {
+            continue;
+        }
+        auto const ztype = PmZone::zone_type_for_pfn(pfn);
+        auto const nid = hole_node_for_pfn(pfn, ztype);
+        frame->init(ztype, pfn_to_secnum(pfn), nid);
+        frame->mark_reserved(priv::MemmapInit::wire_key());
+    }
+}
+```
+
+**Reference**
+Zircon `vm_page_t` (`zircon/kernel/vm/include/vm/page.h`, per-state union payloads with no Linux-style generic `_refcount`) and `.agents/skills/kernel-design/references/mm.md` (`PmFrame`/`PmZone`/`PmNode` single-owner passkey model).
+
+**Verification**
+- `prebuilt/clang/llvm-23/bin/clang-format --dry-run -Werror` on all edited files (plus `scripts/format_cpp.py` on `vmo_snapshot_test.cpp`) and `clang-tidy -p out/mm-oop-review --header-filter='kernel/mm/'` on all 11 edited MM `.cpp` files: 0 diagnostics.
+- `python3 .agents/skills/verify/scripts/boot_check.py --out out/mm-oop-review`:
+  - `build ok (out/mm-oop-review, 1.3s)`
+  - `dbg PASS (6.3s, 46 passed, 5 skipped, 0 failed, 0 error lines)`
+  - `rel PASS (4.8s, 44 passed, 8 skipped, 0 failed, 7/7 required, 0 error lines)`
+  - `host-tests PASS (185 passed, 0 failed, 4.7s)`
+- `python3 scripts/kshell_run.py --out out/mm-oop-review` on 8 suites: `PmNode.*` (6/6 passed), `PmZone.*` (1/1 passed), `PageQueues.*` (1/1 passed), `PageReclaim.*` (1/1 passed), `VmoSnapshot.*` (1/1 passed), `VmoContiguous.*` (1/1 passed), `VmoPin.*` (1/1 passed), `CpuLocal.*` (1/1 passed).
+
+**Deliberately not done**
+Did not yet touch VMO/VMM flag duplication (`M7`), remaining `VmAspace`/`VmObject`/`VmCowPages` `friend` cleanup (`M5`), `CpuNodeMap`/`AllocPolicy`/`InitStage` encapsulation (`M6`), or the 4 observed performance notes (to be filed in `docs/repairs/`).
+
+**How it was found**
+`kernel/mm` OOP and first-principles review (`.agents/tasks/mm-oop-review/REVIEW.md`, H12, M4, M8, M9).
+
+**The user's prediction**
+User pushed back on a symptom-level patch list and asked to redesign `PageFrame`, boot memmap initialization, and `pmm.hpp` from first principles.
+
+**Three questions you should be able to answer**
+1. Why is `clear_role()` (which only writes `Role::None`) strictly safer than `stamp_role(Role)`?
+2. Why did the old `hole_start_pfn` cursor in `init_memmap()` misattribute cross-zone holes and trailing padding, and how does `PmZone::zone_type_for_pfn(Pfn)` eliminate that entire class of bugs?
+3. Why did removing `PageFrame::m_references` / `get()` / `put()` also eliminate two dead atomic RMWs per slab creation/destruction?

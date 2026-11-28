@@ -1,8 +1,6 @@
 #include <ours/mm/memmap.hpp>
 #include <ours/mm/pm_frame.hpp>
 
-#include <gktl/command.hpp>
-#include <gktl/counter.hpp>
 #include <logz4/log.hpp>
 
 namespace ours::mm {
@@ -48,8 +46,4 @@ auto to_string(ZoneType zone) -> char const * {
     }
 }
 
-static auto cmd_dump_frame(gktl::Invocation const &invocation) -> int {
-    return 0;
-}
-GKTL_COMMAND(FrameDumper, "dump-frame", cmd_dump_frame, "");
 } // namespace ours::mm

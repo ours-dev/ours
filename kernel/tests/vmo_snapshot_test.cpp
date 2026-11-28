@@ -1012,15 +1012,16 @@ namespace {
         auto *const shared = fill(viewed, 0, 0xC1);
         auto const cloned =
             made_view && shared != nullptr && clone_of(viewed, 0, 1, marked_clone) == Status::Ok;
-        EXPECT_TRUE(cloned && shared->share_count() == 1,
+        EXPECT_TRUE(cloned && shared->as<mm::page::VmmBody>().share_count == 1,
                     "a node and its clone both see one page of the hidden node: a count of one");
         if (cloned) {
-            auto const before = shared->share_count();
+            auto const before = shared->as<mm::page::VmmBody>().share_count;
             auto const added = add_marker(marked_clone, 0) == Status::Ok;
             log::info("vmosnapshot:   the page's count: {} before the marker, {} after", before,
-                      shared->share_count());
+                      shared->as<mm::page::VmmBody>().share_count);
             EXPECT_TRUE(
-                added && reads_zero_page(marked_clone, 0) && shared->share_count() == 0 &&
+                added && reads_zero_page(marked_clone, 0) &&
+                    shared->as<mm::page::VmmBody>().share_count == 0 &&
                     reads_lenders_page(viewed, 0, shared),
                 "a marker on the clone over that page stops the clone viewing it: the count "
                 "drops to zero, and the node still reads the page");
@@ -2021,7 +2022,8 @@ namespace {
         EXPECT_TRUE(pages_in(origin, origin.as_ptr()) == 0 && pages_in(origin, shared) == 2,
                     "the pages moved up into the hidden node, and the node holds none");
         EXPECT_EQ(children_in(origin, shared), usize{2}, "which lists the node and the clone");
-        EXPECT_TRUE(o0->share_count() == 1 && o1->share_count() == 1,
+        EXPECT_TRUE(o0->as<mm::page::VmmBody>().share_count == 1 &&
+                        o1->as<mm::page::VmmBody>().share_count == 1,
                     "each page both of them see has one more viewer");
         EXPECT_TRUE(reads_lenders_page(origin, 0, o0) && reads_lenders_page(clone1, 0, o0) &&
                         reads_lenders_page(clone1, 1, o1) && reads_zero_page(clone1, 2),
@@ -2036,22 +2038,25 @@ namespace {
         EXPECT_TRUE(parent_of(clone2) == shared && parent_of(origin) == shared &&
                         children_in(origin, shared) == 3 && pages_in(origin, shared) == 2,
                     "the second clone hangs under the same hidden node");
-        EXPECT_TRUE(o0->share_count() == 2 && o1->share_count() == 2,
+        EXPECT_TRUE(o0->as<mm::page::VmmBody>().share_count == 2 &&
+                        o1->as<mm::page::VmmBody>().share_count == 2,
                     "and the pages have one more viewer again");
 
         // A window: only the page it can see gains a viewer.
         Node window;
         EXPECT_TRUE(clone_of(origin, 1, 1, window) == Status::Ok, "a one-page window is cloned");
-        EXPECT_TRUE(reads_lenders_page(window, 0, o1) && o0->share_count() == 2 &&
-                        o1->share_count() == 3,
+        EXPECT_TRUE(reads_lenders_page(window, 0, o1) &&
+                        o0->as<mm::page::VmmBody>().share_count == 2 &&
+                        o1->as<mm::page::VmmBody>().share_count == 3,
                     "its page 0 is the node's page 1, and only that page gained a viewer");
 
         // A window longer than the node: the rest reads as zero.
         Node longer;
         EXPECT_TRUE(clone_of(origin, 0, 5, longer) == Status::Ok, "a clone longer than the node");
         EXPECT_TRUE(reads_lenders_page(longer, 1, o1) && reads_zero_page(longer, 2) &&
-                        reads_zero_page(longer, 4) && o0->share_count() == 3 &&
-                        o1->share_count() == 4,
+                        reads_zero_page(longer, 4) &&
+                        o0->as<mm::page::VmmBody>().share_count == 3 &&
+                        o1->as<mm::page::VmmBody>().share_count == 4,
                     "reads the node, then zero past its end");
 
         // A clone of a clone: the clone holds nothing, so this one hangs there too.
@@ -2108,14 +2113,16 @@ namespace {
                     "it holds two pages and has two clones");
         auto const *const w_hidden = parent_of(w_origin);
         EXPECT_TRUE(w_hidden != nullptr && pages_in(w_origin, w_hidden) == 2 &&
-                        w0->share_count() == 2 && w1->share_count() == 2,
+                        w0->as<mm::page::VmmBody>().share_count == 2 &&
+                        w1->as<mm::page::VmmBody>().share_count == 2,
                     "three nodes see each page, so each has a count of two");
 
         // The first writer of a page others still see gets a copy.
         auto const wrote_a = lookup(w_a, true, 0);
         EXPECT_TRUE(wrote_a && wrote_a->writable && wrote_a->page != w0 &&
                         holds_only(wrote_a->page, 0xD0) && nr_pages(w_a) == 1 &&
-                        w0->share_count() == 1 && pages_in(w_origin, w_hidden) == 2,
+                        w0->as<mm::page::VmmBody>().share_count == 1 &&
+                        pages_in(w_origin, w_hidden) == 2,
                     "the first writer of a shared page gets a copy of it, and the page stays");
         std::memset(bytes_of(wrote_a->page), 0xEE, PAGE_SIZE);
         EXPECT_TRUE(holds_only(w0, 0xD0) && reads_lenders_page(w_b, 0, w0) &&
@@ -2129,7 +2136,8 @@ namespace {
         // The second writer forks as well: one other viewer is still there.
         auto const wrote_b = lookup(w_b, true, 0);
         EXPECT_TRUE(wrote_b && wrote_b->page != w0 && wrote_b->page != wrote_a->page &&
-                        holds_only(wrote_b->page, 0xD0) && w0->share_count() == 0 &&
+                        holds_only(wrote_b->page, 0xD0) &&
+                        w0->as<mm::page::VmmBody>().share_count == 0 &&
                         pages_in(w_origin, w_hidden) == 2,
                     "the second writer forks too, and the count is now zero");
 
@@ -2146,9 +2154,9 @@ namespace {
         auto const a1w = lookup(w_a, true, 1);
         auto const b1w = lookup(w_b, true, 1);
         EXPECT_TRUE(o1w && a1w && b1w && o1w->page != w1 && a1w->page != w1 && b1w->page == w1 &&
-                        w1->share_count() == 0 && pages_in(w_origin, w_hidden) == 0 &&
-                        holds_only(o1w->page, 0xD1) && holds_only(a1w->page, 0xD1) &&
-                        holds_only(w1, 0xD1),
+                        w1->as<mm::page::VmmBody>().share_count == 0 &&
+                        pages_in(w_origin, w_hidden) == 0 && holds_only(o1w->page, 0xD1) &&
+                        holds_only(a1w->page, 0xD1) && holds_only(w1, 0xD1),
                     "whoever writes last takes the page, whichever node that is");
 
         // A hole, and the zero tail, are allocated, not copied.
@@ -2166,7 +2174,8 @@ namespace {
         auto const under_plain = lookup(child, true, 0);
         EXPECT_TRUE(
             under_plain && under_plain->page != p0 && holds_only(under_plain->page, 0xA0) &&
-                nr_pages(parent) == before_pages && p0->share_count() == 0 && nr_pages(child) == 1,
+                nr_pages(parent) == before_pages && p0->as<mm::page::VmmBody>().share_count == 0 &&
+                nr_pages(child) == 1,
             "a page held by a node that is not hidden is copied, never taken, and its count "
             "is left alone");
 
@@ -2189,9 +2198,12 @@ namespace {
                         parent_of(seg_y) == image_hidden && children_in(image, image_hidden) == 3 &&
                         pages_in(image, image_hidden) == 6,
                     "both hang under the one hidden node, which holds all six pages");
-        EXPECT_TRUE(img[0]->share_count() == 0 && img[1]->share_count() == 1 &&
-                        img[2]->share_count() == 1 && img[3]->share_count() == 0 &&
-                        img[4]->share_count() == 1 && img[5]->share_count() == 1,
+        EXPECT_TRUE(img[0]->as<mm::page::VmmBody>().share_count == 0 &&
+                        img[1]->as<mm::page::VmmBody>().share_count == 1 &&
+                        img[2]->as<mm::page::VmmBody>().share_count == 1 &&
+                        img[3]->as<mm::page::VmmBody>().share_count == 0 &&
+                        img[4]->as<mm::page::VmmBody>().share_count == 1 &&
+                        img[5]->as<mm::page::VmmBody>().share_count == 1,
                     "each window's pages have one more viewer, and the pages in neither have none");
         EXPECT_TRUE(reads_lenders_page(seg_x, 0, img[1]) && reads_lenders_page(seg_x, 1, img[2]) &&
                         reads_lenders_page(seg_y, 0, img[4]) &&
@@ -2201,12 +2213,15 @@ namespace {
         // A write in one window does not touch the other's pages or counts.
         auto const x_wrote = lookup(seg_x, true, 0);
         EXPECT_TRUE(x_wrote && x_wrote->page != img[1] && holds_only(x_wrote->page, 0x31) &&
-                        img[1]->share_count() == 0 && img[4]->share_count() == 1 &&
-                        img[5]->share_count() == 1 && reads_lenders_page(seg_y, 0, img[4]),
+                        img[1]->as<mm::page::VmmBody>().share_count == 0 &&
+                        img[4]->as<mm::page::VmmBody>().share_count == 1 &&
+                        img[5]->as<mm::page::VmmBody>().share_count == 1 &&
+                        reads_lenders_page(seg_y, 0, img[4]),
                     "a write in the first window forks its page and leaves the second's alone");
         auto const y_wrote = lookup(seg_y, true, 1);
         EXPECT_TRUE(y_wrote && y_wrote->page != img[5] && holds_only(y_wrote->page, 0x35) &&
-                        img[5]->share_count() == 0 && img[2]->share_count() == 1 &&
+                        img[5]->as<mm::page::VmmBody>().share_count == 0 &&
+                        img[2]->as<mm::page::VmmBody>().share_count == 1 &&
                         reads_lenders_page(seg_x, 1, img[2]),
                     "and a write in the second forks its page and leaves the first's alone");
 
@@ -2218,8 +2233,9 @@ namespace {
         auto const image_3 = lookup(image, true, 3);
         EXPECT_TRUE(image_1 && image_0 && image_3 && image_1->page == img[1] &&
                         image_0->page == img[0] && image_3->page == img[3] &&
-                        pages_in(image, image_hidden) == 3 && img[2]->share_count() == 1 &&
-                        img[4]->share_count() == 1,
+                        pages_in(image, image_hidden) == 3 &&
+                        img[2]->as<mm::page::VmmBody>().share_count == 1 &&
+                        img[4]->as<mm::page::VmmBody>().share_count == 1,
                     "the image takes the pages nobody else still sees, and the rest stay shared");
         EXPECT_TRUE(holds_only(img[0], 0x30) && holds_only(img[1], 0x31) &&
                         holds_only(img[3], 0x33) && reads_lenders_page(seg_x, 1, img[2]) &&
@@ -2239,18 +2255,21 @@ namespace {
                         clone_of(dsrc, 0, 3, db) == Status::Ok,
                     "it has two pages and two clones");
         auto const *const d_hidden = parent_of(dsrc);
-        EXPECT_TRUE(d_hidden != nullptr && d0->share_count() == 2 && d1->share_count() == 2 &&
+        EXPECT_TRUE(d_hidden != nullptr && d0->as<mm::page::VmmBody>().share_count == 2 &&
+                        d1->as<mm::page::VmmBody>().share_count == 2 &&
                         children_in(dsrc, d_hidden) == 3,
                     "three nodes see each page");
         da = nullptr;
-        EXPECT_TRUE(d0->share_count() == 1 && d1->share_count() == 1 &&
+        EXPECT_TRUE(d0->as<mm::page::VmmBody>().share_count == 1 &&
+                        d1->as<mm::page::VmmBody>().share_count == 1 &&
                         children_in(dsrc, d_hidden) == 2 && pages_in(dsrc, d_hidden) == 2 &&
                         parent_of(dsrc) == d_hidden,
                     "one clone dies: each page has one viewer fewer, and the hidden node, with two "
                     "children left, stays");
         db = nullptr;
-        EXPECT_TRUE(parent_of(dsrc) == nullptr && nr_pages(dsrc) == 2 && d0->share_count() == 0 &&
-                        d1->share_count() == 0,
+        EXPECT_TRUE(parent_of(dsrc) == nullptr && nr_pages(dsrc) == 2 &&
+                        d0->as<mm::page::VmmBody>().share_count == 0 &&
+                        d1->as<mm::page::VmmBody>().share_count == 0,
                     "the other dies: the hidden node is merged away and the node that is left has "
                     "no parent");
         auto const d_own = lookup(dsrc, false, 0);
@@ -2271,7 +2290,8 @@ namespace {
         auto const e_src_wrote = lookup(esrc, true, 0);
         auto const e_a_wrote = lookup(ea, true, 0);
         EXPECT_TRUE(e_src_wrote && e_a_wrote && e_src_wrote->page != e0 && e_a_wrote->page != e0 &&
-                        e0->share_count() == 0 && pages_in(esrc, e_hidden) == 1,
+                        e0->as<mm::page::VmmBody>().share_count == 0 &&
+                        pages_in(esrc, e_hidden) == 1,
                     "the other two write it, and only the last clone still sees the page in the "
                     "hidden node");
         eb = nullptr;
@@ -2316,13 +2336,14 @@ namespace {
         auto const *const r_mid = parent_of(rc1);
         EXPECT_TRUE(r_mid != nullptr && r_mid != r_top && parent_of(rc2) == r_mid &&
                         parent_of_node(rsrc, r_mid) == r_top &&
-                        rc1_wrote->page->share_count() == 1 && r[2]->share_count() == 2,
+                        rc1_wrote->page->as<mm::page::VmmBody>().share_count == 1 &&
+                        r[2]->as<mm::page::VmmBody>().share_count == 2,
                     "the clone of a node that holds a page gets a hidden node of its own, below "
                     "the first, and counts the pages it sees");
         rc2 = nullptr;
         EXPECT_TRUE(parent_of(rc1) == r_top && children_in(rsrc, r_top) == 2 &&
-                        rc1_wrote->page->share_count() == 0 && r[2]->share_count() == 1 &&
-                        nr_pages(rc1) == 1,
+                        rc1_wrote->page->as<mm::page::VmmBody>().share_count == 0 &&
+                        r[2]->as<mm::page::VmmBody>().share_count == 1 && nr_pages(rc1) == 1,
                     "the clone dies: the hidden node between is merged away, and the window hangs "
                     "under the first again with the counts left as if it had never been");
         auto const rc1_own = lookup(rc1, false, 0);

@@ -25,6 +25,8 @@
 #include <ustl/util/noncopyable.hpp>
 
 namespace ours::mm {
+class VmCowPages;
+
 namespace page {
     /// What a frame is used for now, and so which payload of PageFrame is
     /// live: one value at a time, rewritten whenever the frame changes hands
@@ -87,9 +89,12 @@ namespace page {
 
         /// The descriptor has been initialised. Set once, by init().
         Initialized = 1_bit,
-        Count,
     };
     USTL_ENABLE_ENUM_BITMASK(Flags);
+
+    constexpr usize FLAGS_BITS = 2;
+    static_assert((std::to_underlying(Flags::Reserved | Flags::Initialized) >> FLAGS_BITS) == 0,
+                  "FLAGS_BITS must cover every bit of page::Flags");
 
     enum class Index {
         Role,
@@ -115,7 +120,7 @@ namespace page {
     /// would hide ours::Status, the result type every mm operation returns.
     using StatusWord = ustl::BitFields<
         Field<Index::Role, Role, ustl::bit_width(std::to_underlying(Role::Count))>,
-        Field<Index::Flags, Flags, ustl::bit_width(std::to_underlying(Flags::Count))>,
+        Field<Index::Flags, Flags, FLAGS_BITS>,
         Field<Index::Order, usize, ustl::bit_width(static_cast<usize>(MAX_FRAME_ORDER))>,
         // Readonly after initialized
         Field<Index::ZoneType, ZoneType, ustl::bit_width(std::to_underlying(ZoneType::Count))>,
@@ -148,39 +153,35 @@ namespace page {
     struct VmmBody {
         constexpr static auto ROLE = Role::Vmm;
 
-        /// Opaque on purpose: the owner is a VmObject for some pages and a
-        /// VmCowPages for others, and the two are unrelated types. Callers know
-        /// which one they put here and cast it back themselves.
-        void *vmo;
-        std::atomic<u32> vmo_index;    // Index in VMO's page list
-        std::atomic<u16> num_mappings; // 65536 mappings
-        std::atomic<u16> num_users;    // 65536 users
+        /// The VmCowPages node currently owning this page while filed on a
+        /// PageQueues list. Guarded by PageQueues::m_lock.
+        VmCowPages *owner;
+
+        /// Page index within |owner|'s page list. Guarded by PageQueues::m_lock.
+        PgOff pgoff;
 
         /// How many more than one of the copy-on-write tree's leaves can see
         /// this page: zero for a page that has one viewer, and only ever above
         /// zero for a page held by a hidden node, which is what makes it shared.
-        /// It says whether a writer may take the page (zero: it is the only
-        /// one who sees it) or has to copy it (above zero: someone else does).
-        ///
-        /// Plain, not atomic: it is read and written only under the lock of the
-        /// tree whose node holds the page, which is the same lock that decides
-        /// who sees the page.
+        /// Guarded by the COW tree lock.
         u32 share_count;
 
         /// Which of PageQueues' lists currently holds this frame, as a
         /// PageQueues::QueueType. Zero is that enum's `None`, so a frame that
-        /// has just become() a VMM page reads as unqueued without anyone
-        /// having to say so.
-        ///
-        /// It has to live here rather than be derived: the descriptor carries
-        /// one list hook for every role (see the comment above), so re-queuing
-        /// a page means detaching it from the list it is on -- and an
-        /// intrusive node cannot name its own container.
-        ///
-        /// Plain rather than atomic: every read and write of it happens under
-        /// the owning PageQueues' spin lock, and making it atomic would only
-        /// advertise a lock-free protocol that does not exist here.
+        /// has just become() a VMM page reads as unqueued. Guarded by
+        /// PageQueues::m_lock.
         u8 queue;
+
+        auto add_share() -> void {
+            share_count += 1;
+        }
+
+        /// One viewer fewer. The count is unsigned, so a drop of zero would
+        /// wrap and keep the page stuck in the hidden node forever.
+        auto drop_share() -> void {
+            DEBUG_ASSERT(share_count > 0, "a page with no other viewer lost one");
+            share_count -= 1;
+        }
     };
 
     /// A page-table page's: the tables set aside for its large leaves.
@@ -272,22 +273,29 @@ class WireKey final {
 /// FrameBuddy can make, so only it can write Role::Pmm. A friend declaration
 /// would open every private member of the frame to the buddy; this opens two
 /// functions, and only to the one caller that may use them.
-class FrameBuddyKey {
+class FrameBuddyKey final {
     friend class FrameBuddy;
     FrameBuddyKey() = default;
+};
+
+/// A pass to a frame's compound block layout (make_block(), split(),
+/// clear_block()): only the PMM allocation pipeline (priv::Pipeline) manages
+/// block heads and tail offsets.
+class PipelineKey final {
+    friend class priv::Pipeline;
+    PipelineKey() = default;
 };
 
 /// The descriptor for one physical frame.
 ///
 /// There is exactly one of these per frame, and it plays different roles over
-/// its life. The fields above the union survive every role change -- in
+/// its life. The fields above the payload survive every role change -- in
 /// particular ZoneType/Section/Node are written once at memmap setup and are
-/// read-only afterwards. Only the union changes, and only through become().
+/// read-only afterwards. Role-specific state lives in the 32-byte payload slot
+/// accessed strictly through become<Body>(), as<Body>(), and try_as<Body>().
 ///
-/// `VmPage`, `PmFrame` and `Slab` are aliases of this type (see below). They
-/// carry intent in signatures; the role is enforced at runtime by the
-/// DEBUG_ASSERTs on the role-specific accessors.
-class PageFrame {
+/// `VmPage`, `PmFrame` and `Slab` are aliases of this type (see types.hpp).
+class PageFrame final {
     using Self = PageFrame;
 
   public:
@@ -303,6 +311,7 @@ class PageFrame {
     /// What is left for the role payload once the fields every role shares
     /// have taken their share. Named so the payload budget is stated once.
     constexpr static auto BODY_SIZE = SIZE_LIMIT - 32;
+    constexpr static auto BODY_ALIGNMENT = sizeof(usize);
 
     constexpr static auto ALIGNMENT = sizeof(usize) * 8;
 
@@ -403,17 +412,14 @@ class PageFrame {
         set_status<Index::Role>(Role::None);
     }
 
-    /// Writes a role and sets up no body: None, or the role a reserved boot
-    /// frame plays, stamped before the buddy exists (memmap_init stamps a
-    /// boot page table Mmu, its payload left as the memmap storage holds
-    /// it, zeroed). Never Pmm, which only the buddy writes (enter_free_list()):
-    /// a frame that says Pmm while on no list is coalesced as though it were
-    /// free. A role whose body must be set up is become()'s.
+    /// Resets the frame's role back to Role::None (for an owner releasing its
+    /// role without assigning a new body). Never accepts Role::Pmm; entering
+    /// any body-bearing role must go through become<Body>().
     FORCE_INLINE
-    auto stamp_role(Role role) -> void {
-        ASSERT(role != Role::Pmm, "frame {:p} stamped Pmm by hand",
-               static_cast<void const *>(this));
-        set_status<Index::Role>(role);
+    auto clear_role() -> void {
+        DEBUG_ASSERT(role() != Role::Pmm, "frame {:p} cleared while on a buddy free list",
+                     static_cast<void const *>(this));
+        set_status<Index::Role>(Role::None);
     }
 
     FORCE_INLINE
@@ -469,12 +475,13 @@ class PageFrame {
     /// Makes this frame the head of an allocated block of 2^|order| frames:
     /// its order, and every tail's distance from it, so that any frame of the
     /// block leads back to the head and only the head reads as one.
-    /// prepare_alloc() calls it for every block it hands out; one store per
-    /// frame, less than touching the block's memory once.
     ///
     /// The tails are reached by indexing from the head: a block never
     /// crosses a section of the memmap, so its descriptors are consecutive.
-    auto make_block(usize const order) -> void {
+    auto make_block(usize const order, PipelineKey) -> void {
+        DEBUG_ASSERT(order <= MAX_FRAME_ORDER, "block order {} exceeds MAX_FRAME_ORDER", order);
+        DEBUG_ASSERT(is_head(), "make_block() called on tail frame with offset {}",
+                     compound_offset());
         set_status<Index::Order>(order);
         stamp_tails(0, usize{1} << order);
     }
@@ -482,10 +489,11 @@ class PageFrame {
     /// Splits the block this frame heads into blocks of 2^|order| frames,
     /// each a head of its own order with its tails stamped from it. The
     /// caller owns the block; nothing else reads it while it is on no list.
-    auto split(usize const order) -> void {
+    auto split(usize const order, PipelineKey) -> void {
+        DEBUG_ASSERT(is_head(), "split() called on tail frame with offset {}", compound_offset());
         auto const whole = this->order();
-        DEBUG_ASSERT(order <= whole, "a block of order {} cannot be split into blocks of order {}",
-                     whole, order);
+        DEBUG_ASSERT(whole <= MAX_FRAME_ORDER && order <= whole,
+                     "a block of order {} cannot be split into blocks of order {}", whole, order);
         auto const step = usize{1} << order;
         for (usize head = 0; head < (usize{1} << whole); head += step) {
             this[head].set_status<Index::Order>(order);
@@ -496,8 +504,13 @@ class PageFrame {
     /// Undoes make_block() before the block goes back to a free list: every
     /// tail's offset back to 0, as a frame on no block says. The buddy may hand
     /// these frames out separately next time.
-    auto clear_block() -> void {
-        auto const nr_frames = usize{1} << order();
+    auto clear_block(PipelineKey) -> void {
+        DEBUG_ASSERT(is_head(), "clear_block() called on tail frame with offset {}",
+                     compound_offset());
+        auto const current_order = order();
+        DEBUG_ASSERT(current_order <= MAX_FRAME_ORDER, "block order {} exceeds MAX_FRAME_ORDER",
+                     current_order);
+        auto const nr_frames = usize{1} << current_order;
         for (usize i = 1; i < nr_frames; ++i) {
             this[i].set_compound_offset(0);
         }
@@ -560,23 +573,17 @@ class PageFrame {
         return Status::Ok;
     }
 
-    auto get() const -> void {
-        m_references.fetch_add(1, std::memory_order_relaxed);
-    }
-    auto put() const -> void {
-        m_references.fetch_sub(1, std::memory_order_relaxed);
-    }
-
     /// Takes on |Body|'s role: clears the payload and stamps the tag.
     ///
-    /// This is the only thing that writes the role and the payload together;
-    /// the buddy writes the role alone through enter_free_list() and
-    /// leave_free_list(), and the boot stamp through stamp_role(). Reading a frame -- taking its
-    /// address, dumping it, asking what it is -- must never change it.
+    /// This is the only thing that writes a body-bearing role and payload
+    /// together; the buddy writes Role::Pmm alone through enter_free_list()
+    /// and leave_free_list(). Reading a frame -- taking its address, dumping
+    /// it, asking what it is -- must never change it.
     template <typename Body>
     FORCE_INLINE
     auto become() -> Body & {
         static_assert(sizeof(Body) <= sizeof(m_body), "role payload is too large");
+        static_assert(alignof(Body) <= BODY_ALIGNMENT, "role payload alignment exceeds storage");
 
         for (auto &byte: m_body) {
             byte = std::byte{};
@@ -591,7 +598,19 @@ class PageFrame {
     template <typename Body>
     FORCE_INLINE
     auto try_as() -> Body * {
-        return role() == Body::ROLE ? std::launder(reinterpret_cast<Body *>(&m_body)) : nullptr;
+        if (role() != Body::ROLE) {
+            return nullptr;
+        }
+        return std::launder(reinterpret_cast<Body *>(&m_body));
+    }
+
+    template <typename Body>
+    FORCE_INLINE
+    auto try_as() const -> Body const * {
+        if (role() != Body::ROLE) {
+            return nullptr;
+        }
+        return std::launder(reinterpret_cast<Body const *>(&m_body));
     }
 
     /// Interprets this frame as |Body| where the role is already known from
@@ -610,83 +629,10 @@ class PageFrame {
         return *std::launder(reinterpret_cast<Body const *>(&m_body));
     }
 
-    // ---- VMM role -------------------------------------------------------
-
-    auto set_object(void *object) -> void {
-        as<page::VmmBody>().vmo = object;
-    }
-
-    auto get_object() -> void * {
-        return as<page::VmmBody>().vmo;
-    }
-
-    auto set_pgoff(PgOff pgoff) -> void {
-        as<page::VmmBody>().vmo_index.store(static_cast<u32>(pgoff));
-    }
-
-    auto get_pgoff() const -> PgOff {
-        return static_cast<PgOff>(as<page::VmmBody>().vmo_index.load());
-    }
-
-    auto increase_mappings(usize num = 1) -> void {
-        as<page::VmmBody>().num_mappings.fetch_add(static_cast<u16>(num));
-    }
-
-    auto decrease_mappings(usize num = 1) -> void {
-        as<page::VmmBody>().num_mappings.fetch_sub(static_cast<u16>(num));
-    }
-
-    auto num_mappings() const -> usize {
-        return as<page::VmmBody>().num_mappings.load();
-    }
-
-    /// See VmmBody::share_count. The caller holds the lock of the tree whose
-    /// node holds this page.
-    auto share_count() const -> u32 {
-        return as<page::VmmBody>().share_count;
-    }
-
-    auto add_share() -> void {
-        as<page::VmmBody>().share_count += 1;
-    }
-
-    /// One viewer fewer. The count is unsigned, so a drop of zero would not go
-    /// negative but wrap to four billion, and no writer would ever see zero
-    /// again: the page would be stuck in the hidden node, copied by every
-    /// writer and taken by none. It is an assertion for that reason.
-    auto drop_share() -> void {
-        auto &body = as<page::VmmBody>();
-        DEBUG_ASSERT(body.share_count > 0, "a page with no other viewer lost one");
-        body.share_count -= 1;
-    }
-
-    /// The PageQueues list this frame is filed on, as the raw enumerator
-    /// value -- PageQueues::QueueType is private to that class, so the
-    /// descriptor carries the byte and leaves its meaning there.
-    auto page_queue() const -> u8 {
-        return as<page::VmmBody>().queue;
-    }
-
-    auto set_page_queue(u8 queue) -> void {
-        as<page::VmmBody>().queue = queue;
-    }
-
-    // ---- Slab role ------------------------------------------------------
-
-    auto slab_owner() const -> void * {
-        return as<page::SlabBody>().owner;
-    }
-
-    auto set_slab_owner(void *owner) -> void {
-        as<page::SlabBody>().owner = owner;
-    }
-
-  protected:
+  private:
     using Index = page::Index;
 
     USTL_NO_MOVEABLE_AND_COPYABLE(PageFrame);
-
-  private:
     /// A tail's distance from its head: written only by the head's own
     /// block operations (make_block(), split(), clear_block()), so that a
     /// tail cannot be told it belongs to a head that does not know it.
@@ -737,15 +683,11 @@ class PageFrame {
 
     std::atomic<page::StatusWord::StorageUnit> m_status;
 
-    // The size of following fields type should be half of a word.
-    mutable std::atomic<u32> m_references;
-
     // Trace the position of current frame in a large frame. Sixteen bits:
     // the largest block has 2^MAX_FRAME_ORDER frames.
-    mutable std::atomic<u16> m_compound;
+    std::atomic<u16> m_compound;
 
-    // See pin_count(). It shares the half word the compound offset had, and
-    // leaves one byte of it spare.
+    // See pin_count(). Leaves 5 bytes of header padding before m_hook.
     std::atomic<u8> m_pins;
 
     /// AutoUnlink because Slab::destroy detaches a frame without knowing which
@@ -762,7 +704,7 @@ class PageFrame {
     /// special-member rules getting in the way.
     /// Sized so the whole descriptor lands exactly on SIZE_LIMIT; the
     /// static_assert below is what actually enforces that.
-    alignas(sizeof(usize)) std::byte m_body[BODY_SIZE];
+    alignas(BODY_ALIGNMENT) std::byte m_body[BODY_SIZE];
 
   public:
     USTL_DECLARE_LIST(Self, List, ManagedOption,

@@ -91,9 +91,10 @@ auto kfree(void *object) -> void {
     // and nothing here rewrites the role tag.
     auto *const host = virt_to_folio(object);
     DEBUG_ASSERT(host, "kfree() on an address that is outside the physmap");
-    DEBUG_ASSERT(host->try_as<page::SlabBody>(), "kfree() on an address that no slab backs");
+    auto const *const slab = host->try_as<page::SlabBody>();
+    DEBUG_ASSERT(slab, "kfree() on an address that no slab backs");
 
-    auto *const cache = static_cast<MemCache *>(host->slab_owner());
+    auto *const cache = static_cast<MemCache *>(slab->owner);
     DEBUG_ASSERT(cache, "slab has no owning cache");
     cache->free(object);
 }

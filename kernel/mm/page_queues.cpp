@@ -89,16 +89,16 @@ struct PageQueues::Candidate {
 
 auto PageQueues::adopt_first_locked(VmPage::List &list, Candidate *const out) -> bool {
     for (auto &page: list) {
-        auto *const owner = static_cast<VmCowPages *>(page.get_object());
-        if (owner == nullptr) {
+        auto const &vmm = page.as<page::VmmBody>();
+        if (vmm.owner == nullptr) {
             continue;
         }
-        auto adopted = ustl::Arc<VmCowPages>::try_adopt(owner);
+        auto adopted = ustl::Arc<VmCowPages>::try_adopt(vmm.owner);
         if (!adopted) {
             continue;
         }
         out->owner = ustl::move(adopted);
-        out->index = page.get_pgoff();
+        out->index = vmm.pgoff;
         out->page = &page;
         return true;
     }
@@ -199,7 +199,7 @@ auto PageQueues::take_accessed(PhysAddr const pa, usize const size) -> bool {
 
 auto PageQueues::age_of(VmPage const &page) const -> usize {
     Guard<sync::SpinLock, IrqSave> guard{m_lock};
-    auto const type = QueueType(page.page_queue());
+    auto const type = QueueType(page.as<page::VmmBody>().queue);
     DEBUG_ASSERT(type >= QueueType::ReclaimableStart && type <= QueueType::ReclaimableEnd,
                  "the age of a page that is not reclaimable");
     auto const slot = queue_index(type) - queue_index(QueueType::ReclaimableStart);
@@ -249,18 +249,19 @@ auto PageQueues::set_reclaimable(VmPage *page, VmCowPages *object, PgOff pgoff) 
 auto PageQueues::set_owner(VmPage *page, VmCowPages *object, PgOff pgoff) -> void {
     Guard<sync::SpinLock, IrqSave> guard{m_lock};
 
-    if (QueueType::None == QueueType(page->page_queue())) {
+    auto &vmm = page->as<page::VmmBody>();
+    if (QueueType::None == QueueType(vmm.queue)) {
         return;
     }
     // Under the lock a reclaimer reads the backlink with: it must see the old
     // owner or the new one, never half of each.
-    page->set_object(object);
-    page->set_pgoff(pgoff);
+    vmm.owner = object;
+    vmm.pgoff = pgoff;
 }
 
 auto PageQueues::kind_of(VmPage const &page) const -> PageKind {
     Guard<sync::SpinLock, IrqSave> guard{m_lock};
-    auto const type = QueueType(page.page_queue());
+    auto const type = QueueType(page.as<page::VmmBody>().queue);
     switch (type) {
         case QueueType::None:
             return PageKind::None;
@@ -305,7 +306,8 @@ auto PageQueues::count(PageKind const kind) const -> usize {
 auto PageQueues::remove(VmPage *page) -> void {
     Guard<sync::SpinLock, IrqSave> guard{m_lock};
 
-    if (QueueType::None == QueueType(page->page_queue())) {
+    auto &vmm = page->as<page::VmmBody>();
+    if (QueueType::None == QueueType(vmm.queue)) {
         return;
     }
 
@@ -315,8 +317,8 @@ auto PageQueues::remove(VmPage *page) -> void {
     // way back to the buddy allocator keeps this payload until the next
     // become(), so leaving the owner pointer behind would hand the next reader
     // of the descriptor a VmCowPages that may already be gone.
-    page->set_object(nullptr);
-    page->set_pgoff(0);
+    vmm.owner = nullptr;
+    vmm.pgoff = 0;
 }
 
 auto PageQueues::set_queue_backlink_locked(VmPage *page, VmCowPages *object, PgOff pgoff,
@@ -332,9 +334,10 @@ auto PageQueues::set_queue_backlink_locked(VmPage *page, VmCowPages *object, PgO
     // has to be cheap and unconditional rather than an assertion.
     dequeue_locked(page);
 
-    page->set_pgoff(pgoff);
-    page->set_object(object);
-    page->set_page_queue(std::to_underlying(type));
+    auto &vmm = page->as<page::VmmBody>();
+    vmm.pgoff = pgoff;
+    vmm.owner = object;
+    vmm.queue = std::to_underlying(type);
 
     auto const index = queue_index(type);
     m_queues[index].push_back(*page);
@@ -342,7 +345,8 @@ auto PageQueues::set_queue_backlink_locked(VmPage *page, VmCowPages *object, PgO
 }
 
 auto PageQueues::dequeue_locked(VmPage *page) -> void {
-    auto const type = QueueType(page->page_queue());
+    auto &vmm = page->as<page::VmmBody>();
+    auto const type = QueueType(vmm.queue);
     if (QueueType::None == type) {
         // Either never filed, or filed and taken off again. It may still be
         // linked -- the buddy allocator threads free frames through the same
@@ -358,14 +362,18 @@ auto PageQueues::dequeue_locked(VmPage *page) -> void {
     // containers refuse to combine auto-unlink with a cached size for this
     // reason: an unlink cannot reach the header to decrement it.
     page->unlink();
-    page->set_page_queue(std::to_underlying(QueueType::None));
+    vmm.queue = std::to_underlying(QueueType::None);
     m_sizes[queue_index(type)].fetch_sub(1, std::memory_order_relaxed);
 }
 
 auto PageQueues::mark_accessed(VmPage *page) -> void {
     Guard<sync::SpinLock, IrqSave> guard{m_lock};
 
-    auto const current = QueueType(page->page_queue());
+    auto const *const vmm = page->try_as<page::VmmBody>();
+    if (vmm == nullptr) {
+        return;
+    }
+    auto const current = QueueType(vmm->queue);
     if (current < QueueType::ReclaimableStart) {
         // Anonymous and pinned pages have no age to refresh, and an unqueued
         // page is not ours to file -- whoever owns it decides which queue it
@@ -386,8 +394,7 @@ auto PageQueues::mark_accessed(VmPage *page) -> void {
     // runs under m_lock, so there is nothing to buy, and the invariant that the
     // byte names the list is worth more -- it is what dequeue_locked() trusts
     // to decrement the right counter.
-    set_queue_backlink_locked(page, static_cast<VmCowPages *>(page->get_object()),
-                              page->get_pgoff(), mru);
+    set_queue_backlink_locked(page, vmm->owner, vmm->pgoff, mru);
 }
 
 auto PageQueues::advance_lru_locked() -> void {
@@ -406,7 +413,7 @@ auto PageQueues::advance_lru_locked() -> void {
     // removal.
     usize moved = 0;
     for (auto &page: source) {
-        page.set_page_queue(std::to_underlying(newer));
+        page.as<page::VmmBody>().queue = std::to_underlying(newer);
         moved += 1;
     }
     target.splice(target.end(), source);

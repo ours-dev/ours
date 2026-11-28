@@ -28,11 +28,15 @@ auto find_node(NodeId const nid) -> PmNode * {
 }
 
 auto node_mask(NodeState const state) -> NodeMask const & {
+    DEBUG_ASSERT(std::to_underlying(state) < NUM_STATES, "invalid node state {}",
+                 std::to_underlying(state));
     return STATES[std::to_underlying(state)];
 }
 
 auto set_node_state(NodeId const nid, NodeState const state, bool const on) -> void {
     DEBUG_ASSERT(nid < MAX_NODES, "node id {} is outside the node table", nid);
+    DEBUG_ASSERT(std::to_underlying(state) < NUM_STATES, "invalid node state {}",
+                 std::to_underlying(state));
     if (on && (state == NodeState::Online || state == NodeState::Memory)) {
         // Every node in these masks is one find_node() answers for:
         // for_each_node() dereferences what it finds.
@@ -44,6 +48,10 @@ auto set_node_state(NodeId const nid, NodeState const state, bool const on) -> v
                      "node {} owns memory before it is online", nid);
     }
     STATES[std::to_underlying(state)].set(nid, on);
+    if (!on && state == NodeState::Online) {
+        // Memory implies Online, so taking a node offline clears Memory too.
+        STATES[std::to_underlying(NodeState::Memory)].set(nid, false);
+    }
 }
 
 auto num_nodes() -> usize {
