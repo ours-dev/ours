@@ -441,24 +441,34 @@ class VmCowPages: public ustl::RefCounted<VmCowPages, ustl::sync::ThreadSafePoli
     /// OutOfMem, as for a waiter that was refused.
     auto alloc_pages(usize order, VmPage **page, AnonymousPageRequest *request) -> Status;
 
-    /// How a page came into this node, which picks its queue
-    /// (file_page_locked()): with content of its own (supplied, copied,
-    /// wired), committed in place of zero content, or written: handed to
-    /// something that may change it, so that its content is no longer what the
-    /// page source holds.
+    /// Which queue a newly inserted page belongs on in file_page_locked():
+    /// owned anonymous content, a freshly zeroed page eligible for zero-page
+    /// deduplication, or clean content supplied by an attached page source.
+    /// Reclaimable is opt-in so a write path cannot accidentally file dirty
+    /// data onto the eviction ring.
     enum class Fill : u8 {
-        Content,
+        /// Owned content that cannot be evicted back to a page source.
+        Anonymous,
+
+        /// Freshly zeroed page eligible for zero-page deduplication.
         ZeroFork,
-        Written,
+
+        /// Clean content supplied by an attached page source (evictable).
+        Reclaimable,
     };
+
+    /// Inserts |page| at |index| as an owned VMM page and files it with |fill|.
+    TA_REQUIRES(m_lock)
+    auto insert_new_page_locked(usize index, VmPage *page, Fill fill) -> Status;
 
     /// Files |page|, just put at |index| of this node, on its node's page
     /// queue for its kind, with the backlink to this node: pinned for a
-    /// pinned node, reclaimable for a node with a page source unless |fill|
-    /// is Written, and otherwise anonymous, zero-fork or not by |fill|. Called
-    /// with this node's lock held, right after the page went into the page
-    /// list, so that a page is never in the list and on no queue while anyone
-    /// else can look.
+    /// pinned node, reclaimable only when |fill| is Reclaimable (with an
+    /// attached page source), zero-fork when |fill| is ZeroFork, and
+    /// anonymous otherwise. Called with this node's lock held, right after
+    /// the page went into the page list, so that a page is never in the list
+    /// and on no queue while anyone else can look.
+    TA_REQUIRES(m_lock)
     auto file_page_locked(VmPage *page, PgOff index, Fill fill) -> void;
 
     /// The pages in this node's list now belong to it: after it took another
@@ -597,8 +607,8 @@ class VmCowPages: public ustl::RefCounted<VmCowPages, ustl::sync::ThreadSafePoli
     /// can see move into the child, the rest are freed because nobody sees them,
     /// and the child takes over its parent link, with its offset and limit
     /// composed with the child's own. The hidden node is then off every list,
-    /// holds nothing, has no parent, and is freed by whoever holds the last
-    /// reference to it, which takes no lock.
+    /// holds nothing, has no parent, and is freed once the caller releases the
+    /// tree lock and drops the last reference to it.
     ///
     /// Moving a page can fail, for the tree that holds it may have to grow, and
     /// then the merge stops where it is: the pages moved are the child's, the
@@ -631,6 +641,11 @@ class VmCowPages: public ustl::RefCounted<VmCowPages, ustl::sync::ThreadSafePoli
     /// user closes first. The parent's list of children points back with a
     /// bare link and owns nothing, which is what keeps the two from being a
     /// cycle.
+    ///
+    /// Every post-construction read and write happens under m_lock (including
+    /// ~VmCowPages()), because merge_into_only_child_locked() rewrites a
+    /// surviving child's m_parent under m_lock while that child's destructor
+    /// may already be running.
     ustl::Arc<VmCowPages> m_parent;
     /// Where this node's byte 0 is in the parent, and how many of its bytes
     /// from there on the parent's content covers: this node sees the parent

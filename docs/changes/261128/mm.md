@@ -244,3 +244,65 @@ User selected Option A (guard `m_vmo` under `get_lock()` with `vmo_locked()` for
 1. Why is copying an `ustl::Arc<T>` concurrently with `m_vmo = {}` a use-after-free even though `Arc`'s reference count itself is atomic?
 2. Why did `VmMapping::range_change_locked_object()` not need `get_lock()` to assert the VMO lock once `VmObject &` was passed in?
 3. What is the lifetime trade-off between Option A (`m_vmo = {}` under `get_lock()` in `destroy()`) and Option B (keeping `m_vmo` immutable until `~VmMapping()`)?
+
+## Fix `VmCowPages` destructor race, opt-in reclaimable filing, and detach eviction (2026-11-28)
+
+**Files**
+- `kernel/mm/include/ours/mm/vm_cow_pages.hpp` — replace opt-out `Fill::{Content,ZeroFork,Written}` with opt-in `Fill::{Anonymous,ZeroFork,Reclaimable}`, add private `insert_new_page_locked()`, annotate `file_page_locked()` with `TA_REQUIRES(m_lock)`, and document `m_parent`'s lock invariant
+- `kernel/mm/vm_cow_pages.cpp` — unconditionally lock `m_lock` in `~VmCowPages()` before reading `m_parent`; pre-allocate both raw `VmCowPages` slots in `create_clone_locked()` so OOM never runs `~VmCowPages()` under `m_lock`; guard `add_share()` with `found.owner->is_hidden()`; make `Reclaimable` filing opt-in from `supply_pages_locked()` only; eagerly move `Reclaimable` pages to `Anonymous` in `detach_source_locked()` and defend in `reclaim_page()`
+
+**Symptom**
+Three correctness bugs in `VmCowPages`: (1) two sibling nodes dying concurrently could race in `~VmCowPages()` vs `merge_into_only_child_locked()`, reading a non-atomic `Arc` (`m_parent`) while the surviving sibling's `m_parent` was being overwritten under `m_lock`; (2) writing over a zero marker in a pager-backed VMO filed the freshly allocated zero page as `Reclaimable`, allowing the reclaimer to evict the writer's data and refetch the original zero content (silent data loss); (3) after `detach_source_locked()`, previously supplied pages remained on the `Reclaimable` ring and could still be evicted into unrecoverable holes whose subsequent reads fail permanently. Separately, `create_clone_locked()` incremented `share_count` on pages owned by non-hidden ancestors that never decrement it.
+
+**Cause**
+`~VmCowPages()` tested `if (m_parent)` before acquiring `m_lock` specifically as a workaround for `create_clone_locked()`'s OOM path: `create_clone_locked()` called `make_node()` twice while holding `m_lock`, so if the second allocation failed, `hidden_node`'s destructor ran under `m_lock` and relied on `m_parent == nullptr` to skip locking. Meanwhile, `file_page_locked()` used an opt-out rule (`m_page_source && Fill::Written != fill`), so every write path that passed `Fill::ZeroFork` or `Fill::Content` silently filed dirty or zero-fork pages as `Reclaimable`, and `detach_source_locked()` detached the source without moving existing pages off the reclaimable queues.
+
+**Change**
+Eliminated the root cause of `~VmCowPages()` running under `m_lock` without adding any flag field: `create_clone_locked()` now allocates both raw cache slots upfront via `VmCowPagesCache::allocate()` and returns the first via `VmCowPagesCache::deallocate()` on second OOM (running no destructor), constructing both nodes only after both slots succeed. With no destructor ever running under `m_lock`, `~VmCowPages()` locks `m_lock` unconditionally before inspecting `m_parent`:
+
+```cpp
+// kernel/mm/vm_cow_pages.cpp
+ASSERT(m_lock.holder() != task::Thread::Current::get(),
+       "the last reference to a VmCowPages was released with its tree's lock held");
+{
+    Guard guard{m_lock};
+    if (m_parent) {
+        m_parent->lock().assert_held();
+        release_viewed_pages_locked();
+        if (m_sibling_hook.is_linked()) {
+            m_parent->m_children.erase(*this);
+        }
+        if (m_parent->is_hidden() && 1 == m_parent->m_children.size()) {
+            m_parent->merge_into_only_child_locked();
+        }
+    }
+}
+```
+
+Flipped `Fill` to opt-in (`Anonymous`, `ZeroFork`, `Reclaimable`) with `supply_pages_locked()` as the sole `Fill::Reclaimable` caller (via private `insert_new_page_locked()`), moved all `Reclaimable` pages in `m_pages` to `Anonymous` inside `detach_source_locked()` (with a matching `is_detached()` fallback to `set_anonymous()` in `reclaim_page()`), and restricted `create_clone_locked()`'s `add_share()` loop to `found.owner->is_hidden()`.
+
+**Reference**
+Zircon `VmCowPages::~VmCowPages()` (`zircon/kernel/vm/vm_cow_pages.cc`), which ensures destruction and tree-unlink invariants never race with hidden-node merging (`MergeContentWithChildLocked`), and `VmCowPages::DetachSourceLocked()` / `PageQueues`, where detached pager pages are no longer evictable because the source can no longer supply them.
+
+**Verification**
+- `prebuilt/clang/llvm-23/bin/clang-format --dry-run -Werror` and `clang-tidy -p out/mm-oop-review --header-filter='kernel/mm/'` on `vm_cow_pages.hpp` and `vm_cow_pages.cpp`: 0 diagnostics.
+- `python3 .agents/skills/verify/scripts/boot_check.py --out out/mm-oop-review`:
+  - `build ok (out/mm-oop-review, 2.0s)`
+  - `dbg PASS (6.0s, 46 passed, 5 skipped, 0 failed, 0 error lines)`
+  - `rel PASS (4.7s, 44 passed, 8 skipped, 0 failed, 7/7 required, 0 error lines)`
+  - `host-tests PASS (185 passed, 0 failed, 4.6s)`
+- `python3 scripts/kshell_run.py --out out/mm-oop-review` on `VmoSnapshot.*`, `PageReclaim.*`, `PageSource.*`, `Pager.*`, `PageQueues.*`: all 5 suites passed (0 failed, 0 skipped).
+
+**Deliberately not done**
+Did not annotate `VmCowPages::m_parent` with `TA_GUARDED(m_lock)` because `find_content()` and `Cursor` walk ancestor nodes that Clang's `-Wthread-safety` cannot tie to `this->m_lock` (same constraint documented on `m_pages`).
+
+**How it was found**
+`kernel/mm` concurrency and reclaim review (`.agents/tasks/mm-oop-review/REVIEW.md`, H3 and H4), followed by stepping back from a flag workaround to remove the in-lock destructor call at its source.
+
+**The user's prediction**
+User prompted stepping back from a per-node flag to find a cleaner root-cause invariant (pre-allocating raw slots before construction in `create_clone_locked()` and making `Reclaimable` filing opt-in), then approved the resulting design.
+
+**Three questions you should be able to answer**
+1. Why does pre-allocating both raw slots with `VmCowPagesCache::allocate()` / `deallocate()` eliminate the deadlock without needing any flag on `VmCowPages`?
+2. Why is `Fill::ZeroFork` safe even when a pager-backed VMO replaces its own zero marker on a write?
+3. What happens if a `PageQueues` reclaimer picks a page right before `detach_source_locked()` runs and calls `reclaim_page()` right after?

@@ -49,7 +49,9 @@ auto VmCowPages::file_page_locked(VmPage *const page, PgOff const index, Fill co
     auto &queues = queues_of(page);
     if (!!(m_flags & Flags::Pinned)) {
         queues.set_pinned(page, this, index);
-    } else if (m_page_source && Fill::Written != fill) {
+    } else if (Fill::Reclaimable == fill) {
+        DEBUG_ASSERT(m_page_source && !m_page_source->is_detached(),
+                     "filing a reclaimable page without an attached page source");
         queues.set_reclaimable(page, this, index);
     } else if (Fill::ZeroFork == fill) {
         queues.set_anonymous_zero_fork(page, this, index);
@@ -80,10 +82,12 @@ auto VmCowPages::reclaim_page(PgOff const index, VmPage *const page) -> ReclaimR
         // Written, or pinned, since the reclaimer chose it: not on the ring any more.
         return ReclaimResult::Kept;
     }
-    if (is_hidden() || !m_page_source) {
-        // Nothing files such a page as reclaimable. Were it so, the page would
-        // be the oldest again at once, and the reclaimer would look at it for ever.
-        queues.mark_accessed(page);
+    if (is_hidden() || !m_page_source || m_page_source->is_detached()) {
+        // Nothing files such a page as reclaimable, and detach_source_locked()
+        // moves existing pages off the reclaimable queues under this lock. If
+        // one ever reaches here anyway, move it to anonymous so the reclaimer
+        // cannot spin on it.
+        queues.set_anonymous(page, this, index);
         return ReclaimResult::Kept;
     }
 
@@ -222,33 +226,37 @@ VmCowPages::~VmCowPages() {
         m_page_source->close();
     }
 
-    if (m_parent) {
-        // Stops the program, in every build, where the thread would otherwise
-        // wait for itself for ever: the last reference to this node was released
-        // by a thread that holds the tree's lock, and the lock taken below is
-        // that one. The mutex is not recursive, and lockdep only reports it
-        // in the builds that have lockdep.
-        ASSERT(m_lock.holder() != task::Thread::Current::get(),
-               "the last reference to a VmCowPages was released with its tree's lock held");
+    // Stops the program, in every build, where the thread would otherwise
+    // wait for itself for ever: the last reference to this node was released
+    // by a thread that holds the tree's lock, and the lock taken below is
+    // that one. The mutex is not recursive, and lockdep only reports it
+    // in the builds that have lockdep.
+    ASSERT(m_lock.holder() != task::Thread::Current::get(),
+           "the last reference to a VmCowPages was released with its tree's lock held");
 
+    // Lock unconditionally before inspecting m_parent: a sibling dying on
+    // another CPU can run merge_into_only_child_locked() and rewrite this
+    // node's m_parent under m_lock while our destructor is entering.
+    {
         Guard guard{m_lock};
-        m_parent->lock().assert_held();
+        if (m_parent) {
+            m_parent->lock().assert_held();
 
-        // In this order, in one hold of the lock. What this node sees has to be
-        // let go of while its parent chain is still what it saw; it leaves the
-        // list before anyone can count it a child; and whether the parent is now
-        // left with one is only known after it has left.
-        release_viewed_pages_locked();
+            // In this order, in one hold of the lock. What this node sees has
+            // to be let go of while its parent chain is still what it saw; it
+            // leaves the list before anyone can count it a child; and whether
+            // the parent is now left with one is only known after it has left.
+            release_viewed_pages_locked();
 
-        // Not linked when the node was made and dropped before anything linked
-        // it: a clone that runs out of memory half way frees the node it had
-        // already made.
-        if (m_sibling_hook.is_linked()) {
-            m_parent->m_children.erase(*this);
-        }
+            // Not linked when the node was made and dropped before anything
+            // linked it: create_child() links under the lock after make_node().
+            if (m_sibling_hook.is_linked()) {
+                m_parent->m_children.erase(*this);
+            }
 
-        if (m_parent->is_hidden() && 1 == m_parent->m_children.size()) {
-            m_parent->merge_into_only_child_locked();
+            if (m_parent->is_hidden() && 1 == m_parent->m_children.size()) {
+                m_parent->merge_into_only_child_locked();
+            }
         }
     }
 
@@ -399,9 +407,9 @@ auto VmCowPages::merge_into_only_child_locked() -> void {
 
     survivor.m_parent_offset = survivor_at + m_parent_offset;
     survivor.m_parent_limit = window;
-    // Moves this node's parent, so that it has none and its destructor takes no
-    // lock, and drops the survivor's reference to this node. That is not the last
-    // one: the caller holds another.
+    // Moves this node's parent to the survivor and drops the survivor's
+    // reference to this node. That is not the last one: the caller holds
+    // another and drops it after releasing the tree lock.
     survivor.m_parent = ustl::move(m_parent);
     m_parent_offset = 0;
     m_parent_limit = 0;
@@ -595,25 +603,17 @@ auto VmCowPages::create_clone_locked(u64 const offset, usize const size, u64 con
         // and window of it; this node then hangs under it, with everything it
         // held, and so does the clone.
         //
-        // It is made with no parent, and is given this node's only in the part
-        // that cannot fail. A node with a parent takes the tree's lock in its
-        // destructor (to leave the parent's list), and the caller holds that
-        // lock: if the clone's allocation failed after this one's, freeing a
-        // node that already had a parent would take the lock a second time on
-        // the same thread and never return.
-        ustl::Arc<VmCowPages> hidden_node;
-        if (auto const status =
-                make_node(m_alloc_flags, m_size, m_hierarchy, ustl::Arc<VmCowPages>{}, 0, 0,
-                          Flags::Hidden, &hidden_node);
-            Status::Ok != status) {
-            return status;
+        // Both raw slots are allocated before constructing either node so an
+        // allocation failure can return raw storage without running
+        // ~VmCowPages(), which unconditionally acquires the tree lock held here.
+        auto *const raw_hidden = VmCowPagesCache::allocate(ALLOC_KERNEL);
+        if (!raw_hidden) {
+            return Status::OutOfMem;
         }
-        if (auto const status = make_node(m_alloc_flags, size, m_hierarchy, hidden_node, at,
-                                          visible, Flags::None, &clone);
-            Status::Ok != status) {
-            // |hidden_node| goes with this return: never linked, and with no
-            // parent, so its destructor takes no lock.
-            return status;
+        auto *const raw_clone = VmCowPagesCache::allocate(ALLOC_KERNEL);
+        if (!raw_clone) {
+            VmCowPagesCache::deallocate(raw_hidden);
+            return Status::OutOfMem;
         }
 
         // Nothing fails from here.
@@ -624,32 +624,37 @@ auto VmCowPages::create_clone_locked(u64 const offset, usize const size, u64 con
         // Under the lock, so no fault can map a page writable in between.
         range_change_locked(0, m_size, RangeOp::RemoveWrite);
 
-        hidden_node->m_parent = m_parent;
-        hidden_node->m_parent_offset = m_parent_offset;
-        hidden_node->m_parent_limit = m_parent_limit;
+        auto *const old_parent = m_parent.as_ptr_mut();
+        auto hidden_node = ustl::Arc<VmCowPages>::adopt(
+            new (raw_hidden) VmCowPages(m_alloc_flags, m_size, m_hierarchy, ustl::move(m_parent),
+                                        m_parent_offset, m_parent_limit, Flags::Hidden));
+        clone = ustl::Arc<VmCowPages>::adopt(new (raw_clone) VmCowPages(
+            m_alloc_flags, size, m_hierarchy, hidden_node, at, visible, Flags::None));
+
         hidden_node->m_pages.take_all_from(m_pages);
         hidden_node->own_all_pages_locked();
-        if (m_parent) {
+        if (old_parent) {
             // Not an in-place replacement: the list is in no particular order.
-            m_parent->m_children.erase(*this);
-            m_parent->m_children.push_back(*hidden_node);
+            old_parent->m_children.erase(*this);
+            old_parent->m_children.push_back(*hidden_node);
         }
-        m_parent = hidden_node;
-        m_parent_offset = 0;
-        m_parent_limit = m_size;
         hidden_node->m_children.push_back(*this);
         hidden_node->m_children.push_back(*clone);
+        m_parent = ustl::move(hidden_node);
+        m_parent_offset = 0;
+        m_parent_limit = m_size;
     }
 
-    // The clone is one more node that sees every page it can reach through its
-    // ancestors, all of them held by hidden nodes now, so each of those pages
-    // has one more viewer. Counted after the tree is settled, by the walk a read
-    // takes, so that what is counted is exactly what a read of the clone finds:
-    // a page behind a zero marker is not one the clone sees, and a marker holds
-    // no page to count.
+    // The clone is one more node that sees every page it can reach through
+    // hidden ancestors, so each of those pages has one more viewer. Counted
+    // after the tree is settled, by the walk a read takes, so that what is
+    // counted is exactly what a read of the clone finds: a page behind a zero
+    // marker is not one the clone sees, a marker holds no page to count, and
+    // a page owned by a non-hidden ancestor carries no share count.
     for (u64 at_clone = 0; at_clone < visible; at_clone += PAGE_SIZE) {
-        if (auto *const page = clone->find_content(at_clone).page) {
-            page->add_share();
+        if (auto const found = clone->find_content(at_clone);
+            found.page && found.owner->is_hidden()) {
+            found.page->add_share();
         }
     }
 
@@ -793,15 +798,20 @@ auto VmCowPages::fill_block_locked(u64 const offset) -> VmPage * {
     return &block[(offset - start) >> PAGE_SHIFT];
 }
 
-auto VmCowPages::add_new_page_locked(usize const index, VmPage *const page) -> Status {
+auto VmCowPages::insert_new_page_locked(usize const index, VmPage *const page, Fill const fill)
+    -> Status {
     DEBUG_ASSERT(index < m_size / PAGE_SIZE, "page {} is past the node's end", index);
     page->become<page::VmmBody>();
     if (auto const status = m_pages.insert_page(index, page, VmPageList::Tag::Owned);
         Status::Ok != status) {
         return status;
     }
-    file_page_locked(page, index, Fill::Content);
+    file_page_locked(page, index, fill);
     return Status::Ok;
+}
+
+auto VmCowPages::add_new_page_locked(usize const index, VmPage *const page) -> Status {
+    return insert_new_page_locked(index, page, Fill::Anonymous);
 }
 
 /// A marker over an empty slot hides what the node saw there through its
@@ -862,7 +872,7 @@ auto VmCowPages::supply_pages_locked(u64 const offset, u64 const len, VmPageSpli
         auto const index = at >> PAGE_SHIFT;
         auto status = Status::Ok;
         if (auto *const page = slot.page()) {
-            status = add_new_page_locked(index, page);
+            status = insert_new_page_locked(index, page, Fill::Reclaimable);
             // Popped, so the page is this call's to give back when it does not
             // go in: the slot was full, or the map could not grow.
             if (Status::Ok != status) {
@@ -896,8 +906,28 @@ auto VmCowPages::detach_source_locked() -> void {
     // Under this node's lock, which a supply holds from its check that the
     // source is attached to its last page: a supply in flight finishes before
     // the detach, or finds it.
-    if (m_page_source) {
-        m_page_source->detach();
+    if (!m_page_source) {
+        return;
+    }
+    m_page_source->detach();
+
+    // A detached source can never supply a page again, so move every page on
+    // the reclaimable ring to anonymous before releasing the lock: evicting
+    // one afterwards would leave a hole that every later read fails on.
+    PgOff index = 0;
+    PgOff next = 0;
+    while (true) {
+        auto const slot = m_pages.next_slot(next, &index);
+        if (slot.is_empty()) {
+            break;
+        }
+        next = index + 1;
+        if (auto *const page = slot.page()) {
+            auto &queues = queues_of(page);
+            if (PageQueues::PageKind::Reclaimable == queues.kind_of(*page)) {
+                queues.set_anonymous(page, this, index);
+            }
+        }
     }
 }
 
@@ -1098,7 +1128,7 @@ auto VmCowPages::unpin_range_locked(usize const offset, usize const size) -> Sta
             // queue held that mark meanwhile, and an unpin that filed the page
             // as the source's content would let the reclaimer evict what the
             // device wrote and read the old content back.
-            file_page_locked(page, index, Fill::Written);
+            file_page_locked(page, index, Fill::Anonymous);
         }
     }
     return Status::Ok;
@@ -1164,7 +1194,7 @@ auto VmCowPages::cow_page(u64 const offset, FoundContent const &found,
         free_frames(copy);
         return ktl::err(status);
     }
-    file_page_locked(copy, PgOff(offset >> PAGE_SHIFT), Fill::Content);
+    file_page_locked(copy, PgOff(offset >> PAGE_SHIFT), Fill::Anonymous);
     // Every mapping of this offset may still point at the inherited frame.
     range_change_locked(offset, PAGE_SIZE, RangeOp::Unmap);
 
