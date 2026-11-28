@@ -21,7 +21,7 @@ using ustl::round_down;
 using ustl::round_up;
 
 namespace ours::mm {
-using VmoPagedCache = ObjectCache::Instance<VmObjectPaged>;
+static ObjectCache<VmObjectPaged> VMO_PAGED_CACHE;
 
 VmObjectPaged::VmObjectPaged(VmoFlags vmof, ustl::Arc<VmCowPages> cowpages, usize const cow_offset,
                              usize const size)
@@ -102,7 +102,7 @@ auto VmObjectPaged::create(Gaf alloc_flags, usize size, VmoFlags vmof,
         return status;
     }
 
-    auto vmo = VmoPagedCache::get(ALLOC_KERNEL, vmof, ustl::move(cow_pages), 0, size);
+    auto vmo = VMO_PAGED_CACHE.get(ALLOC_KERNEL, vmof, ustl::move(cow_pages), 0, size);
     if (!vmo) {
         return Status::OutOfMem;
     }
@@ -162,7 +162,7 @@ auto VmObjectPaged::with_source(ustl::Arc<PageSource> source, Gaf const alloc_fl
         return status;
     }
 
-    auto *const vmo = VmoPagedCache::get(ALLOC_KERNEL, vmof, ustl::move(cow_pages), 0, size);
+    auto *const vmo = VMO_PAGED_CACHE.get(ALLOC_KERNEL, vmof, ustl::move(cow_pages), 0, size);
     if (!vmo) {
         return Status::OutOfMem;
     }
@@ -245,8 +245,8 @@ auto VmObjectPaged::create_contiguous(Gaf const alloc_flags, usize const size, u
 
     // Constructed after the lock is released: the constructor takes the same
     // mutex to attach, and it is not recursive.
-    auto *const vmo = VmoPagedCache::get(ALLOC_KERNEL, vmof | VmoFlags::Pinned,
-                                         ustl::move(cow_pages), 0, rounded);
+    auto *const vmo = VMO_PAGED_CACHE.get(ALLOC_KERNEL, vmof | VmoFlags::Pinned,
+                                          ustl::move(cow_pages), 0, rounded);
     if (!vmo) {
         return Status::OutOfMem;
     }
@@ -287,7 +287,7 @@ auto VmObjectPaged::create_from_wired_pages(Gaf const alloc_flags, PhysAddr cons
 
     // Constructed after the lock is released: the constructor takes the same
     // mutex to attach, and it is not recursive.
-    auto *const vmo = VmoPagedCache::get(ALLOC_KERNEL, VmoFlags{}, ustl::move(cow_pages), 0, size);
+    auto *const vmo = VMO_PAGED_CACHE.get(ALLOC_KERNEL, VmoFlags{}, ustl::move(cow_pages), 0, size);
     if (!vmo) {
         return Status::OutOfMem;
     }
@@ -316,7 +316,7 @@ auto VmObjectPaged::create_slice(usize const offset, usize const size,
     }
 
     auto child =
-        VmoPagedCache::get(ALLOC_KERNEL, m_flags, m_cow_pages, m_cow_offset + offset, size);
+        VMO_PAGED_CACHE.get(ALLOC_KERNEL, m_flags, m_cow_pages, m_cow_offset + offset, size);
     if (!child) {
         return Status::OutOfMem;
     }
@@ -352,7 +352,7 @@ auto VmObjectPaged::create_clone(usize const offset, usize const size,
     // pages, under that lock. If it cannot be made the clone goes with |pages|,
     // and this object's pages stay as the clone left them, which is consistent:
     // the hidden node is merged away when the clone that hung under it is gone.
-    auto child = VmoPagedCache::get(ALLOC_KERNEL, m_flags, ustl::move(pages), 0, size);
+    auto child = VMO_PAGED_CACHE.get(ALLOC_KERNEL, m_flags, ustl::move(pages), 0, size);
     if (!child) {
         return Status::OutOfMem;
     }
@@ -754,7 +754,7 @@ auto VmObjectPaged::write_user(user_copy::UserInPtr<u8 const> const in, usize co
 
 INIT_CODE
 static auto init_vmo_paged_cache() -> void {
-    auto const status = VmoPagedCache::init("vmo-paged-cache", ObjectCache::Flags::Folio);
+    auto const status = VMO_PAGED_CACHE.init("vmo-paged-cache", MemCache::Options::Folio);
     if (Status::Ok != status) {
         panic("Failed to create object cache for VmObjectPaged");
     }

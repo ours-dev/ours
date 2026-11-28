@@ -306,3 +306,67 @@ User prompted stepping back from a per-node flag to find a cleaner root-cause in
 1. Why does pre-allocating both raw slots with `VmCowPagesCache::allocate()` / `deallocate()` eliminate the deadlock without needing any flag on `VmCowPages`?
 2. Why is `Fill::ZeroFork` safe even when a pager-backed VMO replaces its own zero marker on a write?
 3. What happens if a `PageQueues` reclaimer picks a page right before `detach_source_locked()` runs and calls `reclaim_page()` right after?
+
+## Refactor `MemCache`, `SlabBody` state machine, and `ObjectCache<T>` (2026-11-28)
+
+**Files**
+- `kernel/mm/include/ours/mm/pm_frame.hpp` — add `page::SlabState { Active, Partial, Full }` inside `page::SlabBody`'s existing 2-byte tail padding (0 extra bytes on `PageFrame`)
+- `kernel/mm/include/ours/mm/object_cache.hpp` — make `MemCache` `final` with explicit `Options : u32`, replace empty `ObjectCache` scope + `Instance` + dead `AddInitHook` + ambiguous `get(Gaf, NodeId, ...)` with instantiable `template <typename T> class ObjectCache final` and explicit `get_on_node()`
+- `kernel/mm/object_cache.cpp` — fold `slab.hpp` into private `MemCache::SlabHandle` using `std::memcpy` for free links; encapsulate `NodeCache` and `CpuCache` with `TA_GUARDED`; hold `LocalLock(IrqSave) -> NodeCache::m_lock` across local active-slab pops; route remote-node allocations directly to target `NodeCache`; handle `SlabState` explicitly in `return_object()` (fixing 1-object slab leaks); unlink `GLOBAL_CACHES` in `~MemCache()`; run `~Self()` in `create()` error path; implement `Options::CacheAlign`
+- `kernel/mm/slab.hpp` — deleted (previously included only by `object_cache.cpp`)
+- `kernel/mm/BUILD.gn` — remove `slab.hpp` from `sources`
+- `kernel/mm/include/ours/mm/vm_area.hpp`, `kernel/mm/vm_area.cpp`, `kernel/mm/vm_aspace.cpp`, `kernel/mm/vm_mapping.cpp`, `kernel/mm/include/ours/mm/vm_cow_pages.hpp`, `kernel/mm/vm_cow_pages.cpp`, `kernel/mm/vm_object_paged.cpp`, `kernel/include/ours/task/thread.hpp`, `kernel/kernel/task/thread.cpp` — switch to instantiable `ObjectCache<T>` instances and narrow `friend class ObjectCache<T>`
+
+**Symptom**
+Six correctness bugs and structural OOP issues in the slab allocator: (1) allocating with a foreign `nid` locked the requested node's `NodeCache` while mutating a local-node `active` slab (and parked displaced slabs onto the wrong node's list); (2) `CpuCache::active_slab()` dropped `LocalLock(IrqSave)` before taking an object, leaving a window where an IRQ on the same CPU drained and cleared the slab while another CPU freed and destroyed it (UAF); (3) 1-object slabs (`kmalloc-4096`) transitioned directly from full to empty in `free()`, matching `if (was_full)` and leaking onto `partials` forever; (4) `~MemCache()` left `GLOBAL_CACHES` linked; (5) `MemCache::create()` freed raw storage without running `~Self()` on `init()` failure; (6) `Options::CacheAlign` was ignored, `free_slot()` cast `u8 *` to `void **` (strict-aliasing UB), and `ObjectCache::Instance::get(Gaf, NodeId, Args...)` could silently hijack integer first constructor arguments.
+
+**Cause**
+Slab lifecycle state (`Active`, `Partial`, `Full`) was inferred indirectly from `!has_object()` and `is_linked()` across three loosely coordinated layers (`CpuCache`, `NodeCache`, and free functions in `slab.hpp`), with `CpuCache::m_lock` released before `NodeCache::m_lock` was taken and `NodeCache` pointers chosen from the caller's `nid` instead of the slab's own owner. Meanwhile `ObjectCache` wrapped a static-only `Instance` template and a non-functional `AddInitHook` option that still required manual `GKTL_INIT_HOOK` macros.
+
+**Change**
+Unified slab transitions into an explicit `page::SlabState` state machine owned by `MemCache::NodeCache` under `NodeCache::m_lock`, with strict lock order `CpuCache::m_lock (LocalLock, IrqSave) -> NodeCache::m_lock (SpinLock, IrqSave)` on the local fast path:
+
+```cpp
+// kernel/mm/object_cache.cpp
+auto MemCache::CpuCache::allocate_from_active() -> void * {
+    Guard<sync::LocalLock, IrqSave> guard{m_lock};
+    if (!m_active) {
+        return nullptr;
+    }
+    auto exhausted = false;
+    auto *const node_cache = SlabHandle::node_cache(m_active);
+    auto *const object = node_cache->take_from_active(m_active, &exhausted);
+    if (exhausted) {
+        m_active = nullptr;
+    }
+    return object;
+}
+```
+
+Remote-node allocations (`nid != current_node()`) bypass `CpuCache` via `NodeCache::take_object_direct()`. `NodeCache::return_object()` switches directly on `SlabState`, immediately returning empty 1-object `Full` slabs for lock-free destruction when `m_num_partials >= min_partial`. `ObjectCache<T>` is now a concrete instantiable class with `get()` and `get_on_node()`, and `slab.hpp` was folded into `MemCache::SlabHandle`.
+
+**Reference**
+Linux SLUB (`mm/slub.c`, `kmem_cache_alloc_node`, `deactivate_slab`, `calculate_alignment`) for cache-line sub-line packing (`SLAB_HWCACHE_ALIGN`), keeping remote-node allocations from displacing the local CPU slab, and protecting per-slab state transitions under the slab's owning node lock.
+
+**Verification**
+- `prebuilt/clang/llvm-23/bin/clang-format --dry-run -Werror` on all 10 touched `kernel/mm` files and edited lines of `thread.hpp`/`thread.cpp`, plus `clang-tidy -p out/mm-oop-review --header-filter='kernel/mm/'` on all 6 edited MM `.cpp` files: 0 diagnostics.
+- `python3 .agents/skills/verify/scripts/boot_check.py --out out/mm-oop-review`:
+  - `build ok (out/mm-oop-review, 23.5s)`
+  - `dbg PASS (6.3s, 46 passed, 5 skipped, 0 failed, 0 error lines)`
+  - `rel PASS (5.0s, 44 passed, 8 skipped, 0 failed, 7/7 required, 0 error lines)`
+  - `host-tests PASS (185 passed, 0 failed, 4.8s)`
+- `python3 scripts/kshell_run.py --out out/mm-oop-review` on `PmNode.*` (6 passed, 15 skipped, 0 failed), `VmoSnapshot.*` (1 passed), `ThreadJoin.*` (1 passed).
+
+**Deliberately not done**
+Left `MemCache::Options::Folio`, `MemCache::alias()`, and `GLOBAL_CACHES` intact as intentional planned extension scaffolding.
+
+**How it was found**
+`kernel/mm` concurrency and OOP review (`.agents/tasks/mm-oop-review/REVIEW.md`, H5 and M3), stepping back to replace the split state inference with an explicit `SlabState` state machine and instantiable `ObjectCache<T>`.
+
+**The user's prediction**
+None
+
+**Three questions you should be able to answer**
+1. Under the lock order `LocalLock(IrqSave) -> NodeCache::m_lock`, what stops a same-CPU IRQ and a remote-CPU `free()` from destroying `CpuCache::m_active` mid-allocation?
+2. Why did the old `if (was_full) ... else if (is_empty && is_linked ...)` in `MemCache::free()` leak 1-object slabs permanently, and how does switching on `SlabState` fix it?
+3. Why does `ObjectCache<T>::get_on_node()` need a separate name from `get(Gaf, Args...)`?

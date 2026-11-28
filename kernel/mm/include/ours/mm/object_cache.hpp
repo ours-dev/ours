@@ -14,14 +14,14 @@
 #include <array>
 
 #include <gktl/canary.hpp>
-#include <gktl/init_hook.hpp>
 #include <logz4/log.hpp>
 #include <ustl/collections/intrusive/list.hpp>
 #include <ustl/mem/object.hpp>
 #include <ustl/rc.hpp>
 
 namespace ours::mm {
-class MemCache: public ustl::RefCounted<MemCache, ustl::sync::ThreadSafePolicy> {
+
+class MemCache final: public ustl::RefCounted<MemCache, ustl::sync::ThreadSafePolicy> {
     using Self = MemCache;
 
   public:
@@ -33,15 +33,19 @@ class MemCache: public ustl::RefCounted<MemCache, ustl::sync::ThreadSafePolicy> 
     /// reclaimable objects.
     /// RedZone and Poison went with the layout they reserved room in: nothing
     /// ever wrote the guard bytes or checked them.
-    enum class Options {
-        /// Requires to align objects on cache line boundaries.
+    enum class Options : u32 {
+        /// No special layout or backing policy.
+        None = 0,
+
+        /// Align objects to cache-line boundaries (or a cache-line divisor for
+        /// sub-line sizes so objects never straddle a cache line).
         CacheAlign = 4_bit,
 
         /// Back this cache's slabs with folios (compound pages).
         ///
         /// TODO(SmallHuaZi): accepted and stored, but nothing acts on it yet --
-        /// Slab::create() still allocates the same way regardless. The flag
-        /// exists because every ObjectCache call site asks for it by name.
+        /// SlabHandle::create() still allocates the same way regardless. The
+        /// flag exists because every ObjectCache call site asks for it by name.
         Folio = 13_bit,
     };
     USTL_ENABLE_INNER_ENUM_BITMASK(Options);
@@ -54,20 +58,23 @@ class MemCache: public ustl::RefCounted<MemCache, ustl::sync::ThreadSafePolicy> 
     static auto create_boot(Self &self, char const *name, usize size, usize align, Options)
         -> Status;
 
+    [[nodiscard]]
     auto allocate(Gaf alloc_flags, NodeId nid = MAX_NODES) -> void *;
 
     auto free(void *) -> void;
 
     auto alias(char const *name, usize size, usize align, Options, ustl::Arc<Self> *) -> Status;
 
+    [[nodiscard]]
     FORCE_INLINE
     auto name() const -> char const * {
         return m_name;
     }
 
   private:
-    struct CpuCache;
-    struct NodeCache;
+    class CpuCache;
+    class NodeCache;
+    class SlabHandle;
 
     friend class ustl::RefCounted<MemCache, ustl::sync::ThreadSafePolicy>;
 
@@ -78,23 +85,25 @@ class MemCache: public ustl::RefCounted<MemCache, ustl::sync::ThreadSafePolicy> 
     /// self-cache (`SELF_CACHE->free`). Set by the constructor.
     static auto reclaim_storage(void *pointer) noexcept -> void;
 
-    auto init(char const *name, usize size, usize align, Options) -> Status;
+    auto init_cache() -> Status;
 
-    auto compute_layout(usize size) -> Status;
+    auto compute_layout() -> Status;
 
-    auto allocate(Gaf alloc_flags, NodeId nid, CpuCache *cc) -> void *;
+    auto allocate_local(Gaf alloc_flags, NodeId nid, CpuCache &cc) -> void *;
+
+    auto allocate_remote(Gaf alloc_flags, NodeId nid) -> void *;
 
     gktl::Canary m_canary;
     char const *m_name;
     Options m_options;
 
-    /// The size of bytes ocuppied by the object including metadata.
+    /// The size in bytes occupied by an object including alignment padding.
     u32 m_phys_size;
-    /// The size of bytes of user object.
+    /// The requested size in bytes of the user object.
     u32 m_user_size;
-    /// The offset of pointer to next object in the object
+    /// Byte offset inside a free object where the next-object pointer lives.
     u32 m_next_offset;
-    /// The alignment of user object.
+    /// Effective alignment of each object.
     u32 m_user_align;
 
     u32 m_min_partial;
@@ -125,110 +134,58 @@ class MemCache: public ustl::RefCounted<MemCache, ustl::sync::ThreadSafePolicy> 
     static NodeMask SLAB_NODES;
 };
 
-/// The typed shell over MemCache.
+/// Typed slab cache for one object type |T|.
 ///
-/// MemCache is typeless: it hands out `size`-byte chunks as `void *` and knows
-/// nothing about what goes in them. That is the right shape for the general
-/// allocation paths -- ktl's `operator new` and kmalloc's size-class caches
-/// use it directly.
-///
-/// ObjectCache is what you reach for at the other end: when one *particular*
-/// type is allocated and freed often enough to deserve a cache of its own
-/// (VmArea, VmMapping, Thread, ...). It adds exactly the type knowledge
-/// MemCache lacks -- sizeof/alignof when creating the cache, and construction
-/// and destruction around each allocation.
-///
-/// ObjectCache itself is only a scope: `Instance<T, Options...>` is the cache.
-class ObjectCache {
-  public:
-    /// Cache creation flags. These are MemCache's own options; ObjectCache
-    /// adds no policy of its own.
-    using Flags = MemCache::Options;
-
-    struct Option;
-
-    template <typename T, typename... Options>
-    class Instance;
-
-    ObjectCache() = delete;
-};
-
-/// Options accepted by ObjectCache::Instance.
-struct ObjectCache::Option {
-    /// Records the name, flags and init level a cache should be created with,
-    /// so the declaration of the cache states them in one place.
-    template <ustl::util::FixedString Name, ObjectCache::Flags Flags, gktl::InitLevel InitLevel>
-    struct AddInitHook;
-};
-
-template <ustl::util::FixedString Name, ObjectCache::Flags Flags, gktl::InitLevel InitLevel>
-struct ObjectCache::Option::AddInitHook {
-    /// Heap is where the object caches themselves come up (mm::init_cache()),
-    /// so it is the earliest level at which MemCache::create() can succeed.
-    ///
-    /// This used to read `InitLevel > gktl::InitLevel::Platform`, which is the
-    /// *last* level of all -- it would have rejected every usable value. It
-    /// never fired because nothing instantiated this template: the option was
-    /// only ever named as a template argument, and its members went unused
-    /// while the hooks that should have read them were missing.
-    static_assert(InitLevel >= gktl::InitLevel::Heap,
-                  "An object cache cannot be created before the heap exists");
-
-    constexpr static auto NAME = Name;
-    constexpr static auto FLAGS = Flags;
-    constexpr static auto INIT_LEVEL = InitLevel;
-};
-
-/// One cache serving every allocation of T.
-template <typename T, typename... Options>
-class ObjectCache::Instance {
-    using Self = Instance;
+/// MemCache is typeless: it hands out raw byte chunks for general allocators
+/// such as kmalloc. ObjectCache<T> layers type knowledge on top of a MemCache
+/// -- sizing and aligning by sizeof(T)/alignof(T), and pairing allocation with
+/// in-place construction and destruction.
+template <typename T>
+class ObjectCache final {
+    using Self = ObjectCache;
 
   public:
-    static auto init(char const *name, Flags flags) -> Status {
-        return MemCache::create(name, sizeof(T), alignof(T), flags, &CACHE);
-    }
+    constexpr ObjectCache() = default;
+    ~ObjectCache() = default;
 
-    /// Initializes from an AddInitHook option's recorded name and flags.
-    ///
-    /// The option only carries those values; it deliberately does not emit the
-    /// GKTL_INIT_HOOK itself. A hook declared inside a class template is a
-    /// static data member, and those are instantiated only when odr-used, so
-    /// it would silently never be emitted. Callers therefore place a plain
-    /// namespace-scope GKTL_INIT_HOOK that calls this.
-    static auto init_from_option() -> Status
-        requires(sizeof...(Options) == 1)
-    {
-        return init_one<Options...>();
+    ObjectCache(Self const &) = delete;
+    auto operator=(Self const &) -> Self & = delete;
+    ObjectCache(Self &&) = delete;
+    auto operator=(Self &&) -> Self & = delete;
+
+    [[nodiscard]]
+    auto init(char const *name, MemCache::Options options = MemCache::Options::None) -> Status {
+        return MemCache::create(name, sizeof(T), alignof(T), options, &m_cache);
     }
 
     [[nodiscard]]
-    static auto is_ready() -> bool {
-        return bool(CACHE);
+    auto is_ready() const -> bool {
+        return bool(m_cache);
     }
 
-    /// Hands back uninitialized storage for one T, for the two-phase callers
-    /// that construct it themselves later (Thread::spawn_etc placement-news
-    /// into what Thread::spawn allocated here). Prefer get() otherwise.
-    static auto allocate(Gaf alloc_flags, NodeId nid = MAX_NODES) -> T * {
-        DEBUG_ASSERT(CACHE, "ObjectCache for this type is not initialized");
+    /// Hands back uninitialized storage for one |T|, for two-phase callers
+    /// that construct it themselves later. Prefer get() otherwise.
+    [[nodiscard]]
+    auto allocate(Gaf alloc_flags, NodeId nid = MAX_NODES) -> T * {
+        DEBUG_ASSERT(m_cache, "ObjectCache for this type is not initialized");
 #if MM_TEST_ALLOC_FAILURE
         if (test::AllocationFailure::hit(test::AllocationSite::Object)) {
             return nullptr;
         }
 #endif
-        return static_cast<T *>(CACHE->allocate(alloc_flags, nid));
+        return static_cast<T *>(m_cache->allocate(alloc_flags, nid));
     }
 
-    /// Releases storage from allocate() without running the destructor.
-    static auto deallocate(T *storage) -> void {
+    /// Releases storage from allocate() without running |T|'s destructor.
+    auto deallocate(T *storage) -> void {
         if (storage) {
-            CACHE->free(storage);
+            m_cache->free(storage);
         }
     }
 
     template <typename... Args>
-    static auto get(Gaf alloc_flags, Args &&...args) -> T * {
+    [[nodiscard]]
+    auto get(Gaf alloc_flags, Args &&...args) -> T * {
         auto *const storage = allocate(alloc_flags);
         if (!storage) {
             return nullptr;
@@ -236,8 +193,12 @@ class ObjectCache::Instance {
         return new (storage) T(ustl::forward<Args>(args)...);
     }
 
+    /// Like get(), but requests storage from NUMA node |nid|. Named separately
+    /// from get() so an integer first constructor argument cannot silently
+    /// select a NUMA node.
     template <typename... Args>
-    static auto get(Gaf alloc_flags, NodeId nid, Args &&...args) -> T * {
+    [[nodiscard]]
+    auto get_on_node(Gaf alloc_flags, NodeId nid, Args &&...args) -> T * {
         auto *const storage = allocate(alloc_flags, nid);
         if (!storage) {
             return nullptr;
@@ -245,24 +206,15 @@ class ObjectCache::Instance {
         return new (storage) T(ustl::forward<Args>(args)...);
     }
 
-    static auto put(T *object) -> void {
+    auto put(T *object) -> void {
         if (object) {
             object->~T();
-            CACHE->free(object);
+            m_cache->free(object);
         }
     }
 
   private:
-    template <typename Option>
-    static auto init_one() -> Status {
-        // `.value`, not `.data()`: ustl::util::FixedString is an aggregate over
-        // a public `char value[N]` and has no data(). This never failed to
-        // compile before because nothing instantiated this path -- the hooks
-        // that would have called it were missing.
-        return init(Option::NAME.value, Option::FLAGS);
-    }
-
-    static inline ustl::Arc<MemCache> CACHE;
+    ustl::Arc<MemCache> m_cache;
 };
 
 } // namespace ours::mm

@@ -418,10 +418,9 @@ class VmCowPages: public ustl::RefCounted<VmCowPages, ustl::sync::ThreadSafePoli
     /// destructor stays private otherwise, as MemCache and Dispatcher do.
     friend class ustl::RefCounted<VmCowPages, ustl::sync::ThreadSafePolicy>;
 
-    /// ObjectCache::Instance placement-news and destroys T, so it needs the
+    /// ObjectCache<VmCowPages> placement-news and destroys T, so it needs the
     /// constructor that stays private to everyone else.
-    template <typename, typename...>
-    friend class ObjectCache::Instance;
+    friend class ObjectCache<VmCowPages>;
 
     /// |hierarchy| is the tree this node belongs to: a new one for a node with
     /// no relatives, the parent's for one that hangs under it. It is a

@@ -21,20 +21,11 @@ namespace {
     }
 } // namespace
 
-using VmaCache = ObjectCache::Instance<
-    VmArea,
-    ObjectCache::Option::AddInitHook<"VmaCache", ObjectCache::Flags::Folio, gktl::InitLevel::Heap>>;
+static ObjectCache<VmArea> VMA_CACHE;
 
-/// AddInitHook only *records* the name, flags and level -- it cannot emit the
-/// hook itself, because a hook declared inside a class template is a static
-/// data member and would never be instantiated. The namespace-scope hook is
-/// the caller's to write, and this one was missing: VmaCache::CACHE stayed
-/// null, and the first VmArea::create_common() -- from
-/// VmAspace::init_kernel_aspace(), the first thing init_vmm() does -- tripped
-/// "ObjectCache for this type is not initialized".
 INIT_CODE
 static auto init_vma_cache() -> void {
-    if (Status::Ok != VmaCache::init_from_option()) {
+    if (Status::Ok != VMA_CACHE.init("VmaCache", MemCache::Options::Folio)) {
         panic("Failed to create the object cache for VmArea");
     }
     log::trace("VmaCache has been created");
@@ -50,14 +41,14 @@ auto VmArea::create_common(VirtAddr base, usize size, VmaFlags vmaf, VmArea *par
     DEBUG_ASSERT(aspace, "Given a invalid aspace");
     DEBUG_ASSERT(out, "`out` can not be null");
 
-    auto self = VmaCache::get(ALLOC_KERNEL, base, size, vmaf, parent, aspace, name);
+    auto self = VMA_CACHE.get(ALLOC_KERNEL, base, size, vmaf, parent, aspace, name);
     if (!self) {
         return Status::OutOfMem;
     }
     if (parent) {
         parent->get_lock().assert_held();
         if (auto const status = parent->link_child_locked(*self); Status::Ok != status) {
-            VmaCache::put(self);
+            VMA_CACHE.put(self);
             return status;
         }
     }

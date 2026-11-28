@@ -203,6 +203,19 @@ namespace page {
         PageFrame *next_deposit;
     };
 
+    /// Lifecycle state of a frame backing a slab. Mutated only under the lock
+    /// of the slab's owning NodeCache.
+    enum class SlabState : u8 {
+        /// Installed as one CPU's active slab; unlinked from any partial list.
+        Active = 0,
+
+        /// Linked onto its owning NodeCache's partial list.
+        Partial = 1,
+
+        /// Exhausted (free_head == nullptr), unlinked and unowned.
+        Full = 2,
+    };
+
     struct SlabBody {
         constexpr static auto ROLE = Role::Slab;
 
@@ -224,10 +237,11 @@ namespace page {
         u16 num_objects;
 
         /// Byte offset, within an object, at which the free-list pointer is
-        /// stored. Copied from the owning cache's computed layout so the slab
-        /// routines never have to reach back into MemCache for it -- they are
-        /// free functions and cannot see its private members.
+        /// stored. Copied from the owning cache's computed layout.
         u16 next_offset;
+
+        /// Current lifecycle state; fits in the existing tail padding.
+        SlabState state;
     };
 
 } // namespace page

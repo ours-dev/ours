@@ -19,7 +19,7 @@
 #include <ustl/mem/align.hpp>
 
 namespace ours::mm {
-using VmCowPagesCache = ObjectCache::Instance<VmCowPages>;
+static ObjectCache<VmCowPages> VM_COW_PAGES_CACHE;
 
 namespace {
     /// The queues of the node |page|'s frame is on: a page is filed with the
@@ -419,8 +419,8 @@ auto VmCowPages::make_node(Gaf const alloc_flags, usize const size,
                            ustl::Arc<HierarchyState> hierarchy, ustl::Arc<VmCowPages> parent,
                            u64 const parent_offset, u64 const parent_limit, Flags const flags,
                            ustl::Arc<VmCowPages> *const out) -> Status {
-    auto cow_pages = VmCowPagesCache::get(ALLOC_KERNEL, alloc_flags, size, ustl::move(hierarchy),
-                                          ustl::move(parent), parent_offset, parent_limit, flags);
+    auto cow_pages = VM_COW_PAGES_CACHE.get(ALLOC_KERNEL, alloc_flags, size, ustl::move(hierarchy),
+                                            ustl::move(parent), parent_offset, parent_limit, flags);
     if (!cow_pages) {
         return Status::OutOfMem;
     }
@@ -606,13 +606,13 @@ auto VmCowPages::create_clone_locked(u64 const offset, usize const size, u64 con
         // Both raw slots are allocated before constructing either node so an
         // allocation failure can return raw storage without running
         // ~VmCowPages(), which unconditionally acquires the tree lock held here.
-        auto *const raw_hidden = VmCowPagesCache::allocate(ALLOC_KERNEL);
+        auto *const raw_hidden = VM_COW_PAGES_CACHE.allocate(ALLOC_KERNEL);
         if (!raw_hidden) {
             return Status::OutOfMem;
         }
-        auto *const raw_clone = VmCowPagesCache::allocate(ALLOC_KERNEL);
+        auto *const raw_clone = VM_COW_PAGES_CACHE.allocate(ALLOC_KERNEL);
         if (!raw_clone) {
-            VmCowPagesCache::deallocate(raw_hidden);
+            VM_COW_PAGES_CACHE.deallocate(raw_hidden);
             return Status::OutOfMem;
         }
 
@@ -1457,7 +1457,7 @@ auto VmCowPages::Cursor::create_dirty_request(usize nr_pages, PageRequest *page_
 
 INIT_CODE
 static auto init_vm_cow_pages_cache() -> void {
-    auto const status = VmCowPagesCache::init("vm-cow-pages-cache", ObjectCache::Flags::Folio);
+    auto const status = VM_COW_PAGES_CACHE.init("vm-cow-pages-cache", MemCache::Options::Folio);
     if (Status::Ok != status) {
         panic("Failed to create object cache for VmCowPages");
     }

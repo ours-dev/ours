@@ -264,10 +264,9 @@ class VmArea final: public VmAreaOrMapping {
                         ustl::Arc<VmObject> vmo, char const *name, MapOptions option,
                         ustl::Arc<VmMapping> *out) -> Status;
 
-    // ObjectCache::Instance placement-news T; VmArea's constructor stays
+    // ObjectCache<VmArea> placement-news T; VmArea's constructor stays
     // protected otherwise.
-    template <typename, typename...>
-    friend class ObjectCache::Instance;
+    friend class ObjectCache<VmArea>;
 
     friend class VmObject;
     friend class VmAspace;

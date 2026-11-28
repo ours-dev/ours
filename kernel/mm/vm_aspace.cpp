@@ -25,7 +25,7 @@ GKTL_COUNTER(VM_ASPACE_LAST_FAULT_MISS, "vm.aspace.last_fault.miss");
 } // namespace
 
 namespace ours::mm {
-using AspaceCache = mm::ObjectCache::Instance<VmAspace>;
+static ObjectCache<VmAspace> ASPACE_CACHE;
 
 decltype(VmAspace::ALL_ASPACE_LIST) VmAspace::ALL_ASPACE_LIST;
 decltype(VmAspace::ALL_ASPACE_LIST_LOCK) VmAspace::ALL_ASPACE_LIST_LOCK;
@@ -117,7 +117,7 @@ auto VmAspace::create(VirtAddr base, usize size, Kind kind, Flags flags, char co
     if (size == 0 || base >= VIRT_ADDR_RESERVED_BASE || size > VIRT_ADDR_RESERVED_BASE - base) {
         return Status::InvArgs;
     }
-    auto const aspace = AspaceCache::get(ALLOC_KERNEL, base, size, kind, flags, name);
+    auto const aspace = ASPACE_CACHE.get(ALLOC_KERNEL, base, size, kind, flags, name);
     if (!aspace) {
         return Status::OutOfMem;
     }
@@ -144,7 +144,7 @@ INIT_CODE
 auto VmAspace::init_kernel_aspace() -> void {
     constexpr auto FLAGS = VmasFlags::None;
 
-    auto status = AspaceCache::init("aspace-cache", ObjectCache::Flags::Folio);
+    auto status = ASPACE_CACHE.init("aspace-cache", MemCache::Options::Folio);
     if (Status::Ok != status) {
         panic("Failed to create object cache for VmAspace");
     }

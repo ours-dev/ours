@@ -12,7 +12,7 @@
 #include <ustl/mem/align.hpp>
 
 namespace ours::mm {
-using VmMappingCache = ObjectCache::Instance<VmMapping>;
+static ObjectCache<VmMapping> VM_MAPPING_CACHE;
 
 namespace {
     /// The one large leaf a user mapping maps a block of its object's pages
@@ -131,21 +131,21 @@ auto VmMapping::create(VmArea *parent, VirtAddr base, usize size, VmaFlags vmaf,
         return Status::InvArgs;
     }
 
-    auto mapping =
-        VmMappingCache::get(ALLOC_KERNEL, parent, base, size, vmaf, ustl::move(vmo), vmo_off, name);
+    auto mapping = VM_MAPPING_CACHE.get(ALLOC_KERNEL, parent, base, size, vmaf, ustl::move(vmo),
+                                        vmo_off, name);
     if (!mapping) {
         return Status::OutOfMem;
     }
     auto status = mapping->m_protection_ranges.init(base, size, mmuf);
     if (Status::Ok != status) {
-        VmMappingCache::put(mapping);
+        VM_MAPPING_CACHE.put(mapping);
         return status;
     }
     // Created under the parent area's lock, which is the new mapping's too.
     // Asserted, because the analysis does not follow it through Builder.
     mapping->get_lock().assert_held();
     if (status = mapping->activate(); Status::Ok != status) {
-        VmMappingCache::put(mapping);
+        VM_MAPPING_CACHE.put(mapping);
         return status;
     }
 
@@ -936,7 +936,7 @@ auto VmMapping::remap_locked(VirtAddr va, PhysAddr pa, MmuFlags mmuf) -> ustl::P
 
 INIT_CODE
 auto init_vm_mapping_cache() -> void {
-    if (Status::Ok != VmMappingCache::init("vm-mapping-cache", ObjectCache::Flags::Folio)) {
+    if (Status::Ok != VM_MAPPING_CACHE.init("vm-mapping-cache", MemCache::Options::Folio)) {
         panic("Failed to create object cache for VmMapping");
     }
     log::trace("VmMappingCache has been created");

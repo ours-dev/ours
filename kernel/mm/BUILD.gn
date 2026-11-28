@@ -26,7 +26,6 @@ if (toolchain_environment == "kernel") {
       "pm_zone.cpp",
       "pmm.cpp",
       "protection_ranges.cpp",
-      "slab.hpp",
       "stack.cpp",
       "vm_area.cpp",
       "vm_area_or_mapping.cpp",

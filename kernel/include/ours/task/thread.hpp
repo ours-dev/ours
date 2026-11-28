@@ -542,10 +542,9 @@ namespace task {
             m_flags |= Flags::NoFree;
         }
 
-        // ObjectCache::Instance placement-news and destroys T; Thread's
+        // ObjectCache<Thread> placement-news and destroys T; Thread's
         // constructor and destructor stay private otherwise.
-        template <typename, typename...>
-        friend class mm::ObjectCache::Instance;
+        friend class mm::ObjectCache<Thread>;
 
         friend ArchThread;
         friend IdleThread;

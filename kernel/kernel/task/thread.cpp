@@ -36,17 +36,11 @@ using sync::SpinLock;
 
 using mm::ObjectCache;
 
-using ThreadCache =
-    ObjectCache::Instance<Thread,
-                          ObjectCache::Option::AddInitHook<"ThreadCache", ObjectCache::Flags::Folio,
-                                                           gktl::InitLevel::Heap>>;
+static ObjectCache<Thread> THREAD_CACHE;
 
-/// See the note beside VmaCache in kernel/mm/vm_area.cpp: the option records
-/// the level, the namespace-scope hook is the caller's to write, and this one
-/// was missing too.
 INIT_CODE
 static auto init_thread_cache() -> void {
-    if (Status::Ok != ThreadCache::init_from_option()) {
+    if (Status::Ok != THREAD_CACHE.init("ThreadCache", mm::MemCache::Options::Folio)) {
         panic("Failed to create the object cache for Thread");
     }
     log::trace("ThreadCache has been created");
@@ -185,14 +179,14 @@ auto Thread::spawn(char const *name, StartRoutine entry, void *arg, BaseProfile 
     }
 
     // spawn_etc placement-news into this, so take raw storage.
-    auto self = ThreadCache::allocate(mm::ALLOC_KERNEL);
+    auto self = THREAD_CACHE.allocate(mm::ALLOC_KERNEL);
     if (!self) {
         return 0;
     }
 
     auto const status = Self::spawn_etc(tid, name, entry, arg, profile, 0, self);
     if (Status::Ok != status) {
-        ThreadCache::deallocate(self);
+        THREAD_CACHE.deallocate(self);
         return 0;
     }
 
@@ -509,7 +503,7 @@ auto Thread::destroy() -> void {
 
     this->~Self();
     if (!nofree) {
-        ThreadCache::put(this);
+        THREAD_CACHE.put(this);
     }
 
     THREAD_DESTROY_COUNT.add(1);

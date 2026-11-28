@@ -6,17 +6,13 @@
 #include <ours/sync/local_lock.hpp>
 #include <ours/task/auto_preempt_disabler.hpp>
 
-#include "slab.hpp"
+#include <cstring>
+
 #include <gktl/counter.hpp>
 #include <gktl/defer.hpp>
 #include <heap/new.hpp>
 #include <logz4/log.hpp>
 #include <ustl/lazy_init.hpp>
-
-// Currently inert: the per-cpu partial list was removed because it cannot be
-// made race-free against the node list without a per-slab lock. See the note
-// in MemCache::CpuCache for what bringing it back would take.
-#define CONFIG_MEM_CACHE_CPU_PARTIAL 1
 
 namespace ours::mm {
 namespace {
@@ -37,6 +33,8 @@ namespace {
     ustl::LazyInit<MemCache> BOOTSTRAP_SELF_CACHE;
 
     ustl::LazyInit<MemCache> BOOTSTRAP_NODE_CACHE;
+
+    constexpr usize CACHE_LINE_SIZE = 64;
 
     u32 SLAB_MIN_ORDER;
     u32 SLAB_MAX_ORDER;
@@ -85,44 +83,89 @@ namespace {
         // (PmFrame::make_block()), which kfree's walk back to the head needs.
         return std::max<u32>(SLAB_MIN_ORDER, order_for_bytes(min_objects * size));
     }
+
+    /// Alignment implied by Options::CacheAlign for an object of |size| bytes:
+    /// full cache-line alignment for objects above half a line, and a power-of-
+    /// two divisor for smaller objects so they pack without straddling a line.
+    auto cache_line_align_for(usize const size) -> usize {
+        usize align = CACHE_LINE_SIZE;
+        while (size <= align / 2 && align > alignof(usize)) {
+            align /= 2;
+        }
+        return align;
+    }
+
+    auto resolve_align(usize const align) -> u32 {
+        if (align != 0) {
+            return static_cast<u32>(align);
+        }
+        return static_cast<u32>(alignof(usize));
+    }
+
+    /// Reads the next-object link stored at |next_offset| inside a free object
+    /// without violating strict aliasing on arbitrary reclaimed object storage.
+    FORCE_INLINE
+    auto read_free_link(void const *object, usize next_offset) -> void * {
+        void *next = nullptr;
+        std::memcpy(&next, static_cast<u8 const *>(object) + next_offset, sizeof(next));
+        return next;
+    }
+
+    /// Writes |next| into the free-list link slot at |next_offset| inside a
+    /// free object without violating strict aliasing.
+    FORCE_INLINE
+    auto write_free_link(void *object, usize next_offset, void *next) -> void {
+        std::memcpy(static_cast<u8 *>(object) + next_offset, &next, sizeof(next));
+    }
 } // namespace
 
-namespace slab {
+/// Private operations on a frame currently backing a slab.
+///
+/// Kept inside MemCache so NodeCache and MemCache pointers stay strongly typed
+/// rather than leaking as void * across a separate header.
+class MemCache::SlabHandle final {
+  public:
+    using Body = page::SlabBody;
 
-    auto destroy(Slab *slab) -> void {
+    SlabHandle() = delete;
+
+    [[nodiscard]]
+    static auto create(MemCache &owner, NodeCache &node_cache, Gaf alloc_flags, usize order,
+                       usize size, usize next_offset, NodeId nid) -> Slab * {
+        auto const allocated = mm::alloc_frames(alloc_flags, order, nid);
+        if (!allocated) {
+            return nullptr;
+        }
+        auto *const frame = *allocated;
+
+        // Claim the fresh frame for the slab role: clears the payload and stamps
+        // the tag in one step.
+        frame->become<Body>();
+        if (auto const status = init(frame, owner, node_cache, size, next_offset);
+            Status::Ok != status) {
+            // Handed back still tagged Slab; only buddy's insert_frame() marks
+            // Role::Pmm under the zone lock.
+            mm::free_frames(frame);
+            return nullptr;
+        }
+
+        frame->get();
+        return frame;
+    }
+
+    static auto destroy(Slab *slab) -> void {
         DEBUG_ASSERT(slab->as<Body>().num_inuse == 0);
+        DEBUG_ASSERT(!slab->is_linked());
 
         slab->put();
-        slab->unlink();
-        // The tails of a multi-frame slab need no clearing here: the allocator
-        // stamped them when it handed the block out and clears them as it
-        // takes it back (PmFrame::make_block(), clear_block()).
-        //
-        // Handed back still tagged Slab. The buddy allocator reads Role::Pmm as
-        // "this frame is on my free list" (FrameBuddy::is_mergeable()), and only
-        // its own insert_frame(), under the zone lock, may say so. This used to
-        // stamp Role::Pmm here, through a PmmBody type since deleted, before
-        // free_frames() had even reached the lock:
-        // for that window the frame claimed to be free while on no list, and a
-        // CPU releasing its buddy meanwhile coalesced it -- erasing a node that
-        // was never linked, which the intrusive list traps on. Seen as a #UD in
-        // the buddy's merge walk, FrameBuddy::release(), under dbg_1. Every
-        // other caller of free_frames() hands frames back in the role they were
-        // used in.
+        // Handed back still tagged Slab: FrameBuddy::is_mergeable() reads
+        // Role::Pmm as "on my free list", so only insert_frame() under the zone
+        // lock may stamp Role::Pmm.
         mm::free_frames(slab);
     }
 
-    /// Where a free object stores the pointer to the next one.
-    ///
-    /// Not necessarily offset zero: compute_layout() places it around the middle
-    /// of the object, which is what catches an overflow of the preceding object
-    /// rather than letting it quietly rewrite a list pointer.
-    FORCE_INLINE
-    auto free_slot(void *object, usize next_offset) -> void ** {
-        return reinterpret_cast<void **>(static_cast<u8 *>(object) + next_offset);
-    }
-
-    auto get_object(Slab *slab) -> void * {
+    [[nodiscard]]
+    static auto pop_object(Slab *slab) -> void * {
         auto &body = slab->as<Body>();
         auto *const object = body.free_head;
         if (!object) {
@@ -130,30 +173,59 @@ namespace slab {
         }
 
         // The free list threads through the objects themselves, null at the end.
-        body.free_head = *free_slot(object, body.next_offset);
+        body.free_head = read_free_link(object, body.next_offset);
         body.num_inuse += 1;
         return object;
     }
 
-    auto put_object(Slab *slab, void *object) -> void {
+    static auto push_object(Slab *slab, void *object) -> void {
         auto &body = slab->as<Body>();
-        *free_slot(object, body.next_offset) = body.free_head;
+        write_free_link(object, body.next_offset, body.free_head);
         body.free_head = object;
         body.num_inuse -= 1;
     }
 
-    auto init(Slab *slab, MemCache *owner, void *node_cache, usize size, usize next_offset)
-        -> Status {
-        // Free objects carry the list pointer inside themselves, so the slot has
-        // to fit within the stride. compute_layout() keeps next_offset near the
-        // middle of the user size, and rounds the stride up to a word.
+    [[nodiscard]] FORCE_INLINE
+    static auto has_object(Slab const *slab) -> bool {
+        return slab->as<Body>().free_head != nullptr;
+    }
+
+    [[nodiscard]] FORCE_INLINE
+    static auto is_empty(Slab const *slab) -> bool {
+        return slab->as<Body>().num_inuse == 0;
+    }
+
+    [[nodiscard]] FORCE_INLINE
+    static auto state(Slab const *slab) -> page::SlabState {
+        return slab->as<Body>().state;
+    }
+
+    FORCE_INLINE
+    static auto set_state(Slab *slab, page::SlabState const state) -> void {
+        slab->as<Body>().state = state;
+    }
+
+    [[nodiscard]] FORCE_INLINE
+    static auto owner(Slab const *slab) -> MemCache * {
+        return static_cast<MemCache *>(slab->as<Body>().owner);
+    }
+
+    [[nodiscard]] FORCE_INLINE
+    static auto node_cache(Slab const *slab) -> NodeCache * {
+        return static_cast<NodeCache *>(slab->as<Body>().node_cache);
+    }
+
+  private:
+    static auto init(Slab *slab, MemCache &owner, NodeCache &node_cache, usize size,
+                     usize next_offset) -> Status {
         DEBUG_ASSERT(next_offset + sizeof(void *) <= size,
                      "the free-list pointer does not fit inside an object");
 
         auto &body = slab->as<Body>();
-        body.owner = owner;
-        body.node_cache = node_cache;
+        body.owner = &owner;
+        body.node_cache = &node_cache;
         body.next_offset = static_cast<u16>(next_offset);
+        body.state = page::SlabState::Active;
 
         auto const capacity = slab->phys_size() / size;
         if (!capacity) {
@@ -166,7 +238,7 @@ namespace slab {
         void *head = nullptr;
         for (auto i = capacity; i-- > 0;) {
             auto *const object = base + (i * size);
-            *free_slot(object, next_offset) = head;
+            write_free_link(object, next_offset, head);
             head = object;
         }
 
@@ -175,164 +247,69 @@ namespace slab {
         body.num_inuse = 0;
         return Status::Ok;
     }
-
-    auto allocate(Slab *slab, Gaf alloc_flags) -> void * {
-        return get_object(slab);
-    }
-
-    auto create(MemCache *owner, void *node_cache, Gaf alloc_flags, usize order, usize size,
-                usize next_offset, NodeId nid) -> Slab * {
-        auto const allocated = mm::alloc_frames(alloc_flags, order, nid);
-        if (!allocated) {
-            return nullptr;
-        }
-        auto *const frame = *allocated;
-
-        // Claim the fresh frame for the slab role: clears the payload and stamps
-        // the tag in one step.
-        frame->become<Body>();
-        if (auto status = init(frame, owner, node_cache, size, next_offset); Status::Ok != status) {
-            // Not stamped Pmm here either; see destroy().
-            mm::free_frames(frame);
-            return nullptr;
-        }
-
-        frame->get();
-        return frame;
-    }
-
-} // namespace slab
-
-struct MemCache::CpuCache {
-    static auto on_mem_cache_init(MemCache &cache) -> Status;
-    static auto on_mem_cache_free(MemCache &cache) -> void;
-
-    /// The slab this cpu is currently allocating from, or null.
-    auto active_slab() -> Slab *;
-
-    /// Stops allocating from |slab|. Deliberately does *not* touch its list
-    /// membership: that belongs to the node lock alone (see NodeCache).
-    auto clear_active(Slab *slab) -> void;
-
-    /// Takes |slab| as the active one and returns whichever slab it displaced,
-    /// for the caller to park. Returning it instead of parking it here keeps
-    /// the cpu lock from ever nesting inside the node lock.
-    [[nodiscard]]
-    auto install_active(Slab *slab) -> Slab *;
-
-    /// Cursor into the active slab's null-terminated free list.
-    void *m_objects;
-    usize transaction_id;
-
-    Slab *active;
-
-    // There is no per-cpu partial list, and that is a deliberate retreat.
-    // Two partial lists under two different locks make "which list is this
-    // slab on" a single bit of state guarded by neither: a cpu unlinking a
-    // full slab from its own list races with another cpu's free() deciding,
-    // under the node lock, that the slab is already linked and needs no
-    // parking. The slab then ends up on no list at all with free objects in
-    // it -- leaked. Bringing the per-cpu list back needs a per-slab lock, or a
-    // double-word compare-and-swap over the slab's free_head and a word that
-    // packs num_inuse with the list bit, so that the list bit and the free
-    // count change together.
-
-    [[no_unique_address]]
-    sync::LocalLock lock;
 };
 
-auto MemCache::CpuCache::on_mem_cache_init(MemCache &cache) -> Status {
-    auto cpu_cache = CpuLocal::allocate<CpuCache>(1, alignof(CpuCache));
-    if (!cpu_cache) {
-        return Status::NoMemory;
-    }
-
-    cpu_cache.for_each([](CpuNum cpu, CpuCache &self) { self.transaction_id = cpu; });
-
-    cache.m_cpu_caches = ustl::move(cpu_cache);
-    return Status::Ok;
-}
-
-auto MemCache::CpuCache::on_mem_cache_free(MemCache &cache) -> void {
-    if (!cache.m_cpu_caches) {
-        return;
-    }
-
-    // A cpu's active slab is on no list, so once the per-cpu areas are gone
-    // nothing refers to it any more. Hand the frames back before that happens.
-    cache.m_cpu_caches.for_each([](CpuNum, CpuCache &self) {
-        if (self.active) {
-            slab::destroy(self.active);
-            self.active = nullptr;
-            self.m_objects = nullptr;
-        }
-    });
-
-    CpuLocal::free(ustl::move(cache.m_cpu_caches));
-}
-
-auto MemCache::CpuCache::active_slab() -> Slab * {
-    Guard<sync::LocalLock, IrqSave> guard{lock};
-    return active;
-}
-
-auto MemCache::CpuCache::clear_active(Slab *slab) -> void {
-    Guard<sync::LocalLock, IrqSave> guard{lock};
-    if (active == slab) {
-        active = nullptr;
-        m_objects = nullptr;
-    }
-}
-
-auto MemCache::CpuCache::install_active(Slab *slab) -> Slab * {
-    Guard<sync::LocalLock, IrqSave> guard{lock};
-    auto *const displaced = active == slab ? nullptr : active;
-
-    active = slab;
-    m_objects = nullptr;
-    return displaced;
-}
-
-/// The shared pool of partially used slabs for one node, and the lock that
-/// makes the whole slab layer safe.
+/// The shared pool of partially used slabs for one NUMA node, and the lock that
+/// governs every slab belonging to that node.
 ///
-/// Every mutation of a slab -- its free list and whether it is on a list at
-/// all -- happens under the lock of the node cache recorded in the slab
-/// itself. That is the point: two cpus freeing into the same slab read the
-/// same pointer out of it and therefore contend on the same lock, which is
-/// what a per-cpu lock could never give.
-struct MemCache::NodeCache {
+/// Every mutation of a slab -- its free list, its lifecycle state, and its
+/// partial-list membership -- happens under the lock of the NodeCache recorded
+/// in the slab itself. Lock ordering is always CpuCache::m_lock (LocalLock,
+/// IrqSave) -> NodeCache::m_lock (SpinLock, IrqSave), never the reverse.
+class MemCache::NodeCache final {
+  public:
     static auto on_mem_cache_init(MemCache &cache) -> Status;
     static auto on_mem_cache_free(MemCache &cache) -> void;
 
-    /// Takes one object out of |slab|, or null if it has none left.
-    ///
-    /// |exhausted| reports, under the same lock, whether the slab has just run
-    /// out. The caller must not ask separately: between the two a free() could
-    /// park the slab, and installing a listed slab as a cpu's active one hands
-    /// the same slab to two cpus at once.
-    auto take_object(Slab *slab, bool *exhausted) -> void *;
+    /// Pops one object from an Active slab owned by this NodeCache. Called
+    /// while the caller holds CpuCache::m_lock (IrqSave) so no IRQ on that CPU
+    /// can touch |slab| concurrently. When the slab runs out of objects, it
+    /// transitions Active -> Full under m_lock and sets |*exhausted| so the
+    /// caller clears CpuCache::m_active before releasing LocalLock.
+    [[nodiscard]]
+    auto take_from_active(Slab *slab, bool *exhausted) -> void *;
 
-    /// Detaches one slab from the partial list, or null if it is empty.
-    auto take_partial() -> Slab *;
+    /// Detaches one partial slab from this node and pops its first object in
+    /// one lock hold. If objects remain, the slab transitions Partial -> Active
+    /// and is returned in |*out_slab| for installation into CpuCache::m_active;
+    /// if exhausted, it transitions Partial -> Full and |*out_slab| stays null.
+    [[nodiscard]]
+    auto take_partial_object(Slab **out_slab) -> void *;
 
-    /// Puts |slab| on the partial list unless it is already on it.
-    auto park(Slab *slab) -> void;
+    /// Pops one object directly from the head partial slab without installing
+    /// it into any CpuCache (used for remote-node allocations).
+    [[nodiscard]]
+    auto take_object_direct() -> void *;
 
-    /// Held with interrupts off, on the refill and the free path alike: the
-    /// per-CPU caches above it are already IrqSave, and a free reaching this
-    /// list from an interrupt must not meet it held underneath.
-    sync::SpinLock lock;
-    Slab::List partials;
-    usize num_partials;
+    /// Transitions an unlinked Active slab (displaced from CpuCache or freshly
+    /// created for a remote node) into Partial, or returns it for lock-free
+    /// destruction if it became empty while we already hold enough partials.
+    [[nodiscard]]
+    auto park_active(Slab *slab, u32 min_partial) -> Slab *;
 
-    /// NodeCaches for the node cache itself, which cannot allocate its own:
-    /// allocating a NodeCache goes through NODE_CACHE, and during its
-    /// bootstrap that *is* the cache being built. Static for the same reason
-    /// CpuLocal keeps its bootstrap areas static -- the slab cannot be used to
-    /// build what the slab depends on.
+    /// Returns |object| to |host| under this NodeCache's lock and applies the
+    /// SlabState transition. Returns |host| when it should be destroyed outside
+    /// the lock, or null otherwise.
+    [[nodiscard]]
+    auto return_object(Slab *host, void *object, u32 min_partial) -> Slab *;
+
+    /// Detaches one partial slab for teardown without allocating an object.
+    [[nodiscard]]
+    auto drain_one_partial() -> Slab *;
+
+  private:
+    /// Held with interrupts off on refill and free alike: CpuCache above it is
+    /// already IrqSave, and an interrupt freeing into this pool must not meet
+    /// m_lock held on the same CPU.
+    sync::SpinLock m_lock;
+    Slab::List m_partials TA_GUARDED(m_lock);
+    usize m_num_partials TA_GUARDED(m_lock) = 0;
+
+    /// NodeCaches for NODE_CACHE itself, which cannot allocate its own during
+    /// bootstrap.
     static NodeCache BOOTSTRAP[MAX_NODES];
 
+    [[nodiscard]]
     static auto is_bootstrap(NodeCache const *cache) -> bool {
         return cache >= &BOOTSTRAP[0] && cache < &BOOTSTRAP[MAX_NODES];
     }
@@ -340,36 +317,149 @@ struct MemCache::NodeCache {
 
 MemCache::NodeCache MemCache::NodeCache::BOOTSTRAP[MAX_NODES];
 
-auto MemCache::NodeCache::take_object(Slab *slab, bool *exhausted) -> void * {
-    Guard<sync::SpinLock, IrqSave> guard{lock};
+auto MemCache::NodeCache::take_from_active(Slab *slab, bool *exhausted) -> void * {
+    Guard<sync::SpinLock, IrqSave> guard{m_lock};
 
-    auto *const object = slab::get_object(slab);
-    *exhausted = !slab::has_object(slab);
+    DEBUG_ASSERT(SlabHandle::node_cache(slab) == this, "slab locked under wrong NodeCache");
+    DEBUG_ASSERT(SlabHandle::state(slab) == page::SlabState::Active,
+                 "active slot holds a non-active slab");
+    DEBUG_ASSERT(!slab->is_linked(), "active slab must not be on a partial list");
+
+    auto *const object = SlabHandle::pop_object(slab);
+    DEBUG_ASSERT(object, "active slab had no free objects");
+    if (!SlabHandle::has_object(slab)) {
+        SlabHandle::set_state(slab, page::SlabState::Full);
+        *exhausted = true;
+    } else {
+        *exhausted = false;
+    }
     return object;
 }
 
-auto MemCache::NodeCache::take_partial() -> Slab * {
-    Guard<sync::SpinLock, IrqSave> guard{lock};
+auto MemCache::NodeCache::take_partial_object(Slab **out_slab) -> void * {
+    Guard<sync::SpinLock, IrqSave> guard{m_lock};
 
-    auto front = partials.front();
+    auto front = m_partials.front();
+    if (!front) {
+        *out_slab = nullptr;
+        return nullptr;
+    }
+
+    auto *const slab = &*front;
+    m_partials.pop_front();
+    m_num_partials -= 1;
+
+    DEBUG_ASSERT(SlabHandle::node_cache(slab) == this, "partial slab belongs to another NodeCache");
+    DEBUG_ASSERT(SlabHandle::state(slab) == page::SlabState::Partial,
+                 "partial list contains a non-partial slab");
+
+    auto *const object = SlabHandle::pop_object(slab);
+    DEBUG_ASSERT(object, "a slab off the partial list had nothing to give");
+
+    if (!SlabHandle::has_object(slab)) {
+        SlabHandle::set_state(slab, page::SlabState::Full);
+        *out_slab = nullptr;
+    } else {
+        SlabHandle::set_state(slab, page::SlabState::Active);
+        *out_slab = slab;
+    }
+    return object;
+}
+
+auto MemCache::NodeCache::take_object_direct() -> void * {
+    Guard<sync::SpinLock, IrqSave> guard{m_lock};
+
+    auto front = m_partials.front();
     if (!front) {
         return nullptr;
     }
 
     auto *const slab = &*front;
-    partials.pop_front();
-    num_partials -= 1;
-    return slab;
+    DEBUG_ASSERT(SlabHandle::node_cache(slab) == this, "partial slab belongs to another NodeCache");
+    DEBUG_ASSERT(SlabHandle::state(slab) == page::SlabState::Partial,
+                 "partial list contains a non-partial slab");
+
+    auto *const object = SlabHandle::pop_object(slab);
+    DEBUG_ASSERT(object, "a slab on the partial list had nothing to give");
+
+    if (!SlabHandle::has_object(slab)) {
+        m_partials.pop_front();
+        m_num_partials -= 1;
+        SlabHandle::set_state(slab, page::SlabState::Full);
+    }
+    return object;
 }
 
-auto MemCache::NodeCache::park(Slab *slab) -> void {
-    Guard<sync::SpinLock, IrqSave> guard{lock};
-    if (slab->is_linked()) {
-        return;
+auto MemCache::NodeCache::park_active(Slab *slab, u32 const min_partial) -> Slab * {
+    Guard<sync::SpinLock, IrqSave> guard{m_lock};
+
+    DEBUG_ASSERT(SlabHandle::node_cache(slab) == this, "parking slab onto wrong NodeCache");
+    DEBUG_ASSERT(SlabHandle::state(slab) == page::SlabState::Active,
+                 "only an active slab can be parked");
+    DEBUG_ASSERT(!slab->is_linked(), "active slab must not already be linked");
+
+    if (SlabHandle::is_empty(slab) && m_num_partials >= min_partial) {
+        return slab;
     }
 
-    partials.push_back(*slab);
-    num_partials += 1;
+    SlabHandle::set_state(slab, page::SlabState::Partial);
+    m_partials.push_back(*slab);
+    m_num_partials += 1;
+    return nullptr;
+}
+
+auto MemCache::NodeCache::return_object(Slab *host, void *object, u32 const min_partial) -> Slab * {
+    Guard<sync::SpinLock, IrqSave> guard{m_lock};
+
+    DEBUG_ASSERT(SlabHandle::node_cache(host) == this, "freeing slab under wrong NodeCache");
+
+    SlabHandle::push_object(host, object);
+
+    switch (SlabHandle::state(host)) {
+        case page::SlabState::Active:
+            // Still owned by a CPU's active slot: keep it alive even if empty
+            // so the next local allocation reuses it hot.
+            DEBUG_ASSERT(!host->is_linked(), "active slab must not be linked");
+            return nullptr;
+
+        case page::SlabState::Full:
+            DEBUG_ASSERT(!host->is_linked(), "full slab must not be linked");
+            if (SlabHandle::is_empty(host) && m_num_partials >= min_partial) {
+                // Single-object slab (e.g., 4 KiB class) transitions directly
+                // from Full to empty; release it rather than accumulating it on
+                // the partial list indefinitely.
+                return host;
+            }
+            SlabHandle::set_state(host, page::SlabState::Partial);
+            m_partials.push_back(*host);
+            m_num_partials += 1;
+            return nullptr;
+
+        case page::SlabState::Partial:
+            DEBUG_ASSERT(host->is_linked(), "partial slab must be linked");
+            if (SlabHandle::is_empty(host) && m_num_partials > min_partial) {
+                host->unlink();
+                m_num_partials -= 1;
+                return host;
+            }
+            return nullptr;
+    }
+    DEBUG_ASSERT(false, "invalid slab state");
+    return nullptr;
+}
+
+auto MemCache::NodeCache::drain_one_partial() -> Slab * {
+    Guard<sync::SpinLock, IrqSave> guard{m_lock};
+
+    auto front = m_partials.front();
+    if (!front) {
+        return nullptr;
+    }
+
+    auto *const slab = &*front;
+    m_partials.pop_front();
+    m_num_partials -= 1;
+    return slab;
 }
 
 auto MemCache::NodeCache::on_mem_cache_init(MemCache &cache) -> Status {
@@ -390,7 +480,6 @@ auto MemCache::NodeCache::on_mem_cache_init(MemCache &cache) -> Status {
 
         auto *const storage = NODE_CACHE->allocate(cache.m_alloc_flags, static_cast<NodeId>(nid));
         if (!storage) {
-            // Release all holding and report error.
             on_mem_cache_free(cache);
             return Status::NoMemory;
         }
@@ -412,8 +501,8 @@ auto MemCache::NodeCache::on_mem_cache_free(MemCache &cache) -> void {
 
         // Drain the pool first: those slabs are reachable from nowhere else,
         // so letting the NodeCache go without them leaks the frames.
-        while (auto *const slab = node_cache->take_partial()) {
-            slab::destroy(slab);
+        while (auto *const slab = node_cache->drain_one_partial()) {
+            SlabHandle::destroy(slab);
         }
 
         // The bootstrap NodeCaches are static storage; they were never
@@ -426,14 +515,92 @@ auto MemCache::NodeCache::on_mem_cache_free(MemCache &cache) -> void {
     }
 }
 
+/// Per-CPU active slab slot.
+///
+/// Only holds one local-node slab at a time. There is no per-CPU partial list:
+/// keeping list membership under NodeCache::m_lock alone avoids cross-lock
+/// races between a CPU unlinking a full slab and another CPU parking it on
+/// free.
+class MemCache::CpuCache final {
+  public:
+    static auto on_mem_cache_init(MemCache &cache) -> Status;
+    static auto on_mem_cache_free(MemCache &cache) -> void;
+
+    /// Fast path: allocates one object from the active slab while holding
+    /// m_lock (IrqSave) across the check, NodeCache::take_from_active(), and
+    /// clearing m_active on exhaustion. Returns null if no active slab is
+    /// installed.
+    [[nodiscard]]
+    auto allocate_from_active() -> void *;
+
+    /// Takes |slab| as the active one and returns whichever slab it displaced,
+    /// for the caller to park onto its own NodeCache outside m_lock.
+    [[nodiscard]]
+    auto install_active(Slab *slab) -> Slab *;
+
+  private:
+    [[no_unique_address]]
+    sync::LocalLock m_lock;
+    Slab *m_active TA_GUARDED(m_lock) = nullptr;
+};
+
+auto MemCache::CpuCache::on_mem_cache_init(MemCache &cache) -> Status {
+    auto cpu_cache = CpuLocal::allocate<CpuCache>(1, alignof(CpuCache));
+    if (!cpu_cache) {
+        return Status::NoMemory;
+    }
+
+    cache.m_cpu_caches = ustl::move(cpu_cache);
+    return Status::Ok;
+}
+
+auto MemCache::CpuCache::on_mem_cache_free(MemCache &cache) -> void {
+    if (!cache.m_cpu_caches) {
+        return;
+    }
+
+    // A cpu's active slab is on no list, so once the per-cpu areas are gone
+    // nothing refers to it any more. Hand the frames back before that happens.
+    cache.m_cpu_caches.for_each([](CpuNum, CpuCache &self) {
+        Guard<sync::LocalLock, IrqSave> guard{self.m_lock};
+        if (self.m_active) {
+            SlabHandle::destroy(self.m_active);
+            self.m_active = nullptr;
+        }
+    });
+
+    CpuLocal::free(ustl::move(cache.m_cpu_caches));
+}
+
+auto MemCache::CpuCache::allocate_from_active() -> void * {
+    Guard<sync::LocalLock, IrqSave> guard{m_lock};
+    if (!m_active) {
+        return nullptr;
+    }
+
+    auto exhausted = false;
+    auto *const node_cache = SlabHandle::node_cache(m_active);
+    auto *const object = node_cache->take_from_active(m_active, &exhausted);
+    if (exhausted) {
+        m_active = nullptr;
+    }
+    return object;
+}
+
+auto MemCache::CpuCache::install_active(Slab *slab) -> Slab * {
+    Guard<sync::LocalLock, IrqSave> guard{m_lock};
+    Slab *displaced = nullptr;
+    if (m_active != slab) {
+        displaced = m_active;
+    }
+    m_active = slab;
+    return displaced;
+}
+
 constexpr static auto MAX_PARTIAL_SLABS = 8U;
 
 constexpr static auto MIN_PARTIAL_SLABS = 4U;
 
-// Out-of-line definitions for MemCache's static data members. The header only
-// declares them, so without these every use -- and there are many, this file
-// locks CACHE_LOCK and reads SLAB_NODES throughout -- is an undefined
-// symbol that only the link would ever complain about.
 sync::Mutex MemCache::CACHE_LOCK;
 MemCache::List MemCache::GLOBAL_CACHES;
 NodeMask MemCache::SLAB_NODES;
@@ -442,16 +609,13 @@ MemCache::MemCache(char const *name, usize size, usize align, Options options)
     // Initializer order follows the member declaration order in the header.
     //
     // Everything compute_layout() derives is zeroed here rather than left
-    // indeterminate. m_user_align in particular used to be read by
-    // compute_layout without ever having been written by anyone -- and it is
-    // read as an alignment, so a garbage value either skewed the object stride
-    // or, at zero, collapsed it to nothing and divided by it.
+    // indeterminate.
     : m_name(name)
     , m_options(options)
     , m_phys_size(0)
     , m_user_size(static_cast<u32>(size))
     , m_next_offset(0)
-    , m_user_align(static_cast<u32>(align ? align : alignof(usize)))
+    , m_user_align(resolve_align(align))
     , m_min_partial(MIN_PARTIAL_SLABS)
     , m_num_objects(0)
     , m_order(0)
@@ -471,6 +635,12 @@ auto MemCache::reclaim_storage(void *pointer) noexcept -> void {
 }
 
 MemCache::~MemCache() noexcept {
+    {
+        Guard guard{CACHE_LOCK};
+        if (m_managed_hook.is_linked()) {
+            GLOBAL_CACHES.erase(*this);
+        }
+    }
     CpuCache::on_mem_cache_free(*this);
     NodeCache::on_mem_cache_free(*this);
 }
@@ -479,7 +649,7 @@ auto MemCache::init() -> Status {
     SELF_CACHE = BOOTSTRAP_SELF_CACHE.data();
     NODE_CACHE = BOOTSTRAP_NODE_CACHE.data();
 
-    // Initialize the nodemask to nodes which has normal memories.
+    // Initialize the nodemask to nodes which have normal memory.
     for_each_nid(NodeState::Memory, [](NodeId nid) { SLAB_NODES.set(nid); });
 
     if (auto const status =
@@ -490,20 +660,25 @@ auto MemCache::init() -> Status {
     return Self::create_boot(*SELF_CACHE, "cache:self", sizeof(MemCache), 0, Options::CacheAlign);
 }
 
-auto MemCache::compute_layout(usize size) -> Status {
+auto MemCache::compute_layout() -> Status {
     constexpr auto WORD_SIZE = sizeof(void *);
 
-    // At least keep a size of FP.
-    usize phys_size = ustl::round_up(size, WORD_SIZE);
+    usize align = m_user_align;
+    if (!!(m_options & Options::CacheAlign)) {
+        align = std::max(align, cache_line_align_for(m_user_size));
+    }
+    m_user_align = static_cast<u32>(align);
+
+    // At least keep a size of one pointer for the intrusive free link.
+    usize phys_size = ustl::round_up(usize{m_user_size}, WORD_SIZE);
 
     // A free object holds the free-list pointer near its middle, inside the
-    // object itself: no debugging layout moves it out. The middle rather than
-    // offset 0, so that a stray write to the first word of a freed object, or
-    // a short overrun off the end of the object before it, misses the
-    // pointer the next allocation follows.
+    // object itself. The middle rather than offset 0 so a stray write to the
+    // first word of a freed object, or a short overrun off the object before
+    // it, misses the pointer the next allocation follows.
     m_next_offset = ustl::round_down(m_user_size / 2, WORD_SIZE);
 
-    phys_size = ustl::round_up(phys_size, m_user_align);
+    phys_size = ustl::round_up(phys_size, align);
 
     auto const order = calculate_order(static_cast<u32>(phys_size));
     if (static_cast<i32>(order) < 0) {
@@ -512,15 +687,14 @@ auto MemCache::compute_layout(usize size) -> Status {
 
     m_phys_size = static_cast<u32>(phys_size);
     m_order = static_cast<u16>(order);
-    // Both counts go through the same helper so they cannot drift apart again.
     m_num_objects = static_cast<u16>(calculate_order_objects(order, m_phys_size));
     m_min_order = static_cast<u16>(order_for_bytes(m_phys_size));
     m_min_num_objects = static_cast<u16>(calculate_order_objects(m_min_order, m_phys_size));
     return Status::Ok;
 }
 
-auto MemCache::init(char const *name, usize size, usize align, Options options) -> Status {
-    if (auto const status = compute_layout(size); Status::Ok != status) {
+auto MemCache::init_cache() -> Status {
+    if (auto const status = compute_layout(); Status::Ok != status) {
         return status;
     }
 
@@ -551,31 +725,26 @@ auto MemCache::init(char const *name, usize size, usize align, Options options) 
     return Status::Ok;
 }
 
-auto MemCache::alias(const char *name, usize size, usize align, Options, ustl::Arc<Self> *)
+auto MemCache::alias(char const *name, usize size, usize align, Options, ustl::Arc<Self> *)
     -> Status {
-    // TODO(SmallHuaZi): unimplemented -- nothing creates an aliasing cache
-    // yet.
+    // TODO(SmallHuaZi): unimplemented -- nothing creates an aliasing cache yet.
     return Status::Unimplemented;
 }
 
 auto MemCache::create(char const *name, usize size, usize align, Options options,
                       ustl::Arc<Self> *out) -> Status {
-    // No CACHE_LOCK here. It guards GLOBAL_CACHES, which init() below
-    // appends to under that same lock -- and Mutex is a plain CAS lock that
-    // stores the owning thread, so taking it here deadlocked the moment the
-    // first cache was ever created. Allocating the storage needs no such
-    // protection: MemCache::allocate does its own locking.
-    auto raw_self = SELF_CACHE->allocate(ALLOC_KERNEL);
+    auto *const raw_self = SELF_CACHE->allocate(ALLOC_KERNEL);
     if (!raw_self) {
         return Status::NoMemory;
     }
 
-    auto cleanup = gktl::defer([raw_self]() { SELF_CACHE->free(raw_self); });
+    auto *const self = new (raw_self) Self(name, size, align, options);
+    auto cleanup = gktl::defer([self]() {
+        self->~Self();
+        SELF_CACHE->free(self);
+    });
 
-    auto self = new (raw_self) Self(name, size, align, options);
-
-    auto status = self->init(name, size, align, options);
-    if (Status::Ok != status) {
+    if (auto const status = self->init_cache(); Status::Ok != status) {
         return status;
     }
 
@@ -586,86 +755,101 @@ auto MemCache::create(char const *name, usize size, usize align, Options options
 
 auto MemCache::create_boot(Self &self, char const *name, usize size, usize align, Options options)
     -> Status {
-    // |self| is raw storage. The two bootstrap caches live in LazyInit slots
-    // that were deliberately never constructed, because constructing one the
-    // ordinary way would allocate from the very allocator this is bringing up.
-    //
-    // No CACHE_LOCK here: init() takes it for the one line that needs it,
-    // and Mutex is not recursive.
+    // |self| is raw storage. The bootstrap and kmalloc caches live in LazyInit
+    // slots that are initialized in place without calling SELF_CACHE.
     auto *const cache = new (&self) Self(name, size, align, options);
-    return cache->init(name, size, align, options);
+    return cache->init_cache();
 }
 
-auto MemCache::allocate(Gaf alloc_flags, NodeId nid, CpuCache *cache) -> void * {
-    DEBUG_ASSERT(nid < MAX_NODES, "caller must resolve 'no preference' first");
+auto MemCache::allocate_local(Gaf alloc_flags, NodeId nid, CpuCache &cc) -> void * {
+    // 1. Fast path: active slab for this CPU's local node, guarded end-to-end
+    //    by CpuCache::m_lock (IrqSave) -> NodeCache::m_lock.
+    if (auto *const object = cc.allocate_from_active()) {
+        return object;
+    }
 
     auto *const node_cache = m_node_caches[nid];
     if (!node_cache) [[unlikely]] {
-        // This cache keeps no slabs on that node.
         return nullptr;
     }
 
-    auto exhausted = false;
-
-    // 1. The slab this cpu is already working from. Nobody else can take from
-    //    it -- it is on no list -- so it cannot go full behind our back.
-    if (auto *const slab = cache->active_slab()) {
-        if (auto *const object = node_cache->take_object(slab, &exhausted)) {
-            if (exhausted) {
-                // Stop holding it, and leave it on no list. free() recognises
-                // a full slab precisely by its being unlisted, and that is how
-                // it gets back into circulation.
-                cache->clear_active(slab);
-            }
-            return object;
-        }
-
-        cache->clear_active(slab);
-    }
-
-    // 2. The node's shared pool, and failing that the buddy allocator.
-    auto *slab = node_cache->take_partial();
-    if (!slab) {
-        slab = slab::create(this, node_cache, m_alloc_flags | alloc_flags, m_order, m_phys_size,
-                            m_next_offset, nid);
+    // 2. Slow path: take a partial slab (and its first object) from this node,
+    //    or allocate a fresh slab from the buddy allocator outside LocalLock.
+    Slab *slab = nullptr;
+    auto *object = node_cache->take_partial_object(&slab);
+    if (!object) {
+        slab = SlabHandle::create(*this, *node_cache, m_alloc_flags | alloc_flags, m_order,
+                                  m_phys_size, m_next_offset, nid);
         if (!slab) {
             return nullptr;
         }
+        // Private to this thread until published below; no lock needed yet.
+        object = SlabHandle::pop_object(slab);
+        DEBUG_ASSERT(object, "a freshly created slab had no free objects");
+        if (!SlabHandle::has_object(slab)) {
+            SlabHandle::set_state(slab, page::SlabState::Full);
+            return object;
+        }
     }
 
-    auto *const object = node_cache->take_object(slab, &exhausted);
-    DEBUG_ASSERT(object, "a slab off the partial list had nothing to give");
-
-    // Only adopt it if it can serve again. A full slab must stay unlisted and
-    // unowned, which is the invariant free() reads.
-    if (!exhausted) {
-        if (auto *const displaced = cache->install_active(slab)) {
-            node_cache->park(displaced);
+    // Install into this CPU's active slot when the slab can serve more objects.
+    // If an IRQ installed another slab while we were outside LocalLock, park
+    // the displaced slab back onto its own NodeCache.
+    if (slab) {
+        if (auto *const displaced = cc.install_active(slab)) {
+            if (auto *const to_destroy =
+                    SlabHandle::node_cache(displaced)->park_active(displaced, m_min_partial)) {
+                SlabHandle::destroy(to_destroy);
+            }
         }
     }
 
     return object;
 }
 
+auto MemCache::allocate_remote(Gaf alloc_flags, NodeId nid) -> void * {
+    auto *const node_cache = m_node_caches[nid];
+    if (!node_cache) [[unlikely]] {
+        return nullptr;
+    }
+
+    if (auto *const object = node_cache->take_object_direct()) {
+        return object;
+    }
+
+    auto *const slab = SlabHandle::create(*this, *node_cache, m_alloc_flags | alloc_flags, m_order,
+                                          m_phys_size, m_next_offset, nid);
+    if (!slab) {
+        return nullptr;
+    }
+
+    auto *const object = SlabHandle::pop_object(slab);
+    DEBUG_ASSERT(object, "a freshly created slab had no free objects");
+    if (!SlabHandle::has_object(slab)) {
+        SlabHandle::set_state(slab, page::SlabState::Full);
+        return object;
+    }
+
+    // Remote slabs are never installed into the local CPU's active slot.
+    if (auto *const to_destroy = node_cache->park_active(slab, m_min_partial)) {
+        SlabHandle::destroy(to_destroy);
+    }
+    return object;
+}
+
 auto MemCache::allocate(Gaf alloc_flags, NodeId nid) -> void * {
     task::AutoPreemptDisabler preempt_disabler{};
 
-    // MAX_NODES is how a caller spells "no preference": it is this
-    // function's default argument, and ObjectCache::get() always passes it
-    // explicitly. Resolve it to a real node here, while preemption is already
-    // disabled so current_node() cannot change under us.
-    //
-    // Passing it through was a live out-of-bounds read. The inner overload
-    // maps a node it cannot use onto INVALID_NODE_ID, which is defined as
-    // MAX_NODES + 1, and then indexes m_node_caches -- an array exactly
-    // MAX_NODES long -- with it. It also tripped that overload's own
-    // DEBUG_ASSERT(nid < MAX_NODES) on the way in.
+    auto const local_nid = current_node();
     if (nid >= MAX_NODES) {
-        nid = current_node();
+        nid = local_nid;
     }
     DEBUG_ASSERT(nid < MAX_NODES, "current_node() returned an unusable node");
 
-    return allocate(alloc_flags, nid, m_cpu_caches.ptr_mut());
+    if (nid != local_nid) {
+        return allocate_remote(alloc_flags, nid);
+    }
+    return allocate_local(alloc_flags, nid, *m_cpu_caches.ptr_mut());
 }
 
 auto MemCache::free(void *object) -> void {
@@ -677,44 +861,17 @@ auto MemCache::free(void *object) -> void {
     // head descriptor, which is where the metadata lives.
     auto *const host = virt_to_folio(object);
     DEBUG_ASSERT(host, "freeing an address that is outside the physmap");
-    DEBUG_ASSERT(host->try_as<slab::Body>(), "freeing an address that no slab backs");
-    DEBUG_ASSERT(slab::owner(host) == this, "object returned to a cache that does not own it");
+    DEBUG_ASSERT(host->try_as<page::SlabBody>(), "freeing an address that no slab backs");
+    DEBUG_ASSERT(SlabHandle::owner(host) == this,
+                 "object returned to a cache that does not own it");
 
-    auto *const node_cache = static_cast<NodeCache *>(slab::node_cache(host));
+    auto *const node_cache = SlabHandle::node_cache(host);
     DEBUG_ASSERT(node_cache, "slab without an owning node cache");
 
-    Slab *to_destroy = nullptr;
-    {
-        Guard<sync::SpinLock, IrqSave> guard{node_cache->lock};
-
-        auto const was_full = !slab::has_object(host);
-
-        slab::put_object(host, object);
-
-        if (was_full) {
-            // It was on no list and nobody's active slab. Returning an object
-            // is what makes it usable again, so this is where it rejoins the
-            // pool -- otherwise the memory would be free but unreachable.
-            if (!host->is_linked()) {
-                node_cache->partials.push_back(*host);
-                node_cache->num_partials += 1;
-            }
-        } else if (slab::is_empty(host) && host->is_linked() &&
-                   node_cache->num_partials > m_min_partial) {
-            // Wholly unused, and the node has spare partial slabs, so give the
-            // memory back instead of hoarding it. The is_linked() test is what
-            // keeps a cpu's active slab -- which is never on a list -- from
-            // being destroyed out from under it.
-            host->unlink();
-            node_cache->num_partials -= 1;
-            to_destroy = host;
-        }
-    }
-
-    if (to_destroy) {
+    if (auto *const to_destroy = node_cache->return_object(host, object, m_min_partial)) {
         // Outside the node lock on purpose: this walks into the buddy
         // allocator, which takes locks of its own.
-        slab::destroy(to_destroy);
+        SlabHandle::destroy(to_destroy);
     }
 }
 
