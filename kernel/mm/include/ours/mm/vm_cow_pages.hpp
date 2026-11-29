@@ -587,11 +587,18 @@ class VmCowPages: public ustl::RefCounted<VmCowPages, ustl::sync::ThreadSafePoli
     /// the page would take a page the other keeps seeing, and its writes would
     /// show there.
     ///
-    /// Unmapping the writer's old read-only mapping on a fork is not done here:
-    /// this does not know the mappings.
+    /// Whether cow_page() must unmap existing read-only mappings of the
+    /// inherited frame when forking a copy. Callers that already unmapped the
+    /// enclosing range under the same held lock (take_pages_locked()) pass
+    /// AlreadyUnmapped to avoid repeating per-page mapping walks.
+    enum class CowUnmap : u8 {
+        Required,
+        AlreadyUnmapped,
+    };
+
     [[nodiscard]]
-    auto cow_page(u64 offset, FoundContent const &found, AnonymousPageRequest *request)
-        -> ktl::Result<VmPage *>;
+    auto cow_page(u64 offset, FoundContent const &found, AnonymousPageRequest *request,
+                  CowUnmap unmap) -> ktl::Result<VmPage *>;
 
     /// Whether a page further up the tree shows at |offset| of this node when
     /// its own slot is empty: a page an ancestor holds, within this node's

@@ -20,6 +20,7 @@ cpp_interface("bench") {
 # //benches:benches, which builds for the host.
 group("commands") {
   deps = [
+    "mm:cow-take-pages-bench",
     "mm:large-page-bench",
     "mm:page-queues-bench",
     "mm:pmm-pcpu-bench",

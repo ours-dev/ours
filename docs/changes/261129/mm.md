@@ -624,3 +624,63 @@ None
 1. Why does `find_nth_set()` skip whole 64-bit words with `ustl::popcount(word)` before clearing individual bits?
 2. Why did `interleave-first-of-32` drop 26.37x while `interleave-cycle-32` dropped 2.79x?
 3. What prevents the compiler from constant-folding `AllocPolicy::place()` in `alloc_policy_bench.cpp`?
+
+## Skip redundant per-page `RangeOp::Unmap` in `VmCowPages::take_pages_locked()` (2026-11-29)
+
+**Files**
+- `kernel/mm/include/ours/mm/vm_cow_pages.hpp` — add `VmCowPages::CowUnmap { Required, AlreadyUnmapped }`, pass it explicitly to `cow_page()`, and update the outdated comment on `cow_page()` unmapping behavior
+- `kernel/mm/vm_cow_pages.cpp` — pass `CowUnmap::AlreadyUnmapped` from `take_pages_locked()` after its upfront `range_change_locked(offset, len, RangeOp::Unmap)` and `CowUnmap::Required` from `Cursor::require_owned_page()`, gating `cow_page()`'s per-page `RangeOp::Unmap` on `unmap == CowUnmap::Required`
+- `benches/kernel/mm/cow_take_pages_bench.cpp` — add `cowtakepages.bench` kernel microbenchmark measuring 64-page clone `take_pages()` with 1, 4, and 8 active read-only mappings
+- `benches/kernel/mm/BUILD.gn` — register `cow-take-pages-bench` kernel source_set
+- `benches/kernel/BUILD.gn` — link `mm:cow-take-pages-bench` into `//benches/kernel:commands`
+- `docs/perf/261129/cow-take-pages-unmap.md` — performance report with baseline and stage-1 CSV samples
+- `docs/perf/261129/cow-take-pages-unmap/baseline.csv` — baseline QEMU samples (25 rounds)
+- `docs/perf/261129/cow-take-pages-unmap/stage-1.csv` — stage-1 QEMU samples (25 rounds)
+- `docs/repairs/261129/mm.md` — delete resolved `take_pages_locked()` redundant unmap repair item
+
+**Symptom**
+Calling `take_pages()` on a mapped COW clone repeated `range_change_locked(at, PAGE_SIZE, RangeOp::Unmap)` inside `cow_page()` for every inherited page even though `take_pages_locked()` had already unmapped `[offset, offset + len)` up front under the same held lock, causing latency to grow linearly with the number of active mappings.
+
+**Cause**
+`cow_page()` had no parameter distinguishing write-fault forks (which must unmap stale read-only mappings of the inherited frame) from `take_pages_locked()` (which already unmapped the entire target range while holding `m_lock`, preventing any fault from re-mapping a page in the range until the lock is released).
+
+**Change**
+Added an explicit `CowUnmap` parameter to `VmCowPages::cow_page()` so `take_pages_locked()` passes `CowUnmap::AlreadyUnmapped` and `Cursor::require_owned_page()` passes `CowUnmap::Required`:
+
+```cpp
+// kernel/mm/vm_cow_pages.cpp
+if (unmap == CowUnmap::Required) {
+    // Every mapping of this offset may still point at the inherited frame.
+    range_change_locked(offset, PAGE_SIZE, RangeOp::Unmap);
+}
+```
+
+**Reference**
+Zircon `VmCowPages::TakePagesLocked()` (`zircon/kernel/vm/vm_cow_pages.cc`).
+
+**Verification**
+- `prebuilt/clang/llvm-23/bin/clang-format --dry-run -Werror` on all 3 touched C++ files, `scripts/format_gn.py` on both touched `BUILD.gn` files, `clang-tidy` on `vm_cow_pages.cpp` and `cow_take_pages_bench.cpp`, and `scripts/lint_docs.py`: 0 diagnostics.
+- `python3 scripts/kshell_run.py --out out/mm-oop-review "ktest sel=VmoSnapshot.*"`: `ok, 1 ran, 1 passed, 0 skipped`.
+- `python3 .agents/skills/verify/scripts/boot_check.py --out out/mm-oop-review`:
+  - `build ok (out/mm-oop-review, 1.7s)`
+  - `dbg PASS (5.7s, 46 passed, 5 skipped, 0 failed, 0 error lines)`
+  - `rel PASS (4.7s, 44 passed, 8 skipped, 0 failed, 7/7 required, 0 error lines)`
+  - `host-tests PASS (186 passed, 0 failed, 4.7s)`
+- `cowtakepages.bench csv samples=25` (full report in `docs/perf/261129/cow-take-pages-unmap.md`):
+  - `take-64-1map`: 1659 us -> 1593 us (1.04x, -4.0%, within noise)
+  - `take-64-4maps`: 1790 us -> 1575 us (1.14x faster, -12.0%)
+  - `take-64-8maps`: 2007 us -> 1610 us (1.25x faster, -19.8%)
+
+**Deliberately not done**
+Did not remove the upfront frame zeroing inside `cow_page()`'s `alloc_pages()` call (`docs/repairs/260930/mm.md`), keeping this change focused strictly on eliminating redundant unmap walks.
+
+**How it was found**
+Repair item 1 in `docs/repairs/261129/mm.md` from the VMO & COW review.
+
+**The user's prediction**
+None
+
+**Three questions you should be able to answer**
+1. Why is no concurrent page fault able to re-establish a mapping of `[offset, offset + len)` between `take_pages_locked()`'s upfront `RangeOp::Unmap` and `cow_page()`?
+2. Why does `take-64-8maps` show a larger relative speedup (-19.8%) than `take-64-1map` (-4.0%)?
+3. Why is passing an explicit `enum class CowUnmap` preferable to a `bool` or silently skipping unmap whenever `request == nullptr`?

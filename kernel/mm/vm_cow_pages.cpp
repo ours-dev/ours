@@ -994,7 +994,9 @@ auto VmCowPages::take_pages_locked(usize const offset, usize const len,
                 continue;
             }
             // No request: this holds the node's lock throughout and cannot wait.
-            if (auto owned = cow_page(at, found, nullptr); !owned) {
+            // The upfront range_change_locked(offset, len, RangeOp::Unmap) above
+            // already unmapped every mapping under this same held lock.
+            if (auto owned = cow_page(at, found, nullptr, CowUnmap::AlreadyUnmapped); !owned) {
                 return owned.unwrap_err();
             }
         }
@@ -1129,7 +1131,8 @@ auto VmCowPages::find_content(u64 offset) -> FoundContent {
 }
 
 auto VmCowPages::cow_page(u64 const offset, FoundContent const &found,
-                          AnonymousPageRequest *const request) -> ktl::Result<VmPage *> {
+                          AnonymousPageRequest *const request, CowUnmap const unmap)
+    -> ktl::Result<VmPage *> {
     m_lock.assert_held();
     auto *const source = found.page;
     auto *const holder = found.owner;
@@ -1166,8 +1169,10 @@ auto VmCowPages::cow_page(u64 const offset, FoundContent const &found,
         return ktl::err(status);
     }
     file_page_locked(copy, PgOff(offset >> PAGE_SHIFT), Fill::Anonymous);
-    // Every mapping of this offset may still point at the inherited frame.
-    range_change_locked(offset, PAGE_SIZE, RangeOp::Unmap);
+    if (unmap == CowUnmap::Required) {
+        // Every mapping of this offset may still point at the inherited frame.
+        range_change_locked(offset, PAGE_SIZE, RangeOp::Unmap);
+    }
 
     // Only a hidden node's page carries a count; a page a plain node holds
     // has no other viewer to lose.
@@ -1245,7 +1250,7 @@ auto VmCowPages::Cursor::require_owned_page(usize nr_pages, MultiPageRequest *re
             return ktl::ok(handed_out({.page = found.page, .writable = true}));
         }
 
-        auto owned = m_target->cow_page(m_offset, found, request->anonymous());
+        auto owned = m_target->cow_page(m_offset, found, request->anonymous(), CowUnmap::Required);
         if (!owned) {
             return ktl::err(owned.unwrap_err());
         }
