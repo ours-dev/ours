@@ -135,9 +135,6 @@ auto VmaSet::seek(VirtAddr addr) const -> Iter {
 VmaSet::Enumerator::Enumerator(VmaSet &set, VirtAddr first, VirtAddr last)
     : m_set(&set), m_iter(set.seek(first)), m_last(last) {}
 
-VmaSet::Enumerator::Enumerator(VmArea &area, VirtAddr first, VirtAddr last)
-    : Enumerator(area.m_subvmas, first, last) {}
-
 auto VmaSet::Enumerator::next() -> VmAreaOrMapping * {
     if (m_iter == m_set->end()) {
         return nullptr;

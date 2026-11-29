@@ -38,7 +38,7 @@ class VmObject: public ustl::RefCounted<VmObject, ustl::sync::ThreadSafePolicy> 
     /// outright: `VmObjectPaged` verified with `verify<Self>()`, which hashes
     /// the *type name*, against a canary holding the hash of a *string
     /// literal*. See the constructor.
-    enum class Type {
+    enum class Type : u8 {
         Paged,
         Physical,
     };
@@ -229,11 +229,25 @@ class VmObject: public ustl::RefCounted<VmObject, ustl::sync::ThreadSafePolicy> 
         return m_type;
     }
 
-    /// What the object was created with.
+    /// Object-level view flags (currently only Resizable). Storage residency
+    /// and block-granularity properties live on the backing VmCowPages and are
+    /// queried through is_pinned() and uses_large_pages().
     [[nodiscard]]
     FORCE_INLINE
     auto flags() const -> Flags {
         return m_flags;
+    }
+
+    /// Whether backing allocations attempt 2 MiB contiguous blocks.
+    [[nodiscard]]
+    virtual auto uses_large_pages() const -> bool {
+        return false;
+    }
+
+    /// Whether backing pages are permanently resident and pinned.
+    [[nodiscard]]
+    virtual auto is_pinned() const -> bool {
+        return false;
     }
 
     /// The koid of the VMO object that wraps this one for userspace, or 0
@@ -305,9 +319,6 @@ class VmObject: public ustl::RefCounted<VmObject, ustl::sync::ThreadSafePolicy> 
     // ill-formed since the destructor below is protected.
     friend class ustl::RefCounted<VmObject, ustl::sync::ThreadSafePolicy>;
 
-    template <typename Derived>
-    constexpr friend auto as(Self *self) -> Derived *;
-
     /// `magic` is the derived class's own `gktl::magic<Derived>()`, passed in
     /// because only the derived constructor knows what it is being built as,
     /// and the canary has to hold that from the start. This is the shape
@@ -337,12 +348,12 @@ class VmObject: public ustl::RefCounted<VmObject, ustl::sync::ThreadSafePolicy> 
     }
 
     gktl::Canary m_canary;
+    sync::Mutex &m_lock;
+
+  private:
     Type const m_type;
     Flags m_flags;
-
-    sync::Mutex &m_lock;
     VmMapping::List m_mappings TA_GUARDED(m_lock);
-
     ktl::Name<MAX_NAME_LEN> m_name;
     std::atomic<u64> m_user_id{0};
 };
@@ -357,7 +368,7 @@ constexpr auto as(VmObject *vmo) -> Derived * {
     if (!vmo) {
         return nullptr;
     }
-    auto const type = vmo->m_type;
+    auto const type = vmo->type();
     if constexpr (IsSameV<Derived, VmObjectPaged>) {
         if (type == VmObject::Type::Paged) {
             return static_cast<Derived *>(vmo);
@@ -369,28 +380,6 @@ constexpr auto as(VmObject *vmo) -> Derived * {
     }
     return nullptr;
 }
-
-template <typename Derived>
-FORCE_INLINE
-constexpr auto as(ustl::Arc<VmObject> vmo) -> ustl::Arc<Derived> {
-    return ustl::Arc<Derived>::adopt(as<Derived>(vmo.as_ptr_mut()));
-}
-
-class VmObject::Builder {
-    using Self = Builder;
-
-  public:
-    auto set_type(Type type) -> Self & {
-        m_type = type;
-        return *this;
-    }
-
-    auto build(ustl::Arc<VmObject> &out) -> Status;
-
-  private:
-    Type m_type;
-    usize m_offset;
-};
 
 } // namespace ours::mm
 

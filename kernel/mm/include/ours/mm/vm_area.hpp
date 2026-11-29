@@ -262,12 +262,9 @@ class VmArea final: public VmAreaOrMapping {
     // protected otherwise.
     friend class ObjectCache<VmArea>;
 
-    friend class VmObject;
     friend class VmAspace;
     friend class VmMapping;
     friend class VmAreaOrMapping;
-    // For Enumerator's VmArea overload, which reaches m_subvmas.
-    friend class VmaSet;
 
     TA_REQUIRES(get_lock())
     auto link_child_locked(VmAreaOrMapping &child) -> Status;

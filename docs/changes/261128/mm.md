@@ -835,3 +835,63 @@ User pushed back on a symptom-level patch list and asked to redesign `PageFrame`
 1. Why is `clear_role()` (which only writes `Role::None`) strictly safer than `stamp_role(Role)`?
 2. Why did the old `hole_start_pfn` cursor in `init_memmap()` misattribute cross-zone holes and trailing padding, and how does `PmZone::zone_type_for_pfn(Pfn)` eliminate that entire class of bugs?
 3. Why did removing `PageFrame::m_references` / `get()` / `put()` also eliminate two dead atomic RMWs per slab creation/destruction?
+
+## VMO, VmCowPages, and VmAspace: single-owner flags, passkey view groups, container invariants, and dead VMM cleanup (2026-11-29)
+
+**Files**
+- `kernel/mm/include/ours/mm/vm_object.hpp`, `kernel/mm/vm_object.cpp` — keep `VmObject::m_flags` to view-level flags (`Resizable`), expose `uses_large_pages()` and `is_pinned()` virtual queries, make `Type : u8`, move non-shared base fields to `private`, remove `friend auto as(Self *)`, unused `as(Arc<VmObject>)`, and empty `VmObject::Builder`
+- `kernel/mm/include/ours/mm/vm_object_paged.hpp`, `kernel/mm/vm_object_paged.cpp` — mark `VmObjectPaged final`, make constructor/destructor private (`friend class ObjectCache<VmObjectPaged>`), replace mutual `friend class VmCowPages` with `ViewGroupKey`-gated view-list verbs, delegate `uses_large_pages()`/`is_pinned()` to `m_cow_pages`, validate `size <= MAX_SIZE`, page alignment, and `Pinned | Lazy` in `create()` and `Pinned | LargePages` / `MAX_SIZE` in `with_source()`, stop copying parent flags onto clones/slices
+- `kernel/mm/include/ours/mm/vm_object_physical.hpp`, `kernel/mm/vm_object_physical.cpp` — add `base + size` overflow check in `create()`, override `is_pinned() -> true`, remove redundant `lookup_range()`
+- `kernel/mm/include/ours/mm/vm_cow_pages.hpp`, `kernel/mm/vm_cow_pages.cpp` — add `uses_large_blocks()`, `is_pinned()`, `attach_view_locked()`, and `detach_view_locked()`; drop `friend class VmObjectPaged`, dead `size_locked()`, `Cursor::is_type_reference()`, `Cursor::convert_reference_to_page()`, and `Cursor::create_dirty_request()`; fix wraparound bounds checks in `find_block_locked()`, `fill_block_locked()`, `unpin_range_locked()`, and `nr_pages_in_locked()`
+- `kernel/mm/include/ours/mm/vm_page_list.hpp` — mark `VmPageList`/`Slot` `final`, make `VmPageList` non-copyable/non-movable, assert `m_slots.empty()` in `~VmPageList()`, give `Tag` `: u8` base, remove unused `get_page()`
+- `kernel/mm/include/ours/mm/vmas_flags.hpp`, `kernel/mm/include/ours/mm/vm_aspace.hpp`, `kernel/mm/vm_aspace.cpp` — remove dead `VmasFlags` (`OomIgnored`/`AreaMergeable`/`Shared`/`Active`), make `VmasKind : u8`, mark `VmAspace final`, privatize `VmAspace` ctor/dtor (`friend class ObjectCache<VmAspace>` / `RefCounted`), drop unused `friend class VmArea`, `Usage`/`get_memory_usage()`, `accessed_fault()`, `sync_kernel_aspace()`, `KERNEL_ASPACE_LOCK`, and 3 unincremented counters
+- `kernel/mm/include/ours/mm/vm_area_or_mapping.hpp`, `kernel/mm/vm_area_or_mapping.cpp`, `kernel/mm/include/ours/mm/vm_area.hpp`, `kernel/mm/vm_area.cpp`, `kernel/mm/vm_mapping.cpp` — drop dead `VmaFlags` (`Area`/`Share`/`Pinned`/`Anonymous`/`Mergeable`), unused `VmaSet::upper_bound()` and `VmaSet::Enumerator(VmArea &)`, unused `friend` declarations (`VmObject`, `VmaSet`), route `VmArea::create_mapping()` through `vmo->uses_large_pages()` and `VmMapping::map_physical()` through `vmo->lookup_contiguous()`
+
+**Symptom**
+Storage residency (`Pinned`) and block granularity (`LargePages`/`LargeBlocks`) were stored in both `VmObject::m_flags` and `VmCowPages::m_flags` and had drifted: `create_clone()` copied parent flags verbatim onto clones whose `VmCowPages` started with `Flags::None`, `with_source()` accepted `LargePages` and oversized lengths, `create()` accepted `Pinned | Lazy` and unaligned/oversized lengths, and `VmObjectPhysical::create()` skipped `base + size` overflow checks. Meanwhile `VmObjectPaged` and `VmCowPages` were mutual friends reaching into each other's internals, `VmObjectPaged` and `VmAspace` exposed public constructors on factory-only `RefCounted` objects, `VmPageList` was implicitly copyable despite owning raw `VmPage *` pointers and lacked an empty-on-destruction assert, `VmCowPages` had `offset + size` wraparound checks, and `VmAspace`/`VmaFlags`/`VmasFlags`/`VmObject` carried dead scaffolding (`VmObject::Builder`, `Usage`, `accessed_fault`, `sync_kernel_aspace`, `KERNEL_ASPACE_LOCK`, 3 dead counters, 9 dead flag bits).
+
+**Cause**
+View objects duplicated backing-store flags instead of querying `VmCowPages`, and broad `friend` declarations stood in for narrow lifecycle verbs.
+
+**Change**
+- Made `VmCowPages` the sole runtime owner of `Pinned` and `LargeBlocks`, exposed via virtual `VmObject::is_pinned()` / `uses_large_pages()`, and restricted `VmObject::m_flags` to view-level `Resizable` (with clones and slices passing `VmoFlags{}`).
+- Replaced the mutual `friend` between `VmObjectPaged` and `VmCowPages` with `VmCowPages::{attach_view_locked, detach_view_locked}` and `VmObjectPaged::ViewGroupKey`-gated view-group verbs; privatized `VmObjectPaged` and `VmAspace` constructors/destructors and pruned unused `friend`s.
+- Hardened `VmPageList` (non-copyable + empty-on-dtor assert) and VMO/COW creation and range checks against overflow and invalid flag combinations; deleted all verified dead VMM flags, counters, methods, and `VmObject::Builder`.
+
+```cpp
+// kernel/mm/vm_cow_pages.cpp
+auto VmCowPages::attach_view_locked(VmObjectPaged &view) -> void {
+    if (m_representative == nullptr) {
+        m_representative = &view;
+        return;
+    }
+    m_representative->lock().assert_held();
+    m_representative->add_sibling_view_locked(view, VmObjectPaged::ViewGroupKey{});
+}
+```
+
+**Reference**
+Zircon `VmObjectPaged` / `VmCowPages` (`zircon/kernel/vm/vm_object_paged.cc`, `vm_cow_pages.cc`): keeping storage/residency state strictly on `VmCowPages` and keeping `VmPageList` non-copyable with an empty-on-destruction invariant.
+
+**Verification**
+- `prebuilt/clang/llvm-23/bin/clang-format --dry-run -Werror` on all 17 edited C++ files and `clang-tidy -p out/mm-oop-review --header-filter='kernel/mm/'` on all 8 edited `.cpp` files: 0 diagnostics.
+- `python3 .agents/skills/verify/scripts/boot_check.py --out out/mm-oop-review`:
+  - `build ok (out/mm-oop-review, 24.2s)`
+  - `dbg PASS (6.1s, 46 passed, 5 skipped, 0 failed, 0 error lines)`
+  - `rel PASS (5.1s, 44 passed, 8 skipped, 0 failed, 7/7 required, 0 error lines)`
+  - `host-tests PASS (185 passed, 0 failed, 4.7s)`
+- `python3 scripts/kshell_run.py --out out/mm-oop-review` on 10 suites (`VmoSnapshot.*`, `VmoPin.*`, `VmoContiguous.*`, `LargePage.*`, `VmaSeal.*`, `VmaUndo.*`, `VmaPhysical.*`, `VmAddress.*`, `PageSource.*`, `Pager.*`): 10/10 passed, 0 failed, 0 skipped.
+
+**Deliberately not done**
+Did not touch the remaining PMM/helper encapsulation items (`CpuNodeMap`, `AllocState`, `AllocRequest`, `AllocPolicy`, `ZoneCandidates`, `PageTableDeposits`, `InitStage`, `AllocationFailure`, dead headers `memory_model_defs.hpp`/`vm_page.hpp`/`mod.hpp`, `vmm.cpp` undeclared wrappers) or file the 4 observed performance items into `docs/repairs/` — reserved for the final cleanup step.
+
+**How it was found**
+`kernel/mm` OOP and first-principles review (`.agents/tasks/mm-oop-review/REVIEW.md`, M5, M7, M8, M9).
+
+**The user's prediction**
+User approved removing `VmObject::Builder` alongside the single-source-of-truth VMO/COW/VMM refactor.
+
+**Three questions you should be able to answer**
+1. Why did copying `m_flags` verbatim in `VmObjectPaged::create_clone()` cause state drift, and how does delegating `uses_large_pages()` / `is_pinned()` to `VmCowPages` eliminate it permanently?
+2. How does `VmObjectPaged::ViewGroupKey` break the mutual `friend` cycle between `VmObjectPaged` and `VmCowPages` without opening `m_views` to the rest of the kernel?
+3. Why must `VmPageList` be non-copyable and assert `m_slots.empty()` in its destructor?

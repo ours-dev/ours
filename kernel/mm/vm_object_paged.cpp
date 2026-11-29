@@ -31,14 +31,7 @@ VmObjectPaged::VmObjectPaged(VmoFlags vmof, ustl::Arc<VmCowPages> cowpages, usiz
     , m_size(size) {
     Guard guard{m_lock};
     assert_cow_pages_locked();
-    auto *const representative = m_cow_pages->m_representative;
-    if (representative == nullptr) {
-        m_cow_pages->m_representative = this;
-        return;
-    }
-
-    representative->lock().assert_held();
-    representative->m_views.push_back(*this);
+    m_cow_pages->attach_view_locked(*this);
 }
 
 VmObjectPaged::~VmObjectPaged() {
@@ -46,29 +39,23 @@ VmObjectPaged::~VmObjectPaged() {
     // reference drops after the guard, so the node can take its lock on death.
     Guard guard{m_lock};
     assert_cow_pages_locked();
+    m_cow_pages->detach_view_locked(*this);
+}
 
-    auto *const representative = m_cow_pages->m_representative;
-    DEBUG_ASSERT(representative);
-    if (representative != this) {
-        representative->lock().assert_held();
-        representative->m_views.erase(*this);
-        return;
-    }
-
+auto VmObjectPaged::promote_next_view_locked(ViewGroupKey) -> VmObjectPaged * {
     if (auto next = m_views.front()) {
         auto &successor = next.value();
         m_views.pop_front();
         successor.lock().assert_held();
         DEBUG_ASSERT(successor.m_views.empty());
         successor.m_views.swap(m_views);
-        m_cow_pages->m_representative = &successor;
-    } else {
-        m_cow_pages->m_representative = nullptr;
+        return &successor;
     }
+    return nullptr;
 }
 
-auto VmObjectPaged::operate_views_locked(usize const cow_offset, usize const len, RangeOp const op)
-    -> void {
+auto VmObjectPaged::operate_views_locked(usize const cow_offset, usize const len, RangeOp const op,
+                                         ViewGroupKey) -> void {
     auto const end = cow_offset + std::min(len, ~usize{0} - cow_offset);
     // Each view clips the original range independently, even when the
     // representative's own window does not overlap it.
@@ -88,7 +75,13 @@ auto VmObjectPaged::operate_views_locked(usize const cow_offset, usize const len
 
 auto VmObjectPaged::create(Gaf alloc_flags, usize size, VmoFlags vmof,
                            ustl::Arc<VmObjectPaged> *out) -> Status {
-    // Check vmof
+    if (size > MAX_SIZE || !ustl::is_aligned(size, PAGE_SIZE)) {
+        return Status::InvArgs;
+    }
+    if (!!(vmof & VmoFlags::Pinned) && !!(vmof & VmoFlags::Lazy)) {
+        return Status::InvArgs;
+    }
+
     auto cow_flags = VmCowPages::Flags::None;
     if (!!(vmof & VmoFlags::LargePages)) {
         cow_flags |= VmCowPages::Flags::LargeBlocks;
@@ -113,18 +106,8 @@ auto VmObjectPaged::create(Gaf alloc_flags, usize size, VmoFlags vmof,
     auto vmo_ref = ustl::Arc<Self>::adopt(vmo);
 
     // A non-lazy VMO has every page it will ever need committed here, so that
-    // no access to it can fault. That is the whole promise of the flag, and it
-    // is why the status matters: a kernel stack is Pinned, and a stack page
-    // that is missing turns the first push that reaches it into a page fault
-    // on a kernel address -- which page_fault() refuses and the kernel dies
-    // of. The status used to be thrown away, and create() answered Ok for a
-    // VMO with holes in it.
-    //
-    // An empty VMO has nothing to commit and is skipped, not handed to
-    // commit_range(): a Pinned commit of zero bytes is InvArgs there, because
-    // pinning nothing is a caller error. VmArea::reserve() makes exactly such a
-    // VMO for every reservation it records -- and while the commit status was
-    // ignored, nobody saw that its commit had always failed.
+    // no access to it can fault. An empty VMO has nothing to commit and is
+    // skipped.
     if (!(vmof & VmoFlags::Lazy) && size != 0) {
         auto const commit_status = vmo_ref->commit_range(0, size);
         if (Status::Ok != commit_status) {
@@ -141,7 +124,8 @@ auto VmObjectPaged::with_source(ustl::Arc<PageSource> source, Gaf const alloc_fl
                                 ustl::Arc<VmObjectPaged> *const out) -> Status {
     DEBUG_ASSERT(source);
 
-    if (!!(vmof & VmoFlags::Pinned) || !ustl::is_aligned(size, PAGE_SIZE)) {
+    if (!!(vmof & (VmoFlags::Pinned | VmoFlags::LargePages)) || size > MAX_SIZE ||
+        !ustl::is_aligned(size, PAGE_SIZE)) {
         source->close();
         return Status::InvArgs;
     }
@@ -310,8 +294,10 @@ auto VmObjectPaged::create_slice(usize const offset, usize const size,
         return Status::InvArgs;
     }
 
+    // Slices are fixed windows over shared pages (residency and block flags
+    // live on m_cow_pages, and a slice is not resizable).
     auto child =
-        VMO_PAGED_CACHE.get(ALLOC_KERNEL, m_flags, m_cow_pages, m_cow_offset + offset, size);
+        VMO_PAGED_CACHE.get(ALLOC_KERNEL, VmoFlags{}, m_cow_pages, m_cow_offset + offset, size);
     if (!child) {
         return Status::OutOfMem;
     }
@@ -344,10 +330,9 @@ auto VmObjectPaged::create_clone(usize const offset, usize const size,
     }
 
     // The object is made outside the lock: its constructor registers it with the
-    // pages, under that lock. If it cannot be made the clone goes with |pages|,
-    // and this object's pages stay as the clone left them, which is consistent:
-    // the hidden node is merged away when the clone that hung under it is gone.
-    auto child = VMO_PAGED_CACHE.get(ALLOC_KERNEL, m_flags, ustl::move(pages), 0, size);
+    // pages, under that lock. Clones are non-resizable and inherit no parent
+    // storage flags (their VmCowPages starts with Flags::None).
+    auto child = VMO_PAGED_CACHE.get(ALLOC_KERNEL, VmoFlags{}, ustl::move(pages), 0, size);
     if (!child) {
         return Status::OutOfMem;
     }

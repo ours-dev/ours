@@ -24,19 +24,16 @@
 #include <ustl/util/enum_bits.hpp>
 
 namespace ours::mm {
-class VmAspace: public ustl::RefCounted<VmAspace, ustl::sync::ThreadSafePolicy> {
+template <typename T>
+class ObjectCache;
+
+class VmAspace final: public ustl::RefCounted<VmAspace, ustl::sync::ThreadSafePolicy> {
     using Self = VmAspace;
     using Base = ustl::RefCounted<VmAspace, ustl::sync::ThreadSafePolicy>;
 
   public:
     using Kind = VmasKind;
     using Flags = VmasFlags;
-
-    struct Usage {
-        usize mapped_pages;
-        usize private_pages;
-        usize shared_pages;
-    };
 
     static auto clone(Flags, ustl::Arc<VmAspace> *) -> Status;
 
@@ -48,9 +45,6 @@ class VmAspace: public ustl::RefCounted<VmAspace, ustl::sync::ThreadSafePolicy> 
     /// Just once called at boot-time.
     static auto init_kernel_aspace() -> void;
 
-    /// Synchronize changes from kernel's address space into all user's.
-    static auto sync_kernel_aspace() -> void;
-
     static auto switch_aspace(Self *, Self *) -> void;
 
     /// The kernel address space, which nobody owns.
@@ -60,12 +54,6 @@ class VmAspace: public ustl::RefCounted<VmAspace, ustl::sync::ThreadSafePolicy> 
     /// init_kernel_aspace() and never destroyed, and every caller in the tree
     /// uses it as `kernel_aspace()->something` and drops it immediately.
     ///
-    /// It used to return `Arc::adopt(KERNEL_ASPACE)`. In ustl that is not an
-    /// adopt-without-retain: `Rc(T *)` and `adopt()` retain (an object starts
-    /// at a strong count of zero, and the first Rc makes it one), so each call
-    /// was a balanced retain and release -- correct, and pure cost for a
-    /// pointer that owns nothing.
-    ///
     /// Null until init_vmm() has run. Callers that run earlier -- the boot
     /// thread is built in task::init_early(), before any address space exists
     /// -- have to be attached later rather than ask now.
@@ -73,13 +61,9 @@ class VmAspace: public ustl::RefCounted<VmAspace, ustl::sync::ThreadSafePolicy> 
         return KERNEL_ASPACE;
     }
 
-    auto get_memory_usage() -> ktl::Result<Usage>;
-
     auto page_fault(VirtAddr va, VmFault::Cause cause) -> Status;
 
     auto soft_fault(VirtAddr va, VmFault::Cause cause) -> Status;
-
-    auto accessed_fault(VirtAddr va) -> Status;
 
     TA_RETURN_CAPABILITY(m_lock) FORCE_INLINE auto get_lock() const -> sync::Mutex & {
         return m_lock;
@@ -249,12 +233,13 @@ class VmAspace: public ustl::RefCounted<VmAspace, ustl::sync::ThreadSafePolicy> 
         return m_name.data();
     }
 
+  private:
+    friend class ObjectCache<VmAspace>;
+    friend class ustl::RefCounted<VmAspace, ustl::sync::ThreadSafePolicy>;
+    friend class VmMapping;
+
     VmAspace(VirtAddr, usize, Kind, Flags, char const *);
     ~VmAspace() override;
-
-  private:
-    friend class VmArea;
-    friend class VmMapping;
 
     struct AslrConfig {
         u8 entropy_bits;
@@ -342,7 +327,6 @@ class VmAspace: public ustl::RefCounted<VmAspace, ustl::sync::ThreadSafePolicy> 
     static sync::SpinLock ALL_ASPACE_LIST_LOCK;
 
     static VmAspace *KERNEL_ASPACE;
-    static sync::SpinLock KERNEL_ASPACE_LOCK;
 };
 
 } // namespace ours::mm

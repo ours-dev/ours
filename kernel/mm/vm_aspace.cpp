@@ -17,9 +17,6 @@
 #include <ustl/lazy_init.hpp>
 
 namespace {
-GKTL_COUNTER(VM_ASPACE_HIGH_PRIORITY, "vm.aspace.high_priority")
-GKTL_COUNTER(VM_ASPACE_ACCESSED_HARVESTS_PERFORMED, "vm.aspace.accessed_harvest.performed")
-GKTL_COUNTER(VM_ASPACE_ACCESSED_HARVESTS_SKIPPED, "vm.aspace.accessed_harvest.skipped")
 GKTL_COUNTER(VM_ASPACE_LAST_FAULT_HIT, "vm.aspace.last_fault.hit");
 GKTL_COUNTER(VM_ASPACE_LAST_FAULT_MISS, "vm.aspace.last_fault.miss");
 } // namespace
@@ -31,7 +28,6 @@ decltype(VmAspace::ALL_ASPACE_LIST) VmAspace::ALL_ASPACE_LIST;
 decltype(VmAspace::ALL_ASPACE_LIST_LOCK) VmAspace::ALL_ASPACE_LIST_LOCK;
 
 decltype(VmAspace::KERNEL_ASPACE) VmAspace::KERNEL_ASPACE;
-decltype(VmAspace::KERNEL_ASPACE_LOCK) VmAspace::KERNEL_ASPACE_LOCK;
 
 // Initializer order follows the member declaration order in vm_aspace.hpp.
 // m_refcnt is owned by the ustl::RefCounted base (initialized by Base()), and
@@ -157,21 +153,24 @@ auto VmAspace::init_kernel_aspace() -> void {
     Self::KERNEL_ASPACE = aspace.into_raw();
 }
 
-auto VmAspace::sync_kernel_aspace() -> void {}
-
 /// Either side may be null, and null means "the kernel address space".
 ///
 /// A kernel thread carries no aspace of its own -- Thread::m_aspace stays
 /// null for one -- so the scheduler reaches here with a null `prev` the first
 /// time it switches to a user thread, and a null `next` when it switches back.
-/// Taking `&prev->m_arch` on a null pointer is undefined even though nothing
-/// dereferences it afterwards (ArchVmAspace::switch_context ignores `from`
-/// entirely), and it only happened to work because m_arch is not at offset 0.
 auto VmAspace::switch_aspace(Self *prev, Self *next) -> void {
     if (prev == next) {
         return;
     }
-    ArchVmAspace::switch_context(prev ? &prev->m_arch : nullptr, next ? &next->m_arch : nullptr);
+    ArchVmAspace *from = nullptr;
+    if (prev != nullptr) {
+        from = &prev->m_arch;
+    }
+    ArchVmAspace *to = nullptr;
+    if (next != nullptr) {
+        to = &next->m_arch;
+    }
+    ArchVmAspace::switch_context(from, to);
 }
 
 auto VmAspace::clone(VmasFlags flags, ustl::Arc<VmAspace> *out) -> Status {
@@ -184,10 +183,10 @@ auto VmAspace::init() -> Status {
         return status;
     }
 
-    // In the normal case, the root VMA always ownes RWX permissions so that the sub-VMA derived from
-    // it can be created with arbitrary permissions combination. It takes places its users choose
+    // In the normal case, the root VMA always owns RWX permissions so that sub-VMAs derived from
+    // it can be created with arbitrary permission combinations. It takes places its users choose
     // (VmaFlags::CanMapSpecific).
-    constexpr auto ROOT_VMAF = VmaFlags::PermMask | VmaFlags::Share | VmaFlags::CanMapSpecific;
+    constexpr auto ROOT_VMAF = VmaFlags::PermMask | VmaFlags::CanMapSpecific;
 
     ustl::Arc<VmArea> root;
     status = VmArea::create_root(m_base, m_size, ROOT_VMAF, this, "Root", &root);

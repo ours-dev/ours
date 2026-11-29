@@ -126,7 +126,7 @@ auto VmArea::create_mapping(VirtAddr where, usize requested_size, usize vmo_ofs,
     // Where in a block the mapping starts, for an object that takes blocks:
     // see resolve_range_locked().
     ustl::Option<usize> block_phase;
-    if (!!(vmo->flags() & VmoFlags::LargePages)) {
+    if (vmo->uses_large_pages()) {
         block_phase = ustl::some(static_cast<usize>(vmo_ofs % VmCowPages::BLOCK_SIZE));
     }
 

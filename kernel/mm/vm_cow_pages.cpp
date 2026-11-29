@@ -270,11 +270,32 @@ VmCowPages::~VmCowPages() {
     m_pages.drain_owned([](VmPage *const page) { free_page(page); });
 }
 
+auto VmCowPages::attach_view_locked(VmObjectPaged &view) -> void {
+    if (m_representative == nullptr) {
+        m_representative = &view;
+        return;
+    }
+    m_representative->lock().assert_held();
+    m_representative->add_sibling_view_locked(view, VmObjectPaged::ViewGroupKey{});
+}
+
+auto VmCowPages::detach_view_locked(VmObjectPaged &view) -> void {
+    DEBUG_ASSERT(m_representative != nullptr,
+                 "detaching a view from a node with no representative");
+    if (m_representative != &view) {
+        m_representative->lock().assert_held();
+        m_representative->remove_sibling_view_locked(view, VmObjectPaged::ViewGroupKey{});
+        return;
+    }
+    view.lock().assert_held();
+    m_representative = view.promote_next_view_locked(VmObjectPaged::ViewGroupKey{});
+}
+
 auto VmCowPages::range_change_locked(usize const offset, usize const len, RangeOp const op)
     -> void {
     if (auto *const representative = m_representative) {
         representative->lock().assert_held();
-        representative->operate_views_locked(offset, len, op);
+        representative->operate_views_locked(offset, len, op, VmObjectPaged::ViewGroupKey{});
     }
 }
 
@@ -672,7 +693,7 @@ auto VmCowPages::find_block_locked(u64 const offset) -> ustl::Option<FoundBlock>
     constexpr usize BLOCK = BLOCK_SIZE;
     constexpr usize NR_PAGES = BLOCK / PAGE_SIZE;
 
-    if (!ustl::is_aligned(offset, BLOCK) || offset + BLOCK > m_size) {
+    if (!ustl::is_aligned(offset, BLOCK) || BLOCK > m_size || offset > m_size - BLOCK) {
         return ustl::NONE;
     }
     auto const first = find_content(offset);
@@ -754,7 +775,7 @@ auto VmCowPages::fill_block_locked(u64 const offset) -> VmPage * {
         return nullptr;
     }
     auto const start = ustl::round_down(offset, BLOCK);
-    if (start + BLOCK > m_size) {
+    if (BLOCK > m_size || start > m_size - BLOCK) {
         return nullptr;
     }
     auto const first = PgOff(start >> PAGE_SHIFT);
@@ -1096,10 +1117,7 @@ auto VmCowPages::commit_range_locked(usize const offset, usize const size, Commi
 }
 
 auto VmCowPages::unpin_range_locked(usize const offset, usize const size) -> Status {
-    if (!size) {
-        return Status::InvArgs;
-    }
-    if (offset + size > m_size) {
+    if (size == 0 || size > m_size || offset > m_size - size) {
         return Status::InvArgs;
     }
 
@@ -1236,22 +1254,16 @@ auto VmCowPages::Cursor::handed_out(PageLookup const result) -> PageLookup {
 
 auto VmCowPages::Cursor::require_page(bool will_write, usize nr_pages, MultiPageRequest *request)
     -> ktl::Result<PageLookup> {
-    return will_write ? require_owned_page(nr_pages, request)
-                      : require_read_page(nr_pages, request);
+    if (will_write) {
+        return require_owned_page(nr_pages, request);
+    }
+    return require_read_page(nr_pages, request);
 }
 
 auto VmCowPages::Cursor::require_owned_page(usize nr_pages, MultiPageRequest *request)
     -> ktl::Result<PageLookup> {
     m_target->lock().assert_held();
     DEBUG_ASSERT(m_offset < m_end, "the cursor stepped past the range it was made for");
-
-    // Replace page refernece with a real page.
-    if (is_type_reference()) {
-        auto const status = convert_reference_to_page(request->anonymous());
-        if (Status::Ok != status) {
-            return ktl::err(status);
-        }
-    }
 
     // A hidden node is never written, so it has nothing to give a writer, not
     // even a page it holds: that page is shared with every node below it.
@@ -1417,19 +1429,6 @@ auto VmCowPages::Cursor::maybe_page() -> ustl::Option<PageLookup> {
 
 /// What the cursor is currently sitting on, in the node's own slot.
 ///
-/// A slot holds a page, a zero marker, or nothing (VmPageList::Slot). It has no
-/// reference entry for a page owned by a parent VMO, because a parent's page is
-/// found by walking up (find_content()), not recorded below, so
-/// is_type_reference() answers no.
-auto VmCowPages::Cursor::is_type_reference() const -> bool {
-    return false;
-}
-
-auto VmCowPages::Cursor::convert_reference_to_page(AnonymousPageRequest *request) -> Status {
-    // Unreachable while is_type_reference() is always false.
-    return Status::Unimplemented;
-}
-
 /// The run asked for starts at the cursor and is no longer than |nr_pages|,
 /// the cursor's range or the node, and stops before the first slot the node
 /// already has content in, a page or a zero marker: a request for it would be
@@ -1450,10 +1449,6 @@ auto VmCowPages::Cursor::create_read_request(usize const nr_pages, PageRequest *
     }
 
     return m_target->m_page_source->request_pages(m_offset, len, page_request);
-}
-
-auto VmCowPages::Cursor::create_dirty_request(usize nr_pages, PageRequest *page_request) -> Status {
-    return Status::Unimplemented;
 }
 
 INIT_CODE

@@ -156,17 +156,40 @@ class VmCowPages: public ustl::RefCounted<VmCowPages, ustl::sync::ThreadSafePoli
         return m_pages.nr_pages();
     }
 
+    [[nodiscard]]
+    FORCE_INLINE
+    auto uses_large_blocks() const -> bool {
+        return !!(m_flags & Flags::LargeBlocks);
+    }
+
+    [[nodiscard]]
+    FORCE_INLINE
+    auto is_pinned() const -> bool {
+        return !!(m_flags & Flags::Pinned);
+    }
+
     /// How many of the pages of [offset, offset + len), in this node's own
     /// bytes, this node holds itself; a page its parent would supply is not
     /// counted, and neither is a zero marker.
     [[nodiscard]]
     TA_REQUIRES(m_lock) auto nr_pages_in_locked(u64 const offset, u64 const len) const -> usize {
-        if (len == 0) {
+        if (len == 0 || offset >= m_size) {
             return 0;
         }
+        auto const clamped = std::min<u64>(len, m_size - offset);
         return m_pages.nr_pages_in(static_cast<PgOff>(offset >> PAGE_SHIFT),
-                                   static_cast<PgOff>(((offset + len - 1) >> PAGE_SHIFT) + 1));
+                                   static_cast<PgOff>(((offset + clamped - 1) >> PAGE_SHIFT) + 1));
     }
+
+    /// Attaches |view| to this node's view group (becoming representative if
+    /// none exists yet). Called from VmObjectPaged's constructor under m_lock.
+    TA_REQUIRES(m_lock)
+    auto attach_view_locked(VmObjectPaged &view) -> void;
+
+    /// Detaches |view| from this node's view group, promoting a sibling if
+    /// |view| was the representative. Called from ~VmObjectPaged() under m_lock.
+    TA_REQUIRES(m_lock)
+    auto detach_view_locked(VmObjectPaged &view) -> void;
 
     /// Notify the representative VMO of a page-table operation in this node's
     /// byte range. The notification completes under the tree lock before the
@@ -357,14 +380,6 @@ class VmCowPages: public ustl::RefCounted<VmCowPages, ustl::sync::ThreadSafePoli
     TA_REQUIRES(m_lock)
     auto take_pages_locked(usize offset, usize len, VmPageSpliceList *pages) -> Status;
 
-    FORCE_INLINE
-    auto size_locked() const -> usize {
-        return m_size;
-    }
-
-  private:
-    friend class VmObjectPaged;
-
     enum class CommitMode : u8 {
         Owned,
         Pin,
@@ -386,6 +401,7 @@ class VmCowPages: public ustl::RefCounted<VmCowPages, ustl::sync::ThreadSafePoli
     TA_REQUIRES(m_lock)
     auto unpin_range_locked(usize offset, usize size) -> Status;
 
+  private:
     /// The lock of one whole tree of VmCowPages, held by every node in it.
     ///
     /// A node cannot own the tree's mutex, because any node can die first:
@@ -798,8 +814,6 @@ class VmCowPages::Cursor {
     Cursor(VmCowPages *owner, usize offset, usize size);
     auto require_read_page(usize nr_pages, MultiPageRequest *request) -> ktl::Result<PageLookup>;
     auto create_read_request(usize nr_pages, PageRequest *request) -> Status;
-    auto create_dirty_request(usize nr_pages, PageRequest *request) -> Status;
-    auto convert_reference_to_page(AnonymousPageRequest *request) -> Status;
 
     /// Marks |result|'s page used, unless disable_mark_accessed() said not to,
     /// and hands |result| back. Every exit that hands a page out goes through
@@ -809,9 +823,6 @@ class VmCowPages::Cursor {
     /// Whether a page found in the node's own store may be mapped writable.
     [[nodiscard]]
     auto writable_here(FoundContent const &found) const -> bool;
-
-    [[nodiscard]]
-    auto is_type_reference() const -> bool;
 
     /// The page index the cursor currently sits on.
     [[nodiscard]]

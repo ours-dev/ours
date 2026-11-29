@@ -245,7 +245,7 @@ auto VmMapping::map_paged(VmObjectPaged *vmo, VirtAddr base, usize size, MapOpti
     // that it keeps one, an absolute kernel address would key the page store
     // at something like index 0xFFFFFF88_00000 and no two mappings of one VMO
     // would ever agree on a slot. map_physical() already converts the same way
-    // (`base - m_base`) before calling lookup_range().
+    // (`base - m_base`) before calling lookup_contiguous().
     //
     // The object's lock is held from the cursor to the last page table entry,
     // inside the address space lock map() holds: a page found here must still
@@ -369,7 +369,7 @@ auto VmMapping::map_physical(VmObjectPhysical *vmo, VirtAddr base, usize size) -
     // anywhere in the object, and |base| is an address. This passed
     // `base - m_base` alone, so a mapping at any object offset but 0 mapped
     // the object's first bytes instead.
-    auto status = vmo->lookup_range(m_vmo_ofs + (base - m_base), size, &phys_base);
+    auto status = vmo->lookup_contiguous(m_vmo_ofs + (base - m_base), size, &phys_base);
     if (Status::Ok != status) {
         return status;
     }

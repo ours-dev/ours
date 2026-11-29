@@ -10,10 +10,7 @@ VmObjectPhysical::VmObjectPhysical(PhysAddr base, usize size, VmoFlags flags)
 
 auto VmObjectPhysical::create(PhysAddr base, usize size, Flags vmof, ustl::Arc<Self> *out)
     -> Status {
-    if (!size) {
-        return Status::InvArgs;
-    }
-    if (base == PhysAddr{}) {
+    if (size == 0 || base == PhysAddr{} || size > ~usize{0} - std::to_underlying(base)) {
         return Status::InvArgs;
     }
 

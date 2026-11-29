@@ -13,7 +13,10 @@
 #include <ustl/result.hpp>
 
 namespace ours::mm {
-class VmObjectPaged: public VmObject {
+template <typename T>
+class ObjectCache;
+
+class VmObjectPaged final: public VmObject {
     using Base = VmObject;
     using Self = VmObjectPaged;
 
@@ -248,16 +251,49 @@ class VmObjectPaged: public VmObject {
         return m_cow_pages->find_block_locked(m_cow_offset + offset);
     }
 
-    /// Priviate on logic, please go to use the facotry methods like VmObjectPaged::create*.
-    ///
+    /// Passkey allowing VmCowPages to manage this view's sibling list and
+    /// propagate range-change notifications without broad friend access.
+    class ViewGroupKey final {
+        friend class VmCowPages;
+        ViewGroupKey() = default;
+    };
+
+    [[nodiscard]]
+    auto uses_large_pages() const -> bool override {
+        return m_cow_pages->uses_large_blocks();
+    }
+
+    [[nodiscard]]
+    auto is_pinned() const -> bool override {
+        return m_cow_pages->is_pinned();
+    }
+
+    TA_REQUIRES(m_lock)
+    auto add_sibling_view_locked(VmObjectPaged &view, ViewGroupKey) -> void {
+        m_views.push_back(view);
+    }
+
+    TA_REQUIRES(m_lock)
+    auto remove_sibling_view_locked(VmObjectPaged &view, ViewGroupKey) -> void {
+        m_views.erase(view);
+    }
+
+    TA_REQUIRES(m_lock)
+    auto promote_next_view_locked(ViewGroupKey) -> VmObjectPaged *;
+
+    /// Propagate the node's notification through every view of its pages.
+    /// Called on the representative with the shared tree lock held.
+    TA_REQUIRES(m_lock)
+    auto operate_views_locked(usize cow_offset, usize len, RangeOp op, ViewGroupKey) -> void;
+
+  private:
+    friend class ObjectCache<VmObjectPaged>;
+
     /// |cow_offset| and |size| are the window of |cowpages| this object is:
     /// 0 and the pages' size for an object created on its own pages, a range
     /// inside them for a slice.
     VmObjectPaged(Flags vmof, ustl::Arc<VmCowPages> cowpages, usize cow_offset, usize size);
     ~VmObjectPaged() override;
-
-  private:
-    friend class VmCowPages;
 
     /// Tells the analysis that m_cow_pages's lock is held, given m_lock is.
     ///
@@ -295,11 +331,6 @@ class VmObjectPaged: public VmObject {
     /// ran the wrong way, so it is one walk and one indirect call now.
     auto copy_page_by_page(usize offset, usize size, bool will_write, CopyPage const &copy)
         -> Status;
-
-    /// Propagate the node's notification through every view of its pages.
-    /// Called on the representative with the shared tree lock held.
-    TA_REQUIRES(m_lock)
-    auto operate_views_locked(usize cow_offset, usize len, RangeOp op) -> void;
 
     ustl::Arc<VmCowPages> m_cow_pages;
 

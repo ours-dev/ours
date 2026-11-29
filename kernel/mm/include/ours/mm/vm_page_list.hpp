@@ -10,6 +10,7 @@
 #include <utility>
 
 #include <ustl/collections/btree.hpp>
+#include <ustl/util/noncopyable.hpp>
 
 namespace ours::mm {
 /// The pages a VMO owns, keyed by page index within that object's range, and
@@ -33,17 +34,22 @@ namespace ours::mm {
 /// store(), erase() and make_entry() are declared and have never been
 /// defined, so any call to them is a link error. That is precisely why this
 /// class had no callers -- it could not have had any.
-class VmPageList {
+class VmPageList final {
     using Self = VmPageList;
 
   public:
+    VmPageList() = default;
+    ~VmPageList() {
+        DEBUG_ASSERT(m_slots.empty(), "VmPageList destroyed with live slots");
+    }
+
     /// Who owns the page in a slot: `Owned` pages belong to this VMO and are
     /// its to free, `Borrowed` ones are on loan from elsewhere.
     ///
     /// The values are chosen so the tag rides in the low bits of the page
     /// pointer -- PageFrame::ALIGNMENT is 64, so bits 0..5 of any frame
     /// descriptor address are clear -- and a slot stays a single word.
-    enum class Tag {
+    enum class Tag : u8 {
         Owned,
         Borrowed = 0_bit,
     };
@@ -63,7 +69,7 @@ class VmPageList {
     /// Zero is an empty slot. The list never stores one -- an empty slot is
     /// spelled by its absence from the tree -- but lookup() answers one for an
     /// index it holds nothing at.
-    class Slot {
+    class Slot final {
       public:
         constexpr Slot() = default;
 
@@ -138,13 +144,6 @@ class VmPageList {
             return Slot();
         }
         return at.value()->second;
-    }
-
-    /// The page installed at |index|, or nullptr when the slot holds none:
-    /// empty, or a zero marker.
-    [[nodiscard]]
-    auto get_page(PgOff const index) const -> VmPage * {
-        return lookup(index).page();
     }
 
     /// How many pages the list holds, of either tag; a zero marker is no page.
@@ -328,6 +327,8 @@ class VmPageList {
     }
 
   private:
+    USTL_NO_MOVEABLE_AND_COPYABLE(VmPageList);
+
     auto insert(PgOff const index, Slot const slot) -> Status {
         auto inserted = m_slots.try_emplace(index, slot);
         if (inserted.is_err()) {

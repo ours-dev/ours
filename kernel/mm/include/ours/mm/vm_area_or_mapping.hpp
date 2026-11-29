@@ -53,21 +53,13 @@ USTL_ENABLE_ENUM_BITMASK(MapOptions);
 /// outlives the call is translated into a flag here at creation. See
 /// MapOptions.
 enum class VmaFlags : u32 {
-    // For semantics, no any actual effects.
-    None,
+    None = 0,
 
-    // Only serve for VmMapping
+    // Permission ceiling carried by both VmArea and VmMapping.
     Write = 0_bit,
     Read = 1_bit,
     Exec = 2_bit,
-    Share = 3_bit,
-    PermMask = Write | Read | Exec | Share,
-
-    Pinned = 0x20000,
-
-    // Features.
-    Anonymous = 0x40000,
-    Mergeable = 0x80000,
+    PermMask = Write | Read | Exec,
 
     // Set once, when a mapping is created with MapOptions::Sealed, and never
     // cleared: an unmap, protect or destroy that meets a sealed mapping is
@@ -76,7 +68,7 @@ enum class VmaFlags : u32 {
     // is the kernel taking the space away, not a program changing its shape.
     // Read under the address space lock and never written after the mapping
     // is linked, so it needs nothing more.
-    Sealed = 0x100000,
+    Sealed = 3_bit,
 
     // Only serves VmArea: whether a mapping or sub-area may go at a place its
     // creator chose. Without it, creation takes VirtAddr::Anywhere and the
@@ -88,11 +80,10 @@ enum class VmaFlags : u32 {
     // whether or not its parent does: the sub-area itself was placed by the
     // VMM, so places chosen inside it fix only where things lie relative to
     // each other. Set when the area is made and never changed.
-    CanMapSpecific = 0x200000,
+    CanMapSpecific = 4_bit,
 
-    // Types
-    Area = 0x0000'0000, // For semantics, no any actual effects.
-    Mapping = 0x1000'0000,
+    // Distinguishes VmMapping nodes from VmArea nodes.
+    Mapping = 5_bit,
 };
 USTL_ENABLE_ENUM_BITMASK(VmaFlags);
 
@@ -421,9 +412,7 @@ class VmAreaOrMapping: public ustl::RefCounted<VmAreaOrMapping, ustl::sync::Thre
     TA_REQUIRES(get_lock())
     virtual auto destroy() -> Status;
 
-    friend class VmObject;
     friend class VmAspace;
-    friend class VmaSet;
     friend class VmArea;
 
     gktl::Canary m_canary;
@@ -580,16 +569,6 @@ class VmaSet {
         return m_tree.lower_bound(addr);
     }
 
-    /// Find the first existent VMA whose base > addr.
-    FORCE_INLINE
-    auto upper_bound(VirtAddr addr) -> ustl::Option<IterMut> {
-        return m_tree.upper_bound(addr);
-    }
-    FORCE_INLINE
-    auto upper_bound(VirtAddr addr) const -> ustl::Option<Iter> {
-        return m_tree.upper_bound(addr);
-    }
-
   private:
     Tree m_tree;
 };
@@ -606,14 +585,13 @@ class VmaSet {
 /// only about not repeating code: the "area before the lower bound may reach
 /// into the window" case is easy to leave out, and leaving it out loses a
 /// child silently rather than failing.
-class VmaSet::Enumerator {
+class VmaSet::Enumerator final {
   public:
     /// The window is [first, last], both ends inclusive, because an exclusive
     /// one cannot name a window that runs to the top of the address space --
     /// see VmAreaOrMapping::last(). Dumping or tearing down a whole VmArea is
     /// exactly that window on the kernel root VMA.
     Enumerator(VmaSet &, VirtAddr first, VirtAddr last);
-    Enumerator(VmArea &, VirtAddr first, VirtAddr last);
     ~Enumerator() = default;
 
     /// The next area overlapping the window, or nullptr once the walk is past

@@ -32,7 +32,7 @@ using ::arch::paging::UnmapOptions;
 /// the shape that produced it. As an enum, each kind has one value, a switch
 /// over it is checked for exhaustiveness, and there is no catch-all branch
 /// for a fourth kind to fall into silently.
-enum class VmasKind {
+enum class VmasKind : u8 {
     User,
     Kernel,
     Guest,
@@ -43,24 +43,18 @@ enum class VmasKind {
 enum class VmasFlags : usize {
     None = 0,
 
-    OomIgnored = 0_bit,
-    AreaMergeable = 1_bit,
-    Shared = 2_bit,
-
-    /// When the Aspace is mounted
-    Active = 3_bit,
-
     /// Set by VmAspace::destroy(). A destroyed aspace answers no more faults:
     /// its root VMA is gone.
-    Destroyed = 4_bit,
+    Destroyed = 0_bit,
 
     /// Set if has VDSO: from VmAspace::claim_vdso() on, so that only one
     /// mapping of the vDSO's code can register. Cleared again only when that
     /// mapping fails (release_vdso()) or is undone by the call that made it
     /// (withdraw_vdso_locked()).
-    Vdso = 30_bit,
+    Vdso = 1_bit,
+
     /// Set if ASLR enabled.
-    Aslr = 31_bit,
+    Aslr = 2_bit,
 };
 USTL_ENABLE_ENUM_BITMASK(VmasFlags);
 
