@@ -116,7 +116,7 @@ VmMapping::VmMapping(VmArea *parent, VirtAddr base, usize size, VmaFlags vmaf,
 /// Out of line: the copy retains the object, which needs its whole type, and
 /// vm_object.hpp includes this header rather than the other way round.
 auto VmMapping::vmo() const -> ustl::Arc<VmObject> {
-    Guard<sync::Mutex> guard{get_lock()};
+    SharedGuard guard{get_lock()};
     return m_vmo;
 }
 
@@ -718,6 +718,38 @@ auto VmMapping::page_fault(VmFault *vmf) -> ustl::Pair<Status, usize> {
     // being found and being mapped.
     Guard guard{paged->lock()};
 
+    // Re-check the page table under paged->lock(): with a shared aspace lock,
+    // another CPU may have resolved a concurrent fault on this exact |va|
+    // between our initial query above and acquiring paged->lock().
+    if (Status::Ok == arch_aspace.query(va, &existing, &existing_mmuf)) {
+        auto needs = MmuFlags{};
+        if (will_write) {
+            needs |= MmuFlags::Writable;
+        }
+        if (will_execute) {
+            needs |= MmuFlags::Executable;
+        }
+        if (!(needs & ~existing_mmuf)) {
+            return {Status::Ok, 0};
+        }
+        if (will_write) {
+            auto cursor = paged->lookup_cursor_locked(m_vmo_ofs + (va - m_base), PAGE_SIZE);
+            if (!cursor) {
+                return {cursor.unwrap_err(), 0};
+            }
+            if (!(vmf->cause & VmFault::Cause::Software)) {
+                cursor->disable_mark_accessed();
+            }
+            auto page = cursor->require_owned_page(1, &vmf->page_request);
+            if (!page) {
+                return {page.unwrap_err(), 0};
+            }
+            return remap_locked(va, frame_to_phys(page->page), mmuf);
+        }
+        auto const new_mmuf = (mmuf & ~MmuFlags::Writable) | (existing_mmuf & MmuFlags::Writable);
+        return remap_locked(va, existing, new_mmuf);
+    }
+
     // The same conversion map_paged() does, for the same reason: the cursor is
     // positioned in the VMO's byte space and |va| is an address.
     auto cursor = paged->lookup_cursor_locked(m_vmo_ofs + (va - m_base), PAGE_SIZE);
@@ -846,8 +878,14 @@ auto VmMapping::widen_present_locked(VmFault *vmf, VirtAddr va, PhysAddr existin
     }
 
     // A physical object has no copy-on-write: the frame is the mapping's, and
-    // the region says what it may have.
-    return remap_locked(va, pa, new_mmuf);
+    // the region says what it may have. Under a shared aspace lock, two CPUs
+    // widening the same physical page concurrently can race inside remap_locked;
+    // AlreadyExists means the peer already installed the widened entry.
+    auto const result = remap_locked(va, pa, new_mmuf);
+    if (result.first == Status::AlreadyExists) {
+        return {Status::Ok, 0};
+    }
+    return result;
 }
 
 /// Everything a 2 MiB leaf needs, cheapest first:

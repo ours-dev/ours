@@ -127,4 +127,17 @@ if (!is_kernel) {
     ]
     visibility = [ "//benches/kernel:*" ]
   }
+
+  # `aspacefault.bench`: VmAspace single-CPU and SMP fault/lookup concurrency.
+  source_set("aspace-fault-bench") {
+    sources = [ "aspace_fault_bench.cpp" ]
+    deps = [
+      "//benches/kernel:bench",
+      "//kernel/lib/gktl",
+      "//kernel/mm:headers",
+      "//kernel/object:headers",
+      "//system/lib/logz4:headers",
+    ]
+    visibility = [ "//benches/kernel:*" ]
+  }
 }

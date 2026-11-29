@@ -191,7 +191,7 @@ class VmArea final: public VmAreaOrMapping {
 
     auto contains(VirtAddr addr) const -> bool;
 
-    TA_REQUIRES(get_lock())
+    TA_REQUIRES_SHARED(get_lock())
     auto find_mapping_locked(VirtAddr va) -> VmMapping *;
 
     auto dump() const -> void;

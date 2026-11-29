@@ -10,16 +10,10 @@
 
 #include <arch/auto_interrupt_disabler.hpp>
 #include <arch/interrupt.hpp>
-#include <gktl/counter.hpp>
 #include <gktl/init_hook.hpp>
 #include <heap/new.hpp>
 #include <logz4/log.hpp>
 #include <ustl/lazy_init.hpp>
-
-namespace {
-GKTL_COUNTER(VM_ASPACE_LAST_FAULT_HIT, "vm.aspace.last_fault.hit");
-GKTL_COUNTER(VM_ASPACE_LAST_FAULT_MISS, "vm.aspace.last_fault.miss");
-} // namespace
 
 namespace ours::mm {
 static ObjectCache<VmAspace> ASPACE_CACHE;
@@ -53,7 +47,7 @@ VmAspace::VmAspace(VirtAddr base, usize size, Kind kind, VmasFlags flags, char c
 /// Then the page tables, which destroy() had to leave: by now no CPU runs on
 /// them (ArchVmAspace::destroy() gives the argument).
 VmAspace::~VmAspace() {
-    DEBUG_ASSERT(!m_root_vma && !m_last_fault,
+    DEBUG_ASSERT(!m_root_vma,
                  "aspace '{}' destroyed without destroy() -- or a reference cycle broke", name());
     {
         Guard<sync::SpinLock, IrqSave> guard{ALL_ASPACE_LIST_LOCK};
@@ -194,7 +188,7 @@ auto VmAspace::init() -> Status {
         return status;
     }
 
-    Guard<sync::Mutex> guard{m_lock};
+    Guard guard{m_lock};
     m_root_vma = ustl::move(root);
     return Status::Ok;
 }
@@ -226,7 +220,6 @@ auto VmAspace::destroy() -> Status {
     DEBUG_ASSERT(is_user(), "only a user address space is ever destroyed");
 
     ustl::Arc<VmArea> root;
-    ustl::Arc<VmMapping> last_fault;
     ustl::Arc<VmMapping> vdso;
     Status status;
     {
@@ -236,7 +229,6 @@ auto VmAspace::destroy() -> Status {
         }
         m_flags |= Flags::Destroyed;
 
-        last_fault = ustl::move(m_last_fault);
         // The vDSO's mapping is one of the root's, gone with it below. Its
         // lock-free copy stays: no thread of a destroyed aspace asks it.
         vdso = ustl::move(m_vdso_mapping);
@@ -257,7 +249,7 @@ auto VmAspace::destroy() -> Status {
 /// This and set_vdso() are out of line only because VmMapping is incomplete in
 /// the header, and copying an Arc of it retains it.
 auto VmAspace::vdso() const -> ustl::Arc<VmMapping> {
-    Guard guard{m_lock};
+    SharedGuard guard{m_lock};
     return m_vdso_mapping;
 }
 
@@ -291,9 +283,6 @@ auto VmAspace::set_vdso(ustl::Arc<VmMapping> mapping) -> void {
 }
 
 auto VmAspace::on_mapping_destroyed_locked(VmMapping &mapping) -> void {
-    if (m_last_fault.as_ptr() == &mapping) {
-        m_last_fault = {};
-    }
     if (m_vdso_mapping.as_ptr() == &mapping) {
         withdraw_vdso_locked();
     }
@@ -318,19 +307,19 @@ auto VmAspace::withdraw_vdso_locked() -> void {
     m_vdso_mapping = {};
 }
 
-/// Out of line because VmArea is incomplete in the header. Takes m_lock so
-/// copying m_root_vma cannot race VmAspace::destroy() moving it out.
+/// Out of line because VmArea is incomplete in the header. Takes m_lock shared
+/// so copying m_root_vma cannot race VmAspace::destroy() moving it out.
 auto VmAspace::root_vma() -> ustl::Arc<VmArea> {
-    Guard<sync::Mutex> guard{m_lock};
+    SharedGuard guard{m_lock};
     return m_root_vma;
 }
 
-/// The root is read under the lock, after the Destroyed check, as the fault
-/// path reads it.
+/// The root is read under the shared lock, after the Destroyed check, as the
+/// fault path reads it.
 auto VmAspace::for_each_node(void *const context, NodeVisitor const visit) -> Status {
     m_canary.verify<Self>();
 
-    Guard<sync::Mutex> guard{m_lock};
+    SharedGuard guard{m_lock};
     if (!!(m_flags & Flags::Destroyed)) {
         return Status::BadState;
     }
@@ -344,7 +333,7 @@ auto VmAspace::for_each_node(void *const context, NodeVisitor const visit) -> St
 auto VmAspace::harvest_accessed(AccessedVisitor const visit, void *const context) -> usize {
     m_canary.verify<Self>();
 
-    Guard<sync::Mutex> guard{m_lock};
+    SharedGuard guard{m_lock};
     if (!!(m_flags & Flags::Destroyed)) {
         return 0;
     }
@@ -359,7 +348,7 @@ auto VmAspace::harvest_accessed(AccessedVisitor const visit, void *const context
         auto operator()(VmArea &) -> void {}
 
         auto operator()(VmMapping &mapping) -> void {
-            mapping.get_lock().assert_held();
+            mapping.get_lock().assert_held_shared();
             auto vmo = mapping.vmo_locked();
             if (!vmo || as<VmObjectPaged>(vmo.as_ptr_mut()) == nullptr) {
                 return;
@@ -427,17 +416,17 @@ auto VmAspace::harvest_all_user_accessed(AccessedVisitor const visit, void *cons
 auto VmAspace::find_mapping(VirtAddr const va, ustl::Arc<VmMapping> *const out) -> Status {
     m_canary.verify<Self>();
 
-    Guard<sync::Mutex> guard{m_lock};
+    SharedGuard guard{m_lock};
     if (!!(m_flags & Flags::Destroyed)) {
         return Status::BadState;
     }
-    m_root_vma->get_lock().assert_held();
+    m_root_vma->get_lock().assert_held_shared();
     auto *const mapping = m_root_vma->find_mapping_locked(va);
     if (mapping == nullptr) {
         return Status::NotFound;
     }
-    // Alive under the lock: the tree holds a reference to every node in it,
-    // as the fault path relies on when it caches one (page_fault_internal()).
+    // Alive under the shared lock: the tree holds a reference to every node in
+    // it and only an exclusive lock holder can unlink or destroy a mapping.
     *out = ustl::Arc<VmMapping>::adopt(mapping);
     return Status::Ok;
 }
@@ -505,8 +494,10 @@ auto VmAspace::page_fault_internal(VirtAddr va, VmFault::Cause cause, usize extr
     do {
         u32 num_mapped = 0;
         {
-            // Grabs the aspace's lock to prevent another operation on it from users.
-            Guard guard{get_lock()};
+            // Shared hold: concurrent faults across CPUs walk the read-only VMA
+            // tree and resolve disjoint VMOs in parallel without bouncing a
+            // shared mutable last-fault cache line.
+            SharedGuard guard{get_lock()};
 
             // Nothing is mapped in a destroyed aspace, and its root VMA is gone.
             // No thread of a dead process runs user code, so this is not
@@ -515,26 +506,14 @@ auto VmAspace::page_fault_internal(VirtAddr va, VmFault::Cause cause, usize extr
                 return Status::NotFound;
             }
 
-            // m_last_fault is an empty Arc until the first lookup succeeds, so
-            // the cache test has to ask whether there is a mapping at all
-            // before asking whether it covers |va|. Without the first half
-            // this read check_range()'s members off a null `this`, on the very
-            // first page fault the kernel ever took -- which is to say the
-            // cache was unusable exactly once, at the only moment it could not
-            // be recovered from.
-            if (m_last_fault && m_last_fault->check_range(vmf.va, 1)) [[likely]] {
-                VM_ASPACE_LAST_FAULT_HIT.add(1);
-            } else {
-                VM_ASPACE_LAST_FAULT_MISS.add(1);
-                m_root_vma->get_lock().assert_held();
-                m_last_fault = ustl::Arc<VmMapping>::adopt(m_root_vma->find_mapping_locked(vmf.va));
-                if (!m_last_fault) {
-                    return Status::NotFound;
-                }
+            m_root_vma->get_lock().assert_held_shared();
+            auto *const mapping = m_root_vma->find_mapping_locked(vmf.va);
+            if (mapping == nullptr) {
+                return Status::NotFound;
             }
 
-            m_last_fault->get_lock().assert_held();
-            auto const [final_status, mapped] = m_last_fault->page_fault(&vmf);
+            mapping->get_lock().assert_held_shared();
+            auto const [final_status, mapped] = mapping->page_fault(&vmf);
             status = final_status;
             num_mapped = static_cast<u32>(mapped);
         }
@@ -555,9 +534,9 @@ auto VmAspace::page_fault_internal(VirtAddr va, VmFault::Cause cause, usize extr
                 // root, which destroy() takes away -- a wait can outlast the
                 // process that started it.
                 if (Status::TimeOut == waited_status) {
-                    Guard guard{get_lock()};
+                    SharedGuard guard{get_lock()};
                     if (!(m_flags & Flags::Destroyed)) {
-                        m_root_vma->get_lock().assert_held();
+                        m_root_vma->get_lock().assert_held_shared();
                         m_root_vma->dump_locked();
                     }
                 }

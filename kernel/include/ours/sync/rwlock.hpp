@@ -3,159 +3,89 @@
 #ifndef OURS_SYNC_RWLOCK_HPP
 #define OURS_SYNC_RWLOCK_HPP 1
 
+#include <ours/compiler.hpp>
+#include <ours/sync/spin_lock.hpp>
 #include <ours/sync/types.hpp>
 #include <ours/task/types.hpp>
+#include <ours/task/wait_queue.hpp>
 
 #include <atomic>
 
 #include <gktl/canary.hpp>
-#include <ktl/result.hpp>
-#include <ustl/limits.hpp>
 #include <ustl/util/noncopyable.hpp>
 
 namespace ours::sync {
-namespace priv {
-    enum class EnablePi : bool {
-        No = false,
-        Yes = true,
-    };
-
-    template <EnablePi>
-    struct DispatchWaitQueue;
-
-    template <>
-    struct DispatchWaitQueue<EnablePi::No> {
-        using Type = task::WaitQueue;
-    };
-
-    template <>
-    struct DispatchWaitQueue<EnablePi::Yes> {
-        using Type = task::OwnedWaitQueue;
-    };
-
-    template <EnablePi>
-    struct DispatchLockState;
-
-    template <>
-    struct DispatchLockState<EnablePi::No> {
-        FORCE_INLINE
-        auto increase_reader_count(u32 count) -> void {
-            m_num_reader.fetch_add(count, std::memory_order_release);
-        }
-
-        FORCE_INLINE
-        auto decrease_reader_count(u32 count) -> void {
-            m_num_writer.fetch_sub(count, std::memory_order_release);
-        }
-
-        std::atomic<u32> m_num_reader;
-        std::atomic<u32> m_num_writer;
-    };
-
-    template <>
-    struct DispatchLockState<EnablePi::Yes>: DispatchLockState<EnablePi::No> {
-        task::Thread *m_owner;
-    };
-
-    template <EnablePi PI>
-    class RwLock {
-        using Self = RwLock;
-
-      public:
-        enum class Owner {
-            Writer,
-            Reader,
-        };
-
-        template <Owner Owner>
-        class Guard;
-
-        /// RAII object type.
-        using ReaderGuard = Guard<Owner::Reader>;
-        using WriterGuard = Guard<Owner::Writer>;
-
-        auto read_acquire() -> void;
-        auto write_acquire() -> void;
-
-        auto try_read_acquire() -> bool;
-        auto try_write_acquire() -> bool;
-
-        auto read_release() -> void;
-        auto write_release() -> void;
-
-      private:
-        gktl::Canary m_canary;
-
-        using WaitQueue = typename DispatchWaitQueue<PI>::Type;
-        WaitQueue m_waiters;
-
-        using LockState = typename DispatchLockState<PI>::Type;
-        LockState m_lockstate;
-    };
-
-    template <EnablePi PI>
-    template <RwLock<PI>::Owner Owner>
-    class RwLock<PI>::Guard<Owner> {
-        using Self = Guard;
-
-      public:
-        FORCE_INLINE
-        Guard(RwLock &lock)
-            : m_lock(lock) {
-            if constexpr (Owner == Owner::Reader) {
-                m_lock.read_acquire();
-            } else {
-                m_lock.write_acquire();
-            }
-            m_guarded = 1;
-        }
-
-        FORCE_INLINE
-        auto unguard() -> void {
-            if (!m_guarded) {
-                return;
-            }
-
-            if constexpr (Owner == Owner::Reader) {
-                m_lock.read_release();
-            } else {
-                m_lock.write_release();
-            }
-
-            m_guarded = 0;
-        }
-
-        FORCE_INLINE
-        ~Guard() {
-            unguard();
-        }
-
-      private:
-        USTL_NOCOPYABLE(Guard);
-
-        usize m_guarded;
-        RwLock &m_lock;
-    };
-
-} // namespace priv
-
-/// @Usage
+/// Sleepable, writer-fair reader-writer lock.
 ///
-/// 1) Acquires a reader lock.
-///   a) By inner guard type of lock.
-///   {
-///     RwLock::ReaderGuard guard{rwlock};
-///     ...
-///   }
+/// Multiple readers may hold the lock concurrently via `SharedGuard`
+/// (`acquire_shared()` / `release_shared()`), while writers hold it exclusively
+/// via `Guard` (`acquire()` / `release()`).
 ///
-///   b) By public interfaces RwLock::[try_]read.
-///
-/// 2) Acquires a writer lock, same as case 1) above.
-using RwLockNoPi = priv::RwLock<priv::EnablePi::No>;
-using RwLockPi = priv::RwLock<priv::EnablePi::Yes>;
+/// Uncontended reader and writer fast paths execute a single atomic operation
+/// on `m_state` without touching any spinlock. Contended callers park on
+/// separate reader and writer wait queues serialized by `m_slow_lock`. While
+/// any writer is queued (`WRITER_WAITING`), newly arriving readers take the
+/// slow path so writers cannot be starved by a continuous stream of readers.
+class TA_CAPABILITY("RwLock") RwLock final {
+    using Self = RwLock;
 
-template <typename Class>
-using RwLock = priv::RwLock<priv::EnablePi::Yes>;
+  public:
+    RwLock() = default;
+    ~RwLock() = default;
+    USTL_NO_MOVEABLE_AND_COPYABLE(RwLock);
+
+    /// Acquires the lock exclusively (writer mode).
+    TA_ACQUIRE() auto acquire() -> void;
+
+    /// Releases an exclusive (writer) hold.
+    TA_RELEASE() auto release() -> void;
+
+    /// Acquires the lock in shared (reader) mode.
+    TA_ACQUIRE_SHARED() auto acquire_shared() -> void;
+
+    /// Releases a shared (reader) hold.
+    TA_RELEASE_SHARED() auto release_shared() -> void;
+
+    /// Asserts that the calling thread holds this lock exclusively and informs
+    /// Clang thread-safety analysis.
+    TA_ASSERT() auto assert_held() const -> void;
+
+    /// Asserts that this lock is held in shared mode (or exclusively by the
+    /// calling thread) and informs Clang thread-safety analysis.
+    TA_ASSERT_SHARED() auto assert_held_shared() const -> void;
+
+    /// Diagnostic snapshot: whether a writer currently holds the lock.
+    [[nodiscard]]
+    auto is_locked_exclusive() const -> bool {
+        return (m_state.load(std::memory_order_relaxed) & WRITER_ACTIVE) != 0;
+    }
+
+    /// Diagnostic snapshot: number of active shared readers.
+    [[nodiscard]]
+    auto num_readers() const -> usize {
+        return static_cast<usize>(m_state.load(std::memory_order_relaxed) & READER_MASK);
+    }
+
+  private:
+    static constexpr u64 WRITER_ACTIVE = u64{1} << 63;
+    static constexpr u64 HAS_WAITERS = u64{1} << 62;
+    static constexpr u64 WRITER_WAITING = u64{1} << 61;
+    static constexpr u64 READER_MASK = (u64{1} << 61) - 1;
+
+    auto acquire_exclusive_slowpath() -> void;
+    auto acquire_shared_slowpath() -> void;
+    auto release_wake_slowpath() -> void;
+
+    [[nodiscard]]
+    TA_REQUIRES(m_slow_lock) auto waiter_bits_locked() -> u64;
+
+    gktl::Canary m_canary{this};
+    std::atomic<u64> m_state{0};
+    std::atomic<task::Thread *> m_writer{nullptr};
+    SpinLock m_slow_lock;
+    task::WaitQueue m_reader_waiters;
+    task::WaitQueue m_writer_waiters;
+};
 
 } // namespace ours::sync
 

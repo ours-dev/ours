@@ -55,18 +55,19 @@ class VmMapping final: public VmAreaOrMapping {
     auto unmap(VirtAddr base, usize, UnmapOptions) -> Status;
 
     /// Return the final mapping status and how many pages mapped.
-    TA_REQUIRES(get_lock())
+    TA_REQUIRES_SHARED(get_lock())
     auto page_fault(VmFault *vmf) -> ustl::Pair<Status, usize>;
 
     /// The object this mapping shows, or empty once the mapping is destroyed.
-    /// Acquires the address space lock so it cannot race destroy()'s release
-    /// of m_vmo. Callers already holding the lock use vmo_locked().
+    /// Acquires the address space lock in shared mode so it cannot race
+    /// destroy()'s release of m_vmo. Callers already holding the lock use
+    /// vmo_locked().
     [[nodiscard]]
     auto vmo() const -> ustl::Arc<VmObject>;
 
     /// The object this mapping shows, for callers already holding get_lock().
     [[nodiscard]]
-    TA_REQUIRES(get_lock()) auto vmo_locked() const -> ustl::Arc<VmObject>;
+    TA_REQUIRES_SHARED(get_lock()) auto vmo_locked() const -> ustl::Arc<VmObject>;
 
     [[nodiscard]]
     auto vmo_offset() const -> usize {
@@ -78,7 +79,7 @@ class VmMapping final: public VmAreaOrMapping {
     /// permission is one that was unmapped. Under the aspace lock, which
     /// every writer of the ranges holds.
     template <typename Visitor>
-    TA_REQUIRES(get_lock())
+    TA_REQUIRES_SHARED(get_lock())
     auto for_each_protection_range_locked(Visitor &&visit) -> void {
         auto enumerator = m_protection_ranges.make_enumerator(base(), size());
         while (auto const range = enumerator.next()) {
@@ -144,12 +145,12 @@ class VmMapping final: public VmAreaOrMapping {
 
     /// Gives a present entry a permission an access needs and it lacks; see the
     /// definition. Part of page_fault(), split out for its length.
-    TA_REQUIRES(get_lock())
+    TA_REQUIRES_SHARED(get_lock())
     auto widen_present_locked(VmFault *vmf, VirtAddr va, PhysAddr existing, MmuFlags mmuf,
                               bool will_write) -> ustl::Pair<Status, usize>;
 
     /// Replaces the entry at |va| with one for |pa| and |mmuf|: unmap, then map.
-    TA_REQUIRES(get_lock())
+    TA_REQUIRES_SHARED(get_lock())
     auto remap_locked(VirtAddr va, PhysAddr pa, MmuFlags mmuf) -> ustl::Pair<Status, usize>;
 
     /// Maps the 2 MiB of addresses at |window| as one leaf over a block of
@@ -157,7 +158,7 @@ class VmMapping final: public VmAreaOrMapping {
     /// something does not, and the caller maps page by page as before; the
     /// status of the map otherwise, with the pages it mapped. |vmo|'s lock is
     /// held, |mmuf| is what this mapping allows at |window|.
-    TA_REQUIRES(get_lock())
+    TA_REQUIRES_SHARED(get_lock())
     auto map_block_locked(VmObjectPaged &vmo, VirtAddr window, MmuFlags mmuf)
         -> ustl::Option<ustl::Pair<Status, usize>>;
 

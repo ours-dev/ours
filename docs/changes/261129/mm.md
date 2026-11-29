@@ -748,3 +748,76 @@ None
 1. Why does the strict pairing invariant (every `ZeroIntervalStart` is immediately followed by its matching `ZeroIntervalEnd` with no entries in between) allow `lookup(index)` to detect an interior zero using only `find_prev_occupied(index)` without scanning ahead?
 2. Why does `VmPageList::lookup()` return the interval's `ZeroIntervalStart` pointer directly for an interior index instead of allocating or holding a global static sentinel object?
 3. Why did `Cursor::require_owned_page()` previously assume replacing a zero marker with a page could never fail, and why must it now free the newly allocated frame if `replace_zero_with_page()` returns `Status::OutOfMem`?
+
+## Upgrade `VmAspace` lock to writer-fair `sync::RwLock` for concurrent page faults (2026-11-29)
+
+**Files**
+- `kernel/include/ours/lockdep.hpp` — add `ours::SharedGuard<LockType>` with `TA_SCOPED_CAPABILITY`, `TA_ACQUIRE_SHARED`, `TA_RELEASE`, and lockdep class tracking shared with exclusive `Guard<LockType>`
+- `kernel/include/ours/sync/types.hpp` — forward-declare `sync::RwLock`
+- `kernel/include/ours/sync/rwlock.hpp` — define sleepable, writer-fair `sync::RwLock` with exclusive (`acquire`/`release`/`assert_held`) and shared (`acquire_shared`/`release_shared`/`assert_held_shared`) capabilities
+- `kernel/kernel/sync/rwlock.cpp` — implement single-word atomic reader/writer fast paths, writer-fair slow-path parking (`WRITER_WAITING`, `HAS_WAITERS`) on separate reader/writer `task::WaitQueue`s under `m_slow_lock`, and `Scheduler::unpark_thread()` wakeup outside locks
+- `kernel/mm/include/ours/mm/vm_aspace.hpp` — replace `sync::Mutex m_lock` with `sync::RwLock m_lock`, return `sync::RwLock &` from `get_lock()`, and remove the mutable `m_last_fault` cache
+- `kernel/mm/include/ours/mm/vm_area_or_mapping.hpp` — return `sync::RwLock &` from `get_lock()`
+- `kernel/mm/include/ours/mm/vm_area.hpp` — annotate `find_mapping_locked()` with `TA_REQUIRES_SHARED(get_lock())`
+- `kernel/mm/include/ours/mm/vm_mapping.hpp` — annotate `page_fault()`, `vmo_locked()`, `for_each_protection_range_locked()`, `widen_present_locked()`, `remap_locked()`, and `map_block_locked()` with `TA_REQUIRES_SHARED(get_lock())`
+- `kernel/mm/vm_aspace.cpp` — acquire `SharedGuard` in `page_fault_internal()`, `find_mapping()`, `for_each_node()`, `harvest_accessed()`, `root_vma()`, and `vdso()`, removing `m_last_fault` and its counters
+- `kernel/mm/vm_area.cpp` — acquire `SharedGuard` in `VmArea::dump()`
+- `kernel/mm/vm_mapping.cpp` — acquire `SharedGuard` in `VmMapping::vmo()`, re-query `arch_aspace.query()` under `paged->lock()` inside `page_fault()` to handle concurrent same-VA faults cleanly, and tolerate racing `AlreadyExists` in physical `widen_present_locked()`
+- `kernel/object/process_dispatcher.cpp` — switch `mapping.get_lock().assert_held()` to `assert_held_shared()` inside the `for_each_node()` map-info visitor
+- `kernel/tests/rwlock_stress.cpp` — add `RwLockStress.ReadersWritersAndConcurrentFaults` verifying 4-thread `sync::RwLock` exclusion/liveness and concurrent same-VA page faults racing `protect()` toggles
+- `kernel/tests/BUILD.gn` — register `rwlock_stress` kernel test
+- `benches/kernel/mm/aspace_fault_bench.cpp` — add `aspacefault.bench` measuring `single-fault-64`, `smp-fault-disjoint-vmos`, and `smp-find-mapping`
+- `benches/kernel/mm/BUILD.gn` — register `aspace-fault-bench` kernel source_set
+- `benches/kernel/BUILD.gn` — link `mm:aspace-fault-bench` into `//benches/kernel:commands`
+- `docs/perf/261129/vm-aspace-rwlock.md` — performance report with baseline and stage-1 CSV samples
+- `docs/perf/261129/vm-aspace-rwlock/baseline.csv` — baseline QEMU SMP samples (25 rounds)
+- `docs/perf/261129/vm-aspace-rwlock/stage-1.csv` — stage-1 QEMU SMP samples (25 rounds)
+
+**Symptom**
+`VmAspace::m_lock` was an exclusive `sync::Mutex`, so concurrent page faults on disjoint VMOs in the same address space serialized completely (`smp-fault-disjoint-vmos` took 66,949 ns/fault vs 10,687 ns/fault single-threaded, 6.3x slower) and `harvest_accessed()` stalled all faults during aging. In addition, `page_fault_internal()` wrote to a shared mutable `m_last_fault` `Arc` on every cache miss.
+
+**Cause**
+`sync::RwLock` was an unimplemented stub (`kernel/kernel/sync/rwlock.cpp` had an empty body), `lockdep` lacked a `SharedGuard`, and `VmAspace` used exclusive locking for both read-only walks/faults and mutating VMA operations.
+
+**Change**
+Implemented a writer-fair sleepable `sync::RwLock` and `ours::SharedGuard`, switched `VmAspace::m_lock` to `sync::RwLock` with shared locking on page faults, lookups, tree dumps, and accessed-bit harvests, removed the mutable `m_last_fault` cache in favor of read-only VMA tree walks, and added a post-`paged->lock()` page-table re-query in `VmMapping::page_fault()` so two CPUs faulting the same VA concurrently resolve cleanly without spurious `AlreadyExists`:
+
+```cpp
+// kernel/mm/vm_aspace.cpp
+SharedGuard guard{get_lock()};
+if (!!(m_flags & Flags::Destroyed)) {
+    return Status::NotFound;
+}
+m_root_vma->get_lock().assert_held_shared();
+auto *const mapping = m_root_vma->find_mapping_locked(vmf.va);
+```
+
+**Reference**
+Zircon `VmAspace::lock_` (`CriticalMutex` / shared-fault concurrency) and Linux `mmap_lock` (`mmap_read_lock()` / `mmap_write_lock()` in `include/linux/mmap_lock.h`).
+
+**Verification**
+- `prebuilt/clang/llvm-23/bin/clang-format --dry-run -Werror` on all 14 new/updated C++ files, `scripts/format_gn.py` on all 3 touched `BUILD.gn` files, `clang-tidy` on all 7 modified/added translation units, and `scripts/lint_docs.py`: 0 diagnostics.
+- `python3 scripts/kshell_run.py --out out/mm-oop-review "ktest sel=RwLockStress.*" "ktest sel=LargePage.*"`: both passed (`0 failed`).
+- `python3 .agents/skills/verify/scripts/boot_check.py --out out/mm-oop-review`:
+  - `build ok (out/mm-oop-review, 23.8s)`
+  - `dbg PASS (5.7s, 46 passed, 5 skipped, 0 failed, 0 error lines)`
+  - `rel PASS (4.8s, 44 passed, 8 skipped, 0 failed, 7/7 required, 0 error lines)`
+  - `host-tests PASS (186 passed, 0 failed, 4.7s)`
+- `aspacefault.bench csv samples=25` (full report in `docs/perf/261129/vm-aspace-rwlock.md`):
+  - `single-fault-64`: 10,687 ns -> 10,968 ns (0.97x, +2.6%, within noise)
+  - `smp-fault-disjoint-vmos`: 66,949 ns -> 25,363 ns (2.64x faster, -62.1%)
+  - `smp-find-mapping`: 560.0 ns -> 272.0 ns (2.06x faster, -51.4%)
+
+**Deliberately not done**
+Did not add per-VMA locks or RCU-based lockless page faults; `VmAspace` `sync::RwLock` already eliminates address-space serialization across concurrent faults while keeping the lock-order hierarchy simple (`VmAspace::m_lock` -> `VmObject::lock()` -> `PageTable::m_lock`).
+
+**How it was found**
+First-principles concurrency analysis of `VmAspace::m_lock` during the `kernel/mm/` architecture review.
+
+**The user's prediction**
+None
+
+**Three questions you should be able to answer**
+1. Why did `VmAspace::m_last_fault` have to be removed (rather than updated under `SharedGuard`) when `page_fault_internal()` switched to a shared lock?
+2. Why does `VmMapping::page_fault()` re-query `arch_aspace.query(va, ...)` after acquiring `paged->lock()` when `VmAspace::m_lock` is held shared?
+3. Why does `sync::RwLock::release_wake_slowpath()` clear `WRITER_WAITING` when waking the last queued writer while leaving `HAS_WAITERS` set if readers are still queued?

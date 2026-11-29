@@ -1,3 +1,238 @@
+/// SPDX-License-Identifier: MIT
+/// Copyright (c) 2026 ours Developers
+#include <ours/assert.hpp>
+#include <ours/lockdep.hpp>
 #include <ours/sync/rwlock.hpp>
+#include <ours/task/auto_preempt_disabler.hpp>
+#include <ours/task/scheduler.hpp>
+#include <ours/task/thread.hpp>
+#include <ours/time/clock.hpp>
 
-namespace ours::sync {} // namespace ours::sync
+#include <arch/auto_interrupt_disabler.hpp>
+#include <arch/spin_hint.hpp>
+
+namespace ours::sync {
+using task::Interruptible;
+using task::Scheduler;
+using task::Thread;
+using task::ThreadSignals;
+
+auto RwLock::waiter_bits_locked() -> u64 {
+    u64 bits = 0;
+    bool has_writers = false;
+    {
+        Guard<SpinLock, IrqSave> q_guard{m_writer_waiters.get_lock()};
+        has_writers = !m_writer_waiters.is_empty();
+    }
+    bool has_readers = false;
+    {
+        Guard<SpinLock, IrqSave> q_guard{m_reader_waiters.get_lock()};
+        has_readers = !m_reader_waiters.is_empty();
+    }
+    if (has_writers) {
+        bits |= HAS_WAITERS | WRITER_WAITING;
+    } else if (has_readers) {
+        bits |= HAS_WAITERS;
+    }
+    return bits;
+}
+
+auto RwLock::acquire() -> void {
+    m_canary.verify<Self>();
+
+    u64 expected = 0;
+    if (m_state.compare_exchange_strong(expected, WRITER_ACTIVE, std::memory_order_acquire,
+                                        std::memory_order_relaxed)) {
+        m_writer.store(Thread::Current::get(), std::memory_order_relaxed);
+        return;
+    }
+    acquire_exclusive_slowpath();
+}
+
+auto RwLock::acquire_exclusive_slowpath() -> void {
+    auto *const curr = Thread::Current::get();
+    while (true) {
+        // Retry fast path after waking up.
+        u64 fast = 0;
+        if (m_state.compare_exchange_strong(fast, WRITER_ACTIVE, std::memory_order_acquire,
+                                            std::memory_order_relaxed)) {
+            m_writer.store(curr, std::memory_order_relaxed);
+            return;
+        }
+
+        Guard<SpinLock, IrqSaveAndPreemptDisable> pi_guard{curr->get_pi_lock()};
+        {
+            Guard<SpinLock, IrqSave> slow_guard{m_slow_lock};
+            auto state = m_state.load(std::memory_order_relaxed);
+            while (true) {
+                if ((state & (WRITER_ACTIVE | READER_MASK)) == 0) {
+                    auto const next = WRITER_ACTIVE | waiter_bits_locked();
+                    if (m_state.compare_exchange_weak(state, next, std::memory_order_acquire,
+                                                      std::memory_order_relaxed)) {
+                        m_writer.store(curr, std::memory_order_relaxed);
+                        return;
+                    }
+                    continue;
+                }
+                if ((state & (HAS_WAITERS | WRITER_WAITING)) == (HAS_WAITERS | WRITER_WAITING)) {
+                    break;
+                }
+                if (m_state.compare_exchange_weak(state, state | HAS_WAITERS | WRITER_WAITING,
+                                                  std::memory_order_acq_rel,
+                                                  std::memory_order_relaxed)) {
+                    break;
+                }
+            }
+
+            Guard<SpinLock, IrqSave> q_guard{m_writer_waiters.get_lock()};
+            auto const status = m_writer_waiters.park_thread_preamble_locked(
+                curr, time::Deadline::infinite(), ThreadSignals::None, Interruptible::No);
+            if (Status::Ok != status) {
+                continue;
+            }
+        }
+
+        auto _ = m_writer_waiters.park_thread_postamble(curr, time::Deadline::infinite());
+    }
+}
+
+auto RwLock::release() -> void {
+    m_canary.verify<Self>();
+    DEBUG_ASSERT(m_writer.load(std::memory_order_relaxed) == Thread::Current::get(),
+                 "RwLock::release called by non-owner");
+
+    m_writer.store(nullptr, std::memory_order_relaxed);
+    u64 expected = WRITER_ACTIVE;
+    if (m_state.compare_exchange_strong(expected, 0, std::memory_order_release,
+                                        std::memory_order_acquire)) {
+        return;
+    }
+
+    auto const prev = m_state.fetch_and(~WRITER_ACTIVE, std::memory_order_release);
+    DEBUG_ASSERT((prev & WRITER_ACTIVE) != 0, "RwLock::release without WRITER_ACTIVE");
+    if ((prev & HAS_WAITERS) != 0) {
+        release_wake_slowpath();
+    }
+}
+
+auto RwLock::acquire_shared() -> void {
+    m_canary.verify<Self>();
+
+    auto state = m_state.load(std::memory_order_relaxed);
+    while ((state & (WRITER_ACTIVE | WRITER_WAITING)) == 0) {
+        if (m_state.compare_exchange_weak(state, state + 1, std::memory_order_acquire,
+                                          std::memory_order_relaxed)) {
+            return;
+        }
+    }
+    acquire_shared_slowpath();
+}
+
+auto RwLock::acquire_shared_slowpath() -> void {
+    auto *const curr = Thread::Current::get();
+    while (true) {
+        // Retry fast path after waking up.
+        auto fast = m_state.load(std::memory_order_relaxed);
+        while ((fast & (WRITER_ACTIVE | WRITER_WAITING)) == 0) {
+            if (m_state.compare_exchange_weak(fast, fast + 1, std::memory_order_acquire,
+                                              std::memory_order_relaxed)) {
+                return;
+            }
+        }
+
+        Guard<SpinLock, IrqSaveAndPreemptDisable> pi_guard{curr->get_pi_lock()};
+        {
+            Guard<SpinLock, IrqSave> slow_guard{m_slow_lock};
+            auto state = m_state.load(std::memory_order_relaxed);
+            while (true) {
+                if ((state & (WRITER_ACTIVE | WRITER_WAITING)) == 0) {
+                    if (m_state.compare_exchange_weak(state, state + 1, std::memory_order_acquire,
+                                                      std::memory_order_relaxed)) {
+                        return;
+                    }
+                    continue;
+                }
+                if ((state & HAS_WAITERS) != 0) {
+                    break;
+                }
+                if (m_state.compare_exchange_weak(state, state | HAS_WAITERS,
+                                                  std::memory_order_acq_rel,
+                                                  std::memory_order_relaxed)) {
+                    break;
+                }
+            }
+
+            Guard<SpinLock, IrqSave> q_guard{m_reader_waiters.get_lock()};
+            auto const status = m_reader_waiters.park_thread_preamble_locked(
+                curr, time::Deadline::infinite(), ThreadSignals::None, Interruptible::No);
+            if (Status::Ok != status) {
+                continue;
+            }
+        }
+
+        auto _ = m_reader_waiters.park_thread_postamble(curr, time::Deadline::infinite());
+    }
+}
+
+auto RwLock::release_shared() -> void {
+    m_canary.verify<Self>();
+
+    auto const prev = m_state.fetch_sub(1, std::memory_order_release);
+    DEBUG_ASSERT((prev & READER_MASK) > 0, "RwLock::release_shared without active reader");
+    if ((prev & READER_MASK) == 1 && (prev & HAS_WAITERS) != 0) [[unlikely]] {
+        release_wake_slowpath();
+    }
+}
+
+auto RwLock::release_wake_slowpath() -> void {
+    arch::AutoInterruptDisabler const irq_disabler;
+    ustl::Option<Thread::UnparkList> woken;
+    {
+        Guard<SpinLock, IrqSave> slow_guard{m_slow_lock};
+        bool more_writers = false;
+        {
+            Guard<SpinLock, IrqSave> q_guard{m_writer_waiters.get_lock()};
+            woken = m_writer_waiters.lock_for_notify_one<Thread::UnparkList>(Status::Ok);
+            more_writers = !m_writer_waiters.is_empty();
+        }
+
+        bool more_readers = false;
+        if (woken.is_none()) {
+            Guard<SpinLock, IrqSave> q_guard{m_reader_waiters.get_lock()};
+            woken = m_reader_waiters.lock_for_notify_all<Thread::UnparkList>(Status::Ok);
+        } else {
+            Guard<SpinLock, IrqSave> q_guard{m_reader_waiters.get_lock()};
+            more_readers = !m_reader_waiters.is_empty();
+        }
+
+        u64 clear_mask = 0;
+        if (!more_writers) {
+            clear_mask |= WRITER_WAITING;
+            if (!more_readers) {
+                clear_mask |= HAS_WAITERS;
+            }
+        }
+        if (clear_mask != 0) {
+            m_state.fetch_and(~clear_mask, std::memory_order_release);
+        }
+    }
+
+    if (woken.is_some()) {
+        Scheduler::unpark_thread(ustl::move(*woken));
+    }
+}
+
+auto RwLock::assert_held() const -> void {
+    DEBUG_ASSERT(m_writer.load(std::memory_order_relaxed) == Thread::Current::get(),
+                 "RwLock expected to be held exclusively by current thread");
+}
+
+auto RwLock::assert_held_shared() const -> void {
+    auto const state = m_state.load(std::memory_order_relaxed);
+    auto const held_shared = (state & READER_MASK) > 0;
+    auto const held_exclusive = (state & WRITER_ACTIVE) != 0 &&
+                                m_writer.load(std::memory_order_relaxed) == Thread::Current::get();
+    DEBUG_ASSERT(held_shared || held_exclusive, "RwLock expected to be held shared or exclusively");
+}
+
+} // namespace ours::sync

@@ -10,7 +10,7 @@
 #include <ours/mm/arch_vm_aspace.hpp>
 #include <ours/mm/vm_fault.hpp>
 #include <ours/mm/vmas_flags.hpp>
-#include <ours/sync/mutex.hpp>
+#include <ours/sync/rwlock.hpp>
 #include <ours/sync/spin_lock.hpp>
 
 #include <atomic>
@@ -65,7 +65,7 @@ class VmAspace final: public ustl::RefCounted<VmAspace, ustl::sync::ThreadSafePo
 
     auto soft_fault(VirtAddr va, VmFault::Cause cause) -> Status;
 
-    TA_RETURN_CAPABILITY(m_lock) FORCE_INLINE auto get_lock() const -> sync::Mutex & {
+    TA_RETURN_CAPABILITY(m_lock) FORCE_INLINE auto get_lock() const -> sync::RwLock & {
         return m_lock;
     }
 
@@ -167,7 +167,7 @@ class VmAspace final: public ustl::RefCounted<VmAspace, ustl::sync::ThreadSafePo
     /// the claim or has registered already.
     [[nodiscard]]
     auto claim_vdso() -> bool {
-        Guard<sync::Mutex> guard{m_lock};
+        Guard<sync::RwLock> guard{m_lock};
         if (!!(m_flags & Flags::Vdso)) {
             return false;
         }
@@ -177,7 +177,7 @@ class VmAspace final: public ustl::RefCounted<VmAspace, ustl::sync::ThreadSafePo
 
     /// Step 3 of a registration whose mapping failed: gives the claim back.
     auto release_vdso() -> void {
-        Guard<sync::Mutex> guard{m_lock};
+        Guard<sync::RwLock> guard{m_lock};
         DEBUG_ASSERT(!m_vdso_mapping, "released after it was registered");
         m_flags &= ~Flags::Vdso;
     }
@@ -271,30 +271,18 @@ class VmAspace final: public ustl::RefCounted<VmAspace, ustl::sync::ThreadSafePo
     Flags m_flags TA_GUARDED(m_lock);
     VirtAddr m_base;
     usize m_size;
-    /// Sleepable, and it has to be.
+    /// Sleepable reader-writer lock protecting the address space's VMA tree,
+    /// flags, and mapping metadata.
     ///
-    /// It was a spin lock, held with interrupts off, because the #PF handler
-    /// took it with interrupts still off. That forced every other holder --
-    /// map, protect, unmap, destroy -- to match, and worse, it made this lock
-    /// unable to nest a mutex inside it. The VMO's page tree is guarded by
-    /// the object's own lock, VmObject::lock(), so the fault path could not take that lock and
-    /// went around it, leaving VmCowPages::m_pages written under two unrelated
-    /// locks. That is item 1 of docs/repairs/260925/mm.md, and this is what
-    /// unblocks the fix: the fault path now takes this lock and then the VMO's,
-    /// in that order.
+    /// Page faults, mapping lookups, tree dumps, and accessed-bit harvesting
+    /// acquire this lock in shared mode (`SharedGuard`) so multiple CPUs can
+    /// fault concurrently on disjoint VMOs without serializing on one address
+    /// space lock. Tree and protection mutations (`map`, `unmap`, `protect`,
+    /// `destroy`, vDSO registration) acquire it exclusively (`Guard`).
     ///
-    /// Reaching a sleepable context took the #PF handler enabling interrupts
-    /// first, which it does only where sleeping is allowed; a fault from a
-    /// context that may not sleep stops the kernel there instead. Every path
-    /// into page_fault_internal() -- that handler and soft_fault() -- must
-    /// therefore arrive able to block, and page_fault_internal() asserts it.
-    ///
-    /// The lock this should be is a sync::CriticalMutex, whose point is the
-    /// timeslice extension that keeps a holder from being preempted in the
-    /// middle of the critical section. sync::CriticalMutex exists but is an
-    /// empty shell -- it inherits Mutex protected and re-exposes nothing,
-    /// so it cannot be acquired yet. A plain Mutex until it can.
-    mutable sync::Mutex m_lock;
+    /// Lock order: `VmAspace::m_lock` (shared or exclusive) -> `VmObject::lock()`
+    /// -> `PageTable::m_lock`.
+    mutable sync::RwLock m_lock;
 
     /// For diagnostics. The constructor used to take a name and drop it.
     ktl::Name<32> m_name;
@@ -314,7 +302,6 @@ class VmAspace final: public ustl::RefCounted<VmAspace, ustl::sync::ThreadSafePo
 
     /// The only root region.
     ustl::Arc<VmArea> m_root_vma TA_GUARDED(m_lock);
-    ustl::Arc<VmMapping> m_last_fault TA_GUARDED(m_lock);
 
     AslrConfig m_aslr_config;
 

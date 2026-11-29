@@ -910,7 +910,7 @@ auto VmArea::dump_locked() const -> void {
 }
 
 auto VmArea::dump() const -> void {
-    Guard guard{get_lock()};
+    SharedGuard guard{get_lock()};
     dump_locked();
 }
 

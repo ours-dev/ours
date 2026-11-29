@@ -549,7 +549,7 @@ namespace {
         }
 
         auto &mapping = static_cast<mm::VmMapping &>(node);
-        mapping.get_lock().assert_held();
+        mapping.get_lock().assert_held_shared();
         auto vmo = mapping.vmo_locked();
         char vmo_name[MAX_NAME_LEN] = {};
         u64 vmo_koid = 0;

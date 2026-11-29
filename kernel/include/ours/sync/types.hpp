@@ -6,6 +6,7 @@
 
 namespace ours::sync {
 class Mutex;
+class RwLock;
 
 class Event;
 class Semaphore;
