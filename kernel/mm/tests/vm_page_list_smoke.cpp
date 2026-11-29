@@ -492,6 +492,138 @@ auto test_extensibility_oom_and_consume(SmokeChecks &checks) -> void {
     }
 }
 
+auto test_sparse_zero_intervals(SmokeChecks &checks) -> void {
+    auto frames = make_frames(8);
+
+    // 1. Sparse 4096-page zero interval uses constant chunks and answers
+    // lookup(), is_zero(), has_content_in(), and AlreadyExists accurately.
+    {
+        CountingResource res;
+        VmPageList list(res);
+        checks.check(list.insert_zero_range(10, 4106) == Status::Ok &&
+                         list.num_zero_intervals() == 1 && list.num_pages() == 0 &&
+                         res.live_allocs <= 4,
+                     "4096-page insert_zero_range stores only two endpoints in O(1) chunks");
+        checks.check(!list.is_zero(9) && list.lookup(9) == nullptr && list.is_zero(10) &&
+                         list.is_zero(1000) && list.is_zero(4105) && !list.is_zero(4106) &&
+                         list.lookup(4106) == nullptr,
+                     "lookup and is_zero resolve endpoints, interior, and outside accurately");
+        checks.check(list.has_content_in(500, 600) && list.has_content_in(0, 11) &&
+                         !list.has_content_in(0, 10) && !list.has_content_in(4106, 5000),
+                     "has_content_in detects strictly-interior and straddling zero intervals");
+        checks.check(list.insert_page(500, &frames[0]) == Status::AlreadyExists &&
+                         list.insert_zero_marker(500) == Status::AlreadyExists &&
+                         list.insert_zero_range(500, 510) == Status::AlreadyExists,
+                     "insertions overlapping a zero interval are rejected with AlreadyExists");
+        list.drain([](PmFrame *) {});
+        checks.check(list.is_empty() && list.num_zero_intervals() == 0 && res.live_allocs == 0,
+                     "drain clears zero intervals and frees all chunks");
+    }
+
+    // 2. Coalescing with adjacent ZeroMarkers and ZeroIntervals.
+    {
+        VmPageList list;
+        auto ok = list.insert_zero_marker(10) == Status::Ok &&
+                  list.insert_zero_range(11, 20) == Status::Ok && list.num_zero_intervals() == 1 &&
+                  list.insert_zero_marker(20) == Status::Ok &&
+                  list.insert_zero_range(21, 30) == Status::Ok && list.num_zero_intervals() == 1;
+        // Separate interval [40, 50), then bridge [30, 40) merges 2 -> 1.
+        ok = ok && list.insert_zero_range(40, 50) == Status::Ok && list.num_zero_intervals() == 2 &&
+             list.insert_zero_range(30, 40) == Status::Ok && list.num_zero_intervals() == 1;
+        bool all_zero = true;
+        for (PgOff idx = 10; idx < 50; ++idx) {
+            if (!list.is_zero(idx)) {
+                all_zero = false;
+            }
+        }
+        checks.check(ok && all_zero && !list.is_zero(9) && !list.is_zero(50),
+                     "insert_zero_range coalesces adjacent markers and merges bridged intervals");
+        list.drain([](PmFrame *) {});
+    }
+
+    // 3. replace_zero_with_page() splits across start, end, middle, and
+    // collapses 1-page remainders back to ZeroMarker.
+    {
+        VmPageList list;
+        auto ok = list.insert_zero_range(10, 13) == Status::Ok && // [10, 12]
+                  list.replace_zero_with_page(11, &frames[0]) == Status::Ok &&
+                  list.num_zero_intervals() == 0 && list.num_pages() == 1 &&
+                  list.lookup(10)->is_zero_marker() && list.lookup(11)->page() == &frames[0] &&
+                  list.lookup(12)->is_zero_marker();
+        checks.check(ok, "splitting a 3-page interval at its center yields two ZeroMarkers");
+
+        ok = list.insert_zero_range(30, 80) == Status::Ok && // [30, 79]
+             list.replace_zero_with_page(30, &frames[1]) == Status::Ok &&
+             list.num_zero_intervals() == 1 &&
+             list.replace_zero_with_page(79, &frames[2]) == Status::Ok &&
+             list.num_zero_intervals() == 1 &&
+             list.replace_zero_with_page(50, &frames[3]) == Status::Ok &&
+             list.num_zero_intervals() == 2 &&
+             list.replace_zero_with_page(32, &frames[4]) == Status::Ok &&
+             list.num_zero_intervals() == 2 && list.lookup(31)->is_zero_marker();
+        checks.check(
+            ok && list.num_pages() == 5 && list.is_zero(33) && list.is_zero(49) &&
+                list.lookup(50)->page() == &frames[3] && list.is_zero(51) && list.is_zero(78) &&
+                list.lookup(79)->page() == &frames[2],
+            "replace_zero_with_page splits start, end, interior, and 1-page tails cleanly");
+        list.drain([](PmFrame *) {});
+    }
+
+    // 4. clear_zero_range() splits, clips tails, and leaves real pages intact.
+    {
+        VmPageList list;
+        auto ok = list.insert_zero_range(0, 100) == Status::Ok &&
+                  list.replace_zero_with_page(50, &frames[0]) == Status::Ok &&
+                  list.clear_zero_range(20, 80) == Status::Ok;
+        checks.check(ok && list.num_pages() == 1 && list.lookup(50)->page() == &frames[0] &&
+                         list.num_zero_intervals() == 2 && list.is_zero(0) && list.is_zero(19) &&
+                         !list.is_zero(20) && !list.is_zero(49) && !list.is_zero(51) &&
+                         !list.is_zero(79) && list.is_zero(80) && list.is_zero(99),
+                     "clear_zero_range clips intervals around real pages without touching pages");
+
+        // Punch a hole inside [80, 99] leaving a 1-page left tail at 80 and
+        // a 1-page right tail at 99.
+        ok = list.clear_zero_range(81, 99) == Status::Ok;
+        checks.check(ok && list.num_zero_intervals() == 1 && list.lookup(80)->is_zero_marker() &&
+                         !list.is_zero(81) && !list.is_zero(98) &&
+                         list.lookup(99)->is_zero_marker(),
+                     "clear_zero_range inside one interval collapses 1-page tails to ZeroMarkers");
+        list.drain([](PmFrame *) {});
+    }
+
+    // 5. Deterministic OOM rollback for insert_zero_range, replace_zero_with_page,
+    // and clear_zero_range leaves VmPageList and live_allocs completely intact.
+    {
+        CountingResource res;
+        VmPageList list(res);
+
+        // Fail on the second chunk allocation of insert_zero_range(0, 100).
+        res.reset(2);
+        auto const oom_ins = list.insert_zero_range(0, 100);
+        checks.check(oom_ins == Status::OutOfMem && list.is_empty() &&
+                         list.num_zero_intervals() == 0 && res.live_allocs == 0,
+                     "insert_zero_range rolls back all chunks on OOM");
+
+        res.reset();
+        auto const ins_ok = list.insert_zero_range(0, 200) == Status::Ok;
+        auto const allocs_before = res.live_allocs;
+
+        // Fail during interior split across fresh chunk boundary (index 64 needs
+        // chunk 48 for 63 and chunk 64 for 64 & 65).
+        res.reset(1);
+        auto const oom_rep = list.replace_zero_with_page(64, &frames[0]);
+        auto const oom_clr = list.clear_zero_range(64, 80);
+        checks.check(ins_ok && oom_rep == Status::OutOfMem && oom_clr == Status::OutOfMem &&
+                         res.live_allocs == allocs_before && list.num_zero_intervals() == 1 &&
+                         list.num_pages() == 0 && list.is_zero(0) && list.is_zero(64) &&
+                         list.is_zero(199),
+                     "replace_zero_with_page and clear_zero_range roll back cleanly on OOM");
+
+        list.drain([](PmFrame *) {});
+        checks.check(res.live_allocs == 0, "all chunks freed after OOM rollback tests");
+    }
+}
+
 } // namespace
 
 auto main() -> int {
@@ -501,5 +633,6 @@ auto main() -> int {
     test_range_walks_and_pruning(checks);
     test_splice_list_lifecycle_and_unaligned_transfer(checks);
     test_extensibility_oom_and_consume(checks);
+    test_sparse_zero_intervals(checks);
     return checks.verdict();
 }

@@ -54,6 +54,22 @@ if (!is_kernel) {
     ]
     visibility = [ "*" ]
   }
+
+  executable("vm-page-list-bench") {
+    testonly = true
+    sources = [ "vm_page_list_bench.cpp" ]
+    include_dirs = [ "//kernel/include" ]
+    configs += [ "//kernel/mm:headers.config" ]
+    deps = [
+      "//kernel/lib/arch:headers",
+      "//kernel/arch/x86:headers",
+      "//system/lib/ustl:headers",
+      "//kernel/lib/gktl:headers",
+      "//kernel/lib/ktl:headers",
+      "//system/public",
+    ]
+    visibility = [ "*" ]
+  }
 } else {
   # `largepage.bench`: 4 KiB pages against 2 MiB leaves, run on the dbg
   # image's console. Linked through //benches/kernel:commands.

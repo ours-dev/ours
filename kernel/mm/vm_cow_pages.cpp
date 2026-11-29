@@ -346,7 +346,45 @@ auto VmCowPages::merge_into_only_child_locked() -> void {
     u64 const survivor_limit = survivor.m_parent_limit;
 
     bool aborted = false;
+    bool clearing_interval = false;
+    auto const survivor_first_pg = PgOff(survivor_at >> PAGE_SHIFT);
+    auto const survivor_last_pg = PgOff((survivor_at + survivor_limit) >> PAGE_SHIFT);
     m_pages.remove_all([&](PgOff const index, VmPageOrMarker &slot) -> VmPageList::VisitAction {
+        if (slot.is_zero_interval_end()) {
+            DEBUG_ASSERT(clearing_interval, "unmatched ZeroIntervalEnd during child merge");
+            slot.clear_zero();
+            clearing_interval = false;
+            return VmPageList::VisitAction::Continue;
+        }
+        if (slot.is_zero_interval_start()) {
+            auto const interval_end = m_pages.zero_interval_end_of(index);
+            auto const vis_first = std::max(index, survivor_first_pg);
+            auto const vis_last = std::min(interval_end + 1, survivor_last_pg);
+            PgOff cursor = vis_first;
+            while (cursor < vis_last) {
+                auto const there = static_cast<PgOff>(cursor - survivor_first_pg);
+                if (survivor.m_pages.lookup(there) != nullptr) {
+                    cursor += 1;
+                    continue;
+                }
+                auto const run_start = cursor;
+                cursor += 1;
+                while (cursor < vis_last && survivor.m_pages.lookup(static_cast<PgOff>(
+                                                cursor - survivor_first_pg)) == nullptr) {
+                    cursor += 1;
+                }
+                auto const dst_first = static_cast<PgOff>(run_start - survivor_first_pg);
+                auto const dst_last = static_cast<PgOff>(cursor - survivor_first_pg);
+                if (Status::Ok != survivor.m_pages.insert_zero_range(dst_first, dst_last)) {
+                    aborted = true;
+                    return VmPageList::VisitAction::Stop;
+                }
+            }
+            slot.clear_zero();
+            clearing_interval = true;
+            return VmPageList::VisitAction::Continue;
+        }
+
         u64 const here = static_cast<u64>(index) << PAGE_SHIFT;
 
         // Not in the survivor's window, or in it but under a page or a zero
@@ -874,44 +912,104 @@ auto VmCowPages::supply_pages_locked(u64 const offset, u64 const len, VmPageSpli
         }
         run_len = 0;
     };
-
-    for (u64 at = offset; at < offset + len; at += PAGE_SIZE) {
-        auto slot = pages->pop();
-        auto const index = at >> PAGE_SHIFT;
-        auto status = Status::Ok;
-        if (slot.is_page()) {
-            auto *const page = slot.release_page();
-            status = insert_new_page_locked(index, page, Fill::Reclaimable);
-            // Popped, so the page is this call's to give back when it does not
-            // go in: the slot was full, or the map could not grow.
-            if (Status::Ok != status) {
-                free_frames(page);
-            }
-        } else {
-            // A zero marker or a gap: zero either way, and said by the source.
-            if (slot.is_zero_marker()) {
-                slot.clear_zero_marker();
-            }
-            status = add_zero_marker_locked(index);
+    auto const extend_run = [&](u64 const start_byte, u64 const bytes) {
+        if (0 == run_len) {
+            run_start = start_byte;
         }
+        run_len += bytes;
+    };
 
-        if (Status::Ok == status) {
-            if (0 == run_len) {
-                run_start = at;
+    auto const first_pg = PgOff(offset >> PAGE_SHIFT);
+    auto const consume_status = pages->consume(
+        [&](usize const rel, VmPageOrMarker slot) -> Status {
+            m_lock.assert_held();
+            auto const at = offset + u64{rel} * PAGE_SIZE;
+            auto const index = at >> PAGE_SHIFT;
+            auto status = Status::Ok;
+            if (slot.is_page()) {
+                auto *const page = slot.release_page();
+                status = insert_new_page_locked(index, page, Fill::Reclaimable);
+                // Consumed, so the page is this call's to give back when it does
+                // not go in: the slot was full, or the map could not grow.
+                if (Status::Ok != status) {
+                    free_frames(page);
+                }
+            } else {
+                if (slot.is_zero_marker()) {
+                    slot.clear_zero_marker();
+                }
+                status = add_zero_marker_locked(index);
             }
-            run_len += PAGE_SIZE;
-            continue;
-        }
 
-        end_run();
-        if (Status::AlreadyExists == status) {
-            continue;
-        }
-        return status;
-    }
+            if (Status::Ok == status) {
+                extend_run(at, PAGE_SIZE);
+                return Status::Ok;
+            }
+            end_run();
+            if (Status::AlreadyExists == status) {
+                return Status::Ok;
+            }
+            return status;
+        },
+        [&](usize const gap_start, usize const gap_end) -> Status {
+            m_lock.assert_held();
+            auto const gap_first = static_cast<PgOff>(first_pg + gap_start);
+            auto const gap_last = static_cast<PgOff>(first_pg + gap_end);
+
+            // Fast path: whole zero gap is empty and has no hidden parent, so
+            // record it in O(log N) as a single sparse zero interval.
+            if (!m_parent && !m_pages.has_content_in(gap_first, gap_last)) {
+                auto const status = m_pages.insert_zero_range(gap_first, gap_last);
+                if (Status::Ok != status) {
+                    end_run();
+                    return status;
+                }
+                extend_run(static_cast<u64>(gap_first) << PAGE_SHIFT,
+                           u64{gap_end - gap_start} * PAGE_SIZE);
+                return Status::Ok;
+            }
+
+            // Partial overlap or parent-backed node: fill empty sub-runs while
+            // splitting notifications around already-supplied slots.
+            PgOff pg = gap_first;
+            while (pg < gap_last) {
+                if (m_pages.lookup(pg) != nullptr) {
+                    end_run();
+                    pg += 1;
+                    continue;
+                }
+                if (m_parent) {
+                    auto const status = add_zero_marker_locked(pg);
+                    if (Status::Ok == status) {
+                        extend_run(static_cast<u64>(pg) << PAGE_SHIFT, PAGE_SIZE);
+                        pg += 1;
+                        continue;
+                    }
+                    end_run();
+                    if (Status::AlreadyExists == status) {
+                        pg += 1;
+                        continue;
+                    }
+                    return status;
+                }
+                auto const sub_start = pg;
+                pg += 1;
+                while (pg < gap_last && m_pages.lookup(pg) == nullptr) {
+                    pg += 1;
+                }
+                auto const status = m_pages.insert_zero_range(sub_start, pg);
+                if (Status::Ok != status) {
+                    end_run();
+                    return status;
+                }
+                extend_run(static_cast<u64>(sub_start) << PAGE_SHIFT,
+                           static_cast<u64>(pg - sub_start) * PAGE_SIZE);
+            }
+            return Status::Ok;
+        });
 
     end_run();
-    return Status::Ok;
+    return consume_status;
 }
 
 auto VmCowPages::detach_source_locked() -> void {
@@ -1118,7 +1216,7 @@ auto VmCowPages::find_content(u64 offset) -> FoundContent {
     while (true) {
         if (auto const *const slot = node->m_pages.lookup(PgOff(offset >> PAGE_SHIFT))) {
             return {.page = slot->page(),
-                    .zero_marker = slot->is_zero_marker(),
+                    .zero_marker = slot->is_zero(),
                     .owner = node,
                     .offset = offset};
         }
@@ -1258,17 +1356,21 @@ auto VmCowPages::Cursor::require_owned_page(usize nr_pages, MultiPageRequest *re
         return ktl::ok(handed_out({.page = *owned, .writable = true}));
     }
 
-    // A zero marker in this node's own slot: the content is zero and known to
-    // be, so nobody is asked, a page source included. A zeroed page takes the
-    // marker's place, which allocates nothing in the map, so nothing can fail
-    // once the page is there.
+    // A zero marker or sparse zero interval in this node's own store: the
+    // content is zero and known to be, so nobody is asked, a page source
+    // included. A single ZeroMarker is replaced in place with no allocation;
+    // splitting a sparse zero interval may allocate boundary chunks.
     if (found.zero_marker && found.owner == m_target) {
         VmPage *page = nullptr;
         if (auto const status = m_target->alloc_pages(0, &page, request->anonymous());
             Status::Ok != status) {
             return ktl::err(status);
         }
-        m_target->m_pages.replace_zero_marker(index(), page);
+        if (auto const status = m_target->m_pages.replace_zero_with_page(index(), page);
+            Status::Ok != status) {
+            free_frames(page);
+            return ktl::err(status);
+        }
         m_target->file_page_locked(page, index(), Fill::ZeroFork);
         m_target->range_change_locked(m_offset, PAGE_SIZE, RangeOp::Unmap);
         advance();

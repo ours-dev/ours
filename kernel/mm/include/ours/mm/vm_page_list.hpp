@@ -10,28 +10,33 @@
 
 #include <array>
 #include <bit>
+#include <limits>
 #include <new>
 #include <type_traits>
 #include <utility>
 
 #include <ustl/collections/allocator.hpp>
 #include <ustl/collections/btree.hpp>
+#include <ustl/option.hpp>
 #include <ustl/util/move.hpp>
 #include <ustl/util/noncopyable.hpp>
 
 namespace ours::mm {
 /// Move-only RAII owner of a single VMO page-list entry: empty, an owned
-/// `VmPage *`, or a zero marker (content known to be all zeros without holding
-/// a physical page).
+/// `VmPage *`, a single-page zero marker, or a boundary endpoint of a sparse
+/// multi-page zero interval (`ZeroIntervalStart` / `ZeroIntervalEnd`).
 ///
 /// Packed into one word using `Kind` in the low `KIND_BITS` alignment bits of
 /// `PageFrame` (`PageFrame::ALIGNMENT == 64`, leaving 6 low bits clear):
 /// - Word `0` is empty (`Kind::Page` with null payload).
 /// - Non-zero word with `Kind::Page` is an owned `VmPage *` (no masking needed
 ///   on read).
-/// - `Kind::ZeroMarker` is a zero marker.
+/// - `Kind::ZeroMarker` is a single-page zero marker.
+/// - `Kind::ZeroIntervalStart` and `Kind::ZeroIntervalEnd` mark the inclusive
+///   endpoints `[start, end]` (`start < end`) of a sparse zero interval with
+///   no entries stored in `(start, end)`.
 /// - Remaining values in `KIND_BITS` are reserved for future entry kinds
-///   (such as compressed references, loaned pages, or sparse zero intervals).
+///   (such as compressed references or loaned pages).
 ///
 /// Destroying or overwriting an entry that still owns a page trips a debug
 /// assertion, so callers cannot silently leak physical frames.
@@ -43,6 +48,8 @@ class VmPageOrMarker final {
     enum class Kind : usize {
         Page = 0,
         ZeroMarker = 1,
+        ZeroIntervalStart = 2,
+        ZeroIntervalEnd = 3,
     };
 
     static constexpr usize KIND_BITS = 3;
@@ -81,6 +88,16 @@ class VmPageOrMarker final {
     }
 
     [[nodiscard]]
+    static constexpr auto zero_interval_start() noexcept -> Self {
+        return Self(encode(0, Kind::ZeroIntervalStart));
+    }
+
+    [[nodiscard]]
+    static constexpr auto zero_interval_end() noexcept -> Self {
+        return Self(encode(0, Kind::ZeroIntervalEnd));
+    }
+
+    [[nodiscard]]
     static auto page(VmPage *const frame) noexcept -> Self {
         DEBUG_ASSERT(frame != nullptr, "an empty entry is represented by VmPageOrMarker::empty()");
         auto const raw = reinterpret_cast<usize>(frame);
@@ -104,12 +121,32 @@ class VmPageOrMarker final {
     }
 
     [[nodiscard]]
+    constexpr auto is_zero_interval_start() const noexcept -> bool {
+        return kind() == Kind::ZeroIntervalStart;
+    }
+
+    [[nodiscard]]
+    constexpr auto is_zero_interval_end() const noexcept -> bool {
+        return kind() == Kind::ZeroIntervalEnd;
+    }
+
+    [[nodiscard]]
+    constexpr auto is_zero_interval() const noexcept -> bool {
+        return is_zero_interval_start() || is_zero_interval_end();
+    }
+
+    [[nodiscard]]
+    constexpr auto is_zero() const noexcept -> bool {
+        return is_zero_marker() || is_zero_interval();
+    }
+
+    [[nodiscard]]
     constexpr auto is_page() const noexcept -> bool {
         return !is_empty() && kind() == Kind::Page;
     }
 
     /// Non-owning peek at the page pointer, or nullptr when this entry holds
-    /// no page (empty or zero marker).
+    /// no page (empty or any zero entry).
     [[nodiscard]]
     auto page() const noexcept -> VmPage * {
         if (!is_page()) {
@@ -127,9 +164,16 @@ class VmPageOrMarker final {
         return frame;
     }
 
-    /// Clears a zero marker, leaving the entry empty.
+    /// Clears a single-page zero marker, leaving the entry empty.
     auto clear_zero_marker() noexcept -> void {
         DEBUG_ASSERT(is_zero_marker(), "clear_zero_marker() requires a zero-marker entry");
+        m_word = 0;
+    }
+
+    /// Clears any zero entry (single-page marker or interval endpoint),
+    /// leaving the entry empty.
+    auto clear_zero() noexcept -> void {
+        DEBUG_ASSERT(is_zero(), "clear_zero() requires a zero entry");
         m_word = 0;
     }
 
@@ -183,13 +227,21 @@ class VmPageList final {
         Stop,
     };
 
+    /// Inclusive endpoints `[start, end]` (`start < end`) of a sparse zero
+    /// interval stored in this list.
+    struct ZeroInterval final {
+        PgOff start;
+        PgOff end;
+    };
+
     VmPageList() = default;
 
     explicit VmPageList(ustl::collections::MemoryResource &resource)
         : m_node_alloc(resource), m_nodes(TreeAllocator(resource)) {}
 
     ~VmPageList() {
-        DEBUG_ASSERT(m_nodes.empty() && m_num_pages == 0, "VmPageList destroyed with live entries");
+        DEBUG_ASSERT(m_nodes.empty() && m_num_pages == 0 && m_num_zero_intervals == 0,
+                     "VmPageList destroyed with live entries");
     }
 
     [[nodiscard]]
@@ -198,25 +250,56 @@ class VmPageList final {
     }
 
     /// Number of real pages currently stored across all chunks (zero markers
-    /// are excluded).
+    /// and zero intervals are excluded).
     [[nodiscard]]
     auto num_pages() const noexcept -> usize {
         return m_num_pages;
     }
 
+    /// Number of sparse multi-page zero intervals currently stored.
+    [[nodiscard]]
+    auto num_zero_intervals() const noexcept -> usize {
+        return m_num_zero_intervals;
+    }
+
     /// Non-owning view of the entry at |index|, or nullptr when empty (whether
-    /// its chunk exists or not).
+    /// its chunk exists or not). When |index| falls strictly inside a sparse
+    /// zero interval `(start, end)`, returns the interval's `ZeroIntervalStart`
+    /// entry so callers see `slot->is_zero() == true` and `slot->page() == nullptr`.
     [[nodiscard]]
     auto lookup(PgOff const index) const noexcept -> VmPageOrMarker const * {
         auto const found = m_nodes.find(chunk_base(index));
-        if (found.is_none()) {
-            return nullptr;
+        if (found.is_some()) {
+            auto const &entry = found.value()->second->at(entry_index(index));
+            if (!entry.is_empty()) {
+                return &entry;
+            }
         }
-        auto const &entry = found.value()->second->at(entry_index(index));
-        if (entry.is_empty()) {
-            return nullptr;
+        if (m_num_zero_intervals != 0) [[unlikely]] {
+            if (auto const prev = find_prev_occupied(index);
+                prev.is_some() && prev->entry->is_zero_interval_start()) {
+                return prev->entry;
+            }
         }
-        return &entry;
+        return nullptr;
+    }
+
+    /// True when |index| is known to be zero (single-page zero marker or part
+    /// of a sparse zero interval).
+    [[nodiscard]]
+    auto is_zero(PgOff const index) const noexcept -> bool {
+        auto const *const slot = lookup(index);
+        return slot != nullptr && slot->is_zero();
+    }
+
+    /// Returns the matching `ZeroIntervalEnd` index for a `ZeroIntervalStart`
+    /// stored at |start|.
+    [[nodiscard]]
+    auto zero_interval_end_of(PgOff const start) const noexcept -> PgOff {
+        auto const next = find_next_occupied(start);
+        DEBUG_ASSERT(next.is_some() && next->entry->is_zero_interval_end(),
+                     "ZeroIntervalStart at {} has no matching ZeroIntervalEnd", start);
+        return next->index;
     }
 
     /// Visits every occupied entry in the list in ascending index order.
@@ -273,15 +356,25 @@ class VmPageList final {
         }
     }
 
-    /// Whether any entry in `[first, last)` holds a page or a zero marker.
+    /// Whether any entry in `[first, last)` holds a page, a zero marker, or
+    /// lies inside a sparse zero interval.
     [[nodiscard]]
     auto has_content_in(PgOff const first, PgOff const last) const -> bool {
+        if (first >= last) {
+            return false;
+        }
         bool found = false;
         for_each_in_range(first, last, [&found](PgOff, VmPageOrMarker const &) {
             found = true;
             return VisitAction::Stop;
         });
-        return found;
+        if (found) {
+            return true;
+        }
+        if (m_num_zero_intervals != 0) {
+            return is_inside_zero_interval(first);
+        }
+        return false;
     }
 
     /// Number of real pages in `[first, last)` (zero markers excluded).
@@ -303,6 +396,11 @@ class VmPageList final {
     [[nodiscard]]
     auto insert(PgOff const index, VmPageOrMarker &entry) -> Status {
         DEBUG_ASSERT(!entry.is_empty(), "cannot insert an empty VmPageOrMarker");
+        DEBUG_ASSERT(!entry.is_zero_interval(),
+                     "use insert_zero_range() to install sparse zero intervals");
+        if (m_num_zero_intervals != 0 && is_inside_zero_interval(index)) {
+            return Status::AlreadyExists;
+        }
         auto const base = chunk_base(index);
         auto const off = entry_index(index);
 
@@ -352,6 +450,127 @@ class VmPageList final {
     auto insert_zero_marker(PgOff const index) -> Status {
         auto entry = VmPageOrMarker::zero_marker();
         return insert(index, entry);
+    }
+
+    /// Marks the empty half-open range `[first, last)` as zero using sparse
+    /// interval endpoints (`ZeroIntervalStart` / `ZeroIntervalEnd`), coalescing
+    /// with immediately adjacent zero markers or zero intervals.
+    ///
+    /// Returns `Status::AlreadyExists` if any entry already overlaps
+    /// `[first, last)` and `Status::OutOfMem` on allocation failure, leaving
+    /// the list completely unchanged on any error.
+    [[nodiscard]]
+    auto insert_zero_range(PgOff const first, PgOff const last) -> Status {
+        if (first >= last) {
+            return Status::Ok;
+        }
+        if (has_content_in(first, last)) {
+            return Status::AlreadyExists;
+        }
+
+        auto left_pos = first;
+        bool left_merged_interval = false;
+        while (left_pos > 0) {
+            auto const *const raw = raw_slot_const(left_pos - 1);
+            if (raw == nullptr) {
+                break;
+            }
+            if (raw->is_zero_marker()) {
+                left_pos -= 1;
+                continue;
+            }
+            if (raw->is_zero_interval_end()) {
+                left_merged_interval = true;
+            }
+            break;
+        }
+
+        auto right_pos = last;
+        bool right_merged_interval = false;
+        while (right_pos < std::numeric_limits<PgOff>::max()) {
+            auto const *const raw = raw_slot_const(right_pos);
+            if (raw == nullptr) {
+                break;
+            }
+            if (raw->is_zero_marker()) {
+                right_pos += 1;
+                continue;
+            }
+            if (raw->is_zero_interval_start()) {
+                right_merged_interval = true;
+            }
+            break;
+        }
+
+        if (right_pos - left_pos == 1 && !left_merged_interval && !right_merged_interval) {
+            return insert_zero_marker(first);
+        }
+
+        auto const need_start = !left_merged_interval;
+        auto const need_end = !right_merged_interval;
+
+        ChunkBatch batch{this};
+        if (need_start) {
+            if (auto const status = batch.ensure(left_pos); Status::Ok != status) {
+                return status;
+            }
+        }
+        if (need_end) {
+            if (auto const status = batch.ensure(right_pos - 1); Status::Ok != status) {
+                return status;
+            }
+        }
+        batch.commit();
+
+        // Write new or promoted endpoints before clearing absorbed interior
+        // markers and merged interval endpoints so shared chunks are never
+        // pruned prematurely.
+        if (need_start) {
+            auto &slot = raw_slot_mut(left_pos);
+            if (slot.is_zero()) {
+                slot.clear_zero();
+            }
+            slot = VmPageOrMarker::zero_interval_start();
+        }
+        if (need_end) {
+            auto &slot = raw_slot_mut(right_pos - 1);
+            if (slot.is_zero()) {
+                slot.clear_zero();
+            }
+            slot = VmPageOrMarker::zero_interval_end();
+        }
+
+        auto clear_left_begin = left_pos;
+        if (!left_merged_interval) {
+            clear_left_begin += 1;
+        }
+        for (PgOff idx = clear_left_begin; idx < first; ++idx) {
+            clear_raw_zero_and_prune(idx);
+        }
+        auto clear_right_end = right_pos;
+        if (!right_merged_interval) {
+            clear_right_end -= 1;
+        }
+        for (PgOff idx = last; idx < clear_right_end; ++idx) {
+            clear_raw_zero_and_prune(idx);
+        }
+
+        if (left_merged_interval) {
+            clear_raw_zero_and_prune(left_pos - 1);
+        }
+        if (right_merged_interval) {
+            clear_raw_zero_and_prune(right_pos);
+        }
+
+        usize merged = 0;
+        if (left_merged_interval) {
+            merged += 1;
+        }
+        if (right_merged_interval) {
+            merged += 1;
+        }
+        m_num_zero_intervals = m_num_zero_intervals + 1 - merged;
+        return Status::Ok;
     }
 
     /// Removes and returns whatever occupies |index|, or
@@ -420,7 +639,7 @@ class VmPageList final {
     }
 
     /// Replaces the existing zero marker at |index| with |page| in place.
-    /// Allocates nothing and cannot fail.
+    /// Allocates nothing and cannot fail; requires a single-page `ZeroMarker`.
     auto replace_zero_marker(PgOff const index, VmPage *const page) -> void {
         auto found = m_nodes.find(chunk_base(index));
         DEBUG_ASSERT(found.is_some(), "no chunk for zero marker at index {}", index);
@@ -429,6 +648,177 @@ class VmPageList final {
         entry.clear_zero_marker();
         entry = VmPageOrMarker::page(page);
         m_num_pages += 1;
+    }
+
+    /// Replaces any zero entry at |index| (either a single-page `ZeroMarker`
+    /// or a position inside a sparse zero interval) with |page|, splitting the
+    /// enclosing zero interval when needed.
+    ///
+    /// Allocates nothing for a `ZeroMarker`. On `Status::OutOfMem` during an
+    /// interval split, the list is left unchanged and |page| remains owned by
+    /// the caller.
+    [[nodiscard]]
+    auto replace_zero_with_page(PgOff const index, VmPage *const page) -> Status {
+        if (auto *const raw = raw_slot_ptr(index); raw != nullptr && raw->is_zero_marker()) {
+            raw->clear_zero_marker();
+            *raw = VmPageOrMarker::page(page);
+            m_num_pages += 1;
+            return Status::Ok;
+        }
+
+        auto const interval = find_enclosing_zero_interval(index);
+        DEBUG_ASSERT(interval.is_some(), "no zero entry at index {} to replace", index);
+        auto const start = interval->start;
+        auto const end = interval->end;
+        auto const left_len = static_cast<usize>(index - start);
+        auto const right_len = static_cast<usize>(end - index);
+
+        ChunkBatch batch{this};
+        if (auto const status = batch.ensure(index); Status::Ok != status) {
+            return status;
+        }
+        if (left_len >= 2) {
+            if (auto const status = batch.ensure(index - 1); Status::Ok != status) {
+                return status;
+            }
+        }
+        if (right_len >= 2) {
+            if (auto const status = batch.ensure(index + 1); Status::Ok != status) {
+                return status;
+            }
+        }
+        batch.commit();
+
+        if (left_len == 1) {
+            auto &slot = raw_slot_mut(start);
+            slot.clear_zero();
+            slot = VmPageOrMarker::zero_marker();
+        } else if (left_len >= 2) {
+            raw_slot_mut(index - 1) = VmPageOrMarker::zero_interval_end();
+        }
+
+        if (right_len == 1) {
+            auto &slot = raw_slot_mut(end);
+            slot.clear_zero();
+            slot = VmPageOrMarker::zero_marker();
+        } else if (right_len >= 2) {
+            raw_slot_mut(index + 1) = VmPageOrMarker::zero_interval_start();
+        }
+
+        auto &middle = raw_slot_mut(index);
+        if (middle.is_zero()) {
+            middle.clear_zero();
+        }
+        middle = VmPageOrMarker::page(page);
+        m_num_pages += 1;
+
+        usize new_intervals = 0;
+        if (left_len >= 2) {
+            new_intervals += 1;
+        }
+        if (right_len >= 2) {
+            new_intervals += 1;
+        }
+        m_num_zero_intervals = m_num_zero_intervals - 1 + new_intervals;
+        return Status::Ok;
+    }
+
+    /// Removes all zero markers and clips or splits any sparse zero intervals
+    /// overlapping `[first, last)`, leaving real pages untouched. On
+    /// `Status::OutOfMem` while splitting a spanning interval, the list is left
+    /// completely unchanged.
+    [[nodiscard]]
+    auto clear_zero_range(PgOff const first, PgOff const last) -> Status {
+        if (first >= last) {
+            return Status::Ok;
+        }
+
+        auto const left_iv = find_enclosing_zero_interval(first);
+        auto const right_iv = find_enclosing_zero_interval(last - 1);
+
+        auto const has_left_tail = left_iv.is_some() && left_iv->start < first;
+        auto const has_right_tail = right_iv.is_some() && right_iv->end >= last;
+        usize left_tail_len = 0;
+        if (has_left_tail) {
+            left_tail_len = static_cast<usize>(first - left_iv->start);
+        }
+        usize right_tail_len = 0;
+        if (has_right_tail) {
+            right_tail_len = static_cast<usize>(right_iv->end - last + 1);
+        }
+
+        ChunkBatch batch{this};
+        if (left_tail_len >= 2) {
+            if (auto const status = batch.ensure(first - 1); Status::Ok != status) {
+                return status;
+            }
+        }
+        if (right_tail_len >= 2) {
+            if (auto const status = batch.ensure(last); Status::Ok != status) {
+                return status;
+            }
+        }
+        batch.commit();
+
+        // Single zero interval completely enclosing [first, last).
+        if (has_left_tail && has_right_tail && left_iv->start == right_iv->start) {
+            if (left_tail_len == 1) {
+                auto &slot = raw_slot_mut(left_iv->start);
+                slot.clear_zero();
+                slot = VmPageOrMarker::zero_marker();
+            } else {
+                raw_slot_mut(first - 1) = VmPageOrMarker::zero_interval_end();
+            }
+
+            if (right_tail_len == 1) {
+                auto &slot = raw_slot_mut(right_iv->end);
+                slot.clear_zero();
+                slot = VmPageOrMarker::zero_marker();
+            } else {
+                raw_slot_mut(last) = VmPageOrMarker::zero_interval_start();
+            }
+
+            usize new_intervals = 0;
+            if (left_tail_len >= 2) {
+                new_intervals += 1;
+            }
+            if (right_tail_len >= 2) {
+                new_intervals += 1;
+            }
+            m_num_zero_intervals = m_num_zero_intervals - 1 + new_intervals;
+            return Status::Ok;
+        }
+
+        // General case: rewrite any surviving left/right tails outside
+        // [first, last), then clear every zero entry inside [first, last).
+        if (has_left_tail) {
+            if (left_tail_len == 1) {
+                auto &slot = raw_slot_mut(left_iv->start);
+                slot.clear_zero();
+                slot = VmPageOrMarker::zero_marker();
+            } else {
+                raw_slot_mut(first - 1) = VmPageOrMarker::zero_interval_end();
+                m_num_zero_intervals += 1;
+            }
+        }
+
+        if (has_right_tail) {
+            if (right_tail_len == 1) {
+                auto &slot = raw_slot_mut(right_iv->end);
+                slot.clear_zero();
+                slot = VmPageOrMarker::zero_marker();
+                m_num_zero_intervals -= 1;
+            } else {
+                raw_slot_mut(last) = VmPageOrMarker::zero_interval_start();
+            }
+        }
+
+        remove_in_range(first, last, [](PgOff, VmPageOrMarker &entry) {
+            if (entry.is_zero()) {
+                entry.clear_zero();
+            }
+        });
+        return Status::Ok;
     }
 
     /// Replaces the existing page at |index| with a zero marker in place and
@@ -477,12 +867,19 @@ class VmPageList final {
                     continue;
                 }
                 auto const was_page = entry.is_page();
+                auto const was_interval_end = entry.is_zero_interval_end();
                 auto const action = invoke_mut_visitor(visitor, base + i, entry);
                 auto const is_page_now = entry.is_page();
+                auto const is_interval_end_now = entry.is_zero_interval_end();
                 if (was_page && !is_page_now) {
                     m_num_pages -= 1;
                 } else if (!was_page && is_page_now) {
                     m_num_pages += 1;
+                }
+                if (was_interval_end && !is_interval_end_now) {
+                    m_num_zero_intervals -= 1;
+                } else if (!was_interval_end && is_interval_end_now) {
+                    m_num_zero_intervals += 1;
                 }
                 if (action == VisitAction::Stop) {
                     stop = true;
@@ -516,12 +913,19 @@ class VmPageList final {
                     continue;
                 }
                 auto const was_page = entry.is_page();
+                auto const was_interval_end = entry.is_zero_interval_end();
                 auto const action = invoke_mut_visitor(visitor, base + i, entry);
                 auto const is_page_now = entry.is_page();
+                auto const is_interval_end_now = entry.is_zero_interval_end();
                 if (was_page && !is_page_now) {
                     m_num_pages -= 1;
                 } else if (!was_page && is_page_now) {
                     m_num_pages += 1;
+                }
+                if (was_interval_end && !is_interval_end_now) {
+                    m_num_zero_intervals -= 1;
+                } else if (!was_interval_end && is_interval_end_now) {
+                    m_num_zero_intervals += 1;
                 }
                 if (action == VisitAction::Stop) {
                     stop = true;
@@ -543,14 +947,16 @@ class VmPageList final {
     /// Moves all chunks out of |from| into this empty list in O(1), with no
     /// allocations.
     auto take_all_from(Self &from) noexcept -> void {
-        DEBUG_ASSERT(m_nodes.empty() && m_num_pages == 0, "destination VmPageList must be empty");
+        DEBUG_ASSERT(m_nodes.empty() && m_num_pages == 0 && m_num_zero_intervals == 0,
+                     "destination VmPageList must be empty");
         std::swap(m_node_alloc, from.m_node_alloc);
         m_nodes.swap(from.m_nodes);
         std::swap(m_num_pages, from.m_num_pages);
+        std::swap(m_num_zero_intervals, from.m_num_zero_intervals);
     }
 
     /// Hands every owned page to |visitor| (`void(VmPage *)`), clears all zero
-    /// markers, and empties the list.
+    /// markers and sparse zero intervals, and empties the list.
     template <typename Visitor>
     auto drain(Visitor &&visitor) -> void {
         for (auto &[_, node]: m_nodes) {
@@ -558,14 +964,15 @@ class VmPageList final {
                 auto &entry = node->at(i);
                 if (entry.is_page()) {
                     visitor(entry.release_page());
-                } else if (entry.is_zero_marker()) {
-                    entry.clear_zero_marker();
+                } else if (entry.is_zero()) {
+                    entry.clear_zero();
                 }
             }
             destroy_node(node);
         }
         m_nodes.clear();
         m_num_pages = 0;
+        m_num_zero_intervals = 0;
     }
 
   private:
@@ -631,6 +1038,223 @@ class VmPageList final {
         Node *m_node;
     };
 
+    struct Located final {
+        PgOff index;
+        VmPageOrMarker const *entry;
+    };
+
+    /// Pre-allocates up to 3 chunks for an atomic interval mutation and rolls
+    /// back every newly inserted empty chunk if any allocation fails before
+    /// `commit()`.
+    class ChunkBatch final {
+      public:
+        explicit ChunkBatch(Self *const owner) noexcept : m_owner(owner) {}
+
+        ~ChunkBatch() noexcept {
+            for (usize i = 0; i < m_count; ++i) {
+                if (auto found = m_owner->m_nodes.find(m_added[i]); found.is_some()) {
+                    auto *const node = found.value()->second;
+                    auto _ = m_owner->m_nodes.erase(found.value());
+                    m_owner->destroy_node(node);
+                }
+            }
+        }
+
+        ChunkBatch(ChunkBatch const &) = delete;
+        auto operator=(ChunkBatch const &) -> ChunkBatch & = delete;
+
+        [[nodiscard]]
+        auto ensure(PgOff const index) noexcept -> Status {
+            auto const base = chunk_base(index);
+            if (m_owner->m_nodes.find(base).is_some()) {
+                return Status::Ok;
+            }
+            auto *const node = m_owner->create_node();
+            if (node == nullptr) {
+                return Status::OutOfMem;
+            }
+            NodeGuard guard{m_owner, node};
+            auto inserted = m_owner->m_nodes.try_emplace(base, node);
+            if (inserted.is_err()) {
+                return Status::OutOfMem;
+            }
+            guard.release();
+            DEBUG_ASSERT(m_count < m_added.size(), "ChunkBatch capacity exceeded");
+            m_added[m_count] = base;
+            m_count += 1;
+            return Status::Ok;
+        }
+
+        auto commit() noexcept -> void {
+            m_count = 0;
+        }
+
+      private:
+        Self *m_owner;
+        std::array<PgOff, 3> m_added{};
+        usize m_count = 0;
+    };
+
+    [[nodiscard]]
+    auto raw_slot_const(PgOff const index) const noexcept -> VmPageOrMarker const * {
+        auto const found = m_nodes.find(chunk_base(index));
+        if (found.is_none()) {
+            return nullptr;
+        }
+        auto const &entry = found.value()->second->at(entry_index(index));
+        if (entry.is_empty()) {
+            return nullptr;
+        }
+        return &entry;
+    }
+
+    [[nodiscard]]
+    auto raw_slot_ptr(PgOff const index) noexcept -> VmPageOrMarker * {
+        auto found = m_nodes.find(chunk_base(index));
+        if (found.is_none()) {
+            return nullptr;
+        }
+        auto &entry = found.value()->second->at(entry_index(index));
+        if (entry.is_empty()) {
+            return nullptr;
+        }
+        return &entry;
+    }
+
+    [[nodiscard]]
+    auto raw_slot_mut(PgOff const index) noexcept -> VmPageOrMarker & {
+        auto found = m_nodes.find(chunk_base(index));
+        DEBUG_ASSERT(found.is_some(), "expected chunk for index {}", index);
+        return found.value()->second->at(entry_index(index));
+    }
+
+    auto clear_raw_zero_and_prune(PgOff const index) noexcept -> void {
+        auto found = m_nodes.find(chunk_base(index));
+        DEBUG_ASSERT(found.is_some(), "expected chunk for zero endpoint at {}", index);
+        auto it = found.value();
+        auto *const node = it->second;
+        node->at(entry_index(index)).clear_zero();
+        if (node->is_empty()) {
+            auto _ = m_nodes.erase(it);
+            destroy_node(node);
+        }
+    }
+
+    [[nodiscard]]
+    auto find_prev_occupied(PgOff const index) const noexcept -> ustl::Option<Located> {
+        if (index == 0 || m_nodes.empty()) {
+            return ustl::NONE;
+        }
+        auto const base = chunk_base(index);
+        auto const off = entry_index(index);
+        auto const found = m_nodes.lower_bound(base);
+        auto it = m_nodes.end();
+        if (found.is_some()) {
+            it = found.value();
+            if (it->first == base) {
+                auto const &node = *it->second;
+                for (usize i = off; i > 0; --i) {
+                    auto const &entry = node.at(i - 1);
+                    if (!entry.is_empty()) {
+                        return ustl::Option<Located>{
+                            Located{base + static_cast<PgOff>(i - 1), &entry}};
+                    }
+                }
+            }
+        }
+        if (it == m_nodes.begin()) {
+            return ustl::NONE;
+        }
+        --it;
+        auto const prev_base = it->first;
+        auto const &prev_node = *it->second;
+        for (usize i = PAGE_FAN_OUT; i > 0; --i) {
+            auto const &entry = prev_node.at(i - 1);
+            if (!entry.is_empty()) {
+                return ustl::Option<Located>{
+                    Located{prev_base + static_cast<PgOff>(i - 1), &entry}};
+            }
+        }
+        DEBUG_ASSERT(false, "empty Node left in VmPageList");
+        return ustl::NONE;
+    }
+
+    [[nodiscard]]
+    auto find_next_occupied(PgOff const index) const noexcept -> ustl::Option<Located> {
+        if (m_nodes.empty() || index >= std::numeric_limits<PgOff>::max()) {
+            return ustl::NONE;
+        }
+        auto const next_idx = index + 1;
+        auto const base = chunk_base(next_idx);
+        auto const off = entry_index(next_idx);
+        auto const found = m_nodes.lower_bound(base);
+        if (found.is_none()) {
+            return ustl::NONE;
+        }
+        auto it = found.value();
+        usize start = 0;
+        if (it->first == base) {
+            start = off;
+        }
+        auto const &node = *it->second;
+        for (usize i = start; i < PAGE_FAN_OUT; ++i) {
+            auto const &entry = node.at(i);
+            if (!entry.is_empty()) {
+                return ustl::Option<Located>{Located{it->first + static_cast<PgOff>(i), &entry}};
+            }
+        }
+        ++it;
+        if (it == m_nodes.end()) {
+            return ustl::NONE;
+        }
+        auto const &next_node = *it->second;
+        for (usize i = 0; i < PAGE_FAN_OUT; ++i) {
+            auto const &entry = next_node.at(i);
+            if (!entry.is_empty()) {
+                return ustl::Option<Located>{Located{it->first + static_cast<PgOff>(i), &entry}};
+            }
+        }
+        DEBUG_ASSERT(false, "empty Node left in VmPageList");
+        return ustl::NONE;
+    }
+
+    [[nodiscard]]
+    auto is_inside_zero_interval(PgOff const index) const noexcept -> bool {
+        if (m_num_zero_intervals == 0) {
+            return false;
+        }
+        auto const prev = find_prev_occupied(index);
+        return prev.is_some() && prev->entry->is_zero_interval_start();
+    }
+
+    [[nodiscard]]
+    auto find_enclosing_zero_interval(PgOff const index) const noexcept
+        -> ustl::Option<ZeroInterval> {
+        if (m_num_zero_intervals == 0) {
+            return ustl::NONE;
+        }
+        if (auto const *const raw = raw_slot_const(index); raw != nullptr) {
+            if (raw->is_zero_interval_start()) {
+                return ustl::Option<ZeroInterval>{ZeroInterval{index, zero_interval_end_of(index)}};
+            }
+            if (raw->is_zero_interval_end()) {
+                auto const prev = find_prev_occupied(index);
+                DEBUG_ASSERT(prev.is_some() && prev->entry->is_zero_interval_start(),
+                             "ZeroIntervalEnd at {} has no matching ZeroIntervalStart", index);
+                return ustl::Option<ZeroInterval>{ZeroInterval{prev->index, index}};
+            }
+            return ustl::NONE;
+        }
+        auto const prev = find_prev_occupied(index);
+        if (prev.is_some() && prev->entry->is_zero_interval_start()) {
+            auto const end = zero_interval_end_of(prev->index);
+            DEBUG_ASSERT(index < end, "index {} outside enclosing interval [{}, {}]", index,
+                         prev->index, end);
+            return ustl::Option<ZeroInterval>{ZeroInterval{prev->index, end}};
+        }
+        return ustl::NONE;
+    }
+
     [[nodiscard]]
     auto create_node() noexcept -> Node * {
         auto mem = m_node_alloc.try_allocate(1);
@@ -682,6 +1306,7 @@ class VmPageList final {
                                 TreeAllocator>
         m_nodes{};
     usize m_num_pages = 0;
+    usize m_num_zero_intervals = 0;
 };
 
 } // namespace ours::mm

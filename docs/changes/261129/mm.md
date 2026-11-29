@@ -684,3 +684,67 @@ None
 1. Why is no concurrent page fault able to re-establish a mapping of `[offset, offset + len)` between `take_pages_locked()`'s upfront `RangeOp::Unmap` and `cow_page()`?
 2. Why does `take-64-8maps` show a larger relative speedup (-19.8%) than `take-64-1map` (-4.0%)?
 3. Why is passing an explicit `enum class CowUnmap` preferable to a `bool` or silently skipping unmap whenever `request == nullptr`?
+
+## Add sparse zero intervals to `VmPageList` and batch zero gaps in `supply_pages_locked()` (2026-11-29)
+
+**Files**
+- `kernel/mm/include/ours/mm/vm_page_list.hpp` — add `VmPageOrMarker::Kind::ZeroIntervalStart` and `Kind::ZeroIntervalEnd` within the existing 3-bit tag, `is_zero()`, `clear_zero()`, `num_zero_intervals()`, `is_zero(index)`, `zero_interval_end_of(start)`, interval-aware `lookup()` / `has_content_in()` / `insert()`, `insert_zero_range()` with neighbor coalescing, `replace_zero_with_page()` and `clear_zero_range()` with `ChunkBatch` OOM rollback, and interval-count accounting in `remove_in_range()` / `remove_all()` / `take_all_from()` / `drain()`
+- `kernel/mm/vm_cow_pages.cpp` — switch `supply_pages_locked()` from per-page `pop()` to `VmPageSpliceList::consume(on_entry, on_gap)` using `insert_zero_range()`, update `find_content()` to check `slot->is_zero()`, update `Cursor::require_owned_page()` to call `replace_zero_with_page()` with OOM cleanup, and migrate zero intervals in `merge_into_only_child_locked()`
+- `kernel/mm/tests/vm_page_list_smoke.cpp` — add `test_sparse_zero_intervals()` covering 4096-page O(1)-chunk insertion, lookup/content queries, chained coalescing, start/end/interior page splits, `clear_zero_range()` around real pages, and deterministic `CountingResource` OOM rollback
+- `benches/kernel/mm/vm_page_list_bench.cpp` — add host microbenchmark measuring 4096-page zero-range insertion (time, allocations, live bytes), zero-range lookups, interior splits, and non-interval real-page lookups
+- `benches/kernel/mm/BUILD.gn` — register `vm-page-list-bench` host executable
+- `benches/BUILD.gn` — wire `vm-page-list-bench` into `//benches:benches`
+- `docs/perf/261129/vm-page-list-intervals.md` — performance report with baseline and stage-1 CSV samples
+- `docs/perf/261129/vm-page-list-intervals/baseline.csv` — baseline host samples (30 rounds)
+- `docs/perf/261129/vm-page-list-intervals/stage-1.csv` — stage-1 host samples (30 rounds)
+
+**Symptom**
+Recording an $N$-page contiguous zero range (such as a sparse file gap in `VmCowPages::supply_pages_locked()`) inserted $N$ separate `ZeroMarker` entries across $\lceil N / 16 \rceil$ heap chunks and B-tree leaves (51.2 KiB and 292 heap allocations for a 16 MiB range), and `supply_pages_locked()` looped page-by-page through `VmPageSpliceList::pop()`.
+
+**Cause**
+`VmPageOrMarker` only had `Page` and single-page `ZeroMarker` kinds, and `VmPageList` had no range-level zero representation or splitting primitives.
+
+**Change**
+Added `ZeroIntervalStart` and `ZeroIntervalEnd` endpoints to `VmPageOrMarker::Kind` so any contiguous multi-page zero range `[start, end]` stores only its two endpoints with zero interior chunks, backed by a `ChunkBatch` RAII rollback guard for atomic OOM-safe interval insertion, splitting, and clearing, and switched `VmCowPages::supply_pages_locked()` to `VmPageSpliceList::consume(on_entry, on_gap)`:
+
+```cpp
+// kernel/mm/include/ours/mm/vm_page_list.hpp
+enum class Kind : usize {
+    Page = 0,
+    ZeroMarker = 1,
+    ZeroIntervalStart = 2,
+    ZeroIntervalEnd = 3,
+};
+```
+
+**Reference**
+Zircon `VmPageOrMarker::Type::Interval` (`IntervalZeroStart` / `IntervalZeroEnd`) and `VmPageList` sparse intervals (`zircon/kernel/vm/include/vm/vm_page_list.h`).
+
+**Verification**
+- `prebuilt/clang/llvm-23/bin/clang-format --dry-run -Werror` on all 4 touched C++ files, `scripts/format_gn.py` on both touched `BUILD.gn` files, `clang-tidy` on `vm_cow_pages.cpp`, `vm_page_list_smoke.cpp`, and `vm_page_list_bench.cpp`, and `scripts/lint_docs.py`: 0 diagnostics.
+- `out/mm-oop-review/host/obj/kernel/mm/tests/vm-page-list-smoke`: `ok` (all 48 checks passed, including OOM rollback and chained coalescing).
+- `python3 scripts/kshell_run.py --out out/mm-oop-review`: `PageSource.*`, `Pager.*`, `VmoSnapshot.*`, `PageReclaim.*`, and `PageQueues.*` all passed (`0 failed`).
+- `python3 .agents/skills/verify/scripts/boot_check.py --out out/mm-oop-review`:
+  - `build ok (out/mm-oop-review, 2.5s)`
+  - `dbg PASS (5.7s, 46 passed, 5 skipped, 0 failed, 0 error lines)`
+  - `rel PASS (4.9s, 44 passed, 8 skipped, 0 failed, 7/7 required, 0 error lines)`
+  - `host-tests PASS (186 passed, 0 failed, 4.7s)`
+- `vm-page-list-bench csv rounds=30` (full report in `docs/perf/261129/vm-page-list-intervals.md`):
+  - `zero-range-4096`: 64,271 ns -> 145.5 ns (441.73x faster, -99.8%), 292 -> 3 allocs (-99.0%), 51,200 -> 768 bytes (66.67x smaller, -98.5%)
+  - `lookup-in-zero-4096`: 17.3 ns -> 7.79 ns (2.21x faster, -54.8%)
+  - `split-zero-4096`: 16.0 ns -> 207.0 ns (lazy chunk allocation on split), 51,200 -> 26,368 live bytes (-48.5%)
+  - `lookup-pages-1024`: 12.1 ns -> 15.9 ns (+3.8 ns on 50%-miss empty-slot guard)
+
+**Deliberately not done**
+Did not yet expose a user-facing `VmObjectPaged::zero_range()` / `decommit()` API; `VmPageList::insert_zero_range()` and `clear_zero_range()` are ready when those operations are added.
+
+**How it was found**
+First-principles analysis of `VmPageList` metadata density and the earlier `VmPageSpliceList::consume()` gap-iteration preparation.
+
+**The user's prediction**
+None
+
+**Three questions you should be able to answer**
+1. Why does the strict pairing invariant (every `ZeroIntervalStart` is immediately followed by its matching `ZeroIntervalEnd` with no entries in between) allow `lookup(index)` to detect an interior zero using only `find_prev_occupied(index)` without scanning ahead?
+2. Why does `VmPageList::lookup()` return the interval's `ZeroIntervalStart` pointer directly for an interior index instead of allocating or holding a global static sentinel object?
+3. Why did `Cursor::require_owned_page()` previously assume replacing a zero marker with a page could never fail, and why must it now free the newly allocated frame if `replace_zero_with_page()` returns `Status::OutOfMem`?
