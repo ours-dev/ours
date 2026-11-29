@@ -237,27 +237,23 @@ class PmNode {
     /// time, named in the failure as short. That is all of it: the block
     /// comes back as the zone gave it, and making it ready for its owner is
     /// the caller's, as are the free-memory gate, the thread's allocation
-    /// state and the request itself. resolve_request() builds a request and the mm::
-    /// functions are the callers meant to; both it and this member are
-    /// public, and a caller that builds its own request and comes here skips
-    /// the gate, the allocation-state check, the order bound, the second
-    /// pass and prepare_alloc(); the watermark of the pass it names still
-    /// holds. So it takes a key only the pipeline and tests can make
-    /// (NodeLayerKey).
+    /// state and the request itself. AllocRequest::resolve() builds a request
+    /// and the mm:: functions are the callers meant to; a caller that builds
+    /// its own request and comes here skips the gate, the allocation-state
+    /// check, the order bound, the second pass and prepare_alloc(); the
+    /// watermark of the pass it names still holds.
     [[nodiscard]]
-    auto alloc_frames(AllocRequest const &request, AdmissionPass pass, NodeLayerKey)
+    auto alloc_frames(AllocRequest const &request, AdmissionPass pass)
         -> ustl::Result<PmFrame *, BlockFailure>;
 
     /// The node's layer of mm::free_frames(): returns a block of this node's
     /// to the zone it came from. The frame names both, and its head the
-    /// block's order. Returns what the
-    /// zone's free_frames() does: whether this release brought the zone back
-    /// to admitting a frame at its Low watermark. Takes a NodeLayerKey, which
-    /// only the pipeline and tests make: the pipeline checks the frame
-    /// (prepare_free()) before this call, and wakes one waiter after it when
-    /// this returns true.
+    /// block's order. Returns what the zone's free_frames() does: whether this
+    /// release brought the zone back to admitting a frame at its Low
+    /// watermark. The pipeline checks the frame (prepare_free()) before this
+    /// call, and wakes one waiter after it when this returns true.
     [[nodiscard]]
-    auto free_frames(PmFrame &frame, NodeLayerKey) -> bool;
+    auto free_frames(PmFrame &frame) -> bool;
 
     /// Whether this node's zone of |type| could serve an allocation of
     /// |order| from its free lists right now; false when the node has no such

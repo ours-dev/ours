@@ -8,7 +8,6 @@
 #include <ours/mm/pm_frame.hpp>
 #include <ours/mm/priv/admission.hpp>
 #include <ours/mm/priv/frame_buddy.hpp>
-#include <ours/mm/priv/layer_keys.hpp>
 #include <ours/node_mask.hpp>
 #include <ours/sync/spin_lock.hpp>
 
@@ -130,10 +129,9 @@ class PmZone {
     /// The zone's layer of mm::alloc_frames(): takes a block of 2^|order|
     /// frames out of this zone's stock under the zone lock, or none if the
     /// zone cannot serve it. It chooses nothing and prepares nothing: which
-    /// zone to ask is the node's decision, and zeroing is the caller's. The
-    /// node's walk, and tests, hold the key (ZoneLayerKey).
+    /// zone to ask is the node's decision, and zeroing is the caller's.
     [[nodiscard]]
-    auto alloc_frames(usize order, ZoneLayerKey) -> ustl::Option<PmFrame &>;
+    auto alloc_frames(usize order) -> ustl::Option<PmFrame &>;
 
     /// The zone's layer of mm::free_frames(): puts a block this zone owns
     /// back into its stock under the zone lock. How much is the block's to
@@ -146,7 +144,7 @@ class PmZone {
     /// below the allocation pipeline, a test giving back what it took from
     /// the zone directly, may ignore it.
     [[nodiscard]]
-    auto free_frames(PmFrame &frame, ZoneLayerKey) -> bool;
+    auto free_frames(PmFrame &frame) -> bool;
 
     /// Takes the frames [|start|, |end|) of this zone that were never a
     /// block -- memory the boot handoff gives the allocator, memory the
@@ -156,7 +154,7 @@ class PmZone {
     /// Low, each as free_frames() would: allocations between two blocks can
     /// take the zone back below, so one range can cross more than once.
     [[nodiscard]]
-    auto adopt(Pfn start, Pfn end, ZoneLayerKey) -> usize;
+    auto adopt(Pfn start, Pfn end) -> usize;
 
     /// Works out how many frames the machine holds back from allocation and
     /// gives every zone its share of it as three watermarks, then every

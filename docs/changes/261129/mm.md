@@ -274,3 +274,70 @@ None
 1. Why is deriving `CHUNK_CAPACITY` from `(CHUNK_BYTES - sizeof(ChunkHeader)) / sizeof(VmPageOrMarker)` on a concrete class better than either hardcoding `29` or introducing a `BasicVmPageSpliceList<ChunkBytes>` class template?
 2. Why does runtime `MemoryResource &` constructor injection give allocator flexibility and host OOM testing without making `VmPageList` or `VmPageSpliceList` a class template?
 3. What changes if `CHUNK_BYTES` is later changed from `256` to `512` or `ChunkHeader` gains a new field?
+
+## Remove redundant PMM/VMM passkey types and `layer_keys.hpp` headers (2026-11-29)
+
+**Files**
+- `kernel/mm/include/ours/mm/priv/layer_keys.hpp` — delete header defining `NodeLayerKey` and `ZoneLayerKey`
+- `kernel/mm/include/ours/mm/test/layer_keys.hpp` — delete header defining `test::LayerKeys` backdoor factory
+- `kernel/mm/include/ours/mm/pm_node.hpp` — remove `NodeLayerKey` parameter from `alloc_frames()` and `free_frames()`
+- `kernel/mm/pm_node.cpp` — remove `NodeLayerKey` parameters and `ZoneLayerKey{}` call arguments
+- `kernel/mm/include/ours/mm/pm_zone.hpp` — remove `#include <ours/mm/priv/layer_keys.hpp>` and `ZoneLayerKey` parameter from `alloc_frames()`, `free_frames()`, and `adopt()`
+- `kernel/mm/pm_zone.cpp` — remove `ZoneLayerKey` parameters from `alloc_frames()`, `free_frames()`, and `adopt()`
+- `kernel/mm/include/ours/mm/pm_frame.hpp` — remove `PipelineKey` class and parameter from `make_block()`, `split()`, and `clear_block()`
+- `kernel/mm/pmm.cpp` — remove `priv::Pipeline::node_key()`, `zone_key()`, and `block_key()` along with their passkey arguments while keeping `wire_key()` for `WireKey`
+- `kernel/mm/include/ours/mm/vm_object_paged.hpp` — remove `ViewGroupKey` class and parameter from `add_sibling_view_locked()`, `remove_sibling_view_locked()`, `promote_next_view_locked()`, and `operate_views_locked()`
+- `kernel/mm/vm_object_paged.cpp` — remove `ViewGroupKey` parameters from `promote_next_view_locked()` and `operate_views_locked()`
+- `kernel/mm/vm_cow_pages.cpp` — remove `VmObjectPaged::ViewGroupKey{}` call arguments
+- `kernel/tests/pm_zone_test.cpp` — remove `#include <ours/mm/test/layer_keys.hpp>` and `mm::test::LayerKeys::zone()` arguments
+- `kernel/tests/pm_node_test.cpp` — remove `#include <ours/mm/test/layer_keys.hpp>` and `mm::test::LayerKeys::{node,zone}()` arguments
+- `kernel/tests/page_reclaim_test.cpp` — remove `#include <ours/mm/test/layer_keys.hpp>` and `mm::test::LayerKeys::zone()` arguments
+- `.agents/skills/kernel-design/references/mm.md` — document the removal of `NodeLayerKey`, `ZoneLayerKey`, `test::LayerKeys`, `PipelineKey`, and `ViewGroupKey`, keeping only `WireKey` and `FrameBuddyKey`
+
+**Symptom**
+Five passkey types (`NodeLayerKey`, `ZoneLayerKey`, `test::LayerKeys`, `PipelineKey`, `ViewGroupKey`) added extra parameter noise across `PmNode`, `PmZone`, `PmFrame`, `Pmm`, `VmObjectPaged`, `VmCowPages`, and three kernel test files without enforcing an actual visibility boundary.
+
+**Cause**
+Zero production translation units outside `kernel/mm/` include `pm_node.hpp` or `pm_zone.hpp`, and `test/layer_keys.hpp` exposed a public factory that any file could include anyway; `PipelineKey` and `ViewGroupKey` likewise gated already-internal APIs rather than an externally reachable invariant.
+
+**Change**
+Deleted `priv/layer_keys.hpp` and `test/layer_keys.hpp`, removed `NodeLayerKey`, `ZoneLayerKey`, `PipelineKey`, and `ViewGroupKey` from all method signatures and call sites, and updated `.agents/skills/kernel-design/references/mm.md` so only the two invariant-protecting passkeys (`WireKey` and `FrameBuddyKey`) remain:
+
+```cpp
+// kernel/mm/include/ours/mm/pm_zone.hpp
+[[nodiscard]]
+auto alloc_frames(usize order) -> ustl::Option<PmFrame &>;
+[[nodiscard]]
+auto free_frames(PmFrame &frame) -> FreeOutcome;
+auto adopt(PmFrame &frame, usize order) -> void;
+```
+
+**Reference**
+None, this project's own design.
+
+**Verification**
+- `prebuilt/clang/llvm-23/bin/clang-format --dry-run -Werror` on all 12 modified C++ files and `clang-tidy -p out/mm-oop-review --header-filter='kernel/mm/'` on `pm_node.cpp`, `pm_zone.cpp`, `pmm.cpp`, `vm_object_paged.cpp`, and `vm_cow_pages.cpp`: 0 diagnostics.
+- `python3 .agents/skills/verify/scripts/boot_check.py --out out/mm-oop-review`:
+  - `build ok (out/mm-oop-review, 1.2s)`
+  - `dbg PASS (5.8s, 46 passed, 5 skipped, 0 failed, 0 error lines)`
+  - `rel PASS (4.9s, 44 passed, 8 skipped, 0 failed, 7/7 required, 0 error lines)`
+  - `host-tests PASS (186 passed, 0 failed, 4.6s)`
+- `python3 scripts/kshell_run.py --out out/mm-oop-review "ktest sel=PmNode.*" "ktest sel=PmZone.*" "ktest sel=PageReclaim.*" "ktest sel=VmoSnapshot.*"`:
+  - `PmNode.*`: 6 passed, 0 failed, 15 skipped
+  - `PmZone.*`: 1 passed, 0 failed, 0 skipped
+  - `PageReclaim.*`: 1 passed, 0 failed, 0 skipped
+  - `VmoSnapshot.*`: 1 passed, 0 failed, 0 skipped
+
+**Deliberately not done**
+Kept `WireKey` and `FrameBuddyKey` intact because they guard `PmFrame`'s `Reserved`/`Role::Pmm` invariants on the public `pm_frame.hpp` header with no test backdoor.
+
+**How it was found**
+User asked about the redundant `*LayerKey` in PMM and requested removing the unnecessary passkeys and updating the design doc.
+
+**The user's prediction**
+None
+
+**Three questions you should be able to answer**
+1. Why did `test/layer_keys.hpp` undermine the compile-time encapsulation that `NodeLayerKey` and `ZoneLayerKey` were supposed to provide?
+2. What distinguishes `WireKey` and `FrameBuddyKey` (kept) from `NodeLayerKey`, `ZoneLayerKey`, `PipelineKey`, and `ViewGroupKey` (removed)?
+3. If `PmNode` and `PmZone` headers are only included inside `kernel/mm/` and `kernel/tests/`, why is header placement (`priv/`) or build-target visibility a cleaner boundary than passing empty key tags on every call?

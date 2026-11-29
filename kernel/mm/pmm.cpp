@@ -29,30 +29,13 @@
 
 namespace ours::mm {
 namespace priv {
-    /// The pipeline's own door to the layers under it: the one place outside
-    /// PmNode and the tests that can make their keys
-    /// (ours/mm/priv/layer_keys.hpp). Defined here and nowhere else, since
-    /// this file is the pipeline.
+    /// The pipeline's door to WireKey for frames marked reserved without a
+    /// zone (mm::unwire_frame()).
     class Pipeline final {
       public:
         [[nodiscard]]
-        static auto node_key() -> NodeLayerKey {
-            return NodeLayerKey{};
-        }
-
-        [[nodiscard]]
-        static auto zone_key() -> ZoneLayerKey {
-            return ZoneLayerKey{};
-        }
-
-        [[nodiscard]]
         static auto wire_key() -> WireKey {
             return WireKey{};
-        }
-
-        [[nodiscard]]
-        static auto block_key() -> PipelineKey {
-            return PipelineKey{};
         }
     };
 } // namespace priv
@@ -330,7 +313,7 @@ namespace {
         // The block's layout: its order on the head and each tail's distance
         // from it, so that any frame of the block leads back to the head and
         // only the head can be freed (prepare_free()).
-        frame.make_block(request.order(), priv::Pipeline::block_key());
+        frame.make_block(request.order());
 
         if (request.zeroes()) {
             std::fill_n(frame_to_virt<isize>(&frame),
@@ -370,7 +353,7 @@ namespace {
         // the parts of a block apart.
         DEBUG_ASSERT(frame.is_head(), "frame {:#x} is frame {} of a block, not its head",
                      frame_to_phys(&frame), frame.compound_offset());
-        frame.clear_block(priv::Pipeline::block_key());
+        frame.clear_block();
     }
 
     /// Looks at free memory once, after a whole allocation or return and with
@@ -562,8 +545,7 @@ namespace {
             // the request down to Min (or below, for a caller that cannot block):
             // the band between Low and Min is spent only after reclaim has been
             // asked for.
-            auto block =
-                start->alloc_frames(request, AdmissionPass::Low, priv::Pipeline::node_key());
+            auto block = start->alloc_frames(request, AdmissionPass::Low);
             if (!block) {
                 if (!m_depleted) {
                     m_depleted = block.error().depleted_zone;
@@ -577,8 +559,7 @@ namespace {
                 if (request.waits_at_low() && GATE.ends_waits()) {
                     return ustl::err(Status::ShouldWait);
                 }
-                block =
-                    start->alloc_frames(request, AdmissionPass::Min, priv::Pipeline::node_key());
+                block = start->alloc_frames(request, AdmissionPass::Min);
             }
             if (!block) {
                 return ustl::err(Status::OutOfMem);
@@ -620,7 +601,7 @@ namespace {
         // racing each other and allocations, exactly the one that crossed
         // wakes. A waiter that retries and is beaten to the frame waits
         // again, for the next crossing.
-        if (node->free_frames(frame, priv::Pipeline::node_key())) {
+        if (node->free_frames(frame)) {
             PM_ZONE_RELIEF.add(1);
             WAITERS.wake_one();
         }
@@ -983,8 +964,7 @@ auto adopt_frames(Pfn start, Pfn const end) -> void {
         auto const stop = std::min(end, zone->end_pfn());
         // Each block that brings a zone back above Low wakes a waiter, as a
         // release in free_block() does.
-        for (auto crossings = zone->adopt(start, stop, priv::Pipeline::zone_key()); crossings > 0;
-             --crossings) {
+        for (auto crossings = zone->adopt(start, stop); crossings > 0; --crossings) {
             PM_ZONE_RELIEF.add(1);
             WAITERS.wake_one();
         }
@@ -1018,7 +998,7 @@ auto split_block(PmFrame *const frame, usize const order) -> void {
     // No lock: the block is the caller's, and nothing else reads the layout
     // of a block that is on no free list. The frame does the work: the new
     // heads' orders and their tails' offsets (PmFrame::split()).
-    frame->split(order, priv::Pipeline::block_key());
+    frame->split(order);
 }
 
 auto free_frames(PmFrame::List *list) -> void {

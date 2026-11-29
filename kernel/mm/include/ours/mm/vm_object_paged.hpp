@@ -251,13 +251,6 @@ class VmObjectPaged final: public VmObject {
         return m_cow_pages->find_block_locked(m_cow_offset + offset);
     }
 
-    /// Passkey allowing VmCowPages to manage this view's sibling list and
-    /// propagate range-change notifications without broad friend access.
-    class ViewGroupKey final {
-        friend class VmCowPages;
-        ViewGroupKey() = default;
-    };
-
     [[nodiscard]]
     auto uses_large_pages() const -> bool override {
         return m_cow_pages->uses_large_blocks();
@@ -269,22 +262,22 @@ class VmObjectPaged final: public VmObject {
     }
 
     TA_REQUIRES(m_lock)
-    auto add_sibling_view_locked(VmObjectPaged &view, ViewGroupKey) -> void {
+    auto add_sibling_view_locked(VmObjectPaged &view) -> void {
         m_views.push_back(view);
     }
 
     TA_REQUIRES(m_lock)
-    auto remove_sibling_view_locked(VmObjectPaged &view, ViewGroupKey) -> void {
+    auto remove_sibling_view_locked(VmObjectPaged &view) -> void {
         m_views.erase(view);
     }
 
     TA_REQUIRES(m_lock)
-    auto promote_next_view_locked(ViewGroupKey) -> VmObjectPaged *;
+    auto promote_next_view_locked() -> VmObjectPaged *;
 
     /// Propagate the node's notification through every view of its pages.
     /// Called on the representative with the shared tree lock held.
     TA_REQUIRES(m_lock)
-    auto operate_views_locked(usize cow_offset, usize len, RangeOp op, ViewGroupKey) -> void;
+    auto operate_views_locked(usize cow_offset, usize len, RangeOp op) -> void;
 
   private:
     friend class ObjectCache<VmObjectPaged>;

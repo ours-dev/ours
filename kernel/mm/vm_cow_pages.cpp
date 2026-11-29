@@ -269,7 +269,7 @@ auto VmCowPages::attach_view_locked(VmObjectPaged &view) -> void {
         return;
     }
     m_representative->lock().assert_held();
-    m_representative->add_sibling_view_locked(view, VmObjectPaged::ViewGroupKey{});
+    m_representative->add_sibling_view_locked(view);
 }
 
 auto VmCowPages::detach_view_locked(VmObjectPaged &view) -> void {
@@ -277,18 +277,18 @@ auto VmCowPages::detach_view_locked(VmObjectPaged &view) -> void {
                  "detaching a view from a node with no representative");
     if (m_representative != &view) {
         m_representative->lock().assert_held();
-        m_representative->remove_sibling_view_locked(view, VmObjectPaged::ViewGroupKey{});
+        m_representative->remove_sibling_view_locked(view);
         return;
     }
     view.lock().assert_held();
-    m_representative = view.promote_next_view_locked(VmObjectPaged::ViewGroupKey{});
+    m_representative = view.promote_next_view_locked();
 }
 
 auto VmCowPages::range_change_locked(usize const offset, usize const len, RangeOp const op)
     -> void {
     if (auto *const representative = m_representative) {
         representative->lock().assert_held();
-        representative->operate_views_locked(offset, len, op, VmObjectPaged::ViewGroupKey{});
+        representative->operate_views_locked(offset, len, op);
     }
 }
 

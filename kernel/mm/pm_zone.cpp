@@ -282,7 +282,7 @@ auto PmZone::setup_lowmem_reserve() -> void {
               m_lowmem_reserve[std::to_underlying(ZoneType::Normal)]);
 }
 
-auto PmZone::alloc_frames(usize order, ZoneLayerKey) -> ustl::Option<PmFrame &> {
+auto PmZone::alloc_frames(usize order) -> ustl::Option<PmFrame &> {
     // Admission is the pipeline's, before it comes here (admits()); the zone
     // only hands out what its buddy has. A per-CPU cache would answer first,
     // in front of the buddy, once it is built (MAX_PCPU_CACHE_ORDER).
@@ -339,7 +339,7 @@ auto PmZone::contains(usize order) -> bool {
     return false;
 }
 
-auto PmZone::free_frames(PmFrame &frame, ZoneLayerKey) -> bool {
+auto PmZone::free_frames(PmFrame &frame) -> bool {
     auto const order = frame.order();
     auto const count = usize{1} << order;
 
@@ -365,7 +365,7 @@ auto PmZone::free_frames(PmFrame &frame, ZoneLayerKey) -> bool {
     return !mm::admits(before, 0, floor) && mm::admits(before + count, 0, floor);
 }
 
-auto PmZone::adopt(Pfn start, Pfn const end, ZoneLayerKey) -> usize {
+auto PmZone::adopt(Pfn start, Pfn const end) -> usize {
     DEBUG_ASSERT(start_pfn() <= start && start <= end && end <= end_pfn(),
                  "[{:#x}, {:#x}) is not within zone {}'s span [{:#x}, {:#x})", start, end, m_name,
                  start_pfn(), end_pfn());

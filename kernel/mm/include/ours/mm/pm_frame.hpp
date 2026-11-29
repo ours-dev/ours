@@ -278,14 +278,6 @@ class FrameBuddyKey final {
     FrameBuddyKey() = default;
 };
 
-/// A pass to a frame's compound block layout (make_block(), split(),
-/// clear_block()): only the PMM allocation pipeline (priv::Pipeline) manages
-/// block heads and tail offsets.
-class PipelineKey final {
-    friend class priv::Pipeline;
-    PipelineKey() = default;
-};
-
 /// The descriptor for one physical frame.
 ///
 /// There is exactly one of these per frame, and it plays different roles over
@@ -478,7 +470,7 @@ class PageFrame final {
     ///
     /// The tails are reached by indexing from the head: a block never
     /// crosses a section of the memmap, so its descriptors are consecutive.
-    auto make_block(usize const order, PipelineKey) -> void {
+    auto make_block(usize const order) -> void {
         DEBUG_ASSERT(order <= MAX_FRAME_ORDER, "block order {} exceeds MAX_FRAME_ORDER", order);
         DEBUG_ASSERT(is_head(), "make_block() called on tail frame with offset {}",
                      compound_offset());
@@ -489,7 +481,7 @@ class PageFrame final {
     /// Splits the block this frame heads into blocks of 2^|order| frames,
     /// each a head of its own order with its tails stamped from it. The
     /// caller owns the block; nothing else reads it while it is on no list.
-    auto split(usize const order, PipelineKey) -> void {
+    auto split(usize const order) -> void {
         DEBUG_ASSERT(is_head(), "split() called on tail frame with offset {}", compound_offset());
         auto const whole = this->order();
         DEBUG_ASSERT(whole <= MAX_FRAME_ORDER && order <= whole,
@@ -504,7 +496,7 @@ class PageFrame final {
     /// Undoes make_block() before the block goes back to a free list: every
     /// tail's offset back to 0, as a frame on no block says. The buddy may hand
     /// these frames out separately next time.
-    auto clear_block(PipelineKey) -> void {
+    auto clear_block() -> void {
         DEBUG_ASSERT(is_head(), "clear_block() called on tail frame with offset {}",
                      compound_offset());
         auto const current_order = order();

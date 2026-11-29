@@ -42,7 +42,7 @@ VmObjectPaged::~VmObjectPaged() {
     m_cow_pages->detach_view_locked(*this);
 }
 
-auto VmObjectPaged::promote_next_view_locked(ViewGroupKey) -> VmObjectPaged * {
+auto VmObjectPaged::promote_next_view_locked() -> VmObjectPaged * {
     if (auto next = m_views.front()) {
         auto &successor = next.value();
         m_views.pop_front();
@@ -54,8 +54,8 @@ auto VmObjectPaged::promote_next_view_locked(ViewGroupKey) -> VmObjectPaged * {
     return nullptr;
 }
 
-auto VmObjectPaged::operate_views_locked(usize const cow_offset, usize const len, RangeOp const op,
-                                         ViewGroupKey) -> void {
+auto VmObjectPaged::operate_views_locked(usize const cow_offset, usize const len, RangeOp const op)
+    -> void {
     auto const end = cow_offset + std::min(len, ~usize{0} - cow_offset);
     // Each view clips the original range independently, even when the
     // representative's own window does not overlap it.

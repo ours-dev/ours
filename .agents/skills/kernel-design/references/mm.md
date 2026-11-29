@@ -311,17 +311,14 @@ a step is in, the code still has the shape described above.
 - The layers under the seam carry the seam's names (the user's, 2026-11-10):
   `PmNode::alloc_frames()` and `free_frames()`, `PmZone::alloc_frames()` and
   `free_frames()`. These replace `take_block()` and `return_block()`; access
-  says which layer is the entry, so the name need not. They are sealed with
-  passkeys (review items 25 and 40, the user's choice of 2026-11-17,
-  `ours/mm/priv/layer_keys.hpp`): the node layer's pair takes a
-  `NodeLayerKey` only the pipeline (`priv::Pipeline`, defined in `pmm.cpp`)
-  makes, and the zone layer's pair and `adopt()` take a `ZoneLayerKey` only
-  `PmNode` and the pipeline make. A friend would open every private member;
-  a key opens the calls. Kernel tests have their own door,
-  `ours/mm/test/layer_keys.hpp`, which nothing else includes.
+  says which layer is the entry, so the name need not. The `NodeLayerKey` /
+  `ZoneLayerKey` / `test::LayerKeys` passkeys (and `PipelineKey` /
+  `ViewGroupKey`) were later removed (2026-11-29): no production code outside
+  `kernel/mm/` includes `pm_node.hpp` or `pm_zone.hpp`, so the passkey headers
+  and test backdoor added ceremony without real encapsulation.
   `PmZone::admits()` stays a public query. The watermark setup is
   `PmZone::setup_all_watermarks()`, a static of the zone table beside
-  `create_all()` that needs no key; the per-zone steps are private.
+  `create_all()`; the per-zone steps are private.
 - The PMM calls up to no service: the watchdog and the reclaimer both hand it
   an event (`set_free_memory_signal()`, `set_reclaim_signal()`; the second
   since 2026-11-18, review minor item 29, the user's option A after first
