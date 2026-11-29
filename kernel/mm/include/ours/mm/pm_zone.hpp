@@ -24,26 +24,108 @@
 #include <ustl/views/span.hpp>
 
 namespace ours::mm {
-template <usize MaxOrder>
-class FramePcpuCache {
-    std::array<PmFrame::List, MaxOrder> m_lists;
+template <usize NumOrders>
+class alignas(PageFrame::ALIGNMENT) FramePcpuCache final {
+  public:
+    FramePcpuCache() = default;
+    ~FramePcpuCache() = default;
+
+    auto push_front(usize const order, PmFrame &frame) -> void {
+        DEBUG_ASSERT(order < NumOrders, "order {} exceeds per-CPU frame cache limit", order);
+        auto &bucket = m_buckets[order];
+        bucket.list.push_front(frame);
+        bucket.count += 1;
+        auto const next = m_cached_frames.load(std::memory_order_relaxed) + (usize{1} << order);
+        m_cached_frames.store(next, std::memory_order_relaxed);
+    }
+
+    [[nodiscard]]
+    auto pop_front(usize const order) -> ustl::Option<PmFrame &> {
+        DEBUG_ASSERT(order < NumOrders, "order {} exceeds per-CPU frame cache limit", order);
+        auto &bucket = m_buckets[order];
+        if (bucket.list.empty()) {
+            return ustl::NONE;
+        }
+        auto &frame = *bucket.list.begin();
+        frame.unlink();
+        bucket.count -= 1;
+        auto const next = m_cached_frames.load(std::memory_order_relaxed) - (usize{1} << order);
+        m_cached_frames.store(next, std::memory_order_relaxed);
+        return ustl::Option<PmFrame &>{frame};
+    }
+
+    [[nodiscard]]
+    auto pop_back(usize const order) -> ustl::Option<PmFrame &> {
+        DEBUG_ASSERT(order < NumOrders, "order {} exceeds per-CPU frame cache limit", order);
+        auto &bucket = m_buckets[order];
+        if (bucket.list.empty()) {
+            return ustl::NONE;
+        }
+        auto it = bucket.list.end();
+        --it;
+        auto &frame = *it;
+        frame.unlink();
+        bucket.count -= 1;
+        auto const next = m_cached_frames.load(std::memory_order_relaxed) - (usize{1} << order);
+        m_cached_frames.store(next, std::memory_order_relaxed);
+        return ustl::Option<PmFrame &>{frame};
+    }
+
+    [[nodiscard]]
+    auto count(usize const order) const -> usize {
+        DEBUG_ASSERT(order < NumOrders, "order {} exceeds per-CPU frame cache limit", order);
+        return m_buckets[order].count;
+    }
+
+    [[nodiscard]]
+    auto cached_frames() const -> usize {
+        return m_cached_frames.load(std::memory_order_relaxed);
+    }
+
+  private:
+    USTL_NO_MOVEABLE_AND_COPYABLE(FramePcpuCache);
+
+    struct Bucket final {
+        PmFrame::List list;
+        usize count = 0;
+    };
+
+    std::array<Bucket, NumOrders> m_buckets{};
+    std::atomic<usize> m_cached_frames{0};
 };
 
 /// `PmZone` describes a memory zone with a specific responsibility and
 /// serves as the core component of the page frame allocator.
-///
-/// TODO(SmallHuaZi) Seprate the free list from `PmZone` and refactor it
-/// to `PmFrame::Lists`
 class PmZone {
     using Self = PmZone;
 
   public:
-    /// The orders a per-CPU frame cache in front of the buddy would hold. That
-    /// cache is a later step (DESIGN.md) with no take or return path yet, so
-    /// no order goes to it, and raising this stops the build rather than
-    /// sending frames to a cache that would never give them back.
-    constexpr static usize MAX_PCPU_CACHE_ORDER = 0;
-    static_assert(MAX_PCPU_CACHE_ORDER == 0, "the per-CPU frame cache has no take or return path");
+    /// Highest block order served through the per-CPU frame cache in front of
+    /// the buddy allocator (orders 0..3: 4 KiB through 32 KiB).
+    constexpr static usize MAX_PCPU_CACHE_ORDER = 3;
+    constexpr static usize NUM_PCPU_ORDERS = MAX_PCPU_CACHE_ORDER + 1;
+
+    /// Frame budgets per CPU per order: refills and drains transfer one batch
+    /// at a time so buddy lock acquisitions amortise across many allocations,
+    /// while capping total cached frames per CPU per order.
+    constexpr static usize PCPU_ORDER0_BATCH = 16;
+    constexpr static usize PCPU_ORDER0_HIGH = 64;
+
+    static constexpr auto pcpu_batch_blocks(usize const order) -> usize {
+        auto const shifted = PCPU_ORDER0_BATCH >> order;
+        if (shifted == 0) {
+            return 1;
+        }
+        return shifted;
+    }
+
+    static constexpr auto pcpu_high_blocks(usize const order) -> usize {
+        auto const shifted = PCPU_ORDER0_HIGH >> order;
+        if (shifted < 2) {
+            return 2;
+        }
+        return shifted;
+    }
 
     /// Allocation and reclaim thresholds, ordered from lowest to highest.
     enum class Watermark : u32 {
@@ -168,6 +250,20 @@ class PmZone {
     /// init_memmap() has walked them. Called from init_pmm() after the
     /// handoff, with nothing else running.
     static auto setup_all_watermarks() -> void;
+
+    /// Allocates and initializes every zone's per-CPU frame cache once
+    /// CpuLocal is ready (called from init_cache(), before APs start).
+    static auto init_all_pcpu_caches() -> Status;
+
+    /// Returns all frames held in the calling CPU's per-CPU cache for this
+    /// zone back to the buddy allocator. Returns whether the release crossed
+    /// normal_low_floor().
+    [[nodiscard]]
+    auto drain_local_pcpu() -> bool;
+
+    /// Drains the calling CPU's per-CPU frame caches across every zone (used
+    /// on CPU offline so an offline CPU never strands cached frames).
+    static auto drain_local_all_zones() -> void;
 
     /// How many frames this zone could hand out right now, counted out of the
     /// buddy's free lists under the zone lock.
@@ -460,8 +556,16 @@ class PmZone {
     /// setup_lowmem_reserve(), and read without the zone lock after.
     std::array<usize, NR_ZONES_PER_NODE> m_lowmem_reserve;
 
-    typedef FramePcpuCache<MAX_PCPU_CACHE_ORDER> PcpuCache;
+    using PcpuCache = FramePcpuCache<NUM_PCPU_ORDERS>;
     CpuLocal::PerCpu<PcpuCache> m_frame_cache;
+    std::atomic<bool> m_pcpu_ready{false};
+
+    auto init_pcpu_cache() -> Status;
+
+    /// Releases every cached block in |pcpu| back into m_buddy under an
+    /// already-held m_lock. Returns the total number of frames returned.
+    TA_REQUIRES(m_lock)
+    auto drain_pcpu_locked(PcpuCache &pcpu) -> usize;
 
     /// The zone's free lists.
     ///

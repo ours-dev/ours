@@ -1,4 +1,5 @@
 #include <ours/assert.hpp>
+#include <ours/cpu_hotplug_hook.hpp>
 #include <ours/init.hpp>
 #include <ours/lockdep.hpp>
 #include <ours/mm/cpu_local.hpp>
@@ -113,6 +114,7 @@ PmZone::PmZone(NodeId nid, ZoneType type, Pfn start_pfn, Pfn end_pfn, usize pres
     , m_watermarks()
     , m_lowmem_reserve()
     , m_frame_cache()
+    , m_pcpu_ready(false)
     // Set up here, once, for every zone -- one the handoff frees nothing into
     // included. No CPU can see the zone yet: create_all() puts it in the
     // table only after this returns. So it needs no lock, and the
@@ -282,27 +284,158 @@ auto PmZone::setup_lowmem_reserve() -> void {
               m_lowmem_reserve[std::to_underlying(ZoneType::Normal)]);
 }
 
-auto PmZone::alloc_frames(usize order) -> ustl::Option<PmFrame &> {
-    // Admission is the pipeline's, before it comes here (admits()); the zone
-    // only hands out what its buddy has. A per-CPU cache would answer first,
-    // in front of the buddy, once it is built (MAX_PCPU_CACHE_ORDER).
-    ZoneGuard guard{m_lock};
-    auto const taken = m_buddy.allocate(order);
-    if (taken) {
-        m_free_frames -= usize{1} << order;
+auto PmZone::init_pcpu_cache() -> Status {
+    auto cache = CpuLocal::allocate<PcpuCache>(1, alignof(PcpuCache));
+    if (!cache) {
+        return Status::OutOfMem;
     }
-    return taken;
+    cache.for_each([](CpuNum, PcpuCache &slot) { new (&slot) PcpuCache(); });
+    m_frame_cache = ustl::move(cache);
+    m_pcpu_ready.store(true, std::memory_order_release);
+    return Status::Ok;
+}
+
+INIT_CODE
+auto PmZone::init_all_pcpu_caches() -> Status {
+    auto status = Status::Ok;
+    PmZone::for_each([&status](PmZone &zone) {
+        if (status != Status::Ok) {
+            return;
+        }
+        status = zone.init_pcpu_cache();
+    });
+    return status;
+}
+
+auto PmZone::drain_pcpu_locked(PcpuCache &pcpu) -> usize {
+    usize drained_frames = 0;
+    for (usize order = 0; order < NUM_PCPU_ORDERS; ++order) {
+        auto const block_frames = usize{1} << order;
+        while (auto frame = pcpu.pop_back(order)) {
+            auto *const ptr = &frame.value();
+            auto const pfn = frame_to_pfn(ptr);
+            m_buddy.release(ptr, pfn, order);
+            drained_frames += block_frames;
+        }
+    }
+    return drained_frames;
+}
+
+auto PmZone::drain_local_pcpu() -> bool {
+    if (!m_pcpu_ready.load(std::memory_order_acquire)) {
+        return false;
+    }
+
+    CpuLocal::Pinned<PcpuCache, IrqSave> pcpu{m_frame_cache};
+    if (pcpu->cached_frames() == 0) {
+        return false;
+    }
+
+    auto const [before, drained] = [&] -> std::pair<usize, usize> {
+        ZoneGuard guard{m_lock};
+        auto const frames = drain_pcpu_locked(*pcpu);
+        if (frames == 0) {
+            return {0, 0};
+        }
+        return {m_free_frames.fetch_add(frames), frames};
+    }();
+    if (drained == 0) {
+        return false;
+    }
+
+    auto const floor = normal_low_floor();
+    return !mm::admits(before, 0, floor) && mm::admits(before + drained, 0, floor);
+}
+
+auto PmZone::drain_local_all_zones() -> void {
+    PmZone::for_each([](PmZone &zone) { auto _ = zone.drain_local_pcpu(); });
+}
+
+auto PmZone::alloc_frames(usize order) -> ustl::Option<PmFrame &> {
+    // Low-order fast path: serve from this CPU's LIFO cache under local IRQ
+    // disable without touching m_lock or shared counters.
+    if (order <= MAX_PCPU_CACHE_ORDER && m_pcpu_ready.load(std::memory_order_acquire)) {
+        CpuLocal::Pinned<PcpuCache, IrqSave> pcpu{m_frame_cache};
+        if (auto taken = pcpu->pop_front(order)) {
+            return taken;
+        }
+
+        auto const block_frames = usize{1} << order;
+        auto const batch = pcpu_batch_blocks(order);
+        auto const floor = normal_low_floor();
+
+        ZoneGuard guard{m_lock};
+        auto taken = m_buddy.allocate(order);
+        if (!taken && pcpu->cached_frames() != 0) {
+            if (auto const drained = drain_pcpu_locked(*pcpu); drained != 0) {
+                m_free_frames.fetch_add(drained);
+            }
+            taken = m_buddy.allocate(order);
+        }
+        if (!taken) {
+            return ustl::NONE;
+        }
+
+        usize total_taken = block_frames;
+        // Refill up to batch - 1 extra blocks into the local cache only while
+        // the zone remains comfortably above normal_low_floor().
+        auto free_now = m_free_frames.load(std::memory_order_relaxed);
+        for (usize i = 1; i < batch; ++i) {
+            if (free_now <= floor + total_taken + block_frames) {
+                break;
+            }
+            auto extra = m_buddy.allocate(order);
+            if (!extra) {
+                break;
+            }
+            pcpu->push_front(order, extra.value());
+            total_taken += block_frames;
+        }
+        m_free_frames.fetch_sub(total_taken);
+        return taken;
+    }
+
+    // Higher-order or pre-CpuLocal path: allocate directly from buddy; on
+    // failure, drain this CPU's local cache so cached lower-order blocks can
+    // coalesce, then retry once.
+    {
+        ZoneGuard guard{m_lock};
+        auto const taken = m_buddy.allocate(order);
+        if (taken) {
+            m_free_frames.fetch_sub(usize{1} << order);
+            return taken;
+        }
+    }
+
+    if (m_pcpu_ready.load(std::memory_order_acquire) && drain_local_pcpu()) {
+        // Fall through to retry regardless of whether Low floor was crossed.
+    }
+    if (m_pcpu_ready.load(std::memory_order_acquire)) {
+        ZoneGuard guard{m_lock};
+        auto const taken = m_buddy.allocate(order);
+        if (taken) {
+            m_free_frames.fetch_sub(usize{1} << order);
+            return taken;
+        }
+    }
+    return ustl::NONE;
 }
 
 auto PmZone::count_free_frames() -> usize {
-    // Every block on every order's list, weighted by its size: a walk, not a
-    // counter, so it costs time proportional to how fragmented the zone is.
-    // That is what makes this the diagnostic form and num_free_frames() the one
-    // the allocation path asks.
-    ZoneGuard guard{m_lock};
+    // Drain the calling CPU's local cache first so quiet-machine checks see
+    // coalesced buddy counts, then add any frames cached on remote CPUs so the
+    // total stays globally exact without an IPI.
+    auto _ = drain_local_pcpu();
     usize total = 0;
-    for (usize order = 0; order < FrameBuddy::NUM_ORDERS; ++order) {
-        total += m_buddy.free_count(order) << order;
+    {
+        ZoneGuard guard{m_lock};
+        for (usize order = 0; order < FrameBuddy::NUM_ORDERS; ++order) {
+            total += m_buddy.free_count(order) << order;
+        }
+    }
+    if (m_pcpu_ready.load(std::memory_order_acquire)) {
+        m_frame_cache.for_each(
+            [&total](CpuNum, PcpuCache const &slot) { total += slot.cached_frames(); });
     }
     return total;
 }
@@ -316,6 +449,7 @@ auto PmZone::FreeBlockProfile::with_block(usize const order) const -> FreeBlockP
 }
 
 auto PmZone::free_block_profile() -> FreeBlockProfile {
+    auto _ = drain_local_pcpu();
     FreeBlockProfile profile;
     ZoneGuard guard{m_lock};
     for (FrameBuddy::Order order = 0; order < FrameBuddy::NUM_ORDERS; ++order) {
@@ -328,6 +462,12 @@ auto PmZone::free_block_profile() -> FreeBlockProfile {
 }
 
 auto PmZone::contains(usize order) -> bool {
+    if (order <= MAX_PCPU_CACHE_ORDER && m_pcpu_ready.load(std::memory_order_acquire)) {
+        CpuLocal::Pinned<PcpuCache, IrqSave> pcpu{m_frame_cache};
+        if (pcpu->count(order) > 0) {
+            return true;
+        }
+    }
     ZoneGuard guard{m_lock};
     // Some free block of at least |order|, which is at most one emptiness
     // test per order above it.
@@ -342,6 +482,48 @@ auto PmZone::contains(usize order) -> bool {
 auto PmZone::free_frames(PmFrame &frame) -> bool {
     auto const order = frame.order();
     auto const count = usize{1} << order;
+    auto const floor = normal_low_floor();
+
+    // Cache low-order frees on this CPU only while the zone is above
+    // normal_low_floor(). When at or below the floor, return straight to buddy
+    // so every single freed frame advances m_free_frames and wakes waiters.
+    if (order <= MAX_PCPU_CACHE_ORDER && m_pcpu_ready.load(std::memory_order_acquire) &&
+        m_free_frames.load(std::memory_order_relaxed) > floor) {
+        if (frame.role() != page::Role::None) {
+            frame.clear_role();
+        }
+        CpuLocal::Pinned<PcpuCache, IrqSave> pcpu{m_frame_cache};
+        pcpu->push_front(order, frame);
+        if (pcpu->count(order) <= pcpu_high_blocks(order)) {
+            return false;
+        }
+
+        // Excess above high watermark: drain one batch of coldest blocks from
+        // the tail back to the buddy under a single zone lock hold.
+        auto const batch = pcpu_batch_blocks(order);
+        auto const [before, drained] = [&] -> std::pair<usize, usize> {
+            ZoneGuard guard{m_lock};
+            usize freed_frames = 0;
+            for (usize i = 0; i < batch; ++i) {
+                auto popped = pcpu->pop_back(order);
+                if (!popped) {
+                    break;
+                }
+                auto *const ptr = &popped.value();
+                auto const pfn = frame_to_pfn(ptr);
+                m_buddy.release(ptr, pfn, order);
+                freed_frames += count;
+            }
+            if (freed_frames == 0) {
+                return {0, 0};
+            }
+            return {m_free_frames.fetch_add(freed_frames), freed_frames};
+        }();
+        if (drained == 0) {
+            return false;
+        }
+        return !mm::admits(before, 0, floor) && mm::admits(before + drained, 0, floor);
+    }
 
     // The count this release's own increment found. An atomic read-modify-
     // write, so the increments and the allocations' decrements fall in one
@@ -356,12 +538,6 @@ auto PmZone::free_frames(PmFrame &frame) -> bool {
         return m_free_frames.fetch_add(count);
     }();
 
-    // The line is where the Low pass starts admitting one frame again for a
-    // request that allows up to Normal (normal_low_floor()), with the same
-    // arithmetic the pass itself uses. Low alone would be one frame early --
-    // at exactly Low the pass still refuses, since a frame taken there would
-    // leave Low - 1.
-    auto const floor = normal_low_floor();
     return !mm::admits(before, 0, floor) && mm::admits(before + count, 0, floor);
 }
 
@@ -417,4 +593,7 @@ auto PmZone::adopt(Pfn start, Pfn const end) -> usize {
     }
     return crossings;
 }
+
+CPU_HOTPLUG_HOOK(PmZonePcpuCache, ::ours::CpuHotplugLevel::Tick, &PmZone::drain_local_all_zones,
+                 nullptr);
 } // namespace ours::mm

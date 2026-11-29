@@ -119,6 +119,12 @@ auto init_pmm(ustl::views::Span<Pfn> max_zone_pfn) -> void {
 /// after there is an address space to carve from.
 INIT_CODE
 auto init_cache() -> void {
+    // Enable each zone's per-CPU frame cache now that CpuLocal is live, before
+    // slab caches start allocating frames.
+    if (auto const status = PmZone::init_all_pcpu_caches(); status != Status::Ok) {
+        panic("mm: zone per-CPU frame caches could not be allocated: {}", to_string(status));
+    }
+
     // Every object cache is built on these two; without them no allocation
     // after this point can work, so there is nothing to fall back to.
     if (auto const status = MemCache::init(); status != Status::Ok) {

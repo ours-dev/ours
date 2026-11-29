@@ -399,6 +399,12 @@ namespace {
     /// needs it.
     auto thread_policy() -> ustl::Arc<AllocPolicy> {
         auto *const thread = task::Thread::Current::get();
+        // Only the calling thread replaces its own policy (set_thread_policy()),
+        // so when no policy is installed we can skip the resource spinlock and
+        // Arc refcount traffic completely.
+        if (!thread->alloc_state().has_policy()) {
+            return {};
+        }
         Guard<sync::SpinLock, IrqSave> guard{thread->get_resource_lock()};
         return thread->alloc_state().policy();
     }
@@ -407,7 +413,7 @@ namespace {
     /// CPU's with the thread's placement policy to have its say. An id outside
     /// the node table names no node, which is how a caller says it has no
     /// preference.
-    auto resolve_home(NodeId const nid) -> ktl::Result<Home> {
+    auto resolve_home(NodeId const nid, Gaf const flags) -> ktl::Result<Home> {
         if (nid < MAX_NODES) {
             if (find_node(nid)) {
                 return ustl::ok(Home{.node = nid, .policy = {}});
@@ -418,6 +424,9 @@ namespace {
         auto *const node = CpuNodeMap::local_node();
         if (!node) {
             return ustl::err(Status::BadState);
+        }
+        if (!!(flags & Gaf::ThisNode)) {
+            return ustl::ok(Home{.node = node->nid(), .policy = {}});
         }
         return ustl::ok(Home{.node = node->nid(), .policy = thread_policy()});
     }
@@ -451,7 +460,7 @@ namespace {
         [[nodiscard]]
         auto begin(NodeId const home) -> Status {
             DEBUG_ASSERT(!m_home, "a run resolves its home once");
-            auto resolved = resolve_home(home);
+            auto resolved = resolve_home(home, m_flags);
             if (!resolved) {
                 return resolved.unwrap_err();
             }

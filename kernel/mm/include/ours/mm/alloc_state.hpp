@@ -53,6 +53,11 @@ class AllocState final {
     }
 
     [[nodiscard]]
+    auto has_policy() const -> bool {
+        return m_has_policy.load(std::memory_order_acquire);
+    }
+
+    [[nodiscard]]
     auto policy() -> ustl::Arc<AllocPolicy> {
         return m_policy;
     }
@@ -64,6 +69,7 @@ class AllocState final {
     auto replace_policy(ustl::Arc<AllocPolicy> policy) -> ustl::Arc<AllocPolicy> {
         auto replaced = ustl::move(m_policy);
         m_policy = ustl::move(policy);
+        m_has_policy.store(!!m_policy, std::memory_order_release);
         m_policy_turns = 0;
         return replaced;
     }
@@ -84,6 +90,7 @@ class AllocState final {
 
   private:
     std::atomic<u16> m_disable_count{0};
+    std::atomic<bool> m_has_policy{false};
     ustl::Arc<AllocPolicy> m_policy;
 
     /// What policy_turn() answers. Written by the thread alone: by its

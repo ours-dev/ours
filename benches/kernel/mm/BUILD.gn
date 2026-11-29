@@ -67,4 +67,17 @@ if (!is_kernel) {
     ]
     visibility = [ "//benches/kernel:*" ]
   }
+
+  # `pmm.bench`: physical frame allocator single-CPU and SMP burst timings.
+  source_set("pmm-pcpu-bench") {
+    sources = [ "pmm_pcpu_bench.cpp" ]
+    deps = [
+      "//benches/kernel:bench",
+      "//kernel/lib/gktl",
+      "//kernel/mm:headers",
+      "//kernel/object:headers",
+      "//system/lib/logz4:headers",
+    ]
+    visibility = [ "//benches/kernel:*" ]
+  }
 }

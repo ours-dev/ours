@@ -222,6 +222,11 @@ auto PageQueues::reclaim(usize const target_frames) -> usize {
         // |candidate| goes here, with no lock of this node's held: its owner
         // may be dying, and its destructor takes the queue lock.
     }
+    if (freed != 0) {
+        // Return frames reclaimed on this CPU from its per-CPU cache back into
+        // the buddy immediately so every CPU and the memory watchdog see them.
+        PmZone::drain_local_all_zones();
+    }
     return freed;
 }
 
@@ -239,6 +244,9 @@ auto PageQueues::dedup_zero_pages(usize const target_frames) -> usize {
             candidate.owner->dedup_zero_page(candidate.index, candidate.page)) {
             freed += 1;
         }
+    }
+    if (freed != 0) {
+        PmZone::drain_local_all_zones();
     }
     return freed;
 }

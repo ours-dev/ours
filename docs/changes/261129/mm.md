@@ -484,3 +484,69 @@ None
 1. Why does dropping `Region::end` from `ProtectionRanges::Region` both shrink each entry by 33% and eliminate iterator-invalidation re-lookup bugs during `prepare_update()` boundary splits?
 2. Why must `PendingUpdate` still keep old permissions visible until `commit()` even when `prepare_update()` lazily materializes `m_regions` from inline single-regime mode?
 3. Why did we keep `BTree` (rather than a sorted small vector) for the multi-regime fallback once a mapping splits?
+
+## Add `PmZone` per-CPU frame cache (PCP) and skip `thread->get_resource_lock()` on policy-less fast path (2026-11-29)
+
+**Files**
+- `kernel/mm/include/ours/mm/pm_zone.hpp` — implement cache-line-aligned `FramePcpuCache<NUM_PCPU_ORDERS>` (LIFO `push_front`/`pop_front`, tail `pop_back`, relaxed `cached_frames`), raise `MAX_PCPU_CACHE_ORDER = 3` (`PCPU_ORDER0_BATCH = 16`, `PCPU_ORDER0_HIGH = 64` with derived per-order helpers), add `init_all_pcpu_caches()`, `drain_local_pcpu()`, and `drain_local_all_zones()`
+- `kernel/mm/pm_zone.cpp` — serve orders `0..3` through `CpuLocal::Pinned<PcpuCache, IrqSave>` with zero `m_lock` and zero `LOCK` ops on fast path, batch refill/drain under `m_lock`, bypass PCP at or below `normal_low_floor()`, clear frame role before caching, drain local PCP on buddy miss / `free_block_profile()` / `count_free_frames()`, and register `CPU_HOTPLUG_HOOK(PmZonePcpuCache, ...)` for CPU offline
+- `kernel/mm/init_pmm.cpp` — call `PmZone::init_all_pcpu_caches()` at the start of `init_cache()` once `CpuLocal` is live
+- `kernel/mm/page_queues.cpp` — drain local PCP via `PmZone::drain_local_all_zones()` at the end of `reclaim()` and `dedup_zero_pages()` when `freed != 0` so reclaimed frames immediately become visible to `MemoryWatchdog` and all CPUs
+- `kernel/mm/include/ours/mm/alloc_state.hpp` — add atomic `has_policy()` updated in `replace_policy()`
+- `kernel/mm/pmm.cpp` — pass `m_flags` into `resolve_home()` and skip `thread->get_resource_lock()` whenever `Gaf::ThisNode` is set or `!thread->alloc_state().has_policy()`
+- `benches/kernel/mm/pmm_pcpu_bench.cpp` — add `pmm.bench` measuring `single-order0-pair`, `single-order0-burst`, `single-order2-pair`, and 4-CPU `smp-order0-burst`
+- `benches/kernel/mm/BUILD.gn` — add `pmm-pcpu-bench` source set
+- `benches/kernel/BUILD.gn` — wire `mm:pmm-pcpu-bench` into `//benches/kernel:commands`
+- `docs/perf/261129/pmm-pcpu.md` — record baseline, Stage 1, and Stage 2 statistics with raw CSVs in `docs/perf/261129/pmm-pcpu/`
+- `docs/repairs/261129/mm.md` — remove resolved repair item 1 (`AllocationRun::begin()` locking `thread->get_resource_lock()` for `Gaf::ThisNode`)
+
+**Symptom**
+Every low-order `alloc_frames()` and `free_frames()` hit `PmZone::m_lock` (`SpinLock + IrqSave`) and `FrameBuddy`, serializing all 4 CPUs on one zone lock, and every node-less `alloc_frames()` additionally took `thread->get_resource_lock()` even for `Gaf::ThisNode` or threads with no placement policy.
+
+**Cause**
+`PmZone::MAX_PCPU_CACHE_ORDER` was left at 0 with an empty placeholder `FramePcpuCache`, and `resolve_home()` unconditionally called `thread_policy()` without checking `Gaf::ThisNode` or whether the thread had a policy installed.
+
+**Change**
+Enabled `PmZone`'s per-CPU frame cache for orders `0..3` via `CpuLocal::Pinned<PcpuCache, IrqSave>` (LIFO fast path, batch refill/drain, watermark bypass at `normal_low_floor()`, local drain on miss/diagnostics/reclaim/CPU offline), and skipped `thread->get_resource_lock()` when `Gaf::ThisNode` or `!has_policy()`:
+
+```cpp
+// kernel/mm/pm_zone.cpp
+if (order <= MAX_PCPU_CACHE_ORDER && m_pcpu_ready.load(std::memory_order_acquire)) {
+    CpuLocal::Pinned<PcpuCache, IrqSave> pcpu{m_frame_cache};
+    if (auto taken = pcpu->pop_front(order)) {
+        return taken;
+    }
+    ...
+}
+```
+
+**Reference**
+Linux per-CPU pagesets (`mm/page_alloc.c`: `rmqueue_pcplist()`, `free_unref_page_commit()`, `drain_zone_pages()`) and `__alloc_pages_noprof()` skipping `get_task_policy()` on `__GFP_THISNODE`.
+
+**Verification**
+- `prebuilt/clang/llvm-23/bin/clang-format --dry-run -Werror` on all 7 touched C++ files, `scripts/format_gn.py` on both touched `BUILD.gn` files, `clang-tidy` on `pm_zone.cpp`, `init_pmm.cpp`, `page_queues.cpp`, `pmm.cpp`, and `pmm_pcpu_bench.cpp`, and `scripts/lint_docs.py`: 0 diagnostics.
+- `python3 .agents/skills/verify/scripts/boot_check.py --out out/mm-oop-review`:
+  - `build ok (out/mm-oop-review, 0.3s)`
+  - `dbg PASS (5.9s, 46 passed, 5 skipped, 0 failed, 0 error lines)`
+  - `rel PASS (4.7s, 44 passed, 8 skipped, 0 failed, 7/7 required, 0 error lines)`
+  - `host-tests PASS (186 passed, 0 failed, 4.7s)`
+- `kshell_run.py`: `PmZone.*`, `PmNode.*`, `VmoContiguous.*`, and `PageReclaim.*` all passed (`0 failed`).
+- `pmm.bench csv samples=25` (full report in `docs/perf/261129/pmm-pcpu.md`):
+  - `single-order0-pair`: 40845 ns -> 28714 ns (Stage 1) -> 26808 ns (Stage 2, 1.52x faster, -34.4%)
+  - `single-order0-burst`: 40179 ns -> 29850 ns (Stage 1) -> 27837 ns (Stage 2, 1.44x faster, -30.7%)
+  - `single-order2-pair`: 41324 ns -> 29025 ns (Stage 1) -> 26853 ns (Stage 2, 1.54x faster, -35.0%)
+  - `smp-order0-burst`: 32978 ns -> 26585 ns (Stage 1) -> 25827 ns (Stage 2, 1.28x faster, -21.7%)
+
+**Deliberately not done**
+Did not add remote-CPU IPI draining (`drain_all_pcpu()`) on OOM yet; local draining on buddy miss, reclaim, diagnostics, and CPU offline covers all single-node and pressure paths without adding IPI lock-order constraints.
+
+**How it was found**
+First-principles review of `PmZone` (`MAX_PCPU_CACHE_ORDER = 0`) combined with repair item 1 in `docs/repairs/261129/mm.md`.
+
+**The user's prediction**
+None
+
+**Three questions you should be able to answer**
+1. Why did `PageReclaim.*` fail before we drained local PCP in `PageQueues::reclaim()`, and why is draining at reclaim exit better than scanning every CPU's PCP cache inside `approx_free_frame_count()` on every `alloc_frames()`?
+2. Why must `PmZone::free_frames()` bypass PCP when `m_free_frames <= normal_low_floor()` and call `frame.clear_role()` before pushing a frame into PCP?
+3. Why is `AllocState::has_policy()` safe to read without `thread->get_resource_lock()` when `set_thread_policy()` is called only by the owning thread?

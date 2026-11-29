@@ -22,6 +22,7 @@ group("commands") {
   deps = [
     "mm:large-page-bench",
     "mm:page-queues-bench",
+    "mm:pmm-pcpu-bench",
     "sched:steal-bench",
     "time:preemption-deadline-bench",
   ]

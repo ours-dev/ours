@@ -1,26 +1,6 @@
 # mm outstanding repairs
 
-## 1. AllocationRun::begin() acquires thread->get_resource_lock() even when Gaf::ThisNode ignores placement policy
-
-**Severity**
-Medium: adds an unnecessary spin-lock + IRQ-disable + atomic Arc refcount bump/drop on every node-less `Gaf::ThisNode` frame allocation.
-
-**Symptom**
-Calling `alloc_frames(flags | Gaf::ThisNode)` enters `AllocationRun::begin(bootmem::ANY_NODE)` -> `resolve_home()` -> `thread_policy()` in `kernel/mm/pmm.cpp`, acquiring `thread->get_resource_lock()` with `IrqSave` and copying `ustl::Arc<AllocPolicy>` even though `AllocRequest::resolve()` immediately discards the policy whenever `Gaf::ThisNode` is set.
-
-**Cause**
-`resolve_home()` only receives `NodeId const nid` and does not inspect `m_flags`. For any allocation without an explicit node ID, it unconditionally calls `thread_policy()`, which locks `thread->get_resource_lock()`, clones the `Arc<AllocPolicy>`, and later drops it at the end of `AllocationRun`, even when `m_flags & Gaf::ThisNode` guarantees the policy will never be consulted.
-
-**Change**
-Before changing code, benchmark `alloc_frames(ALLOC_KERNEL | Gaf::ThisNode)` latency and `thread->get_resource_lock()` contention under `benches/` and present the data and options to the user. Candidate fix: skip `thread_policy()` inside `AllocationRun::begin()` (or pass `m_flags` into `resolve_home()`) when `!!(m_flags & Gaf::ThisNode)`.
-
-**Reference**
-Linux `__alloc_pages_noprof()` skipping `get_task_policy()` when `__GFP_THISNODE` is set (`mm/page_alloc.c`).
-
-**Acceptance**
-Benchmark report recorded in `docs/perf/<YYMMDD>/pmm-this-node-policy.md`, `boot_check.py` passes both `dbg` and `rel`, and `ktest sel=PmNode.*` passes.
-
-## 2. VmCowPages::take_pages_locked() triggers redundant per-page RangeOp::Unmap inside cow_page()
+## 1. VmCowPages::take_pages_locked() triggers redundant per-page RangeOp::Unmap inside cow_page()
 
 **Severity**
 Low: redundant page-table walks and TLB shootdowns per inherited page during `take_pages()` on a COW clone.
@@ -40,7 +20,7 @@ Zircon `VmCowPages::TakePagesLocked()` (`zircon/kernel/vm/vm_cow_pages.cc`).
 **Acceptance**
 Benchmark report recorded in `docs/perf/<YYMMDD>/cow-take-pages-unmap.md`, `boot_check.py` passes both `dbg` and `rel`, and `ktest sel=VmoSnapshot.*` passes.
 
-## 3. AllocPolicy::nth_node() scans the entire NodeMask without stopping after finding the nth node
+## 2. AllocPolicy::nth_node() scans the entire NodeMask without stopping after finding the nth node
 
 **Severity**
 Low: minor hot-path loop overhead on `AllocPolicy::Kind::Interleave` allocations, growing with `MAX_NODES`.
