@@ -89,9 +89,9 @@ class AllocPolicy final: public ustl::RefCounted<AllocPolicy, ustl::sync::Thread
                 return Placement{.home = local, .nodes = allowed & m_nodes};
             case Kind::Interleave: {
                 auto const round = allowed & m_nodes;
-                if (round.any()) {
-                    return Placement{.home = nth_node(round, turn % round.count()),
-                                     .nodes = allowed};
+                auto const num_nodes = round.count();
+                if (num_nodes != 0) {
+                    return Placement{.home = nth_node(round, turn % num_nodes), .nodes = allowed};
                 }
                 break;
             }
@@ -109,15 +109,7 @@ class AllocPolicy final: public ustl::RefCounted<AllocPolicy, ustl::sync::Thread
     /// nodes.count().
     [[nodiscard]]
     static auto nth_node(NodeMask const &nodes, usize const n) -> NodeId {
-        auto found = INVALID_NODE_ID;
-        usize seen = 0;
-        nodes.for_each([n, &found, &seen](NodeId const node) {
-            if (seen == n) {
-                found = node;
-            }
-            seen += 1;
-        });
-        return found;
+        return nodes.find_nth_set(n, INVALID_NODE_ID);
     }
 
     Kind const m_kind = Kind::Default;

@@ -19,23 +19,3 @@ Zircon `VmCowPages::TakePagesLocked()` (`zircon/kernel/vm/vm_cow_pages.cc`).
 
 **Acceptance**
 Benchmark report recorded in `docs/perf/<YYMMDD>/cow-take-pages-unmap.md`, `boot_check.py` passes both `dbg` and `rel`, and `ktest sel=VmoSnapshot.*` passes.
-
-## 2. AllocPolicy::nth_node() scans the entire NodeMask without stopping after finding the nth node
-
-**Severity**
-Low: minor hot-path loop overhead on `AllocPolicy::Kind::Interleave` allocations, growing with `MAX_NODES`.
-
-**Symptom**
-In `kernel/mm/include/ours/mm/priv/alloc_policy.hpp`, `AllocPolicy::nth_node()` iterates every set bit in `nodes` via `nodes.for_each(...)` even after `seen == n` has already recorded `found`.
-
-**Cause**
-`NodeMask::for_each()` invokes a void-returning callback over every set bit in the bitmask without an early-exit return value, so `nth_node()` continues scanning remaining bits until the mask is exhausted.
-
-**Change**
-Before changing code, benchmark `AllocPolicy::place()` for `Kind::Interleave` on multi-node masks (host or kernel microbenchmark under `benches/`) and review options with the user. Candidate fix: add an early-stopping `find_nth_set(usize n)` helper on `NodeMask` / bitset (using word-level popcount + `ctz`, or early exit on callback return `false`) and use it from `AllocPolicy::nth_node()`.
-
-**Reference**
-Linux `interleave_nodes()` / `next_node_in()` (`mm/mempolicy.c`).
-
-**Acceptance**
-Benchmark report recorded in `docs/perf/<YYMMDD>/alloc-policy-interleave.md`, `boot_check.py` passes both `dbg` and `rel`, and `alloc-request-smoke` passes.

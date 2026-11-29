@@ -217,6 +217,27 @@ auto flag_answers(SmokeChecks &checks) -> void {
                  "a request with no flags answers no to each");
 }
 
+/// Multi-word BitSet::find_nth_set skips whole words via popcount and returns
+/// fallback once n reaches or exceeds the population count.
+auto bitset_find_nth_set(SmokeChecks &checks) -> void {
+    using WideMask = ustl::BitSet<130, usize>;
+    constexpr auto FALLBACK = usize{999};
+
+    WideMask mask;
+    checks.check(mask.find_nth_set(0, FALLBACK) == FALLBACK,
+                 "empty bitset returns fallback for rank 0");
+
+    mask.set(0);
+    mask.set(63);
+    mask.set(64);
+    mask.set(129);
+    checks.check(mask.find_nth_set(0, FALLBACK) == 0 && mask.find_nth_set(1, FALLBACK) == 63 &&
+                     mask.find_nth_set(2, FALLBACK) == 64 &&
+                     mask.find_nth_set(3, FALLBACK) == 129 &&
+                     mask.find_nth_set(4, FALLBACK) == FALLBACK,
+                 "multi-word find_nth_set returns each set bit in order and fallback past the end");
+}
+
 } // namespace
 
 auto main() -> int {
@@ -232,6 +253,7 @@ auto main() -> int {
     interleave_policy(checks);
     confinement(checks);
     flag_answers(checks);
+    bitset_find_nth_set(checks);
 
     return checks.verdict();
 }

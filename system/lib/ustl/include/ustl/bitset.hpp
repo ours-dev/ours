@@ -174,6 +174,25 @@ class BitSet final {
         return true;
     }
 
+    [[nodiscard]]
+    constexpr auto find_nth_set(Size n, Index fallback) const noexcept -> Index {
+        for (Size word_index = 0; word_index < WORD_COUNT; ++word_index) {
+            auto word = m_words[word_index];
+            auto const word_bits = static_cast<Size>(ustl::popcount(word));
+            if (n >= word_bits) {
+                n -= word_bits;
+                continue;
+            }
+            while (n > 0) {
+                word &= word - Word{1};
+                n -= 1;
+            }
+            auto const bit = static_cast<Size>(ustl::countr_zero(word));
+            return static_cast<Index>(word_index * BITS_PER_WORD + bit);
+        }
+        return fallback;
+    }
+
     template <typename Function>
     constexpr auto for_each(Function &&function) const -> void {
         for (Size word_index = 0; word_index < WORD_COUNT; ++word_index) {

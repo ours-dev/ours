@@ -37,6 +37,23 @@ if (!is_kernel) {
     ]
     visibility = [ "*" ]
   }
+
+  executable("alloc-policy-bench") {
+    testonly = true
+    sources = [ "alloc_policy_bench.cpp" ]
+    defines = [ "MM_NUMA=1" ]
+    include_dirs = [ "//kernel/include" ]
+    configs += [ "//kernel/mm:headers.config" ]
+    deps = [
+      "//kernel/lib/arch:headers",
+      "//kernel/arch/x86:headers",
+      "//system/lib/ustl:headers",
+      "//kernel/lib/gktl:headers",
+      "//kernel/lib/ktl:headers",
+      "//system/public",
+    ]
+    visibility = [ "*" ]
+  }
 } else {
   # `largepage.bench`: 4 KiB pages against 2 MiB leaves, run on the dbg
   # image's console. Linked through //benches/kernel:commands.

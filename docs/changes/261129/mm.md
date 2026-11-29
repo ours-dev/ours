@@ -550,3 +550,77 @@ None
 1. Why did `PageReclaim.*` fail before we drained local PCP in `PageQueues::reclaim()`, and why is draining at reclaim exit better than scanning every CPU's PCP cache inside `approx_free_frame_count()` on every `alloc_frames()`?
 2. Why must `PmZone::free_frames()` bypass PCP when `m_free_frames <= normal_low_floor()` and call `frame.clear_role()` before pushing a frame into PCP?
 3. Why is `AllocState::has_policy()` safe to read without `thread->get_resource_lock()` when `set_thread_policy()` is called only by the owning thread?
+
+## Early-stop `AllocPolicy::nth_node()` via `ustl::BitSet::find_nth_set()` (2026-11-29)
+
+**Files**
+- `system/lib/ustl/include/ustl/bitset.hpp` — add `constexpr auto find_nth_set(Size n, Index fallback) const noexcept -> Index` skipping whole 64-bit words via `ustl::popcount()` and exiting immediately at the `n`th set bit via `ustl::countr_zero()`
+- `kernel/mm/include/ours/mm/priv/alloc_policy.hpp` — replace `AllocPolicy::nth_node()` full-mask `for_each()` scan with `nodes.find_nth_set(n, INVALID_NODE_ID)` and reuse a single `round.count()` result in `AllocPolicy::place()`
+- `kernel/mm/tests/alloc_request_smoke.cpp` — add `bitset_find_nth_set()` covering empty masks, multi-word (`BitSet<130>`) boundaries, and out-of-range fallback
+- `benches/kernel/mm/alloc_policy_bench.cpp` — add host microbenchmark for 32-node `AllocPolicy::Kind::Interleave` placement (`interleave-first-of-32`, `interleave-cycle-32`)
+- `benches/kernel/mm/BUILD.gn` — register `alloc-policy-bench` host target with `-DMM_NUMA=1`
+- `benches/BUILD.gn` — wire `alloc-policy-bench` into `//benches:benches`
+- `docs/perf/261129/alloc-policy-interleave.md` — performance report with baseline and stage-1 CSV samples
+- `docs/perf/261129/alloc-policy-interleave/baseline.csv` — baseline host samples (30 rounds)
+- `docs/perf/261129/alloc-policy-interleave/stage-1.csv` — stage-1 host samples (30 rounds)
+- `docs/repairs/261129/mm.md` — delete resolved `AllocPolicy::nth_node()` repair item
+
+**Symptom**
+`AllocPolicy::nth_node()` called `nodes.for_each(...)` over every set bit in the `NodeMask` even after `seen == n` had already found the target node, making `AllocPolicy::Kind::Interleave` pay a full-mask walk on every placement.
+
+**Cause**
+`ustl::BitSet::for_each()` had no early-exit mechanism and no rank-selection primitive, and `AllocPolicy::place()` checked `round.any()` before calling `round.count()` separately.
+
+**Change**
+Added `ustl::BitSet::find_nth_set(Size n, Index fallback)` using `ustl::popcount()` to skip whole words and `ustl::countr_zero()` to stop as soon as `n` reaches zero, and switched `AllocPolicy::nth_node()` to call it:
+
+```cpp
+// system/lib/ustl/include/ustl/bitset.hpp
+[[nodiscard]]
+constexpr auto find_nth_set(Size n, Index fallback) const noexcept -> Index {
+    for (Size word_index = 0; word_index < WORD_COUNT; ++word_index) {
+        auto word = m_words[word_index];
+        auto const word_bits = static_cast<Size>(ustl::popcount(word));
+        if (n >= word_bits) {
+            n -= word_bits;
+            continue;
+        }
+        while (n > 0) {
+            word &= word - Word{1};
+            n -= 1;
+        }
+        auto const bit = static_cast<Size>(ustl::countr_zero(word));
+        return static_cast<Index>(word_index * BITS_PER_WORD + bit);
+    }
+    return fallback;
+}
+```
+
+**Reference**
+Linux `interleave_nodes()` / `next_node_in()` (`mm/mempolicy.c`).
+
+**Verification**
+- `prebuilt/clang/llvm-23/bin/clang-format --dry-run -Werror` on all 4 touched C++ files, `scripts/format_gn.py` on both touched `BUILD.gn` files, `clang-tidy` on `alloc_request_smoke.cpp` and `alloc_policy_bench.cpp`, and `scripts/lint_docs.py`: 0 diagnostics.
+- `out/mm-oop-review/host/obj/kernel/mm/tests/alloc-request-smoke`: `ok` (including multi-word `bitset_find_nth_set`).
+- `python3 .agents/skills/verify/scripts/boot_check.py --out out/mm-oop-review`:
+  - `build ok (out/mm-oop-review, 33.2s)`
+  - `dbg PASS (5.8s, 46 passed, 5 skipped, 0 failed, 0 error lines)`
+  - `rel PASS (5.0s, 44 passed, 8 skipped, 0 failed, 7/7 required, 0 error lines)`
+  - `host-tests PASS (186 passed, 0 failed, 5.3s)`
+- `alloc-policy-bench csv rounds=30` (full report in `docs/perf/261129/alloc-policy-interleave.md`):
+  - `interleave-first-of-32`: 11.3 ns -> 0.43 ns (26.37x faster, -96.2%)
+  - `interleave-cycle-32`: 11.3 ns -> 4.06 ns (2.79x faster, -64.1%)
+
+**Deliberately not done**
+Did not add architecture-specific `PDEP`/`TZCNT` intrinsics; the portable `popcount` + bit-clearing loop is `constexpr`, works across all architectures and word counts, and already cuts `interleave-cycle-32` by 64.1%.
+
+**How it was found**
+Repair item 2 in `docs/repairs/261129/mm.md` from the PMM review.
+
+**The user's prediction**
+None
+
+**Three questions you should be able to answer**
+1. Why does `find_nth_set()` skip whole 64-bit words with `ustl::popcount(word)` before clearing individual bits?
+2. Why did `interleave-first-of-32` drop 26.37x while `interleave-cycle-32` dropped 2.79x?
+3. What prevents the compiler from constant-folding `AllocPolicy::place()` in `alloc_policy_bench.cpp`?
