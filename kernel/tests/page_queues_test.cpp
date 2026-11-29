@@ -259,6 +259,7 @@ namespace {
         }
         auto &queues = mm::find_node(page.page->nid())->page_queues();
         EXPECT_TRUE(queues.age_of(*page.page) == 0, "a supplied page is in the newest generation");
+        EXPECT_TRUE(queues.generation_count(0) >= 1, "a supplied page is counted in generation 0");
 
         queues.rotate();
         queues.rotate();
@@ -268,6 +269,27 @@ namespace {
         auto const read = vmo->read(&word, P, sizeof(word)) == Status::Ok;
         EXPECT_TRUE(read && queues.age_of(*page.page) == 0,
                     "a read through the VMO makes it the newest again");
+
+        // Push past NUM_RECLAIMABLE rotations so full-ring folding runs; an
+        // unaccessed page clamps to NUM_RECLAIMABLE - 1 rather than wrapping.
+        auto const older = filed_at(*vmo, 0);
+        for (usize i = 0; i < mm::PageQueues::NUM_RECLAIMABLE + 2; ++i) {
+            queues.rotate();
+        }
+        EXPECT_TRUE(older.page && queues.age_of(*older.page) == mm::PageQueues::NUM_RECLAIMABLE - 1,
+                    "a folded page clamps to the oldest generation without wrapping");
+
+        // Mark only the first page accessed (lock-free, still physically in the
+        // oldest slot), then reclaim 1 page: lazy reconcile must promote the
+        // accessed page and evict the genuinely older unaccessed second page.
+        auto const read_first = vmo->read(&word, 0, sizeof(word)) == Status::Ok;
+        EXPECT_TRUE(read_first && queues.age_of(*older.page) == 0,
+                    "marking a folded page accessed immediately resets its age to 0");
+        auto const freed = queues.reclaim(1);
+        auto const first_after = filed_at(*vmo, 0);
+        auto const second_after = filed_at(*vmo, P);
+        EXPECT_TRUE(freed == 1 && first_after.page == older.page && second_after.page == nullptr,
+                    "reclaim lazily promotes a lock-free accessed page and evicts the older one");
     }
 
     /// Puts the calling thread on |next| and loads its page tables, and hands

@@ -6,7 +6,7 @@
 #include <ours/chrono.hpp>
 #include <ours/mm/pm_frame.hpp>
 #include <ours/mm/types.hpp>
-#include <ours/sync/spin_lock.hpp>
+#include <ours/sync/mutex.hpp>
 
 #include <array>
 #include <atomic>
@@ -39,14 +39,18 @@ class PageQueues final {
     /// generation has to be folded forward.
     static constexpr auto NUM_RECLAIMABLE = 8_usize;
 
+    /// Maximum pages reconciled per m_lock acquisition during aging folds and
+    /// reclaim scans so VMO paths never wait behind an unbounded critical section.
+    static constexpr auto RECONCILE_BATCH_SIZE = 256_usize;
+
     /// Which kind of queue a page is on, as callers outside see it: the
     /// generations of the reclaimable ring are one kind.
     enum class PageKind : u8 {
-        None,
-        Pinned,
-        Anonymous,
-        AnonymousZeroFork,
-        Reclaimable,
+        None = 0,
+        Pinned = 1,
+        Anonymous = 2,
+        AnonymousZeroFork = 3,
+        Reclaimable = 4,
     };
 
     /// Files |page|, the one at |pgoff| of |object|, on the queue for its
@@ -69,16 +73,20 @@ class PageQueues final {
     /// the page is on no queue.
     auto set_owner(VmPage *page, VmCowPages *object, PgOff pgoff) -> void;
 
-    /// The kind of queue |page| is on. Under the lock, though the caller holds
-    /// the lock of the object that files the page: the aging thread rewrites
-    /// the queue byte of a page whose generation it folds, under this lock
-    /// alone.
+    /// The kind of queue |page| is on. Lock-free load from the page's atomic
+    /// logical queue state.
     [[nodiscard]]
     auto kind_of(VmPage const &page) const -> PageKind;
 
     /// How many pages are on the queues of |kind|.
     [[nodiscard]]
     auto count(PageKind kind) const -> usize;
+
+    /// How many pages currently sit physically in the reclaimable ring slot
+    /// |age| generations behind the newest (0 is newest, NUM_RECLAIMABLE - 1 is
+    /// oldest; 0 when |age| >= NUM_RECLAIMABLE).
+    [[nodiscard]]
+    auto generation_count(usize age) const -> usize;
 
     /// Takes |page| off whatever queue holds it and drops its backlink.
     ///
@@ -89,10 +97,10 @@ class PageQueues final {
     /// that has since been reused for something else.
     auto remove(VmPage *page) -> void;
 
-    /// Re-files |page| into the youngest generation, if it is reclaimable and
-    /// not already there. This is the only input the generational scheme has:
-    /// without it the generations record when a page was first filed, not when
-    /// it was last touched, and aging degenerates into a FIFO.
+    /// Lock-free refresh of |page| into the newest generation, if it is
+    /// reclaimable and older than the newest generation. Does not acquire
+    /// m_lock or touch intrusive lists; physical list migration is deferred to
+    /// bounded reconcile passes in aging and reclaim.
     auto mark_accessed(VmPage *page) -> void;
 
     /// Starts the thread that ages this node's reclaimable pages by one
@@ -136,11 +144,41 @@ class PageQueues final {
 
     /// How many times the ring has rotated, by the thread or by rotate().
     [[nodiscard]]
-    auto rotations() const -> u32 {
+    auto rotations() const -> u64 {
         return m_mrugen.load(std::memory_order_relaxed);
     }
 
   private:
+    static constexpr u32 LOGICAL_KIND_BITS = 4;
+    static constexpr u64 LOGICAL_KIND_MASK = (u64{1} << LOGICAL_KIND_BITS) - 1;
+    static_assert(std::to_underlying(PageKind::Reclaimable) <= LOGICAL_KIND_MASK,
+                  "PageKind must fit in LOGICAL_KIND_BITS");
+
+    [[nodiscard]]
+    static constexpr auto encode_logical(PageKind const kind, u64 const gen) noexcept -> u64 {
+        return (gen << LOGICAL_KIND_BITS) | static_cast<u64>(std::to_underlying(kind));
+    }
+
+    [[nodiscard]]
+    static constexpr auto decode_kind(u64 const raw) noexcept -> PageKind {
+        return static_cast<PageKind>(raw & LOGICAL_KIND_MASK);
+    }
+
+    [[nodiscard]]
+    static constexpr auto decode_gen(u64 const raw) noexcept -> u64 {
+        return raw >> LOGICAL_KIND_BITS;
+    }
+
+    [[nodiscard]]
+    static auto atomic_logical(page::VmmBody &vmm) noexcept -> std::atomic_ref<u64> {
+        return std::atomic_ref<u64>(vmm.logical_queue);
+    }
+
+    [[nodiscard]]
+    static auto load_logical(page::VmmBody const &vmm) noexcept -> u64 {
+        return std::atomic_ref<u64>(vmm.logical_queue).load(std::memory_order_acquire);
+    }
+
     /// Narrow on purpose: the value is mirrored into a byte of the frame
     /// descriptor's VMM payload, whose budget is counted in pm_frame.hpp.
     enum class QueueType : u8 {
@@ -162,8 +200,9 @@ class PageQueues final {
     auto run_aging() -> void;
 
     /// The oldest reclaimable page whose owner can be held, into |out|, or
-    /// false when there is none. A page whose owner is dying is passed over:
-    /// it leaves the queue when the destructor gets the lock.
+    /// false when there is none. Pages whose logical generation was bumped
+    /// lock-free by mark_accessed() are lazily promoted to their target slots
+    /// in bounded batches.
     auto oldest_reclaimable(Candidate *out) -> bool;
 
     /// The oldest page on the zero-fork queue whose owner can be held.
@@ -174,13 +213,16 @@ class PageQueues final {
     auto adopt_first_locked(VmPage::List &list, Candidate *out) -> bool;
 
     TA_REQUIRES(m_lock)
-    auto set_queue_backlink_locked(VmPage *, VmCowPages *, PgOff, QueueType) -> void;
+    auto set_queue_backlink_locked(VmPage *page, VmCowPages *object, PgOff pgoff, QueueType slot,
+                                   PageKind kind, u64 gen) -> void;
 
-    /// Detaches |page| from its queue and marks it unqueued. Leaves the
-    /// backlink alone: the setters call this to vacate the hook before
-    /// re-inserting, and they are about to overwrite the backlink anyway.
+    /// Detaches |page| from its physical list using vmm.list_queue and marks
+    /// list_queue unqueued. Does not touch vmm.logical_queue or backlink.
     TA_REQUIRES(m_lock)
     auto dequeue_locked(VmPage *page) -> void;
+
+    /// Lock-free refresh of |page| to monotonic generation |mru|.
+    static auto mark_accessed_at(VmPage *page, u64 mru) -> void;
 
     enum class AgeReason : u8 {
         Timeout,
@@ -196,23 +238,15 @@ class PageQueues final {
     auto harvest_accessed() -> usize;
 
     /// What harvest_accessed() answers for one leaf: true, after marking its
-    /// pages used, when they are this node's.
+    /// pages used lock-free, when they are this node's.
     auto take_accessed(PhysAddr pa, usize size) -> bool;
 
     /// Ages every reclaimable page by one generation.
     ///
-    /// Nothing moves. A page's age is its distance from the most-recently-used
-    /// generation, so advancing that generation ages every page already filed,
-    /// in constant time and without touching a single descriptor. That is the
-    /// whole point of a generational LRU.
+    /// When the ring is full, drains the oldest slot in bounded batches under
+    /// m_lock (promoting accessed pages and folding unaccessed ones into the
+    /// next generation) before advancing m_lrugen and m_mrugen.
     auto rotate_reclaimable_queues(AgeReason reason) -> void;
-
-    /// Empties the oldest generation into the next one and retires its slot.
-    ///
-    /// Called only when the ring is full, because it is the one operation here
-    /// that is not O(1): every page it hands over has to be re-tagged.
-    TA_REQUIRES(m_lock)
-    auto advance_lru_locked() -> void;
 
     /// When the thread rotates next: a period after the last rotation, the
     /// thread's or rotate()'s.
@@ -223,17 +257,8 @@ class PageQueues final {
     }
 
     /// The ring slot holding generation |gen|.
-    ///
-    /// The generation counters are free-running u32s while the ring has only
-    /// NUM_RECLAIMABLE slots, so the mapping has to be modular.
-    static constexpr auto reclaimable_queue(u32 gen) -> QueueType {
+    static constexpr auto reclaimable_queue(u64 gen) -> QueueType {
         return QueueType(std::to_underlying(QueueType::ReclaimableStart) + gen % NUM_RECLAIMABLE);
-    }
-
-    /// The generation new and freshly-accessed pages are filed into.
-    TA_REQUIRES(m_lock)
-    auto mru_queue_locked() const -> QueueType {
-        return reclaimable_queue(m_mrugen.load(std::memory_order_relaxed));
     }
 
     /// Spelled out rather than routed through queue_index(): an inline member
@@ -242,15 +267,20 @@ class PageQueues final {
     /// that appears in the same class.
     static constexpr auto NUM_QUEUES = std::to_underlying(QueueType::NumTypes);
 
-    mutable sync::SpinLock m_lock;
+    /// Serializes rotations so rotate_reclaimable_queues() can drop m_lock
+    /// between bounded reconcile batches. Lock order: m_aging_lock -> m_lock.
+    sync::Mutex m_aging_lock;
+
+    mutable sync::Mutex m_lock;
     std::array<VmPage::List, NUM_QUEUES> m_queues TA_GUARDED(m_lock);
     std::array<std::atomic<usize>, NUM_QUEUES> m_sizes{};
 
-    /// Both generation counters start equal: `mru - lru + 1` is the number of
-    /// occupied slots. Only m_mrugen is read lock-free (by rotations());
-    /// m_lrugen is touched solely under m_lock.
-    u32 m_lrugen TA_GUARDED(m_lock) = 0;
-    std::atomic<u32> m_mrugen{0};
+    /// Monotonic generation bounds: live generations are [m_lrugen, m_mrugen],
+    /// so `(m_mrugen - m_lrugen) + 1 <= NUM_RECLAIMABLE`. m_mrugen is read
+    /// lock-free by mark_accessed() and rotations(); m_lrugen is touched
+    /// solely under m_lock.
+    u64 m_lrugen TA_GUARDED(m_lock) = 0;
+    std::atomic<u64> m_mrugen{0};
 
     /// Value-initialized to the clock's epoch: this runs from PmNode's
     /// constructor before the platform clock is up; start_aging() resets it.

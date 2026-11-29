@@ -33,4 +33,19 @@ if (!is_kernel) {
     ]
     visibility = [ "//benches/kernel:*" ]
   }
+
+  # `pagequeues.bench`: PageQueues accessed-bit harvest, mark_accessed, and
+  # aging fold timings, run on the dbg image's console.
+  source_set("page-queues-bench") {
+    sources = [ "page_queues_bench.cpp" ]
+    deps = [
+      "//benches/kernel:bench",
+      "//kernel/lib/gktl",
+      "//kernel/lib/user_copy",
+      "//kernel/mm:headers",
+      "//kernel/object:headers",
+      "//system/lib/logz4:headers",
+    ]
+    visibility = [ "//benches/kernel:*" ]
+  }
 }

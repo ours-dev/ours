@@ -21,6 +21,7 @@ cpp_interface("bench") {
 group("commands") {
   deps = [
     "mm:large-page-bench",
+    "mm:page-queues-bench",
     "sched:steal-bench",
     "time:preemption-deadline-bench",
   ]

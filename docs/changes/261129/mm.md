@@ -341,3 +341,81 @@ None
 1. Why did `test/layer_keys.hpp` undermine the compile-time encapsulation that `NodeLayerKey` and `ZoneLayerKey` were supposed to provide?
 2. What distinguishes `WireKey` and `FrameBuddyKey` (kept) from `NodeLayerKey`, `ZoneLayerKey`, `PipelineKey`, and `ViewGroupKey` (removed)?
 3. If `PmNode` and `PmZone` headers are only included inside `kernel/mm/` and `kernel/tests/`, why is header placement (`priv/`) or build-target visibility a cleaner boundary than passing empty key tags on every call?
+
+## Redesign `PageQueues` with sleepable `Mutex`, lock-free `mark_accessed`/`take_accessed`, and batched splice reconcile (2026-11-29)
+
+**Files**
+- `kernel/mm/include/ours/mm/pm_frame.hpp` — split `page::VmmBody::queue` into `u8 list_queue` (physical list/counter slot guarded by `PageQueues::m_lock`) and `mutable u64 logical_queue` (atomic `PageKind` + 60-bit monotonic generation accessed via `std::atomic_ref<u64>`, fitting within the existing 32-byte `BODY_SIZE` and 64-byte `PageFrame`)
+- `kernel/mm/pmm.cpp` — assert both `list_queue == 0` and `logical_queue == 0` in `prepare_free()`
+- `kernel/mm/include/ours/mm/page_queues.hpp` — downgrade `m_lock` from `sync::SpinLock` to sleepable `sync::Mutex`, add `m_aging_lock`, `RECONCILE_BATCH_SIZE = 256`, 64-bit monotonic `m_lrugen`/`m_mrugen`, and `generation_count(usize age)`
+- `kernel/mm/page_queues.cpp` — make `mark_accessed()`, `take_accessed()`, and `kind_of()` lock-free; walk contiguous 2 MiB leaf descriptors directly via `&first[i]`; implement bounded batched reconcile with O(1) range `splice()` in `rotate_reclaimable_queues()` and lazy promotion in `oldest_reclaimable()`
+- `kernel/tests/page_queues_test.cpp` — add coverage for `generation_count()`, full-ring folding age clamping, and lazy promotion of a lock-free accessed page during `reclaim(1)`
+- `benches/kernel/mm/page_queues_bench.cpp` — add `pagequeues.bench` measuring `harvest-2m-leaf`, `mark-accessed-512-cold`, `mark-accessed-512-hot`, and `rotate-fold-2048`
+- `benches/kernel/mm/BUILD.gn` — add `page-queues-bench` source set
+- `benches/kernel/BUILD.gn` — wire `mm:page-queues-bench` into `//benches/kernel:commands`
+- `docs/perf/261129/page-queues.md` — record baseline and Stage 1–3 measurements with raw CSVs in `docs/perf/261129/page-queues/`
+- `docs/repairs/261129/mm.md` — remove resolved repair item 1 (`PageQueues::take_accessed()`)
+
+**Symptom**
+`PageQueues` held an IRQ-disabled `SpinLock` (`m_lock`) across every queue operation, causing `take_accessed()` to acquire `m_lock` and call `phys_to_frame()` 512 times per 2 MiB leaf while nested inside `PageTable::m_lock` (705 us/leaf median on QEMU), and forcing `advance_lru_locked()` to walk every page in the oldest generation under the IRQ-disabled spinlock to rewrite `vmm.queue`.
+
+**Cause**
+A single `u8 queue` field conflated physical list/counter membership with logical generation age, while calling `mark_accessed()` directly under `PageTable::m_lock` forced `PageQueues::m_lock` to be an `IrqSave` `SpinLock` that could not sleep or release between batches.
+
+**Change**
+Separated `page::VmmBody` into physical `u8 list_queue` (owned by sleepable `sync::Mutex m_lock`) and atomic `u64 logical_queue` (`(gen << 4) | PageKind`, accessed lock-free via `std::atomic_ref<u64>`). `mark_accessed()`, `take_accessed()`, and `kind_of()` no longer touch `m_lock`; `remove()` clears `logical_queue` to `None` before unlinking via `list_queue`, preventing both use-after-free resurrection and `m_sizes[]` bucket corruption. `rotate_reclaimable_queues()` serializes rotations under `m_aging_lock` and drains the oldest slot in 256-page batches under `m_lock`, using O(1) `List::splice()` for contiguous runs of unaccessed pages and promoting accessed pages to their target slots while preserving exact per-generation `m_sizes`:
+
+```cpp
+// kernel/mm/page_queues.cpp
+auto PageQueues::mark_accessed_at(VmPage *const page, u64 const mru) -> void {
+    auto *const vmm = page->try_as<page::VmmBody>();
+    if (vmm == nullptr) {
+        return;
+    }
+    auto logical = atomic_logical(*vmm);
+    auto current = logical.load(std::memory_order_acquire);
+    while (decode_kind(current) == PageKind::Reclaimable) {
+        if (decode_gen(current) >= mru) {
+            return;
+        }
+        auto const desired = encode_logical(PageKind::Reclaimable, mru);
+        if (logical.compare_exchange_weak(current, desired, std::memory_order_acq_rel,
+                                          std::memory_order_acquire)) {
+            return;
+        }
+    }
+}
+```
+
+**Reference**
+Zircon `PageQueues` lock-free accessed-bit update (`MarkAccessedDeferredCount`) with sleepable `lock_` and deferred LRU list reconciliation in `zircon/kernel/vm/page_queues.cc`.
+
+**Verification**
+- `prebuilt/clang/llvm-23/bin/clang-format --dry-run -Werror` on all 6 touched C++ files, `scripts/format_gn.py` on both touched `BUILD.gn` files, and `clang-tidy -p out/mm-oop-review --header-filter='kernel/mm/'` on `page_queues.cpp`, `pmm.cpp`, and `page_queues_bench.cpp`: 0 diagnostics.
+- `python3 .agents/skills/verify/scripts/boot_check.py --out out/mm-oop-review`:
+  - `build ok (out/mm-oop-review, 1.3s)`
+  - `dbg PASS (6.2s, 46 passed, 5 skipped, 0 failed, 0 error lines)`
+  - `rel PASS (5.0s, 44 passed, 8 skipped, 0 failed, 7/7 required, 0 error lines)`
+  - `host-tests PASS (186 passed, 0 failed, 4.7s)`
+- `python3 scripts/kshell_run.py --out out/mm-oop-review "ktest sel=PageQueues.*" "ktest sel=PageReclaim.*"`:
+  - `PageQueues.*`: 1 passed, 0 failed, 0 skipped
+  - `PageReclaim.*`: 1 passed, 0 failed, 0 skipped
+- `pagequeues.bench csv samples=25` (full report in `docs/perf/261129/page-queues.md`):
+  - `harvest-2m-leaf`: 705000 ns -> 23750 ns (29.68x faster, -96.6%)
+  - `mark-accessed-512-cold`: 2253000 ns -> 12000 ns (187.75x faster, -99.5%)
+  - `mark-accessed-512-hot`: 701000 ns -> 10000 ns (70.10x faster, -98.6%)
+  - `rotate-fold-2048`: 114000 ns (unbounded IRQ-off SpinLock) -> 4040000 ns (Stage 1) -> 324000 ns (Stage 2) -> 170000 ns (Stage 3, 8 preemptible IRQ-on Mutex batches of 256 pages)
+
+**Deliberately not done**
+Did not yet add adaptive aging or MGLRU policy heuristics; per-generation `m_sizes` and `generation_count(age)` are preserved so those can be layered on directly.
+
+**How it was found**
+User asked for first-principles redesigns across `kernel/mm/` and instructed not to discard per-generation count extensibility or future optimization ceilings.
+
+**The user's prediction**
+None
+
+**Three questions you should be able to answer**
+1. Why does separating `vmm.list_queue` (owned by `m_lock`) from `vmm.logical_queue` (atomic `std::atomic_ref<u64>`) prevent `remove()` from corrupting `m_sizes[]` when `mark_accessed()` ran concurrently without holding `m_lock`?
+2. Why can `take_accessed()` safely run lock-free inside `PageTable::m_lock` without risking use-after-free or lock-order inversion with sleepable `PageQueues::m_lock`?
+3. Why did Stage 1's per-page `unlink() + push_back()` make `rotate-fold-2048` 35x slower than baseline, and how did O(1) range `splice()` in Stage 2 and raising `RECONCILE_BATCH_SIZE` to 256 in Stage 3 recover it while keeping interrupts enabled?

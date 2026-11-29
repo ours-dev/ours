@@ -166,11 +166,17 @@ namespace page {
         /// Guarded by the COW tree lock.
         u32 share_count;
 
-        /// Which of PageQueues' lists currently holds this frame, as a
-        /// PageQueues::QueueType. Zero is that enum's `None`, so a frame that
-        /// has just become() a VMM page reads as unqueued. Guarded by
-        /// PageQueues::m_lock.
-        u8 queue;
+        /// Which of PageQueues' physical lists and size counters currently
+        /// holds this frame, as a PageQueues::QueueType. Zero is `None`, so a
+        /// frame that has just become() a VMM page reads as unqueued. Guarded
+        /// strictly by PageQueues::m_lock.
+        u8 list_queue;
+
+        /// Logical PageQueues state (PageKind in low bits, monotonic generation
+        /// in upper bits). Accessed concurrently via std::atomic_ref<u64> so
+        /// mark_accessed() and kind_of() run lock-free without touching
+        /// PageQueues::m_lock; zero is `PageKind::None`.
+        alignas(std::atomic_ref<u64>::required_alignment) mutable u64 logical_queue;
 
         auto add_share() -> void {
             share_count += 1;
@@ -722,6 +728,8 @@ static_assert((usize{1} << MAX_FRAME_ORDER) <= usize{std::numeric_limits<u16>::m
 // accessor.
 static_assert(std::atomic<page::StatusWord::StorageUnit>::is_always_lock_free,
               "the frame's status word is a lock-free atomic");
+static_assert(std::atomic_ref<u64>::is_always_lock_free,
+              "the VMM logical queue state is a lock-free atomic");
 static_assert(sizeof(PageFrame) == PageFrame::SIZE_LIMIT,
               "the memmap stride is what the role overlay depends on");
 static_assert(alignof(PageFrame) <= PageFrame::ALIGNMENT);

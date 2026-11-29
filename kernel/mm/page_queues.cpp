@@ -12,6 +12,8 @@
 #include <ours/time/clock.hpp>
 #include <ours/time/timer.hpp>
 
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <utility>
 
@@ -50,7 +52,7 @@ auto PageQueues::start_aging(Duration const period) -> Status {
     }
 
     {
-        Guard<sync::SpinLock, IrqSave> guard{m_lock};
+        Guard<sync::Mutex> guard{m_lock};
         m_aging_period = period;
         // The first rotation one period from now, not at once: a page filed
         // during boot is as young as the clock says.
@@ -106,21 +108,97 @@ auto PageQueues::adopt_first_locked(VmPage::List &list, Candidate *const out) ->
 }
 
 auto PageQueues::oldest_reclaimable(Candidate *const out) -> bool {
-    Guard<sync::SpinLock, IrqSave> guard{m_lock};
+    constexpr auto RECLAIM_BASE = queue_index(QueueType::ReclaimableStart);
+    while (true) {
+        Guard<sync::Mutex> guard{m_lock};
 
-    // Generations [lru, mru] are live, the oldest first, and in each the page
-    // filed first is first.
-    auto const mru = m_mrugen.load(std::memory_order_relaxed);
-    for (auto gen = m_lrugen; gen != mru + 1; ++gen) {
-        if (adopt_first_locked(m_queues[queue_index(reclaimable_queue(gen))], out)) {
-            return true;
+        // Generations [lru, mru] are live, oldest first. Because mark_accessed()
+        // updates vmm.logical_queue lock-free without moving list nodes, any
+        // page whose logical generation advanced past the slot it sits on is
+        // lazily promoted to its target slot in bounded batches before picking
+        // an eviction candidate.
+        auto const mru = m_mrugen.load(std::memory_order_relaxed);
+        usize promoted = 0;
+        bool made_progress = false;
+
+        for (auto gen = m_lrugen; gen <= mru; ++gen) {
+            auto const slot = reclaimable_queue(gen);
+            auto const from = queue_index(slot);
+            auto &list = m_queues[from];
+            std::array<usize, NUM_RECLAIMABLE> added{};
+            usize removed = 0;
+
+            for (auto it = list.begin(); it != list.end();) {
+                auto page_it = it;
+                auto &page = *page_it;
+                ++it;
+                auto &vmm = page.as<page::VmmBody>();
+                auto const raw = atomic_logical(vmm).load(std::memory_order_acquire);
+                DEBUG_ASSERT(decode_kind(raw) == PageKind::Reclaimable,
+                             "non-reclaimable page {} on reclaimable slot {}",
+                             std::to_underlying(decode_kind(raw)), from);
+                auto const logical_gen = decode_gen(raw);
+                if (logical_gen > gen) {
+                    auto const target_gen = std::min(logical_gen, mru);
+                    auto const target_slot = reclaimable_queue(target_gen);
+                    auto const to = queue_index(target_slot);
+                    if (to != from) {
+                        vmm.list_queue = std::to_underlying(target_slot);
+                        m_queues[to].splice(m_queues[to].end(), list, page_it);
+                        removed += 1;
+                        added[to - RECLAIM_BASE] += 1;
+                        made_progress = true;
+                        promoted += 1;
+                        if (promoted >= RECONCILE_BATCH_SIZE) {
+                            break;
+                        }
+                        continue;
+                    }
+                }
+                if (vmm.owner == nullptr) {
+                    continue;
+                }
+                auto adopted = ustl::Arc<VmCowPages>::try_adopt(vmm.owner);
+                if (!adopted) {
+                    continue;
+                }
+                if (removed != 0) {
+                    m_sizes[from].fetch_sub(removed, std::memory_order_relaxed);
+                    for (usize s = 0; s < NUM_RECLAIMABLE; ++s) {
+                        if (added[s] != 0) {
+                            m_sizes[RECLAIM_BASE + s].fetch_add(added[s],
+                                                                std::memory_order_relaxed);
+                        }
+                    }
+                }
+                out->owner = ustl::move(adopted);
+                out->index = vmm.pgoff;
+                out->page = &page;
+                return true;
+            }
+
+            if (removed != 0) {
+                m_sizes[from].fetch_sub(removed, std::memory_order_relaxed);
+                for (usize s = 0; s < NUM_RECLAIMABLE; ++s) {
+                    if (added[s] != 0) {
+                        m_sizes[RECLAIM_BASE + s].fetch_add(added[s], std::memory_order_relaxed);
+                    }
+                }
+            }
+            if (promoted >= RECONCILE_BATCH_SIZE) {
+                break;
+            }
         }
+
+        if (!made_progress) {
+            return false;
+        }
+        // Release m_lock between bounded reconcile batches and retry.
     }
-    return false;
 }
 
 auto PageQueues::oldest_zero_fork(Candidate *const out) -> bool {
-    Guard<sync::SpinLock, IrqSave> guard{m_lock};
+    Guard<sync::Mutex> guard{m_lock};
 
     return adopt_first_locked(m_queues[queue_index(QueueType::AnonymousZeroFork)], out);
 }
@@ -179,10 +257,12 @@ auto PageQueues::harvest_accessed() -> usize {
 
 /// Under the page table's lock, with the leaf present: the page cannot be
 /// freed meanwhile, since its object unmaps it, under that lock, before it
-/// frees it. So the descriptor is the page's, and mark_accessed() may read it.
+/// frees it. So the descriptor stays alive and mark_accessed_at() may perform
+/// a lock-free atomic update on its logical queue state without acquiring
+/// PageQueues::m_lock.
 ///
-/// A 2 MiB leaf maps one block, contiguous, so its pages are on one node: the
-/// first says whose they are.
+/// A 2 MiB leaf maps one contiguous block within a single memmap section, so
+/// its descriptors are consecutive starting at |first|.
 auto PageQueues::take_accessed(PhysAddr const pa, usize const size) -> bool {
     auto *const first = phys_to_frame(pa);
     if (first == get_zero_page()) {
@@ -191,24 +271,29 @@ auto PageQueues::take_accessed(PhysAddr const pa, usize const size) -> bool {
     if (&find_node(first->nid())->page_queues() != this) {
         return false;
     }
-    for (usize offset = 0; offset < size; offset += PAGE_SIZE) {
-        mark_accessed(phys_to_frame(pa + offset));
+    auto const mru = m_mrugen.load(std::memory_order_acquire);
+    auto const num_pages = size / PAGE_SIZE;
+    DEBUG_ASSERT(num_pages > 0, "harvested leaf has zero size");
+    DEBUG_ASSERT(num_pages == 1 || phys_to_frame(pa + size - PAGE_SIZE) == &first[num_pages - 1],
+                 "contiguous leaf descriptors must be consecutive in the memmap");
+    for (usize i = 0; i < num_pages; ++i) {
+        mark_accessed_at(&first[i], mru);
     }
     return true;
 }
 
 auto PageQueues::age_of(VmPage const &page) const -> usize {
-    Guard<sync::SpinLock, IrqSave> guard{m_lock};
-    auto const type = QueueType(page.as<page::VmmBody>().queue);
-    DEBUG_ASSERT(type >= QueueType::ReclaimableStart && type <= QueueType::ReclaimableEnd,
+    Guard<sync::Mutex> guard{m_lock};
+    auto const raw = load_logical(page.as<page::VmmBody>());
+    DEBUG_ASSERT(decode_kind(raw) == PageKind::Reclaimable,
                  "the age of a page that is not reclaimable");
-    auto const slot = queue_index(type) - queue_index(QueueType::ReclaimableStart);
-    auto const newest = m_mrugen.load(std::memory_order_relaxed) % NUM_RECLAIMABLE;
-    return (newest + NUM_RECLAIMABLE - slot) % NUM_RECLAIMABLE;
+    auto const mru = m_mrugen.load(std::memory_order_relaxed);
+    auto const gen = std::clamp(decode_gen(raw), m_lrugen, mru);
+    return static_cast<usize>(mru - gen);
 }
 
 auto PageQueues::next_rotation_due() const -> TimePoint<> {
-    Guard<sync::SpinLock, IrqSave> guard{m_lock};
+    Guard<sync::Mutex> guard{m_lock};
     return m_last_age_time + m_aging_period;
 }
 
@@ -223,34 +308,38 @@ auto to_string(PageQueues::AgeReason const reason) -> char const * {
 }
 
 auto PageQueues::set_pinned(VmPage *page, VmCowPages *object, PgOff pgoff) -> void {
-    Guard<sync::SpinLock, IrqSave> guard{m_lock};
+    Guard<sync::Mutex> guard{m_lock};
 
-    return set_queue_backlink_locked(page, object, pgoff, QueueType::Pinned);
+    return set_queue_backlink_locked(page, object, pgoff, QueueType::Pinned, PageKind::Pinned, 0);
 }
 
 auto PageQueues::set_anonymous(VmPage *page, VmCowPages *object, PgOff pgoff) -> void {
-    Guard<sync::SpinLock, IrqSave> guard{m_lock};
+    Guard<sync::Mutex> guard{m_lock};
 
-    return set_queue_backlink_locked(page, object, pgoff, QueueType::Anonymous);
+    return set_queue_backlink_locked(page, object, pgoff, QueueType::Anonymous, PageKind::Anonymous,
+                                     0);
 }
 
 auto PageQueues::set_anonymous_zero_fork(VmPage *page, VmCowPages *object, PgOff pgoff) -> void {
-    Guard<sync::SpinLock, IrqSave> guard{m_lock};
+    Guard<sync::Mutex> guard{m_lock};
 
-    return set_queue_backlink_locked(page, object, pgoff, QueueType::AnonymousZeroFork);
+    return set_queue_backlink_locked(page, object, pgoff, QueueType::AnonymousZeroFork,
+                                     PageKind::AnonymousZeroFork, 0);
 }
 
 auto PageQueues::set_reclaimable(VmPage *page, VmCowPages *object, PgOff pgoff) -> void {
-    Guard<sync::SpinLock, IrqSave> guard{m_lock};
+    Guard<sync::Mutex> guard{m_lock};
 
-    return set_queue_backlink_locked(page, object, pgoff, mru_queue_locked());
+    auto const mru = m_mrugen.load(std::memory_order_relaxed);
+    return set_queue_backlink_locked(page, object, pgoff, reclaimable_queue(mru),
+                                     PageKind::Reclaimable, mru);
 }
 
 auto PageQueues::set_owner(VmPage *page, VmCowPages *object, PgOff pgoff) -> void {
-    Guard<sync::SpinLock, IrqSave> guard{m_lock};
+    Guard<sync::Mutex> guard{m_lock};
 
     auto &vmm = page->as<page::VmmBody>();
-    if (QueueType::None == QueueType(vmm.queue)) {
+    if (QueueType::None == QueueType(vmm.list_queue)) {
         return;
     }
     // Under the lock a reclaimer reads the backlink with: it must see the old
@@ -260,23 +349,8 @@ auto PageQueues::set_owner(VmPage *page, VmCowPages *object, PgOff pgoff) -> voi
 }
 
 auto PageQueues::kind_of(VmPage const &page) const -> PageKind {
-    Guard<sync::SpinLock, IrqSave> guard{m_lock};
-    auto const type = QueueType(page.as<page::VmmBody>().queue);
-    switch (type) {
-        case QueueType::None:
-            return PageKind::None;
-        case QueueType::Anonymous:
-            return PageKind::Anonymous;
-        case QueueType::AnonymousZeroFork:
-            return PageKind::AnonymousZeroFork;
-        case QueueType::Pinned:
-            return PageKind::Pinned;
-        default:
-            break;
-    }
-    DEBUG_ASSERT(type >= QueueType::ReclaimableStart && type <= QueueType::ReclaimableEnd,
-                 "a page on queue {}, which does not exist", std::to_underlying(type));
-    return PageKind::Reclaimable;
+    auto const raw = load_logical(page.as<page::VmmBody>());
+    return decode_kind(raw);
 }
 
 auto PageQueues::count(PageKind const kind) const -> usize {
@@ -303,11 +377,27 @@ auto PageQueues::count(PageKind const kind) const -> usize {
     return total;
 }
 
+auto PageQueues::generation_count(usize const age) const -> usize {
+    if (age >= NUM_RECLAIMABLE) {
+        return 0;
+    }
+    Guard<sync::Mutex> guard{m_lock};
+    auto const mru = m_mrugen.load(std::memory_order_relaxed);
+    if (age > mru - m_lrugen) {
+        return 0;
+    }
+    auto const slot = reclaimable_queue(mru - age);
+    return m_sizes[queue_index(slot)].load(std::memory_order_relaxed);
+}
+
 auto PageQueues::remove(VmPage *page) -> void {
-    Guard<sync::SpinLock, IrqSave> guard{m_lock};
+    Guard<sync::Mutex> guard{m_lock};
 
     auto &vmm = page->as<page::VmmBody>();
-    if (QueueType::None == QueueType(vmm.queue)) {
+    // Clear logical_queue first so any concurrent lock-free mark_accessed()
+    // stops immediately and cannot revive a frame that is leaving the queues.
+    atomic_logical(vmm).store(encode_logical(PageKind::None, 0), std::memory_order_release);
+    if (QueueType::None == QueueType(vmm.list_queue)) {
         return;
     }
 
@@ -322,31 +412,30 @@ auto PageQueues::remove(VmPage *page) -> void {
 }
 
 auto PageQueues::set_queue_backlink_locked(VmPage *page, VmCowPages *object, PgOff pgoff,
-                                           QueueType type) -> void {
-    // Vacate the hook first. A frame carries one list hook for all of its
-    // roles (see page::VmmBody in pm_frame.hpp), so "put this page on queue X"
-    // is always a move: push_back() on a node that is still linked elsewhere
-    // splices the old queue's neighbours into the new one, and both lists are
-    // then circular through the wrong nodes.
-    //
-    // Re-filing a page that is already queued is the normal case, not the
-    // exceptional one -- it is what aging and mark_accessed() do -- so this
-    // has to be cheap and unconditional rather than an assertion.
+                                           QueueType const slot, PageKind const kind, u64 const gen)
+    -> void {
+    // Vacate the hook first using list_queue (not logical_queue), so any
+    // concurrent lock-free generation bump never corrupts m_sizes[].
     dequeue_locked(page);
 
     auto &vmm = page->as<page::VmmBody>();
     vmm.pgoff = pgoff;
     vmm.owner = object;
-    vmm.queue = std::to_underlying(type);
+    vmm.list_queue = std::to_underlying(slot);
 
-    auto const index = queue_index(type);
+    auto const index = queue_index(slot);
     m_queues[index].push_back(*page);
     m_sizes[index].fetch_add(1, std::memory_order_relaxed);
+
+    // Publish logical_queue last: if the new kind is non-reclaimable this
+    // overwrites any racing mark_accessed() CAS; if reclaimable, the page is
+    // already linked and counted before mark_accessed() can observe it.
+    atomic_logical(vmm).store(encode_logical(kind, gen), std::memory_order_release);
 }
 
 auto PageQueues::dequeue_locked(VmPage *page) -> void {
     auto &vmm = page->as<page::VmmBody>();
-    auto const type = QueueType(vmm.queue);
+    auto const type = QueueType(vmm.list_queue);
     if (QueueType::None == type) {
         // Either never filed, or filed and taken off again. It may still be
         // linked -- the buddy allocator threads free frames through the same
@@ -356,96 +445,128 @@ auto PageQueues::dequeue_locked(VmPage *page) -> void {
     }
 
     // AutoUnlink, so the node detaches itself without the list header; that is
-    // exactly why the size has to be maintained by hand here. m_queues is
-    // declared ConstantTimeSize<false> in pm_frame.hpp because the buddy
-    // allocator wants splices to stay O(1), and Boost-style intrusive
-    // containers refuse to combine auto-unlink with a cached size for this
-    // reason: an unlink cannot reach the header to decrement it.
+    // why the size has to be maintained from list_queue here.
     page->unlink();
-    vmm.queue = std::to_underlying(QueueType::None);
+    vmm.list_queue = std::to_underlying(QueueType::None);
     m_sizes[queue_index(type)].fetch_sub(1, std::memory_order_relaxed);
 }
 
-auto PageQueues::mark_accessed(VmPage *page) -> void {
-    Guard<sync::SpinLock, IrqSave> guard{m_lock};
-
-    auto const *const vmm = page->try_as<page::VmmBody>();
+auto PageQueues::mark_accessed_at(VmPage *const page, u64 const mru) -> void {
+    auto *const vmm = page->try_as<page::VmmBody>();
     if (vmm == nullptr) {
         return;
     }
-    auto const current = QueueType(vmm->queue);
-    if (current < QueueType::ReclaimableStart) {
-        // Anonymous and pinned pages have no age to refresh, and an unqueued
-        // page is not ours to file -- whoever owns it decides which queue it
-        // belongs on.
-        return;
+    auto logical = atomic_logical(*vmm);
+    auto current = logical.load(std::memory_order_acquire);
+    while (decode_kind(current) == PageKind::Reclaimable) {
+        if (decode_gen(current) >= mru) {
+            return;
+        }
+        auto const desired = encode_logical(PageKind::Reclaimable, mru);
+        if (logical.compare_exchange_weak(current, desired, std::memory_order_acq_rel,
+                                          std::memory_order_acquire)) {
+            return;
+        }
     }
-
-    auto const mru = mru_queue_locked();
-    if (current == mru) {
-        return;
-    }
-
-    // A real list move, not just a re-tag. The alternative writes the new
-    // generation into the descriptor with a compare-exchange and leaves the
-    // page on the old list, for the aging pass to reconcile the two later; that
-    // buys a lock-free fast path at the price of a descriptor whose queue byte
-    // deliberately disagrees with the list holding it. Everything here already
-    // runs under m_lock, so there is nothing to buy, and the invariant that the
-    // byte names the list is worth more -- it is what dequeue_locked() trusts
-    // to decrement the right counter.
-    set_queue_backlink_locked(page, vmm->owner, vmm->pgoff, mru);
 }
 
-auto PageQueues::advance_lru_locked() -> void {
-    auto const older = reclaimable_queue(m_lrugen);
-    auto const newer = reclaimable_queue(m_lrugen + 1);
-    auto const from = queue_index(older);
-    auto const to = queue_index(newer);
-
-    auto &source = m_queues[from];
-    auto &target = m_queues[to];
-
-    // The relink itself is one O(1) splice; the walk exists only to re-tag.
-    // That byte is not decoration -- dequeue_locked() reads it to decide which
-    // counter to decrement, so a bulk splice that left the old generation
-    // written in every descriptor would silently corrupt m_sizes on the next
-    // removal.
-    usize moved = 0;
-    for (auto &page: source) {
-        page.as<page::VmmBody>().queue = std::to_underlying(newer);
-        moved += 1;
-    }
-    target.splice(target.end(), source);
-
-    m_sizes[to].fetch_add(moved, std::memory_order_relaxed);
-    m_sizes[from].fetch_sub(moved, std::memory_order_relaxed);
-    m_lrugen += 1;
+auto PageQueues::mark_accessed(VmPage *const page) -> void {
+    auto const mru = m_mrugen.load(std::memory_order_acquire);
+    mark_accessed_at(page, mru);
 }
 
-auto PageQueues::rotate_reclaimable_queues(AgeReason reason) -> void {
-    Guard<sync::SpinLock, IrqSave> guard{m_lock};
+auto PageQueues::rotate_reclaimable_queues(AgeReason const reason) -> void {
+    constexpr auto RECLAIM_BASE = queue_index(QueueType::ReclaimableStart);
+    Guard<sync::Mutex> aging_guard{m_aging_lock};
 
-    auto const mru = m_mrugen.load(std::memory_order_relaxed);
+    while (true) {
+        Guard<sync::Mutex> guard{m_lock};
 
-    // Generations [lru, mru] are live, so this is how many slots they occupy.
-    // The subtraction is deliberately done on the free-running counters and
-    // not on the wrapped slot indices: u32 arithmetic keeps the difference
-    // right across the counters' own wrap, while two slot indices could not
-    // tell "full" from "empty" apart at all.
-    if (usize(mru - m_lrugen) + 1 == NUM_RECLAIMABLE) {
-        // The ring is full, so the new generation has nowhere to go until the
-        // oldest one is retired. Once there is somewhere to put pages, this
-        // is where reclaim happens: retiring a generation evicts what it can
-        // and only folds the rest forward.
-        advance_lru_locked();
+        auto const mru = m_mrugen.load(std::memory_order_relaxed);
+        if ((mru - m_lrugen) + 1 < NUM_RECLAIMABLE) {
+            m_mrugen.store(mru + 1, std::memory_order_release);
+            m_last_age_time = time::SteadyClock::now();
+            log::trace("mm: page queues aged ({}), generations {}..{}", to_string(reason), m_lrugen,
+                       mru + 1);
+            return;
+        }
+
+        // The ring is full: drain the oldest slot in bounded batches so m_lock
+        // is never held for an unbounded walk. Pages whose logical_queue was
+        // bumped lock-free are promoted to their target slot; genuinely old
+        // pages fold forward into m_lrugen + 1.
+        auto const older = reclaimable_queue(m_lrugen);
+        auto const from = queue_index(older);
+        auto &source = m_queues[from];
+        auto const next_gen = m_lrugen + 1;
+        auto const next_slot = reclaimable_queue(next_gen);
+        auto const to_next = queue_index(next_slot);
+        auto &target_next = m_queues[to_next];
+
+        std::array<usize, NUM_RECLAIMABLE> added{};
+        usize removed = 0;
+        usize cold_run = 0;
+
+        auto it = source.begin();
+        while (it != source.end() && removed < RECONCILE_BATCH_SIZE) {
+            auto &page = *it;
+            auto &vmm = page.as<page::VmmBody>();
+            auto const raw = atomic_logical(vmm).load(std::memory_order_acquire);
+            DEBUG_ASSERT(decode_kind(raw) == PageKind::Reclaimable,
+                         "non-reclaimable page on oldest reclaimable slot");
+            auto const logical_gen = decode_gen(raw);
+            if (logical_gen <= m_lrugen) {
+                vmm.list_queue = std::to_underlying(next_slot);
+                ++it;
+                cold_run += 1;
+                removed += 1;
+                continue;
+            }
+
+            if (cold_run != 0) {
+                target_next.splice(target_next.end(), source, source.begin(), it, cold_run);
+                added[to_next - RECLAIM_BASE] += cold_run;
+                cold_run = 0;
+            }
+            auto next_it = it;
+            ++next_it;
+            auto const target_gen = std::min(logical_gen, mru);
+            auto const target_slot = reclaimable_queue(target_gen);
+            auto const to = queue_index(target_slot);
+            DEBUG_ASSERT(to != from, "oldest slot must drain into a newer slot");
+            vmm.list_queue = std::to_underlying(target_slot);
+            m_queues[to].splice(m_queues[to].end(), source, it);
+            added[to - RECLAIM_BASE] += 1;
+            removed += 1;
+            it = next_it;
+        }
+
+        if (cold_run != 0) {
+            target_next.splice(target_next.end(), source, source.begin(), it, cold_run);
+            added[to_next - RECLAIM_BASE] += cold_run;
+        }
+
+        if (removed != 0) {
+            m_sizes[from].fetch_sub(removed, std::memory_order_relaxed);
+            for (usize s = 0; s < NUM_RECLAIMABLE; ++s) {
+                if (added[s] != 0) {
+                    m_sizes[RECLAIM_BASE + s].fetch_add(added[s], std::memory_order_relaxed);
+                }
+            }
+        }
+
+        if (source.empty()) {
+            DEBUG_ASSERT(m_sizes[from].load(std::memory_order_relaxed) == 0,
+                         "oldest slot empty while size counter is non-zero");
+            m_lrugen = next_gen;
+            m_mrugen.store(mru + 1, std::memory_order_release);
+            m_last_age_time = time::SteadyClock::now();
+            log::trace("mm: page queues aged ({}), generations {}..{}", to_string(reason), m_lrugen,
+                       mru + 1);
+            return;
+        }
+        // Release m_lock between bounded batches so VMO operations proceed.
     }
-
-    m_mrugen.store(mru + 1, std::memory_order_relaxed);
-
-    m_last_age_time = time::SteadyClock::now();
-    log::trace("mm: page queues aged ({}), generations {}..{}", to_string(reason), m_lrugen,
-               mru + 1);
 }
 
 namespace {

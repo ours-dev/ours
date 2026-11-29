@@ -341,7 +341,9 @@ namespace {
         DEBUG_ASSERT(!(frame.flags() & page::Flags::Reserved),
                      "frame {:#x} is reserved; unwire_frame() it before freeing",
                      frame_to_phys(&frame));
-        DEBUG_ASSERT(!frame.is_role(page::Role::Vmm) || 0 == frame.as<page::VmmBody>().queue,
+        DEBUG_ASSERT(!frame.is_role(page::Role::Vmm) ||
+                         (0 == frame.as<page::VmmBody>().list_queue &&
+                          0 == frame.as<page::VmmBody>().logical_queue),
                      "frame {:#x} is freed while still on a page queue", frame_to_phys(&frame));
         // Whatever its role: a pin says the frame stays where it is, and a
         // frame on a free list is about to be someone else's.

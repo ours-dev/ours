@@ -1,26 +1,6 @@
 # mm outstanding repairs
 
-## 1. PageQueues::take_accessed() acquires m_lock once per 4 KiB page inside a 2 MiB leaf
-
-**Severity**
-Medium: hot accessed-bit harvesting path runs under the page table spin lock with interrupts disabled, amplifying lock hold time and spin-lock traffic 512x for every 2 MiB leaf.
-
-**Symptom**
-Every accessed 2 MiB leaf visited by `PageQueues::take_accessed()` in `kernel/mm/page_queues.cpp` calls `mark_accessed()` 512 times in a loop, acquiring and releasing `m_lock` (with `IrqSave`) and re-running `phys_to_frame()` 512 times instead of once per leaf.
-
-**Cause**
-`PageQueues::take_accessed()` verifies that the leaf's first frame belongs to this node's `PageQueues` (a 2 MiB leaf is a contiguous block on one node) and then calls `mark_accessed(phys_to_frame(pa + offset))` for each 4 KiB page. `mark_accessed()` takes `Guard<sync::SpinLock, IrqSave> guard{m_lock}` individually on every call, turning one contiguous leaf harvest into 512 lock/unlock round-trips while the caller already holds the page table spin lock with interrupts off.
-
-**Change**
-Before changing code, write a microbenchmark under `benches/` measuring harvest latency and `PageQueues::m_lock` hold time on 2 MiB leaves (baseline vs batched) and review the measurement and trade-offs with the user. Candidate fix: acquire `m_lock` once in `take_accessed()` (or split a private `mark_accessed_locked()` helper) and mark all `size / PAGE_SIZE` pages in a single critical section, or inspect whether `m_lock` hold time for 512 pages is acceptable relative to per-page acquisition overhead.
-
-**Reference**
-Zircon `PageQueues::MarkAccessedBatch()` / batched accessed harvesting in `zircon/kernel/vm/page_queues.cc`.
-
-**Acceptance**
-Benchmark report recorded in `docs/perf/<YYMMDD>/page-queues-harvest.md` with baseline and optimized CSV samples, `boot_check.py` passes both `dbg` and `rel`, and `ktest sel=PageQueues.*` passes.
-
-## 2. AllocationRun::begin() acquires thread->get_resource_lock() even when Gaf::ThisNode ignores placement policy
+## 1. AllocationRun::begin() acquires thread->get_resource_lock() even when Gaf::ThisNode ignores placement policy
 
 **Severity**
 Medium: adds an unnecessary spin-lock + IRQ-disable + atomic Arc refcount bump/drop on every node-less `Gaf::ThisNode` frame allocation.
@@ -40,7 +20,7 @@ Linux `__alloc_pages_noprof()` skipping `get_task_policy()` when `__GFP_THISNODE
 **Acceptance**
 Benchmark report recorded in `docs/perf/<YYMMDD>/pmm-this-node-policy.md`, `boot_check.py` passes both `dbg` and `rel`, and `ktest sel=PmNode.*` passes.
 
-## 3. VmCowPages::take_pages_locked() triggers redundant per-page RangeOp::Unmap inside cow_page()
+## 2. VmCowPages::take_pages_locked() triggers redundant per-page RangeOp::Unmap inside cow_page()
 
 **Severity**
 Low: redundant page-table walks and TLB shootdowns per inherited page during `take_pages()` on a COW clone.
@@ -60,7 +40,7 @@ Zircon `VmCowPages::TakePagesLocked()` (`zircon/kernel/vm/vm_cow_pages.cc`).
 **Acceptance**
 Benchmark report recorded in `docs/perf/<YYMMDD>/cow-take-pages-unmap.md`, `boot_check.py` passes both `dbg` and `rel`, and `ktest sel=VmoSnapshot.*` passes.
 
-## 4. AllocPolicy::nth_node() scans the entire NodeMask without stopping after finding the nth node
+## 3. AllocPolicy::nth_node() scans the entire NodeMask without stopping after finding the nth node
 
 **Severity**
 Low: minor hot-path loop overhead on `AllocPolicy::Kind::Interleave` allocations, growing with `MAX_NODES`.
