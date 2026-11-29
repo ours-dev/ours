@@ -419,3 +419,68 @@ None
 1. Why does separating `vmm.list_queue` (owned by `m_lock`) from `vmm.logical_queue` (atomic `std::atomic_ref<u64>`) prevent `remove()` from corrupting `m_sizes[]` when `mark_accessed()` ran concurrently without holding `m_lock`?
 2. Why can `take_accessed()` safely run lock-free inside `PageTable::m_lock` without risking use-after-free or lock-order inversion with sleepable `PageQueues::m_lock`?
 3. Why did Stage 1's per-page `unlink() + push_back()` make `rotate-fold-2048` 35x slower than baseline, and how did O(1) range `splice()` in Stage 2 and raising `RECONCILE_BATCH_SIZE` to 256 in Stage 3 recover it while keeping interrupts enabled?
+
+## Redesign `ProtectionRanges` with zero-alloc single-regime fast path and local `O(K + log N)` coalesce (2026-11-29)
+
+**Files**
+- `kernel/mm/include/ours/mm/protection_ranges.hpp` — add inline `m_default_flags` single-regime fast path (empty `m_regions`), runtime `MemoryResource &` constructor, direct `flags_at(VirtAddr)` lookup, 16-byte `Region{base, mmuf}` (dropping redundant `end`), and single-pass `Enumerator` without `make_enumerator()` pre-scan
+- `kernel/mm/protection_ranges.cpp` — keep `init()` and full-window `update()` allocation-free, lazily materialize `m_regions` on the first partial split, collapse back to inline mode (`m_regions.clear()`) when coalescing returns to 1 regime, and replace whole-tree `coalesce()` with local `O(K + log N)` interior erasure and boundary merges
+- `kernel/mm/vm_mapping.cpp` — switch `VmMapping::page_fault()` to `m_protection_ranges.flags_at(va)`
+- `kernel/mm/tests/protection_ranges_smoke.cpp` — verify zero-alloc `init()`, zero-alloc full-window `update()`, `flags_at()`, collapse-to-zero-live-bytes on restore and `PendingUpdate` abort, and OOM split rollback
+- `benches/kernel/mm/protection_ranges_bench.cpp` — add host microbenchmark measuring `init-single`, `lookup-single`, `protect-full`, `protect-guard-512`, and `lookup-1025-regimes`
+- `benches/kernel/mm/BUILD.gn` — add `protection-ranges-bench` host executable target
+- `benches/BUILD.gn` — wire `kernel/mm:protection-ranges-bench` into `//benches:benches`
+- `docs/perf/261129/protection-ranges.md` — record baseline vs Stage 1 statistics and raw CSVs in `docs/perf/261129/protection-ranges/`
+
+**Symptom**
+Every `VmMapping::create()` allocated a 632-byte `BTree` node on the heap inside `ProtectionRanges::init()`, every `VmMapping::page_fault()` walked that heap tree just to fetch a single uniform `MmuFlags`, and carving 512 alternating guard pages took 1.90 ms because `coalesce()` swept the entire `BTree` on every `update()`.
+
+**Cause**
+`ProtectionRanges` always populated `m_regions` with an initial 24-byte `Region{base, end, mmuf}` on `init()` instead of storing the uniform single-regime flags inline, and ran a full-window linear scan in `coalesce()` instead of locally merging only the modified range's neighbours.
+
+**Change**
+Kept `m_regions` empty whenever a mapping has one uniform regime (`m_default_flags` inline), shrinking `Region` to `{VirtAddr base; MmuFlags mmuf;}` (16 bytes) so `end` is derived from the next region's `base` or `m_end`, and replacing whole-window `coalesce()` with local boundary merges plus automatic collapse back to inline mode when a single region remains:
+
+```cpp
+// kernel/mm/include/ours/mm/protection_ranges.hpp
+[[nodiscard]]
+FORCE_INLINE
+auto flags_at(VirtAddr const addr) const -> MmuFlags {
+    DEBUG_ASSERT(m_base < m_end, "flags_at before init");
+    DEBUG_ASSERT(addr >= m_base && addr < m_end, "address escapes the window");
+    if (m_regions.empty()) {
+        return m_default_flags;
+    }
+    return region_containing(addr)->mmuf;
+}
+```
+
+**Reference**
+Zircon `VmMapping::ProtectionRanges` single-region inline fast path (`zircon/kernel/vm/include/vm/vm_address_region.h`).
+
+**Verification**
+- `prebuilt/clang/llvm-23/bin/clang-format --dry-run -Werror` on all 5 touched C++ files, `scripts/format_gn.py` on both touched `BUILD.gn` files, `clang-tidy -p out/mm-oop-review --header-filter='kernel/mm/'` on `protection_ranges.cpp` and `vm_mapping.cpp`, and `scripts/lint_docs.py`: 0 diagnostics.
+- `python3 .agents/skills/verify/scripts/boot_check.py --out out/mm-oop-review`:
+  - `build ok (out/mm-oop-review, 23.0s)`
+  - `dbg PASS (5.8s, 46 passed, 5 skipped, 0 failed, 0 error lines)`
+  - `rel PASS (4.8s, 44 passed, 8 skipped, 0 failed, 7/7 required, 0 error lines)`
+  - `host-tests PASS (186 passed, 0 failed, 4.7s)` (includes `protection-ranges-smoke`)
+- `out/mm-oop-review/host/obj/benches/kernel/mm/protection-ranges-bench csv rounds=30` (full report in `docs/perf/261129/protection-ranges.md`):
+  - `init-single`: 45.4 ns -> 4.53 ns (10.02x faster, -90.0%), 1 -> 0 allocs, 632 -> 0 live heap bytes/mapping
+  - `lookup-single`: 8.07 ns -> 3.49 ns (2.31x faster, -56.8%)
+  - `protect-full`: 14.6 ns -> 6.92 ns (2.12x faster, -52.7%)
+  - `protect-guard-512`: 1904104 ns -> 141938 ns (13.42x faster, -92.5%)
+
+**Deliberately not done**
+Kept `BTree` for the multi-region fallback rather than switching to a flat vector so mappings with thousands of guard pages retain `O(log N)` update and lookup complexity.
+
+**How it was found**
+First-principles review of `kernel/mm/` data structures identifying per-mapping heap allocation and quadratic whole-tree coalescing in `ProtectionRanges`.
+
+**The user's prediction**
+None
+
+**Three questions you should be able to answer**
+1. Why does dropping `Region::end` from `ProtectionRanges::Region` both shrink each entry by 33% and eliminate iterator-invalidation re-lookup bugs during `prepare_update()` boundary splits?
+2. Why must `PendingUpdate` still keep old permissions visible until `commit()` even when `prepare_update()` lazily materializes `m_regions` from inline single-regime mode?
+3. Why did we keep `BTree` (rather than a sorted small vector) for the multi-regime fallback once a mapping splits?

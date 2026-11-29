@@ -284,42 +284,134 @@ class FailingResource final: public ustl::collections::MemoryResource {
         m_reject = reject;
     }
 
+    [[nodiscard]]
+    auto alloc_calls() const -> usize {
+        return m_alloc_calls;
+    }
+
+    [[nodiscard]]
+    auto live_bytes() const -> usize {
+        return m_live_bytes;
+    }
+
   private:
     auto do_try_allocate(usize const size, usize const alignment) noexcept
         -> ustl::Result<void *, ustl::collections::Error> override {
         if (m_reject) {
             return ustl::err(ustl::collections::Error::OutOfMemory);
         }
-        return m_upstream.try_allocate(size, alignment);
+        auto res = m_upstream.try_allocate(size, alignment);
+        if (res.is_ok()) {
+            m_alloc_calls += 1;
+            m_live_bytes += size;
+        }
+        return res;
     }
 
     auto do_deallocate(void *const pointer, usize const size, usize const alignment) noexcept
         -> void override {
+        m_live_bytes -= size;
         m_upstream.deallocate(pointer, size, alignment);
     }
 
     MemoryResource &m_upstream;
     bool m_reject = false;
+    usize m_alloc_calls = 0;
+    usize m_live_bytes = 0;
 };
+
+auto test_single_regime_zero_alloc_and_collapse() -> int {
+    auto *const previous = ustl::collections::get_default_resource();
+    FailingResource resource(*previous);
+    ProtectionRanges ranges(resource);
+
+    // init(), flags_at(), make_enumerator(), full-window update(), and no-op
+    // sub-range update() must perform zero heap allocations.
+    resource.reject_allocations(true);
+    if (check(ranges.init(WINDOW_BASE, 16 * PAGE, RW) == Status::Ok,
+              "single-regime init succeeds with zero allocations")) {
+        return 1;
+    }
+    if (check(ranges.flags_at(WINDOW_BASE + 3 * PAGE) == RW,
+              "flags_at returns inline single-regime flags")) {
+        return 1;
+    }
+    if (check(ranges.update(WINDOW_BASE, 16 * PAGE, RX) == Status::Ok,
+              "full-window update succeeds with zero allocations")) {
+        return 1;
+    }
+    if (check(ranges.update(WINDOW_BASE + 4 * PAGE, 4 * PAGE, RX) == Status::Ok,
+              "no-op sub-range update succeeds with zero allocations")) {
+        return 1;
+    }
+    if (check(resource.alloc_calls() == 0 && resource.live_bytes() == 0,
+              "single-regime lifecycle allocates zero bytes")) {
+        return 1;
+    }
+
+    // Splitting allocates, then restoring uniform flags collapses back to 0 live bytes.
+    resource.reject_allocations(false);
+    if (check(ranges.update(WINDOW_BASE + 4 * PAGE, 4 * PAGE, RW) == Status::Ok,
+              "partial split succeeds when allocation is enabled")) {
+        return 1;
+    }
+    if (check(resource.live_bytes() > 0 && ranges.flags_at(WINDOW_BASE + 5 * PAGE) == RW &&
+                  ranges.flags_at(WINDOW_BASE) == RX,
+              "multi-region flags_at reflects split")) {
+        return 1;
+    }
+    if (check(ranges.update(WINDOW_BASE + 4 * PAGE, 4 * PAGE, RX) == Status::Ok,
+              "restore to uniform flags succeeds")) {
+        return 1;
+    }
+    ranges.validate();
+    if (check(resource.live_bytes() == 0 && ranges.flags_at(WINDOW_BASE + 5 * PAGE) == RX,
+              "restoring uniform flags releases B-tree back to zero live bytes")) {
+        return 1;
+    }
+
+    // Aborted PendingUpdate from single-regime mode must also collapse back to zero live bytes.
+    {
+        auto pending = ranges.prepare_update(WINDOW_BASE + 2 * PAGE, 4 * PAGE, R);
+        if (check(pending.is_ok(), "prepare_update succeeds")) {
+            return 1;
+        }
+        // Uncommitted: permissions remain RX and ~PendingUpdate rolls back cleanly.
+        if (check(ranges.flags_at(WINDOW_BASE + 3 * PAGE) == RX,
+                  "uncommitted PendingUpdate leaves permissions unchanged")) {
+            return 1;
+        }
+    }
+    ranges.validate();
+    if (check(resource.live_bytes() == 0 && ranges.flags_at(WINDOW_BASE + 3 * PAGE) == RX,
+              "aborted PendingUpdate collapses back to zero live bytes")) {
+        return 1;
+    }
+
+    return 0;
+}
 
 auto test_failed_split_preserves_permissions() -> int {
     auto *const previous = ustl::collections::get_default_resource();
     FailingResource resource(*previous);
-    auto _ = ustl::collections::set_default_resource(&resource);
-    ProtectionRanges ranges;
-    _ = ustl::collections::set_default_resource(previous);
+    ProtectionRanges ranges(resource);
 
     constexpr usize PAGES = 64;
     resource.reject_allocations(true);
-    if (ranges.init(WINDOW_BASE, PAGES * PAGE, RW) != Status::OutOfMem) {
-        std::fprintf(stderr, "FAILED: initial allocation should fail without publishing a range\n");
+    if (ranges.init(WINDOW_BASE, PAGES * PAGE, RW) != Status::Ok) {
+        std::fprintf(stderr, "FAILED: inline init must succeed even under OOM\n");
+        return 1;
+    }
+    if (ranges.update(WINDOW_BASE + PAGE, PAGE, R) != Status::OutOfMem) {
+        std::fprintf(stderr, "FAILED: first partial split must fail cleanly under OOM\n");
+        return 1;
+    }
+    if (resource.live_bytes() != 0) {
+        std::fprintf(stderr, "FAILED: failed initial split leaked %zu bytes\n",
+                     resource.live_bytes());
         return 1;
     }
     resource.reject_allocations(false);
-    if (ranges.init(WINDOW_BASE, PAGES * PAGE, RW) != Status::Ok) {
-        std::fprintf(stderr, "FAILED: initialize after allocation recovers\n");
-        return 1;
-    }
 
     usize failures = 0;
     for (usize page = 1; page + 1 < PAGES; page += 2) {
@@ -368,6 +460,7 @@ auto main() -> int {
     failed += test_edge_aligned_updates();
     failed += test_invalid_updates_are_rejected();
     failed += test_repeated_cycles_stay_flat();
+    failed += test_single_regime_zero_alloc_and_collapse();
     failed += test_failed_split_preserves_permissions();
 
     if (failed) {

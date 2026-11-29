@@ -634,13 +634,9 @@ auto VmMapping::page_fault(VmFault *vmf) -> ustl::Pair<Status, usize> {
 
     // What this page may do, taken from the mapping's own record rather than
     // read back out of the page tables. m_protection_ranges is the single
-    // writer of the flags -- that is what VmArea::reserve() was changed to
-    // respect -- and its regions tile the whole window, so enumerating one
-    // page always yields exactly one region.
-    auto enumerator = m_protection_ranges.make_enumerator(va, PAGE_SIZE);
-    auto const region = enumerator.next();
-    DEBUG_ASSERT(region, "the protection regions do not tile this mapping");
-    MmuFlags const mmuf = region.mmuf;
+    // writer of the flags, and flags_at() resolves single-regime mappings
+    // inline without touching the tree.
+    MmuFlags const mmuf = m_protection_ranges.flags_at(va);
 
     // A region with no permission at all is how unmap() and protect() spell
     // "nothing is mapped here any more". Faulting a page back in would quietly
