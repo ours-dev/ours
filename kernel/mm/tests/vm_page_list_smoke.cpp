@@ -121,7 +121,7 @@ auto test_insert_lookup_replace_remove(SmokeChecks &checks) -> void {
     auto frames = make_frames(4);
     VmPageList list;
 
-    checks.check(list.is_empty() && list.nr_pages() == 0 && list.lookup(0) == nullptr,
+    checks.check(list.is_empty() && list.num_pages() == 0 && list.lookup(0) == nullptr,
                  "fresh VmPageList is empty");
 
     // Span multiple 16-slot chunks: 0, 15, 16, 47.
@@ -129,8 +129,8 @@ auto test_insert_lookup_replace_remove(SmokeChecks &checks) -> void {
               list.insert_zero_marker(15) == Status::Ok &&
               list.insert_page(16, &frames[1]) == Status::Ok &&
               list.insert_page(47, &frames[2]) == Status::Ok;
-    checks.check(ok && !list.is_empty() && list.nr_pages() == 3,
-                 "insertions across chunk boundaries update nr_pages accurately");
+    checks.check(ok && !list.is_empty() && list.num_pages() == 3,
+                 "insertions across chunk boundaries update num_pages accurately");
 
     // Refuses overwrite without consuming the caller's Slot.
     auto dup = VmPageOrMarker::page(&frames[3]);
@@ -145,14 +145,14 @@ auto test_insert_lookup_replace_remove(SmokeChecks &checks) -> void {
                      list.lookup(47)->page() == &frames[2],
                  "lookup returns nullptr for empty slots and Slot const* for occupied slots");
 
-    // In-place replacements keep chunk intact and update nr_pages.
+    // In-place replacements keep chunk intact and update num_pages.
     list.replace_zero_marker(15, &frames[3]);
-    checks.check(list.nr_pages() == 4 && list.lookup(15)->page() == &frames[3],
-                 "replace_zero_marker installs page and increments nr_pages");
+    checks.check(list.num_pages() == 4 && list.lookup(15)->page() == &frames[3],
+                 "replace_zero_marker installs page and increments num_pages");
     auto *const replaced = list.replace_page_with_zero_marker(16);
-    checks.check(replaced == &frames[1] && list.nr_pages() == 3 &&
+    checks.check(replaced == &frames[1] && list.num_pages() == 3 &&
                      list.lookup(16)->is_zero_marker(),
-                 "replace_page_with_zero_marker returns page and decrements nr_pages");
+                 "replace_page_with_zero_marker returns page and decrements num_pages");
 
     // remove_page ignores zero markers; remove_zero_marker ignores pages.
     checks.check(list.remove_page(16) == nullptr && !list.remove_zero_marker(0),
@@ -160,7 +160,7 @@ auto test_insert_lookup_replace_remove(SmokeChecks &checks) -> void {
     checks.check(list.remove_zero_marker(16) && list.lookup(16) == nullptr,
                  "remove_zero_marker clears marker and prunes empty chunk");
     checks.check(list.remove_page(0) == &frames[0] && list.remove_page(15) == &frames[3] &&
-                     list.remove_page(47) == &frames[2] && list.is_empty() && list.nr_pages() == 0,
+                     list.remove_page(47) == &frames[2] && list.is_empty() && list.num_pages() == 0,
                  "removing every slot leaves VmPageList empty with zero chunks");
 }
 
@@ -179,9 +179,9 @@ auto test_range_walks_and_pruning(SmokeChecks &checks) -> void {
     checks.check(list.has_content_in(10, 11) && !list.has_content_in(11, 15) &&
                      !list.has_content_in(34, 80) && list.has_content_in(80, 81),
                  "has_content_in handles unaligned bounds and empty gaps");
-    checks.check(list.nr_pages_in(0, 100) == 7 && list.nr_pages_in(15, 33) == 5 &&
-                     list.nr_pages_in(10, 11) == 0,
-                 "nr_pages_in counts only real pages inside [first, last)");
+    checks.check(list.num_pages_in(0, 100) == 7 && list.num_pages_in(15, 33) == 5 &&
+                     list.num_pages_in(10, 11) == 0,
+                 "num_pages_in counts only real pages inside [first, last)");
 
     // Early stop in for_each_in_range.
     std::vector<PgOff> visited;
@@ -209,19 +209,19 @@ auto test_range_walks_and_pruning(SmokeChecks &checks) -> void {
         return VmPageList::VisitAction::Continue;
     });
     // Chunk 1 (indices 16..31) was completely emptied and pruned; 15 was removed from chunk 0.
-    checks.check(removed_pages == 4 && list.nr_pages() == 3 && list.lookup(15) == nullptr &&
+    checks.check(removed_pages == 4 && list.num_pages() == 3 && list.lookup(15) == nullptr &&
                      list.lookup(16) == nullptr && list.lookup(31) == nullptr &&
                      list.lookup(32) != nullptr && list.lookup(33) != nullptr,
-                 "remove_in_range updates nr_pages, prunes emptied chunks, and stops cleanly");
+                 "remove_in_range updates num_pages, prunes emptied chunks, and stops cleanly");
 
     // take_all_from + drain.
     VmPageList other;
     other.take_all_from(list);
-    checks.check(list.is_empty() && list.nr_pages() == 0 && other.nr_pages() == 3,
+    checks.check(list.is_empty() && list.num_pages() == 0 && other.num_pages() == 3,
                  "take_all_from transfers chunks in O(1)");
     usize drained = 0;
     other.drain([&drained](PmFrame *) { drained += 1; });
-    checks.check(drained == 3 && other.is_empty() && other.nr_pages() == 0,
+    checks.check(drained == 3 && other.is_empty() && other.num_pages() == 0,
                  "drain releases every page and empties the list");
 }
 
@@ -239,7 +239,7 @@ auto test_splice_list_lifecycle_and_unaligned_transfer(SmokeChecks &checks) -> v
     _ = src.insert_page(37, &frames[4]);      // after range
 
     VmPageSpliceList splice(24);
-    checks.check(splice.is_initialized() && splice.is_empty() && splice.nr_pages() == 24,
+    checks.check(splice.is_initialized() && splice.is_empty() && splice.num_pages() == 24,
                  "fresh VmPageSpliceList starts Initialized and empty");
 
     auto const status =
@@ -258,7 +258,7 @@ auto test_splice_list_lifecycle_and_unaligned_transfer(SmokeChecks &checks) -> v
         });
     checks.check(
         status == Status::Ok && splice.is_finalized() && !splice.is_empty() &&
-            src.nr_pages() == 2 && src.lookup(12)->page() == &frames[0] &&
+            src.num_pages() == 2 && src.lookup(12)->page() == &frames[0] &&
             src.lookup(13) == nullptr && src.lookup(15)->is_zero_marker() &&
             src.lookup(16)->is_zero_marker() && src.lookup(31) == nullptr &&
             src.lookup(36) == nullptr && src.lookup(37)->page() == &frames[4],
@@ -389,7 +389,7 @@ auto test_extensibility_oom_and_consume(SmokeChecks &checks) -> void {
         res.reset();
         auto const st2 = list.insert_page(0, &frames[0]) == Status::Ok &&
                          list.insert_page(VmPageList::PAGE_FAN_OUT + 1, &frames[1]) == Status::Ok;
-        checks.check(st2 && list.nr_pages() == 2 &&
+        checks.check(st2 && list.num_pages() == 2 &&
                          list.lookup(VmPageList::PAGE_FAN_OUT + 1)->page() == &frames[1],
                      "VmPageList with injected MemoryResource inserts across chunks");
         list.drain([](PmFrame *) {});
@@ -428,7 +428,7 @@ auto test_extensibility_oom_and_consume(SmokeChecks &checks) -> void {
             return VmPageOrMarker::page(e.release_page());
         });
         checks.check(st == Status::OutOfMem && splice.is_initialized() && splice.is_empty() &&
-                         src.nr_pages() == 3 && res.live_allocs == 0,
+                         src.num_pages() == 3 && res.live_allocs == 0,
                      "overflow OOM frees pre-allocated pool and preserves source untouched");
         src.drain([](PmFrame *) {});
     }

@@ -153,7 +153,7 @@ class VmCowPages: public ustl::RefCounted<VmCowPages, ustl::sync::ThreadSafePoli
     /// through a parent. A zero marker is no page.
     [[nodiscard]]
     TA_REQUIRES(m_lock) auto nr_pages_locked() const -> usize {
-        return m_pages.nr_pages();
+        return m_pages.num_pages();
     }
 
     [[nodiscard]]
@@ -177,8 +177,8 @@ class VmCowPages: public ustl::RefCounted<VmCowPages, ustl::sync::ThreadSafePoli
             return 0;
         }
         auto const clamped = std::min<u64>(len, m_size - offset);
-        return m_pages.nr_pages_in(static_cast<PgOff>(offset >> PAGE_SHIFT),
-                                   static_cast<PgOff>(((offset + clamped - 1) >> PAGE_SHIFT) + 1));
+        return m_pages.num_pages_in(static_cast<PgOff>(offset >> PAGE_SHIFT),
+                                    static_cast<PgOff>(((offset + clamped - 1) >> PAGE_SHIFT) + 1));
     }
 
     /// Attaches |view| to this node's view group (becoming representative if

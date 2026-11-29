@@ -35,7 +35,7 @@ namespace ours::mm {
 /// Strict lifecycle state machine:
 /// 1. `Initialized`: accepts ascending `append()` calls or one atomic `take_from()`.
 /// 2. `Finalized`: sealed against writes; `pop()` / `consume()` / `mutate_entries()`
-///    operate over `[position(), nr_pages())`.
+///    operate over `[position(), num_pages())`.
 /// 3. `Processed`: every page position of the run has been consumed (`m_read == nullptr`).
 ///
 /// Any pages still owned when the list is destroyed are returned to the frame
@@ -57,21 +57,21 @@ class VmPageSpliceList final {
     static constexpr usize CHUNK_CAPACITY =
         (CHUNK_BYTES - sizeof(ChunkHeader)) / sizeof(VmPageOrMarker);
 
-    /// Constructs a splice list covering |nr_pages| positions in state
+    /// Constructs a splice list covering |num_pages| positions in state
     /// `Initialized`, using the default allocator.
-    explicit VmPageSpliceList(usize const nr_pages) noexcept : m_nr_pages(nr_pages) {}
+    explicit VmPageSpliceList(usize const num_pages) noexcept : m_num_pages(num_pages) {}
 
     /// Constructs a splice list backed by |resource| for overflow chunks.
-    VmPageSpliceList(usize const nr_pages, ustl::collections::MemoryResource &resource) noexcept
-        : m_chunk_alloc(resource), m_nr_pages(nr_pages) {}
+    VmPageSpliceList(usize const num_pages, ustl::collections::MemoryResource &resource) noexcept
+        : m_chunk_alloc(resource), m_num_pages(num_pages) {}
 
     ~VmPageSpliceList();
     USTL_NO_MOVEABLE_AND_COPYABLE(VmPageSpliceList);
 
     /// Total length of the run in pages, gaps included.
     [[nodiscard]]
-    auto nr_pages() const noexcept -> usize {
-        return m_nr_pages;
+    auto num_pages() const noexcept -> usize {
+        return m_num_pages;
     }
 
     /// Next index `pop()` or `consume()` will hand out.
@@ -92,7 +92,7 @@ class VmPageSpliceList final {
         return m_state == State::Finalized;
     }
 
-    /// True once all `nr_pages()` positions have been consumed.
+    /// True once all `num_pages()` positions have been consumed.
     [[nodiscard]]
     auto is_processed() const noexcept -> bool {
         return m_state == State::Processed;
@@ -111,7 +111,7 @@ class VmPageSpliceList final {
     [[nodiscard]]
     auto append(usize const index, VmPageOrMarker &entry) -> Status {
         DEBUG_ASSERT(is_initialized(), "cannot append to a finalized or processed splice list");
-        DEBUG_ASSERT(index < m_nr_pages, "index {} is past the run of {}", index, m_nr_pages);
+        DEBUG_ASSERT(index < m_num_pages, "index {} is past the run of {}", index, m_num_pages);
         DEBUG_ASSERT(!entry.is_empty(), "gaps are represented by appending nothing");
 
         if (m_tail == nullptr) {
@@ -142,7 +142,7 @@ class VmPageSpliceList final {
         return Status::Ok;
     }
 
-    /// Transfers `[first, first + nr_pages())` out of |source| via |transfer|
+    /// Transfers `[first, first + num_pages())` out of |source| via |transfer|
     /// with strong OOM safety, and finalizes this list on success.
     ///
     /// Phase 1 scans |source| once to count and pre-allocate any needed
@@ -155,14 +155,14 @@ class VmPageSpliceList final {
     auto take_from(VmPageList &source, PgOff const first, Transfer &&transfer) -> Status {
         DEBUG_ASSERT(is_initialized() && is_empty(),
                      "take_from() requires an empty Initialized splice list");
-        if (m_nr_pages == 0) {
+        if (m_num_pages == 0) {
             finalize();
             return Status::Ok;
         }
-        DEBUG_ASSERT(first >= 0 && m_nr_pages <= static_cast<usize>(
-                                                     std::numeric_limits<PgOff>::max() - first),
+        DEBUG_ASSERT(first >= 0 && m_num_pages <= static_cast<usize>(
+                                                      std::numeric_limits<PgOff>::max() - first),
                      "take_from() range overflows PgOff");
-        auto const last = first + static_cast<PgOff>(m_nr_pages);
+        auto const last = first + static_cast<PgOff>(m_num_pages);
 
         // Phase 1: count overflow chunks beyond m_inline and pre-allocate them.
         bool have_window = false;
@@ -227,10 +227,10 @@ class VmPageSpliceList final {
     }
 
     /// Seals the list against further appends and transitions to `Finalized`
-    /// (or directly to `Processed` when `nr_pages() == 0`).
+    /// (or directly to `Processed` when `num_pages() == 0`).
     auto finalize() noexcept -> void {
         DEBUG_ASSERT(is_initialized(), "finalize() called on a non-Initialized splice list");
-        if (m_nr_pages == 0) {
+        if (m_num_pages == 0) {
             DEBUG_ASSERT(m_read == nullptr);
             m_state = State::Processed;
         } else {
@@ -238,7 +238,7 @@ class VmPageSpliceList final {
         }
     }
 
-    /// Visits every remaining unread non-empty entry in `[position(), nr_pages())`
+    /// Visits every remaining unread non-empty entry in `[position(), num_pages())`
     /// in ascending order without popping or removing it, allowing in-place
     /// mutation (such as updating metadata or replacing content).
     /// |visitor| takes `(usize index, VmPageOrMarker &entry)` and returns
@@ -272,7 +272,7 @@ class VmPageSpliceList final {
     [[nodiscard]]
     auto pop() noexcept -> VmPageOrMarker {
         DEBUG_ASSERT(is_finalized(), "pop() requires a Finalized splice list");
-        DEBUG_ASSERT(m_position < m_nr_pages, "popped past the end of the run");
+        DEBUG_ASSERT(m_position < m_num_pages, "popped past the end of the run");
 
         auto const index = m_position;
         m_position += 1;
@@ -287,14 +287,14 @@ class VmPageSpliceList final {
             }
         }
 
-        if (m_position == m_nr_pages) {
+        if (m_position == m_num_pages) {
             DEBUG_ASSERT(m_read == nullptr, "all entries popped but chunks remain");
             m_state = State::Processed;
         }
         return taken;
     }
 
-    /// Streams remaining `[position(), nr_pages())` as owned `VmPageOrMarker`
+    /// Streams remaining `[position(), num_pages())` as owned `VmPageOrMarker`
     /// entries and maximal coalesced `[gap_start, gap_end)` gap ranges in
     /// ascending order, in O(entries + chunks) time regardless of gap width.
     ///
@@ -308,13 +308,13 @@ class VmPageSpliceList final {
     auto consume(EntryFn &&on_entry, GapFn &&on_gap) -> Status {
         DEBUG_ASSERT(is_finalized(), "consume() requires a Finalized splice list");
 
-        while (m_position < m_nr_pages) {
+        while (m_position < m_num_pages) {
             if (m_read == nullptr) {
-                auto const status = on_gap(m_position, m_nr_pages);
+                auto const status = on_gap(m_position, m_num_pages);
                 if (Status::Ok != status) {
                     return status;
                 }
-                m_position = m_nr_pages;
+                m_position = m_num_pages;
                 break;
             }
 
@@ -353,7 +353,7 @@ class VmPageSpliceList final {
             }
             auto const status = on_entry(index, ustl::move(entry));
             if (Status::Ok != status) {
-                if (m_position == m_nr_pages) {
+                if (m_position == m_num_pages) {
                     DEBUG_ASSERT(m_read == nullptr);
                     m_state = State::Processed;
                 }
@@ -361,7 +361,7 @@ class VmPageSpliceList final {
             }
         }
 
-        if (m_position == m_nr_pages) {
+        if (m_position == m_num_pages) {
             DEBUG_ASSERT(m_read == nullptr, "all entries consumed but chunks remain");
             m_state = State::Processed;
         }
@@ -453,7 +453,7 @@ class VmPageSpliceList final {
     Chunk m_inline{};
     Chunk *m_read = nullptr;
     Chunk *m_tail = nullptr;
-    usize m_nr_pages;
+    usize m_num_pages;
     usize m_position = 0;
     State m_state = State::Initialized;
 };

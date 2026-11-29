@@ -165,7 +165,7 @@ class VmPageOrMarker final {
 ///
 /// Class invariants:
 /// - Every `Node` present in `m_nodes` contains at least one non-empty entry.
-/// - `m_nr_pages` equals the exact count of `VmPageOrMarker::is_page()` entries
+/// - `m_num_pages` equals the exact count of `VmPageOrMarker::is_page()` entries
 ///   across all nodes.
 /// - The list must be empty before destruction (`drain()` or `remove_*()`).
 class VmPageList final {
@@ -189,7 +189,7 @@ class VmPageList final {
         : m_node_alloc(resource), m_nodes(TreeAllocator(resource)) {}
 
     ~VmPageList() {
-        DEBUG_ASSERT(m_nodes.empty() && m_nr_pages == 0, "VmPageList destroyed with live entries");
+        DEBUG_ASSERT(m_nodes.empty() && m_num_pages == 0, "VmPageList destroyed with live entries");
     }
 
     [[nodiscard]]
@@ -200,8 +200,8 @@ class VmPageList final {
     /// Number of real pages currently stored across all chunks (zero markers
     /// are excluded).
     [[nodiscard]]
-    auto nr_pages() const noexcept -> usize {
-        return m_nr_pages;
+    auto num_pages() const noexcept -> usize {
+        return m_num_pages;
     }
 
     /// Non-owning view of the entry at |index|, or nullptr when empty (whether
@@ -286,7 +286,7 @@ class VmPageList final {
 
     /// Number of real pages in `[first, last)` (zero markers excluded).
     [[nodiscard]]
-    auto nr_pages_in(PgOff const first, PgOff const last) const -> usize {
+    auto num_pages_in(PgOff const first, PgOff const last) const -> usize {
         usize count = 0;
         for_each_in_range(first, last, [&count](PgOff, VmPageOrMarker const &entry) {
             if (entry.is_page()) {
@@ -312,7 +312,7 @@ class VmPageList final {
                 return Status::AlreadyExists;
             }
             if (entry.is_page()) {
-                m_nr_pages += 1;
+                m_num_pages += 1;
             }
             existing = ustl::move(entry);
             return Status::Ok;
@@ -330,7 +330,7 @@ class VmPageList final {
         DEBUG_ASSERT(inserted.unwrap().second, "chunk {} appeared during insertion", base);
         guard.release();
         if (entry.is_page()) {
-            m_nr_pages += 1;
+            m_num_pages += 1;
         }
         node->at(off) = ustl::move(entry);
         return Status::Ok;
@@ -366,7 +366,7 @@ class VmPageList final {
         auto *const node = it->second;
         auto taken = ustl::move(node->at(entry_index(index)));
         if (taken.is_page()) {
-            m_nr_pages -= 1;
+            m_num_pages -= 1;
         }
         if (node->is_empty()) {
             auto _ = m_nodes.erase(it);
@@ -390,7 +390,7 @@ class VmPageList final {
             return nullptr;
         }
         auto *const frame = entry.release_page();
-        m_nr_pages -= 1;
+        m_num_pages -= 1;
         if (node->is_empty()) {
             auto _ = m_nodes.erase(it);
             destroy_node(node);
@@ -428,7 +428,7 @@ class VmPageList final {
         DEBUG_ASSERT(entry.is_zero_marker(), "no zero marker at index {} to replace", index);
         entry.clear_zero_marker();
         entry = VmPageOrMarker::page(page);
-        m_nr_pages += 1;
+        m_num_pages += 1;
     }
 
     /// Replaces the existing page at |index| with a zero marker in place and
@@ -441,13 +441,13 @@ class VmPageList final {
         DEBUG_ASSERT(entry.is_page(), "no page at index {} to replace", index);
         auto *const frame = entry.release_page();
         entry = VmPageOrMarker::zero_marker();
-        m_nr_pages -= 1;
+        m_num_pages -= 1;
         return frame;
     }
 
     /// Visits every occupied entry in `[first, last)` mutably, allowing the
     /// visitor to release pages, clear markers, or replace content in place.
-    /// Automatically updates `m_nr_pages` and prunes chunks emptied during the
+    /// Automatically updates `m_num_pages` and prunes chunks emptied during the
     /// walk (including when the visitor returns `VisitAction::Stop`).
     template <typename Visitor>
     auto remove_in_range(PgOff const first, PgOff const last, Visitor &&visitor) -> void {
@@ -480,9 +480,9 @@ class VmPageList final {
                 auto const action = invoke_mut_visitor(visitor, base + i, entry);
                 auto const is_page_now = entry.is_page();
                 if (was_page && !is_page_now) {
-                    m_nr_pages -= 1;
+                    m_num_pages -= 1;
                 } else if (!was_page && is_page_now) {
-                    m_nr_pages += 1;
+                    m_num_pages += 1;
                 }
                 if (action == VisitAction::Stop) {
                     stop = true;
@@ -519,9 +519,9 @@ class VmPageList final {
                 auto const action = invoke_mut_visitor(visitor, base + i, entry);
                 auto const is_page_now = entry.is_page();
                 if (was_page && !is_page_now) {
-                    m_nr_pages -= 1;
+                    m_num_pages -= 1;
                 } else if (!was_page && is_page_now) {
-                    m_nr_pages += 1;
+                    m_num_pages += 1;
                 }
                 if (action == VisitAction::Stop) {
                     stop = true;
@@ -543,10 +543,10 @@ class VmPageList final {
     /// Moves all chunks out of |from| into this empty list in O(1), with no
     /// allocations.
     auto take_all_from(Self &from) noexcept -> void {
-        DEBUG_ASSERT(m_nodes.empty() && m_nr_pages == 0, "destination VmPageList must be empty");
+        DEBUG_ASSERT(m_nodes.empty() && m_num_pages == 0, "destination VmPageList must be empty");
         std::swap(m_node_alloc, from.m_node_alloc);
         m_nodes.swap(from.m_nodes);
-        std::swap(m_nr_pages, from.m_nr_pages);
+        std::swap(m_num_pages, from.m_num_pages);
     }
 
     /// Hands every owned page to |visitor| (`void(VmPage *)`), clears all zero
@@ -565,7 +565,7 @@ class VmPageList final {
             destroy_node(node);
         }
         m_nodes.clear();
-        m_nr_pages = 0;
+        m_num_pages = 0;
     }
 
   private:
@@ -681,7 +681,7 @@ class VmPageList final {
     ustl::collections::BTreeMap<PgOff, Node *, ustl::collections::detail::DefaultCompare<PgOff>,
                                 TreeAllocator>
         m_nodes{};
-    usize m_nr_pages = 0;
+    usize m_num_pages = 0;
 };
 
 } // namespace ours::mm

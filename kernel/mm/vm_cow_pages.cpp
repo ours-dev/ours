@@ -856,7 +856,7 @@ auto VmCowPages::supply_pages_locked(u64 const offset, u64 const len, VmPageSpli
     DEBUG_ASSERT(ustl::is_aligned(offset, PAGE_SIZE) && ustl::is_aligned(len, PAGE_SIZE));
     DEBUG_ASSERT(offset <= m_size && len <= m_size - offset, "the range is past the node's end");
     DEBUG_ASSERT(pages->is_finalized() && pages->position() == 0 &&
-                     pages->nr_pages() == len / PAGE_SIZE,
+                     pages->num_pages() == len / PAGE_SIZE,
                  "the list is not a finalized run of the range's length");
 
     if (!m_page_source) {
@@ -948,7 +948,7 @@ auto VmCowPages::take_pages_locked(usize const offset, usize const len,
     DEBUG_ASSERT(ustl::is_aligned(offset, PAGE_SIZE) && ustl::is_aligned(len, PAGE_SIZE));
     DEBUG_ASSERT(offset <= m_size && len <= m_size - offset, "the range is past the node's end");
     DEBUG_ASSERT(pages->is_initialized() && pages->is_empty() &&
-                     pages->nr_pages() == len / PAGE_SIZE,
+                     pages->num_pages() == len / PAGE_SIZE,
                  "the list is not an empty initialized run of the range's length");
     DEBUG_ASSERT(!is_hidden(), "a hidden node is no object's to take from");
 
