@@ -9,7 +9,6 @@
 #include <ours/status.hpp>
 
 #include <array>
-#include <limits>
 #include <new>
 #include <type_traits>
 #include <utility>
@@ -506,101 +505,6 @@ class VmPageList final {
         DEBUG_ASSERT(m_nodes.empty() && m_nr_pages == 0, "destination VmPageList must be empty");
         m_nodes.swap(from.m_nodes);
         std::swap(m_nr_pages, from.m_nr_pages);
-    }
-
-    /// Transfers every occupied entry in `[first, first + count)` of |source|
-    /// into `[0, count)` of this empty list, with strong OOM safety.
-    ///
-    /// Phase 1 pre-allocates every destination chunk needed for the occupied
-    /// entries in |source|. If any allocation fails, all pre-allocated chunks
-    /// are discarded and |source| is left completely untouched.
-    /// Phase 2 runs infallibly with zero tree lookups in the destination,
-    /// calling `transfer(PgOff src_index, VmPageOrMarker &src) -> VmPageOrMarker`
-    /// for each occupied entry and placing the returned non-empty entry at
-    /// `src_index - first`.
-    template <typename Transfer>
-    [[nodiscard]]
-    auto take_range_from(Self &source, PgOff const first, usize const count, Transfer &&transfer)
-        -> Status {
-        DEBUG_ASSERT(&source != this, "cannot take range from self");
-        DEBUG_ASSERT(m_nodes.empty() && m_nr_pages == 0, "destination VmPageList must be empty");
-        if (count == 0) {
-            return Status::Ok;
-        }
-        DEBUG_ASSERT(first >= 0 &&
-                         count <= static_cast<usize>(std::numeric_limits<PgOff>::max() - first),
-                     "take_range_from range overflows PgOff");
-        auto const last = first + static_cast<PgOff>(count);
-
-        bool have_chunk = false;
-        PgOff last_chunk = 0;
-        auto status = Status::Ok;
-        source.for_each_in_range(
-            first, last, [&](PgOff const index, VmPageOrMarker const &) -> VisitAction {
-                auto const dst_chunk = chunk_base(index - first);
-                if (!have_chunk || dst_chunk != last_chunk) {
-                    auto node = NodeOwner::create();
-                    if (!node) {
-                        status = Status::OutOfMem;
-                        return VisitAction::Stop;
-                    }
-                    auto inserted = m_nodes.try_emplace(dst_chunk, ustl::move(node));
-                    if (inserted.is_err()) {
-                        status = Status::OutOfMem;
-                        return VisitAction::Stop;
-                    }
-                    have_chunk = true;
-                    last_chunk = dst_chunk;
-                }
-                return VisitAction::Continue;
-            });
-        if (Status::Ok != status) {
-            m_nodes.clear();
-            return status;
-        }
-
-        auto dst_it = m_nodes.begin();
-        source.remove_in_range(first, last, [&](PgOff const index, VmPageOrMarker &src_entry) {
-            auto const dst_index = index - first;
-            auto const dst_chunk = chunk_base(dst_index);
-            while (dst_it->first != dst_chunk) {
-                ++dst_it;
-            }
-            VmPageOrMarker moved = transfer(index, src_entry);
-            DEBUG_ASSERT(!moved.is_empty(), "transfer must produce a non-empty entry");
-            if (moved.is_page()) {
-                m_nr_pages += 1;
-            }
-            dst_it->second->at(entry_index(dst_index)) = ustl::move(moved);
-        });
-        return Status::Ok;
-    }
-
-    /// Removes and returns the entry at |index| under the precondition that no
-    /// occupied entry exists at any index below |index| (ascending front pop).
-    /// Runs in O(1) for gaps and within a chunk, erasing the front chunk when
-    /// its last occupied entry is popped.
-    [[nodiscard]]
-    auto pop_front_at(PgOff const index) -> VmPageOrMarker {
-        if (m_nodes.empty()) {
-            return VmPageOrMarker::empty();
-        }
-        auto it = m_nodes.begin();
-        auto const base = it->first;
-        if (index < base) {
-            return VmPageOrMarker::empty();
-        }
-        DEBUG_ASSERT(static_cast<usize>(index - base) < PAGE_FAN_OUT,
-                     "pop_front_at({}) skipped occupied chunk at {}", index, base);
-        auto &node = *it->second;
-        auto taken = ustl::move(node.at(entry_index(index)));
-        if (taken.is_page()) {
-            m_nr_pages -= 1;
-        }
-        if (node.is_empty()) {
-            auto _ = m_nodes.erase(it);
-        }
-        return taken;
     }
 
     /// Hands every owned page to |visitor| (`void(VmPage *)`), clears all zero

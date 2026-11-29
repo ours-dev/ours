@@ -118,3 +118,61 @@ None
 1. Why is `VmPageOrMarker` a better name than `VmPageList::Slot` for the value passed to `insert()` and returned by `pop()`?
 2. Why can tuning `BTree::Order` lower tree height without eliminating the per-page key overhead that 16-entry `VmPageList::Node` chunks amortize?
 3. Why does `VmPageOrMarker` stay 8 bytes instead of 16 bytes like `std::variant<std::monostate, VmPage *, ZeroMarker>`?
+
+## Replace `VmPageSpliceList`'s embedded `VmPageList` with an inline window-chunk FIFO (2026-11-29)
+
+**Files**
+- `kernel/mm/include/ours/mm/vm_page_splice_list.hpp`, `kernel/mm/vm_page_splice_list.cpp` — replace the embedded `VmPageList` B-tree with one uniform 256-byte window `Chunk` (`CHUNK_CAPACITY = 29`, anchored at each chunk's first occupied relative index) stored inline (`m_inline`) with singly-linked overflow chunks, rename `insert()` to `append()` to reflect strictly ascending FIFO writes, pre-allocate overflow chunks in `take_from()` for strong OOM safety, and free consumed heap chunks eagerly during `pop()`
+- `kernel/mm/include/ours/mm/vm_page_list.hpp` — remove `take_range_from()`, `pop_front_at()`, and `<limits>` that only existed to back `VmPageSpliceList`
+- `kernel/mm/tests/vm_page_list_smoke.cpp`, `kernel/tests/pager_test.cpp`, `kernel/tests/page_source_test.cpp`, `kernel/tests/page_queues_test.cpp`, `kernel/tests/page_reclaim_test.cpp`, `kernel/tests/vmo_snapshot_test.cpp` — switch splice builders to `append()`, cover multi-chunk overflow and abandoned-unfinalized cleanup on host, and add an overflow-chunk OOM test in `vmo_snapshot_test.cpp`
+
+**Symptom**
+Embedding a full `VmPageList` B-tree inside `VmPageSpliceList` forced two heap allocations (a 512-byte B-tree node plus a 128-byte chunk = 640 bytes), B-tree insertion, and B-tree erasure even for a 1-page pager supply, despite `VmPageSpliceList` living on the stack for microseconds and only ever performing strictly ascending write-once / read-once FIFO transfers.
+
+**Cause**
+A general-purpose B-tree optimizes for long-lived random lookup and arbitrary mutation. `VmPageSpliceList` never looks up randomly, never mutates out of order, and does not yet need Zircon's sparse `ZeroInterval` machinery that motivated modern Zircon to embed `VmPageList`. Meanwhile classic Zircon's `head_`/`middle_`/`tail_` split still broke every operation into three alignment-coupled branches and wasted prefix space on unaligned offsets.
+
+**Change**
+Replaced `VmPageSpliceList`'s backing store with a single uniform 256-byte window `Chunk` (`next`, `base`, `end`, `std::array<VmPageOrMarker, 29>` — exact 256-byte slab, zero padding):
+- `m_inline` lives inline inside `VmPageSpliceList`, giving zero heap allocations for any run spanning up to 29 pages (including 4 KiB, 16 KiB, and 64 KiB supplies regardless of alignment).
+- Each chunk anchors `base` at its first occupied relative index rather than forcing power-of-two alignment, so unaligned runs and leading gaps waste zero prefix slots and do not spuriously spill to the heap.
+- Wider or sparse runs chain overflow chunks singly at `m_tail`; `take_from()` pre-allocates the exact overflow chunk count in Phase 1 (strong OOM safety) and transfers infallibly in Phase 2; `pop()` skips arbitrary gaps in O(1) and frees each consumed overflow chunk immediately.
+- Removed `VmPageList::take_range_from()` and `pop_front_at()`, leaving `VmPageList` decoupled from `VmPageSpliceList`:
+
+```cpp
+// kernel/mm/include/ours/mm/vm_page_splice_list.hpp
+struct Chunk final {
+    Chunk *next = nullptr;
+    usize base = 0;
+    usize end = 0;
+    std::array<VmPageOrMarker, CHUNK_CAPACITY> entries{};
+};
+static_assert(sizeof(Chunk) == 256,
+              "Chunk must fit exactly in a 256-byte slab with no wasted padding");
+```
+
+**Reference**
+Improved over both classic Zircon `VmPageSpliceList` (`head_`/`middle_`/`tail_` doubly-linked list) and modern Zircon `VmPageSpliceList` (embedded `VmPageList` in `zircon/kernel/vm/include/vm/vm_page_list.h`): avoids both modern Zircon's 640-byte heap/B-tree cost on small supplies and classic Zircon's 3-way alignment split and partial-move-on-OOM behavior.
+
+**Verification**
+- `prebuilt/clang/llvm-23/bin/clang-format --dry-run -Werror` on all 9 touched C++ files and `clang-tidy -p out/mm-oop-review --header-filter='kernel/mm/'` on `vm_cow_pages.cpp`, `vm_page_splice_list.cpp`, and `vm_page_list_smoke.cpp`: 0 diagnostics.
+- `python3 .agents/skills/verify/scripts/boot_check.py --out out/mm-oop-review`:
+  - `build ok (out/mm-oop-review, 6.7s)`
+  - `dbg PASS (6.0s, 46 passed, 5 skipped, 0 failed, 0 error lines)`
+  - `rel PASS (5.0s, 44 passed, 8 skipped, 0 failed, 7/7 required, 0 error lines)`
+  - `host-tests PASS (186 passed, 0 failed, 4.8s)`
+- `python3 scripts/kshell_run.py --out out/mm-oop-review`: 5/5 QEMU suites passed (`VmoSnapshot.*`, `PageSource.*`, `Pager.*`, `PageReclaim.*`, `PageQueues.*`).
+
+**Deliberately not done**
+Did not add random-order `insert()` or `MutatePages()` on `VmPageSpliceList`: every producer fills in strictly ascending order, and naming the verb `append()` makes that FIFO invariant explicit.
+
+**How it was found**
+User questioned whether embedding a full `VmPageList` B-tree inside `VmPageSpliceList` matched its transient FIFO workload and asked for a first-principles improvement over Zircon.
+
+**The user's prediction**
+None
+
+**Three questions you should be able to answer**
+1. Why does anchoring each `Chunk`'s `base` at its first occupied relative index (instead of aligning to `index & ~15`) prevent unaligned 16-page transfers from spilling to the heap and eliminate classic Zircon's `head_`/`middle_`/`tail_` 3-way split?
+2. Why was `CHUNK_CAPACITY` chosen as `29` rather than `16` or `32`?
+3. How does `VmPageSpliceList::take_from()` guarantee zero mutation of `source` on OOM while performing zero heap allocations for transfers up to 29 pages?

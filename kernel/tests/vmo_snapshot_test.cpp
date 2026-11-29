@@ -1500,10 +1500,10 @@ namespace {
         mm::VmPageSpliceList pages(5);
 #if MM_TEST_ALLOC_FAILURE
         using mm::test::AllocationSite;
-        for (auto const site: {AllocationSite::Frame, AllocationSite::Collection}) {
+        {
             bool failed = false;
             {
-                mm::test::AllocationFailure failure(site);
+                mm::test::AllocationFailure failure(AllocationSite::Frame);
                 auto const status = clone->take_pages(0, 5 * P, &pages);
                 failed = status == Status::OutOfMem && failure.triggered();
             }
@@ -1511,6 +1511,27 @@ namespace {
                             peek(clone, 0) == 0x7100'0000 && peek(clone, 1) == 0x7b00'0000 &&
                             peek(origin, 0) == 0x7100'0000,
                         "a failed splice leaves the transfer list empty and preserves both views");
+        }
+        {
+            // A wide splice exceeding inline capacity allocates an overflow chunk;
+            // failing that allocation must leave both source and splice untouched.
+            constexpr usize WIDE = mm::VmPageSpliceList::CHUNK_CAPACITY + 2;
+            ustl::Arc<mm::VmObjectPaged> wide_vmo;
+            auto const made_wide =
+                mm::VmObjectPaged::create(mm::ALLOC_USER, WIDE * P, mm::VmoFlags::Lazy,
+                                          &wide_vmo) == Status::Ok &&
+                poke(wide_vmo, 0, 0xaa00'0001) && poke(wide_vmo, WIDE - 1, 0xaa00'0002);
+            mm::VmPageSpliceList wide_pages(WIDE);
+            bool overflow_failed = false;
+            if (made_wide) {
+                mm::test::AllocationFailure failure(AllocationSite::Collection);
+                auto const status = wide_vmo->take_pages(0, WIDE * P, &wide_pages);
+                overflow_failed = status == Status::OutOfMem && failure.triggered();
+            }
+            EXPECT_TRUE(made_wide && overflow_failed && wide_pages.is_initialized() &&
+                            wide_pages.is_empty() && peek(wide_vmo, 0) == 0xaa00'0001 &&
+                            peek(wide_vmo, WIDE - 1) == 0xaa00'0002,
+                        "overflow chunk OOM leaves wide splice empty and source pages intact");
         }
 #endif
         EXPECT_TRUE(clone->take_pages(0, 5 * P, &pages) == Status::Ok,

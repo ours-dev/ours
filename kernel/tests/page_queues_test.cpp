@@ -191,7 +191,7 @@ namespace {
                 break;
             }
             auto entry = mm::VmPageOrMarker::page(frame);
-            if (pages.insert(i, entry) != Status::Ok) {
+            if (pages.append(i, entry) != Status::Ok) {
                 mm::free_frames(entry.release_page());
                 supplied = false;
             }

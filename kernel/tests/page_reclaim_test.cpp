@@ -140,7 +140,7 @@ namespace {
             *reinterpret_cast<u64 *>(mm::PhysMap::phys_to_virt(mm::frame_to_phys(frame))) =
                 pattern(first + i);
             auto entry = mm::VmPageOrMarker::page(frame);
-            if (pages.insert(i, entry) != Status::Ok) {
+            if (pages.append(i, entry) != Status::Ok) {
                 mm::free_frames(entry.release_page());
                 return false;
             }

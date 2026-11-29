@@ -372,7 +372,7 @@ namespace {
             auto held = false;
             if (frame != nullptr) {
                 auto entry = mm::VmPageOrMarker::page(frame);
-                held = pages.insert(0, entry) == Status::Ok;
+                held = pages.append(0, entry) == Status::Ok;
                 if (!held) {
                     mm::free_frames(entry.release_page());
                 } else {
@@ -422,7 +422,7 @@ namespace {
                 words[n] = pattern(at);
             }
             auto entry = mm::VmPageOrMarker::page(frame);
-            if (auto const status = pages.insert((at - offset) / PAGE_SIZE, entry);
+            if (auto const status = pages.append((at - offset) / PAGE_SIZE, entry);
                 Status::Ok != status) {
                 mm::free_frames(entry.release_page());
                 return status;

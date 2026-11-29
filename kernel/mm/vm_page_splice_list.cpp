@@ -5,7 +5,7 @@
 
 namespace ours::mm {
 VmPageSpliceList::~VmPageSpliceList() {
-    m_pages.drain([](VmPage *const page) { free_frames(page); });
+    drain_remaining([](VmPage *const page) { free_frames(page); });
 }
 
 } // namespace ours::mm

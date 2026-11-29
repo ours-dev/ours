@@ -108,7 +108,7 @@ namespace {
                 words[n] = pattern(at);
             }
             auto entry = mm::VmPageOrMarker::page(frame);
-            if (auto const status = pages.insert((at - offset) / P, entry); Status::Ok != status) {
+            if (auto const status = pages.append((at - offset) / P, entry); Status::Ok != status) {
                 mm::free_frames(entry.release_page());
                 return status;
             }

@@ -38,7 +38,7 @@ auto vpanic(std::string_view message) -> void {
 
 namespace mm {
     VmPageSpliceList::~VmPageSpliceList() {
-        m_pages.drain([](VmPage *const frame) { FREED_FRAMES.push_back(frame); });
+        drain_remaining([](VmPage *const frame) { FREED_FRAMES.push_back(frame); });
     }
 } // namespace mm
 } // namespace ours
@@ -262,24 +262,75 @@ auto test_splice_list_lifecycle_and_unaligned_transfer(SmokeChecks &checks) -> v
     checks.check(gaps_ok && all_gaps.is_processed(),
                  "all-gap splice list pops empty slots cleanly");
 
-    // Destructor frees every unpopped page and never double-frees popped pages.
+    // Destructor frees every unpopped page across inline and overflow chunks,
+    // and never double-frees popped pages.
     FREED_FRAMES.clear();
     {
-        VmPageSpliceList partial(20);
+        VmPageSpliceList partial(100);
         auto s0 = VmPageOrMarker::page(&frames[5]);
         auto s1 = VmPageOrMarker::page(&frames[6]);
         auto s2 = VmPageOrMarker::page(&frames[7]);
-        auto const ins = partial.insert(0, s0) == Status::Ok &&
-                         partial.insert(5, s1) == Status::Ok &&
-                         partial.insert(19, s2) == Status::Ok;
+        auto const ins = partial.append(0, s0) == Status::Ok &&
+                         partial.append(5, s1) == Status::Ok &&
+                         partial.append(80, s2) == Status::Ok;
         partial.finalize();
         auto first = partial.pop();
         checks.check(ins && first.is_page() && first.release_page() == &frames[5],
-                     "manual insert + finalize + pop hands out first page");
+                     "manual append + finalize + pop hands out first page");
     }
     checks.check(FREED_FRAMES.size() == 2 && FREED_FRAMES[0] == &frames[6] &&
                      FREED_FRAMES[1] == &frames[7],
-                 "~VmPageSpliceList frees remaining unpopped pages and skips popped ones");
+                 "~VmPageSpliceList frees remaining unpopped pages across inline and heap chunks");
+
+    // Multi-chunk dense + sparse transfer spanning 3 chunks (> 2 * CHUNK_CAPACITY).
+    {
+        constexpr usize N = 75;
+        auto dense_frames = make_frames(N);
+        VmPageList wide_src;
+        for (usize i = 0; i < N; ++i) {
+            if (i % 3 == 0) {
+                auto _ = wide_src.insert_page(static_cast<PgOff>(i + 7), &dense_frames[i]);
+            } else if (i == 40) {
+                auto _ = wide_src.insert_zero_marker(static_cast<PgOff>(i + 7));
+            }
+        }
+        VmPageSpliceList wide_splice(N);
+        auto const wide_st =
+            wide_splice.take_from(wide_src, 7, [](PgOff, VmPageOrMarker &entry) -> VmPageOrMarker {
+                if (entry.is_zero_marker()) {
+                    entry.clear_zero_marker();
+                    return VmPageOrMarker::zero_marker();
+                }
+                return VmPageOrMarker::page(entry.release_page());
+            });
+        bool wide_ok = wide_st == Status::Ok && wide_splice.is_finalized() && wide_src.is_empty();
+        for (usize i = 0; i < N; ++i) {
+            auto got = wide_splice.pop();
+            if (i % 3 == 0) {
+                wide_ok = wide_ok && got.is_page() && got.release_page() == &dense_frames[i];
+            } else if (i == 40) {
+                wide_ok = wide_ok && got.is_zero_marker();
+                got.clear_zero_marker();
+            } else {
+                wide_ok = wide_ok && got.is_empty();
+            }
+        }
+        checks.check(wide_ok && wide_splice.is_processed() && wide_splice.is_empty(),
+                     "multi-chunk overflow take_from + pop preserves every page, marker, and gap");
+    }
+
+    // Unfinalized splice list abandoned before finalize() still frees all appended pages.
+    FREED_FRAMES.clear();
+    {
+        VmPageSpliceList abandoned(100);
+        auto a0 = VmPageOrMarker::page(&frames[5]);
+        auto a1 = VmPageOrMarker::page(&frames[6]);
+        auto _ = abandoned.append(2, a0);
+        _ = abandoned.append(70, a1);
+    }
+    checks.check(FREED_FRAMES.size() == 2 && FREED_FRAMES[0] == &frames[5] &&
+                     FREED_FRAMES[1] == &frames[6],
+                 "~VmPageSpliceList frees unfinalized inline and overflow pages on early exit");
 
     src.drain([](PmFrame *) {});
 }
