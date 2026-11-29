@@ -46,6 +46,8 @@ namespace mm {
 namespace {
 using ours::PgOff;
 using ours::Status;
+using ours::mm::BasicVmPageList;
+using ours::mm::BasicVmPageSpliceList;
 using ours::mm::PageFrame;
 using ours::mm::PmFrame;
 using ours::mm::VmPageList;
@@ -53,6 +55,40 @@ using ours::mm::VmPageOrMarker;
 using ours::mm::VmPageSpliceList;
 using ours::mm::ZoneType;
 using ours::mm::test::SmokeChecks;
+
+/// Deterministic failing MemoryResource for host OOM and zero-alloc tests.
+class CountingResource final: public ustl::collections::MemoryResource {
+  public:
+    usize total_allocs = 0;
+    usize live_allocs = 0;
+    usize fail_on_alloc = ~usize{0};
+
+    auto reset(usize const fail_at = ~usize{0}) -> void {
+        total_allocs = 0;
+        fail_on_alloc = fail_at;
+    }
+
+  protected:
+    auto do_try_allocate(std::size_t const bytes, std::size_t const alignment) noexcept
+        -> ustl::Result<void *, ustl::collections::Error> override {
+        auto const n = total_allocs;
+        total_allocs += 1;
+        if (n >= fail_on_alloc) {
+            return ustl::err(ustl::collections::Error::OutOfMemory);
+        }
+        auto res = ustl::collections::new_delete_resource()->try_allocate(bytes, alignment);
+        if (res.is_ok()) {
+            live_allocs += 1;
+        }
+        return res;
+    }
+
+    auto do_deallocate(void *const pointer, std::size_t const bytes,
+                       std::size_t const alignment) noexcept -> void override {
+        live_allocs -= 1;
+        ustl::collections::new_delete_resource()->deallocate(pointer, bytes, alignment);
+    }
+};
 
 auto make_frames(usize const n) -> std::unique_ptr<PmFrame[]> {
     auto frames = std::make_unique<PmFrame[]>(n);
@@ -335,6 +371,136 @@ auto test_splice_list_lifecycle_and_unaligned_transfer(SmokeChecks &checks) -> v
     src.drain([](PmFrame *) {});
 }
 
+auto test_extensibility_oom_and_consume(SmokeChecks &checks) -> void {
+    // Custom FanOut & ChunkBytes compile-time derivation (no hardcoded constants).
+    static_assert(BasicVmPageList<8>::FAN_OUT_SHIFT == 3);
+    static_assert(BasicVmPageList<32>::FAN_OUT_SHIFT == 5);
+    static_assert(BasicVmPageSpliceList<128>::CHUNK_CAPACITY <
+                  BasicVmPageSpliceList<256>::CHUNK_CAPACITY);
+    static_assert(BasicVmPageSpliceList<256>::CHUNK_CAPACITY <
+                  BasicVmPageSpliceList<512>::CHUNK_CAPACITY);
+
+    auto frames = make_frames(40);
+    CountingResource res;
+
+    // BasicVmPageList<8> deterministic OOM on chunk alloc (#0) and B-tree alloc (#1).
+    {
+        BasicVmPageList<8> list(res);
+        res.reset(0);
+        auto const st0 = list.insert_page(0, &frames[0]);
+        checks.check(st0 == Status::OutOfMem && list.is_empty() && res.live_allocs == 0,
+                     "BasicVmPageList<8> handles chunk-allocation OOM with zero leaks");
+
+        res.reset(1);
+        auto const st1 = list.insert_page(0, &frames[0]);
+        checks.check(st1 == Status::OutOfMem && list.is_empty() && res.live_allocs == 0,
+                     "BasicVmPageList<8> rolls back Node on B-tree OOM with zero leaks");
+
+        res.reset();
+        auto const st2 = list.insert_page(0, &frames[0]) == Status::Ok &&
+                         list.insert_page(9, &frames[1]) == Status::Ok;
+        checks.check(st2 && list.nr_pages() == 2 && list.lookup(9)->page() == &frames[1],
+                     "BasicVmPageList<8> inserts and looks up across 8-entry chunks");
+        list.drain([](PmFrame *) {});
+    }
+    checks.check(res.live_allocs == 0, "BasicVmPageList<8> frees all allocations on drain");
+
+    // Inline transfer (<= CHUNK_CAPACITY) performs ZERO heap allocations even unaligned.
+    {
+        VmPageList src;
+        for (usize i = 0; i < VmPageSpliceList::CHUNK_CAPACITY; ++i) {
+            auto _ = src.insert_page(static_cast<PgOff>(i + 13), &frames[i]);
+        }
+        res.reset(0);
+        VmPageSpliceList splice(VmPageSpliceList::CHUNK_CAPACITY, res);
+        auto const st = splice.take_from(src, 13, [](PgOff, VmPageOrMarker &e) {
+            return VmPageOrMarker::page(e.release_page());
+        });
+        checks.check(st == Status::Ok && res.total_allocs == 0 && src.is_empty(),
+                     "unaligned full-inline take_from performs zero heap allocations");
+        for (usize i = 0; i < VmPageSpliceList::CHUNK_CAPACITY; ++i) {
+            auto _ = splice.pop().release_page();
+        }
+    }
+
+    // Overflow OOM on BasicVmPageSpliceList<128> preserves source & leaks zero chunks.
+    {
+        constexpr usize CAP = BasicVmPageSpliceList<128>::CHUNK_CAPACITY;
+        VmPageList src;
+        auto _ = src.insert_page(0, &frames[0]);
+        _ = src.insert_page(static_cast<PgOff>(CAP), &frames[1]);
+        _ = src.insert_page(static_cast<PgOff>(2 * CAP), &frames[2]);
+
+        res.reset(1); // Allow 1st overflow chunk, fail 2nd overflow chunk.
+        BasicVmPageSpliceList<128> splice(2 * CAP + 1, res);
+        auto const st = splice.take_from(src, 0, [](PgOff, VmPageOrMarker &e) {
+            return VmPageOrMarker::page(e.release_page());
+        });
+        checks.check(st == Status::OutOfMem && splice.is_initialized() && splice.is_empty() &&
+                         src.nr_pages() == 3 && res.live_allocs == 0,
+                     "overflow OOM frees pre-allocated pool and preserves source untouched");
+        src.drain([](PmFrame *) {});
+    }
+
+    // mutate_entries() + consume(on_entry, on_gap) with maximal coalesced gaps and early stop.
+    {
+        VmPageSpliceList splice(100);
+        auto e0 = VmPageOrMarker::page(&frames[0]);
+        auto e1 = VmPageOrMarker::zero_marker();
+        auto e2 = VmPageOrMarker::page(&frames[1]);
+        auto const ok = splice.append(3, e0) == Status::Ok && splice.append(7, e1) == Status::Ok &&
+                        splice.append(80, e2) == Status::Ok;
+        splice.finalize();
+
+        // Mutate entry 7 from ZeroMarker to Page(&frames[2]) in place.
+        auto const mut_st = splice.mutate_entries([&](usize const idx, VmPageOrMarker &entry) {
+            if (idx == 7) {
+                entry.clear_zero_marker();
+                entry = VmPageOrMarker::page(&frames[2]);
+            }
+            return Status::Ok;
+        });
+
+        std::vector<std::pair<usize, usize>> gaps;
+        std::vector<std::pair<usize, PmFrame *>> entries;
+        // Stop on the gap [8, 80), then resume consume() to finish.
+        auto const first_pass = splice.consume(
+            [&](usize const idx, VmPageOrMarker &&entry) {
+                entries.push_back({idx, entry.release_page()});
+                return Status::Ok;
+            },
+            [&](usize const start, usize const end) {
+                if (start == 8) {
+                    return Status::ShouldWait;
+                }
+                gaps.push_back({start, end});
+                return Status::Ok;
+            });
+        auto const paused_at = splice.position();
+        auto const second_pass = splice.consume(
+            [&](usize const idx, VmPageOrMarker &&entry) {
+                entries.push_back({idx, entry.release_page()});
+                return Status::Ok;
+            },
+            [&](usize const start, usize const end) {
+                gaps.push_back({start, end});
+                return Status::Ok;
+            });
+
+        checks.check(ok && mut_st == Status::Ok && first_pass == Status::ShouldWait &&
+                         paused_at == 8 && second_pass == Status::Ok && splice.is_processed() &&
+                         entries.size() == 3 && entries[0].first == 3 &&
+                         entries[0].second == &frames[0] && entries[1].first == 7 &&
+                         entries[1].second == &frames[2] && entries[2].first == 80 &&
+                         entries[2].second == &frames[1] && gaps.size() == 4 &&
+                         gaps[0] == std::pair<usize, usize>{0, 3} &&
+                         gaps[1] == std::pair<usize, usize>{4, 7} &&
+                         gaps[2] == std::pair<usize, usize>{8, 80} &&
+                         gaps[3] == std::pair<usize, usize>{81, 100},
+                     "mutate_entries and resumable consume report exact entries and maximal gaps");
+    }
+}
+
 } // namespace
 
 auto main() -> int {
@@ -343,5 +509,6 @@ auto main() -> int {
     test_insert_lookup_replace_remove(checks);
     test_range_walks_and_pruning(checks);
     test_splice_list_lifecycle_and_unaligned_transfer(checks);
+    test_extensibility_oom_and_consume(checks);
     return checks.verdict();
 }

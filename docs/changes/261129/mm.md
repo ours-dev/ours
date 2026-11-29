@@ -176,3 +176,53 @@ None
 1. Why does anchoring each `Chunk`'s `base` at its first occupied relative index (instead of aligning to `index & ~15`) prevent unaligned 16-page transfers from spilling to the heap and eliminate classic Zircon's `head_`/`middle_`/`tail_` 3-way split?
 2. Why was `CHUNK_CAPACITY` chosen as `29` rather than `16` or `32`?
 3. How does `VmPageSpliceList::take_from()` guarantee zero mutation of `source` on OOM while performing zero heap allocations for transfers up to 29 pages?
+
+## Make `VmPageOrMarker`, `VmPageList`, and `VmPageSpliceList` extensible across kind, geometry, allocator, and gap-streaming axes (2026-11-29)
+
+**Files**
+- `kernel/mm/include/ours/mm/vm_page_list.hpp` — replace ad-hoc `ZERO_MARKER` bit checks in `VmPageOrMarker` with a unified 3-bit `enum class Kind : usize` (`Page = 0`, `ZeroMarker = 1`, leaving 6 spare kinds inside `PageFrame::ALIGNMENT == 64`); generalize `VmPageList` into `BasicVmPageList<FanOut = 16, Allocator = ustl::collections::Allocator>` with `FAN_OUT_SHIFT` derived via `std::countr_zero(FanOut)`, `std::has_single_bit` enforcement, and `MemoryResource &` constructor injection (`NodeGuard` RAII rollback, no per-node allocator pointer bloat)
+- `kernel/mm/include/ours/mm/vm_page_splice_list.hpp` — generalize `VmPageSpliceList` into `BasicVmPageSpliceList<ChunkBytes = 256, Allocator = ustl::collections::Allocator>` deriving `CHUNK_CAPACITY` from `(ChunkBytes - sizeof(ChunkHeader)) / sizeof(VmPageOrMarker)` with zero hardcoded `29`, adding `MemoryResource &` injection, `mutate_entries()`, and resumable `consume(on_entry, on_gap)` streaming maximal coalesced gaps in O(entries + chunks); keep `class VmPageSpliceList final: public BasicVmPageSpliceList<>` forward-declarable
+- `kernel/mm/tests/vm_page_list_smoke.cpp` — add host tests for custom `FanOut` (`8`/`32`), custom `ChunkBytes` (`128`/`256`/`512`), deterministic OOM rollback via `CountingResource` (chunk OOM, B-tree OOM, zero-alloc full-inline splice, overflow-chunk OOM), `mutate_entries()`, and resumable `consume()`
+
+**Symptom**
+Hardcoded constants (`CHUNK_CAPACITY = 29`, `PAGE_FAN_OUT = 16` + hand-written `FAN_OUT_SHIFT = 4`, ad-hoc `ZERO_MARKER = 1_bit`, and fixed `ustl::collections::Allocator` calls) froze geometry, allocator policy, and entry encoding, and `VmPageSpliceList` only exposed single-page `pop()` with no in-place mutation or coalesced-gap streaming hook.
+
+**Cause**
+Solving sizing and tagging with fixed magic numbers couples the implementation to one slab size, one architecture word width, one allocator, and two entry kinds, forcing future features (compressed references, sparse zero intervals, custom pools/NUMA allocators, host OOM testing) to rewrite the core containers.
+
+**Change**
+- Unified `VmPageOrMarker` tag encoding around `enum class Kind : usize` over `KIND_BITS = 3` (`encode()` / `payload()` / `kind()`).
+- Parameterized `BasicVmPageList<FanOut, Allocator>` and `BasicVmPageSpliceList<ChunkBytes, Allocator>` with compile-time derived shifts/capacities and runtime `MemoryResource &` injection:
+
+```cpp
+// kernel/mm/include/ours/mm/vm_page_splice_list.hpp
+static constexpr usize CHUNK_CAPACITY =
+    (ChunkBytes - sizeof(ChunkHeader)) / sizeof(VmPageOrMarker);
+```
+
+- Added `mutate_entries()` and `consume(on_entry, on_gap)` on `BasicVmPageSpliceList`: because window-base chunks guarantee `entries[0]` and `entries[end - base - 1]` are always occupied, every gap reported to `on_gap(gap_start, gap_end)` is maximal without cross-chunk merging.
+
+**Reference**
+Zircon `VmPageOrMarker::kTypeBits`, `VmPageSpliceList::MutatePages()`, and `VmPageSpliceList::RemovePagesAndIterateGaps()` (`zircon/kernel/vm/include/vm/vm_page_list.h`), combined with C++23 compile-time geometry derivation and `MemoryResource` injection.
+
+**Verification**
+- `prebuilt/clang/llvm-23/bin/clang-format --dry-run -Werror` on all 3 touched C++ files and `clang-tidy -p out/mm-oop-review --header-filter='kernel/mm/'` on `vm_cow_pages.cpp`, `vm_page_splice_list.cpp`, and `vm_page_list_smoke.cpp`: 0 diagnostics.
+- `python3 .agents/skills/verify/scripts/boot_check.py --out out/mm-oop-review`:
+  - `build ok (out/mm-oop-review, 6.1s)`
+  - `dbg PASS (5.9s, 46 passed, 5 skipped, 0 failed, 0 error lines)`
+  - `rel PASS (5.8s, 44 passed, 8 skipped, 0 failed, 7/7 required, 0 error lines)`
+  - `host-tests PASS (186 passed, 0 failed, 4.7s)`
+
+**Deliberately not done**
+Did not yet switch `VmCowPages::supply_pages_locked()` from `pop()` to `consume()` because `VmPageList` does not yet store sparse zero intervals; `consume()` is ready when zero intervals arrive.
+
+**How it was found**
+User feedback noting that hardcoded constants (`29`, `16`/`4`, fixed allocator, ad-hoc marker bit) hurt extensibility and requesting full support across all four extension axes.
+
+**The user's prediction**
+None
+
+**Three questions you should be able to answer**
+1. Why does storing `NodeAllocator` once on `BasicVmPageList` (with `NodeGuard` RAII rollback during `insert()`) keep `BTree::Node` smaller than storing an allocator inside every `NodeOwner`?
+2. Why does the window-base chunk invariant (`entries[0]` and `entries[end - base - 1]` always occupied) guarantee that every gap yielded by `consume(on_entry, on_gap)` is maximal without cross-chunk merging?
+3. Why does keeping `class VmPageSpliceList final: public BasicVmPageSpliceList<>` preserve forward-declarability in `types.hpp` while still allowing callers to instantiate `BasicVmPageSpliceList<ChunkBytes, Allocator>`?
