@@ -371,10 +371,10 @@ namespace {
                 mm::alloc_frames(mm::ALLOC_KERNEL | mm::Gaf::Zero).value_or(nullptr);
             auto held = false;
             if (frame != nullptr) {
-                auto slot = mm::VmPageList::Slot::page(frame);
-                held = pages.insert(0, slot) == Status::Ok;
+                auto entry = mm::VmPageOrMarker::page(frame);
+                held = pages.insert(0, entry) == Status::Ok;
                 if (!held) {
-                    mm::free_frames(slot.release_page());
+                    mm::free_frames(entry.release_page());
                 } else {
                     pages.finalize();
                 }
@@ -421,10 +421,10 @@ namespace {
             for (usize n = 0; n < PAGE_SIZE / sizeof(u64); ++n) {
                 words[n] = pattern(at);
             }
-            auto slot = mm::VmPageList::Slot::page(frame);
-            if (auto const status = pages.insert((at - offset) / PAGE_SIZE, slot);
+            auto entry = mm::VmPageOrMarker::page(frame);
+            if (auto const status = pages.insert((at - offset) / PAGE_SIZE, entry);
                 Status::Ok != status) {
-                mm::free_frames(slot.release_page());
+                mm::free_frames(entry.release_page());
                 return status;
             }
         }

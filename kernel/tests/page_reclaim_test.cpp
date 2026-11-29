@@ -139,9 +139,9 @@ namespace {
             }
             *reinterpret_cast<u64 *>(mm::PhysMap::phys_to_virt(mm::frame_to_phys(frame))) =
                 pattern(first + i);
-            auto slot = mm::VmPageList::Slot::page(frame);
-            if (pages.insert(i, slot) != Status::Ok) {
-                mm::free_frames(slot.release_page());
+            auto entry = mm::VmPageOrMarker::page(frame);
+            if (pages.insert(i, entry) != Status::Ok) {
+                mm::free_frames(entry.release_page());
                 return false;
             }
         }

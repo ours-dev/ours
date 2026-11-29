@@ -150,7 +150,7 @@ auto VmCowPages::dedup_zero_page(PgOff const index, VmPage *const page) -> Recla
 }
 
 auto VmCowPages::own_all_pages_locked() -> void {
-    m_pages.for_each([this](PgOff const index, VmPageList::Slot const &slot) {
+    m_pages.for_each([this](PgOff const index, VmPageOrMarker const &slot) {
         if (auto *const page = slot.page()) {
             set_page_owner(page, this, index);
         }
@@ -346,7 +346,7 @@ auto VmCowPages::merge_into_only_child_locked() -> void {
     u64 const survivor_limit = survivor.m_parent_limit;
 
     bool aborted = false;
-    m_pages.remove_all([&](PgOff const index, VmPageList::Slot &slot) -> VmPageList::VisitAction {
+    m_pages.remove_all([&](PgOff const index, VmPageOrMarker &slot) -> VmPageList::VisitAction {
         u64 const here = static_cast<u64>(index) << PAGE_SHIFT;
 
         // Not in the survivor's window, or in it but under a page or a zero
@@ -790,7 +790,7 @@ auto VmCowPages::fill_block_locked(u64 const offset) -> VmPage * {
     // in and every frame of the block, each alone, as they now are.
     for (usize i = 0; i < NR_PAGES; ++i) {
         if (Status::Ok != m_pages.insert_page(first + i, &block[i])) {
-            m_pages.remove_in_range(first, first + i, [](PgOff, VmPageList::Slot &slot) {
+            m_pages.remove_in_range(first, first + i, [](PgOff, VmPageOrMarker &slot) {
                 auto _ = slot.release_page();
             });
             for (usize j = 0; j < NR_PAGES; ++j) {
@@ -926,7 +926,7 @@ auto VmCowPages::detach_source_locked() -> void {
     // A detached source can never supply a page again, so move every page on
     // the reclaimable ring to anonymous before releasing the lock: evicting
     // one afterwards would leave a hole that every later read fails on.
-    m_pages.for_each([this](PgOff const index, VmPageList::Slot const &slot) {
+    m_pages.for_each([this](PgOff const index, VmPageOrMarker const &slot) {
         if (auto *const page = slot.page()) {
             auto &queues = queues_of(page);
             if (PageQueues::PageKind::Reclaimable == queues.kind_of(*page)) {
@@ -966,7 +966,7 @@ auto VmCowPages::take_pages_locked(usize const offset, usize const len,
     // only when there is one, so a node with no pin pays nothing.
     if (m_nr_pinned_pages != 0) {
         bool has_pinned = false;
-        m_pages.for_each_in_range(first, last, [&](PgOff, VmPageList::Slot const &slot) {
+        m_pages.for_each_in_range(first, last, [&](PgOff, VmPageOrMarker const &slot) {
             if (slot.is_page() && slot.page()->pin_count() != 0) {
                 has_pinned = true;
                 return VmPageList::VisitAction::Stop;
@@ -1000,7 +1000,7 @@ auto VmCowPages::take_pages_locked(usize const offset, usize const len,
         }
     }
 
-    return pages->take_from(m_pages, first, [&](PgOff const index, VmPageList::Slot &src) {
+    return pages->take_from(m_pages, first, [&](PgOff const index, VmPageOrMarker &src) {
         m_lock.assert_held();
         // Whether the slot, once empty, would show a page further up: then
         // it keeps a zero marker to go on hiding it.
@@ -1009,14 +1009,14 @@ auto VmCowPages::take_pages_locked(usize const offset, usize const len,
             if (!hides) {
                 src.clear_zero_marker();
             }
-            return VmPageList::Slot::zero_marker();
+            return VmPageOrMarker::zero_marker();
         }
         auto *const page = src.release_page();
         if (hides) {
-            src = VmPageList::Slot::zero_marker();
+            src = VmPageOrMarker::zero_marker();
         }
         unfile_page(page);
-        return VmPageList::Slot::page(page);
+        return VmPageOrMarker::page(page);
     });
 }
 

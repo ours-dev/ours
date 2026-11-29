@@ -1,10 +1,11 @@
 /// SPDX-License-Identifier: MIT
 /// Copyright (c) 2026 ours Developers
 ///
-/// Host unit test for VmPageList and VmPageSpliceList: verifies move-only Slot
-/// semantics, 16-slot chunking across aligned and unaligned boundaries, range
-/// walks and pruning, atomic take_range_from(), and the VmPageSpliceList state
-/// machine including automatic cleanup of unpopped pages on destruction.
+/// Host unit test for VmPageOrMarker, VmPageList, and VmPageSpliceList: verifies
+/// move-only VmPageOrMarker semantics, 16-entry chunking across aligned and
+/// unaligned boundaries, range walks and pruning, atomic take_range_from(), and
+/// the VmPageSpliceList state machine including automatic cleanup of unpopped
+/// pages on destruction.
 #include <ours/mm/vm_page_list.hpp>
 #include <ours/mm/vm_page_splice_list.hpp>
 
@@ -48,6 +49,7 @@ using ours::Status;
 using ours::mm::PageFrame;
 using ours::mm::PmFrame;
 using ours::mm::VmPageList;
+using ours::mm::VmPageOrMarker;
 using ours::mm::VmPageSpliceList;
 using ours::mm::ZoneType;
 using ours::mm::test::SmokeChecks;
@@ -63,7 +65,7 @@ auto make_frames(usize const n) -> std::unique_ptr<PmFrame[]> {
 auto test_slot_move_semantics(SmokeChecks &checks) -> void {
     auto frames = make_frames(2);
 
-    auto s0 = VmPageList::Slot::page(&frames[0]);
+    auto s0 = VmPageOrMarker::page(&frames[0]);
     checks.check(s0.is_page() && s0.page() == &frames[0] && !s0.is_empty() && !s0.is_zero_marker(),
                  "Slot::page holds the frame pointer");
 
@@ -72,7 +74,7 @@ auto test_slot_move_semantics(SmokeChecks &checks) -> void {
     checks.check(s0.is_empty() && s1.is_page() && s1.page() == &frames[0],
                  "move transfers ownership and empties source Slot");
 
-    auto prev = s1.swap(VmPageList::Slot::zero_marker());
+    auto prev = s1.swap(VmPageOrMarker::zero_marker());
     checks.check(s1.is_zero_marker() && prev.is_page() && prev.release_page() == &frames[0] &&
                      prev.is_empty(),
                  "swap exchanges content atomically and release_page empties Slot");
@@ -97,7 +99,7 @@ auto test_insert_lookup_replace_remove(SmokeChecks &checks) -> void {
                  "insertions across chunk boundaries update nr_pages accurately");
 
     // Refuses overwrite without consuming the caller's Slot.
-    auto dup = VmPageList::Slot::page(&frames[3]);
+    auto dup = VmPageOrMarker::page(&frames[3]);
     auto const dup_status = list.insert(0, dup);
     checks.check(dup_status == Status::AlreadyExists && dup.is_page() &&
                      dup.release_page() == &frames[3],
@@ -149,7 +151,7 @@ auto test_range_walks_and_pruning(SmokeChecks &checks) -> void {
 
     // Early stop in for_each_in_range.
     std::vector<PgOff> visited;
-    list.for_each_in_range(10, 81, [&](PgOff const idx, VmPageList::Slot const &) {
+    list.for_each_in_range(10, 81, [&](PgOff const idx, VmPageOrMarker const &) {
         visited.push_back(idx);
         if (idx == 17) {
             return VmPageList::VisitAction::Stop;
@@ -162,7 +164,7 @@ auto test_range_walks_and_pruning(SmokeChecks &checks) -> void {
 
     // Mutating remove_in_range over [15, 34) with early stop preserves invariants.
     usize removed_pages = 0;
-    list.remove_in_range(15, 34, [&](PgOff const idx, VmPageList::Slot &slot) {
+    list.remove_in_range(15, 34, [&](PgOff const idx, VmPageOrMarker &slot) {
         if (idx == 32) {
             return VmPageList::VisitAction::Stop;
         }
@@ -207,18 +209,18 @@ auto test_splice_list_lifecycle_and_unaligned_transfer(SmokeChecks &checks) -> v
                  "fresh VmPageSpliceList starts Initialized and empty");
 
     auto const status =
-        splice.take_from(src, 13, [](PgOff const idx, VmPageList::Slot &slot) -> VmPageList::Slot {
+        splice.take_from(src, 13, [](PgOff const idx, VmPageOrMarker &slot) -> VmPageOrMarker {
             if (slot.is_zero_marker()) {
                 if (idx == 36) {
                     slot.clear_zero_marker();
                 }
-                return VmPageList::Slot::zero_marker();
+                return VmPageOrMarker::zero_marker();
             }
             auto *const page = slot.release_page();
             if (idx == 16) {
-                slot = VmPageList::Slot::zero_marker();
+                slot = VmPageOrMarker::zero_marker();
             }
-            return VmPageList::Slot::page(page);
+            return VmPageOrMarker::page(page);
         });
     checks.check(
         status == Status::Ok && splice.is_finalized() && !splice.is_empty() &&
@@ -250,7 +252,7 @@ auto test_splice_list_lifecycle_and_unaligned_transfer(SmokeChecks &checks) -> v
     // All-gap splice list transitions Initialized -> Finalized -> Processed cleanly.
     VmPageSpliceList all_gaps(40);
     auto const gap_status = all_gaps.take_from(
-        src, 100, [](PgOff, VmPageList::Slot &) { return VmPageList::Slot::empty(); });
+        src, 100, [](PgOff, VmPageOrMarker &) { return VmPageOrMarker::empty(); });
     checks.check(gap_status == Status::Ok && all_gaps.is_finalized() && all_gaps.is_empty(),
                  "all-gap take_from still finalizes the splice list");
     bool gaps_ok = true;
@@ -264,9 +266,9 @@ auto test_splice_list_lifecycle_and_unaligned_transfer(SmokeChecks &checks) -> v
     FREED_FRAMES.clear();
     {
         VmPageSpliceList partial(20);
-        auto s0 = VmPageList::Slot::page(&frames[5]);
-        auto s1 = VmPageList::Slot::page(&frames[6]);
-        auto s2 = VmPageList::Slot::page(&frames[7]);
+        auto s0 = VmPageOrMarker::page(&frames[5]);
+        auto s1 = VmPageOrMarker::page(&frames[6]);
+        auto s2 = VmPageOrMarker::page(&frames[7]);
         auto const ins = partial.insert(0, s0) == Status::Ok &&
                          partial.insert(5, s1) == Status::Ok &&
                          partial.insert(19, s2) == Status::Ok;

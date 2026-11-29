@@ -190,9 +190,9 @@ namespace {
                 supplied = false;
                 break;
             }
-            auto slot = mm::VmPageList::Slot::page(frame);
-            if (pages.insert(i, slot) != Status::Ok) {
-                mm::free_frames(slot.release_page());
+            auto entry = mm::VmPageOrMarker::page(frame);
+            if (pages.insert(i, entry) != Status::Ok) {
+                mm::free_frames(entry.release_page());
                 supplied = false;
             }
         }

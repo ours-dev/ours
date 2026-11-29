@@ -67,3 +67,54 @@ None
 1. Why did storing `Node` inline inside `ustl::collections::BTreeMap<PgOff, Node>` blow up B-tree node slab sizes, and why does `NodeOwner` keep `Node` at exactly 128 bytes and `BTree::Node` at 512 bytes?
 2. How does `VmPageList::take_range_from()` preserve strong exception safety on OOM while performing zero B-tree lookups in the destination during Phase 2?
 3. Why did `insert(PgOff, Slot &&)` trigger `bugprone-use-after-move` on error paths, and why is `insert(PgOff, Slot &)` the right signature for conditional ownership transfer?
+
+## Promote `VmPageList::Slot` to standalone `VmPageOrMarker` (2026-11-29)
+
+**Files**
+- `kernel/mm/include/ours/mm/vm_page_list.hpp` — extract `VmPageList::Slot` to top-level `class VmPageOrMarker final` and rename internal chunk storage (`m_entries`, `entry_index`) from `slot` terminology
+- `kernel/mm/include/ours/mm/types.hpp` — add forward declaration `class VmPageOrMarker;`
+- `kernel/mm/include/ours/mm/vm_page_splice_list.hpp` — remove `using Slot = VmPageList::Slot;` and use `VmPageOrMarker` directly
+- `kernel/mm/include/ours/mm/vm_cow_pages.hpp`, `kernel/mm/vm_cow_pages.cpp` — switch all `VmPageList::Slot` references to `VmPageOrMarker`
+- `kernel/mm/tests/vm_page_list_smoke.cpp`, `kernel/tests/pager_test.cpp`, `kernel/tests/page_source_test.cpp`, `kernel/tests/page_queues_test.cpp`, `kernel/tests/page_reclaim_test.cpp` — update tests to `VmPageOrMarker`
+
+**Symptom**
+Callers and `VmPageSpliceList` passed and returned a value named `VmPageList::Slot`, which describes a container position rather than the owned page-or-marker value being transferred.
+
+**Cause**
+The nested name `Slot` carried over from the pre-refactor flat map where it stood for a table slot, obscuring that it is an independent move-only tagged union shared by both `VmPageList` and `VmPageSpliceList`.
+
+**Change**
+Promoted `VmPageList::Slot` to a standalone `ours::mm::VmPageOrMarker` class in `vm_page_list.hpp`, dropped the `VmPageSpliceList::Slot` alias, and updated all kernel and test call sites:
+
+```cpp
+// kernel/mm/include/ours/mm/vm_page_list.hpp
+class VmPageOrMarker final {
+    using Self = VmPageOrMarker;
+    ...
+};
+```
+
+**Reference**
+Zircon `VmPageOrMarker` (`zircon/kernel/vm/include/vm/vm_page_list.h`).
+
+**Verification**
+- `prebuilt/clang/llvm-23/bin/clang-format --dry-run -Werror` on all 10 touched C++ files and `clang-tidy -p out/mm-oop-review --header-filter='kernel/mm/'` on `vm_cow_pages.cpp`, `vm_page_splice_list.cpp`, and `vm_page_list_smoke.cpp`: 0 diagnostics.
+- `python3 .agents/skills/verify/scripts/boot_check.py --out out/mm-oop-review`:
+  - `build ok (out/mm-oop-review, 30.3s)`
+  - `dbg PASS (6.0s, 46 passed, 5 skipped, 0 failed, 0 error lines)`
+  - `rel PASS (6.1s, 44 passed, 8 skipped, 0 failed, 7/7 required, 0 error lines)`
+  - `host-tests PASS (186 passed, 0 failed, 5.1s)`
+
+**Deliberately not done**
+Kept the 16-entry `VmPageList::Node` chunk layout inside `BTreeMap` after confirming with the user that tuning B-tree `Order` alone cannot amortize per-page keys or eliminate intra-node binary searches.
+
+**How it was found**
+User feedback reviewing the `VmPageList` / `VmPageSpliceList` refactoring.
+
+**The user's prediction**
+None
+
+**Three questions you should be able to answer**
+1. Why is `VmPageOrMarker` a better name than `VmPageList::Slot` for the value passed to `insert()` and returned by `pop()`?
+2. Why can tuning `BTree::Order` lower tree height without eliminating the per-page key overhead that 16-entry `VmPageList::Node` chunks amortize?
+3. Why does `VmPageOrMarker` stay 8 bytes instead of 16 bytes like `std::variant<std::monostate, VmPage *, ZeroMarker>`?

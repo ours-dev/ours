@@ -107,9 +107,9 @@ namespace {
             for (usize n = 0; n < P / sizeof(u64); ++n) {
                 words[n] = pattern(at);
             }
-            auto slot = mm::VmPageList::Slot::page(frame);
-            if (auto const status = pages.insert((at - offset) / P, slot); Status::Ok != status) {
-                mm::free_frames(slot.release_page());
+            auto entry = mm::VmPageOrMarker::page(frame);
+            if (auto const status = pages.insert((at - offset) / P, entry); Status::Ok != status) {
+                mm::free_frames(entry.release_page());
                 return status;
             }
         }

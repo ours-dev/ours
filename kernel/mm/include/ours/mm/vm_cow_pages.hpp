@@ -311,7 +311,7 @@ class VmCowPages: public ustl::RefCounted<VmCowPages, ustl::sync::ThreadSafePoli
     auto add_new_page_locked(usize index, VmPage *page) -> Status;
 
     /// Records that this node's page |index| is zero, with no page behind it:
-    /// a zero marker (VmPageList::Slot). A read of it is the shared zero page,
+    /// a zero marker (VmPageOrMarker). A read of it is the shared zero page,
     /// a write gets a zeroed page in its place, it hides whatever the node's
     /// ancestors hold there, and a node with a page source does not ask the
     /// source for it. OutOfMem when the page list cannot grow, AlreadyExists

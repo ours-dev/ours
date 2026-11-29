@@ -127,6 +127,7 @@ class VmObject;
 class VmObjectPaged;
 class VmObjectPhysical;
 class VmCowPages;
+class VmPageOrMarker;
 class VmPageSpliceList;
 
 /// What an operation on a range of a node's pages does to the page tables of
