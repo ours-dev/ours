@@ -369,10 +369,15 @@ namespace {
             mm::VmPageSpliceList pages(1);
             auto *const frame =
                 mm::alloc_frames(mm::ALLOC_KERNEL | mm::Gaf::Zero).value_or(nullptr);
-            auto held = frame != nullptr && pages.reserve(1) == Status::Ok &&
-                        pages.append_page(0, frame) == Status::Ok;
-            if (!held && frame != nullptr) {
-                mm::free_frames(frame);
+            auto held = false;
+            if (frame != nullptr) {
+                auto slot = mm::VmPageList::Slot::page(frame);
+                held = pages.insert(0, slot) == Status::Ok;
+                if (!held) {
+                    mm::free_frames(slot.release_page());
+                } else {
+                    pages.finalize();
+                }
             }
             auto const supplied = held && node->supply_pages_locked(P, P, &pages) == Status::Ok;
             auto cursor = node->lookup_cursor_locked(P, P);
@@ -404,9 +409,6 @@ namespace {
     /// pattern(). What supply_pages() did not take the list frees.
     auto supply(mm::VmObjectPaged &vmo, u64 const offset, u64 const len) -> Status {
         mm::VmPageSpliceList pages(len / PAGE_SIZE);
-        if (auto const status = pages.reserve(len / PAGE_SIZE); Status::Ok != status) {
-            return status;
-        }
         for (u64 at = offset; at < offset + len; at += PAGE_SIZE) {
             auto *const frame = mm::alloc_frames(mm::ALLOC_KERNEL).value_or(nullptr);
             if (!frame) {
@@ -419,9 +421,14 @@ namespace {
             for (usize n = 0; n < PAGE_SIZE / sizeof(u64); ++n) {
                 words[n] = pattern(at);
             }
-            // Room was made for every page, so this cannot fail.
-            auto _ = pages.append_page((at - offset) / PAGE_SIZE, frame);
+            auto slot = mm::VmPageList::Slot::page(frame);
+            if (auto const status = pages.insert((at - offset) / PAGE_SIZE, slot);
+                Status::Ok != status) {
+                mm::free_frames(slot.release_page());
+                return status;
+            }
         }
+        pages.finalize();
         return vmo.supply_pages(offset, len, &pages, mm::VmObject::SupplyOptions::Default);
     }
 

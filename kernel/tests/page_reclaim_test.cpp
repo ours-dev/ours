@@ -128,9 +128,6 @@ namespace {
     auto supply(mm::VmObjectPaged &vmo, usize const first, usize const count,
                 NodeId const nid = NodeId{MAX_NODES}) -> bool {
         mm::VmPageSpliceList pages(count);
-        if (pages.reserve(count) != Status::Ok) {
-            return false;
-        }
         auto flags = mm::ALLOC_KERNEL | mm::Gaf::Zero;
         if (nid < MAX_NODES) {
             flags |= mm::Gaf::ThisNode;
@@ -142,11 +139,13 @@ namespace {
             }
             *reinterpret_cast<u64 *>(mm::PhysMap::phys_to_virt(mm::frame_to_phys(frame))) =
                 pattern(first + i);
-            if (pages.append_page(i, frame) != Status::Ok) {
-                mm::free_frames(frame);
+            auto slot = mm::VmPageList::Slot::page(frame);
+            if (pages.insert(i, slot) != Status::Ok) {
+                mm::free_frames(slot.release_page());
                 return false;
             }
         }
+        pages.finalize();
         return vmo.supply_pages(first * P, count * P, &pages,
                                 mm::VmObject::SupplyOptions::Default) == Status::Ok;
     }

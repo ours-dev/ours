@@ -1438,8 +1438,9 @@ namespace {
     };
 
     auto pop_slot(mm::VmPageSpliceList &pages) -> Popped {
-        auto const slot = pages.pop();
-        if (auto *const page = slot.page()) {
+        auto slot = pages.pop();
+        if (slot.is_page()) {
+            auto *const page = slot.release_page();
             Popped popped{.kind = Popped::Kind::Page, .word = 0, .frame = mm::frame_to_phys(page)};
             std::memcpy(&popped.word, mm::PhysMap::phys_to_virt<u8>(popped.frame),
                         sizeof(popped.word));
@@ -1447,6 +1448,7 @@ namespace {
             return popped;
         }
         if (slot.is_zero_marker()) {
+            slot.clear_zero_marker();
             return {.kind = Popped::Kind::ZeroMarker, .word = 0, .frame = PhysAddr{0}};
         }
         return {.kind = Popped::Kind::Gap, .word = 0, .frame = PhysAddr{0}};
@@ -1498,15 +1500,16 @@ namespace {
         mm::VmPageSpliceList pages(5);
 #if MM_TEST_ALLOC_FAILURE
         using mm::test::AllocationSite;
-        for (auto const site: {AllocationSite::Frame, AllocationSite::Heap}) {
+        for (auto const site: {AllocationSite::Frame, AllocationSite::Collection}) {
             bool failed = false;
             {
                 mm::test::AllocationFailure failure(site);
                 auto const status = clone->take_pages(0, 5 * P, &pages);
                 failed = status == Status::OutOfMem && failure.triggered();
             }
-            EXPECT_TRUE(failed && pages.is_fresh() && peek(clone, 0) == 0x7100'0000 &&
-                            peek(clone, 1) == 0x7b00'0000 && peek(origin, 0) == 0x7100'0000,
+            EXPECT_TRUE(failed && pages.is_initialized() && pages.is_empty() &&
+                            peek(clone, 0) == 0x7100'0000 && peek(clone, 1) == 0x7b00'0000 &&
+                            peek(origin, 0) == 0x7100'0000,
                         "a failed splice leaves the transfer list empty and preserves both views");
         }
 #endif

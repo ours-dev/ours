@@ -3,99 +3,142 @@
 #ifndef OURS_MM_VM_PAGE_SPLICE_LIST_HPP
 #define OURS_MM_VM_PAGE_SPLICE_LIST_HPP 1
 
+#include <ours/assert.hpp>
 #include <ours/mm/types.hpp>
 #include <ours/mm/vm_page_list.hpp>
 #include <ours/status.hpp>
 
-#include <ktl/vec.hpp>
+#include <ustl/util/move.hpp>
 #include <ustl/util/noncopyable.hpp>
 
 namespace ours::mm {
-/// A run of page slots on their way from one VMO to another, in order: what
-/// VmObjectPaged::take_pages() fills and supply_pages() empties.
+/// A sparse transfer buffer carrying a fixed-length run of page slots between
+/// VMOs (what `VmObjectPaged::take_pages()` fills and `supply_pages()` drains).
 ///
-/// One slot for each page of the run, and each one of three things, as a slot
-/// of a VmPageList is: a page, a zero marker, or nothing. Nothing here is a gap:
-/// a page nobody wrote, which reads as zero where it came from. The three have
-/// to keep their places, because the position in the run is the offset the
-/// slot lands at: a list of pages alone could not say which offset a page
-/// belongs to once a gap or a marker came before it.
+/// Backed directly by `VmPageList` rather than a second sparse container, so
+/// sparse ranges cost only the chunks that hold content and slot ownership is
+/// enforced by move-only `VmPageList::Slot`.
 ///
-/// Sparse: only the slots that hold something are stored, each with its index
-/// in the run, and a gap is an index with nothing stored, so a run of a
-/// thousand pages nobody wrote costs nothing. Filled once, in index order, and
-/// emptied once, in index order (pop()).
+/// Strict lifecycle state machine:
+/// 1. `Initialized`: accepts `insert()` calls or one atomic `take_from()`.
+/// 2. `Finalized`: sealed against writes; `pop()` consumes slots `[0, nr_pages)`
+///    in ascending order.
+/// 3. `Processed`: every slot of the run has been popped (`m_pages.is_empty()`).
 ///
-/// It owns the pages it holds. A page appended and never popped is freed with
-/// the list, so a supply that stops part way, or a list nobody supplies,
-/// loses no page.
-class VmPageSpliceList {
+/// Any pages still owned when the list is destroyed are returned to the frame
+/// allocator automatically, so a partial or abandoned supply never leaks.
+class VmPageSpliceList final {
     using Self = VmPageSpliceList;
 
   public:
     using Slot = VmPageList::Slot;
 
-    /// A run of |nr_pages| slots, every one a gap until something is appended.
-    explicit VmPageSpliceList(usize nr_pages);
+    /// Constructs a splice list covering |nr_pages| slots in state `Initialized`.
+    explicit VmPageSpliceList(usize const nr_pages) noexcept : m_nr_pages(nr_pages) {}
     ~VmPageSpliceList();
     USTL_NO_MOVEABLE_AND_COPYABLE(VmPageSpliceList);
 
-    /// How many slots the run has, gaps included.
+    /// Total length of the run in pages, gaps included.
     [[nodiscard]]
-    auto nr_pages() const -> usize {
+    auto nr_pages() const noexcept -> usize {
         return m_nr_pages;
     }
 
-    /// Whether nothing has been appended or popped: what take_pages() fills.
+    /// Next slot index `pop()` will hand out.
     [[nodiscard]]
-    auto is_fresh() const -> bool {
-        return m_held.empty() && m_position == 0;
+    auto position() const noexcept -> usize {
+        return m_position;
     }
 
-    /// Whether nothing has been popped yet: what supply_pages() empties.
+    /// True while the list is open for filling (`take_pages()` or `insert()`).
     [[nodiscard]]
-    auto is_unread() const -> bool {
-        return m_position == 0;
+    auto is_initialized() const noexcept -> bool {
+        return m_state == State::Initialized;
     }
 
-    /// Makes room for |nr_held| pages and zero markers, so that as many appends
-    /// as that cannot fail. OutOfMem, and nothing changed, when there is none:
-    /// a take asks for the room before it moves a single page, so that it
-    /// either moves all of them or none.
+    /// True once sealed and ready for `pop()` (`supply_pages()`).
     [[nodiscard]]
-    auto reserve(usize nr_held) -> Status;
+    auto is_finalized() const noexcept -> bool {
+        return m_state == State::Finalized;
+    }
 
-    /// Puts |page| at |index| of the run, which must be past every slot
-    /// appended before it and inside the run. The list owns the page from
-    /// here. OutOfMem when there is no room, and then the caller still does.
+    /// True once all `nr_pages()` slots have been popped.
     [[nodiscard]]
-    auto append_page(usize index, VmPage *page) -> Status;
+    auto is_processed() const noexcept -> bool {
+        return m_state == State::Processed;
+    }
 
-    /// Puts a zero marker at |index| of the run, under the same rules.
+    /// True when no pages or zero markers are currently stored.
     [[nodiscard]]
-    auto append_zero_marker(usize index) -> Status;
+    auto is_empty() const noexcept -> bool {
+        return m_pages.is_empty();
+    }
 
-    /// The slot at the next index of the run, and steps past it: a page, which
-    /// is the caller's from here, a zero marker, or an empty Slot for a gap.
-    /// Asked at most nr_pages() times.
-    auto pop() -> Slot;
+    /// Inserts a non-empty |slot| at |index| while `Initialized`, taking
+    /// ownership only on `Status::Ok`. On error, |slot| is untouched so the
+    /// caller retains ownership of its page.
+    [[nodiscard]]
+    auto insert(usize const index, Slot &slot) -> Status {
+        DEBUG_ASSERT(is_initialized(), "cannot insert into a finalized or processed splice list");
+        DEBUG_ASSERT(index < m_nr_pages, "slot {} is past the run of {}", index, m_nr_pages);
+        return m_pages.insert(static_cast<PgOff>(index), slot);
+    }
+
+    /// Transfers `[first, first + nr_pages())` out of |source| via |transfer|
+    /// with strong OOM safety, and finalizes this list on success. On `OutOfMem`
+    /// this list remains `Initialized` and empty and |source| is untouched.
+    template <typename Transfer>
+    [[nodiscard]]
+    auto take_from(VmPageList &source, PgOff const first, Transfer &&transfer) -> Status {
+        DEBUG_ASSERT(is_initialized() && m_pages.is_empty(),
+                     "take_from() requires an empty Initialized splice list");
+        auto const status =
+            m_pages.take_range_from(source, first, m_nr_pages, ustl::forward<Transfer>(transfer));
+        if (Status::Ok != status) {
+            return status;
+        }
+        finalize();
+        return Status::Ok;
+    }
+
+    /// Seals the list against further insertions and transitions to `Finalized`
+    /// (or directly to `Processed` when `nr_pages() == 0`).
+    auto finalize() noexcept -> void {
+        DEBUG_ASSERT(is_initialized(), "finalize() called on a non-Initialized splice list");
+        if (m_nr_pages == 0) {
+            DEBUG_ASSERT(m_pages.is_empty());
+            m_state = State::Processed;
+        } else {
+            m_state = State::Finalized;
+        }
+    }
+
+    /// Pops and returns the move-only `Slot` at `position()`, advancing the
+    /// cursor. Transitions to `Processed` when the final slot is popped.
+    [[nodiscard]]
+    auto pop() -> Slot {
+        DEBUG_ASSERT(is_finalized(), "pop() requires a Finalized splice list");
+        DEBUG_ASSERT(m_position < m_nr_pages, "popped past the end of the run");
+        auto taken = m_pages.pop_front_at(static_cast<PgOff>(m_position));
+        m_position += 1;
+        if (m_position == m_nr_pages) {
+            DEBUG_ASSERT(m_pages.is_empty(), "all slots popped but VmPageList is not empty");
+            m_state = State::Processed;
+        }
+        return taken;
+    }
 
   private:
-    struct Held {
-        /// The slot's place in the run, from 0.
-        usize index;
-        Slot slot;
+    enum class State : u8 {
+        Initialized,
+        Finalized,
+        Processed,
     };
 
-    auto append(usize index, Slot slot) -> Status;
-
-    /// The slots that hold something, in index order.
-    ktl::Vec<Held> m_held;
+    VmPageList m_pages;
     usize m_nr_pages;
-    /// The index pop() hands out next.
     usize m_position = 0;
-    /// The first of m_held that pop() has not handed out.
-    usize m_next_held = 0;
+    State m_state = State::Initialized;
 };
 
 } // namespace ours::mm

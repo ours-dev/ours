@@ -73,8 +73,8 @@ auto VmCowPages::file_dirty_locked(VmPage *const page, PgOff const index) -> voi
 auto VmCowPages::reclaim_page(PgOff const index, VmPage *const page) -> ReclaimResult {
     Guard<sync::Mutex> guard{m_lock};
 
-    auto const slot = m_pages.lookup(index);
-    if (!slot.is_page() || slot.page() != page) {
+    auto const *const slot = m_pages.lookup(index);
+    if (!slot || !slot->is_page() || slot->page() != page) {
         return ReclaimResult::Gone;
     }
     auto &queues = queues_of(page);
@@ -107,8 +107,8 @@ auto VmCowPages::reclaim_page(PgOff const index, VmPage *const page) -> ReclaimR
 auto VmCowPages::dedup_zero_page(PgOff const index, VmPage *const page) -> ReclaimResult {
     Guard<sync::Mutex> guard{m_lock};
 
-    auto const slot = m_pages.lookup(index);
-    if (!slot.is_page() || slot.page() != page) {
+    auto const *const slot = m_pages.lookup(index);
+    if (!slot || !slot->is_page() || slot->page() != page) {
         return ReclaimResult::Gone;
     }
     auto &queues = queues_of(page);
@@ -124,7 +124,7 @@ auto VmCowPages::dedup_zero_page(PgOff const index, VmPage *const page) -> Recla
     // A node with relatives shares what it holds: a hidden node's page is seen
     // by every node below, through mappings that are not this node's to change;
     // a node with children is the same in a tree only a test makes.
-    if (is_hidden() || nr_children_locked() != 0 || VmPageList::Tag::Owned != slot.tag()) {
+    if (is_hidden() || nr_children_locked() != 0) {
         return leave();
     }
     if (!is_zero_filled(page)) {
@@ -150,18 +150,11 @@ auto VmCowPages::dedup_zero_page(PgOff const index, VmPage *const page) -> Recla
 }
 
 auto VmCowPages::own_all_pages_locked() -> void {
-    PgOff index = 0;
-    PgOff next = 0;
-    while (true) {
-        auto const slot = m_pages.next_slot(next, &index);
-        if (slot.is_empty()) {
-            break;
-        }
-        next = index + 1;
+    m_pages.for_each([this](PgOff const index, VmPageList::Slot const &slot) {
         if (auto *const page = slot.page()) {
             set_page_owner(page, this, index);
         }
-    }
+    });
 }
 
 auto VmCowPages::set_page_owner(VmPage *const page, VmCowPages *const owner, PgOff const index)
@@ -267,7 +260,7 @@ VmCowPages::~VmCowPages() {
     // storage goes: a reclaimer that found a page on a queue reads its owner
     // under that lock, and the owner must still be there to be read
     // (Rc::try_adopt()).
-    m_pages.drain_owned([](VmPage *const page) { free_page(page); });
+    m_pages.drain([](VmPage *const page) { free_page(page); });
 }
 
 auto VmCowPages::attach_view_locked(VmObjectPaged &view) -> void {
@@ -309,7 +302,7 @@ auto VmCowPages::release_viewed_pages_locked() -> void {
     // of its own at an offset shadows what is above, and this node is no
     // viewer of that.
     for (u64 at = 0; at < m_parent_limit; at += PAGE_SIZE) {
-        if (!m_pages.lookup(PgOff(at >> PAGE_SHIFT)).is_empty()) {
+        if (m_pages.lookup(PgOff(at >> PAGE_SHIFT)) != nullptr) {
             continue;
         }
 
@@ -352,21 +345,15 @@ auto VmCowPages::merge_into_only_child_locked() -> void {
     u64 const survivor_at = survivor.m_parent_offset;
     u64 const survivor_limit = survivor.m_parent_limit;
 
-    PgOff index = 0;
-    PgOff next = 0;
-    while (true) {
-        auto const slot = m_pages.next_slot(next, &index);
-        if (slot.is_empty()) {
-            break;
-        }
-        next = index + 1;
+    bool aborted = false;
+    m_pages.remove_all([&](PgOff const index, VmPageList::Slot &slot) -> VmPageList::VisitAction {
         u64 const here = static_cast<u64>(index) << PAGE_SHIFT;
 
         // Not in the survivor's window, or in it but under a page or a zero
         // marker of the survivor's own: nobody sees this slot, and it goes.
         bool visible = here >= survivor_at && here - survivor_at < survivor_limit;
         PgOff const there = static_cast<PgOff>((here - survivor_at) >> PAGE_SHIFT);
-        if (visible && !survivor.m_pages.lookup(there).is_empty()) {
+        if (visible && survivor.m_pages.lookup(there) != nullptr) {
             visible = false;
         }
 
@@ -377,21 +364,18 @@ auto VmCowPages::merge_into_only_child_locked() -> void {
         // the marker still here, still hiding the page.
         if (slot.is_zero_marker()) {
             if (visible && Status::Ok != survivor.m_pages.insert_zero_marker(there)) {
-                return;
+                aborted = true;
+                return VmPageList::VisitAction::Stop;
             }
-            [[maybe_unused]]
-            auto const removed = m_pages.remove_zero_marker(index);
-            DEBUG_ASSERT(removed);
-            continue;
+            slot.clear_zero_marker();
+            return VmPageList::VisitAction::Continue;
         }
 
         auto *const page = slot.page();
         if (!visible) {
-            [[maybe_unused]]
-            auto *const taken = m_pages.remove_page(index);
-            DEBUG_ASSERT(taken == page);
-            free_page(page);
-            continue;
+            auto *const taken = slot.release_page();
+            free_page(taken);
+            return VmPageList::VisitAction::Continue;
         }
 
         // Only the survivor sees this page now, so it has no count to keep,
@@ -402,13 +386,17 @@ auto VmCowPages::merge_into_only_child_locked() -> void {
         // Into the survivor first and out of this node after, so that a failed
         // insertion leaves the page where it was. It is the one thing here that
         // can fail, and stopping leaves a consistent tree: see the declaration.
-        if (Status::Ok != survivor.m_pages.insert_page(there, page, VmPageList::Tag::Owned)) {
-            return;
+        if (Status::Ok != survivor.m_pages.insert_page(there, page)) {
+            aborted = true;
+            return VmPageList::VisitAction::Stop;
         }
-        [[maybe_unused]]
-        auto *const taken = m_pages.remove_page(index);
+        auto *const taken = slot.release_page();
         DEBUG_ASSERT(taken == page);
-        set_page_owner(page, &survivor, there);
+        set_page_owner(taken, &survivor, there);
+        return VmPageList::VisitAction::Continue;
+    });
+    if (aborted) {
+        return;
     }
 
     // What the survivor sees of this node's parent: its window in this node,
@@ -801,12 +789,10 @@ auto VmCowPages::fill_block_locked(u64 const offset) -> VmPage * {
     // Into the page list one by one. A failure gives back every page this put
     // in and every frame of the block, each alone, as they now are.
     for (usize i = 0; i < NR_PAGES; ++i) {
-        if (Status::Ok != m_pages.insert_page(first + i, &block[i], VmPageList::Tag::Owned)) {
-            for (usize j = 0; j < i; ++j) {
-                [[maybe_unused]]
-                auto *const taken = m_pages.remove_page(first + j);
-                DEBUG_ASSERT(taken == &block[j]);
-            }
+        if (Status::Ok != m_pages.insert_page(first + i, &block[i])) {
+            m_pages.remove_in_range(first, first + i, [](PgOff, VmPageList::Slot &slot) {
+                auto _ = slot.release_page();
+            });
             for (usize j = 0; j < NR_PAGES; ++j) {
                 free_frames(&block[j]);
             }
@@ -824,8 +810,7 @@ auto VmCowPages::insert_new_page_locked(usize const index, VmPage *const page, F
     -> Status {
     DEBUG_ASSERT(index < m_size / PAGE_SIZE, "page {} is past the node's end", index);
     page->become<page::VmmBody>();
-    if (auto const status = m_pages.insert_page(index, page, VmPageList::Tag::Owned);
-        Status::Ok != status) {
+    if (auto const status = m_pages.insert_page(index, page); Status::Ok != status) {
         return status;
     }
     file_page_locked(page, index, fill);
@@ -848,7 +833,7 @@ auto VmCowPages::add_zero_marker_locked(usize const index) -> Status {
     DEBUG_ASSERT(!is_hidden(), "a hidden node is never written");
 
     FoundContent hidden{};
-    if (m_parent && m_pages.lookup(PgOff(index)).is_empty()) {
+    if (m_parent && m_pages.lookup(PgOff(index)) == nullptr) {
         auto const found = find_content(u64{index} * PAGE_SIZE);
         if (found.page && found.owner->is_hidden()) {
             hidden = found;
@@ -870,8 +855,9 @@ auto VmCowPages::supply_pages_locked(u64 const offset, u64 const len, VmPageSpli
     -> Status {
     DEBUG_ASSERT(ustl::is_aligned(offset, PAGE_SIZE) && ustl::is_aligned(len, PAGE_SIZE));
     DEBUG_ASSERT(offset <= m_size && len <= m_size - offset, "the range is past the node's end");
-    DEBUG_ASSERT(pages->is_unread() && pages->nr_pages() == len / PAGE_SIZE,
-                 "the list is not the range's");
+    DEBUG_ASSERT(pages->is_finalized() && pages->position() == 0 &&
+                     pages->nr_pages() == len / PAGE_SIZE,
+                 "the list is not a finalized run of the range's length");
 
     if (!m_page_source) {
         return Status::NotSupported;
@@ -890,10 +876,11 @@ auto VmCowPages::supply_pages_locked(u64 const offset, u64 const len, VmPageSpli
     };
 
     for (u64 at = offset; at < offset + len; at += PAGE_SIZE) {
-        auto const slot = pages->pop();
+        auto slot = pages->pop();
         auto const index = at >> PAGE_SHIFT;
         auto status = Status::Ok;
-        if (auto *const page = slot.page()) {
+        if (slot.is_page()) {
+            auto *const page = slot.release_page();
             status = insert_new_page_locked(index, page, Fill::Reclaimable);
             // Popped, so the page is this call's to give back when it does not
             // go in: the slot was full, or the map could not grow.
@@ -902,6 +889,9 @@ auto VmCowPages::supply_pages_locked(u64 const offset, u64 const len, VmPageSpli
             }
         } else {
             // A zero marker or a gap: zero either way, and said by the source.
+            if (slot.is_zero_marker()) {
+                slot.clear_zero_marker();
+            }
             status = add_zero_marker_locked(index);
         }
 
@@ -936,21 +926,14 @@ auto VmCowPages::detach_source_locked() -> void {
     // A detached source can never supply a page again, so move every page on
     // the reclaimable ring to anonymous before releasing the lock: evicting
     // one afterwards would leave a hole that every later read fails on.
-    PgOff index = 0;
-    PgOff next = 0;
-    while (true) {
-        auto const slot = m_pages.next_slot(next, &index);
-        if (slot.is_empty()) {
-            break;
-        }
-        next = index + 1;
+    m_pages.for_each([this](PgOff const index, VmPageList::Slot const &slot) {
         if (auto *const page = slot.page()) {
             auto &queues = queues_of(page);
             if (PageQueues::PageKind::Reclaimable == queues.kind_of(*page)) {
                 queues.set_anonymous(page, this, index);
             }
         }
-    }
+    });
 }
 
 auto VmCowPages::page_source_owner_id() const -> ustl::Option<u64> {
@@ -964,8 +947,9 @@ auto VmCowPages::take_pages_locked(usize const offset, usize const len,
                                    VmPageSpliceList *const pages) -> Status {
     DEBUG_ASSERT(ustl::is_aligned(offset, PAGE_SIZE) && ustl::is_aligned(len, PAGE_SIZE));
     DEBUG_ASSERT(offset <= m_size && len <= m_size - offset, "the range is past the node's end");
-    DEBUG_ASSERT(pages->is_fresh() && pages->nr_pages() == len / PAGE_SIZE,
-                 "the list is not a fresh one of the range's length");
+    DEBUG_ASSERT(pages->is_initialized() && pages->is_empty() &&
+                     pages->nr_pages() == len / PAGE_SIZE,
+                 "the list is not an empty initialized run of the range's length");
     DEBUG_ASSERT(!is_hidden(), "a hidden node is no object's to take from");
 
     if (!!(m_flags & Flags::Pinned)) {
@@ -974,19 +958,23 @@ auto VmCowPages::take_pages_locked(usize const offset, usize const len,
     if (m_page_source) {
         return Status::NotSupported;
     }
+
+    auto const first = PgOff(offset >> PAGE_SHIFT);
+    auto const last = PgOff((offset + len) >> PAGE_SHIFT);
+
     // A pinned page cannot be taken out: a device holds its address. Looked at
     // only when there is one, so a node with no pin pays nothing.
     if (m_nr_pinned_pages != 0) {
-        PgOff at = 0;
-        for (auto from = PgOff(offset >> PAGE_SHIFT); from < PgOff((offset + len) >> PAGE_SHIFT);
-             from = at + 1) {
-            auto const slot = m_pages.next_slot(from, &at);
-            if (slot.is_empty() || at >= PgOff((offset + len) >> PAGE_SHIFT)) {
-                break;
-            }
+        bool has_pinned = false;
+        m_pages.for_each_in_range(first, last, [&](PgOff, VmPageList::Slot const &slot) {
             if (slot.is_page() && slot.page()->pin_count() != 0) {
-                return Status::BadState;
+                has_pinned = true;
+                return VmPageList::VisitAction::Stop;
             }
+            return VmPageList::VisitAction::Continue;
+        });
+        if (has_pinned) {
+            return Status::BadState;
         }
     }
 
@@ -1012,58 +1000,24 @@ auto VmCowPages::take_pages_locked(usize const offset, usize const len,
         }
     }
 
-    auto const first = PgOff(offset >> PAGE_SHIFT);
-    auto const last = PgOff((offset + len) >> PAGE_SHIFT);
-
-    // Room for every slot that moves, before any does: a slot cannot be put
-    // back once it is out of the list, so the one allocation is made first.
-    usize nr_held = 0;
-    PgOff index = 0;
-    for (auto from = first; from < last; from = index + 1) {
-        auto const slot = m_pages.next_slot(from, &index);
-        if (slot.is_empty() || index >= last) {
-            break;
-        }
-        nr_held += 1;
-    }
-    if (auto const status = pages->reserve(nr_held); Status::Ok != status) {
-        return status;
-    }
-
-    // Nothing fails from here.
-    for (auto from = first; from < last; from = index + 1) {
-        auto const slot = m_pages.next_slot(from, &index);
-        if (slot.is_empty() || index >= last) {
-            break;
-        }
-        auto const at = static_cast<usize>(index - first);
+    return pages->take_from(m_pages, first, [&](PgOff const index, VmPageList::Slot &src) {
+        m_lock.assert_held();
         // Whether the slot, once empty, would show a page further up: then
         // it keeps a zero marker to go on hiding it.
         auto const hides = shows_ancestor_page_locked(u64(index) << PAGE_SHIFT);
-        if (slot.is_zero_marker()) {
-            [[maybe_unused]]
-            auto const appended = pages->append_zero_marker(at);
-            DEBUG_ASSERT(Status::Ok == appended, "the room made above ran out");
+        if (src.is_zero_marker()) {
             if (!hides) {
-                [[maybe_unused]]
-                auto const removed = m_pages.remove_zero_marker(index);
-                DEBUG_ASSERT(removed);
+                src.clear_zero_marker();
             }
-            continue;
+            return VmPageList::Slot::zero_marker();
         }
-        DEBUG_ASSERT(slot.tag() == VmPageList::Tag::Owned, "a page on loan is not this node's");
-        VmPage *page = nullptr;
+        auto *const page = src.release_page();
         if (hides) {
-            page = m_pages.replace_page_with_zero_marker(index);
-        } else {
-            page = m_pages.remove_page(index);
+            src = VmPageList::Slot::zero_marker();
         }
         unfile_page(page);
-        [[maybe_unused]]
-        auto const appended = pages->append_page(at, page);
-        DEBUG_ASSERT(Status::Ok == appended, "the room made above ran out");
-    }
-    return Status::Ok;
+        return VmPageList::Slot::page(page);
+    });
 }
 
 auto VmCowPages::shows_ancestor_page_locked(u64 const offset) -> bool {
@@ -1123,15 +1077,15 @@ auto VmCowPages::unpin_range_locked(usize const offset, usize const size) -> Sta
 
     // All or nothing: every page is looked at before any pin is undone.
     for (usize at = 0; at < size; at += PAGE_SIZE) {
-        auto const slot = m_pages.lookup(PgOff((offset + at) >> PAGE_SHIFT));
-        if (!slot.is_page() || slot.page()->pin_count() == 0) {
+        auto const *const slot = m_pages.lookup(PgOff((offset + at) >> PAGE_SHIFT));
+        if (!slot || !slot->is_page() || slot->page()->pin_count() == 0) {
             return Status::BadState;
         }
     }
 
     for (usize at = 0; at < size; at += PAGE_SIZE) {
         auto const index = PgOff((offset + at) >> PAGE_SHIFT);
-        auto *const page = m_pages.lookup(index).page();
+        auto *const page = m_pages.lookup(index)->page();
         // Every page was seen to hold a pin by the loop above, under the lock
         // still held here.
         [[maybe_unused]]
@@ -1160,9 +1114,9 @@ auto VmCowPages::find_content(u64 offset) -> FoundContent {
     // are that node's own, so the offset is compared with the limit first and
     // only then moved into the parent's coordinates.
     while (true) {
-        if (auto const slot = node->m_pages.lookup(PgOff(offset >> PAGE_SHIFT)); !slot.is_empty()) {
-            return {.page = slot.page(),
-                    .zero_marker = slot.is_zero_marker(),
+        if (auto const *const slot = node->m_pages.lookup(PgOff(offset >> PAGE_SHIFT))) {
+            return {.page = slot->page(),
+                    .zero_marker = slot->is_zero_marker(),
                     .owner = node,
                     .offset = offset};
         }
@@ -1185,8 +1139,7 @@ auto VmCowPages::cow_page(u64 const offset, FoundContent const &found,
     // taken out of the hidden node's, so that when the insertion fails, which
     // is the only way this can, the page is still where it was.
     if (holder->is_hidden() && 0 == source->as<page::VmmBody>().share_count) {
-        if (auto const status =
-                m_pages.insert_page(PgOff(offset >> PAGE_SHIFT), source, VmPageList::Tag::Owned);
+        if (auto const status = m_pages.insert_page(PgOff(offset >> PAGE_SHIFT), source);
             Status::Ok != status) {
             return ktl::err(status);
         }
@@ -1207,8 +1160,7 @@ auto VmCowPages::cow_page(u64 const offset, FoundContent const &found,
     std::memcpy(PhysMap::phys_to_virt<u8>(frame_to_phys(copy)),
                 PhysMap::phys_to_virt<u8>(frame_to_phys(source)), PAGE_SIZE);
 
-    if (auto const status =
-            m_pages.insert_page(PgOff(offset >> PAGE_SHIFT), copy, VmPageList::Tag::Owned);
+    if (auto const status = m_pages.insert_page(PgOff(offset >> PAGE_SHIFT), copy);
         Status::Ok != status) {
         free_frames(copy);
         return ktl::err(status);
@@ -1311,7 +1263,7 @@ auto VmCowPages::Cursor::require_owned_page(usize nr_pages, MultiPageRequest *re
             Status::Ok != status) {
             return ktl::err(status);
         }
-        m_target->m_pages.replace_zero_marker(index(), page, VmPageList::Tag::Owned);
+        m_target->m_pages.replace_zero_marker(index(), page);
         m_target->file_page_locked(page, index(), Fill::ZeroFork);
         m_target->range_change_locked(m_offset, PAGE_SIZE, RangeOp::Unmap);
         advance();
@@ -1354,8 +1306,7 @@ auto VmCowPages::Cursor::require_owned_page(usize nr_pages, MultiPageRequest *re
     // fails. An unrecorded page is worse than no page: the caller maps it, the
     // VMO does not know it exists, and the next fault on this same offset
     // allocates a second one over the top of it.
-    if (auto const status = m_target->m_pages.insert_page(index(), page, VmPageList::Tag::Owned);
-        Status::Ok != status) {
+    if (auto const status = m_target->m_pages.insert_page(index(), page); Status::Ok != status) {
         free_frames(page);
         return ktl::err(status);
     }
@@ -1437,14 +1388,14 @@ auto VmCowPages::Cursor::create_read_request(usize const nr_pages, PageRequest *
     -> Status {
     DEBUG_ASSERT(m_target->m_page_source);
     DEBUG_ASSERT(nr_pages > 0);
-    DEBUG_ASSERT(m_target->m_pages.lookup(index()).is_empty(),
+    DEBUG_ASSERT(m_target->m_pages.lookup(index()) == nullptr,
                  "a read request for a page that is there");
 
     auto const limit =
         std::min<u64>({nr_pages * PAGE_SIZE, m_end - m_offset, m_target->m_size - m_offset});
     u64 len = PAGE_SIZE;
     while (len < limit &&
-           m_target->m_pages.lookup(PgOff((m_offset + len) >> PAGE_SHIFT)).is_empty()) {
+           m_target->m_pages.lookup(PgOff((m_offset + len) >> PAGE_SHIFT)) == nullptr) {
         len += PAGE_SIZE;
     }
 

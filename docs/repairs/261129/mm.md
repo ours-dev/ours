@@ -40,27 +40,7 @@ Linux `__alloc_pages_noprof()` skipping `get_task_policy()` when `__GFP_THISNODE
 **Acceptance**
 Benchmark report recorded in `docs/perf/<YYMMDD>/pmm-this-node-policy.md`, `boot_check.py` passes both `dbg` and `rel`, and `ktest sel=PmNode.*` passes.
 
-## 3. VmPageList performs redundant B-tree traversals in remove_page(), remove_zero_marker(), and nr_pages_in()
-
-**Severity**
-Medium: doubles tree-descent cost on every page/marker removal and turns range counting into `O(k log N)` repeated root-to-leaf lookups instead of `O(log N + k)` sequential iteration.
-
-**Symptom**
-In `kernel/mm/include/ours/mm/vm_page_list.hpp`, `remove_page()` and `remove_zero_marker()` call `m_slots.find(index)` to read the slot and then `m_slots.erase(index)` by key rather than erasing via iterator. `nr_pages_in()` loops over `next_slot(from, &index)`, which calls `m_slots.lower_bound(from)` from the root on every occupied slot in `[first, last)`.
-
-**Cause**
-`VmPageList` wraps `ustl::collections::BTreeMap<PgOff, Slot>` with key-based helpers so mutations during range walks do not hold invalidated iterators across external callbacks. `remove_page()`, `remove_zero_marker()`, and `nr_pages_in()` do not mutate externally and do not need repeated root-to-leaf descents, yet they still traverse from the root on every step.
-
-**Change**
-Before changing code, benchmark `VmPageList` removal and `nr_pages_in()` on sparse and dense VMOs under `benches/` and review the measurement and `BTreeMap::erase(iterator)` API support with the user. Candidate fix: erase by iterator in `remove_page()`/`remove_zero_marker()` (adding iterator-based erase to `BTreeMap` if absent) and walk `m_slots.lower_bound(first)` forward with `++it` in `nr_pages_in()`.
-
-**Reference**
-Zircon `VmPageList::RemoveContent()` and `VmPageList::ForEveryPageInRange()` (`zircon/kernel/vm/vm_page_list.cc`).
-
-**Acceptance**
-Benchmark report recorded in `docs/perf/<YYMMDD>/vm-page-list-ops.md`, `boot_check.py` passes both `dbg` and `rel`, and `ktest sel=VmoSnapshot.*` passes.
-
-## 4. VmCowPages::take_pages_locked() triggers redundant per-page RangeOp::Unmap inside cow_page()
+## 3. VmCowPages::take_pages_locked() triggers redundant per-page RangeOp::Unmap inside cow_page()
 
 **Severity**
 Low: redundant page-table walks and TLB shootdowns per inherited page during `take_pages()` on a COW clone.
@@ -80,7 +60,7 @@ Zircon `VmCowPages::TakePagesLocked()` (`zircon/kernel/vm/vm_cow_pages.cc`).
 **Acceptance**
 Benchmark report recorded in `docs/perf/<YYMMDD>/cow-take-pages-unmap.md`, `boot_check.py` passes both `dbg` and `rel`, and `ktest sel=VmoSnapshot.*` passes.
 
-## 5. AllocPolicy::nth_node() scans the entire NodeMask without stopping after finding the nth node
+## 4. AllocPolicy::nth_node() scans the entire NodeMask without stopping after finding the nth node
 
 **Severity**
 Low: minor hot-path loop overhead on `AllocPolicy::Kind::Interleave` allocations, growing with `MAX_NODES`.

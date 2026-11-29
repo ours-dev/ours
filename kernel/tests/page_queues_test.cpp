@@ -182,11 +182,22 @@ namespace {
         }
 
         mm::VmPageSpliceList pages(2);
-        auto supplied = pages.reserve(2) == Status::Ok;
+        auto supplied = true;
         for (usize i = 0; supplied && i < 2; ++i) {
             auto *const frame =
                 mm::alloc_frames(mm::ALLOC_KERNEL | mm::Gaf::Zero).value_or(nullptr);
-            supplied = frame && pages.append_page(i, frame) == Status::Ok;
+            if (!frame) {
+                supplied = false;
+                break;
+            }
+            auto slot = mm::VmPageList::Slot::page(frame);
+            if (pages.insert(i, slot) != Status::Ok) {
+                mm::free_frames(slot.release_page());
+                supplied = false;
+            }
+        }
+        if (supplied) {
+            pages.finalize();
         }
         if (!supplied || vmo->supply_pages(0, 2 * P, &pages,
                                            mm::VmObject::SupplyOptions::Default) != Status::Ok) {

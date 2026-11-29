@@ -187,8 +187,12 @@ namespace {
             mm::VmPage *page;
             bool triggered;
             {
-                // Skip the first tree allocation to fail after some pages were inserted.
-                AllocationFailure failure(site, site == AllocationSite::Collection ? 1 : 0);
+                // Skip the first chunk and root B-tree node so failure hits mid-block.
+                usize skip = 0;
+                if (site == AllocationSite::Collection) {
+                    skip = 2;
+                }
+                AllocationFailure failure(site, skip);
                 page = touch(fallback, 3, true);
                 triggered = failure.triggered();
             }

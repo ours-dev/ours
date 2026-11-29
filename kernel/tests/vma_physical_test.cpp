@@ -74,7 +74,7 @@ namespace {
         mm::VmPageSpliceList pages(1);
         EXPECT_TRUE(vmo.take_pages(0, PAGE_SIZE, &pages) == Status::Unsupported &&
                         vmo.supply_pages(0, PAGE_SIZE, &pages) == Status::Unsupported &&
-                        pages.is_fresh(),
+                        pages.is_initialized() && pages.is_empty(),
                     "a physical window cannot transfer ownership of frames");
         EXPECT_TRUE(vmo.pin_range(0, PAGE_SIZE) == Status::NotSupported &&
                         vmo.unpin_range(0, PAGE_SIZE) == Status::NotSupported &&

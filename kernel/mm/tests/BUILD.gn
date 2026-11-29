@@ -134,6 +134,22 @@ executable("address-smoke") {
   ]
 }
 
+executable("vm-page-list-smoke") {
+  testonly = true
+  sources = [ "vm_page_list_smoke.cpp" ]
+  include_dirs = [ "//kernel/include" ]
+  configs += [ "//kernel/mm:headers.config" ]
+  deps = [
+    "//kernel/lib/arch:headers",
+    "//kernel/arch/x86:headers",
+    "//system/lib/ustl:headers",
+    "//kernel/lib/gktl:headers",
+    "//kernel/lib/ktl:headers",
+    "//system/public",
+  ]
+  visibility = [ "*" ]
+}
+
 group("tests") {
   testonly = true
   public_deps = [
@@ -142,5 +158,6 @@ group("tests") {
     ":protection-ranges-smoke",
     ":alloc-request-smoke",
     ":admission-smoke",
+    ":vm-page-list-smoke",
   ]
 }

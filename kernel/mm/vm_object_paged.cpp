@@ -467,7 +467,7 @@ auto VmObjectPaged::take_pages(usize const offset, usize const size, VmPageSplic
     m_canary.verify<Self>();
 
     if (!ustl::is_aligned(offset, PAGE_SIZE) || !ustl::is_aligned(size, PAGE_SIZE) || !size ||
-        !pages->is_fresh() || pages->nr_pages() != size / PAGE_SIZE) {
+        !pages->is_initialized() || !pages->is_empty() || pages->nr_pages() != size / PAGE_SIZE) {
         return Status::InvArgs;
     }
 
@@ -489,7 +489,7 @@ auto VmObjectPaged::supply_pages(usize const offset, usize const size,
         return Status::NotSupported;
     }
     if (!ustl::is_aligned(offset, PAGE_SIZE) || !ustl::is_aligned(size, PAGE_SIZE) || !size ||
-        !pages->is_unread() || pages->nr_pages() != size / PAGE_SIZE) {
+        !pages->is_finalized() || pages->position() != 0 || pages->nr_pages() != size / PAGE_SIZE) {
         return Status::InvArgs;
     }
 

@@ -3,348 +3,756 @@
 #ifndef OURS_MM_VM_PAGE_LIST_HPP
 #define OURS_MM_VM_PAGE_LIST_HPP 1
 
+#include <ours/assert.hpp>
 #include <ours/mm/pm_frame.hpp>
 #include <ours/mm/types.hpp>
 #include <ours/status.hpp>
 
+#include <array>
+#include <limits>
+#include <new>
+#include <type_traits>
 #include <utility>
 
 #include <ustl/collections/btree.hpp>
+#include <ustl/util/move.hpp>
 #include <ustl/util/noncopyable.hpp>
 
 namespace ours::mm {
-/// The pages a VMO owns, keyed by page index within that object's range, and
-/// the pages it knows to be zero without holding them (Slot).
+/// Sparse indexed store of VMO page slots, chunked into fixed 16-slot nodes
+/// (64 KiB per tree entry) keyed by aligned chunk base.
 ///
-/// This is what makes an offset stand for something: the second access to a
-/// page has to find the page the first access installed. Without it a VMO is
-/// not a store at all but a wrapper around the allocator, which is what this
-/// one was -- every lookup allocated afresh and recorded nothing, so the same
-/// offset yielded a different page each time. Eager mapping hid it, because a
-/// range committed once is never asked for again; demand paging cannot, since
-/// resolving a fault *is* asking a second time.
+/// Each slot holds one of three states: empty, an owned `VmPage *`, or a zero
+/// marker (content known to be all zeros without holding a physical page).
+/// `Slot` is move-only RAII: destroying or overwriting a `Slot` that still
+/// owns a page trips a debug assertion, so callers cannot silently drop page
+/// ownership.
 ///
-/// Keyed one entry per page. Keying the tree by *chunks* of slots instead --
-/// 16, say, so that a tree node covers 16 pages and a sequential walk stays
-/// inside one node -- is an amortisation missing here and worth having once
-/// VMOs get large; recorded in docs/repairs/260903/mm.md.
-///
-/// The B-tree is the same one VmaSet and ProtectionRanges use. It replaces
-/// ktl::xarray::XArray, which this class used to name: XArray's load(),
-/// store(), erase() and make_entry() are declared and have never been
-/// defined, so any call to them is a link error. That is precisely why this
-/// class had no callers -- it could not have had any.
+/// Class invariants:
+/// - Every `Node` present in `m_nodes` contains at least one non-empty slot.
+/// - `m_nr_pages` equals the exact count of `Slot::is_page()` entries across
+///   all nodes.
+/// - The list must be empty before destruction (`drain()` or `remove_*()`).
 class VmPageList final {
     using Self = VmPageList;
 
   public:
-    VmPageList() = default;
-    ~VmPageList() {
-        DEBUG_ASSERT(m_slots.empty(), "VmPageList destroyed with live slots");
-    }
+    static constexpr usize PAGE_FAN_OUT = 16;
+    static constexpr usize FAN_OUT_SHIFT = 4;
+    static constexpr PgOff FAN_OUT_MASK = PAGE_FAN_OUT - 1;
+    static_assert((usize{1} << FAN_OUT_SHIFT) == PAGE_FAN_OUT);
 
-    /// Who owns the page in a slot: `Owned` pages belong to this VMO and are
-    /// its to free, `Borrowed` ones are on loan from elsewhere.
-    ///
-    /// The values are chosen so the tag rides in the low bits of the page
-    /// pointer -- PageFrame::ALIGNMENT is 64, so bits 0..5 of any frame
-    /// descriptor address are clear -- and a slot stays a single word.
-    enum class Tag : u8 {
-        Owned,
-        Borrowed = 0_bit,
+    /// Controls early termination during range and mutating walks.
+    enum class VisitAction : u8 {
+        Continue,
+        Stop,
     };
 
-    /// What one slot holds: nothing, a page, or a zero marker.
+    /// Move-only RAII owner of a single slot's content: empty, an owned page,
+    /// or a zero marker.
     ///
-    /// A zero marker says that the page at its index is all zeros, and holds
-    /// no page. It is content, as a page is, and not an absence: a lookup
-    /// through a tree of nodes stops at it instead of going on to the parent,
-    /// whose page it hides, and a node with a page source does not ask the
-    /// source for it, since the source already said what is there. A read of
-    /// it is the shared zero page; a write gets a zeroed page that takes its
-    /// place.
-    ///
-    /// One word: the page pointer with its Tag in bit 0, or ZERO_MARKER alone,
-    /// which no page pointer can be, since a frame descriptor is aligned to 64.
-    /// Zero is an empty slot. The list never stores one -- an empty slot is
-    /// spelled by its absence from the tree -- but lookup() answers one for an
-    /// index it holds nothing at.
+    /// Packed into one word: `0` is empty, `ZERO_MARKER` (bit 1) is a zero
+    /// marker, and any other value is a `VmPage *` whose low alignment bits
+    /// are clear (`PageFrame::ALIGNMENT == 64`).
     class Slot final {
       public:
-        constexpr Slot() = default;
+        constexpr Slot() noexcept = default;
+
+        ~Slot() noexcept {
+            DEBUG_ASSERT(!is_page(), "Slot destroyed while still owning a VmPage");
+        }
+
+        Slot(Slot &&other) noexcept : m_word(std::exchange(other.m_word, 0)) {}
+
+        auto operator=(Slot &&other) noexcept -> Slot & {
+            if (this != &other) {
+                DEBUG_ASSERT(!is_page(), "overwriting an owned VmPage would leak it");
+                m_word = std::exchange(other.m_word, 0);
+            }
+            return *this;
+        }
+
+        Slot(Slot const &) = delete;
+        auto operator=(Slot const &) -> Slot & = delete;
 
         [[nodiscard]]
-        auto is_empty() const -> bool {
+        static constexpr auto empty() noexcept -> Slot {
+            return Slot();
+        }
+
+        [[nodiscard]]
+        static constexpr auto zero_marker() noexcept -> Slot {
+            return Slot(ZERO_MARKER);
+        }
+
+        [[nodiscard]]
+        static auto page(VmPage *const frame) noexcept -> Slot {
+            DEBUG_ASSERT(frame != nullptr, "an empty slot is represented by Slot::empty()");
+            auto const raw = reinterpret_cast<usize>(frame);
+            DEBUG_ASSERT((raw & KIND_MASK) == 0, "VmPage pointer {:#x} violates alignment", raw);
+            return Slot(raw);
+        }
+
+        [[nodiscard]]
+        constexpr auto is_empty() const noexcept -> bool {
             return m_word == 0;
         }
 
         [[nodiscard]]
-        auto is_zero_marker() const -> bool {
+        constexpr auto is_zero_marker() const noexcept -> bool {
             return m_word == ZERO_MARKER;
         }
 
         [[nodiscard]]
-        auto is_page() const -> bool {
+        constexpr auto is_page() const noexcept -> bool {
             return !is_empty() && !is_zero_marker();
         }
 
-        /// The page, or nullptr for a slot that holds none: an empty one or a
-        /// zero marker.
+        /// Non-owning peek at the page pointer, or nullptr when this slot holds
+        /// no page (empty or zero marker).
         [[nodiscard]]
-        auto page() const -> VmPage * {
+        auto page() const noexcept -> VmPage * {
             if (!is_page()) {
                 return nullptr;
             }
-            return reinterpret_cast<VmPage *>(m_word & ~KIND_MASK);
+            return reinterpret_cast<VmPage *>(m_word);
         }
 
-        /// Who owns the page. Asked only of a slot that holds one.
+        /// Transfers ownership of the page out of this slot, leaving it empty.
         [[nodiscard]]
-        auto tag() const -> Tag {
-            DEBUG_ASSERT(is_page(), "only a page has an owner");
-            return static_cast<Tag>(m_word & static_cast<usize>(Tag::Borrowed));
+        auto release_page() noexcept -> VmPage * {
+            DEBUG_ASSERT(is_page(), "release_page() requires a page slot");
+            auto *const frame = reinterpret_cast<VmPage *>(m_word);
+            m_word = 0;
+            return frame;
+        }
+
+        /// Clears a zero marker, leaving the slot empty.
+        auto clear_zero_marker() noexcept -> void {
+            DEBUG_ASSERT(is_zero_marker(), "clear_zero_marker() requires a zero-marker slot");
+            m_word = 0;
+        }
+
+        /// Atomically replaces this slot's content with |other| and returns the
+        /// previous content.
+        [[nodiscard]]
+        auto swap(Slot &&other) noexcept -> Slot {
+            auto const prev = m_word;
+            m_word = std::exchange(other.m_word, 0);
+            return Slot(prev);
         }
 
       private:
-        friend class VmPageList;
-        // A splice list holds slots taken out of one list on their way into
-        // another, and makes them as the list does.
-        friend class VmPageSpliceList;
-
-        constexpr static usize ZERO_MARKER = 1_bit;
-        constexpr static usize KIND_MASK = static_cast<usize>(Tag::Borrowed) | ZERO_MARKER;
+        static constexpr usize ZERO_MARKER = 1_bit;
+        static constexpr usize KIND_MASK = 0_bit | ZERO_MARKER;
 
         static_assert(PageFrame::ALIGNMENT > KIND_MASK,
-                      "the tag and the marker have to fit in bits the frame descriptor's "
-                      "alignment leaves clear");
+                      "slot tag bits must fit inside PageFrame's alignment");
 
-        explicit constexpr Slot(usize const word) : m_word(word) {}
-
-        static auto of_page(VmPage *const page, Tag const tag) -> Slot {
-            return Slot(reinterpret_cast<usize>(page) | static_cast<usize>(tag));
-        }
-
-        constexpr static auto zero_marker() -> Slot {
-            return Slot(ZERO_MARKER);
-        }
+        explicit constexpr Slot(usize const word) noexcept : m_word(word) {}
 
         usize m_word = 0;
     };
 
-    /// What the slot at |index| holds; an empty Slot when the list holds
-    /// nothing there.
-    ///
-    /// An empty slot is not an error anywhere: for an anonymous VMO it is
-    /// exactly the "nothing here yet" that the fault path answers by
-    /// allocating.
+    VmPageList() = default;
+
+    ~VmPageList() {
+        DEBUG_ASSERT(m_nodes.empty() && m_nr_pages == 0, "VmPageList destroyed with live slots");
+    }
+
     [[nodiscard]]
-    auto lookup(PgOff const index) const -> Slot {
-        auto const at = m_slots.find(index);
-        if (at.is_none()) {
-            return Slot();
+    auto is_empty() const noexcept -> bool {
+        return m_nodes.empty();
+    }
+
+    /// Number of real pages currently stored across all chunks (zero markers
+    /// are excluded).
+    [[nodiscard]]
+    auto nr_pages() const noexcept -> usize {
+        return m_nr_pages;
+    }
+
+    /// Non-owning view of the slot at |index|, or nullptr when the slot is
+    /// empty (whether its chunk exists or not).
+    [[nodiscard]]
+    auto lookup(PgOff const index) const noexcept -> Slot const * {
+        auto const found = m_nodes.find(chunk_base(index));
+        if (found.is_none()) {
+            return nullptr;
         }
-        return at.value()->second;
+        auto const &slot = found.value()->second->at(slot_index(index));
+        if (slot.is_empty()) {
+            return nullptr;
+        }
+        return &slot;
     }
 
-    /// How many pages the list holds, of either tag; a zero marker is no page.
-    /// What a test asks to learn that a read allocated nothing, or that a write
-    /// copied exactly one page; nothing in the kernel proper needs it.
-    [[nodiscard]]
-    auto nr_pages() const -> usize {
-        return m_slots.size() - m_nr_zero_markers;
+    /// Visits every occupied slot in the list in ascending index order.
+    /// |visitor| takes `(PgOff index, Slot const &slot)` and may return `void`
+    /// or `VisitAction`.
+    template <typename Visitor>
+    auto for_each(Visitor &&visitor) const -> void {
+        for (auto const &[base, node]: m_nodes) {
+            for (usize i = 0; i < PAGE_FAN_OUT; ++i) {
+                auto const &slot = node->at(i);
+                if (slot.is_empty()) {
+                    continue;
+                }
+                if (invoke_const_visitor(visitor, base + i, slot) == VisitAction::Stop) {
+                    return;
+                }
+            }
+        }
     }
 
-    /// Whether any slot in [first, last) holds anything: a page, of either tag,
-    /// or a zero marker.
-    ///
-    /// Asked by a clone, to tell whether the node being cloned has anything of
-    /// its own in the range or only what it sees through its parent. A zero
-    /// marker is the node's own: it hides what the parent has there.
+    /// Visits every occupied slot in `[first, last)` in ascending index order,
+    /// descending the tree once at `chunk_base(first)`.
+    /// |visitor| takes `(PgOff index, Slot const &slot)` and may return `void`
+    /// or `VisitAction`.
+    template <typename Visitor>
+    auto for_each_in_range(PgOff const first, PgOff const last, Visitor &&visitor) const -> void {
+        if (first >= last) {
+            return;
+        }
+        auto found = m_nodes.lower_bound(chunk_base(first));
+        if (found.is_none()) {
+            return;
+        }
+        for (auto it = found.value(); it != m_nodes.end() && it->first < last; ++it) {
+            auto const base = it->first;
+            auto const &node = *it->second;
+            usize start = 0;
+            if (first > base) {
+                start = static_cast<usize>(first - base);
+            }
+            usize end = PAGE_FAN_OUT;
+            if (static_cast<usize>(last - base) < PAGE_FAN_OUT) {
+                end = static_cast<usize>(last - base);
+            }
+            for (usize i = start; i < end; ++i) {
+                auto const &slot = node.at(i);
+                if (slot.is_empty()) {
+                    continue;
+                }
+                if (invoke_const_visitor(visitor, base + i, slot) == VisitAction::Stop) {
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Whether any slot in `[first, last)` holds a page or a zero marker.
     [[nodiscard]]
     auto has_content_in(PgOff const first, PgOff const last) const -> bool {
-        auto const at = m_slots.lower_bound(first);
-        if (at.is_none()) {
-            return false;
-        }
-        return at.value()->first < last;
+        bool found = false;
+        for_each_in_range(first, last, [&found](PgOff, Slot const &) {
+            found = true;
+            return VisitAction::Stop;
+        });
+        return found;
     }
 
-    /// How many slots of [first, last) hold a page, by stepping from one held
-    /// slot to the next: a cost in the slots held, not in the range's width.
+    /// Number of real pages in `[first, last)` (zero markers excluded).
     [[nodiscard]]
     auto nr_pages_in(PgOff const first, PgOff const last) const -> usize {
         usize count = 0;
-        auto from = first;
-        PgOff index = 0;
-        while (from < last) {
-            auto const slot = next_slot(from, &index);
-            if (slot.is_empty() || index >= last) {
-                break;
-            }
+        for_each_in_range(first, last, [&count](PgOff, Slot const &slot) {
             if (slot.is_page()) {
-                ++count;
+                count += 1;
             }
-            from = index + 1;
-        }
+        });
         return count;
     }
 
-    /// The first slot at or after |from| that holds anything, its index in
-    /// |index|; an empty Slot when there is none. A step of a walk over the list
-    /// that may take slots out as it goes, which an iterator would not
-    /// survive: the caller asks again from the index after the one it just
-    /// handled.
+    /// Installs a non-empty |slot| at |index|, taking ownership only on
+    /// `Status::Ok`. Refuses to overwrite an occupied slot (`AlreadyExists`)
+    /// and returns `OutOfMem` if chunk or tree storage cannot be allocated.
+    /// On any error, |slot| is left untouched so the caller retains ownership.
     [[nodiscard]]
-    auto next_slot(PgOff const from, PgOff *const index) const -> Slot {
-        auto const at = m_slots.lower_bound(from);
-        if (at.is_none()) {
-            return Slot();
+    auto insert(PgOff const index, Slot &slot) -> Status {
+        DEBUG_ASSERT(!slot.is_empty(), "cannot insert an empty Slot");
+        auto const base = chunk_base(index);
+        auto const off = slot_index(index);
+
+        if (auto found = m_nodes.find(base); found.is_some()) {
+            auto &existing = found.value()->second->at(off);
+            if (!existing.is_empty()) {
+                return Status::AlreadyExists;
+            }
+            if (slot.is_page()) {
+                m_nr_pages += 1;
+            }
+            existing = ustl::move(slot);
+            return Status::Ok;
         }
-        *index = at.value()->first;
-        return at.value()->second;
+
+        auto node = NodeOwner::create();
+        if (!node) {
+            return Status::OutOfMem;
+        }
+        auto inserted = m_nodes.try_emplace(base, ustl::move(node));
+        if (inserted.is_err()) {
+            return Status::OutOfMem;
+        }
+        DEBUG_ASSERT(inserted.unwrap().second, "chunk {} appeared during insertion", base);
+        if (slot.is_page()) {
+            m_nr_pages += 1;
+        }
+        inserted.unwrap().first->second->at(off) = ustl::move(slot);
+        return Status::Ok;
     }
 
-    /// Takes the page at |index| out of the list and hands it back, or nullptr
-    /// when the slot holds none; a zero marker there stays. Ownership goes with
-    /// the page: the list no longer knows it, so it will not free it, and
-    /// whoever asked now has to.
-    ///
-    /// A page moves between two lists by being inserted into the second before
-    /// this is called on the first, so that a failed insertion leaves it where
-    /// it was.
-    auto remove_page(PgOff const index) -> VmPage * {
-        auto const at = m_slots.find(index);
-        if (at.is_none() || !at.value()->second.is_page()) {
-            return nullptr;
-        }
-        auto *const page = at.value()->second.page();
-        auto _ = m_slots.erase(index);
-        return page;
-    }
-
-    /// Takes the zero marker at |index| out of the list. False, and nothing
-    /// changed, when the slot holds none.
+    /// Installs |page| at |index|. On error, |page| remains owned by caller.
     [[nodiscard]]
-    auto remove_zero_marker(PgOff const index) -> bool {
-        auto const at = m_slots.find(index);
-        if (at.is_none() || !at.value()->second.is_zero_marker()) {
-            return false;
-        }
-        auto _ = m_slots.erase(index);
-        m_nr_zero_markers -= 1;
-        return true;
-    }
-
-    /// Takes every slot of |from|, leaving it empty. This list must be empty:
-    /// a slot here would be dropped without its page being given back.
-    ///
-    /// A swap of the two trees, not a copy: no page moves and nothing is
-    /// allocated, so it cannot fail half way. A clone puts a node's whole page
-    /// store under a new hidden node this way, its zero markers with it.
-    auto take_all_from(Self &from) -> void {
-        DEBUG_ASSERT(m_slots.empty(), "the slots here would be lost");
-        m_slots.swap(from.m_slots);
-        std::swap(m_nr_zero_markers, from.m_nr_zero_markers);
-    }
-
-    /// Install |page| at |index|.
-    ///
-    /// Refuses to overwrite a slot that holds anything rather than replacing
-    /// it. A page already there is reachable from every mapping of this VMO,
-    /// so dropping it on the floor would leak it and strand whichever mapping
-    /// still points at it; a zero marker there is content already, which only
-    /// replace_zero_marker() may replace. Callers reach this only after a
-    /// lookup has said the slot is empty, so AlreadyExists means a caller raced
-    /// or miscounted -- both worth hearing about rather than papering over --
-    /// or, for a page a source supplies, that the slot was supplied before.
-    ///
-    /// Returns OutOfMem when the tree cannot grow; the caller still owns
-    /// |page| in that case and must give it back.
-    auto insert_page(PgOff const index, VmPage *const page, Tag const tag) -> Status {
-        DEBUG_ASSERT(page, "an empty slot is spelled by absence, not by a null page");
-        return insert(index, Slot::of_page(page, tag));
-    }
-
-    /// Records that the page at |index| is zero, with no page: a zero marker.
-    /// Refuses a slot that holds anything, as insert_page() does, and answers
-    /// OutOfMem when the tree cannot grow.
-    auto insert_zero_marker(PgOff const index) -> Status {
-        auto const status = insert(index, Slot::zero_marker());
-        if (Status::Ok == status) {
-            m_nr_zero_markers += 1;
+    auto insert_page(PgOff const index, VmPage *const page) -> Status {
+        auto slot = Slot::page(page);
+        auto const status = insert(index, slot);
+        if (Status::Ok != status) {
+            auto _ = slot.release_page();
         }
         return status;
     }
 
-    /// Puts |page| in the place of the zero marker at |index|, which must be
-    /// there. The slot already exists, so nothing is allocated and nothing can
-    /// fail: what a write to a marker does once it has its zeroed page.
-    auto replace_zero_marker(PgOff const index, VmPage *const page, Tag const tag) -> void {
-        DEBUG_ASSERT(page, "a marker is replaced by a page, not by nothing");
-        auto const at = m_slots.find(index);
-        DEBUG_ASSERT(at.is_some() && at.value()->second.is_zero_marker(),
-                     "no zero marker at index {} to replace", index);
-        at.value()->second = Slot::of_page(page, tag);
-        m_nr_zero_markers -= 1;
+    /// Installs a zero marker at |index|.
+    [[nodiscard]]
+    auto insert_zero_marker(PgOff const index) -> Status {
+        auto slot = Slot::zero_marker();
+        return insert(index, slot);
     }
 
-    /// Puts a zero marker in the place of the page at |index|, which must be
-    /// there, and hands the page back, the caller's from here. The inverse of
-    /// replace_zero_marker(), and like it, it allocates nothing and cannot
-    /// fail: what taking a page out of a node does when the slot has to keep
-    /// hiding a page further up the tree.
+    /// Removes and returns whatever occupies |index|, or `Slot::empty()` when
+    /// absent. Prunes the chunk if it becomes empty.
+    [[nodiscard]]
+    auto remove(PgOff const index) -> Slot {
+        auto found = m_nodes.find(chunk_base(index));
+        if (found.is_none()) {
+            return Slot::empty();
+        }
+        auto it = found.value();
+        auto &node = *it->second;
+        auto taken = ustl::move(node.at(slot_index(index)));
+        if (taken.is_page()) {
+            m_nr_pages -= 1;
+        }
+        if (node.is_empty()) {
+            auto _ = m_nodes.erase(it);
+        }
+        return taken;
+    }
+
+    /// Removes the page at |index| and returns it, or nullptr if the slot is
+    /// empty or holds a zero marker (a zero marker is left untouched).
+    [[nodiscard]]
+    auto remove_page(PgOff const index) -> VmPage * {
+        auto found = m_nodes.find(chunk_base(index));
+        if (found.is_none()) {
+            return nullptr;
+        }
+        auto it = found.value();
+        auto &node = *it->second;
+        auto &slot = node.at(slot_index(index));
+        if (!slot.is_page()) {
+            return nullptr;
+        }
+        auto *const frame = slot.release_page();
+        m_nr_pages -= 1;
+        if (node.is_empty()) {
+            auto _ = m_nodes.erase(it);
+        }
+        return frame;
+    }
+
+    /// Removes the zero marker at |index|, returning false if none is present.
+    [[nodiscard]]
+    auto remove_zero_marker(PgOff const index) -> bool {
+        auto found = m_nodes.find(chunk_base(index));
+        if (found.is_none()) {
+            return false;
+        }
+        auto it = found.value();
+        auto &node = *it->second;
+        auto &slot = node.at(slot_index(index));
+        if (!slot.is_zero_marker()) {
+            return false;
+        }
+        slot.clear_zero_marker();
+        if (node.is_empty()) {
+            auto _ = m_nodes.erase(it);
+        }
+        return true;
+    }
+
+    /// Replaces the existing zero marker at |index| with |page| in place.
+    /// Allocates nothing and cannot fail.
+    auto replace_zero_marker(PgOff const index, VmPage *const page) -> void {
+        auto found = m_nodes.find(chunk_base(index));
+        DEBUG_ASSERT(found.is_some(), "no chunk for zero marker at index {}", index);
+        auto &slot = found.value()->second->at(slot_index(index));
+        DEBUG_ASSERT(slot.is_zero_marker(), "no zero marker at index {} to replace", index);
+        slot.clear_zero_marker();
+        slot = Slot::page(page);
+        m_nr_pages += 1;
+    }
+
+    /// Replaces the existing page at |index| with a zero marker in place and
+    /// returns the removed page. Allocates nothing and cannot fail.
+    [[nodiscard]]
     auto replace_page_with_zero_marker(PgOff const index) -> VmPage * {
-        auto const at = m_slots.find(index);
-        DEBUG_ASSERT(at.is_some() && at.value()->second.is_page(), "no page at index {} to replace",
-                     index);
-        auto *const page = at.value()->second.page();
-        at.value()->second = Slot::zero_marker();
-        m_nr_zero_markers += 1;
-        return page;
+        auto found = m_nodes.find(chunk_base(index));
+        DEBUG_ASSERT(found.is_some(), "no chunk for page at index {}", index);
+        auto &slot = found.value()->second->at(slot_index(index));
+        DEBUG_ASSERT(slot.is_page(), "no page at index {} to replace", index);
+        auto *const frame = slot.release_page();
+        slot = Slot::zero_marker();
+        m_nr_pages -= 1;
+        return frame;
     }
 
-    /// Hands every page this list *owns* to |visitor| and then empties the list,
-    /// zero markers included.
-    ///
-    /// Owned only: a Borrowed slot is a page on loan from elsewhere, and its
-    /// lender is the one that frees it. Emptying regardless is deliberate --
-    /// after this the list describes nothing, which is the only honest state
-    /// for a store whose pages have been given away.
-    ///
-    /// The visitor takes the page rather than this class calling the allocator
-    /// itself, so that this header stays a container and does not have to
-    /// include the page allocator to describe how a list is torn down.
+    /// Visits every occupied slot in `[first, last)` mutably, allowing the
+    /// visitor to release pages, clear markers, or replace content in place.
+    /// Automatically updates `m_nr_pages` and prunes chunks emptied during the
+    /// walk (including when the visitor returns `VisitAction::Stop`).
     template <typename Visitor>
-    auto drain_owned(Visitor &&visitor) -> void {
-        for (auto &entry: m_slots) {
-            auto const slot = entry.second;
-            if (slot.is_page() && slot.tag() == Tag::Owned) {
-                visitor(slot.page());
+    auto remove_in_range(PgOff const first, PgOff const last, Visitor &&visitor) -> void {
+        if (first >= last) {
+            return;
+        }
+        auto found = m_nodes.lower_bound(chunk_base(first));
+        if (found.is_none()) {
+            return;
+        }
+        auto it = found.value();
+        while (it != m_nodes.end() && it->first < last) {
+            auto const base = it->first;
+            auto &node = *it->second;
+            usize start = 0;
+            if (first > base) {
+                start = static_cast<usize>(first - base);
+            }
+            usize end = PAGE_FAN_OUT;
+            if (static_cast<usize>(last - base) < PAGE_FAN_OUT) {
+                end = static_cast<usize>(last - base);
+            }
+            bool stop = false;
+            for (usize i = start; i < end; ++i) {
+                auto &slot = node.at(i);
+                if (slot.is_empty()) {
+                    continue;
+                }
+                auto const was_page = slot.is_page();
+                auto const action = invoke_mut_visitor(visitor, base + i, slot);
+                auto const is_page_now = slot.is_page();
+                if (was_page && !is_page_now) {
+                    m_nr_pages -= 1;
+                } else if (!was_page && is_page_now) {
+                    m_nr_pages += 1;
+                }
+                if (action == VisitAction::Stop) {
+                    stop = true;
+                    break;
+                }
+            }
+            if (node.is_empty()) {
+                it = m_nodes.erase(it);
+            } else {
+                ++it;
+            }
+            if (stop) {
+                return;
             }
         }
-        m_slots.clear();
-        m_nr_zero_markers = 0;
+    }
+
+    /// Visits every occupied slot across the entire list mutably, pruning any
+    /// chunks emptied during the walk.
+    template <typename Visitor>
+    auto remove_all(Visitor &&visitor) -> void {
+        auto it = m_nodes.begin();
+        while (it != m_nodes.end()) {
+            auto const base = it->first;
+            auto &node = *it->second;
+            bool stop = false;
+            for (usize i = 0; i < PAGE_FAN_OUT; ++i) {
+                auto &slot = node.at(i);
+                if (slot.is_empty()) {
+                    continue;
+                }
+                auto const was_page = slot.is_page();
+                auto const action = invoke_mut_visitor(visitor, base + i, slot);
+                auto const is_page_now = slot.is_page();
+                if (was_page && !is_page_now) {
+                    m_nr_pages -= 1;
+                } else if (!was_page && is_page_now) {
+                    m_nr_pages += 1;
+                }
+                if (action == VisitAction::Stop) {
+                    stop = true;
+                    break;
+                }
+            }
+            if (node.is_empty()) {
+                it = m_nodes.erase(it);
+            } else {
+                ++it;
+            }
+            if (stop) {
+                return;
+            }
+        }
+    }
+
+    /// Moves all chunks out of |from| into this empty list in O(1), with no
+    /// allocations.
+    auto take_all_from(Self &from) noexcept -> void {
+        DEBUG_ASSERT(m_nodes.empty() && m_nr_pages == 0, "destination VmPageList must be empty");
+        m_nodes.swap(from.m_nodes);
+        std::swap(m_nr_pages, from.m_nr_pages);
+    }
+
+    /// Transfers every occupied slot in `[first, first + count)` of |source|
+    /// into `[0, count)` of this empty list, with strong OOM safety.
+    ///
+    /// Phase 1 pre-allocates every destination chunk needed for the occupied
+    /// slots in |source|. If any allocation fails, all pre-allocated chunks
+    /// are discarded and |source| is left completely untouched.
+    /// Phase 2 runs infallibly with zero tree lookups in the destination,
+    /// calling `transfer(PgOff src_index, Slot &src_slot) -> Slot` for each
+    /// occupied slot and placing the returned non-empty `Slot` at
+    /// `src_index - first`.
+    template <typename Transfer>
+    [[nodiscard]]
+    auto take_range_from(Self &source, PgOff const first, usize const count, Transfer &&transfer)
+        -> Status {
+        DEBUG_ASSERT(&source != this, "cannot take range from self");
+        DEBUG_ASSERT(m_nodes.empty() && m_nr_pages == 0, "destination VmPageList must be empty");
+        if (count == 0) {
+            return Status::Ok;
+        }
+        DEBUG_ASSERT(first >= 0 &&
+                         count <= static_cast<usize>(std::numeric_limits<PgOff>::max() - first),
+                     "take_range_from range overflows PgOff");
+        auto const last = first + static_cast<PgOff>(count);
+
+        bool have_chunk = false;
+        PgOff last_chunk = 0;
+        auto status = Status::Ok;
+        source.for_each_in_range(first, last, [&](PgOff const index, Slot const &) -> VisitAction {
+            auto const dst_chunk = chunk_base(index - first);
+            if (!have_chunk || dst_chunk != last_chunk) {
+                auto node = NodeOwner::create();
+                if (!node) {
+                    status = Status::OutOfMem;
+                    return VisitAction::Stop;
+                }
+                auto inserted = m_nodes.try_emplace(dst_chunk, ustl::move(node));
+                if (inserted.is_err()) {
+                    status = Status::OutOfMem;
+                    return VisitAction::Stop;
+                }
+                have_chunk = true;
+                last_chunk = dst_chunk;
+            }
+            return VisitAction::Continue;
+        });
+        if (Status::Ok != status) {
+            m_nodes.clear();
+            return status;
+        }
+
+        auto dst_it = m_nodes.begin();
+        source.remove_in_range(first, last, [&](PgOff const index, Slot &src_slot) {
+            auto const dst_index = index - first;
+            auto const dst_chunk = chunk_base(dst_index);
+            while (dst_it->first != dst_chunk) {
+                ++dst_it;
+            }
+            Slot moved = transfer(index, src_slot);
+            DEBUG_ASSERT(!moved.is_empty(), "transfer must produce a non-empty slot");
+            if (moved.is_page()) {
+                m_nr_pages += 1;
+            }
+            dst_it->second->at(slot_index(dst_index)) = ustl::move(moved);
+        });
+        return Status::Ok;
+    }
+
+    /// Removes and returns the slot at |index| under the precondition that no
+    /// occupied slot exists at any index below |index| (ascending front pop).
+    /// Runs in O(1) for gaps and within a chunk, erasing the front chunk when
+    /// its last occupied slot is popped.
+    [[nodiscard]]
+    auto pop_front_at(PgOff const index) -> Slot {
+        if (m_nodes.empty()) {
+            return Slot::empty();
+        }
+        auto it = m_nodes.begin();
+        auto const base = it->first;
+        if (index < base) {
+            return Slot::empty();
+        }
+        DEBUG_ASSERT(static_cast<usize>(index - base) < PAGE_FAN_OUT,
+                     "pop_front_at({}) skipped occupied chunk at {}", index, base);
+        auto &node = *it->second;
+        auto taken = ustl::move(node.at(slot_index(index)));
+        if (taken.is_page()) {
+            m_nr_pages -= 1;
+        }
+        if (node.is_empty()) {
+            auto _ = m_nodes.erase(it);
+        }
+        return taken;
+    }
+
+    /// Hands every owned page to |visitor| (`void(VmPage *)`), clears all zero
+    /// markers, and empties the list.
+    template <typename Visitor>
+    auto drain(Visitor &&visitor) -> void {
+        for (auto &[_, node]: m_nodes) {
+            for (usize i = 0; i < PAGE_FAN_OUT; ++i) {
+                auto &slot = node->at(i);
+                if (slot.is_page()) {
+                    visitor(slot.release_page());
+                } else if (slot.is_zero_marker()) {
+                    slot.clear_zero_marker();
+                }
+            }
+        }
+        m_nodes.clear();
+        m_nr_pages = 0;
     }
 
   private:
     USTL_NO_MOVEABLE_AND_COPYABLE(VmPageList);
 
-    auto insert(PgOff const index, Slot const slot) -> Status {
-        auto inserted = m_slots.try_emplace(index, slot);
-        if (inserted.is_err()) {
-            return Status::OutOfMem;
+    class Node final {
+      public:
+        Node() noexcept = default;
+        ~Node() noexcept = default;
+        USTL_NO_MOVEABLE_AND_COPYABLE(Node);
+
+        [[nodiscard]]
+        auto at(usize const index) noexcept -> Slot & {
+            DEBUG_ASSERT(index < PAGE_FAN_OUT);
+            return m_slots[index];
         }
-        if (!inserted.unwrap().second) {
-            return Status::AlreadyExists;
+
+        [[nodiscard]]
+        auto at(usize const index) const noexcept -> Slot const & {
+            DEBUG_ASSERT(index < PAGE_FAN_OUT);
+            return m_slots[index];
         }
-        return Status::Ok;
+
+        [[nodiscard]]
+        auto is_empty() const noexcept -> bool {
+            for (auto const &slot: m_slots) {
+                if (!slot.is_empty()) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+      private:
+        std::array<Slot, PAGE_FAN_OUT> m_slots{};
+    };
+    static_assert(sizeof(Node) == PAGE_FAN_OUT * sizeof(usize),
+                  "Node must fit exactly in a 128-byte slab with no padding");
+
+    class NodeOwner final {
+      public:
+        NodeOwner() noexcept = default;
+
+        ~NodeOwner() noexcept {
+            reset();
+        }
+
+        NodeOwner(NodeOwner &&other) noexcept : m_ptr(std::exchange(other.m_ptr, nullptr)) {}
+
+        auto operator=(NodeOwner &&other) noexcept -> NodeOwner & {
+            if (this != &other) {
+                reset();
+                m_ptr = std::exchange(other.m_ptr, nullptr);
+            }
+            return *this;
+        }
+
+        NodeOwner(NodeOwner const &) = delete;
+        auto operator=(NodeOwner const &) -> NodeOwner & = delete;
+
+        [[nodiscard]]
+        static auto create() noexcept -> NodeOwner {
+            ustl::collections::Allocator<Node> alloc;
+            auto mem = alloc.try_allocate(1);
+            if (mem.is_err()) {
+                return NodeOwner();
+            }
+            return NodeOwner(new (mem.value()) Node());
+        }
+
+        [[nodiscard]]
+        explicit operator bool() const noexcept {
+            return m_ptr != nullptr;
+        }
+
+        [[nodiscard]]
+        auto operator->() const noexcept -> Node * {
+            return m_ptr;
+        }
+
+        [[nodiscard]]
+        auto operator*() const noexcept -> Node & {
+            return *m_ptr;
+        }
+
+      private:
+        explicit NodeOwner(Node *const ptr) noexcept : m_ptr(ptr) {}
+
+        auto reset() noexcept -> void {
+            if (m_ptr != nullptr) {
+                m_ptr->~Node();
+                ustl::collections::Allocator<Node> alloc;
+                alloc.deallocate(m_ptr, 1);
+                m_ptr = nullptr;
+            }
+        }
+
+        Node *m_ptr = nullptr;
+    };
+
+    [[nodiscard]]
+    static constexpr auto chunk_base(PgOff const index) noexcept -> PgOff {
+        return static_cast<PgOff>(static_cast<usize>(index) & ~static_cast<usize>(FAN_OUT_MASK));
     }
 
-    ustl::collections::BTreeMap<PgOff, Slot> m_slots;
+    [[nodiscard]]
+    static constexpr auto slot_index(PgOff const index) noexcept -> usize {
+        return static_cast<usize>(index) & static_cast<usize>(FAN_OUT_MASK);
+    }
 
-    /// How many of the slots hold a zero marker, so that nr_pages() need not
-    /// walk them. Changed wherever a marker comes or goes, and nowhere else.
-    usize m_nr_zero_markers = 0;
+    template <typename Visitor>
+    static auto invoke_const_visitor(Visitor &&visitor, PgOff const index, Slot const &slot)
+        -> VisitAction {
+        if constexpr (std::is_same_v<decltype(visitor(index, slot)), VisitAction>) {
+            return visitor(index, slot);
+        } else {
+            visitor(index, slot);
+            return VisitAction::Continue;
+        }
+    }
+
+    template <typename Visitor>
+    static auto invoke_mut_visitor(Visitor &&visitor, PgOff const index, Slot &slot)
+        -> VisitAction {
+        if constexpr (std::is_same_v<decltype(visitor(index, slot)), VisitAction>) {
+            return visitor(index, slot);
+        } else {
+            visitor(index, slot);
+            return VisitAction::Continue;
+        }
+    }
+
+    ustl::collections::BTreeMap<PgOff, NodeOwner> m_nodes;
+    usize m_nr_pages = 0;
 };
 
 } // namespace ours::mm

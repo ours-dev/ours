@@ -219,7 +219,7 @@ namespace {
                                 !clone_pages,
                             "the COW node rejects a clone of permanently resident frames");
                 EXPECT_TRUE(node->take_pages_locked(0, P, &transferred) == Status::BadState &&
-                                transferred.is_fresh(),
+                                transferred.is_initialized() && transferred.is_empty(),
                             "the COW node rejects a transfer before consuming the splice list");
             }
         }

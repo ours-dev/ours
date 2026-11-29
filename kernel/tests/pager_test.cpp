@@ -97,9 +97,6 @@ namespace {
     /// pattern(), as a pager's pager_supply_pages would.
     auto supply(mm::VmObjectPaged &vmo, u64 const offset, u64 const len) -> Status {
         mm::VmPageSpliceList pages(len / P);
-        if (auto const status = pages.reserve(len / P); Status::Ok != status) {
-            return status;
-        }
         for (u64 at = offset; at < offset + len; at += P) {
             auto *const frame = mm::alloc_frames(mm::ALLOC_KERNEL).value_or(nullptr);
             if (!frame) {
@@ -110,8 +107,13 @@ namespace {
             for (usize n = 0; n < P / sizeof(u64); ++n) {
                 words[n] = pattern(at);
             }
-            auto _ = pages.append_page((at - offset) / P, frame);
+            auto slot = mm::VmPageList::Slot::page(frame);
+            if (auto const status = pages.insert((at - offset) / P, slot); Status::Ok != status) {
+                mm::free_frames(slot.release_page());
+                return status;
+            }
         }
+        pages.finalize();
         return vmo.supply_pages(offset, len, &pages, mm::VmObject::SupplyOptions::Default);
     }
 
