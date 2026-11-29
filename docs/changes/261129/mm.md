@@ -226,3 +226,51 @@ None
 1. Why does storing `NodeAllocator` once on `BasicVmPageList` (with `NodeGuard` RAII rollback during `insert()`) keep `BTree::Node` smaller than storing an allocator inside every `NodeOwner`?
 2. Why does the window-base chunk invariant (`entries[0]` and `entries[end - base - 1]` always occupied) guarantee that every gap yielded by `consume(on_entry, on_gap)` is maximal without cross-chunk merging?
 3. Why does keeping `class VmPageSpliceList final: public BasicVmPageSpliceList<>` preserve forward-declarability in `types.hpp` while still allowing callers to instantiate `BasicVmPageSpliceList<ChunkBytes, Allocator>`?
+
+## Keep `VmPageList` and `VmPageSpliceList` as concrete non-template classes with derived constants (2026-11-29)
+
+**Files**
+- `kernel/mm/include/ours/mm/vm_page_list.hpp` — remove the `BasicVmPageList<FanOut, Allocator>` class template wrapper and restore concrete `class VmPageList final`, keeping `VmPageOrMarker::Kind`, derived `FAN_OUT_SHIFT = std::countr_zero(PAGE_FAN_OUT)`, and runtime `MemoryResource &` constructor injection
+- `kernel/mm/include/ours/mm/vm_page_splice_list.hpp` — remove the `BasicVmPageSpliceList<ChunkBytes, Allocator>` class template and inheritance layer, restoring concrete `class VmPageSpliceList final` with derived `CHUNK_CAPACITY = (CHUNK_BYTES - sizeof(ChunkHeader)) / sizeof(VmPageOrMarker)`, runtime `MemoryResource &` injection, `mutate_entries()`, and `consume()`
+- `kernel/mm/tests/vm_page_list_smoke.cpp` — update tests to use concrete `VmPageList` and `VmPageSpliceList` while keeping all `CountingResource` OOM, zero-alloc inline, `mutate_entries()`, and `consume()` checks
+
+**Symptom**
+Turning `VmPageList` and `VmPageSpliceList` into `BasicVmPageList<FanOut, Allocator>` and `BasicVmPageSpliceList<ChunkBytes, Allocator>` class templates introduced unnecessary template indirection and `Basic*` naming for single-instantiation kernel types.
+
+**Cause**
+Over-parameterizing compile-time constants into class template parameters instead of keeping concrete classes whose derived constants (`FAN_OUT_SHIFT`, `CHUNK_CAPACITY`) are computed cleanly from single named constants (`PAGE_FAN_OUT`, `CHUNK_BYTES`) with no raw magic literals.
+
+**Change**
+Collapsed `BasicVmPageList` back into `class VmPageList final` and `BasicVmPageSpliceList` back into `class VmPageSpliceList final`, retaining every non-template extensibility improvement (`VmPageOrMarker::Kind`, derived `FAN_OUT_SHIFT` and `CHUNK_CAPACITY`, `MemoryResource &` injection, `mutate_entries()`, and `consume()`):
+
+```cpp
+// kernel/mm/include/ours/mm/vm_page_splice_list.hpp
+static constexpr usize CHUNK_BYTES = 256;
+static constexpr usize CHUNK_CAPACITY =
+    (CHUNK_BYTES - sizeof(ChunkHeader)) / sizeof(VmPageOrMarker);
+```
+
+**Reference**
+None, this project's own design.
+
+**Verification**
+- `prebuilt/clang/llvm-23/bin/clang-format --dry-run -Werror` on all 3 touched C++ files and `clang-tidy -p out/mm-oop-review --header-filter='kernel/mm/'` on `vm_cow_pages.cpp`, `vm_page_splice_list.cpp`, and `vm_page_list_smoke.cpp`: 0 diagnostics.
+- `python3 .agents/skills/verify/scripts/boot_check.py --out out/mm-oop-review`:
+  - `build ok (out/mm-oop-review, 5.9s)`
+  - `dbg PASS (6.0s, 46 passed, 5 skipped, 0 failed, 0 error lines)`
+  - `rel PASS (5.4s, 44 passed, 8 skipped, 0 failed, 7/7 required, 0 error lines)`
+  - `host-tests PASS (186 passed, 0 failed, 4.7s)`
+
+**Deliberately not done**
+None.
+
+**How it was found**
+User pushed back on introducing unnecessary `Basic*` class templates and asked for plain concrete classes with derived constants and no magic literals.
+
+**The user's prediction**
+None
+
+**Three questions you should be able to answer**
+1. Why is deriving `CHUNK_CAPACITY` from `(CHUNK_BYTES - sizeof(ChunkHeader)) / sizeof(VmPageOrMarker)` on a concrete class better than either hardcoding `29` or introducing a `BasicVmPageSpliceList<ChunkBytes>` class template?
+2. Why does runtime `MemoryResource &` constructor injection give allocator flexibility and host OOM testing without making `VmPageList` or `VmPageSpliceList` a class template?
+3. What changes if `CHUNK_BYTES` is later changed from `256` to `512` or `ChunkHeader` gains a new field?

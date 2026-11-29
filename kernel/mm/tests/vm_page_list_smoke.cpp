@@ -46,8 +46,6 @@ namespace mm {
 namespace {
 using ours::PgOff;
 using ours::Status;
-using ours::mm::BasicVmPageList;
-using ours::mm::BasicVmPageSpliceList;
 using ours::mm::PageFrame;
 using ours::mm::PmFrame;
 using ours::mm::VmPageList;
@@ -372,38 +370,31 @@ auto test_splice_list_lifecycle_and_unaligned_transfer(SmokeChecks &checks) -> v
 }
 
 auto test_extensibility_oom_and_consume(SmokeChecks &checks) -> void {
-    // Custom FanOut & ChunkBytes compile-time derivation (no hardcoded constants).
-    static_assert(BasicVmPageList<8>::FAN_OUT_SHIFT == 3);
-    static_assert(BasicVmPageList<32>::FAN_OUT_SHIFT == 5);
-    static_assert(BasicVmPageSpliceList<128>::CHUNK_CAPACITY <
-                  BasicVmPageSpliceList<256>::CHUNK_CAPACITY);
-    static_assert(BasicVmPageSpliceList<256>::CHUNK_CAPACITY <
-                  BasicVmPageSpliceList<512>::CHUNK_CAPACITY);
-
-    auto frames = make_frames(40);
+    auto frames = make_frames(VmPageSpliceList::CHUNK_CAPACITY + 10);
     CountingResource res;
 
-    // BasicVmPageList<8> deterministic OOM on chunk alloc (#0) and B-tree alloc (#1).
+    // VmPageList deterministic OOM on chunk alloc (#0) and B-tree alloc (#1).
     {
-        BasicVmPageList<8> list(res);
+        VmPageList list(res);
         res.reset(0);
         auto const st0 = list.insert_page(0, &frames[0]);
         checks.check(st0 == Status::OutOfMem && list.is_empty() && res.live_allocs == 0,
-                     "BasicVmPageList<8> handles chunk-allocation OOM with zero leaks");
+                     "VmPageList handles chunk-allocation OOM with zero leaks");
 
         res.reset(1);
         auto const st1 = list.insert_page(0, &frames[0]);
         checks.check(st1 == Status::OutOfMem && list.is_empty() && res.live_allocs == 0,
-                     "BasicVmPageList<8> rolls back Node on B-tree OOM with zero leaks");
+                     "VmPageList rolls back Node on B-tree OOM with zero leaks");
 
         res.reset();
         auto const st2 = list.insert_page(0, &frames[0]) == Status::Ok &&
-                         list.insert_page(9, &frames[1]) == Status::Ok;
-        checks.check(st2 && list.nr_pages() == 2 && list.lookup(9)->page() == &frames[1],
-                     "BasicVmPageList<8> inserts and looks up across 8-entry chunks");
+                         list.insert_page(VmPageList::PAGE_FAN_OUT + 1, &frames[1]) == Status::Ok;
+        checks.check(st2 && list.nr_pages() == 2 &&
+                         list.lookup(VmPageList::PAGE_FAN_OUT + 1)->page() == &frames[1],
+                     "VmPageList with injected MemoryResource inserts across chunks");
         list.drain([](PmFrame *) {});
     }
-    checks.check(res.live_allocs == 0, "BasicVmPageList<8> frees all allocations on drain");
+    checks.check(res.live_allocs == 0, "VmPageList frees all allocations on drain");
 
     // Inline transfer (<= CHUNK_CAPACITY) performs ZERO heap allocations even unaligned.
     {
@@ -423,16 +414,16 @@ auto test_extensibility_oom_and_consume(SmokeChecks &checks) -> void {
         }
     }
 
-    // Overflow OOM on BasicVmPageSpliceList<128> preserves source & leaks zero chunks.
+    // Overflow OOM on VmPageSpliceList preserves source & leaks zero chunks.
     {
-        constexpr usize CAP = BasicVmPageSpliceList<128>::CHUNK_CAPACITY;
+        constexpr usize CAP = VmPageSpliceList::CHUNK_CAPACITY;
         VmPageList src;
         auto _ = src.insert_page(0, &frames[0]);
         _ = src.insert_page(static_cast<PgOff>(CAP), &frames[1]);
         _ = src.insert_page(static_cast<PgOff>(2 * CAP), &frames[2]);
 
         res.reset(1); // Allow 1st overflow chunk, fail 2nd overflow chunk.
-        BasicVmPageSpliceList<128> splice(2 * CAP + 1, res);
+        VmPageSpliceList splice(2 * CAP + 1, res);
         auto const st = splice.take_from(src, 0, [](PgOff, VmPageOrMarker &e) {
             return VmPageOrMarker::page(e.release_page());
         });

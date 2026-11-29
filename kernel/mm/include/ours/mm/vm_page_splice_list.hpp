@@ -9,7 +9,6 @@
 #include <ours/status.hpp>
 
 #include <array>
-#include <concepts>
 #include <limits>
 #include <new>
 
@@ -18,19 +17,9 @@
 #include <ustl/util/noncopyable.hpp>
 
 namespace ours::mm {
-/// Parameterized sparse, strictly ascending FIFO buffer carrying a fixed-length
-/// run of `VmPageOrMarker` entries between VMOs.
-///
-/// Extensible across three axes without rewriting the data structure:
-/// - `ChunkBytes` (default 256): target slab size for each window `Chunk`;
-///   `CHUNK_CAPACITY` is derived automatically from `ChunkBytes` and
-///   `sizeof(ChunkHeader)` rather than hardcoded.
-/// - `Allocator` / `MemoryResource`: supports compile-time allocator selection
-///   and runtime `MemoryResource` injection (custom pools or host OOM tests).
-/// - Consumers can pull one entry at a time (`pop()`), mutate unread entries in
-///   place (`mutate_entries()`), or stream owned entries alongside maximal
-///   coalesced gap ranges (`consume()`), keeping room for future interval
-///   supply without changing the underlying representation.
+/// A sparse, strictly ascending FIFO transfer buffer carrying a fixed-length
+/// run of `VmPageOrMarker` entries between VMOs (what `VmObjectPaged::take_pages()`
+/// fills and `supply_pages()` drains).
 ///
 /// Window-base chunking anchors each chunk's `base` at its first occupied
 /// relative index (`entries[0]` and `entries[end - base - 1]` are always
@@ -39,15 +28,20 @@ namespace ours::mm {
 /// wider or sparse runs chain overflow chunks singly at `m_tail` and free each
 /// consumed heap chunk eagerly.
 ///
+/// Consumers can pull one entry at a time (`pop()`), mutate unread entries in
+/// place (`mutate_entries()`), or stream owned entries alongside maximal
+/// coalesced gap ranges (`consume()`).
+///
 /// Strict lifecycle state machine:
 /// 1. `Initialized`: accepts ascending `append()` calls or one atomic `take_from()`.
 /// 2. `Finalized`: sealed against writes; `pop()` / `consume()` / `mutate_entries()`
 ///    operate over `[position(), nr_pages())`.
 /// 3. `Processed`: every page position of the run has been consumed (`m_read == nullptr`).
-template <usize ChunkBytes = 256,
-          template <typename> class Allocator = ustl::collections::Allocator>
-class BasicVmPageSpliceList {
-    using Self = BasicVmPageSpliceList;
+///
+/// Any pages still owned when the list is destroyed are returned to the frame
+/// allocator automatically, so a partial or abandoned supply never leaks.
+class VmPageSpliceList final {
+    using Self = VmPageSpliceList;
 
     struct Chunk;
     struct ChunkHeader {
@@ -57,28 +51,22 @@ class BasicVmPageSpliceList {
     };
 
   public:
-    static constexpr usize CHUNK_BYTES = ChunkBytes;
-    static_assert(ChunkBytes >= sizeof(ChunkHeader) + sizeof(VmPageOrMarker),
-                  "ChunkBytes must fit ChunkHeader plus at least one VmPageOrMarker");
+    static constexpr usize CHUNK_BYTES = 256;
+    static_assert(CHUNK_BYTES >= sizeof(ChunkHeader) + sizeof(VmPageOrMarker),
+                  "CHUNK_BYTES must fit ChunkHeader plus at least one VmPageOrMarker");
     static constexpr usize CHUNK_CAPACITY =
-        (ChunkBytes - sizeof(ChunkHeader)) / sizeof(VmPageOrMarker);
+        (CHUNK_BYTES - sizeof(ChunkHeader)) / sizeof(VmPageOrMarker);
 
-    /// Constructs a splice buffer covering |nr_pages| positions in state
+    /// Constructs a splice list covering |nr_pages| positions in state
     /// `Initialized`, using the default allocator.
-    explicit BasicVmPageSpliceList(usize const nr_pages) noexcept : m_nr_pages(nr_pages) {}
+    explicit VmPageSpliceList(usize const nr_pages) noexcept : m_nr_pages(nr_pages) {}
 
-    /// Constructs a splice buffer backed by |resource| for overflow chunks.
-    BasicVmPageSpliceList(usize const nr_pages,
-                          ustl::collections::MemoryResource &resource) noexcept
-        requires(std::constructible_from<Allocator<std::byte>, ustl::collections::MemoryResource &>)
+    /// Constructs a splice list backed by |resource| for overflow chunks.
+    VmPageSpliceList(usize const nr_pages, ustl::collections::MemoryResource &resource) noexcept
         : m_chunk_alloc(resource), m_nr_pages(nr_pages) {}
 
-    ~BasicVmPageSpliceList() noexcept {
-        DEBUG_ASSERT(m_read == nullptr,
-                     "BasicVmPageSpliceList destroyed without draining remaining entries");
-    }
-
-    USTL_NO_MOVEABLE_AND_COPYABLE(BasicVmPageSpliceList);
+    ~VmPageSpliceList();
+    USTL_NO_MOVEABLE_AND_COPYABLE(VmPageSpliceList);
 
     /// Total length of the run in pages, gaps included.
     [[nodiscard]]
@@ -154,19 +142,17 @@ class BasicVmPageSpliceList {
         return Status::Ok;
     }
 
-    /// Transfers `[first, first + nr_pages())` out of any `BasicVmPageList`
-    /// |source| via |transfer| with strong OOM safety, and finalizes this list
-    /// on success.
+    /// Transfers `[first, first + nr_pages())` out of |source| via |transfer|
+    /// with strong OOM safety, and finalizes this list on success.
     ///
     /// Phase 1 scans |source| once to count and pre-allocate any needed
     /// overflow chunks beyond `m_inline`. If allocation fails, all pre-allocated
     /// chunks are freed and both |source| and this list remain untouched.
     /// Phase 2 runs infallibly in a single linear sweep with zero heap
     /// allocations.
-    template <usize FanOut, template <typename> class PageAlloc, typename Transfer>
+    template <typename Transfer>
     [[nodiscard]]
-    auto take_from(BasicVmPageList<FanOut, PageAlloc> &source, PgOff const first,
-                   Transfer &&transfer) -> Status {
+    auto take_from(VmPageList &source, PgOff const first, Transfer &&transfer) -> Status {
         DEBUG_ASSERT(is_initialized() && is_empty(),
                      "take_from() requires an empty Initialized splice list");
         if (m_nr_pages == 0) {
@@ -382,35 +368,6 @@ class BasicVmPageSpliceList {
         return Status::Ok;
     }
 
-    /// Releases every remaining unpopped page to |release_page| (`void(VmPage *)`),
-    /// clears remaining zero markers, and frees all overflow heap chunks.
-    template <typename ReleasePage>
-    auto drain_remaining(ReleasePage &&release_page) noexcept -> void {
-        auto *chunk = m_read;
-        m_read = nullptr;
-        m_tail = nullptr;
-        while (chunk != nullptr) {
-            auto *const next = chunk->header.next;
-            auto const count = chunk->header.end - chunk->header.base;
-            for (usize i = 0; i < count; ++i) {
-                auto &entry = chunk->entries[i];
-                if (entry.is_page()) {
-                    release_page(entry.release_page());
-                } else if (entry.is_zero_marker()) {
-                    entry.clear_zero_marker();
-                }
-            }
-            if (chunk != &m_inline) {
-                free_chunk(chunk);
-            } else {
-                m_inline.header.next = nullptr;
-                m_inline.header.base = 0;
-                m_inline.header.end = 0;
-            }
-            chunk = next;
-        }
-    }
-
   private:
     enum class State : u8 {
         Initialized,
@@ -422,10 +379,9 @@ class BasicVmPageSpliceList {
         ChunkHeader header{};
         std::array<VmPageOrMarker, CHUNK_CAPACITY> entries{};
     };
-    static_assert(sizeof(Chunk) <= ChunkBytes,
-                  "Chunk size must not exceed the configured ChunkBytes");
+    static_assert(sizeof(Chunk) <= CHUNK_BYTES, "Chunk size must not exceed CHUNK_BYTES");
 
-    using ChunkAllocator = Allocator<Chunk>;
+    using ChunkAllocator = ustl::collections::Allocator<Chunk>;
 
     [[nodiscard]]
     auto allocate_chunk() noexcept -> Chunk * {
@@ -464,6 +420,35 @@ class BasicVmPageSpliceList {
         }
     }
 
+    /// Releases every remaining unpopped page to |release_page| (`void(VmPage *)`),
+    /// clears remaining zero markers, and frees all overflow heap chunks.
+    template <typename ReleasePage>
+    auto drain_remaining(ReleasePage &&release_page) noexcept -> void {
+        auto *chunk = m_read;
+        m_read = nullptr;
+        m_tail = nullptr;
+        while (chunk != nullptr) {
+            auto *const next = chunk->header.next;
+            auto const count = chunk->header.end - chunk->header.base;
+            for (usize i = 0; i < count; ++i) {
+                auto &entry = chunk->entries[i];
+                if (entry.is_page()) {
+                    release_page(entry.release_page());
+                } else if (entry.is_zero_marker()) {
+                    entry.clear_zero_marker();
+                }
+            }
+            if (chunk != &m_inline) {
+                free_chunk(chunk);
+            } else {
+                m_inline.header.next = nullptr;
+                m_inline.header.base = 0;
+                m_inline.header.end = 0;
+            }
+            chunk = next;
+        }
+    }
+
     ChunkAllocator m_chunk_alloc{};
     Chunk m_inline{};
     Chunk *m_read = nullptr;
@@ -471,17 +456,6 @@ class BasicVmPageSpliceList {
     usize m_nr_pages;
     usize m_position = 0;
     State m_state = State::Initialized;
-};
-
-/// Kernel splice list: default 256-byte chunk geometry (`BasicVmPageSpliceList<>`)
-/// whose destructor automatically returns any unconsumed pages to the PMM.
-class VmPageSpliceList final: public BasicVmPageSpliceList<> {
-    using Base = BasicVmPageSpliceList<>;
-
-  public:
-    using Base::Base;
-    ~VmPageSpliceList();
-    USTL_NO_MOVEABLE_AND_COPYABLE(VmPageSpliceList);
 };
 
 } // namespace ours::mm

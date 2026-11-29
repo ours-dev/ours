@@ -158,28 +158,24 @@ class VmPageOrMarker final {
 };
 
 /// Sparse indexed store of `VmPageOrMarker` entries, chunked into fixed
-/// power-of-two `FanOut`-entry nodes keyed by aligned chunk base.
+/// `PAGE_FAN_OUT`-entry nodes keyed by aligned chunk base.
 ///
-/// Parameterized by `FanOut` (default 16 -> 64 KiB per tree key, 128-byte
-/// node slab) and `Allocator` (default `ustl::collections::Allocator`), with
-/// runtime `MemoryResource` injection so callers or tests can supply custom
-/// memory pools or deterministic OOM injectors.
+/// Supports default allocation or runtime `MemoryResource` injection so callers
+/// and host tests can supply custom pools or deterministic OOM injectors.
 ///
 /// Class invariants:
 /// - Every `Node` present in `m_nodes` contains at least one non-empty entry.
 /// - `m_nr_pages` equals the exact count of `VmPageOrMarker::is_page()` entries
 ///   across all nodes.
 /// - The list must be empty before destruction (`drain()` or `remove_*()`).
-template <usize FanOut = 16, template <typename> class Allocator = ustl::collections::Allocator>
-class BasicVmPageList final {
-    using Self = BasicVmPageList;
+class VmPageList final {
+    using Self = VmPageList;
 
   public:
-    static_assert(std::has_single_bit(FanOut), "VmPageList FanOut must be a power of two");
-
-    static constexpr usize PAGE_FAN_OUT = FanOut;
-    static constexpr usize FAN_OUT_SHIFT = static_cast<usize>(std::countr_zero(FanOut));
-    static constexpr PgOff FAN_OUT_MASK = static_cast<PgOff>(FanOut - 1);
+    static constexpr usize PAGE_FAN_OUT = 16;
+    static_assert(std::has_single_bit(PAGE_FAN_OUT), "PAGE_FAN_OUT must be a power of two");
+    static constexpr usize FAN_OUT_SHIFT = static_cast<usize>(std::countr_zero(PAGE_FAN_OUT));
+    static constexpr PgOff FAN_OUT_MASK = static_cast<PgOff>(PAGE_FAN_OUT - 1);
 
     /// Controls early termination during range and mutating walks.
     enum class VisitAction : u8 {
@@ -187,13 +183,12 @@ class BasicVmPageList final {
         Stop,
     };
 
-    BasicVmPageList() = default;
+    VmPageList() = default;
 
-    explicit BasicVmPageList(ustl::collections::MemoryResource &resource)
-        requires(std::constructible_from<Allocator<std::byte>, ustl::collections::MemoryResource &>)
+    explicit VmPageList(ustl::collections::MemoryResource &resource)
         : m_node_alloc(resource), m_nodes(TreeAllocator(resource)) {}
 
-    ~BasicVmPageList() {
+    ~VmPageList() {
         DEBUG_ASSERT(m_nodes.empty() && m_nr_pages == 0, "VmPageList destroyed with live entries");
     }
 
@@ -574,7 +569,7 @@ class BasicVmPageList final {
     }
 
   private:
-    USTL_NO_MOVEABLE_AND_COPYABLE(BasicVmPageList);
+    USTL_NO_MOVEABLE_AND_COPYABLE(VmPageList);
 
     class Node final {
       public:
@@ -610,8 +605,8 @@ class BasicVmPageList final {
     static_assert(sizeof(Node) == PAGE_FAN_OUT * sizeof(VmPageOrMarker),
                   "Node must contain no padding beyond its entry array");
 
-    using NodeAllocator = Allocator<Node>;
-    using TreeAllocator = Allocator<std::pair<PgOff const, Node *>>;
+    using NodeAllocator = ustl::collections::Allocator<Node>;
+    using TreeAllocator = ustl::collections::Allocator<std::pair<PgOff const, Node *>>;
 
     /// RAII rollback guard for a freshly allocated Node before B-tree insertion.
     class NodeGuard final {
@@ -688,8 +683,6 @@ class BasicVmPageList final {
         m_nodes{};
     usize m_nr_pages = 0;
 };
-
-using VmPageList = BasicVmPageList<>;
 
 } // namespace ours::mm
 
