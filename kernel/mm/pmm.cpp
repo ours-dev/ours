@@ -400,7 +400,7 @@ namespace {
 
         /// The calling thread's placement policy, for an allocation that
         /// names no node; null for one that does, and for a thread without
-        /// one. resolve_request() decides whether it is asked.
+        /// one. AllocRequest::resolve() decides whether it is asked.
         ustl::Arc<AllocPolicy> policy;
     };
 
@@ -413,12 +413,9 @@ namespace {
     /// across a path that could reschedule(). Copying the Arc out is all that
     /// needs it.
     auto thread_policy() -> ustl::Arc<AllocPolicy> {
-        if constexpr (MEMORY_ALLOCATION_POLICY) {
-            auto *const thread = task::Thread::Current::get();
-            Guard<sync::SpinLock, IrqSave> guard{thread->get_resource_lock()};
-            return thread->alloc_state().policy();
-        }
-        return {};
+        auto *const thread = task::Thread::Current::get();
+        Guard<sync::SpinLock, IrqSave> guard{thread->get_resource_lock()};
+        return thread->alloc_state().policy();
     }
 
     /// The node an allocation starts from: the one named, or the calling
@@ -509,7 +506,7 @@ namespace {
             // It is a different question from where the frame comes from, and only
             // that one depends on whether the caller named a node. So this is
             // asked on every path, node named or not, and the placement policy
-            // only on the node-less ones (begin(), resolve_request()).
+            // only on the node-less ones (begin(), AllocRequest::resolve()).
             //
             // Thread::Current is always there by now: task::init_early() makes the
             // boot thread current before the PMM exists.
@@ -535,7 +532,7 @@ namespace {
                 state = &task::Thread::Current::alloc_state();
                 turn = state->policy_turn();
             }
-            auto const request = resolve_request(
+            auto const request = AllocRequest::resolve(
                 m_flags, order, m_nodes,
                 AllocRequest::Origin{.node = m_home->node, .cpu = Cpu::id()}, policy, turn);
             if (request.placed_by_policy()) {
@@ -806,9 +803,7 @@ auto set_thread_policy(ustl::Arc<AllocPolicy> policy) -> ustl::Arc<AllocPolicy> 
     ustl::Arc<AllocPolicy> replaced;
     {
         Guard<sync::SpinLock, IrqSave> guard{thread->get_resource_lock()};
-        replaced = ustl::move(state.m_policy);
-        state.m_policy = ustl::move(policy);
-        state.m_policy_turns = 0;
+        replaced = state.replace_policy(ustl::move(policy));
     }
     // Handed back rather than dropped here: the last reference frees the
     // policy, which is not done with interrupts off under a spin lock.

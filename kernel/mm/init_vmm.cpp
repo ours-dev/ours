@@ -4,11 +4,11 @@
 #include <ours/init.hpp>
 #include <ours/mm/init.hpp>
 #include <ours/mm/physmap.hpp>
+#include <ours/mm/pm_frame.hpp>
 #include <ours/mm/pmm.hpp>
 #include <ours/mm/vm_area.hpp>
 #include <ours/mm/vm_aspace.hpp>
 #include <ours/mm/vm_object_paged.hpp>
-#include <ours/mm/vm_page.hpp>
 #include <ours/mm/vmm.hpp>
 #include <ours/panic.hpp>
 #include <ours/status.hpp>
@@ -49,9 +49,6 @@ namespace {
         VmaFlags vmaf;
         Backing backing;
     };
-
-    [[maybe_unused]]
-    constexpr auto PRESET_VMA_MMU_FLAGS = MmuFlags::PermMask;
 
     /// The ranges the VMM records that physboot's mapping list does not cover.
     ///

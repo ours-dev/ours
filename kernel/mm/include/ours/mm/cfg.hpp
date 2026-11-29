@@ -92,11 +92,4 @@
 #endif
 #define MAX_FRAME_ORDER (NR_FRAME_ORDERS - 1)
 
-#ifndef OURS_CONFIG_KASLR
-#define OURS_CONFIG_KASLR 0
-#endif
-
-#define FRAME_DESC_SIZE OURS_TARGET_BITS
-#define FRAME_DESC_SHIFT (OURS_TARGET_BITS == 64 ? 6 : 5)
-
 #endif // #ifndef OURS_MM_CFG_HPP

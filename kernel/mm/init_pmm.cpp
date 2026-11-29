@@ -25,10 +25,12 @@
 #include <ustl/traits/is_invocable.hpp>
 #include <ustl/views/span.hpp>
 namespace ours::mm {
-/// Declared `extern` in init.hpp and moved forward by set_init_stage();
-/// this is the one definition of it. Starts at BootStrap, which is where
-/// the kernel is before init_pmm() runs.
-InitStage INIT_STAGE = InitStage::BootStrap;
+namespace priv {
+    /// Declared `extern` in init_stage.hpp and moved forward by set_init_stage();
+    /// this is the one definition of it. Starts at BootStrap, which is where
+    /// the kernel is before init_pmm() runs.
+    InitStage INIT_STAGE = InitStage::BootStrap;
+} // namespace priv
 
 namespace {
     /// vmours never shares physload's live BootMem: it reads the flat
@@ -179,11 +181,6 @@ auto handoff_early_pmm(phys::MemoryHandoff const &mh) -> Status {
     mm::priv::MAX_PHYS_ADDR = bootmem->max_address();
 
     return Status::Ok;
-}
-
-/// Not INIT_CODE, for the reason spelt out over EarlyMem::reclaim_init_area().
-auto free_init_area(InitArea) -> void {
-    EarlyMem::reclaim_init_area();
 }
 
 } // namespace ours::mm

@@ -165,8 +165,9 @@ auto CpuNodeMap::claim_possible() -> void {
     //
     // The count is dropped on purpose: node bring-up already said it for
     // every CPU the firmware bound, and the MADT adds only CPUs the firmware
-    // did not.
-    auto _ = seed_from_firmware(fallback, node_possible_mask());
+    // did not. Pass node_online_mask() so CPUs only land on nodes that actually
+    // have a PmNode.
+    auto _ = seed_from_firmware(fallback, node_online_mask());
     Cpu::possible_mask().for_each(&CpuNodeMap::publish);
 }
 
@@ -176,6 +177,12 @@ auto CpuNodeMap::move(CpuNum const cpu, NodeId const new_nid) -> void {
 
     auto const old_nid = node_of(cpu);
     if (old_nid == new_nid) {
+        return;
+    }
+
+    auto *const target = find_node(new_nid);
+    DEBUG_ASSERT(target != nullptr, "cannot move CPU {} to absent node {}", cpu, new_nid);
+    if (target == nullptr) {
         return;
     }
 
@@ -191,10 +198,8 @@ auto CpuNodeMap::move(CpuNum const cpu, NodeId const new_nid) -> void {
     // what a reader of PmNode::work_cpus() already has to tolerate -- it
     // takes a copy.
     set_node_of(cpu, new_nid);
-    if (auto *const node = find_node(new_nid)) {
-        node->add_cpu(cpu, CpuPlacementKey{});
-        cache_local_node(cpu, node);
-    }
+    target->add_cpu(cpu, CpuPlacementKey{});
+    cache_local_node(cpu, target);
 }
 
 /// Once per-CPU storage exists, so that an allocation with no home can be

@@ -7,12 +7,10 @@
 #include <atomic>
 
 namespace ours::mm::test {
-namespace {
-    // Readers compare the thread before accessing the scope. A scope belongs
-    // to that thread until destruction, even if it blocks or migrates.
-    std::atomic<task::Thread *> OWNER{nullptr};
-    AllocationFailure *ACTIVE_FAILURE = nullptr;
-} // namespace
+// Readers compare the thread before accessing the scope. A scope belongs
+// to that thread until destruction, even if it blocks or migrates.
+std::atomic<task::Thread *> AllocationFailure::OWNER{nullptr};
+AllocationFailure *AllocationFailure::ACTIVE_FAILURE = nullptr;
 
 AllocationFailure::AllocationFailure(AllocationSite const site, usize const skip)
     : m_site(site), m_skip(skip) {

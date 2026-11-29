@@ -20,7 +20,7 @@ namespace ours::mm {
 /// One allocation, resolved: what the caller asked for and what the allocator
 /// worked out from it.
 ///
-/// Built once, by resolve_request(), and read -- never written -- by every
+/// Built once, by AllocRequest::resolve(), and read -- never written -- by every
 /// layer below. That is the whole point of it. The walk, the zones and the
 /// postamble used to be handed four parameters: an `Gaf`, an `order`, an
 /// `AllocationOptions` and a `MemoryAllocationContext`. Three of those were
@@ -74,7 +74,7 @@ class AllocRequest final {
     /// questions below (may_block(), may_wait(), waits_at_low(), zeroes(),
     /// is_confined()), so what each bit means is decided here. Above it, only
     /// the public entries' precondition checks read the raw flags; whether
-    /// Gaf::ThisNode keeps the placement policy out is resolve_request()'s.
+    /// Gaf::ThisNode keeps the placement policy out is AllocRequest::resolve()'s.
     [[nodiscard]]
     FORCE_INLINE
     constexpr auto flags() const -> Gaf {
@@ -218,7 +218,7 @@ class AllocRequest final {
     /// fields could become private without losing anything: a caller that
     /// needs a different node set gets a second request rather than editing
     /// the first, so the one every layer below reads is still the one
-    /// resolve_request() produced. `pmnode.test` is the only caller today,
+    /// AllocRequest::resolve() produced. `pmnode.test` is the only caller today,
     /// where each case needs one field of the request moved and the rest left
     /// alone.
     [[nodiscard]]
@@ -241,9 +241,61 @@ class AllocRequest final {
         return derived;
     }
 
+    /// Resolves a caller's ask into the request every layer below reads.
+    ///
+    /// Pure: everything it needs is an argument, including the calling CPU and
+    /// the thread's placement policy, so the same code runs in a host test
+    /// without a kernel. That is also why it takes |origin| rather than reading
+    /// the current node and CPU.
+    ///
+    /// |policy| is the calling thread's, for an allocation that names no node;
+    /// none for one that does, since a node named is the caller's choice and no
+    /// policy moves it. Gaf::ThisNode keeps the policy out too: the request is
+    /// its home node's alone, whatever the policy would say. Otherwise the
+    /// policy places it (AllocPolicy::place()): it may move the home and narrow
+    /// the nodes, and a request whose nodes it narrowed is confined.
+    /// |policy_turn| is how many allocations the thread handed |policy| before
+    /// this one, which is what Interleave counts.
+    ///
+    /// The only way to build an AllocRequest from scratch, which is what makes
+    /// "resolved" true of every request that exists.
+    [[nodiscard]]
+    FORCE_INLINE
+    static auto resolve(Gaf const alloc_flags, usize const order, NodeMask const &nodes,
+                        Origin origin, ustl::Option<AllocPolicy const &> const policy = ustl::NONE,
+                        usize const policy_turn = 0) -> Self {
+        auto allowed = nodes;
+        auto resolved = Resolved::None;
+        if (!!(alloc_flags & Gaf::ThisNode)) {
+            allowed &= NodeMask::of(origin.node);
+        } else if (policy) {
+            auto const placement = policy->place(origin.node, nodes, policy_turn);
+            origin.node = placement.home;
+            allowed = placement.nodes;
+            resolved |= Resolved::PolicyPlaced;
+            if (allowed != nodes) {
+                resolved |= Resolved::PolicyNarrowed;
+            }
+        }
+
+        return Self{
+            alloc_flags,
+            order,
+            allowed,
+            origin,
+            resolved,
+            // No Gaf bit names a zone, so every allocation may use Dma through
+            // Normal. Movable and Dynamic are above the bound deliberately: a
+            // caller that has not said it can take movable memory must not be
+            // given it.
+            ZoneType::Dma,
+            ZoneType::Normal,
+        };
+    }
+
   private:
     /// What resolving found out about the request that its caller's flags do
-    /// not say. Set once, by resolve_request().
+    /// not say. Set once, by resolve().
     enum class Resolved : u8 {
         None = 0,
 
@@ -255,15 +307,6 @@ class AllocRequest final {
         PolicyNarrowed = 1U << 1,
     };
     USTL_ENABLE_INNER_ENUM_BITMASK(Resolved);
-
-    /// resolve_request() is the only thing that can build one from scratch.
-    /// Everything else either copies a request or derives one with the two
-    /// with_* methods above, both of which start from a request that was
-    /// resolved -- so there is no path to an AllocRequest whose fields were
-    /// never worked out from a caller's ask.
-    friend auto resolve_request(Gaf alloc_flags, usize order, NodeMask const &nodes, Origin origin,
-                                ustl::Option<AllocPolicy const &> policy, usize policy_turn)
-        -> AllocRequest;
 
     constexpr AllocRequest(Gaf const alloc_flags, usize const order, NodeMask const &allowed_nodes,
                            Origin const origin, Resolved const resolved, ZoneType const lowest_zone,
@@ -291,60 +334,6 @@ class AllocRequest final {
     ZoneType m_lowest_zone;
     ZoneType m_highest_zone;
 };
-
-/// Resolves a caller's ask into the request every layer below reads.
-///
-/// Pure: everything it needs is an argument, including the calling CPU and
-/// the thread's placement policy, so the same code runs in a host test without
-/// a kernel. That is also why it takes |origin| rather than reading the
-/// current node and CPU.
-///
-/// |policy| is the calling thread's, for an allocation that names no node;
-/// none for one that does, since a node named is the caller's choice and no
-/// policy moves it. Gaf::ThisNode keeps the policy out too: the request is
-/// its home node's alone, whatever the policy would say. Otherwise the policy
-/// places it (AllocPolicy::place()): it may move the home and narrow the nodes,
-/// and a request whose nodes it narrowed is confined. |policy_turn| is how
-/// many allocations the thread handed |policy| before this one, which is what
-/// Interleave counts.
-///
-/// The only way to build an AllocRequest from nothing, which is what makes
-/// "resolved" true of every request that exists.
-[[nodiscard]]
-FORCE_INLINE
-inline auto resolve_request(Gaf const alloc_flags, usize const order, NodeMask const &nodes,
-                            AllocRequest::Origin origin,
-                            ustl::Option<AllocPolicy const &> const policy = ustl::NONE,
-                            usize const policy_turn = 0) -> AllocRequest {
-    using Resolved = AllocRequest::Resolved;
-    auto allowed = nodes;
-    auto resolved = Resolved::None;
-    if (!!(alloc_flags & Gaf::ThisNode)) {
-        allowed &= NodeMask::of(origin.node);
-    } else if (policy) {
-        auto const placement = policy->place(origin.node, nodes, policy_turn);
-        origin.node = placement.home;
-        allowed = placement.nodes;
-        resolved |= Resolved::PolicyPlaced;
-        if (allowed != nodes) {
-            resolved |= Resolved::PolicyNarrowed;
-        }
-    }
-
-    return AllocRequest{
-        alloc_flags,
-        order,
-        allowed,
-        origin,
-        resolved,
-        // No Gaf bit names a zone, so every allocation may use Dma through
-        // Normal. Movable and Dynamic are above the bound deliberately: a
-        // caller that has not said it can take movable memory must not be
-        // given it.
-        ZoneType::Dma,
-        ZoneType::Normal,
-    };
-}
 
 } // namespace ours::mm
 

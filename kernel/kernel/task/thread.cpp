@@ -4,8 +4,8 @@
 #include <ours/ipi_service.hpp>
 #include <ours/koid.hpp>
 #include <ours/lockdep.hpp>
-#include <ours/mm/mod.hpp>
 #include <ours/mm/object_cache.hpp>
+#include <ours/mm/vmm.hpp>
 #include <ours/object/process_dispatcher.hpp>
 #include <ours/object/thread_dispatcher.hpp>
 #include <ours/task/auto_preempt_disabler.hpp>

@@ -29,7 +29,7 @@ namespace ours::mm {
 /// Three filters, in the order that rejects most cheaply first: a hole in the
 /// by-type array, then the zone's type against the request's range, then its
 /// node against the request's mask.
-class ZoneCandidates {
+class ZoneCandidates final {
     using Self = ZoneCandidates;
     using Zones = ustl::views::Span<PmZone *const>;
 
@@ -45,7 +45,7 @@ class ZoneCandidates {
     /// candidates and a zone that failed a filter were the same answer, and
     /// where walking the same candidates twice silently continued the first
     /// walk.
-    class Iterator {
+    class Iterator final {
       public:
         FORCE_INLINE
         auto operator*() const -> PmZone & {
@@ -98,9 +98,12 @@ class ZoneCandidates {
     };
 
     /// |zones| is the candidate order -- a node's fallback order, or its own
-    /// zones by type, whose holes are nulls this steps over.
+    /// zones by type, whose holes are nulls this steps over. |request| is
+    /// borrowed for the lifetime of this walk; temporary requests are refused
+    /// at compile time.
     ZoneCandidates(Zones const zones, AllocRequest const &request)
         : m_zones(zones), m_request(request) {}
+    ZoneCandidates(Zones, AllocRequest const &&) = delete;
 
     [[nodiscard]]
     FORCE_INLINE
@@ -138,8 +141,8 @@ class ZoneCandidates {
 
     Zones m_zones;
 
-    /// The request snapshot belongs to this walk. The zone order is borrowed.
-    AllocRequest m_request;
+    /// Borrowed for the lifetime of the walk (matches m_zones).
+    AllocRequest const &m_request;
 };
 
 } // namespace ours::mm

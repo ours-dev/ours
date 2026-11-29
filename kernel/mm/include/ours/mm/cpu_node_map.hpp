@@ -45,23 +45,13 @@ class PmNode;
 /// in kernel/lib/numa, which is a second independent fact and so must never be
 /// written from here.
 ///
-/// The base is where the per-CPU slot lives, and it is inherited privately on
-/// purpose: its get()/set() invite `CpuNodeMap::get()->m_id`, which reads
-/// CURRENT_INSTANCE as an ordinary pointer -- the fold-to-a-constant trap
-/// described on current_node() -- and the private base keeps them out of this
-/// class's interface. It cannot keep them out of reach altogether.
-/// CpuLocal::Current's storage belongs to the instantiation, not to the class
-/// that derives it, so anything that names CpuLocal::Current<PmNode *> itself
-/// reaches this one slot; a slot type of its own would cost the one-instruction
-/// read the scalar form gives, so the rule is that nothing else names it.
-///
-/// The writers of the table and the cache are private for the same reason, and
-/// the nodes' CPU bookkeeping takes a CpuPlacementKey that only this class
-/// (and a node building its own hard affinity) can make: one class keeps the
-/// table, the masks and the cache in step.
-class CpuNodeMap: private CpuLocal::Current<PmNode *> {
+/// The per-CPU cache lives in a private tag instantiation of
+/// `CpuLocal::Current<PmNode *, SlotTag>`, keeping it distinct from any other
+/// `CpuLocal::Current<PmNode *>` while preserving single-instruction %gs reads.
+class CpuNodeMap final {
     using Self = CpuNodeMap;
-    using Slot = CpuLocal::Current<PmNode *>;
+    struct SlotTag {};
+    using Slot = CpuLocal::Current<PmNode *, SlotTag>;
 
   public:
     /// The node |cpu| is working on, or MAX_NODES while nothing has placed it.

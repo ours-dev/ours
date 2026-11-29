@@ -119,17 +119,6 @@ class ZoneList {
         }
     }
 
-    /// for_each_zone() over the zones |p| accepts.
-    template <typename F, typename Predicate>
-    auto for_each_zone_if(F &&f, Predicate &&p) const -> ustl::traits::InvokeResultT<F, PmZone &> {
-        return for_each_zone([&](PmZone &zone) -> ustl::traits::InvokeResultT<F, PmZone &> {
-            if (p(zone)) {
-                return f(zone);
-            }
-            return {};
-        });
-    }
-
     /// The node's row of the table, by type, holes included, for a walk that
     /// filters as it goes.
     [[nodiscard]]
@@ -151,6 +140,8 @@ class ZoneList {
     auto candidates(AllocRequest const &request) const -> ZoneCandidates {
         return ZoneCandidates{fallback(), request};
     }
+    [[nodiscard]]
+    auto candidates(AllocRequest const &&) const -> ZoneCandidates = delete;
 
     auto dump_fallback() const -> void;
 

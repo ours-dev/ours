@@ -3,8 +3,8 @@
 #ifndef OURS_MM_VM_PAGE_LIST_HPP
 #define OURS_MM_VM_PAGE_LIST_HPP 1
 
+#include <ours/mm/pm_frame.hpp>
 #include <ours/mm/types.hpp>
-#include <ours/mm/vm_page.hpp>
 #include <ours/status.hpp>
 
 #include <utility>

@@ -1,7 +1,7 @@
 /// SPDX-License-Identifier: MIT
 /// Copyright (c) 2026 ours Developers
 ///
-/// Host unit test for resolve_request(): a plain main() that runs every check
+/// Host unit test for AllocRequest::resolve(): a plain main() that runs every check
 /// and returns a non-zero exit code if any failed (SmokeChecks). No kernel is
 /// booted, which is the point of resolving a
 /// request through a pure function -- everything it needs is an argument,
@@ -27,7 +27,6 @@ using ours::NodeMask;
 using ours::mm::AllocPolicy;
 using ours::mm::AllocRequest;
 using ours::mm::Gaf;
-using ours::mm::resolve_request;
 using ours::mm::ZoneType;
 using ours::mm::test::SmokeChecks;
 
@@ -49,7 +48,7 @@ auto mask_of(NodeId const a, NodeId const b) -> NodeMask {
 
 auto carried_through(SmokeChecks &checks) -> void {
     auto const nodes = mask_of(HOME, OTHER);
-    auto const request = resolve_request(Gaf::Zero, 4, nodes, HERE);
+    auto const request = AllocRequest::resolve(Gaf::Zero, 4, nodes, HERE);
 
     checks.check(request.flags() == Gaf::Zero,
                  "the caller's alloc_flags reaches the request unchanged");
@@ -60,7 +59,7 @@ auto carried_through(SmokeChecks &checks) -> void {
 
 auto without_this_node(SmokeChecks &checks) -> void {
     auto const nodes = mask_of(HOME, OTHER);
-    auto const request = resolve_request(Gaf::Zero, 0, nodes, HERE);
+    auto const request = AllocRequest::resolve(Gaf::Zero, 0, nodes, HERE);
 
     checks.check(request.allowed_nodes().test(HOME) && request.allowed_nodes().test(OTHER),
                  "without ThisNode the caller's whole mask is allowed");
@@ -68,7 +67,7 @@ auto without_this_node(SmokeChecks &checks) -> void {
 
 auto with_this_node_including_home(SmokeChecks &checks) -> void {
     auto const nodes = mask_of(HOME, OTHER);
-    auto const request = resolve_request(Gaf::ThisNode, 0, nodes, HERE);
+    auto const request = AllocRequest::resolve(Gaf::ThisNode, 0, nodes, HERE);
 
     checks.check(request.allowed_nodes().test(HOME), "ThisNode keeps the home node");
     checks.check(!request.allowed_nodes().test(OTHER),
@@ -78,7 +77,7 @@ auto with_this_node_including_home(SmokeChecks &checks) -> void {
 auto with_this_node_excluding_home(SmokeChecks &checks) -> void {
     NodeMask nodes;
     nodes.set(OTHER);
-    auto const request = resolve_request(Gaf::ThisNode, 0, nodes, HERE);
+    auto const request = AllocRequest::resolve(Gaf::ThisNode, 0, nodes, HERE);
 
     checks.check(!request.allowed_nodes().any(),
                  "ThisNode leaves no candidates when the mask excludes the home node");
@@ -86,7 +85,7 @@ auto with_this_node_excluding_home(SmokeChecks &checks) -> void {
 
 auto empty_mask_stays_empty(SmokeChecks &checks) -> void {
     NodeMask const nodes;
-    auto const request = resolve_request(Gaf::ThisNode, 0, nodes, HERE);
+    auto const request = AllocRequest::resolve(Gaf::ThisNode, 0, nodes, HERE);
 
     checks.check(!request.allowed_nodes().any(),
                  "an empty mask stays empty: resolving does not invent a node to allow");
@@ -98,8 +97,9 @@ auto empty_mask_stays_empty(SmokeChecks &checks) -> void {
 auto placement_policy(SmokeChecks &checks) -> void {
     auto const nodes = mask_of(HOME, OTHER);
     AllocPolicy const policy{};
-    auto const placed = resolve_request(Gaf::Zero, 0, nodes, HERE, ustl::some_ref(policy));
-    auto const confined = resolve_request(Gaf::ThisNode, 0, nodes, HERE, ustl::some_ref(policy));
+    auto const placed = AllocRequest::resolve(Gaf::Zero, 0, nodes, HERE, ustl::some_ref(policy));
+    auto const confined =
+        AllocRequest::resolve(Gaf::ThisNode, 0, nodes, HERE, ustl::some_ref(policy));
 
     checks.check(placed.home_node() == HOME && placed.allowed_nodes().test(HOME) &&
                      placed.allowed_nodes().test(OTHER),
@@ -117,9 +117,9 @@ auto placement_policy(SmokeChecks &checks) -> void {
 auto preferred_policy(SmokeChecks &checks) -> void {
     auto const nodes = mask_of(HOME, OTHER);
     auto const policy = AllocPolicy::preferred(OTHER);
-    auto const placed = resolve_request(Gaf::Zero, 0, nodes, HERE, ustl::some_ref(policy));
+    auto const placed = AllocRequest::resolve(Gaf::Zero, 0, nodes, HERE, ustl::some_ref(policy));
     auto const absent = AllocPolicy::preferred(THIRD);
-    auto const unplaced = resolve_request(Gaf::Zero, 0, nodes, HERE, ustl::some_ref(absent));
+    auto const unplaced = AllocRequest::resolve(Gaf::Zero, 0, nodes, HERE, ustl::some_ref(absent));
 
     checks.check(placed.home_node() == OTHER && placed.allowed_nodes() == nodes &&
                      !placed.is_confined(),
@@ -133,11 +133,13 @@ auto preferred_policy(SmokeChecks &checks) -> void {
 auto bind_policy(SmokeChecks &checks) -> void {
     auto const nodes = mask_of(HOME, OTHER);
     auto const policy = AllocPolicy::bind(NodeMask::of(OTHER));
-    auto const bound = resolve_request(Gaf::CanWait, 0, nodes, HERE, ustl::some_ref(policy));
+    auto const bound = AllocRequest::resolve(Gaf::CanWait, 0, nodes, HERE, ustl::some_ref(policy));
     auto const wide = AllocPolicy::bind(mask_of(HOME, OTHER));
-    auto const unnarrowed = resolve_request(Gaf::CanWait, 0, nodes, HERE, ustl::some_ref(wide));
+    auto const unnarrowed =
+        AllocRequest::resolve(Gaf::CanWait, 0, nodes, HERE, ustl::some_ref(wide));
     auto const elsewhere = AllocPolicy::bind(NodeMask::of(THIRD));
-    auto const nowhere = resolve_request(Gaf::Zero, 0, nodes, HERE, ustl::some_ref(elsewhere));
+    auto const nowhere =
+        AllocRequest::resolve(Gaf::Zero, 0, nodes, HERE, ustl::some_ref(elsewhere));
 
     checks.check(bound.home_node() == HOME && bound.allowed_nodes() == NodeMask::of(OTHER),
                  "Bind keeps the home and narrows the nodes to its own");
@@ -158,7 +160,7 @@ auto interleave_policy(SmokeChecks &checks) -> void {
     auto homes_ok = true;
     for (usize turn = 0; turn < 4; ++turn) {
         auto const request =
-            resolve_request(Gaf::Zero, 0, nodes, HERE, ustl::some_ref(policy), turn);
+            AllocRequest::resolve(Gaf::Zero, 0, nodes, HERE, ustl::some_ref(policy), turn);
         auto expected = OTHER;
         if (turn % 2 == 1) {
             expected = THIRD;
@@ -167,7 +169,7 @@ auto interleave_policy(SmokeChecks &checks) -> void {
                    request.allowed_nodes() == nodes && !request.is_confined();
     }
     auto const narrow =
-        resolve_request(Gaf::Zero, 0, mask_of(HOME, THIRD), HERE, ustl::some_ref(policy), 0);
+        AllocRequest::resolve(Gaf::Zero, 0, mask_of(HOME, THIRD), HERE, ustl::some_ref(policy), 0);
 
     checks.check(homes_ok, "Interleave takes its nodes in turn and may fall back to any allowed");
     checks.check(narrow.home_node() == THIRD,
@@ -178,8 +180,8 @@ auto interleave_policy(SmokeChecks &checks) -> void {
 /// memory than an ordinary one, by node or by zone type.
 auto confinement(SmokeChecks &checks) -> void {
     auto const nodes = mask_of(HOME, OTHER);
-    auto const ordinary = resolve_request(Gaf::Zero, 0, nodes, HERE);
-    auto const this_node = resolve_request(Gaf::ThisNode, 0, nodes, HERE);
+    auto const ordinary = AllocRequest::resolve(Gaf::Zero, 0, nodes, HERE);
+    auto const this_node = AllocRequest::resolve(Gaf::ThisNode, 0, nodes, HERE);
 
     checks.check(!ordinary.is_confined(), "an ordinary request is not confined");
     checks.check(this_node.is_confined(), "ThisNode confines a request to its home node");
@@ -196,9 +198,10 @@ auto confinement(SmokeChecks &checks) -> void {
 /// this test builds requests directly.
 auto flag_answers(SmokeChecks &checks) -> void {
     auto const nodes = mask_of(HOME, OTHER);
-    auto const vmo = resolve_request(Gaf::CanBlock | Gaf::CanWait | Gaf::Zero, 0, nodes, HERE);
-    auto const confined = resolve_request(Gaf::CanWait | Gaf::ThisNode, 0, nodes, HERE);
-    auto const immediate = resolve_request(Gaf{}, 0, nodes, HERE);
+    auto const vmo =
+        AllocRequest::resolve(Gaf::CanBlock | Gaf::CanWait | Gaf::Zero, 0, nodes, HERE);
+    auto const confined = AllocRequest::resolve(Gaf::CanWait | Gaf::ThisNode, 0, nodes, HERE);
+    auto const immediate = AllocRequest::resolve(Gaf{}, 0, nodes, HERE);
 
     checks.check(vmo.may_block() && vmo.may_wait() && vmo.zeroes(),
                  "a VMO page may block, may wait and is zeroed");

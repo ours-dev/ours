@@ -3,9 +3,9 @@
 #ifndef OURS_MM_VM_OBJECT_HPP
 #define OURS_MM_VM_OBJECT_HPP
 
+#include <ours/mm/pm_frame.hpp>
 #include <ours/mm/types.hpp>
 #include <ours/mm/vm_mapping.hpp>
-#include <ours/mm/vm_page.hpp>
 #include <ours/status.hpp>
 #include <ours/sync/mutex.hpp>
 #include <ours/syscall.hpp>
@@ -24,8 +24,6 @@ class VmObject: public ustl::RefCounted<VmObject, ustl::sync::ThreadSafePolicy> 
     using Self = VmObject;
 
   public:
-    class Builder;
-
     /// Which concrete VmObject this is, for the downcast in `as<Derived>()`.
     ///
     /// Plain values on purpose. These used to be `gktl::magic("VmObjectPaged")`

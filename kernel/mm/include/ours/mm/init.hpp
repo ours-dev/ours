@@ -13,11 +13,6 @@
 #include <ustl/views/span.hpp>
 
 namespace ours::mm {
-enum class InitContext {
-    Early,
-    Hotplug,
-};
-
 INIT_CODE
 auto handoff_early_pmm(phys::MemoryHandoff const &) -> Status;
 
@@ -42,13 +37,6 @@ auto init_cache() -> void;
 /// Perform the initialization of virtual memory manager.
 INIT_CODE
 auto init_vmm() -> void;
-
-enum class InitArea {
-    All,
-};
-/// Deliberately not INIT_CODE: it reclaims the `.init*` sections, so it must
-/// not live in them. See EarlyMem::reclaim_init_area().
-auto free_init_area(InitArea = InitArea::All) -> void;
 
 } // namespace ours::mm
 

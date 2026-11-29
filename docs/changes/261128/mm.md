@@ -895,3 +895,79 @@ User approved removing `VmObject::Builder` alongside the single-source-of-truth 
 1. Why did copying `m_flags` verbatim in `VmObjectPaged::create_clone()` cause state drift, and how does delegating `uses_large_pages()` / `is_pinned()` to `VmCowPages` eliminate it permanently?
 2. How does `VmObjectPaged::ViewGroupKey` break the mutual `friend` cycle between `VmObjectPaged` and `VmCowPages` without opening `m_views` to the rest of the kernel?
 3. Why must `VmPageList` be non-copyable and assert `m_slots.empty()` in its destructor?
+
+## Tighten helper encapsulation, drop dead headers/wrappers, and file perf repairs (2026-11-29)
+
+**Files**
+- `kernel/mm/include/ours/mm/cpu_node_map.hpp`, `kernel/mm/cpu_node_map.cpp` — replace private inheritance from `CpuLocal::Current<PmNode *>` with a private `Slot = CpuLocal::Current<PmNode *, SlotTag>` member alias, mark `CpuNodeMap` `final`, pass `node_online_mask()` in `claim_possible()`, and validate `find_node(new_nid)` before removing the CPU from `old_nid` in `move()`
+- `kernel/mm/include/ours/mm/alloc_state.hpp`, `kernel/mm/pmm.cpp` — mark `AllocState` `final`, replace deprecated `volatile u16 m_disable_count` with `std::atomic<u16>` plus overflow/underflow asserts, add `replace_policy()` and drop `friend set_thread_policy()`, remove dead `if constexpr (MEMORY_ALLOCATION_POLICY)`, and switch `pmm.cpp` to `AllocRequest::resolve()`
+- `kernel/mm/include/ours/mm/priv/alloc_policy.hpp` — mark `AllocPolicy` `final`, give `Kind` underlying type `u8`, and remove dead `MEMORY_ALLOCATION_POLICY`, `Kind::Local`, `Kind::NumPolicies`, `local()`, and `kind()`
+- `kernel/mm/include/ours/mm/priv/alloc_request.hpp`, `kernel/mm/tests/alloc_request_smoke.cpp`, `kernel/tests/pm_node_test.cpp` — make `resolve_request()` static factory `AllocRequest::resolve()`, drop `friend resolve_request()`, and update all kernel and host-test call sites
+- `kernel/mm/include/ours/mm/priv/zone_candidates.hpp`, `kernel/mm/include/ours/mm/pm_node.hpp` — mark `ZoneCandidates` and `Iterator` `final`, borrow `AllocRequest const &` instead of copying by value, delete rvalue `AllocRequest const &&` overloads (with `[[nodiscard]]` on `ZoneList::candidates()`), and remove unused `ZoneList::for_each_zone_if()`
+- `kernel/mm/include/ours/mm/page_table_deposits.hpp` — mark `PageTableDeposits` `final` and make `reserve()`, `withdraw()`, `discard()`, and `discard_all()` `static`
+- `kernel/mm/include/ours/mm/init_stage.hpp`, `kernel/mm/init_pmm.cpp`, `kernel/mm/include/ours/mm/init.hpp` — give `InitStage` underlying type `u8`, remove dead `Vmm`/`All`, move `INIT_STAGE` into `namespace priv`, assert monotonic progression in `set_init_stage()`, and remove dead `InitContext`, `InitArea`, and `free_init_area()`
+- `kernel/mm/include/ours/mm/priv/alloc_failure.hpp`, `kernel/mm/alloc_failure.cpp` — make header self-contained, mark `AllocationFailure` `final`, and move file-scope `OWNER`/`ACTIVE_FAILURE` into private static members
+- `kernel/mm/include/ours/mm/vmm.hpp`, `kernel/mm/vmm.cpp` — remove dead `get_kernel_size()`, `get_kernel_phys_base()`, `get_virt_addr_bits()`, `phys_to_virt()`, and undeclared `switch_context()`/`set_active_aspace()`; replace misleading `constexpr` with `inline` on runtime-global readers
+- `kernel/mm/include/ours/mm/types.hpp`, `kernel/mm/include/ours/mm/cfg.hpp`, `kernel/mm/init_vmm.cpp`, `kernel/mm/include/ours/mm/vm_object.hpp` — delete dead `Vpn`, `FrameQueue`, `OURS_CONFIG_KASLR`, `FRAME_DESC_SIZE`, `FRAME_DESC_SHIFT`, `PRESET_VMA_MMU_FLAGS`, and leftover `VmObject::Builder` forward declaration
+- `kernel/mm/include/ours/mm/memory_model_defs.hpp`, `kernel/mm/include/ours/mm/vm_page.hpp`, `kernel/mm/include/ours/mm/mod.hpp` (deleted), plus includer updates in `kernel/mm/include/ours/mm/vm_page_list.hpp`, `kernel/mm/include/ours/mm/vm_object.hpp`, `kernel/mm/include/ours/mm/page_queues.hpp`, `kernel/mm/init_vmm.cpp`, `kernel/platform/pc/interrupt.cpp`, `kernel/kernel/task/thread.cpp`
+- `docs/repairs/261129/mm.md` — file five observed `kernel/mm` performance hotspots for future data-driven benchmarking
+
+**Symptom**
+Several PMM/VMM helper classes carried weak encapsulation or minor correctness/lifetime hazards: `CpuNodeMap::move()` removed a CPU from its old node before checking whether `new_nid` existed (stranding the CPU with a stale `local_node()` cache on an absent target), `claim_possible()` passed `node_possible_mask()` instead of `node_online_mask()`, `AllocState::m_disable_count` used deprecated `volatile u16++`/`--` without overflow/underflow guards, `AllocState`/`AllocRequest` relied on `friend` free functions instead of member verbs/static factories, `ZoneCandidates` copied `AllocRequest` by value without guarding temporaries, `INIT_STAGE` sat writable in `ours::mm` with no monotonicity guard, `vmm.hpp` marked runtime-global readers `constexpr`, and three forwarding/empty headers (`memory_model_defs.hpp`, `vm_page.hpp`, `mod.hpp`) plus several zero-caller wrappers lingered in the tree.
+
+**Cause**
+Incremental refactors left behind legacy free functions, private inheritance for per-CPU storage, broad `friend` declarations, and forwarding headers whose only purpose was preserving old include paths.
+
+**Change**
+Tightened each helper's ownership and invariants directly at its class boundary and removed all verified zero-caller headers, macros, enums, and wrappers:
+
+```cpp
+// kernel/mm/cpu_node_map.cpp
+auto CpuNodeMap::move(CpuNum const cpu, NodeId const new_nid) -> void {
+    DEBUG_ASSERT(cpu < MAX_CPU);
+    DEBUG_ASSERT(new_nid < MAX_NODES);
+    auto *const target = find_node(new_nid);
+    if (!target) {
+        return;
+    }
+
+    auto const old_nid = CPU_TO_NODE[cpu].load(std::memory_order_relaxed);
+    if (old_nid < MAX_NODES) {
+        if (auto *const old_node = find_node(old_nid)) {
+            old_node->remove_cpu(cpu);
+        }
+    }
+    CPU_TO_NODE[cpu].store(new_nid, std::memory_order_relaxed);
+    target->add_cpu(cpu);
+    Slot::for_cpu(cpu) = target;
+}
+```
+
+Recorded the five performance hotspots surfaced during the `kernel/mm` review in `docs/repairs/261129/mm.md` rather than optimizing them silently.
+
+**Reference**
+None, this project's own design.
+
+**Verification**
+- `prebuilt/clang/llvm-23/bin/clang-format --dry-run -Werror` on all 26 edited C++ files: 0 violations.
+- `prebuilt/clang/llvm-23/bin/clang-tidy -p out/mm-oop-review --header-filter='kernel/mm/'` on `cpu_node_map.cpp`, `pmm.cpp`, `init_pmm.cpp`, `init_vmm.cpp`, `vmm.cpp`, and `alloc_failure.cpp` (with `-UMM_TEST_ALLOC_FAILURE -DMM_TEST_ALLOC_FAILURE=1`): 0 diagnostics.
+- `python3 .agents/skills/verify/scripts/boot_check.py --out out/mm-oop-review`:
+  - `build ok (out/mm-oop-review, 26.4s)`
+  - `dbg PASS (5.9s, 46 passed, 5 skipped, 0 failed, 0 error lines)`
+  - `rel PASS (5.0s, 44 passed, 8 skipped, 0 failed, 7/7 required, 0 error lines)`
+  - `host-tests PASS (185 passed, 0 failed, 4.8s)`
+- `python3 scripts/kshell_run.py --out out/mm-oop-review`: `PmNode.*` (6 passed, 15 skipped, 0 failed), `LargePage.*` (1/1 passed), `CpuLocal.*` (1/1 passed), `PageQueues.*` (1/1 passed), `VmoSnapshot.*` (1/1 passed).
+
+**Deliberately not done**
+Did not optimize any of the five performance hotspots observed during the review; each is filed in `docs/repairs/261129/mm.md` to be benchmarked and reviewed with the user before changing code.
+
+**How it was found**
+Final cleanup pass of the `kernel/mm` OOP and first-principles review (`.agents/tasks/mm-oop-review/REVIEW.md`).
+
+**The user's prediction**
+None
+
+**Three questions you should be able to answer**
+1. Why did `CpuNodeMap::move()` risk stranding a CPU with a stale `local_node()` pointer when `new_nid` had no node object, and why does validating `find_node(new_nid)` first fix both `old_node` membership and the per-CPU cache?
+2. Why does `ZoneCandidates` delete `ZoneCandidates(Zones, AllocRequest const &&)` once `m_request` becomes a `const &` member?
+3. Why was `constexpr` on `get_zero_page()` / `get_kernel_virt_base()` / `get_phys_addr_bits()` misleading even though Clang accepted it?

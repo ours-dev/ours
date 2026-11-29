@@ -2,7 +2,7 @@
 #include <ours/irq/domain.hpp>
 #include <ours/irq/entry.hpp>
 #include <ours/irq/mod.hpp>
-#include <ours/mm/mod.hpp>
+#include <ours/mm/cfg.hpp>
 #include <ours/platform/acpi.hpp>
 #include <ours/platform/isa.hpp>
 #include <ours/platform/mmio.hpp>

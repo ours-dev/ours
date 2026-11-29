@@ -61,7 +61,6 @@ constexpr auto NR_MIGRATION_TYPES = std::to_underlying(MigrateType::Count);
 /// A address has been seen like the following layout:
 ///     | Top section index | ... | leaf section index | Control flags |
 using Pfn = usize;
-using Vpn = usize;
 using SecNum = usize;
 
 FORCE_INLINE
@@ -116,9 +115,6 @@ using Slab = PageFrame;
 class PmZone;
 class PmNode;
 class MemCache;
-
-/// Auxiliary classes for physical memory management.
-class FrameQueue;
 
 /// Main classes for virtual memory management.
 class ArchVmAspace;

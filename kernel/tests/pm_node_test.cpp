@@ -367,8 +367,9 @@ namespace {
 
     /// A request over every online node, which each case then narrows.
     auto request_for(PmNode &node, mm::Gaf const alloc_flags) -> mm::AllocRequest {
-        return mm::resolve_request(alloc_flags, 0, mm::node_online_mask(),
-                                   mm::AllocRequest::Origin{.node = node.nid(), .cpu = Cpu::id()});
+        return mm::AllocRequest::resolve(
+            alloc_flags, 0, mm::node_online_mask(),
+            mm::AllocRequest::Origin{.node = node.nid(), .cpu = Cpu::id()});
     }
 
     auto check_zone_candidates(PmNode &node) -> void {
@@ -1652,7 +1653,7 @@ namespace {
         auto const nid = low->which_node();
         auto *const node = mm::find_node(nid);
         auto const request =
-            mm::resolve_request(
+            mm::AllocRequest::resolve(
                 mm::ALLOC_KERNEL | mm::Gaf::ThisNode, 0, NodeMask::of(nid),
                 mm::AllocRequest::Origin{.node = nid, .cpu = mm::CpuLocal::current_cpu()})
                 .with_zone_range(low->zone_type(), low->zone_type());

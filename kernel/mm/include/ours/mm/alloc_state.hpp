@@ -8,8 +8,10 @@
 #include <ours/node_mask.hpp>
 
 #include <atomic>
+#include <limits>
 
 #include <ustl/rc.hpp>
+#include <ustl/util/move.hpp>
 
 namespace ours::mm {
 /// Replaces the calling thread's placement policy with |policy|, none when
@@ -23,31 +25,47 @@ namespace ours::mm {
 /// the thread itself. An Interleave starts again from its first node.
 auto set_thread_policy(ustl::Arc<AllocPolicy> policy) -> ustl::Arc<AllocPolicy>;
 
-class AllocState {
+class AllocState final {
     using Self = AllocState;
 
   public:
     auto enable() -> void {
         std::atomic_signal_fence(std::memory_order_seq_cst);
-        DEBUG_ASSERT(m_disable_count);
-        m_disable_count -= 1;
+        auto const count = m_disable_count.load(std::memory_order_relaxed);
+        DEBUG_ASSERT(count > 0, "AllocState::enable() without matching disable()");
+        m_disable_count.store(static_cast<u16>(count - 1), std::memory_order_relaxed);
         std::atomic_signal_fence(std::memory_order_seq_cst);
     }
 
     auto disable() -> void {
         std::atomic_signal_fence(std::memory_order_seq_cst);
-        m_disable_count += 1;
+        auto const count = m_disable_count.load(std::memory_order_relaxed);
+        DEBUG_ASSERT(count < std::numeric_limits<u16>::max(),
+                     "AllocState::disable() depth overflow");
+        m_disable_count.store(static_cast<u16>(count + 1), std::memory_order_relaxed);
         std::atomic_signal_fence(std::memory_order_seq_cst);
     }
 
     [[nodiscard]]
     auto is_enabled() const -> bool {
         std::atomic_signal_fence(std::memory_order_seq_cst);
-        return !m_disable_count;
+        return m_disable_count.load(std::memory_order_relaxed) == 0;
     }
 
+    [[nodiscard]]
     auto policy() -> ustl::Arc<AllocPolicy> {
         return m_policy;
+    }
+
+    /// Replaces the stored placement policy and resets the turn counter.
+    /// Caller holds the owning thread's resource lock and drops the returned
+    /// reference outside the lock.
+    [[nodiscard]]
+    auto replace_policy(ustl::Arc<AllocPolicy> policy) -> ustl::Arc<AllocPolicy> {
+        auto replaced = ustl::move(m_policy);
+        m_policy = ustl::move(policy);
+        m_policy_turns = 0;
+        return replaced;
     }
 
     /// The turn of the next allocation the thread's policy places: how many
@@ -65,16 +83,11 @@ class AllocState {
     }
 
   private:
-    friend auto set_thread_policy(ustl::Arc<AllocPolicy> policy) -> ustl::Arc<AllocPolicy>;
-
-    volatile u16 m_disable_count = 0;
+    std::atomic<u16> m_disable_count{0};
     ustl::Arc<AllocPolicy> m_policy;
 
     /// What policy_turn() answers. Written by the thread alone: by its
-    /// allocations and by set_thread_policy(), which it alone calls. An
-    /// allocation made in interrupt context while the thread is current would
-    /// read its policy and count a turn too; nothing allocates there with no
-    /// node named today, and there is no in-interrupt query to keep it out.
+    /// allocations and by set_thread_policy(), which it alone calls.
     usize m_policy_turns = 0;
 };
 } // namespace ours::mm

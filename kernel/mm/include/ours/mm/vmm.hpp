@@ -40,23 +40,13 @@ extern char const KERNEL_INIT_RODATA_END[] LINK_NAME("__init_rodata_end");
 extern char const KERNEL_BSS_START[] LINK_NAME("__bss_start");
 extern char const KERNEL_BSS_END[] LINK_NAME("__bss_end");
 
-FORCE_INLINE
-constexpr auto get_kernel_size() -> usize {
-    return IMAGE_END - IMAGE_START;
-}
-
 extern "C" VmPage *ZERO_PAGE;
 extern "C" PhysAddr KERNEL_PHYS_BASE;
 extern "C" VirtAddr KERNEL_VIRT_BASE;
 
-FORCE_INLINE
-constexpr auto get_zero_page() -> VmPage * {
+FORCE_INLINE [[nodiscard]]
+inline auto get_zero_page() -> VmPage * {
     return ZERO_PAGE;
-}
-
-FORCE_INLINE
-constexpr auto get_kernel_phys_base() -> PhysAddr {
-    return KERNEL_PHYS_BASE;
 }
 
 /// Translates a kernel-image virtual address to the physical address behind it.
@@ -66,13 +56,13 @@ constexpr auto get_kernel_phys_base() -> PhysAddr {
 /// rejects such an address and answers PhysAddr::Invalid. Physboot
 /// placed the whole image in one contiguous physical allocation and handed its
 /// base over as KERNEL_PHYS_BASE, so the image offset carries straight across.
-FORCE_INLINE
+FORCE_INLINE [[nodiscard]]
 inline auto kernel_image_virt_to_phys(VirtAddr virt_addr) -> PhysAddr {
     return KERNEL_PHYS_BASE + (virt_addr - VirtAddr{reinterpret_cast<usize>(IMAGE_START)});
 }
 
 FORCE_INLINE [[nodiscard]]
-constexpr auto get_kernel_virt_base() -> VirtAddr {
+inline auto get_kernel_virt_base() -> VirtAddr {
     return KERNEL_VIRT_BASE;
 }
 
@@ -80,21 +70,14 @@ constexpr auto get_kernel_virt_base() -> VirtAddr {
 extern "C" u8 ARCH_PHYS_ADDR_BITS;
 extern "C" u8 ARCH_VIRT_ADDR_BITS;
 
-FORCE_INLINE
-constexpr auto get_phys_addr_bits() -> u8 {
+FORCE_INLINE [[nodiscard]]
+inline auto get_phys_addr_bits() -> u8 {
     return ARCH_PHYS_ADDR_BITS;
-}
-
-FORCE_INLINE
-constexpr auto get_virt_addr_bits() -> u8 {
-    return ARCH_VIRT_ADDR_BITS;
 }
 
 auto is_kernel_address(VirtAddr va) -> bool;
 
 auto virt_to_phys(VirtAddr) -> PhysAddr;
-
-auto phys_to_virt(PhysAddr) -> VirtAddr;
 
 } // namespace ours::mm
 
