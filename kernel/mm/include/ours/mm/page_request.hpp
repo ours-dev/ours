@@ -304,6 +304,14 @@ class AnonymousPageRequest final {
         return m_state == State::Holding;
     }
 
+    /// Whether the frame currently held by this request was zero-filled by the
+    /// allocator when wait_for_frame_allocation() returned it. False when no
+    /// frame is held or when the raised request omitted Gaf::Zero.
+    [[nodiscard]]
+    auto frame_was_zeroed() const -> bool {
+        return m_state == State::Holding && m_frame_zeroed;
+    }
+
     /// The frame the wait got, for the retried call to use, and the request
     /// no longer holds it; null when it holds none.
     [[nodiscard]]
@@ -312,6 +320,7 @@ class AnonymousPageRequest final {
             return nullptr;
         }
         m_state = State::Idle;
+        m_frame_zeroed = false;
         return m_frame;
     }
 
@@ -328,6 +337,7 @@ class AnonymousPageRequest final {
     };
 
     State m_state = State::Idle;
+    bool m_frame_zeroed = false;
     union {
         /// In Raised: the flags of the allocation that was turned away.
         Gaf m_alloc_flags = Gaf{};

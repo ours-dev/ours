@@ -448,13 +448,24 @@ class VmCowPages: public ustl::RefCounted<VmCowPages, ustl::sync::ThreadSafePoli
 
     ~VmCowPages() override;
 
-    /// A zeroed frame of |order| for this node, with its flags. A node that can
-    /// wait (Gaf::CanWait) may be told to while free memory is short: then
-    /// |request| is raised and this answers ShouldWait, and the call retried
-    /// after the wait takes the frame the request got. Without a |request|,
-    /// from a caller that holds locks it cannot let go of, the same answer is
-    /// OutOfMem, as for a waiter that was refused.
-    auto alloc_pages(usize order, VmPage **page, AnonymousPageRequest *request) -> Status;
+    /// Whether alloc_pages() must zero-fill the allocated frame before
+    /// returning it. Skip is reserved for callers that immediately overwrite
+    /// every byte of the frame before exposing it (such as a copy-on-write
+    /// fork).
+    enum class ZeroFill : u8 {
+        Zero,
+        Skip,
+    };
+
+    /// A frame of |order| for this node, with its flags and requested zeroing
+    /// discipline. A node that can wait (Gaf::CanWait) may be told to while
+    /// free memory is short: then |request| is raised and this answers
+    /// ShouldWait, and the call retried after the wait takes the frame the
+    /// request got. Without a |request|, from a caller that holds locks it
+    /// cannot let go of, the same answer is OutOfMem, as for a waiter that was
+    /// refused.
+    auto alloc_pages(usize order, VmPage **page, AnonymousPageRequest *request, ZeroFill zero_fill)
+        -> Status;
 
     /// Which queue a newly inserted page belongs on in file_page_locked():
     /// owned anonymous content, a freshly zeroed page eligible for zero-page

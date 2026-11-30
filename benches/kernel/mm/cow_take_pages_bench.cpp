@@ -9,6 +9,8 @@
 //                  faulted in before calling clone->take_pages().
 //   take-64-4maps  64-page clone mapped into 4 distinct mappings with all 64
 //                  pages faulted in across every mapping before take_pages().
+//   take-64-8maps  64-page clone mapped into 8 distinct mappings before take_pages().
+//   cow-fault-64   64 COW write faults on a mapped RW clone of a populated origin VMO.
 #include <ours/arch/aspace_layout.hpp>
 #include <ours/mm/alloc_flags.hpp>
 #include <ours/mm/vm_area.hpp>
@@ -75,6 +77,99 @@ namespace {
             }
         }
         return Status::Ok;
+    }
+
+    auto fault_write_all(VirtAddr const base, usize const num_pages) -> Status {
+        u32 const marker = 0xCAFE'0001U;
+        for (usize i = 0; i < num_pages; ++i) {
+            auto const va = base + i * PAGE_SIZE;
+            while (true) {
+                auto const copied =
+                    user_copy::copy_to_user_capture_faults(va, &marker, sizeof(marker));
+                if (copied.fault.is_none()) {
+                    if (copied.status != Status::Ok) {
+                        return copied.status;
+                    }
+                    break;
+                }
+                auto const status =
+                    task::Thread::Current::soft_fault(copied.fault->va, copied.fault->cause);
+                if (status != Status::Ok) {
+                    return status;
+                }
+            }
+        }
+        return Status::Ok;
+    }
+
+    auto bench_cow_write_faults(usize const samples, bool const csv) -> Status {
+        ustl::Arc<mm::VmAspace> aspace;
+        if (auto const status = mm::VmAspace::create(USER_ASPACE_BASE, USER_ASPACE_RESTRICTED_SIZE,
+                                                     mm::VmasKind::User, mm::VmasFlags::None,
+                                                     "cowtakepages.bench", &aspace);
+            status != Status::Ok) {
+            return status;
+        }
+
+        ustl::Arc<mm::VmObjectPaged> origin;
+        if (auto const status =
+                mm::VmObjectPaged::create(mm::ALLOC_USER, VMO_BYTES, mm::VmoFlags::Lazy, &origin);
+            status != Status::Ok) {
+            auto _ = aspace->destroy();
+            return status;
+        }
+
+        for (usize i = 0; i < NUM_PAGES; ++i) {
+            u32 const word = static_cast<u32>(0x4200'0000U + i);
+            if (auto const status = origin->write(&word, i * PAGE_SIZE, sizeof(word));
+                status != Status::Ok) {
+                auto _ = aspace->destroy();
+                return status;
+            }
+        }
+
+        auto *const previous = attach_aspace(aspace.as_ptr_mut());
+        auto const rw = mm::MmuFlags::Readable | mm::MmuFlags::Writable | mm::MmuFlags::User;
+
+        auto status = Status::Ok;
+        u64 total_ns = 0;
+        for (usize round = 0; round < WARMUP_ROUNDS + samples && status == Status::Ok; ++round) {
+            ustl::Arc<mm::VmObjectPaged> clone;
+            status = origin->create_clone(0, VMO_BYTES, &clone);
+            if (status != Status::Ok) {
+                break;
+            }
+
+            auto mapped = aspace->root_vma()->map_vmo(VirtAddr::Anywhere, VMO_BYTES, 0, rw,
+                                                      mm::VmaFlags::PermMask, clone,
+                                                      mm::MapOptions::Lazy, "cowtakepages.bench");
+            if (mapped.is_err()) {
+                status = mapped.unwrap_err();
+                break;
+            }
+            auto mapping = mapped.unwrap();
+            status = fault_read_all(mapping->base(), NUM_PAGES);
+            if (status == Status::Ok) {
+                auto const start = time::SteadyClock::now();
+                status = fault_write_all(mapping->base(), NUM_PAGES);
+                auto const elapsed_ns = static_cast<u64>(
+                    duration_cast<Nanoseconds>(time::SteadyClock::now() - start).count());
+                if (status == Status::Ok && round >= WARMUP_ROUNDS) {
+                    auto const ns_per_fault = elapsed_ns / NUM_PAGES;
+                    total_ns += ns_per_fault;
+                    emit_sample(csv, "cow-fault-64", "ns/fault", "ns", ns_per_fault);
+                }
+            }
+            auto _ = aspace->root_vma()->unmap(mapping->base(), VMO_BYTES);
+        }
+
+        attach_aspace(previous);
+        auto _ = aspace->destroy();
+        if (status == Status::Ok && !csv) {
+            log::info("cowtakepages.bench: cow-fault-64 ({} rounds): avg {} ns/fault", samples,
+                      total_ns / samples);
+        }
+        return status;
     }
 
     auto bench_take_mapped_clone(usize const num_mappings, usize const samples, bool const csv,
@@ -205,6 +300,12 @@ namespace {
             if (auto const status = bench_take_mapped_clone(8, samples, csv, "take-64-8maps");
                 status != Status::Ok) {
                 log::error("cowtakepages.bench: take-64-8maps failed: {}", to_string(status));
+                return 1;
+            }
+        }
+        if (run.measures("cow-fault-64", bench::Needs::AnyMachine)) {
+            if (auto const status = bench_cow_write_faults(samples, csv); status != Status::Ok) {
+                log::error("cowtakepages.bench: cow-fault-64 failed: {}", to_string(status));
                 return 1;
             }
         }

@@ -751,23 +751,31 @@ auto VmCowPages::find_block_locked(u64 const offset) -> ustl::Option<FoundBlock>
     });
 }
 
-auto VmCowPages::alloc_pages(usize order, VmPage **page, AnonymousPageRequest *request) -> Status {
-    // Gaf::Zero unconditionally, on top of whatever the object was created
-    // with. Every byte of a VMO that nobody has supplied reads as zero by
-    // definition, and the buddy allocator hands back whatever the previous
-    // owner left in the frame -- so without this the first read of a
-    // freshly-faulted page returns another owner's data. None of the VMOs
-    // built today ask for Gaf::Zero themselves (they all pass ALLOC_KERNEL,
-    // which does not imply it), so the guarantee has to live here rather than
-    // rest on callers remembering. A page source, once one exists, overwrites
-    // the whole page anyway and should be allowed to skip the fill.
-    auto const alloc_flags = m_alloc_flags | Gaf::Zero;
+auto VmCowPages::alloc_pages(usize order, VmPage **page, AnonymousPageRequest *request,
+                             ZeroFill const zero_fill) -> Status {
+    // Every byte of a VMO that nobody has supplied reads as zero by definition,
+    // and the buddy allocator hands back whatever the previous owner left in
+    // the frame. ZeroFill::Zero forces Gaf::Zero here so callers do not have to
+    // remember it; ZeroFill::Skip omits Gaf::Zero for callers that immediately
+    // overwrite the entire frame (such as cow_page() copying an ancestor page).
+    auto alloc_flags = m_alloc_flags;
+    if (zero_fill == ZeroFill::Zero) {
+        alloc_flags |= Gaf::Zero;
+    } else {
+        alloc_flags &= ~Gaf::Zero;
+    }
 
-    // The frame a wait got, allocated with these same flags, so zeroed too.
+    // The frame a wait got. If the earlier wait requested an unzeroed frame for
+    // a copy-on-write fork, and the slot changed to a zero-fill path before the
+    // retry, zero it here so stale data is never exposed.
     PmFrame *frame = nullptr;
     if (request && request->has_frame()) {
         DEBUG_ASSERT(order == 0, "a wait gets one frame, and a block never waits");
+        auto const was_zeroed = request->frame_was_zeroed();
         frame = request->take_frame();
+        if (zero_fill == ZeroFill::Zero && !was_zeroed) {
+            std::memset(PhysMap::phys_to_virt<u8>(frame_to_phys(frame)), 0, PAGE_SIZE);
+        }
     } else {
         auto result = alloc_frames(alloc_flags, order);
         if (!result) {
@@ -1252,10 +1260,9 @@ auto VmCowPages::cow_page(u64 const offset, FoundContent const &found,
     }
 
     // Someone else still sees the page, or it is not the hidden node's to give:
-    // copy it. alloc_pages() zeroes the frame and the copy overwrites all of it;
-    // that first fill is wasted work, noted in docs/repairs/260930/mm.md.
+    // allocate an unzeroed frame and overwrite all PAGE_SIZE bytes immediately.
     VmPage *copy = nullptr;
-    if (auto const status = alloc_pages(0, &copy, request); Status::Ok != status) {
+    if (auto const status = alloc_pages(0, &copy, request, ZeroFill::Skip); Status::Ok != status) {
         return ktl::err(status);
     }
     std::memcpy(PhysMap::phys_to_virt<u8>(frame_to_phys(copy)),
@@ -1362,7 +1369,8 @@ auto VmCowPages::Cursor::require_owned_page(usize nr_pages, MultiPageRequest *re
     // splitting a sparse zero interval may allocate boundary chunks.
     if (found.zero_marker && found.owner == m_target) {
         VmPage *page = nullptr;
-        if (auto const status = m_target->alloc_pages(0, &page, request->anonymous());
+        if (auto const status =
+                m_target->alloc_pages(0, &page, request->anonymous(), ZeroFill::Zero);
             Status::Ok != status) {
             return ktl::err(status);
         }
@@ -1404,7 +1412,7 @@ auto VmCowPages::Cursor::require_owned_page(usize nr_pages, MultiPageRequest *re
     }
 
     VmPage *page = nullptr;
-    if (auto const status = m_target->alloc_pages(0, &page, request->anonymous());
+    if (auto const status = m_target->alloc_pages(0, &page, request->anonymous(), ZeroFill::Zero);
         Status::Ok != status) {
         return ktl::err(status);
     }

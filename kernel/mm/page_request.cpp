@@ -89,6 +89,7 @@ auto AnonymousPageRequest::allocate(task::Interruptible const interruptible) -> 
         auto result = wait_for_frame_allocation(alloc_flags, deadline, interruptible);
         if (result) {
             m_frame = *result;
+            m_frame_zeroed = !!(alloc_flags & Gaf::Zero);
             m_state = State::Holding;
             return Status::Ok;
         }
