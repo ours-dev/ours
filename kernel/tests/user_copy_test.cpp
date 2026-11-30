@@ -237,8 +237,17 @@ namespace {
         }
 
         auto const flags = mm::MmuFlags::Readable | mm::MmuFlags::Writable | mm::MmuFlags::User;
-        auto scratch = root->map_anon(VirtAddr::Anywhere, 3 * PAGE_SIZE, flags,
-                                      mm::MapOptions::Lazy, "usercopy buffers");
+        ustl::Arc<mm::VmObjectPaged> scratch_vmo;
+        if (auto const status = mm::VmObjectPaged::create(mm::ALLOC_USER, 3 * PAGE_SIZE,
+                                                          mm::VmoFlags::Lazy, &scratch_vmo);
+            status != Status::Ok) {
+            log::error("usercopy: could not create the VMO test buffers: {}",
+                       static_cast<int>(status));
+            FAIL("create the VMO test buffers");
+        }
+        auto scratch =
+            root->map_vmo(VirtAddr::Anywhere, 3 * PAGE_SIZE, 0, flags, mm::VmaFlags::PermMask,
+                          ustl::move(scratch_vmo), mm::MapOptions::Lazy, "usercopy buffers");
         if (scratch.is_err()) {
             log::error("usercopy: could not map the VMO test buffers: {}",
                        static_cast<int>(scratch.unwrap_err()));
@@ -362,8 +371,18 @@ namespace {
         // and mapping and unmapping change it.
         auto root = aspace->root_vma();
         auto const flags = mm::MmuFlags::Readable | mm::MmuFlags::Writable | mm::MmuFlags::User;
-        auto mapping = root->map_anon(VirtAddr::Anywhere, 3 * PAGE_SIZE, flags,
-                                      mm::MapOptions::Lazy, "usercopy");
+        // Lazy-committed VMO so fault-around on P0 does not prefault P1 before
+        // the straddling-copy test checks that P1 still faults.
+        ustl::Arc<mm::VmObjectPaged> scratch_vmo;
+        if (auto const status = mm::VmObjectPaged::create(mm::ALLOC_USER, 3 * PAGE_SIZE,
+                                                          mm::VmoFlags::Lazy, &scratch_vmo);
+            status != Status::Ok) {
+            log::error("usercopy: could not create the scratch VMO: {}", static_cast<int>(status));
+            FAIL("create the scratch VMO");
+        }
+        auto mapping =
+            root->map_vmo(VirtAddr::Anywhere, 3 * PAGE_SIZE, 0, flags, mm::VmaFlags::PermMask,
+                          ustl::move(scratch_vmo), mm::MapOptions::Lazy, "usercopy");
         if (mapping.is_err()) {
             log::error("usercopy: could not map the scratch pages: {}",
                        static_cast<int>(mapping.unwrap_err()));

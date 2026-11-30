@@ -195,3 +195,69 @@ None
 1. Why is `find_leaf_table_lockless()` safe without holding `PageTable::m_lock` or an RCU read lock, and what invariant of `X86PageTableImpl` would break if `unmap()` started freeing empty PT pages?
 2. Why must `map_range()` and `split()` publish new upper-table entries with `std::memory_order_release` when `find_leaf_table_lockless()` uses `std::memory_order_acquire`?
 3. What is the strict lock order between `PageTable::m_lock` and `page::MmuBody::ptl`, and why must `walk_last_level()` / `map_last_level()` still acquire `ptl` even when called under `m_lock`?
+
+## Add `VmCowPages::Cursor` batching, sparse gap skipping, and 64 KiB forward fault-around (2026-11-30)
+
+**Files**
+- `kernel/mm/include/ours/mm/vm_page_list.hpp` — add `lookup_contiguous_pages()` (chunk-amortized walk across `PAGE_FAN_OUT = 16`-slot chunks) and `next_page_index()` (O(log chunks) jump past empty gaps and zero intervals)
+- `kernel/mm/include/ours/mm/vm_cow_pages.hpp` — declare `Cursor::PageRun`, `Cursor::maybe_pages()`, `Cursor::maybe_pages_matching()`, and `Cursor::skip_absent()`
+- `kernel/mm/vm_cow_pages.cpp` — implement chunk-amortized standalone fast paths and ancestor-aware clone fallbacks for `maybe_pages()`, `maybe_pages_matching()`, and `skip_absent()`
+- `kernel/mm/vm_mapping.cpp` — switch resident `map_paged()` (`!commit`) to `cursor->maybe_pages()` + `cursor->skip_absent()` + `arch_aspace.map_bulk()`, and add bounded 64 KiB (16-page) forward fault-around of already-resident matching-writability pages in `page_fault()` using `arch_aspace.map_bulk(..., ErrorIfExisting | KeepOnFailure)`
+- `kernel/tests/user_copy_test.cpp` — back the `P0`/`P1` and `Q0`/`Q1` straddling-fault test buffers with `VmoFlags::Lazy` VMOs instead of pre-committed `map_anon()` so `P1`/`Q1` remain genuinely uncommitted across `P0`/`Q0` fault-around
+- `benches/kernel/mm/fault_around_bench.cpp` — add `faultaround.bench` measuring `seq-read-256-lazy`, `seq-write-256-lazy`, `seq-read-256-clone`, `map-resident-256`, and `map-resident-sparse`
+- `benches/kernel/mm/BUILD.gn` — register `fault-around-bench` kernel source_set
+- `benches/kernel/BUILD.gn` — link `mm:fault-around-bench` into `//benches/kernel:commands`
+- `docs/perf/261130/fault-around.md` — performance report with baseline and stage-1 CSV samples in `docs/perf/261130/fault-around/`
+
+**Symptom**
+Sequential access over a lazily mapped resident VMO triggered 256 separate page faults per MiB (one fault, VMA search, VMO lock, page lookup, and PT lock per 4 KiB page), and `VmMapping::map_paged(..., MapOptions::Resident)` issued one B-tree lookup per page even across empty holes in sparse VMOs.
+
+**Cause**
+`VmCowPages::Cursor` only exposed single-page `maybe_page()` and `require_page()`, `VmPageList` had no chunk-amortized contiguous-page scan or gap-skipping lookup, and `VmMapping::page_fault()` mapped only `va` on every fault instead of prefaulting already-resident forward neighbors within the same protection regime and PT page.
+
+**Change**
+Added `VmPageList::lookup_contiguous_pages()` and `next_page_index()`, built `Cursor::maybe_pages()`, `Cursor::maybe_pages_matching()`, and `Cursor::skip_absent()` on top of them, batched resident `VmMapping::map_paged()` directly into `arch_aspace.map_bulk()`, and added bounded 64 KiB aligned forward fault-around in `VmMapping::page_fault()` with `cursor->disable_mark_accessed()` on neighbor pages and `ArchMapOptions::ErrorIfExisting | ArchMapOptions::KeepOnFailure` so `nr_mapped > 0` proves `va` itself was installed while any already-mapped neighbor stops the batch cleanly:
+
+```cpp
+// kernel/mm/vm_mapping.cpp
+std::array<PhysAddr, FAULT_AROUND_PAGES> pas{};
+pas[0] = frame_to_phys(page->page);
+usize batch_count = 1;
+if (cursor_bytes > PAGE_SIZE && page->page != get_zero_page()) {
+    cursor->disable_mark_accessed();
+    batch_count += cursor->maybe_pages_matching(&pas[1], FAULT_AROUND_PAGES - 1,
+                                                page->writable);
+}
+```
+
+**Reference**
+Linux `do_fault_around()` (`mm/memory.c`, default 64 KiB / 16-page window) and Zircon `VmMapping::PageFaultLocked()` / `LookupCursor::MaybePage()` batching (`zircon/kernel/vm/vm_mapping.cc`).
+
+**Verification**
+- `scripts/format_cpp.py` on all 6 touched C++ files, `scripts/format_gn.py` on both touched `BUILD.gn` files, `prebuilt/clang/llvm-23/bin/clang-tidy -p out/mm-oop-review --header-filter='^$'` on `vm_cow_pages.cpp`, `vm_mapping.cpp`, `user_copy_test.cpp`, and `fault_around_bench.cpp`, and `scripts/lint_docs.py`: 0 diagnostics.
+- `python3 scripts/kshell_run.py --out out/mm-oop-review`: `PageQueues.*`, `PageReclaim.*`, `PageSource.*`, `Pager.*`, `VmoSnapshot.*`, `LargePage.*`, `RwLockStress.*`, `VmaSeal.*`, and `UserCopy.*` all passed (`0 failed`).
+- `python3 .agents/skills/verify/scripts/boot_check.py --out out/mm-oop-review`:
+  - `build ok (out/mm-oop-review, 0.2s)`
+  - `dbg PASS (5.6s, 46 passed, 5 skipped, 0 failed, 0 error lines)`
+  - `rel PASS (5.0s, 44 passed, 8 skipped, 0 failed, 7/7 required, 0 error lines)`
+  - `host-tests PASS (186 passed, 0 failed, 4.6s)`
+- `faultaround.bench csv samples=25` (full report in `docs/perf/261130/fault-around.md`):
+  - `seq-read-256-lazy`: 918.0 us -> 184.0 us (4.99x faster, -80.0%), 256 -> 16 faults (16.00x fewer)
+  - `seq-write-256-lazy`: 779.0 us -> 155.0 us (5.03x faster, -80.1%), 256 -> 16 faults (16.00x fewer)
+  - `seq-read-256-clone`: 759.0 us -> 150.0 us (5.06x faster, -80.2%), 256 -> 16 faults (16.00x fewer)
+  - `map-resident-256`: 59.0 us -> 25.0 us (2.36x faster, -57.6%)
+  - `map-resident-sparse`: 153.0 us -> 34.0 us (4.50x faster, -77.8%)
+
+**Deliberately not done**
+Did not prefault backwards behind `va` (keeps random-access footprint tight and preserves single-page behavior before a protection split in `LargePage.*`) and did not expand `PageSource` read-ahead beyond `vmf->num_pages` so provider request granularity stays explicitly caller-controlled.
+
+**How it was found**
+Structural review of `VmMapping::page_fault()` and `VmMapping::map_paged()` (including the explicit single-page batching TODO in `map_paged()`).
+
+**The user's prediction**
+None
+
+**Three questions you should be able to answer**
+1. Why does `VmMapping::page_fault()` pass `ErrorIfExisting | KeepOnFailure` (rather than `SkipIfExisting` or `ErrorIfExisting | UndoOnFailure`) to `arch_aspace.map_bulk()` for the fault-around batch?
+2. Why must `page_fault()` call `cursor->disable_mark_accessed()` before calling `maybe_pages_matching()` even on a software fault (`VmFault::Cause::Software`)?
+3. Why does `maybe_pages_matching(..., page->writable)` prevent an unwritten clean pager page next to a write-faulted pager page from being mapped writable?

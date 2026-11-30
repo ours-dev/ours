@@ -1493,6 +1493,116 @@ auto VmCowPages::Cursor::maybe_page() -> ustl::Option<PageLookup> {
     return ustl::some(handed_out({.page = found.page, .writable = writable_here(found)}));
 }
 
+auto VmCowPages::Cursor::maybe_pages(PhysAddr *const out_pa, usize const max_pages) -> PageRun {
+    if (max_pages == 0 || m_offset >= m_end) {
+        return {};
+    }
+    auto const remaining = (m_end - m_offset) >> PAGE_SHIFT;
+    auto const limit = std::min(max_pages, remaining);
+
+    if (m_target->m_parent == nullptr) {
+        constexpr usize CHUNK_BATCH = 32;
+        auto const capped = std::min(limit, CHUNK_BATCH);
+        std::array<VmPage *, CHUNK_BATCH> pages{};
+        auto const count = m_target->m_pages.lookup_contiguous_pages(index(), pages.data(), capped);
+        if (count == 0) {
+            return {};
+        }
+        bool const writable = !m_target->is_hidden() && !m_target->m_page_source;
+        bool const mark = !!(m_flags & Flags::MarkAccessed);
+        for (usize i = 0; i < count; ++i) {
+            if (mark) {
+                queues_of(pages[i]).mark_accessed(pages[i]);
+            }
+            out_pa[i] = frame_to_phys(pages[i]);
+        }
+        m_offset += count * PAGE_SIZE;
+        return {.count = count, .writable = writable};
+    }
+
+    auto const first = m_target->find_content(m_offset);
+    if (!first.page) {
+        return {};
+    }
+    bool const writable = writable_here(first);
+    auto const first_lookup = handed_out({.page = first.page, .writable = writable});
+    out_pa[0] = frame_to_phys(first_lookup.page);
+    advance();
+    usize count = 1;
+    while (count < limit) {
+        auto const next = m_target->find_content(m_offset);
+        if (!next.page || writable_here(next) != writable) {
+            break;
+        }
+        auto const lookup = handed_out({.page = next.page, .writable = writable});
+        out_pa[count++] = frame_to_phys(lookup.page);
+        advance();
+    }
+    return {.count = count, .writable = writable};
+}
+
+auto VmCowPages::Cursor::maybe_pages_matching(PhysAddr *const out_pa, usize const max_pages,
+                                              bool const expected_writable) -> usize {
+    if (max_pages == 0 || m_offset >= m_end) {
+        return 0;
+    }
+    auto const remaining = (m_end - m_offset) >> PAGE_SHIFT;
+    auto const limit = std::min(max_pages, remaining);
+
+    if (m_target->m_parent == nullptr) {
+        bool const writable = !m_target->is_hidden() && !m_target->m_page_source;
+        if (writable != expected_writable) {
+            return 0;
+        }
+        constexpr usize CHUNK_BATCH = 32;
+        auto const capped = std::min(limit, CHUNK_BATCH);
+        std::array<VmPage *, CHUNK_BATCH> pages{};
+        auto const count = m_target->m_pages.lookup_contiguous_pages(index(), pages.data(), capped);
+        bool const mark = !!(m_flags & Flags::MarkAccessed);
+        for (usize i = 0; i < count; ++i) {
+            if (mark) {
+                queues_of(pages[i]).mark_accessed(pages[i]);
+            }
+            out_pa[i] = frame_to_phys(pages[i]);
+        }
+        m_offset += count * PAGE_SIZE;
+        return count;
+    }
+
+    usize count = 0;
+    while (count < limit) {
+        auto const next = m_target->find_content(m_offset);
+        if (!next.page || writable_here(next) != expected_writable) {
+            break;
+        }
+        auto const lookup = handed_out({.page = next.page, .writable = expected_writable});
+        out_pa[count++] = frame_to_phys(lookup.page);
+        advance();
+    }
+    return count;
+}
+
+auto VmCowPages::Cursor::skip_absent(usize const max_bytes) -> usize {
+    DEBUG_ASSERT(m_offset < m_end, "the cursor stepped past the range it was made for");
+    auto const capped = std::min<usize>(max_bytes, m_end - m_offset);
+    if (capped <= PAGE_SIZE || m_target->m_parent != nullptr) {
+        m_offset += PAGE_SIZE;
+        return PAGE_SIZE;
+    }
+    auto const start_idx = index();
+    auto const limit_idx = PgOff((m_offset + capped) >> PAGE_SHIFT);
+    auto const next = m_target->m_pages.next_page_index(start_idx, limit_idx);
+    usize skipped = capped;
+    if (next.is_some()) {
+        skipped = static_cast<usize>(*next - start_idx) * PAGE_SIZE;
+        if (skipped == 0) {
+            skipped = PAGE_SIZE;
+        }
+    }
+    m_offset += skipped;
+    return skipped;
+}
+
 /// What the cursor is currently sitting on, in the node's own slot.
 ///
 /// The run asked for starts at the cursor and is no longer than |nr_pages|,

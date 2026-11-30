@@ -284,6 +284,79 @@ class VmPageList final {
         return nullptr;
     }
 
+    /// Collects up to |max_pages| consecutive real `VmPage *` entries starting
+    /// at |start| in a single chunk-amortized walk, stopping at the first empty
+    /// slot or zero entry (marker or zero interval). Returns the number of pages
+    /// written into |out_pages|.
+    [[nodiscard]]
+    auto lookup_contiguous_pages(PgOff const start, VmPage **const out_pages,
+                                 usize const max_pages) const noexcept -> usize {
+        if (max_pages == 0 || m_nodes.empty()) {
+            return 0;
+        }
+        auto base = chunk_base(start);
+        auto found = m_nodes.find(base);
+        if (found.is_none()) {
+            return 0;
+        }
+        auto iter = found.value();
+        auto slot = entry_index(start);
+        usize count = 0;
+        while (count < max_pages) {
+            auto const &node = *iter->second;
+            while (slot < PAGE_FAN_OUT && count < max_pages) {
+                auto const &entry = node.at(slot);
+                if (!entry.is_page()) {
+                    return count;
+                }
+                out_pages[count++] = entry.page();
+                ++slot;
+            }
+            if (count == max_pages) {
+                break;
+            }
+            ++iter;
+            base += PAGE_FAN_OUT;
+            if (iter == m_nodes.end() || iter->first != base) {
+                break;
+            }
+            slot = 0;
+        }
+        return count;
+    }
+
+    /// Returns the smallest page index in `[start, limit)` that currently holds
+    /// a real page (`entry.is_page()`), or `ustl::NONE` when none exists. Skips
+    /// empty gaps and zero intervals in O(log chunks).
+    [[nodiscard]]
+    auto next_page_index(PgOff const start, PgOff const limit) const noexcept
+        -> ustl::Option<PgOff> {
+        if (start >= limit || m_nodes.empty()) {
+            return ustl::NONE;
+        }
+        auto found = m_nodes.lower_bound(chunk_base(start));
+        if (found.is_none()) {
+            return ustl::NONE;
+        }
+        auto iter = found.value();
+        while (iter != m_nodes.end() && iter->first < limit) {
+            auto const base = iter->first;
+            auto const &node = *iter->second;
+            usize slot = 0;
+            if (base < start) {
+                slot = static_cast<usize>(start - base);
+            }
+            auto const end_slot = std::min<usize>(PAGE_FAN_OUT, static_cast<usize>(limit - base));
+            for (; slot < end_slot; ++slot) {
+                if (node.at(slot).is_page()) {
+                    return ustl::some(static_cast<PgOff>(base + slot));
+                }
+            }
+            ++iter;
+        }
+        return ustl::NONE;
+    }
+
     /// True when |index| is known to be zero (single-page zero marker or part
     /// of a sparse zero interval).
     [[nodiscard]]

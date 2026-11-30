@@ -812,6 +812,35 @@ class VmCowPages::Cursor {
     /// make one. What a mapping that maps only what is there wants.
     auto maybe_page() -> ustl::Option<PageLookup>;
 
+    /// A contiguous run of already-resident pages sharing one writability
+    /// permission, returned by maybe_pages().
+    struct PageRun {
+        usize count = 0;
+        bool writable = false;
+    };
+
+    /// Collects up to |max_pages| consecutive already-resident pages starting
+    /// at the cursor that share the same writability, writing their physical
+    /// addresses into |out_pa| and advancing the cursor past the returned run.
+    /// Never allocates or asks a page source; returns `{0, false}` without
+    /// advancing when the current slot has no resident page.
+    [[nodiscard]]
+    auto maybe_pages(PhysAddr *out_pa, usize max_pages) -> PageRun;
+
+    /// Collects up to |max_pages| consecutive already-resident pages starting
+    /// at the cursor whose writability equals |expected_writable|, writing
+    /// their physical addresses into |out_pa| and advancing the cursor past
+    /// them. Stops at the first hole, zero entry, cursor end, or writability
+    /// mismatch; never allocates or asks a page source.
+    [[nodiscard]]
+    auto maybe_pages_matching(PhysAddr *out_pa, usize max_pages, bool expected_writable) -> usize;
+
+    /// Advances the cursor past an absent slot (at least one page, up to
+    /// |max_bytes| and the cursor end). For a standalone node with no parent,
+    /// skips directly to the next resident page in the page list.
+    [[nodiscard]]
+    auto skip_absent(usize max_bytes) -> usize;
+
     /// Hand pages out without marking them used.
     ///
     /// Every page the lookups above hand out is marked used now, which brings

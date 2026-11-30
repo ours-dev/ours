@@ -6,6 +6,10 @@
 #include <ours/mm/vm_mapping.hpp>
 #include <ours/mm/vm_object_paged.hpp>
 #include <ours/mm/vm_object_physical.hpp>
+#include <ours/mm/vmm.hpp>
+
+#include <algorithm>
+#include <array>
 
 #include <gktl/init_hook.hpp>
 #include <ustl/iterator/function.hpp>
@@ -270,34 +274,64 @@ auto VmMapping::map_paged(VmObjectPaged *vmo, VirtAddr base, usize size, MapOpti
             cursor->skip(region_size);
             continue;
         }
-        MappingCoalescer<MAX_BATCH_PAGES> coalescer(this, region_base, mmuf);
+        if (!commit) {
+            // Resident-only mapping: fetch consecutive runs of already-resident
+            // pages directly from the cursor (amortizing VmPageList chunk walks)
+            // and skip empty gaps in O(log chunks) for standalone VMOs.
+            std::array<PhysAddr, MAX_BATCH_PAGES> batch_pa{};
+            auto &arch_aspace = m_aspace->arch_aspace();
+            for (usize i = 0; i < region_size;) {
+                auto const va = region_base + i;
+                if (ustl::is_aligned(va, LARGE_LEAF) && region_size - i >= LARGE_LEAF) {
+                    if (auto const mapped = map_block_locked(*vmo, va, mmuf)) {
+                        if (Status::Ok != mapped->first) {
+                            return mapped->first;
+                        }
+                        cursor->skip(LARGE_LEAF);
+                        i += LARGE_LEAF;
+                        continue;
+                    }
+                }
 
-        // TODO: Request pages in larger batches (e.g. folios) instead of
-        // page-by-page. Currently the cursor is asked for one page at a time.
+                // Stop at the next 2 MiB boundary when this region reaches one
+                // so aligned 2 MiB blocks still map as large leaves.
+                auto step_bytes = region_size - i;
+                auto const next_large = ustl::round_up(va + PAGE_SIZE, LARGE_LEAF);
+                if (next_large > va && next_large < region_base + region_size) {
+                    step_bytes = std::min<usize>(step_bytes, next_large - va);
+                }
+                auto const max_pages = std::min<usize>(MAX_BATCH_PAGES, step_bytes >> PAGE_SHIFT);
+
+                auto const run = cursor->maybe_pages(batch_pa.data(), max_pages);
+                if (run.count == 0) {
+                    auto const skipped = cursor->skip_absent(step_bytes);
+                    i += skipped;
+                    continue;
+                }
+
+                auto page_mmuf = mmuf;
+                if (!run.writable) {
+                    page_mmuf &= ~MmuFlags::Writable;
+                }
+                if (auto const status = arch_aspace.map_bulk(
+                        va, batch_pa.data(), run.count, page_mmuf,
+                        ArchMapOptions::ErrorIfExisting | ArchMapOptions::UndoOnFailure, nullptr);
+                    Status::Ok != status) {
+                    log::error("Failed to map {} pages at {}", run.count, va);
+                    return status;
+                }
+                i += run.count * PAGE_SIZE;
+            }
+            continue;
+        }
+
+        MappingCoalescer<MAX_BATCH_PAGES> coalescer(this, region_base, mmuf);
         MultiPageRequest page_request;
         auto batch_mmuf = mmuf;
         for (usize i = 0; i < region_size; i += PAGE_SIZE) {
-            // Without Commit, what the object has: a page the node owns comes
-            // back writable, one it only sees through an ancestor does not, and
-            // a write that comes later faults and asks for a page of its own
-            // then. Asking for an owned page here would copy every shared page
-            // of the window at the moment of mapping, which is the copying a
-            // clone exists to put off; and a page that is not there is left to
-            // fault, so that a page source is asked by a fault that can wait
-            // for it, never by this, under the address space's lock.
-            //
-            // With Commit, every page is made the node's own first. A source
-            // asked for a page answers ShouldWait, and the map fails with it:
-            // nothing that maps with Commit has a source.
-            ustl::Option<VmCowPages::Cursor::PageLookup> result;
-            if (commit) {
-                auto owned = cursor->require_owned_page(1, &page_request);
-                if (!owned) {
-                    return owned.unwrap_err();
-                }
-                result = ustl::some(*owned);
-            } else {
-                result = cursor->maybe_page();
+            auto owned = cursor->require_owned_page(1, &page_request);
+            if (!owned) {
+                return owned.unwrap_err();
             }
 
             // A block of the object's pages at a 2 MiB boundary, with the whole
@@ -319,22 +353,8 @@ auto VmMapping::map_paged(VmObjectPaged *vmo, VirtAddr base, usize size, MapOpti
                 }
             }
 
-            // Nothing to map here: the batch so far goes in, and the next one
-            // starts after the page.
-            if (result.is_none()) {
-                if (auto const status = coalescer.commit(); Status::Ok != status) {
-                    return status;
-                }
-                coalescer.skip_to(va + PAGE_SIZE);
-                continue;
-            }
-
-            // What the entry may have is what the region allows, less Write for
-            // a page that is not the node's to write, as the fault path maps it.
-            // The batch is one set of permissions, so a run that changes them is
-            // committed at the change and goes on with the new ones.
             auto page_mmuf = mmuf;
-            if (!result->writable) {
+            if (!owned->writable) {
                 page_mmuf &= ~MmuFlags::Writable;
             }
             if (page_mmuf != batch_mmuf) {
@@ -345,7 +365,7 @@ auto VmMapping::map_paged(VmObjectPaged *vmo, VirtAddr base, usize size, MapOpti
                 batch_mmuf = page_mmuf;
             }
 
-            if (auto const status = coalescer.append(frame_to_phys(result->page));
+            if (auto const status = coalescer.append(frame_to_phys(owned->page));
                 Status::Ok != status) {
                 return status;
             }
@@ -710,9 +730,34 @@ auto VmMapping::page_fault(VmFault *vmf) -> ustl::Pair<Status, usize> {
     // being found and being mapped.
     Guard guard{paged->lock()};
 
-    // The same conversion map_paged() does, for the same reason: the cursor is
-    // positioned in the VMO's byte space and |va| is an address.
-    auto cursor = paged->lookup_cursor_locked(m_vmo_ofs + (va - m_base), PAGE_SIZE);
+    // Bounded forward fault-around window (64 KiB aligned, matching one
+    // VmPageList chunk and always staying inside a single 2 MiB level-1 PT).
+    // Only already-resident pages with identical permissions and writability
+    // are prefaulted alongside |va|; holes and page-source misses are never
+    // allocated or waited on ahead of use.
+    constexpr usize FAULT_AROUND_PAGES = 16;
+    constexpr usize FAULT_AROUND_BYTES = FAULT_AROUND_PAGES * PAGE_SIZE;
+
+    auto const vmo_offset = m_vmo_ofs + (va - m_base);
+    auto const mapping_end = m_base + m_size;
+    auto const window_end =
+        std::min(ustl::round_up(va + PAGE_SIZE, FAULT_AROUND_BYTES), mapping_end);
+    auto cursor_bytes = PAGE_SIZE;
+    if (window_end > va + PAGE_SIZE) {
+        auto enumerator = m_protection_ranges.make_enumerator(va, window_end - va);
+        if (auto const region = enumerator.next(); region && region.mmuf == mmuf) {
+            auto const clamped_end = std::min(window_end, region.base + region.size);
+            auto const vmo_size = paged->size();
+            if (vmo_offset < vmo_size) {
+                auto const avail_vmo = ustl::round_down(vmo_size - vmo_offset, PAGE_SIZE);
+                if (avail_vmo >= PAGE_SIZE) {
+                    cursor_bytes = std::min<usize>(clamped_end - va, avail_vmo);
+                }
+            }
+        }
+    }
+
+    auto cursor = paged->lookup_cursor_locked(vmo_offset, cursor_bytes);
     if (!cursor) {
         return {cursor.unwrap_err(), 0};
     }
@@ -723,12 +768,7 @@ auto VmMapping::page_fault(VmFault *vmf) -> ustl::Pair<Status, usize> {
         cursor->disable_mark_accessed();
     }
 
-    // One page per fault. vmf->num_pages says how many the caller would take,
-    // and mapping ahead is worth having, but it needs the cursor to hand back
-    // runs instead of single pages -- the batching map_paged()'s TODO asks
-    // for. Asking for more than one before that exists would only mean more
-    // single-page work under the same lock.
-    auto page = cursor->require_page(will_write, 1, &vmf->page_request);
+    auto page = cursor->require_page(will_write, vmf->num_pages, &vmf->page_request);
     if (!page) {
         // ShouldWait for a VMO with a page source: the page is asked for and
         // not there yet. It goes back up as it is, and page_fault_internal()
@@ -756,11 +796,33 @@ auto VmMapping::page_fault(VmFault *vmf) -> ustl::Pair<Status, usize> {
         page_mmuf &= ~MmuFlags::Writable;
     }
 
+    std::array<PhysAddr, FAULT_AROUND_PAGES> pas{};
+    pas[0] = frame_to_phys(page->page);
+    usize batch_count = 1;
+    if (cursor_bytes > PAGE_SIZE && page->page != get_zero_page()) {
+        // Neighbor pages prefaulted ahead of access must never bump aging
+        // queues on a software fault; hardware Accessed bits track actual use.
+        cursor->disable_mark_accessed();
+        batch_count +=
+            cursor->maybe_pages_matching(&pas[1], FAULT_AROUND_PAGES - 1, page->writable);
+    }
+
     usize nr_mapped = 0;
-    auto const status = arch_aspace.map(
-        va, frame_to_phys(page->page), 1, page_mmuf,
-        ArchMapOptions::ErrorIfExisting | ArchMapOptions::UndoOnFailure, &nr_mapped);
-    if (Status::Ok == status) {
+    Status status = Status::Ok;
+    if (batch_count == 1) {
+        status = arch_aspace.map(va, pas[0], 1, page_mmuf,
+                                 ArchMapOptions::ErrorIfExisting | ArchMapOptions::UndoOnFailure,
+                                 &nr_mapped);
+    } else {
+        // ErrorIfExisting | KeepOnFailure maps |va| and consecutive absent
+        // neighbors in one PT lock hold, stopping cleanly before any already
+        // mapped neighbor. nr_mapped > 0 proves |va| itself was mapped;
+        // nr_mapped == 0 means |va| itself raced with an existing entry.
+        status = arch_aspace.map_bulk(
+            va, pas.data(), batch_count, page_mmuf,
+            ArchMapOptions::ErrorIfExisting | ArchMapOptions::KeepOnFailure, &nr_mapped);
+    }
+    if (Status::Ok == status || (Status::AlreadyExists == status && nr_mapped > 0)) {
         return {Status::Ok, nr_mapped};
     }
     if (Status::AlreadyExists != status) {
