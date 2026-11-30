@@ -3,8 +3,13 @@
 #include <ours/assert.hpp>
 #include <ours/lockdep.hpp>
 #include <ours/mm/physmap.hpp>
+#include <ours/mm/pm_frame.hpp>
 #include <ours/mm/pmm.hpp>
 #include <ours/mm/priv/alloc_failure.hpp>
+
+#include <atomic>
+
+#include <arch/spin_hint.hpp>
 
 namespace ours::mm {
 
@@ -57,8 +62,40 @@ auto PageTable::alias_to(Self &other, VirtAddr base, usize n) -> Status {
     return Status::Ok;
 }
 
+auto PageTable::lock_last_level(PhysAddr const pt) const -> void {
+    if (!splits_large_leaves()) {
+        return;
+    }
+    auto &ptl = phys_to_frame(pt)->as<page::MmuBody>().ptl;
+    std::atomic_ref<u32> lock{ptl};
+    while (true) {
+        if (lock.exchange(1, std::memory_order_acquire) == 0) {
+            return;
+        }
+        while (lock.load(std::memory_order_relaxed) != 0) {
+            arch::spin_hint();
+        }
+    }
+}
+
+auto PageTable::unlock_last_level(PhysAddr const pt) const -> void {
+    if (!splits_large_leaves()) {
+        return;
+    }
+    auto &ptl = phys_to_frame(pt)->as<page::MmuBody>().ptl;
+    std::atomic_ref<u32> lock{ptl};
+    DEBUG_ASSERT(lock.load(std::memory_order_relaxed) == 1, "unlocking unheld PT lock");
+    lock.store(0, std::memory_order_release);
+}
+
 auto PageTable::map_pages(VirtAddr va, PhysAddr pa, usize n, MmuFlags flags, ArchMapOptions options,
                           usize *mapped) -> Status {
+    if (splits_large_leaves()) {
+        ::arch::AutoInterruptDisabler irq_guard;
+        if (auto const fast = try_map_single_pt(va, pa, n, flags, options, mapped)) {
+            return *fast;
+        }
+    }
     Guard<sync::SpinLock, IrqSave> guard(m_lock);
     return map(va, pa, n, flags, options, mapped);
 }
@@ -68,6 +105,12 @@ auto PageTable::map_pages(VirtAddr va, PhysAddr pa, usize n, MmuFlags flags, Arc
 /// the caller's failure choice over the whole call.
 auto PageTable::map_pages_bulk(VirtAddr va, PhysAddr *pa, usize n, MmuFlags flags,
                                ArchMapOptions options, usize *mapped) -> Status {
+    if (splits_large_leaves()) {
+        ::arch::AutoInterruptDisabler irq_guard;
+        if (auto const fast = try_map_frames_single_pt(va, pa, n, flags, options, mapped)) {
+            return *fast;
+        }
+    }
     Guard<sync::SpinLock, IrqSave> guard(m_lock);
     return map_frames(va, pa, n, flags, options, mapped);
 }
@@ -76,6 +119,12 @@ auto PageTable::unmap_pages(VirtAddr va, usize n, UnmapOptions options, usize *u
     (void)options;
 
     auto const status = [&] {
+        if (splits_large_leaves()) {
+            ::arch::AutoInterruptDisabler irq_guard;
+            if (auto const fast = try_unmap_single_pt(va, n)) {
+                return *fast;
+            }
+        }
         Guard<sync::SpinLock, IrqSave> guard(m_lock);
         return unmap(va, n);
     }();
@@ -98,6 +147,12 @@ auto PageTable::unmap_pages(VirtAddr va, usize n, UnmapOptions options, usize *u
 auto PageTable::protect_pages(VirtAddr va, usize n, MmuFlags flags) -> Status {
     // No TLB is flushed here: ArchVmAspace::invalidate() does it, for every CPU
     // running this address space, once this has dropped the lock.
+    if (splits_large_leaves()) {
+        ::arch::AutoInterruptDisabler irq_guard;
+        if (auto const fast = try_protect_single_pt(va, n, flags)) {
+            return *fast;
+        }
+    }
     Guard<sync::SpinLock, IrqSave> guard(m_lock);
     return protect(va, n, flags);
 }
@@ -115,6 +170,10 @@ auto PageTable::harvest_accessed_pages(VirtAddr const va, usize const n, bool co
 }
 
 auto PageTable::second_level_empty(VirtAddr const va) -> bool {
+    if (splits_large_leaves() &&
+        find_leaf_table_lockless(va, nullptr) == LeafTableLookup::FoundPt) {
+        return false;
+    }
     Guard<sync::SpinLock, IrqSave> guard(m_lock);
     return Base::second_level_empty(va);
 }
@@ -141,7 +200,13 @@ auto PageTable::table(PhysAddr pa) -> ::page_tables::Pte * {
 }
 
 auto PageTable::query_mapping(VirtAddr va, PhysAddr *pa, MmuFlags *flags, usize *size) -> Status {
-    auto result = [&] {
+    auto result = [&]() -> ustl::Option<::page_tables::Mapping> {
+        if (splits_large_leaves()) {
+            ::arch::AutoInterruptDisabler irq_guard;
+            if (auto const fast = try_query_single_pt(va)) {
+                return *fast;
+            }
+        }
         Guard<sync::SpinLock, IrqSave> guard(m_lock);
         return query(va);
     }();

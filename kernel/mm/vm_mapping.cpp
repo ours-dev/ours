@@ -666,47 +666,39 @@ auto VmMapping::page_fault(VmFault *vmf) -> ustl::Pair<Status, usize> {
     }
 
     auto &arch_aspace = m_aspace->arch_aspace();
+    auto *const paged = as<VmObjectPaged>(m_vmo.as_ptr_mut());
+    bool const is_absent_fault = !!(vmf->cause & VmFault::Cause::Absent);
 
-    // Ask the page tables before asking the VMO. A fault can arrive on a page
-    // that is already installed: another CPU resolved the same fault while
-    // this one waited for the address space lock, or this CPU is still running
-    // on a stale TLB entry. Then there is nothing to allocate and nothing to
-    // map, and the faulting instruction succeeds on retry.
-    //
-    // This has to be settled here rather than by handing map() a control that
-    // says "overwrite": PageTable::map_pages() ignores MapOptions outright --
-    // it says so in a comment -- and the paging engine always rejects an entry
-    // that already exists. An unconditional map() therefore reported
-    // AlreadyExists for a fault that was in fact already resolved, which the
-    // probe written for this change caught on its second fault of one page.
-    PhysAddr existing{};
-    MmuFlags existing_mmuf{};
-    if (Status::Ok == arch_aspace.query(va, &existing, &existing_mmuf)) {
-        // What this access needs and the entry lacks. Protection only ever
-        // narrows the entries (ArchVmAspace::protect()), so when the mapping is
-        // given a permission its entries are left as they were, and the first
-        // access that needs it lands here. An entry that has all it needs is
-        // stale in another CPU's TLB, and the faulting instruction succeeds on
-        // retry.
-        auto needs = MmuFlags{};
-        if (will_write) {
-            needs |= MmuFlags::Writable;
+    auto needs = MmuFlags{};
+    if (will_write) {
+        needs |= MmuFlags::Writable;
+    }
+    if (will_execute) {
+        needs |= MmuFlags::Executable;
+    }
+
+    // When the fault did not report an absent PTE (for example a write to a
+    // read-only COW entry, an execute fault after protect(), or a physical VMO
+    // fault), check the page table first to widen or dismiss without taking the
+    // VMO lock. For an absent demand fault on a paged VMO, skip the upfront
+    // query altogether and let map(..., ErrorIfExisting) detect the rare race
+    // with another CPU or a stale TLB entry.
+    if (!is_absent_fault || paged == nullptr) {
+        PhysAddr existing{};
+        MmuFlags existing_mmuf{};
+        if (Status::Ok == arch_aspace.query(va, &existing, &existing_mmuf)) {
+            if (!(needs & ~existing_mmuf)) {
+                return {Status::Ok, 0};
+            }
+            return widen_present_locked(vmf, va, existing, mmuf, will_write);
         }
-        if (will_execute) {
-            needs |= MmuFlags::Executable;
-        }
-        if (!(needs & ~existing_mmuf)) {
-            return {Status::Ok, 0};
-        }
-        return widen_present_locked(vmf, va, existing, mmuf, will_write);
     }
 
     // Only a paged VMO has pages to demand. map_physical() installs a physical
     // VMO's entire window when the mapping is created, because there is no
     // later moment at which a physical page could arrive -- so a fault on one
     // is not a missing page, it is an access that should not have happened.
-    auto *paged = as<VmObjectPaged>(m_vmo.as_ptr_mut());
-    if (!paged) {
+    if (paged == nullptr) {
         return {Status::NotSupported, 0};
     }
 
@@ -717,38 +709,6 @@ auto VmMapping::page_fault(VmFault *vmf) -> ustl::Pair<Status, usize> {
     // to the page table entry, so the page cannot be decommitted between
     // being found and being mapped.
     Guard guard{paged->lock()};
-
-    // Re-check the page table under paged->lock(): with a shared aspace lock,
-    // another CPU may have resolved a concurrent fault on this exact |va|
-    // between our initial query above and acquiring paged->lock().
-    if (Status::Ok == arch_aspace.query(va, &existing, &existing_mmuf)) {
-        auto needs = MmuFlags{};
-        if (will_write) {
-            needs |= MmuFlags::Writable;
-        }
-        if (will_execute) {
-            needs |= MmuFlags::Executable;
-        }
-        if (!(needs & ~existing_mmuf)) {
-            return {Status::Ok, 0};
-        }
-        if (will_write) {
-            auto cursor = paged->lookup_cursor_locked(m_vmo_ofs + (va - m_base), PAGE_SIZE);
-            if (!cursor) {
-                return {cursor.unwrap_err(), 0};
-            }
-            if (!(vmf->cause & VmFault::Cause::Software)) {
-                cursor->disable_mark_accessed();
-            }
-            auto page = cursor->require_owned_page(1, &vmf->page_request);
-            if (!page) {
-                return {page.unwrap_err(), 0};
-            }
-            return remap_locked(va, frame_to_phys(page->page), mmuf);
-        }
-        auto const new_mmuf = (mmuf & ~MmuFlags::Writable) | (existing_mmuf & MmuFlags::Writable);
-        return remap_locked(va, existing, new_mmuf);
-    }
 
     // The same conversion map_paged() does, for the same reason: the cursor is
     // positioned in the VMO's byte space and |va| is an address.
@@ -796,21 +756,33 @@ auto VmMapping::page_fault(VmFault *vmf) -> ustl::Pair<Status, usize> {
         page_mmuf &= ~MmuFlags::Writable;
     }
 
-    // ErrorIfExisting states the expectation rather than papering over its
-    // failure: the query above established that the entry is absent, so
-    // anything present by now was installed while this ran, which the address
-    // space lock is supposed to prevent. The control is inert today
-    // (PageTable::map_pages() ignores it and errors regardless), so this only
-    // records the intent for when the arch layer starts reading it.
     usize nr_mapped = 0;
-    if (auto const status = arch_aspace.map(
-            va, frame_to_phys(page->page), 1, page_mmuf,
-            ArchMapOptions::ErrorIfExisting | ArchMapOptions::UndoOnFailure, &nr_mapped);
-        Status::Ok != status) {
+    auto const status = arch_aspace.map(
+        va, frame_to_phys(page->page), 1, page_mmuf,
+        ArchMapOptions::ErrorIfExisting | ArchMapOptions::UndoOnFailure, &nr_mapped);
+    if (Status::Ok == status) {
+        return {Status::Ok, nr_mapped};
+    }
+    if (Status::AlreadyExists != status) {
         return {status, 0};
     }
 
-    return {Status::Ok, nr_mapped};
+    // Another CPU installed an entry at |va| while we held the shared aspace
+    // lock, or a stale TLB raised a spurious absent fault on a present entry.
+    // Query once on this cold path and either dismiss or widen in place.
+    PhysAddr existing{};
+    MmuFlags existing_mmuf{};
+    if (Status::Ok != arch_aspace.query(va, &existing, &existing_mmuf)) {
+        return {Status::Ok, 0};
+    }
+    if (!(needs & ~existing_mmuf)) {
+        return {Status::Ok, 0};
+    }
+    if (will_write) {
+        return remap_locked(va, frame_to_phys(page->page), page_mmuf);
+    }
+    auto const widened_mmuf = (mmuf & ~MmuFlags::Writable) | (existing_mmuf & MmuFlags::Writable);
+    return remap_locked(va, existing, widened_mmuf);
 }
 
 /// Gives an entry that is present a permission an access needs and it lacks.
@@ -921,13 +893,14 @@ auto VmMapping::map_block_locked(VmObjectPaged &vmo, VirtAddr const window, MmuF
         return ustl::NONE;
     }
 
-    auto &arch_aspace = m_aspace->arch_aspace();
-    if (!arch_aspace.large_leaf_slot_empty(window)) {
-        return ustl::NONE;
-    }
     vmo.lock().assert_held();
     auto const block = vmo.find_block_locked(m_vmo_ofs + (window - m_base));
     if (!block) {
+        return ustl::NONE;
+    }
+
+    auto &arch_aspace = m_aspace->arch_aspace();
+    if (!arch_aspace.large_leaf_slot_empty(window)) {
         return ustl::NONE;
     }
 
@@ -939,6 +912,9 @@ auto VmMapping::map_block_locked(VmObjectPaged &vmo, VirtAddr const window, MmuF
     auto const status = arch_aspace.map(
         window, block->base, LARGE_LEAF / PAGE_SIZE, leaf_mmuf,
         ArchMapOptions::ErrorIfExisting | ArchMapOptions::UndoOnFailure, &nr_mapped);
+    if (Status::AlreadyExists == status) {
+        return ustl::NONE;
+    }
     return ustl::some(ustl::Pair<Status, usize>{status, nr_mapped});
 }
 

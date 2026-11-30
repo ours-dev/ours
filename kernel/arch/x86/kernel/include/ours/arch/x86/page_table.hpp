@@ -160,6 +160,12 @@ class PageTable final: public ::page_tables::X86PageTableImpl<PageTable> {
     /// allocate_table()'s mirror.
     static auto free_table(PhysAddr pa) -> void;
 
+    /// Per-level-1-PT lock hooks for user address spaces (SplitsLargeLeaves).
+    /// Always called with interrupts disabled (either under m_lock's IrqSave or
+    /// under AutoInterruptDisabler on the lockless single-PT fast paths).
+    auto lock_last_level(PhysAddr pt) const -> void;
+    auto unlock_last_level(PhysAddr pt) const -> void;
+
     /// Held with interrupts off. Its holders include the page fault path,
     /// which reaches it from the #PF handler with interrupts still off, and
     /// init_vmm(), which re-protects the kernel image's mappings before

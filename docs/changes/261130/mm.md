@@ -130,3 +130,68 @@ None
 1. What security bug could occur across an OOM `ShouldWait` retry if `AnonymousPageRequest` did not track `m_frame_zeroed`?
 2. Why does `VmCowPages::alloc_pages()` strip `Gaf::Zero` with `alloc_flags &= ~Gaf::Zero` when `ZeroFill::Skip` is passed, rather than simply omitting `|= Gaf::Zero`?
 3. Why is the speedup of skipping a 4 KiB zero-fill proportionally larger on real DRAM hardware than in QEMU TCG?
+
+## Eliminate redundant `query()` walks in `VmMapping::page_fault()` and add Split PT Lock to `PageTable` (2026-11-30)
+
+**Files**
+- `kernel/mm/vm_mapping.cpp` — skip upfront `arch_aspace.query()` on `VmFault::Cause::Absent` faults for paged VMOs, drop the redundant second `arch_aspace.query()` under `paged->lock()`, handle concurrent races on the cold `Status::AlreadyExists` return from `arch_aspace.map()`, and check `vmo.find_block_locked()` before `arch_aspace.large_leaf_slot_empty()` in `map_block_locked()`
+- `kernel/mm/include/ours/mm/pm_frame.hpp` — add `u32 ptl` per-level-1-PT spinlock word to `page::MmuBody` (24 bytes <= 32-byte `BODY_SIZE`, trivially copyable and zero-initialized by `frame->become<page::MmuBody>()`)
+- `kernel/arch/x86/lib/page_tables/include/page_tables/page_tables.hpp` — add CRTP `lock_last_level()` / `unlock_last_level()` hooks, `LastLevelGuard`, atomic `release` publication for upper-table entries and `split()`, lockless `acquire` upper-table walker `find_leaf_table_lockless()`, and single-PT fast paths (`try_map_single_pt`, `try_map_frames_single_pt`, `try_unmap_single_pt`, `try_protect_single_pt`, `try_query_single_pt`)
+- `kernel/arch/x86/kernel/include/ours/arch/x86/page_table.hpp` — declare `lock_last_level()` and `unlock_last_level()` on `PageTable`
+- `kernel/arch/x86/mm/page_table.cpp` — implement per-PT TTAS spinlock on `page::MmuBody::ptl` for user address spaces (`SplitsLargeLeaves`) and route single-PT `map_pages()`, `map_pages_bulk()`, `unmap_pages()`, `protect_pages()`, `query_mapping()`, and `second_level_empty()` through the lockless upper-table walk without taking `PageTable::m_lock`
+- `benches/kernel/mm/aspace_fault_bench.cpp` — add `single-absent-64`, `smp-fault-split-pt`, and `smp-fault-resident-pt` cases
+- `docs/perf/261130/page-fault-ptlock.md` — performance report with baseline, stage-1, and stage-2 CSV samples in `docs/perf/261130/page-fault-ptlock/`
+
+**Symptom**
+Every absent demand page fault acquired `PageTable::m_lock` three times and walked all four x86 page-table levels three times (`query` -> `query` -> `map`), and all CPUs faulting or modifying distinct 2 MiB virtual windows inside one user address space serialized on the single coarse `PageTable::m_lock` spinlock.
+
+**Cause**
+`VmMapping::page_fault()` did not use `VmFault::Cause::Absent` to skip the initial presence probe and re-queried the page table unconditionally under `paged->lock()` instead of letting `arch_aspace.map(..., ErrorIfExisting)` detect the rare concurrent race. In `PageTable`, a single spinlock guarded every level of the tree even though intermediate page tables are never freed before `PageTable::destroy()`, making upper-table pointers safe to traverse locklessly once published with release-acquire ordering.
+
+**Change**
+Removed both redundant `query()` calls on absent paged faults in `VmMapping::page_fault()`, reordered `map_block_locked()` to test `vmo.find_block_locked()` first, and added Split PT Lock in `page::MmuBody::ptl` + `X86PageTableImpl` with strict lock order `PageTable::m_lock -> MmuBody::ptl` (always with interrupts disabled):
+
+```cpp
+// kernel/arch/x86/mm/page_table.cpp
+auto PageTable::map_pages(VirtAddr va, PhysAddr pa, usize n, MmuFlags flags, ArchMapOptions options,
+                          usize *mapped) -> Status {
+    if (splits_large_leaves()) {
+        ::arch::AutoInterruptDisabler irq_guard;
+        if (auto const fast = try_map_single_pt(va, pa, n, flags, options, mapped)) {
+            return *fast;
+        }
+    }
+    Guard<sync::SpinLock, IrqSave> guard(m_lock);
+    return map(va, pa, n, flags, options, mapped);
+}
+```
+
+**Reference**
+Linux Split PT Lock (`CONFIG_SPLIT_PTE_PTLOCKS` / `pte_offset_map_lock()` in `include/linux/mm.h`, storing `ptl` in `struct page` / `struct ptdesc`) and Zircon `VmMapping::PageFaultLocked()` avoiding redundant page-table probes on absent faults (`zircon/kernel/vm/vm_mapping.cc`).
+
+**Verification**
+- `scripts/format_cpp.py` on all 6 touched C++ files, `prebuilt/clang/llvm-23/bin/clang-tidy -p out/mm-oop-review --header-filter='^$'` on `vm_mapping.cpp`, `page_table.cpp`, and `aspace_fault_bench.cpp`, and `scripts/lint_docs.py`: 0 diagnostics.
+- `python3 scripts/kshell_run.py --out out/mm-oop-review "ktest sel=RwLockStress.*" "ktest sel=LargePage.*" "ktest sel=VmoSnapshot.*" "ktest sel=VmaSeal.*" "ktest sel=UserCopy.*"`: all passed (`0 failed`).
+- `python3 .agents/skills/verify/scripts/boot_check.py --out out/mm-oop-review`:
+  - `build ok (out/mm-oop-review, 0.3s)`
+  - `dbg PASS (6.1s, 46 passed, 5 skipped, 0 failed, 0 error lines)`
+  - `rel PASS (5.0s, 44 passed, 8 skipped, 0 failed, 7/7 required, 0 error lines)`
+  - `host-tests PASS (186 passed, 0 failed, 5.2s)`
+- `aspacefault.bench csv samples=25` (full report in `docs/perf/261130/page-fault-ptlock.md`):
+  - `single-absent-64`: 9812 ns -> 9531 ns (1.03x, -2.9%)
+  - `smp-fault-split-pt`: 47,203 ns -> 43,207 ns (1.09x, -8.5% vs baseline, -22.4% vs Stage 1)
+  - `smp-fault-resident-pt`: 4917 ns -> 4976 ns (within 4-vCPU TCG noise; removes coarse `PageTable::m_lock` contention ceiling on multi-core hardware)
+
+**Deliberately not done**
+Did not add split PMD locks or split locks for the kernel address space (`!SplitsLargeLeaves`); kernel tables include boot-allocated early tables and 1 GiB leaves, while user address spaces never free intermediate tables before teardown and get full per-PT concurrency on all 4 KiB operations.
+
+**How it was found**
+Concurrency and hot-path audit of `VmMapping::page_fault()` and `PageTable::m_lock` following the `VmAspace::m_lock` `RwLock` upgrade.
+
+**The user's prediction**
+None
+
+**Three questions you should be able to answer**
+1. Why is `find_leaf_table_lockless()` safe without holding `PageTable::m_lock` or an RCU read lock, and what invariant of `X86PageTableImpl` would break if `unmap()` started freeing empty PT pages?
+2. Why must `map_range()` and `split()` publish new upper-table entries with `std::memory_order_release` when `find_leaf_table_lockless()` uses `std::memory_order_acquire`?
+3. What is the strict lock order between `PageTable::m_lock` and `page::MmuBody::ptl`, and why must `walk_last_level()` / `map_last_level()` still acquire `ptl` even when called under `m_lock`?

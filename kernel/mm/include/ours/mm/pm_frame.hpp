@@ -202,12 +202,15 @@ namespace page {
     /// lives in a body, and a zeroed body cannot be an empty intrusive list
     /// (see the comment above VmmBody). Both null for every other table.
     ///
-    /// Plain: written only under the lock of the page table they belong to.
+    /// Plain deposits pointers are written only under the owning page table's
+    /// structural lock; |ptl| is a per-level-1-PT spinlock word (0 = unlocked,
+    /// 1 = locked) accessed via std::atomic_ref<u32> with interrupts disabled.
     struct MmuBody {
         constexpr static auto ROLE = Role::Mmu;
 
         PageFrame *deposits;
         PageFrame *next_deposit;
+        u32 ptl;
     };
 
     /// Lifecycle state of a frame backing a slab. Mutated only under the lock

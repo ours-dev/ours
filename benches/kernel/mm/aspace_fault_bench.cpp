@@ -5,9 +5,16 @@
 // concurrency benchmark.
 //
 // Cases:
-//   single-fault-64          1 CPU faulting 64 fresh pages on a private VMO.
+//   single-fault-64          1 CPU faulting 64 fresh pages (Write|User, no Absent flag).
+//   single-absent-64         1 CPU faulting 64 fresh pages (Absent|Write|User, hardware #PF shape).
 //   smp-fault-disjoint-vmos  all online CPUs concurrently faulting 64 fresh pages
 //                            each in disjoint VMOs mapped into one shared VmAspace.
+//   smp-fault-split-pt       all online CPUs concurrently faulting 64 fresh pages
+//                            each in disjoint 2 MiB-separated VMOs (distinct level-1 PTs,
+//                            Absent|Write|User).
+//   smp-fault-resident-pt    all online CPUs concurrently faulting 64 pre-committed pages
+//                            each in disjoint 2 MiB-separated VMOs (isolates PageTable lock
+//                            concurrency from PMM/PageQueues).
 //   smp-find-mapping         all online CPUs concurrently running 2000
 //                            VmAspace::find_mapping() lookups on one shared VmAspace.
 #include <ours/arch/aspace_layout.hpp>
@@ -49,7 +56,8 @@ namespace {
         }
     }
 
-    auto bench_single_fault(usize const samples, bool const csv) -> Status {
+    auto bench_single_fault(usize const samples, bool const csv, mm::VmFault::Cause const cause,
+                            char const *const case_name) -> Status {
         ustl::Arc<mm::VmAspace> aspace;
         if (auto const status = mm::VmAspace::create(USER_ASPACE_BASE, USER_ASPACE_RESTRICTED_SIZE,
                                                      mm::VmasKind::User, mm::VmasFlags::None,
@@ -59,7 +67,6 @@ namespace {
         }
 
         auto const rw = mm::MmuFlags::Readable | mm::MmuFlags::Writable | mm::MmuFlags::User;
-        auto const cause = mm::VmFault::Cause::Write | mm::VmFault::Cause::User;
 
         u64 total_ns = 0;
         auto status = Status::Ok;
@@ -93,13 +100,13 @@ namespace {
             if (status == Status::Ok && round >= WARMUP_ROUNDS) {
                 auto const per_fault = elapsed_ns / FAULT_PAGES;
                 total_ns += per_fault;
-                emit_sample(csv, "single-fault-64", "ns/fault", "ns", per_fault);
+                emit_sample(csv, case_name, "ns/fault", "ns", per_fault);
             }
         }
 
         auto _ = aspace->destroy();
         if (status == Status::Ok && !csv) {
-            log::info("aspacefault.bench: single-fault-64 ({} rounds): avg {} ns/fault", samples,
+            log::info("aspacefault.bench: {} ({} rounds): avg {} ns/fault", case_name, samples,
                       total_ns / samples);
         }
         return status;
@@ -108,6 +115,7 @@ namespace {
     struct FaultWorkerArg final {
         mm::VmAspace *aspace = nullptr;
         VirtAddr base{};
+        mm::VmFault::Cause cause{};
         std::atomic<usize> *ready = nullptr;
         std::atomic<bool> *go = nullptr;
         std::atomic<bool> *failed = nullptr;
@@ -115,7 +123,6 @@ namespace {
 
     auto fault_worker(void *const raw) -> i32 {
         auto *const arg = static_cast<FaultWorkerArg *>(raw);
-        auto const cause = mm::VmFault::Cause::Write | mm::VmFault::Cause::User;
 
         arg->ready->fetch_add(1, std::memory_order_release);
         while (!arg->go->load(std::memory_order_acquire)) {
@@ -123,7 +130,7 @@ namespace {
         }
 
         for (usize i = 0; i < FAULT_PAGES; ++i) {
-            if (arg->aspace->soft_fault(arg->base + i * PAGE_SIZE, cause) != Status::Ok) {
+            if (arg->aspace->soft_fault(arg->base + i * PAGE_SIZE, arg->cause) != Status::Ok) {
                 arg->failed->store(true, std::memory_order_relaxed);
                 return 1;
             }
@@ -131,10 +138,12 @@ namespace {
         return 0;
     }
 
-    auto bench_smp_fault_disjoint(usize const samples, bool const csv) -> Status {
+    auto bench_smp_fault_disjoint(usize const samples, bool const csv,
+                                  mm::VmFault::Cause const cause, bool const separate_pts,
+                                  bool const precommit, char const *const case_name) -> Status {
         usize const num_cpus = std::min(Cpu::num_online_cpus(), MAX_WORKERS);
         if (num_cpus < 2) {
-            log::info("aspacefault.bench: skip  smp-fault-disjoint-vmos: needs >= 2 online CPUs");
+            log::info("aspacefault.bench: skip  {}: needs >= 2 online CPUs", case_name);
             return Status::Ok;
         }
 
@@ -147,22 +156,46 @@ namespace {
         }
 
         auto const rw = mm::MmuFlags::Readable | mm::MmuFlags::Writable | mm::MmuFlags::User;
+        constexpr usize PT_STRIDE = 512 * PAGE_SIZE;
         u64 total_ns = 0;
         auto status = Status::Ok;
+
+        std::array<ustl::Arc<mm::VmObjectPaged>, MAX_WORKERS> resident_vmos{};
+        if (precommit) {
+            for (usize i = 0; i < num_cpus; ++i) {
+                status = mm::VmObjectPaged::create(mm::ALLOC_USER, FAULT_BYTES, mm::VmoFlags::Lazy,
+                                                   &resident_vmos[i]);
+                if (status != Status::Ok) {
+                    break;
+                }
+                status = resident_vmos[i]->commit_range(0, FAULT_BYTES);
+                if (status != Status::Ok) {
+                    break;
+                }
+            }
+        }
 
         for (usize round = 0; round < WARMUP_ROUNDS + samples && status == Status::Ok; ++round) {
             std::array<VirtAddr, MAX_WORKERS> bases{};
             usize mapped_count = 0;
             for (; mapped_count < num_cpus; ++mapped_count) {
                 ustl::Arc<mm::VmObjectPaged> vmo;
-                status = mm::VmObjectPaged::create(mm::ALLOC_USER, FAULT_BYTES, mm::VmoFlags::Lazy,
-                                                   &vmo);
-                if (status != Status::Ok) {
-                    break;
+                if (precommit) {
+                    vmo = resident_vmos[mapped_count];
+                } else {
+                    status = mm::VmObjectPaged::create(mm::ALLOC_USER, FAULT_BYTES,
+                                                       mm::VmoFlags::Lazy, &vmo);
+                    if (status != Status::Ok) {
+                        break;
+                    }
                 }
-                auto mapped = aspace->root_vma()->map_vmo(VirtAddr::Anywhere, FAULT_BYTES, 0, rw,
-                                                          mm::VmaFlags::PermMask, vmo,
-                                                          mm::MapOptions::Lazy, "smp-vmo");
+                auto target = VirtAddr::Anywhere;
+                if (separate_pts) {
+                    target = USER_ASPACE_BASE + (mapped_count + 1) * PT_STRIDE;
+                }
+                auto mapped =
+                    aspace->root_vma()->map_vmo(target, FAULT_BYTES, 0, rw, mm::VmaFlags::PermMask,
+                                                vmo, mm::MapOptions::Lazy, "smp-vmo");
                 if (mapped.is_err()) {
                     status = mapped.unwrap_err();
                     break;
@@ -182,6 +215,7 @@ namespace {
                     args[spawned] = FaultWorkerArg{
                         .aspace = aspace.as_ptr_mut(),
                         .base = bases[spawned],
+                        .cause = cause,
                         .ready = &ready,
                         .go = &go,
                         .failed = &failed,
@@ -214,7 +248,7 @@ namespace {
                     } else if (round >= WARMUP_ROUNDS) {
                         auto const per_fault = elapsed_ns / (num_cpus * FAULT_PAGES);
                         total_ns += per_fault;
-                        emit_sample(csv, "smp-fault-disjoint-vmos", "ns/fault", "ns", per_fault);
+                        emit_sample(csv, case_name, "ns/fault", "ns", per_fault);
                     }
                 } else {
                     go.store(true, std::memory_order_release);
@@ -232,9 +266,8 @@ namespace {
 
         auto _ = aspace->destroy();
         if (status == Status::Ok && !csv) {
-            log::info(
-                "aspacefault.bench: smp-fault-disjoint-vmos ({} CPUs, {} rounds): avg {} ns/fault",
-                num_cpus, samples, total_ns / samples);
+            log::info("aspacefault.bench: {} ({} CPUs, {} rounds): avg {} ns/fault", case_name,
+                      num_cpus, samples, total_ns / samples);
         }
         return status;
     }
@@ -392,15 +425,48 @@ namespace {
             log::info("aspacefault.bench: csv,case,metric,unit,value");
         }
 
+        auto const write_cause = mm::VmFault::Cause::Write | mm::VmFault::Cause::User;
+        auto const absent_cause =
+            mm::VmFault::Cause::Absent | mm::VmFault::Cause::Write | mm::VmFault::Cause::User;
+
         if (run.measures("single-fault-64", bench::Needs::AnyMachine)) {
-            if (auto const status = bench_single_fault(samples, csv); status != Status::Ok) {
+            if (auto const status =
+                    bench_single_fault(samples, csv, write_cause, "single-fault-64");
+                status != Status::Ok) {
                 log::error("aspacefault.bench: single-fault-64 failed: {}", to_string(status));
                 return 1;
             }
         }
+        if (run.measures("single-absent-64", bench::Needs::AnyMachine)) {
+            if (auto const status =
+                    bench_single_fault(samples, csv, absent_cause, "single-absent-64");
+                status != Status::Ok) {
+                log::error("aspacefault.bench: single-absent-64 failed: {}", to_string(status));
+                return 1;
+            }
+        }
         if (run.measures("smp-fault-disjoint-vmos", bench::Needs::AnyMachine)) {
-            if (auto const status = bench_smp_fault_disjoint(samples, csv); status != Status::Ok) {
+            if (auto const status = bench_smp_fault_disjoint(samples, csv, write_cause, false,
+                                                             false, "smp-fault-disjoint-vmos");
+                status != Status::Ok) {
                 log::error("aspacefault.bench: smp-fault-disjoint-vmos failed: {}",
+                           to_string(status));
+                return 1;
+            }
+        }
+        if (run.measures("smp-fault-split-pt", bench::Needs::AnyMachine)) {
+            if (auto const status = bench_smp_fault_disjoint(samples, csv, absent_cause, true,
+                                                             false, "smp-fault-split-pt");
+                status != Status::Ok) {
+                log::error("aspacefault.bench: smp-fault-split-pt failed: {}", to_string(status));
+                return 1;
+            }
+        }
+        if (run.measures("smp-fault-resident-pt", bench::Needs::AnyMachine)) {
+            if (auto const status = bench_smp_fault_disjoint(samples, csv, absent_cause, true, true,
+                                                             "smp-fault-resident-pt");
+                status != Status::Ok) {
+                log::error("aspacefault.bench: smp-fault-resident-pt failed: {}",
                            to_string(status));
                 return 1;
             }

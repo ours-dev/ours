@@ -200,6 +200,221 @@ struct MapCursor {
 template <typename Derived>
 class X86PageTableImpl {
   protected:
+    /// Optional per-level-1-PT lock hooks overridden by tables that support
+    /// split page-table locking. Default no-ops keep boot/phys and host tests
+    /// zero-overhead.
+    auto lock_last_level(PhysAddr) const -> void {}
+    auto unlock_last_level(PhysAddr) const -> void {}
+
+    class LastLevelGuard final {
+      public:
+        LastLevelGuard(Derived const &owner, PhysAddr const pt) : m_owner(owner), m_pt(pt) {
+            m_owner.lock_last_level(m_pt);
+        }
+        ~LastLevelGuard() {
+            m_owner.unlock_last_level(m_pt);
+        }
+        LastLevelGuard(LastLevelGuard const &) = delete;
+        auto operator=(LastLevelGuard const &) -> LastLevelGuard & = delete;
+
+      private:
+        Derived const &m_owner;
+        PhysAddr m_pt;
+    };
+
+    enum class LeafTableLookup : u8 {
+        FoundPt,
+        Absent,
+        LargeLeaf,
+    };
+
+    /// Lockless acquire walk down the upper levels to find a permanent level-1
+    /// page table covering |va|. Upper table pointers are only ever added (never
+    /// freed before teardown) and published with release semantics, so FoundPt
+    /// names a level-1 PT that remains valid until destroy().
+    [[nodiscard]]
+    auto find_leaf_table_lockless(VirtAddr const va, PhysAddr *const out_pt) const
+        -> LeafTableLookup {
+        auto level = derived().top_level();
+        auto cur = derived().root();
+        while (level != PageTableLevel::PageTable) {
+            auto &slot = derived().table(cur)[index(level, va)].value;
+            auto const entry = std::atomic_ref<PteVal>(slot).load(std::memory_order_acquire);
+            if (!is_present(entry)) {
+                return LeafTableLookup::Absent;
+            }
+            if (is_leaf(level, entry)) {
+                return LeafTableLookup::LargeLeaf;
+            }
+            cur = address(entry);
+            level = lower(level);
+        }
+        if (out_pt != nullptr) {
+            *out_pt = cur;
+        }
+        return LeafTableLookup::FoundPt;
+    }
+
+    /// Whether [va, va + n pages) lies inside one level-1 PT (one 2 MiB slot).
+    [[nodiscard]]
+    static constexpr auto same_last_level_table(VirtAddr const va, usize const n) -> bool {
+        auto const last = va + (n - 1) * PAGE_SIZE;
+        constexpr auto PD_SHIFT = shift(PageTableLevel::PageDirectory);
+        return (std::to_underlying(va) >> PD_SHIFT) == (std::to_underlying(last) >> PD_SHIFT);
+    }
+
+    /// Single-PT fast path for query(): handles Absent without any lock and
+    /// FoundPt under only that PT's lock; returns NONE when a large leaf needs
+    /// the structural lock.
+    [[nodiscard]]
+    auto try_query_single_pt(VirtAddr const va) const -> ustl::Option<ustl::Option<Mapping>> {
+        using Format = typename Derived::Format;
+        PhysAddr pt{};
+        auto const lookup = find_leaf_table_lockless(va, &pt);
+        if (lookup == LeafTableLookup::Absent) {
+            return ustl::some(ustl::Option<Mapping>{ustl::NONE});
+        }
+        if (lookup != LeafTableLookup::FoundPt) {
+            return ustl::NONE;
+        }
+        LastLevelGuard pt_guard{derived(), pt};
+        auto const entry = derived().table(pt)[index(PageTableLevel::PageTable, va)].value;
+        if (!is_present(entry)) {
+            return ustl::some(ustl::Option<Mapping>{ustl::NONE});
+        }
+        return ustl::some(ustl::Option<Mapping>(Mapping{
+            .phys = address(entry) + (std::to_underlying(va) & (PAGE_SIZE - 1)),
+            .size = PAGE_SIZE,
+            .flags = Format::to_mmu_flags(entry, PageTableLevel::PageTable),
+        }));
+    }
+
+    /// Single-PT fast path for map(): succeeds under only the target PT's lock
+    /// when [va, va + n pages) fits in an already-present level-1 PT. Returns
+    /// NONE when upper-table allocation or large-leaf handling requires the
+    /// structural lock.
+    [[nodiscard]]
+    auto try_map_single_pt(VirtAddr const va, PhysAddr const pa, usize const n,
+                           MmuFlags const flags, MapOptions const options, usize *const mapped)
+        -> ustl::Option<ours::Status> {
+        report(mapped, 0);
+        if (!map_options_valid(options)) {
+            return ustl::some(ours::Status::InvArgs);
+        }
+        if (n == 0) {
+            return ustl::some(ours::Status::Ok);
+        }
+        if (!range_is_valid(va, n) || std::to_underlying(pa) % PAGE_SIZE != 0) {
+            return ustl::some(ours::Status::InvArgs);
+        }
+        auto const size = n * PAGE_SIZE;
+        if (pa > MAX_PHYS_ADDR || size - 1 > MAX_PHYS_ADDR - pa) {
+            return ustl::some(ours::Status::InvArgs);
+        }
+        if (!same_last_level_table(va, n)) {
+            return ustl::NONE;
+        }
+        PhysAddr pt{};
+        if (find_leaf_table_lockless(va, &pt) != LeafTableLookup::FoundPt) {
+            return ustl::NONE;
+        }
+        MapCursor cursor{.va = va, .remaining = size, .runs = &pa, .run_size = size};
+        return ustl::some(map_in_pt(pt, va, cursor, flags, options, mapped));
+    }
+
+    /// Single-PT fast path for map_frames().
+    [[nodiscard]]
+    auto try_map_frames_single_pt(VirtAddr const va, PhysAddr const *const frames, usize const n,
+                                  MmuFlags const flags, MapOptions const options,
+                                  usize *const mapped) -> ustl::Option<ours::Status> {
+        report(mapped, 0);
+        if (!map_options_valid(options)) {
+            return ustl::some(ours::Status::InvArgs);
+        }
+        if (n == 0) {
+            return ustl::some(ours::Status::Ok);
+        }
+        if (!range_is_valid(va, n)) {
+            return ustl::some(ours::Status::InvArgs);
+        }
+        for (usize i = 0; i < n; ++i) {
+            if (std::to_underlying(frames[i]) % PAGE_SIZE != 0 ||
+                frames[i] > MAX_PHYS_ADDR - (PAGE_SIZE - 1)) {
+                return ustl::some(ours::Status::InvArgs);
+            }
+        }
+        if (!same_last_level_table(va, n)) {
+            return ustl::NONE;
+        }
+        PhysAddr pt{};
+        if (find_leaf_table_lockless(va, &pt) != LeafTableLookup::FoundPt) {
+            return ustl::NONE;
+        }
+        MapCursor cursor{
+            .va = va, .remaining = n * PAGE_SIZE, .runs = frames, .run_size = PAGE_SIZE};
+        return ustl::some(map_in_pt(pt, va, cursor, flags, options, mapped));
+    }
+
+    /// Single-PT fast path for unmap().
+    [[nodiscard]]
+    auto try_unmap_single_pt(VirtAddr const va, usize const n) -> ustl::Option<ours::Status> {
+        if (n == 0) {
+            return ustl::some(ours::Status::Ok);
+        }
+        if (!range_is_valid(va, n)) {
+            return ustl::some(ours::Status::InvArgs);
+        }
+        if (!same_last_level_table(va, n)) {
+            return ustl::NONE;
+        }
+        PhysAddr pt{};
+        auto const lookup = find_leaf_table_lockless(va, &pt);
+        if (lookup == LeafTableLookup::Absent) {
+            return ustl::some(ours::Status::Ok);
+        }
+        if (lookup != LeafTableLookup::FoundPt) {
+            return ustl::NONE;
+        }
+        RangeCursor cursor{va, n * PAGE_SIZE};
+        auto clear = [](Pte &entry, PageTableLevel, PhysAddr) { entry.value = 0; };
+        walk_last_level(pt, cursor, clear);
+        return ustl::some(ours::Status::Ok);
+    }
+
+    /// Single-PT fast path for protect().
+    [[nodiscard]]
+    auto try_protect_single_pt(VirtAddr const va, usize const n, MmuFlags const flags)
+        -> ustl::Option<ours::Status> {
+        if (n == 0) {
+            return ustl::some(ours::Status::Ok);
+        }
+        if (!range_is_valid(va, n)) {
+            return ustl::some(ours::Status::InvArgs);
+        }
+        if (!same_last_level_table(va, n)) {
+            return ustl::NONE;
+        }
+        PhysAddr pt{};
+        auto const lookup = find_leaf_table_lockless(va, &pt);
+        if (lookup == LeafTableLookup::Absent) {
+            return ustl::some(ours::Status::Ok);
+        }
+        if (lookup != LeafTableLookup::FoundPt) {
+            return ustl::NONE;
+        }
+        using Format = typename Derived::Format;
+        using Narrowing = typename Format::Narrowing;
+        auto const narrowing = Format::narrowing(flags);
+        auto const keep = narrowing.keep;
+        auto const set = narrowing.set;
+        RangeCursor cursor{va, n * PAGE_SIZE};
+        auto narrow = [keep, set](Pte &entry, PageTableLevel, PhysAddr) {
+            entry.value = Format::narrow(entry.value, Narrowing{keep, set});
+        };
+        walk_last_level(pt, cursor, narrow);
+        return ustl::some(ours::Status::Ok);
+    }
+
     /// What |va| translates to, or none when nothing maps it.
     [[nodiscard]]
     auto query(VirtAddr const va) const -> ustl::Option<Mapping> {
@@ -209,6 +424,18 @@ class X86PageTableImpl {
         auto level = derived().top_level();
         auto table = derived().root();
         for (;;) {
+            if (level == PageTableLevel::PageTable) {
+                LastLevelGuard pt_guard{derived(), table};
+                auto const entry = derived().table(table)[index(level, va)].value;
+                if (!is_present(entry)) {
+                    return ustl::NONE;
+                }
+                return ustl::Option<Mapping>(Mapping{
+                    .phys = address(entry) + (std::to_underlying(va) & (PAGE_SIZE - 1)),
+                    .size = PAGE_SIZE,
+                    .flags = Format::to_mmu_flags(entry, level),
+                });
+            }
             auto const entry = derived().table(table)[index(level, va)].value;
             if (!is_present(entry)) {
                 return ustl::NONE;
@@ -530,6 +757,7 @@ class X86PageTableImpl {
     /// levels' questions arise.
     template <typename Action>
     auto walk_last_level(PhysAddr const table, RangeCursor &cursor, Action &action) -> void {
+        LastLevelGuard pt_guard{derived(), table};
         auto *const entries = derived().table(table);
         for (auto at = index(PageTableLevel::PageTable, cursor.va);
              at < X86_MAX_PTES && cursor.remaining != 0; ++at) {
@@ -539,6 +767,45 @@ class X86PageTableImpl {
             cursor.va += PAGE_SIZE;
             cursor.remaining -= PAGE_SIZE;
         }
+    }
+
+    /// Maps all pages in |cursor| (which must fit inside the single level-1
+    /// table |pt|) under one LastLevelGuard acquisition, rolling back entries
+    /// written by this call on AlreadyExists when UndoOnFailure is requested.
+    [[nodiscard]]
+    auto map_in_pt(PhysAddr const pt, VirtAddr const va, MapCursor &cursor, MmuFlags const flags,
+                   MapOptions const options, usize *const mapped) -> ours::Status {
+        using Format = typename Derived::Format;
+        auto const bits = Format::leaf_bits(PageTableLevel::PageTable, flags);
+        auto *const entries = derived().table(pt);
+        auto const start_at = index(PageTableLevel::PageTable, va);
+        auto const total_pages = cursor.remaining / PAGE_SIZE;
+
+        LastLevelGuard pt_guard{derived(), pt};
+        for (auto at = start_at; at < X86_MAX_PTES && cursor.remaining != 0; ++at) {
+            auto &entry = entries[at];
+            if (is_present(entry.value)) {
+                if (!!(options & MapOptions::SkipIfExisting)) {
+                    cursor.consume(PAGE_SIZE);
+                    continue;
+                }
+                if (!(options & MapOptions::OverwriteIfExisting)) {
+                    auto const got = at - start_at;
+                    if (!!(options & MapOptions::KeepOnFailure)) {
+                        report(mapped, got);
+                    } else {
+                        for (auto undo = start_at; undo < at; ++undo) {
+                            entries[undo].value = 0;
+                        }
+                    }
+                    return ours::Status::AlreadyExists;
+                }
+            }
+            entry.value = Format::leaf(cursor.pa(), bits);
+            cursor.consume(PAGE_SIZE);
+        }
+        report(mapped, total_pages);
+        return ours::Status::Ok;
     }
 
     /// The walk of a map, and what its failure leaves: |cursor| is at |va|,
@@ -642,7 +909,10 @@ class X86PageTableImpl {
                     if (below == PhysAddr{0}) {
                         return ours::Status::NoMemory;
                     }
-                    entry.value = Format::table_entry(below);
+                    // Release-store pairs with find_leaf_table_lockless() acquire loads so
+                    // concurrent walkers observe the zeroed table and its unlocked ptl.
+                    std::atomic_ref<PteVal>(entry.value)
+                        .store(Format::table_entry(below), std::memory_order_release);
                 }
                 auto const status =
                     map_range<lower(Level)>(address(entry.value), cursor, flags, options);
@@ -660,6 +930,7 @@ class X86PageTableImpl {
     auto map_last_level(PhysAddr const table, MapCursor &cursor, PteVal const bits,
                         MapOptions const options) -> ours::Status {
         using Format = typename Derived::Format;
+        LastLevelGuard pt_guard{derived(), table};
         auto *const entries = derived().table(table);
         for (auto at = index(PageTableLevel::PageTable, cursor.va);
              at < X86_MAX_PTES && cursor.remaining != 0; ++at) {
@@ -751,8 +1022,8 @@ class X86PageTableImpl {
         for (usize at = 0; at < X86_MAX_PTES; ++at) {
             entries[at].value = Format::leaf(address(entry.value) + at * PAGE_SIZE, bits);
         }
-        std::atomic_thread_fence(std::memory_order_release);
-        entry.value = Format::table_entry(small);
+        std::atomic_ref<PteVal>(entry.value)
+            .store(Format::table_entry(small), std::memory_order_release);
     }
 };
 
