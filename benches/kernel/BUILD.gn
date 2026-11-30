@@ -25,6 +25,7 @@ group("commands") {
     "mm:large-page-bench",
     "mm:page-queues-bench",
     "mm:pmm-pcpu-bench",
+    "mm:slab-bench",
     "sched:steal-bench",
     "time:preemption-deadline-bench",
   ]
