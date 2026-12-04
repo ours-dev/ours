@@ -168,4 +168,17 @@ if (!is_kernel) {
     ]
     visibility = [ "//benches/kernel:*" ]
   }
+
+  # `cowclone.bench`: COW clone creation and leaf teardown latency.
+  source_set("cow-clone-bench") {
+    sources = [ "cow_clone_bench.cpp" ]
+    deps = [
+      "//benches/kernel:bench",
+      "//kernel/lib/gktl",
+      "//kernel/mm:headers",
+      "//kernel/object:headers",
+      "//system/lib/logz4:headers",
+    ]
+    visibility = [ "//benches/kernel:*" ]
+  }
 }

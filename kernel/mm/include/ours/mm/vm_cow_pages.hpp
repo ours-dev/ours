@@ -619,6 +619,14 @@ class VmCowPages: public ustl::RefCounted<VmCowPages, ustl::sync::ThreadSafePoli
     TA_REQUIRES(m_lock)
     auto shows_ancestor_page_locked(u64 offset) -> bool;
 
+    /// Whether |leaf_offset| (in this node's coordinates) is shadowed by a page,
+    /// zero marker, or zero interval in this node or any intermediate node
+    /// strictly below |ancestor|. Called under the tree's lock (not annotated
+    /// because callers invoke it from range-walk lambdas and across sibling
+    /// nodes sharing the same HierarchyState mutex).
+    [[nodiscard]]
+    auto is_shadowed_below_locked(u64 leaf_offset, VmCowPages const *ancestor) const -> bool;
+
     /// A leaf that dies is one viewer fewer of every page it sees through its
     /// ancestors: a page it was the only viewer of has none left and is freed,
     /// and the share count of any other drops by one. Pages of its own are the

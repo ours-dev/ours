@@ -292,27 +292,123 @@ auto VmCowPages::range_change_locked(usize const offset, usize const len, RangeO
     }
 }
 
+auto VmCowPages::is_shadowed_below_locked(u64 leaf_offset, VmCowPages const *const ancestor) const
+    -> bool {
+    m_lock.assert_held();
+    auto const *node = this;
+    while (node != ancestor) {
+        if (!node->m_pages.is_empty() &&
+            node->m_pages.lookup(PgOff(leaf_offset >> PAGE_SHIFT)) != nullptr) {
+            return true;
+        }
+        DEBUG_ASSERT(node->m_parent && leaf_offset < node->m_parent_limit,
+                     "ancestor window out of sync with parent limits");
+        leaf_offset += node->m_parent_offset;
+        node = node->m_parent.as_ptr();
+    }
+    return false;
+}
+
 auto VmCowPages::release_viewed_pages_locked() -> void {
-    if (is_hidden()) {
+    if (is_hidden() || !m_parent || m_parent_limit == 0) {
         return;
     }
 
-    // Everything this node sees through its parent: [0, m_parent_limit) in its
-    // own coordinates, walked the way a read walks it. A page or a zero marker
-    // of its own at an offset shadows what is above, and this node is no
-    // viewer of that.
-    for (u64 at = 0; at < m_parent_limit; at += PAGE_SIZE) {
-        if (m_pages.lookup(PgOff(at >> PAGE_SHIFT)) != nullptr) {
-            continue;
-        }
+    // Walk only pages that actually exist in each hidden ancestor's visible
+    // window, rather than probing every 4 KiB offset of [0, m_parent_limit).
+    //
+    // Ancestors are visited top-down (furthest first, down to m_parent): when
+    // this leaf is the last viewer of a page in a nearer hidden node, removing
+    // that page empties its slot. Visiting higher ancestors first guarantees
+    // is_shadowed_below_locked() still observes every nearer node's intact
+    // pages and markers before any of them are removed.
+    struct AncestorWindow {
+        VmCowPages *node = nullptr;
+        u64 start = 0;
+        u64 len = 0;
+    };
 
-        auto const found = find_content(at);
-        // A page a node that is not hidden holds belongs to that node, and has
-        // no count; nor has a zero marker, which holds no page.
-        if (!found.page || !found.owner->is_hidden()) {
-            continue;
+    auto const step_up = [](VmCowPages *&anc, u64 &start, u64 &len) -> bool {
+        if (!anc->m_parent || start >= anc->m_parent_limit) {
+            anc = nullptr;
+            len = 0;
+            return false;
         }
-        stop_viewing_locked(found);
+        len = std::min<u64>(len, anc->m_parent_limit - start);
+        start += anc->m_parent_offset;
+        anc = anc->m_parent.as_ptr_mut();
+        return len != 0;
+    };
+
+    auto const release_window = [this](AncestorWindow const &window) -> void {
+        if (!window.node->is_hidden() || window.node->m_pages.is_empty()) {
+            return;
+        }
+        auto const first = PgOff(window.start >> PAGE_SHIFT);
+        auto const last = PgOff((window.start + window.len) >> PAGE_SHIFT);
+        window.node->m_pages.remove_in_range(
+            first, last, [&](PgOff const idx, VmPageOrMarker &slot) {
+                if (!slot.is_page()) {
+                    return;
+                }
+                auto const leaf_offset = (static_cast<u64>(idx) << PAGE_SHIFT) - window.start;
+                if (is_shadowed_below_locked(leaf_offset, window.node)) {
+                    return;
+                }
+                auto *const page = slot.page();
+                auto &vmm = page->as<page::VmmBody>();
+                if (vmm.share_count > 0) {
+                    vmm.drop_share();
+                    return;
+                }
+                auto *const taken = slot.release_page();
+                DEBUG_ASSERT(taken == page,
+                             "the page left a slot other than the one it was found in");
+                free_page(taken);
+            });
+    };
+
+    constexpr usize MAX_STACK_DEPTH = 32;
+    std::array<AncestorWindow, MAX_STACK_DEPTH> windows{};
+    usize depth = 0;
+    auto *anc = m_parent.as_ptr_mut();
+    u64 start = m_parent_offset;
+    u64 len = m_parent_limit;
+    while (anc != nullptr && len != 0) {
+        if (depth < MAX_STACK_DEPTH) {
+            windows[depth] = AncestorWindow{.node = anc, .start = start, .len = len};
+        }
+        ++depth;
+        step_up(anc, start, len);
+    }
+
+    if (depth <= MAX_STACK_DEPTH) {
+        for (usize i = depth; i > 0; --i) {
+            release_window(windows[i - 1]);
+        }
+        return;
+    }
+
+    // Deep-chain fallback: process slices of MAX_STACK_DEPTH from the top down
+    // with zero heap allocation and fixed stack usage.
+    usize remaining = depth;
+    while (remaining > 0) {
+        auto const batch = std::min(remaining, MAX_STACK_DEPTH);
+        auto const skip = remaining - batch;
+        auto *cur = m_parent.as_ptr_mut();
+        u64 cur_start = m_parent_offset;
+        u64 cur_len = m_parent_limit;
+        for (usize s = 0; s < skip; ++s) {
+            step_up(cur, cur_start, cur_len);
+        }
+        for (usize b = 0; b < batch; ++b) {
+            windows[b] = AncestorWindow{.node = cur, .start = cur_start, .len = cur_len};
+            step_up(cur, cur_start, cur_len);
+        }
+        for (usize b = batch; b > 0; --b) {
+            release_window(windows[b - 1]);
+        }
+        remaining -= batch;
     }
 }
 
@@ -694,16 +790,34 @@ auto VmCowPages::create_clone_locked(u64 const offset, usize const size, u64 con
     }
 
     // The clone is one more node that sees every page it can reach through
-    // hidden ancestors, so each of those pages has one more viewer. Counted
-    // after the tree is settled, by the walk a read takes, so that what is
-    // counted is exactly what a read of the clone finds: a page behind a zero
-    // marker is not one the clone sees, a marker holds no page to count, and
-    // a page owned by a non-hidden ancestor carries no share count.
-    for (u64 at_clone = 0; at_clone < visible; at_clone += PAGE_SIZE) {
-        if (auto const found = clone->find_content(at_clone);
-            found.page && found.owner->is_hidden()) {
-            found.page->as<page::VmmBody>().add_share();
+    // hidden ancestors, so each of those pages has one more viewer. Walk only
+    // pages that actually exist in each hidden ancestor's visible window,
+    // skipping any page shadowed by a nearer node's page or zero marker.
+    auto *anc = clone->m_parent.as_ptr_mut();
+    u64 anc_start = clone->m_parent_offset;
+    u64 anc_len = clone->m_parent_limit;
+    while (anc != nullptr && anc_len != 0) {
+        if (anc->is_hidden() && !anc->m_pages.is_empty()) {
+            auto const first = PgOff(anc_start >> PAGE_SHIFT);
+            auto const last = PgOff((anc_start + anc_len) >> PAGE_SHIFT);
+            anc->m_pages.for_each_in_range(
+                first, last, [&](PgOff const idx, VmPageOrMarker const &slot) {
+                    if (!slot.is_page()) {
+                        return;
+                    }
+                    auto const leaf_offset = (static_cast<u64>(idx) << PAGE_SHIFT) - anc_start;
+                    if (clone->is_shadowed_below_locked(leaf_offset, anc)) {
+                        return;
+                    }
+                    slot.page()->as<page::VmmBody>().add_share();
+                });
         }
+        if (!anc->m_parent || anc_start >= anc->m_parent_limit) {
+            break;
+        }
+        anc_len = std::min<u64>(anc_len, anc->m_parent_limit - anc_start);
+        anc_start += anc->m_parent_offset;
+        anc = anc->m_parent.as_ptr_mut();
     }
 
     *out = ustl::move(clone);
