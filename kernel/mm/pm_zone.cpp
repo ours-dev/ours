@@ -421,6 +421,16 @@ auto PmZone::alloc_frames(usize order) -> ustl::Option<PmFrame &> {
     return ustl::NONE;
 }
 
+auto PmZone::num_pcpu_cached_frames() -> usize {
+    if (!m_pcpu_ready.load(std::memory_order_acquire)) {
+        return 0;
+    }
+    usize total = 0;
+    m_frame_cache.for_each(
+        [&total](CpuNum, PcpuCache const &slot) { total += slot.cached_frames(); });
+    return total;
+}
+
 auto PmZone::count_free_frames() -> usize {
     // Drain the calling CPU's local cache first so quiet-machine checks see
     // coalesced buddy counts, then add any frames cached on remote CPUs so the
@@ -433,10 +443,7 @@ auto PmZone::count_free_frames() -> usize {
             total += m_buddy.free_count(order) << order;
         }
     }
-    if (m_pcpu_ready.load(std::memory_order_acquire)) {
-        m_frame_cache.for_each(
-            [&total](CpuNum, PcpuCache const &slot) { total += slot.cached_frames(); });
-    }
+    total += num_pcpu_cached_frames();
     return total;
 }
 

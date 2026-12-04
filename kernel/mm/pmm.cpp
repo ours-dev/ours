@@ -46,7 +46,9 @@ namespace priv {
 
 auto approx_free_frame_count() -> usize {
     usize total = 0;
-    PmZone::for_each([&total](PmZone &zone) { total += zone.num_free_frames(); });
+    PmZone::for_each([&total](PmZone &zone) {
+        total += zone.num_free_frames() + zone.num_pcpu_cached_frames();
+    });
     return total;
 }
 
@@ -244,9 +246,26 @@ namespace {
         if (!m_armed.load(std::memory_order_acquire)) {
             return;
         }
+        auto const lower = m_signal_lower.load(std::memory_order_relaxed);
+        auto const upper = m_signal_upper.load(std::memory_order_relaxed);
+
+        // Fast path: read only buddy free-frame counters (one atomic load per
+        // zone). Because buddy <= total <= buddy + slack, skip scanning per-CPU
+        // caches whenever the buddy count is safely inside [lower, upper - slack].
+        usize buddy = 0;
+        usize slack = 0;
+        PmZone::for_each([&buddy, &slack](PmZone const &zone) {
+            buddy += zone.num_free_frames();
+            if (zone.pcpu_ready()) {
+                slack += MAX_CPU * PmZone::MAX_PCPU_FRAMES_PER_CPU;
+            }
+        });
+        if (buddy >= lower && (upper == ~usize{0} || (upper >= slack && buddy <= upper - slack))) {
+            return;
+        }
+
         auto const free = approx_free_frame_count();
-        if (!outside(free, m_signal_lower.load(std::memory_order_relaxed),
-                     m_signal_upper.load(std::memory_order_relaxed))) {
+        if (!outside(free, lower, upper)) {
             return;
         }
         if (m_armed.exchange(false, std::memory_order_acq_rel)) {

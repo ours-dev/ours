@@ -133,3 +133,60 @@ None
 1. Why is `VmmBody::list_shard_plus_one` safe to read before taking any shard lock in `set_queue_backlink()`, `set_owner()`, and `remove()`?
 2. Why did we choose per-CPU sharded queues rather than a Linux-style deferred `folio_batch` / pagevec buffer in this kernel?
 3. Why must `rotate_reclaimable_queues()` store `m_lrugen` before `m_mrugen` with release ordering, and why does `oldest_reclaimable()` re-check `m_lrugen` inside `shard.lock`?
+
+## Include `PmZone` per-CPU cached frames in `approx_free_frame_count()` with slack-guarded pressure checks (2026-12-04)
+
+**Files**
+- `kernel/mm/include/ours/mm/pm_zone.hpp` — add `MAX_PCPU_FRAMES_PER_CPU`, `pcpu_ready()`, and `num_pcpu_cached_frames()`
+- `kernel/mm/pm_zone.cpp` — implement `PmZone::num_pcpu_cached_frames()` and reuse it in `PmZone::count_free_frames()`
+- `kernel/mm/pmm.cpp` — include `zone.num_pcpu_cached_frames()` in `approx_free_frame_count()` and guard `FreeMemoryGate::check_signal()` with a buddy-only slack check so normal allocations and frees never scan per-CPU caches unless free memory is near a pressure boundary
+
+**Symptom**
+`MemoryPressure.TheGateTheSignalAndTheWatchdog` failed two checks (`memory_pressure_test.cpp:315` and `:515`): freeing a small batch (`32` frames) or returning `128` frames above the Critical level did not trigger the upper-bound pressure signal or transition the watchdog back from `Critical` to `Warning`.
+
+**Cause**
+When `PmZone` per-CPU frame caching (`7edd55ac1`) was enabled, freed low-order frames remained inside the local CPU's `PcpuCache` (up to `PCPU_ORDER0_HIGH = 64` frames per order) without advancing `PmZone::m_free_frames`, which counts only buddy-resident frames. Because `approx_free_frame_count()` summed only `zone.num_free_frames()`, freed frames parked in per-CPU caches were invisible to `FreeMemoryGate` and `MemoryWatchdog`.
+
+**Change**
+Included `zone.num_pcpu_cached_frames()` in `approx_free_frame_count()`, and added a zero-overhead buddy-only slack fast path to `FreeMemoryGate::check_signal()` so hot-path allocations and frees scan per-CPU caches only when `buddy` is below `lower` or within `slack = num_zones * MAX_CPU * MAX_PCPU_FRAMES_PER_CPU` of `upper`:
+
+```cpp
+// kernel/mm/pmm.cpp
+usize buddy = 0;
+usize slack = 0;
+PmZone::for_each([&buddy, &slack](PmZone const &zone) {
+    buddy += zone.num_free_frames();
+    if (zone.pcpu_ready()) {
+        slack += MAX_CPU * PmZone::MAX_PCPU_FRAMES_PER_CPU;
+    }
+});
+if (buddy >= lower && (upper == ~usize{0} || (upper >= slack && buddy <= upper - slack))) {
+    return;
+}
+```
+
+**Reference**
+Linux zone vmstat drift thresholding (`mm/vmstat.c`: `calculate_pressure_threshold()` / `zone_page_state_snapshot()`).
+
+**Verification**
+- `scripts/format_cpp.py --check` on `pm_zone.hpp`, `pm_zone.cpp`, and `pmm.cpp`, `prebuilt/clang/llvm-23/bin/clang-tidy -p out/mm-oop-review --header-filter='^$'` on `pm_zone.cpp` and `pmm.cpp`, and `scripts/lint_docs.py`: 0 diagnostics.
+- `python3 scripts/kshell_run.py --out out/mm-oop-review "ktest sel=MemoryPressure.*" "ktest sel=PageReclaim.*" "ktest sel=PmZone.*"`: all passed (`MemoryPressure.*` 3/3, `PageReclaim.*` 1/1, `PmZone.*` 1/1, `0 failed`).
+- `python3 .agents/skills/verify/scripts/boot_check.py --out out/mm-oop-review`:
+  - `build ok (out/mm-oop-review, 0.2s)`
+  - `dbg PASS (5.7s, 46 passed, 5 skipped, 0 failed, 0 error lines)`
+  - `rel PASS (4.9s, 44 passed, 8 skipped, 0 failed, 7/7 required, 0 error lines)`
+  - `host-tests PASS (186 passed, 0 failed, 4.8s)`
+
+**Deliberately not done**
+Did not update a shared global free-frame atomic on every per-CPU push/pop, which would re-introduce cross-CPU cache-line bouncing on the PCP fast path.
+
+**How it was found**
+Running `ktest sel=MemoryPressure.*` during the `PageQueues` sharding verification suite caught both missed upper-bound signals in `MemoryPressure.TheGateTheSignalAndTheWatchdog`.
+
+**The user's prediction**
+None
+
+**Three questions you should be able to answer**
+1. Why is `buddy <= buddy + pcpu_cached <= buddy + slack` sufficient for `FreeMemoryGate::check_signal()` to skip scanning per-CPU caches without ever missing a pressure-boundary crossing?
+2. Why was `PmZone::m_free_frames` kept as a buddy-only counter rather than incremented/decremented on every per-CPU cache push/pop?
+3. Why does `PmZone::MAX_PCPU_FRAMES_PER_CPU` add `1 << MAX_PCPU_CACHE_ORDER` on top of `PCPU_ORDER0_HIGH * NUM_PCPU_ORDERS`?

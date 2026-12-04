@@ -329,7 +329,7 @@ class PmZone {
         return m_present_frames;
     }
 
-    /// Snapshot of this zone's free-frame counter, read without the zone lock.
+    /// Snapshot of this zone's buddy free-frame counter, read without the zone lock.
     ///
     /// Buddy transfers update the counter by the actual number of frames under
     /// the zone lock. A lock-free reader can observe the previous count while
@@ -340,6 +340,24 @@ class PmZone {
     constexpr auto num_free_frames() const -> usize {
         return m_free_frames;
     }
+
+    /// Maximum frames one CPU's per-CPU cache can hold in this zone (including
+    /// one transient block pushed before tail drain). Used by pressure checks
+    /// to bound the slack between buddy-only counts and total free frames.
+    static constexpr usize MAX_PCPU_FRAMES_PER_CPU =
+        PCPU_ORDER0_HIGH * NUM_PCPU_ORDERS + (usize{1} << MAX_PCPU_CACHE_ORDER);
+
+    /// Whether per-CPU frame caches have been initialized for this zone.
+    [[nodiscard]]
+    auto pcpu_ready() const -> bool {
+        return m_pcpu_ready.load(std::memory_order_acquire);
+    }
+
+    /// Lock-free sum of frames currently parked in all CPUs' per-CPU caches for
+    /// this zone. Only called when free memory is near a pressure boundary or
+    /// queried by the watchdog / diagnostics.
+    [[nodiscard]]
+    auto num_pcpu_cached_frames() -> usize;
 
     /// How many frames the buddy owns in this zone: everything present except
     /// what the boot allocator took before the buddy existed.
