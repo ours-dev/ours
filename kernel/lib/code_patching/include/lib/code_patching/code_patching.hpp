@@ -12,6 +12,8 @@
 
 namespace code_patching {
 
+using ours::VirtAddr;
+
 /// Opaque case identifier.  Matches the u64 emitted into `.code-patches`
 /// by the `.code_patch_end` / `.code_patching.blob` assembly macros.
 using CaseId = uint64_t;
@@ -41,6 +43,17 @@ struct CodePatchEntry {
 
 static_assert(sizeof(CodePatchEntry) == 24,
               "CodePatchEntry must match the three-.quad layout in .code-patches");
+
+/// On-disk header preceding each raw instruction blob inside the packaged
+/// `<kernel>/code-patch-alternatives` BootFS file.  Each payload is padded to
+/// an 8-byte boundary before the next header.
+struct PackedCodePatchHeader final {
+    CaseId case_id;
+    uint64_t size;
+};
+
+static_assert(sizeof(PackedCodePatchHeader) == 16,
+              "PackedCodePatchHeader must match pack_alternatives.py's 16-byte header");
 
 /// A position-independent hermetic alternative blob.  The blob is a raw
 /// binary produced by `extract_hermetic_blob.py` from an ELF linked with
@@ -89,11 +102,13 @@ struct ArchCodePatchHooks {
 /// and CPU feature detection are available but before jumping to the
 /// kernel proper.
 ///
-/// Returns the number of patches successfully applied.
+/// Returns the number of patches successfully applied.  `load_bias` is added
+/// to every `entry.patch_site` so `physboot` can patch a relocated or
+/// physical-placed image directly from link-time `.code-patches` offsets.
 [[nodiscard]]
 auto apply_code_patches(ustl::views::Span<const CodePatchEntry> entries,
                         ustl::views::Span<const CodePatchBlob> blobs,
-                        const ArchCodePatchHooks &hooks) -> size_t;
+                        const ArchCodePatchHooks &hooks, uintptr_t load_bias = 0) -> size_t;
 
 } // namespace code_patching
 

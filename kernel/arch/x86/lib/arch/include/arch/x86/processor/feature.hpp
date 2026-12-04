@@ -24,6 +24,12 @@ enum class CpuFeatureType : u8 {
     /// P-state, and reads from every CPU agree -- what makes it safe as a
     /// time source sampled from arbitrary threads.
     InvariantTsc,
+    /// CPUID 0x7:EBX[9]: Enhanced REP MOVSB/STOSB widens forward string moves
+    /// and fills inside microcode.
+    Erms,
+    /// CPUID 0x7:EDX[4]: Fast Short REP MOV lowers microcode startup latency
+    /// for short REP MOVSB operations.
+    Fsrm,
     Count,
 };
 
@@ -67,10 +73,12 @@ class X86CpuFeature {
             cpuid(7, 0, eax, ebx, ecx, edx);
             set(CpuFeatureType::FsGsBase, bit_is_set(ebx, 0));
             set(CpuFeatureType::Smep, bit_is_set(ebx, 7));
+            set(CpuFeatureType::Erms, bit_is_set(ebx, 9));
             set(CpuFeatureType::InvPcid, bit_is_set(ebx, 10));
             set(CpuFeatureType::Smap, bit_is_set(ebx, 20));
             set(CpuFeatureType::Umip, bit_is_set(ecx, 2));
             set(CpuFeatureType::La57, bit_is_set(ecx, 16));
+            set(CpuFeatureType::Fsrm, bit_is_set(edx, 4));
         }
     }
 

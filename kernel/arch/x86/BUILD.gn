@@ -86,6 +86,7 @@ cpp_interface("headers") {
     "arch/x86/apic/xapic.hpp",
     "arch/x86/boot_marker.hpp",
     "arch/x86/cache.hpp",
+    "arch/x86/code_patches.hpp",
     "arch/x86/cpuid_observer.hpp",
     "arch/x86/descriptor.hpp",
     "arch/x86/fsgs.hpp",

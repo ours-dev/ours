@@ -89,6 +89,15 @@ template("kernel_elf_image") {
       elf = _debug_path
       output = "$target_out_dir/$_main_target.code-patches.bin"
     }
+
+    _code_patch_alts_target =
+        "_kernel_elf_image.$_main_target.code-patch-alternatives"
+    code_patch_alternatives(_code_patch_alts_target) {
+      visibility = [ ":*" ]
+      forward_variables_from(invoker, [ "testonly" ])
+      deps = invoker.deps
+      output = "$target_out_dir/$_main_target.code-patch-alternatives.bin"
+    }
   }
 
   group(_main_target) {
@@ -98,7 +107,10 @@ template("kernel_elf_image") {
       data_deps += invoker.data_deps
     }
     if (_has_patches) {
-      data_deps += [ ":$_code_patches_target" ]
+      data_deps += [
+        ":$_code_patches_target",
+        ":$_code_patch_alts_target",
+      ]
     }
     forward_variables_from(invoker,
                            [
@@ -164,6 +176,13 @@ template("kernel_elf_image") {
             source =
                 rebase_path("$target_out_dir/$_main_target.code-patches.bin",
                             root_build_dir)
+            label = get_label_info(":$_main_target", "label_with_toolchain")
+          },
+          {
+            destination = "$_image_name/code-patch-alternatives"
+            source = rebase_path(
+                    "$target_out_dir/$_main_target.code-patch-alternatives.bin",
+                    root_build_dir)
             label = get_label_info(":$_main_target", "label_with_toolchain")
           },
         ]

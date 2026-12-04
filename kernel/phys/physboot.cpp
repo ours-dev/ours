@@ -14,6 +14,7 @@
 #include <ours/phys/arch_handoff.hpp>
 #include <ours/phys/aspace.hpp>
 #include <ours/phys/boot_options.hpp>
+#include <ours/phys/code_patching.hpp>
 #include <ours/phys/elf_image.hpp>
 #include <ours/phys/handoff.hpp>
 #include <ours/phys/init.hpp>
@@ -28,6 +29,7 @@
 #include <arch/random.hpp>
 #include <arch/tick.hpp>
 #include <logz4/log.hpp>
+#include <ustl/collections/static_vec.hpp>
 #include <ustl/mem/align.hpp>
 
 namespace ours::phys {
@@ -180,7 +182,82 @@ namespace {
         }
         return snapshot.unwrap();
     }
+
+    constexpr usize MAX_CODE_PATCH_BLOBS = 32;
+
+    auto apply_kernel_code_patches(KernelPackageLoader const &kpackage, ElfImage const &image,
+                                   PhysAddr const placement_base) -> void {
+        auto const raw_entries = kpackage.code_patches();
+        if (raw_entries.empty()) {
+            return;
+        }
+        if ((raw_entries.size() % sizeof(code_patching::CodePatchEntry)) != 0) {
+            panic("Malformed code-patches table ({} bytes)", raw_entries.size());
+        }
+
+        auto const entry_count = raw_entries.size() / sizeof(code_patching::CodePatchEntry);
+        auto const *const entry_ptr =
+            reinterpret_cast<code_patching::CodePatchEntry const *>(raw_entries.data());
+        ustl::views::Span<code_patching::CodePatchEntry const> const entries{entry_ptr,
+                                                                             entry_count};
+
+        auto const image_base = image.image_base();
+        auto const image_size = image.size();
+        for (auto const &entry: entries) {
+            auto const site = static_cast<usize>(entry.patch_site);
+            if (site < image_base || site - image_base > image_size ||
+                entry.max_size > image_size - (site - image_base)) {
+                panic("Code-patch site 0x{:X} (+{}) lies outside kernel image [0x{:X}, +0x{:X})",
+                      site, entry.max_size, image_base, image_size);
+            }
+        }
+
+        ustl::collections::StaticVec<code_patching::CodePatchBlob, MAX_CODE_PATCH_BLOBS> blobs;
+        auto const raw_alts = kpackage.code_patch_alternatives();
+        usize cursor = 0;
+        while (cursor < raw_alts.size()) {
+            if (raw_alts.size() - cursor < sizeof(code_patching::PackedCodePatchHeader)) {
+                panic("Truncated code-patch-alternatives header at offset {}", cursor);
+            }
+            code_patching::PackedCodePatchHeader header{};
+            std::memcpy(&header, raw_alts.data() + cursor, sizeof(header));
+            cursor += sizeof(header);
+
+            auto const blob_size = static_cast<usize>(header.size);
+            if (blob_size > raw_alts.size() - cursor) {
+                panic("Truncated code-patch-alternatives payload ({} bytes at offset {})",
+                      blob_size, cursor);
+            }
+            if (blobs
+                    .push_back(code_patching::CodePatchBlob{
+                        .code = raw_alts.data() + cursor,
+                        .size = blob_size,
+                        .case_id = header.case_id,
+                    })
+                    .is_err()) {
+                panic("Too many code-patch alternatives (cap {})", MAX_CODE_PATCH_BLOBS);
+            }
+            auto const padded = ustl::round_up(blob_size, usize{8});
+            if (padded > raw_alts.size() - cursor) {
+                panic("Truncated code-patch-alternatives padding at offset {}", cursor);
+            }
+            cursor += padded;
+        }
+
+        auto const load_bias = std::to_underlying(placement_base) - image_base;
+        ustl::views::Span<code_patching::CodePatchBlob const> const blob_span{blobs.data(),
+                                                                              blobs.size()};
+        auto const applied = arch_apply_kernel_code_patches(entries, blob_span, load_bias);
+        log::info("physboot: applied {} of {} code patch(es)", applied, entries.size());
+    }
 } // namespace
+
+WEAK_LINK
+auto arch_apply_kernel_code_patches(ustl::views::Span<code_patching::CodePatchEntry const>,
+                                    ustl::views::Span<code_patching::CodePatchBlob const>, usize)
+    -> usize {
+    return 0;
+}
 
 [[noreturn]]
 auto physboot_init(PhysLoadHandoff const &handoff) -> void {
@@ -199,9 +276,8 @@ auto physboot_init(PhysLoadHandoff const &handoff) -> void {
         panic("Invalid kernel package: {}", static_cast<u32>(package_status));
     }
 
-    // 3. Initialize, load and relocate the kernel image.
-    //    TODO(SmallHuaZi): apply code-patching metadata
-    //    (<kernel_name>/code-patches) to the loaded image.
+    // 3. Initialize, load, relocate, and patch the kernel image before its
+    //    executable mappings are sealed read-only.
     ElfImage image;
     auto const init_status = image.init(kpackage.kernel());
     if (init_status != Status::Ok) {
@@ -218,6 +294,7 @@ auto physboot_init(PhysLoadHandoff const &handoff) -> void {
     if (auto const status = image.relocate(std::to_underlying(load_base)); status != Status::Ok) {
         panic("Failed to relocate the kernel image: {}", static_cast<u32>(status));
     }
+    apply_kernel_code_patches(kpackage, image, placement.base);
 
     // Before build_kernel_aspace(): the recorder takes its page from bootmem,
     // and every bootmem allocation has to happen before snapshot_memory_map()

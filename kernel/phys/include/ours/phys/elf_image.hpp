@@ -88,6 +88,11 @@ class ElfImage final {
         return m_load_plan.image_size();
     }
 
+    [[nodiscard]]
+    auto image_base() const -> usize {
+        return m_load_plan.image_base();
+    }
+
     PHYS_EXPORT [[nodiscard]]
     auto relocate(usize load_address) -> Status;
 

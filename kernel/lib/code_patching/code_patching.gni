@@ -113,6 +113,8 @@ template("code_patching_hermetic_alternative") {
                            [
                              "add_configs",
                              "allow_rodata",
+                             "case_id",
+                             "case_num",
                              "configs",
                              "entrypoint",
                              "metadata",
@@ -178,6 +180,9 @@ template("code_patching_hermetic_alternative") {
           name = _entrypoint
           path = rebase_path(_blob, root_build_dir)
           case_id = _case_id
+          if (defined(invoker.case_num)) {
+            case_num = invoker.case_num
+          }
         },
       ]
     }
@@ -331,5 +336,54 @@ template("code_patching_case_sizes") {
                            ])
     deps = [ ":$_generate_target" ]
     public_configs = [ ":$_main_target.config" ]
+  }
+}
+
+# Collects all hermetic alternatives reachable from `deps` and packs them into
+# one flat BootFS binary payload (`PackedCodePatchHeader` + raw bytes).
+template("code_patch_alternatives") {
+  assert(defined(invoker.deps),
+         "code_patch_alternatives($target_name) requires deps")
+
+  _main_target = target_name
+  _metadata_target = "_code_patch_alternatives.$target_name.metadata"
+  _metadata_file = "$target_gen_dir/$target_name.alternatives.json"
+
+  if (defined(invoker.output)) {
+    _output = invoker.output
+  } else {
+    _output = "$target_out_dir/$target_name.bin"
+  }
+  _depfile = "$_output.d"
+
+  generated_file(_metadata_target) {
+    visibility = [ ":$_main_target" ]
+    deps = invoker.deps
+    outputs = [ _metadata_file ]
+    data_keys = [ "code_patching_hermetic_alternatives" ]
+    walk_keys = [ "code_patching_hermetic_alternative_barrier" ]
+    output_conversion = "json"
+    forward_variables_from(invoker, [ "testonly" ])
+  }
+
+  action(_main_target) {
+    forward_variables_from(invoker,
+                           [
+                             "testonly",
+                             "visibility",
+                           ])
+    script = "//kernel/lib/code_patching/pack_alternatives.py"
+    deps = [ ":$_metadata_target" ] + invoker.deps
+    sources = [ _metadata_file ]
+    outputs = [ _output ]
+    depfile = _depfile
+    args = [
+      "--metadata-file",
+      rebase_path(_metadata_file, root_build_dir),
+      "--depfile",
+      rebase_path(_depfile, root_build_dir),
+      "--outfile",
+      rebase_path(_output, root_build_dir),
+    ]
   }
 }

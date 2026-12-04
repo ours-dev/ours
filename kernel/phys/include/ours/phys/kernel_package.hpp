@@ -34,6 +34,7 @@ class KernelPackage final {
     /// the names themselves are fixed vocabulary, not boot parameters.
     static constexpr std::string_view IMAGE_ELF{"image.elf"};
     static constexpr std::string_view CODE_PATCHES{"code-patches"};
+    static constexpr std::string_view CODE_PATCH_ALTERNATIVES{"code-patch-alternatives"};
 
     /// Parse and validate a StorageKernel item, materializing
     /// (decompressing) its payload into `output`.  `output` must be at

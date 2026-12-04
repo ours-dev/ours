@@ -26,14 +26,14 @@ auto find_blob(CaseId case_id,
     return nullptr;
 }
 
-/// Replace the code at `entry.patch_site` with `blob->code`, then
+/// Replace the code at `entry.patch_site + load_bias` with `blob.code`, then
 /// NOP-fill the remaining bytes up to `entry.max_size`.
-auto apply_one(const CodePatchEntry &entry,
-               const CodePatchBlob &blob,
-               const ArchCodePatchHooks &hooks) -> void {
-    auto *const site = reinterpret_cast<uint8_t *>(entry.patch_site);
+auto apply_one(const CodePatchEntry &entry, const CodePatchBlob &blob,
+               const ArchCodePatchHooks &hooks, uintptr_t const load_bias) -> void {
+    VirtAddr const target = entry.patch_site + load_bias;
+    auto *const site = reinterpret_cast<uint8_t *>(target);
 
-    hooks.make_writable(entry.patch_site, entry.max_size);
+    hooks.make_writable(target, entry.max_size);
 
     std::memcpy(site, blob.code, blob.size);
 
@@ -41,15 +41,15 @@ auto apply_one(const CodePatchEntry &entry,
         std::memset(site + blob.size, NOP_BYTE, entry.max_size - blob.size);
     }
 
-    hooks.make_executable(entry.patch_site, entry.max_size);
-    hooks.sync_icache(entry.patch_site, entry.max_size);
+    hooks.make_executable(target, entry.max_size);
+    hooks.sync_icache(target, entry.max_size);
 }
 
 }  // namespace
 
 auto apply_code_patches(ustl::views::Span<const CodePatchEntry> entries,
                         ustl::views::Span<const CodePatchBlob> blobs,
-                        const ArchCodePatchHooks &hooks) -> size_t {
+                        const ArchCodePatchHooks &hooks, uintptr_t const load_bias) -> size_t {
     size_t applied = 0;
 
     for (const auto &entry : entries) {
@@ -79,7 +79,7 @@ auto apply_code_patches(ustl::views::Span<const CodePatchEntry> entries,
             continue;
         }
 
-        apply_one(entry, *blob, hooks);
+        apply_one(entry, *blob, hooks, load_bias);
         ++applied;
     }
 

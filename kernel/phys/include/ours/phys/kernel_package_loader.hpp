@@ -38,6 +38,16 @@ class KernelPackageLoader final {
     }
 
     [[nodiscard]]
+    auto code_patches() const -> Bytes {
+        return m_code_patches;
+    }
+
+    [[nodiscard]]
+    auto code_patch_alternatives() const -> Bytes {
+        return m_code_patch_alternatives;
+    }
+
+    [[nodiscard]]
     auto handoff() const -> BootPackageHandoff const & {
         return handoff_;
     }
@@ -47,6 +57,8 @@ class KernelPackageLoader final {
     static auto handoff_payload(Bytes payload) -> PackagePayloadHandoff;
 
     Bytes kernel_;
+    Bytes m_code_patches;
+    Bytes m_code_patch_alternatives;
     BootPackageHandoff handoff_;
 };
 } // namespace ours::phys

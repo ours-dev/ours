@@ -46,6 +46,7 @@ def main() -> int:
 
     # Group by case_id, compute max blob size per case.
     case_max_size: dict[str, int] = defaultdict(int)
+    explicit_nums: dict[str, int] = {}
     deps: list[str] = [args.metadata_file]
 
     for entry in entries:
@@ -55,10 +56,21 @@ def main() -> int:
         blob_size = os.path.getsize(path)
         if blob_size > case_max_size[case_id]:
             case_max_size[case_id] = blob_size
+        if "case_num" in entry and entry["case_num"] is not None:
+            explicit_nums[case_id] = int(entry["case_num"])
 
-    # Auto-assign deterministic numeric IDs (sorted → 1, 2, 3, …).
+    # Assign deterministic numeric IDs (respecting explicit case_num first).
     sorted_cases = sorted(case_max_size.keys())
-    case_id_num = {case_id: idx for idx, case_id in enumerate(sorted_cases, start=1)}
+    used_nums = set(explicit_nums.values())
+    case_id_num: dict[str, int] = dict(explicit_nums)
+    next_num = 1
+    for case_id in sorted_cases:
+        if case_id in case_id_num:
+            continue
+        while next_num in used_nums:
+            next_num += 1
+        case_id_num[case_id] = next_num
+        used_nums.add(next_num)
 
     # Emit both max size and numeric ID per case.
     with open(args.outfile, "w", encoding="utf-8") as f:
@@ -71,7 +83,9 @@ def main() -> int:
             size = case_max_size[case_id]
             num  = case_id_num[case_id]
             f.write(f".set CODE_PATCH_MAX_{case_id}, {size}\n")
+            f.write(f".ifndef CASE_ID_{case_id}\n")
             f.write(f".set CASE_ID_{case_id},       {num}\n")
+            f.write(".endif\n")
 
     with open(args.depfile, "w", encoding="utf-8") as f:
         f.write(f"{args.outfile}: {' '.join(deps)}\n")

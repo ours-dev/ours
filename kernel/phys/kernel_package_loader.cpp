@@ -50,6 +50,30 @@ auto KernelPackageLoader::init(Bytes const storage, PhysAddr const package_base,
     }
     kernel_ = files.file_data(found.unwrap().value());
 
+    // Resolve optional boot-time code-patching payloads alongside image.elf.
+    m_code_patches = {};
+    if (join_path(path, sizeof(path), kernel_dir, KernelPackage::CODE_PATCHES) == Status::Ok) {
+        auto const patches = files.find(path);
+        if (patches.is_err()) {
+            return patches.unwrap_err();
+        }
+        if (patches.unwrap().is_some()) {
+            m_code_patches = files.file_data(patches.unwrap().value());
+        }
+    }
+
+    m_code_patch_alternatives = {};
+    if (join_path(path, sizeof(path), kernel_dir, KernelPackage::CODE_PATCH_ALTERNATIVES) ==
+        Status::Ok) {
+        auto const alts = files.find(path);
+        if (alts.is_err()) {
+            return alts.unwrap_err();
+        }
+        if (alts.unwrap().is_some()) {
+            m_code_patch_alternatives = files.file_data(alts.unwrap().value());
+        }
+    }
+
     // 3. Retain the outer OBI range and the materialized package for the
     //    kernel-side handoff. phys runs identity-mapped, so the storage's
     //    address is its physical one.
