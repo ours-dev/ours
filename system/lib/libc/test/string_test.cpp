@@ -52,10 +52,30 @@ TEST(Memcpy, ZeroBytesTouchesNothing) {
     EXPECT_EQ(destination, before);
 }
 
-/// Every overlap a 32-byte buffer allows, both ways, against the host's
+TEST(Memcpy, UnalignedAndMultiWordLengthsPreserveNeighbours) {
+    constexpr usize BUF_SIZE = 256;
+    alignas(16) auto const source = pattern<BUF_SIZE>(11);
+    for (usize src_off = 0; src_off < 16; ++src_off) {
+        for (usize dst_off = 0; dst_off < 16; ++dst_off) {
+            for (usize len: {usize{0}, usize{1}, usize{7}, usize{8}, usize{15}, usize{31},
+                             usize{32}, usize{33}, usize{63}, usize{64}, usize{129}, usize{192}}) {
+                alignas(16) auto ours = pattern<BUF_SIZE>(173);
+                auto reference = ours;
+                auto *const ret = libc::memcpy(ours.data() + dst_off, source.data() + src_off, len);
+                std::memcpy(reference.data() + dst_off, source.data() + src_off, len);
+                ASSERT_EQ(ret, ours.data() + dst_off);
+                ASSERT_EQ(ours, reference)
+                    << "src_off " << src_off << " dst_off " << dst_off << " len " << len;
+            }
+        }
+    }
+}
+
+/// Every overlap a 96-byte buffer allows, both ways (covering 8-byte and
+/// 32-byte word loops plus misaligned prologues and tails), against the host's
 /// memmove on a copy of the same bytes.
 TEST(Memmove, MatchesTheReferenceForEveryOverlap) {
-    constexpr usize SIZE = 32;
+    constexpr usize SIZE = 96;
     for (usize from = 0; from < SIZE; ++from) {
         for (usize to = 0; to < SIZE; ++to) {
             for (usize n = 0; n <= SIZE - std::max(from, to); ++n) {
@@ -92,6 +112,20 @@ TEST(Memset, ZeroBytesTouchesNothing) {
     auto const before = bytes;
     EXPECT_EQ(libc::memset(bytes.data(), 0, 0), bytes.data());
     EXPECT_EQ(bytes, before);
+}
+
+TEST(Memset, UnalignedAndMultiWordLengthsMatchReference) {
+    constexpr usize BUF_SIZE = 160;
+    for (usize dst_off = 0; dst_off < 16; ++dst_off) {
+        for (usize len = 0; len <= 128; ++len) {
+            alignas(16) auto ours = pattern<BUF_SIZE>(41);
+            auto reference = ours;
+            auto *const ret = libc::memset(ours.data() + dst_off, 0x35c, len);
+            std::memset(reference.data() + dst_off, 0x35c, len);
+            ASSERT_EQ(ret, ours.data() + dst_off);
+            ASSERT_EQ(ours, reference) << "dst_off " << dst_off << " len " << len;
+        }
+    }
 }
 
 /// The regression the unsigned-char fix is for: with bytes read as signed

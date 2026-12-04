@@ -1,8 +1,9 @@
 /// SPDX-License-Identifier: MIT
 /// Copyright (c) 2026 ours Developers
 ///
-/// The generic mem* and strlen: byte loops, correct everywhere and fast
-/// nowhere. string.cpp exports them under their C names.
+/// The generic mem* and strlen: portable word-at-a-time routines with byte
+/// prologues and tails, correct everywhere without SSE or arch assembly.
+/// string.cpp exports them under their C names as WEAK_LINK defaults.
 ///
 /// This file must be compiled with -fno-builtin (BUILD.gn gives it that in
 /// every toolchain). Without it LLVM's loop-idiom pass turns the fill loop
@@ -19,30 +20,142 @@
 #include "string_impl.hpp"
 
 namespace ours::libc {
+namespace {
+    using Word [[gnu::may_alias]] = u64;
+
+    struct [[gnu::may_alias, gnu::packed]] UnalignedWord final {
+        u64 value;
+    };
+
+    constexpr usize WORD_BYTES = sizeof(Word);
+    constexpr usize WORD_MASK = WORD_BYTES - 1;
+
+    auto copy_forward(u8 *d, u8 const *s, usize n) -> void {
+        while (n > 0 && (reinterpret_cast<usize>(d) & WORD_MASK) != 0) {
+            *d = *s;
+            ++d;
+            ++s;
+            --n;
+        }
+
+        if ((reinterpret_cast<usize>(s) & WORD_MASK) == 0) {
+            while (n >= 4 * WORD_BYTES) {
+                auto *const dw = reinterpret_cast<Word *>(d);
+                auto const *const sw = reinterpret_cast<Word const *>(s);
+                auto const w0 = sw[0];
+                auto const w1 = sw[1];
+                auto const w2 = sw[2];
+                auto const w3 = sw[3];
+                dw[0] = w0;
+                dw[1] = w1;
+                dw[2] = w2;
+                dw[3] = w3;
+                d += 4 * WORD_BYTES;
+                s += 4 * WORD_BYTES;
+                n -= 4 * WORD_BYTES;
+            }
+            while (n >= WORD_BYTES) {
+                *reinterpret_cast<Word *>(d) = *reinterpret_cast<Word const *>(s);
+                d += WORD_BYTES;
+                s += WORD_BYTES;
+                n -= WORD_BYTES;
+            }
+        } else {
+            while (n >= 4 * WORD_BYTES) {
+                auto *const dw = reinterpret_cast<Word *>(d);
+                auto const *const sw = reinterpret_cast<UnalignedWord const *>(s);
+                auto const w0 = sw[0].value;
+                auto const w1 = sw[1].value;
+                auto const w2 = sw[2].value;
+                auto const w3 = sw[3].value;
+                dw[0] = w0;
+                dw[1] = w1;
+                dw[2] = w2;
+                dw[3] = w3;
+                d += 4 * WORD_BYTES;
+                s += 4 * WORD_BYTES;
+                n -= 4 * WORD_BYTES;
+            }
+            while (n >= WORD_BYTES) {
+                *reinterpret_cast<Word *>(d) = reinterpret_cast<UnalignedWord const *>(s)->value;
+                d += WORD_BYTES;
+                s += WORD_BYTES;
+                n -= WORD_BYTES;
+            }
+        }
+
+        while (n > 0) {
+            *d = *s;
+            ++d;
+            ++s;
+            --n;
+        }
+    }
+
+    auto copy_backward(u8 *const dst, u8 const *const src, usize n) -> void {
+        auto *d = dst + n;
+        auto const *s = src + n;
+
+        while (n > 0 && (reinterpret_cast<usize>(d) & WORD_MASK) != 0) {
+            --d;
+            --s;
+            *d = *s;
+            --n;
+        }
+
+        while (n >= 4 * WORD_BYTES) {
+            d -= 4 * WORD_BYTES;
+            s -= 4 * WORD_BYTES;
+            auto *const dw = reinterpret_cast<Word *>(d);
+            auto const *const sw = reinterpret_cast<UnalignedWord const *>(s);
+            auto const w3 = sw[3].value;
+            auto const w2 = sw[2].value;
+            auto const w1 = sw[1].value;
+            auto const w0 = sw[0].value;
+            dw[3] = w3;
+            dw[2] = w2;
+            dw[1] = w1;
+            dw[0] = w0;
+            n -= 4 * WORD_BYTES;
+        }
+        while (n >= WORD_BYTES) {
+            d -= WORD_BYTES;
+            s -= WORD_BYTES;
+            *reinterpret_cast<Word *>(d) = reinterpret_cast<UnalignedWord const *>(s)->value;
+            n -= WORD_BYTES;
+        }
+
+        while (n > 0) {
+            --d;
+            --s;
+            *d = *s;
+            --n;
+        }
+    }
+} // namespace
+
 auto memcpy(void *const dst, void const *const src, usize const n) -> void * {
-    auto *const d = static_cast<char *>(dst);
-    auto const *const s = static_cast<char const *>(src);
-    for (usize i = 0; i < n; ++i) {
-        d[i] = s[i];
+    if (n != 0) {
+        copy_forward(static_cast<u8 *>(dst), static_cast<u8 const *>(src), n);
     }
     return dst;
 }
 
-/// Forwards when the source is above the destination and backwards
-/// otherwise, so that an overlapping source byte is always read before the
-/// copy overwrites it. Equal pointers take the backward loop, which copies
-/// every byte onto itself.
+/// Forwards unless the destination starts strictly inside [src, src + n), so
+/// an overlapping source byte is always read before the copy overwrites it.
+/// Equal pointers do nothing.
 auto memmove(void *const dst, void const *const src, usize const n) -> void * {
-    auto *const d = static_cast<char *>(dst);
-    auto const *const s = static_cast<char const *>(src);
-    if (usize(s) > usize(d)) {
-        for (usize i = 0; i < n; ++i) {
-            d[i] = s[i];
-        }
+    if (n == 0 || dst == src) {
+        return dst;
+    }
+    auto *const d = static_cast<u8 *>(dst);
+    auto const *const s = static_cast<u8 const *>(src);
+    auto const d_addr = reinterpret_cast<usize>(d);
+    auto const s_addr = reinterpret_cast<usize>(s);
+    if (d_addr > s_addr && d_addr - s_addr < n) {
+        copy_backward(d, s, n);
     } else {
-        for (usize i = n; i > 0; --i) {
-            d[i - 1] = s[i - 1];
-        }
+        copy_forward(d, s, n);
     }
     return dst;
 }
@@ -50,9 +163,39 @@ auto memmove(void *const dst, void const *const src, usize const n) -> void * {
 /// Only the low byte of |c| is stored, as C requires (converted to unsigned
 /// char, C17 7.24.6.1).
 auto memset(void *const dst, int const c, usize const n) -> void * {
-    auto *const d = static_cast<u8 *>(dst);
-    for (usize i = 0; i < n; ++i) {
-        d[i] = static_cast<u8>(c);
+    if (n == 0) {
+        return dst;
+    }
+    auto *d = static_cast<u8 *>(dst);
+    auto const byte = static_cast<u8>(c);
+    usize remaining = n;
+
+    while (remaining > 0 && (reinterpret_cast<usize>(d) & WORD_MASK) != 0) {
+        *d = byte;
+        ++d;
+        --remaining;
+    }
+
+    auto const fill = static_cast<Word>(byte) * 0x0101'0101'0101'0101ULL;
+    while (remaining >= 4 * WORD_BYTES) {
+        auto *const dw = reinterpret_cast<Word *>(d);
+        dw[0] = fill;
+        dw[1] = fill;
+        dw[2] = fill;
+        dw[3] = fill;
+        d += 4 * WORD_BYTES;
+        remaining -= 4 * WORD_BYTES;
+    }
+    while (remaining >= WORD_BYTES) {
+        *reinterpret_cast<Word *>(d) = fill;
+        d += WORD_BYTES;
+        remaining -= WORD_BYTES;
+    }
+
+    while (remaining > 0) {
+        *d = byte;
+        ++d;
+        --remaining;
     }
     return dst;
 }
