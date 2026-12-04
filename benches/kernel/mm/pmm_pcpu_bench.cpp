@@ -4,10 +4,14 @@
 // `pmm.bench`: physical frame allocator throughput and SMP scalability bench.
 //
 // Cases:
-//   single-order0-pair   single CPU, tight alloc(0) + free(0) pairs (hot LIFO)
-//   single-order0-burst  single CPU, burst of 64 order-0 allocs followed by 64 frees
-//   single-order2-pair   single CPU, tight alloc(2) + free(2) pairs (16 KiB blocks)
-//   smp-order0-burst     all online CPUs concurrently doing 16-frame order-0 bursts
+//   single-order0-pair      single CPU, tight alloc(0) + free(0) pairs (hot LIFO)
+//   single-order0-burst     single CPU, burst of 64 order-0 allocs followed by 64 frees
+//   bulk-order0-64          single CPU, alloc_frames_bulk(64) + free_frames(list)
+//   single-order2-pair      single CPU, tight alloc(2) + free(2) pairs (16 KiB blocks)
+//   contig-16-zero          alloc_frames_contiguous(16, PAGE_SHIFT, Gaf::Zero) + free_frames(list)
+//   contig-17-zero          alloc_frames_contiguous(17, PAGE_SHIFT, Gaf::Zero) + free_frames(list)
+//   contig-1-align2m-zero   alloc_frames_contiguous(1, 21, Gaf::Zero) + free_frames(list)
+//   smp-order0-burst        all online CPUs concurrently doing 16-frame order-0 bursts
 #include <ours/cpu.hpp>
 #include <ours/mm/alloc_flags.hpp>
 #include <ours/mm/pm_frame.hpp>
@@ -32,6 +36,8 @@ namespace {
     constexpr usize BURST_SIZE = 64;
     constexpr usize BURST_REPEATS = 16;
     constexpr usize ORDER2_ITERS = 512;
+    constexpr usize CONTIG_SMALL_ITERS = 64;
+    constexpr usize CONTIG_ALIGN2M_ITERS = 16;
     constexpr usize SMP_BURST_SIZE = 16;
     constexpr usize SMP_BURST_REPEATS = 64;
     constexpr usize MAX_WORKERS = 16;
@@ -101,6 +107,61 @@ namespace {
         }
         if (!csv) {
             log::info("pmm.bench: single-order0-burst ({} rounds): avg {} ns/pair", samples,
+                      total_ns / samples);
+        }
+        return Status::Ok;
+    }
+
+    auto bench_bulk_order0(usize const samples, bool const csv) -> Status {
+        u64 total_ns = 0;
+        for (usize round = 0; round <= samples; ++round) {
+            auto const start = time::SteadyClock::now();
+            for (usize rep = 0; rep < BURST_REPEATS; ++rep) {
+                auto list = mm::alloc_frames_bulk(mm::ALLOC_KERNEL, BURST_SIZE);
+                if (!list) {
+                    return list.unwrap_err();
+                }
+                mm::free_frames(&list.value());
+            }
+            auto const elapsed_ns = static_cast<u64>(
+                duration_cast<Nanoseconds>(time::SteadyClock::now() - start).count());
+            if (round > 0) {
+                auto const per_pair = elapsed_ns / (BURST_SIZE * BURST_REPEATS);
+                total_ns += per_pair;
+                emit_sample(csv, "bulk-order0-64", "ns/pair", "ns", per_pair);
+            }
+        }
+        if (!csv) {
+            log::info("pmm.bench: bulk-order0-64 ({} rounds): avg {} ns/pair", samples,
+                      total_ns / samples);
+        }
+        return Status::Ok;
+    }
+
+    auto bench_contiguous(usize const count, usize const align_log2, usize const iters,
+                          usize const samples, bool const csv, char const *const case_name)
+        -> Status {
+        u64 total_ns = 0;
+        auto const flags = mm::ALLOC_KERNEL | mm::Gaf::Zero;
+        for (usize round = 0; round <= samples; ++round) {
+            auto const start = time::SteadyClock::now();
+            for (usize iter = 0; iter < iters; ++iter) {
+                auto list = mm::alloc_frames_contiguous(flags, count, align_log2);
+                if (!list) {
+                    return list.unwrap_err();
+                }
+                mm::free_frames(&list.value());
+            }
+            auto const elapsed_ns = static_cast<u64>(
+                duration_cast<Nanoseconds>(time::SteadyClock::now() - start).count());
+            if (round > 0) {
+                auto const per_call = elapsed_ns / iters;
+                total_ns += per_call;
+                emit_sample(csv, case_name, "ns/call", "ns", per_call);
+            }
+        }
+        if (!csv) {
+            log::info("pmm.bench: {} ({} rounds): avg {} ns/call", case_name, samples,
                       total_ns / samples);
         }
         return Status::Ok;
@@ -238,11 +299,41 @@ namespace {
                 return 1;
             }
         }
+        if (run.measures("bulk-order0-64", bench::Needs::AnyMachine)) {
+            if (auto const status = bench_bulk_order0(samples, csv); status != Status::Ok) {
+                log::error("pmm.bench: bulk-order0-64 failed: {}", to_string(status));
+                return 1;
+            }
+        }
         if (run.measures("single-order2-pair", bench::Needs::AnyMachine)) {
             if (auto const status =
                     bench_single_pair(2, ORDER2_ITERS, samples, csv, "single-order2-pair");
                 status != Status::Ok) {
                 log::error("pmm.bench: single-order2-pair failed: {}", to_string(status));
+                return 1;
+            }
+        }
+        if (run.measures("contig-16-zero", bench::Needs::AnyMachine)) {
+            if (auto const status = bench_contiguous(16, PAGE_SHIFT, CONTIG_SMALL_ITERS, samples,
+                                                     csv, "contig-16-zero");
+                status != Status::Ok) {
+                log::error("pmm.bench: contig-16-zero failed: {}", to_string(status));
+                return 1;
+            }
+        }
+        if (run.measures("contig-17-zero", bench::Needs::AnyMachine)) {
+            if (auto const status = bench_contiguous(17, PAGE_SHIFT, CONTIG_SMALL_ITERS, samples,
+                                                     csv, "contig-17-zero");
+                status != Status::Ok) {
+                log::error("pmm.bench: contig-17-zero failed: {}", to_string(status));
+                return 1;
+            }
+        }
+        if (run.measures("contig-1-align2m-zero", bench::Needs::AnyMachine)) {
+            if (auto const status = bench_contiguous(1, 21, CONTIG_ALIGN2M_ITERS, samples, csv,
+                                                     "contig-1-align2m-zero");
+                status != Status::Ok) {
+                log::error("pmm.bench: contig-1-align2m-zero failed: {}", to_string(status));
                 return 1;
             }
         }

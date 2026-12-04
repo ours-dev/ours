@@ -190,3 +190,66 @@ None
 1. Why is `buddy <= buddy + pcpu_cached <= buddy + slack` sufficient for `FreeMemoryGate::check_signal()` to skip scanning per-CPU caches without ever missing a pressure-boundary crossing?
 2. Why was `PmZone::m_free_frames` kept as a buddy-only counter rather than incremented/decremented on every per-CPU cache push/pop?
 3. Why does `PmZone::MAX_PCPU_FRAMES_PER_CPU` add `1 << MAX_PCPU_CACHE_ORDER` on top of `PCPU_ORDER0_HIGH * NUM_PCPU_ORDERS`?
+
+## Add diagnostic MM benchmarks for SMP TLB shootdowns, VMO I/O, PageQueues 4K harvest, and PMM contiguous runs (2026-12-04)
+
+**Files**
+- `benches/kernel/mm/tlb_shootdown_bench.cpp` — add `tlbshootdown.bench` covering SMP `unmap` range scaling (`1`..`1024` pages), multi-mapping COW `create_clone`, local vs SMP COW `remap_locked`, and VMA `Anywhere`/`Commit` mapping placement
+- `benches/kernel/mm/vmo_io_bench.cpp` — add `vmoio.bench` covering sparse untouched anonymous VMO reads, resident and reclaimable `vmo->read`/`write` throughput, SMP resident VMO reads, and 1024-page `commit_range` vs `~VmCowPages` teardown
+- `benches/kernel/mm/pmm_pcpu_bench.cpp` — extend `pmm.bench` with `bulk-order0-64` and `alloc_frames_contiguous` cases (`contig-16-zero`, `contig-17-zero`, `contig-1-align2m-zero`)
+- `benches/kernel/mm/page_queues_bench.cpp` — extend `pagequeues.bench` with 4-CPU active-aspace 4 KiB harvest cases (`harvest-4k-anon-512`, `harvest-4k-reclaim-512`, `harvest-4k-idle-512`)
+- `benches/kernel/mm/BUILD.gn` — add `tlb-shootdown-bench` and `vmo-io-bench` targets
+- `benches/kernel/BUILD.gn` — link `mm:tlb-shootdown-bench` and `mm:vmo-io-bench` into `//benches/kernel:commands`
+
+**Symptom**
+Existing `benches/kernel/mm/` commands covered demand faults, fault-around, COW clone/destroy, slab allocation, basic order-0 PMM pairs, and 2 MiB leaf harvesting, leaving SMP TLB shootdown scaling, multi-mapping shootdowns, `VmMapping::remap_locked()`, VMO bulk `read()`/`write()` and untouched-hole reads, 4 KiB anonymous vs reclaimable harvest shootdowns, and `alloc_frames_contiguous()` surplus-tail handling unmeasured.
+
+**Cause**
+Without dedicated console benchmarks that pin helper threads into the same `VmAspace` across all online CPUs or isolate VMO I/O and contiguous allocation shapes, the costs of page-by-page `invlpg` loops, per-mapping shootdown IPIs, `std::memcpy` byte loops under `-ffreestanding`, sparse-hole frame commitment on `vmo->read()`, and contiguous tail zeroing/freeing could not be ranked empirically before choosing optimization targets.
+
+**Change**
+Added `tlbshootdown.bench` and `vmoio.bench` and extended `pmm.bench` and `pagequeues.bench` with `csv` output compatible with `scripts/perf_stats.py`:
+
+```cpp
+// benches/kernel/mm/tlb_shootdown_bench.cpp
+ActiveAspaceGroup group;
+if (auto const status = group.start(aspace.as_ptr_mut()); status != Status::Ok) {
+    auto _ = aspace->destroy();
+    return status;
+}
+```
+
+```cpp
+// benches/kernel/mm/vmo_io_bench.cpp
+auto const start = time::SteadyClock::now();
+auto const status = vmo->read(buf.data(), 0, buf.size());
+```
+
+**Reference**
+None, this project's own benchmark suite for empirical ranking of MM optimization candidates (`docs/repairs/261002/x86-mm.md`, `docs/repairs/261030/mm.md`, `docs/repairs/261031/mm.md`, `docs/repairs/261116/mm.md`).
+
+**Verification**
+- `python3 scripts/format_cpp.py --check` on all 4 `.cpp` files, `python3 scripts/format_gn.py --check` on both `BUILD.gn` files, `prebuilt/clang/llvm-23/bin/clang-tidy -p out/mm-oop-review` on all 4 `.cpp` files, and `python3 scripts/lint_docs.py --changed docs/changes/261204/mm.md`: 0 diagnostics.
+- `python3 .agents/skills/verify/scripts/boot_check.py --out out/mm-oop-review --no-build`:
+  - `dbg PASS (5.9s, 46 passed, 5 skipped, 0 failed, 0 error lines)`
+  - `rel PASS (5.1s, 44 passed, 8 skipped, 0 failed, 7/7 required, 0 error lines)`
+  - `host-tests PASS (186 passed, 0 failed, 4.8s)`
+- Baseline run under QEMU (`python3 scripts/kshell_run.py --out out/mm-oop-review --command-timeout 120 "log verb=level level=info" "tlbshootdown.bench csv samples=25" "vmoio.bench csv samples=25" "pmm.bench csv samples=25" "pagequeues.bench csv samples=25"`):
+  - `tlbshootdown.bench` medians: `smp-unmap-1` `42000 ns`, `smp-unmap-64` `41000 ns`, `smp-unmap-256` `77000 ns`, `smp-unmap-1024` `232000 ns`; `smp-clone-1map` `70000 ns`, `smp-clone-4map` `178000 ns`, `smp-clone-8map` `302000 ns`; `local-cow-remap-64` `20718 ns/fault` vs `smp-cow-remap-64` `82625 ns/fault`.
+  - `vmoio.bench` medians: `read-sparse-256` `4004000 ns` (`256` committed pages per read), `read-resident-256` `3326000 ns`, `write-resident-256` `3333000 ns`, `commit-1024` `2683000 ns`, `destroy-1024` `1222000 ns`.
+  - `pmm.bench` medians: `single-order0-pair` `1256 ns/pair`, `bulk-order0-64` `932.0 ns/pair`, `contig-16-zero` `23203 ns/call`, `contig-17-zero` `44843 ns/call`, `contig-1-align2m-zero` `803937 ns/call`.
+  - `pagequeues.bench` medians: `harvest-4k-anon-512` `106000 ns/harvest`, `harvest-4k-reclaim-512` `112000 ns/harvest`, `harvest-4k-idle-512` `17000 ns/harvest`.
+
+**Deliberately not done**
+No kernel MM or libc production paths were modified in this commit; per the repository's performance workflow, baseline measurements land first so each optimization candidate can be selected and evaluated item by item with the user.
+
+**How it was found**
+Comparing an initial `dbg.1` run at the default `Trace` log floor (`destroy-1024` `29.13 ms`, `single-order0-pair` `30.98 us/pair`) against `log verb=level level=info` (`destroy-1024` `1.22 ms`, `single-order0-pair` `1.26 us/pair`) exposed `log::trace()` serial I/O in `mm::free_frames(PmFrame *)` (`kernel/mm/pmm.cpp:975`); comparing `read-resident-256` (`3.33 ms` for `1 MiB`) against `commit-1024` (`2.68 ms` for `4 MiB`) exposed the byte-by-byte loop in `ours::libc::memcpy()` (`system/lib/libc/src/string_impl.cpp:22`).
+
+**The user's prediction**
+None
+
+**Three questions you should be able to answer**
+1. Why must benchmark runs on the `dbg.1` image raise `logz4`'s runtime floor from `Trace` to `Info` before timing `mm::free_frames(PmFrame *)`?
+2. Why does `ActiveAspaceGroup` keep peer threads spinning with interrupts enabled after `attach_aspace()` rather than disabling interrupts?
+3. Why did `vmo->read()` of `1 MiB` resident memory take longer than allocating and zeroing `4 MiB` in `commit_range()`?

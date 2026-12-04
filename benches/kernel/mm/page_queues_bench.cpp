@@ -16,7 +16,16 @@
 //   rotate-fold-2048        2048 unmapped reclaimable pages in the oldest
 //                           generation slot; each round rotates the full ring
 //                           and folds all 2048 pages forward.
+//   harvest-4k-anon-512     512 x 4 KiB anonymous pages touched in a user
+//                           aspace active across all online CPUs, harvested via
+//                           PageQueues::rotate().
+//   harvest-4k-reclaim-512  512 x 4 KiB reclaimable pages touched in a user
+//                           aspace active across all online CPUs, harvested via
+//                           PageQueues::rotate().
+//   harvest-4k-idle-512     same 512 x 4 KiB anonymous pages when untouched
+//                           since the previous harvest.
 #include <ours/arch/aspace_layout.hpp>
+#include <ours/cpu.hpp>
 #include <ours/mm/alloc_flags.hpp>
 #include <ours/mm/page_queues.hpp>
 #include <ours/mm/page_request.hpp>
@@ -33,6 +42,10 @@
 #include <ours/task/thread.hpp>
 #include <ours/time/clock.hpp>
 
+#include <array>
+#include <atomic>
+
+#include <arch/spin_hint.hpp>
 #include <bench/run.hpp>
 #include <gktl/command.hpp>
 #include <gktl/options.hpp>
@@ -41,6 +54,7 @@
 #include <logz4/log.hpp>
 #include <user_copy/user_copy.hpp>
 #include <ustl/rc.hpp>
+#include <ustl/util/enum_bits.hpp>
 
 namespace ours {
 namespace {
@@ -86,6 +100,8 @@ namespace {
     constexpr usize LARGE_VMO_BYTES = NUM_LARGE_LEAVES * LARGE_LEAF_BYTES;
     constexpr usize NUM_MARK_PAGES = 512;
     constexpr usize NUM_FOLD_PAGES = 2048;
+    constexpr usize NUM_HARVEST_4K_PAGES = 512;
+    constexpr usize MAX_HARVEST_PEERS = 15;
     constexpr usize DEFAULT_SAMPLES = 20;
 
     class SilentProvider final: public mm::PageProvider {
@@ -342,6 +358,225 @@ namespace {
         return Status::Ok;
     }
 
+    enum class HarvestGroupState : u8 {
+        None = 0,
+
+        /// Set once the calling thread's hard affinity has been narrowed.
+        LeaderPinned = 0_bit,
+
+        /// Set once the calling thread has switched into the target aspace.
+        LeaderAttached = 1_bit,
+    };
+    USTL_ENABLE_ENUM_BITMASK(HarvestGroupState);
+
+    class HarvestPeerGroup final {
+      public:
+        HarvestPeerGroup() = default;
+        ~HarvestPeerGroup() {
+            stop();
+        }
+        HarvestPeerGroup(HarvestPeerGroup const &) = delete;
+        auto operator=(HarvestPeerGroup const &) -> HarvestPeerGroup & = delete;
+
+        [[nodiscard]]
+        auto start(mm::VmAspace *const aspace) -> Status {
+            auto const online = Cpu::online_mask();
+            usize count = 0;
+            std::array<CpuNum, MAX_HARVEST_PEERS + 1> cpus{};
+            online.for_each([&](CpuNum const cpu) -> void {
+                if (count < cpus.size()) {
+                    cpus[count] = cpu;
+                    ++count;
+                }
+            });
+
+            m_aspace = aspace;
+            if (count > 0) {
+                m_state |= HarvestGroupState::LeaderPinned;
+                task::Thread::Current::get()->set_cpu_affinity_hard(CpuMask::of(cpus[0]));
+            }
+            m_previous_leader_aspace = attach_aspace(aspace);
+            m_state |= HarvestGroupState::LeaderAttached;
+
+            m_ready.store(0, std::memory_order_relaxed);
+            m_stop.store(false, std::memory_order_relaxed);
+            m_peer_count = 0;
+
+            for (usize i = 1; i < count; ++i) {
+                auto *const worker = task::Thread::spawn(
+                    "pq-peer",
+                    [](void *const self) -> i32 {
+                        return static_cast<HarvestPeerGroup *>(self)->peer_loop();
+                    },
+                    this, task::DEFAULT_PRIORITY);
+                if (worker == nullptr) {
+                    stop();
+                    return Status::OutOfMem;
+                }
+                worker->set_cpu_affinity_hard(CpuMask::of(cpus[i]));
+                m_peers[m_peer_count] = worker;
+                ++m_peer_count;
+                // Newly spawned thread transitions cleanly to runnable here.
+                auto _ = worker->resume();
+            }
+
+            while (m_ready.load(std::memory_order_acquire) < m_peer_count) {
+                arch::spin_hint();
+            }
+            return Status::Ok;
+        }
+
+        auto stop() -> void {
+            if (m_peer_count > 0) {
+                m_stop.store(true, std::memory_order_release);
+                for (usize i = 0; i < m_peer_count; ++i) {
+                    i32 rc = 0;
+                    auto _ = m_peers[i]->join(&rc, time::Deadline::infinite());
+                    m_peers[i] = nullptr;
+                }
+                m_peer_count = 0;
+            }
+            if (!!(m_state & HarvestGroupState::LeaderAttached)) {
+                attach_aspace(m_previous_leader_aspace);
+                m_previous_leader_aspace = nullptr;
+                m_state &= ~HarvestGroupState::LeaderAttached;
+            }
+            if (!!(m_state & HarvestGroupState::LeaderPinned)) {
+                task::Thread::Current::get()->set_cpu_affinity_hard(cpu_possible_mask());
+                m_state &= ~HarvestGroupState::LeaderPinned;
+            }
+        }
+
+      private:
+        auto peer_loop() -> i32 {
+            auto *const previous = attach_aspace(m_aspace);
+            m_ready.fetch_add(1, std::memory_order_release);
+            while (!m_stop.load(std::memory_order_acquire)) {
+                arch::spin_hint();
+            }
+            attach_aspace(previous);
+            return 0;
+        }
+
+        mm::VmAspace *m_aspace = nullptr;
+        mm::VmAspace *m_previous_leader_aspace = nullptr;
+        std::array<task::Thread *, MAX_HARVEST_PEERS> m_peers{};
+        usize m_peer_count = 0;
+        std::atomic<usize> m_ready{0};
+        std::atomic<bool> m_stop{false};
+        HarvestGroupState m_state = HarvestGroupState::None;
+    };
+
+    auto touch_pages_ro(VirtAddr const base, usize const num_pages) -> Status {
+        for (usize i = 0; i < num_pages; ++i) {
+            auto const va = base + i * PAGE_SIZE;
+            u8 byte = 0;
+            while (true) {
+                auto const copied =
+                    user_copy::copy_from_user_capture_faults(&byte, va, sizeof(byte));
+                if (copied.fault.is_none()) {
+                    if (copied.status != Status::Ok) {
+                        return copied.status;
+                    }
+                    break;
+                }
+                auto const status =
+                    task::Thread::Current::soft_fault(copied.fault->va, copied.fault->cause);
+                if (status != Status::Ok) {
+                    return status;
+                }
+            }
+        }
+        return Status::Ok;
+    }
+
+    auto bench_harvest_4k(bool const reclaimable, bool const touch_each_round, usize const samples,
+                          bool const csv, char const *const case_name) -> Status {
+        ustl::Arc<mm::VmAspace> aspace;
+        if (auto const status = mm::VmAspace::create(USER_ASPACE_BASE, USER_ASPACE_RESTRICTED_SIZE,
+                                                     mm::VmasKind::User, mm::VmasFlags::None,
+                                                     "pq.harvest4k", &aspace);
+            status != Status::Ok) {
+            return status;
+        }
+
+        constexpr usize BYTES = NUM_HARVEST_4K_PAGES * PAGE_SIZE;
+        ustl::Arc<mm::VmObjectPaged> vmo;
+        if (reclaimable) {
+            if (auto const status = make_reclaimable_vmo(NUM_HARVEST_4K_PAGES, &vmo, nullptr);
+                status != Status::Ok) {
+                auto _ = aspace->destroy();
+                return status;
+            }
+        } else {
+            if (auto const status =
+                    mm::VmObjectPaged::create(mm::ALLOC_USER, BYTES, mm::VmoFlags::Lazy, &vmo);
+                status != Status::Ok) {
+                auto _ = aspace->destroy();
+                return status;
+            }
+            if (auto const status = vmo->commit_range(0, BYTES); status != Status::Ok) {
+                auto _ = aspace->destroy();
+                return status;
+            }
+        }
+
+        auto const ro = mm::MmuFlags::Readable | mm::MmuFlags::User;
+        auto mapped =
+            aspace->root_vma()->map_vmo(VirtAddr::Anywhere, BYTES, 0, ro, mm::VmaFlags::PermMask,
+                                        vmo, mm::MapOptions::Commit, "harvest-4k");
+        if (mapped.is_err()) {
+            auto _ = aspace->destroy();
+            return mapped.unwrap_err();
+        }
+        auto const base = mapped.unwrap()->base();
+        mapped = ustl::err(Status::Ok);
+
+        HarvestPeerGroup peers;
+        auto status = peers.start(aspace.as_ptr_mut());
+        if (status == Status::Ok) {
+            status = touch_pages_ro(base, NUM_HARVEST_4K_PAGES);
+        }
+
+        auto &queues = mm::find_node(0)->page_queues();
+        if (status == Status::Ok && !touch_each_round) {
+            // Clear accessed bits once ahead of time so the measured loop sees
+            // an address space with zero hardware Accessed bits set.
+            queues.rotate();
+        }
+
+        u64 total_ns = 0;
+        for (usize round = 0; round <= samples && status == Status::Ok; ++round) {
+            if (touch_each_round) {
+                status = touch_pages_ro(base, NUM_HARVEST_4K_PAGES);
+                if (status != Status::Ok) {
+                    break;
+                }
+            }
+            auto const start = time::SteadyClock::now();
+            queues.rotate();
+            auto const elapsed_ns = static_cast<u64>(
+                duration_cast<Nanoseconds>(time::SteadyClock::now() - start).count());
+            if (round > 0) {
+                total_ns += elapsed_ns;
+                emit_sample(csv, case_name, "ns/harvest", "ns", elapsed_ns);
+            }
+        }
+
+        peers.stop();
+        auto _ = aspace->root_vma()->unmap(base, BYTES);
+        vmo = {};
+        auto const closed = aspace->destroy();
+        if (status == Status::Ok) {
+            status = closed;
+            if (!csv) {
+                log::info("pagequeues.bench: {} ({} rounds): avg {} ns/harvest", case_name, samples,
+                          total_ns / samples);
+            }
+        }
+        return status;
+    }
+
     auto pagequeues_bench_command(gktl::Invocation const &invocation) -> int {
         auto options = gktl::Options{"pagequeues.bench"};
         options.add<bool>("all").help("run hardware-only metrics on an emulator too");
@@ -382,6 +617,31 @@ namespace {
         if (run.measures("rotate-fold-2048", bench::Needs::AnyMachine)) {
             if (auto const status = bench_rotate_fold(samples, csv); status != Status::Ok) {
                 log::error("pagequeues.bench: rotate-fold-2048 failed: {}", to_string(status));
+                return 1;
+            }
+        }
+        if (run.measures("harvest-4k-anon-512", bench::Needs::AnyMachine)) {
+            if (auto const status =
+                    bench_harvest_4k(false, true, samples, csv, "harvest-4k-anon-512");
+                status != Status::Ok) {
+                log::error("pagequeues.bench: harvest-4k-anon-512 failed: {}", to_string(status));
+                return 1;
+            }
+        }
+        if (run.measures("harvest-4k-reclaim-512", bench::Needs::AnyMachine)) {
+            if (auto const status =
+                    bench_harvest_4k(true, true, samples, csv, "harvest-4k-reclaim-512");
+                status != Status::Ok) {
+                log::error("pagequeues.bench: harvest-4k-reclaim-512 failed: {}",
+                           to_string(status));
+                return 1;
+            }
+        }
+        if (run.measures("harvest-4k-idle-512", bench::Needs::AnyMachine)) {
+            if (auto const status =
+                    bench_harvest_4k(false, false, samples, csv, "harvest-4k-idle-512");
+                status != Status::Ok) {
+                log::error("pagequeues.bench: harvest-4k-idle-512 failed: {}", to_string(status));
                 return 1;
             }
         }
