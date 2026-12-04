@@ -169,8 +169,14 @@ namespace page {
         /// Which of PageQueues' physical lists and size counters currently
         /// holds this frame, as a PageQueues::QueueType. Zero is `None`, so a
         /// frame that has just become() a VMM page reads as unqueued. Guarded
-        /// strictly by PageQueues::m_lock.
+        /// strictly by the owning shard's lock in PageQueues.
         u8 list_queue;
+
+        /// One-based index of the PageQueues shard currently holding this
+        /// frame's intrusive list hook (0 = unqueued, 1..NUM_SHARDS = shard
+        /// `list_shard_plus_one - 1`). Written only by the owning VmCowPages
+        /// node on queue entry/exit; fits in the padding before logical_queue.
+        u8 list_shard_plus_one;
 
         /// Logical PageQueues state (PageKind in low bits, monotonic generation
         /// in upper bits). Accessed concurrently via std::atomic_ref<u64> so

@@ -73,3 +73,63 @@ None
 1. Why must `release_viewed_pages_locked()` visit hidden ancestors strictly top-down (furthest ancestor first) instead of bottom-up?
 2. Why does `release_viewed_pages_locked()` use `VmPageList::remove_in_range()` instead of `for_each_in_range()` plus `stop_viewing_locked()`?
 3. Why does `is_shadowed_below_locked()` stop at `node == ancestor` instead of calling `find_content()` all the way to the root?
+
+## Shard `PageQueues` per CPU to eliminate SMP fault lock contention (2026-12-04)
+
+**Files**
+- `kernel/mm/include/ours/mm/pm_frame.hpp` — add `u8 list_shard_plus_one` to `page::VmmBody` inside existing padding before `logical_queue` (zero size increase, `sizeof(VmmBody) == 32`)
+- `kernel/mm/include/ours/mm/page_queues.hpp` — replace the single global `m_lock`/`m_queues`/`m_sizes` with cache-line-aligned `std::array<Shard, NUM_SHARDS>` (`NUM_SHARDS = min(MAX_CPU, 64)`), each guarded by `sync::SpinLock`, lower `RECONCILE_BATCH_SIZE` to `64`, make `m_lrugen` atomic alongside `m_mrugen`, guard aging metadata under `m_aging_lock`, and add round-robin reclaim/zero-dedup cursors
+- `kernel/mm/page_queues.cpp` — route newly filed pages to the local CPU's shard (`Cpu::id() % NUM_SHARDS`), keep moves/owner updates/removals on the page's recorded shard under a single shard lock (`IrqSave`), update `count()`/`generation_count()`/`age_of()`/`oldest_reclaimable()`/`oldest_zero_fork()`/`rotate_reclaimable_queues()` to scan shards with empty-shard fast-skip and release-acquire `m_lrugen`/`m_mrugen` ordering
+- `docs/perf/261204/page-queues-sharded.md` — performance report with baseline and stage-1 CSV samples in `docs/perf/261204/page-queues-sharded/`
+
+**Symptom**
+Concurrent fresh page faults on disjoint VMOs (`aspacefault.bench` `smp-fault-split-pt`) ran at 52,601 ns/fault with 20,136 ns stddev — nearly 10x slower than pre-committed resident faults (`smp-fault-resident-pt`: 5,351 ns/fault) — even after upgrading `VmAspace::m_lock` to `sync::RwLock` and adding Split PT Lock.
+
+**Cause**
+Every newly allocated anonymous zero-fork page called `PageQueues::set_anonymous_zero_fork()`, which acquired a single node-wide sleepable `sync::Mutex m_lock`. Under 4-CPU concurrency, threads contending for that mutex during a ~20 ns intrusive list `push_back()` repeatedly fell into the mutex slow path, parked, and incurred ~30–60 us scheduler wakeups and reschedule IPIs.
+
+**Change**
+Sharded `PageQueues` into `NUM_SHARDS` cache-line-aligned per-CPU shards, each protected by a short `sync::SpinLock` (`IrqSave`). A newly filed page (`list_shard_plus_one == 0`) enters `m_shards[Cpu::id() % NUM_SHARDS]`, and its recorded shard stays immutable until `remove()` (both transitions happen exclusively under the owning `VmCowPages::m_lock`), so moves, owner updates, and removals never need two shard locks. Full-ring rotations drain each non-empty shard's oldest slot in bounded batches of 64 pages and store `m_lrugen` before `m_mrugen` with release ordering so `oldest_reclaimable()` never misclassifies a freshly wrapped generation:
+
+```cpp
+// kernel/mm/page_queues.cpp
+usize shard_idx = 0;
+if (vmm.list_shard_plus_one != 0) {
+    shard_idx = static_cast<usize>(vmm.list_shard_plus_one - 1);
+} else {
+    shard_idx = current_shard_index();
+}
+auto &shard = m_shards[shard_idx];
+Guard<sync::SpinLock, IrqSave> guard{shard.lock};
+```
+
+**Reference**
+None, this project's own design (per-CPU sharded intrusive queues instead of deferred Linux `folio_batch`/pagevecs because `ours` `PageFrame` descriptors have no per-page reference count to keep raw pointers alive across concurrent `VmCowPages` teardown).
+
+**Verification**
+- `scripts/format_cpp.py --check` on all 3 touched C++ files, `prebuilt/clang/llvm-23/bin/clang-tidy -p out/mm-oop-review --header-filter='^$'` on `page_queues.cpp`, and `scripts/lint_docs.py`: 0 diagnostics.
+- `python3 scripts/kshell_run.py --out out/mm-oop-review`: `PageQueues.*`, `PageReclaim.*`, `PageSource.*`, `Pager.*`, `VmoSnapshot.*`, `LargePage.*`, and `RwLockStress.*` all passed (`0 failed`).
+- `python3 .agents/skills/verify/scripts/boot_check.py --out out/mm-oop-review`:
+  - `build ok (out/mm-oop-review, 0.3s)`
+  - `dbg PASS (6.1s, 46 passed, 5 skipped, 0 failed, 0 error lines)`
+  - `rel PASS (5.5s, 44 passed, 8 skipped, 0 failed, 7/7 required, 0 error lines)`
+  - `host-tests PASS (186 passed, 0 failed, 5.0s)`
+- `aspacefault.bench csv samples=25` and `pagequeues.bench csv samples=25` (full report in `docs/perf/261204/page-queues-sharded.md`):
+  - `smp-fault-split-pt`: 52,601 ns -> 5,839 ns (9.01x faster, -88.9%, stddev 20,136 -> 614.0 ns)
+  - `smp-fault-disjoint-vmos`: 40,855 ns -> 6,023 ns (6.78x faster, -85.3%)
+  - `single-absent-64`: 9,906 ns -> 6,640 ns (1.49x faster, -33.0%)
+  - `rotate-fold-2048`: 176,000 ns -> 119,000 ns (1.48x faster, -32.4%)
+
+**Deliberately not done**
+Did not use deferred per-CPU pagevecs (`folio_batch`) because `PageFrame` has no per-page refcount to pin deferred pointers against concurrent VMO destruction on another CPU, and did not migrate pages between shards on `set_*()` transitions so every operation touches at most one shard lock.
+
+**How it was found**
+`smp-fault-split-pt` vs `smp-fault-resident-pt` comparison in `docs/perf/261130/page-fault-ptlock.md` isolated the 10x SMP fresh-page fault gap directly to `PageQueues::m_lock`.
+
+**The user's prediction**
+None
+
+**Three questions you should be able to answer**
+1. Why is `VmmBody::list_shard_plus_one` safe to read before taking any shard lock in `set_queue_backlink()`, `set_owner()`, and `remove()`?
+2. Why did we choose per-CPU sharded queues rather than a Linux-style deferred `folio_batch` / pagevec buffer in this kernel?
+3. Why must `rotate_reclaimable_queues()` store `m_lrugen` before `m_mrugen` with release ordering, and why does `oldest_reclaimable()` re-check `m_lrugen` inside `shard.lock`?

@@ -4,10 +4,13 @@
 #define OURS_MM_PAGE_QUEUES_HPP 1
 
 #include <ours/chrono.hpp>
+#include <ours/cpu_mask.hpp>
 #include <ours/mm/pm_frame.hpp>
 #include <ours/mm/types.hpp>
 #include <ours/sync/mutex.hpp>
+#include <ours/sync/spin_lock.hpp>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <utility>
@@ -39,9 +42,16 @@ class PageQueues final {
     /// generation has to be folded forward.
     static constexpr auto NUM_RECLAIMABLE = 8_usize;
 
-    /// Maximum pages reconciled per m_lock acquisition during aging folds and
-    /// reclaim scans so VMO paths never wait behind an unbounded critical section.
-    static constexpr auto RECONCILE_BATCH_SIZE = 256_usize;
+    /// Maximum pages reconciled per shard lock acquisition during aging folds
+    /// and reclaim scans so interrupts and VMO paths stay tightly bounded.
+    static constexpr auto RECONCILE_BATCH_SIZE = 64_usize;
+
+    /// Number of cache-line-aligned per-CPU queue shards. Each CPU files newly
+    /// allocated pages into its own shard under a short spinlock, avoiding
+    /// cross-CPU contention and mutex parking during concurrent page faults.
+    static constexpr auto NUM_SHARDS = std::min<usize>(MAX_CPU, 64_usize);
+    static_assert(NUM_SHARDS > 0 && NUM_SHARDS <= 255,
+                  "NUM_SHARDS must fit in VmmBody::list_shard_plus_one");
 
     /// Which kind of queue a page is on, as callers outside see it: the
     /// generations of the reclaimable ring are one kind.
@@ -208,18 +218,28 @@ class PageQueues final {
     /// The oldest page on the zero-fork queue whose owner can be held.
     auto oldest_zero_fork(Candidate *out) -> bool;
 
+    /// Spelled out rather than routed through queue_index(): an inline member
+    /// function's body is only compiled at the closing brace of the class, so
+    /// it cannot be constant-evaluated by a static data member initializer
+    /// that appears in the same class.
+    static constexpr auto NUM_QUEUES = std::to_underlying(QueueType::NumTypes);
+
+    struct alignas(PageFrame::ALIGNMENT) Shard {
+        Shard() = default;
+        mutable sync::SpinLock lock;
+        std::array<VmPage::List, NUM_QUEUES> queues TA_GUARDED(lock);
+        std::array<std::atomic<usize>, NUM_QUEUES> sizes{};
+    };
+
     /// The first page of |list| whose owner can be held, into |out|.
-    TA_REQUIRES(m_lock)
-    auto adopt_first_locked(VmPage::List &list, Candidate *out) -> bool;
+    static auto adopt_first_locked(VmPage::List &list, Candidate *out) -> bool;
 
-    TA_REQUIRES(m_lock)
-    auto set_queue_backlink_locked(VmPage *page, VmCowPages *object, PgOff pgoff, QueueType slot,
-                                   PageKind kind, u64 gen) -> void;
+    auto set_queue_backlink(VmPage *page, VmCowPages *object, PgOff pgoff, QueueType slot,
+                            PageKind kind, bool use_mru_gen) -> void;
 
-    /// Detaches |page| from its physical list using vmm.list_queue and marks
-    /// list_queue unqueued. Does not touch vmm.logical_queue or backlink.
-    TA_REQUIRES(m_lock)
-    auto dequeue_locked(VmPage *page) -> void;
+    /// Detaches |page| from |shard|'s physical list using vmm.list_queue and
+    /// marks list_queue unqueued. Does not touch vmm.logical_queue or backlink.
+    static auto dequeue_locked(Shard &shard, VmPage *page) -> void;
 
     /// Lock-free refresh of |page| to monotonic generation |mru|.
     static auto mark_accessed_at(VmPage *page, u64 mru) -> void;
@@ -243,9 +263,9 @@ class PageQueues final {
 
     /// Ages every reclaimable page by one generation.
     ///
-    /// When the ring is full, drains the oldest slot in bounded batches under
-    /// m_lock (promoting accessed pages and folding unaccessed ones into the
-    /// next generation) before advancing m_lrugen and m_mrugen.
+    /// When the ring is full, drains the oldest slot across all shards in
+    /// bounded batches (promoting accessed pages and folding unaccessed ones
+    /// into the next generation) before advancing m_lrugen and m_mrugen.
     auto rotate_reclaimable_queues(AgeReason reason) -> void;
 
     /// When the thread rotates next: a period after the last rotation, the
@@ -261,33 +281,32 @@ class PageQueues final {
         return QueueType(std::to_underlying(QueueType::ReclaimableStart) + gen % NUM_RECLAIMABLE);
     }
 
-    /// Spelled out rather than routed through queue_index(): an inline member
-    /// function's body is only compiled at the closing brace of the class, so
-    /// it cannot be constant-evaluated by a static data member initializer
-    /// that appears in the same class.
-    static constexpr auto NUM_QUEUES = std::to_underlying(QueueType::NumTypes);
+    [[nodiscard]]
+    static auto current_shard_index() -> usize;
 
-    /// Serializes rotations so rotate_reclaimable_queues() can drop m_lock
-    /// between bounded reconcile batches. Lock order: m_aging_lock -> m_lock.
-    sync::Mutex m_aging_lock;
+    /// Serializes rotations and guards m_last_age_time / m_aging_period.
+    /// Lock order: m_aging_lock -> m_shards[s].lock (never two shards at once).
+    mutable sync::Mutex m_aging_lock;
 
-    mutable sync::Mutex m_lock;
-    std::array<VmPage::List, NUM_QUEUES> m_queues TA_GUARDED(m_lock);
-    std::array<std::atomic<usize>, NUM_QUEUES> m_sizes{};
+    std::array<Shard, NUM_SHARDS> m_shards;
 
     /// Monotonic generation bounds: live generations are [m_lrugen, m_mrugen],
-    /// so `(m_mrugen - m_lrugen) + 1 <= NUM_RECLAIMABLE`. m_mrugen is read
-    /// lock-free by mark_accessed() and rotations(); m_lrugen is touched
-    /// solely under m_lock.
-    u64 m_lrugen TA_GUARDED(m_lock) = 0;
+    /// so `(m_mrugen - m_lrugen) + 1 <= NUM_RECLAIMABLE`. Written only under
+    /// m_aging_lock (`m_lrugen` stored before `m_mrugen` on full-ring fold)
+    /// and read lock-free with acquire ordering.
+    std::atomic<u64> m_lrugen{0};
     std::atomic<u64> m_mrugen{0};
+
+    /// Round-robin cursors spreading reclaim and zero-dedup scans across shards.
+    std::atomic<usize> m_reclaim_cursor{0};
+    std::atomic<usize> m_zero_fork_cursor{0};
 
     /// Value-initialized to the clock's epoch: this runs from PmNode's
     /// constructor before the platform clock is up; start_aging() resets it.
-    TimePoint<> m_last_age_time TA_GUARDED(m_lock){};
+    TimePoint<> m_last_age_time TA_GUARDED(m_aging_lock){};
 
     /// How often the thread rotates the ring, set when it starts.
-    Duration m_aging_period TA_GUARDED(m_lock){Duration::zero()};
+    Duration m_aging_period TA_GUARDED(m_aging_lock){Duration::zero()};
 
     std::atomic<bool> m_started{false};
 };
