@@ -57,33 +57,34 @@ _.code_patch_reset
 ///   * case_suffix
 ///     - Required: Case this patch site belongs to, e.g. `SWAPGS_BUG`.
 ///
+// clang-format off
 .macro .code_patch_end name, case_suffix
-    .set _cps_code_\name, . - _cps_start_\name
+    _cps_end_\name\():
 
-    // Start with the actual default-code size.
-    .set _cps_max_\name, _cps_code_\name
-
-    // If a generated max size exists for this case and it is larger than
-    // the default code, bump max_size and NOP-pad so the linker reserves
-    // enough room for the alternative.
+    // If a generated max size exists for this case and exceeds the default
+    // instruction sequence, NOP-pad the delta.  Evaluated inside `.skip`
+    // rather than `.ifgt` because LLVM's integrated assembler resolves label
+    // differences across instructions at layout time (Pass 2), not parse time
+    // (Pass 1); in GAS expression syntax `(a > 0)` evaluates to `-1` when true
+    // and `0` when false.
     .ifdef CODE_PATCH_MAX_\case_suffix
-        .ifgt CODE_PATCH_MAX_\case_suffix - _cps_code_\name
-            .set _cps_max_\name, CODE_PATCH_MAX_\case_suffix
-            .skip  CODE_PATCH_MAX_\case_suffix - _cps_code_\name, 0x90
-        .endif
+        .skip -(((CODE_PATCH_MAX_\case_suffix) - (_cps_end_\name - \name)) * (((CODE_PATCH_MAX_\case_suffix) - (_cps_end_\name - \name)) > 0)), 0x90
     .endif
+
+    _cps_final_\name\():
 
     .pushsection .code-patches, "", %progbits
         .quad \name                         // address of the patchable region
-        .quad _cps_max_\name                // maximum bytes for the alternative
+        .quad _cps_final_\name - \name      // maximum bytes for the alternative
         .quad CASE_ID_\case_suffix          // case identifier
     .popsection
     // Allow another .code_patch_start after this one.
     _.code_patch_reset
 #ifdef __ELF__
-    .size \name, . - \name
+    .size \name, _cps_final_\name - \name
 #endif
 .endm  // .code_patch_end
+// clang-format on
 
 /// Emits the `.code-patches` metadata record for a hermetic blob stub
 /// and reserves space in `.text` for the alternative.

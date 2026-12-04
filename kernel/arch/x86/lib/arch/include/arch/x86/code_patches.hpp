@@ -7,7 +7,10 @@
 /// kernel assembly patch sites and physboot's alternative selector.
 #ifdef __ASSEMBLER__
 
-.set CASE_ID_X86_MEMCPY_ERMS, 1 .set CASE_ID_X86_MEMSET_ERMS, 2
+// clang-format off
+.set CASE_ID_X86_MEMCPY_ERMS, 1
+.set CASE_ID_X86_MEMSET_ERMS, 2
+// clang-format on
 
 #else
 

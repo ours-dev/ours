@@ -1,3 +1,24 @@
+import("//kernel/lib/code_patching/code_patching.gni")
+
+code_patching_hermetic_alternative("memcpy_erms_alt") {
+  sources = [ "memcpy_erms_alt.S" ]
+  case_id = "X86_MEMCPY_ERMS"
+  case_num = 1
+}
+
+code_patching_hermetic_alternative("memset_erms_alt") {
+  sources = [ "memset_erms_alt.S" ]
+  case_id = "X86_MEMSET_ERMS"
+  case_num = 2
+}
+
+code_patching_case_sizes("code_patch_case_sizes") {
+  deps = [
+    ":memcpy_erms_alt",
+    ":memset_erms_alt",
+  ]
+}
+
 # x86_64 main 架构特有代码
 source_set("kernel") {
   sources = [
@@ -15,6 +36,7 @@ source_set("kernel") {
     "io_bitmap.cpp",
     "mp.cpp",
     "start.S",
+    "string.S",
     "syscall.S",
     "task/idle_thread.cpp",
     "task/thread.cpp",
@@ -29,12 +51,16 @@ source_set("kernel") {
   deps = [
     # ours/task/thread.hpp holds a sampler::StackSampleRequest.
     "//kernel/lib/sampler:request",
+    ":code_patch_case_sizes",
     ":headers",
+    ":memcpy_erms_alt",
+    ":memset_erms_alt",
     "//kernel/arch/x86/apic",
     "//kernel/arch/x86/lib/idle_states",
     "//kernel/arch/x86/mm:headers",
     "//kernel/driver:headers",
     "//kernel/lib/acpi",
+    "//kernel/lib/code_patching:headers",
     "//kernel/lib/gktl",
 
     # The NMI vector hands every NMI to the lockup detector (faults.cpp).

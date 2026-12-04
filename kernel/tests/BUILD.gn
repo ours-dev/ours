@@ -69,6 +69,11 @@ kernel_test("user_copy") {
   deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
 }
 
+kernel_test("string_patch") {
+  sources = [ "string_patch_test.cpp" ]
+  deps = _HEADER_DEPS
+}
+
 kernel_test("pin_lines") {
   sources = [ "pin_lines_test.cpp" ]
   deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
@@ -359,6 +364,7 @@ source_set("kernel.tests") {
     ":timer",
     ":timer_share",
     ":tick_broadcast",
+    ":string_patch",
     ":user_copy",
     ":tick_fallback",
     ":vm_address",
