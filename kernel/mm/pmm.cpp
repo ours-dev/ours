@@ -28,6 +28,7 @@
 #include <gktl/defer.hpp>
 #include <logz4/log.hpp>
 #include <numa/topology.hpp>
+#include <ustl/bit.hpp>
 
 namespace ours::mm {
 namespace priv {
@@ -958,16 +959,24 @@ auto alloc_frames_contiguous(Gaf const flags, usize const n, usize const align_l
         std::memset(frame_to_virt<u8>(block), 0, n * PAGE_SIZE);
     }
 
-    // Each frame is its own from here, as if it had been allocated alone. The
-    // first |n| are the run; the rest of the block goes back directly via
-    // free_block() with a single pressure observation at the end.
-    split_block(block);
+    // Clear the outer block's compound offsets once so every descriptor in
+    // [0, nr_frames) starts as a standalone head. Stamp the kept [0, n) prefix
+    // as order-0 frames, and return the [n, nr_frames) tail in maximal aligned
+    // power-of-two sub-blocks (at most one block per order) with a single
+    // pressure observation at the end.
+    block->clear_block();
     PmFrame::List run;
     for (usize index = 0; index < n; ++index) {
+        block[index].make_block(0);
         run.push_back(block[index]);
     }
-    for (usize index = n; index < nr_frames; ++index) {
+    for (usize index = n; index < nr_frames;) {
+        auto const align_cap = static_cast<usize>(ustl::countr_zero(index));
+        auto const size_cap = static_cast<usize>(ustl::bit_width(nr_frames - index) - 1);
+        auto const sub_order = std::min(align_cap, size_cap);
+        block[index].make_block(sub_order);
         free_block(block[index]);
+        index += usize{1} << sub_order;
     }
     if (n < nr_frames) {
         observe_pressure();

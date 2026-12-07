@@ -266,6 +266,12 @@ namespace {
                 ustl::Arc<mm::VmObjectPaged> temporary;
                 all_made = all_made && make(3 * P, 16, &temporary) == Status::Ok;
             }
+            for (usize round = 0; round < 32; ++round) {
+                ustl::Arc<mm::VmObjectPaged> odd_tail;
+                ustl::Arc<mm::VmObjectPaged> aligned_tail;
+                all_made = all_made && make(17 * P, 0, &odd_tail) == Status::Ok &&
+                           make(P, 21, &aligned_tail) == Status::Ok;
+            }
             auto const after = mm::free_frame_count();
             // The per-CPU caches and other threads move the count by a few
             // pages; one frame leaked in each of the hundred rounds is more.
