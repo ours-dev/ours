@@ -71,3 +71,80 @@ None
 1. Why is reloading `%cr3` safe as a `> 32`-page flush ceiling for `VmasKind::User` today, and which two invariants (`DEBUG_ASSERT`s) would break that assumption if either kernel Global flags or user PCIDs changed?
 2. Why can `RemapFlush::LocalOnly` skip the cross-CPU shootdown IPI when `address(old_entry) == pa` and permissions only widen (`RO -> RW`), whereas `address(old_entry) != pa` (COW copy to a new frame) cannot?
 3. Why must `MmuFlags::Present` be masked off when comparing `Format::to_mmu_flags(old_entry, ...)` against the `flags` passed into `try_remap_single_pt()`?
+
+## Batch TLB shootdowns across multi-mapping VMO range changes (2026-12-07)
+
+**Files**
+- `kernel/arch/x86/mm/include/ours/mm/arch_vm_aspace.hpp` — declare stack-allocated `TlbShootdownBatch` and add optional `TlbShootdownBatch *batch` parameter to `ArchVmAspace::unmap()` and `protect()`
+- `kernel/arch/x86/mm/arch_vm_aspace.cpp` — implement `TlbShootdownBatch::record()` and `TlbShootdownBatch::flush()`, coalescing ranges per user `ArchVmAspace` and flushing all active target CPUs in one `IpiService::sync_exec()` round matched against each CPU's current `%cr3`
+- `kernel/mm/include/ours/mm/vm_mapping.hpp` — forward-declare `TlbShootdownBatch` and accept `TlbShootdownBatch &` in `VmMapping::range_change_locked_object()`
+- `kernel/mm/vm_mapping.cpp` — pass `&batch` to `arch_aspace.unmap()` and `arch_aspace.protect()` in `range_change_locked_object()`
+- `kernel/mm/include/ours/mm/vm_object.hpp` — forward-declare `TlbShootdownBatch` and declare batched `VmObject::range_change_locked()` overload
+- `kernel/mm/vm_object.cpp` — gather and flush one `TlbShootdownBatch` across all mappings of a `VmObject`
+- `kernel/mm/vm_object_paged.cpp` — share one `TlbShootdownBatch` across the representative VMO and every sibling slice view in `VmObjectPaged::operate_views_locked()`
+- `kernel/tests/tlb_shootdown_test.cpp` — add `TlbShootdown.MultiMappingAndSliceCloneBatchesWriteStrippingOnSmp`
+- `docs/repairs/261002/x86-mm.md` — remove resolved item 3
+- `docs/repairs/261025/arch-paging.md` — remove resolved item 3 and narrow item 2 to `2 MiB` leaf granularity and kernel Global ceilings
+- `docs/perf/261207/tlb-shootdown.md` — record baseline, Stage 1, and Stage 2 `tlbshootdown.bench` statistics and raw CSVs
+- `.agents/tasks/tlb-shootdown-and-remap/RESULT.md` — summarize delivered commits, verification, and remaining MM candidates
+
+**Symptom**
+Cloning, decommitting, or reclaiming pages of a VMO mapped `N` times sent `N` sequential synchronous shootdown IPI rounds (`smp-clone-1map`: `68 us` -> `smp-clone-4map`: `174 us` -> `smp-clone-8map`: `321 us`).
+
+**Cause**
+`VmObjectPaged::operate_views_locked()` and `VmObject::range_change_locked()` visited each `VmMapping` in turn, and `VmMapping::range_change_locked_object()` called `arch_aspace.unmap()` or `arch_aspace.protect()`, each of which issued its own `seq_cst` barrier and synchronous `IpiService::sync_exec()` call before touching the next mapping, even though the VMO mutex (`VmCowPages::m_lock`) remains held across the entire notification pass and no physical frame is copied or freed until `range_change_locked()` returns.
+
+**Change**
+Added stack-allocated `TlbShootdownBatch` (`MAX_ASPACES = 4`, `MAX_RANGES = 4` per address space, spilling via an intermediate `flush()` if more than `4` distinct user address spaces are touched in one pass, and promoting an address space to a whole-aspace `%cr3` reload once its accumulated pages exceed `SINGLE_PAGE_FLUSH_CEILING = 32` or its discontiguous ranges exceed `MAX_RANGES`):
+
+```cpp
+// kernel/mm/vm_object_paged.cpp
+auto VmObjectPaged::operate_views_locked(usize const cow_offset, usize const len, RangeOp const op)
+    -> void {
+    auto const end = cow_offset + std::min(len, ~usize{0} - cow_offset);
+    TlbShootdownBatch batch;
+    auto const notify = [cow_offset, end, op, &batch](VmObjectPaged &view) -> void {
+        view.lock().assert_held();
+        auto const first = std::max(cow_offset, view.m_cow_offset);
+        auto const last = std::min(end, view.m_cow_offset + view.m_size);
+        if (first < last) {
+            view.range_change_locked(first - view.m_cow_offset, last - first, op, batch);
+        }
+    };
+    notify(*this);
+    for (auto &view: m_views) {
+        notify(view);
+    }
+    batch.flush();
+}
+```
+
+Inside `TlbShootdownBatch::flush()`, every page-table spin lock has already been released, one `seq_cst` fence orders all PTE stores before reading each address space's `m_active_cpus`, and one `IpiService::sync_exec()` call dispatches to the union of active CPUs, where each CPU matches its live `Cr3::PageTableAddress` against the batch entries (skipping any address space it already context-switched away from) while `VmCowPages::m_lock` is still held.
+
+**Reference**
+Zircon `X86PageTableBase::ConsistencyManager` (`zircon/kernel/arch/x86/page_tables/include/arch/x86/page_tables/page_tables.h`); Linux `struct mmu_gather` (`tlb_gather_mmu()` / `tlb_finish_mmu()`, `include/asm-generic/tlb.h`).
+
+**Verification**
+- `python3 scripts/format_cpp.py --check`, `prebuilt/clang/llvm-23/bin/clang-tidy -p out/mm-oop-review`, and `python3 scripts/lint_docs.py --changed`: 0 diagnostics.
+- `python3 .agents/skills/verify/scripts/boot_check.py --out out/mm-oop-review --no-build`:
+  - `dbg PASS (5.8s, 46 passed, 5 skipped, 0 failed, 0 error lines)`
+  - `rel PASS (4.8s, 44 passed, 8 skipped, 0 failed, 7/7 required, 0 error lines)`
+  - `host-tests PASS (186 passed, 0 failed)`
+- `kshell_run.py`: `TlbShootdown.*` (`3/3` passed, including `MultiMappingAndSliceCloneBatchesWriteStrippingOnSmp`), `VmoSnapshot.*` (`1/1`), `PageSource.*` (`1/1`).
+- Stage 2 `tlbshootdown.bench` (`25` samples at `log verb=level level=info`, `docs/perf/261207/tlb-shootdown.md`):
+  - `smp-clone-4map`: `157,000 ns` (Stage 1) / `174,000 ns` (baseline) -> `70,000 ns` (**`2.24x`** vs Stage 1, **`2.49x`** vs baseline)
+  - `smp-clone-8map`: `283,000 ns` (Stage 1) / `321,000 ns` (baseline) -> `72,000 ns` (**`3.93x`** vs Stage 1, **`4.46x`** vs baseline)
+
+**Deliberately not done**
+Did not defer physical frame freeing into `TlbShootdownBatch`: every `VmCowPages` caller already performs `range_change_locked()` synchronously (which flushes the batch before returning) prior to releasing or reusing any `PmFrame`.
+
+**How it was found**
+`tlbshootdown.bench` (`smp-clone-1map/4map/8map`, `3019ad67`) and `docs/repairs/261002/x86-mm.md` item 3 / `docs/repairs/261025/arch-paging.md` item 3.
+
+**The user's prediction**
+None
+
+**Three questions you should be able to answer**
+1. Why must `TlbShootdownBatch::flush()` execute *after* every `PageTable` spin lock is released yet *before* `VmCowPages::m_lock` is released?
+2. Inside `TlbShootdownBatch::flush()`'s IPI callback, why is it safe for a target CPU whose current `%cr3` matches none of the batch's `pgd_phys` entries to return without flushing anything?
+3. Why can `TlbShootdownBatch` store raw `ArchVmAspace const *` pointers across `range_change_locked()` without incrementing `VmAspace` reference counts?

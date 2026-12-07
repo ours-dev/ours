@@ -3,6 +3,7 @@
 #include <ours/mm/object_cache.hpp>
 #include <ours/mm/physmap.hpp>
 #include <ours/mm/pmm.hpp>
+#include <ours/mm/vm_aspace.hpp>
 #include <ours/mm/vm_object_paged.hpp>
 #include <ours/mm/vm_page_splice_list.hpp>
 #include <ours/task/thread.hpp>
@@ -57,20 +58,22 @@ auto VmObjectPaged::promote_next_view_locked() -> VmObjectPaged * {
 auto VmObjectPaged::operate_views_locked(usize const cow_offset, usize const len, RangeOp const op)
     -> void {
     auto const end = cow_offset + std::min(len, ~usize{0} - cow_offset);
+    TlbShootdownBatch batch;
     // Each view clips the original range independently, even when the
     // representative's own window does not overlap it.
-    auto const notify = [cow_offset, end, op](VmObjectPaged &view) -> void {
+    auto const notify = [cow_offset, end, op, &batch](VmObjectPaged &view) -> void {
         view.lock().assert_held();
         auto const first = std::max(cow_offset, view.m_cow_offset);
         auto const last = std::min(end, view.m_cow_offset + view.m_size);
         if (first < last) {
-            view.range_change_locked(first - view.m_cow_offset, last - first, op);
+            view.range_change_locked(first - view.m_cow_offset, last - first, op, batch);
         }
     };
     notify(*this);
     for (auto &view: m_views) {
         notify(view);
     }
+    batch.flush();
 }
 
 auto VmObjectPaged::create(Gaf alloc_flags, usize size, VmoFlags vmof,

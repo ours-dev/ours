@@ -279,12 +279,17 @@ auto ArchVmAspace::remap(VirtAddr const va, PhysAddr const pa, MmuFlags const fl
     return status;
 }
 
-auto ArchVmAspace::unmap(VirtAddr va, usize n, UnmapOptions options, usize *unmapped) -> Status {
+auto ArchVmAspace::unmap(VirtAddr va, usize n, UnmapOptions options, usize *unmapped,
+                         TlbShootdownBatch *const batch) -> Status {
     m_canary.verify<Self>();
     usize done = 0;
     auto const status = m_page_table.unmap_pages(va, n, options, &done);
     if (status == Status::Ok) {
-        invalidate(va, done);
+        if (batch != nullptr) {
+            batch->record(*this, va, done);
+        } else {
+            invalidate(va, done);
+        }
     }
     if (unmapped) {
         *unmapped = done;
@@ -333,11 +338,16 @@ auto ArchVmAspace::close_ioports(u32 const base, u32 const count) -> Status {
     return m_io_bitmap.close(base, count, m_active_cpus);
 }
 
-auto ArchVmAspace::protect(VirtAddr va, usize n, MmuFlags mmuf) -> Status {
+auto ArchVmAspace::protect(VirtAddr va, usize n, MmuFlags mmuf, TlbShootdownBatch *const batch)
+    -> Status {
     m_canary.verify<Self>();
     auto const status = m_page_table.protect_pages(va, n, mmuf);
     if (status == Status::Ok) {
-        invalidate(va, n);
+        if (batch != nullptr) {
+            batch->record(*this, va, n);
+        } else {
+            invalidate(va, n);
+        }
     }
     return status;
 }
@@ -460,5 +470,110 @@ auto ArchVmAspace::invalidate_all() -> void {
 auto ArchVmAspace::invalidate_local(VirtAddr const va) -> void {
     m_canary.verify<Self>();
     arch::x86_invlpg(va);
+}
+
+auto TlbShootdownBatch::record(ArchVmAspace &aspace, VirtAddr const va, usize const pages) -> void {
+    if (pages == 0) {
+        return;
+    }
+    if (aspace.m_kind != VmasKind::User) {
+        aspace.invalidate(va, pages);
+        return;
+    }
+
+    usize slot = m_count;
+    for (usize i = 0; i < m_count; ++i) {
+        if (m_entries[i].aspace == &aspace) {
+            slot = i;
+            break;
+        }
+    }
+    if (slot == m_count) {
+        if (m_count == MAX_ASPACES) {
+            flush();
+        }
+        slot = m_count;
+        m_entries[slot] = AspaceEntry{.aspace = &aspace, .pgd_phys = aspace.pgd_phys()};
+        ++m_count;
+    }
+
+    auto &entry = m_entries[slot];
+    if (pages > ~usize{0} - entry.total_pages) {
+        entry.total_pages = ~usize{0};
+    } else {
+        entry.total_pages += pages;
+    }
+    if (entry.total_pages > SINGLE_PAGE_FLUSH_CEILING) {
+        return;
+    }
+    if (entry.range_count > 0) {
+        auto &prev = entry.ranges[entry.range_count - 1];
+        if (prev.va + prev.pages * PAGE_SIZE == va) {
+            prev.pages += pages;
+            return;
+        }
+    }
+    if (entry.range_count < MAX_RANGES) {
+        entry.ranges[entry.range_count] = PageRange{.va = va, .pages = pages};
+        ++entry.range_count;
+        return;
+    }
+    entry.total_pages = SINGLE_PAGE_FLUSH_CEILING + 1;
+}
+
+auto TlbShootdownBatch::flush() -> void {
+    if (m_count == 0) {
+        return;
+    }
+
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    CpuMask all_targets{};
+    usize active_count = 0;
+    for (usize i = 0; i < m_count; ++i) {
+        auto const &entry = m_entries[i];
+        DEBUG_ASSERT(entry.aspace->m_pcid == INVALID_PCID,
+                     "batched user TLB shootdown assumes no PCID");
+        auto const targets = entry.aspace->m_active_cpus.load(std::memory_order_relaxed);
+        if (targets.none()) {
+            continue;
+        }
+        all_targets |= targets;
+        if (active_count != i) {
+            m_entries[active_count] = entry;
+        }
+        ++active_count;
+    }
+    m_count = 0;
+    if (active_count == 0) {
+        return;
+    }
+
+    struct FlushContext {
+        AspaceEntry const *entries;
+        usize count;
+    };
+    FlushContext ctx{.entries = m_entries.data(), .count = active_count};
+    auto const flush_here = [](void *const raw) {
+        auto const &batch = *static_cast<FlushContext const *>(raw);
+        auto const current_pgd = PhysAddr{arch::Cr3::read().get<arch::Cr3::PageTableAddress>()};
+        for (usize i = 0; i < batch.count; ++i) {
+            auto const &entry = batch.entries[i];
+            if (entry.pgd_phys != current_pgd) {
+                continue;
+            }
+            if (entry.total_pages > SINGLE_PAGE_FLUSH_CEILING) {
+                arch::tlb_invalidate_all();
+            } else {
+                for (usize r = 0; r < entry.range_count; ++r) {
+                    auto const &range = entry.ranges[r];
+                    for (usize p = 0; p < range.pages; ++p) {
+                        arch::x86_invlpg(range.va + p * PAGE_SIZE);
+                    }
+                }
+            }
+            return;
+        }
+    };
+    IpiService::sync_exec(all_targets, flush_here, &ctx);
 }
 } // namespace ours::mm

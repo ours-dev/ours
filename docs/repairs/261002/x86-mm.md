@@ -39,23 +39,3 @@ Zircon `X86PageTableMmu::AliasKernelMappings()` (`zircon/kernel/arch/x86/mmu.cc:
 
 **Acceptance**
 The alias names the kernel range; both images boot and the shell's checks pass.
-
-## 3. Every shootdown is one round of IPIs that invalidates page by page
-
-**Severity**
-Low: a performance cost, nothing wrong.
-
-**Symptom**
-Latent cost, not measured. An unmap or protect of n pages sends one round of IPIs and runs n `invlpg` on every CPU in the mask, however large n is; a clone that takes Write off several mappings sends one round per mapping.
-
-**Cause**
-`ArchVmAspace::invalidate()` is called once per `unmap()`/`protect()` and loops `invlpg` over the range. Linux switches to a full flush past a ceiling (`tlb_single_page_flush_ceiling`, 33 pages), and both Linux and Zircon batch the ranges of one operation into one shootdown.
-
-**Change**
-Measure first, with the user (CLAUDE.md, performance work): time a clone of an object mapped in N address spaces on 4 CPUs, and an unmap of a large range, with the IPI count and the time each takes. Candidates: a full flush past a ceiling; batching the ranges of one operation (Zircon's `ConsistencyManager`, Linux's `mmu_gather`); asking only CPUs that may hold the pages (the mask already narrows to the address space). The user deferred this on 2026-10-02.
-
-**Reference**
-Linux `flush_tlb_mm_range()` and `tlb_single_page_flush_ceiling`; Zircon `X86PageTableBase::ConsistencyManager`.
-
-**Acceptance**
-The measurement above, before and after, agreed with the user.

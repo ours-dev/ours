@@ -8,6 +8,7 @@
 #include <ours/cpu_mask.hpp>
 #include <ours/mm/vmas_flags.hpp>
 
+#include <array>
 #include <atomic>
 
 #include <gktl/canary.hpp>
@@ -15,6 +16,8 @@
 #include <ustl/util/noncopyable.hpp>
 
 namespace ours::mm {
+class TlbShootdownBatch;
+
 class ArchVmAspace {
     using Self = ArchVmAspace;
 
@@ -53,12 +56,13 @@ class ArchVmAspace {
     /// was split.
     auto remap(VirtAddr va, PhysAddr pa, MmuFlags flags) -> Status;
 
-    auto unmap(VirtAddr, usize n, UnmapOptions options, usize *unmapped) -> Status;
+    auto unmap(VirtAddr, usize n, UnmapOptions options, usize *unmapped,
+               TlbShootdownBatch *batch = nullptr) -> Status;
 
     /// Takes permissions away and never gives one: each entry keeps only the
     /// permissions it has that are also in the flags. A permission is added by
-    /// mapping the page again (unmap, then map), which names the frame.
-    auto protect(VirtAddr, usize n, MmuFlags) -> Status;
+    /// mapping the page again (remap), which names the frame.
+    auto protect(VirtAddr, usize n, MmuFlags, TlbShootdownBatch *batch = nullptr) -> Status;
 
     /// Whether a 2 MiB leaf could be written where |va| is: the entry for its
     /// 2 MiB of addresses is empty. Only a user address space's page table
@@ -116,6 +120,7 @@ class ArchVmAspace {
     auto close_ioports(u32 base, u32 count) -> Status;
 
   private:
+    friend class TlbShootdownBatch;
     USTL_NO_MOVEABLE_AND_COPYABLE(ArchVmAspace);
 
     /// Drops every cached translation of the |n| pages at |va| that a CPU
@@ -141,6 +146,49 @@ class ArchVmAspace {
     /// The I/O ports ring 3 may use in this address space, which
     /// switch_context() loads into each CPU's TSS as it switches here.
     IoBitmap m_io_bitmap;
+};
+
+/// Stack-allocated gather buffer coalescing TLB shootdowns across multiple
+/// mappings and views during a single VMO range change. Page-table spin locks
+/// are released after each mapping edit, and flush() issues at most one
+/// cross-CPU synchronize IPI across all affected active user address spaces
+/// before the caller releases the VMO lock.
+class TlbShootdownBatch final {
+  public:
+    TlbShootdownBatch() = default;
+    ~TlbShootdownBatch() {
+        flush();
+    }
+
+    USTL_NO_MOVEABLE_AND_COPYABLE(TlbShootdownBatch);
+
+    /// Flushes all pending invalidations gathered so far. Must run with
+    /// interrupts enabled and outside any page-table spin lock.
+    auto flush() -> void;
+
+  private:
+    friend class ArchVmAspace;
+
+    static constexpr usize MAX_ASPACES = 4;
+    static constexpr usize MAX_RANGES = 4;
+
+    struct PageRange {
+        VirtAddr va{};
+        usize pages = 0;
+    };
+
+    struct AspaceEntry {
+        ArchVmAspace const *aspace = nullptr;
+        PhysAddr pgd_phys{};
+        usize total_pages = 0;
+        usize range_count = 0;
+        std::array<PageRange, MAX_RANGES> ranges{};
+    };
+
+    auto record(ArchVmAspace &aspace, VirtAddr va, usize pages) -> void;
+
+    std::array<AspaceEntry, MAX_ASPACES> m_entries{};
+    usize m_count = 0;
 };
 
 } // namespace ours::mm

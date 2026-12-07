@@ -20,6 +20,8 @@
 #include <ustl/option.hpp>
 
 namespace ours::mm {
+class TlbShootdownBatch;
+
 class VmObject: public ustl::RefCounted<VmObject, ustl::sync::ThreadSafePolicy> {
     using Self = VmObject;
 
@@ -308,6 +310,9 @@ class VmObject: public ustl::RefCounted<VmObject, ustl::sync::ThreadSafePolicy> 
     /// (VmMapping::protect_locked()) so that this can read them.
     TA_REQUIRES(m_lock)
     auto range_change_locked(usize offset, usize len, RangeOp op) -> void;
+
+    TA_REQUIRES(m_lock)
+    auto range_change_locked(usize offset, usize len, RangeOp op, TlbShootdownBatch &batch) -> void;
 
   protected:
     friend class VmMapping;

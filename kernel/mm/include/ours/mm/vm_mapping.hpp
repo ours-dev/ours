@@ -17,6 +17,7 @@
 #include <ustl/util/pair.hpp>
 
 namespace ours::mm {
+class TlbShootdownBatch;
 template <typename T>
 class ObjectCache;
 
@@ -140,8 +141,8 @@ class VmMapping final: public VmAreaOrMapping {
     ///
     /// A failure would leave a shared page writable, or an entry to a frame
     /// the object no longer has, and cannot be undone, so it stops the kernel.
-    auto range_change_locked_object(VmObject &object, usize vmo_offset, usize len, RangeOp op)
-        -> void;
+    auto range_change_locked_object(VmObject &object, usize vmo_offset, usize len, RangeOp op,
+                                    TlbShootdownBatch &batch) -> void;
 
     /// Gives a present entry a permission an access needs and it lacks; see the
     /// definition. Part of page_fault(), split out for its length.

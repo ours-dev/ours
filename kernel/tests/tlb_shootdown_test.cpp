@@ -395,4 +395,84 @@ KTEST(TlbShootdown, SameFrameWideningAndCowReplacementStayCoherentOnSmp) {
     origin = {};
     ASSERT_EQ(aspace->destroy(), ours::Status::Ok);
 }
+
+KTEST(TlbShootdown, MultiMappingAndSliceCloneBatchesWriteStrippingOnSmp) {
+    if (ours::Cpu::num_online_cpus() < 2) {
+        KTEST_SKIP("needs >= 2 online CPUs");
+    }
+
+    // Exercise both a sub-ceiling batch (2 mappings x 4 pages = 8 pages <= 32)
+    // and an overflow/ceiling batch (6 origin mappings + 2 slice mappings = 8
+    // mappings x 8 pages = 64 pages > 32).
+    for (usize const map_count: {usize{2}, usize{8}}) {
+        usize pages = 4;
+        if (map_count > 2) {
+            pages = 8;
+        }
+        usize const bytes = pages * PAGE_SIZE;
+
+        ustl::Arc<ours::mm::VmAspace> aspace;
+        ASSERT_EQ(ours::mm::VmAspace::create(
+                      ours::USER_ASPACE_BASE, ours::USER_ASPACE_RESTRICTED_SIZE,
+                      ours::mm::VmasKind::User, ours::mm::VmasFlags::None, "tlb.batch", &aspace),
+                  ours::Status::Ok);
+
+        ustl::Arc<ours::mm::VmObjectPaged> origin;
+        ASSERT_EQ(ours::mm::VmObjectPaged::create(ours::mm::ALLOC_USER, bytes,
+                                                  ours::mm::VmoFlags::Lazy, &origin),
+                  ours::Status::Ok);
+        ASSERT_EQ(origin->commit_range(0, bytes), ours::Status::Ok);
+
+        ustl::Arc<ours::mm::VmObjectPaged> slice;
+        ASSERT_EQ(origin->create_slice(0, bytes, &slice), ours::Status::Ok);
+
+        SmpAspacePeers peers;
+        ASSERT_EQ(peers.start(aspace.as_ptr_mut()), ours::Status::Ok);
+
+        auto const rw =
+            ours::mm::MmuFlags::Readable | ours::mm::MmuFlags::Writable | ours::mm::MmuFlags::User;
+        std::array<ours::VirtAddr, 8> bases{};
+        for (usize m = 0; m < map_count; ++m) {
+            auto target_vmo = origin;
+            if (m + 2 >= map_count && map_count > 2) {
+                target_vmo = slice;
+            }
+            auto mapped = aspace->root_vma()->map_vmo(ours::VirtAddr::Anywhere, bytes, 0, rw,
+                                                      ours::mm::VmaFlags::PermMask, target_vmo,
+                                                      ours::mm::MapOptions::Commit, "batch-map");
+            ASSERT_TRUE(mapped.is_ok());
+            bases[m] = mapped.unwrap()->base();
+            // Warm Writable TLB entries on every peer CPU for every mapping.
+            EXPECT_EQ(peers.run_phase(PeerCommand::WriteValues, bases[m], pages, 0x5500'0000U), 0U);
+        }
+
+        // One batched range_change_locked() strips Write across all origin and
+        // slice mappings before publishing |clone|.
+        ustl::Arc<ours::mm::VmObjectPaged> clone;
+        ASSERT_EQ(origin->create_clone(0, bytes, &clone), ours::Status::Ok);
+
+        // If any peer CPU retained a stale Writable TLB entry for any of the
+        // mappings, writing through it would bypass COW and overwrite |clone|.
+        for (usize m = 0; m < map_count; ++m) {
+            EXPECT_EQ(peers.run_phase(PeerCommand::WriteValues, bases[m], pages,
+                                      0x6600'0000U + static_cast<u32>(m * 0x100U)),
+                      0U);
+        }
+
+        for (usize p = 0; p < pages; ++p) {
+            u32 snap = 0;
+            ASSERT_EQ(clone->read(&snap, p * PAGE_SIZE, sizeof(snap)), ours::Status::Ok);
+            EXPECT_EQ(snap, 0x5500'0000U + static_cast<u32>(p));
+        }
+
+        for (usize m = 0; m < map_count; ++m) {
+            ASSERT_EQ(aspace->root_vma()->unmap(bases[m], bytes), ours::Status::Ok);
+        }
+        clone = {};
+        slice = {};
+        peers.stop();
+        origin = {};
+        ASSERT_EQ(aspace->destroy(), ours::Status::Ok);
+    }
+}
 } // namespace

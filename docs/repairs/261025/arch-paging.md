@@ -48,68 +48,32 @@ Zircon's `X86PageTableBase::AddMapping()` and `AddMappingL0()` have the same loo
 **Acceptance**
 A one-page map runs no more instructions than the engine's 125, or the user's decision to leave it is recorded in the report; ranges and the bulk map keep their times.
 
-## 2. Invalidation is one invlpg per 4 KiB page, with no ceiling and no regard for leaf size
+## 2. Invalidation has no regard for 2 MiB leaf size or kernel Global ceilings
 
 **Severity**
-Low: performance only. It grows with the size of every unmap and protect, on every CPU in the shootdown.
+Low: performance only. User address spaces now switch to a CR3 reload past 32 pages (`docs/perf/261207/tlb-shootdown.md`), leaving only kernel Global ranges and sub-ceiling 2 MiB leaf invalidations.
 
 **Symptom**
-Not measured. `ArchVmAspace::invalidate(va, n)` runs `invlpg` once per page on every target CPU, inside one IPI. Two consequences:
-
-- **Unmapping 64 MiB** is 16384 `invlpg` on each CPU running the address space, with the initiator waiting for all of them.
-- **A 2 MiB leaf costs 512 `invlpg`.** A single `invlpg` at any address inside a large leaf drops that leaf's TLB entry; the other 511 only repeat it.
+Not measured on hardware. For kernel Global mappings (where CR3 reload does not flush Global entries), `ArchVmAspace::invalidate(va, n)` still runs `invlpg` once per 4 KiB page on every online CPU, and unmapping a single 2 MiB leaf passes `n = 512` rather than `1` leaf invalidation.
 
 **Cause**
-`invalidate()` knows a page count and nothing about the leaves that held the range, and it has no point at which a whole flush becomes cheaper.
+`invalidate()` receives a 4 KiB page count and nothing about the leaf sizes that held the range, and kernel Global shootdowns have no `INVPCID` / `CR4.PGE` ceiling path.
 
 **Change**
-Measure: `invlpg` count and shootdown time per unmap of 1, 512, 32768 pages, at 4 KiB and with 2 MiB leaves.
-
-- The count is exact anywhere.
-- The time needs hardware: TCG's TLB is not the CPU's, so mark it hardware-only in `bench::Run`.
+Measure on hardware: `invlpg` count and shootdown time for 2 MiB leaves and large kernel unmaps.
 
 Candidates:
 
-- **A ceiling.** Past N pages, reload CR3, or use INVPCID's all-context form for Global entries, instead of N `invlpg`. Linux uses 33 (`tlb_single_page_flush_ceiling`, `arch/x86/mm/tlb.c`); the right N here is what the measurement says.
-- **Per-leaf invalidation.** The engine reports the leaves it changed with their sizes, and `invalidate()` issues one `invlpg` per leaf. Zircon's `PendingTlbInvalidation` records each item's page level for this.
+- **Kernel Global ceiling.** Past N pages in `VmasKind::Kernel`, use `INVPCID` all-context invalidation (or `CR4.PGE` toggle) instead of N `invlpg`.
+- **Per-leaf invalidation.** Report leaf granularity from the page-table walk so a single 2 MiB leaf under the ceiling issues 1 `invlpg`.
 
 **Reference**
-Linux `flush_tlb_mm_range()` and `tlb_single_page_flush_ceiling`. Zircon `PendingTlbInvalidation` (`page_tables.h`), whose `item[32]` turns into `full_shootdown` past its size.
+Linux `flush_tlb_kernel_range()` (`arch/x86/mm/tlb.c`); Zircon `PendingTlbInvalidation` (`page_tables.h`).
 
 **Acceptance**
-The bench's `invlpg` count for a 2 MiB-leaf unmap drops from 512 to 1, and shootdown time on hardware is recorded for the ceiling the user picks.
+The bench's `invlpg` count for a single 2 MiB-leaf unmap drops to 1, and kernel Global shootdown time on hardware is recorded.
 
-## 3. Each page-table operation is its own shootdown
-
-**Severity**
-Low: performance only. It is paid by any one logical change that touches several ranges.
-
-**Symptom**
-Not measured. One change that reaches several mappings sends one synchronous IPI round per range and waits for each. Two examples:
-
-- `VmCowPages::change_range_locked()` takes Write off a node's pages in every mapping of every object over it (node, then attachments, then objects, then mappings).
-- A `take_pages()` unmaps in the same way.
-
-**Cause**
-`ArchVmAspace::unmap()` and `protect()` invalidate before they return. Nothing can gather invalidations from several calls and flush once.
-
-**Change**
-Measure: IPI rounds per `take_pages()` and per clone's remove-write, over objects with 1, 4 and 16 mappings.
-
-Candidate: a gather object that the operations append to, flushed once at the end of the logical change (Linux `mmu_gather`, Zircon `ConsistencyManager`).
-
-Cost:
-
-- **Every caller must flush before anything relies on the change.** In particular, the caller must not free a frame before the flush. That is the use-after-free that per-call shootdown rules out today.
-- **The deferred-free list belongs to the gather.**
-
-**Reference**
-Linux `struct mmu_gather` (`include/asm-generic/tlb.h`), `tlb_finish_mmu()`. Zircon `X86PageTableImpl::ConsistencyManager` (`page_tables.h`).
-
-**Acceptance**
-IPI rounds per clone's remove-write over 16 mappings, before and after, with the user's decision on where the gather lives.
-
-## 4. No PCIDs: every switch between processes flushes the TLB
+## 3. No PCIDs: every switch between processes flushes the TLB
 
 **Severity**
 Low: performance only. It is paid on every context switch between two user address spaces.
@@ -138,7 +102,7 @@ Zircon `PCIDAllocator` and `X86ArchVmAspace::ContextSwitch()` (`arch/x86/mmu.cc`
 **Acceptance**
 The ping-pong time on hardware before and after, recorded with the user's decision on how a CPU that ran the address space earlier is kept correct.
 
-## 5. Interrupts are off for the whole of a range operation
+## 4. Interrupts are off for the whole of a range operation
 
 **Severity**
 Low: latency only. It grows with the size of a map, unmap or protect, on the CPU doing it.

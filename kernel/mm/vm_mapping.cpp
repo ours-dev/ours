@@ -527,7 +527,8 @@ auto VmMapping::protect_locked(VirtAddr base, usize size, MmuFlags mmuf) -> Stat
 }
 
 auto VmMapping::range_change_locked_object(VmObject &object, usize const vmo_offset,
-                                           usize const len, RangeOp const op) -> void {
+                                           usize const len, RangeOp const op,
+                                           TlbShootdownBatch &batch) -> void {
     m_canary.verify<Self>();
     object.lock().assert_held();
 
@@ -557,7 +558,7 @@ auto VmMapping::range_change_locked_object(VmObject &object, usize const vmo_off
         // in a user address space, which sets one aside for every leaf
         // (map_block_locked(), PageTable::Flags::SplitsLargeLeaves).
         auto const status =
-            arch_aspace.unmap(base, size >> PAGE_SHIFT, UnmapOptions::None, nullptr);
+            arch_aspace.unmap(base, size >> PAGE_SHIFT, UnmapOptions::None, nullptr, &batch);
         ASSERT(Status::Ok == status, "could not unmap pages leaving their object");
         return;
     }
@@ -571,7 +572,8 @@ auto VmMapping::range_change_locked_object(VmObject &object, usize const vmo_off
         if (!(region_mmuf & MmuFlags::Writable)) {
             continue;
         }
-        auto const status = arch_aspace.protect(region_base, region_size >> PAGE_SHIFT, KEEP);
+        auto const status =
+            arch_aspace.protect(region_base, region_size >> PAGE_SHIFT, KEEP, &batch);
         ASSERT(Status::Ok == status,
                "could not take Write off a mapping of pages about to be shared");
     }
