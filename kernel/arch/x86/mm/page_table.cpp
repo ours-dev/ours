@@ -10,6 +10,7 @@
 #include <atomic>
 
 #include <arch/spin_hint.hpp>
+#include <arch/x86/tlb.hpp>
 
 namespace ours::mm {
 
@@ -98,6 +99,27 @@ auto PageTable::map_pages(VirtAddr va, PhysAddr pa, usize n, MmuFlags flags, Arc
     }
     Guard<sync::SpinLock, IrqSave> guard(m_lock);
     return map(va, pa, n, flags, options, mapped);
+}
+
+auto PageTable::remap_page(VirtAddr const va, PhysAddr const pa, MmuFlags const flags,
+                           RemapFlush *const out_flush) -> Status {
+    if (splits_large_leaves()) {
+        ::arch::AutoInterruptDisabler irq_guard;
+        if (auto const fast = try_remap_single_pt(va, pa, flags, out_flush)) {
+            if (*fast == Status::Ok && *out_flush == RemapFlush::LocalOnly) {
+                arch::x86_invlpg(va);
+                *out_flush = RemapFlush::None;
+            }
+            return *fast;
+        }
+    }
+    Guard<sync::SpinLock, IrqSave> guard(m_lock);
+    auto const status = remap_one(va, pa, flags, out_flush);
+    if (status == Status::Ok && *out_flush == RemapFlush::LocalOnly) {
+        arch::x86_invlpg(va);
+        *out_flush = RemapFlush::None;
+    }
+    return status;
 }
 
 /// One walk for the whole batch (X86PageTableImpl::map_frames()): the frames

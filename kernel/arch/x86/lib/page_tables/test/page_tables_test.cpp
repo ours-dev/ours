@@ -19,6 +19,7 @@ using page_tables::MmuFormat;
 using page_tables::PageTableLevel;
 using page_tables::PhysAddr;
 using page_tables::PteVal;
+using page_tables::RemapFlush;
 using page_tables::VirtAddr;
 
 constexpr usize KB = 1024;
@@ -107,6 +108,7 @@ class HostTable final: public page_tables::X86PageTableImpl<HostTable> {
     using X86PageTableImpl::map_frames;
     using X86PageTableImpl::protect;
     using X86PageTableImpl::query;
+    using X86PageTableImpl::remap_one;
     using X86PageTableImpl::second_level_empty;
     using X86PageTableImpl::unmap;
 
@@ -999,6 +1001,65 @@ TEST(Narrowing, AgreesWithConvertingEveryEntry) {
     }
     EXPECT_EQ(checked, 65536U);
     EXPECT_EQ(different, 0U);
+}
+
+TEST(Remap, ClassifiesAbsentWideningFrameChangeAndLargeLeafSplit) {
+    constexpr auto USER_RO = MmuFlags::Readable | MmuFlags::User;
+    constexpr auto USER_RW = MmuFlags::Readable | MmuFlags::Writable | MmuFlags::User;
+    constexpr auto USER_RX = MmuFlags::Readable | MmuFlags::Executable | MmuFlags::User;
+
+    HostTable table(true);
+    RemapFlush flush = RemapFlush::Shootdown;
+
+    // Absent slot -> installs the 4 KiB leaf with RemapFlush::None.
+    EXPECT_EQ(table.remap_one(VirtAddr{0x40'0000}, PhysAddr{0x10'0000}, USER_RO, &flush),
+              Status::Ok);
+    EXPECT_EQ(flush, RemapFlush::None);
+    EXPECT_EQ(phys(table, VirtAddr{0x40'0000}), PhysAddr{0x10'0000U});
+    EXPECT_EQ(table.query(VirtAddr{0x40'0000}).value().flags, MmuFlags::Present | USER_RO);
+
+    // Same frame, RO -> RW widening -> RemapFlush::LocalOnly.
+    EXPECT_EQ(table.remap_one(VirtAddr{0x40'0000}, PhysAddr{0x10'0000}, USER_RW, &flush),
+              Status::Ok);
+    EXPECT_EQ(flush, RemapFlush::LocalOnly);
+    EXPECT_EQ(table.query(VirtAddr{0x40'0000}).value().flags, MmuFlags::Present | USER_RW);
+
+    // Same frame, RW -> RWX widening -> RemapFlush::LocalOnly.
+    EXPECT_EQ(table.remap_one(VirtAddr{0x40'0000}, PhysAddr{0x10'0000}, USER_RWX, &flush),
+              Status::Ok);
+    EXPECT_EQ(flush, RemapFlush::LocalOnly);
+    EXPECT_EQ(table.query(VirtAddr{0x40'0000}).value().flags, MmuFlags::Present | USER_RWX);
+
+    // Same frame, idempotent RWX -> RWX -> RemapFlush::LocalOnly.
+    EXPECT_EQ(table.remap_one(VirtAddr{0x40'0000}, PhysAddr{0x10'0000}, USER_RWX, &flush),
+              Status::Ok);
+    EXPECT_EQ(flush, RemapFlush::LocalOnly);
+
+    // Same frame, RWX -> RX narrowing (Writable removed) -> RemapFlush::Shootdown.
+    EXPECT_EQ(table.remap_one(VirtAddr{0x40'0000}, PhysAddr{0x10'0000}, USER_RX, &flush),
+              Status::Ok);
+    EXPECT_EQ(flush, RemapFlush::Shootdown);
+
+    // Same frame, cache attribute change -> RemapFlush::Shootdown.
+    EXPECT_EQ(table.remap_one(VirtAddr{0x40'0000}, PhysAddr{0x10'0000},
+                              USER_RX | MmuFlags::Discache, &flush),
+              Status::Ok);
+    EXPECT_EQ(flush, RemapFlush::Shootdown);
+
+    // Different physical frame (COW replacement) -> RemapFlush::Shootdown.
+    EXPECT_EQ(table.remap_one(VirtAddr{0x40'0000}, PhysAddr{0x20'0000}, USER_RW, &flush),
+              Status::Ok);
+    EXPECT_EQ(flush, RemapFlush::Shootdown);
+    EXPECT_EQ(phys(table, VirtAddr{0x40'0000}), PhysAddr{0x20'0000U});
+
+    // Overwriting one 4 KiB page inside a 2 MiB leaf splits the leaf -> RemapFlush::Shootdown.
+    table.leaf(VirtAddr{0x60'0000}, PageTableLevel::PageDirectory, PhysAddr{0x4000'0000}, USER_RO);
+    EXPECT_EQ(table.remap_one(VirtAddr{0x60'1000}, PhysAddr{0x30'0000}, USER_RW, &flush),
+              Status::Ok);
+    EXPECT_EQ(flush, RemapFlush::Shootdown);
+    EXPECT_EQ(phys(table, VirtAddr{0x60'1000}), PhysAddr{0x30'0000U});
+    EXPECT_EQ(phys(table, VirtAddr{0x60'2000}), PhysAddr{0x4000'2000U});
+    EXPECT_EQ(leaf_size(table, VirtAddr{0x60'2000}), 4 * KB);
 }
 
 } // namespace

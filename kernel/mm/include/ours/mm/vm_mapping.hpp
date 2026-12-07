@@ -149,7 +149,7 @@ class VmMapping final: public VmAreaOrMapping {
     auto widen_present_locked(VmFault *vmf, VirtAddr va, PhysAddr existing, MmuFlags mmuf,
                               bool will_write) -> ustl::Pair<Status, usize>;
 
-    /// Replaces the entry at |va| with one for |pa| and |mmuf|: unmap, then map.
+    /// Replaces the entry at |va| in place with one for |pa| and |mmuf|.
     TA_REQUIRES_SHARED(get_lock())
     auto remap_locked(VirtAddr va, PhysAddr pa, MmuFlags mmuf) -> ustl::Pair<Status, usize>;
 

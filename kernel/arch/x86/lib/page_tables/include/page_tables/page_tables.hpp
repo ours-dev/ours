@@ -104,6 +104,22 @@ struct TableTeardown {
     usize leaves = 0;
 };
 
+/// What TLB invalidation a single-page in-place remap requires after dropping
+/// the page-table lock.
+enum class RemapFlush : u8 {
+    /// The overwritten slot was absent, so no CPU can hold a stale entry.
+    None,
+
+    /// The physical frame and non-permission attributes stayed identical and no
+    /// permission was removed; only the calling CPU's local TLB needs flushing
+    /// so its immediate retry sees the widened permission.
+    LocalOnly,
+
+    /// The physical frame changed, a permission or attribute was narrowed, or a
+    /// large leaf was split; every active CPU must drop the old translation.
+    Shootdown,
+};
+
 /// Where a walk over a range is: the next address, and the bytes still to do.
 struct RangeCursor {
     VirtAddr va;
@@ -353,6 +369,49 @@ class X86PageTableImpl {
         MapCursor cursor{
             .va = va, .remaining = n * PAGE_SIZE, .runs = frames, .run_size = PAGE_SIZE};
         return ustl::some(map_in_pt(pt, va, cursor, flags, options, mapped));
+    }
+
+    /// Single-PT fast path for single-page in-place remap: overwrites the 4 KiB
+    /// leaf under only that PT's lock and classifies the required TLB flush
+    /// from the entry that was actually overwritten.
+    [[nodiscard]]
+    auto try_remap_single_pt(VirtAddr const va, PhysAddr const pa, MmuFlags const flags,
+                             RemapFlush *const out_flush) -> ustl::Option<ours::Status> {
+        using Format = typename Derived::Format;
+        *out_flush = RemapFlush::None;
+        if (!range_is_valid(va, 1) || std::to_underlying(pa) % PAGE_SIZE != 0 ||
+            pa > MAX_PHYS_ADDR || PAGE_SIZE - 1 > MAX_PHYS_ADDR - pa) {
+            return ustl::some(ours::Status::InvArgs);
+        }
+        PhysAddr pt{};
+        if (find_leaf_table_lockless(va, &pt) != LeafTableLookup::FoundPt) {
+            return ustl::NONE;
+        }
+        auto const new_entry =
+            Format::leaf(pa, Format::leaf_bits(PageTableLevel::PageTable, flags));
+        LastLevelGuard pt_guard{derived(), pt};
+        auto &slot = derived().table(pt)[index(PageTableLevel::PageTable, va)];
+        auto const old_entry = slot.value;
+        slot.value = new_entry;
+
+        if (!is_present(old_entry)) {
+            *out_flush = RemapFlush::None;
+            return ustl::some(ours::Status::Ok);
+        }
+        if (address(old_entry) == pa) {
+            auto const old_flags =
+                Format::to_mmu_flags(old_entry, PageTableLevel::PageTable) & ~MmuFlags::Present;
+            auto const new_flags = (flags | MmuFlags::Readable) & ~MmuFlags::Present;
+            auto const removed = old_flags & ~new_flags;
+            auto const same_domain =
+                (old_flags & ~MmuFlags::PermMask) == (new_flags & ~MmuFlags::PermMask);
+            if (removed == MmuFlags{} && same_domain) {
+                *out_flush = RemapFlush::LocalOnly;
+                return ustl::some(ours::Status::Ok);
+            }
+        }
+        *out_flush = RemapFlush::Shootdown;
+        return ustl::some(ours::Status::Ok);
     }
 
     /// Single-PT fast path for unmap().
@@ -615,6 +674,30 @@ class X86PageTableImpl {
         MapCursor cursor{
             .va = va, .remaining = n * PAGE_SIZE, .runs = frames, .run_size = PAGE_SIZE};
         return map_with(va, n, cursor, flags, options, mapped);
+    }
+
+    /// Replaces or installs the single 4 KiB translation at |va| with |pa| and
+    /// |flags| under the caller's structural lock, splitting an enclosing 2 MiB
+    /// leaf if needed, and reports the required TLB invalidation in |out_flush|.
+    [[nodiscard]]
+    auto remap_one(VirtAddr const va, PhysAddr const pa, MmuFlags const flags,
+                   RemapFlush *const out_flush) -> ours::Status {
+        if (auto const fast = try_remap_single_pt(va, pa, flags, out_flush)) {
+            return *fast;
+        }
+        auto const lookup = find_leaf_table_lockless(va, nullptr);
+        auto const status = map(
+            va, pa, 1, flags, MapOptions::OverwriteIfExisting | MapOptions::UndoOnFailure, nullptr);
+        if (status != ours::Status::Ok) {
+            *out_flush = RemapFlush::None;
+            return status;
+        }
+        if (lookup == LeafTableLookup::Absent) {
+            *out_flush = RemapFlush::None;
+        } else {
+            *out_flush = RemapFlush::Shootdown;
+        }
+        return ours::Status::Ok;
     }
 
     /// Whether the 2 MiB entry |va| falls under is empty, so that a 2 MiB

@@ -37,6 +37,7 @@ class PageTable final: public ::page_tables::X86PageTableImpl<PageTable> {
 
   public:
     using TableTeardown = ::page_tables::TableTeardown;
+    using RemapFlush = ::page_tables::RemapFlush;
 
     /// What kind of table this is, fixed when it is made.
     enum class Flags : u8 {
@@ -81,6 +82,8 @@ class PageTable final: public ::page_tables::X86PageTableImpl<PageTable> {
 
     auto map_pages(VirtAddr va, PhysAddr pa, usize n, MmuFlags flags, ArchMapOptions options,
                    usize *mapped) -> Status;
+
+    auto remap_page(VirtAddr va, PhysAddr pa, MmuFlags flags, RemapFlush *out_flush) -> Status;
 
     auto map_pages_bulk(VirtAddr va, PhysAddr *pa, usize n, MmuFlags flags, ArchMapOptions options,
                         usize *mapped) -> Status;

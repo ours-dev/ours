@@ -14,6 +14,10 @@ namespace ours::mm {
 namespace {
     constexpr auto INVALID_PCID = u16{0xffff};
 
+    /// Maximum page count invalidated via per-page `invlpg` in a non-PCID user
+    /// address space before switching to a whole-aspace CR3 reload.
+    constexpr usize SINGLE_PAGE_FLUSH_CEILING = 32;
+
     /// Sets or clears |cpu|'s bit in |mask|. std::atomic<CpuMask> has no
     /// fetch_or or fetch_and, so it is a compare-and-swap loop, as
     /// IpiService::handle_generic() clears its own bit: two CPUs switching at
@@ -265,6 +269,16 @@ auto ArchVmAspace::map_bulk(VirtAddr va, PhysAddr *pa, usize n, MmuFlags flags,
     return status;
 }
 
+auto ArchVmAspace::remap(VirtAddr const va, PhysAddr const pa, MmuFlags const flags) -> Status {
+    m_canary.verify<Self>();
+    PageTable::RemapFlush flush = PageTable::RemapFlush::None;
+    auto const status = m_page_table.remap_page(va, pa, flags, &flush);
+    if (status == Status::Ok && flush == PageTable::RemapFlush::Shootdown) {
+        invalidate(va, 1);
+    }
+    return status;
+}
+
 auto ArchVmAspace::unmap(VirtAddr va, usize n, UnmapOptions options, usize *unmapped) -> Status {
     m_canary.verify<Self>();
     usize done = 0;
@@ -386,29 +400,39 @@ auto ArchVmAspace::invalidate(VirtAddr const va, usize const n) -> void {
         return;
     }
 
+    CpuMask targets;
+    if (m_kind == VmasKind::User) {
+        DEBUG_ASSERT(m_pcid == INVALID_PCID, "user TLB shootdown assumes no PCID");
+        std::atomic_thread_fence(std::memory_order_seq_cst);
+        targets = m_active_cpus.load(std::memory_order_relaxed);
+        if (targets.none()) {
+            return;
+        }
+        if (n > SINGLE_PAGE_FLUSH_CEILING) {
+            IpiService::sync_exec(targets, [](void *) { arch::tlb_invalidate_all(); }, nullptr);
+            return;
+        }
+    } else {
+        targets = Cpu::online_mask();
+        if (targets.count() <= 1) {
+            for (usize i = 0; i < n; ++i) {
+                arch::x86_invlpg(va + i * PAGE_SIZE);
+            }
+            return;
+        }
+    }
+
     struct Range {
         VirtAddr va;
         usize n;
     };
     auto range = Range{va, n};
     auto const invalidate_here = [](void *const context) {
-        auto const &range = *static_cast<Range const *>(context);
-        for (usize i = 0; i < range.n; ++i) {
-            arch::x86_invlpg(range.va + i * PAGE_SIZE);
+        auto const &r = *static_cast<Range const *>(context);
+        for (usize i = 0; i < r.n; ++i) {
+            arch::x86_invlpg(r.va + i * PAGE_SIZE);
         }
     };
-
-    CpuMask targets;
-    if (m_kind == VmasKind::User) {
-        std::atomic_thread_fence(std::memory_order_seq_cst);
-        targets = m_active_cpus.load(std::memory_order_relaxed);
-    } else {
-        targets = Cpu::online_mask();
-        if (targets.count() <= 1) {
-            invalidate_here(&range);
-            return;
-        }
-    }
     IpiService::sync_exec(targets, invalidate_here, &range);
 }
 
@@ -427,6 +451,14 @@ auto ArchVmAspace::invalidate_all() -> void {
     DEBUG_ASSERT(m_pcid == INVALID_PCID, "a whole-space flush by CR3 reload with a PCID");
     std::atomic_thread_fence(std::memory_order_seq_cst);
     auto const targets = m_active_cpus.load(std::memory_order_relaxed);
+    if (targets.none()) {
+        return;
+    }
     IpiService::sync_exec(targets, [](void *) { arch::tlb_invalidate_all(); }, nullptr);
+}
+
+auto ArchVmAspace::invalidate_local(VirtAddr const va) -> void {
+    m_canary.verify<Self>();
+    arch::x86_invlpg(va);
 }
 } // namespace ours::mm

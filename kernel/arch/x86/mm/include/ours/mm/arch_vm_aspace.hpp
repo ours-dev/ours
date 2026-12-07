@@ -46,6 +46,13 @@ class ArchVmAspace {
     auto map_bulk(VirtAddr, PhysAddr *, usize n, MmuFlags flags, ArchMapOptions options,
                   usize *mapped) -> Status;
 
+    /// Atomically replaces or installs the single 4 KiB translation at |va|
+    /// with |pa| and |flags|, flushing only the calling CPU's local TLB when
+    /// the frame is unchanged and permissions only widened, and running a full
+    /// shootdown when the frame changed, permissions narrowed, or a large leaf
+    /// was split.
+    auto remap(VirtAddr va, PhysAddr pa, MmuFlags flags) -> Status;
+
     auto unmap(VirtAddr, usize n, UnmapOptions options, usize *unmapped) -> Status;
 
     /// Takes permissions away and never gives one: each entry keeps only the
@@ -83,6 +90,9 @@ class ArchVmAspace {
     /// page, an accessed-bit harvest. A user address space's only; see the
     /// definition.
     auto invalidate_all() -> void;
+
+    /// Drops any stale translation for |va| from the calling CPU's local TLB.
+    auto invalidate_local(VirtAddr va) -> void;
 
     /// The CPUs whose CR3 holds this address space's page table right now.
     /// A snapshot: by the time it is read a CPU may have switched in or out.

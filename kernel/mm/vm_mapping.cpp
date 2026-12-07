@@ -708,6 +708,7 @@ auto VmMapping::page_fault(VmFault *vmf) -> ustl::Pair<Status, usize> {
         MmuFlags existing_mmuf{};
         if (Status::Ok == arch_aspace.query(va, &existing, &existing_mmuf)) {
             if (!(needs & ~existing_mmuf)) {
+                arch_aspace.invalidate_local(va);
                 return {Status::Ok, 0};
             }
             return widen_present_locked(vmf, va, existing, mmuf, will_write);
@@ -838,6 +839,7 @@ auto VmMapping::page_fault(VmFault *vmf) -> ustl::Pair<Status, usize> {
         return {Status::Ok, 0};
     }
     if (!(needs & ~existing_mmuf)) {
+        arch_aspace.invalidate_local(va);
         return {Status::Ok, 0};
     }
     if (will_write) {
@@ -859,13 +861,13 @@ auto VmMapping::page_fault(VmFault *vmf) -> ustl::Pair<Status, usize> {
 /// An access that needs only Execute keeps the entry's frame and whatever Write
 /// it has, since it proves nothing about the page being the writer's.
 ///
-/// Unmap and then map, under the address space's lock the fault holds, so no
-/// other fault in this address space sees the gap. Another CPU running it and
-/// touching the page in the gap faults, waits for that lock, and finds the entry
-/// present. What such a CPU holds in its TLB of the old entry is the open
-/// question of the design: a stale entry with less than the new one only faults
-/// again, which is safe, but a fork leaves the old frame mapped read-only there
-/// until it is flushed, and a reader on that CPU sees the page as it was.
+/// Overwrites the entry in place under the page table's lock, avoiding any
+/// intermediate unmapped gap for concurrent readers. When the physical frame
+/// changes (copy-on-write to a fresh page), every active CPU drops the old
+/// read-only translation before the VMO lock is released; when the frame is
+/// unchanged and permissions only widen, only the faulting CPU's local TLB is
+/// flushed and any peer holding a narrower entry faults at most once to
+/// refresh locally.
 auto VmMapping::widen_present_locked(VmFault *vmf, VirtAddr va, PhysAddr existing, MmuFlags mmuf,
                                      bool will_write) -> ustl::Pair<Status, usize> {
     auto pa = existing;
@@ -913,13 +915,9 @@ auto VmMapping::widen_present_locked(VmFault *vmf, VirtAddr va, PhysAddr existin
 
     // A physical object has no copy-on-write: the frame is the mapping's, and
     // the region says what it may have. Under a shared aspace lock, two CPUs
-    // widening the same physical page concurrently can race inside remap_locked;
-    // AlreadyExists means the peer already installed the widened entry.
-    auto const result = remap_locked(va, pa, new_mmuf);
-    if (result.first == Status::AlreadyExists) {
-        return {Status::Ok, 0};
-    }
-    return result;
+    // widening the same physical page concurrently both overwrite the leaf with
+    // the same frame and permissions under the PT spin lock.
+    return remap_locked(va, pa, new_mmuf);
 }
 
 /// Everything a 2 MiB leaf needs, cheapest first:
@@ -981,21 +979,10 @@ auto VmMapping::map_block_locked(VmObjectPaged &vmo, VirtAddr const window, MmuF
 }
 
 auto VmMapping::remap_locked(VirtAddr va, PhysAddr pa, MmuFlags mmuf) -> ustl::Pair<Status, usize> {
-    auto &arch_aspace = m_aspace->arch_aspace();
-    if (auto const status = arch_aspace.unmap(va, 1, UnmapOptions::None, nullptr);
-        Status::Ok != status) {
+    if (auto const status = m_aspace->arch_aspace().remap(va, pa, mmuf); Status::Ok != status) {
         return {status, 0};
     }
-    usize nr_mapped = 0;
-    if (auto const status = arch_aspace.map(
-            va, pa, 1, mmuf, ArchMapOptions::ErrorIfExisting | ArchMapOptions::UndoOnFailure,
-            &nr_mapped);
-        Status::Ok != status) {
-        // The entry is gone and the next access faults and maps it afresh, which is
-        // the safe way for this to fail.
-        return {status, 0};
-    }
-    return {Status::Ok, nr_mapped};
+    return {Status::Ok, 1};
 }
 
 INIT_CODE
