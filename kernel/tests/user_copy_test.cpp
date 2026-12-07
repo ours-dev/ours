@@ -57,6 +57,9 @@
 #include <ours/task/auto_preempt_disabler.hpp>
 #include <ours/task/thread.hpp>
 
+#include <cstring>
+
+#include <heap/new.hpp>
 #include <ktest/ktest.hpp>
 #include <logz4/log.hpp>
 #include <user_copy/user_copy.hpp>
@@ -335,6 +338,73 @@ namespace {
                 status == Status::Ok && back == Status::Ok && got[0] == A && got[1] == E,
                 "read_user into a mapping of the same VMO neither deadlocks nor loses bytes");
             auto _ = root->unmap(m, 2 * PAGE_SIZE);
+        }
+
+        // Reading unpopulated holes of an anonymous VMO through read() and
+        // read_user() must return zeros alongside resident bytes without
+        // committing new physical frames into the VMO.
+        {
+            constexpr usize SPARSE_PAGES = 6;
+            constexpr usize READ_OFFSET = PAGE_SIZE + 128;
+            constexpr usize READ_LEN = 4 * PAGE_SIZE - 64;
+            ustl::Arc<mm::VmObjectPaged> sparse;
+            ustl::Arc<mm::VmObjectPaged> user_dst_vmo;
+            ASSERT_OK(mm::VmObjectPaged::create(mm::ALLOC_USER, SPARSE_PAGES * PAGE_SIZE,
+                                                mm::VmoFlags::Lazy, &sparse),
+                      "create sparse VMO");
+            ASSERT_OK(mm::VmObjectPaged::create(mm::ALLOC_USER, 4 * PAGE_SIZE, mm::VmoFlags::Lazy,
+                                                &user_dst_vmo),
+                      "create user destination VMO");
+
+            // Populate only page 2 with 0x55; pages 0, 1, 3, 4, 5 stay holes.
+            auto *const kbuf = new (mm::ALLOC_KERNEL) u8[READ_LEN];
+            auto *const pattern = new (mm::ALLOC_KERNEL) u8[PAGE_SIZE];
+            ASSERT(kbuf != nullptr && pattern != nullptr, "allocate sparse test scratch");
+            std::memset(pattern, 0x55, PAGE_SIZE);
+            std::memset(kbuf, 0xCC, READ_LEN);
+            ASSERT_OK(sparse->write(pattern, 2 * PAGE_SIZE, PAGE_SIZE), "populate page 2");
+            EXPECT_EQ(sparse->committed_pages(0, SPARSE_PAGES * PAGE_SIZE), usize{1},
+                      "only page 2 is committed before sparse reads");
+
+            auto dst_map =
+                root->map_vmo(VirtAddr::Anywhere, 4 * PAGE_SIZE, 0, flags, mm::VmaFlags::PermMask,
+                              user_dst_vmo, mm::MapOptions::Lazy, "usercopy sparse dst");
+            ASSERT(dst_map.is_ok(), "map sparse user destination");
+            auto const dst_va = dst_map.unwrap()->base();
+
+            EXPECT_OK(sparse->read(kbuf, READ_OFFSET, READ_LEN), "sparse kernel read");
+            EXPECT_OK(sparse->read_user(user_copy::UserOutPtr<u8>(dst_va), READ_OFFSET, READ_LEN),
+                      "sparse read_user into lazy user buffer");
+            EXPECT_EQ(sparse->committed_pages(0, SPARSE_PAGES * PAGE_SIZE), usize{1},
+                      "neither read() nor read_user() commits frames for anonymous holes");
+
+            auto *const ubuf = new (mm::ALLOC_KERNEL) u8[READ_LEN];
+            ASSERT(ubuf != nullptr, "allocate user readback scratch");
+            std::memset(ubuf, 0xEE, READ_LEN);
+            EXPECT_OK(user_dst_vmo->read(ubuf, 0, READ_LEN), "read back user destination VMO");
+
+            bool kbuf_ok = true;
+            bool ubuf_ok = true;
+            for (usize i = 0; i < READ_LEN; ++i) {
+                auto const vmo_pos = READ_OFFSET + i;
+                u8 expected = 0;
+                if (vmo_pos >= 2 * PAGE_SIZE && vmo_pos < 3 * PAGE_SIZE) {
+                    expected = 0x55;
+                }
+                if (kbuf[i] != expected) {
+                    kbuf_ok = false;
+                }
+                if (ubuf[i] != expected) {
+                    ubuf_ok = false;
+                }
+            }
+            EXPECT_TRUE(kbuf_ok && ubuf_ok,
+                        "unaligned sparse read() and read_user() match resident and hole bytes");
+
+            auto _ = root->unmap(dst_va, 4 * PAGE_SIZE);
+            delete[] ubuf;
+            delete[] pattern;
+            delete[] kbuf;
         }
 
         auto _ = root->unmap(q0, 3 * PAGE_SIZE);

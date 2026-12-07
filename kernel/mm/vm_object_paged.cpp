@@ -6,6 +6,7 @@
 #include <ours/mm/vm_aspace.hpp>
 #include <ours/mm/vm_object_paged.hpp>
 #include <ours/mm/vm_page_splice_list.hpp>
+#include <ours/mm/vmm.hpp>
 #include <ours/task/thread.hpp>
 
 #include <algorithm>
@@ -585,12 +586,15 @@ auto VmObjectPaged::source_owner_id() const -> ustl::Option<u64> {
 /// m_lock is a sleeping lock, not a spin lock, so a long copy holds up other
 /// users of this VMO but never a CPU with interrupts off.
 auto VmObjectPaged::copy_page_by_page(usize const offset, usize const size, bool const will_write,
-                                      CopyPage const &copy) -> Status {
+                                      CopyPage const &copy, ZeroCopyMode const zero_mode)
+    -> Status {
     m_canary.verify<Self>();
 
     if (!size) {
         return Status::Ok;
     }
+
+    bool const anonymous_read = !will_write && !m_cow_pages->has_page_source();
 
     usize done = 0;
     // The last fault resolved, and how far the copy had got when it was taken;
@@ -629,11 +633,56 @@ auto VmObjectPaged::copy_page_by_page(usize const offset, usize const size, bool
                 auto const in_page = at - round_down(at, PAGE_SIZE);
                 auto const chunk = std::min<usize>(size - done, PAGE_SIZE - in_page);
 
-                // A reader is content with whatever is there and a writer needs
-                // a page of its own -- the same choice the fault path makes. For
-                // an anonymous VMO both commit a zeroed page where there was
-                // none, so a read of a never-written page reads zero (see
-                // VmCowPages::Cursor).
+                if (anonymous_read) {
+                    auto const found = cursor.maybe_page();
+                    if (found.is_some()) {
+                        auto *const base = PhysMap::phys_to_virt<u8>(frame_to_phys(found->page));
+                        auto const result = copy(base + in_page, done, chunk);
+                        if (result.fault.is_some()) {
+                            fault = result.fault;
+                            break;
+                        }
+                        if (result.status != Status::Ok) {
+                            return result.status;
+                        }
+                        done += chunk;
+                        continue;
+                    }
+                    if (zero_mode == ZeroCopyMode::Bulk) {
+                        auto const rem_after = size - (done + chunk);
+                        usize extra = 0;
+                        if (rem_after != 0) {
+                            extra = std::min(rem_after, cursor.skip_additional_absent(
+                                                            round_up(rem_after, PAGE_SIZE)));
+                        }
+                        auto const zero_chunk = chunk + extra;
+                        auto const result = copy(nullptr, done, zero_chunk);
+                        if (result.fault.is_some()) {
+                            fault = result.fault;
+                            break;
+                        }
+                        if (result.status != Status::Ok) {
+                            return result.status;
+                        }
+                        done += zero_chunk;
+                        continue;
+                    }
+                    auto *const zero_base =
+                        PhysMap::phys_to_virt<u8>(frame_to_phys(get_zero_page()));
+                    auto const result = copy(zero_base + in_page, done, chunk);
+                    if (result.fault.is_some()) {
+                        fault = result.fault;
+                        break;
+                    }
+                    if (result.status != Status::Ok) {
+                        return result.status;
+                    }
+                    done += chunk;
+                    continue;
+                }
+
+                // A writer needs a page of its own, and a PageSource-backed
+                // reader must ask the source when a slot is empty.
                 auto page = cursor.require_page(will_write, 1, &request);
                 if (!page) {
                     if (Status::ShouldWait == page.unwrap_err()) {
@@ -714,11 +763,17 @@ auto VmObjectPaged::committed_pages(usize const offset, usize const len) -> usiz
 
 auto VmObjectPaged::read(void *const out, usize const offset, usize const size) -> Status {
     auto *const dst = static_cast<u8 *>(out);
-    return copy_page_by_page(offset, size, false,
-                             [dst](u8 const *const page, usize const done, usize const chunk) {
-                                 std::memcpy(dst + done, page, chunk);
-                                 return UserCopyCaptureResult{.status = Status::Ok, .fault = {}};
-                             });
+    return copy_page_by_page(
+        offset, size, false,
+        [dst](u8 *const page, usize const done, usize const chunk) {
+            if (page == nullptr) {
+                std::memset(dst + done, 0, chunk);
+            } else {
+                std::memcpy(dst + done, page, chunk);
+            }
+            return UserCopyCaptureResult{.status = Status::Ok, .fault = {}};
+        },
+        ZeroCopyMode::Bulk);
 }
 
 auto VmObjectPaged::write(void const *const in, usize const offset, usize const size) -> Status {

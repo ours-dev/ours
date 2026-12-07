@@ -343,3 +343,79 @@ None
 1. Why is walking `SOURCE_COW_LIST` (`VmCowPages::with_source()` nodes) guaranteed to visit every `PageKind::Reclaimable` page in the system without missing COW children or clones?
 2. Why is the lock acquisition order `VmCowPages::m_lock -> PageTable::m_lock` during rmap harvest deadlock-free against concurrent page faults (`VmAspace::m_lock -> VmCowPages::m_lock -> PageTable::m_lock`), and why must `TlbShootdownBatch::flush()` run *before* releasing `VmCowPages::m_lock`?
 3. Why must `PageQueues::mark_accessed_at()` return `true` (so `PTE.A` is cleared and flushed) for a `PageKind::Reclaimable` page even when `decode_gen(current) == mru` already holds before `rotate_reclaimable_queues()` ticks `m_mrugen`?
+
+## Skip frame allocation and bulk-zero unpopulated spans on anonymous VMO reads (2026-12-07)
+
+**Files**
+- `kernel/mm/include/ours/mm/vm_cow_pages.hpp` — add `VmCowPages::has_page_source()` and `VmCowPages::Cursor::skip_additional_absent()`
+- `kernel/mm/vm_cow_pages.cpp` — implement `Cursor::skip_additional_absent()` using `VmPageList::next_page_index()` to jump over consecutive absent slots in `O(log chunks)`
+- `kernel/mm/include/ours/mm/vm_object_paged.hpp` — add `ZeroCopyMode` (`PerPage`, `Bulk`) to `copy_page_by_page()` and update `read()` documentation
+- `kernel/mm/vm_object_paged.cpp` — serve anonymous reads via `cursor.maybe_page()` without allocating physical frames, coalescing contiguous zero spans into `std::memset()` for `read()` and copying from `get_zero_page()` per page for `read_user()`
+- `kernel/tests/user_copy_test.cpp` — verify unaligned `read()` and `read_user()` across mixed hole and resident pages return exact bytes while leaving `committed_pages()` unchanged
+
+**Symptom**
+Reading `1 MiB` (`256` pages) from an untouched anonymous `VmObjectPaged` (`vmoio.bench` `read-sparse-256`) took `1,221,000 ns` median (`1.98x` slower than reading resident pages at `617,000 ns`) and permanently committed `256` physical frames (`1 MiB` of RAM plus `16` `VmPageList` chunks) just to copy zeros out of them.
+
+**Cause**
+`VmObjectPaged::copy_page_by_page()` called `cursor.require_page(will_write, 1, &request)` unconditionally on every page even when `will_write == false` and the VMO had no `PageSource`. On a standalone anonymous node, `require_read_page()` fell through to `require_owned_page()`, allocating a physical frame from the buddy allocator, zeroing `4 KiB`, inserting it into `m_pages`, filing it on `PageQueues`, and then `memcpy`-ing `4 KiB` of zeros into the caller's destination buffer.
+
+**Change**
+When `!will_write && !m_cow_pages->has_page_source()`, query `cursor.maybe_page()` instead of `cursor.require_page()`:
+- Resident pages (owned or inherited through a hidden ancestor) are copied directly from `PhysMap` and software-marked accessed as before.
+- Absent slots (holes or zero markers) allocate no frame: `read()` (`ZeroCopyMode::Bulk`) skips any immediately following absent pages via `cursor.skip_additional_absent()` and zeroes the entire span in one `std::memset()`, while `read_user()` (`ZeroCopyMode::PerPage`) copies from `get_zero_page()` one page at a time so user-buffer page faults advance `done` cleanly without re-copying earlier pages:
+
+```cpp
+                if (anonymous_read) {
+                    auto const found = cursor.maybe_page();
+                    if (found.is_some()) {
+                        auto *const base = PhysMap::phys_to_virt<u8>(frame_to_phys(found->page));
+                        ...
+                    }
+                    if (zero_mode == ZeroCopyMode::Bulk) {
+                        auto const rem_after = size - (done + chunk);
+                        usize extra = 0;
+                        if (rem_after != 0) {
+                            extra = std::min(
+                                rem_after,
+                                cursor.skip_additional_absent(round_up(rem_after, PAGE_SIZE)));
+                        }
+                        auto const zero_chunk = chunk + extra;
+                        auto const result = copy(nullptr, done, zero_chunk);
+                        ...
+                    }
+                    auto *const zero_base =
+                        PhysMap::phys_to_virt<u8>(frame_to_phys(get_zero_page()));
+                    auto const result = copy(zero_base + in_page, done, chunk);
+                    ...
+                }
+```
+
+**Reference**
+Zircon `VmObjectPaged::ReadWriteInternalLocked()` (`zircon/kernel/vm/vm_object_paged.cc`), which zeroes the destination buffer or copies from `vm_get_zero_page()` across unpopulated anonymous intervals without committing frames into `VmCowPages`.
+
+**Verification**
+- `prebuilt/clang/llvm-23/bin/clang-tidy -p out/mm-oop-review --header-filter='(vm_cow_pages|vm_object_paged)\.hpp$' kernel/mm/vm_cow_pages.cpp kernel/mm/vm_object_paged.cpp kernel/tests/user_copy_test.cpp`: `0` diagnostics in user code.
+- `python3 .agents/skills/verify/scripts/boot_check.py --out out/mm-oop-review --no-build`: `dbg PASS (5.7s)`, `rel PASS (4.8s)`, `host-tests PASS (186/186)`.
+- `kshell_run.py`: `UserCopy.*` (`1/1 PASS`), `VmoSnapshot.*` (`1/1 PASS`), `PageSource.*` (`1/1 PASS`).
+- `vmoio.bench` Stage 1 vs baseline (`n = 25`):
+
+| case | metric | unit | median before | median after | ratio | change |
+|---|---|---|---|---|---|---|
+| read-sparse-256 | ns/256pages | ns | 1221000 | 295000 | 4.14x | -75.8% |
+| read-sparse-256-pages | pages | count | 256.0 | 0 | - | -100% |
+| read-resident-256 | ns/256pages | ns | 617000 | 582000 | 1.06x (within noise) | -5.7% |
+
+**Deliberately not done**
+- Kept `read_user()` in `ZeroCopyMode::PerPage` rather than passing multi-page `zero_chunk` into `read_user()`: if the user destination buffer faults on page `k`, per-page advancement ensures `done` has already recorded pages `0..k-1`, avoiding `O(N^2)` re-copying across demand-paged user buffers.
+- Demand-read page faults (`Cursor::require_read_page()`) are switched to `ZERO_PAGE` separately in Stage 2.
+
+**How it was found**
+`vmoio.bench` diagnostic baseline (`read-sparse-256` taking `1.22 ms` and committing `256` physical frames).
+
+**The user's prediction**
+None
+
+**Three questions you should be able to answer**
+1. Why could `copy_page_by_page()` not reuse `Cursor::skip_absent()` directly after `cursor.maybe_page()` returned `NONE` when the very next page in `m_pages` was resident?
+2. Why does `read_user()` use `ZeroCopyMode::PerPage` (copying from `get_zero_page()` at most `PAGE_SIZE` bytes per iteration) while kernel `read()` uses `ZeroCopyMode::Bulk` (`std::memset` across the whole absent span)?
+3. Why must a `PageSource`-backed VMO (`m_cow_pages->has_page_source()`) still go through `cursor.require_page(false, 1, &request)` instead of treating an empty slot as zero?

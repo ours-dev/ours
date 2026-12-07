@@ -180,11 +180,11 @@ class VmObjectPaged final: public VmObject {
     [[nodiscard]]
     auto source_owner_id() const -> ustl::Option<u64> override;
 
-    /// A page nobody has written reads as zero. Reading it commits a zeroed
-    /// page, as a fault would (VmCowPages::Cursor::require_page()). In a
-    /// VMO made by with_source() there is no such page: the read waits until
-    /// the provider supplies it, and fails if the provider fails it. The same
-    /// holds for write(), read_user() and write_user().
+    /// A page nobody has written reads as zero without committing physical
+    /// frames in an anonymous VMO. In a VMO made by with_source() an unsupplied
+    /// page waits until the provider supplies it, and fails if the provider
+    /// fails it. The same holds for read_user(); write() and write_user()
+    /// commit every page they touch.
     auto read(void *out, usize offset, usize size) -> Status override;
 
     auto store_u64(usize offset, u64 value) -> Status override;
@@ -313,10 +313,22 @@ class VmObjectPaged final: public VmObject {
 
     auto commit_range_internal(usize offset, usize size, VmCowPages::CommitMode mode) -> Status;
 
-    /// Moves |chunk| bytes between |page| and the caller's buffer at |done|,
-    /// and says whether a user-side fault stopped it. |page| is writable even
-    /// for a read, so that one type serves both directions; the read copies
-    /// take it as `u8 const *`.
+    /// How absent zero spans in an anonymous read are handed to |copy|.
+    enum class ZeroCopyMode : u8 {
+        /// Hand |copy| the shared zero page's physmap pointer one page at a
+        /// time so user-buffer faults advance |done| page by page.
+        PerPage,
+
+        /// Coalesce consecutive absent pages via Cursor::skip_additional_absent()
+        /// and hand |copy| a null page pointer for the whole zero span.
+        Bulk,
+    };
+
+    /// Moves |chunk| bytes between |page| (or nullptr for a coalesced zero span
+    /// in ZeroCopyMode::Bulk) and the caller's buffer at |done|, and says
+    /// whether a user-side fault stopped it. |page| is writable even for a
+    /// read, so that one type serves both directions; the read copies take it
+    /// as `u8 const *`.
     using CopyPage =
         ustl::function::Function<auto(u8 *page, usize done, usize chunk)->UserCopyCaptureResult>;
 
@@ -329,8 +341,8 @@ class VmObjectPaged final: public VmObject {
     /// instantiated once per caller, four copies of the same code, to save one
     /// indirect call per page when each call copies up to a page. The trade
     /// ran the wrong way, so it is one walk and one indirect call now.
-    auto copy_page_by_page(usize offset, usize size, bool will_write, CopyPage const &copy)
-        -> Status;
+    auto copy_page_by_page(usize offset, usize size, bool will_write, CopyPage const &copy,
+                           ZeroCopyMode zero_mode = ZeroCopyMode::PerPage) -> Status;
 
     ustl::Arc<VmCowPages> m_cow_pages;
 

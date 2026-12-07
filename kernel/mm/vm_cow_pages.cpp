@@ -1781,6 +1781,27 @@ auto VmCowPages::Cursor::skip_absent(usize const max_bytes) -> usize {
     return skipped;
 }
 
+auto VmCowPages::Cursor::skip_additional_absent(usize const max_bytes) -> usize {
+    if (max_bytes < PAGE_SIZE || m_offset >= m_end || m_target->m_parent != nullptr) {
+        return 0;
+    }
+    auto const capped = std::min<usize>(max_bytes, m_end - m_offset);
+    auto const max_pages = capped >> PAGE_SHIFT;
+    if (max_pages == 0) {
+        return 0;
+    }
+    auto const start_idx = index();
+    auto const limit_idx = PgOff(start_idx + max_pages);
+    auto const next = m_target->m_pages.next_page_index(start_idx, limit_idx);
+    usize skipped_pages = max_pages;
+    if (next.is_some()) {
+        skipped_pages = static_cast<usize>(*next - start_idx);
+    }
+    auto const skipped = skipped_pages * PAGE_SIZE;
+    m_offset += skipped;
+    return skipped;
+}
+
 /// What the cursor is currently sitting on, in the node's own slot.
 ///
 /// The run asked for starts at the cursor and is no longer than |nr_pages|,

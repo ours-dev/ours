@@ -346,6 +346,14 @@ class VmCowPages: public ustl::RefCounted<VmCowPages, ustl::sync::ThreadSafePoli
     [[nodiscard]]
     auto page_source_owner_id() const -> ustl::Option<u64>;
 
+    /// Whether this node was created with a page source (with_source()). Fixed
+    /// at creation time, so reading it requires no lock.
+    [[nodiscard]]
+    FORCE_INLINE
+    auto has_page_source() const -> bool {
+        return static_cast<bool>(m_page_source);
+    }
+
     /// Puts the slots of |pages|, in order, one for each page of
     /// [offset, offset + len), into a node with a page source. Into a slot
     /// that is empty: a page goes in as it is, and a zero marker or a gap goes
@@ -868,6 +876,14 @@ class VmCowPages::Cursor {
     /// skips directly to the next resident page in the page list.
     [[nodiscard]]
     auto skip_absent(usize max_bytes) -> usize;
+
+    /// After maybe_page() returned NONE (having already stepped to the next
+    /// page boundary), advances past any immediately following absent whole
+    /// pages up to |max_bytes| and the cursor end, returning the additional
+    /// byte count skipped (0 when the current slot holds a resident page or
+    /// when the node has a parent).
+    [[nodiscard]]
+    auto skip_additional_absent(usize max_bytes) -> usize;
 
     /// Hand pages out without marking them used.
     ///
