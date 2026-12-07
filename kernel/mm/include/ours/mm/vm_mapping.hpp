@@ -144,6 +144,14 @@ class VmMapping final: public VmAreaOrMapping {
     auto range_change_locked_object(VmObject &object, usize vmo_offset, usize len, RangeOp op,
                                     TlbShootdownBatch &batch) -> void;
 
+    /// Harvests hardware accessed bits in the portion of this user mapping that
+    /// shows [vmo_offset, vmo_offset + len) of |object|, under |object|'s lock
+    /// and without the address space's lock, recording any invalidated window
+    /// into |batch|.
+    auto harvest_accessed_locked_object(VmObject &object, usize vmo_offset, usize len,
+                                        AccessedVisitor visit, void *context,
+                                        TlbShootdownBatch &batch) -> usize;
+
     /// Gives a present entry a permission an access needs and it lacks; see the
     /// definition. Part of page_fault(), split out for its length.
     TA_REQUIRES_SHARED(get_lock())

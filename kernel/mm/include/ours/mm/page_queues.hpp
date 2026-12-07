@@ -241,8 +241,10 @@ class PageQueues final {
     /// marks list_queue unqueued. Does not touch vmm.logical_queue or backlink.
     static auto dequeue_locked(Shard &shard, VmPage *page) -> void;
 
-    /// Lock-free refresh of |page| to monotonic generation |mru|.
-    static auto mark_accessed_at(VmPage *page, u64 mru) -> void;
+    /// Lock-free refresh of |page| to monotonic generation |mru|. Returns true
+    /// iff |page| is currently filed as Reclaimable.
+    [[nodiscard]]
+    static auto mark_accessed_at(VmPage *page, u64 mru) -> bool;
 
     enum class AgeReason : u8 {
         Timeout,
@@ -250,15 +252,16 @@ class PageQueues final {
     };
     friend auto to_string(AgeReason) -> char const *;
 
-    /// Moves every page of this node that a user mapping used since the last
-    /// harvest to the newest generation, by the accessed bits of the user
-    /// page tables (VmAspace::harvest_all_user_accessed()), and clears those
-    /// bits. Another node's pages are left with their bits for that node's own
-    /// thread, which walks the same tables. How many bits it cleared.
+    /// Moves every reclaimable page of this node that a user mapping used since
+    /// the last harvest to the newest generation, walking only source-backed
+    /// objects' reverse mappings (VmCowPages::harvest_all_reclaimable_accessed()),
+    /// and clears those accessed bits. Another node's pages are left with their
+    /// bits for that node's own thread. How many bits it cleared.
     auto harvest_accessed() -> usize;
 
-    /// What harvest_accessed() answers for one leaf: true, after marking its
-    /// pages used lock-free, when they are this node's.
+    /// What harvest_accessed() answers for one leaf: true iff at least one page
+    /// of the leaf belongs to this node and is Reclaimable, after refreshing
+    /// its generation lock-free.
     auto take_accessed(PhysAddr pa, usize size) -> bool;
 
     /// Ages every reclaimable page by one generation.

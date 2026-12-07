@@ -76,6 +76,32 @@ auto VmObjectPaged::operate_views_locked(usize const cow_offset, usize const len
     batch.flush();
 }
 
+auto VmObjectPaged::harvest_views_locked(usize const cow_offset, usize const len,
+                                         AccessedVisitor const visit, void *const context)
+    -> usize {
+    m_canary.verify<Self>();
+    auto const end = cow_offset + std::min(len, ~usize{0} - cow_offset);
+    TlbShootdownBatch batch;
+    usize cleared = 0;
+    auto const harvest = [cow_offset, end, visit, context, &batch,
+                          &cleared](VmObjectPaged &view) -> void {
+        view.m_canary.verify<Self>();
+        view.lock().assert_held();
+        auto const first = std::max(cow_offset, view.m_cow_offset);
+        auto const last = std::min(end, view.m_cow_offset + view.m_size);
+        if (first < last) {
+            cleared += view.harvest_mappings_locked(first - view.m_cow_offset, last - first, visit,
+                                                    context, batch);
+        }
+    };
+    harvest(*this);
+    for (auto &view: m_views) {
+        harvest(view);
+    }
+    batch.flush();
+    return cleared;
+}
+
 auto VmObjectPaged::create(Gaf alloc_flags, usize size, VmoFlags vmof,
                            ustl::Arc<VmObjectPaged> *out) -> Status {
     if (size > MAX_SIZE || !ustl::is_aligned(size, PAGE_SIZE)) {

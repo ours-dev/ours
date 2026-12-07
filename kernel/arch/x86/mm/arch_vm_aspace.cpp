@@ -299,7 +299,8 @@ auto ArchVmAspace::unmap(VirtAddr va, usize n, UnmapOptions options, usize *unma
 
 auto ArchVmAspace::harvest_accessed(VirtAddr const va, usize const n, HarvestOptions const action,
                                     AccessedVisitor const visit, void *const context,
-                                    usize *const cleared) -> Status {
+                                    usize *const cleared, TlbShootdownBatch *const batch)
+    -> Status {
     m_canary.verify<Self>();
     *cleared = 0;
     if (!!(action & HarvestOptions::ZapUnaccessed)) {
@@ -309,7 +310,11 @@ auto ArchVmAspace::harvest_accessed(VirtAddr const va, usize const n, HarvestOpt
         return Status::Ok;
     }
     auto const clear = !!(action & HarvestOptions::ResetUnaccessed);
-    return m_page_table.harvest_accessed_pages(va, n, clear, visit, context, cleared);
+    auto const status = m_page_table.harvest_accessed_pages(va, n, clear, visit, context, cleared);
+    if (status == Status::Ok && *cleared != 0 && batch != nullptr) {
+        batch->record(*this, va, n);
+    }
+    return status;
 }
 
 auto ArchVmAspace::large_leaf_slot_empty(VirtAddr const va) -> bool {

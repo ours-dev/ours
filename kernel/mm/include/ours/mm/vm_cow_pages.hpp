@@ -6,9 +6,11 @@
 #include <ours/mm/alloc_flags.hpp>
 #include <ours/mm/object_cache.hpp>
 #include <ours/mm/page_request.hpp>
+#include <ours/mm/types.hpp>
 #include <ours/mm/vm_page_list.hpp>
 #include <ours/mm/vm_page_splice_list.hpp>
 #include <ours/sync/mutex.hpp>
+#include <ours/sync/spin_lock.hpp>
 
 #include <ustl/collections/intrusive/list.hpp>
 #include <ustl/rc.hpp>
@@ -196,6 +198,14 @@ class VmCowPages: public ustl::RefCounted<VmCowPages, ustl::sync::ThreadSafePoli
     /// caller changes the page slots or releases frames.
     TA_REQUIRES(m_lock)
     auto range_change_locked(usize offset, usize len, RangeOp op) -> void;
+
+    /// Harvests hardware accessed bits across every user mapping of this
+    /// source-backed node's resident pages, coalescing TLB invalidations across
+    /// its views and mappings. Returns how many leaves had their bit cleared.
+    auto harvest_accessed(AccessedVisitor visit, void *context) -> usize;
+
+    /// harvest_accessed() across every live source-backed VmCowPages.
+    static auto harvest_all_reclaimable_accessed(AccessedVisitor visit, void *context) -> usize;
 
     /// What reclaim_page() or dedup_zero_page() did.
     enum class ReclaimResult : u8 {
@@ -757,6 +767,16 @@ class VmCowPages: public ustl::RefCounted<VmCowPages, ustl::sync::ThreadSafePoli
     /// beside the pages so that the operations a pin forbids, a clone above all,
     /// can ask in one read. Under the tree's lock, as the pins it counts are.
     usize m_nr_pinned_pages TA_GUARDED(m_lock) = 0;
+
+    /// Links every live source-backed VmCowPages for reverse-mapping page-aging
+    /// harvests. Linked once in with_source() and unlinked in ~VmCowPages()
+    /// under SOURCE_COW_LIST_LOCK.
+    ustl::collections::intrusive::ListMemberHook<> m_source_list_hook;
+    USTL_DECLARE_HOOK_OPTION(Self, m_source_list_hook, SourceListOptions);
+    USTL_DECLARE_LIST(Self, SourceList, SourceListOptions);
+
+    static SourceList SOURCE_COW_LIST;
+    static sync::SpinLock SOURCE_COW_LIST_LOCK;
 };
 
 /// A walk over one contiguous byte range of a VmCowPages, handing out the page

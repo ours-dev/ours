@@ -314,6 +314,13 @@ class VmObject: public ustl::RefCounted<VmObject, ustl::sync::ThreadSafePolicy> 
     TA_REQUIRES(m_lock)
     auto range_change_locked(usize offset, usize len, RangeOp op, TlbShootdownBatch &batch) -> void;
 
+    /// Harvests hardware accessed bits across every user mapping showing
+    /// [offset, offset + len) of this object, recording affected virtual ranges
+    /// into |batch|.
+    TA_REQUIRES(m_lock)
+    auto harvest_mappings_locked(usize offset, usize len, AccessedVisitor visit, void *context,
+                                 TlbShootdownBatch &batch) -> usize;
+
   protected:
     friend class VmMapping;
 

@@ -21,6 +21,9 @@
 namespace ours::mm {
 static ObjectCache<VmCowPages> VM_COW_PAGES_CACHE;
 
+decltype(VmCowPages::SOURCE_COW_LIST) VmCowPages::SOURCE_COW_LIST;
+decltype(VmCowPages::SOURCE_COW_LIST_LOCK) VmCowPages::SOURCE_COW_LIST_LOCK;
+
 namespace {
     /// The queues of the node |page|'s frame is on: a page is filed with the
     /// memory it is, wherever its VMO is used from.
@@ -212,6 +215,11 @@ VmCowPages::VmCowPages(Gaf alloc_flags, usize size, ustl::Arc<HierarchyState> hi
 VmCowPages::~VmCowPages() {
     DEBUG_ASSERT(m_representative == nullptr, "a COW node still has a VMO view");
 
+    if (m_source_list_hook.is_linked()) {
+        Guard<sync::SpinLock, IrqSave> guard{SOURCE_COW_LIST_LOCK};
+        auto _ = SOURCE_COW_LIST.erase(SOURCE_COW_LIST.iterator_to(*this));
+    }
+
     // Closed before the pages go, so the provider stops being asked for pages
     // of a node that is going away, and every thread still waiting on one is
     // woken: its retry finds the source detached, or the mapping gone.
@@ -289,6 +297,57 @@ auto VmCowPages::range_change_locked(usize const offset, usize const len, RangeO
     if (auto *const representative = m_representative) {
         representative->lock().assert_held();
         representative->operate_views_locked(offset, len, op);
+    }
+}
+
+auto VmCowPages::harvest_accessed(AccessedVisitor const visit, void *const context) -> usize {
+    Guard guard{m_lock};
+    if (m_representative == nullptr || m_pages.num_pages() == 0 || !m_page_source ||
+        m_page_source->is_detached()) {
+        return 0;
+    }
+    auto const span = m_pages.populated_span();
+    if (!span) {
+        return 0;
+    }
+    usize offset = static_cast<usize>(span->first) * PAGE_SIZE;
+    usize end = std::min(m_size, static_cast<usize>(span->last) * PAGE_SIZE);
+    if (uses_large_blocks()) {
+        offset = ustl::round_down(offset, BLOCK_SIZE);
+        end = std::min(m_size, ustl::round_up(end, BLOCK_SIZE));
+    }
+    if (offset >= end) {
+        return 0;
+    }
+    m_representative->lock().assert_held();
+    return m_representative->harvest_views_locked(offset, end - offset, visit, context);
+}
+
+auto VmCowPages::harvest_all_reclaimable_accessed(AccessedVisitor const visit, void *const context)
+    -> usize {
+    usize cleared = 0;
+    ustl::Arc<Self> current;
+    while (true) {
+        ustl::Arc<Self> next;
+        {
+            Guard<sync::SpinLock, IrqSave> guard{SOURCE_COW_LIST_LOCK};
+            auto at = SOURCE_COW_LIST.begin();
+            if (current) {
+                at = SOURCE_COW_LIST.iterator_to(*current);
+                ++at;
+            }
+            for (; at != SOURCE_COW_LIST.end(); ++at) {
+                next = ustl::Arc<Self>::try_adopt(&*at);
+                if (next) {
+                    break;
+                }
+            }
+        }
+        current = ustl::move(next);
+        if (!current) {
+            return cleared;
+        }
+        cleared += current->harvest_accessed(visit, context);
     }
 }
 
@@ -599,9 +658,14 @@ auto VmCowPages::with_source(ustl::Arc<PageSource> src, Gaf const alloc_flags, u
     if (auto const status = create(alloc_flags, size, &node); Status::Ok != status) {
         return status;
     }
-    // Before anyone else can see the node, so no lock: nothing can look a page
-    // up in it yet.
+    // Before anyone else can see the node, so no lock on the node: nothing can
+    // look a page up in it yet. Link onto SOURCE_COW_LIST while |node| holds a
+    // live reference so ~VmCowPages() is guaranteed to unlink it.
     node->m_page_source = ustl::move(src);
+    {
+        Guard<sync::SpinLock, IrqSave> guard{SOURCE_COW_LIST_LOCK};
+        SOURCE_COW_LIST.push_back(*node);
+    }
     *out = ustl::move(node);
 
     return Status::Ok;

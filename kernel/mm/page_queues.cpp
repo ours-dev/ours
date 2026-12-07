@@ -282,9 +282,10 @@ auto PageQueues::dedup_zero_pages(usize const target_frames) -> usize {
 }
 
 auto PageQueues::harvest_accessed() -> usize {
-    // The harvest takes a plain function: this one finds the queues it was
-    // handed and asks them.
-    auto const cleared = VmAspace::harvest_all_user_accessed(
+    if (count(PageKind::Reclaimable) == 0) {
+        return 0;
+    }
+    auto const cleared = VmCowPages::harvest_all_reclaimable_accessed(
         [](void *const self, PhysAddr const pa, usize const size) -> bool {
             return static_cast<Self *>(self)->take_accessed(pa, size);
         },
@@ -314,10 +315,13 @@ auto PageQueues::take_accessed(PhysAddr const pa, usize const size) -> bool {
     DEBUG_ASSERT(num_pages > 0, "harvested leaf has zero size");
     DEBUG_ASSERT(num_pages == 1 || phys_to_frame(pa + size - PAGE_SIZE) == &first[num_pages - 1],
                  "contiguous leaf descriptors must be consecutive in the memmap");
+    auto any_reclaimable = false;
     for (usize i = 0; i < num_pages; ++i) {
-        mark_accessed_at(&first[i], mru);
+        if (mark_accessed_at(&first[i], mru)) {
+            any_reclaimable = true;
+        }
     }
-    return true;
+    return any_reclaimable;
 }
 
 auto PageQueues::age_of(VmPage const &page) const -> usize {
@@ -515,28 +519,30 @@ auto PageQueues::dequeue_locked(Shard &shard, VmPage *page) -> void {
     shard.sizes[queue_index(type)].fetch_sub(1, std::memory_order_release);
 }
 
-auto PageQueues::mark_accessed_at(VmPage *const page, u64 const mru) -> void {
+auto PageQueues::mark_accessed_at(VmPage *const page, u64 const mru) -> bool {
     auto *const vmm = page->try_as<page::VmmBody>();
     if (vmm == nullptr) {
-        return;
+        return false;
     }
     auto logical = atomic_logical(*vmm);
     auto current = logical.load(std::memory_order_acquire);
     while (decode_kind(current) == PageKind::Reclaimable) {
         if (decode_gen(current) >= mru) {
-            return;
+            return true;
         }
         auto const desired = encode_logical(PageKind::Reclaimable, mru);
         if (logical.compare_exchange_weak(current, desired, std::memory_order_acq_rel,
                                           std::memory_order_acquire)) {
-            return;
+            return true;
         }
     }
+    return false;
 }
 
 auto PageQueues::mark_accessed(VmPage *const page) -> void {
     auto const mru = m_mrugen.load(std::memory_order_acquire);
-    mark_accessed_at(page, mru);
+    // Callers on software VMO paths do not act on whether |page| was reclaimable.
+    auto _ = mark_accessed_at(page, mru);
 }
 
 auto PageQueues::rotate_reclaimable_queues(AgeReason const reason) -> void {

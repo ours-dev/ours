@@ -279,6 +279,13 @@ class VmObjectPaged final: public VmObject {
     TA_REQUIRES(m_lock)
     auto operate_views_locked(usize cow_offset, usize len, RangeOp op) -> void;
 
+    /// Harvest hardware accessed bits across every view and user mapping
+    /// overlapping [cow_offset, cow_offset + len), flushing affected TLBs in
+    /// one coalesced batch before returning.
+    TA_REQUIRES(m_lock)
+    auto harvest_views_locked(usize cow_offset, usize len, AccessedVisitor visit, void *context)
+        -> usize;
+
   private:
     friend class ObjectCache<VmObjectPaged>;
 

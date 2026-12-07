@@ -84,10 +84,11 @@ class ArchVmAspace {
     /// cleared goes to |cleared|. ZapUnaccessed, which would free page tables
     /// nothing used, has no caller: NotSupported.
     ///
-    /// No TLB is invalidated: a harvest covers many mappings, and its caller
-    /// drops their translations once, with invalidate_all().
+    /// When |batch| is provided and at least one bit was cleared, records the
+    /// harvested range into |batch| for coalesced TLB invalidation.
     auto harvest_accessed(VirtAddr va, usize n, HarvestOptions action, AccessedVisitor visit,
-                          void *context, usize *cleared) -> Status;
+                          void *context, usize *cleared, TlbShootdownBatch *batch = nullptr)
+        -> Status;
 
     /// Drops every translation of this address space that a CPU running it
     /// may hold, in one shootdown: for a change too scattered to name page by

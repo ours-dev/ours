@@ -579,6 +579,37 @@ auto VmMapping::range_change_locked_object(VmObject &object, usize const vmo_off
     }
 }
 
+auto VmMapping::harvest_accessed_locked_object(VmObject &object, usize const vmo_offset,
+                                               usize const len, AccessedVisitor const visit,
+                                               void *const context, TlbShootdownBatch &batch)
+    -> usize {
+    m_canary.verify<Self>();
+    object.lock().assert_held();
+    if (!m_aspace->is_user()) {
+        return 0;
+    }
+
+    auto const end = vmo_offset + std::min(len, ~usize{0} - vmo_offset);
+    auto const first = std::max(vmo_offset, m_vmo_ofs);
+    auto const last = std::min(end, m_vmo_ofs + m_size);
+    if (first >= last) {
+        return 0;
+    }
+    VirtAddr const base = m_base + (first - m_vmo_ofs);
+    usize const pages = (last - first) >> PAGE_SHIFT;
+    if (pages == 0) {
+        return 0;
+    }
+
+    constexpr auto ACTION = HarvestOptions::UpdateAge | HarvestOptions::ResetUnaccessed;
+    usize cleared = 0;
+    auto const status = m_aspace->arch_aspace().harvest_accessed(base, pages, ACTION, visit,
+                                                                 context, &cleared, &batch);
+    DEBUG_ASSERT(Status::Ok == status, "harvesting a mapping of '{}' failed: {}", m_aspace->name(),
+                 to_string(status));
+    return cleared;
+}
+
 auto VmMapping::unmap(VirtAddr base, usize size, UnmapOptions options) -> Status {
     m_canary.verify<Self>();
     Guard guard{get_lock()};

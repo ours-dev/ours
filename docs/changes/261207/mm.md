@@ -235,3 +235,111 @@ None
 1. Why can a pull-based `VmArea::Enumerator` support early return (`Status`), `break`, and future `pause()` / `resume()` lock release across user copies while a push-based `descend(visitor)` callback cannot?
 2. How does `VmArea::Enumerator` traverse arbitrarily deep nested sub-VMAs in `O(1)` auxiliary space without recursion or a heap-allocated stack?
 3. Why does `VmArea::Enumerator` seek child B-trees using `m_first` (the overall query window's start) rather than each sub-area's own `base()` when descending?
+
+## Invert page-aging harvest from VmAspace to source-backed VmCowPages reverse mappings (2026-12-07)
+
+**Files**
+- `kernel/mm/include/ours/mm/vm_page_list.hpp` — add `VmPageList::Span` and `populated_span()` returning `O(1)` occupied page-index bounds from the outermost non-empty chunks
+- `kernel/mm/include/ours/mm/vm_cow_pages.hpp` — declare `harvest_accessed()`, `harvest_all_reclaimable_accessed()`, and `m_source_list_hook`
+- `kernel/mm/vm_cow_pages.cpp` — link source-backed `VmCowPages` into `SOURCE_COW_LIST` on `with_source()`, unlink in `~VmCowPages()`, walk hand-over-hand via `Arc::try_adopt()`, and clip rmap harvest to `populated_span()`
+- `kernel/mm/include/ours/mm/vm_object_paged.hpp` — declare `VmObjectPaged::harvest_views_locked()`
+- `kernel/mm/vm_object_paged.cpp` — clip the populated span across the representative VMO and its sibling slice views and coalesce invalidations into one `TlbShootdownBatch`
+- `kernel/mm/include/ours/mm/vm_object.hpp` — declare `VmObject::harvest_mappings_locked()`
+- `kernel/mm/vm_object.cpp` — walk `m_mappings` under the shared `VmCowPages` mutex
+- `kernel/mm/include/ours/mm/vm_mapping.hpp` — declare `VmMapping::harvest_accessed_locked_object()`
+- `kernel/mm/vm_mapping.cpp` — clip VMO offsets to each mapping's `[m_vmo_ofs, m_vmo_ofs + m_size)` window and forward to `ArchVmAspace::harvest_accessed()` with `&batch`
+- `kernel/mm/include/ours/mm/vm_aspace.hpp` — delete `VmAspace::harvest_accessed()` and `VmAspace::harvest_all_user_accessed()`
+- `kernel/mm/vm_aspace.cpp` — delete `VmAspace::harvest_accessed()` and `VmAspace::harvest_all_user_accessed()`
+- `kernel/mm/include/ours/mm/page_queues.hpp` — return `bool` from `mark_accessed_at()` (`true` iff `PageKind::Reclaimable`) and update comments for rmap-driven harvest
+- `kernel/mm/page_queues.cpp` — fast-exit when `count(PageKind::Reclaimable) == 0`, return `true` from `take_accessed()` only when a sub-frame is `PageKind::Reclaimable`, and drive harvest through `VmCowPages::harvest_all_reclaimable_accessed()`
+- `.agents/tasks/rmap-page-harvest/PLAN.md` — record two-stage Architecture A design and test plan
+
+**Symptom**
+Every 5-second page-aging tick (`PageQueues::rotate()`) scanned every user address space (`ALL_ASPACE_LIST`), took `VmAspace::m_lock` shared, walked every paged `VmMapping`, cleared `PTE.A` on anonymous, pinned, and wired pages whose queue state never ages, and fired a cross-CPU `ArchVmAspace::invalidate_all()` CR3 shootdown whenever any anonymous PTE had been touched (`docs/repairs/261030/mm.md` item 2). On `pagequeues.bench`, harvesting `512` touched 4 KiB anonymous pages across 4 CPUs cost `105,000 ns` median and `8 x 2 MiB` anonymous large leaves cost `8,750 ns/leaf`.
+
+**Cause**
+Page aging tracks generations exclusively for `PageKind::Reclaimable` pages (`m_reclaimable[NUM_RECLAIMABLE]`), and `PageKind::Reclaimable` pages exist only in `VmCowPages` created via `VmCowPages::with_source()` whose `PageSource` has not detached (`detach_source_locked()` synchronously re-files every reclaimable page to `PageKind::Anonymous`, while `create_child()` and `create_clone_locked()` reject source-backed nodes). Starting harvest from `VmAspace` inverted the domain: it traversed `O(all processes x all anonymous/heap/stack mappings)` and unconditionally returned `true` from `PageQueues::take_accessed()` even when `mark_accessed_at()` ignored non-reclaimable pages, turning every active anonymous mapping into wasted page-table walks, cleared `PTE.A` writebacks, and full-TLB shootdown IPIs.
+
+**Change**
+Invert hardware `Accessed`-bit harvesting from top-down `VmAspace` enumeration to reverse-mapping traversal starting solely from source-backed `VmCowPages`, and remove `VmAspace::harvest_accessed()` and `VmAspace::harvest_all_user_accessed()` altogether:
+
+Before (`kernel/mm/page_queues.cpp`):
+```cpp
+auto PageQueues::harvest_accessed() -> usize {
+    auto const cleared = VmAspace::harvest_all_user_accessed(
+        [](void *const self, PhysAddr const pa, usize const size) -> bool {
+            return static_cast<Self *>(self)->take_accessed(pa, size);
+        },
+        this);
+    log::trace("mm: page queues harvested {} accessed bits", cleared);
+    return cleared;
+}
+```
+
+After (`kernel/mm/page_queues.cpp` and `kernel/mm/vm_cow_pages.cpp`):
+```cpp
+auto PageQueues::harvest_accessed() -> usize {
+    if (count(PageKind::Reclaimable) == 0) {
+        return 0;
+    }
+    auto const cleared = VmCowPages::harvest_all_reclaimable_accessed(
+        [](void *const self, PhysAddr const pa, usize const size) -> bool {
+            return static_cast<Self *>(self)->take_accessed(pa, size);
+        },
+        this);
+    log::trace("mm: page queues harvested {} accessed bits", cleared);
+    return cleared;
+}
+
+auto VmCowPages::harvest_accessed(AccessedVisitor const visit, void *const context) -> usize {
+    Guard guard{m_lock};
+    if (m_representative == nullptr || m_pages.num_pages() == 0 || !m_page_source ||
+        m_page_source->is_detached()) {
+        return 0;
+    }
+    auto const span = m_pages.populated_span();
+    if (!span) {
+        return 0;
+    }
+    usize offset = static_cast<usize>(span->first) * PAGE_SIZE;
+    usize end = std::min(m_size, static_cast<usize>(span->last) * PAGE_SIZE);
+    ...
+    return m_representative->harvest_views_locked(offset, end - offset, visit, context);
+}
+```
+
+Rejected alternatives:
+- Layering `PageKind` or VMO-flag filters onto `VmAspace::harvest_accessed()`: still acquires `ALL_ASPACE_LIST_LOCK` and every process's `VmAspace::m_lock` on every aging tick and walks `O(total mappings)` even when the system has zero or few pager-backed mappings.
+- Lazy per-page rmap check only at eviction time (`folio_referenced()` without periodic rotation): collapses the 4-generation LRU age distribution into a 2-state active/inactive check unless paired with multi-queue promotion passes.
+
+**Reference**
+- Linux `folio_referenced()` / `rmap_walk_file()` (`mm/rmap.c`), which walks reverse mappings from reclaimable file/anon folios (`address_space::i_mmap`) rather than scanning every process's `mm_struct` VMA tree when no reclaimable folio maps those ranges.
+- Zircon `VmCowPages` / `VmObjectPaged` backlink mapping walks (`zircon/kernel/vm/vm_cow_pages.cc`, `zircon/kernel/vm/vm_object_paged.cc`) combined with `PageQueues` pager-backed queue filtering (`zircon/kernel/vm/page_queues.cc`).
+
+**Verification**
+- `prebuilt/clang/llvm-23/bin/clang-tidy -p out/mm-oop-review` across all 15 touched headers and sources: `0` diagnostics in user code.
+- `python3 .agents/skills/verify/scripts/boot_check.py --out out/mm-oop-review --no-build`: `dbg PASS (5.5s)`, `rel PASS (5.2s)`, `host-tests PASS (186/186)`.
+- `python3 scripts/kshell_run.py --out out/mm-oop-review "log verb=level level=info" "pagequeues.bench csv samples=25" "ktest sel=PageQueues.*" "ktest sel=PageReclaim.*"`: `PageQueues.*` `1/1 PASS`, `PageReclaim.*` `1/1 PASS`.
+- `pagequeues.bench` Stage 1 vs baseline (`n = 25`, QEMU x86-64 TCG `CPU=Nehalem`, 4 CPUs):
+
+| case | metric | unit | median before | median after | ratio | change |
+|---|---|---|---|---|---|---|
+| harvest-2m-leaf | ns/leaf | ns | 8750 | 750.0 | 11.67x | -91.4% |
+| harvest-4k-anon-512 | ns/harvest | ns | 105000 | 8000 | 13.12x | -92.4% |
+| harvest-4k-idle-512 | ns/harvest | ns | 11000 | 7000 | 1.57x (within noise) | -36.4% |
+| harvest-4k-reclaim-512 | ns/harvest | ns | 111000 | 125000 | 0.89x (within noise) | +12.6% |
+| harvest-4k-reclaim-sparse-4 | ns/harvest | ns | 62000 | 77000 | 0.81x (within noise) | +24.2% |
+
+**Deliberately not done**
+`ArchVmAspace::harvest_accessed()` currently records the entire clipped mapping span `(va, n)` into `TlbShootdownBatch` whenever `*cleared != 0`; Stage 2 feeds the exact virtual runs of leaves whose `PTE.A` bit was actually cleared so sparse accesses (`<= 32` cleared pages inside a large mapping) use targeted `invlpg` instead of promoting to a full-aspace `%cr3` reload.
+
+**How it was found**
+`docs/repairs/261030/mm.md` item 2 and `pagequeues.bench` baseline measurements (`105 us` and full-TLB shootdowns spent harvesting purely anonymous user mappings).
+
+**The user's prediction**
+None
+
+**Three questions you should be able to answer**
+1. Why is walking `SOURCE_COW_LIST` (`VmCowPages::with_source()` nodes) guaranteed to visit every `PageKind::Reclaimable` page in the system without missing COW children or clones?
+2. Why is the lock acquisition order `VmCowPages::m_lock -> PageTable::m_lock` during rmap harvest deadlock-free against concurrent page faults (`VmAspace::m_lock -> VmCowPages::m_lock -> PageTable::m_lock`), and why must `TlbShootdownBatch::flush()` run *before* releasing `VmCowPages::m_lock`?
+3. Why must `PageQueues::mark_accessed_at()` return `true` (so `PTE.A` is cleared and flushed) for a `PageKind::Reclaimable` page even when `decode_gen(current) == mru` already holds before `rotate_reclaimable_queues()` ticks `m_mrugen`?

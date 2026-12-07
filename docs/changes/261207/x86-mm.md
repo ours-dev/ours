@@ -148,3 +148,54 @@ None
 1. Why must `TlbShootdownBatch::flush()` execute *after* every `PageTable` spin lock is released yet *before* `VmCowPages::m_lock` is released?
 2. Inside `TlbShootdownBatch::flush()`'s IPI callback, why is it safe for a target CPU whose current `%cr3` matches none of the batch's `pgd_phys` entries to return without flushing anything?
 3. Why can `TlbShootdownBatch` store raw `ArchVmAspace const *` pointers across `range_change_locked()` without incrementing `VmAspace` reference counts?
+
+## Plumb TlbShootdownBatch into ArchVmAspace::harvest_accessed (2026-12-07)
+
+**Files**
+- `kernel/arch/x86/mm/include/ours/mm/arch_vm_aspace.hpp` — add optional `TlbShootdownBatch *batch = nullptr` parameter to `ArchVmAspace::harvest_accessed()`
+- `kernel/arch/x86/mm/arch_vm_aspace.cpp` — record harvested mapping spans into `TlbShootdownBatch` when `*cleared != 0` so multi-mapping VMO harvests coalesce cross-CPU TLB shootdowns into one `IpiService::sync_exec()` round
+
+**Symptom**
+When page-aging harvest was inverted from `VmAspace` to `VmCowPages` reverse mappings (`VmObjectPaged::harvest_views_locked()`), a source-backed VMO mapped into multiple regions or multiple user address spaces needed a single coalesced TLB shootdown across all affected mappings rather than one `invalidate_all()` IPI round per mapping.
+
+**Cause**
+`ArchVmAspace::harvest_accessed()` previously assumed its caller was `VmAspace::harvest_accessed()` (which scanned an entire user address space and called `invalidate_all()` once at the end) and therefore had no `TlbShootdownBatch *` parameter analogous to `ArchVmAspace::unmap()` and `ArchVmAspace::protect()`.
+
+**Change**
+Accept `TlbShootdownBatch *batch = nullptr` on `ArchVmAspace::harvest_accessed()` and record `(va, n)` into `*batch` after `PageTable::harvest_accessed_pages()` drops `PageTable::m_lock` whenever `status == Status::Ok && *cleared != 0`:
+
+```cpp
+auto ArchVmAspace::harvest_accessed(VirtAddr const va, usize const n, HarvestOptions const action,
+                                    AccessedVisitor const visit, void *const context,
+                                    usize *const cleared, TlbShootdownBatch *const batch)
+    -> Status {
+    ...
+    auto const status = m_page_table.harvest_accessed_pages(va, n, clear, visit, context, cleared);
+    if (status == Status::Ok && *cleared != 0 && batch != nullptr) {
+        batch->record(*this, va, n);
+    }
+    return status;
+}
+```
+
+**Reference**
+Zircon `X86PageTableBase::HarvestMapping()` + `ConsistencyManager` (`zircon/kernel/arch/x86/page_tables/include/arch/x86/page_tables/page_tables.h`), which accumulates TLB invalidations across harvested entries and flushes once when the consistency manager finishes.
+
+**Verification**
+- `prebuilt/clang/llvm-23/bin/clang-tidy -p out/mm-oop-review --header-filter='arch_vm_aspace\.hpp$' kernel/arch/x86/mm/arch_vm_aspace.cpp`: `0` diagnostics in user code.
+- `python3 .agents/skills/verify/scripts/boot_check.py --out out/mm-oop-review --no-build`: `dbg PASS (5.5s)`, `rel PASS (5.2s)`, `host-tests PASS (186/186)`.
+- `kshell_run.py`: `PageQueues.*` (`1/1 PASS`), `PageReclaim.*` (`1/1 PASS`).
+
+**Deliberately not done**
+Recording `(va, n)` for the entire mapping window is refined in Stage 2 to record only the exact contiguous virtual runs of leaves whose `PTE.A` bit was actually cleared (`HarvestRuns`).
+
+**How it was found**
+Part of Stage 1 of `rmap-page-harvest` (`docs/repairs/261030/mm.md` item 2).
+
+**The user's prediction**
+None
+
+**Three questions you should be able to answer**
+1. Why is `batch->record(*this, va, n)` skipped altogether when `*cleared == 0`?
+2. Why must `batch->record(*this, va, n)` run *outside* `PageTable::harvest_accessed_pages()` (after `PageTable::m_lock` is released), given that `TlbShootdownBatch::record()` may spill and call `flush()` when `m_count == MAX_ASPACES`?
+3. What happens when a single VMO has 3 mappings in the same user address space and all 3 clear accessed bits during one `harvest_views_locked()` pass?

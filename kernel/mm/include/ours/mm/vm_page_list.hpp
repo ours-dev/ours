@@ -234,6 +234,12 @@ class VmPageList final {
         PgOff end;
     };
 
+    /// Half-open page-index window `[first, last)` bounding occupied chunks.
+    struct Span final {
+        PgOff first;
+        PgOff last;
+    };
+
     VmPageList() = default;
 
     explicit VmPageList(ustl::collections::MemoryResource &resource)
@@ -247,6 +253,20 @@ class VmPageList final {
     [[nodiscard]]
     auto is_empty() const noexcept -> bool {
         return m_nodes.empty();
+    }
+
+    /// Half-open page-index window `[first, last)` bounding every occupied
+    /// chunk in this list in O(1), or `ustl::NONE` when the list is empty.
+    [[nodiscard]]
+    auto populated_span() const noexcept -> ustl::Option<Span> {
+        if (m_nodes.empty()) {
+            return ustl::NONE;
+        }
+        auto const first = m_nodes.begin()->first;
+        auto last_it = m_nodes.end();
+        --last_it;
+        return ustl::some(
+            Span{.first = first, .last = last_it->first + static_cast<PgOff>(PAGE_FAN_OUT)});
     }
 
     /// Number of real pages currently stored across all chunks (zero markers

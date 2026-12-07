@@ -20,4 +20,15 @@ auto VmObject::range_change_locked(usize const offset, usize const len, RangeOp 
         mapping.range_change_locked_object(*this, offset, len, op, batch);
     }
 }
+
+auto VmObject::harvest_mappings_locked(usize const offset, usize const len,
+                                       AccessedVisitor const visit, void *const context,
+                                       TlbShootdownBatch &batch) -> usize {
+    usize cleared = 0;
+    for (auto &mapping: m_mappings) {
+        cleared +=
+            mapping.harvest_accessed_locked_object(*this, offset, len, visit, context, batch);
+    }
+    return cleared;
+}
 } // namespace ours::mm
