@@ -310,9 +310,29 @@ auto ArchVmAspace::harvest_accessed(VirtAddr const va, usize const n, HarvestOpt
         return Status::Ok;
     }
     auto const clear = !!(action & HarvestOptions::ResetUnaccessed);
-    auto const status = m_page_table.harvest_accessed_pages(va, n, clear, visit, context, cleared);
-    if (status == Status::Ok && *cleared != 0 && batch != nullptr) {
-        batch->record(*this, va, n);
+    PageTable::HarvestRuns runs{};
+    PageTable::HarvestRuns *runs_ptr = nullptr;
+    if (clear) {
+        runs_ptr = &runs;
+    }
+    auto const status =
+        m_page_table.harvest_accessed_pages(va, n, clear, visit, context, cleared, runs_ptr);
+    if (status == Status::Ok && *cleared != 0) {
+        if (batch != nullptr) {
+            if (runs.overflow) {
+                batch->record(*this, va, n);
+            } else {
+                for (usize i = 0; i < runs.count; ++i) {
+                    batch->record(*this, runs.runs[i].va, runs.runs[i].pages);
+                }
+            }
+        } else if (runs.overflow) {
+            invalidate(va, n);
+        } else {
+            for (usize i = 0; i < runs.count; ++i) {
+                invalidate(runs.runs[i].va, runs.runs[i].pages);
+            }
+        }
     }
     return status;
 }

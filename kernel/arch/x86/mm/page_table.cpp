@@ -181,14 +181,20 @@ auto PageTable::protect_pages(VirtAddr va, usize n, MmuFlags flags) -> Status {
 
 auto PageTable::harvest_accessed_pages(VirtAddr const va, usize const n, bool const clear,
                                        AccessedVisitor const visit, void *const context,
-                                       usize *const cleared) -> Status {
-    // No TLB is flushed here either: the caller harvests a whole address space
-    // and flushes it once (ArchVmAspace::invalidate_all()).
+                                       usize *const cleared, HarvestRuns *const runs) -> Status {
+    // No TLB is flushed here: ArchVmAspace::harvest_accessed() invalidates the
+    // cleared virtual runs once the page-table lock is dropped.
     auto ask = [clear, visit, context](PhysAddr const pa, usize const size) {
         return visit(context, pa, size) && clear;
     };
+    if (splits_large_leaves()) {
+        ::arch::AutoInterruptDisabler irq_guard;
+        if (auto const fast = try_harvest_single_pt(va, n, ask, cleared, runs)) {
+            return *fast;
+        }
+    }
     Guard<sync::SpinLock, IrqSave> guard(m_lock);
-    return harvest_accessed(va, n, ask, cleared);
+    return harvest_accessed(va, n, ask, cleared, runs);
 }
 
 auto PageTable::second_level_empty(VirtAddr const va) -> bool {

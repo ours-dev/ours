@@ -165,9 +165,9 @@ namespace {
         auto on_close() -> void override {}
     };
 
-    /// A VMO of two pages whose content comes from a page source nobody asks,
-    /// both supplied; empty if any of that failed.
-    auto supplied_vmo() -> ustl::Arc<mm::VmObjectPaged> {
+    /// A VMO of |num_pages| pages whose content comes from a page source nobody
+    /// asks, all supplied; empty if any of that failed.
+    auto supplied_vmo(usize const num_pages = 2) -> ustl::Arc<mm::VmObjectPaged> {
         auto *const provider = new (mm::ALLOC_KERNEL) SilentProvider();
         if (!provider) {
             return {};
@@ -176,14 +176,14 @@ namespace {
         ustl::Arc<mm::VmObjectPaged> vmo;
         if (mm::PageSource::create(ustl::Arc<mm::PageProvider>::adopt(provider), &source) !=
                 Status::Ok ||
-            mm::VmObjectPaged::with_source(source, mm::ALLOC_USER, 2 * P, mm::VmoFlags::Lazy,
-                                           &vmo) != Status::Ok) {
+            mm::VmObjectPaged::with_source(source, mm::ALLOC_USER, num_pages * P,
+                                           mm::VmoFlags::Lazy, &vmo) != Status::Ok) {
             return {};
         }
 
-        mm::VmPageSpliceList pages(2);
+        mm::VmPageSpliceList pages(num_pages);
         auto supplied = true;
-        for (usize i = 0; supplied && i < 2; ++i) {
+        for (usize i = 0; supplied && i < num_pages; ++i) {
             auto *const frame =
                 mm::alloc_frames(mm::ALLOC_KERNEL | mm::Gaf::Zero).value_or(nullptr);
             if (!frame) {
@@ -199,7 +199,7 @@ namespace {
         if (supplied) {
             pages.finalize();
         }
-        if (!supplied || vmo->supply_pages(0, 2 * P, &pages,
+        if (!supplied || vmo->supply_pages(0, num_pages * P, &pages,
                                            mm::VmObject::SupplyOptions::Default) != Status::Ok) {
             return {};
         }
@@ -357,6 +357,92 @@ namespace {
         EXPECT_TRUE(aspace->destroy() == Status::Ok, "the address space is destroyed");
     }
 
+    auto count_accessed_leaves(mm::VmAspace &aspace, VirtAddr const base, usize const num_pages)
+        -> usize {
+        usize seen = 0;
+        usize cleared = 0;
+        auto const status = aspace.arch_aspace().harvest_accessed(
+            base, num_pages, mm::HarvestOptions::UpdateAge,
+            [](void *const ctx, PhysAddr, usize) -> bool {
+                *static_cast<usize *>(ctx) += 1;
+                return false;
+            },
+            &seen, &cleared);
+        EXPECT_TRUE(status == Status::Ok && cleared == 0,
+                    "probing accessed bits with UpdateAge alone clears nothing");
+        return seen;
+    }
+
+    /// Reverse-mapping harvest leaves anonymous PTE.A bits untouched while
+    /// harvesting sparse reads across both a direct mapping and a sibling slice
+    /// view of a source-backed VMO.
+    auto check_rmap_harvest_skips_anonymous_and_tracks_views() -> void {
+        ustl::Arc<mm::VmAspace> aspace;
+        ustl::Arc<mm::VmObjectPaged> anon_vmo;
+        auto reclaim_vmo = supplied_vmo(4);
+        ustl::Arc<mm::VmObjectPaged> slice_vmo;
+        if (!reclaim_vmo ||
+            mm::VmObjectPaged::create(mm::ALLOC_USER, 2 * P, mm::VmoFlags{}, &anon_vmo) !=
+                Status::Ok ||
+            reclaim_vmo->create_slice(2 * P, 2 * P, &slice_vmo) != Status::Ok ||
+            mm::VmAspace::create(USER_ASPACE_BASE, USER_ASPACE_RESTRICTED_SIZE, mm::VmasKind::User,
+                                 mm::VmasFlags::None, "pagequeues.rmap", &aspace) != Status::Ok) {
+            FAIL("allocate user address space, anonymous VMO, and sliced reclaimable VMO");
+        }
+
+        auto *const previous = attach(aspace.as_ptr_mut());
+        auto root = aspace->root_vma();
+        auto const ro = mm::MmuFlags::Readable | mm::MmuFlags::User;
+        auto const rw = ro | mm::MmuFlags::Writable;
+        auto anon_map = root->map_vmo(VirtAddr::Anywhere, 2 * P, 0, rw, mm::VmaFlags::PermMask,
+                                      anon_vmo, mm::MapOptions::Resident, "pq.anon");
+        auto full_map = root->map_vmo(VirtAddr::Anywhere, 4 * P, 0, ro, mm::VmaFlags::PermMask,
+                                      reclaim_vmo, mm::MapOptions::Resident, "pq.reclaim");
+        auto slice_map = root->map_vmo(VirtAddr::Anywhere, 2 * P, 0, ro, mm::VmaFlags::PermMask,
+                                       slice_vmo, mm::MapOptions::Resident, "pq.slice");
+        auto const ok = anon_map.is_ok() && full_map.is_ok() && slice_map.is_ok();
+        EXPECT_TRUE(ok, "anonymous, full reclaimable, and slice mappings are installed");
+        if (ok) {
+            auto const anon_base = anon_map.unwrap()->base();
+            auto const full_base = full_map.unwrap()->base();
+            auto const slice_base = slice_map.unwrap()->base();
+
+            std::array<Filed, 4> pages{};
+            for (usize i = 0; i < pages.size(); ++i) {
+                pages[i] = filed_at(*reclaim_vmo, i * P);
+                ASSERT(pages[i].page != nullptr, "reclaimable page missing");
+            }
+
+            u64 word = 0;
+            auto const anon0 = user_copy::copy_from_user(&word, anon_base, sizeof(word));
+            auto const anon1 = user_copy::copy_from_user(&word, anon_base + P, sizeof(word));
+            EXPECT_TRUE(anon0 == Status::Ok && anon1 == Status::Ok, "touch anonymous pages");
+
+            // First rotation clears initial PTE.A bits on both reclaimable
+            // mappings while leaving the anonymous mapping's PTE.A bits intact.
+            rotate_every_node();
+            EXPECT_TRUE(count_accessed_leaves(*aspace, anon_base, 2) == 2,
+                        "anonymous PTE.A bits remain untouched across page-queue harvest");
+            EXPECT_TRUE(count_accessed_leaves(*aspace, full_base, 4) == 0 &&
+                            count_accessed_leaves(*aspace, slice_base, 2) == 0,
+                        "reclaimable PTE.A bits are cleared across direct and slice mappings");
+
+            // Read page 1 through the direct mapping and page 3 through the
+            // sibling slice mapping, leaving pages 0 and 2 untouched.
+            auto const read1 = user_copy::copy_from_user(&word, full_base + P, sizeof(word));
+            auto const read3 = user_copy::copy_from_user(&word, slice_base + P, sizeof(word));
+            rotate_every_node();
+
+            EXPECT_TRUE(read1 == Status::Ok && read3 == Status::Ok && age_of(pages[0]) == 2 &&
+                            age_of(pages[1]) == 1 && age_of(pages[2]) == 2 && age_of(pages[3]) == 1,
+                        "sparse reads through direct and slice mappings update ages accurately");
+            EXPECT_TRUE(count_accessed_leaves(*aspace, anon_base, 2) == 2,
+                        "anonymous PTE.A bits still remain untouched after second harvest");
+        }
+        attach(previous);
+        EXPECT_TRUE(aspace->destroy() == Status::Ok, "the address space is destroyed");
+    }
+
     KTEST(PageQueues, FilesPagesByKindAndAgesThem) {
         auto const before = counts();
         check_anonymous();
@@ -368,6 +454,7 @@ namespace {
 #endif
         check_aging();
         check_harvest();
+        check_rmap_harvest_skips_anonymous_and_tracks_views();
         auto const after = counts();
         EXPECT_TRUE(before == after,
                     "with every VMO here gone, every queue holds what it held before");

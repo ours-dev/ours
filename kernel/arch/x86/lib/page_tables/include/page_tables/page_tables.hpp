@@ -3,6 +3,7 @@
 #ifndef PAGE_TABLES_PAGE_TABLES_HPP
 #define PAGE_TABLES_PAGE_TABLES_HPP 1
 
+#include <array>
 #include <atomic>
 
 #include <arch/paging/controls.hpp>
@@ -118,6 +119,52 @@ enum class RemapFlush : u8 {
     /// The physical frame changed, a permission or attribute was narrowed, or a
     /// large leaf was split; every active CPU must drop the old translation.
     Shootdown,
+};
+
+/// Contiguous virtual page runs whose hardware Accessed bits were cleared
+/// during one harvest_accessed() walk. Up to MAX_RUNS disjoint runs are
+/// recorded so callers can issue targeted per-page TLB invalidations instead
+/// of flushing the entire scanned mapping window; more than MAX_RUNS
+/// disjoint runs sets |overflow|.
+struct HarvestRuns {
+    static constexpr usize MAX_RUNS = 4;
+
+    struct Run {
+        VirtAddr va{};
+        usize pages = 0;
+    };
+
+    std::array<Run, MAX_RUNS> runs{};
+    usize count = 0;
+    usize total_pages = 0;
+    bool overflow = false;
+
+    constexpr auto record(VirtAddr const leaf_va, usize const leaf_pages) -> void {
+        if (leaf_pages == 0) {
+            return;
+        }
+        if (leaf_pages > ~usize{0} - total_pages) {
+            total_pages = ~usize{0};
+        } else {
+            total_pages += leaf_pages;
+        }
+        if (overflow) {
+            return;
+        }
+        if (count > 0) {
+            auto &prev = runs[count - 1];
+            if (prev.va + prev.pages * PAGE_SIZE == leaf_va) {
+                prev.pages += leaf_pages;
+                return;
+            }
+        }
+        if (count < MAX_RUNS) {
+            runs[count] = Run{.va = leaf_va, .pages = leaf_pages};
+            ++count;
+            return;
+        }
+        overflow = true;
+    }
 };
 
 /// Where a walk over a range is: the next address, and the bytes still to do.
@@ -474,6 +521,54 @@ class X86PageTableImpl {
         return ustl::some(ours::Status::Ok);
     }
 
+    /// Single-PT fast path for harvest_accessed().
+    template <typename Visitor>
+    [[nodiscard]]
+    auto try_harvest_single_pt(VirtAddr const va, usize const n, Visitor &visit,
+                               usize *const cleared, HarvestRuns *const runs = nullptr)
+        -> ustl::Option<ours::Status> {
+        report(cleared, 0);
+        if (runs != nullptr) {
+            *runs = {};
+        }
+        if (n == 0) {
+            return ustl::some(ours::Status::Ok);
+        }
+        if (!range_is_valid(va, n)) {
+            return ustl::some(ours::Status::InvArgs);
+        }
+        if (!same_last_level_table(va, n)) {
+            return ustl::NONE;
+        }
+        PhysAddr pt{};
+        auto const lookup = find_leaf_table_lockless(va, &pt);
+        if (lookup == LeafTableLookup::Absent) {
+            return ustl::some(ours::Status::Ok);
+        }
+        if (lookup != LeafTableLookup::FoundPt) {
+            return ustl::NONE;
+        }
+        using Format = typename Derived::Format;
+        RangeCursor cursor{va, n * PAGE_SIZE};
+        usize count = 0;
+        auto harvest = [&visit, &count, &cursor, runs](Pte &entry, PageTableLevel const level,
+                                                       PhysAddr) {
+            auto const leaf_bytes = page_size(level);
+            if ((entry.value & Format::ACCESSED) == 0 || !visit(address(entry.value), leaf_bytes)) {
+                return;
+            }
+            std::atomic_ref<PteVal>(entry.value)
+                .fetch_and(~Format::ACCESSED, std::memory_order_relaxed);
+            count += 1;
+            if (runs != nullptr) {
+                runs->record(cursor.va, leaf_bytes / PAGE_SIZE);
+            }
+        };
+        walk_last_level(pt, cursor, harvest);
+        report(cleared, count);
+        return ustl::some(ours::Status::Ok);
+    }
+
     /// What |va| translates to, or none when nothing maps it.
     [[nodiscard]]
     auto query(VirtAddr const va) const -> ustl::Option<Mapping> {
@@ -589,9 +684,12 @@ class X86PageTableImpl {
     /// the bit again: an access the next harvest does not see.
     template <typename Visitor>
     [[nodiscard]]
-    auto harvest_accessed(VirtAddr const va, usize const n, Visitor &visit, usize *const cleared)
-        -> ours::Status {
+    auto harvest_accessed(VirtAddr const va, usize const n, Visitor &visit, usize *const cleared,
+                          HarvestRuns *const runs = nullptr) -> ours::Status {
         report(cleared, 0);
+        if (runs != nullptr) {
+            *runs = {};
+        }
         if (n == 0) {
             return ours::Status::Ok;
         }
@@ -601,14 +699,18 @@ class X86PageTableImpl {
         using Format = typename Derived::Format;
         RangeCursor cursor{va, n * PAGE_SIZE};
         usize count = 0;
-        auto harvest = [&visit, &count](Pte &entry, PageTableLevel const level, PhysAddr) {
-            if ((entry.value & Format::ACCESSED) == 0 ||
-                !visit(address(entry.value), page_size(level))) {
+        auto harvest = [&visit, &count, &cursor, runs](Pte &entry, PageTableLevel const level,
+                                                       PhysAddr) {
+            auto const leaf_bytes = page_size(level);
+            if ((entry.value & Format::ACCESSED) == 0 || !visit(address(entry.value), leaf_bytes)) {
                 return;
             }
             std::atomic_ref<PteVal>(entry.value)
                 .fetch_and(~Format::ACCESSED, std::memory_order_relaxed);
             count += 1;
+            if (runs != nullptr) {
+                runs->record(cursor.va, leaf_bytes / PAGE_SIZE);
+            }
         };
         auto const status = walk_range<Derived::top_level()>(derived().root(), cursor, harvest);
         report(cleared, count);

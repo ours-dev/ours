@@ -38,6 +38,7 @@ class PageTable final: public ::page_tables::X86PageTableImpl<PageTable> {
   public:
     using TableTeardown = ::page_tables::TableTeardown;
     using RemapFlush = ::page_tables::RemapFlush;
+    using HarvestRuns = ::page_tables::HarvestRuns;
 
     /// What kind of table this is, fixed when it is made.
     enum class Flags : u8 {
@@ -98,7 +99,8 @@ class PageTable final: public ::page_tables::X86PageTableImpl<PageTable> {
     /// bit set, and clears the bit when the answer is true and |clear| is; see
     /// X86PageTableImpl::harvest_accessed().
     auto harvest_accessed_pages(VirtAddr va, usize n, bool clear, AccessedVisitor visit,
-                                void *context, usize *cleared) -> Status;
+                                void *context, usize *cleared, HarvestRuns *runs = nullptr)
+        -> Status;
 
     /// Whether the 2 MiB entry |va| falls under is empty, so that a 2 MiB leaf
     /// could be written there; see X86PageTableImpl::second_level_empty().

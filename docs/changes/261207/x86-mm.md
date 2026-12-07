@@ -199,3 +199,70 @@ None
 1. Why is `batch->record(*this, va, n)` skipped altogether when `*cleared == 0`?
 2. Why must `batch->record(*this, va, n)` run *outside* `PageTable::harvest_accessed_pages()` (after `PageTable::m_lock` is released), given that `TlbShootdownBatch::record()` may spill and call `flush()` when `m_count == MAX_ASPACES`?
 3. What happens when a single VMO has 3 mappings in the same user address space and all 3 clear accessed bits during one `harvest_views_locked()` pass?
+
+## Flush exact cleared-leaf virtual runs on page harvest (2026-12-07)
+
+**Files**
+- `kernel/arch/x86/lib/page_tables/include/page_tables/page_tables.hpp` — add `HarvestRuns` (`MAX_RUNS = 4`, adjacent-page coalescing, and `overflow` tracking), `try_harvest_single_pt()`, and optional `HarvestRuns *` output on `harvest_accessed()`
+- `kernel/arch/x86/lib/page_tables/test/page_tables_test.cpp` — add `HarvestAccessed.RecordsExactClearedRunsCoalescesAndFlagsOverflow` testing coalesced 4 KiB runs, unaccessed/rejected skips, `> 4` run overflow, and `2 MiB` large leaves
+- `kernel/arch/x86/kernel/include/ours/arch/x86/page_table.hpp` — expose `PageTable::HarvestRuns` and accept `HarvestRuns *runs = nullptr` on `harvest_accessed_pages()`
+- `kernel/arch/x86/mm/page_table.cpp` — try `try_harvest_single_pt()` under the leaf PT lock for `splits_large_leaves()` tables before falling back to `PageTable::m_lock`
+- `kernel/arch/x86/mm/arch_vm_aspace.cpp` — record exact cleared `HarvestRuns` into `TlbShootdownBatch` (falling back to `(va, n)` only when `runs.overflow` is set)
+- `kernel/tests/page_queues_test.cpp` — verify anonymous `PTE.A` bits stay untouched across rotations and sparse reads across direct and sibling slice mappings update ages accurately
+- `docs/repairs/261030/mm.md` — remove resolved item 2 and renumber remaining items
+- `.agents/skills/kernel-design/references/mm.md` — document rmap-driven page-aging harvest and exact cleared-run `TlbShootdownBatch` invalidation
+- `docs/perf/261207/page-harvest.md` — record baseline, Stage 1, and Stage 2 `pagequeues.bench` statistics and raw CSVs
+- `.agents/tasks/rmap-page-harvest/RESULT.md` — summarize delivered commits and verification
+
+**Symptom**
+In Stage 1 (`1c3280e2`), touching even `1`–`4` pages inside a `512`-page (`2 MiB`) reclaimable mapping caused `ArchVmAspace::harvest_accessed()` to record the entire `512`-page mapping span `(va, n)` into `TlbShootdownBatch`. Because `512 > SINGLE_PAGE_FLUSH_CEILING (32)`, `TlbShootdownBatch` promoted the invalidation to `arch::tlb_invalidate_all()` (`%cr3` reload across all active CPUs), dropping every hot user TLB entry on those CPUs and spending `77,000 ns` median on `harvest-4k-reclaim-sparse-4`. Furthermore, `PageTable::harvest_accessed_pages()` unconditionally acquired the address-space-wide `PageTable::m_lock` even for single-PT ranges.
+
+**Cause**
+`X86PageTableImpl::harvest_accessed()` returned only the scalar count `*cleared` and discarded the virtual addresses (`cursor.va`) of the leaves whose `PTE.A` bits were actually cleared, leaving `ArchVmAspace::harvest_accessed()` no choice other than invalidating the entire `[va, va + n * PAGE_SIZE)` window whenever `*cleared != 0`.
+
+**Change**
+1. Added `page_tables::HarvestRuns` (`MAX_RUNS = 4`) to coalesce contiguous cleared leaves (`cursor.va`, `page_size(level) / PAGE_SIZE`) during `harvest_accessed()` and `try_harvest_single_pt()`, flagging `overflow = true` if more than `4` disjoint runs are cleared.
+2. Added `try_harvest_single_pt()` on `PageTable::harvest_accessed_pages()` so ranges inside a single level-1 PT lock only `MmuBody::ptl` without taking `PageTable::m_lock`.
+3. Updated `ArchVmAspace::harvest_accessed()` to record each cleared `Run` into `TlbShootdownBatch` (or `(va, n)` when `runs.overflow` holds):
+
+```cpp
+    auto const status =
+        m_page_table.harvest_accessed_pages(va, n, clear, visit, context, cleared, runs_ptr);
+    if (status == Status::Ok && *cleared != 0) {
+        if (batch != nullptr) {
+            if (runs.overflow) {
+                batch->record(*this, va, n);
+            } else {
+                for (usize i = 0; i < runs.count; ++i) {
+                    batch->record(*this, runs.runs[i].va, runs.runs[i].pages);
+                }
+            }
+        } ...
+    }
+```
+
+**Reference**
+Zircon `X86PageTableBase::HarvestMapping()` + `PendingTlbInvalidation` (`zircon/kernel/arch/x86/page_tables/include/arch/x86/page_tables/page_tables.h`), which queues each cleared leaf's virtual address into a bounded invalidation array and falls back to `full_shootdown` only on array overflow; Linux `tlb_flush_mmu_tlbonly()` (`arch/x86/mm/tlb.c`).
+
+**Verification**
+- `prebuilt/clang/llvm-23/bin/clang-tidy -p out/mm-oop-review`: `0` diagnostics across all touched files.
+- `python3 .agents/skills/verify/scripts/boot_check.py --out out/mm-oop-review --no-build`: `dbg PASS (5.6s)`, `rel PASS (5.0s)`, `host-tests PASS (186/186)`.
+- `kshell_run.py`: `PageQueues.*` (`1/1 PASS`), `PageReclaim.*` (`1/1 PASS`), `TlbShootdown.*` (`3/3 PASS`).
+- `pagequeues.bench` (`n = 25`, `docs/perf/261207/page-harvest.md`):
+  - `harvest-4k-reclaim-sparse-4`: `77,000 ns` (Stage 1) -> `54,000 ns` (`-29.9%` median, mean `84.4 us -> 60.9 us`, targeted `4 x invlpg` instead of `%cr3` reload)
+  - `harvest-4k-anon-512`: `105,000 ns` (baseline) -> `8,000 ns` (**`13.12x`**, `-92.4%`)
+  - `harvest-2m-leaf`: `8,750 ns/leaf` (baseline) -> `875 ns/leaf` (**`10.00x`**, `-90.0%`)
+
+**Deliberately not done**
+Kept `HarvestRuns::MAX_RUNS = 4` aligned with `TlbShootdownBatch::MAX_RANGES = 4`: recording more than `4` disjoint runs per mapping would immediately promote the address-space entry in `TlbShootdownBatch` to a full-space `%cr3` reload anyway.
+
+**How it was found**
+Stage 2 of `rmap-page-harvest` (`docs/repairs/261030/mm.md` item 2).
+
+**The user's prediction**
+None
+
+**Three questions you should be able to answer**
+1. On `runs.overflow`, why must `ArchVmAspace::harvest_accessed()` pass `batch->record(*this, va, n)` (the whole scanned mapping window) rather than `batch->record(*this, va, runs.total_pages)`?
+2. Why is `cursor.va` inside `walk_range()` and `walk_last_level()` guaranteed to hold the exact virtual base address of `entry` at the point `action(entry, Level, table)` is invoked?
+3. Why is `try_harvest_single_pt()` safe to run under `LastLevelGuard` (`MmuBody::ptl`) without holding `PageTable::m_lock` when `find_leaf_table_lockless()` returns `LeafTableLookup::FoundPt`?

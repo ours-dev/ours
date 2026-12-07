@@ -14,6 +14,7 @@
 namespace {
 using arch::paging::MmuFlags;
 using ours::Status;
+using page_tables::HarvestRuns;
 using page_tables::Mapping;
 using page_tables::MmuFormat;
 using page_tables::PageTableLevel;
@@ -110,6 +111,7 @@ class HostTable final: public page_tables::X86PageTableImpl<HostTable> {
     using X86PageTableImpl::query;
     using X86PageTableImpl::remap_one;
     using X86PageTableImpl::second_level_empty;
+    using X86PageTableImpl::try_harvest_single_pt;
     using X86PageTableImpl::unmap;
 
     /// Lets |count| more tables be allocated, and fails every one after.
@@ -515,6 +517,64 @@ TEST(HarvestAccessed, ALargeLeafIsAskedAboutOnceWithItsSize) {
     EXPECT_EQ(cleared, 1U);
     EXPECT_EQ(table.leaf_entry(VirtAddr{0x60'0000}) & MmuFormat::ACCESSED, 0U);
     EXPECT_EQ(table.query(VirtAddr{0x60'0000}).value().size, 2 * MB);
+}
+
+TEST(HarvestAccessed, RecordsExactClearedRunsCoalescesAndFlagsOverflow) {
+    HostTable table(true);
+    table.small_leaves(VirtAddr{0x40'0000}, PhysAddr{0x10'0000}, 12, USER_RWX);
+
+    // Clear page 4 ahead of time so the main pass sees a leaf with ACCESSED == 0.
+    auto take_all = [](PhysAddr, usize) { return true; };
+    usize pre_cleared = 0;
+    ASSERT_EQ(table.harvest_accessed(VirtAddr{0x40'4000}, 1, take_all, &pre_cleared), Status::Ok);
+    ASSERT_EQ(pre_cleared, 1U);
+
+    // Accept indices {1, 2}, {5}, and {8, 9, 10}; reject {0, 3, 6, 7, 11}.
+    auto accept_selected = [](PhysAddr const phys, usize) {
+        auto const idx = (phys - PhysAddr{0x10'0000}) / PAGE_SIZE;
+        return idx == 1 || idx == 2 || idx == 5 || (idx >= 8 && idx <= 10);
+    };
+    usize cleared = 0;
+    HarvestRuns runs{};
+    auto const fast =
+        table.try_harvest_single_pt(VirtAddr{0x40'0000}, 12, accept_selected, &cleared, &runs);
+    ASSERT_TRUE(fast.is_some());
+    EXPECT_EQ(*fast, Status::Ok);
+    EXPECT_EQ(cleared, 6U);
+    EXPECT_FALSE(runs.overflow);
+    EXPECT_EQ(runs.total_pages, 6U);
+    ASSERT_EQ(runs.count, 3U);
+    EXPECT_EQ(runs.runs[0].va, VirtAddr{0x40'1000});
+    EXPECT_EQ(runs.runs[0].pages, 2U);
+    EXPECT_EQ(runs.runs[1].va, VirtAddr{0x40'5000});
+    EXPECT_EQ(runs.runs[1].pages, 1U);
+    EXPECT_EQ(runs.runs[2].va, VirtAddr{0x40'8000});
+    EXPECT_EQ(runs.runs[2].pages, 3U);
+
+    // Clearing 5 disjoint leaves exceeds MAX_RUNS (4) and sets overflow while
+    // keeping total_pages accurate.
+    table.small_leaves(VirtAddr{0x80'0000}, PhysAddr{0x20'0000}, 10, USER_RWX);
+    auto accept_even = [](PhysAddr const phys, usize) {
+        auto const idx = (phys - PhysAddr{0x20'0000}) / PAGE_SIZE;
+        return (idx % 2) == 0;
+    };
+    EXPECT_EQ(table.harvest_accessed(VirtAddr{0x80'0000}, 10, accept_even, &cleared, &runs),
+              Status::Ok);
+    EXPECT_EQ(cleared, 5U);
+    EXPECT_TRUE(runs.overflow);
+    EXPECT_EQ(runs.total_pages, 5U);
+    EXPECT_EQ(runs.count, HarvestRuns::MAX_RUNS);
+
+    // A 2 MiB large leaf records one 512-page run at its base virtual address.
+    table.leaf(VirtAddr{0x60'0000}, PageTableLevel::PageDirectory, PhysAddr{0x4000'0000}, USER_RWX);
+    EXPECT_EQ(table.harvest_accessed(VirtAddr{0x60'0000}, 512, take_all, &cleared, &runs),
+              Status::Ok);
+    EXPECT_EQ(cleared, 1U);
+    EXPECT_FALSE(runs.overflow);
+    EXPECT_EQ(runs.total_pages, 512U);
+    ASSERT_EQ(runs.count, 1U);
+    EXPECT_EQ(runs.runs[0].va, VirtAddr{0x60'0000});
+    EXPECT_EQ(runs.runs[0].pages, 512U);
 }
 
 /// The same tables and the same calls, one run by the paging engine and one

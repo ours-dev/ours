@@ -139,14 +139,23 @@ The kernel still tears down sealed mappings during address-space destruction.
   `PageQueues::kind_of()` and `mark_accessed()` read the queue byte under the
   queue lock: the aging thread rewrites it under that lock alone, so a VMO's
   lock does not make an unlocked read safe.
-- The harvest runs in the aging thread before each rotation: for every user
-  address space, every mapping of a paged object, the page table clears the
-  accessed bit of each leaf the node's queues take (`take_accessed()`), and
-  one whole-space shootdown follows (`ArchVmAspace::invalidate_all()`, a CR3
-  reload on each CPU running the space; without it a hot page hits the TLB
-  and never sets the bit again). The visitor runs under the page table's spin
-  lock and takes the queue lock inside it: VMO lock, page-table lock, queue
-  lock. Each node's thread keeps its own pages' bits and leaves the others'.
+- The harvest runs in the aging thread before each rotation (inverted from
+  top-down `VmAspace` scanning to reverse mappings on 2026-12-07, user
+  decision Architecture A): `PageQueues::harvest_accessed()` fast-exits when
+  `count(PageKind::Reclaimable) == 0`, and otherwise walks live source-backed
+  `VmCowPages` (`VmCowPages::harvest_all_reclaimable_accessed()`), clipped to
+  `VmPageList::populated_span()`, across `m_representative` and `m_views` into
+  `VmObject::m_mappings`. `VmAspace::harvest_accessed()` and
+  `VmAspace::harvest_all_user_accessed()` are removed so anonymous, pinned and
+  wired mappings are never scanned or flushed. Under the page-table lock,
+  `PageQueues::take_accessed()` updates the logical generation atomically
+  without taking `PageQueues::m_lock` and clears `PTE.A` only for
+  `PageKind::Reclaimable` frames, recording exact cleared virtual runs
+  (`HarvestRuns`) into one `TlbShootdownBatch` per `VmCowPages` (targeted
+  `invlpg` up to `SINGLE_PAGE_FLUSH_CEILING = 32`, whole-space `%cr3` reload
+  above it). Lock order: `VmCowPages::m_lock -> PageTable::m_lock`, with
+  `TlbShootdownBatch::flush()` running after `PageTable::m_lock` drops and
+  before `VmCowPages::m_lock` drops.
 
 ## Page reclaim (decided 2026-10-30, pager pages built)
 
