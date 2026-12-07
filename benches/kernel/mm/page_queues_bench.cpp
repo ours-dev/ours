@@ -22,6 +22,10 @@
 //   harvest-4k-reclaim-512  512 x 4 KiB reclaimable pages touched in a user
 //                           aspace active across all online CPUs, harvested via
 //                           PageQueues::rotate().
+//   harvest-4k-reclaim-sparse-4
+//                           4 strided pages touched out of 512 x 4 KiB
+//                           reclaimable pages in a user aspace active across
+//                           all online CPUs, harvested via PageQueues::rotate().
 //   harvest-4k-idle-512     same 512 x 4 KiB anonymous pages when untouched
 //                           since the previous harvest.
 #include <ours/arch/aspace_layout.hpp>
@@ -101,6 +105,7 @@ namespace {
     constexpr usize NUM_MARK_PAGES = 512;
     constexpr usize NUM_FOLD_PAGES = 2048;
     constexpr usize NUM_HARVEST_4K_PAGES = 512;
+    constexpr usize SPARSE_HARVEST_STRIDE = 128;
     constexpr usize MAX_HARVEST_PEERS = 15;
     constexpr usize DEFAULT_SAMPLES = 20;
 
@@ -467,8 +472,9 @@ namespace {
         HarvestGroupState m_state = HarvestGroupState::None;
     };
 
-    auto touch_pages_ro(VirtAddr const base, usize const num_pages) -> Status {
-        for (usize i = 0; i < num_pages; ++i) {
+    auto touch_pages_ro(VirtAddr const base, usize const num_pages, usize const stride) -> Status {
+        DEBUG_ASSERT(stride > 0);
+        for (usize i = 0; i < num_pages; i += stride) {
             auto const va = base + i * PAGE_SIZE;
             u8 byte = 0;
             while (true) {
@@ -490,7 +496,7 @@ namespace {
         return Status::Ok;
     }
 
-    auto bench_harvest_4k(bool const reclaimable, bool const touch_each_round, usize const samples,
+    auto bench_harvest_4k(bool const reclaimable, usize const touch_stride, usize const samples,
                           bool const csv, char const *const case_name) -> Status {
         ustl::Arc<mm::VmAspace> aspace;
         if (auto const status = mm::VmAspace::create(USER_ASPACE_BASE, USER_ASPACE_RESTRICTED_SIZE,
@@ -521,10 +527,13 @@ namespace {
             }
         }
 
+        // MapOptions::Resident installs PTEs for the already-resident pages
+        // without calling require_owned_page(), which would dirty source-backed
+        // pages into PageKind::Anonymous before the harvest loop begins.
         auto const ro = mm::MmuFlags::Readable | mm::MmuFlags::User;
         auto mapped =
             aspace->root_vma()->map_vmo(VirtAddr::Anywhere, BYTES, 0, ro, mm::VmaFlags::PermMask,
-                                        vmo, mm::MapOptions::Commit, "harvest-4k");
+                                        vmo, mm::MapOptions::Resident, "harvest-4k");
         if (mapped.is_err()) {
             auto _ = aspace->destroy();
             return mapped.unwrap_err();
@@ -532,23 +541,26 @@ namespace {
         auto const base = mapped.unwrap()->base();
         mapped = ustl::err(Status::Ok);
 
+        auto &queues = mm::find_node(0)->page_queues();
+        DEBUG_ASSERT(!reclaimable ||
+                     queues.count(mm::PageQueues::PageKind::Reclaimable) >= NUM_HARVEST_4K_PAGES);
+
         HarvestPeerGroup peers;
         auto status = peers.start(aspace.as_ptr_mut());
         if (status == Status::Ok) {
-            status = touch_pages_ro(base, NUM_HARVEST_4K_PAGES);
+            status = touch_pages_ro(base, NUM_HARVEST_4K_PAGES, 1);
         }
 
-        auto &queues = mm::find_node(0)->page_queues();
-        if (status == Status::Ok && !touch_each_round) {
-            // Clear accessed bits once ahead of time so the measured loop sees
-            // an address space with zero hardware Accessed bits set.
+        if (status == Status::Ok && touch_stride != 1) {
+            // Clear accessed bits across all 512 leaves ahead of time so idle
+            // and sparse rounds start with zero stale hardware Accessed bits.
             queues.rotate();
         }
 
         u64 total_ns = 0;
         for (usize round = 0; round <= samples && status == Status::Ok; ++round) {
-            if (touch_each_round) {
-                status = touch_pages_ro(base, NUM_HARVEST_4K_PAGES);
+            if (touch_stride != 0) {
+                status = touch_pages_ro(base, NUM_HARVEST_4K_PAGES, touch_stride);
                 if (status != Status::Ok) {
                     break;
                 }
@@ -621,8 +633,7 @@ namespace {
             }
         }
         if (run.measures("harvest-4k-anon-512", bench::Needs::AnyMachine)) {
-            if (auto const status =
-                    bench_harvest_4k(false, true, samples, csv, "harvest-4k-anon-512");
+            if (auto const status = bench_harvest_4k(false, 1, samples, csv, "harvest-4k-anon-512");
                 status != Status::Ok) {
                 log::error("pagequeues.bench: harvest-4k-anon-512 failed: {}", to_string(status));
                 return 1;
@@ -630,16 +641,24 @@ namespace {
         }
         if (run.measures("harvest-4k-reclaim-512", bench::Needs::AnyMachine)) {
             if (auto const status =
-                    bench_harvest_4k(true, true, samples, csv, "harvest-4k-reclaim-512");
+                    bench_harvest_4k(true, 1, samples, csv, "harvest-4k-reclaim-512");
                 status != Status::Ok) {
                 log::error("pagequeues.bench: harvest-4k-reclaim-512 failed: {}",
                            to_string(status));
                 return 1;
             }
         }
+        if (run.measures("harvest-4k-reclaim-sparse-4", bench::Needs::AnyMachine)) {
+            if (auto const status = bench_harvest_4k(true, SPARSE_HARVEST_STRIDE, samples, csv,
+                                                     "harvest-4k-reclaim-sparse-4");
+                status != Status::Ok) {
+                log::error("pagequeues.bench: harvest-4k-reclaim-sparse-4 failed: {}",
+                           to_string(status));
+                return 1;
+            }
+        }
         if (run.measures("harvest-4k-idle-512", bench::Needs::AnyMachine)) {
-            if (auto const status =
-                    bench_harvest_4k(false, false, samples, csv, "harvest-4k-idle-512");
+            if (auto const status = bench_harvest_4k(false, 0, samples, csv, "harvest-4k-idle-512");
                 status != Status::Ok) {
                 log::error("pagequeues.bench: harvest-4k-idle-512 failed: {}", to_string(status));
                 return 1;
