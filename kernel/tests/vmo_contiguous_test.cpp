@@ -39,6 +39,8 @@
 
 #include <array>
 
+#include <cstring>
+
 #include <ktest/ktest.hpp>
 #include <logz4/log.hpp>
 #include <ustl/rc.hpp>
@@ -274,6 +276,27 @@ namespace {
             EXPECT_TRUE(all_made && lost <= 32,
                         "a hundred VMOs made and dropped leave the allocator its frames");
             log::info("vmocontig.test: {} frames before, {} after", before, after);
+        }
+
+        // ---- dirty frames recycled through contiguous allocation come back zeroed
+        {
+            auto clean_on_reuse = true;
+            for (usize round = 0; round < 16; ++round) {
+                ustl::Arc<mm::VmObjectPaged> poisoned;
+                if (make(3 * P, 21, &poisoned) != Status::Ok) {
+                    clean_on_reuse = false;
+                    break;
+                }
+                if (!all_zero(*poisoned, 3)) {
+                    clean_on_reuse = false;
+                    break;
+                }
+                for (usize idx = 0; idx < 3; ++idx) {
+                    std::memset(mm::PhysMap::phys_to_virt<u8>(phys_of(*poisoned, idx)), 0xa5, P);
+                }
+            }
+            EXPECT_TRUE(clean_on_reuse,
+                        "kept contiguous pages are zeroed even when dirty blocks are recycled");
         }
 
 #if MM_TEST_ALLOC_FAILURE

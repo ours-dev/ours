@@ -22,6 +22,8 @@
 #include <array>
 #include <atomic>
 
+#include <cstring>
+
 #include <gktl/counter.hpp>
 #include <gktl/defer.hpp>
 #include <logz4/log.hpp>
@@ -939,12 +941,22 @@ auto alloc_frames_contiguous(Gaf const flags, usize const n, usize const align_l
         }
     }
     auto const order = std::max(get_order(n), align_order);
+    auto const nr_frames = usize{1} << order;
 
-    auto const allocated = alloc_frames(flags, order, home);
+    // Defer Gaf::Zero when only a prefix [0, n) of the 2^order block is kept,
+    // so discarded tail pages are never zero-filled just to be returned.
+    auto block_flags = flags;
+    if (n < nr_frames) {
+        block_flags = flags & ~Gaf::Zero;
+    }
+    auto const allocated = alloc_frames(block_flags, order, home);
     if (!allocated) {
         return ustl::err(allocated.unwrap_err());
     }
     auto *const block = *allocated;
+    if (n < nr_frames && !!(flags & Gaf::Zero)) {
+        std::memset(frame_to_virt<u8>(block), 0, n * PAGE_SIZE);
+    }
 
     // Each frame is its own from here, as if it had been allocated alone. The
     // first |n| are the run; the rest of the block goes back directly via
@@ -954,7 +966,6 @@ auto alloc_frames_contiguous(Gaf const flags, usize const n, usize const align_l
     for (usize index = 0; index < n; ++index) {
         run.push_back(block[index]);
     }
-    auto const nr_frames = usize{1} << order;
     for (usize index = n; index < nr_frames; ++index) {
         free_block(block[index]);
     }
