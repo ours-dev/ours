@@ -159,3 +159,79 @@ None
 1. Why is `frame_to_pfn(&block[index])` guaranteed to be aligned to `2^countr_zero(index)` whenever `block` was allocated at order `order` and `0 < index < 2^order`?
 2. Why does partitioning `[n, 2^order)` by `sub_order = min(countr_zero(index), bit_width(2^order - index) - 1)` emit at most `popcount(2^order - n) <= order` blocks (at most one per order) rather than up to two per order as an arbitrary `[start, end)` range does?
 3. Why must `block->clear_block()` run before calling `block[index].make_block(sub_order)` on interior frames of the outer block?
+
+## Replace VmAreaOrMapping::descend with unified pull-based VmArea::Enumerator (2026-12-07)
+
+**Files**
+- `kernel/mm/include/ours/mm/vm_area_or_mapping.hpp` — remove `NodeEnumerator`, `descend()`, `call_visitor()`, `downcast()`, and `visit_node()`
+- `kernel/mm/include/ours/mm/vm_area.hpp` — unify `MappingEnumerator` and `TreeEnumerator` under `VmArea::Enumerator<Mode>` (`EnumeratorMode::Mappings` and `EnumeratorMode::AreasAndMappings`) with range-for `begin()`/`end()` support
+- `kernel/mm/vm_area.cpp` — consolidate the parent-climbing B-tree traversal state machine into one `VmArea::Enumerator<Mode>` implementation
+- `kernel/mm/include/ours/mm/vm_aspace.hpp` — update `for_each_node()` doc comment to reference `VmArea::TreeEnumerator`
+- `kernel/mm/vm_aspace.cpp` — rewrite `for_each_node()` and `harvest_accessed()` as flat loops over `TreeEnumerator` and `MappingEnumerator`, deleting local `struct Harvest`
+- `kernel/tests/vm_address_test.cpp` — add `VmAddress.EnumeratesMappingsAndSubtreeDepthFirst` covering multi-level nested sub-VMAs, empty sub-VMAs, windowed clipping, and early `break`
+
+**Symptom**
+Subtree traversal over `VmArea` had split into three redundant layers (`VmArea::MappingEnumerator`, `VmAreaOrMapping::NodeEnumerator`, and `VmAreaOrMapping::descend()`), forcing `VmAspace::harvest_accessed()` to define a local `struct Harvest` with a dummy `operator()(VmArea &)` overload just to visit leaf mappings, preventing early `break` or `Status` returns, and duplicating 50 lines of parent-climbing B-tree state machine code.
+
+**Cause**
+`MappingEnumerator` was originally built as a pull-based cursor with a note to parameterize its mode once a caller needed sub-areas as well (`vm_area.hpp:186`). When `for_each_node()` and `harvest_accessed()` were added later, a separate `NodeEnumerator` (without `[first, last]` window bounds and without yielding the root node) plus a push-based `descend()` template dispatcher (`is_invocable_v` overload resolution) were added onto `VmAreaOrMapping` instead of extending `MappingEnumerator` with a mode parameter.
+
+**Change**
+Consolidate VMA subtree walks into a single pull-based `VmArea::Enumerator<Mode>` (`MappingEnumerator` for `EnumeratorMode::Mappings` and `TreeEnumerator` for `EnumeratorMode::AreasAndMappings`) with C++20 single-pass `begin()`/`end()` range iteration, and remove `VmAreaOrMapping::descend()` and `NodeEnumerator`:
+
+Before (`kernel/mm/vm_aspace.cpp`):
+```cpp
+    struct Harvest {
+        VmAspace &aspace;
+        AccessedVisitor visit;
+        void *context;
+        usize cleared = 0;
+
+        auto operator()(VmArea &) -> void {}
+
+        auto operator()(VmMapping &mapping) -> void {
+            mapping.get_lock().assert_held_shared();
+            auto vmo = mapping.vmo_locked();
+            if (!vmo || as<VmObjectPaged>(vmo.as_ptr_mut()) == nullptr) {
+                return;
+            }
+            ...
+        }
+    } harvest{.aspace = *this, .visit = visit, .context = context};
+    m_root_vma->descend(harvest);
+```
+
+After (`kernel/mm/vm_aspace.cpp`):
+```cpp
+    usize cleared = 0;
+    for (auto &mapping: VmArea::MappingEnumerator{*m_root_vma}) {
+        mapping.get_lock().assert_held_shared();
+        auto vmo = mapping.vmo_locked();
+        if (!vmo || as<VmObjectPaged>(vmo.as_ptr_mut()) == nullptr) {
+            continue;
+        }
+        ...
+    }
+```
+
+**Reference**
+Zircon `VmAddressRegionEnumerator<VmAddressRegionEnumeratorType>` (`zircon/kernel/vm/include/vm/vm_address_region_enumerator.h`), which uses a single mode-parameterized pull cursor (`MappingsOnly` vs `RegionsAndMappings`) over `[min_addr, max_addr]` rather than push-based visitor callbacks.
+
+**Verification**
+- `prebuilt/clang/llvm-23/bin/clang-tidy -p out/mm-oop-review --header-filter='(vm_area\.hpp|vm_area_or_mapping\.hpp|vm_aspace\.hpp)' kernel/mm/vm_area.cpp kernel/mm/vm_aspace.cpp kernel/tests/vm_address_test.cpp`: `0` diagnostics in user code.
+- `python3 .agents/skills/verify/scripts/boot_check.py --out out/mm-oop-review --no-build`: `dbg PASS (5.8s)`, `rel PASS (5.0s)`, `host-tests PASS (186/186)`.
+- `python3 scripts/kshell_run.py --out out/mm-oop-review "ktest sel=VmAddress.*" "ktest sel=Vma*.*" "ktest sel=PageQueues.*"`: `VmAddress.*` `2/2 PASS`, `Vma*.*` `5/5 PASS`, `PageQueues.*` `1/1 PASS`.
+
+**Deliberately not done**
+- Did not add `pause()` / `resume()` lock-dropping methods to `VmArea::Enumerator` yet: no current caller drops the address-space lock mid-walk (`ProcessDispatcher::get_maps()` still reserves and fills under the shared lock), so adding `pause()` / `resume()` without a caller would violate the minimal-interface rule.
+
+**How it was found**
+User review of `VmAspace::harvest_accessed()` questioning why `struct Harvest` and `VmAreaOrMapping::descend()` existed instead of a cleaner iteration design.
+
+**The user's prediction**
+None
+
+**Three questions you should be able to answer**
+1. Why can a pull-based `VmArea::Enumerator` support early return (`Status`), `break`, and future `pause()` / `resume()` lock release across user copies while a push-based `descend(visitor)` callback cannot?
+2. How does `VmArea::Enumerator` traverse arbitrarily deep nested sub-VMAs in `O(1)` auxiliary space without recursion or a heap-allocated stack?
+3. Why does `VmArea::Enumerator` seek child B-trees using `m_first` (the overall query window's start) rather than each sub-area's own `base()` when descending?

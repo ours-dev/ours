@@ -605,25 +605,58 @@ auto VmArea::protect(VirtAddr base, usize size, MmuFlags mmuf) -> Status {
     return protect_locked(aligned_base, aligned_size, mmuf);
 }
 
-VmArea::MappingEnumerator::MappingEnumerator(VmArea &root, VirtAddr first, VirtAddr last)
+template <VmArea::EnumeratorMode Mode>
+VmArea::Enumerator<Mode>::Enumerator(VmArea &root, usize const root_depth)
+    : Enumerator(root, root.base(), root.last(), root_depth) {}
+
+template <VmArea::EnumeratorMode Mode>
+VmArea::Enumerator<Mode>::Enumerator(VmArea &root, VirtAddr const first, VirtAddr const last,
+                                     usize const root_depth)
     : m_root(&root)
     , m_area(&root)
-    , m_iter(root.m_subvmas.seek(first))
+    , m_iter(root.m_subvmas.end())
     , m_first(first)
-    , m_last(last) {}
+    , m_last(last)
+    , m_depth(root_depth) {
+    if (first <= last && first <= root.last() && root.base() <= last) {
+        if constexpr (Mode == EnumeratorMode::AreasAndMappings) {
+            m_area = nullptr;
+        } else {
+            m_iter = root.m_subvmas.seek(first);
+        }
+    }
+}
 
-auto VmArea::MappingEnumerator::next() -> VmMapping * {
+template <VmArea::EnumeratorMode Mode>
+auto VmArea::Enumerator<Mode>::next() -> NextResult {
+    if constexpr (Mode == EnumeratorMode::AreasAndMappings) {
+        if (m_area == nullptr) {
+            m_area = m_root;
+            m_iter = m_root->m_subvmas.seek(m_first);
+            auto const root_depth = m_depth;
+            ++m_depth;
+            return ustl::some(EnumeratedNode{.node = m_root, .depth = root_depth});
+        }
+    }
+
     while (true) {
         if (m_iter == m_area->m_subvmas.end() || (*m_iter)->base() > m_last) {
             // This level is spent -- either out of children, or into ones that
             // start past the window, which the base ordering says nothing after
             // can undo.
             if (m_area == m_root) {
-                return nullptr;
+                if constexpr (Mode == EnumeratorMode::Mappings) {
+                    return nullptr;
+                } else {
+                    return ustl::NONE;
+                }
             }
 
             auto *const finished = m_area;
             m_area = finished->m_parent;
+            if constexpr (Mode == EnumeratorMode::AreasAndMappings) {
+                --m_depth;
+            }
 
             // Re-found, not remembered. Remembering a position per level is
             // precisely the stack this class exists not to have, and the tree
@@ -643,11 +676,17 @@ auto VmArea::MappingEnumerator::next() -> VmMapping * {
             // reference to what it receives -- the same contract
             // VmaSet::Enumerator offers.
             ++m_iter;
-            return static_cast<VmMapping *>(child);
+            if constexpr (Mode == EnumeratorMode::Mappings) {
+                return static_cast<VmMapping *>(child);
+            } else {
+                return ustl::some(EnumeratedNode{.node = child, .depth = m_depth});
+            }
         }
 
-        // Descend, leaving |m_iter| where it is: the climb above steps past
-        // this child by re-finding it, so advancing here would skip a sibling.
+        // Descend, leaving |m_iter| where it is in the parent: the climb above
+        // steps past this child by re-finding it, so advancing here would skip
+        // a sibling.
+        auto const area_depth = m_depth;
         m_area = static_cast<VmArea *>(child);
 
         // Seeking from |m_first| rather than from the sub-area's own base is
@@ -656,46 +695,15 @@ auto VmArea::MappingEnumerator::next() -> VmMapping * {
         // because every child's base is then above |m_first| and seek()'s
         // step-back cannot fire at begin().
         m_iter = m_area->m_subvmas.seek(m_first);
+        if constexpr (Mode == EnumeratorMode::AreasAndMappings) {
+            ++m_depth;
+            return ustl::some(EnumeratedNode{.node = child, .depth = area_depth});
+        }
     }
 }
 
-VmAreaOrMapping::NodeEnumerator::NodeEnumerator(VmArea &root, usize const first_depth)
-    : m_root(&root), m_area(&root), m_iter(root.m_subvmas.begin()), m_depth(first_depth) {}
-
-auto VmAreaOrMapping::NodeEnumerator::next() -> Node {
-    while (true) {
-        if (m_iter == m_area->m_subvmas.end()) {
-            if (m_area == m_root) {
-                return Node{nullptr, 0};
-            }
-            // Climb, and re-find the area just finished by its base, as
-            // MappingEnumerator does, to step past it.
-            auto *const finished = m_area;
-            m_area = finished->m_parent;
-            --m_depth;
-            m_iter = m_area->m_subvmas.seek(finished->base());
-            DEBUG_ASSERT(m_iter != m_area->m_subvmas.end() && *m_iter == finished,
-                         "the area the walk descended into is no longer in its parent");
-            ++m_iter;
-            continue;
-        }
-
-        auto *const child = *m_iter;
-        auto const depth = m_depth;
-        if (child->is_mapping()) {
-            ++m_iter;
-            return Node{child, depth};
-        }
-
-        // An area is handed out now and descended into on the next call;
-        // |m_iter| in the parent is left behind, since the climb re-finds the
-        // area instead of remembering where it was.
-        m_area = static_cast<VmArea *>(child);
-        m_iter = m_area->m_subvmas.begin();
-        ++m_depth;
-        return Node{child, depth};
-    }
-}
+template class VmArea::Enumerator<VmArea::EnumeratorMode::Mappings>;
+template class VmArea::Enumerator<VmArea::EnumeratorMode::AreasAndMappings>;
 
 /// Not const, though it changes nothing: MappingEnumerator only walks a mutable
 /// tree. Giving it a const form is worth doing once a second read-only range

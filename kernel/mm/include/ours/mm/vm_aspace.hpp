@@ -99,12 +99,12 @@ class VmAspace final: public ustl::RefCounted<VmAspace, ustl::sync::ThreadSafePo
     using NodeVisitor = void (*)(void *context, VmAreaOrMapping &node, usize depth);
 
     /// Calls |visit| for the root area, at depth 1, and for every area and
-    /// mapping under it, depth first in address order (VmArea::
-    /// VmAreaOrMapping::descend()), all under the space's lock: the shape of a dump of
-    /// the space. |visit| runs with that lock held, so it must not copy to or
-    /// from user memory, allocate, or take any lock but an object's, which
-    /// nests inside it; it reads nodes, nothing else. BadState once the space
-    /// is destroyed: its root area is gone.
+    /// mapping under it, depth first in address order (VmArea::TreeEnumerator),
+    /// all under the space's lock: the shape of a dump of the space. |visit|
+    /// runs with that lock held, so it must not copy to or from user memory,
+    /// allocate, or take any lock but an object's, which nests inside it; it
+    /// reads nodes, nothing else. BadState once the space is destroyed: its
+    /// root area is gone.
     auto for_each_node(void *context, NodeVisitor visit) -> Status;
 
     /// Asks |visit|(context, pa, size) about every leaf with its accessed bit

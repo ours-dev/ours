@@ -323,10 +323,9 @@ auto VmAspace::for_each_node(void *const context, NodeVisitor const visit) -> St
     if (!!(m_flags & Flags::Destroyed)) {
         return Status::BadState;
     }
-    // The root is at depth 1 here, one more than descend() counts it.
-    m_root_vma->descend([context, visit](VmAreaOrMapping &node, usize const depth) {
-        visit(context, node, depth + 1);
-    });
+    for (auto const [node, depth]: VmArea::TreeEnumerator{*m_root_vma, 1}) {
+        visit(context, *node, depth);
+    }
     return Status::Ok;
 }
 
@@ -339,32 +338,22 @@ auto VmAspace::harvest_accessed(AccessedVisitor const visit, void *const context
     }
     constexpr auto ACTION = HarvestOptions::UpdateAge | HarvestOptions::ResetUnaccessed;
     // Only the mappings of paged objects have leaves to harvest.
-    struct Harvest {
-        VmAspace &aspace;
-        AccessedVisitor visit;
-        void *context;
-        usize cleared = 0;
-
-        auto operator()(VmArea &) -> void {}
-
-        auto operator()(VmMapping &mapping) -> void {
-            mapping.get_lock().assert_held_shared();
-            auto vmo = mapping.vmo_locked();
-            if (!vmo || as<VmObjectPaged>(vmo.as_ptr_mut()) == nullptr) {
-                return;
-            }
-            usize here = 0;
-            auto const status = aspace.m_arch.harvest_accessed(
-                mapping.base(), mapping.size() / PAGE_SIZE, ACTION, visit, context, &here);
-            // A mapping's leaves lie inside it, so no walk can meet a large
-            // leaf it covers in part, the one thing that fails.
-            DEBUG_ASSERT(Status::Ok == status, "harvesting a mapping of '{}' failed: {}",
-                         aspace.name(), to_string(status));
-            cleared += here;
+    usize cleared = 0;
+    for (auto &mapping: VmArea::MappingEnumerator{*m_root_vma}) {
+        mapping.get_lock().assert_held_shared();
+        auto vmo = mapping.vmo_locked();
+        if (!vmo || as<VmObjectPaged>(vmo.as_ptr_mut()) == nullptr) {
+            continue;
         }
-    } harvest{.aspace = *this, .visit = visit, .context = context};
-    m_root_vma->descend(harvest);
-    auto const cleared = harvest.cleared;
+        usize here = 0;
+        auto const status = m_arch.harvest_accessed(mapping.base(), mapping.size() / PAGE_SIZE,
+                                                    ACTION, visit, context, &here);
+        // A mapping's leaves lie inside it, so no walk can meet a large
+        // leaf it covers in part, the one thing that fails.
+        DEBUG_ASSERT(Status::Ok == status, "harvesting a mapping of '{}' failed: {}", name(),
+                     to_string(status));
+        cleared += here;
+    }
     if (cleared != 0) {
         m_arch.invalidate_all();
     }

@@ -37,6 +37,8 @@
 #include <ours/mm/vm_mapping.hpp>
 #include <ours/mm/vm_object_paged.hpp>
 
+#include <array>
+
 #include <ktest/ktest.hpp>
 #include <logz4/log.hpp>
 
@@ -191,6 +193,92 @@ namespace {
             EXPECT_TRUE(false, "the test VMO is created");
         }
         EXPECT_TRUE(aspace->destroy() == Status::Ok, "the test space is destroyed");
+    }
+
+    KTEST(VmAddress, EnumeratesMappingsAndSubtreeDepthFirst) {
+        constexpr auto BASE = USER_ASPACE_BASE;
+        constexpr auto PERMS = mm::VmaFlags::PermMask | mm::VmaFlags::CanMapSpecific;
+        ustl::Arc<mm::VmAspace> aspace;
+        ASSERT_EQ(mm::VmAspace::create(BASE, 16 * PAGE_SIZE, mm::VmasKind::User,
+                                       mm::VmasFlags::None, "vmaddress.enum", &aspace),
+                  Status::Ok);
+
+        auto root = aspace->root_vma();
+        ustl::Arc<mm::VmArea> sub_a;
+        ustl::Arc<mm::VmArea> sub_empty;
+        ASSERT_EQ(root->create_subvma(BASE + 2 * PAGE_SIZE, 6 * PAGE_SIZE, PERMS, "sub-a", &sub_a),
+                  Status::Ok);
+        ASSERT_EQ(
+            sub_a->create_subvma(BASE + 5 * PAGE_SIZE, PAGE_SIZE, PERMS, "sub-empty", &sub_empty),
+            Status::Ok);
+
+        auto const m0 =
+            root->map_anon(BASE, PAGE_SIZE, mm::MmuFlags::Readable, mm::MapOptions::Lazy, "m0");
+        auto const m1 = sub_a->map_anon(BASE + 3 * PAGE_SIZE, PAGE_SIZE, mm::MmuFlags::Readable,
+                                        mm::MapOptions::Lazy, "m1");
+        auto const m2 = root->map_anon(BASE + 10 * PAGE_SIZE, PAGE_SIZE, mm::MmuFlags::Readable,
+                                       mm::MapOptions::Lazy, "m2");
+        ASSERT_TRUE(m0.is_ok() && m1.is_ok() && m2.is_ok());
+
+        {
+            SharedGuard guard{aspace->get_lock()};
+
+            // Full MappingEnumerator flattens nested areas and empty sub-areas.
+            std::array<VirtAddr, 3> mapping_bases{};
+            usize mapping_count = 0;
+            for (auto &mapping: mm::VmArea::MappingEnumerator{*root}) {
+                if (mapping_count < mapping_bases.size()) {
+                    mapping_bases[mapping_count] = mapping.base();
+                }
+                ++mapping_count;
+            }
+            EXPECT_TRUE(mapping_count == 3 && mapping_bases[0] == BASE &&
+                            mapping_bases[1] == BASE + 3 * PAGE_SIZE &&
+                            mapping_bases[2] == BASE + 10 * PAGE_SIZE,
+                        "MappingEnumerator yields leaf mappings in address order across depths");
+
+            // Windowed MappingEnumerator + early break.
+            usize windowed_count = 0;
+            VirtAddr first_windowed{};
+            for (auto &mapping: mm::VmArea::MappingEnumerator{*root, BASE + 2 * PAGE_SIZE,
+                                                              BASE + 10 * PAGE_SIZE}) {
+                first_windowed = mapping.base();
+                ++windowed_count;
+                break;
+            }
+            EXPECT_TRUE(windowed_count == 1 && first_windowed == BASE + 3 * PAGE_SIZE,
+                        "windowed MappingEnumerator clips below first and supports early break");
+
+            // Full TreeEnumerator yields root (depth 1), children (depth 2),
+            // and grandchildren (depth 3) in pre-order.
+            struct Expected {
+                mm::VmAreaOrMapping const *node;
+                usize depth;
+            };
+            std::array<Expected, 6> const expected{{
+                {root.as_ptr(), 1},
+                {m0->as_ptr(), 2},
+                {sub_a.as_ptr(), 2},
+                {m1->as_ptr(), 3},
+                {sub_empty.as_ptr(), 3},
+                {m2->as_ptr(), 2},
+            }};
+            usize tree_count = 0;
+            auto tree_matches = true;
+            for (auto const [node, depth]: mm::VmArea::TreeEnumerator{*root, 1}) {
+                if (tree_count < expected.size()) {
+                    tree_matches = tree_matches && node == expected[tree_count].node &&
+                                   depth == expected[tree_count].depth;
+                } else {
+                    tree_matches = false;
+                }
+                ++tree_count;
+            }
+            EXPECT_TRUE(tree_matches && tree_count == expected.size(),
+                        "TreeEnumerator yields pre-order nodes and exact depths without recursion");
+        }
+
+        EXPECT_TRUE(aspace->destroy() == Status::Ok, "the enumeration test space is destroyed");
     }
 } // namespace
 } // namespace ours

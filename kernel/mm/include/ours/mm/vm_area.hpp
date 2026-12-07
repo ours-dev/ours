@@ -9,6 +9,8 @@
 #include <ours/mm/vm_fault.hpp>
 #include <ours/status.hpp>
 
+#include <type_traits>
+
 #include <gktl/canary.hpp>
 #include <gktl/range.hpp>
 #include <ktl/result.hpp>
@@ -162,15 +164,8 @@ class VmArea final: public VmAreaOrMapping {
     /// accounts for memory the boot path installed behind its back.
     auto reserve(VirtAddr base, usize size, MmuFlags flags, char const *name) -> Status;
 
-    /// Walks every mapping overlapping [first, last] under this area, in
-    /// address order, flattening nested sub-areas away.
-    ///
-    /// This is the shape that lets a range operation stop recursing. The
-    /// operations themselves only ever act on leaves -- a sub-area owns no page
-    /// tables, so protect() and unmap() reach it only to reach its children --
-    /// which means the tree structure is bookkeeping the caller does not want
-    /// to see. Flattening it here leaves protect_locked() and
-    /// can_protect_locked() as plain loops.
+    /// Walks a VmArea subtree overlapping [first, last] in address order
+    /// without recursion.
     ///
     /// What replaces the call stack is |m_parent|: the walk descends into a
     /// sub-area and, when that sub-area is exhausted, climbs one link and
@@ -182,12 +177,25 @@ class VmArea final: public VmAreaOrMapping {
     /// Like VmaSet::Enumerator, this must not be used by a walk that erases:
     /// a B-tree erase can rebalance and unseat the iterator, and the climb
     /// relies on the child it came out of still being findable by its base.
-    ///
-    /// Mappings only, deliberately. An enumeration that also yields sub-areas
-    /// is what an address-space dump or a teardown accounting would want; it
-    /// gets a mode of its own (areas and mappings, versus mappings only) when
-    /// it gets a caller.
-    class MappingEnumerator;
+    enum class EnumeratorMode : u8 {
+        /// Leaf mappings only, flattening nested sub-areas away.
+        Mappings,
+
+        /// The root area and every sub-area and mapping overlapping the window,
+        /// depth first in pre-order by base address, each paired with its depth.
+        AreasAndMappings,
+    };
+
+    struct EnumeratedNode {
+        VmAreaOrMapping *node;
+        usize depth;
+    };
+
+    template <EnumeratorMode Mode>
+    class Enumerator;
+
+    using MappingEnumerator = Enumerator<EnumeratorMode::Mappings>;
+    using TreeEnumerator = Enumerator<EnumeratorMode::AreasAndMappings>;
 
     auto contains(VirtAddr addr) const -> bool;
 
@@ -275,70 +283,76 @@ class VmArea final: public VmAreaOrMapping {
     VmaSet m_subvmas;
 };
 
-class VmArea::MappingEnumerator {
+template <VmArea::EnumeratorMode Mode>
+class VmArea::Enumerator final {
   public:
+    using NextResult = std::conditional_t<Mode == EnumeratorMode::Mappings, VmMapping *,
+                                          ustl::Option<EnumeratedNode>>;
+    using DerefResult =
+        std::conditional_t<Mode == EnumeratorMode::Mappings, VmMapping &, EnumeratedNode>;
+
+    /// Walks the entire subtree rooted at |root|. In AreasAndMappings mode,
+    /// |root| itself is yielded at |root_depth| and its children one deeper.
+    explicit Enumerator(VmArea &root, usize root_depth = 0);
+
     /// [first, last] is inclusive at both ends, for the reason spelt out in
     /// VmAreaOrMapping::last(): an exclusive end cannot name a window that runs
     /// to the top of the address space, which is exactly what the whole of the
     /// kernel root VMA is.
-    MappingEnumerator(VmArea &root, VirtAddr first, VirtAddr last);
-    ~MappingEnumerator() = default;
+    Enumerator(VmArea &root, VirtAddr first, VirtAddr last, usize root_depth = 0);
+    ~Enumerator() = default;
 
-    /// The next mapping overlapping the window, or nullptr once the walk is
-    /// past it. Every mapping handed out genuinely overlaps; the caller clips
-    /// the range itself, since only it knows what to do with the overlap.
-    auto next() -> VmMapping *;
+    /// The next item overlapping the window, or nullptr / NONE once exhausted.
+    auto next() -> NextResult;
+
+    struct Sentinel final {};
+
+    class Iter final {
+      public:
+        explicit Iter(Enumerator &owner) : m_owner(&owner), m_current(owner.next()) {}
+
+        auto operator*() const -> DerefResult {
+            return *m_current;
+        }
+
+        auto operator++() -> Iter & {
+            m_current = m_owner->next();
+            return *this;
+        }
+
+        friend auto operator==(Iter const &it, Sentinel) noexcept -> bool {
+            if constexpr (Mode == EnumeratorMode::Mappings) {
+                return it.m_current == nullptr;
+            } else {
+                return it.m_current.is_none();
+            }
+        }
+
+      private:
+        Enumerator *m_owner;
+        NextResult m_current;
+    };
+
+    auto begin() -> Iter {
+        return Iter{*this};
+    }
+
+    static constexpr auto end() noexcept -> Sentinel {
+        return Sentinel{};
+    }
 
   private:
     /// Where the walk stops climbing. Not necessarily the root of the address
     /// space -- an operation on a sub-area enumerates only that sub-area.
     VmArea *m_root;
-    /// The area whose children |m_iter| is positioned in.
+    /// The area whose children |m_iter| is positioned in; nullptr before |m_root|
+    /// itself has been yielded in AreasAndMappings mode.
     VmArea *m_area;
     VmaSet::IterMut m_iter;
     VirtAddr m_first;
     VirtAddr m_last;
-};
-
-class VmAreaOrMapping::NodeEnumerator {
-  public:
-    /// One node and how deep it lies.
-    struct Node {
-        VmAreaOrMapping *node;
-        usize depth;
-    };
-
-    /// The children of |root| are handed out at |first_depth|, theirs one
-    /// deeper; |root| itself is not handed out.
-    NodeEnumerator(VmArea &root, usize first_depth);
-    ~NodeEnumerator() = default;
-
-    /// The next node, or one whose |node| is null once the walk is done.
-    auto next() -> Node;
-
-  private:
-    VmArea *m_root;
-    /// The area whose children |m_iter| is positioned in, and their depth.
-    VmArea *m_area;
-    VmaSet::IterMut m_iter;
     usize m_depth;
 };
-
-template <typename Visitor>
-auto VmAreaOrMapping::descend(Visitor &&visit) -> void {
-    visit_node(visit, *this, 0);
-    if (is_mapping()) {
-        return;
-    }
-    NodeEnumerator enumerator{static_cast<VmArea &>(*this), 1};
-    while (true) {
-        auto const [node, depth] = enumerator.next();
-        if (node == nullptr) {
-            return;
-        }
-        visit_node(visit, *node, depth);
-    }
-}
 } // namespace ours::mm
 
 #endif // #ifndef OURS_MM_VM_AREA_HPP
