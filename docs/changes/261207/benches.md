@@ -55,3 +55,40 @@ None
 1. Why does `MapOptions::Commit` on a read-only mapping (`MmuFlags::Readable | MmuFlags::User`) of a `PageSource`-backed VMO still move every resident page from `PageKind::Reclaimable` to `PageKind::Anonymous`?
 2. Why did the old top-down `VmAspace` harvest benchmark report `~109 us` on `harvest-4k-reclaim-512` despite all `512` pages having already been dirtied to `PageKind::Anonymous`?
 3. Why does `harvest-4k-reclaim-sparse-4` run one unmeasured `queues.rotate()` after the initial `512`-page touch before starting the `4`-page strided benchmark loop?
+
+## Add demand-read sparse fault benchmark case to vmoio.bench (2026-12-07)
+
+**Files**
+- `benches/kernel/mm/vmo_io_bench.cpp` — add `fault-read-sparse-256` (`256` demand-read user page faults across a fresh `1 MiB` lazy anonymous VMO) and `fault-read-sparse-256-pages` (`vmo->committed_pages()` count)
+- `.agents/tasks/vmo-sparse-zero-read/PLAN.md` — record the two-stage sparse zero-read optimization plan
+
+**Symptom**
+`vmoio.bench` measured kernel `vmo->read()` across an untouched `1 MiB` (`256`-page) anonymous VMO (`read-sparse-256`), but had no case measuring user demand-read page faults (`VmFault::Cause::Absent | VmFault::Cause::User`) and their physical page commitment across an untouched anonymous mapping.
+
+**Cause**
+`aspacefault.bench` only issues write faults (`VmFault::Cause::Absent | VmFault::Cause::Write | VmFault::Cause::User`), so read-fault `ZERO_PAGE` sharing had no baseline latency or committed-page-count benchmark.
+
+**Change**
+Added `bench_fault_read_sparse()` to `benches/kernel/mm/vmo_io_bench.cpp`, mapping a fresh `256`-page lazy anonymous VMO per round, resolving `256` `VmFault::Cause::Absent | VmFault::Cause::User` faults via `VmAspace::soft_fault()`, and recording both elapsed time (`fault-read-sparse-256`) and `vmo->committed_pages(0, IO_BYTES)` (`fault-read-sparse-256-pages`).
+
+**Reference**
+None, this project's own benchmark suite.
+
+**Verification**
+- `prebuilt/clang/llvm-23/bin/clang-tidy -p out/mm-oop-review --header-filter='^$' benches/kernel/mm/vmo_io_bench.cpp`: `0` diagnostics in user code.
+- `python3 .agents/skills/verify/scripts/boot_check.py --out out/mm-oop-review --no-build`: `dbg PASS (5.7s)`, `rel PASS (4.9s)`, `host-tests PASS (186/186)`.
+- `vmoio.bench csv samples=25` baseline medians: `read-sparse-256` `1,221,000 ns` (`256` pages committed), `fault-read-sparse-256` `1,129,000 ns` (`256` pages committed).
+
+**Deliberately not done**
+None
+
+**How it was found**
+Baseline measurement for `vmo-sparse-zero-read`.
+
+**The user's prediction**
+None
+
+**Three questions you should be able to answer**
+1. Why does `fault-read-sparse-256` map the anonymous VMO with `MmuFlags::Readable | MmuFlags::Writable | MmuFlags::User` while faulting with `VmFault::Cause::Absent | VmFault::Cause::User` (no `Write` bit)?
+2. Why must `vmo->committed_pages(0, IO_BYTES)` be sampled *before* `unmap()` and `vmo` teardown at the end of each round?
+3. What separates `fault-read-sparse-256` from `aspacefault.bench`'s `single-absent-64`?

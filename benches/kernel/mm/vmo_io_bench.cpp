@@ -6,16 +6,22 @@
 //
 // Cases:
 //   read-sparse-256         read 1 MiB (256 pages) from an untouched anonymous VMO.
+//   fault-read-sparse-256   256 demand-read faults across an untouched 1 MiB anonymous VMO.
 //   read-resident-256       read 1 MiB from a pre-committed anonymous VMO (1 CPU).
 //   write-resident-256      write 1 MiB into a pre-committed anonymous VMO (1 CPU).
 //   read-reclaimable-256    read 1 MiB from a supplied PageSource-backed VMO (1 CPU).
 //   smp-read-resident-256   all online CPUs concurrently reading 1 MiB resident VMOs.
 //   commit-1024             commit_range() of 1024 pages (4 MiB) on a fresh VMO.
 //   destroy-1024            teardown (~VmCowPages) of a 1024-page committed VMO.
+#include <ours/arch/aspace_layout.hpp>
 #include <ours/cpu.hpp>
 #include <ours/mm/alloc_flags.hpp>
 #include <ours/mm/page_request.hpp>
 #include <ours/mm/pmm.hpp>
+#include <ours/mm/vm_area.hpp>
+#include <ours/mm/vm_aspace.hpp>
+#include <ours/mm/vm_fault.hpp>
+#include <ours/mm/vm_mapping.hpp>
 #include <ours/mm/vm_object_paged.hpp>
 #include <ours/mm/vm_page_splice_list.hpp>
 #include <ours/task/thread.hpp>
@@ -170,6 +176,68 @@ namespace {
                       total_ns / samples);
         }
         return Status::Ok;
+    }
+
+    auto bench_fault_read_sparse(usize const samples, bool const csv) -> Status {
+        ustl::Arc<mm::VmAspace> aspace;
+        if (auto const status = mm::VmAspace::create(USER_ASPACE_BASE, USER_ASPACE_RESTRICTED_SIZE,
+                                                     mm::VmasKind::User, mm::VmasFlags::None,
+                                                     "vmoio.readfault", &aspace);
+            status != Status::Ok) {
+            return status;
+        }
+
+        auto const rw = mm::MmuFlags::Readable | mm::MmuFlags::Writable | mm::MmuFlags::User;
+        auto const read_cause = mm::VmFault::Cause::Absent | mm::VmFault::Cause::User;
+        u64 total_ns = 0;
+        auto status = Status::Ok;
+
+        for (usize round = 0; round < WARMUP_ROUNDS + samples; ++round) {
+            ustl::Arc<mm::VmObjectPaged> vmo;
+            status = mm::VmObjectPaged::create(mm::ALLOC_USER, IO_BYTES, mm::VmoFlags::Lazy, &vmo);
+            if (status != Status::Ok) {
+                break;
+            }
+            auto mapped = aspace->root_vma()->map_vmo(VirtAddr::Anywhere, IO_BYTES, 0, rw,
+                                                      mm::VmaFlags::PermMask, vmo,
+                                                      mm::MapOptions::Lazy, "sparse-read-fault");
+            if (mapped.is_err()) {
+                status = mapped.unwrap_err();
+                break;
+            }
+            auto const base = mapped.unwrap()->base();
+            mapped = ustl::err(Status::Ok);
+
+            auto const start = time::SteadyClock::now();
+            for (usize p = 0; p < IO_PAGES; ++p) {
+                status = aspace->soft_fault(base + p * PAGE_SIZE, read_cause);
+                if (status != Status::Ok) {
+                    break;
+                }
+            }
+            auto const elapsed_ns = static_cast<u64>(
+                duration_cast<Nanoseconds>(time::SteadyClock::now() - start).count());
+            auto const committed = static_cast<u64>(vmo->committed_pages(0, IO_BYTES));
+            auto _ = aspace->root_vma()->unmap(base, IO_BYTES);
+            if (status != Status::Ok) {
+                break;
+            }
+            if (round >= WARMUP_ROUNDS) {
+                total_ns += elapsed_ns;
+                emit_sample(csv, "fault-read-sparse-256", "ns/256pages", "ns", elapsed_ns);
+                emit_sample(csv, "fault-read-sparse-256-pages", "pages", "count", committed);
+            }
+        }
+
+        auto const closed = aspace->destroy();
+        if (status == Status::Ok) {
+            status = closed;
+            if (!csv) {
+                log::info("vmoio.bench: fault-read-sparse-256 ({} rounds): avg {} ns/256pages",
+                          samples, total_ns / samples);
+            }
+        }
+        return status;
     }
 
     auto bench_resident_io(ScratchBuffer &buf, usize const samples, bool const csv) -> Status {
@@ -432,6 +500,12 @@ namespace {
             if (auto const status = bench_read_sparse(scratch, samples, csv);
                 status != Status::Ok) {
                 log::error("vmoio.bench: read-sparse-256 failed: {}", to_string(status));
+                return 1;
+            }
+        }
+        if (run.measures("fault-read-sparse-256", bench::Needs::AnyMachine)) {
+            if (auto const status = bench_fault_read_sparse(samples, csv); status != Status::Ok) {
+                log::error("vmoio.bench: fault-read-sparse-256 failed: {}", to_string(status));
                 return 1;
             }
         }
