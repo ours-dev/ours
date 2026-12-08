@@ -19,7 +19,7 @@ namespace {
 
 using Current = mm::CpuLocal::Current<CpuStopper>;
 
-sync::Mutex CpuStopper::STOP_CPUS_MUTEX;
+lockdep::Lock<sync::Mutex> CpuStopper::STOP_CPUS_MUTEX{lockdep::lock_class<struct StopCpusMutex>()};
 
 auto CpuStopper::stop_cpu(CpuNum cpu, Fn fn) -> Status {
     Done done{.retval = 0, .num_todo = 1, .completion{}};

@@ -16,12 +16,9 @@ namespace ours::object {
 /// garbage is a check that can be passed by accident. KoIdGenerator is the
 /// same allocator task::Thread already draws its tid from, so a thread and
 /// the dispatcher wrapping it never collide.
-Dispatcher::Dispatcher(u32 magic)
-    : m_canary(magic)
-    , m_koid(KoIdGenerator::generate())
-    , m_lock()
-    , m_handle_count()
-    , m_signals(Signals::None) {}
+auto Dispatcher::next_koid() -> KoId {
+    return KoIdGenerator::generate();
+}
 
 /// Every observer is gone by now. An observer is linked only while the handle
 /// it was attached through lives, and that handle holds a reference to this

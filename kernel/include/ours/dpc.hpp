@@ -12,6 +12,9 @@
 #include <ours/task/types.hpp>
 #include <ours/types.hpp>
 
+#include <atomic>
+
+#include <lockdep/lock_class.hpp>
 #include <ustl/collections/intrusive/list.hpp>
 
 namespace ours {
@@ -255,7 +258,7 @@ class DpcRunner {
         /// does to this queue. Unsignalled by start().
         sync::Event m_stopped;
 
-        sync::SpinLock m_lock;
+        lockdep::Lock<sync::SpinLock> m_lock{lockdep::lock_class<struct DpcQueueLock>()};
 
         /// The worker, or null when the queue has none. Written by start()
         /// and stop(), which their callers serialise.

@@ -84,6 +84,7 @@
 
 #include <ours/mm/cpu_local.hpp>
 #include <ours/sync/spin_lock.hpp>
+#include <ours/task/thread.hpp>
 
 #include <atomic>
 
@@ -96,6 +97,16 @@ GKTL_COUNTER(SP_SPINLOCK_NUM_HELD, "sync.spinlock.num_held");
 
 namespace ours::sync {
 namespace spinlock {
+    namespace priv {
+        auto disable_preemption() -> void {
+            task::Thread::Current::preemption_state().disable_preemption();
+        }
+
+        auto enable_preemption() -> void {
+            task::Thread::Current::preemption_state().enable_preemption();
+        }
+    } // namespace priv
+
     constexpr static auto UNLOCKED_STATE = 0u;
 
     /// The state the word takes when `cpu` holds the lock: one plus the CPU
@@ -104,9 +115,6 @@ namespace spinlock {
     constexpr static auto holder_state(CpuNum cpu) -> usize {
         return usize(cpu) + 1;
     }
-
-    template <Option Options>
-    SpinLock<Options>::SpinLock() : m_lockval(UNLOCKED_STATE) {}
 
     template <Option Options>
     SpinLock<Options>::~SpinLock() {

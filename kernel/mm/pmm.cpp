@@ -199,7 +199,8 @@ namespace {
         sync::Event m_signal{sync::Event::Options::None};
 
         /// Orders set() and shut(): every write of m_state is made under it.
-        sync::SpinLock m_watcher_lock;
+        lockdep::Lock<sync::SpinLock> m_watcher_lock{
+            lockdep::lock_class<struct FreeMemoryGateLock>()};
     };
 
     /// Built with the other global objects, the first thing start_kernel()

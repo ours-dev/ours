@@ -250,7 +250,7 @@ class MemoryWatchdog final {
 
     /// Held while the thread looks and arms the PMM, and for as long as a
     /// Hold lives; not while the thread sleeps.
-    mutable sync::Mutex m_lock;
+    mutable lockdep::Lock<sync::Mutex> m_lock{lockdep::lock_class<struct MemoryWatchdogLock>()};
     /// None until start(): there are no levels to watch with before the
     /// boot options have been read.
     ustl::Option<MemoryPressureLevels> m_levels TA_GUARDED(m_lock);

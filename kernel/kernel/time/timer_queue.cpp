@@ -38,7 +38,6 @@ namespace {
 TimerQueue::TimerQueue()
     : m_canary(this)
     , m_cpunum(INVALID_CPU_NUM)
-    , m_lock()
     , m_running(nullptr)
     , m_armed_deadline(INFINITE_TIME)
     , m_preemption_deadline(INFINITE_TIME)
@@ -241,8 +240,9 @@ auto TimerQueue::take_over_from(CpuNum const cpu) -> void {
     from.m_canary.verify<Self>();
 
     {
-        Guard<sync::SpinLock, IrqSave> from_guard(from.m_lock);
-        Guard<sync::SpinLock, IrqSave> guard(self.m_lock);
+        ScopedGuard guard{IRQ_SAVE, from.m_lock, self.m_lock};
+        from.m_lock.assert_held();
+        self.m_lock.assert_held();
         DEBUG_ASSERT(from.m_running == nullptr, "CPU[{}] went offline in a timer's handler", cpu);
         DEBUG_ASSERT(from.m_preemption_deadline == INFINITE_TIME,
                      "CPU[{}] went offline in a thread other than its idle thread", cpu);

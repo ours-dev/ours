@@ -353,7 +353,7 @@ class InterruptDispatcher: public InterruptDispatcherBase {
     auto send_packet_locked() -> bool;
 
     sync::Event m_event;
-    sync::SpinLock m_spinlock;
+    lockdep::Lock<sync::SpinLock> m_spinlock{lockdep::lock_class<struct InterruptDispatcherLock>()};
     /// Fixed when the object is made, so read without m_spinlock.
     Flags const m_flags;
     State m_state TA_GUARDED(m_spinlock) = State::Idle;

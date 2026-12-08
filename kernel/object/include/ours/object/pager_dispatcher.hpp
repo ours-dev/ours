@@ -11,6 +11,8 @@
 #include <ours/syscall.hpp>
 #include <ours/vmo.hpp>
 
+#include <lockdep/lock_class.hpp>
+
 namespace ours::object {
 class PagerDispatcher;
 class VmoDispatcher;
@@ -104,7 +106,7 @@ class PagerDispatcher final: public PagerDispatcherBase {
     /// lock held.
     auto release_proxy(PagerProxy *proxy) -> ustl::Arc<PagerProxy>;
 
-    sync::Mutex m_list_lock;
+    lockdep::Lock<sync::Mutex> m_list_lock{lockdep::lock_class<struct PagerDispatcherListLock>()};
     PagerProxy::PagerList m_proxies TA_GUARDED(m_list_lock);
     bool m_zero_handles TA_GUARDED(m_list_lock) = false;
 };

@@ -12,6 +12,7 @@
 
 #include <gktl/canary.hpp>
 #include <gktl/vtable_packer.hpp>
+#include <lockdep/lock_class.hpp>
 #include <mtl/ratio.hpp>
 #include <ustl/collections/intrusive/list.hpp>
 
@@ -144,7 +145,7 @@ class ClockSource {
     USTL_DECLARE_LIST(Self, List, ManagedOption);
 
     // Declared ahead of the methods below so their TA_REQUIRES can name it.
-    static sync::Mutex REGISTERED_SOURCES_MUTEX;
+    static lockdep::Lock<sync::Mutex> REGISTERED_SOURCES_MUTEX;
     static List REGISTERED_SOURCES TA_GUARDED(REGISTERED_SOURCES_MUTEX);
 
   protected:

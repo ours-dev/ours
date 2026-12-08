@@ -194,7 +194,7 @@ namespace {
             m_closed = true;
         }
 
-        sync::Mutex m_lock;
+        lockdep::Lock<sync::Mutex> m_lock{lockdep::lock_class<struct TestPageProviderLock>()};
         PageRequest::ProviderList m_queue TA_GUARDED(m_lock);
         usize m_nr_sent TA_GUARDED(m_lock) = 0;
         bool m_detached TA_GUARDED(m_lock) = false;

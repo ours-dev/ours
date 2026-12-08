@@ -63,16 +63,19 @@ class HpetClockSource {
 
   public:
     HpetClockSource()
-        : m_canary(this), m_spinlock(), m_clksrc("HPET-CLKSRC", &VTABLE), m_cache(0) {}
+        : m_canary(this)
+        , m_spinlock(lockdep::lock_class<struct HpetClockLock, lockdep::ValidationOptions::Leaf>())
+        , m_clksrc("HPET-CLKSRC", &VTABLE)
+        , m_cache(0) {}
 
     auto read() -> u64 {
         m_canary.verify<Self>();
 
         u64 const oldvalue = m_cache;
-        if (::arch::AutoInterruptDisabler guard; m_spinlock.try_acquire()) {
+        if (::arch::AutoInterruptDisabler guard; m_spinlock.lock().try_acquire()) {
             auto const value = HPET_MMIO->main_counter_value;
             m_cache = value;
-            m_spinlock.release();
+            m_spinlock.lock().release();
             return value;
         }
 
@@ -81,7 +84,7 @@ class HpetClockSource {
         u64 newvalue;
         do {
             newvalue = m_cache;
-        } while (oldvalue == newvalue && m_spinlock.is_locked());
+        } while (oldvalue == newvalue && m_spinlock.lock().is_locked());
 
         return newvalue;
     }
@@ -104,7 +107,7 @@ class HpetClockSource {
 
   private:
     gktl::Canary m_canary;
-    sync::SpinLock m_spinlock;
+    lockdep::Lock<sync::SpinLock> m_spinlock;
     ClockSource m_clksrc;
     usize m_cache;
 

@@ -23,7 +23,7 @@ namespace ours::task {
 namespace {
     /// One CPU goes offline or comes back at a time: each step below
     /// assumes the CPU stays as the step before left it.
-    sync::Mutex HOTPLUG_LOCK;
+    lockdep::Lock<sync::Mutex> HOTPLUG_LOCK{lockdep::lock_class<struct CpuHotplugLock>()};
 
 #ifdef CONFIG_CPU_HOTPLUG
     /// How long a CPU started again is given to arrive: far longer than it
@@ -126,7 +126,7 @@ auto bring_cpu_online(CpuNum const cpu) -> Status {
     return Status::Ok;
 #endif // #ifndef CONFIG_CPU_HOTPLUG
 }
-auto cpu_hotplug_lock() -> sync::Mutex & {
+auto cpu_hotplug_lock() -> lockdep::Lock<sync::Mutex> & {
     return HOTPLUG_LOCK;
 }
 

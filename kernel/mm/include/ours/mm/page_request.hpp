@@ -11,6 +11,7 @@
 #include <ours/task/types.hpp>
 #include <ours/types.hpp>
 
+#include <lockdep/lock_class.hpp>
 #include <ustl/collections/intrusive/list.hpp>
 #include <ustl/collections/intrusive/list_hook.hpp>
 #include <ustl/collections/intrusive/set.hpp>
@@ -463,7 +464,7 @@ class PageSource final: public ustl::RefCounted<PageSource, ustl::sync::ThreadSa
         return m_state != State::Active;
     }
 
-    mutable sync::Mutex m_lock;
+    mutable lockdep::Lock<sync::Mutex> m_lock{lockdep::lock_class<struct PageSourceLock>()};
     State m_state TA_GUARDED(m_lock) = State::Active;
     PageRequest::Outstanding m_outstanding TA_GUARDED(m_lock);
     /// Set once, by the constructor. Not const: ustl::Arc passes its own

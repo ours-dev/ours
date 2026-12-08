@@ -38,7 +38,7 @@ namespace {
     constexpr auto POLL_INTERVAL = Milliseconds(10);
 
     struct RwState final {
-        sync::RwLock lock;
+        lockdep::Lock<sync::RwLock> lock{lockdep::lock_class<struct RwLockStressLock>()};
         usize value_a = 0;
         usize value_b = 0;
         std::atomic<usize> active_readers{0};

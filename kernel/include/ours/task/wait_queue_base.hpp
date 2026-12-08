@@ -12,6 +12,7 @@
 #include <ours/types.hpp>
 
 #include <gktl/canary.hpp>
+#include <lockdep/lock_class.hpp>
 #include <ustl/collections/intrusive/set.hpp>
 #include <ustl/collections/intrusive/set_hook.hpp>
 
@@ -136,7 +137,7 @@ class WaitQueueBase {
     /// be satisfied by a `Guard<sync::SpinLock, IrqSave> guard{m_lock}` in its
     /// caller: the analysis matches capabilities by expression, and without
     /// this a call to get_lock() is an opaque value unrelated to m_lock.
-    TA_RETURN_CAPABILITY(m_lock) FORCE_INLINE auto get_lock() -> sync::SpinLock & {
+    TA_RETURN_CAPABILITY(m_lock) FORCE_INLINE auto get_lock() -> lockdep::Lock<sync::SpinLock> & {
         return m_lock;
     }
 
@@ -238,7 +239,7 @@ class WaitQueueBase {
     /// from its timer callback (handle_timeout(), through dequeue_waiter()) to
     /// take its waiter off the queue, and would spin for ever on a holder it
     /// had interrupted.
-    sync::SpinLock m_lock;
+    lockdep::Lock<sync::SpinLock> m_lock{lockdep::lock_class<struct WaitQueueLock>()};
     /// Hands out QueueKey::seq. Per-queue rather than global: it only has
     /// to order waiters against their own queue's peers.
     u64 m_next_seq;

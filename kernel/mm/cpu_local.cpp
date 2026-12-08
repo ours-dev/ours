@@ -607,7 +607,7 @@ class CpuLocal::Dyn final {
         m_num_extents.store(index + 1, std::memory_order_release);
     }
 
-    mutable sync::SpinLock m_lock;
+    mutable lockdep::Lock<sync::SpinLock> m_lock{lockdep::lock_class<struct CpuLocalDynLock>()};
     Mapper *m_mapper = nullptr;
     ustl::collections::intrusive::List<DynChunk> m_dynchunks TA_GUARDED(m_lock);
     DynChunk m_first_chunk;

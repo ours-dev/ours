@@ -81,7 +81,7 @@ namespace {
     /// else allocates this large. That is a property of the current callers,
     /// not of this code, and it stops holding the first time a running thread
     /// asks `new` for more than KMALLOC_MAX_SIZE.
-    ours::sync::Mutex LOCK;
+    ours::Lock<ours::sync::Mutex> LOCK{ours::lock_class<struct VmallocLock>()};
 } // namespace
 
 auto init_vmalloc() -> void {

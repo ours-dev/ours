@@ -394,7 +394,7 @@ auto OwnedWaitQueue::lock_pi_chain_common(Applicant *start) -> void {
     }
 
     while (true) {
-        if (!thread->get_pi_lock().try_acquire()) {
+        if (!thread->get_pi_lock().lock().try_acquire()) {
         }
 
         thread = owq->m_owner;

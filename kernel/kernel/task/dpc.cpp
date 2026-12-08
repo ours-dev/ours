@@ -108,8 +108,9 @@ auto DpcRunner::Queue::stop(time::Deadline const deadline) -> Status {
 /// |from|'s lock, then this queue's. Nothing else holds two queue locks at
 /// once, so the order cannot meet its reverse.
 auto DpcRunner::Queue::take_over(Queue &from, CpuNum const cpu, Level const level) -> void {
-    Guard<sync::SpinLock, IrqSave> from_guard{from.m_lock};
-    Guard<sync::SpinLock, IrqSave> guard{m_lock};
+    ScopedGuard guard{IRQ_SAVE, from.m_lock, m_lock};
+    from.m_lock.assert_held();
+    m_lock.assert_held();
     auto moved = false;
     while (!from.m_list.empty()) {
         auto &dpc = from.m_list.front().value();

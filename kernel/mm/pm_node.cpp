@@ -51,7 +51,6 @@ auto ZoneList::dump_fallback() const -> void {
 PmNode::PmNode(NodeId nid)
     : m_canary(this)
     , m_id(nid)
-    , m_lock()
     , m_hard_affinity()
     , m_soft_affinity()
     , m_start_pfn()

@@ -27,7 +27,7 @@ auto irq_rcu_synchronize() -> void {
     ASSERT(!arch::irqs_disabled());
     ASSERT(Thread::Current::preemption_state().is_preemption_enabled());
     DEBUG_ASSERT(!Thread::Current::get()->is_idle_thread());
-    DEBUG_ASSERT(cpu_hotplug_lock().holder() != Thread::Current::get());
+    DEBUG_ASSERT(cpu_hotplug_lock().lock().holder() != Thread::Current::get());
 
     // The CPUs that go or come with the lock held stay as they are until the
     // end; see cpu_hotplug_lock().

@@ -550,7 +550,7 @@ class PmZone {
     [[maybe_unused]]
     Flags m_flags;
 
-    sync::SpinLock m_lock;
+    lockdep::Lock<sync::SpinLock> m_lock{lockdep::lock_class<struct PmZoneLock>()};
     ZoneType m_type;
 
     Pfn m_start_pfn;

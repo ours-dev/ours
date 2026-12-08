@@ -12,7 +12,7 @@
 
 namespace ours::object {
 HandleTable::HandleTable()
-    : m_koid(KoIdGenerator::generate()), m_random(0), m_lock(), m_handles(), m_count(0) {}
+    : m_koid(KoIdGenerator::generate()), m_random(0), m_handles(), m_count(0) {}
 
 HandleTable::~HandleTable() {
     auto _ = clean();

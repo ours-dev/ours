@@ -8,6 +8,8 @@
 #include <ours/time/timer.hpp>
 #include <ours/types.hpp>
 
+#include <lockdep/lock_class.hpp>
+
 namespace ours::task {
 /// Takes |cpu| offline, from any CPU, |cpu| included. In order:
 ///
@@ -52,7 +54,7 @@ auto bring_cpu_online(CpuNum cpu) -> Status;
 /// CPU takes it first, before any lock of its own, so that no CPU changes
 /// state halfway through: the sampling sessions' start and stop do.
 [[nodiscard]]
-auto cpu_hotplug_lock() -> sync::Mutex &;
+auto cpu_hotplug_lock() -> lockdep::Lock<sync::Mutex> &;
 
 /// Every registered CpuHotplugHook's offline half, from the highest level to
 /// the lowest, and within a level last registered first; then, coming back,

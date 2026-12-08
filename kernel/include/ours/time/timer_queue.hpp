@@ -305,7 +305,7 @@ class TimerQueue: public mm::CpuLocal::Current<TimerQueue> {
     gktl::Canary m_canary;
     CpuNum m_cpunum;
 
-    sync::SpinLock m_lock;
+    Lock<sync::SpinLock> m_lock{lock_class<struct TimerQueueLock>()};
 
     /// The timer whose handler this CPU is executing right now, or null. Set
     /// by run_expired_timers() in the same critical section that hands the

@@ -36,8 +36,7 @@ class I8253ClockDevice {
 
   public:
     constexpr I8253ClockDevice()
-        : m_lock()
-        , m_clkevt("I8253", &time::CLKEVT_VTABLE_OF<Self, &Self::m_clkevt>,
+        : m_clkevt("I8253", &time::CLKEVT_VTABLE_OF<Self, &Self::m_clkevt>,
                    ClockEventDevice::Feature::Periodic | ClockEventDevice::Feature::Oneshot,
                    PIT_CLKEVT_RATING, nullptr) {}
 
@@ -96,7 +95,8 @@ class I8253ClockDevice {
     /// mode changes run in thread context when the tick device is set up. A
     /// thread holding the lock with interrupts on would meet that interrupt
     /// spinning on it from the same CPU.
-    sync::SpinLock m_lock;
+    lockdep::Lock<sync::SpinLock> m_lock{
+        lockdep::lock_class<struct I8253ClockLock, lockdep::ValidationOptions::Leaf>()};
 
     ClockEventDevice m_clkevt;
 };

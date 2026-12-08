@@ -52,7 +52,7 @@ class Dispatcher: public ustl::RefCounted<Dispatcher, ustl::sync::ThreadSafePoli
         return static_cast<ObjectType>(rc_type_tag());
     }
 
-    auto get_lock() -> sync::Mutex & {
+    auto get_lock() -> lockdep::Lock<sync::Mutex> & {
         return m_lock;
     }
 
@@ -149,12 +149,21 @@ class Dispatcher: public ustl::RefCounted<Dispatcher, ustl::sync::ThreadSafePoli
     /// channel does when it queues a message and raises READABLE in one step.
     auto update_state_locked(Signals clear, Signals set) -> void;
 
-    Dispatcher(u32 magic);
+    template <typename Tag, lockdep::ValidationOptions Options = lockdep::ValidationOptions::None>
+    Dispatcher(u32 magic, lockdep::LockClassName<Tag, Options> cls)
+        : m_canary(magic)
+        , m_koid(next_koid())
+        , m_lock(cls)
+        , m_handle_count()
+        , m_signals(Signals::None) {}
+
     ~Dispatcher() override;
+
+    static auto next_koid() -> KoId;
 
     gktl::Canary m_canary;
     KoId m_koid;
-    sync::Mutex m_lock;
+    lockdep::Lock<sync::Mutex> m_lock;
     std::atomic<u32> m_handle_count;
     std::atomic<Signals> m_signals;
 
@@ -192,7 +201,7 @@ class SoloDispatcher: public Dispatcher {
 
     /// The canary is seeded with the concrete type's own magic, so that a
     /// method of that type checks it with m_canary.verify<Self>().
-    SoloDispatcher() : Base(gktl::magic<Derived>()) {}
+    SoloDispatcher() : Base(gktl::magic<Derived>(), lockdep::lock_class<Derived>()) {}
 
     ~SoloDispatcher() = default;
 
@@ -227,12 +236,12 @@ class PeerHolder final: public ustl::RefCounted<PeerHolder, ustl::sync::ThreadSa
     /// taken through here and a member guarded by an end's peer_lock() are
     /// the same capability to the thread-safety analysis.
     [[nodiscard]]
-    TA_RETURN_CAPABILITY(m_lock) auto lock() const -> sync::Mutex & {
+    TA_RETURN_CAPABILITY(m_lock) auto lock() const -> lockdep::Lock<sync::Mutex> & {
         return m_lock;
     }
 
   private:
-    mutable sync::Mutex m_lock;
+    mutable lockdep::Lock<sync::Mutex> m_lock{lockdep::lock_class<struct PeerHolderLock>()};
 };
 
 template <typename Derived, Rights DefaultRights, Signals ExtraSignals = Signals::None>
@@ -288,7 +297,8 @@ class PeeredDispatcher: public Dispatcher {
     /// Seeded as SoloDispatcher's are: m_canary.verify<Self>() in the
     /// concrete type's methods.
     explicit PeeredDispatcher(ustl::Arc<PeerHolder> holder)
-        : Base(gktl::magic<Derived>()), m_holder(ustl::move(holder)) {}
+        : Base(gktl::magic<Derived>(), lockdep::lock_class<Derived>())
+        , m_holder(ustl::move(holder)) {}
 
     /// Links this end to |peer|. Part of construction: called once, before
     /// either end is reachable from anywhere else, which is why it takes no
@@ -303,7 +313,7 @@ class PeeredDispatcher: public Dispatcher {
     /// TA_RETURN_CAPABILITY, so that a Derived member annotated
     /// TA_GUARDED(peer_lock()) is checked against a Guard taken on it.
     [[nodiscard]]
-    TA_RETURN_CAPABILITY(m_holder->lock()) auto peer_lock() -> sync::Mutex & {
+    TA_RETURN_CAPABILITY(m_holder->lock()) auto peer_lock() -> lockdep::Lock<sync::Mutex> & {
         return m_holder->lock();
     }
 

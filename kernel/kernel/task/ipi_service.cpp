@@ -63,7 +63,7 @@ namespace {
     /// CPU B's mailbox lock leaves it held by its own CPU, and the next
     /// thread there to sync_exec() B spins on it for good.
     struct Mailbox {
-        sync::SpinLock lock;
+        Lock<sync::SpinLock> lock{lock_class<struct IpiMailboxLock>()};
         SyncSlotList calls TA_GUARDED(lock);
         /// The CPU is offline: a request is counted as done, not queued
         /// (IpiService::close_mailbox()).

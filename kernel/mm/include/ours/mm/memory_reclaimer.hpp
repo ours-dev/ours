@@ -13,6 +13,8 @@
 
 #include <atomic>
 
+#include <lockdep/lock_class.hpp>
+
 namespace ours::mm {
 class PmNode;
 
@@ -134,14 +136,15 @@ class MemoryReclaimer final {
     /// the watchdog calls request() while holding its own mutex, and a walk
     /// sleeps in the locks it takes, so taking this there would make every
     /// look wait the walk out.
-    sync::Mutex m_reclaim_lock;
+    lockdep::Lock<sync::Mutex> m_reclaim_lock{lockdep::lock_class<struct MemoryReclaimerLock>()};
 
     /// Orders the thread's take of a node record against the start of a
     /// Pause: take_node_target() asks paused() and takes under it, and a
     /// Pause takes it once after counting itself in. Held for one node's
     /// take, which reads counters and never sleeps, so a Pause waits out at
     /// most that, never a walk.
-    sync::SpinLock m_take_lock;
+    lockdep::Lock<sync::SpinLock> m_take_lock{
+        lockdep::lock_class<struct MemoryReclaimerTakeLock, lockdep::ValidationOptions::Leaf>()};
 
     /// The walk itself, zero pages and then pager pages on |nodes|, up to
     /// |frames|: what reclaim() does once it has decided to. Declared after

@@ -51,7 +51,7 @@ namespace {
     ///    taking the arena lock, which is why it is atomic.
     class HandleArena final {
       public:
-        HandleArena() : m_lock(), m_never_used(0), m_free_count(0) {}
+        HandleArena() : m_never_used(0), m_free_count(0) {}
 
         /// Claims a slot and gives it its next base value; none when every
         /// slot is taken.
@@ -165,7 +165,7 @@ namespace {
       private:
         using Slot = std::byte[sizeof(Handle)];
 
-        sync::Mutex m_lock;
+        lockdep::Lock<sync::Mutex> m_lock{lockdep::lock_class<struct HandleArenaLock>()};
 
         /// Slots at and above this index have never been handed out.
         u32 m_never_used TA_GUARDED(m_lock);

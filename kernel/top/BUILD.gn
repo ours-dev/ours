@@ -19,6 +19,7 @@ source_set("top") {
     "//kernel/lib/ccrt",
     "//kernel/lib/crashlog",
     "//kernel/lib/gktl",
+    "//kernel/lib/klockdep",
     "//kernel/lib/logz4",
     "//kernel/lib/syscall",
     "//kernel/lib/unwind",

@@ -10,6 +10,7 @@
 #include <ours/types.hpp>
 
 #include <arch/paging/arch_mmu_flags.hpp>
+#include <lockdep/lock_class.hpp>
 #include <page_tables/mmu_format.hpp>
 #include <page_tables/page_tables.hpp>
 #include <ustl/util/enum_bits.hpp>
@@ -178,7 +179,7 @@ class PageTable final: public ::page_tables::X86PageTableImpl<PageTable> {
     /// could be held off. Holding it with interrupts on anywhere else would
     /// let a holder be preempted, and the next thread on this CPU to map or
     /// fault in the same address space spin on a lock its own CPU holds.
-    sync::SpinLock m_lock;
+    lockdep::Lock<sync::SpinLock> m_lock{lockdep::lock_class<struct PageTableLock>()};
     PhysAddr m_pgd_phys{};
     Flags m_flags = Flags::None;
 };

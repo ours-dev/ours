@@ -3,6 +3,7 @@
 #ifndef OURS_SYNC_SPIN_LOCK_HPP
 #define OURS_SYNC_SPIN_LOCK_HPP 1
 
+#include <ours/assert.hpp>
 #include <ours/sync/config.hpp>
 #include <ours/sync/priv/lock_name_storage.hpp>
 #include <ours/task/types.hpp>
@@ -13,6 +14,8 @@
 
 #include <arch/auto_interrupt_disabler.hpp>
 #include <arch/interrupt.hpp>
+#include <lockdep/lock_policy.hpp>
+#include <lockdep/lock_traits.hpp>
 #include <lockdep/state_saver.hpp>
 #include <ustl/util/enum_bits.hpp>
 #include <ustl/util/noncopyable.hpp>
@@ -34,16 +37,15 @@ namespace spinlock {
         Monitored = 0_bit,
 
         /// For lockdep: the dependency tracker takes spin locks of its own, so
-        /// the locks beneath it have to stay out of the graph. Unimplemented;
-        /// lockdep here is still headers over a six-line translation unit, and
-        /// spin-lock.cpp does not call into it at all.
+        /// the locks beneath it opt into `ValidationOptions::TrackingDisabled`
+        /// via this flag and stay out of the dependency graph.
         NoTrace = 1_bit,
 
         /// For the preemption state the caller wants held across the critical
-        /// section. Unimplemented by the lock itself: acquiring and releasing
-        /// touch neither preemption nor interrupts -- the Guard a caller wraps
-        /// around the lock owns that, through the LOCKDEP_STATE_SAVER
-        /// declarations at the bottom of this header.
+        /// section. Acquiring and releasing touch neither preemption nor
+        /// interrupts -- the Guard a caller wraps around the lock owns that,
+        /// through the `lockdep_policy` declarations at the bottom of this
+        /// header.
         DisablePreempt = 2_bit,
 
         /// Unimplemented, and unlike the two above this one would be unsafe to
@@ -82,7 +84,7 @@ namespace spinlock {
 
         static auto num_held_cpu() -> usize;
 
-        explicit SpinLock();
+        explicit constexpr SpinLock() : m_lockval(0) {}
 
         ~SpinLock();
 
@@ -139,44 +141,147 @@ namespace spinlock {
         std::atomic<usize> m_lockval;
     };
 
-    /// The state savers a `Guard<SpinLock, ...>` holds for each option tag,
-    /// resolved through lockdep::StateSaver.
-    ///
-    /// They live inside `spinlock`, next to the class template, and not
-    /// beside the SpinLock alias in the enclosing ours::sync. StateSaver
-    /// finds them by argument-dependent lookup, and the namespace ADL
-    /// associates with `SpinLock<Options>` is the one the class template
-    /// itself was declared in; ADL does not walk outwards. Declaring them one
-    /// level up compiles fine on its own and then fails at every use with
-    /// "use of undeclared identifier 'lockdep_get_state_saver'".
-    ///
-    /// Written by hand rather than through LOCKDEP_STATE_SAVER because
-    /// SpinLock is a template: one declaration each covers SpinLock,
-    /// MonitoredSpinLock and NoTraceSpinLock. They are declarations only --
-    /// StateSaver names the return type through decltype and never calls
-    /// them -- which is also what lets them mention task::AutoPreemptDisabler
-    /// while it is still incomplete here. Completing it would need
-    /// <ours/task/auto_preempt_disabler.hpp>, which includes thread.hpp,
-    /// which includes this header.
-    template <Option Options>
-    auto lockdep_get_state_saver(SpinLock<Options> *, lockdep::IrqSave *)
-        -> ::arch::AutoInterruptDisabler;
+    namespace priv {
+        auto disable_preemption() -> void;
+        auto enable_preemption() -> void;
+    } // namespace priv
+
+    /// Option tag for taking a SpinLock when interrupts are already disabled.
+    struct NoIrqSave final {};
+    constexpr auto NO_IRQ_SAVE = NoIrqSave{};
 
     template <Option Options>
-    auto lockdep_get_state_saver(SpinLock<Options> *, lockdep::PreemptDisable *)
-        -> task::AutoPreemptDisabler;
+    constexpr auto spin_lock_traits_options() -> lockdep::ValidationOptions {
+        if constexpr (!!(Options & Option::NoTrace)) {
+            return lockdep::ValidationOptions::IrqSafe |
+                   lockdep::ValidationOptions::TrackingDisabled;
+        }
+        return lockdep::ValidationOptions::IrqSafe;
+    }
 
-    /// No single RAII type does both, and none should: holding off interrupts
-    /// and holding off preemption are independent concerns that happen to be
-    /// wanted together. std::tuple composes them without inventing a class,
-    /// and its destruction order -- reverse of declaration -- is the one this
-    /// needs: preemption is re-enabled first, so a reschedule the flush
-    /// delivers still runs with interrupts disabled, which is the state
-    /// Scheduler::reschedule_common asserts on entry; interrupts come back
-    /// last.
     template <Option Options>
-    auto lockdep_get_state_saver(SpinLock<Options> *, lockdep::IrqSaveAndPreemptDisable *)
-        -> std::tuple<::arch::AutoInterruptDisabler, task::AutoPreemptDisabler>;
+    constexpr auto lock_dep_extract_traits_helper(SpinLock<Options> *)
+        -> ustl::traits::IntConstant<spin_lock_traits_options<Options>()>;
+
+    /// Policy for acquiring a SpinLock when interrupts are already disabled.
+    template <typename LockType>
+    struct NoIrqSavePolicy {
+        struct State {};
+
+        using ValidationGuard = lockdep::NullValidationGuard;
+
+        static auto pre_validate(LockType &, State &) -> void {
+            DEBUG_ASSERT(::arch::irqs_disabled());
+        }
+
+        TA_ACQUIRE(lock)
+        TA_NO_THREAD_SAFETY_ANALYSIS static auto acquire(LockType &lock, State &) -> bool {
+            lock.acquire();
+            return true;
+        }
+
+        TA_RELEASE(lock)
+        TA_NO_THREAD_SAFETY_ANALYSIS static auto release(LockType &lock, State &) -> void {
+            lock.release();
+        }
+    };
+
+    /// Policy for acquiring a SpinLock while saving and disabling interrupts.
+    template <typename LockType>
+    struct IrqSavePolicy {
+        struct State {
+            ::arch::IrqSavedState irq{};
+        };
+
+        using ValidationGuard = lockdep::NullValidationGuard;
+
+        static auto pre_validate(LockType &, State &state) -> void {
+            state.irq = ::arch::local_irq_save_state();
+        }
+
+        TA_ACQUIRE(lock)
+        TA_NO_THREAD_SAFETY_ANALYSIS static auto acquire(LockType &lock, State &) -> bool {
+            lock.acquire();
+            return true;
+        }
+
+        TA_RELEASE(lock)
+        TA_NO_THREAD_SAFETY_ANALYSIS static auto release(LockType &lock, State &state) -> void {
+            lock.release();
+            ::arch::local_irq_restore_state(state.irq);
+        }
+    };
+
+    /// Policy for acquiring a SpinLock with preemption disabled and interrupts enabled.
+    /// ValidationGuard disables interrupts around held-list updates so an interrupt
+    /// taking an irq-safe lock cannot observe the CPU's held list mid-mutation.
+    template <typename LockType>
+    struct PreemptDisablePolicy {
+        struct State {};
+
+        using ValidationGuard = ::arch::AutoInterruptDisabler;
+
+        static auto pre_validate(LockType &, State &) -> void {
+            priv::disable_preemption();
+        }
+
+        TA_ACQUIRE(lock)
+        TA_NO_THREAD_SAFETY_ANALYSIS static auto acquire(LockType &lock, State &) -> bool {
+            lock.acquire();
+            return true;
+        }
+
+        TA_RELEASE(lock)
+        TA_NO_THREAD_SAFETY_ANALYSIS static auto release(LockType &lock, State &) -> void {
+            lock.release();
+            priv::enable_preemption();
+        }
+    };
+
+    /// Policy for acquiring a SpinLock with both interrupts saved/disabled and
+    /// preemption disabled. Re-enables preemption before restoring interrupts so any
+    /// flushed local reschedule enters `reschedule_common()` with interrupts off.
+    template <typename LockType>
+    struct IrqSaveAndPreemptDisablePolicy {
+        struct State {
+            ::arch::IrqSavedState irq{};
+        };
+
+        using ValidationGuard = lockdep::NullValidationGuard;
+
+        static auto pre_validate(LockType &, State &state) -> void {
+            state.irq = ::arch::local_irq_save_state();
+            priv::disable_preemption();
+        }
+
+        TA_ACQUIRE(lock)
+        TA_NO_THREAD_SAFETY_ANALYSIS static auto acquire(LockType &lock, State &) -> bool {
+            lock.acquire();
+            return true;
+        }
+
+        TA_RELEASE(lock)
+        TA_NO_THREAD_SAFETY_ANALYSIS static auto release(LockType &lock, State &state) -> void {
+            lock.release();
+            priv::enable_preemption();
+            ::arch::local_irq_restore_state(state.irq);
+        }
+    };
+
+    template <Option Options>
+    auto lockdep_policy(SpinLock<Options> *, NoIrqSave *) -> NoIrqSavePolicy<SpinLock<Options>>;
+
+    template <Option Options>
+    auto lockdep_policy(SpinLock<Options> *, lockdep::IrqSave *)
+        -> IrqSavePolicy<SpinLock<Options>>;
+
+    template <Option Options>
+    auto lockdep_policy(SpinLock<Options> *, lockdep::PreemptDisable *)
+        -> PreemptDisablePolicy<SpinLock<Options>>;
+
+    template <Option Options>
+    auto lockdep_policy(SpinLock<Options> *, lockdep::IrqSaveAndPreemptDisable *)
+        -> IrqSaveAndPreemptDisablePolicy<SpinLock<Options>>;
 
     /// Makes `Guard guard{lock}` on any SpinLock a compile error; see
     /// lockdep::OptionRequired. acquire() touches neither interrupts nor
@@ -202,6 +307,9 @@ namespace spinlock {
     auto lockdep_option_required(SpinLock<Options> *) -> void;
 
 } // namespace spinlock
+
+using spinlock::NO_IRQ_SAVE;
+using spinlock::NoIrqSave;
 
 using SpinLock = spinlock::SpinLock<spinlock::DEFAULT_OPTIONS>;
 using MonitoredSpinLock = spinlock::SpinLock<spinlock::MONITORED_OPTIONS>;

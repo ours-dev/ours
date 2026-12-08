@@ -13,6 +13,7 @@
 
 #include <gktl/canary.hpp>
 #include <ktl/result.hpp>
+#include <lockdep/lock_class.hpp>
 #include <ustl/option.hpp>
 #include <ustl/util/enum_bits.hpp>
 #include <ustl/util/noncopyable.hpp>
@@ -267,7 +268,7 @@ class Line final {
     }
 
     gktl::Canary m_canary;
-    sync::SpinLock m_lock;
+    lockdep::Lock<sync::SpinLock> m_lock{lockdep::lock_class<struct IrqLineLock>()};
 
     LineFlags m_flags TA_GUARDED(m_lock);
     TriggerMode m_trigger TA_GUARDED(m_lock) = TriggerMode::Edge;

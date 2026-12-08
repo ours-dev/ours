@@ -10,7 +10,10 @@
 
 #include <atomic>
 
+#include <arch/auto_interrupt_disabler.hpp>
 #include <gktl/canary.hpp>
+#include <lockdep/lock_policy.hpp>
+#include <lockdep/lock_traits.hpp>
 
 namespace ours::sync {
 class TA_CAPABILITY("Mutex") Mutex: public priv::LockNameStorage<Mutex, LOCK_TRACING_ENABLED> {
@@ -113,6 +116,29 @@ class TA_CAPABILITY("CriticalMutex") CriticalMutex: protected Mutex {
   public:
   private:
 };
+
+struct MutexPolicy {
+    struct State {};
+
+    using ValidationGuard = ::arch::AutoInterruptDisabler;
+
+    static auto pre_validate(Mutex &, State &) -> void {}
+
+    TA_ACQUIRE(lock)
+    TA_NO_THREAD_SAFETY_ANALYSIS static auto acquire(Mutex &lock, State &) -> bool {
+        lock.acquire();
+        return true;
+    }
+
+    TA_RELEASE(lock)
+    TA_NO_THREAD_SAFETY_ANALYSIS static auto release(Mutex &lock, State &) -> void {
+        lock.release();
+    }
+};
+
+LOCK_DEP_TRAITS(Mutex, lockdep::ValidationOptions::None)
+auto lockdep_policy(Mutex *, lockdep::NoOption *) -> MutexPolicy;
+LOCK_DEP_TRAITS(CriticalMutex, lockdep::ValidationOptions::None)
 
 FORCE_INLINE
 inline auto Mutex::acquire(Duration spining_duration) -> void {

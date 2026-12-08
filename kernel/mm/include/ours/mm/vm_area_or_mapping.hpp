@@ -182,7 +182,7 @@ class VmAreaOrMapping: public ustl::RefCounted<VmAreaOrMapping, ustl::sync::Thre
     }
 
     TA_RETURN_CAPABILITY(m_aspace->get_lock())
-    FORCE_INLINE auto get_lock() const -> sync::RwLock & {
+    FORCE_INLINE auto get_lock() const -> lockdep::Lock<sync::RwLock> & {
         return m_aspace->get_lock();
     }
 

@@ -65,7 +65,8 @@ class VmAspace final: public ustl::RefCounted<VmAspace, ustl::sync::ThreadSafePo
 
     auto soft_fault(VirtAddr va, VmFault::Cause cause) -> Status;
 
-    TA_RETURN_CAPABILITY(m_lock) FORCE_INLINE auto get_lock() const -> sync::RwLock & {
+    TA_RETURN_CAPABILITY(m_lock)
+    FORCE_INLINE auto get_lock() const -> lockdep::Lock<sync::RwLock> & {
         return m_lock;
     }
 
@@ -263,7 +264,7 @@ class VmAspace final: public ustl::RefCounted<VmAspace, ustl::sync::ThreadSafePo
     ///
     /// Lock order: `VmAspace::m_lock` (shared or exclusive) -> `VmObject::lock()`
     /// -> `PageTable::m_lock`.
-    mutable sync::RwLock m_lock;
+    mutable lockdep::Lock<sync::RwLock> m_lock{lockdep::lock_class<struct VmAspaceLock>()};
 
     /// For diagnostics. The constructor used to take a name and drop it.
     ktl::Name<32> m_name;
@@ -292,7 +293,7 @@ class VmAspace final: public ustl::RefCounted<VmAspace, ustl::sync::ThreadSafePo
 
     /// The list which strungs all existing VmAspace.
     static Self::List ALL_ASPACE_LIST;
-    static sync::SpinLock ALL_ASPACE_LIST_LOCK;
+    static lockdep::Lock<sync::SpinLock> ALL_ASPACE_LIST_LOCK;
 
     static VmAspace *KERNEL_ASPACE;
 };

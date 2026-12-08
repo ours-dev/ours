@@ -47,7 +47,8 @@ namespace {
     /// L1 -> L2 -> LI; nothing is taken under it.
     // Namespace-scope objects are UPPER_CASE throughout this tree.
     // NOLINTNEXTLINE(readability-identifier-naming)
-    sync::SpinLock IOAPIC_LOCK;
+    lockdep::Lock<sync::SpinLock> IOAPIC_LOCK{
+        lockdep::lock_class<struct IoApicLock, lockdep::ValidationOptions::Leaf>()};
 
     /// Finds the IO-APIC whose pins cover the global system interrupt
     /// `irqnum`: the one whose range [gsi_base, gsi_base + irq_count) holds

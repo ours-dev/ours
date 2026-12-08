@@ -14,6 +14,7 @@
 #include <array>
 
 #include <gktl/canary.hpp>
+#include <lockdep/lock_class.hpp>
 #include <logz4/log.hpp>
 #include <ustl/collections/intrusive/list.hpp>
 #include <ustl/mem/object.hpp>
@@ -122,7 +123,7 @@ class MemCache final: public ustl::RefCounted<MemCache, ustl::sync::ThreadSafePo
     ustl::collections::intrusive::ListMemberHook<> m_managed_hook;
     USTL_DECLARE_LIST_MEMBER(Self, List, m_managed_hook);
 
-    static sync::Mutex CACHE_LOCK;
+    static lockdep::Lock<sync::Mutex> CACHE_LOCK;
     static List GLOBAL_CACHES TA_GUARDED(CACHE_LOCK);
 
     /// Not guarded by CACHE_LOCK, deliberately. init() fills it in, once,

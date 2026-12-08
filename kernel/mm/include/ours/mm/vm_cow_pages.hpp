@@ -12,6 +12,7 @@
 #include <ours/sync/mutex.hpp>
 #include <ours/sync/spin_lock.hpp>
 
+#include <lockdep/lock_class.hpp>
 #include <ustl/collections/intrusive/list.hpp>
 #include <ustl/rc.hpp>
 #include <ustl/views/span.hpp>
@@ -337,7 +338,7 @@ class VmCowPages: public ustl::RefCounted<VmCowPages, ustl::sync::ThreadSafePoli
     /// that when nodes come to hang under one another one lock covers the
     /// walk from a leaf to the pages it reads. A VmCowPages that has no
     /// relatives is a tree of one, and behaves as before.
-    TA_RETURN_CAPABILITY(m_lock) FORCE_INLINE auto lock() -> sync::Mutex & {
+    TA_RETURN_CAPABILITY(m_lock) FORCE_INLINE auto lock() -> lockdep::Lock<sync::Mutex> & {
         return m_lock;
     }
 
@@ -470,12 +471,12 @@ class VmCowPages: public ustl::RefCounted<VmCowPages, ustl::sync::ThreadSafePoli
         HierarchyState() = default;
 
         [[nodiscard]]
-        auto lock() -> sync::Mutex & {
+        auto lock() -> lockdep::Lock<sync::Mutex> & {
             return m_lock;
         }
 
       private:
-        sync::Mutex m_lock;
+        lockdep::Lock<sync::Mutex> m_lock{lockdep::lock_class<struct VmCowPagesLock>()};
     };
 
     /// RefCounted::destroy() calls ~T() when the last reference goes; the
@@ -770,7 +771,7 @@ class VmCowPages: public ustl::RefCounted<VmCowPages, ustl::sync::ThreadSafePoli
     //
     // A reference to the tree's mutex, as VmObject::m_lock is to this one, so
     // the annotations keep naming a member.
-    sync::Mutex &m_lock;
+    lockdep::Lock<sync::Mutex> &m_lock;
 
     StateFlags m_state_flags TA_GUARDED(m_lock) = StateFlags::None;
 
@@ -829,7 +830,7 @@ class VmCowPages: public ustl::RefCounted<VmCowPages, ustl::sync::ThreadSafePoli
     USTL_DECLARE_LIST(Self, SourceList, SourceListOptions);
 
     static SourceList SOURCE_COW_LIST;
-    static sync::SpinLock SOURCE_COW_LIST_LOCK;
+    static lockdep::Lock<sync::SpinLock> SOURCE_COW_LIST_LOCK;
 };
 
 /// A walk over one contiguous byte range of a VmCowPages, handing out the page

@@ -10,6 +10,7 @@
 #include <ours/task/irq_rcu.hpp>
 
 #include <kernel/kernel/irq/domain.hpp>
+#include <lockdep/lock_class.hpp>
 #include <ustl/box.hpp>
 #include <ustl/util/noncopyable.hpp>
 #include <ustl/views/span.hpp>
@@ -67,7 +68,7 @@ class DomainRegistry final {
     [[nodiscard]]
     TA_REQUIRES(m_lock) auto claim_locked(DomainId id, usize *index) const -> Status;
 
-    sync::SpinLock m_lock;
+    lockdep::Lock<sync::SpinLock> m_lock{lockdep::lock_class<struct IrqDomainRegistryLock>()};
     Slot m_slots[CAPACITY] TA_GUARDED(m_lock);
     VIrqNum m_next_id TA_GUARDED(m_lock) = VIrqNum{0};
     task::IrqRcuPointer<Entry> m_published[CAPACITY];

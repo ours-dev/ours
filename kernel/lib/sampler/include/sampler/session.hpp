@@ -197,7 +197,7 @@ class Session final {
     /// every session, against each other. A sleeping lock on purpose: start
     /// and stop hold it across IpiService::sync_exec(), which needs
     /// interrupts on. Nothing on the sampling path takes it.
-    static ours::sync::Mutex LOCK;
+    static ours::Lock<ours::sync::Mutex> LOCK;
 
     /// Whether a session's memory is allocated, or a create() is building one
     /// under the claim it takes before it allocates. Set by create(); cleared

@@ -11,6 +11,7 @@
 
 #include <atomic>
 
+#include <lockdep/lock_class.hpp>
 #include <ustl/collections/intrusive/list.hpp>
 #include <ustl/util/noncopyable.hpp>
 
@@ -153,7 +154,7 @@ class IoBitmap {
     /// version, its TSS is rebuilt from the current runs.
     static auto reload(void *context) -> void;
 
-    sync::SpinLock m_lock;
+    lockdep::Lock<sync::SpinLock> m_lock{lockdep::lock_class<struct IoBitmapLock>()};
     RunList m_runs TA_GUARDED(m_lock);
     /// Bumped by every change, so that a CPU can tell whether its TSS still
     /// matches the runs.

@@ -37,6 +37,7 @@
 #define OURS_SYNC_SEQLOCK_HPP 1
 
 #include <ours/assert.hpp>
+#include <ours/lockdep.hpp>
 #include <ours/sync/spin_lock.hpp>
 #include <ours/types.hpp>
 
@@ -176,12 +177,9 @@ class SeqLock {
         // lock. A reader taken as an interrupt on this CPU would spin on
         // the odd counter, waiting on a writer that cannot resume until
         // that interrupt returns.
-        arch::IrqSavedState state;
-        m_lock.acquire_irq_save(state);
+        Guard<SpinLock, IrqSave> guard{m_lock};
 
         m_seq.write(static_cast<F &&>(fn));
-
-        m_lock.release_irq_restore(state);
     }
 
     auto is_writing() const -> bool {
@@ -192,7 +190,7 @@ class SeqLock {
     USTL_NO_MOVEABLE_AND_COPYABLE(SeqLock);
 
     SeqCount m_seq;
-    SpinLock m_lock;
+    Lock<SpinLock> m_lock{lock_class<struct SeqLockSpinLock, lockdep::ValidationOptions::Leaf>()};
 };
 
 } // namespace ours::sync

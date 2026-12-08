@@ -46,13 +46,6 @@ class TA_SCOPED_CAPABILITY SharedGuard final {
         this->guard();
     }
 
-    /// Transitional bare-lock constructor; removed alongside `Guard(LockType &)`
-    /// once kernel `RwLock` declarations wrap `lockdep::Lock<sync::RwLock>`.
-    explicit SharedGuard(LockType &lock) TA_ACQUIRE_SHARED(lock)
-        : m_lock(&lock), m_entry(&lock, lockdep::DefaultLockClass<LockType>::id()) {
-        this->guard();
-    }
-
     ~SharedGuard() TA_RELEASE() {
         unlock();
     }
@@ -110,9 +103,6 @@ class TA_SCOPED_CAPABILITY SharedGuard final {
 
 template <typename LockType>
 SharedGuard(::lockdep::Lock<LockType> &) -> SharedGuard<LockType>;
-
-template <typename LockType>
-SharedGuard(LockType &) -> SharedGuard<LockType>;
 
 } // namespace ours
 

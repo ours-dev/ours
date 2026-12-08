@@ -555,20 +555,17 @@ namespace {
             Fault fault{.va = CODE_AT, .cause = mm::VmFault::Cause::Instruction};
             auto parked = false;
             auto unmapped = false;
-            task::Thread *thread = nullptr;
-            {
+            task::Thread *thread = task::Thread::spawn("vmosnapshot-widen", fault_routine, &fault,
+                                                       task::DEFAULT_PRIORITY);
+            if (thread != nullptr) {
+                thread->set_aspace(aspace.as_ptr_mut());
                 Guard guard{code->lock()};
-                thread = task::Thread::spawn("vmosnapshot-widen", fault_routine, &fault,
-                                             task::DEFAULT_PRIORITY);
-                if (thread != nullptr) {
-                    thread->set_aspace(aspace.as_ptr_mut());
-                    auto _ = thread->resume();
-                    // The only lock it can wait for is this one, past its look at
-                    // the entry: nothing else holds the address space's.
-                    parked = parks(thread);
-                    unmapped = aspace->arch_aspace().unmap(CODE_AT, 1, mm::UnmapOptions::None,
-                                                           nullptr) == Status::Ok;
-                }
+                auto _ = thread->resume();
+                // The only lock it can wait for is this one, past its look at
+                // the entry: nothing else holds the address space's.
+                parked = parks(thread);
+                unmapped = aspace->arch_aspace().unmap(CODE_AT, 1, mm::UnmapOptions::None,
+                                                       nullptr) == Status::Ok;
             }
             if (thread != nullptr) {
                 i32 retcode = 0;

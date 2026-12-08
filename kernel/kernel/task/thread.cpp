@@ -48,7 +48,8 @@ static auto init_thread_cache() -> void {
 GKTL_INIT_HOOK(ThreadCacheInit, init_thread_cache, gktl::InitLevel::Heap);
 
 /// Related with global thread list
-decltype(Thread::SPAWNED_THREADS_LOCK) Thread::SPAWNED_THREADS_LOCK;
+lockdep::Lock<sync::SpinLock> Thread::SPAWNED_THREADS_LOCK{
+    lockdep::lock_class<struct SpawnedThreadsLock, lockdep::ValidationOptions::Leaf>()};
 decltype(Thread::SPAWNED_THREADS) Thread::SPAWNED_THREADS;
 
 auto to_string(Thread::State state) -> char const * {
@@ -80,11 +81,9 @@ Thread::Thread(KoId tid, char const *name, BaseProfile const &profile)
     , m_user_thread()
     , m_stack()
     , m_tid(tid)
-    , m_resource_lock()
     , m_flags()
     , m_state(State::Initial)
     , m_signals()
-    , m_pi_lock()
     , m_scheduler_state(profile)
     , m_preemption_state()
     , m_task_state()
@@ -655,7 +654,7 @@ auto Thread::Current::sleep_etc(time::Deadline const &deadline, Interruptible in
         // false when the lock was taken (the inverse of a try_acquire()).
         timer.activate(deadline, [current_thread](Timer *timer) {
             auto &pi_lock = current_thread->get_pi_lock();
-            if (timer->trylock_or_cancel(pi_lock)) {
+            if (timer->trylock_or_cancel(pi_lock.lock())) {
                 return Timer::HandlerResult::Handled;
             }
             // Winning the lock does not mean the thread still sleeps. A
@@ -667,7 +666,7 @@ auto Thread::Current::sleep_etc(time::Deadline const &deadline, Interruptible in
             if (current_thread->is_state_sleeping()) {
                 current_thread->m_waiter_state.unsleep(current_thread, Status::Ok);
             }
-            pi_lock.release();
+            pi_lock.lock().release();
             return Timer::HandlerResult::Handled;
         });
 

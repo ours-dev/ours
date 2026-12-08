@@ -11,7 +11,11 @@
 
 #include <atomic>
 
+#include <arch/auto_interrupt_disabler.hpp>
 #include <gktl/canary.hpp>
+#include <lockdep/lock_class.hpp>
+#include <lockdep/lock_policy.hpp>
+#include <lockdep/lock_traits.hpp>
 #include <ustl/util/noncopyable.hpp>
 
 namespace ours::sync {
@@ -82,10 +86,32 @@ class TA_CAPABILITY("RwLock") RwLock final {
     gktl::Canary m_canary{this};
     std::atomic<u64> m_state{0};
     std::atomic<task::Thread *> m_writer{nullptr};
-    SpinLock m_slow_lock;
+    lockdep::Lock<SpinLock> m_slow_lock{lockdep::lock_class<struct RwLockSlowLock>()};
     task::WaitQueue m_reader_waiters;
     task::WaitQueue m_writer_waiters;
 };
+
+struct RwLockPolicy {
+    struct State {};
+
+    using ValidationGuard = ::arch::AutoInterruptDisabler;
+
+    static auto pre_validate(RwLock &, State &) -> void {}
+
+    TA_ACQUIRE(lock)
+    TA_NO_THREAD_SAFETY_ANALYSIS static auto acquire(RwLock &lock, State &) -> bool {
+        lock.acquire();
+        return true;
+    }
+
+    TA_RELEASE(lock)
+    TA_NO_THREAD_SAFETY_ANALYSIS static auto release(RwLock &lock, State &) -> void {
+        lock.release();
+    }
+};
+
+LOCK_DEP_TRAITS(RwLock, lockdep::ValidationOptions::None)
+auto lockdep_policy(RwLock *, lockdep::NoOption *) -> RwLockPolicy;
 
 } // namespace ours::sync
 

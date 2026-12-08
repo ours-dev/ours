@@ -1,0 +1,13 @@
+source_set("klockdep") {
+  sources = [ "src/lock_dep.cpp" ]
+  deps = [
+    "//kernel/lib/arch:headers",
+    "//kernel/lib/gktl:headers",
+    "//kernel/lib/ktl:headers",
+    "//kernel/lib/sampler:request",
+    "//kernel/mm:headers",
+    "//system/lib/lockdep",
+    "//system/lib/logz4:headers",
+  ]
+  visibility = [ "*" ]
+}

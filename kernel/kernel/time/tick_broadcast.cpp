@@ -23,14 +23,14 @@ namespace {
     constexpr usize MAX_GROUPS = 2;
 
     // NOLINTNEXTLINE(readability-identifier-naming): UPPER_CASE, as every namespace-scope object.
-    sync::SpinLock GROUPS_LOCK;
+    lockdep::Lock<sync::SpinLock> GROUPS_LOCK{
+        lockdep::lock_class<struct TickBroadcastGroupsLock>()};
     // NOLINTNEXTLINE(readability-identifier-naming): as above.
     TickBroadcast GROUPS[MAX_GROUPS];
 } // namespace
 
 TickBroadcast::TickBroadcast()
     : m_device(nullptr)
-    , m_lock()
     , m_handler_installed(false)
     , m_members()
     , m_armed(UNKNOWN_DEADLINE) {

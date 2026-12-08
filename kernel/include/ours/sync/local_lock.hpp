@@ -6,6 +6,9 @@
 #include <ours/sync/config.hpp>
 
 #include <arch/auto_interrupt_disabler.hpp>
+#include <arch/interrupt.hpp>
+#include <lockdep/lock_policy.hpp>
+#include <lockdep/lock_traits.hpp>
 #include <lockdep/state_saver.hpp>
 
 namespace ours::sync {
@@ -19,11 +22,52 @@ class TA_CAPABILITY("LocalLock") LocalLock {
   private:
 };
 
-/// mm::ObjectCache guards its per-CPU free lists with `Guard<LocalLock,
-/// IrqSave>`, and that combination has to resolve to a saver the same way
-/// SpinLock's does -- see the note in spin_lock.hpp. Without this declaration
-/// the Guard has no state saver to name and does not compile.
-LOCKDEP_STATE_SAVER(LocalLock, lockdep::SavedStateOption::IrqSave, ::arch::AutoInterruptDisabler);
+struct LocalLockPolicy {
+    struct State {};
+
+    using ValidationGuard = ::arch::AutoInterruptDisabler;
+
+    static auto pre_validate(LocalLock &, State &) -> void {}
+
+    TA_ACQUIRE(lock)
+    TA_NO_THREAD_SAFETY_ANALYSIS static auto acquire(LocalLock &lock, State &) -> bool {
+        lock.acquire();
+        return true;
+    }
+
+    TA_RELEASE(lock)
+    TA_NO_THREAD_SAFETY_ANALYSIS static auto release(LocalLock &lock, State &) -> void {
+        lock.release();
+    }
+};
+
+struct LocalLockIrqSavePolicy {
+    struct State {
+        ::arch::IrqSavedState irq{};
+    };
+
+    using ValidationGuard = lockdep::NullValidationGuard;
+
+    static auto pre_validate(LocalLock &, State &state) -> void {
+        state.irq = ::arch::local_irq_save_state();
+    }
+
+    TA_ACQUIRE(lock)
+    TA_NO_THREAD_SAFETY_ANALYSIS static auto acquire(LocalLock &lock, State &) -> bool {
+        lock.acquire();
+        return true;
+    }
+
+    TA_RELEASE(lock)
+    TA_NO_THREAD_SAFETY_ANALYSIS static auto release(LocalLock &lock, State &state) -> void {
+        lock.release();
+        ::arch::local_irq_restore_state(state.irq);
+    }
+};
+
+LOCK_DEP_TRAITS(LocalLock, lockdep::ValidationOptions::None)
+auto lockdep_policy(LocalLock *, lockdep::NoOption *) -> LocalLockPolicy;
+auto lockdep_policy(LocalLock *, lockdep::IrqSave *) -> LocalLockIrqSavePolicy;
 } // namespace ours::sync
 
 #endif // #ifndef OURS_SYNC_LOCAL_LOCK_HPP

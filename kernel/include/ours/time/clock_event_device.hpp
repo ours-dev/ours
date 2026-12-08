@@ -15,6 +15,7 @@
 
 #include <gktl/canary.hpp>
 #include <gktl/vtable_packer.hpp>
+#include <lockdep/lock_class.hpp>
 #include <mtl/ratio.hpp>
 #include <ustl/collections/intrusive/list.hpp>
 #include <ustl/function/function.hpp>
@@ -322,7 +323,8 @@ class ClockEventDevice {
 
     USTL_DECLARE_LIST(Self, EnrolledList, EnrolledListOption);
     static inline EnrolledList GCED;
-    static inline sync::Mutex GCED_MUTEX;
+    static inline lockdep::Lock<sync::Mutex> GCED_MUTEX{
+        lockdep::lock_class<struct ClockEventDeviceLock>()};
 };
 
 struct ClockEventDevice::Vtable {

@@ -28,6 +28,7 @@
 #include <gktl/canary.hpp>
 #include <ktl/name.hpp>
 #include <ktl/rwonce.hpp>
+#include <lockdep/lock_class.hpp>
 #include <lockdep/lock_context.hpp>
 #include <sampler/stack_sample_request.hpp>
 #include <ustl/collections/intrusive/list.hpp>
@@ -412,11 +413,12 @@ namespace task {
         /// members below, which name the lock through the accessor, are seen
         /// as protected by the same capability a caller's Guard takes.
         TA_RETURN_CAPABILITY(m_resource_lock)
-        FORCE_INLINE auto get_resource_lock() -> sync::SpinLock & {
+        FORCE_INLINE auto get_resource_lock() -> lockdep::Lock<sync::SpinLock> & {
             return m_resource_lock;
         }
 
-        TA_RETURN_CAPABILITY(m_pi_lock) FORCE_INLINE auto get_pi_lock() -> sync::SpinLock & {
+        TA_RETURN_CAPABILITY(m_pi_lock)
+        FORCE_INLINE auto get_pi_lock() -> lockdep::Lock<sync::SpinLock> & {
             return m_pi_lock;
         }
 
@@ -433,6 +435,18 @@ namespace task {
         FORCE_INLINE
         auto alloc_state() -> mm::AllocState & {
             return m_alloc_state;
+        }
+
+        [[nodiscard]]
+        FORCE_INLINE
+        auto lock_context() -> lockdep::LockContext & {
+            return m_lock_context;
+        }
+
+        [[nodiscard]]
+        FORCE_INLINE
+        auto lock_context() const -> lockdep::LockContext const & {
+            return m_lock_context;
         }
 
         /// The slot logz4 keeps this thread's current log domain in; see
@@ -610,7 +624,8 @@ namespace task {
         /// mm's thread_policy(), reading the memory policy --
         /// runs on the frame-allocation path, which the page fault path
         /// reaches with interrupts already off.
-        sync::SpinLock m_resource_lock;
+        lockdep::Lock<sync::SpinLock> m_resource_lock{
+            lockdep::lock_class<struct ThreadResourceLock>()};
 
         /// Under the PI lock. That is the lock every path that changes the
         /// thread's fate already holds -- detach(), Current::exit(),
@@ -634,7 +649,9 @@ namespace task {
         /// a thread holds preemption off as well -- IrqSaveAndPreemptDisable --
         /// so that a reschedule the wake asks for waits until the lock is
         /// dropped.
-        sync::SpinLock m_pi_lock;
+        lockdep::Lock<sync::SpinLock> m_pi_lock{
+            lockdep::lock_class<struct ThreadPiLock,
+                                lockdep::ValidationOptions::ActiveListDisabled>()};
 
         /// Owned by the runqueue: the lock of the scheduler this thread is
         /// on (`Scheduler::get_lock()` on `Current::get(curr_cpu())`)
@@ -730,7 +747,7 @@ namespace task {
         /// something that the mean leaves room for, and not from a queue of
         /// one), so it does not save this. Once any holder runs with interrupts off, all of
         /// them must.
-        static sync::SpinLock SPAWNED_THREADS_LOCK;
+        static lockdep::Lock<sync::SpinLock> SPAWNED_THREADS_LOCK;
 
       public:
         USTL_DECLARE_LIST(Thread, MigratingList, Thread::MigratingListOption);

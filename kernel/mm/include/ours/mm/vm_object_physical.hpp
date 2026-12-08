@@ -66,7 +66,7 @@ class VmObjectPhysical final: public VmObject {
     /// lock for it to take. The base is handed a reference to it before it is
     /// constructed, which is sound: the base only stores the reference, and
     /// nothing locks it until the object is whole.
-    sync::Mutex m_own_lock;
+    lockdep::Lock<sync::Mutex> m_own_lock{lockdep::lock_class<struct VmObjectPhysicalLock>()};
 };
 
 } // namespace ours::mm

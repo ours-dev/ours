@@ -207,7 +207,8 @@ class Scheduler {
     /// methods say `TA_REQUIRES(get_lock())`, a discipline's entry points say
     /// `TA_REQUIRES(rq.rqlock)`, and enqueue_thread() calls the latter
     /// while holding the former.
-    TA_RETURN_CAPABILITY(m_run_queue.m_rqlock) FORCE_INLINE auto get_lock() -> sync::SpinLock & {
+    TA_RETURN_CAPABILITY(m_run_queue.m_rqlock)
+    FORCE_INLINE auto get_lock() -> lockdep::Lock<sync::SpinLock> & {
         return m_run_queue.m_rqlock;
     }
 

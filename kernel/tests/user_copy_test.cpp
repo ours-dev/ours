@@ -141,7 +141,8 @@ namespace {
 
         // The reason capture exists: it works where resolving could not.
         {
-            static sync::SpinLock LOCK;
+            static lockdep::Lock<sync::SpinLock> LOCK{
+                lockdep::lock_class<struct UserCopyTestLock>()};
             UserCopyCaptureResult r{.status = Status::Ok, .fault = {}};
             {
                 Guard<sync::SpinLock, IrqSave> guard{LOCK};

@@ -183,7 +183,7 @@ auto Scheduler::trampoline_handoff() -> void {
     // `!is_held()`. The scheduler's tick did exactly that, on the first tick
     // of the boot.
     Self::complete_context_switch();
-    current_thread->get_pi_lock().release();
+    current_thread->get_pi_lock().lock().release();
 
     // And then on, here, explicitly -- nothing else will do it. A thread that
     // is switched back *in* returns through reschedule_common() into its
@@ -647,7 +647,7 @@ auto Scheduler::complete_context_switch() -> void {
     Self &self = Scheduler::Current::get();
 
     auto const prev_thread = std::exchange(self.m_run_queue.m_prev_thread, nullptr);
-    prev_thread->get_pi_lock().release();
+    prev_thread->get_pi_lock().lock().release();
 }
 
 auto Scheduler::switch_context(Thread *curr, Thread *next) -> void {
@@ -668,10 +668,10 @@ auto Scheduler::switch_context(Thread *curr, Thread *next) -> void {
     // complete_context_switch() there drops ours. Without this, a thread
     // resumed by a switch released a lock nobody held and died on
     // assert_held().
-    next->get_pi_lock().acquire();
+    next->get_pi_lock().lock().acquire();
 
     // Before to switch context, drop current scheduler's lock
-    get_lock().release();
+    get_lock().lock().release();
     Thread::switch_thread(curr, next);
 
     // A parked thread can resume on a different CPU. Complete the switch

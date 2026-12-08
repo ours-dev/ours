@@ -349,7 +349,8 @@ class PmNode {
     /// thread-safety analysis, so `TA_GUARDED(get_lock())` on the masks below and
     /// a `Guard<sync::SpinLock, IrqSave> guard{node->get_lock()}` at a call
     /// site name the same lock.
-    TA_RETURN_CAPABILITY(m_lock) FORCE_INLINE constexpr auto get_lock() -> sync::SpinLock & {
+    TA_RETURN_CAPABILITY(m_lock)
+    FORCE_INLINE constexpr auto get_lock() -> lockdep::Lock<sync::SpinLock> & {
         return m_lock;
     }
 
@@ -386,7 +387,7 @@ class PmNode {
     /// gives the boot CPU a thread whose preemption could be held off, and
     /// work_cpus() reads it at run time; IrqSave is the option that is right
     /// in both.
-    sync::SpinLock m_lock;
+    lockdep::Lock<sync::SpinLock> m_lock{lockdep::lock_class<struct PmNodeLock>()};
 
     /// The affinity based on hardware/software.
     /// Using rules:  (m_hard_affinity & m_soft_affinity)

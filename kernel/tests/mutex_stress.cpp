@@ -56,7 +56,7 @@ namespace {
     constexpr auto POLL_INTERVAL = Milliseconds(10);
 
     struct StressState {
-        sync::Mutex mutex;
+        lockdep::Lock<sync::Mutex> mutex{lockdep::lock_class<struct MutexStressLock>()};
         /// Guarded by |mutex|. Deliberately not atomic -- see the file note.
         usize counter = 0;
         usize rounds = 0;
@@ -78,7 +78,7 @@ namespace {
 
         for (usize i = 0; i < state.rounds; ++i) {
             Guard guard{state.mutex};
-            if (state.mutex.holder() != self) {
+            if (state.mutex.lock().holder() != self) {
                 state.violations.fetch_add(1, std::memory_order_relaxed);
             }
 
@@ -143,7 +143,7 @@ namespace {
         if (finished < NUM_WORKERS) {
             // A worker parked and never woke. Leak the state: it is still
             // somebody's mutex.
-            auto *const holder = state->mutex.holder();
+            auto *const holder = state->mutex.lock().holder();
             log::error("mutexstress: STUCK -- {}/{} workers finished after {} ms, holder {}",
                        finished, NUM_WORKERS, duration_cast<Milliseconds>(elapsed).count(),
                        static_cast<void *>(holder));

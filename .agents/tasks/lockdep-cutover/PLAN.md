@@ -1,7 +1,7 @@
 # lockdep-cutover: reshape system/lib/lockdep and migrate kernel locks
 
 **Date**: 2026-12-07
-**Status**: Accepted
+**Status**: Implemented
 
 ## Request
 

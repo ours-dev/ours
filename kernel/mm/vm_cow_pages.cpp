@@ -23,7 +23,8 @@ namespace ours::mm {
 static ObjectCache<VmCowPages> VM_COW_PAGES_CACHE;
 
 decltype(VmCowPages::SOURCE_COW_LIST) VmCowPages::SOURCE_COW_LIST;
-decltype(VmCowPages::SOURCE_COW_LIST_LOCK) VmCowPages::SOURCE_COW_LIST_LOCK;
+lockdep::Lock<sync::SpinLock> VmCowPages::SOURCE_COW_LIST_LOCK{
+    lockdep::lock_class<struct SourceCowListLock, lockdep::ValidationOptions::Leaf>()};
 
 namespace {
     /// The queues of the node |page|'s frame is on: a page is filed with the
@@ -411,7 +412,7 @@ VmCowPages::~VmCowPages() {
     // by a thread that holds the tree's lock, and the lock taken below is
     // that one. The mutex is not recursive, and lockdep only reports it
     // in the builds that have lockdep.
-    ASSERT(m_lock.holder() != task::Thread::Current::get(),
+    ASSERT(m_lock.lock().holder() != task::Thread::Current::get(),
            "the last reference to a VmCowPages was released with its tree's lock held");
 
     // Lock unconditionally before inspecting m_parent: a sibling dying on

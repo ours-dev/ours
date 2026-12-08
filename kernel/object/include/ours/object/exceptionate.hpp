@@ -9,6 +9,7 @@
 #include <ours/status.hpp>
 #include <ours/sync/mutex.hpp>
 
+#include <lockdep/lock_class.hpp>
 #include <ustl/rc.hpp>
 #include <ustl/util/enum_bits.hpp>
 #include <ustl/util/noncopyable.hpp>
@@ -84,7 +85,7 @@ class Exceptionate {
     [[nodiscard]]
     TA_REQUIRES(m_lock) auto has_valid_channel_locked() const -> bool;
 
-    sync::Mutex m_lock;
+    lockdep::Lock<sync::Mutex> m_lock{lockdep::lock_class<struct ExceptionateLock>()};
 
     KernelHandle<ChannelDispatcher> m_channel TA_GUARDED(m_lock);
 

@@ -351,9 +351,9 @@ class PortDispatcher final: public PortDispatcherBase {
     USTL_ENABLE_INNER_ENUM_BITMASK(Flags);
 
     PortCreateOptions const m_options;
-    sync::SpinLock m_interrupt_lock;
+    lockdep::Lock<sync::SpinLock> m_interrupt_lock{lockdep::lock_class<struct PortInterruptLock>()};
     PortInterruptPacket::List m_interrupt_packets TA_GUARDED(m_interrupt_lock);
-    sync::Mutex m_port_lock;
+    lockdep::Lock<sync::Mutex> m_port_lock{lockdep::lock_class<struct PortDispatcherLock>()};
     QueuedPacket::List m_packets TA_GUARDED(m_port_lock);
     u32 m_user_packets TA_GUARDED(m_port_lock) = 0;
     Flags m_flags TA_GUARDED(m_port_lock) = Flags::None;

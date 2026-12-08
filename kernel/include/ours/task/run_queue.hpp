@@ -18,6 +18,7 @@
 #include <ours/task/thread.hpp>
 
 #include <gktl/canary.hpp>
+#include <lockdep/lock_class.hpp>
 #include <ustl/mem/container_of.hpp>
 
 namespace ours::task {
@@ -108,7 +109,7 @@ class RunQueue {
     /// This is also the honest limit of the seal: a discipline can still call
     /// `rq.lock().acquire()`. No design that spells `TA_REQUIRES(param.x)`
     /// can close that, because the capability must be nameable to be named.
-    TA_RETURN_CAPABILITY(m_rqlock) FORCE_INLINE auto lock() -> sync::SpinLock & {
+    TA_RETURN_CAPABILITY(m_rqlock) FORCE_INLINE auto lock() -> lockdep::Lock<sync::SpinLock> & {
         return m_rqlock;
     }
 
@@ -258,7 +259,7 @@ class RunQueue {
     /// from interrupt context to wake a thread (Scheduler::unpark_thread()),
     /// and a holder in thread context that the interrupt landed on would
     /// leave it spinning on its own CPU's lock.
-    sync::SpinLock m_rqlock;
+    lockdep::Lock<sync::SpinLock> m_rqlock{lockdep::lock_class<struct RunQueueLock>()};
 
     SchedClock m_clock_source;
 
@@ -271,7 +272,8 @@ class RunQueue {
     SchedTime m_curr_preempt_time;
 
     /// IrqSave like m_rqlock, whose run queue it feeds.
-    sync::SpinLock m_migrating_threads_lock;
+    lockdep::Lock<sync::SpinLock> m_migrating_threads_lock{
+        lockdep::lock_class<struct MigratingThreadsLock>()};
     Thread::MigratingList m_migrating_threads;
 
     // Physical time.

@@ -13,6 +13,7 @@
 #include <ours/task/types.hpp>
 
 #include <gktl/canary.hpp>
+#include <lockdep/lock_class.hpp>
 #include <ustl/collections/intrusive/list.hpp>
 #include <ustl/function/function.hpp>
 
@@ -79,7 +80,7 @@ class CpuStopper {
 
     gktl::Canary m_canary{this};
     State m_state;
-    sync::SpinLock m_lock;
+    lockdep::Lock<sync::SpinLock> m_lock{lockdep::lock_class<struct CpuStopperLock>()};
     task::Thread *m_worker;
 
     USTL_DECLARE_HOOK_OPTION(Work, Work::queue_hook, WorkHookOption);
@@ -93,7 +94,7 @@ class CpuStopper {
     Fn const *m_fn = nullptr;
 
     /// Forbids times of stop request on CPUs in same duration.
-    static sync::Mutex STOP_CPUS_MUTEX;
+    static lockdep::Lock<sync::Mutex> STOP_CPUS_MUTEX;
 };
 
 } // namespace ours

@@ -15,6 +15,7 @@
 #include <gktl/canary.hpp>
 #include <gktl/range.hpp>
 #include <ktl/name.hpp>
+#include <lockdep/lock_class.hpp>
 #include <user_copy/user_copy.hpp>
 #include <ustl/collections/intrusive/list.hpp>
 #include <ustl/option.hpp>
@@ -291,7 +292,7 @@ class VmObject: public ustl::RefCounted<VmObject, ustl::sync::ThreadSafePolicy> 
     /// shared with every object over the same pages (a slice and its parent);
     /// a physical VMO, which has no pages to share, keeps one of its own. The
     /// derived class says which by handing it to the constructor.
-    TA_RETURN_CAPABILITY(m_lock) FORCE_INLINE auto lock() const -> sync::Mutex & {
+    TA_RETURN_CAPABILITY(m_lock) FORCE_INLINE auto lock() const -> lockdep::Lock<sync::Mutex> & {
         return m_lock;
     }
 
@@ -342,7 +343,7 @@ class VmObject: public ustl::RefCounted<VmObject, ustl::sync::ThreadSafePolicy> 
     ///
     /// `lock` is the mutex lock() will answer (see there); it must outlive
     /// this object, which it does by being the derived class's to keep.
-    VmObject(u32 magic, Type type, Flags vmof, sync::Mutex &lock);
+    VmObject(u32 magic, Type type, Flags vmof, lockdep::Lock<sync::Mutex> &lock);
 
     ~VmObject() override = default;
     USTL_NO_MOVEABLE_AND_COPYABLE(VmObject);
@@ -364,7 +365,7 @@ class VmObject: public ustl::RefCounted<VmObject, ustl::sync::ThreadSafePolicy> 
     }
 
     gktl::Canary m_canary;
-    sync::Mutex &m_lock;
+    lockdep::Lock<sync::Mutex> &m_lock;
 
   private:
     Type const m_type;

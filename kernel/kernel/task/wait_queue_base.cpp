@@ -33,7 +33,7 @@ auto WaiterState::unsleep(Thread *thread, Status status) -> void {
 }
 
 WaitQueueBase::WaitQueueBase(Type const type)
-    : m_canary(this), m_type(type), m_waiters(), m_lock(), m_next_seq(0) {}
+    : m_canary(this), m_type(type), m_waiters(), m_next_seq(0) {}
 
 auto WaitQueueBase::verify_type([[maybe_unused]] Type const type) const -> void {
     m_canary.verify<Self>();
@@ -266,7 +266,7 @@ auto WaitQueueBase::wake_dequeued_thread_locked(Thread *thread, Status status) -
 /// run from the tick), which is the state Guard without IrqSave assumes.
 auto WaitQueueBase::handle_timeout(time::Timer *timer, Thread *thread) -> void {
     auto &pi_lock = thread->get_pi_lock();
-    if (timer->trylock_or_cancel(pi_lock)) {
+    if (timer->trylock_or_cancel(pi_lock.lock())) {
         return;
     }
 
@@ -277,6 +277,6 @@ auto WaitQueueBase::handle_timeout(time::Timer *timer, Thread *thread) -> void {
     if (wq != nullptr) {
         wq->unpark_thread(thread, Status::TimeOut);
     }
-    pi_lock.release();
+    pi_lock.lock().release();
 }
 } // namespace ours::task

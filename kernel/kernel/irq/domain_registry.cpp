@@ -102,7 +102,7 @@ auto DomainRegistry::register_domain(DomainId const id,
 auto DomainRegistry::unregister_domain(DomainId const id) -> Status {
     ASSERT(!arch::irqs_disabled());
     ASSERT(task::Thread::Current::preemption_state().is_preemption_enabled());
-    ASSERT(task::cpu_hotplug_lock().holder() != task::Thread::Current::get());
+    ASSERT(task::cpu_hotplug_lock().lock().holder() != task::Thread::Current::get());
     if (id == DomainId::Root) {
         return Status::NotSupported;
     }
