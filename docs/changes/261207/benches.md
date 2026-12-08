@@ -92,3 +92,51 @@ None
 1. Why does `fault-read-sparse-256` map the anonymous VMO with `MmuFlags::Readable | MmuFlags::Writable | MmuFlags::User` while faulting with `VmFault::Cause::Absent | VmFault::Cause::User` (no `Write` bit)?
 2. Why must `vmo->committed_pages(0, IO_BYTES)` be sampled *before* `unmap()` and `vmo` teardown at the end of each round?
 3. What separates `fault-read-sparse-256` from `aspacefault.bench`'s `single-absent-64`?
+
+## Add page reclaim and zero-page dedup cases to pagequeues.bench (2026-12-07)
+
+**Files**
+- `benches/kernel/mm/page_queues_bench.cpp` — add `reclaim-4k-unmapped-64`, `reclaim-4k-mapped-64`, `dedup-zero-unmapped-64`, and `dedup-zero-mapped-64`
+- `.agents/tasks/page-reclaim-batch/PLAN.md` — record Option A plan and test matrix for owner-batched page reclaim and zero-page deduplication
+
+**Symptom**
+`pagequeues.bench` measured `rotate()`, `mark_accessed()`, and `harvest_accessed()`, but did not measure `PageQueues::reclaim()` or `PageQueues::dedup_zero_pages()` (`docs/repairs/261030/mm.md` item 2), leaving per-page shard/owner lock acquisition, double 4 KiB zero scanning, and per-page cross-CPU TLB shootdown overhead unmeasured.
+
+**Cause**
+Earlier `PageQueues` benchmarks targeted the 5-second aging thread rather than the synchronous/asynchronous memory-reclaimer eviction and zero-page deduplication paths.
+
+**Change**
+Add `bench_reclaim_4k()` (`reclaim-4k-unmapped-64`, `reclaim-4k-mapped-64`) and `bench_dedup_zero_4k()` (`dedup-zero-unmapped-64`, `dedup-zero-mapped-64`) to `page_queues_bench.cpp`, pausing background `MemoryReclaimer`, draining boot-time queue entries once before measurement, attaching all online CPUs via `HarvestPeerGroup` for mapped cases, and verifying `freed == 64 && vmo->committed_pages() == 0` on every round:
+
+```cpp
+            auto const start = time::SteadyClock::now();
+            auto const freed = queues.dedup_zero_pages(NUM_RECLAIM_PAGES);
+            auto const elapsed_ns = static_cast<u64>(
+                duration_cast<Nanoseconds>(time::SteadyClock::now() - start).count());
+            if (freed != NUM_RECLAIM_PAGES || vmo->committed_pages(0, BYTES) != 0) {
+                status = Status::InternalError;
+                break;
+            }
+```
+
+**Reference**
+None, this project's own benchmark coverage for `PageQueues::reclaim()` and `PageQueues::dedup_zero_pages()`.
+
+**Verification**
+- `prebuilt/clang/llvm-23/bin/clang-tidy -p out/mm-oop-review benches/kernel/mm/page_queues_bench.cpp`: `0` diagnostics in user code.
+- `python3 .agents/skills/verify/scripts/boot_check.py --out out/mm-oop-review --no-build`: `dbg PASS`, `rel PASS`, `host-tests PASS`.
+- `python3 scripts/kshell_run.py --out out/mm-oop-review "log verb=level level=info" "pagequeues.bench csv samples=25"`: emits `25` baseline samples per case cleanly.
+
+**Deliberately not done**
+Optimization of `PageQueues::reclaim()` and `PageQueues::dedup_zero_pages()` lands in separate commits so `baseline.csv` is recorded against the unmodified eviction and zero-dedup paths.
+
+**How it was found**
+Audit of `docs/repairs/261030/mm.md` item 2 and `kernel/mm/page_queues.cpp` / `kernel/mm/vm_cow_pages.cpp`.
+
+**The user's prediction**
+None
+
+**Three questions you should be able to answer**
+1. Why must `bench_dedup_zero_4k()` drain `queues.dedup_zero_pages(~usize{0})` once during setup before timing `queues.dedup_zero_pages(64)`?
+2. Why does `bench_dedup_zero_4k(true, ...)` populate pages via user-space zero writes (`touch_pages_rw_zero()`) rather than `vmo->commit_range()` + `MapOptions::Resident`?
+3. Why does `bench_reclaim_4k()` hold `MemoryReclaimer::Pause` across the benchmark?

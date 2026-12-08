@@ -28,9 +28,20 @@
 //                           all online CPUs, harvested via PageQueues::rotate().
 //   harvest-4k-idle-512     same 512 x 4 KiB anonymous pages when untouched
 //                           since the previous harvest.
+//   reclaim-4k-unmapped-64  64 supplied reclaimable pages evicted via
+//                           PageQueues::reclaim(64) with no user mappings.
+//   reclaim-4k-mapped-64    64 supplied reclaimable pages mapped read-only in
+//                           a user aspace active across all online CPUs,
+//                           evicted via PageQueues::reclaim(64).
+//   dedup-zero-unmapped-64  64 committed zero-fork anonymous pages deduplicated
+//                           via PageQueues::dedup_zero_pages(64) unmapped.
+//   dedup-zero-mapped-64    64 committed zero-fork anonymous pages mapped RW in
+//                           a user aspace active across all online CPUs,
+//                           deduplicated via PageQueues::dedup_zero_pages(64).
 #include <ours/arch/aspace_layout.hpp>
 #include <ours/cpu.hpp>
 #include <ours/mm/alloc_flags.hpp>
+#include <ours/mm/memory_reclaimer.hpp>
 #include <ours/mm/page_queues.hpp>
 #include <ours/mm/page_request.hpp>
 #include <ours/mm/pm_node.hpp>
@@ -106,6 +117,7 @@ namespace {
     constexpr usize NUM_FOLD_PAGES = 2048;
     constexpr usize NUM_HARVEST_4K_PAGES = 512;
     constexpr usize SPARSE_HARVEST_STRIDE = 128;
+    constexpr usize NUM_RECLAIM_PAGES = 64;
     constexpr usize MAX_HARVEST_PEERS = 15;
     constexpr usize DEFAULT_SAMPLES = 20;
 
@@ -496,6 +508,254 @@ namespace {
         return Status::Ok;
     }
 
+    auto supply_reclaimable_pages(mm::VmObjectPaged &vmo, usize const num_pages, NodeId const nid)
+        -> Status {
+        mm::VmPageSpliceList pages(num_pages);
+        auto const alloc_flags = mm::ALLOC_KERNEL | mm::Gaf::Zero | mm::Gaf::ThisNode;
+        for (usize i = 0; i < num_pages; ++i) {
+            auto frame = mm::alloc_frames(alloc_flags, 0, nid);
+            if (!frame) {
+                return Status::OutOfMem;
+            }
+            auto entry = mm::VmPageOrMarker::page(frame.value());
+            if (auto const status = pages.append(i, entry); status != Status::Ok) {
+                mm::free_frames(entry.release_page());
+                return status;
+            }
+        }
+        pages.finalize();
+        return vmo.supply_pages(0, num_pages * PAGE_SIZE, &pages,
+                                mm::VmObject::SupplyOptions::Default);
+    }
+
+    auto touch_pages_rw_zero(VirtAddr const base, usize const num_pages) -> Status {
+        u8 const zero = 0;
+        for (usize i = 0; i < num_pages; ++i) {
+            auto const va = base + i * PAGE_SIZE;
+            while (true) {
+                auto const copied = user_copy::copy_to_user_capture_faults(va, &zero, sizeof(zero));
+                if (copied.fault.is_none()) {
+                    if (copied.status != Status::Ok) {
+                        return copied.status;
+                    }
+                    break;
+                }
+                auto const status =
+                    task::Thread::Current::soft_fault(copied.fault->va, copied.fault->cause);
+                if (status != Status::Ok) {
+                    return status;
+                }
+            }
+        }
+        return Status::Ok;
+    }
+
+    auto bench_reclaim_4k(bool const mapped_case, usize const samples, bool const csv,
+                          char const *const case_name) -> Status {
+        mm::MemoryReclaimer::Pause const pause{mm::MemoryReclaimer::get()};
+        constexpr usize BYTES = NUM_RECLAIM_PAGES * PAGE_SIZE;
+
+        auto *const provider = new (mm::ALLOC_KERNEL) SilentProvider();
+        if (provider == nullptr) {
+            return Status::OutOfMem;
+        }
+        ustl::Arc<mm::PageSource> source;
+        if (auto const status =
+                mm::PageSource::create(ustl::Arc<mm::PageProvider>::adopt(provider), &source);
+            status != Status::Ok) {
+            return status;
+        }
+        ustl::Arc<mm::VmObjectPaged> vmo;
+        if (auto const status = mm::VmObjectPaged::with_source(source, mm::ALLOC_USER, BYTES,
+                                                               mm::VmoFlags::Lazy, &vmo);
+            status != Status::Ok) {
+            return status;
+        }
+
+        ustl::Arc<mm::VmAspace> aspace;
+        VirtAddr base{0};
+        HarvestPeerGroup peers;
+        auto status = Status::Ok;
+        bool pinned_unmapped = false;
+
+        if (mapped_case) {
+            status = mm::VmAspace::create(USER_ASPACE_BASE, USER_ASPACE_RESTRICTED_SIZE,
+                                          mm::VmasKind::User, mm::VmasFlags::None, "pq.reclaim",
+                                          &aspace);
+            if (status == Status::Ok) {
+                auto const ro = mm::MmuFlags::Readable | mm::MmuFlags::User;
+                auto mapped = aspace->root_vma()->map_vmo(VirtAddr::Anywhere, BYTES, 0, ro,
+                                                          mm::VmaFlags::PermMask, vmo,
+                                                          mm::MapOptions::Lazy, "reclaim-4k");
+                if (mapped.is_err()) {
+                    status = mapped.unwrap_err();
+                } else {
+                    base = mapped.unwrap()->base();
+                    status = peers.start(aspace.as_ptr_mut());
+                }
+            }
+        } else {
+            task::Thread::Current::get()->set_cpu_affinity_hard(CpuMask::of(Cpu::id()));
+            pinned_unmapped = true;
+        }
+
+        auto const nid = mm::current_node();
+        auto &queues = mm::find_node(nid)->page_queues();
+        if (status == Status::Ok) {
+            auto _ = queues.reclaim(~usize{0});
+        }
+
+        u64 total_ns = 0;
+        for (usize round = 0; round <= samples && status == Status::Ok; ++round) {
+            status = supply_reclaimable_pages(*vmo, NUM_RECLAIM_PAGES, nid);
+            if (status != Status::Ok) {
+                break;
+            }
+            if (mapped_case) {
+                status = touch_pages_ro(base, NUM_RECLAIM_PAGES, 1);
+                if (status != Status::Ok) {
+                    break;
+                }
+            }
+
+            auto const start = time::SteadyClock::now();
+            auto const freed = queues.reclaim(NUM_RECLAIM_PAGES);
+            auto const elapsed_ns = static_cast<u64>(
+                duration_cast<Nanoseconds>(time::SteadyClock::now() - start).count());
+            if (freed != NUM_RECLAIM_PAGES || vmo->committed_pages(0, BYTES) != 0) {
+                status = Status::InternalError;
+                break;
+            }
+            if (round > 0) {
+                total_ns += elapsed_ns;
+                emit_sample(csv, case_name, "ns/64pages", "ns", elapsed_ns);
+            }
+        }
+
+        if (mapped_case) {
+            peers.stop();
+            if (aspace) {
+                if (base != VirtAddr{0}) {
+                    auto _ = aspace->root_vma()->unmap(base, BYTES);
+                }
+                vmo = {};
+                auto const closed = aspace->destroy();
+                if (status == Status::Ok) {
+                    status = closed;
+                }
+            }
+        } else {
+            vmo = {};
+            if (pinned_unmapped) {
+                task::Thread::Current::get()->set_cpu_affinity_hard(cpu_possible_mask());
+            }
+        }
+
+        if (status == Status::Ok && !csv) {
+            log::info("pagequeues.bench: {} ({} rounds): avg {} ns/64pages", case_name, samples,
+                      total_ns / samples);
+        }
+        return status;
+    }
+
+    auto bench_dedup_zero_4k(bool const mapped_case, usize const samples, bool const csv,
+                             char const *const case_name) -> Status {
+        mm::MemoryReclaimer::Pause const pause{mm::MemoryReclaimer::get()};
+        constexpr usize BYTES = NUM_RECLAIM_PAGES * PAGE_SIZE;
+
+        ustl::Arc<mm::VmObjectPaged> vmo;
+        if (auto const status =
+                mm::VmObjectPaged::create(mm::ALLOC_USER, BYTES, mm::VmoFlags::Lazy, &vmo);
+            status != Status::Ok) {
+            return status;
+        }
+
+        ustl::Arc<mm::VmAspace> aspace;
+        VirtAddr base{0};
+        HarvestPeerGroup peers;
+        auto status = Status::Ok;
+        bool pinned_unmapped = false;
+
+        if (mapped_case) {
+            status =
+                mm::VmAspace::create(USER_ASPACE_BASE, USER_ASPACE_RESTRICTED_SIZE,
+                                     mm::VmasKind::User, mm::VmasFlags::None, "pq.dedup", &aspace);
+            if (status == Status::Ok) {
+                auto const rw =
+                    mm::MmuFlags::Readable | mm::MmuFlags::Writable | mm::MmuFlags::User;
+                auto mapped = aspace->root_vma()->map_vmo(VirtAddr::Anywhere, BYTES, 0, rw,
+                                                          mm::VmaFlags::PermMask, vmo,
+                                                          mm::MapOptions::Lazy, "dedup-4k");
+                if (mapped.is_err()) {
+                    status = mapped.unwrap_err();
+                } else {
+                    base = mapped.unwrap()->base();
+                    status = peers.start(aspace.as_ptr_mut());
+                }
+            }
+        } else {
+            task::Thread::Current::get()->set_cpu_affinity_hard(CpuMask::of(Cpu::id()));
+            pinned_unmapped = true;
+        }
+
+        auto &queues = mm::find_node(mm::current_node())->page_queues();
+        if (status == Status::Ok) {
+            // Drain any boot-time zero-fork pages once so each round measures
+            // deduplication of this benchmark VMO's 64 pages alone.
+            auto _ = queues.dedup_zero_pages(~usize{0});
+        }
+
+        u64 total_ns = 0;
+        for (usize round = 0; round <= samples && status == Status::Ok; ++round) {
+            if (mapped_case) {
+                status = touch_pages_rw_zero(base, NUM_RECLAIM_PAGES);
+            } else {
+                status = vmo->commit_range(0, BYTES);
+            }
+            if (status != Status::Ok) {
+                break;
+            }
+
+            auto const start = time::SteadyClock::now();
+            auto const freed = queues.dedup_zero_pages(NUM_RECLAIM_PAGES);
+            auto const elapsed_ns = static_cast<u64>(
+                duration_cast<Nanoseconds>(time::SteadyClock::now() - start).count());
+            if (freed != NUM_RECLAIM_PAGES || vmo->committed_pages(0, BYTES) != 0) {
+                status = Status::InternalError;
+                break;
+            }
+            if (round > 0) {
+                total_ns += elapsed_ns;
+                emit_sample(csv, case_name, "ns/64pages", "ns", elapsed_ns);
+            }
+        }
+
+        if (mapped_case) {
+            peers.stop();
+            if (aspace) {
+                if (base != VirtAddr{0}) {
+                    auto _ = aspace->root_vma()->unmap(base, BYTES);
+                }
+                vmo = {};
+                auto const closed = aspace->destroy();
+                if (status == Status::Ok) {
+                    status = closed;
+                }
+            }
+        } else {
+            vmo = {};
+            if (pinned_unmapped) {
+                task::Thread::Current::get()->set_cpu_affinity_hard(cpu_possible_mask());
+            }
+        }
+
+        if (status == Status::Ok && !csv) {
+            log::info("pagequeues.bench: {} ({} rounds): avg {} ns/64pages", case_name, samples,
+                      total_ns / samples);
+        }
+        return status;
+    }
+
     auto bench_harvest_4k(bool const reclaimable, usize const touch_stride, usize const samples,
                           bool const csv, char const *const case_name) -> Status {
         ustl::Arc<mm::VmAspace> aspace;
@@ -661,6 +921,37 @@ namespace {
             if (auto const status = bench_harvest_4k(false, 0, samples, csv, "harvest-4k-idle-512");
                 status != Status::Ok) {
                 log::error("pagequeues.bench: harvest-4k-idle-512 failed: {}", to_string(status));
+                return 1;
+            }
+        }
+        if (run.measures("reclaim-4k-unmapped-64", bench::Needs::AnyMachine)) {
+            if (auto const status = bench_reclaim_4k(false, samples, csv, "reclaim-4k-unmapped-64");
+                status != Status::Ok) {
+                log::error("pagequeues.bench: reclaim-4k-unmapped-64 failed: {}",
+                           to_string(status));
+                return 1;
+            }
+        }
+        if (run.measures("reclaim-4k-mapped-64", bench::Needs::AnyMachine)) {
+            if (auto const status = bench_reclaim_4k(true, samples, csv, "reclaim-4k-mapped-64");
+                status != Status::Ok) {
+                log::error("pagequeues.bench: reclaim-4k-mapped-64 failed: {}", to_string(status));
+                return 1;
+            }
+        }
+        if (run.measures("dedup-zero-unmapped-64", bench::Needs::AnyMachine)) {
+            if (auto const status =
+                    bench_dedup_zero_4k(false, samples, csv, "dedup-zero-unmapped-64");
+                status != Status::Ok) {
+                log::error("pagequeues.bench: dedup-zero-unmapped-64 failed: {}",
+                           to_string(status));
+                return 1;
+            }
+        }
+        if (run.measures("dedup-zero-mapped-64", bench::Needs::AnyMachine)) {
+            if (auto const status = bench_dedup_zero_4k(true, samples, csv, "dedup-zero-mapped-64");
+                status != Status::Ok) {
+                log::error("pagequeues.bench: dedup-zero-mapped-64 failed: {}", to_string(status));
                 return 1;
             }
         }
