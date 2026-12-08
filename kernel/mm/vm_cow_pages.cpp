@@ -170,17 +170,19 @@ auto VmCowPages::dedup_zero_page(PgOff const index, VmPage *const page) -> Recla
         return leave();
     }
 
-    // The page looks zero. Take Write from every mapping, and look again: it
-    // cannot change from here, so what is seen now is what will be freed.
-    auto const offset = usize(index) << PAGE_SHIFT;
-    range_change_locked(offset, PAGE_SIZE, RangeOp::RemoveWrite);
-    if (!is_zero_filled(page)) {
-        return leave();
+    // Unmap across all views in one shootdown pass. If at least one mapping
+    // existed, re-verify the frame after the shootdown barrier so a store that
+    // raced through a writable PTE right before unmap is never discarded: the
+    // page remains in m_pages on the anonymous queue and re-faults cleanly.
+    // When no view has any mapping, no CPU holds a PTE while m_lock is held,
+    // so the second 4 KiB scan is unnecessary.
+    if (has_mappings_locked()) {
+        auto const offset = usize(index) << PAGE_SHIFT;
+        range_change_locked(offset, PAGE_SIZE, RangeOp::Unmap);
+        if (!is_zero_filled(page)) {
+            return leave();
+        }
     }
-
-    // The entries go before the frame does, as in reclaim_page(), and the slot
-    // keeps the content as a marker, which allocates nothing.
-    range_change_locked(offset, PAGE_SIZE, RangeOp::Unmap);
     [[maybe_unused]]
     auto *const taken = m_pages.replace_page_with_zero_marker(index);
     DEBUG_ASSERT(taken == page, "the page at {} left the list under the lock", index);
@@ -286,7 +288,7 @@ auto VmCowPages::dedup_zero_pages(ustl::views::Span<ReclaimItem const> const ite
 
     bool const mapped = has_mappings_locked();
     if (mapped) {
-        TlbShootdownBatch write_batch;
+        TlbShootdownBatch unmap_batch;
         usize run_start = 0;
         while (run_start < cand_count) {
             usize run_end = run_start + 1;
@@ -296,37 +298,6 @@ auto VmCowPages::dedup_zero_pages(ustl::views::Span<ReclaimItem const> const ite
             }
             auto const offset = static_cast<usize>(candidates[run_start].index) << PAGE_SHIFT;
             auto const len = (run_end - run_start) * PAGE_SIZE;
-            range_change_locked(offset, len, RangeOp::RemoveWrite, write_batch);
-            run_start = run_end;
-        }
-        write_batch.flush();
-    }
-
-    std::array<ReclaimItem, PageQueues::RECLAIM_BATCH_SIZE> evict{};
-    usize evict_count = 0;
-    for (usize i = 0; i < cand_count; ++i) {
-        auto const &item = candidates[i];
-        if (!is_zero_filled(item.page)) {
-            queues_of(item.page).set_anonymous(item.page, this, item.index);
-            continue;
-        }
-        evict[evict_count] = item;
-        evict_count += 1;
-    }
-    if (evict_count == 0) {
-        return 0;
-    }
-
-    if (mapped) {
-        TlbShootdownBatch unmap_batch;
-        usize run_start = 0;
-        while (run_start < evict_count) {
-            usize run_end = run_start + 1;
-            while (run_end < evict_count && evict[run_end].index == evict[run_end - 1].index + 1) {
-                run_end += 1;
-            }
-            auto const offset = static_cast<usize>(evict[run_start].index) << PAGE_SHIFT;
-            auto const len = (run_end - run_start) * PAGE_SIZE;
             range_change_locked(offset, len, RangeOp::Unmap, unmap_batch);
             run_start = run_end;
         }
@@ -334,13 +305,26 @@ auto VmCowPages::dedup_zero_pages(ustl::views::Span<ReclaimItem const> const ite
     }
 
     std::array<VmPage *, PageQueues::RECLAIM_BATCH_SIZE> pages_to_free{};
-    for (usize i = 0; i < evict_count; ++i) {
+    usize evict_count = 0;
+    for (usize i = 0; i < cand_count; ++i) {
+        auto const &item = candidates[i];
+        // Once unmap_batch.flush() completes under m_lock, no CPU can mutate
+        // |item.page| without faulting on m_lock. Re-check only when a mapping
+        // existed; if a store raced right before the shootdown, keep the page
+        // in m_pages on the anonymous queue so the writer re-faults its bytes.
+        if (mapped && !is_zero_filled(item.page)) {
+            queues_of(item.page).set_anonymous(item.page, this, item.index);
+            continue;
+        }
         [[maybe_unused]]
-        auto *const taken = m_pages.replace_page_with_zero_marker(evict[i].index);
-        DEBUG_ASSERT(taken == evict[i].page, "the page at {} left the list under the lock",
-                     evict[i].index);
-        DEBUG_ASSERT(evict[i].page->pin_count() == 0, "a pinned page is being freed");
-        pages_to_free[i] = evict[i].page;
+        auto *const taken = m_pages.replace_page_with_zero_marker(item.index);
+        DEBUG_ASSERT(taken == item.page, "the page at {} left the list under the lock", item.index);
+        DEBUG_ASSERT(item.page->pin_count() == 0, "a pinned page is being freed");
+        pages_to_free[evict_count] = item.page;
+        evict_count += 1;
+    }
+    if (evict_count == 0) {
+        return 0;
     }
 
     free_pages_batch(ustl::views::Span<VmPage *const>(pages_to_free.data(), evict_count));

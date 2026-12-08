@@ -745,6 +745,121 @@ namespace {
                     "other node");
     }
 
+    auto check_batch_reclaim_and_interleaved_dedup() -> void {
+        mm::MemoryReclaimer::Pause const pause{mm::MemoryReclaimer::get()};
+        mm::for_each_node(mm::NodeState::Online, [](mm::PmNode &node) {
+            auto _ = node.page_queues().reclaim(~usize{0});
+            auto _ = node.page_queues().dedup_zero_pages(~usize{0});
+        });
+
+        ustl::Arc<mm::VmAspace> aspace;
+        if (mm::VmAspace::create(USER_ASPACE_BASE, USER_ASPACE_RESTRICTED_SIZE, mm::VmasKind::User,
+                                 mm::VmasFlags::None, "pagereclaim.batch", &aspace) != Status::Ok) {
+            FAIL("create scratch user aspace for batch reclaim test");
+            return;
+        }
+        auto root = aspace->root_vma();
+
+        // 1. Multi-batch (> RECLAIM_BATCH_SIZE = 32) eviction across two mappings.
+        constexpr usize RECLAIM_NR = 48;
+        constexpr usize EVICT_NR = 35;
+        CountingProvider *provider = nullptr;
+        auto pager_vmo = make_vmo(RECLAIM_NR, &provider);
+        auto const supplied = pager_vmo && supply(*pager_vmo, 0, RECLAIM_NR);
+        EXPECT_TRUE(supplied, "48 pager pages supplied");
+        if (supplied) {
+            auto const ro = mm::MmuFlags::Readable | mm::MmuFlags::User;
+            auto map_a =
+                root->map_vmo(VirtAddr::Anywhere, RECLAIM_NR * P, 0, ro, mm::VmaFlags::PermMask,
+                              pager_vmo, mm::MapOptions::Resident, "batch.ro.a");
+            auto map_b =
+                root->map_vmo(VirtAddr::Anywhere, RECLAIM_NR * P, 0, ro, mm::VmaFlags::PermMask,
+                              pager_vmo, mm::MapOptions::Resident, "batch.ro.b");
+            EXPECT_TRUE(map_a.is_ok() && map_b.is_ok(), "two resident RO mappings created");
+            if (map_a.is_ok() && map_b.is_ok()) {
+                auto const base_a = map_a.unwrap()->base();
+                auto const base_b = map_b.unwrap()->base();
+                auto const first = filed_at(*pager_vmo, 0);
+                usize freed = 0;
+                if (first.page != nullptr) {
+                    freed = queues_of(*first.page).reclaim(EVICT_NR);
+                }
+                bool mappings_coherent =
+                    freed == EVICT_NR &&
+                    pager_vmo->committed_pages(0, RECLAIM_NR * P) == (RECLAIM_NR - EVICT_NR);
+                PhysAddr pa{};
+                mm::MmuFlags flags{};
+                for (usize i = 0; i < RECLAIM_NR && mappings_coherent; ++i) {
+                    auto const qa = aspace->arch_aspace().query(base_a + i * P, &pa, &flags);
+                    auto const qb = aspace->arch_aspace().query(base_b + i * P, &pa, &flags);
+                    if (i < EVICT_NR) {
+                        mappings_coherent = (qa == Status::NotFound && qb == Status::NotFound);
+                    } else {
+                        mappings_coherent = (qa == Status::Ok && qb == Status::Ok);
+                    }
+                }
+                EXPECT_TRUE(mappings_coherent,
+                            "batched reclaim(35) evicts exact prefix and unmaps both mappings");
+                auto _ = root->unmap(base_a, RECLAIM_NR * P);
+                auto _ = root->unmap(base_b, RECLAIM_NR * P);
+            }
+        }
+
+        // 2. Interleaved zero and dirty pages across > 1 batch under single-pass Unmap dedup.
+        constexpr usize DEDUP_NR = 40;
+        auto anon_vmo = make_anonymous(DEDUP_NR);
+        EXPECT_TRUE(static_cast<bool>(anon_vmo), "40-page anonymous VMO created");
+        if (anon_vmo) {
+            bool populated = true;
+            for (usize i = 0; i < DEDUP_NR; ++i) {
+                u64 val = 0;
+                if ((i & 1U) != 0U) {
+                    val = 0xdead'beef'0000'0000ULL | i;
+                }
+                if (!write_word(*anon_vmo, i, val)) {
+                    populated = false;
+                    break;
+                }
+            }
+            auto const rw = mm::MmuFlags::Readable | mm::MmuFlags::Writable | mm::MmuFlags::User;
+            auto map_rw =
+                root->map_vmo(VirtAddr::Anywhere, DEDUP_NR * P, 0, rw, mm::VmaFlags::PermMask,
+                              anon_vmo, mm::MapOptions::Resident, "batch.rw");
+            EXPECT_TRUE(populated && map_rw.is_ok(), "interleaved RW mapping populated");
+            if (populated && map_rw.is_ok()) {
+                auto const base_rw = map_rw.unwrap()->base();
+                auto const first = filed_at(*anon_vmo, 0);
+                usize freed = 0;
+                if (first.page != nullptr) {
+                    freed = queues_of(*first.page).dedup_zero_pages(DEDUP_NR);
+                }
+                bool dedup_ok = freed == (DEDUP_NR / 2) &&
+                                anon_vmo->committed_pages(0, DEDUP_NR * P) == (DEDUP_NR / 2);
+                PhysAddr pa{};
+                mm::MmuFlags flags{};
+                for (usize i = 0; i < DEDUP_NR && dedup_ok; ++i) {
+                    u64 word = ~u64{0};
+                    auto const q = aspace->arch_aspace().query(base_rw + i * P, &pa, &flags);
+                    if ((i & 1U) == 0U) {
+                        dedup_ok =
+                            q == Status::NotFound && word_at(*anon_vmo, i, &word) && word == 0;
+                    } else {
+                        u64 const expected = 0xdead'beef'0000'0000ULL | i;
+                        dedup_ok = q == Status::Ok && !!(flags & mm::MmuFlags::Writable) &&
+                                   filed_at(*anon_vmo, i).kind == Kind::Anonymous &&
+                                   word_at(*anon_vmo, i, &word) && word == expected;
+                    }
+                }
+                EXPECT_TRUE(dedup_ok,
+                            "batched single-pass dedup frees even zero pages and preserves odd "
+                            "writable dirty pages");
+                auto _ = root->unmap(base_rw, DEDUP_NR * P);
+            }
+        }
+
+        EXPECT_TRUE(aspace->destroy() == Status::Ok, "batch reclaim test aspace destroyed");
+    }
+
     KTEST(PageReclaim, GivesPagesBackOldestFirstAndAsksAgain) {
         check_targeted_reclaim();
         check_order_and_refetch();
@@ -754,6 +869,7 @@ namespace {
         check_zero_dedup();
         check_zero_mapped();
         check_zero_race();
+        check_batch_reclaim_and_interleaved_dedup();
         check_pressure();
     }
 } // namespace

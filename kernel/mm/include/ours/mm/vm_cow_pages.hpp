@@ -253,14 +253,14 @@ class VmCowPages: public ustl::RefCounted<VmCowPages, ustl::sync::ThreadSafePoli
     /// node's lock itself, and checks what the reclaimer was told again, as
     /// reclaim_page() does.
     ///
-    /// The page is looked at twice. The first look is cheap and may be wrong:
-    /// it reads the page while a program may be writing it, and a page that is
-    /// not zero is left in its mappings, writable, which is why this is not
-    /// done after taking them away. A page that looks zero then loses Write in
-    /// every mapping, which returns only once no CPU can write it through a
-    /// cached entry, and is looked at again: now it cannot change, since a
-    /// write faults and the fault needs the lock held here. Only then is it
-    /// unmapped and freed.
+    /// The page is checked before touching any mapping so a non-zero page stays
+    /// mapped writable and moves straight to the anonymous queue. A page that
+    /// looks zero is unmapped across every mapping (completing TLB shootdowns
+    /// before returning); if any mapping existed, the page is checked a second
+    /// time once no CPU can write it without faulting on |m_lock|. If a write
+    /// raced before the unmap completed, the page stays in its slot on the
+    /// anonymous queue and re-faults on next touch; otherwise it is replaced
+    /// with a zero marker and freed.
     ///
     /// A page found not to be zero is filed anonymous, so that it is not the
     /// reclaimer's again. So is one this node cannot dedup: a hidden node's

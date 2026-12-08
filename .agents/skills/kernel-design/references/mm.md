@@ -159,12 +159,17 @@ The kernel still tears down sealed mappings during address-space destruction.
 
 ## Page reclaim (decided 2026-10-30, pager pages built)
 
-- A reclaimer finds a page on a queue with only a raw `VmCowPages *`. It makes
-  it a reference with `Rc::try_adopt()` under the queue lock, which is safe
-  because the owner's destructor takes its pages off the queues under that lock
-  before its storage goes. It then takes the owner's lock and checks the page
-  again before it does anything (`VmCowPages::reclaim_page()`), and drops the
-  reference with no lock held.
+- A reclaimer finds pages on a queue with only a raw `VmCowPages *`. It adopts
+  one reference with `Arc::try_adopt()` under the shard lock and isolates up to
+  `PageQueues::RECLAIM_BATCH_SIZE` (`32`, matching
+  `TlbShootdownBatch::SINGLE_PAGE_FLUSH_CEILING`) candidates belonging to that
+  same owner, which is safe because the owner's destructor takes its pages off
+  the queues under the shard lock before its storage goes. It then takes the
+  owner's lock once for the batch, re-validates every slot, coalesces
+  contiguous `PgOff` runs into one `TlbShootdownBatch` flushed before freeing
+  frames via `PageQueues::remove_batch()` and `free_frames(&free_list)`
+  (`VmCowPages::reclaim_pages()`, 2026-12-07, user decision Option A), and
+  drops the reference with no queue lock held.
 - Reclaimable means clean. A page of a node with a page source is mapped
   read-only (`Cursor::writable_here()`), so the first write comes back to
   `require_owned_page()`, which files the page anonymous
@@ -179,11 +184,15 @@ The kernel still tears down sealed mappings during address-space destruction.
   (`docs/repairs/261030/mm-pin.md` item 4).
 
 - Zero pages are deduplicated in leaf nodes only
-  (`VmCowPages::dedup_zero_page()`):
-  look, take Write from every mapping, look again, unmap, swap the page for a
-  marker in place. The second look is the one that counts, since a write then
-  faults and needs the lock. A hidden node's pages are shared with the nodes
-  below, whose mappings the hidden node cannot reach, so they stay.
+  (`VmCowPages::dedup_zero_pages()` / `dedup_zero_page()`, updated 2026-12-07):
+  check that the page is zero before touching PTEs (moving non-zero pages to
+  `Anonymous` with their writable PTEs intact), unmap passing pages across all
+  views in one `TlbShootdownBatch`, re-check zero after the shootdown only if
+  the node has live mappings (`has_mappings_locked()`), keeping any raced
+  non-zero page in `m_pages` on `Anonymous` so its writer re-faults cleanly,
+  and otherwise swap the page for a zero marker and free it. A hidden node's
+  pages are shared with the nodes below, whose mappings the hidden node cannot
+  reach, so they stay.
 
 - `MemoryReclaimer` runs only when the watchdog asks (D3 of page-reclaim): a
   request at Warning and Critical, served on its own thread, and a synchronous

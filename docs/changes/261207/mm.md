@@ -594,3 +594,110 @@ None
 1. Why is `PageQueues::RECLAIM_BATCH_SIZE` set to `32` rather than `64` or `128`?
 2. Why must `TlbShootdownBatch::flush()` complete inside `VmCowPages::reclaim_pages()` *before* `m_pages.remove_page()` and `free_pages_batch()` release any physical frames?
 3. Why must `oldest_reclaimable_batch()` cap its collected count at `std::min(target_frames - freed, RECLAIM_BATCH_SIZE)`?
+
+## Deduplicate zero pages with a single Unmap shootdown and skip unmapped rescans (2026-12-07)
+
+**Files**
+- `kernel/mm/include/ours/mm/vm_cow_pages.hpp` — update `dedup_zero_page()` documentation for single-phase `Unmap` and mapped-only post-shootdown verification
+- `kernel/mm/vm_cow_pages.cpp` — eliminate the `RangeOp::RemoveWrite` pre-shootdown pass in `dedup_zero_pages()` and `dedup_zero_page()`, unmapping directly after the first zero scan and running the second zero scan only when `has_mappings_locked()` is true
+- `kernel/tests/page_reclaim_test.cpp` — add `check_batch_reclaim_and_interleaved_dedup()` covering multi-batch (`> 32`-page) eviction across multiple mappings and interleaved zero/dirty single-pass batch deduplication
+- `docs/repairs/261030/mm.md` — remove resolved item 2 (`A reclaimer and the VMOs it reclaims from contend on locks and on pages`)
+- `.agents/skills/kernel-design/references/mm.md` — record owner-batched reclaim and single-pass `Unmap` zero-page deduplication
+- `docs/perf/261207/page-reclaim.md` — record baseline, Stage 1, and Stage 2 statistics (`n = 25`) and raw CSV sample sets
+- `.agents/tasks/page-reclaim-batch/RESULT.md` — summarize delivered commits and end-to-end speedups
+
+**Symptom**
+Even after Stage 1 owner batching (`e0620420`), `dedup-zero-mapped-64` (`417,000 ns`) still performed twice as many page-table walks and cross-CPU TLB shootdown IPIs as `reclaim-4k-mapped-64` (`136,000 ns`), and `dedup-zero-unmapped-64` (`281,000 ns`) still scanned every 4 KiB frame twice (`512 KiB` total) despite having zero user mappings.
+
+**Cause**
+`VmCowPages::dedup_zero_pages()` retained the legacy two-phase `RemoveWrite + flush -> is_zero_filled() -> Unmap + flush` protocol. Once the first optimistic `is_zero_filled()` scan confirms a page is all zero (keeping already-dirty pages mapped writable with zero PTE churn), issuing `RemoveWrite` before `Unmap` pays an extra full page-table walk and cross-CPU IPI barrier solely for the vanishingly rare case where a concurrent CPU writes to that exact zero page in the microsecond before shootdown completion. Furthermore, when `has_mappings_locked()` is false (while `m_lock` is held and the node is an unshared leaf with `pin_count() == 0`), no CPU has a hardware translation to the frame, making the second 4 KiB scan pure dead work.
+
+**Change**
+Unmap candidate zero pages directly in one `TlbShootdownBatch`, and re-verify `is_zero_filled()` after `unmap_batch.flush()` only when `mapped` is true (keeping any raced dirty page in `m_pages` on `PageKind::Anonymous` so the racing thread simply soft-faults its intact modified frame back in on next touch):
+
+Before (`kernel/mm/vm_cow_pages.cpp`):
+```cpp
+    if (mapped) {
+        TlbShootdownBatch write_batch;
+        ...
+        range_change_locked(offset, len, RangeOp::RemoveWrite, write_batch);
+        ...
+        write_batch.flush();
+    }
+    for (usize i = 0; i < cand_count; ++i) {
+        if (!is_zero_filled(item.page)) {
+            queues_of(item.page).set_anonymous(item.page, this, item.index);
+            continue;
+        }
+        evict[evict_count++] = item;
+    }
+    if (mapped) {
+        TlbShootdownBatch unmap_batch;
+        ...
+        range_change_locked(offset, len, RangeOp::Unmap, unmap_batch);
+        ...
+        unmap_batch.flush();
+    }
+```
+
+After (`kernel/mm/vm_cow_pages.cpp`):
+```cpp
+    bool const mapped = has_mappings_locked();
+    if (mapped) {
+        TlbShootdownBatch unmap_batch;
+        usize run_start = 0;
+        while (run_start < cand_count) {
+            usize run_end = run_start + 1;
+            while (run_end < cand_count &&
+                   candidates[run_end].index == candidates[run_end - 1].index + 1) {
+                run_end += 1;
+            }
+            auto const offset = static_cast<usize>(candidates[run_start].index) << PAGE_SHIFT;
+            auto const len = (run_end - run_start) * PAGE_SIZE;
+            range_change_locked(offset, len, RangeOp::Unmap, unmap_batch);
+            run_start = run_end;
+        }
+        unmap_batch.flush();
+    }
+
+    for (usize i = 0; i < cand_count; ++i) {
+        auto const &item = candidates[i];
+        if (mapped && !is_zero_filled(item.page)) {
+            queues_of(item.page).set_anonymous(item.page, this, item.index);
+            continue;
+        }
+        auto *const taken = m_pages.replace_page_with_zero_marker(item.index);
+        ...
+        pages_to_free[evict_count++] = item.page;
+    }
+```
+
+**Reference**
+- Zircon `VmCowPages::DedupZeroPage()` (`zircon/kernel/vm/vm_cow_pages.cc`) and Linux KSM `write_protect_page()` / `try_to_unmap()` (`mm/ksm.c`, `mm/rmap.c`): adapting to zero-page deduplication where unmapping directly after the lockless pre-scan cuts shootdown passes in half while preserving raced writes via `m_pages` retention.
+
+**Verification**
+- `prebuilt/clang/llvm-23/bin/clang-tidy -p out/mm-oop-review --header-filter='vm_cow_pages\.hpp$' kernel/mm/vm_cow_pages.cpp kernel/tests/page_reclaim_test.cpp`: `0` diagnostics in user code.
+- `python3 .agents/skills/verify/scripts/boot_check.py --out out/mm-oop-review --no-build`: `dbg PASS (5.8s)`, `rel PASS (4.9s)`, `host-tests PASS (186/186)`.
+- `kshell_run.py`: `PageQueues.*` (`1/1 PASS`), `PageReclaim.*` (`1/1 PASS`, including `check_zero_race()` `20,000` concurrent writes with `0` lost and `check_batch_reclaim_and_interleaved_dedup()`), `VmoSnapshot.*` (`1/1 PASS`).
+- `pagequeues.bench` Stage 2 vs Stage 1 and vs baseline (`n = 25`):
+
+| case | metric | unit | baseline | Stage 1 | Stage 2 | total ratio | total change |
+|---|---|---|---|---|---|---|---|
+| reclaim-4k-unmapped-64 | ns/64pages | ns | 188000 | 67000 | 63000 | 2.98x | -66.5% |
+| reclaim-4k-mapped-64 | ns/64pages | ns | 1983000 | 136000 | 137000 | 14.47x | -93.1% |
+| dedup-zero-unmapped-64 | ns/64pages | ns | 371000 | 281000 | 163000 | 2.28x | -56.1% |
+| dedup-zero-mapped-64 | ns/64pages | ns | 4095000 | 417000 | 364000 | 11.25x | -91.1% |
+
+**Deliberately not done**
+- Kept the pre-unmap `is_zero_filled()` scan on mapped nodes: skipping it would unmap already-dirty zero-fork pages on their first inspection, forcing an avoidable minor soft fault on active writable pages.
+
+**How it was found**
+`pagequeues.bench` Stage 1 breakdown (`dedup-zero-mapped-64` at `417 us` vs `reclaim-4k-mapped-64` at `136 us`, and `dedup-zero-unmapped-64` at `281 us` vs `reclaim-4k-unmapped-64` at `67 us`).
+
+**The user's prediction**
+None
+
+**Three questions you should be able to answer**
+1. What happens if another CPU writes a non-zero byte through a writable PTE in the window between Scan #1 (`is_zero_filled()`) and `unmap_batch.flush()`, and why is no write ever lost?
+2. Why is it still important to perform Scan #1 *before* `RangeOp::Unmap` on mapped pages rather than unmapping first and scanning only once?
+3. Why is skipping Scan #2 safe when `has_mappings_locked()` returns `false` under `VmCowPages::m_lock`?

@@ -20,27 +20,7 @@ Zircon `PageQueues::MarkAccessed()` (`zircon/kernel/vm/page_queues.cc`), which r
 **Acceptance**
 A report in `docs/perf/` with the samples of the benchmark above before and after, and the decision the user takes from it.
 
-## 2. A reclaimer and the VMOs it reclaims from contend on locks and on pages
-
-**Severity**
-Low. A performance item, not a fault: the re-check under the owner's lock keeps it correct, and nothing has been measured.
-
-**Symptom**
-Latent, cannot be measured today: no workload keeps a node's memory short for long. Reclaiming a page takes the node's queue spin lock to choose it and the owner's mutex to evict it, and the owner's reads, writes and faults take the same mutex, so a VMO that is being reclaimed from waits for the page being evicted. The page evicted is one the VMO may want again soon, and then it faults and is supplied again.
-
-**Cause**
-`PageQueues::oldest_reclaimable()` scans the oldest generation's list under the queue lock and takes the first page whose owner can be held; `VmCowPages::reclaim_page()` and `dedup_zero_page()` hold the owner's tree-wide mutex for the unmap, which is a shootdown to every CPU running a space that maps it. Age ranks pages but cannot tell one the VMO is about to use again.
-
-**Change**
-Measure first, with a benchmark in `benches/`: a reader of a pager VMO's pages from 1, 2, 4 and 8 CPUs while the reclaimer evicts from it, with the readers' latency distribution, the time the owner's lock is held per eviction and how often an evicted page is refetched within a second. Candidates, each with its cost: take pages in batches (one lock round trip for several pages of one owner); skip an owner whose lock is held (`try_lock`), at the cost of reclaiming less when everything is busy; an age floor, so that pages younger than some generation are left. Ruled out for now: reclaiming in the background all the time, which D3 of `.agents/tasks/page-reclaim/DESIGN.md` decided against.
-
-**Reference**
-Zircon `Evictor` (`zircon/kernel/vm/evictor.cc`), which takes its candidates from `PageQueues::PeekIsolate()` (line 58); whether and how it batches them was not traced.
-
-**Acceptance**
-A report in `docs/perf/` with the samples of the benchmark above before and after each candidate, and the decision the user takes from it.
-
-## 3. A page source cannot invalidate pages it supplied, and a pager page that is written stays in memory for good
+## 2. A page source cannot invalidate pages it supplied, and a pager page that is written stays in memory for good
 
 **Severity**
 Medium. Wrong content, or memory that never comes back, but neither is reachable today: no user-space file system creates a pager VMO.
