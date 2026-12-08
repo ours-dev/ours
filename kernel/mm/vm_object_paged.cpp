@@ -58,8 +58,14 @@ auto VmObjectPaged::promote_next_view_locked() -> VmObjectPaged * {
 
 auto VmObjectPaged::operate_views_locked(usize const cow_offset, usize const len, RangeOp const op)
     -> void {
-    auto const end = cow_offset + std::min(len, ~usize{0} - cow_offset);
     TlbShootdownBatch batch;
+    operate_views_locked(cow_offset, len, op, batch);
+    batch.flush();
+}
+
+auto VmObjectPaged::operate_views_locked(usize const cow_offset, usize const len, RangeOp const op,
+                                         TlbShootdownBatch &batch) -> void {
+    auto const end = cow_offset + std::min(len, ~usize{0} - cow_offset);
     // Each view clips the original range independently, even when the
     // representative's own window does not overlap it.
     auto const notify = [cow_offset, end, op, &batch](VmObjectPaged &view) -> void {
@@ -74,7 +80,19 @@ auto VmObjectPaged::operate_views_locked(usize const cow_offset, usize const len
     for (auto &view: m_views) {
         notify(view);
     }
-    batch.flush();
+}
+
+auto VmObjectPaged::has_views_mappings_locked() const -> bool {
+    if (has_mappings_locked()) {
+        return true;
+    }
+    for (auto const &view: m_views) {
+        view.lock().assert_held();
+        if (view.has_mappings_locked()) {
+            return true;
+        }
+    }
+    return false;
 }
 
 auto VmObjectPaged::harvest_views_locked(usize const cow_offset, usize const len,

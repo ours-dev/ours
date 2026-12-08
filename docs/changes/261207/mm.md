@@ -508,3 +508,89 @@ None
 1. Why is `m_target->m_parent != nullptr` insufficient to detect whether a mapping holds a read-only `ZERO_PAGE` PTE at an empty slot, even before standalone anonymous read faults were taught to return `ZERO_PAGE`?
 2. Why is `StateFlags::MappedZeroPage` stored in a separate `TA_GUARDED(m_lock)` field rather than mutated inside `VmCowPages::m_flags`?
 3. Why must `Flags::LargeBlocks` anonymous VMOs continue to fall through to `require_owned_page()` on a read fault instead of mapping the 4 KiB `ZERO_PAGE`?
+
+## Batch page eviction and zero-page deduplication by VmCowPages owner (2026-12-07)
+
+**Files**
+- `kernel/mm/include/ours/mm/page_queues.hpp` — add `PageQueues::RECLAIM_BATCH_SIZE` (`32`), `CandidateBatch`, `oldest_reclaimable_batch()`, `oldest_zero_fork_batch()`, and `remove_batch()`
+- `kernel/mm/page_queues.cpp` — isolate up to `32` candidate pages for one live `VmCowPages` owner under a single `shard.lock` acquisition and `Arc::try_adopt()`, and batch-unlink pages per shard in `remove_batch()`
+- `kernel/mm/include/ours/mm/vm_object.hpp` — mark `VmObject::lock()` `const` and add `has_mappings_locked()`
+- `kernel/mm/include/ours/mm/vm_object_paged.hpp` — add `operate_views_locked(..., TlbShootdownBatch &)` and `has_views_mappings_locked()`
+- `kernel/mm/vm_object_paged.cpp` — implement `operate_views_locked(..., TlbShootdownBatch &)` and `has_views_mappings_locked()`
+- `kernel/mm/include/ours/mm/vm_cow_pages.hpp` — add `VmCowPages::ReclaimItem`, `range_change_locked(..., TlbShootdownBatch &)`, `has_mappings_locked()`, `reclaim_pages()`, and `dedup_zero_pages()`
+- `kernel/mm/vm_cow_pages.cpp` — coalesce contiguous `PgOff` runs across an owner batch into one `TlbShootdownBatch` under a single `m_lock` hold and release evicted frames via `remove_batch()` + `free_frames(&free_list)`
+
+**Symptom**
+Evicting `64` clean `PageSource`-backed pages mapped read-only across a 4-CPU active user address space (`pagequeues.bench` `reclaim-4k-mapped-64`) took `1,983,000 ns` median (`31.0 us/page`), and deduplicating `64` zero-fork anonymous pages mapped read-write across 4 CPUs (`dedup-zero-mapped-64`) took `4,095,000 ns` median (`64.0 us/page`). Even with zero mappings, `reclaim-4k-unmapped-64` took `188,000 ns` (`docs/repairs/261030/mm.md` item 2).
+
+**Cause**
+`PageQueues::reclaim()` and `PageQueues::dedup_zero_pages()` operated strictly one page at a time:
+1. Each page entered `shard.lock`, called `Arc<VmCowPages>::try_adopt()`, rotated `m_reclaim_cursor` / `m_zero_fork_cursor` away from the shard, acquired `VmCowPages::m_lock`, re-acquired `shard.lock` in `PageQueues::remove()`, and called `free_frames(page)` (running `observe_pressure()` per frame).
+2. `VmObjectPaged::operate_views_locked()` constructed and flushed a local 1-page `TlbShootdownBatch` on every `range_change_locked()` call, turning `64` evicted pages into `64` separate 4-level page-table walks and `64` cross-CPU TLB shootdown IPI barriers (`128` for `dedup_zero_pages()`, which issued both `RemoveWrite` and `Unmap` per page).
+
+**Change**
+Isolate up to `RECLAIM_BATCH_SIZE = 32` pages (matched to `TlbShootdownBatch::SINGLE_PAGE_FLUSH_CEILING` so every batch uses targeted `invlpg` rather than promoting to a full-aspace `%cr3` reload) belonging to the same `VmCowPages` owner under one `shard.lock` hold, then evict or deduplicate the batch under one `VmCowPages::m_lock` hold:
+
+Before (`kernel/mm/page_queues.cpp`):
+```cpp
+    while (freed < target_frames && looks != 0) {
+        looks -= 1;
+        Candidate candidate;
+        if (!oldest_reclaimable(&candidate)) {
+            break;
+        }
+        if (VmCowPages::ReclaimResult::Evicted ==
+            candidate.owner->reclaim_page(candidate.index, candidate.page)) {
+            freed += 1;
+        }
+    }
+```
+
+After (`kernel/mm/page_queues.cpp` and `kernel/mm/vm_cow_pages.cpp`):
+```cpp
+    while (freed < target_frames && looks != 0) {
+        CandidateBatch batch;
+        auto const want = std::min(target_frames - freed, RECLAIM_BATCH_SIZE);
+        if (!oldest_reclaimable_batch(want, &batch)) {
+            break;
+        }
+        if (batch.count >= looks) {
+            looks = 0;
+        } else {
+            looks -= batch.count;
+        }
+        freed += batch.owner->reclaim_pages(
+            ustl::views::Span<VmCowPages::ReclaimItem const>(batch.items.data(), batch.count));
+    }
+```
+
+**Reference**
+- Zircon `PageQueues::PeekIsolate()` / `Evictor::EvictFromExternal()` (`zircon/kernel/vm/page_queues.cc`, `zircon/kernel/vm/evictor.cc`), which isolates bounded candidate batches before evicting pages from their owning `VmCowPages`.
+- Linux `shrink_folio_list()` + `try_to_unmap_flush()` (`mm/vmscan.c`), which batches TLB shootdowns across a folio reclaim batch via `arch_tlbbatch_flush()` before freeing reclaimed pages back to the allocator.
+
+**Verification**
+- `prebuilt/clang/llvm-23/bin/clang-tidy -p out/mm-oop-review --header-filter='(vm_object|vm_object_paged|vm_cow_pages|page_queues)\.hpp$' kernel/mm/vm_object_paged.cpp kernel/mm/vm_cow_pages.cpp kernel/mm/page_queues.cpp`: `0` diagnostics in user code.
+- `python3 .agents/skills/verify/scripts/boot_check.py --out out/mm-oop-review --no-build`: `dbg PASS (5.6s)`, `rel PASS (4.9s)`, `host-tests PASS (186/186)`.
+- `kshell_run.py`: `PageQueues.*` (`1/1 PASS`), `PageReclaim.*` (`1/1 PASS`), `VmoSnapshot.*` (`1/1 PASS`).
+- `pagequeues.bench` Stage 1 vs baseline (`n = 25`):
+
+| case | metric | unit | median before | median after | ratio | change |
+|---|---|---|---|---|---|---|
+| reclaim-4k-unmapped-64 | ns/64pages | ns | 188000 | 67000 | 2.81x | -64.4% |
+| reclaim-4k-mapped-64 | ns/64pages | ns | 1983000 | 136000 | 14.58x | -93.1% |
+| dedup-zero-unmapped-64 | ns/64pages | ns | 371000 | 281000 | 1.32x | -24.3% |
+| dedup-zero-mapped-64 | ns/64pages | ns | 4095000 | 417000 | 9.82x | -89.8% |
+
+**Deliberately not done**
+Stage 1 preserves the existing two-phase `RemoveWrite -> rescan -> Unmap` zero-page deduplication sequence inside `VmCowPages::dedup_zero_pages()` so the gain of pure owner batching is isolated; Stage 2 collapses zero-page deduplication to a single `Unmap` shootdown and skips the second 4 KiB scan when the node has no mappings.
+
+**How it was found**
+`docs/repairs/261030/mm.md` item 2 and `pagequeues.bench` baseline measurements (`1.98 ms` and `4.10 ms` per `64` mapped pages).
+
+**The user's prediction**
+None
+
+**Three questions you should be able to answer**
+1. Why is `PageQueues::RECLAIM_BATCH_SIZE` set to `32` rather than `64` or `128`?
+2. Why must `TlbShootdownBatch::flush()` complete inside `VmCowPages::reclaim_pages()` *before* `m_pages.remove_page()` and `free_pages_batch()` release any physical frames?
+3. Why must `oldest_reclaimable_batch()` cap its collected count at `std::min(target_frames - freed, RECLAIM_BATCH_SIZE)`?

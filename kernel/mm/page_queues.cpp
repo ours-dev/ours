@@ -84,36 +84,79 @@ auto PageQueues::rotate() -> void {
     rotate_reclaimable_queues(AgeReason::Manual);
 }
 
-struct PageQueues::Candidate {
+struct PageQueues::CandidateBatch {
     ustl::Arc<VmCowPages> owner;
-    PgOff index = 0;
-    VmPage *page = nullptr;
+    std::array<VmCowPages::ReclaimItem, RECLAIM_BATCH_SIZE> items{};
+    usize count = 0;
 };
 
-auto PageQueues::adopt_first_locked(VmPage::List &list, Candidate *const out) -> bool {
+namespace {
+    /// Maximum non-matching pages stepped past in a single shard list once an
+    /// owner has been chosen, keeping shard spinlock hold time bounded while
+    /// coalescing interleaved pages from a small set of active VMOs.
+    constexpr usize MAX_OWNER_LOOKAHEAD = 16;
+} // namespace
+
+auto PageQueues::adopt_batch_locked(VmPage::List &list, usize const max_items,
+                                    CandidateBatch *const out) -> bool {
+    out->owner = {};
+    out->count = 0;
+    auto const cap = std::min(max_items, RECLAIM_BATCH_SIZE);
+    if (cap == 0) {
+        return false;
+    }
+
+    VmCowPages *target_owner = nullptr;
+    usize skipped_other = 0;
     for (auto &page: list) {
         auto const &vmm = page.as<page::VmmBody>();
         if (vmm.owner == nullptr) {
             continue;
         }
-        auto adopted = ustl::Arc<VmCowPages>::try_adopt(vmm.owner);
-        if (!adopted) {
+        if (target_owner == nullptr) {
+            auto adopted = ustl::Arc<VmCowPages>::try_adopt(vmm.owner);
+            if (!adopted) {
+                continue;
+            }
+            target_owner = vmm.owner;
+            out->owner = ustl::move(adopted);
+            out->items[0] = VmCowPages::ReclaimItem{.index = vmm.pgoff, .page = &page};
+            out->count = 1;
+            if (out->count >= cap) {
+                break;
+            }
             continue;
         }
-        out->owner = ustl::move(adopted);
-        out->index = vmm.pgoff;
-        out->page = &page;
-        return true;
+        if (vmm.owner == target_owner) {
+            out->items[out->count] = VmCowPages::ReclaimItem{.index = vmm.pgoff, .page = &page};
+            out->count += 1;
+            if (out->count >= cap) {
+                break;
+            }
+            continue;
+        }
+        skipped_other += 1;
+        if (skipped_other >= MAX_OWNER_LOOKAHEAD) {
+            break;
+        }
     }
-    return false;
+    return out->count != 0;
 }
 
 auto PageQueues::current_shard_index() -> usize {
     return static_cast<usize>(Cpu::id()) % NUM_SHARDS;
 }
 
-auto PageQueues::oldest_reclaimable(Candidate *const out) -> bool {
+auto PageQueues::oldest_reclaimable_batch(usize const max_items, CandidateBatch *const out)
+    -> bool {
     constexpr auto RECLAIM_BASE = queue_index(QueueType::ReclaimableStart);
+    out->owner = {};
+    out->count = 0;
+    auto const cap = std::min(max_items, RECLAIM_BATCH_SIZE);
+    if (cap == 0) {
+        return false;
+    }
+
     while (true) {
         auto const lru = m_lrugen.load(std::memory_order_acquire);
         auto const mru = m_mrugen.load(std::memory_order_acquire);
@@ -146,6 +189,8 @@ auto PageQueues::oldest_reclaimable(Candidate *const out) -> bool {
                 std::array<usize, NUM_RECLAIMABLE> added{};
                 usize removed = 0;
                 usize promoted = 0;
+                VmCowPages *target_owner = nullptr;
+                usize skipped_other = 0;
 
                 for (auto it = list.begin(); it != list.end();) {
                     auto page_it = it;
@@ -177,24 +222,33 @@ auto PageQueues::oldest_reclaimable(Candidate *const out) -> bool {
                     if (vmm.owner == nullptr) {
                         continue;
                     }
-                    auto adopted = ustl::Arc<VmCowPages>::try_adopt(vmm.owner);
-                    if (!adopted) {
+                    if (target_owner == nullptr) {
+                        auto adopted = ustl::Arc<VmCowPages>::try_adopt(vmm.owner);
+                        if (!adopted) {
+                            continue;
+                        }
+                        target_owner = vmm.owner;
+                        out->owner = ustl::move(adopted);
+                        out->items[0] = VmCowPages::ReclaimItem{.index = vmm.pgoff, .page = &page};
+                        out->count = 1;
+                        if (out->count >= cap) {
+                            break;
+                        }
                         continue;
                     }
-                    if (removed != 0) {
-                        shard.sizes[from].fetch_sub(removed, std::memory_order_release);
-                        for (usize s = 0; s < NUM_RECLAIMABLE; ++s) {
-                            if (added[s] != 0) {
-                                shard.sizes[RECLAIM_BASE + s].fetch_add(added[s],
-                                                                        std::memory_order_release);
-                            }
+                    if (vmm.owner == target_owner) {
+                        out->items[out->count] =
+                            VmCowPages::ReclaimItem{.index = vmm.pgoff, .page = &page};
+                        out->count += 1;
+                        if (out->count >= cap) {
+                            break;
                         }
+                        continue;
                     }
-                    m_reclaim_cursor.store((shard_idx + 1) % NUM_SHARDS, std::memory_order_relaxed);
-                    out->owner = ustl::move(adopted);
-                    out->index = vmm.pgoff;
-                    out->page = &page;
-                    return true;
+                    skipped_other += 1;
+                    if (skipped_other >= MAX_OWNER_LOOKAHEAD) {
+                        break;
+                    }
                 }
 
                 if (removed != 0) {
@@ -206,6 +260,11 @@ auto PageQueues::oldest_reclaimable(Candidate *const out) -> bool {
                         }
                     }
                 }
+
+                if (out->count != 0) {
+                    m_reclaim_cursor.store((shard_idx + 1) % NUM_SHARDS, std::memory_order_relaxed);
+                    return true;
+                }
             }
         }
 
@@ -215,7 +274,7 @@ auto PageQueues::oldest_reclaimable(Candidate *const out) -> bool {
     }
 }
 
-auto PageQueues::oldest_zero_fork(Candidate *const out) -> bool {
+auto PageQueues::oldest_zero_fork_batch(usize const max_items, CandidateBatch *const out) -> bool {
     constexpr auto ZERO_IDX = queue_index(QueueType::AnonymousZeroFork);
     auto const start_shard = m_zero_fork_cursor.load(std::memory_order_relaxed) % NUM_SHARDS;
     for (usize offset = 0; offset < NUM_SHARDS; ++offset) {
@@ -225,7 +284,7 @@ auto PageQueues::oldest_zero_fork(Candidate *const out) -> bool {
             continue;
         }
         Guard<sync::SpinLock, IrqSave> guard{shard.lock};
-        if (adopt_first_locked(shard.queues[ZERO_IDX], out)) {
+        if (adopt_batch_locked(shard.queues[ZERO_IDX], max_items, out)) {
             m_zero_fork_cursor.store((shard_idx + 1) % NUM_SHARDS, std::memory_order_relaxed);
             return true;
         }
@@ -236,21 +295,24 @@ auto PageQueues::oldest_zero_fork(Candidate *const out) -> bool {
 auto PageQueues::reclaim(usize const target_frames) -> usize {
     usize freed = 0;
     // Each page is looked at once at most. What stays is not on the ring, bar
-    // a page that should never be there, which reclaim_page() files as just
-    // used; the bound does not rest on it.
+    // a page that should never be there, which reclaim_pages() files as
+    // anonymous; the bound does not rest on it.
     auto looks = count(PageKind::Reclaimable);
     while (freed < target_frames && looks != 0) {
-        looks -= 1;
-        Candidate candidate;
-        if (!oldest_reclaimable(&candidate)) {
+        CandidateBatch batch;
+        auto const want = std::min(target_frames - freed, RECLAIM_BATCH_SIZE);
+        if (!oldest_reclaimable_batch(want, &batch)) {
             break;
         }
-        if (VmCowPages::ReclaimResult::Evicted ==
-            candidate.owner->reclaim_page(candidate.index, candidate.page)) {
-            freed += 1;
+        if (batch.count >= looks) {
+            looks = 0;
+        } else {
+            looks -= batch.count;
         }
-        // |candidate| goes here, with no lock of this node's held: its owner
-        // may be dying, and its destructor takes the queue lock.
+        freed += batch.owner->reclaim_pages(
+            ustl::views::Span<VmCowPages::ReclaimItem const>(batch.items.data(), batch.count));
+        // |batch.owner| drops here with no queue lock held: its owner may be
+        // dying, and its destructor takes the queue lock.
     }
     if (freed != 0) {
         // Return frames reclaimed on this CPU from its per-CPU cache back into
@@ -265,15 +327,18 @@ auto PageQueues::dedup_zero_pages(usize const target_frames) -> usize {
     // Each page once at most: one found not to be zero leaves the queue.
     auto looks = count(PageKind::AnonymousZeroFork);
     while (freed < target_frames && looks != 0) {
-        looks -= 1;
-        Candidate candidate;
-        if (!oldest_zero_fork(&candidate)) {
+        CandidateBatch batch;
+        auto const want = std::min(target_frames - freed, RECLAIM_BATCH_SIZE);
+        if (!oldest_zero_fork_batch(want, &batch)) {
             break;
         }
-        if (VmCowPages::ReclaimResult::Evicted ==
-            candidate.owner->dedup_zero_page(candidate.index, candidate.page)) {
-            freed += 1;
+        if (batch.count >= looks) {
+            looks = 0;
+        } else {
+            looks -= batch.count;
         }
+        freed += batch.owner->dedup_zero_pages(
+            ustl::views::Span<VmCowPages::ReclaimItem const>(batch.items.data(), batch.count));
     }
     if (freed != 0) {
         PmZone::drain_local_all_zones();
@@ -460,6 +525,50 @@ auto PageQueues::remove(VmPage *page) -> void {
     vmm.list_shard_plus_one = 0;
     vmm.owner = nullptr;
     vmm.pgoff = 0;
+}
+
+auto PageQueues::remove_batch(ustl::views::Span<VmPage *const> const pages) -> void {
+    usize i = 0;
+    while (i < pages.size()) {
+        auto *const first = pages[i];
+        auto &first_vmm = first->as<page::VmmBody>();
+        auto const shard_tag = first_vmm.list_shard_plus_one;
+        if (shard_tag == 0) {
+            atomic_logical(first_vmm).store(encode_logical(PageKind::None, 0),
+                                            std::memory_order_release);
+            i += 1;
+            continue;
+        }
+
+        auto &shard = m_shards[shard_tag - 1];
+        Guard<sync::SpinLock, IrqSave> guard{shard.lock};
+        std::array<usize, NUM_QUEUES> removed_counts{};
+
+        while (i < pages.size()) {
+            auto *const page = pages[i];
+            auto &vmm = page->as<page::VmmBody>();
+            if (vmm.list_shard_plus_one != shard_tag) {
+                break;
+            }
+            atomic_logical(vmm).store(encode_logical(PageKind::None, 0), std::memory_order_release);
+            auto const type = QueueType(vmm.list_queue);
+            if (QueueType::None != type) {
+                page->unlink();
+                vmm.list_queue = std::to_underlying(QueueType::None);
+                removed_counts[queue_index(type)] += 1;
+            }
+            vmm.list_shard_plus_one = 0;
+            vmm.owner = nullptr;
+            vmm.pgoff = 0;
+            i += 1;
+        }
+
+        for (usize q = 0; q < NUM_QUEUES; ++q) {
+            if (removed_counts[q] != 0) {
+                shard.sizes[q].fetch_sub(removed_counts[q], std::memory_order_release);
+            }
+        }
+    }
 }
 
 auto PageQueues::set_queue_backlink(VmPage *page, VmCowPages *object, PgOff pgoff, QueueType slot,

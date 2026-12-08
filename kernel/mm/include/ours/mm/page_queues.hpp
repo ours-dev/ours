@@ -15,6 +15,8 @@
 #include <atomic>
 #include <utility>
 
+#include <ustl/views/span.hpp>
+
 namespace ours::mm {
 /// The set of lists a VMM page can sit on while it is owned by a VMO.
 ///
@@ -45,6 +47,12 @@ class PageQueues final {
     /// Maximum pages reconciled per shard lock acquisition during aging folds
     /// and reclaim scans so interrupts and VMO paths stay tightly bounded.
     static constexpr auto RECONCILE_BATCH_SIZE = 64_usize;
+
+    /// Maximum candidate pages isolated for one VmCowPages owner in a single
+    /// reclaim or zero-dedup batch. Matched to TlbShootdownBatch's targeted
+    /// per-page flush ceiling (32) so one batch flushes in a single cross-CPU
+    /// IPI without promoting to a full-aspace CR3 reload.
+    static constexpr auto RECLAIM_BATCH_SIZE = 32_usize;
 
     /// Number of cache-line-aligned per-CPU queue shards. Each CPU files newly
     /// allocated pages into its own shard under a short spinlock, avoiding
@@ -106,6 +114,11 @@ class PageQueues final {
     /// leave both a stale owner pointer and a list node pointing into a frame
     /// that has since been reused for something else.
     auto remove(VmPage *page) -> void;
+
+    /// Removes every page in |pages| from its queue and clears its backlink,
+    /// coalescing consecutive pages that sit in the same shard under a single
+    /// shard lock acquisition.
+    auto remove_batch(ustl::views::Span<VmPage *const> pages) -> void;
 
     /// Lock-free refresh of |page| into the newest generation, if it is
     /// reclaimable and older than the newest generation. Does not acquire
@@ -201,22 +214,23 @@ class PageQueues final {
         NumTypes,
     };
 
-    /// A reclaimable page and the reference to its owner that was taken with
-    /// it; defined where VmCowPages is complete.
-    struct Candidate;
+    /// A batch of reclaimable or zero-fork pages and the reference to their
+    /// shared owner; defined where VmCowPages is complete.
+    struct CandidateBatch;
 
     /// The aging thread's loop: sleeps until the next rotation deadline,
     /// harvests accessed bits, and advances the ring by one generation.
     auto run_aging() -> void;
 
-    /// The oldest reclaimable page whose owner can be held, into |out|, or
-    /// false when there is none. Pages whose logical generation was bumped
-    /// lock-free by mark_accessed() are lazily promoted to their target slots
-    /// in bounded batches.
-    auto oldest_reclaimable(Candidate *out) -> bool;
+    /// Collects up to |max_items| (capped at RECLAIM_BATCH_SIZE) oldest
+    /// reclaimable pages belonging to one live owner into |out|, or returns
+    /// false when none remain. Pages whose logical generation was bumped
+    /// lock-free by mark_accessed() are lazily promoted in bounded batches.
+    auto oldest_reclaimable_batch(usize max_items, CandidateBatch *out) -> bool;
 
-    /// The oldest page on the zero-fork queue whose owner can be held.
-    auto oldest_zero_fork(Candidate *out) -> bool;
+    /// Collects up to |max_items| (capped at RECLAIM_BATCH_SIZE) oldest pages
+    /// on the zero-fork queue belonging to one live owner into |out|.
+    auto oldest_zero_fork_batch(usize max_items, CandidateBatch *out) -> bool;
 
     /// Spelled out rather than routed through queue_index(): an inline member
     /// function's body is only compiled at the closing brace of the class, so
@@ -231,8 +245,10 @@ class PageQueues final {
         std::array<std::atomic<usize>, NUM_QUEUES> sizes{};
     };
 
-    /// The first page of |list| whose owner can be held, into |out|.
-    static auto adopt_first_locked(VmPage::List &list, Candidate *out) -> bool;
+    /// Up to |max_items| pages of |list| belonging to the first live owner
+    /// whose reference can be adopted, into |out|.
+    static auto adopt_batch_locked(VmPage::List &list, usize max_items, CandidateBatch *out)
+        -> bool;
 
     auto set_queue_backlink(VmPage *page, VmCowPages *object, PgOff pgoff, QueueType slot,
                             PageKind kind, bool use_mru_gen) -> void;

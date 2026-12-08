@@ -14,8 +14,10 @@
 
 #include <ustl/collections/intrusive/list.hpp>
 #include <ustl/rc.hpp>
+#include <ustl/views/span.hpp>
 
 namespace ours::mm {
+class TlbShootdownBatch;
 class VmObjectPaged;
 
 /// A group of the copy on write page.
@@ -199,6 +201,16 @@ class VmCowPages: public ustl::RefCounted<VmCowPages, ustl::sync::ThreadSafePoli
     TA_REQUIRES(m_lock)
     auto range_change_locked(usize offset, usize len, RangeOp op) -> void;
 
+    /// Accumulates a page-table operation across every view over this node into
+    /// |batch| without flushing yet; the caller must flush |batch| while still
+    /// holding |m_lock| before releasing any unmapped frames.
+    TA_REQUIRES(m_lock)
+    auto range_change_locked(usize offset, usize len, RangeOp op, TlbShootdownBatch &batch) -> void;
+
+    /// Whether any VMO view over this node currently has at least one mapping.
+    [[nodiscard]]
+    TA_REQUIRES(m_lock) auto has_mappings_locked() const -> bool;
+
     /// Harvests hardware accessed bits across every user mapping of this
     /// source-backed node's resident pages, coalescing TLB invalidations across
     /// its views and mappings. Returns how many leaves had their bit cleared.
@@ -255,6 +267,24 @@ class VmCowPages: public ustl::RefCounted<VmCowPages, ustl::sync::ThreadSafePoli
     /// pages are shared with the nodes below it, and the mappings of those
     /// are not this node's to take Write from.
     auto dedup_zero_page(PgOff index, VmPage *page) -> ReclaimResult;
+
+    /// One candidate slot queued for batched eviction or zero-page dedup.
+    struct ReclaimItem {
+        PgOff index = 0;
+        VmPage *page = nullptr;
+    };
+
+    /// Evicts every still-reclaimable page in |items| under a single hold of
+    /// this node's lock, coalescing contiguous virtual runs and flushing TLB
+    /// invalidations in one batch before unfiling and freeing the frames.
+    /// Returns how many frames were evicted.
+    auto reclaim_pages(ustl::views::Span<ReclaimItem const> items) -> usize;
+
+    /// Deduplicates every still-zero zero-fork page in |items| into a zero
+    /// marker under a single hold of this node's lock, coalescing TLB
+    /// invalidations across the batch and moving non-zero pages to the
+    /// anonymous queue. Returns how many frames were freed.
+    auto dedup_zero_pages(ustl::views::Span<ReclaimItem const> items) -> usize;
 
     /// How many nodes hang directly under this one.
     [[nodiscard]]

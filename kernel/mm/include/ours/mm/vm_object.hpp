@@ -291,7 +291,7 @@ class VmObject: public ustl::RefCounted<VmObject, ustl::sync::ThreadSafePolicy> 
     /// shared with every object over the same pages (a slice and its parent);
     /// a physical VMO, which has no pages to share, keeps one of its own. The
     /// derived class says which by handing it to the constructor.
-    TA_RETURN_CAPABILITY(m_lock) FORCE_INLINE auto lock() -> sync::Mutex & {
+    TA_RETURN_CAPABILITY(m_lock) FORCE_INLINE auto lock() const -> sync::Mutex & {
         return m_lock;
     }
 
@@ -320,6 +320,12 @@ class VmObject: public ustl::RefCounted<VmObject, ustl::sync::ThreadSafePolicy> 
     TA_REQUIRES(m_lock)
     auto harvest_mappings_locked(usize offset, usize len, AccessedVisitor visit, void *context,
                                  TlbShootdownBatch &batch) -> usize;
+
+    /// Whether at least one live VmMapping currently maps this object.
+    [[nodiscard]]
+    TA_REQUIRES(m_lock) FORCE_INLINE auto has_mappings_locked() const -> bool {
+        return !m_mappings.empty();
+    }
 
   protected:
     friend class VmMapping;

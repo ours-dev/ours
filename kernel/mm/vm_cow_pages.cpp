@@ -5,6 +5,7 @@
 #include <ours/mm/physmap.hpp>
 #include <ours/mm/pm_node.hpp>
 #include <ours/mm/pmm.hpp>
+#include <ours/mm/vm_aspace.hpp>
 #include <ours/mm/vm_cow_pages.hpp>
 #include <ours/mm/vm_object_paged.hpp>
 #include <ours/mm/vmm.hpp>
@@ -45,6 +46,41 @@ namespace {
             }
         }
         return true;
+    }
+
+    auto sort_reclaim_items(VmCowPages::ReclaimItem *const items, usize const count) -> void {
+        for (usize i = 1; i < count; ++i) {
+            auto const key = items[i];
+            usize j = i;
+            while (j > 0 && items[j - 1].index > key.index) {
+                items[j] = items[j - 1];
+                j -= 1;
+            }
+            items[j] = key;
+        }
+    }
+
+    auto free_pages_batch(ustl::views::Span<VmPage *const> const pages) -> void {
+        if (pages.empty()) {
+            return;
+        }
+        usize run_start = 0;
+        while (run_start < pages.size()) {
+            auto &queues = queues_of(pages[run_start]);
+            usize run_end = run_start + 1;
+            while (run_end < pages.size() && &queues_of(pages[run_end]) == &queues) {
+                run_end += 1;
+            }
+            queues.remove_batch(
+                ustl::views::Span<VmPage *const>(pages.data() + run_start, run_end - run_start));
+            run_start = run_end;
+        }
+
+        PmFrame::List free_list;
+        for (auto *const page: pages) {
+            free_list.push_back(*page);
+        }
+        free_frames(&free_list);
     }
 } // namespace
 
@@ -150,6 +186,165 @@ auto VmCowPages::dedup_zero_page(PgOff const index, VmPage *const page) -> Recla
     DEBUG_ASSERT(taken == page, "the page at {} left the list under the lock", index);
     free_page(page);
     return ReclaimResult::Evicted;
+}
+
+auto VmCowPages::reclaim_pages(ustl::views::Span<ReclaimItem const> const items) -> usize {
+    if (items.empty()) {
+        return 0;
+    }
+    Guard<sync::Mutex> guard{m_lock};
+
+    std::array<ReclaimItem, PageQueues::RECLAIM_BATCH_SIZE> valid{};
+    usize valid_count = 0;
+    bool const can_evict = !is_hidden() && m_page_source && !m_page_source->is_detached();
+
+    for (auto const &item: items) {
+        auto const *const slot = m_pages.lookup(item.index);
+        if (!slot || !slot->is_page() || slot->page() != item.page) {
+            continue;
+        }
+        auto &queues = queues_of(item.page);
+        if (PageQueues::PageKind::Reclaimable != queues.kind_of(*item.page)) {
+            continue;
+        }
+        if (!can_evict) {
+            queues.set_anonymous(item.page, this, item.index);
+            continue;
+        }
+        DEBUG_ASSERT(valid_count < valid.size());
+        valid[valid_count] = item;
+        valid_count += 1;
+    }
+    if (valid_count == 0) {
+        return 0;
+    }
+
+    sort_reclaim_items(valid.data(), valid_count);
+
+    if (has_mappings_locked()) {
+        TlbShootdownBatch batch;
+        usize run_start = 0;
+        while (run_start < valid_count) {
+            usize run_end = run_start + 1;
+            while (run_end < valid_count && valid[run_end].index == valid[run_end - 1].index + 1) {
+                run_end += 1;
+            }
+            auto const offset = static_cast<usize>(valid[run_start].index) << PAGE_SHIFT;
+            auto const len = (run_end - run_start) * PAGE_SIZE;
+            range_change_locked(offset, len, RangeOp::Unmap, batch);
+            run_start = run_end;
+        }
+        batch.flush();
+    }
+
+    std::array<VmPage *, PageQueues::RECLAIM_BATCH_SIZE> pages_to_free{};
+    for (usize i = 0; i < valid_count; ++i) {
+        [[maybe_unused]]
+        auto *const removed = m_pages.remove_page(valid[i].index);
+        DEBUG_ASSERT(removed == valid[i].page, "the page at {} left the list under the lock",
+                     valid[i].index);
+        DEBUG_ASSERT(valid[i].page->pin_count() == 0, "a pinned page is being freed");
+        pages_to_free[i] = valid[i].page;
+    }
+
+    free_pages_batch(ustl::views::Span<VmPage *const>(pages_to_free.data(), valid_count));
+    return valid_count;
+}
+
+auto VmCowPages::dedup_zero_pages(ustl::views::Span<ReclaimItem const> const items) -> usize {
+    if (items.empty()) {
+        return 0;
+    }
+    Guard<sync::Mutex> guard{m_lock};
+
+    std::array<ReclaimItem, PageQueues::RECLAIM_BATCH_SIZE> candidates{};
+    usize cand_count = 0;
+    bool const can_dedup = !is_hidden() && nr_children_locked() == 0;
+
+    for (auto const &item: items) {
+        auto const *const slot = m_pages.lookup(item.index);
+        if (!slot || !slot->is_page() || slot->page() != item.page) {
+            continue;
+        }
+        auto &queues = queues_of(item.page);
+        if (PageQueues::PageKind::AnonymousZeroFork != queues.kind_of(*item.page)) {
+            continue;
+        }
+        if (!can_dedup || !is_zero_filled(item.page)) {
+            queues.set_anonymous(item.page, this, item.index);
+            continue;
+        }
+        DEBUG_ASSERT(cand_count < candidates.size());
+        candidates[cand_count] = item;
+        cand_count += 1;
+    }
+    if (cand_count == 0) {
+        return 0;
+    }
+
+    sort_reclaim_items(candidates.data(), cand_count);
+
+    bool const mapped = has_mappings_locked();
+    if (mapped) {
+        TlbShootdownBatch write_batch;
+        usize run_start = 0;
+        while (run_start < cand_count) {
+            usize run_end = run_start + 1;
+            while (run_end < cand_count &&
+                   candidates[run_end].index == candidates[run_end - 1].index + 1) {
+                run_end += 1;
+            }
+            auto const offset = static_cast<usize>(candidates[run_start].index) << PAGE_SHIFT;
+            auto const len = (run_end - run_start) * PAGE_SIZE;
+            range_change_locked(offset, len, RangeOp::RemoveWrite, write_batch);
+            run_start = run_end;
+        }
+        write_batch.flush();
+    }
+
+    std::array<ReclaimItem, PageQueues::RECLAIM_BATCH_SIZE> evict{};
+    usize evict_count = 0;
+    for (usize i = 0; i < cand_count; ++i) {
+        auto const &item = candidates[i];
+        if (!is_zero_filled(item.page)) {
+            queues_of(item.page).set_anonymous(item.page, this, item.index);
+            continue;
+        }
+        evict[evict_count] = item;
+        evict_count += 1;
+    }
+    if (evict_count == 0) {
+        return 0;
+    }
+
+    if (mapped) {
+        TlbShootdownBatch unmap_batch;
+        usize run_start = 0;
+        while (run_start < evict_count) {
+            usize run_end = run_start + 1;
+            while (run_end < evict_count && evict[run_end].index == evict[run_end - 1].index + 1) {
+                run_end += 1;
+            }
+            auto const offset = static_cast<usize>(evict[run_start].index) << PAGE_SHIFT;
+            auto const len = (run_end - run_start) * PAGE_SIZE;
+            range_change_locked(offset, len, RangeOp::Unmap, unmap_batch);
+            run_start = run_end;
+        }
+        unmap_batch.flush();
+    }
+
+    std::array<VmPage *, PageQueues::RECLAIM_BATCH_SIZE> pages_to_free{};
+    for (usize i = 0; i < evict_count; ++i) {
+        [[maybe_unused]]
+        auto *const taken = m_pages.replace_page_with_zero_marker(evict[i].index);
+        DEBUG_ASSERT(taken == evict[i].page, "the page at {} left the list under the lock",
+                     evict[i].index);
+        DEBUG_ASSERT(evict[i].page->pin_count() == 0, "a pinned page is being freed");
+        pages_to_free[i] = evict[i].page;
+    }
+
+    free_pages_batch(ustl::views::Span<VmPage *const>(pages_to_free.data(), evict_count));
+    return evict_count;
 }
 
 auto VmCowPages::own_all_pages_locked() -> void {
@@ -298,6 +493,22 @@ auto VmCowPages::range_change_locked(usize const offset, usize const len, RangeO
         representative->lock().assert_held();
         representative->operate_views_locked(offset, len, op);
     }
+}
+
+auto VmCowPages::range_change_locked(usize const offset, usize const len, RangeOp const op,
+                                     TlbShootdownBatch &batch) -> void {
+    if (auto *const representative = m_representative) {
+        representative->lock().assert_held();
+        representative->operate_views_locked(offset, len, op, batch);
+    }
+}
+
+auto VmCowPages::has_mappings_locked() const -> bool {
+    if (auto const *const representative = m_representative) {
+        representative->lock().assert_held();
+        return representative->has_views_mappings_locked();
+    }
+    return false;
 }
 
 auto VmCowPages::harvest_accessed(AccessedVisitor const visit, void *const context) -> usize {

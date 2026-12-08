@@ -279,6 +279,19 @@ class VmObjectPaged final: public VmObject {
     TA_REQUIRES(m_lock)
     auto operate_views_locked(usize cow_offset, usize len, RangeOp op) -> void;
 
+    /// Propagate the node's notification through every view of its pages,
+    /// accumulating TLB invalidations into |batch| without flushing yet so a
+    /// caller operating on several disjoint runs can flush once before freeing
+    /// frames.
+    TA_REQUIRES(m_lock)
+    auto operate_views_locked(usize cow_offset, usize len, RangeOp op, TlbShootdownBatch &batch)
+        -> void;
+
+    /// Whether this representative or any sibling view in its group currently
+    /// has at least one live VmMapping.
+    [[nodiscard]]
+    TA_REQUIRES(m_lock) auto has_views_mappings_locked() const -> bool;
+
     /// Harvest hardware accessed bits across every view and user mapping
     /// overlapping [cow_offset, cow_offset + len), flushing affected TLBs in
     /// one coalesced batch before returning.
