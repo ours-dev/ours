@@ -1989,14 +1989,19 @@ namespace {
                         reads_lenders_page(below_hidden, 1, p1),
                     "and a node below it reads through both");
 
-        // A node with no relatives is what it always was.
+        // A standalone anonymous node answers a read of a hole with the shared
+        // zero page, read-only, committing a real page only when written.
         Node alone;
         EXPECT_TRUE(make(alone, 2), "a node with no relatives is made");
         EXPECT_TRUE(&alone->lock() != &parent->lock(), "and it has a lock of its own");
-        auto const first = lookup(alone, false, 1);
+        auto const hole_read = lookup(alone, false, 1);
+        EXPECT_TRUE(hole_read && !hole_read->writable && hole_read->page == mm::get_zero_page() &&
+                        nr_pages(alone) == 0,
+                    "a read of its hole returns the shared zero page, read-only, allocating none");
+        auto const first = lookup(alone, true, 1);
         EXPECT_TRUE(first && first->writable && first->page != mm::get_zero_page() &&
                         nr_pages(alone) == 1 && holds_only(first->page, 0),
-                    "a read of its hole commits a zeroed page of its own, writable");
+                    "a write of its hole commits a zeroed page of its own, writable");
         auto const again = lookup(alone, false, 1);
         EXPECT_TRUE(again && again->page == first->page && again->writable && nr_pages(alone) == 1,
                     "and the next read finds that page");
@@ -2435,6 +2440,90 @@ namespace {
         check_take_from_clone();
         check_shootdown();
         check_kernel_shootdown();
+
+        // Standalone and post-clone-merge read faults map the shared zero page
+        // read-only with 0 committed frames, and both direct VMO writes and
+        // subsequent write faults invalidate stale ZERO_PAGE entries cleanly.
+        {
+            ustl::Arc<mm::VmAspace> aspace;
+            ustl::Arc<mm::VmObjectPaged> vmo;
+            auto const ready = mm::VmAspace::create(USER_ASPACE_BASE, USER_ASPACE_RESTRICTED_SIZE,
+                                                    mm::VmasKind::User, mm::VmasFlags::None,
+                                                    "vmosnapshot.zero", &aspace) == Status::Ok &&
+                               mm::VmObjectPaged::create(mm::ALLOC_USER, 3 * PAGE_SIZE,
+                                                         mm::VmoFlags::Lazy, &vmo) == Status::Ok;
+            EXPECT_TRUE(ready, "zero-page read-fault test space and VMO are created");
+            if (ready) {
+                auto *const previous = attach(aspace.as_ptr_mut());
+                auto root = aspace->root_vma();
+                auto const rw =
+                    mm::MmuFlags::Readable | mm::MmuFlags::Writable | mm::MmuFlags::User;
+                auto const perms = mm::VmaFlags::PermMask | mm::VmaFlags::CanMapSpecific;
+                constexpr auto MAP_A = USER_ASPACE_BASE + 0x200'0000;
+                constexpr auto MAP_B = MAP_A + 8 * PAGE_SIZE;
+                auto map_a = root->map_vmo(MAP_A, 3 * PAGE_SIZE, 0, rw, perms, vmo,
+                                           mm::MapOptions::Lazy, "zero.a");
+                auto map_b = root->map_vmo(MAP_B, 3 * PAGE_SIZE, 0, rw, perms, vmo,
+                                           mm::MapOptions::Lazy, "zero.b");
+                EXPECT_TRUE(map_a.is_ok() && map_b.is_ok(), "two RW mappings of the lazy VMO");
+                if (map_a.is_ok() && map_b.is_ok()) {
+                    auto const zero_pa = mm::frame_to_phys(mm::get_zero_page());
+
+                    // 1. Read fault on page 0 in both mappings installs ZERO_PAGE read-only.
+                    auto const rf0 =
+                        aspace->soft_fault(MAP_A, mm::VmFault::Cause::Absent) == Status::Ok &&
+                        aspace->soft_fault(MAP_B, mm::VmFault::Cause::Absent) == Status::Ok;
+                    EXPECT_TRUE(rf0 && entry_pa(aspace, MAP_A) == zero_pa &&
+                                    entry_pa(aspace, MAP_B) == zero_pa &&
+                                    !is_writable(aspace, MAP_A) && !is_writable(aspace, MAP_B) &&
+                                    vmo->committed_pages(0, 3 * PAGE_SIZE) == 0,
+                                "read faults on a standalone hole map ZERO_PAGE read-only with 0 "
+                                "committed pages");
+
+                    // 2. Direct vmo->write() into page 0 unmaps both stale ZERO_PAGE PTEs.
+                    EXPECT_TRUE(
+                        poke(vmo, 0, 0x77aa'1234) && !is_readable(aspace, MAP_A) &&
+                            !is_readable(aspace, MAP_B) &&
+                            aspace->soft_fault(MAP_B, mm::VmFault::Cause::Absent) == Status::Ok &&
+                            entry_pa(aspace, MAP_B) != zero_pa && peek(vmo, 0) == 0x77aa'1234,
+                        "vmo->write() invalidates stale ZERO_PAGE entries across mappings");
+
+                    // 3. Read fault then write fault on page 1 upgrades to an owned writable page.
+                    auto const rf1 = aspace->soft_fault(MAP_A + PAGE_SIZE,
+                                                        mm::VmFault::Cause::Absent) == Status::Ok &&
+                                     aspace->soft_fault(MAP_B + PAGE_SIZE,
+                                                        mm::VmFault::Cause::Absent) == Status::Ok;
+                    auto const wf1 =
+                        rf1 && aspace->soft_fault(MAP_A + PAGE_SIZE, mm::VmFault::Cause::Write) ==
+                                   Status::Ok;
+                    EXPECT_TRUE(wf1 && is_writable(aspace, MAP_A + PAGE_SIZE) &&
+                                    entry_pa(aspace, MAP_A + PAGE_SIZE) != zero_pa &&
+                                    !is_readable(aspace, MAP_B + PAGE_SIZE) &&
+                                    vmo->committed_pages(0, 3 * PAGE_SIZE) == 2,
+                                "write fault upgrades ZERO_PAGE to an owned writable frame and "
+                                "invalidates peer mappings");
+
+                    // 4. Clone, read-fault hole on page 2 while m_parent != null, drop clone
+                    //    (merging hidden parent away so m_parent returns to null), then vmo->write().
+                    ustl::Arc<mm::VmObjectPaged> temp_clone;
+                    auto const cloned =
+                        vmo->create_clone(0, 3 * PAGE_SIZE, &temp_clone) == Status::Ok;
+                    auto const rf2 = cloned &&
+                                     aspace->soft_fault(MAP_A + 2 * PAGE_SIZE,
+                                                        mm::VmFault::Cause::Absent) == Status::Ok &&
+                                     entry_pa(aspace, MAP_A + 2 * PAGE_SIZE) == zero_pa;
+                    temp_clone = {};
+                    EXPECT_TRUE(rf2 && poke(vmo, 2, 0x99bb'5678) &&
+                                    !is_readable(aspace, MAP_A + 2 * PAGE_SIZE) &&
+                                    peek(vmo, 2) == 0x99bb'5678,
+                                "ZERO_PAGE mapped before clone teardown merge is still unmapped on "
+                                "vmo->write()");
+                }
+                attach(previous);
+                EXPECT_TRUE(aspace->destroy() == Status::Ok,
+                            "zero-page read-fault test space is destroyed");
+            }
+        }
     }
 } // namespace
 } // namespace ours

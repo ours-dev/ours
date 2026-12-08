@@ -1605,8 +1605,10 @@ auto VmCowPages::Cursor::require_owned_page(usize nr_pages, MultiPageRequest *re
     }
     m_target->file_page_locked(page, index(), Fill::ZeroFork);
 
-    // A marker or a hole seen through a parent may already map the zero page.
-    if (found.zero_marker || m_target->m_parent) {
+    // A marker, a hole seen through a parent, or an empty slot where an earlier
+    // read handed out the shared zero page may already have ZERO_PAGE mapped.
+    if (found.zero_marker || m_target->m_parent ||
+        !!(m_target->m_state_flags & StateFlags::MappedZeroPage)) {
         m_target->range_change_locked(m_offset, PAGE_SIZE, RangeOp::Unmap);
     }
 
@@ -1616,6 +1618,7 @@ auto VmCowPages::Cursor::require_owned_page(usize nr_pages, MultiPageRequest *re
 
 auto VmCowPages::Cursor::require_read_page(usize nr_pages, MultiPageRequest *request)
     -> ktl::Result<PageLookup> {
+    m_target->lock().assert_held();
     DEBUG_ASSERT(m_offset < m_end, "the cursor stepped past the range it was made for");
 
     // What the node sees here, wherever it is held. Writable only when it is the
@@ -1636,26 +1639,26 @@ auto VmCowPages::Cursor::require_read_page(usize nr_pages, MultiPageRequest *req
         return ktl::ok(handed_out({.page = get_zero_page(), .writable = false}));
     }
 
-    // Nothing there. A node that hangs under another, and a hidden one, reads
-    // that as the shared zero page, read-only, and allocates nothing: what the
-    // walk found none of includes an offset past the node's limit, where the
-    // parent's content does not reach.
-    if (m_target->m_parent || m_target->is_hidden()) {
+    // Nothing there. Any ordinary anonymous node -- standalone, under a parent,
+    // or hidden -- answers a read of an unpopulated offset with the shared zero
+    // page, read-only, allocating no physical frame until a write arrives.
+    //
+    // MappedZeroPage records that a mapping over this node may hold a read-only
+    // ZERO_PAGE entry at an empty slot (surviving even if a sibling clone dies
+    // and merges m_parent back to null), so require_owned_page() unmaps stale
+    // ZERO_PAGE translations before installing a real frame.
+    //
+    // LargeBlocks nodes fall through to require_owned_page() so a first read
+    // fills the 2 MiB block rather than installing a 4 KiB level-1 page table
+    // that would prevent a 2 MiB leaf; PageSource nodes fall through to raise a
+    // read request against the source.
+    if (m_target->m_parent || m_target->is_hidden() ||
+        (!m_target->m_page_source && !m_target->uses_large_blocks() && !m_target->is_pinned())) {
+        m_target->m_state_flags |= StateFlags::MappedZeroPage;
         advance();
         return ktl::ok(handed_out({.page = get_zero_page(), .writable = false}));
     }
 
-    // A read of an offset nobody has populated reads zero. It could be
-    // answered with a zero marker in the page list instead, so that a
-    // read-only walk over a sparse VMO costs no memory at all and only a later
-    // write turns the marker into a page.
-    //
-    // A node with no relatives still commits a real zeroed page and hands that
-    // back, though ZERO_PAGE and the writable bit now exist: identical in what
-    // the reader observes, more expensive in footprint, and the only answer
-    // that is safe until the fault path maps by |writable|. Handing the shared
-    // page to a caller that maps it as it maps every page would let a write
-    // through, and every reader of every hole would see every writer.
     return require_owned_page(nr_pages, request);
 }
 

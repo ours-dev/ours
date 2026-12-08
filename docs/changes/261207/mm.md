@@ -419,3 +419,92 @@ None
 1. Why could `copy_page_by_page()` not reuse `Cursor::skip_absent()` directly after `cursor.maybe_page()` returned `NONE` when the very next page in `m_pages` was resident?
 2. Why does `read_user()` use `ZeroCopyMode::PerPage` (copying from `get_zero_page()` at most `PAGE_SIZE` bytes per iteration) while kernel `read()` uses `ZeroCopyMode::Bulk` (`std::memset` across the whole absent span)?
 3. Why must a `PageSource`-backed VMO (`m_cow_pages->has_page_source()`) still go through `cursor.require_page(false, 1, &request)` instead of treating an empty slot as zero?
+
+## Map shared read-only zero page on ordinary anonymous VMO read faults (2026-12-07)
+
+**Files**
+- `kernel/mm/include/ours/mm/vm_cow_pages.hpp` — add `VmCowPages::StateFlags::MappedZeroPage` (`TA_GUARDED(m_lock)`) separate from immutable `m_flags`
+- `kernel/mm/vm_cow_pages.cpp` — return `{get_zero_page(), false}` and set `StateFlags::MappedZeroPage` on empty slots of ordinary non-`PageSource`, non-`LargeBlocks`, non-`Pinned` anonymous nodes in `Cursor::require_read_page()`, and issue `RangeOp::Unmap` in `Cursor::require_owned_page()` when `MappedZeroPage` is set
+- `kernel/tests/vmo_snapshot_test.cpp` — update standalone hole read expectation and add end-to-end mapping coherency checks for `read fault -> vmo->write()`, `read fault -> write fault`, and `clone + read fault + clone teardown merge -> vmo->write()`
+- `docs/perf/261207/vmo-sparse-read.md` — record baseline, Stage 1, and Stage 2 statistics (`n = 25`) and raw CSV samples
+- `.agents/tasks/vmo-sparse-zero-read/RESULT.md` — summarize delivered commits, verification, and clone-merge coherency fix
+
+**Symptom**
+1. Demand-read page faults over a fresh `1 MiB` (`256`-page) lazy anonymous VMO (`vmoio.bench` `fault-read-sparse-256`) took `1,129,000 ns` median and permanently committed `256` physical 4 KiB frames (`1 MiB` of RAM) even though no byte was ever written.
+2. Latent coherency bug: if a cloned VMO (`m_parent != nullptr`) read-faulted an empty hole (installing a read-only `ZERO_PAGE` PTE), its sibling clone was destroyed (`merge_into_only_child_locked()` resetting `m_parent` back to `nullptr`), and `vmo->write()` later wrote to that hole without faulting through the mapping, `Cursor::require_owned_page()` skipped `RangeOp::Unmap` and left existing user PTEs pointing at `ZERO_PAGE` instead of the newly written frame.
+
+**Cause**
+`Cursor::require_read_page()` only returned `{get_zero_page(), false}` for an empty slot when `m_target->m_parent || m_target->is_hidden()`, falling through to `require_owned_page()` on standalone anonymous nodes because `require_owned_page()` gated its stale-`ZERO_PAGE` `RangeOp::Unmap` call on `if (found.zero_marker || m_target->m_parent)`. Using `m_target->m_parent != nullptr` as a proxy for "a mapping might hold `ZERO_PAGE` at an empty slot" failed in both directions: it forced standalone anonymous read faults to allocate real zeroed frames so `m_parent == nullptr` could skip `RangeOp::Unmap`, and it broke whenever `m_parent` transitioned from non-null back to `nullptr` during clone-tree collapse while `ZERO_PAGE` PTEs remained live in user page tables.
+
+**Change**
+Track whether `require_read_page()` has ever handed out `ZERO_PAGE` for an empty slot directly on `VmCowPages` via `StateFlags::MappedZeroPage` (guarded by `m_lock`, keeping `m_flags` `const` so lockless `is_hidden()` / `uses_large_blocks()` / `is_pinned()` readers remain race-free):
+
+Before (`kernel/mm/vm_cow_pages.cpp`):
+```cpp
+    // In Cursor::require_owned_page():
+    if (found.zero_marker || m_target->m_parent) {
+        m_target->range_change_locked(m_offset, PAGE_SIZE, RangeOp::Unmap);
+    }
+
+    // In Cursor::require_read_page():
+    if (m_target->m_parent || m_target->is_hidden()) {
+        advance();
+        return ktl::ok(handed_out({.page = get_zero_page(), .writable = false}));
+    }
+
+    return require_owned_page(nr_pages, request);
+```
+
+After (`kernel/mm/vm_cow_pages.cpp`):
+```cpp
+    // In Cursor::require_owned_page():
+    if (found.zero_marker || m_target->m_parent ||
+        !!(m_target->m_state_flags & StateFlags::MappedZeroPage)) {
+        m_target->range_change_locked(m_offset, PAGE_SIZE, RangeOp::Unmap);
+    }
+
+    // In Cursor::require_read_page():
+    if (m_target->m_parent || m_target->is_hidden() ||
+        (!m_target->m_page_source && !m_target->uses_large_blocks() && !m_target->is_pinned())) {
+        m_target->m_state_flags |= StateFlags::MappedZeroPage;
+        advance();
+        return ktl::ok(handed_out({.page = get_zero_page(), .writable = false}));
+    }
+
+    return require_owned_page(nr_pages, request);
+```
+
+Rejected alternatives:
+- Inserting a `ZeroMarker` into `m_pages` on every standalone anonymous read fault: allocates `VmPageList` radix-tree leaf chunks (`16`-slot nodes) just to represent holes that already mean zero, consuming kernel heap proportional to sparse read span.
+- Mapping `ZERO_PAGE` on `Flags::LargeBlocks` read faults: installs a 4 KiB level-1 page table into the 2 MiB page-directory slot, causing `second_level_empty()` to fail when promoting or faulting a 2 MiB large page (`LargePage.*`).
+
+**Reference**
+- Linux `do_anonymous_page()` (`mm/memory.c`), which maps `my_zero_pfn()` read-only on `!(vmf->flags & FAULT_FLAG_WRITE)` faults over anonymous VMAs and upgrades via `do_wp_page()` on write.
+- Zircon `VmCowPages::LookupCursor::RequireReadPage()` / `RequireOwnedPage()` (`zircon/kernel/vm/vm_cow_pages.cc`), which hands out `vm_get_zero_page()` read-only for unpopulated anonymous offsets and unmaps stale zero-page mappings when committing an owned page into an empty slot.
+
+**Verification**
+- `prebuilt/clang/llvm-23/bin/clang-tidy -p out/mm-oop-review --header-filter='vm_cow_pages\.hpp$' kernel/mm/vm_cow_pages.cpp kernel/tests/vmo_snapshot_test.cpp`: `0` diagnostics in user code.
+- `python3 .agents/skills/verify/scripts/boot_check.py --out out/mm-oop-review --no-build`: `dbg PASS (5.7s)`, `rel PASS (4.9s)`, `host-tests PASS (186/186)`.
+- `kshell_run.py`: `VmoSnapshot.*` (`1/1 PASS`), `LargePage.*` (`1/1 PASS`), `UserCopy.*` (`1/1 PASS`), `PageSource.*` (`1/1 PASS`), `PageQueues.*` (`1/1 PASS`), `PageReclaim.*` (`1/1 PASS`).
+- `vmoio.bench` Stage 2 vs baseline (`n = 25`):
+
+| case | metric | unit | median before | median after | ratio | change |
+|---|---|---|---|---|---|---|
+| read-sparse-256 | ns/256pages | ns | 1221000 | 362000 | 3.37x | -70.4% |
+| read-sparse-256-pages | pages | count | 256.0 | 0 | - | - |
+| fault-read-sparse-256 | ns/256pages | ns | 1129000 | 485000 | 2.33x | -57.0% |
+| fault-read-sparse-256-pages | pages | count | 256.0 | 0 | - | - |
+
+**Deliberately not done**
+- Kept `Flags::LargeBlocks` and `Flags::Pinned` VMOs on `require_owned_page()` so 2 MiB block-backed mappings never split their PD slot into a 4 KiB PT on first read and pinned buffers never expose `ZERO_PAGE` where a caller pinned real backing memory.
+
+**How it was found**
+`vmoio.bench` `fault-read-sparse-256` baseline (`1.13 ms` and `256` committed frames for read-only page faults on a fresh anonymous VMO), plus inspection of `require_owned_page()`'s `found.zero_marker || m_target->m_parent` unmap condition against `merge_into_only_child_locked()`.
+
+**The user's prediction**
+None
+
+**Three questions you should be able to answer**
+1. Why is `m_target->m_parent != nullptr` insufficient to detect whether a mapping holds a read-only `ZERO_PAGE` PTE at an empty slot, even before standalone anonymous read faults were taught to return `ZERO_PAGE`?
+2. Why is `StateFlags::MappedZeroPage` stored in a separate `TA_GUARDED(m_lock)` field rather than mutated inside `VmCowPages::m_flags`?
+3. Why must `Flags::LargeBlocks` anonymous VMOs continue to fall through to `require_owned_page()` on a read fault instead of mapping the 4 KiB `ZERO_PAGE`?

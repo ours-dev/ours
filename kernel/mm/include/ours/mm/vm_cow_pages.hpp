@@ -717,6 +717,19 @@ class VmCowPages: public ustl::RefCounted<VmCowPages, ustl::sync::ThreadSafePoli
     u64 m_parent_limit;
     Flags const m_flags;
 
+    /// Mutable runtime facts about this node guarded by m_lock, kept separate
+    /// from the immutable creation-time Flags word above so lockless readers of
+    /// m_flags never race a read-modify-write under m_lock.
+    enum class StateFlags : u8 {
+        None = 0,
+
+        /// At least one read lookup on an empty slot handed out the shared
+        /// zero page, so a user mapping over this node may cache a read-only
+        /// ZERO_PAGE PTE even when m_parent is null.
+        MappedZeroPage = 0_bit,
+    };
+    USTL_ENABLE_INNER_ENUM_BITMASK(StateFlags);
+
     /// Declared before m_lock, which is initialised from it, and destroyed
     /// after it: the reference is what keeps the mutex alive.
     ustl::Arc<HierarchyState> m_hierarchy;
@@ -728,6 +741,8 @@ class VmCowPages: public ustl::RefCounted<VmCowPages, ustl::sync::ThreadSafePoli
     // A reference to the tree's mutex, as VmObject::m_lock is to this one, so
     // the annotations keep naming a member.
     sync::Mutex &m_lock;
+
+    StateFlags m_state_flags TA_GUARDED(m_lock) = StateFlags::None;
 
     /// How this node is strung on its parent's list of children. A safe link:
     /// the hook's destructor traps if the node is still linked, so a node that
