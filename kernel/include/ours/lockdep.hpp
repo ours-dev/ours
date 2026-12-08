@@ -5,41 +5,51 @@
 #define OURS_LOCKDEP_HPP 1
 
 #include <lockdep/guard.hpp>
+#include <lockdep/lock_class.hpp>
+#include <lockdep/lock_policy.hpp>
 #include <lockdep/state_saver.hpp>
+#include <lockdep/thread_lock_state.hpp>
 #include <ustl/util/noncopyable.hpp>
 
 namespace ours {
-/// The option tags a Guard takes, re-exported so call sites can write
-/// `Guard<SpinLock, IrqSave>` unqualified.
-///
-/// These were two freshly-declared empty structs, `struct IrqSave {};` and
-/// `struct PreemptDisable {};`, unrelated to the lockdep tags of the same
-/// name. Since unqualified lookup inside `namespace ours` finds these first,
-/// every `Guard<SpinLock, IrqSave>` in the kernel was parameterised on
-/// ours::IrqSave -- a type the state-saver machinery has never heard of, and
-/// which lockdep::StateSaver cannot map to any saver. Guard also ignored its
-/// options entirely at the time, so the mismatch stayed invisible: the guards
-/// took their locks and left interrupts enabled, and the debug kernel only
-/// gave it away much later by stopping on
-/// `DEBUG_ASSERT(arch::irqs_disabled())` inside
-/// Scheduler::reschedule_common().
+/// Re-export lockdep's guard vocabulary and option tags into `namespace ours`
+/// so kernel call sites can write `Guard<SpinLock, IrqSave>`, `ScopedGuard`,
+/// `Lock<Mutex>`, and `LockOrder` unqualified without defining shadow tags.
+using lockdep::ADOPT_LOCK;
+using lockdep::AdoptLock;
+using lockdep::assert_no_locks_held;
+using lockdep::Guard;
+using lockdep::IRQ_SAVE;
+using lockdep::IRQ_SAVE_AND_PREEMPT_DISABLE;
 using lockdep::IrqSave;
 using lockdep::IrqSaveAndPreemptDisable;
+using lockdep::Lock;
+using lockdep::lock_class;
+using lockdep::LockOrder;
+using lockdep::NullGuard;
+using lockdep::PREEMPT_DISABLE;
 using lockdep::PreemptDisable;
-
-using lockdep::Guard;
 using lockdep::ScopedGuard;
 
 /// Scoped shared (reader) guard for reader-writer locks.
-/// Registers with the same lockdep class as exclusive `Guard<LockType>` so
-/// ordering cycles involving shared or exclusive acquisitions are caught.
+///
+/// Records shared acquisitions under the same lockdep class as exclusive
+/// `Guard<LockType>` so ordering cycles involving reader or writer locks are
+/// checked uniformly.
 template <typename LockType>
 class TA_SCOPED_CAPABILITY SharedGuard final {
-  public:
-    using Lock = LockType;
+    using Policy = lockdep::PolicyFor<LockType, lockdep::NoOption>;
 
-    explicit SharedGuard(Lock &lock) TA_ACQUIRE_SHARED(lock)
-        : m_lock(lock), m_entry(lockdep::DefaultLockClass<Lock>::id()), m_unlocked(false) {
+  public:
+    explicit SharedGuard(::lockdep::Lock<LockType> &lock) TA_ACQUIRE_SHARED(lock)
+        : m_lock(&lock.lock()), m_entry(&lock.lock(), lock.id()) {
+        this->guard();
+    }
+
+    /// Transitional bare-lock constructor; removed alongside `Guard(LockType &)`
+    /// once kernel `RwLock` declarations wrap `lockdep::Lock<sync::RwLock>`.
+    explicit SharedGuard(LockType &lock) TA_ACQUIRE_SHARED(lock)
+        : m_lock(&lock), m_entry(&lock, lockdep::DefaultLockClass<LockType>::id()) {
         this->guard();
     }
 
@@ -48,15 +58,20 @@ class TA_SCOPED_CAPABILITY SharedGuard final {
     }
 
     TA_RELEASE() auto unlock() -> void {
-        if (!m_unlocked) {
+        if (m_lock != nullptr) {
             release_lock();
-            m_unlocked = true;
+            m_lock = nullptr;
         }
     }
 
     [[nodiscard]]
     auto held() const -> bool {
-        return !m_unlocked;
+        return m_lock != nullptr;
+    }
+
+    [[nodiscard]]
+    explicit operator bool() const {
+        return m_lock != nullptr;
     }
 
   private:
@@ -64,30 +79,37 @@ class TA_SCOPED_CAPABILITY SharedGuard final {
 
     TA_NO_THREAD_SAFETY_ANALYSIS auto guard() -> void {
         if constexpr (lockdep::LOCK_VALIDATION_ENABLED) {
-            m_context = lockdep::current_lock_context();
-            if (m_context != nullptr) {
-                m_context->acquire(m_entry);
+            typename Policy::ValidationGuard const validation_guard{};
+            m_context.set(lockdep::system_get_thread_lock_state(lockdep::options_of(m_entry.id())));
+            if (auto *const state = m_context.get()) {
+                state->acquire(m_entry);
             }
         }
-        m_lock.acquire_shared();
+        m_lock->acquire_shared();
     }
 
     TA_NO_THREAD_SAFETY_ANALYSIS auto release_lock() -> void {
         if constexpr (lockdep::LOCK_VALIDATION_ENABLED) {
-            if (m_context != nullptr) {
-                m_context->release(m_entry);
-                m_context = nullptr;
+            if (auto *const state = m_context.get()) {
+                typename Policy::ValidationGuard const validation_guard{};
+                state->release(m_entry);
+                m_context.set(nullptr);
             }
         }
-        m_lock.release_shared();
+        m_lock->release_shared();
     }
 
-    Lock &m_lock;
+    LockType *m_lock{nullptr};
+
     [[no_unique_address]]
-    lockdep::AcquiredLockEntry m_entry;
-    lockdep::LockContext *m_context = nullptr;
-    bool m_unlocked;
+    lockdep::priv::GuardEntry m_entry;
+
+    [[no_unique_address]]
+    lockdep::priv::ContextHolder<lockdep::LOCK_VALIDATION_ENABLED> m_context;
 };
+
+template <typename LockType>
+SharedGuard(::lockdep::Lock<LockType> &) -> SharedGuard<LockType>;
 
 template <typename LockType>
 SharedGuard(LockType &) -> SharedGuard<LockType>;
