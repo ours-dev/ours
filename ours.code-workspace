@@ -246,11 +246,11 @@
                 "default": "dbg.1",
                 "options": [
                     {
-                        "label": "asserts compiled out, unit tests linked in",
+                        "label": "asserts compiled out, production kernel",
                         "value": "dbg.0"
                     },
                     {
-                        "label": "asserts and trace on",
+                        "label": "asserts and trace on, kernel tests linked in",
                         "value": "dbg.1"
                     },
                     {
