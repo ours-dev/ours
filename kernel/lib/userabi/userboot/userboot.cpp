@@ -438,11 +438,14 @@ auto main(int, char **) -> int {
     }
 
     auto const next = ort::process_args().option(NEXT_OPTION);
-    if (next.empty()) {
-        // No program named: the proof-of-life image. Reaching this line at
-        // all is what it proves -- the kernel built a process, mapped this
-        // ELF and the vDSO into it, and the runtime read its processargs.
+    {
+        // In ring 3, with processargs already read. The line is the proof
+        // this program ran: the kernel built a process and mapped this ELF
+        // and the vDSO. A named next program starts after it; with none,
+        // the process halts on the line.
         auto _ = ort::debug_line("userboot: hello from ring 3");
+    }
+    if (next.empty()) {
         halt();
     }
 
