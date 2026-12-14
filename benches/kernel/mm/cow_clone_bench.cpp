@@ -13,6 +13,7 @@
 //   smp-clone-private-read-256    all online CPUs reading disjoint private leaves on one tree.
 //   single-clone-shared-fault-64  1 CPU read-faulting + COW-writing 64 shared ancestor pages.
 //   smp-clone-shared-fault-64     all online CPUs read-faulting + COW-writing 64 shared pages.
+//   smp-private-tree-fault-64     the same, each CPU on a tree of its own: nothing shared.
 //   single-clone-lifecycle        1 CPU create_clone + destroy pairs on a branch of a shared tree.
 //   smp-clone-lifecycle           all online CPUs create_clone + destroy on disjoint tree branches.
 #include <ours/arch/aspace_layout.hpp>
@@ -589,22 +590,30 @@ namespace {
         std::array<VirtAddr, MAX_WORKERS> bases{};
     };
 
-    [[nodiscard]]
-    auto bench_smp_shared_fault(usize const samples, bool const csv) -> Status {
-        if (Cpu::num_online_cpus() < 2) {
-            log::info("cowclone.bench: skip  smp-clone-shared-fault-64: needs >= 2 online CPUs");
-            return Status::Ok;
-        }
+    /// Whether the workers of an SMP fault round clone one origin, so every
+    /// clone hangs under the same hidden node and takes the same tree lock, or
+    /// each clones an origin of its own, so no two workers share a node, a lock
+    /// or a page. The second is the best the first could be made to do if the
+    /// shared hidden node cost nothing: what a per-node lock aims at.
+    enum class TreeSharing : u8 {
+        Shared,
+        PerWorker,
+    };
 
-        ustl::Arc<mm::VmObjectPaged> origin;
-        if (auto const status = make_populated_vmo(SHARED_FAULT_BYTES, SHARED_FAULT_PAGES, &origin);
-            status != Status::Ok) {
-            return status;
+    [[nodiscard]]
+    auto smp_fault_case_name(TreeSharing const sharing) -> char const * {
+        if (sharing == TreeSharing::PerWorker) {
+            return "smp-private-tree-fault-64";
         }
-        ustl::Arc<mm::VmObjectPaged> anchor;
-        if (auto const status = origin->create_clone(0, SHARED_FAULT_BYTES, &anchor);
-            status != Status::Ok) {
-            return status;
+        return "smp-clone-shared-fault-64";
+    }
+
+    [[nodiscard]]
+    auto bench_smp_fault(usize const samples, bool const csv, TreeSharing const sharing) -> Status {
+        auto const case_name = smp_fault_case_name(sharing);
+        if (Cpu::num_online_cpus() < 2) {
+            log::info("cowclone.bench: skip  {}: needs >= 2 online CPUs", case_name);
+            return Status::Ok;
         }
 
         PinnedWorkerTeam team;
@@ -612,6 +621,28 @@ namespace {
             return status;
         }
         usize const num_workers = team.num_workers();
+
+        // One origin and one permanent sibling clone per tree. The sibling keeps
+        // the origin's pages in a hidden node, so a timed clone hangs under it as
+        // the first case's does.
+        usize num_trees = 1;
+        if (sharing == TreeSharing::PerWorker) {
+            num_trees = num_workers;
+        }
+        std::array<ustl::Arc<mm::VmObjectPaged>, MAX_WORKERS> origins{};
+        std::array<ustl::Arc<mm::VmObjectPaged>, MAX_WORKERS> anchors{};
+        for (usize tree = 0; tree < num_trees; ++tree) {
+            if (auto const status =
+                    make_populated_vmo(SHARED_FAULT_BYTES, SHARED_FAULT_PAGES, &origins[tree]);
+                status != Status::Ok) {
+                return status;
+            }
+            if (auto const status =
+                    origins[tree]->create_clone(0, SHARED_FAULT_BYTES, &anchors[tree]);
+                status != Status::Ok) {
+                return status;
+            }
+        }
 
         SharedFaultContext ctx;
         auto status = Status::Ok;
@@ -632,7 +663,8 @@ namespace {
             std::array<ustl::Arc<mm::VmObjectPaged>, MAX_WORKERS> clones{};
             usize mapped_count = 0;
             for (; mapped_count < num_workers; ++mapped_count) {
-                status = origin->create_clone(0, SHARED_FAULT_BYTES, &clones[mapped_count]);
+                status = origins[mapped_count % num_trees]->create_clone(0, SHARED_FAULT_BYTES,
+                                                                         &clones[mapped_count]);
                 if (status != Status::Ok) {
                     break;
                 }
@@ -658,7 +690,7 @@ namespace {
                 } else if (round >= WARMUP_ROUNDS) {
                     auto const per_clone = res.unwrap() / num_workers;
                     total_ns += per_clone;
-                    emit_sample(csv, "smp-clone-shared-fault-64", "ns/64pages", "ns", per_clone);
+                    emit_sample(csv, case_name, "ns/64pages", "ns", per_clone);
                 }
             }
 
@@ -675,8 +707,7 @@ namespace {
         }
 
         if (status == Status::Ok && !csv) {
-            log::info("cowclone.bench: smp-clone-shared-fault-64 ({} CPUs, {} rounds): avg {} "
-                      "ns/64pages",
+            log::info("cowclone.bench: {} ({} CPUs, {} rounds): avg {} ns/64pages", case_name,
                       num_workers, samples, total_ns / samples);
         }
         return status;
@@ -882,8 +913,17 @@ namespace {
             }
         }
         if (run.measures("smp-clone-shared-fault-64", bench::Needs::AnyMachine)) {
-            if (auto const status = bench_smp_shared_fault(samples, csv); status != Status::Ok) {
+            if (auto const status = bench_smp_fault(samples, csv, TreeSharing::Shared);
+                status != Status::Ok) {
                 log::error("cowclone.bench: smp-clone-shared-fault-64 failed: {}",
+                           to_string(status));
+                return 1;
+            }
+        }
+        if (run.measures("smp-private-tree-fault-64", bench::Needs::AnyMachine)) {
+            if (auto const status = bench_smp_fault(samples, csv, TreeSharing::PerWorker);
+                status != Status::Ok) {
+                log::error("cowclone.bench: smp-private-tree-fault-64 failed: {}",
                            to_string(status));
                 return 1;
             }
