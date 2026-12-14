@@ -83,3 +83,7 @@ target
 .DS_Store
 
 compile_commands.json
+
+# Personal research notes, not repository content.
+/reports/
+/research_notes/
