@@ -108,7 +108,7 @@ A node no longer dies when its last reference goes. It dies, and gives back ever
 
 The node stays on `SOURCE_COW_LIST` until the destructor, since the harvest walk holds a reference and steps on from the node it holds.
 
-With one lock per node the transition takes what `release_viewed_pages_locked()` and the merge need: the node, its whole chain, and for a merge the sibling. The sibling has the node's own order and a lower one than the parent, so, as in Zircon's loop: read the sibling under the parent's lock and take a reference, drop every lock, lock the sibling, then the node at the sibling's order plus 1, then the chain; check that both still have that parent and that it has two children, and start again if not. `Arc::try_adopt()` on a sibling fails only for a node that is being destroyed without having died first (`Init`), which leaves the list as soon as it gets the parent's lock; the loop tries again.
+With one lock per node the transition takes what `release_viewed_pages_locked()` and the merge need: the node, its whole chain, and for a merge the sibling. The sibling has the node's own order and a lower one than the parent, so, as in Zircon's loop: read the sibling under the parent's lock and take a reference, drop every lock, lock the two of them by lock order and, at equal order, by address (the second at the first's order plus 1), since two siblings can die at once, then the chain; check that both still have that parent and that it has two children, and start again if not. `Arc::try_adopt()` on a sibling fails only for a node that is being destroyed without having died first (`Init`), which leaves the list as soon as it gets the parent's lock; the loop tries again.
 
 ### The lock itself
 
@@ -126,7 +126,7 @@ With one lock per node the transition takes what `release_viewed_pages_locked()`
 | Decision | Options | Recommendation | User's prediction | Decided |
 |---|---|---|---|---|
 | What the hidden node's lock covers | (a) the lookup, copy and share-count drop only; (b) all of `cow_page()` | (a), 3.2 times at most | None | (a), 2026-12-14 |
-| Lock granularity | (a) a mutex per node, Zircon's; (b) a reader-writer lock per tree and the leaf's mutex | (b): the same ceiling at 4 CPUs, much less code | None | |
+| Lock granularity | (a) a mutex per node, Zircon's; (b) a reader-writer lock per tree and the leaf's mutex | (b): measured 2026-12-14 at the floor at 4 and 8 CPUs, where (a) is twice the floor at 4 and behind the baseline at 8 (`docs/perf/261214/cow-lock-granularity.md`) | None | |
 | How a node dies | (a) the destructor is the death, the merge a best-effort step after it; (b) Zircon's `maybe_dead_transition()` and `LifeCycle`, the merge never skipped | (a): no new state, and a skipped merge is not a wrong tree | None | (b), 2026-12-14 |
 
 ## Testing and verification
