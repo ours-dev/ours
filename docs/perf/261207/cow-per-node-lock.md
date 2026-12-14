@@ -16,6 +16,7 @@ Every `VmCowPages` node of a COW clone tree takes one mutex, `HierarchyState::m_
 - **Raw samples**:
   - `docs/perf/261207/cow-per-node-lock/baseline.csv`: 2026-12-07, before the new case existed, 10 cases.
   - `docs/perf/261207/cow-per-node-lock/baseline-rerun-1.csv` and `baseline-rerun-2.csv`: 2026-12-13, the same kernel code, the same command, with the new case, 11 cases each.
+  - `docs/perf/261207/cow-per-node-lock/h-section-probe-1.csv` and `h-section-probe-2.csv`: the same command with the probe in `h-section-probe.patch` applied (`git apply`), which adds rows named `<case>/probe`. Probed timings are not comparable with the unprobed ones.
 
 ## Baseline
 
@@ -99,7 +100,49 @@ Same kernel code, nine days apart:
 | `smp-private-tree-fault-64`, rerun 1 | 144,500 ns | 147,150 ns | 1x |
 | `smp-private-tree-fault-64`, rerun 2 | 142,250 ns | 145,650 ns | 1x |
 
-A per-node lock can at best take the shared case from about 460,000 ns to about 143,000 ns, 3.2 times, and it removes the tail on the way. It will not reach it: the four leaves of one origin still meet at their hidden node, where each copy-on-write fork reads the hidden node's page and changes its share count under that node's lock. How much of a fault is done under that lock is not measured yet. The gain is somewhere between 1 and 3.2 times at the median; the tail is the part that is certain.
+A per-node lock can at best take the shared case from about 460,000 ns to about 143,000 ns, 3.2 times, and it removes the tail on the way. It will not reach it for free: the four leaves of one origin still meet at their hidden node, where each copy-on-write fork reads the hidden node's page and changes its share count under that node's lock. The next section measures how much of a fault that is.
+
+### How much of a fault is done under the hidden node's lock
+
+A fault on a leaf takes the hidden node's lock for whatever it reads or changes there. The probe in `h-section-probe.patch` times, with the processor's time-stamp counter, the parts of a copy-on-write fault that touch the hidden node's page:
+
+- **find-up**: `find_content()` from the moment it leaves the leaf for its parent. This is the lookup in the hidden node's page list.
+- **copy**: the `memcpy` of the page's 4 KiB and the `drop_share()` of its share count (or, for the last viewer, taking the page). This is the least a per-node design must do under the hidden node's lock.
+- **cow**: all of `cow_page()`: the copy, and also the allocation of the new frame, its insertion into the leaf's page list, its filing on a page queue and the unmapping of the old entry. A design that simply holds the hidden node's lock across the call pays this.
+
+A probe scope costs 97 to 99 ns on the wall and reads 23 to 26 ns of itself (`probe-calibration` in the samples); the numbers below have those taken out. The probe adds 4 to 8% to a round (441,000 and 415,000 ns against 407,000 and 396,000 ns unprobed), so the shares are taken from the probed round and applied to the unprobed one. A first attempt timed with `SteadyClock::now()` and was thrown away: its step is 1 us and a read costs about 1 us under QEMU, more than the regions it timed.
+
+One CPU, medians of 25 rounds of `single-clone-shared-fault-64` (`h-section-probe-1.csv`, `h-section-probe-2.csv`):
+
+| | run 1 | run 2 |
+|---|---|---|
+| round (probed) | 441,000 ns | 415,000 ns |
+| find-up | 1,677 ns | 3,062 ns |
+| copy | 139,815 ns | 128,187 ns |
+| cow (all of `cow_page()`) | 288,301 ns | 270,859 ns |
+| copy + find-up, share of the round | 32.1% | 31.6% |
+| cow + find-up, share of the round | 65.8% | 66.0% |
+
+What the table says:
+
+- **The lookup is nothing.** Walking up to the hidden node's page list costs 0.4 to 0.7% of a round. Read faults, which do only that, do not meet at the hidden node in any way that matters.
+- **The copy is a third of the round.** 128 scopes are 64 copies and 64 share-count drops, so a copy of 4 KiB costs about 2.2 us here, 1.9 GB/s. QEMU's `memcpy` is far slower than a processor's, so this share is large because of the machine. It is the number to doubt first.
+- **`cow_page()` is two thirds.** Allocation, the insertion into the leaf's list, the page queues and the unmap are most of the rest, and none of them needs the hidden node.
+
+Under four CPUs (`smp-private-tree-fault-64`, probed) the same copy costs 171,000 to 173,000 ns a round per CPU, 1.2 to 1.4 times the one-CPU number, and the lookup 44,000 to 45,000 ns, 15 to 26 times. The cause was not looked into; a guess is that the pages and the tree that were built by one CPU are now read by four. Neither moves the conclusion below.
+
+### What that does to the ceiling
+
+Each of the four CPUs needs the hidden node's lock for its share of the round, and the locks of the four are taken one after the other. So the wall time of a round is at least four times the time one CPU spends under the lock, and the `smp-*` metric, which divides the wall time by four, is at least that time itself. It is also at least what the private-tree case costs, the machine's floor. Taking the shares above at the unprobed one-CPU round:
+
+| what the design holds the hidden node's lock for | time under the lock, per round | the metric cannot be below | at most, against the shared case (472,000 and 459,250 ns) |
+|---|---|---|---|
+| the copy and the share count only | 125,000 to 131,000 ns | 142,000 to 145,000 ns, the floor: the lock does not bind | 3.2 to 3.3 times |
+| all of `cow_page()` | 261,000 to 268,000 ns | 261,000 to 268,000 ns | 1.76 times |
+
+The first row needs `cow_page()` to be taken apart: allocate the frame under the leaf's lock, take the hidden node's lock for the copy and the count, let it go, then insert and file the page and unmap. With four CPUs the copy time under the lock is 157,000 to 176,000 ns, which is as long as the floor (142,000 to 145,000 ns unprobed, 180,000 probed): the lock would be nearly saturated and the result would sit at the floor, not below it. The second row is what holding the lock across `cow_page()` as it is written gives.
+
+These are bounds, not predictions: they leave out the cost of handing a lock from one CPU to another, and the hold times are QEMU's.
 
 ## Stages
 
@@ -107,6 +150,6 @@ None. Step 3 of the plan (the per-node lock) has not been started.
 
 ## Conclusion
 
-Interim. The ceiling for the shared-fault case is 3.2 times at the median, on QEMU.
+Interim. The ceiling for the shared-fault case is 3.2 times at the median, on QEMU, and it needs the hidden node's lock held for the copy and the share count only. Held across all of `cow_page()` it is 1.76 times. Which of the two the per-node lock gets is a design decision, and the plan's step 3 does not make it yet.
 
 The other two SMP cases are serial too: `smp-clone-private-read-256` costs 1.1 to 1.3 times its single-CPU case and `smp-clone-lifecycle` 1.1 to 1.2 times, where perfect scaling is 0.25. Four CPUs reading four disjoint private leaves do no more than one. Their ceiling was not measured, since they have no private-tree variant, so what a per-node lock can do for them is not known.

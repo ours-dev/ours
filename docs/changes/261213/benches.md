@@ -57,3 +57,43 @@ None.
 - Why does a case in which no two CPUs share a tree give a floor for any per-node lock, and what does it leave out?
 - The SMP cases report the round's wall time divided by the number of CPUs. What number would four CPUs doing no more than one CPU's work give, in terms of the single-CPU case?
 - Why does each tree in the private case keep its own permanent sibling clone?
+
+## The hidden node's share of a copy-on-write fault, measured with a probe kept as a patch (2026-12-13)
+
+**Files**
+- `docs/perf/261207/cow-per-node-lock/h-section-probe.patch` — a temporary probe in `VmCowPages::find_content()`, `VmCowPages::cow_page()` and `cowclone.bench`, not applied to the tree
+- `docs/perf/261207/cow-per-node-lock/h-section-probe-1.csv`, `h-section-probe-2.csv` — 25 samples of every case, twice, with the probe applied
+- `docs/perf/261207/cow-per-node-lock.md` — the section "How much of a fault is done under the hidden node's lock" and the ceiling it gives
+
+**Symptom**
+None that can be observed. The ceiling of 3.2 times for a per-node lock assumed that four CPUs meeting at the hidden node cost nothing, and the benchmark could not say what a hold of that lock would cost.
+
+**Cause**
+A per-node lock moves the work of a fault under two locks: the leaf's, and the hidden node's for whatever the fault reads or changes there. Four leaves of one origin share the hidden node, so the time under its lock is the part that stays serial. How long that is depends on what the code puts under it, and the code as written puts all of `cow_page()` there, because it runs under the one tree lock.
+
+**Change**
+None to the kernel. The probe, applied with `git apply`, adds a per-CPU cache-line-padded set of counters (`cow_probe.hpp`) and three timed regions: the walk up in `find_content()`, the copy and share-count update in `cow_page()`, and all of `cow_page()`. The benchmark prints each as a per-round row `<case>/probe`.
+
+Rejected: timing with `SteadyClock::now()`. Its step is 1 us and a read costs about 1 us under QEMU, more than the regions timed (a scope read 935 to 1,024 ns of itself), so the first run's numbers were thrown away. The probe uses `rdtsc`, calibrated against `SteadyClock` over 100 ms (999 ticks per us), and a scope reads 23 to 26 ns of itself.
+
+**Reference**
+None, this project's own measurement.
+
+**Verification**
+- The probe applies to the tree at `a20aca1f1` (`git apply --check`) and was removed after the runs: `git status` is clean apart from the new files under `docs/`.
+- `python3 scripts/kshell_run.py --out out/cleanup "log verb=level level=info" "cowclone.bench csv samples=25"` twice, probe applied, dbg.1 image, QEMU tcg, 4 CPUs.
+- Result, from `docs/perf/261207/cow-per-node-lock.md`: the copy and the share count are 31.6 to 32.1% of a one-CPU round, all of `cow_page()` is 65.8 to 66.0%, the walk up is under 1%.
+
+**Deliberately not done**
+The memcpy was not timed apart from the share-count drop, and its speed on hardware was not measured: QEMU's `memcpy` runs at about 1.9 GB/s, so the share of the copy is a QEMU number. No kernel change was made on the strength of it. The probe was run on one kernel and one machine shape.
+
+**How it was found**
+None.
+
+**The user's prediction**
+None.
+
+**Three questions you should be able to answer**
+- Why is the metric of an `smp-*` case at least the time one CPU spends under the hidden node's lock, and not four times it?
+- Which parts of `cow_page()` need the hidden node's lock, and which only the leaf's?
+- Why was the first probe's data unusable, although each region it timed was real?

@@ -1,0 +1,331 @@
+diff --git a/benches/kernel/mm/cow_clone_bench.cpp b/benches/kernel/mm/cow_clone_bench.cpp
+index 15ad94c2f..2a0e19c6e 100644
+--- a/benches/kernel/mm/cow_clone_bench.cpp
++++ b/benches/kernel/mm/cow_clone_bench.cpp
+@@ -19,6 +19,7 @@
+ #include <ours/arch/aspace_layout.hpp>
+ #include <ours/cpu.hpp>
+ #include <ours/mm/alloc_flags.hpp>
++#include <ours/mm/cow_probe.hpp>
+ #include <ours/mm/vm_area.hpp>
+ #include <ours/mm/vm_aspace.hpp>
+ #include <ours/mm/vm_fault.hpp>
+@@ -503,6 +504,88 @@ namespace {
+         return Status::Ok;
+     }
+ 
++    struct ProbeSnapshot final {
++        u64 find_up_ns = 0;
++        u64 find_up_n = 0;
++        u64 copy_ns = 0;
++        u64 copy_n = 0;
++        u64 cow_ns = 0;
++        u64 cow_n = 0;
++    };
++
++    [[nodiscard]]
++    auto probe_snapshot() -> ProbeSnapshot {
++        using mm::cow_probe::Slot;
++        return {
++            .find_up_ns = mm::cow_probe::total(Slot::FindUp),
++            .find_up_n = mm::cow_probe::total(Slot::FindUpCount),
++            .copy_ns = mm::cow_probe::total(Slot::Copy),
++            .copy_n = mm::cow_probe::total(Slot::CopyCount),
++            .cow_ns = mm::cow_probe::total(Slot::CowTotal),
++            .cow_n = mm::cow_probe::total(Slot::CowTotalCount),
++        };
++    }
++
++    /// TSC ticks in a microsecond, found against SteadyClock over 100 ms.
++    inline u64 TSC_PER_US = 1;
++
++    auto calibrate_tsc() -> void {
++        auto const t0 = time::SteadyClock::now();
++        auto const c0 = mm::cow_probe::tsc();
++        while (duration_cast<Microseconds>(time::SteadyClock::now() - t0).count() < 100'000) {
++            arch::spin_hint();
++        }
++        auto const c1 = mm::cow_probe::tsc();
++        auto const us =
++            static_cast<u64>(duration_cast<Microseconds>(time::SteadyClock::now() - t0).count());
++        TSC_PER_US = (c1 - c0) / us;
++    }
++
++    auto emit_probe(bool const csv, char const *const case_name, ProbeSnapshot const &before,
++                    ProbeSnapshot const &after, usize const workers) -> void {
++        if (!csv) {
++            return;
++        }
++        auto const per = [&](u64 const b, u64 const a) { return (a - b) / workers; };
++        auto const ns = [&](u64 const b, u64 const a) {
++            return (a - b) * 1000 / TSC_PER_US / workers;
++        };
++        log::info("cowclone.bench: csv,{},find-up-ns,ns,{}", case_name,
++                  ns(before.find_up_ns, after.find_up_ns));
++        log::info("cowclone.bench: csv,{},find-up-n,count,{}", case_name,
++                  per(before.find_up_n, after.find_up_n));
++        log::info("cowclone.bench: csv,{},copy-ns,ns,{}", case_name,
++                  ns(before.copy_ns, after.copy_ns));
++        log::info("cowclone.bench: csv,{},copy-n,count,{}", case_name,
++                  per(before.copy_n, after.copy_n));
++        log::info("cowclone.bench: csv,{},cow-ns,ns,{}", case_name,
++                  ns(before.cow_ns, after.cow_ns));
++        log::info("cowclone.bench: csv,{},cow-n,count,{}", case_name,
++                  per(before.cow_n, after.cow_n));
++    }
++
++    /// What one probe scope costs: 1000 empty ones, timed from outside and as
++    /// each reads itself.
++    auto emit_probe_calibration(bool const csv) -> void {
++        using mm::cow_probe::Slot;
++        constexpr usize SCOPES = 1000;
++        auto const inside_before = mm::cow_probe::total(Slot::Calibration);
++        auto const start = time::SteadyClock::now();
++        for (usize i = 0; i < SCOPES; ++i) {
++            mm::cow_probe::Scope const scope{Slot::Calibration, Slot::CalibrationCount};
++        }
++        auto const wall = static_cast<u64>(
++            duration_cast<Nanoseconds>(time::SteadyClock::now() - start).count());
++        auto const inside = mm::cow_probe::total(Slot::Calibration) - inside_before;
++        if (csv) {
++            log::info("cowclone.bench: csv,probe-calibration,tsc-per-us,ticks,{}", TSC_PER_US);
++            log::info("cowclone.bench: csv,probe-calibration,wall-ns-per-scope,ns,{}",
++                      wall / SCOPES);
++            log::info("cowclone.bench: csv,probe-calibration,inside-ns-per-scope,ns,{}",
++                      inside * 1000 / TSC_PER_US / SCOPES);
++        }
++    }
++
+     [[nodiscard]]
+     auto fault_shared_then_cow(mm::VmAspace &aspace, VirtAddr const base) -> Status {
+         constexpr auto READ_CAUSE = mm::VmFault::Cause::Absent | mm::VmFault::Cause::User;
+@@ -563,10 +646,15 @@ namespace {
+             }
+             auto const base = mapped.unwrap()->base();
+ 
++            auto const probe_before = probe_snapshot();
+             auto const start = time::SteadyClock::now();
+             status = fault_shared_then_cow(*aspace, base);
+             auto const elapsed_ns = static_cast<u64>(
+                 duration_cast<Nanoseconds>(time::SteadyClock::now() - start).count());
++            if (round >= WARMUP_ROUNDS) {
++                emit_probe(csv, "single-clone-shared-fault-64/probe", probe_before,
++                           probe_snapshot(), 1);
++            }
+ 
+             // Tearing down the mapping at the end of the round cannot recover from failure.
+             auto _ = aspace->root_vma()->unmap(base, SHARED_FAULT_BYTES);
+@@ -608,6 +696,14 @@ namespace {
+         return "smp-clone-shared-fault-64";
+     }
+ 
++    [[nodiscard]]
++    auto smp_fault_probe_case_name(TreeSharing const sharing) -> char const * {
++        if (sharing == TreeSharing::PerWorker) {
++            return "smp-private-tree-fault-64/probe";
++        }
++        return "smp-clone-shared-fault-64/probe";
++    }
++
+     [[nodiscard]]
+     auto bench_smp_fault(usize const samples, bool const csv, TreeSharing const sharing) -> Status {
+         auto const case_name = smp_fault_case_name(sharing);
+@@ -679,6 +775,7 @@ namespace {
+             }
+ 
+             if (status == Status::Ok) {
++                auto const probe_before = probe_snapshot();
+                 auto const res = team.run_round(
+                     [](usize const worker_id, void *const raw) -> Status {
+                         auto *const c = static_cast<SharedFaultContext *>(raw);
+@@ -688,6 +785,8 @@ namespace {
+                 if (res.is_err()) {
+                     status = res.unwrap_err();
+                 } else if (round >= WARMUP_ROUNDS) {
++                    emit_probe(csv, smp_fault_probe_case_name(sharing), probe_before,
++                               probe_snapshot(), num_workers);
+                     auto const per_clone = res.unwrap() / num_workers;
+                     total_ns += per_clone;
+                     emit_sample(csv, case_name, "ns/64pages", "ns", per_clone);
+@@ -858,6 +957,8 @@ namespace {
+         if (csv) {
+             log::info("cowclone.bench: csv,case,metric,unit,value");
+         }
++        calibrate_tsc();
++        emit_probe_calibration(csv);
+ 
+         if (run.measures("sparse-16m-clone", bench::Needs::AnyMachine)) {
+             if (auto const status = bench_clone_and_destroy(SIZE_16M, SPARSE_PAGES, samples, csv,
+diff --git a/kernel/mm/include/ours/mm/cow_probe.hpp b/kernel/mm/include/ours/mm/cow_probe.hpp
+new file mode 100644
+index 000000000..6693ce8de
+--- /dev/null
++++ b/kernel/mm/include/ours/mm/cow_probe.hpp
+@@ -0,0 +1,84 @@
++/// SPDX-License-Identifier: MIT
++/// Copyright (c) 2026 ours Developers
++#ifndef OURS_MM_COW_PROBE_HPP
++#define OURS_MM_COW_PROBE_HPP 1
++
++// TEMPORARY measurement probe for docs/perf/261207/cow-per-node-lock.md. It
++// times the parts of a copy-on-write fault that a per-node VmCowPages lock
++// would have to run under the lock of the hidden node above the leaf. Not part
++// of any commit: the patch that adds it is kept beside the report.
++
++#include <ours/cpu.hpp>
++#include <ours/types.hpp>
++
++#include <array>
++#include <atomic>
++
++namespace ours::mm::cow_probe {
++
++enum class Slot : usize {
++    /// find_content() from the moment it leaves the node itself for its parent.
++    FindUp,
++    FindUpCount,
++    /// The part of cow_page() that reads or changes the hidden node's page: the
++    /// copy of its bytes, the drop of its share count, or the taking of it.
++    Copy,
++    CopyCount,
++    /// The whole of cow_page().
++    CowTotal,
++    CowTotalCount,
++    /// An empty scope, to know what a probe itself costs.
++    Calibration,
++    CalibrationCount,
++    Count,
++};
++
++struct alignas(64) PerCpu {
++    std::array<std::atomic<u64>, usize(Slot::Count)> value{};
++};
++
++inline std::array<PerCpu, MAX_CPU> PROBES{};
++
++inline auto add(Slot const slot, u64 const amount) -> void {
++    PROBES[Cpu::id()].value[usize(slot)].fetch_add(amount, std::memory_order_relaxed);
++}
++
++/// The sum over every CPU of |slot|.
++[[nodiscard]]
++inline auto total(Slot const slot) -> u64 {
++    u64 sum = 0;
++    for (auto const &cpu: PROBES) {
++        sum += cpu.value[usize(slot)].load(std::memory_order_relaxed);
++    }
++    return sum;
++}
++
++/// The processor's time-stamp counter. SteadyClock::now() has a 1 us step and
++/// costs about 1 us a read under QEMU, which is more than the regions timed.
++[[nodiscard]]
++inline auto tsc() -> u64 {
++    return __builtin_ia32_rdtsc();
++}
++
++/// Adds the ticks of its scope to |ticks| and one to |count|.
++class Scope final {
++  public:
++    Scope(Slot const ticks, Slot const count): m_ticks(ticks), m_count(count), m_start(tsc()) {}
++
++    ~Scope() {
++        add(m_ticks, tsc() - m_start);
++        add(m_count, 1);
++    }
++
++    Scope(Scope const &) = delete;
++    auto operator=(Scope const &) -> Scope & = delete;
++
++  private:
++    Slot m_ticks;
++    Slot m_count;
++    u64 m_start;
++};
++
++} // namespace ours::mm::cow_probe
++
++#endif // #ifndef OURS_MM_COW_PROBE_HPP
+diff --git a/kernel/mm/vm_cow_pages.cpp b/kernel/mm/vm_cow_pages.cpp
+index 4a4325bd0..6b4256966 100644
+--- a/kernel/mm/vm_cow_pages.cpp
++++ b/kernel/mm/vm_cow_pages.cpp
+@@ -1,4 +1,5 @@
+ #include <ours/lockdep.hpp>
++#include <ours/mm/cow_probe.hpp>
+ #include <ours/mm/memmap.hpp>
+ #include <ours/mm/object_cache.hpp>
+ #include <ours/mm/page_queues.hpp>
+@@ -1591,20 +1592,34 @@ auto VmCowPages::unpin_range_locked(usize const offset, usize const size) -> Sta
+ 
+ auto VmCowPages::find_content(u64 offset) -> FoundContent {
+     auto *node = this;
++    bool walked_up = false;
++    u64 up_start = 0;
++    auto const note_up = [&]() -> void {
++        if (walked_up) {
++            cow_probe::add(cow_probe::Slot::FindUp, cow_probe::tsc() - up_start);
++            cow_probe::add(cow_probe::Slot::FindUpCount, 1);
++        }
++    };
+ 
+     // |offset| is in the coordinates of |node|; the limit and the parent offset
+     // are that node's own, so the offset is compared with the limit first and
+     // only then moved into the parent's coordinates.
+     while (true) {
+         if (auto const *const slot = node->m_pages.lookup(PgOff(offset >> PAGE_SHIFT))) {
++            note_up();
+             return {.page = slot->page(),
+                     .zero_marker = slot->is_zero(),
+                     .owner = node,
+                     .offset = offset};
+         }
+         if (!node->m_parent || offset >= node->m_parent_limit) {
++            note_up();
+             return {.page = nullptr, .zero_marker = false, .owner = nullptr, .offset = 0};
+         }
++        if (!walked_up) {
++            walked_up = true;
++            up_start = cow_probe::tsc();
++        }
+         offset += node->m_parent_offset;
+         node = node->m_parent.as_ptr_mut();
+     }
+@@ -1614,6 +1629,7 @@ auto VmCowPages::cow_page(u64 const offset, FoundContent const &found,
+                           AnonymousPageRequest *const request, CowUnmap const unmap)
+     -> ktl::Result<VmPage *> {
+     m_lock.assert_held();
++    cow_probe::Scope const cow_total{cow_probe::Slot::CowTotal, cow_probe::Slot::CowTotalCount};
+     auto *const source = found.page;
+     auto *const holder = found.owner;
+     DEBUG_ASSERT(source && holder);
+@@ -1622,6 +1638,7 @@ auto VmCowPages::cow_page(u64 const offset, FoundContent const &found,
+     // taken out of the hidden node's, so that when the insertion fails, which
+     // is the only way this can, the page is still where it was.
+     if (holder->is_hidden() && 0 == source->as<page::VmmBody>().share_count) {
++        cow_probe::Scope const take{cow_probe::Slot::Copy, cow_probe::Slot::CopyCount};
+         if (auto const status = m_pages.insert_page(PgOff(offset >> PAGE_SHIFT), source);
+             Status::Ok != status) {
+             return ktl::err(status);
+@@ -1639,8 +1656,11 @@ auto VmCowPages::cow_page(u64 const offset, FoundContent const &found,
+     if (auto const status = alloc_pages(0, &copy, request, ZeroFill::Skip); Status::Ok != status) {
+         return ktl::err(status);
+     }
+-    std::memcpy(PhysMap::phys_to_virt<u8>(frame_to_phys(copy)),
+-                PhysMap::phys_to_virt<u8>(frame_to_phys(source)), PAGE_SIZE);
++    {
++        cow_probe::Scope const read_source{cow_probe::Slot::Copy, cow_probe::Slot::CopyCount};
++        std::memcpy(PhysMap::phys_to_virt<u8>(frame_to_phys(copy)),
++                    PhysMap::phys_to_virt<u8>(frame_to_phys(source)), PAGE_SIZE);
++    }
+ 
+     if (auto const status = m_pages.insert_page(PgOff(offset >> PAGE_SHIFT), copy);
+         Status::Ok != status) {
+@@ -1656,6 +1676,7 @@ auto VmCowPages::cow_page(u64 const offset, FoundContent const &found,
+     // Only a hidden node's page carries a count; a page a plain node holds
+     // has no other viewer to lose.
+     if (holder->is_hidden()) {
++        cow_probe::Scope const drop{cow_probe::Slot::Copy, cow_probe::Slot::CopyCount};
+         source->as<page::VmmBody>().drop_share();
+     }
+     return ktl::ok(copy);
