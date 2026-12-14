@@ -1,3 +1,4 @@
+import("//build/config/link_config.gni")
 import("//build/cpp/cpp_interface.gni")
 
 # RISC-V early-boot implementation seam.  Startup and platform discovery
@@ -5,6 +6,38 @@ import("//build/cpp/cpp_interface.gni")
 if (toolchain_environment == "kernel.phys") {
   source_set("riscv") {
     public_deps = [ ":headers" ]
+  }
+
+  # Fixed-address S-mode image. The phys toolchain's own link policy is a
+  # static PIE at address 0, which is the image a boot shim relocates.
+  # This one is loaded by the firmware at the link address, so that policy
+  # is removed for this target alone.
+  link_config("entry.link") {
+    link_script = "entry.ld"
+  }
+
+  executable("entry") {
+    sources = [ "start.S" ]
+
+    # cpu_baseline's RISC-V flags are also link flags, and ld.lld reads
+    # `-mabi=lp64d` as an emulation name. The assembler still gets the
+    # integer ABI from :abi below.
+    configs -= [
+      "//kernel/phys:phys.config",
+      "//build/config:cpu_baseline",
+    ]
+    configs += [
+      "//kernel/arch/riscv:abi",
+      "//build/config:freestanding",
+      "//build/config:static-link",
+      "//build/config:no-pie-link",
+      ":entry.link",
+    ]
+    ldflags = [ "-nostdlib" ]
+  }
+} else if (current_toolchain == default_toolchain) {
+  group("entry") {
+    public_deps = [ ":entry(//build/toolchain/ours:kernel-phys-riscv)" ]
   }
 }
 

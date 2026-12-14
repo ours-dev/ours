@@ -47,6 +47,10 @@ group("default") {
     # //kernel/products/image/dev already does for vmours.
     "//kernel/arch/x86/phys/bootshim:bootshim(//build/switch/set/phys.dbg_0:kernel.phys_$current_cpu.phys.dbg_0)",
 
+    # RISC-V S-mode entry. The default build is x86; this one target is what
+    # keeps the riscv phys toolchain producing an ELF a firmware can jump to.
+    "//kernel/arch/riscv/phys:entry",
+
     # Rust-free-optional smoke of the rustc toolchain wiring (rust_bin tool
     # of the host toolchain); keeps the Rust contract exercised on every
     # default build.
