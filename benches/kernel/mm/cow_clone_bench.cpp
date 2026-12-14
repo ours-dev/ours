@@ -16,6 +16,14 @@
 //   smp-private-tree-fault-64     the same, each CPU on a tree of its own: nothing shared.
 //   single-clone-lifecycle        1 CPU create_clone + destroy pairs on a branch of a shared tree.
 //   smp-clone-lifecycle           all online CPUs create_clone + destroy on disjoint tree branches.
+//
+// With `mixed`, only the cases where one CPU clones and destroys without a
+// pause while every other CPU times each of its page faults, one sample a
+// fault. The churned branch is in the faulting CPUs' tree (`-same`) or in a
+// tree of its own (`-other`, the control: the same work for the machine and no
+// lock in common).
+//   mixed-private-fault-churn-{other,same}  write faults on pages a clone has already copied.
+//   mixed-shared-fault-churn-{other,same}   read faults on pages in the hidden node above.
 #include <ours/arch/aspace_layout.hpp>
 #include <ours/cpu.hpp>
 #include <ours/mm/alloc_flags.hpp>
@@ -58,6 +66,13 @@ namespace {
     constexpr usize SIZE_64M = 16384 * PAGE_SIZE;
     constexpr usize SIZE_1M = DENSE_PAGES * PAGE_SIZE;
     constexpr usize SHARED_FAULT_BYTES = SHARED_FAULT_PAGES * PAGE_SIZE;
+    /// A faulting CPU of a mixed case maps its clone MIXED_PASSES times a round
+    /// and faults once in each FAULT_AROUND_STRIDE pages of it.
+    constexpr usize MIXED_PASSES = 4;
+    constexpr usize MIXED_WINDOWS = DENSE_PAGES / FAULT_AROUND_STRIDE;
+    constexpr usize MIXED_FAULTS = MIXED_PASSES * MIXED_WINDOWS;
+    /// How many clone and destroy pairs of a round are sampled.
+    constexpr usize MIXED_PAIRS = 256;
 
     class ScratchBuffer final {
       public:
@@ -834,10 +849,285 @@ namespace {
         return Status::Ok;
     }
 
+    /// Which fault the timed CPUs of a mixed case take.
+    enum class FaultKind : u8 {
+        /// A write to a page the clone has already copied: the clone's own node
+        /// holds all the fault needs.
+        Private,
+
+        /// A read of a page the clone still sees in the hidden node above it.
+        Shared,
+    };
+
+    /// Whose tree the churning CPU of a mixed case clones and destroys in.
+    enum class ChurnTree : u8 {
+        /// A tree nobody faults in: the control.
+        Other,
+
+        /// The tree the faulting CPUs' clones are in.
+        Same,
+    };
+
+    /// An origin of DENSE_PAGES pages and one permanent clone of it, so the
+    /// pages stay in a hidden node however many other clones come and go.
+    struct Tree final {
+        ustl::Arc<mm::VmObjectPaged> origin;
+        ustl::Arc<mm::VmObjectPaged> anchor;
+    };
+
+    struct MixedContext final {
+        std::array<ustl::Arc<mm::VmAspace>, MAX_WORKERS> aspaces{};
+        std::array<ustl::Arc<mm::VmObjectPaged>, MAX_WORKERS> clones{};
+        std::array<std::array<u64, MIXED_FAULTS>, MAX_WORKERS> fault_ns{};
+        std::array<u64, MIXED_PAIRS> pair_ns{};
+        ustl::Arc<mm::VmObjectPaged> churned;
+        usize num_pairs = 0;
+        usize num_faulters = 0;
+        FaultKind kind = FaultKind::Private;
+        std::atomic<bool> churning{false};
+        std::atomic<usize> faulters_done{0};
+    };
+
+    [[nodiscard]]
+    auto make_tree(Tree &out) -> Status {
+        if (auto const status = make_populated_vmo(SIZE_1M, DENSE_PAGES, &out.origin);
+            status != Status::Ok) {
+            return status;
+        }
+        return out.origin->create_clone(0, SIZE_1M, &out.anchor);
+    }
+
+    [[nodiscard]]
+    auto run_mixed_faults(MixedContext &ctx, usize const worker_id) -> Status {
+        constexpr auto RW_USER =
+            mm::MmuFlags::Readable | mm::MmuFlags::Writable | mm::MmuFlags::User;
+        auto cause =
+            mm::VmFault::Cause::Write | mm::VmFault::Cause::Absent | mm::VmFault::Cause::User;
+        if (ctx.kind == FaultKind::Shared) {
+            cause = mm::VmFault::Cause::Absent | mm::VmFault::Cause::User;
+        }
+
+        auto &aspace = *ctx.aspaces[worker_id];
+        usize taken = 0;
+        for (usize pass = 0; pass < MIXED_PASSES; ++pass) {
+            auto mapped = aspace.root_vma()->map_vmo(VirtAddr::Anywhere, SIZE_1M, 0, RW_USER,
+                                                     mm::VmaFlags::PermMask, ctx.clones[worker_id],
+                                                     mm::MapOptions::Lazy, "cow-mixed");
+            if (mapped.is_err()) {
+                return mapped.unwrap_err();
+            }
+            auto const base = mapped.unwrap()->base();
+
+            auto status = Status::Ok;
+            for (usize window = 0; window < MIXED_WINDOWS && status == Status::Ok; ++window) {
+                auto const va = base + window * FAULT_AROUND_STRIDE * PAGE_SIZE;
+                auto const start = time::SteadyClock::now();
+                status = aspace.soft_fault(va, cause);
+                ctx.fault_ns[worker_id][taken] = static_cast<u64>(
+                    duration_cast<Nanoseconds>(time::SteadyClock::now() - start).count());
+                ++taken;
+            }
+            // Tearing down the mapping of a pass cannot recover from failure.
+            auto _ = aspace.root_vma()->unmap(base, SIZE_1M);
+            if (status != Status::Ok) {
+                return status;
+            }
+        }
+        return Status::Ok;
+    }
+
+    /// Clones and destroys until every faulting CPU is done. |churning| is set
+    /// after the first pair whatever came of it: the faulting CPUs wait for it.
+    [[nodiscard]]
+    auto run_mixed_churn(MixedContext &ctx) -> Status {
+        auto status = Status::Ok;
+        do {
+            auto const start = time::SteadyClock::now();
+            ustl::Arc<mm::VmObjectPaged> clone;
+            status = ctx.churned->create_clone(0, SIZE_1M, &clone);
+            clone.reset();
+            auto const elapsed_ns = static_cast<u64>(
+                duration_cast<Nanoseconds>(time::SteadyClock::now() - start).count());
+            if (status == Status::Ok && ctx.num_pairs < MIXED_PAIRS) {
+                ctx.pair_ns[ctx.num_pairs] = elapsed_ns;
+                ++ctx.num_pairs;
+            }
+            ctx.churning.store(true, std::memory_order_release);
+        } while (status == Status::Ok &&
+                 ctx.faulters_done.load(std::memory_order_acquire) < ctx.num_faulters);
+        return status;
+    }
+
+    [[nodiscard]]
+    auto mixed_worker(usize const worker_id, void *const raw) -> Status {
+        auto &ctx = *static_cast<MixedContext *>(raw);
+        if (worker_id == 0) {
+            return run_mixed_churn(ctx);
+        }
+        while (!ctx.churning.load(std::memory_order_acquire)) {
+            arch::spin_hint();
+        }
+        auto const status = run_mixed_faults(ctx, worker_id);
+        ctx.faulters_done.fetch_add(1, std::memory_order_release);
+        return status;
+    }
+
+    [[nodiscard]]
+    auto mixed_case_name(FaultKind const kind, ChurnTree const churn_tree) -> char const * {
+        if (kind == FaultKind::Private) {
+            if (churn_tree == ChurnTree::Other) {
+                return "mixed-private-fault-churn-other";
+            }
+            return "mixed-private-fault-churn-same";
+        }
+        if (churn_tree == ChurnTree::Other) {
+            return "mixed-shared-fault-churn-other";
+        }
+        return "mixed-shared-fault-churn-same";
+    }
+
+    /// The clones, address spaces and churned branch of one mixed case.
+    [[nodiscard]]
+    auto setup_mixed(MixedContext &ctx, Tree &measured, Tree &other, ChurnTree const churn_tree)
+        -> Status {
+        if (auto const status = make_tree(measured); status != Status::Ok) {
+            return status;
+        }
+        if (auto const status = make_tree(other); status != Status::Ok) {
+            return status;
+        }
+        for (usize i = 1; i <= ctx.num_faulters; ++i) {
+            if (auto const status = measured.origin->create_clone(0, SIZE_1M, &ctx.clones[i]);
+                status != Status::Ok) {
+                return status;
+            }
+            if (ctx.kind == FaultKind::Private) {
+                auto const tag = static_cast<u32>(0xD200'0000U + (i << 16U));
+                if (auto const status = fork_private_pages(*ctx.clones[i], DENSE_PAGES, tag);
+                    status != Status::Ok) {
+                    return status;
+                }
+            }
+            if (auto const status = mm::VmAspace::create(
+                    USER_ASPACE_BASE, USER_ASPACE_RESTRICTED_SIZE, mm::VmasKind::User,
+                    mm::VmasFlags::None, "cowclone.mixed", &ctx.aspaces[i]);
+                status != Status::Ok) {
+                return status;
+            }
+        }
+
+        // The churned branch holds one page of its own and has no clone that
+        // stays: each pair makes a hidden node above it and merges it back.
+        auto *tree = &other;
+        if (churn_tree == ChurnTree::Same) {
+            tree = &measured;
+        }
+        if (auto const status = tree->origin->create_clone(0, SIZE_1M, &ctx.churned);
+            status != Status::Ok) {
+            return status;
+        }
+        u32 const word = 0xD300'0000U;
+        return ctx.churned->write(&word, 0, sizeof(word));
+    }
+
+    [[nodiscard]]
+    auto run_mixed_rounds(MixedContext &ctx, PinnedWorkerTeam &team, usize const samples,
+                          bool const csv, char const *const case_name) -> Status {
+        u64 total_ns = 0;
+        u64 max_ns = 0;
+        u64 num_faults = 0;
+        for (usize round = 0; round < WARMUP_ROUNDS + samples; ++round) {
+            ctx.num_pairs = 0;
+            ctx.churning.store(false, std::memory_order_relaxed);
+            ctx.faulters_done.store(0, std::memory_order_relaxed);
+            if (auto const res = team.run_round(mixed_worker, &ctx); res.is_err()) {
+                return res.unwrap_err();
+            }
+            if (round < WARMUP_ROUNDS) {
+                continue;
+            }
+            for (usize i = 1; i <= ctx.num_faulters; ++i) {
+                for (auto const ns: ctx.fault_ns[i]) {
+                    emit_sample(csv, case_name, "ns/fault", "ns", ns);
+                    total_ns += ns;
+                    max_ns = std::max(max_ns, ns);
+                    ++num_faults;
+                }
+            }
+            for (usize i = 0; i < ctx.num_pairs; ++i) {
+                emit_sample(csv, case_name, "ns/pair", "ns", ctx.pair_ns[i]);
+            }
+        }
+
+        if (!csv) {
+            log::info("cowclone.bench: {} ({} faulting CPUs, {} rounds): avg {} max {} ns/fault",
+                      case_name, ctx.num_faulters, samples, total_ns / num_faults, max_ns);
+        }
+        return Status::Ok;
+    }
+
+    [[nodiscard]]
+    auto bench_mixed_load(usize const samples, bool const csv, FaultKind const kind,
+                          ChurnTree const churn_tree) -> Status {
+        auto const case_name = mixed_case_name(kind, churn_tree);
+        if (Cpu::num_online_cpus() < 2) {
+            log::info("cowclone.bench: skip  {}: needs >= 2 online CPUs", case_name);
+            return Status::Ok;
+        }
+
+        PinnedWorkerTeam team;
+        if (auto const status = team.start(); status != Status::Ok) {
+            return status;
+        }
+        // Too large for a kernel stack.
+        auto *const ctx = new (mm::ALLOC_KERNEL) MixedContext;
+        if (ctx == nullptr) {
+            return Status::OutOfMem;
+        }
+        ctx->kind = kind;
+        ctx->num_faulters = team.num_workers() - 1;
+
+        Tree measured;
+        Tree other;
+        auto status = setup_mixed(*ctx, measured, other, churn_tree);
+        if (status == Status::Ok) {
+            status = run_mixed_rounds(*ctx, team, samples, csv, case_name);
+        }
+
+        team.stop();
+        for (auto &aspace: ctx->aspaces) {
+            if (aspace) {
+                // Address space teardown at benchmark exit is best-effort cleanup.
+                auto _ = aspace->destroy();
+            }
+        }
+        delete ctx;
+        return status;
+    }
+
+    [[nodiscard]]
+    auto run_mixed_cases(bench::Run const &run, usize const samples, bool const csv) -> Status {
+        for (auto const kind: {FaultKind::Private, FaultKind::Shared}) {
+            for (auto const churn_tree: {ChurnTree::Other, ChurnTree::Same}) {
+                auto const case_name = mixed_case_name(kind, churn_tree);
+                if (!run.measures(case_name, bench::Needs::AnyMachine)) {
+                    continue;
+                }
+                if (auto const status = bench_mixed_load(samples, csv, kind, churn_tree);
+                    status != Status::Ok) {
+                    log::error("cowclone.bench: {} failed: {}", case_name, to_string(status));
+                    return status;
+                }
+            }
+        }
+        return Status::Ok;
+    }
+
     auto cow_clone_bench_command(gktl::Invocation const &invocation) -> int {
         auto options = gktl::Options{"cowclone.bench"};
         options.add<bool>("all").help("run hardware-only metrics on an emulator too");
         options.add<bool>("csv").help("emit raw CSV samples for scripts/perf_stats.py");
+        options.add<bool>("mixed").help("run only the faults against clone and destroy cases");
         options.add<u64>("samples")
             .defaults_to(u64{DEFAULT_SAMPLES})
             .help("number of measured rounds");
@@ -857,6 +1147,13 @@ namespace {
         bench::Run const run("cowclone.bench", args.get<bool>("all"));
         if (csv) {
             log::info("cowclone.bench: csv,case,metric,unit,value");
+        }
+
+        if (args.get<bool>("mixed")) {
+            if (run_mixed_cases(run, samples, csv) != Status::Ok) {
+                return 1;
+            }
+            return run.finish();
         }
 
         if (run.measures("sparse-16m-clone", bench::Needs::AnyMachine)) {
@@ -946,5 +1243,5 @@ namespace {
 } // namespace ours
 
 GKTL_COMMAND(CowCloneBench, "cowclone.bench", ours::cow_clone_bench_command,
-             "cowclone.bench [csv] [samples=N] [all]: COW clone lifecycle and SMP "
+             "cowclone.bench [csv] [mixed] [samples=N] [all]: COW clone lifecycle and SMP "
              "shared-tree contention benchmark");
