@@ -1634,30 +1634,37 @@ auto VmCowPages::cow_page(u64 const offset, FoundContent const &found,
     }
 
     // Someone else still sees the page, or it is not the hidden node's to give:
-    // allocate an unzeroed frame and overwrite all PAGE_SIZE bytes immediately.
+    // allocate an unzeroed frame and overwrite all PAGE_SIZE bytes below.
     VmPage *copy = nullptr;
     if (auto const status = alloc_pages(0, &copy, request, ZeroFill::Skip); Status::Ok != status) {
         return ktl::err(status);
     }
-    std::memcpy(PhysMap::phys_to_virt<u8>(frame_to_phys(copy)),
-                PhysMap::phys_to_virt<u8>(frame_to_phys(source)), PAGE_SIZE);
 
+    // Into this node's store before the copy: it is the last step that can
+    // fail, and it fails with nothing given up.
     if (auto const status = m_pages.insert_page(PgOff(offset >> PAGE_SHIFT), copy);
         Status::Ok != status) {
         free_frames(copy);
         return ktl::err(status);
     }
-    file_page_locked(copy, PgOff(offset >> PAGE_SHIFT), Fill::Anonymous);
+
+    // Before this node stops viewing |source|: from then on the last viewer may
+    // take that frame and write it, and an entry still pointing at it would
+    // show this node the write.
     if (unmap == CowUnmap::Required) {
-        // Every mapping of this offset may still point at the inherited frame.
         range_change_locked(offset, PAGE_SIZE, RangeOp::Unmap);
     }
 
+    // The copy section: the only part that reads or changes what |holder| owns.
+    std::memcpy(PhysMap::phys_to_virt<u8>(frame_to_phys(copy)),
+                PhysMap::phys_to_virt<u8>(frame_to_phys(source)), PAGE_SIZE);
     // Only a hidden node's page carries a count; a page a plain node holds
     // has no other viewer to lose.
     if (holder->is_hidden()) {
-        source->as<page::VmmBody>().drop_share();
+        stop_viewing_locked(found);
     }
+
+    file_page_locked(copy, PgOff(offset >> PAGE_SHIFT), Fill::Anonymous);
     return ktl::ok(copy);
 }
 

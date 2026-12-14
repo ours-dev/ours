@@ -75,22 +75,24 @@ No function below holds two siblings, so equal orders never meet. Every guard on
 
 ### The fault, and what is under the hidden node's lock
 
-`cow_page()` is today one function under the one lock: find, allocate, copy, insert, file, unmap, drop a share. It becomes three steps, and only the middle one is under the ancestor's lock:
+`cow_page()` was one function under the one lock: find, allocate, copy, insert, file, unmap, drop a share. Its order is now the one the per-node lock needs, and only one part of it is under the ancestor's lock:
 
 1. Under the node's lock, walk up hand over hand to the node X that holds the page and lock X. If the page is the last viewer's (`share_count == 0`), take it now, still under X (it moves into the node, no copy), and stop. Otherwise unlock X.
-2. Allocate the frame, with no lock but the node's own. Then walk to X again and lock it: this is the copy section. Check again that the page is there and still has other viewers; if not, free the frame and go to the first step's take. `memcpy` and `drop_share()`, unlock X.
-3. Under the node's lock only: insert the frame, file it, unmap the old entry.
+2. Under the node's lock only: allocate a frame, insert it (the last step that can fail), and unmap the node's mappings of the offset.
+3. Walk to X again and lock it: the copy section. `memcpy`, then `stop_viewing_locked()`, which drops a share, or frees the page if the others have left meanwhile. Unlock X and file the new frame.
+
+The unmap comes before the share is given up: from then on the last viewer may take the old frame and write it, and an entry of this node still pointing at it would show that write. The insert comes before the copy so that nothing can fail once the share is gone.
 
 The walk is done twice for a fault that copies, which the measurement says is under 1% of a round each. Two leaves of one hidden node, one offset, then run like this:
 
 | Time | Leaf 1 | Leaf 2 | Lock of H |
 |---|---|---|---|
 | 1 | locks itself; finds the page, 2 viewers | locks itself; finds the page, 2 viewers | each for a moment |
-| 2 | allocates a frame | allocates a frame | free |
+| 2 | allocates, inserts, unmaps | allocates, inserts, unmaps | free |
 | 3 | copies, drops the share (now 1 viewer) | waits | leaf 1 |
-| 4 | inserts, files, unmaps | finds the page again with no other viewer: takes it, frees its spare frame | leaf 2 |
+| 4 | files the frame | finds the page again, copies, is the last viewer: frees H's page | leaf 2 |
 
-The spare frame at time 4 is a cost of this design, paid only when the last two viewers race. A single walk that allocates before it knows is the alternative, and costs a frame whenever the page turns out to be the last viewer's.
+The copy at time 4 is one more than a take would have cost, and is paid only when the last two viewers race. Going back to step 1 to take the page instead would need the frame taken out again; that is not worth the path.
 
 ### Death
 
