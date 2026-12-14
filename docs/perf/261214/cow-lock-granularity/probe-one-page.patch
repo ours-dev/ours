@@ -1,0 +1,13 @@
+diff --git a/kernel/mm/vm_cow_pages.cpp b/kernel/mm/vm_cow_pages.cpp
+index b1128ded9..627757f6f 100644
+--- a/kernel/mm/vm_cow_pages.cpp
++++ b/kernel/mm/vm_cow_pages.cpp
+@@ -2135,7 +2135,7 @@ auto VmCowPages::Cursor::maybe_pages_matching(PhysAddr *const out_pa, usize cons
+     }
+ 
+     usize count = 0;
+-    while (count < limit) {
++    while (count < limit && m_target->m_parent == nullptr) {
+         auto const next = m_target->find_content(m_offset);
+         if (!next.page || writable_here(next) != expected_writable) {
+             break;

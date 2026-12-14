@@ -1,0 +1,52 @@
+diff --git a/kernel/kernel/sync/rwlock.cpp b/kernel/kernel/sync/rwlock.cpp
+index 0f4dbfbf8..c4a6b8f8e 100644
+--- a/kernel/kernel/sync/rwlock.cpp
++++ b/kernel/kernel/sync/rwlock.cpp
+@@ -10,6 +10,7 @@
+ 
+ #include <arch/auto_interrupt_disabler.hpp>
+ #include <arch/spin_hint.hpp>
++#include <logz4/log.hpp>
+ 
+ namespace ours::sync {
+ using task::Interruptible;
+@@ -130,12 +131,21 @@ auto RwLock::acquire_shared() -> void {
+ 
+ auto RwLock::acquire_shared_slowpath() -> void {
+     auto *const curr = Thread::Current::get();
++    u64 parks = 0;
++    auto const begin = time::SteadyClock::now();
++    auto const report = [&]() -> void {
++        auto const us = duration_cast<Microseconds>(time::SteadyClock::now() - begin).count();
++        if (us >= 3000) {
++            log::info("rwlock-probe: {} {}", us, parks);
++        }
++    };
+     while (true) {
+         // Retry fast path after waking up.
+         auto fast = m_state.load(std::memory_order_relaxed);
+         while ((fast & (WRITER_ACTIVE | WRITER_WAITING)) == 0) {
+             if (m_state.compare_exchange_weak(fast, fast + 1, std::memory_order_acquire,
+                                               std::memory_order_relaxed)) {
++                report();
+                 return;
+             }
+         }
+@@ -148,7 +158,8 @@ auto RwLock::acquire_shared_slowpath() -> void {
+                 if ((state & (WRITER_ACTIVE | WRITER_WAITING)) == 0) {
+                     if (m_state.compare_exchange_weak(state, state + 1, std::memory_order_acquire,
+                                                       std::memory_order_relaxed)) {
+-                        return;
++                        report();
++                return;
+                     }
+                     continue;
+                 }
+@@ -171,6 +182,7 @@ auto RwLock::acquire_shared_slowpath() -> void {
+         }
+ 
+         auto _ = m_reader_waiters.park_thread_postamble(curr, time::Deadline::infinite());
++        ++parks;
+     }
+ }
+ 
