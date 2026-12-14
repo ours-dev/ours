@@ -13,7 +13,7 @@ comments, for the machine, the build and the command.
 Usage:
 
     python3 scripts/perf_stats.py FILE.csv
-        One table: n, min, median, p90, max, mean and standard deviation of
+        One table: n, min, median, p90, p99, max, mean and standard deviation of
         every case and metric, in the order they first appear.
 
     python3 scripts/perf_stats.py --compare BEFORE.csv AFTER.csv
@@ -74,6 +74,7 @@ def stats(samples: list[float]) -> dict[str, float]:
     mean = sum(s) / n
     var = sum((x - mean) ** 2 for x in s) / (n - 1) if n > 1 else 0.0
     return {"n": n, "min": s[0], "median": quantile(s, 0.5), "p90": quantile(s, 0.9),
+            "p99": quantile(s, 0.99),
             "max": s[-1], "mean": mean, "stddev": math.sqrt(var)}
 
 
@@ -92,12 +93,12 @@ def fmt(x: float) -> str:
 
 def table(path: Path) -> None:
     data = read(path)
-    print("| case | metric | unit | n | min | median | p90 | max | mean | stddev |")
-    print("|---|---|---|---|---|---|---|---|---|---|")
+    print("| case | metric | unit | n | min | median | p90 | p99 | max | mean | stddev |")
+    print("|---|---|---|---|---|---|---|---|---|---|---|")
     for (case, metric), (unit, samples) in data.items():
         st = stats(samples)
         print(f"| {case} | {metric} | {unit} | {st['n']} | " + " | ".join(
-            fmt(st[k]) for k in ("min", "median", "p90", "max", "mean", "stddev")) + " |")
+            fmt(st[k]) for k in ("min", "median", "p90", "p99", "max", "mean", "stddev")) + " |")
 
 
 def compare(before_path: Path, after_path: Path) -> None:
