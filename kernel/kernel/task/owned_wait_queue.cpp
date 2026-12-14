@@ -324,7 +324,7 @@ auto OwnedWaitQueue::park_and_assign_owner_postamble(Thread *const curr,
 }
 
 template <typename Upstream, typename Downstream>
-constexpr static auto FromThreadToOwq =
+constexpr static auto THREAD_TO_OWQ =
     std::is_same_v<Upstream, Thread> && std::is_same_v<Downstream, OwnedWaitQueue>;
 
 template <OwnedWaitQueue::PropagateOp Op, typename Upstream, typename Downstream>
@@ -334,7 +334,7 @@ auto OwnedWaitQueue::begin_propagate(Upstream &upstream, Downstream &downstream,
     static_assert(Op != PropagateOp::BaseProfileOverrided);
 
     InheritedProfile inherited_profile;
-    if constexpr (FromThreadToOwq<Upstream, Downstream>) { // From Thread to OWQ.
+    if constexpr (THREAD_TO_OWQ<Upstream, Downstream>) {   // From Thread to OWQ.
         Self &owq = downstream;                            // Type annotation.
         Thread &thread = upstream;                         // Type annotation.
 
@@ -374,7 +374,7 @@ auto OwnedWaitQueue::complete_propagate(Upstream &upstream, Downstream &downstre
                                         InheritedProfile const *added, InheritedProfile const *lost,
                                         PropagateTag<Op> op) -> void {
     auto [thread, owq] = ustl::make_tuple<Thread *, Self *>(0, 0);
-    if constexpr (FromThreadToOwq<Upstream, Downstream>) {
+    if constexpr (THREAD_TO_OWQ<Upstream, Downstream>) {
         owq = &downstream;
         thread = &upstream;
     } else {
