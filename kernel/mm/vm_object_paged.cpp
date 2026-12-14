@@ -27,11 +27,11 @@ static ObjectCache<VmObjectPaged> VMO_PAGED_CACHE;
 
 VmObjectPaged::VmObjectPaged(VmoFlags vmof, ustl::Arc<VmCowPages> cowpages, usize const cow_offset,
                              usize const size)
-    : Base(gktl::magic<Self>(), Type::Paged, vmof, cowpages->lock())
+    : Base(gktl::magic<Self>(), Type::Paged, vmof, cowpages->lock(), cowpages->lock_order())
     , m_cow_pages(ustl::move(cowpages))
     , m_cow_offset(cow_offset)
     , m_size(size) {
-    Guard guard{m_lock};
+    Guard guard{m_lock, lock_order()};
     assert_cow_pages_locked();
     m_cow_pages->attach_view_locked(*this);
 }
@@ -39,7 +39,7 @@ VmObjectPaged::VmObjectPaged(VmoFlags vmof, ustl::Arc<VmCowPages> cowpages, usiz
 VmObjectPaged::~VmObjectPaged() {
     // The view leaves the group before its members are destroyed.
     {
-        Guard guard{m_lock};
+        Guard guard{m_lock, lock_order()};
         assert_cow_pages_locked();
         m_cow_pages->detach_view_locked(*this);
     }
@@ -254,7 +254,7 @@ auto VmObjectPaged::create_contiguous(Gaf const alloc_flags, usize const size, u
 
     auto status = Status::Ok;
     {
-        Guard guard{cow_pages->lock()};
+        Guard guard{cow_pages->lock(), cow_pages->lock_order()};
         cow_pages->lock().assert_held();
         for (usize index = 0; index < nr_pages; ++index) {
             auto *const frame = &frames->front().value();
@@ -301,7 +301,7 @@ auto VmObjectPaged::create_from_wired_pages(Gaf const alloc_flags, PhysAddr cons
     // insert path is written for it. Each frame is unwired first and added
     // second; a failure of either is fatal.
     {
-        Guard guard{cow_pages->lock()};
+        Guard guard{cow_pages->lock(), cow_pages->lock_order()};
         cow_pages->lock().assert_held();
         for (usize index = 0; index < size / PAGE_SIZE; ++index) {
             auto const phys = base + index * PAGE_SIZE;
@@ -368,7 +368,7 @@ auto VmObjectPaged::create_clone(usize const offset, usize const size,
     }
     ustl::Arc<VmCowPages> pages;
     {
-        Guard guard{m_lock};
+        Guard guard{m_lock, lock_order()};
         assert_cow_pages_locked();
         // In the pages' bytes, and no further than the end of this object's
         // window of them: what lies past a slice is the parent's, not the
@@ -398,7 +398,7 @@ auto VmObjectPaged::commit_range_internal(usize const offset, usize const size,
     auto status = Status::Ok;
     while (done < size) {
         {
-            Guard guard{m_lock};
+            Guard guard{m_lock, lock_order()};
             // Recheck the whole range after each wait, with the lock held.
             if (size > m_size || offset > m_size - size) {
                 status = Status::OutOfRange;
@@ -423,7 +423,7 @@ auto VmObjectPaged::commit_range_internal(usize const offset, usize const size,
 
     if (mode == VmCowPages::CommitMode::Pin && Status::Ok != status && done != 0) {
         // A failed pin releases this call's pins. The materialized pages stay.
-        Guard guard{m_lock};
+        Guard guard{m_lock, lock_order()};
         assert_cow_pages_locked();
         [[maybe_unused]]
         auto const undone = m_cow_pages->unpin_range_locked(m_cow_offset + offset, done);
@@ -469,7 +469,7 @@ auto VmObjectPaged::unpin_range(usize const offset, usize const size) -> Status 
         return Status::InvArgs;
     }
 
-    Guard guard{m_lock};
+    Guard guard{m_lock, lock_order()};
     if (size > m_size || offset > m_size - size) {
         return Status::OutOfRange;
     }
@@ -485,7 +485,7 @@ auto VmObjectPaged::lookup_contiguous(usize const offset, usize const size, Phys
         return Status::InvArgs;
     }
 
-    Guard guard{m_lock};
+    Guard guard{m_lock, lock_order()};
     if (size > m_size || offset > m_size - size) {
         return Status::OutOfRange;
     }
@@ -522,7 +522,7 @@ auto VmObjectPaged::take_pages(usize const offset, usize const size, VmPageSplic
         return Status::InvArgs;
     }
 
-    Guard guard{m_lock};
+    Guard guard{m_lock, lock_order()};
     // Written so that it cannot wrap, as commit_range_internal() is.
     if (size > m_size || offset > m_size - size) {
         return Status::OutOfRange;
@@ -545,7 +545,7 @@ auto VmObjectPaged::supply_pages(usize const offset, usize const size,
         return Status::InvArgs;
     }
 
-    Guard guard{m_lock};
+    Guard guard{m_lock, lock_order()};
     // Written so that it cannot wrap, as commit_range_internal() is.
     if (size > m_size || offset > m_size - size) {
         return Status::OutOfRange;
@@ -558,7 +558,7 @@ auto VmObjectPaged::supply_pages(usize const offset, usize const size,
 auto VmObjectPaged::detach_source() -> void {
     m_canary.verify<Self>();
 
-    Guard guard{m_lock};
+    Guard guard{m_lock, lock_order()};
     assert_cow_pages_locked();
     m_cow_pages->detach_source_locked();
 }
@@ -629,7 +629,7 @@ auto VmObjectPaged::copy_page_by_page(usize const offset, usize const size, bool
         ustl::Option<UserCopyFault> fault;
         auto must_wait = false;
         {
-            Guard guard{m_lock};
+            Guard guard{m_lock, lock_order()};
             // Checked before anything is copied, and written so that it cannot
             // wrap, as commit_range_internal() is. A range that runs off the end
             // copies nothing rather than a prefix: no caller here wants a short
@@ -777,7 +777,7 @@ auto VmObjectPaged::committed_pages(usize const offset, usize const len) -> usiz
         return 0;
     }
     auto const clipped = std::min<usize>(len, m_size - offset);
-    Guard guard{m_cow_pages->lock()};
+    Guard guard{m_cow_pages->lock(), m_cow_pages->lock_order()};
     m_cow_pages->lock().assert_held();
     return m_cow_pages->nr_pages_in_locked(m_cow_offset + offset, clipped);
 }

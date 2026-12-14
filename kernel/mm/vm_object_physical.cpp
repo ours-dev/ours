@@ -4,7 +4,7 @@
 
 namespace ours::mm {
 VmObjectPhysical::VmObjectPhysical(PhysAddr base, usize size, VmoFlags flags)
-    : Base(gktl::magic<Self>(), VmObject::Type::Physical, flags, m_own_lock)
+    : Base(gktl::magic<Self>(), VmObject::Type::Physical, flags, m_own_lock, LockOrder{1})
     , m_phys_base(base)
     , m_size(size) {}
 

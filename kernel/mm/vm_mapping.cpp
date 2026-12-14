@@ -177,7 +177,7 @@ auto VmMapping::activate() -> Status {
     // Reserved mappings have no backing VMO and therefore no VMO mapping list
     // to join.
     if (m_vmo) {
-        Guard guard{m_vmo->lock()};
+        Guard guard{m_vmo->lock(), m_vmo->lock_order()};
         m_vmo->add_mapping(*this);
     }
     mark_active();
@@ -217,7 +217,7 @@ auto VmMapping::destroy() -> Status {
     // with a VMO.
     if (m_vmo) {
         {
-            Guard guard{m_vmo->lock()};
+            Guard guard{m_vmo->lock(), m_vmo->lock_order()};
             m_vmo->remove_mapping(*this);
         }
         m_vmo = {};
@@ -254,7 +254,7 @@ auto VmMapping::map_paged(VmObjectPaged *vmo, VirtAddr base, usize size, MapOpti
     // The object's lock is held from the cursor to the last page table entry,
     // inside the address space lock map() holds: a page found here must still
     // belong to the object when it is mapped. See VmObjectPaged::lock().
-    Guard guard{vmo->lock()};
+    Guard guard{vmo->lock(), vmo->lock_order()};
     auto cursor = vmo->lookup_cursor_locked(m_vmo_ofs + (base - m_base), size);
     if (!cursor) {
         return cursor.unwrap_err();
@@ -520,7 +520,7 @@ auto VmMapping::protect_locked(VirtAddr base, usize size, MmuFlags mmuf) -> Stat
     };
 
     if (m_vmo) {
-        Guard guard{m_vmo->lock()};
+        Guard guard{m_vmo->lock(), m_vmo->lock_order()};
         return apply();
     }
     return apply();
@@ -656,7 +656,7 @@ auto VmMapping::unmap_locked(VirtAddr base, usize size, UnmapOptions options) ->
     };
 
     if (m_vmo) {
-        Guard guard{m_vmo->lock()};
+        Guard guard{m_vmo->lock(), m_vmo->lock_order()};
         return apply();
     }
     return apply();
@@ -762,7 +762,7 @@ auto VmMapping::page_fault(VmFault *vmf) -> ustl::Pair<Status, usize> {
     // or a fault racing a write() to it, wrote the tree concurrently. Held up
     // to the page table entry, so the page cannot be decommitted between
     // being found and being mapped.
-    Guard guard{paged->lock()};
+    Guard guard{paged->lock(), paged->lock_order()};
 
     // Bounded forward fault-around window (64 KiB aligned, matching one
     // VmPageList chunk and always staying inside a single 2 MiB level-1 PT).
@@ -908,7 +908,7 @@ auto VmMapping::widen_present_locked(VmFault *vmf, VirtAddr va, PhysAddr existin
     if (auto *paged = as<VmObjectPaged>(m_vmo.as_ptr_mut())) {
         // Same lock, same order as the demand path: the object's, inside the
         // address space's.
-        Guard guard{paged->lock()};
+        Guard guard{paged->lock(), paged->lock_order()};
         if (will_write) {
             auto cursor = paged->lookup_cursor_locked(m_vmo_ofs + (va - m_base), PAGE_SIZE);
             if (!cursor) {

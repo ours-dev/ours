@@ -58,7 +58,7 @@ namespace {
     TA_NO_THREAD_SAFETY_ANALYSIS
     auto kind_at(mm::VmObjectPaged &vmo, usize const index) -> Kind {
         auto &node = const_cast<ustl::Arc<mm::VmCowPages> &>(vmo.cow_pages());
-        Guard guard{node->lock()};
+        Guard guard{node->lock(), node->lock_order()};
         auto cursor = node->lookup_cursor_locked(index * P, P);
         // Looking is not using.
         cursor.disable_mark_accessed();
@@ -215,7 +215,7 @@ namespace {
                 auto *const node = backing.as_ptr_mut();
                 ustl::Arc<mm::VmCowPages> clone_pages;
                 mm::VmPageSpliceList transferred(1);
-                Guard guard{node->lock()};
+                Guard guard{node->lock(), node->lock_order()};
                 EXPECT_TRUE(node->create_clone_locked(0, P, 2 * P, &clone_pages) ==
                                     Status::BadState &&
                                 !clone_pages,

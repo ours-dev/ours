@@ -116,7 +116,7 @@ namespace {
     TA_NO_THREAD_SAFETY_ANALYSIS
     auto nr_pinned(mm::VmObjectPaged &vmo) -> usize {
         auto &node = const_cast<ustl::Arc<mm::VmCowPages> &>(vmo.cow_pages());
-        Guard guard{node->lock()};
+        Guard guard{node->lock(), node->lock_order()};
         return node->nr_pinned_pages_locked();
     }
 

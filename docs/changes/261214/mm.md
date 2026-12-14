@@ -89,3 +89,43 @@ None.
 - Why can a node's death not be its destructor once every node has its own lock?
 - Why must the node's pages leave it under the lock now, when they used to be freed after it?
 - Why does `die()` hand the parent reference to its caller instead of dropping it?
+
+## A mutex per COW node, the hidden node's held only for the copy, on `perf/cow-per-node` (2026-12-14)
+
+**Files**
+- `kernel/mm/include/ours/mm/vm_cow_pages.hpp`, `vm_cow_pages.cpp` — `HierarchyState` is gone; each node has a `Nestable` mutex and a lock order; `LockedNode` walks up hand over hand, `LockedChain` holds every ancestor; `find_above()`; `cow_page()` lets the hidden node's lock go over the allocation and takes it again for the copy; death locks the sibling and starts again if the tree changed
+- `kernel/mm/include/ours/mm/vm_object.hpp` and the object, mapping and test sources — every guard of an object's lock names `lock_order()`
+
+**Symptom**
+Latent: every fault in one tree took one mutex, so CPUs writing different clones of one object ran one at a time.
+
+**Cause**
+One lock covered the whole tree, although a fault reads its ancestors one at a time and changes only its own node, the share count and, for the last viewer, one hidden node's slot.
+
+**Change**
+The design is `.agents/tasks/cow-per-node-lock/DESIGN.md`. Two rules in it were wrong or missing, and are settled here:
+
+- Two siblings that die at once would each have locked the other first. They are locked by lock order, and at equal order by address.
+- A node under a parent that is not hidden (only tests make one) needs an order below its parent with room between: `order_below()`.
+
+**Reference**
+Zircon `VmCowPages`: a `Mutex` per node with `VmLockNestable`, `LockedPtr`, and the lock order in `vm_cow_pages.h`.
+
+**Verification**
+- `boot_check.py`: dbg PASS (46 passed, 5 skipped), rel PASS (44 passed, 8 skipped, 7/7 required), host tests 186 passed.
+- `ktest all` (dbg): 111 ran, 93 passed, 17 skipped, 1 failed, the known `PmNode.LowZonesKeepAReserve`.
+- `ktest all` with `lockdep_enable=true`: 111 ran, 94 passed, 17 skipped, 0 failed, no lockdep report. The first run reported 28: five test files took an object's lock with no order, and `order_below()` did not exist yet.
+
+**Deliberately not done**
+No test makes two siblings die at once on purpose; `smp-clone-lifecycle` of `cowclone.bench` is the only load on that path.
+
+**How it was found**
+None.
+
+**The user's prediction**
+None.
+
+**Three questions you should be able to answer**
+- Why can the last viewer's page not move while the hidden node's lock is let go, except downwards?
+- Why must a sibling be locked before the parent, and what makes two dying siblings agree on which is first?
+- What would go wrong if a walk let go of a node before it locked that node's parent?

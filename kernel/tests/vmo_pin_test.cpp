@@ -54,7 +54,7 @@ namespace {
     TA_NO_THREAD_SAFETY_ANALYSIS
     auto filed_at(mm::VmObjectPaged &vmo, usize const index) -> Filed {
         auto &node = const_cast<ustl::Arc<mm::VmCowPages> &>(vmo.cow_pages());
-        Guard guard{node->lock()};
+        Guard guard{node->lock(), node->lock_order()};
         auto cursor = node->lookup_cursor_locked(index * P, P);
         // Looking is not using.
         cursor.disable_mark_accessed();
@@ -71,7 +71,7 @@ namespace {
     TA_NO_THREAD_SAFETY_ANALYSIS
     auto nr_pinned(mm::VmObjectPaged &vmo) -> usize {
         auto &node = const_cast<ustl::Arc<mm::VmCowPages> &>(vmo.cow_pages());
-        Guard guard{node->lock()};
+        Guard guard{node->lock(), node->lock_order()};
         return node->nr_pinned_pages_locked();
     }
 

@@ -79,7 +79,7 @@ namespace {
     // The lock is taken on the line above and held to the end of the function.
     TA_NO_THREAD_SAFETY_ANALYSIS
     auto lookup(Node &node, bool const will_write, usize const page_index) -> ktl::Result<Found> {
-        Guard guard{node->lock()};
+        Guard guard{node->lock(), node->lock_order()};
         auto cursor = node->lookup_cursor_locked(page_index * PAGE_SIZE, PAGE_SIZE);
         mm::MultiPageRequest request;
         return cursor.require_page(will_write, 1, &request);
@@ -87,19 +87,19 @@ namespace {
 
     TA_NO_THREAD_SAFETY_ANALYSIS
     auto nr_pages(Node &node) -> usize {
-        Guard guard{node->lock()};
+        Guard guard{node->lock(), node->lock_order()};
         return node->nr_pages_locked();
     }
 
     TA_NO_THREAD_SAFETY_ANALYSIS
     auto is_dead(Node &node) -> bool {
-        Guard guard{node->lock()};
+        Guard guard{node->lock(), node->lock_order()};
         return node->life_cycle_locked() == VmCowPages::LifeCycle::Dead;
     }
 
     TA_NO_THREAD_SAFETY_ANALYSIS
     auto nr_children(Node &node) -> usize {
-        Guard guard{node->lock()};
+        Guard guard{node->lock(), node->lock_order()};
         return node->nr_children_locked();
     }
 
@@ -108,31 +108,34 @@ namespace {
     // analysis cannot tell that the two are under one mutex.
     TA_NO_THREAD_SAFETY_ANALYSIS
     auto parent_of(Node &node) -> VmCowPages const * {
-        Guard guard{node->lock()};
+        Guard guard{node->lock(), node->lock_order()};
         return node->parent_locked();
     }
 
     TA_NO_THREAD_SAFETY_ANALYSIS
     auto parent_of_node(Node &tree, VmCowPages const *const node) -> VmCowPages const * {
-        Guard guard{tree->lock()};
+        auto *const held = const_cast<VmCowPages *>(node);
+        Guard guard{held->lock(), held->lock_order()};
         return node->parent_locked();
     }
 
     TA_NO_THREAD_SAFETY_ANALYSIS
     auto pages_in(Node &tree, VmCowPages const *const node) -> usize {
-        Guard guard{tree->lock()};
+        auto *const held = const_cast<VmCowPages *>(node);
+        Guard guard{held->lock(), held->lock_order()};
         return node->nr_pages_locked();
     }
 
     TA_NO_THREAD_SAFETY_ANALYSIS
     auto children_in(Node &tree, VmCowPages const *const node) -> usize {
-        Guard guard{tree->lock()};
+        auto *const held = const_cast<VmCowPages *>(node);
+        Guard guard{held->lock(), held->lock_order()};
         return node->nr_children_locked();
     }
 
     TA_NO_THREAD_SAFETY_ANALYSIS
     auto clone_raw(Node &source, u64 const offset, usize const size, Node &out) -> Status {
-        Guard guard{source->lock()};
+        Guard guard{source->lock(), source->lock_order()};
         return source->create_clone_locked(offset, size, ~u64{0}, &out);
     }
 
@@ -186,7 +189,7 @@ namespace {
 
     TA_NO_THREAD_SAFETY_ANALYSIS
     auto add_marker(Node &node, usize const page_index) -> Status {
-        Guard guard{node->lock()};
+        Guard guard{node->lock(), node->lock_order()};
         return node->add_zero_marker_locked(page_index);
     }
 
@@ -243,7 +246,7 @@ namespace {
     TA_NO_THREAD_SAFETY_ANALYSIS
     auto remove_write(ustl::Arc<mm::VmObjectPaged> &vmo, usize const offset, usize const len)
         -> void {
-        Guard guard{vmo->lock()};
+        Guard guard{vmo->lock(), vmo->lock_order()};
         vmo->range_change_locked(offset, len, mm::RangeOp::RemoveWrite);
     }
 
@@ -565,7 +568,7 @@ namespace {
                                                        task::DEFAULT_PRIORITY);
             if (thread != nullptr) {
                 thread->set_aspace(aspace.as_ptr_mut());
-                Guard guard{code->lock()};
+                Guard guard{code->lock(), code->lock_order()};
                 auto _ = thread->resume();
                 // The only lock it can wait for is this one, past its look at
                 // the entry: nothing else holds the address space's.
@@ -596,7 +599,7 @@ namespace {
     TA_NO_THREAD_SAFETY_ANALYSIS
     auto operate_cow_range(ustl::Arc<mm::VmCowPages> const &cow, usize const offset,
                            usize const len, mm::RangeOp const op) -> void {
-        Guard guard{const_cast<ustl::Arc<mm::VmCowPages> &>(cow)->lock()};
+        Guard guard{const_cast<ustl::Arc<mm::VmCowPages> &>(cow)->lock(), cow->lock_order()};
         const_cast<ustl::Arc<mm::VmCowPages> &>(cow)->range_change_locked(offset, len, op);
     }
 
@@ -1923,7 +1926,7 @@ namespace {
         // and has two more that the parent cannot reach.
         Node child;
         EXPECT_TRUE(make_child(parent, 0, 3, 5, false, child), "a child of the parent is made");
-        EXPECT_TRUE(&child->lock() == &parent->lock(),
+        EXPECT_TRUE(&child->lock() != &parent->lock(),
                     "the child takes the parent's lock, not one of its own");
         EXPECT_TRUE(reads_lenders_page(child, 0, p0) && holds_only(p0, 0xA0),
                     "the child reads the parent's page 0, read-only, and allocates nothing");
@@ -1959,7 +1962,7 @@ namespace {
         // A chain: the grandchild's offset and limit compose with its parent's.
         Node grandchild;
         EXPECT_TRUE(make_child(child, 0, 5, 5, false, grandchild), "a child of the child is made");
-        EXPECT_TRUE(&grandchild->lock() == &parent->lock(),
+        EXPECT_TRUE(&grandchild->lock() != &parent->lock(),
                     "and it is in the same tree, with the same lock");
         EXPECT_TRUE(reads_lenders_page(grandchild, 0, p0) && reads_lenders_page(grandchild, 1, p1),
                     "it reads the pages two hops up");
@@ -2050,7 +2053,7 @@ namespace {
         auto const *const shared = parent_of(origin);
         EXPECT_TRUE(shared != nullptr && shared->is_hidden() && parent_of(clone1) == shared,
                     "the node and its clone hang under one hidden node");
-        EXPECT_TRUE(&clone1->lock() == &origin->lock(), "in one tree, under one lock");
+        EXPECT_TRUE(&clone1->lock() != &origin->lock(), "in one tree, each under its own lock");
         EXPECT_TRUE(pages_in(origin, origin.as_ptr()) == 0 && pages_in(origin, shared) == 2,
                     "the pages moved up into the hidden node, and the node holds none");
         EXPECT_EQ(children_in(origin, shared), usize{2}, "which lists the node and the clone");
