@@ -1,6 +1,6 @@
 ---
 name: modern-cpp-development
-description: Style rules and this repo's actual C++20/23 kernel conventions — object orientation (encapsulation, one owner per invariant, composition not inheritance), error handling (ustl::Result/ours::Status), ownership (Rc/Arc/Weak, no unique_ptr), locking annotations, namespacing, and build-time polymorphism
+description: Style rules and this repo's actual C++20/23 kernel conventions — object orientation (encapsulation, one owner per invariant, composition not inheritance), error handling (ustl::Result/ours::Status), ownership (Rc/Arc/Weak, no unique_ptr), locking annotations, namespacing, build-time polymorphism, and hermetic C++ (C ABI outside, C++ inside)
 ---
 
 # Modern C++ Development
@@ -335,6 +335,36 @@ function only when there is no state to guard.
    aligned, a handle value that carries a generation — each is a place where
    a type can enforce what a comment otherwise has to ask for.
 
+### Hermetic C++
+
+A module is implemented in C++ and exposes only a C API and a C ABI, so a
+change to a C++ type inside it does not change a caller's binary. This is
+the user's rule of 2026-11-15, taken from Fuchsia's "C++ in Zircon",
+section "Hermetic C++":
+<https://fuchsia.dev/fuchsia-src/development/languages/c-cpp/cxx>
+
+The outside of the module is C functions, C types, and the C calling
+convention. C calls them directly, C++ calls them directly, and another
+language calls them through its foreign-function interface. Inside,
+classes, templates, and other C++ are free. A C++ library may be linked
+in statically. Its layout, its mangled names, and its calling convention
+must not appear in the module's public ABI.
+
+In this tree that means:
+
+- The syscall surface and the vDSO stubs are C. A call does not pass a
+  C++ object, a reference, or a mangled symbol.
+- Assembly enters the C++ only through `extern "C"` functions. Parameters
+  and results are C types, or a standard-layout record of integers whose
+  offsets are pinned with `static_assert`. The assembly names those
+  offsets, not the C++ type.
+- A vtable, a template, or an exception does not cross that boundary.
+  The build already passes `-fno-exceptions` and `-fno-rtti`.
+
+`hermetic_source_set()` is a different mechanism. It localizes symbols
+and checks undefined references. Using it does not by itself make an API
+a C API. A module is hermetic C++ when the symbols it exports are C.
+
 ### Build-time polymorphism over virtual dispatch
 
 1. Reach for `virtual` only for genuinely open, runtime-selected hierarchies — the canonical example is the kernel-object `Dispatcher` family (`kernel/object/include/ours/object/dispatcher.hpp:45,51`), where the concrete type is chosen by a syscall argument at runtime. This is intentionally rare — on the order of two dozen headers in the whole kernel use `virtual` at all.
@@ -386,6 +416,8 @@ Corrections that recur, one line each. Add a line whenever the same fix has to b
 - Prefer freestanding-safe `std::` facilities (`std::atomic`, `std::memory_order`, `<type_traits>`) over ustl wrappers. The exception is optional values: use `ustl::Option`, which traps on empty access, never `std::optional`.
 - Use the prelude integer aliases (`u8` ... `usize`, `kernel/include/ours/prelude.hpp`) instead of `std::size_t` or `std::uint32_t`.
 - Source and header file names separate words with underscores, never hyphens.
+- A module's exported entry is `extern "C"` with C types. C++ stays behind
+  that entry (hermetic C++, the user's rule, 2026-11-15).
 - A name that adds nothing to a type is an alias, not an empty derived class:
   `using CurrentMailbox = mm::CpuLocal::Current<Mailbox>;`, never
   `class CurrentMailbox: public mm::CpuLocal::Current<Mailbox> {};`. Derive
@@ -402,6 +434,8 @@ Corrections that recur, one line each. Add a line whenever the same fix has to b
 External:
 
 - [cppreference](https://cppreference.com): comprehensive reference for the C++ language, including C++20/23 features.
+- [C++ in Zircon, Hermetic C++](https://fuchsia.dev/fuchsia-src/development/languages/c-cpp/cxx):
+  C++ inside a module, a C API and ABI outside it.
 
 Repo-internal (ground truth for the rules above — prefer re-reading these over trusting a stale summary if something looks off):
 
