@@ -1,7 +1,7 @@
 # cow-per-node-lock: one lock per VmCowPages node, the hidden node's lock held only for the copy
 
 **Date**: 2026-12-14
-**Status**: Accepted
+**Status**: Proposed
 
 ## Problem
 
@@ -117,7 +117,7 @@ With one lock per node the transition takes what `release_viewed_pages_locked()`
 ## Alternatives considered
 
 - Hold the hidden node's lock across all of `cow_page()`: 1.76 times at most, against 3.2. Rejected by the user's decision 1.
-- One lock per tree plus a reader-writer lock on hidden nodes: readers (the lookup and the copy) would run together, but `drop_share()` and the take write, so every copy needs the write lock and nothing is gained over a mutex for the copy section.
+- A reader-writer lock per tree and the leaf's mutex, no lock per node (decision 3, open). A fault takes the tree's lock shared and its leaf's mutex; clone, death, merge and take keep the tree's lock exclusive, so their code stays as it is, and there is no same-class nesting, hand-over-hand walk or sibling retry. Copies from one hidden node run in parallel, where a lock per node serializes them (32% of a fault on QEMU, so about three at a time). It needs `share_count` to be atomic, and a last viewer must empty its slot without `VmPageList::remove_page()`, which erases an emptied chunk under other readers. It costs priority inheritance (`sync::RwLock` has no owner to boost, `sync::Mutex` has) and departs from Zircon. An earlier version of this document rejected a reader-writer lock because every copy would need the write lock; that is wrong with an atomic count and a slot-only take.
 - Hand over hand for everything, including `create_clone_locked()` and the destructor: a shadow check reads nodes between the leaf and the ancestor while the ancestor's shares change, so a thread that lets go of the nodes in between sees a tree that changed under it.
 - The destructor as the death, and the merge a best-effort step after it: smaller, no new state, and only a node being destroyed anyway would make it give up. Rejected by decision 2 for the established design.
 
@@ -126,6 +126,7 @@ With one lock per node the transition takes what `release_viewed_pages_locked()`
 | Decision | Options | Recommendation | User's prediction | Decided |
 |---|---|---|---|---|
 | What the hidden node's lock covers | (a) the lookup, copy and share-count drop only; (b) all of `cow_page()` | (a), 3.2 times at most | None | (a), 2026-12-14 |
+| Lock granularity | (a) a mutex per node, Zircon's; (b) a reader-writer lock per tree and the leaf's mutex | (b): the same ceiling at 4 CPUs, much less code | None | |
 | How a node dies | (a) the destructor is the death, the merge a best-effort step after it; (b) Zircon's `maybe_dead_transition()` and `LifeCycle`, the merge never skipped | (a): no new state, and a skipped merge is not a wrong tree | None | (b), 2026-12-14 |
 
 ## Testing and verification
