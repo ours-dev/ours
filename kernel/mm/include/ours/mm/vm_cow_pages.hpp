@@ -132,6 +132,30 @@ class VmCowPages: public ustl::RefCounted<VmCowPages, ustl::sync::ThreadSafePoli
     TA_REQUIRES(m_lock)
     auto create_clone_locked(u64 offset, usize size, u64 end, ustl::Arc<VmCowPages> *out) -> Status;
 
+    /// Where a node is between being made and its memory being given back.
+    enum class LifeCycle : u8 {
+        /// An ordinary node that no view has been attached to: only its
+        /// destructor ends it.
+        Init,
+        /// It has had a view, or it is hidden.
+        Alive,
+        /// One thread is taking it out of the tree.
+        Dying,
+        /// Off its parent's list, holding no page and no parent.
+        Dead,
+    };
+
+    /// A node dies when nothing can reach it any more, which is not when its
+    /// last reference goes: an Alive node with no view and no child gives back
+    /// what it holds and leaves the tree now, and so may each ancestor it held.
+    /// Called when a view has detached, with no lock of this tree held.
+    auto maybe_dead_transition() -> void;
+
+    [[nodiscard]]
+    TA_REQUIRES(m_lock) auto life_cycle_locked() const -> LifeCycle {
+        return m_life_cycle;
+    }
+
     /// The node this one hangs under, or null. A raw pointer for the life of
     /// the lock: it is only valid while the tree does not change.
     [[nodiscard]]
@@ -678,8 +702,8 @@ class VmCowPages: public ustl::RefCounted<VmCowPages, ustl::sync::ThreadSafePoli
 
     /// A leaf that dies is one viewer fewer of every page it sees through its
     /// ancestors: a page it was the only viewer of has none left and is freed,
-    /// and the share count of any other drops by one. Pages of its own are the
-    /// destructor's, and a page it forked or took is no longer one it sees.
+    /// and the share count of any other drops by one. Pages of its own are
+    /// die()'s to free, and a page it forked or took is no longer one it sees.
     /// Nothing for a node that is not a viewer, a hidden one.
     TA_REQUIRES(m_lock)
     auto release_viewed_pages_locked() -> void;
@@ -711,6 +735,13 @@ class VmCowPages: public ustl::RefCounted<VmCowPages, ustl::sync::ThreadSafePoli
     TA_REQUIRES(m_lock)
     auto merge_into_only_child_locked() -> void;
 
+    /// Dies if this node is Alive with no view and no child, and returns the
+    /// reference it held on its parent; empty otherwise, and for a root.
+    auto die_if_unreachable() -> ustl::Arc<VmCowPages>;
+
+    /// The transition itself, for the one thread that made the node Dying.
+    auto die() -> ustl::Arc<VmCowPages>;
+
     /// Makes a node and adopts it. The one place a VmCowPages is allocated, so
     /// create(), create_child() and the clone do not each spell out the cache
     /// call and its OutOfMem. The node is not linked onto any list: that is
@@ -728,14 +759,13 @@ class VmCowPages: public ustl::RefCounted<VmCowPages, ustl::sync::ThreadSafePoli
 
     /// The node this one hangs under, or empty. It is a strong reference, so a
     /// parent lives as long as any node below it, whichever handle to it the
-    /// user closes first. The parent's list of children points back with a
+    /// user closes first. A node that dies hands it to its caller. The parent's list of children points back with a
     /// bare link and owns nothing, which is what keeps the two from being a
     /// cycle.
     ///
-    /// Every post-construction read and write happens under m_lock (including
-    /// ~VmCowPages()), because merge_into_only_child_locked() rewrites a
-    /// surviving child's m_parent under m_lock while that child's destructor
-    /// may already be running.
+    /// Every post-construction read and write happens under m_lock (die()
+    /// included), because merge_into_only_child_locked() rewrites a surviving
+    /// child's m_parent under m_lock while that child may be dying.
     ustl::Arc<VmCowPages> m_parent;
     /// Where this node's byte 0 is in the parent, and how many of its bytes
     /// from there on the parent's content covers: this node sees the parent
@@ -775,6 +805,8 @@ class VmCowPages: public ustl::RefCounted<VmCowPages, ustl::sync::ThreadSafePoli
 
     StateFlags m_state_flags TA_GUARDED(m_lock) = StateFlags::None;
 
+    LifeCycle m_life_cycle TA_GUARDED(m_lock);
+
     /// How this node is strung on its parent's list of children. A safe link:
     /// the hook's destructor traps if the node is still linked, so a node that
     /// forgot to leave its parent's list cannot be freed quietly.
@@ -785,7 +817,7 @@ class VmCowPages: public ustl::RefCounted<VmCowPages, ustl::sync::ThreadSafePoli
     /// The nodes that hang directly under this one, in no particular order.
     /// Not references: each child already holds this node, and a list
     /// that held the children would hold them for as long as this node lives.
-    /// A child takes itself off in its destructor, under the lock.
+    /// A child takes itself off when it dies, under the lock.
     ///
     /// What reads it is what has to go down the tree: a clone that puts a new
     /// node above an old one has to replace it in its parent's list, and a
@@ -793,10 +825,11 @@ class VmCowPages: public ustl::RefCounted<VmCowPages, ustl::sync::ThreadSafePoli
     /// until they do only creation and destruction touch it.
     ///
     /// Two things about walking it are enforced, not asked for, both from the
-    /// fact that a node's destructor takes the tree's lock to leave this list.
+    /// fact that leaving this list takes the tree's lock.
     ///
-    ///  - A node on the list may already have lost its last reference: it stays
-    ///    here until its destructor gets the lock. Its memory is intact, so its
+    ///  - A node on the list may already have lost its last reference: one that
+    ///    never had a view dies in its destructor, and stays here until that
+    ///    gets the lock. Its memory is intact, so its
     ///    fields can be read and changed, but a reference cannot be taken to it
     ///    with Arc::adopt(): RefCounted::retain() stops the program on an object
     ///    that is being destroyed, in every build, where it would otherwise be

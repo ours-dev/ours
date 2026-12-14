@@ -92,6 +92,12 @@ namespace {
     }
 
     TA_NO_THREAD_SAFETY_ANALYSIS
+    auto is_dead(Node &node) -> bool {
+        Guard guard{node->lock()};
+        return node->life_cycle_locked() == VmCowPages::LifeCycle::Dead;
+    }
+
+    TA_NO_THREAD_SAFETY_ANALYSIS
     auto nr_children(Node &node) -> usize {
         Guard guard{node->lock()};
         return node->nr_children_locked();
@@ -2521,6 +2527,29 @@ namespace {
                             "zero-page read-fault test space is destroyed");
             }
         }
+    }
+
+    KTEST(VmoSnapshot, ANodeDiesWithItsLastView) {
+        constexpr u32 ORIGINAL = 0x5AFE'0001;
+        ustl::Arc<mm::VmObjectPaged> vmo;
+        ASSERT_TRUE(mm::VmObjectPaged::create(mm::ALLOC_USER, PAGE_SIZE, mm::VmoFlags::Lazy,
+                                              &vmo) == Status::Ok &&
+                        poke(vmo, 0, ORIGINAL),
+                    "a VMO with one page");
+        ustl::Arc<mm::VmObjectPaged> clone;
+        ASSERT_TRUE(vmo->create_clone(0, PAGE_SIZE, &clone) == Status::Ok && clone,
+                    "and a clone of it");
+
+        // The reference held here keeps the node's memory, not the node.
+        Node pages = vmo->cow_pages();
+        Node survivor = clone->cow_pages();
+        vmo = {};
+        EXPECT_TRUE(is_dead(pages) && nr_pages(pages) == 0,
+                    "the node died with its view and holds nothing");
+        EXPECT_TRUE(parent_of(pages) == nullptr, "and has let go of its parent");
+        EXPECT_TRUE(parent_of(survivor) == nullptr && !is_dead(survivor),
+                    "the hidden node, left with one child, was merged into it");
+        EXPECT_EQ(peek(clone, 0), ORIGINAL, "which still reads the page");
     }
 } // namespace
 } // namespace ours

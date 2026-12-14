@@ -368,43 +368,24 @@ VmCowPages::VmCowPages(Gaf alloc_flags, usize size, ustl::Arc<HierarchyState> hi
     , m_parent_limit(parent_limit)
     , m_flags(flags)
     , m_hierarchy(ustl::move(hierarchy))
-    , m_lock(m_hierarchy->lock()) {}
+    , m_lock(m_hierarchy->lock())
+    // A hidden node never has a view, so it is reachable from the start.
+    , m_life_cycle(!!(flags & Flags::Hidden) ? LifeCycle::Alive : LifeCycle::Init) {}
 
-/// Returns every page this object owns.
+/// Only the memory is left to give back for a node that died when its last
+/// view left (maybe_dead_transition()). One that never had a view -- made and
+/// dropped, or a test's -- dies here.
 ///
-/// It used to be `= default`, which meant a VMO's pages were never given back:
-/// VmPageList frees only its tree nodes, decommit() is Unimplemented, and the
-/// single free_frames() on this path is the one that undoes a failed insert.
-/// Nothing noticed while the only VMOs were kernel stacks and the userboot
-/// image, because neither is ever destroyed -- but it makes any allocator
-/// built on VMOs leak every byte it frees, which is exactly what heap::vfree()
-/// would have done. It now drains every page it owns out of the map and frees
-/// each one, as its last step.
-///
-/// Before that, off its parent's list of children, under the tree's lock: the
-/// list holds a bare link to this node and would otherwise be left pointing
-/// at freed memory, and the lock is what keeps a walk of that list from
-/// seeing the node half unlinked. The node can take it here because its
-/// hierarchy is still held (m_hierarchy goes with the members, after this
-/// body) and because nobody can be holding the lock waiting for this node:
-/// the last reference is already gone. It may sleep, as any lock of this tree
-/// may, so a VmCowPages must not be released from a context that cannot.
-///
-/// A node with no parent is on no list. Its own list of children is empty by
-/// now, since each child held a reference to it.
+/// The node may sleep on the tree's lock here, so a VmCowPages must not be
+/// released from a context that cannot.
 VmCowPages::~VmCowPages() {
     DEBUG_ASSERT(m_representative == nullptr, "a COW node still has a VMO view");
 
+    // Off the list only now, not at death: the harvest walk holds a reference
+    // to the node it stands on and steps from it to the next.
     if (m_source_list_hook.is_linked()) {
         Guard<sync::SpinLock, IrqSave> guard{SOURCE_COW_LIST_LOCK};
         auto _ = SOURCE_COW_LIST.erase(SOURCE_COW_LIST.iterator_to(*this));
-    }
-
-    // Closed before the pages go, so the provider stops being asked for pages
-    // of a node that is going away, and every thread still waiting on one is
-    // woken: its retry finds the source detached, or the mapping gone.
-    if (m_page_source) {
-        m_page_source->close();
     }
 
     // Stops the program, in every build, where the thread would otherwise
@@ -415,9 +396,55 @@ VmCowPages::~VmCowPages() {
     ASSERT(m_lock.lock().holder() != task::Thread::Current::get(),
            "the last reference to a VmCowPages was released with its tree's lock held");
 
-    // Lock unconditionally before inspecting m_parent: a sibling dying on
-    // another CPU can run merge_into_only_child_locked() and rewrite this
-    // node's m_parent under m_lock while our destructor is entering.
+    bool alive = false;
+    {
+        Guard guard{m_lock};
+        DEBUG_ASSERT(m_life_cycle != LifeCycle::Dying, "a dying node lost its last reference");
+        if (m_life_cycle != LifeCycle::Dead) {
+            m_life_cycle = LifeCycle::Dying;
+            alive = true;
+        }
+    }
+    if (alive) {
+        if (auto parent = die()) {
+            parent->maybe_dead_transition();
+        }
+    }
+
+    DEBUG_ASSERT(m_nr_pinned_pages == 0, "a node with {} pinned pages is being destroyed",
+                 m_nr_pinned_pages);
+}
+
+auto VmCowPages::maybe_dead_transition() -> void {
+    // A loop and not a recursion: a node that dies hands up the reference it
+    // held on its parent, and the parent is asked next.
+    for (auto parent = die_if_unreachable(); parent; parent = parent->die_if_unreachable()) {
+    }
+}
+
+auto VmCowPages::die_if_unreachable() -> ustl::Arc<VmCowPages> {
+    {
+        Guard guard{m_lock};
+        if (m_life_cycle != LifeCycle::Alive || m_representative || !m_children.empty()) {
+            return {};
+        }
+        // Nothing gets a view of it or hangs under it again, so the answer
+        // holds while the lock is let go.
+        m_life_cycle = LifeCycle::Dying;
+    }
+    return die();
+}
+
+auto VmCowPages::die() -> ustl::Arc<VmCowPages> {
+    // Closed before the pages go, so the provider stops being asked for pages
+    // of a node that is going away, and every thread still waiting on one is
+    // woken: its retry finds the source detached, or the mapping gone.
+    if (m_page_source) {
+        m_page_source->close();
+    }
+
+    ustl::Arc<VmCowPages> parent;
+    VmPageList doomed;
     {
         Guard guard{m_lock};
         if (m_parent) {
@@ -438,20 +465,29 @@ VmCowPages::~VmCowPages() {
             if (m_parent->is_hidden() && 1 == m_parent->m_children.size()) {
                 m_parent->merge_into_only_child_locked();
             }
+
+            parent = ustl::move(m_parent);
+            m_parent_offset = 0;
+            m_parent_limit = 0;
         }
+
+        // Out of the node under the lock, so that a reclaimer holding a
+        // reference to it finds no page there once the lock is let go.
+        doomed.take_all_from(m_pages);
+        m_life_cycle = LifeCycle::Dead;
     }
 
-    DEBUG_ASSERT(m_nr_pinned_pages == 0, "a node with {} pinned pages is being destroyed",
-                 m_nr_pinned_pages);
-
-    // Each page off its queue, under the queue's lock, before this node's
-    // storage goes: a reclaimer that found a page on a queue reads its owner
-    // under that lock, and the owner must still be there to be read
-    // (Rc::try_adopt()).
-    m_pages.drain([](VmPage *const page) { free_page(page); });
+    // Each page off its queue, under the queue's lock, while the node is still
+    // there to be read: a reclaimer that found a page on a queue reads its
+    // owner under that lock (Rc::try_adopt()).
+    doomed.drain([](VmPage *const page) { free_page(page); });
+    return parent;
 }
 
 auto VmCowPages::attach_view_locked(VmObjectPaged &view) -> void {
+    DEBUG_ASSERT(m_life_cycle == LifeCycle::Init || m_life_cycle == LifeCycle::Alive,
+                 "a view of a node that is dying or dead");
+    m_life_cycle = LifeCycle::Alive;
     if (m_representative == nullptr) {
         m_representative = &view;
         return;
@@ -918,6 +954,9 @@ auto VmCowPages::create_child(ustl::Arc<VmCowPages> parent, u64 const parent_off
     {
         Guard guard{node->m_lock};
         node->m_parent->lock().assert_held();
+        DEBUG_ASSERT(node->m_parent->m_life_cycle == LifeCycle::Init ||
+                         node->m_parent->m_life_cycle == LifeCycle::Alive,
+                     "a child of a node that is dying or dead");
         node->m_parent->m_children.push_back(*node);
     }
     *out = ustl::move(node);

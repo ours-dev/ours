@@ -90,6 +90,18 @@ mappings. A slice joins its backing node's view group regardless of its
 creation parent. The representative hands off the list under the tree lock
 before destruction. Page movement or release follows the notification.
 
+## COW node death (user decision, 2026-12-14)
+
+A `VmCowPages` node dies when nothing can reach it, not when its last
+reference goes: no view and no child. `VmCowPages::maybe_dead_transition()`
+releases what it holds, takes it out of the tree and hands the parent back to
+be asked the same, in a loop. Memory goes with the last reference, and the
+destructor ends only a node that never had a view. A reference therefore does
+not keep a node's pages or parent. Reference: Zircon's
+`VmCowPages::MaybeDeadTransition()`. Chosen over a best-effort merge after the
+destructor; the per-node lock design is in
+`.agents/tasks/cow-per-node-lock/DESIGN.md`.
+
 ## Private VMM flags (user decision, 2026-11-04)
 
 A private flags word can include mutually exclusive bits when the owning
@@ -163,8 +175,8 @@ The kernel still tears down sealed mappings during address-space destruction.
   one reference with `Arc::try_adopt()` under the shard lock and isolates up to
   `PageQueues::RECLAIM_BATCH_SIZE` (`32`, matching
   `TlbShootdownBatch::SINGLE_PAGE_FLUSH_CEILING`) candidates belonging to that
-  same owner, which is safe because the owner's destructor takes its pages off
-  the queues under the shard lock before its storage goes. It then takes the
+  same owner, which is safe because the owner takes its pages off the queues
+  under the shard lock before its storage goes. It then takes the
   owner's lock once for the batch, re-validates every slot, coalesces
   contiguous `PgOff` runs into one `TlbShootdownBatch` flushed before freeing
   frames via `PageQueues::remove_batch()` and `free_frames(&free_list)`

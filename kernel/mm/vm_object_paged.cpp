@@ -37,11 +37,14 @@ VmObjectPaged::VmObjectPaged(VmoFlags vmof, ustl::Arc<VmCowPages> cowpages, usiz
 }
 
 VmObjectPaged::~VmObjectPaged() {
-    // The view leaves the group before its members are destroyed. The COW
-    // reference drops after the guard, so the node can take its lock on death.
-    Guard guard{m_lock};
-    assert_cow_pages_locked();
-    m_cow_pages->detach_view_locked(*this);
+    // The view leaves the group before its members are destroyed.
+    {
+        Guard guard{m_lock};
+        assert_cow_pages_locked();
+        m_cow_pages->detach_view_locked(*this);
+    }
+    // The node dies with its last view, unless a child still hangs under it.
+    m_cow_pages->maybe_dead_transition();
 }
 
 auto VmObjectPaged::promote_next_view_locked() -> VmObjectPaged * {

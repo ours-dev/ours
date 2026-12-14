@@ -39,3 +39,53 @@ None.
 - Why must the node's mappings be removed before its share is given up, although the new frame holds the same bytes?
 - Why does `insert_page()` come before the copy?
 - When does the copy section free the page instead of dropping a share, and why can that not happen under the tree lock?
+
+## A node dies when nothing can reach it, not when its last reference goes (2026-12-14)
+
+**Files**
+- `kernel/mm/include/ours/mm/vm_cow_pages.hpp` — `LifeCycle`, `maybe_dead_transition()`
+- `kernel/mm/vm_cow_pages.cpp` — the teardown moves out of `~VmCowPages()` into `die()`
+- `kernel/mm/vm_object_paged.cpp` — `~VmObjectPaged()` calls the transition after detaching its view
+- `kernel/tests/vmo_snapshot_test.cpp` — `VmoSnapshot.ANodeDiesWithItsLastView`
+
+**Symptom**
+Latent. It would appear with one lock per node: the merge of a dying node's parent into its sibling has to lock the sibling, and a sibling whose last reference has gone cannot be held by anyone while it waits in its destructor.
+
+**Cause**
+The destructor was both the death of a node and the end of its memory. A node's death needs locks on other nodes, and another thread's death needs a lock on this one; with the two ties in one place there is no moment at which a dying node can still be referenced. Zircon separates them: death is what happens when nothing can reach the node (no view, no child), memory goes with the last reference.
+
+**Change**
+`LifeCycle` is `Init`, `Alive`, `Dying`, `Dead`. A node is `Alive` from its first view, or from construction if hidden. `maybe_dead_transition()` acts on an `Alive` node with no view and no child, and runs in a loop over the parent each death hands up:
+
+```cpp
+for (auto parent = die_if_unreachable(); parent; parent = parent->die_if_unreachable()) {
+}
+```
+
+`die()` closes the page source, then under the lock releases the viewed pages, leaves the parent's list, merges the parent if it has one child left, moves its own pages out with `take_all_from()`, and marks the node `Dead`. The pages are freed after the lock. The destructor runs `die()` only for a node that never had it (`Init`: made and dropped, or a test's).
+
+Two orderings matter. The pages leave the node under the lock because a reclaimer may hold a reference to a dead node, which used to be impossible. The node stays on `SOURCE_COW_LIST` until the destructor because the harvest walk steps from the node it holds to the next.
+
+Rejected: keeping the destructor as the death and making the merge a best-effort step after it (decision 2 of the design).
+
+**Reference**
+Zircon `VmCowPages::MaybeDeadTransition()` and `DeadTransitionLocked()`; the loop in `VmObjectPaged::~VmObjectPaged()`.
+
+**Verification**
+- `python3 .agents/skills/verify/scripts/boot_check.py --out out/cleanup`: dbg PASS (46 passed, 5 skipped), rel PASS (44 passed, 8 skipped, 7/7 required), host tests 186 passed.
+- `ktest all` (dbg): 111 ran, 93 passed, 17 skipped, 1 failed, the known `PmNode.LowZonesKeepAReserve`. Both `VmoSnapshot` tests pass, the new one included.
+- Not run with `lockdep_enable=true`; no lock was added, and the lock switch will run it.
+
+**Deliberately not done**
+The sibling retry and the chain of locks: under the one tree lock there is nothing to take. They come with the per-node lock. Zircon's `Init` state also covers a failed construction; here construction cannot fail after the node exists.
+
+**How it was found**
+None.
+
+**The user's prediction**
+None.
+
+**Three questions you should be able to answer**
+- Why can a node's death not be its destructor once every node has its own lock?
+- Why must the node's pages leave it under the lock now, when they used to be freed after it?
+- Why does `die()` hand the parent reference to its caller instead of dropping it?

@@ -1,7 +1,7 @@
 # cow-per-node-lock: one lock per VmCowPages node, the hidden node's lock held only for the copy
 
 **Date**: 2026-12-14
-**Status**: Proposed
+**Status**: Accepted
 
 ## Problem
 
@@ -68,8 +68,7 @@ No function below holds two siblings, so equal orders never meet. Every guard on
 | `take_pages_locked()` | the node's own lock; X per page that is not its own | as `cow_page()` |
 | `shows_ancestor_page_locked()`, `find_block_locked()`, `Cursor::maybe_*` | the node's own lock; one ancestor at a time | reads only |
 | `create_clone_locked()` | the node, then every ancestor up to the top, then the new nodes at gap orders | the shares of every visible page of every ancestor are changed, and a page is shadowed by a node between, so the whole chain is read at once |
-| `~VmCowPages()` / `release_viewed_pages_locked()` | the node, then the whole chain above it | the same reason; the node leaves its parent's list under the parent's lock |
-| `try_merge_hidden()` (new) | the only child S, then the hidden node H, then H's parent G | see "Death" |
+| `maybe_dead_transition()` / `release_viewed_pages_locked()` | the sibling if a merge follows, the node, then the whole chain above it | the same reason; see "Death" |
 | `create_child()` | the new child, then its parent | the parent's list changes |
 | `reclaim_page()`, `dedup_zero_page()` | the page's owner only | a hidden node's page is never reclaimed |
 
@@ -96,15 +95,20 @@ The copy at time 4 is one more than a take would have cost, and is paid only whe
 
 ### Death
 
-Today the node's destructor unlinks the node and, if the parent is a hidden node left with one child, merges the parent into that child (`merge_into_only_child_locked()`). Merging needs the child's lock, which is lower than the parent's, so a thread that holds the parent cannot take it.
+A node no longer dies when its last reference goes. It dies, and gives back everything it holds, when nothing can reach it: no view and no child. Its memory is freed later, with the last reference. This is Zircon's `VmCowPages::MaybeDeadTransition()`, chosen by decision 2.
 
-Recommended: the destructor stays the death event, and the merge becomes a separate best-effort step after it.
+| `LifeCycle` | Meaning |
+|---|---|
+| `Init` | an ordinary node that no view has been attached to; only a destructor ends it |
+| `Alive` | it has had a view, or it is hidden |
+| `Dying` | one thread is taking it out of the tree; nobody else may start |
+| `Dead` | off its parent's list, holding no page and no parent |
 
-1. The dying node locks itself and its whole chain bottom-up, releases the pages it alone viewed (`release_viewed_pages_locked()`) and leaves its parent's list. It unlocks everything.
-2. If the parent H now has one child S, `try_merge_hidden(H)` takes S with `Arc::try_adopt()`, which fails if S is itself dying. It then locks S, H and H's parent G, in that order, checks that H still has exactly the one child S and S's parent is still H, and merges. It gives up on any check that fails. A dying S will see an empty H and nothing needs merging.
-3. The references taken are dropped after every lock is released, since the last one may run a destructor.
+`maybe_dead_transition()` acts on an `Alive` node with no view and no child. `~VmObjectPaged` calls it after detaching. It closes the page source with no lock held, then under the lock releases the pages the node alone viewed, leaves the parent's list, merges a hidden parent left with one child, and moves its own pages out to be freed after the lock. It returns the parent reference it held, and the caller runs `maybe_dead_transition()` on that in a loop: a chain of dying ancestors is a loop on the kernel stack, not destructors inside destructors. The destructor runs the same transition on a node that never had one (made and dropped, or a test's).
 
-A merge that is skipped leaves a hidden node with one child, which is correct: the child can still take a page when it is the last viewer. It costs a longer chain until the child dies or is cloned from. Zircon never skips, because it separates the death of a node from the destruction of its memory (`maybe_dead_transition()` with a `LifeCycle`) so that a dying node can still be locked. That costs a new state for every node and a call from `~VmObjectPaged`; decision 2 asks whether it is worth it.
+The node stays on `SOURCE_COW_LIST` until the destructor, since the harvest walk holds a reference and steps on from the node it holds.
+
+With one lock per node the transition takes what `release_viewed_pages_locked()` and the merge need: the node, its whole chain, and for a merge the sibling. The sibling has the node's own order and a lower one than the parent, so, as in Zircon's loop: read the sibling under the parent's lock and take a reference, drop every lock, lock the sibling, then the node at the sibling's order plus 1, then the chain; check that both still have that parent and that it has two children, and start again if not. `Arc::try_adopt()` on a sibling fails only for a node that is being destroyed without having died first (`Init`), which leaves the list as soon as it gets the parent's lock; the loop tries again.
 
 ### The lock itself
 
@@ -115,23 +119,22 @@ A merge that is skipped leaves a hidden node with one child, which is correct: t
 - Hold the hidden node's lock across all of `cow_page()`: 1.76 times at most, against 3.2. Rejected by the user's decision 1.
 - One lock per tree plus a reader-writer lock on hidden nodes: readers (the lookup and the copy) would run together, but `drop_share()` and the take write, so every copy needs the write lock and nothing is gained over a mutex for the copy section.
 - Hand over hand for everything, including `create_clone_locked()` and the destructor: a shadow check reads nodes between the leaf and the ancestor while the ancestor's shares change, so a thread that lets go of the nodes in between sees a tree that changed under it.
-- Zircon's `maybe_dead_transition()`: see "Death" and decision 2.
+- The destructor as the death, and the merge a best-effort step after it: smaller, no new state, and only a node being destroyed anyway would make it give up. Rejected by decision 2 for the established design.
 
 ## Decisions
 
 | Decision | Options | Recommendation | User's prediction | Decided |
 |---|---|---|---|---|
 | What the hidden node's lock covers | (a) the lookup, copy and share-count drop only; (b) all of `cow_page()` | (a), 3.2 times at most | None | (a), 2026-12-14 |
-| How a node dies | (a) the destructor is the death, the merge a best-effort step after it; (b) Zircon's `maybe_dead_transition()` and `LifeCycle`, the merge never skipped | (a): no new state, and a skipped merge is not a wrong tree | None | |
+| How a node dies | (a) the destructor is the death, the merge a best-effort step after it; (b) Zircon's `maybe_dead_transition()` and `LifeCycle`, the merge never skipped | (a): no new state, and a skipped merge is not a wrong tree | None | (b), 2026-12-14 |
 
 ## Testing and verification
 
 - `verify` in both builds, `lockdep_enable=false` and `lockdep_enable=true`: lockdep reports any rise of order that is not allowed, which is how the table above is checked.
 - `ktest sel=VmoSnapshot.*`, `PageReclaim.*`, `PageQueues.*`: the existing tests of cloning, taking and reclaiming.
 - `cowclone.bench csv samples=25`, as the baseline was taken, to `docs/perf/261207/cow-per-node-lock/stage-1.csv`. `smp-clone-lifecycle` is the stress test of death: four CPUs create and destroy clones of one origin.
-- Not verifiable here: that a skipped merge is rare. The benchmark does not count them; a counter in `try_merge_hidden()` would say.
+- Not verifiable here: that every interleaving of the sibling retry is right. It rests on the argument above and lockdep; the benchmark only runs some of them.
 
 ## Open questions
 
-- Is a skipped merge rare on `smp-clone-lifecycle`? Decision 2 depends on the answer only if it is not.
 - Does a second walk after the allocation cost anything that shows? The first stage keeps it; a single walk with an early allocation is the next measurement if it does.
