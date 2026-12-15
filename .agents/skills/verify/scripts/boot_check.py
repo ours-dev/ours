@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Build the ours kernel, run its host tests, boot both dev images under QEMU,
-and judge each.
+judge each, and run the kernel's tests.
 
 Run from the repo root:
 
@@ -11,6 +11,11 @@ Run from the repo root:
 The host tests are every executable the default build compiles in the host
 toolchain with testonly = true, asked of GN on each run (HostTests). They run
 while the images boot, and one failing fails the check like a failing boot.
+
+The kernel's tests are "ktest all", typed by scripts/kshell_run.py into one
+more boot of the dbg image, once the other boots are over and only if that
+image booted. They do not run beside them: some tests count what other CPUs
+do in a window of time, and another machine on the host moves that.
 
 A boot passes when the shell prints its closing "--- end ---" line, every
 line the image requires (REQUIRED) appeared, no "FAILED" line appeared, and
@@ -292,6 +297,42 @@ class HostTests:
         return ok
 
 
+KTEST_SUMMARY = re.compile(r"ktest: SUMMARY ran=(\d+) passed=(\d+) failed=(\d+) skipped=(\d+)")
+
+
+def run_kernel_tests(root: Path, out: Path, logdir: Path, timeout: float) -> bool:
+    """"ktest all" in a dbg boot of its own, judged by scripts/kshell_run.py.
+    Its serial log is kept beside the boot logs as ktest.log."""
+    started = time.monotonic()
+    done = subprocess.run(
+        [sys.executable, str(root / "scripts/kshell_run.py"), "--out", str(out),
+         "--boot-timeout", str(timeout), "--command-timeout", str(4 * timeout), "ktest all"],
+        cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+    elapsed = time.monotonic() - started
+
+    serial = ""
+    logs = re.findall(r"^log: (.+)$", done.stdout, re.M)
+    log_path = logdir / "ktest.log"
+    if logs and Path(logs[-1]).is_file():
+        serial = Path(logs[-1]).read_text(errors="replace")
+        log_path.write_text(serial)
+    else:
+        log_path.write_text(done.stdout)
+
+    summary = KTEST_SUMMARY.search(serial)
+    counts = "no summary"
+    if summary:
+        counts = "{1} passed, {2} failed, {3} skipped".format(*summary.groups())
+    ok = done.returncode == 0 and summary is not None
+    print(f"{'ktest':<10} {'PASS' if ok else 'FAIL'}  {counts} · {elapsed:.1f}s · log {log_path}")
+    if not ok:
+        failed = [line for line in serial.splitlines() if "ktest: FAIL " in line]
+        verdict = [line for line in done.stdout.splitlines() if line.startswith(("ktest all:", "boot:"))]
+        for line in failed[:10] + verdict[-3:]:
+            print(f"    {line[:200]}")
+    return ok
+
+
 class Boot:
     def __init__(self, tag: str, root: Path, out: Path, logdir: Path, timeout: float):
         self.tag = tag
@@ -552,7 +593,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--no-build", action="store_true", help="boot what is already built")
     parser.add_argument("--only", choices=sorted(IMAGES), help="boot one image instead of both")
     parser.add_argument("--timeout", type=float, default=60, help="seconds per boot (default: 60)")
-    parser.add_argument("--no-tests", action="store_true", help="skip the host tests")
+    parser.add_argument("--no-tests", action="store_true", help="skip the host tests and the kernel tests")
     args = parser.parse_args(argv)
 
     root = repo_root()
@@ -585,9 +626,15 @@ def main(argv: list[str]) -> int:
     if tests is not None:
         tests.finish()
 
-    results = [b.report() for b in boots]
+    passed = {b.tag: b.report() for b in boots}
+    results = list(passed.values())
     if tests is not None:
         results.append(tests.report())
+    if "dbg" in passed and not args.no_tests:
+        if passed["dbg"]:
+            results.append(run_kernel_tests(root, out, logdir, args.timeout))
+        else:
+            print(f"{'ktest':<10} SKIP  the dbg image did not boot")
     print(f"logs       {logdir}/{{{','.join(b.tag for b in boots)}}}.log")
     return 0 if all(results) else 1
 

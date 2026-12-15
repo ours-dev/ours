@@ -5,9 +5,9 @@ description: Build the ours kernel and boot both dev images in QEMU to prove a c
 
 # Verify an ours change
 
-Done means it builds, the host tests pass, **both** images boot, and the
-shell finishes its self-checks. "It compiles" is not done, and neither is
-booting one image.
+Done means it builds, the host tests pass, **both** images boot, the shell
+finishes its self-checks, and the kernel's tests pass. "It compiles" is not
+done, and neither is booting one image.
 
 ## Run it
 
@@ -30,6 +30,12 @@ as it is in `//:default`. Each runs from the build directory and passes when
 it exits 0; one failing fails the check, with its last lines printed. All of
 their output is in `host-tests.log` beside the boot logs.
 
+Last, it boots the dbg image once more and runs `ktest all` in it through
+`scripts/kshell_run.py`, and prints a `ktest` line; the serial log of that boot
+is `ktest.log` beside the others. It runs after the other boots, not beside
+them, because some tests count what other CPUs do in a window of time. It is
+skipped when the dbg boot failed, and by `--only rel` and `--no-tests`.
+
 On rel it also types keys: once the PS/2 keyboard driver logs `pc-ps2: ready`,
 it sends `sendkey a` and `sendkey shift-a` to a QEMU monitor on a socket of
 its own, not the one behind Ctrl-A c, whose echo would land inside the serial
@@ -47,9 +53,9 @@ under it and kept in the log (see "Reading a lockup report" below). A boot
 already quiet when its timeout comes is let run until it is NMI'd.
 
 Flags: `--out out/<dir>` (configured automatically if new), `--no-build`,
-`--only dbg|rel`, `--timeout N`, `--no-tests` (skip the host tests, for a
-loop of boots only; never for the check before a commit). `SMP=1`, `NUMA=1`
-and the other `scripts/qemu_boot.py` variables pass through.
+`--only dbg|rel`, `--timeout N`, `--no-tests` (skip the host and kernel tests,
+for a loop of boots only; never for the check before a commit). `SMP=1`,
+`NUMA=1` and the other `scripts/qemu_boot.py` variables pass through.
 
 `NUMA=1` is what builds the four-node machine, and it decides the topology on
 its own: it is read from the environment by `scripts/qemu_boot.py` and nothing
