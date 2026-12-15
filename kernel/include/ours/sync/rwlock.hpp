@@ -29,7 +29,13 @@ namespace ours::sync {
 /// on `m_state` without touching any spinlock. Contended callers park on
 /// separate reader and writer wait queues serialized by `m_slow_lock`. While
 /// any writer is queued (`WRITER_WAITING`), newly arriving readers take the
-/// slow path so writers cannot be starved by a continuous stream of readers.
+/// slow path.
+///
+/// A writer that releases gives the lock to the readers that wait: they wake
+/// holding it, so a writer that comes straight back waits for them and cannot
+/// keep them out. A writer is only woken and takes the lock itself. Giving it
+/// the lock too would leave the lock held through every writer's wake-up,
+/// which costs far more than it saves.
 class TA_CAPABILITY("RwLock") RwLock final {
     using Self = RwLock;
 
@@ -76,9 +82,15 @@ class TA_CAPABILITY("RwLock") RwLock final {
     static constexpr u64 WRITER_WAITING = u64{1} << 61;
     static constexpr u64 READER_MASK = (u64{1} << 61) - 1;
 
+    /// How the hold that brought release_wake_slowpath() was taken.
+    enum class Held : u8 {
+        Exclusive,
+        Shared,
+    };
+
     auto acquire_exclusive_slowpath() -> void;
     auto acquire_shared_slowpath() -> void;
-    auto release_wake_slowpath() -> void;
+    auto release_wake_slowpath(Held released) -> void;
 
     [[nodiscard]]
     TA_REQUIRES(m_slow_lock) auto waiter_bits_locked() -> u64;
