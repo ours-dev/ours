@@ -6,6 +6,8 @@
 Medium: not wrong on the default four-CPU machine, but `SMP=1` is the documented way to tell an SMP race from a logic bug (`ours-verify`), and it cannot be used while the boot reports an error.
 
 **Symptom**
+Since 2026-12-14 at the latest the boot also no longer finishes: it spins in `apic_calibrate_clock()` after the I8253 is retired, with no tick, and `SMP=1 kshell_run.py` never reaches its command (two runs of two).
+
 `SMP=1 python3 .agents/skills/ours-verify/scripts/boot_check.py --only dbg --no-tests` answers `FAIL error-level line (panic or failed ASSERT) · 1 error line(s) · reached: kernel`. The dbg log holds, in this order:
 
 ```text

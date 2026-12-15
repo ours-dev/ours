@@ -163,3 +163,38 @@ None.
 - Why can the path keep a node locked and still take its parent's lock afterwards, but not a child's?
 - What keeps the parent pointer of a node in the path from changing?
 - Why did 17 short holds cost far more than one hold of the same total length?
+
+## The lowmem reserve is checked against the page counts it was made from (2026-12-14)
+
+**Files**
+- `kernel/mm/include/ours/mm/pm_zone.hpp`, `kernel/mm/pm_zone.cpp` — `PmZone::scaled_frames()`
+- `kernel/tests/pm_node_test.cpp` — `PmNode.LowZonesKeepAReserve`
+
+**Symptom**
+`PmNode.LowZonesKeepAReserve` failed on some machines and passed on others of the same source: at 2 CPUs `kept 477, above 122380, want 478`, and it passed at 4 and 8.
+
+**Cause**
+The reserve table is made once at boot from each zone's managed frames. `unwire_frame()` later gives the `.init` sections to the buddy, which raises the managed count, and the test divided the current count by 256. It failed when the 33 frames that came back carried the quotient past a whole number: at 4 CPUs the count stayed 4 frames short of it, so the result moved with the CPU count and the size of the kernel.
+
+**Change**
+The zone records the count its watermarks and reserve were made from, `scaled_frames()`, and the test checks the table against that. The table is still not recomputed, which `init_pmm()` records as deliberate.
+
+**Reference**
+Linux `setup_per_zone_lowmem_reserve()`, which is likewise not run again when the init sections are freed.
+
+**Verification**
+`ktest all`: `failed=0` at 4 and 8 CPUs and on the four-node machine, and `PmNode.LowZonesKeepAReserve` passes at 2 CPUs, where it failed before. A one-CPU boot does not finish (`docs/repairs/261030/kernel-time.md`). Two other tests fail at 2 CPUs and are recorded in `docs/repairs`.
+
+**Deliberately not done**
+The watermarks and the reserve are not recomputed when frames come back.
+
+**How it was found**
+Recorded as a repair item on 2026-12-14; diagnosed by logging the first mismatch at 1, 2, 4 and 8 CPUs.
+
+**The user's prediction**
+None.
+
+**Three questions you should be able to answer**
+- Which frames raise a zone's managed count after boot, and who calls for it?
+- Why did the failure depend on the number of CPUs?
+- Who would notice if the watermarks stayed at their boot values while much more memory came back?

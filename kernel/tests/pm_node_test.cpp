@@ -1599,7 +1599,8 @@ namespace {
     KTEST(PmNode, LowZonesKeepAReserve) {
         // The table: every zone's reserve against every highest type is one
         // in LOWMEM_RESERVE_RATIO of what the zones above it on its node
-        // manage, up to that type.
+        // managed when the table was made, up to that type. Frames that came
+        // back after boot are not in it.
         auto table_ok = true;
         PmZone::for_each([&table_ok](PmZone &zone) {
             auto const row = PmZone::row(zone.which_node());
@@ -1608,7 +1609,7 @@ namespace {
                 usize above = 0;
                 for (auto type = own + 1; type <= highest; ++type) {
                     if (row[type]) {
-                        above += row[type]->managed_frames();
+                        above += row[type]->scaled_frames();
                     }
                 }
                 if (zone.lowmem_reserve(ZoneType(highest)) !=

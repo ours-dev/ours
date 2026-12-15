@@ -371,6 +371,14 @@ class PmZone {
         return m_present_frames - m_reserved_frames;
     }
 
+    /// managed_frames() as setup_all_watermarks() saw it: what the watermarks
+    /// and the lowmem reserve were worked out from. Frames unwired since are in
+    /// managed_frames() and not here.
+    FORCE_INLINE
+    constexpr auto scaled_frames() const -> usize {
+        return m_scaled_frames;
+    }
+
     FORCE_INLINE
     constexpr auto spanned_frames() const -> usize {
         return m_spanned_frames;
@@ -569,6 +577,9 @@ class PmZone {
     std::atomic<usize> m_reserved_frames;
 
     Watermarks m_watermarks;
+
+    /// scaled_frames(). Written once, by setup_watermarks().
+    usize m_scaled_frames;
 
     /// By the highest zone type a request allows. Written once, by
     /// setup_lowmem_reserve(), and read without the zone lock after.

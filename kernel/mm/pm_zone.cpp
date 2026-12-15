@@ -112,6 +112,7 @@ PmZone::PmZone(NodeId nid, ZoneType type, Pfn start_pfn, Pfn end_pfn, usize pres
     // explicit is what the rest of the list does.
     , m_reserved_frames(0)
     , m_watermarks()
+    , m_scaled_frames(0)
     , m_lowmem_reserve()
     , m_frame_cache()
     , m_pcpu_ready(false)
@@ -233,6 +234,7 @@ auto PmZone::setup_watermarks(usize const reserve_frames, usize const managed_to
     DEBUG_ASSERT(managed_total != 0, "no zone manages a single frame");
 
     auto const managed = managed_frames();
+    m_scaled_frames = managed;
 
     // This zone's share of the reserve, in proportion to the memory it
     // manages: a zone holding a tenth of the machine's frames holds back a
@@ -267,7 +269,7 @@ auto PmZone::setup_lowmem_reserve() -> void {
     auto const row = PmZone::row(m_nid);
     for (usize type = 0; type < NR_ZONES_PER_NODE; ++type) {
         if (auto const *const zone = row[type]) {
-            managed[type] = zone->managed_frames();
+            managed[type] = zone->scaled_frames();
         }
     }
 
