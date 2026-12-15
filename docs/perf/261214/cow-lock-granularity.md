@@ -951,23 +951,82 @@ Against the committed lock, `mixed-fixed-rwlock-smp8.csv`:
 
 The writer finishes 70 or more clones again, and both sides pay a wake-up in every turn: the median fault beside a writer is 74,000 to 212,000 ns and a clone 529,000 to 1,528,000 ns, where one mutex for the tree has 45,000 to 224,000 and 99,000 to 1,972,000. The lock stress test takes 520 to 555 ms on it, 211 to 233 ms on the committed lock and 187 ms on the lock before.
 
+### Stage 4: the variant of the lock committed
+
+- **Commit**: `884246f5c` (`82cc00876` on `perf/cow-rwlock`, `5d61781c1` on `perf/cow-per-node`).
+- **The user's decision**: keep `WRITER_WAITING` set until the woken writer has the lock, rather than revert `44cb40ae7` (2026-12-14). No prediction.
+- **Samples**: the variant's above, `keep-waiting-rwlock-smp<n>.csv` and `mixed-keep-waiting-rwlock-smp<n>.csv`; the change to `rwlock.cpp` in the commit is the patch that was measured. Their gain over the stage before is shown there. The other two builds were not measured again; their tree lock is not an `sync::RwLock`.
+
+#### Tree lock against one mutex, 4 CPUs, first load
+
+| case | metric | unit | median before | median after | ratio | change |
+|---|---|---|---|---|---|---|
+| sparse-16m-clone | us/op | us | 11.0 | 10.0 | 1.10x (within noise) | -9.1% |
+| sparse-16m-destroy | us/op | us | 8.00 | 13.0 | 0.62x (within noise) | +62.5% |
+| sparse-64m-destroy | us/op | us | 8.00 | 13.0 | 0.62x | +62.5% |
+| dense-256-destroy | us/op | us | 36.0 | 31.0 | 1.16x (within noise) | -13.9% |
+| single-clone-private-read-256 | ns/256pages | ns | 644125 | 581875 | 1.11x (within noise) | -9.7% |
+| smp-clone-private-read-256 | ns/256pages | ns | 727187 | 207625 | 3.50x | -71.4% |
+| single-clone-shared-fault-64 | ns/64pages | ns | 430000 | 405000 | 1.06x (within noise) | -5.8% |
+| smp-clone-shared-fault-64 | ns/64pages | ns | 1048250 | 137000 | 7.65x | -86.9% |
+| smp-private-tree-fault-64 | ns/64pages | ns | 141750 | 132750 | 1.07x (within noise) | -6.3% |
+| single-clone-lifecycle | ns/pair | ns | 10750 | 10750 | 1.00x (within noise) | +0.0% |
+| smp-clone-lifecycle | ns/pair | ns | 12625 | 84812 | 0.15x | +571.8% |
+
+#### Tree lock against one mutex, 4 CPUs, mixed load
+
+| case | metric | unit | median before | median after | ratio | change |
+|---|---|---|---|---|---|---|
+| mixed-private-fault-churn-other | ns/fault | ns | 8000 | 5000 | 1.60x (within noise) | -37.5% |
+| mixed-private-fault-churn-other | ns/pair | ns | 67000 | 64000 | 1.05x (within noise) | -4.5% |
+| mixed-private-fault-churn-same | ns/fault | ns | 45000 | 78000 | 0.58x (within noise) | +73.3% |
+| mixed-private-fault-churn-same | ns/pair | ns | 99000 | 555000 | 0.18x | +460.6% |
+| mixed-shared-fault-churn-other | ns/fault | ns | 9000 | 5000 | 1.80x (within noise) | -44.4% |
+| mixed-shared-fault-churn-other | ns/pair | ns | 67000 | 64000 | 1.05x (within noise) | -4.5% |
+| mixed-shared-fault-churn-same | ns/fault | ns | 91000 | 74000 | 1.23x (within noise) | -18.7% |
+| mixed-shared-fault-churn-same | ns/pair | ns | 102500 | 529000 | 0.19x (within noise) | +416.1% |
+
+#### Tree lock against one mutex, 8 CPUs, first load
+
+| case | metric | unit | median before | median after | ratio | change |
+|---|---|---|---|---|---|---|
+| sparse-16m-clone | us/op | us | 10.0 | 10.0 | 1.00x (within noise) | +0.0% |
+| sparse-16m-destroy | us/op | us | 10.0 | 13.0 | 0.77x (within noise) | +30.0% |
+| sparse-64m-destroy | us/op | us | 9.00 | 13.0 | 0.69x | +44.4% |
+| dense-256-destroy | us/op | us | 34.0 | 35.0 | 0.97x (within noise) | +2.9% |
+| single-clone-private-read-256 | ns/256pages | ns | 647500 | 594875 | 1.09x | -8.1% |
+| smp-clone-private-read-256 | ns/256pages | ns | 735781 | 105875 | 6.95x | -85.6% |
+| single-clone-shared-fault-64 | ns/64pages | ns | 457000 | 450000 | 1.02x (within noise) | -1.5% |
+| smp-clone-shared-fault-64 | ns/64pages | ns | 2186125 | 92250 | 23.70x | -95.8% |
+| smp-private-tree-fault-64 | ns/64pages | ns | 91375 | 86375 | 1.06x (within noise) | -5.5% |
+| single-clone-lifecycle | ns/pair | ns | 10750 | 10750 | 1.00x (within noise) | +0.0% |
+| smp-clone-lifecycle | ns/pair | ns | 201187 | 128906 | 1.56x | -35.9% |
+
+#### Tree lock against one mutex, 8 CPUs, mixed load
+
+| case | metric | unit | median before | median after | ratio | change |
+|---|---|---|---|---|---|---|
+| mixed-private-fault-churn-other | ns/fault | ns | 181000 | 6000 | 30.17x | -96.7% |
+| mixed-private-fault-churn-other | ns/pair | ns | 68000 | 65000 | 1.05x (within noise) | -4.4% |
+| mixed-private-fault-churn-same | ns/fault | ns | 219000 | 212000 | 1.03x (within noise) | -3.2% |
+| mixed-private-fault-churn-same | ns/pair | ns | 1920000 | 1527500 | 1.26x (within noise) | -20.4% |
+| mixed-shared-fault-churn-other | ns/fault | ns | 188000 | 6000 | 31.33x | -96.8% |
+| mixed-shared-fault-churn-other | ns/pair | ns | 69000 | 66000 | 1.05x (within noise) | -4.3% |
+| mixed-shared-fault-churn-same | ns/fault | ns | 224000 | 198000 | 1.13x (within noise) | -11.6% |
+| mixed-shared-fault-churn-same | ns/pair | ns | 1972000 | 1477000 | 1.34x | -25.1% |
+
 ## Conclusion
 
-Not decided. Which `sync::RwLock` to keep comes first, because the tree lock's numbers beside a writer are the lock's wake policy more than the design.
+The wake policy of `sync::RwLock` is decided (stage 4); the design of the tree's locks is not. Medians, 4 / 8 CPUs:
 
-| `sync::RwLock` | median fault beside a writer in the tree, 8 CPUs | worst fault, 4 CPUs | who can starve |
+| load | one mutex per tree | tree reader-writer lock | mutex per node |
 |---|---|---|---|
-| before `44cb40ae7` | 7,000 to 8,000 ns | 31 ms | readers, seen |
-| committed, `44cb40ae7` | 140,000 to 145,000 ns | 0.15 ms | writers, seen |
-| `WRITER_WAITING` kept | 198,000 to 212,000 ns | 0.18 ms | neither |
+| every CPU reading shared pages of one tree, ns/64pages | 1,048,250 / 2,186,125 | 137,000 / 92,250 | 275,500 / 2,962,625 |
+| write fault on own pages beside a writer, ns | 45,000 / 219,000 | 78,000 / 212,000 | 5,000 / 5,000 |
+| read fault on shared pages beside a writer, ns | 91,000 / 224,000 | 74,000 / 198,000 | 220,000 / 417,000 |
+| clone and destroy beside write faults, ns | 99,000 / 1,920,000 | 555,000 / 1,527,500 | 64,000 / 65,000 |
+| shared fault on one CPU, ns/64pages | 430,000 / 457,000 | 405,000 / 450,000 | 456,000 / 492,000 |
 
-Between the designs, with the second fault mended:
-
-| load | tree reader-writer lock | mutex per node |
-|---|---|---|
-| every CPU reading shared pages of one tree | at the cost of private trees | 2 times that at 4 CPUs, over 30 times at 8, behind one mutex |
-| own pages, a writer in the tree | as the table above | 5,000 ns, unaffected |
-| shared pages, a writer in the tree | as the table above | 220,000 to 417,000 ns |
-| one CPU | no cost | about 9% on the shared fault |
+A mutex per node wins wherever the CPUs work on pages of their own, and loses where all of them read the pages of one hidden node, whose mutex every fault takes twice. The tree reader-writer lock is the best at shared reads and, with a writer in the tree, is about one mutex.
 
 `cowclone.bench mixed` with `lockdep_enable=true` ran on both branches at 4 CPUs with no report. Not done: deep chains, the death of a node with many pages, a randomised stress of fault, clone and death, a run on hardware. The tree lock has no priority inheritance, and lockdep does not see its shared hold.
