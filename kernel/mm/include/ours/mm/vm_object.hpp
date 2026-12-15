@@ -3,6 +3,7 @@
 #ifndef OURS_MM_VM_OBJECT_HPP
 #define OURS_MM_VM_OBJECT_HPP
 
+#include <ours/lockdep.hpp>
 #include <ours/mm/pm_frame.hpp>
 #include <ours/mm/types.hpp>
 #include <ours/mm/vm_mapping.hpp>
@@ -296,6 +297,14 @@ class VmObject: public ustl::RefCounted<VmObject, ustl::sync::ThreadSafePolicy> 
         return m_lock;
     }
 
+    /// The order every guard of lock() names: a paged object's lock is one of a
+    /// tree's, and others of the tree are taken while it is held.
+    [[nodiscard]]
+    FORCE_INLINE
+    auto lock_order() const -> LockOrder {
+        return m_lock_order;
+    }
+
     /// Makes |change| to the page tables of every mapping of
     /// [offset, offset + len) of this object -- offsets in this object's own
     /// bytes -- and leaves each mapping's record of what it allows alone, so
@@ -343,7 +352,8 @@ class VmObject: public ustl::RefCounted<VmObject, ustl::sync::ThreadSafePolicy> 
     ///
     /// `lock` is the mutex lock() will answer (see there); it must outlive
     /// this object, which it does by being the derived class's to keep.
-    VmObject(u32 magic, Type type, Flags vmof, lockdep::Lock<sync::Mutex> &lock);
+    VmObject(u32 magic, Type type, Flags vmof, lockdep::Lock<sync::Mutex> &lock,
+             LockOrder lock_order);
 
     ~VmObject() override = default;
     USTL_NO_MOVEABLE_AND_COPYABLE(VmObject);
@@ -366,6 +376,7 @@ class VmObject: public ustl::RefCounted<VmObject, ustl::sync::ThreadSafePolicy> 
 
     gktl::Canary m_canary;
     lockdep::Lock<sync::Mutex> &m_lock;
+    LockOrder const m_lock_order;
 
   private:
     Type const m_type;

@@ -344,7 +344,7 @@ namespace {
             FAIL("allocate a node with a source for the marker checks");
         }
         auto &provider = *rig.provider;
-        Guard guard{node->lock()};
+        Guard guard{node->lock(), node->lock_order()};
 
         EXPECT_TRUE(node->add_zero_marker_locked(1) == Status::Ok,
                     "a zero marker is put at page 1");
@@ -838,7 +838,7 @@ namespace {
     TA_NO_THREAD_SAFETY_ANALYSIS
     auto mark_zero(mm::VmObjectPaged &vmo, usize const index) -> bool {
         auto &node = const_cast<ustl::Arc<mm::VmCowPages> &>(vmo.cow_pages());
-        Guard guard{node->lock()};
+        Guard guard{node->lock(), node->lock_order()};
         return node->add_zero_marker_locked(index) == Status::Ok;
     }
 

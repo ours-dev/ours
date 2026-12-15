@@ -97,7 +97,7 @@ namespace {
     /// fault would ask for it.
     TA_NO_THREAD_SAFETY_ANALYSIS
     auto touch(Node &node, usize const index, bool const write) -> mm::VmPage * {
-        Guard guard{node->lock()};
+        Guard guard{node->lock(), node->lock_order()};
         auto cursor = node->lookup_cursor_locked(index * PAGE_SIZE, PAGE_SIZE);
         mm::MultiPageRequest request;
         auto found = cursor.require_page(write, 1, &request);
@@ -109,13 +109,13 @@ namespace {
 
     TA_NO_THREAD_SAFETY_ANALYSIS
     auto nr_pages(Node &node) -> usize {
-        Guard guard{node->lock()};
+        Guard guard{node->lock(), node->lock_order()};
         return node->nr_pages_locked();
     }
 
     TA_NO_THREAD_SAFETY_ANALYSIS
     auto add_marker(Node &node, usize const index) -> Status {
-        Guard guard{node->lock()};
+        Guard guard{node->lock(), node->lock_order()};
         return node->add_zero_marker_locked(index);
     }
 
@@ -240,7 +240,7 @@ namespace {
     auto unmap_through_node(mm::VmObjectPaged const &vmo, usize const offset, usize const len)
         -> void {
         auto &node = const_cast<ustl::Arc<mm::VmCowPages> &>(vmo.cow_pages());
-        Guard guard{node->lock()};
+        Guard guard{node->lock(), node->lock_order()};
         node->range_change_locked(offset, len, mm::RangeOp::Unmap);
     }
 

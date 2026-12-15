@@ -73,7 +73,7 @@ namespace {
     TA_NO_THREAD_SAFETY_ANALYSIS
     auto filed_at(mm::VmObjectPaged &vmo, u64 const offset) -> Filed {
         auto &node = const_cast<ustl::Arc<mm::VmCowPages> &>(vmo.cow_pages());
-        Guard guard{node->lock()};
+        Guard guard{node->lock(), node->lock_order()};
         auto cursor = node->lookup_cursor_locked(offset, P);
         // Looking is not using: the checks read a page's age after this.
         cursor.disable_mark_accessed();

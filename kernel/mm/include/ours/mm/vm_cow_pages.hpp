@@ -3,6 +3,7 @@
 #ifndef OURS_MM_VM_COW_PAGES_HPP
 #define OURS_MM_VM_COW_PAGES_HPP 1
 
+#include <ours/lockdep.hpp>
 #include <ours/mm/alloc_flags.hpp>
 #include <ours/mm/object_cache.hpp>
 #include <ours/mm/page_request.hpp>
@@ -366,6 +367,13 @@ class VmCowPages: public ustl::RefCounted<VmCowPages, ustl::sync::ThreadSafePoli
         return m_lock;
     }
 
+    /// The order every guard of lock() names.
+    [[nodiscard]]
+    FORCE_INLINE
+    auto lock_order() const -> LockOrder {
+        return LockOrder{m_lock_order};
+    }
+
     /// Makes |page| this node's page |index|: given the VMM role and inserted
     /// Owned, so that this node frees it when it dies. |page| must be an
     /// allocated frame nobody else owns -- one from the allocator, or one
@@ -475,32 +483,55 @@ class VmCowPages: public ustl::RefCounted<VmCowPages, ustl::sync::ThreadSafePoli
     auto unpin_range_locked(usize offset, usize size) -> Status;
 
   private:
-    /// The lock of one whole tree of VmCowPages, held by every node in it.
-    ///
-    /// A node cannot own the tree's mutex, because any node can die first:
-    /// the file VMO a launcher clones is closed while its clones run, and the
-    /// clones still have to lock the same mutex as each other and as whatever
-    /// remains of the tree above them. So the mutex is an object of its own,
-    /// kept alive by a reference from each node, and it goes when the last
-    /// node does. The same shape as PeerHolder for the two ends of a channel.
-    ///
-    /// One mutex per tree is decision 3 of the vmo-snapshot-child design: the
-    /// simplest thing that is correct, where the alternative is one lock per
-    /// node and a lock order. Every process that clones one program contends on
-    /// the one mutex, and the benchmark that says whether that matters comes
-    /// after the feature works.
-    class HierarchyState final
-        : public ustl::RefCounted<HierarchyState, ustl::sync::ThreadSafePolicy> {
-      public:
-        HierarchyState() = default;
+    /// Where a node's lock stands among the locks of its class held together:
+    /// they are taken lowest first, and a node's is lower than its parent's, so
+    /// a thread only ever goes up a chain. A root is at the top, a hidden node
+    /// put under a hidden node DELTA below it, and every other node at
+    /// FIRST_ANON, or GAP below its parent when that is lower: under a parent
+    /// that is not hidden, with room for hidden nodes to go in between.
+    static constexpr u64 LOCK_ORDER_DELTA = 3;
+    static constexpr u64 LOCK_ORDER_ROOT = ~u64{0} - 3;
+    static constexpr u64 LOCK_ORDER_FIRST_ANON = ~u64{0} / 2;
+    static constexpr u64 LOCK_ORDER_GAP = u64{1} << 32;
 
-        [[nodiscard]]
-        auto lock() -> lockdep::Lock<sync::Mutex> & {
-            return m_lock;
-        }
+    /// The order of a node put under |parent|.
+    [[nodiscard]]
+    static auto order_below(u64 const parent) -> u64 {
+        return std::min(LOCK_ORDER_FIRST_ANON, parent - LOCK_ORDER_GAP);
+    }
+
+    /// One node held by its lock, or none: what a walk up keeps of the node it
+    /// has reached, and what death holds of this node and a sibling.
+    class LockedNode {
+      public:
+        LockedNode() = default;
+        explicit LockedNode(VmCowPages *node);
+        LockedNode(VmCowPages *node, u64 order);
+        LockedNode(LockedNode &&other) noexcept;
+        auto operator=(LockedNode &&other) noexcept -> LockedNode &;
+        ~LockedNode();
+
+        /// Lets the node's lock go.
+        auto reset() -> void;
 
       private:
-        lockdep::Lock<sync::Mutex> m_lock{lockdep::lock_class<struct VmCowPagesLock>()};
+        VmCowPages *m_node{nullptr};
+        Guard<sync::Mutex>::Adoptable m_held;
+    };
+
+    /// Every ancestor of a node, locked from its parent to the root, for what
+    /// changes or reads the whole chain at once. The held locks are strung on
+    /// the nodes themselves, so a chain of any length needs no memory, and it
+    /// is let go as it was taken even if the tree has changed meanwhile.
+    class LockedChain {
+      public:
+        explicit LockedChain(VmCowPages &from);
+        ~LockedChain();
+
+      private:
+        USTL_NO_MOVEABLE_AND_COPYABLE(LockedChain);
+
+        VmCowPages *m_first{nullptr};
     };
 
     /// RefCounted::destroy() calls ~T() when the last reference goes; the
@@ -511,13 +542,10 @@ class VmCowPages: public ustl::RefCounted<VmCowPages, ustl::sync::ThreadSafePoli
     /// constructor that stays private to everyone else.
     friend class ObjectCache<VmCowPages>;
 
-    /// |hierarchy| is the tree this node belongs to: a new one for a node with
-    /// no relatives, the parent's for one that hangs under it. It is a
-    /// parameter, not made here, because making one can fail and a constructor
-    /// cannot say so. |parent| is empty for a node that hangs under nothing;
+    /// |parent| is empty for a node that hangs under nothing;
     /// create_child() clamps |parent_limit| before it gets here.
-    VmCowPages(Gaf alloc_flags, usize size, ustl::Arc<HierarchyState> hierarchy,
-               ustl::Arc<VmCowPages> parent, u64 parent_offset, u64 parent_limit, Flags flags);
+    VmCowPages(Gaf alloc_flags, usize size, ustl::Arc<VmCowPages> parent, u64 parent_offset,
+               u64 parent_limit, Flags flags, u64 lock_order);
 
     ~VmCowPages() override;
 
@@ -626,6 +654,31 @@ class VmCowPages: public ustl::RefCounted<VmCowPages, ustl::sync::ThreadSafePoli
         /// Null and 0 for nothing.
         VmCowPages *owner;
         u64 offset;
+        /// The owner's lock, when the owner is an ancestor; held for as long
+        /// as this is, so no other walk may be made meanwhile.
+        LockedNode held;
+    };
+
+    /// The ancestors a run of lookups has climbed to, from a node's parent up,
+    /// each locked the first time it is reached and held until the run ends, so
+    /// a lookup that goes no higher than an earlier one takes no lock. Strung on
+    /// the nodes as LockedChain's are.
+    class LockedPath {
+      public:
+        /// |from| is held by the caller for as long as this is.
+        explicit LockedPath(VmCowPages &from) : m_from(&from) {}
+        ~LockedPath();
+
+        /// find_content() of the node the path starts at. The locks stay with
+        /// the path and not with the answer.
+        [[nodiscard]]
+        auto find(u64 offset) -> FoundContent;
+
+      private:
+        USTL_NO_MOVEABLE_AND_COPYABLE(LockedPath);
+
+        VmCowPages *m_from;
+        VmCowPages *m_first{nullptr};
     };
 
     /// What this node sees at |offset|, an offset in its own coordinates: the
@@ -645,6 +698,12 @@ class VmCowPages: public ustl::RefCounted<VmCowPages, ustl::sync::ThreadSafePoli
     /// the node and then adding the parent offset to go up.
     [[nodiscard]]
     auto find_content(u64 offset) -> FoundContent;
+
+    /// find_content() from the parent up, leaving this node's own slot out:
+    /// each ancestor is locked before the one below it is let go, so no merge
+    /// carries content past the walk.
+    [[nodiscard]]
+    auto find_above(u64 offset) -> FoundContent;
 
     /// Gives this node a page of its own at |offset|, out of |found|, the page
     /// an ancestor shows there now, and answers it. The node may write the page
@@ -681,8 +740,8 @@ class VmCowPages: public ustl::RefCounted<VmCowPages, ustl::sync::ThreadSafePoli
     };
 
     [[nodiscard]]
-    auto cow_page(u64 offset, FoundContent const &found, AnonymousPageRequest *request,
-                  CowUnmap unmap) -> ktl::Result<VmPage *>;
+    auto cow_page(u64 offset, FoundContent found, AnonymousPageRequest *request, CowUnmap unmap)
+        -> ktl::Result<VmPage *>;
 
     /// Whether a page further up the tree shows at |offset| of this node when
     /// its own slot is empty: a page an ancestor holds, within this node's
@@ -746,9 +805,9 @@ class VmCowPages: public ustl::RefCounted<VmCowPages, ustl::sync::ThreadSafePoli
     /// create(), create_child() and the clone do not each spell out the cache
     /// call and its OutOfMem. The node is not linked onto any list: that is
     /// the caller's, under the lock.
-    static auto make_node(Gaf alloc_flags, usize size, ustl::Arc<HierarchyState> hierarchy,
-                          ustl::Arc<VmCowPages> parent, u64 parent_offset, u64 parent_limit,
-                          Flags flags, ustl::Arc<VmCowPages> *out) -> Status;
+    static auto make_node(Gaf alloc_flags, usize size, ustl::Arc<VmCowPages> parent,
+                          u64 parent_offset, u64 parent_limit, Flags flags, u64 lock_order,
+                          ustl::Arc<VmCowPages> *out) -> Status;
 
     /// When no page sources exists, it will be used in frame allocation request.
     Gaf m_alloc_flags;
@@ -791,17 +850,17 @@ class VmCowPages: public ustl::RefCounted<VmCowPages, ustl::sync::ThreadSafePoli
     };
     USTL_ENABLE_INNER_ENUM_BITMASK(StateFlags);
 
-    /// Declared before m_lock, which is initialised from it, and destroyed
-    /// after it: the reference is what keeps the mutex alive.
-    ustl::Arc<HierarchyState> m_hierarchy;
-
     // Not TA_GUARDED over m_pages: the pages are walked by Cursor, a separate
     // object that the analysis cannot tie back to this lock. The entry points
     // that make a cursor or commit require it instead.
-    //
-    // A reference to the tree's mutex, as VmObject::m_lock is to this one, so
-    // the annotations keep naming a member.
-    lockdep::Lock<sync::Mutex> &m_lock;
+    lockdep::Lock<sync::Mutex> m_lock{
+        lockdep::lock_class<struct VmCowPagesLock, lockdep::ValidationOptions::Nestable>()};
+    u64 const m_lock_order;
+
+    /// This node's place in a LockedChain, written only by the thread that
+    /// holds m_lock that way.
+    Guard<sync::Mutex>::Adoptable m_chain_held;
+    VmCowPages *m_chain_next{nullptr};
 
     StateFlags m_state_flags TA_GUARDED(m_lock) = StateFlags::None;
 
