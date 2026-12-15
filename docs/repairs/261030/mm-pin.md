@@ -20,25 +20,25 @@ Zircon `VmObject::CommitRangePinned()` (`kernel/vm/include/vm/vm_object.h:320`),
 **Acceptance**
 No caller of `commit_range_pinned()`, or a test showing that it holds the pages.
 
-## 2. `decommit` and a resize will have to respect a pin
+## 2. A resize will have to respect a pin
 
 **Severity**
-Medium: not reached today, and a bug at once on the day either is built.
+Medium: not reached today, and a bug at once on the day it is built.
 
 **Symptom**
-Latent, cannot be triggered today: `VmObjectPaged::decommit()` answers `Unimplemented`, and a VMO cannot be resized (`Resizable` is NotSupported).
+Latent, cannot be triggered today: a VMO cannot be resized (`Resizable` is NotSupported).
 
 **Cause**
-A pinned page must stay in its frame while a device may write to it. Nothing that removes pages from a node honours that except the two routes `pin_range()` guards (a clone, `take_pages()`) and the reclaimer, which skips pages that are not on a reclaimable queue. A decommit or a truncating resize written later would free a pinned page unless it asks `pinned_count()` first.
+A pinned page must stay in its frame while a device may write to it. Nothing that removes pages from a node honours that except the routes `pin_range()` guards (a clone, `take_pages()`, `decommit()`) and the reclaimer, which skips pages that are not on a reclaimable queue. A truncating resize written later would free a pinned page unless it asks first.
 
 **Change**
-When either is built: refuse with BadState if any page of the range holds a pin, as `take_pages_locked()` does, and add the case to `vmopin.test`.
+When it is built: refuse with BadState if any page of the range holds a pin, as `decommit_locked()` does through `has_pinned_page_locked()`, and add the case to `vmopin.test`.
 
 **Reference**
-Zircon `VmCowPages::DecommitRange()` (`kernel/vm/vm_cow_pages.cc:4086`) and `Resize()` (`:5477`), which refuse a range with pinned pages through `AnyPagesPinnedLocked()`.
+Zircon `VmCowPages::Resize()` (`kernel/vm/vm_cow_pages.cc:5477`), which refuses a range with pinned pages through `AnyPagesPinnedLocked()`.
 
 **Acceptance**
-`vmopin.test` has a decommit and a resize over a pinned range answering BadState.
+`vmopin.test` has a resize over a pinned range answering BadState.
 
 ## 4. A read-only pin of a page-source page makes it unreclaimable for good
 

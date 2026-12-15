@@ -1634,20 +1634,9 @@ auto VmCowPages::take_pages_locked(usize const offset, usize const len,
     auto const first = PgOff(offset >> PAGE_SHIFT);
     auto const last = PgOff((offset + len) >> PAGE_SHIFT);
 
-    // A pinned page cannot be taken out: a device holds its address. Looked at
-    // only when there is one, so a node with no pin pays nothing.
-    if (m_nr_pinned_pages != 0) {
-        bool has_pinned = false;
-        m_pages.for_each_in_range(first, last, [&](PgOff, VmPageOrMarker const &slot) {
-            if (slot.is_page() && slot.page()->pin_count() != 0) {
-                has_pinned = true;
-                return VmPageList::VisitAction::Stop;
-            }
-            return VmPageList::VisitAction::Continue;
-        });
-        if (has_pinned) {
-            return Status::BadState;
-        }
+    // A pinned page cannot be taken out: a device holds its address.
+    if (has_pinned_page_locked(first, last)) {
+        return Status::BadState;
     }
 
     // The entries go first: a frame that leaves this node must not stay
@@ -1693,6 +1682,57 @@ auto VmCowPages::take_pages_locked(usize const offset, usize const len,
         unfile_page(page);
         return VmPageOrMarker::page(page);
     });
+}
+
+auto VmCowPages::has_pinned_page_locked(PgOff const first, PgOff const last) const -> bool {
+    // Looked at only when there is a pin, so a node with none pays nothing.
+    if (m_nr_pinned_pages == 0) {
+        return false;
+    }
+    bool has_pinned = false;
+    m_pages.for_each_in_range(first, last, [&](PgOff, VmPageOrMarker const &slot) {
+        if (slot.is_page() && slot.page()->pin_count() != 0) {
+            has_pinned = true;
+            return VmPageList::VisitAction::Stop;
+        }
+        return VmPageList::VisitAction::Continue;
+    });
+    return has_pinned;
+}
+
+auto VmCowPages::decommit_locked(usize const offset, usize const len) -> Status {
+    DEBUG_ASSERT(ustl::is_aligned(offset, PAGE_SIZE) && ustl::is_aligned(len, PAGE_SIZE));
+    DEBUG_ASSERT(offset <= m_size && len <= m_size - offset, "the range is past the node's end");
+    DEBUG_ASSERT(!is_hidden(), "a hidden node is no object's to decommit");
+
+    if (m_parent || m_page_source) {
+        return Status::NotSupported;
+    }
+    if (!!(m_flags & Flags::Pinned)) {
+        return Status::BadState;
+    }
+
+    auto const first = PgOff(offset >> PAGE_SHIFT);
+    auto const last = PgOff((offset + len) >> PAGE_SHIFT);
+    if (has_pinned_page_locked(first, last)) {
+        return Status::BadState;
+    }
+
+    // The entries go first, and the TLBs with them: a frame that is about to
+    // be freed must not stay reachable through a mapping. No fault can map a
+    // page again until this returns, since every fault takes this lock.
+    range_change_locked(offset, len, RangeOp::Unmap);
+
+    m_pages.remove_in_range(first, last, [](PgOff, VmPageOrMarker &slot) {
+        if (!slot.is_page()) {
+            return;
+        }
+        auto *const page = slot.release_page();
+        DEBUG_ASSERT(0 == page->as<page::VmmBody>().share_count,
+                     "a page of a node with no parent has another viewer");
+        free_page(page);
+    });
+    return Status::Ok;
 }
 
 auto VmCowPages::shows_ancestor_page_locked(u64 const offset) -> bool {

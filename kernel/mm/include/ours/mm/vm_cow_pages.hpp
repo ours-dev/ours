@@ -461,6 +461,23 @@ class VmCowPages: public ustl::RefCounted<VmCowPages, ustl::sync::ThreadSafePoli
     TA_REQUIRES(m_lock)
     auto take_pages_locked(usize offset, usize len, VmPageSpliceList *pages) -> Status;
 
+    /// Gives back the pages of [offset, offset + len): each leaves the node and
+    /// goes to the allocator, and the range reads zero, as any hole of a node
+    /// with no parent does. Page aligned and inside the node; an object's
+    /// window is its caller's to translate.
+    ///
+    /// Every entry that maps one of them goes first, in every object over the
+    /// node (range_change_locked()), so that no mapping reaches a frame that
+    /// has left. A zero marker or a zero interval in the range stays: with
+    /// nothing above it, it reads zero as an empty slot does.
+    ///
+    /// NotSupported for a node with a parent, where a hole reads what is above
+    /// it and not zero, and for one with a page source, whose pages are the
+    /// source's content.
+    /// BadState for a permanently pinned node or a counted pin in the range.
+    TA_REQUIRES(m_lock)
+    auto decommit_locked(usize offset, usize len) -> Status;
+
     enum class CommitMode : u8 {
         Owned,
         Pin,
@@ -621,6 +638,11 @@ class VmCowPages: public ustl::RefCounted<VmCowPages, ustl::sync::ThreadSafePoli
 
     /// Takes |page| off its queue and gives it back to the allocator.
     static auto free_page(VmPage *page) -> void;
+
+    /// Whether a page of [first, last) holds a counted pin: a device has its
+    /// frame's address, so the page cannot leave the node.
+    [[nodiscard]]
+    TA_REQUIRES(m_lock) auto has_pinned_page_locked(PgOff first, PgOff last) const -> bool;
 
     /// Fills the hole at |offset| with the whole 2 MiB block it lies in, and
     /// answers the block's page at |offset|; null, with nothing changed, when

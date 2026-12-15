@@ -447,10 +447,21 @@ auto VmObjectPaged::commit_range(usize const offset, usize const size) -> Status
     return commit_range_internal(aligned_offset, range->size, VmCowPages::CommitMode::Owned);
 }
 
-auto VmObjectPaged::decommit(usize offset, usize size) -> Status {
+auto VmObjectPaged::decommit(usize const offset, usize const size) -> Status {
     m_canary.verify<Self>();
 
-    return Status::Unimplemented;
+    Guard guard{m_lock, lock_order()};
+    if (size > m_size || offset > m_size - size) {
+        return Status::OutOfRange;
+    }
+    if (size == 0) {
+        return Status::Ok;
+    }
+    if (!ustl::is_aligned(offset, PAGE_SIZE) || !ustl::is_aligned(size, PAGE_SIZE)) {
+        return Status::InvArgs;
+    }
+    assert_cow_pages_locked();
+    return m_cow_pages->decommit_locked(m_cow_offset + offset, size);
 }
 
 auto VmObjectPaged::pin_range(usize const offset, usize const size) -> Status {

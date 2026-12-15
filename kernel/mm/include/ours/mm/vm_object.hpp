@@ -70,12 +70,17 @@ class VmObject: public ustl::RefCounted<VmObject, ustl::sync::ThreadSafePolicy> 
         return Status::Unimplemented;
     }
 
-    /// Decommit the given range [offset, offset + size) from address space.
-    /// However whether the range was mapped.
+    /// Gives back the pages of [offset, offset + size): the range reads zero
+    /// afterwards, and a write to it allocates again. Whether or not the range
+    /// was mapped, no mapping keeps an entry for a page that has gone.
     ///
-    /// Return Status::Ok if successfully decommited. Otherwise failed to.
+    /// OutOfRange for a range not inside the object; Ok for an empty one;
+    /// InvArgs unless both ends are page aligned. NotSupported for an object
+    /// that has no pages of its own to give back (the default), and for a
+    /// paged one that is a clone, whose holes read what is above them, or has
+    /// a page source. BadState for a range with a pinned page.
     virtual auto decommit(usize offset, usize size) -> Status {
-        return Status::Unimplemented;
+        return Status::NotSupported;
     }
 
     /// The physical address of the first byte of [offset, offset + size), when

@@ -114,6 +114,20 @@ not keep a node's pages or parent. Reference: Zircon's
 destructor; the per-node lock design is in
 `.agents/tasks/cow-per-node-lock/DESIGN.md`.
 
+## VMO decommit (user decision, 2026-12-15)
+
+`VmObject::decommit()` frees the pages of a range and leaves it reading zero,
+and only for a node that has no parent and no page source: a hole of any other
+node reads what is above it or what the source supplies, not zero. A clone puts
+a hidden node above the origin, so a cloned VMO refuses until its clone is gone
+and the hidden node is merged away; what zeroes a range of such a VMO is the
+`Zero` operation, which needs zero markers and is not built. A pinned page in
+the range is BadState. Reference: Zircon `VmCowPages::DecommitRange()`. A slice
+here is a window over the same node, so a decommit through one frees the pages
+of its window, which a write of zeros through it could do too; Zircon refuses
+because its slice is a child node with a parent. Design:
+`.agents/tasks/vmo-decommit/DESIGN.md`.
+
 ## Private VMM flags (user decision, 2026-11-04)
 
 A private flags word can include mutually exclusive bits when the owning

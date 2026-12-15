@@ -428,6 +428,15 @@ namespace {
         }
     }
 
+    /// A VMO whose pages are a pager's content has none of its own to give back.
+    auto check_decommit() -> void {
+        Pager pager;
+        auto const made = make_pager(2, PagerProxy::DEFAULT_OVERTIME, &pager);
+        EXPECT_TRUE(made && pager.vmo->decommit(0, P) == Status::NotSupported,
+                    "a decommit of a pager's VMO is NotSupported");
+        pager.vmo.reset();
+    }
+
     /// A pager object, a port, and a VMO the pager made, handed out as
     /// handles as the system calls will hand them.
     struct Made {
@@ -569,6 +578,7 @@ namespace {
         check_withdrawal(*aspace);
         check_handover();
         check_lifetimes();
+        check_decommit();
         check_dispatcher();
         check_pager_closes_first(*aspace);
         if (auto const status = aspace->destroy(); status != Status::Ok) {
