@@ -478,6 +478,27 @@ class VmCowPages: public ustl::RefCounted<VmCowPages, ustl::sync::ThreadSafePoli
     TA_REQUIRES(m_lock)
     auto decommit_locked(usize offset, usize len) -> Status;
 
+    /// Frees the pages in [first, last), which are this node's and shared with
+    /// no other: the one place a node's pages go back to the allocator without
+    /// leaving through a parent or a splice. Zero markers stay.
+    TA_REQUIRES(m_lock)
+    auto free_pages_locked(PgOff first, PgOff last) -> void;
+
+    /// Makes the node |new_size| bytes long, a whole number of pages. Growing
+    /// sets the size and nothing else: the tail is holes, which read zero.
+    /// Shrinking takes every entry that maps the tail (range_change_locked()),
+    /// frees its pages, and drops its zero markers and intervals, so that a
+    /// later growth shows zero and never what the tail held.
+    ///
+    /// Only a node with no parent, no child, no page source and no permanent
+    /// pin: NotSupported for any other. BadState when a page of the tail holds
+    /// a pin. OutOfMem when a zero interval across the new end cannot be cut,
+    /// with nothing changed. On any failure the node is as it was.
+    ///
+    /// The object's own size is its caller's to keep in step.
+    TA_REQUIRES(m_lock)
+    auto resize_locked(usize new_size) -> Status;
+
     enum class CommitMode : u8 {
         Owned,
         Pin,
@@ -836,6 +857,8 @@ class VmCowPages: public ustl::RefCounted<VmCowPages, ustl::sync::ThreadSafePoli
     /// Page list that operates within the virtual memory range of the VMO, from [0, N).
     VmPageList m_pages;
     ustl::Arc<PageSource> m_page_source;
+    /// Written under m_lock by resize_locked() and nowhere else, and only on a
+    /// node that no other node hangs under or from.
     usize m_size;
 
     /// The node this one hangs under, or empty. It is a strong reference, so a

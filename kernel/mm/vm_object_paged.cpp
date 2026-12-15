@@ -132,6 +132,10 @@ auto VmObjectPaged::create(Gaf alloc_flags, usize size, VmoFlags vmof,
     if (!!(vmof & VmoFlags::Pinned) && !!(vmof & VmoFlags::Lazy)) {
         return Status::InvArgs;
     }
+    // A pinned node keeps every page it has, and a resize may free the tail.
+    if (!!(vmof & VmoFlags::Pinned) && !!(vmof & VmoFlags::Resizable)) {
+        return Status::InvArgs;
+    }
 
     auto cow_flags = VmCowPages::Flags::None;
     if (!!(vmof & VmoFlags::LargePages)) {
@@ -337,6 +341,10 @@ auto VmObjectPaged::create_slice(usize const offset, usize const size,
                                  ustl::Arc<VmObjectPaged> *const out) -> Status {
     m_canary.verify<Self>();
 
+    // A window over a size that can change would have to be cut with it.
+    if (!!(flags() & VmoFlags::Resizable)) {
+        return Status::NotSupported;
+    }
     if (!ustl::is_aligned(offset, PAGE_SIZE) || !ustl::is_aligned(size, PAGE_SIZE)) {
         return Status::InvArgs;
     }
@@ -359,6 +367,12 @@ auto VmObjectPaged::create_slice(usize const offset, usize const size,
 auto VmObjectPaged::create_clone(usize const offset, usize const size,
                                  ustl::Arc<VmObjectPaged> *const out) -> Status {
     m_canary.verify<Self>();
+
+    // A child hangs under its parent's pages up to a limit set when it is made,
+    // and a parent that shrinks would leave pages under it that it cannot see.
+    if (!!(flags() & VmoFlags::Resizable)) {
+        return Status::NotSupported;
+    }
 
     if (!ustl::is_aligned(offset, PAGE_SIZE) || !ustl::is_aligned(size, PAGE_SIZE)) {
         return Status::InvArgs;
@@ -388,6 +402,30 @@ auto VmObjectPaged::create_clone(usize const offset, usize const size,
         return Status::OutOfMem;
     }
     *out = ustl::Arc<Self>::adopt(child);
+    return Status::Ok;
+}
+
+auto VmObjectPaged::resize(usize const size) -> Status {
+    m_canary.verify<Self>();
+
+    if (!(flags() & VmoFlags::Resizable)) {
+        return Status::NotSupported;
+    }
+    if (size > MAX_SIZE) {
+        return Status::OutOfRange;
+    }
+    if (!ustl::is_aligned(size, PAGE_SIZE)) {
+        return Status::InvArgs;
+    }
+
+    Guard guard{m_lock, lock_order()};
+    assert_cow_pages_locked();
+    // Nothing is a slice of it, and it is not one: its window is the node.
+    DEBUG_ASSERT(m_cow_offset == 0, "a resizable object is the whole of its node");
+    if (auto const status = m_cow_pages->resize_locked(size); status != Status::Ok) {
+        return status;
+    }
+    m_size.store(size, std::memory_order_relaxed);
     return Status::Ok;
 }
 

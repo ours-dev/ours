@@ -1067,8 +1067,9 @@ auto VmCowPages::create_child(ustl::Arc<VmCowPages> parent, u64 const parent_off
 
     // Clamped, so that what a child claims to see of its parent is never more
     // than the child can hold nor more than the parent has from |parent_offset|
-    // on. Read without the lock: a paged object's size is fixed when it is made
-    // (nothing can resize one), and this reads nothing else of the parent.
+    // on. Read without the lock: a parent has a child only if it is not
+    // resizable (create_clone() refuses one that is), and the size of any other
+    // is fixed when it is made.
     u64 limit = std::min<u64>(parent_limit, size);
     if (parent_offset >= parent->m_size) {
         limit = 0;
@@ -1722,7 +1723,11 @@ auto VmCowPages::decommit_locked(usize const offset, usize const len) -> Status 
     // be freed must not stay reachable through a mapping. No fault can map a
     // page again until this returns, since every fault takes this lock.
     range_change_locked(offset, len, RangeOp::Unmap);
+    free_pages_locked(first, last);
+    return Status::Ok;
+}
 
+auto VmCowPages::free_pages_locked(PgOff const first, PgOff const last) -> void {
     m_pages.remove_in_range(first, last, [](PgOff, VmPageOrMarker &slot) {
         if (!slot.is_page()) {
             return;
@@ -1732,6 +1737,40 @@ auto VmCowPages::decommit_locked(usize const offset, usize const len) -> Status 
                      "a page of a node with no parent has another viewer");
         free_page(page);
     });
+}
+
+auto VmCowPages::resize_locked(usize const new_size) -> Status {
+    DEBUG_ASSERT(ustl::is_aligned(new_size, PAGE_SIZE));
+    DEBUG_ASSERT(!is_hidden(), "a hidden node is no object's to resize");
+
+    if (m_parent || m_page_source || !m_children.empty() || !!(m_flags & Flags::Pinned)) {
+        return Status::NotSupported;
+    }
+    if (new_size >= m_size) {
+        // The tail is holes, which read zero: nothing to make.
+        m_size = new_size;
+        return Status::Ok;
+    }
+
+    auto const first = PgOff(new_size >> PAGE_SHIFT);
+    auto const last = PgOff(m_size >> PAGE_SHIFT);
+    if (has_pinned_page_locked(first, last)) {
+        return Status::BadState;
+    }
+
+    // The one step that can fail, so the first to run: it cuts a zero interval
+    // that crosses the new end, which may need a chunk, and leaves the list as
+    // it was when it cannot. Nothing is mapped differently yet.
+    if (auto const status = m_pages.clear_zero_range(first, last); status != Status::Ok) {
+        return status;
+    }
+
+    // The entries go before the frames, as in decommit_locked(), and no fault
+    // maps a page of the tail again: every fault takes this lock, and once the
+    // size is set a fault there is OutOfRange.
+    range_change_locked(new_size, m_size - new_size, RangeOp::Unmap);
+    free_pages_locked(first, last);
+    m_size = new_size;
     return Status::Ok;
 }
 

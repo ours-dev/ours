@@ -83,6 +83,21 @@ class VmObject: public ustl::RefCounted<VmObject, ustl::sync::ThreadSafePolicy> 
         return Status::NotSupported;
     }
 
+    /// Makes the object |size| bytes long, which must be a whole number of
+    /// pages. Growing gives it a tail that reads zero; shrinking gives back the
+    /// pages of the tail, takes every entry that maps it, and leaves a mapping
+    /// that reached into it with nothing there: a fault in the tail is
+    /// OutOfRange. What the tail held does not come back when the object grows
+    /// again.
+    ///
+    /// NotSupported for an object that was not made Resizable (the default for
+    /// every kind). OutOfRange past the largest size an object can have;
+    /// InvArgs for a size off a page. BadState when a page of a tail that is
+    /// being cut is pinned, and nothing is freed then.
+    virtual auto resize(usize size) -> Status {
+        return Status::NotSupported;
+    }
+
     /// The physical address of the first byte of [offset, offset + size), when
     /// every page of the range is there and the pages follow one another in
     /// physical memory: one run, which a device can be given as a single

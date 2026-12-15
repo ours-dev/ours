@@ -7,6 +7,8 @@
 #include <ours/mm/vm_object.hpp>
 #include <ours/sync/mutex.hpp>
 
+#include <atomic>
+
 #include <logz4/log.hpp>
 #include <ustl/collections/intrusive/list.hpp>
 #include <ustl/function/function.hpp>
@@ -138,8 +140,13 @@ class VmObjectPaged final: public VmObject {
 
     auto commit_range(usize offset, usize size) -> Status override;
 
-    ///
+    /// See VmObject::decommit().
     auto decommit(usize offset, usize size) -> Status override;
+
+    /// See VmObject::resize(). Only an object made Resizable, which has no
+    /// parent, no child and no slice: create_clone() and create_slice() of one
+    /// are NotSupported, so that nothing else sees its size change.
+    auto resize(usize size) -> Status override;
 
     /// See VmObject::pin_range(). Commits the range as commit_range() does, one
     /// page source wait at a time, and pins what it committed; a failure part
@@ -202,14 +209,15 @@ class VmObjectPaged final: public VmObject {
 
     auto write_user(user_copy::UserInPtr<u8 const> in, usize offset, usize size) -> Status override;
 
-    /// Read without m_lock: nothing can change a paged VMO's size, because
-    /// Resizable has no implementation. The day it does, this has to take the
-    /// lock, or require its caller to hold it.
+    /// Read without m_lock, so a resizable object's size may be different by
+    /// the time the caller uses it: an answer to act on is asked again under the
+    /// lock, as commit_range(), decommit(), pin_range() and a fault's cursor
+    /// do. Only resize() writes it, under the lock.
     ///
     /// This object's size, not its pages': a slice sees only its window.
     [[nodiscard]]
     auto size() const -> usize override {
-        return m_size;
+        return m_size.load(std::memory_order_relaxed);
     }
 
     /// A cursor walks VmCowPages::m_pages and inserts into it, and m_lock --
@@ -365,7 +373,11 @@ class VmObjectPaged final: public VmObject {
     /// pages, because a slice shares one VmCowPages with the object it was cut
     /// from.
     usize const m_cow_offset;
-    usize const m_size;
+
+    /// Fixed for a slice, a clone and every object not made Resizable. A
+    /// resizable one has it written by resize() under m_lock; reads under the
+    /// lock see it whole, and reads without it see a snapshot (size()).
+    std::atomic<usize> m_size;
 
     /// A non-owning list of the other views, held by the representative.
     /// All members refer to the same COW node and share m_lock.

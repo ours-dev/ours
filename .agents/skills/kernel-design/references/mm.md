@@ -128,6 +128,19 @@ of its window, which a write of zeros through it could do too; Zircon refuses
 because its slice is a child node with a parent. Design:
 `.agents/tasks/vmo-decommit/DESIGN.md`.
 
+## VMO resize (user decision, 2026-12-15)
+
+A VMO made Resizable is a node with no parent, no page source and no child, and
+one view: `create_clone()` and `create_slice()` of it are NotSupported, and a
+resizable child stays NotSupported. So a resize touches one node and nothing
+hangs below it. `VmObjectPaged::m_size` is an atomic, written under the node's
+lock and read without it by `size()`: a read without the lock is a snapshot,
+and everything that acts on memory checks the range again under the lock. A
+shrink keeps the mappings that reach into the cut tail, takes their entries,
+and answers a fault there OutOfRange; growing again shows zero. Reference:
+Zircon `VmCowPages::Resize()` and `VmObjectPaged::CreateChild*` (a resizable
+VMO has no children). Design: `.agents/tasks/vmo-resize/DESIGN.md`.
+
 ## Private VMM flags (user decision, 2026-11-04)
 
 A private flags word can include mutually exclusive bits when the owning
