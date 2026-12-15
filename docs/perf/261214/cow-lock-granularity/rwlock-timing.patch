@@ -1,0 +1,47 @@
+--- a/kernel/tests/rwlock_stress.cpp
++++ b/kernel/tests/rwlock_stress.cpp
+@@ -154,6 +154,7 @@
+         std::atomic<usize> finished{0};
+         std::atomic<usize> errors{0};
+         std::atomic<bool> stop_writer{false};
++        std::atomic<usize> toggles{0};
+     };
+ 
+     auto same_va_faulter(void *const raw) -> i32 {
+@@ -197,6 +198,7 @@
+                 state.errors.fetch_add(1, std::memory_order_relaxed);
+             }
+             iter += 1;
++            state.toggles.store(iter, std::memory_order_relaxed);
+         }
+         auto _ = root->protect(state.base, FAULT_BYTES, rw);
+         state.finished.fetch_add(1, std::memory_order_release);
+@@ -233,6 +235,8 @@
+                 auto _ = task::Thread::Current::sleep_for(POLL_INTERVAL, task::Interruptible::No);
+             }
+             auto const done = state->finished.load(std::memory_order_acquire);
++            log::info("rwlock-exp: part1 {} us",
++                      duration_cast<Microseconds>(time::SteadyClock::now() - started).count());
+             EXPECT_TRUE(done == NUM_WORKERS, "all 4 RwLock stress workers finish without hang");
+             if (done == NUM_WORKERS) {
+                 for (auto *const t: threads) {
+@@ -293,6 +297,9 @@
+                    time::SteadyClock::now() - started < STUCK_AFTER) {
+                 auto _ = task::Thread::Current::sleep_for(POLL_INTERVAL, task::Interruptible::No);
+             }
++            log::info("rwlock-exp: part2 {} us, {} protect calls",
++                      duration_cast<Microseconds>(time::SteadyClock::now() - started).count(),
++                      fstate->toggles.load(std::memory_order_relaxed));
+             fstate->stop_writer.store(true, std::memory_order_release);
+             while (fstate->finished.load(std::memory_order_acquire) < 3 &&
+                    time::SteadyClock::now() - started < STUCK_AFTER) {
+@@ -343,6 +350,9 @@
+         _ = reader->join(&rc, time::Deadline::infinite());
+ 
+         auto const late = state->late_reads.load(std::memory_order_relaxed);
++        log::info("rwlock-exp: starve {} us, {} writer holds",
++                  duration_cast<Microseconds>(time::SteadyClock::now() - started).count(),
++                  state->holds.load(std::memory_order_relaxed));
+         log::info("rwlock-starve: {} of {} shared acquisitions sat through more than {} holds",
+                   late, STARVE_READS, STARVE_LATE_AFTER);
+         EXPECT_TRUE(late <= STARVE_READS / 10,

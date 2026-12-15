@@ -1,0 +1,251 @@
+--- a/kernel/include/ours/sync/rwlock.hpp
++++ b/kernel/include/ours/sync/rwlock.hpp
+@@ -29,7 +29,13 @@
+ /// on `m_state` without touching any spinlock. Contended callers park on
+ /// separate reader and writer wait queues serialized by `m_slow_lock`. While
+ /// any writer is queued (`WRITER_WAITING`), newly arriving readers take the
+-/// slow path so writers cannot be starved by a continuous stream of readers.
++/// slow path.
++///
++/// A release that finds waiters hands the lock to them instead of letting it
++/// go: a writer's to every waiting reader, the last reader's to one writer. So
++/// neither side waits for more than one turn of the other, and a thread that
++/// wakes already holds the lock. The price is that the lock is held while
++/// those it was given to are still waking.
+ class TA_CAPABILITY("RwLock") RwLock final {
+     using Self = RwLock;
+ 
+@@ -76,9 +82,16 @@
+     static constexpr u64 WRITER_WAITING = u64{1} << 61;
+     static constexpr u64 READER_MASK = (u64{1} << 61) - 1;
+ 
++    /// How the hold that hand_over() gives away was taken.
++    enum class Held : u8 {
++        Exclusive,
++        Shared,
++    };
++
+     auto acquire_exclusive_slowpath() -> void;
+     auto acquire_shared_slowpath() -> void;
+-    auto release_wake_slowpath() -> void;
++    /// Gives the lock, which the caller is letting go of, to whoever waits.
++    auto hand_over(Held released) -> void;
+ 
+     [[nodiscard]]
+     TA_REQUIRES(m_slow_lock) auto waiter_bits_locked() -> u64;
+--- a/kernel/kernel/sync/rwlock.cpp
++++ b/kernel/kernel/sync/rwlock.cpp
+@@ -51,23 +51,17 @@
+ 
+ auto RwLock::acquire_exclusive_slowpath() -> void {
+     auto *const curr = Thread::Current::get();
+-    while (true) {
+-        // Retry fast path after waking up.
+-        u64 fast = 0;
+-        if (m_state.compare_exchange_strong(fast, WRITER_ACTIVE, std::memory_order_acquire,
+-                                            std::memory_order_relaxed)) {
+-            m_writer.store(curr, std::memory_order_relaxed);
+-            return;
+-        }
+-
++    {
+         Guard<SpinLock, IrqSaveAndPreemptDisable> pi_guard{curr->get_pi_lock()};
+         {
+             Guard<SpinLock, IrqSave> slow_guard{m_slow_lock};
+             auto state = m_state.load(std::memory_order_relaxed);
+             while (true) {
+-                if ((state & (WRITER_ACTIVE | READER_MASK)) == 0) {
+-                    auto const next = WRITER_ACTIVE | waiter_bits_locked();
+-                    if (m_state.compare_exchange_weak(state, next, std::memory_order_acquire,
++                // Zero is free with nobody waiting; anything else is held or
++                // already promised to a waiter.
++                if (state == 0) {
++                    if (m_state.compare_exchange_weak(state, WRITER_ACTIVE,
++                                                      std::memory_order_acquire,
+                                                       std::memory_order_relaxed)) {
+                         m_writer.store(curr, std::memory_order_relaxed);
+                         return;
+@@ -87,13 +81,13 @@
+             Guard<SpinLock, IrqSave> q_guard{m_writer_waiters.get_lock()};
+             auto const status = m_writer_waiters.park_thread_preamble_locked(
+                 curr, time::Deadline::infinite(), ThreadSignals::None, Interruptible::No);
+-            if (Status::Ok != status) {
+-                continue;
+-            }
++            ASSERT(Status::Ok == status, "a wait with no deadline failed to start");
+         }
+ 
++        // Nothing but hand_over() ends this wait, and it has given the lock.
+         auto _ = m_writer_waiters.park_thread_postamble(curr, time::Deadline::infinite());
+     }
++    m_writer.store(curr, std::memory_order_relaxed);
+ }
+ 
+ auto RwLock::release() -> void {
+@@ -104,15 +98,12 @@
+     m_writer.store(nullptr, std::memory_order_relaxed);
+     u64 expected = WRITER_ACTIVE;
+     if (m_state.compare_exchange_strong(expected, 0, std::memory_order_release,
+-                                        std::memory_order_acquire)) {
++                                        std::memory_order_relaxed)) {
+         return;
+     }
+-
+-    auto const prev = m_state.fetch_and(~WRITER_ACTIVE, std::memory_order_release);
+-    DEBUG_ASSERT((prev & WRITER_ACTIVE) != 0, "RwLock::release without WRITER_ACTIVE");
+-    if ((prev & HAS_WAITERS) != 0) {
+-        release_wake_slowpath();
+-    }
++    // More than the bare writer bit: somebody waits.
++    DEBUG_ASSERT((expected & WRITER_ACTIVE) != 0, "RwLock::release without WRITER_ACTIVE");
++    hand_over(Held::Exclusive);
+ }
+ 
+ auto RwLock::acquire_shared() -> void {
+@@ -130,48 +121,35 @@
+ 
+ auto RwLock::acquire_shared_slowpath() -> void {
+     auto *const curr = Thread::Current::get();
+-    while (true) {
+-        // Retry fast path after waking up.
+-        auto fast = m_state.load(std::memory_order_relaxed);
+-        while ((fast & (WRITER_ACTIVE | WRITER_WAITING)) == 0) {
+-            if (m_state.compare_exchange_weak(fast, fast + 1, std::memory_order_acquire,
+-                                              std::memory_order_relaxed)) {
+-                return;
+-            }
+-        }
+-
+-        Guard<SpinLock, IrqSaveAndPreemptDisable> pi_guard{curr->get_pi_lock()};
+-        {
+-            Guard<SpinLock, IrqSave> slow_guard{m_slow_lock};
+-            auto state = m_state.load(std::memory_order_relaxed);
+-            while (true) {
+-                if ((state & (WRITER_ACTIVE | WRITER_WAITING)) == 0) {
+-                    if (m_state.compare_exchange_weak(state, state + 1, std::memory_order_acquire,
+-                                                      std::memory_order_relaxed)) {
+-                        return;
+-                    }
+-                    continue;
+-                }
+-                if ((state & HAS_WAITERS) != 0) {
+-                    break;
+-                }
+-                if (m_state.compare_exchange_weak(state, state | HAS_WAITERS,
+-                                                  std::memory_order_acq_rel,
++    Guard<SpinLock, IrqSaveAndPreemptDisable> pi_guard{curr->get_pi_lock()};
++    {
++        Guard<SpinLock, IrqSave> slow_guard{m_slow_lock};
++        auto state = m_state.load(std::memory_order_relaxed);
++        while (true) {
++            if ((state & (WRITER_ACTIVE | WRITER_WAITING)) == 0) {
++                if (m_state.compare_exchange_weak(state, state + 1, std::memory_order_acquire,
+                                                   std::memory_order_relaxed)) {
+-                    break;
++                    return;
+                 }
+-            }
+-
+-            Guard<SpinLock, IrqSave> q_guard{m_reader_waiters.get_lock()};
+-            auto const status = m_reader_waiters.park_thread_preamble_locked(
+-                curr, time::Deadline::infinite(), ThreadSignals::None, Interruptible::No);
+-            if (Status::Ok != status) {
+                 continue;
+             }
++            if ((state & HAS_WAITERS) != 0) {
++                break;
++            }
++            if (m_state.compare_exchange_weak(state, state | HAS_WAITERS, std::memory_order_acq_rel,
++                                              std::memory_order_relaxed)) {
++                break;
++            }
+         }
+ 
+-        auto _ = m_reader_waiters.park_thread_postamble(curr, time::Deadline::infinite());
++        Guard<SpinLock, IrqSave> q_guard{m_reader_waiters.get_lock()};
++        auto const status = m_reader_waiters.park_thread_preamble_locked(
++            curr, time::Deadline::infinite(), ThreadSignals::None, Interruptible::No);
++        ASSERT(Status::Ok == status, "a wait with no deadline failed to start");
+     }
++
++    // Nothing but hand_over() ends this wait, and it has counted this reader.
++    auto _ = m_reader_waiters.park_thread_postamble(curr, time::Deadline::infinite());
+ }
+ 
+ auto RwLock::release_shared() -> void {
+@@ -180,41 +158,53 @@
+     auto const prev = m_state.fetch_sub(1, std::memory_order_release);
+     DEBUG_ASSERT((prev & READER_MASK) > 0, "RwLock::release_shared without active reader");
+     if ((prev & READER_MASK) == 1 && (prev & HAS_WAITERS) != 0) [[unlikely]] {
+-        release_wake_slowpath();
++        hand_over(Held::Shared);
+     }
+ }
+ 
+-auto RwLock::release_wake_slowpath() -> void {
++auto RwLock::hand_over(Held const released) -> void {
+     arch::AutoInterruptDisabler const irq_disabler;
+     ustl::Option<Thread::UnparkList> woken;
+     {
+         Guard<SpinLock, IrqSave> slow_guard{m_slow_lock};
+-        bool more_writers = false;
+-        {
+-            Guard<SpinLock, IrqSave> q_guard{m_writer_waiters.get_lock()};
+-            woken = m_writer_waiters.lock_for_notify_one<Thread::UnparkList>(Status::Ok);
+-            more_writers = !m_writer_waiters.is_empty();
+-        }
+ 
+-        bool more_readers = false;
+-        if (woken.is_none()) {
++        // Each of these takes its waiters off the queue and says what they
++        // hold between them; zero if there were none.
++        auto const take_readers = [&]() -> u64 {
+             Guard<SpinLock, IrqSave> q_guard{m_reader_waiters.get_lock()};
+             woken = m_reader_waiters.lock_for_notify_all<Thread::UnparkList>(Status::Ok);
+-        } else {
+-            Guard<SpinLock, IrqSave> q_guard{m_reader_waiters.get_lock()};
+-            more_readers = !m_reader_waiters.is_empty();
+-        }
++            if (woken.is_none()) {
++                return 0;
++            }
++            return (*woken).size();
++        };
++        auto const take_writer = [&]() -> u64 {
++            Guard<SpinLock, IrqSave> q_guard{m_writer_waiters.get_lock()};
++            woken = m_writer_waiters.lock_for_notify_one<Thread::UnparkList>(Status::Ok);
++            if (woken.is_none()) {
++                return 0;
++            }
++            return WRITER_ACTIVE;
++        };
+ 
+-        u64 clear_mask = 0;
+-        if (!more_writers) {
+-            clear_mask |= WRITER_WAITING;
+-            if (!more_readers) {
+-                clear_mask |= HAS_WAITERS;
++        u64 holders = 0;
++        if (released == Held::Exclusive) {
++            holders = take_readers();
++            if (holders == 0) {
++                holders = take_writer();
+             }
++        } else {
++            holders = take_writer();
++            if (holders == 0) {
++                holders = take_readers();
++            }
+         }
+-        if (clear_mask != 0) {
+-            m_state.fetch_and(~clear_mask, std::memory_order_release);
+-        }
++
++        // A plain store: nobody else can change |m_state| now. A writer takes
++        // the lock only from zero, which it is not while a thread waits; a
++        // reader is kept out by the writer bit of the hold being given away,
++        // or, when that hold is a reader's, by the writer that waits.
++        m_state.store(holders | waiter_bits_locked(), std::memory_order_release);
+     }
+ 
+     if (woken.is_some()) {

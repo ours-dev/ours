@@ -1,0 +1,47 @@
+diff --git a/kernel/kernel/sync/rwlock.cpp b/kernel/kernel/sync/rwlock.cpp
+index 75ed1184c..64a0bccb1 100644
+--- a/kernel/kernel/sync/rwlock.cpp
++++ b/kernel/kernel/sync/rwlock.cpp
+@@ -173,6 +173,7 @@ auto RwLock::release_shared() -> void {
+ auto RwLock::release_wake_slowpath(Held const released) -> void {
+     arch::AutoInterruptDisabler const irq_disabler;
+     ustl::Option<Thread::UnparkList> woken;
++    bool writer_woken = false;
+     {
+         Guard<SpinLock, IrqSave> slow_guard{m_slow_lock};
+ 
+@@ -188,6 +189,7 @@ auto RwLock::release_wake_slowpath(Held const released) -> void {
+         auto const take_writer = [&]() -> void {
+             Guard<SpinLock, IrqSave> q_guard{m_writer_waiters.get_lock()};
+             woken = m_writer_waiters.lock_for_notify_one<Thread::UnparkList>(Status::Ok);
++            writer_woken = woken.is_some();
+         };
+ 
+         if (released == Held::Exclusive) {
+@@ -197,7 +199,12 @@ auto RwLock::release_wake_slowpath(Held const released) -> void {
+             if (readers == 0) {
+                 take_writer();
+             }
+-            m_state.store(readers | waiter_bits_locked(), std::memory_order_release);
++            auto bits = waiter_bits_locked();
++            if (writer_woken) {
++                // Readers stay out until the woken writer has had the lock.
++                bits |= HAS_WAITERS | WRITER_WAITING;
++            }
++            m_state.store(readers | bits, std::memory_order_release);
+         } else if ((m_state.load(std::memory_order_relaxed) & WRITER_ACTIVE) == 0) {
+             // A writer that has taken the lock since serves the waiters when
+             // it releases. Otherwise the writers go first after the readers.
+@@ -205,8 +212,10 @@ auto RwLock::release_wake_slowpath(Held const released) -> void {
+             if (woken.is_none()) {
+                 m_state.fetch_add(take_readers(), std::memory_order_relaxed);
+             }
+-            m_state.fetch_and(~(HAS_WAITERS | WRITER_WAITING) | waiter_bits_locked(),
+-                              std::memory_order_release);
++            if (!writer_woken) {
++                m_state.fetch_and(~(HAS_WAITERS | WRITER_WAITING) | waiter_bits_locked(),
++                                  std::memory_order_release);
++            }
+         }
+     }
+ 

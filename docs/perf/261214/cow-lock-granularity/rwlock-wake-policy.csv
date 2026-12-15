@@ -1,0 +1,20 @@
+case,metric,unit,value
+# QEMU tcg, SMP=4, dbg.1 image of baseline b37904feb; `ktest all` twice per policy with rwlock-timing.patch. old: as committed; readers: the lock given to readers only; full: to readers and writers (rwlock-full-handoff.patch).
+two-readers-two-writers-old,us,us,187026
+faults-against-protect-old,us,us,12762
+late-reads-of-200-old,count,count,133
+two-readers-two-writers-old,us,us,186926
+faults-against-protect-old,us,us,12874
+late-reads-of-200-old,count,count,117
+two-readers-two-writers-readers,us,us,232862
+faults-against-protect-readers,us,us,11297
+late-reads-of-200-readers,count,count,0
+two-readers-two-writers-readers,us,us,211225
+faults-against-protect-readers,us,us,11330
+late-reads-of-200-readers,count,count,0
+two-readers-two-writers-full,us,us,971074
+faults-against-protect-full,us,us,335156
+late-reads-of-200-full,count,count,0
+two-readers-two-writers-full,us,us,1687828
+faults-against-protect-full,us,us,315345
+late-reads-of-200-full,count,count,0
