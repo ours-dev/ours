@@ -11,6 +11,9 @@
 // RwLockStress.AWriterInALoopDoesNotStarveAReader: one thread takes the lock
 // exclusively again and again while another takes it shared, and counts how
 // many of the writer's holds each of its acquisitions sat through.
+//
+// RwLockStress.AReaderInALoopDoesNotStarveAWriter: the other way round. Threads
+// take the lock shared again and again while one takes it exclusively.
 #include <ours/arch/aspace_layout.hpp>
 #include <ours/cpu.hpp>
 #include <ours/lockdep.hpp>
@@ -41,7 +44,9 @@ namespace {
     constexpr auto STUCK_AFTER = Seconds(20);
     constexpr auto POLL_INTERVAL = Milliseconds(10);
     constexpr usize STARVE_READS = 200;
-    /// How long each exclusive hold of the looping writer lasts.
+    constexpr usize STARVE_WRITES = 200;
+    constexpr usize LOOPING_READERS = 2;
+    /// How long each hold of a looping thread lasts.
     constexpr auto STARVE_HOLD = Microseconds(20);
     /// A reader given the lock at the writer's release sits through one hold,
     /// and a few more if an interrupt comes between its count and its request.
@@ -100,7 +105,7 @@ namespace {
     struct StarveState final {
         lockdep::Lock<sync::RwLock> lock{lockdep::lock_class<struct RwLockStarveLock>()};
         std::atomic<usize> holds{0};
-        std::atomic<usize> late_reads{0};
+        std::atomic<usize> late{0};
         std::atomic<usize> finished{0};
         std::atomic<bool> stop{false};
     };
@@ -137,10 +142,46 @@ namespace {
                 SharedGuard guard{state.lock};
                 auto const sat_through = state.holds.load(std::memory_order_relaxed) - before;
                 if (sat_through > STARVE_LATE_AFTER) {
-                    state.late_reads.fetch_add(1, std::memory_order_relaxed);
+                    state.late.fetch_add(1, std::memory_order_relaxed);
                 }
             }
             // Away long enough for the writer to have the lock again.
+            spin_for(STARVE_HOLD);
+        }
+        state.stop.store(true, std::memory_order_release);
+        state.finished.fetch_add(1, std::memory_order_release);
+        return 0;
+    }
+
+    auto looping_reader(void *const raw) -> i32 {
+        auto &state = *static_cast<StarveState *>(raw);
+        // A starved writer never says stop, so the loop has an end of its own.
+        auto const started = time::SteadyClock::now();
+        while (!state.stop.load(std::memory_order_acquire) &&
+               time::SteadyClock::now() - started < STUCK_AFTER / 4) {
+            SharedGuard guard{state.lock};
+            spin_for(STARVE_HOLD);
+            state.holds.fetch_add(1, std::memory_order_relaxed);
+        }
+        state.finished.fetch_add(1, std::memory_order_release);
+        return 0;
+    }
+
+    auto counting_writer(void *const raw) -> i32 {
+        auto &state = *static_cast<StarveState *>(raw);
+        while (state.holds.load(std::memory_order_relaxed) == 0) {
+            arch::spin_hint();
+        }
+        for (usize i = 0; i < STARVE_WRITES; ++i) {
+            auto const before = state.holds.load(std::memory_order_relaxed);
+            {
+                Guard guard{state.lock};
+                auto const sat_through = state.holds.load(std::memory_order_relaxed) - before;
+                if (sat_through > STARVE_LATE_AFTER) {
+                    state.late.fetch_add(1, std::memory_order_relaxed);
+                }
+            }
+            // Away long enough for the readers to have the lock again.
             spin_for(STARVE_HOLD);
         }
         state.stop.store(true, std::memory_order_release);
@@ -342,11 +383,56 @@ namespace {
         _ = writer->join(&rc, time::Deadline::infinite());
         _ = reader->join(&rc, time::Deadline::infinite());
 
-        auto const late = state->late_reads.load(std::memory_order_relaxed);
+        auto const late = state->late.load(std::memory_order_relaxed);
         log::info("rwlock-starve: {} of {} shared acquisitions sat through more than {} holds",
                   late, STARVE_READS, STARVE_LATE_AFTER);
         EXPECT_TRUE(late <= STARVE_READS / 10,
                     "a reader is given the lock at the writer's next release");
+        delete state;
+    }
+
+    KTEST(RwLockStress, AReaderInALoopDoesNotStarveAWriter) {
+        auto const num_cpus = Cpu::num_online_cpus();
+        if (num_cpus < 2) {
+            KTEST_SKIP("needs at least two online CPUs");
+        }
+        // The writer and each reader have a CPU of their own.
+        usize num_readers = LOOPING_READERS;
+        if (num_cpus <= LOOPING_READERS) {
+            num_readers = num_cpus - 1;
+        }
+
+        auto *const state = new (mm::ALLOC_KERNEL) StarveState{};
+        ASSERT_NONNULL(state, "allocate StarveState");
+        task::Thread *threads[LOOPING_READERS + 1] = {};
+        auto const num_threads = num_readers + 1;
+        for (usize i = 0; i < num_threads; ++i) {
+            auto fn = &looping_reader;
+            if (i == 0) {
+                fn = &counting_writer;
+            }
+            threads[i] = task::Thread::spawn("rwlock-starve", fn, state, task::DEFAULT_PRIORITY);
+            ASSERT_NONNULL(threads[i], "spawn a starvation worker");
+            threads[i]->set_cpu_affinity_hard(CpuMask::of(static_cast<CpuNum>(i)));
+            auto _ = threads[i]->resume();
+        }
+
+        auto const started = time::SteadyClock::now();
+        while (state->finished.load(std::memory_order_acquire) < num_threads &&
+               time::SteadyClock::now() - started < STUCK_AFTER) {
+            auto _ = task::Thread::Current::sleep_for(POLL_INTERVAL, task::Interruptible::No);
+        }
+        ASSERT_TRUE(state->finished.load(std::memory_order_acquire) == num_threads,
+                    "the writer and the readers finish");
+        for (usize i = 0; i < num_threads; ++i) {
+            i32 rc = 0;
+            auto _ = threads[i]->join(&rc, time::Deadline::infinite());
+        }
+
+        auto const late = state->late.load(std::memory_order_relaxed);
+        log::info("rwlock-starve: {} of {} exclusive acquisitions sat through more than {} holds",
+                  late, STARVE_WRITES, STARVE_LATE_AFTER);
+        EXPECT_TRUE(late <= STARVE_WRITES / 10, "no new reader gets in ahead of a waiting writer");
         delete state;
     }
 } // namespace

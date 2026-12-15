@@ -31,11 +31,13 @@ namespace ours::sync {
 /// any writer is queued (`WRITER_WAITING`), newly arriving readers take the
 /// slow path.
 ///
-/// A writer that releases gives the lock to the readers that wait: they wake
-/// holding it, so a writer that comes straight back waits for them and cannot
-/// keep them out. A writer is only woken and takes the lock itself. Giving it
-/// the lock too would leave the lock held through every writer's wake-up,
-/// which costs far more than it saves.
+/// Neither side starves the other. A writer that releases gives the lock to the
+/// readers that wait: they wake holding it, so a writer that comes straight
+/// back waits for them and cannot keep them out. A writer is only woken and
+/// takes the lock itself; until it has, `WRITER_WAITING` stays set, so no new
+/// reader gets in ahead of it, while another writer still may. Giving the woken
+/// writer the lock too would leave it held through every writer's wake-up, and
+/// two writers would take turns at a wake-up each.
 class TA_CAPABILITY("RwLock") RwLock final {
     using Self = RwLock;
 
