@@ -126,7 +126,7 @@ With one lock per node the transition takes what `release_viewed_pages_locked()`
 | Decision | Options | Recommendation | User's prediction | Decided |
 |---|---|---|---|---|
 | What the hidden node's lock covers | (a) the lookup, copy and share-count drop only; (b) all of `cow_page()` | (a), 3.2 times at most | None | (a), 2026-12-14 |
-| Lock granularity | (a) a mutex per node, Zircon's; (b) a reader-writer lock per tree and the leaf's mutex | (b): measured 2026-12-14 at the floor at 4 and 8 CPUs, where (a) is twice the floor at 4 and behind the baseline at 8 (`docs/perf/261214/cow-lock-granularity.md`) | None | |
+| Lock granularity | (a) a mutex per node, Zircon's; (b) a reader-writer lock per tree and the leaf's mutex | (b): measured 2026-12-14 at the floor at 4 and 8 CPUs, where (a) is twice the floor at 4 and behind the baseline at 8 (`docs/perf/261214/cow-lock-granularity.md`) | None | (a), 2026-12-14, after the second fault of (a)'s implementation was mended and both were measured again |
 | How a node dies | (a) the destructor is the death, the merge a best-effort step after it; (b) Zircon's `maybe_dead_transition()` and `LifeCycle`, the merge never skipped | (a): no new state, and a skipped merge is not a wrong tree | None | (b), 2026-12-14 |
 
 ## Testing and verification

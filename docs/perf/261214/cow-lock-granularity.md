@@ -1,7 +1,7 @@
 # cow-lock-granularity: performance report
 
 **Date**: 2026-12-14
-**Status**: Optimizing
+**Status**: Done
 
 ## Question
 
@@ -1017,7 +1017,7 @@ The writer finishes 70 or more clones again, and both sides pay a wake-up in eve
 
 ## Conclusion
 
-The wake policy of `sync::RwLock` is decided (stage 4); the design of the tree's locks is not. Medians, 4 / 8 CPUs:
+Decided: a mutex per node (the user, 2026-12-14), merged into the baseline as `882d89721`. Medians, 4 / 8 CPUs:
 
 | load | one mutex per tree | tree reader-writer lock | mutex per node |
 |---|---|---|---|

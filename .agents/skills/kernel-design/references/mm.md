@@ -83,12 +83,24 @@ the per-CPU frame cache, which is meant to run without it. Reference: Zircon's
 ## COW range notifications (user decision, 2026-11-04)
 
 A COW node decides the range and timing of page-table invalidation and
-synchronously notifies one representative VMO under the tree lock. The
+synchronously notifies one representative VMO under the node's lock. The
 representative holds a flat list of other views over the same node. Each
 view clips the original range against its own window and updates its
 mappings. A slice joins its backing node's view group regardless of its
-creation parent. The representative hands off the list under the tree lock
+creation parent. The representative hands off the list under the node's lock
 before destruction. Page movement or release follows the notification.
+
+## COW tree locks (user decision, 2026-12-14)
+
+Every node of a copy-on-write tree has a mutex of its own, taken bottom-up: a
+child's lock order is below its parent's, and two siblings are taken by order
+and then by address. Chosen over a reader-writer lock per tree and the leaf's
+mutex: with a writer in the tree, faults on a CPU's own pages do not wait and
+cloning stays at its cost, which is the common case after a fork. The known
+price is the read of a hidden node's shared pages by many CPUs, which the
+tree lock served better (`docs/perf/261214/cow-lock-granularity.md`). A walk
+that needs several ancestors keeps them in `LockedChain` or `LockedPath`
+rather than lock one again and again.
 
 ## COW node death (user decision, 2026-12-14)
 

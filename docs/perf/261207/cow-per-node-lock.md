@@ -1,7 +1,7 @@
 # cow-per-node-lock: performance report
 
 **Date**: 2026-12-07
-**Status**: Measuring
+**Status**: Done
 
 ## Question
 
@@ -153,3 +153,5 @@ None. Step 3 of the plan (the per-node lock) has not been started.
 Interim. The ceiling for the shared-fault case is 3.2 times at the median, on QEMU, and it needs the hidden node's lock held for the copy and the share count only. Held across all of `cow_page()` it is 1.76 times. Which of the two the per-node lock gets is a design decision, and the plan's step 3 does not make it yet.
 
 The other two SMP cases are serial too: `smp-clone-private-read-256` costs 1.1 to 1.3 times its single-CPU case and `smp-clone-lifecycle` 1.1 to 1.2 times, where perfect scaling is 0.25. Four CPUs reading four disjoint private leaves do no more than one. Their ceiling was not measured, since they have no private-tree variant, so what a per-node lock can do for them is not known.
+
+The lock was split per node on 2026-12-14; what it gained and lost is in `docs/perf/261214/cow-lock-granularity.md`.
