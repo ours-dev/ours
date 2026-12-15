@@ -44,7 +44,11 @@
 //              is in, printed for the control only and kept so that a round
 //              the host slowed down can be told. Ns.
 //
-// The cases are the number of medium threads: none (the control), one and two.
+// The cases are the number of medium threads: none (the control), one and two;
+// and the same one and two with the holder started at the high thread's
+// priority, which is what priority inheritance would make of it, to within 4
+// percent. Under round-robin, which reads no priority, those two are a control
+// of their own: they must come out as the cases without `boosted`.
 // Every metric is a time the scheduler's own clock-driven decisions make and
 // no cache or TLB figure, so none needs real hardware; but a slice is long
 // against the emulator's own noise only because `CS_MS` is.
@@ -135,16 +139,25 @@ namespace {
     /// The metrics, in the order a sample prints them.
     constexpr char const *METRICS[] = {"h wait", "l delay", "l stretch", "h handoff", "chunk"};
 
-    /// One case: how many medium threads run.
+    /// One case: how many medium threads run, and the priority the holder runs
+    /// at.
     struct Config {
         char const *name;
         usize mediums;
+        usize holder_priority;
     };
 
+    /// The `boosted` cases run the holder at the high thread's priority from
+    /// the start. That is what priority inheritance would make of it while the
+    /// high thread waits, to within 4 percent (it would add the high thread's
+    /// weight to its own), so they are the most a stage that adds the
+    /// inheritance could win back, measured without it.
     constexpr Config CONFIGS[] = {
-        {.name = "alone", .mediums = 0},
-        {.name = "1-medium", .mediums = 1},
-        {.name = "2-medium", .mediums = 2},
+        {.name = "alone", .mediums = 0, .holder_priority = LOW_PRIORITY},
+        {.name = "1-medium", .mediums = 1, .holder_priority = LOW_PRIORITY},
+        {.name = "2-medium", .mediums = 2, .holder_priority = LOW_PRIORITY},
+        {.name = "1-medium-boosted", .mediums = 1, .holder_priority = HIGH_PRIORITY},
+        {.name = "2-medium-boosted", .mediums = 2, .holder_priority = HIGH_PRIORITY},
     };
 
     /// The unit of work, one loop of register-only steps whose cost does not
@@ -387,7 +400,8 @@ namespace {
         }
         if (ok) {
             sleep_for(SETTLE);
-            low = start_on(worker_cpu, "inversion.bench/low", low_routine, round, LOW_PRIORITY);
+            low = start_on(worker_cpu, "inversion.bench/low", low_routine, round,
+                           config.holder_priority);
             ok = low != nullptr && wait_for(round->l_holding);
         }
         if (ok) {

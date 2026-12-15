@@ -37,3 +37,39 @@ None; the user has paused predictions.
 - Why does a medium thread not starve the holder outright under Fair, and what does the holder's share of the CPU depend on?
 - Why is the handoff nearly zero under Fair and a whole slice per medium thread under round-robin?
 - Why is the unit of the stretch measured in the same round, not once at the start of the command?
+
+## inversion.bench adds the cases that run the holder at the high thread's priority (2026-12-15)
+
+**Files**
+- `benches/kernel/sched/inversion_bench.cpp` — `Config::holder_priority`, and the cases `1-medium-boosted` and `2-medium-boosted`
+- `docs/perf/261215/priority-inversion.md`, `docs/perf/261215/priority-inversion/baseline-rr.csv`, `docs/perf/261215/priority-inversion/baseline-fair.csv` — the whole set run again with them
+
+**Symptom**
+Latent: the baseline said how long the high thread waits without inheritance and not how much of that inheritance could win back, so a stage had nothing to be measured against.
+
+**Cause**
+Priority inheritance does not exist yet, so the best it could do cannot be measured by running it. It can by starting the holder at the weight inheritance would give it, which is its own and the high thread's together, and is within 4 percent of the high thread's alone.
+
+**Change**
+Two cases, one and two medium threads, whose holder starts at the high thread's priority. They need no scheduler change. Under round-robin, which reads no priority, they are a control: they have to come out as the cases without `boosted`, and do (stretch 1.79 and 2.63 against 1.79 and 2.61). Under Fair they show the most inheritance could win back: the stretch falls from 5.52 and 11.1 to 1.24 and 1.52, and the wait of the high thread from 1271 ms and 2545 ms to 286 ms and 351 ms.
+
+**Reference**
+None, this project's own design.
+
+**Verification**
+`inversion.bench csv rounds=11`, three boots of each build, 200 raw rows a boot. `boot_check.py --out out/pi`: dbg PASS (48 passed, 5 skipped), rel PASS (46 passed, 8 skipped, 7/7 required), host tests 186 passed, ktest 107 passed, 17 skipped.
+
+**Deliberately not done**
+A holder boosted in the middle of its critical section: nothing in the tree reweights a running thread yet (`docs/changes/261215/kernel-task-sched.md`).
+
+**How it was found**
+None.
+
+**The user's prediction**
+None; the user has paused predictions.
+
+**Three questions you should be able to answer**
+- Why do the `boosted` cases under round-robin have to match the others, and what would it mean if they did not?
+- Why is a holder started at the high thread's priority within 4 percent of what inheritance would give?
+- Why is the weights' arithmetic, 1.20 and 1.39, below what Fair measured, 1.24 and 1.52, and what does this report do about the difference?
+
