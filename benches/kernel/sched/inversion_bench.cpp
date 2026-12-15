@@ -1,0 +1,577 @@
+/// SPDX-License-Identifier: MIT
+/// Copyright (c) 2026 ours Developers
+//
+// `inversion.bench`: how long a thread of high priority waits for a Mutex held
+// by a thread of low priority, while threads of medium priority keep the CPU
+// busy. The Mutex does no priority inheritance, so this is the cost of that
+// (docs/repairs/260915/sync-mutex.md item 1; docs/perf/261215/
+// priority-inversion.md is the report).
+//
+// What "priority" means here: a priority is a weight (`priority_to_weight()`,
+// each level 1.225 times the one below), and a weight is read by the Fair
+// discipline only. Under the round-robin discipline every runnable thread gets
+// the same slice whatever its weight, so inversion shows up there as the
+// holder's turns being shared with the medium threads, not as being outranked
+// by them. Under Fair a medium thread outweighs the holder by 1.225^8 = 5.07, so
+// the holder runs one slice in six. Neither starves it outright, which is
+// why the figure is a stretch of the critical section, not a hang.
+//
+// One round, on one CPU (the workers' CPU) with the controller on another:
+//
+//   1. the medium threads start and run a register-only loop for good;
+//   2. the low thread starts, takes the Mutex and runs `CS_MS` milliseconds'
+//      worth of the same loop inside it, publishing how many chunks it has
+//      done;
+//   3. once it holds the Mutex, the high thread starts. It notes the time and
+//      how many chunks the low thread still has to do, then takes the Mutex;
+//   4. the low thread notes the time and releases; the high thread notes the
+//      time it holds the Mutex.
+//
+// What it measures, per round and case:
+//
+//   h wait     from the high thread asking for the Mutex to holding it. Ms.
+//   l delay    from the high thread asking to the low thread releasing: the
+//              time the holder kept it waiting. Ms.
+//   l stretch  l delay over the time the chunks still to do take on a CPU
+//              alone, which the same round's control (`alone`) measured: one
+//              is no slowdown. Not printed for the control, where it is one by
+//              definition. The holder outweighed n times by the threads it
+//              shares its CPU with stretches 1 + n.
+//   h handoff  from the low thread releasing to the high thread holding. The
+//              Mutex is handed to it, so what is in it is the wait to run, not
+//              to lock. Ms.
+//   chunk      what one chunk took in the round's control, the unit l stretch
+//              is in, printed for the control only and kept so that a round
+//              the host slowed down can be told. Ns.
+//
+// The cases are the number of medium threads: none (the control), one and two.
+// Every metric is a time the scheduler's own clock-driven decisions make and
+// no cache or TLB figure, so none needs real hardware; but a slice is long
+// against the emulator's own noise only because `CS_MS` is.
+//
+// Each round of a case allocates its state and joins every thread. The first
+// round is a warm-up: it runs, prints its line and is not in the raw rows.
+//
+//   inversion.bench [all] [csv] [rounds=N]
+//
+// `csv` also prints every raw sample, one line each, as `inversion.bench: csv:
+// case,metric,unit,value` (docs/perf/TEMPLATE.md). `rounds` is the number of
+// rounds including the warm-up, eleven if not given.
+//
+// Needs two CPUs: the controller's and the workers'.
+#include <ours/cpu.hpp>
+#include <ours/cpu_mask.hpp>
+#include <ours/lockdep.hpp>
+#include <ours/mm/alloc_flags.hpp>
+#include <ours/sync/mutex.hpp>
+#include <ours/task/scheduler_common.hpp>
+#include <ours/task/thread.hpp>
+#include <ours/time/clock.hpp>
+
+#include <atomic>
+
+#include <bench/run.hpp>
+#include <gktl/command.hpp>
+#include <gktl/options.hpp>
+#include <gktl/report.hpp>
+#include <heap/new.hpp>
+#include <logz4/log.hpp>
+
+namespace ours {
+namespace {
+    using task::Thread;
+    using time::SteadyClock;
+
+    /// Eight levels apart, so a medium thread outweighs the low one 1.225^8
+    /// = 5.07 times and the high thread outweighs the medium one as much. The
+    /// low one is above the idle priority, whatever the table does later.
+    constexpr usize LOW_PRIORITY = 8;
+    constexpr usize MEDIUM_PRIORITY = 16;
+    constexpr usize HIGH_PRIORITY = 24;
+    static_assert(LOW_PRIORITY > task::IDLE_PRIORITY);
+    static_assert(LOW_PRIORITY < MEDIUM_PRIORITY);
+    static_assert(MEDIUM_PRIORITY < HIGH_PRIORITY);
+    static_assert(HIGH_PRIORITY <= task::HIGHEST_PRIORITY);
+
+    constexpr usize MAX_MEDIUM = 2;
+
+    /// Steps of the loop between two counts of it: the unit of work a
+    /// critical section is made of.
+    constexpr usize CHUNK = 500;
+
+    /// What the critical section takes on a CPU alone. Several slices
+    /// (64 ms), or the holder could finish inside the one it started in and
+    /// show no inversion at all under round-robin.
+    constexpr usize CS_MS = 300;
+    constexpr usize CALIBRATION_MS = 400;
+
+    /// Long enough for the medium threads to be running when the low thread
+    /// starts.
+    constexpr auto SETTLE = Milliseconds(100);
+    constexpr auto POLL_INTERVAL = Milliseconds(1);
+    /// The low thread has to be given the CPU, behind the mediums.
+    constexpr auto HOLD_WITHIN = Seconds(10);
+    constexpr auto JOIN_WITHIN = Seconds(60);
+
+    constexpr usize DEFAULT_ROUNDS = 11;
+    constexpr usize MAX_ROUNDS = 1000;
+
+    /// The high thread has to arrive while the low one still has most of its
+    /// critical section to do, or the round says nothing about it.
+    constexpr u64 LATE_DIVISOR = 10;
+
+    constexpr u64 SEED = 0x9e3779b97f4a7c15ULL;
+
+    /// Which discipline this kernel was built with, for the line that starts
+    /// a run: the numbers mean different things under each.
+    constexpr char const *DISCIPLINE = [] {
+        if constexpr (SCHED_NORMAL_DISCIPLINE_FAIR) {
+            return "fair";
+        } else {
+            return "rr";
+        }
+    }();
+
+    /// The metrics, in the order a sample prints them.
+    constexpr char const *METRICS[] = {"h wait", "l delay", "l stretch", "h handoff", "chunk"};
+
+    /// One case: how many medium threads run.
+    struct Config {
+        char const *name;
+        usize mediums;
+    };
+
+    constexpr Config CONFIGS[] = {
+        {.name = "alone", .mediums = 0},
+        {.name = "1-medium", .mediums = 1},
+        {.name = "2-medium", .mediums = 2},
+    };
+
+    /// The unit of work, one loop of register-only steps whose cost does not
+    /// depend on a cache.
+    auto do_chunk(u64 x) -> u64 {
+        for (usize i = 0; i < CHUNK; ++i) {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+        }
+        return x;
+    }
+
+    /// A thread that does chunks until it is told to stop: a medium thread, or
+    /// the one that calibrates.
+    struct Spinner {
+        std::atomic<bool> const *stop = nullptr;
+        /// Written by the spinner alone.
+        std::atomic<u64> iterations{0};
+        /// Written and never read: it keeps the loop from being optimised
+        /// away.
+        std::atomic<u64> sink{0};
+    };
+
+    /// One chunk and its count, the same steps for every thread that does
+    /// chunks, so that a chunk costs the same in the critical section as in the
+    /// calibration that measures it.
+    auto step(Spinner &spinner, u64 const x) -> u64 {
+        auto const next = do_chunk(x);
+        spinner.sink.store(next, std::memory_order_relaxed);
+        spinner.iterations.store(spinner.iterations.load(std::memory_order_relaxed) + 1,
+                                 std::memory_order_relaxed);
+        return next;
+    }
+
+    auto spin_routine(void *const arg) -> i32 {
+        auto &spinner = *static_cast<Spinner *>(arg);
+        auto x = SEED;
+        while (!spinner.stop->load(std::memory_order_acquire)) {
+            x = step(spinner, x);
+        }
+        return 0;
+    }
+
+    /// One round's state, on the heap and freed only once every thread is
+    /// joined, so no thread reads a state that is gone.
+    struct Round {
+        using TimePoint = decltype(SteadyClock::now());
+
+        explicit Round(u64 const chunks) : cs_chunks(chunks) {
+            for (auto &spinner: mediums) {
+                spinner.stop = &stop;
+            }
+        }
+
+        /// Nanoseconds since the round was made, which is what every time
+        /// stamp below is.
+        [[nodiscard]]
+        auto elapsed_ns() const -> i64 {
+            return (SteadyClock::now() - epoch).count();
+        }
+
+        lockdep::Lock<sync::Mutex> mutex{lockdep::lock_class<struct InversionBenchLock>()};
+        TimePoint const epoch = SteadyClock::now();
+        u64 const cs_chunks;
+        std::atomic<bool> stop{false};
+        Spinner mediums[MAX_MEDIUM];
+
+        /// Set by the low thread once it holds |mutex|, and its progress.
+        std::atomic<bool> l_holding{false};
+        Spinner low;
+
+        /// Each written by one thread before it is joined and read by the
+        /// controller after, so none needs to be atomic.
+        i64 l_released_ns = 0;
+        i64 h_arrived_ns = 0;
+        i64 h_acquired_ns = 0;
+        u64 h_chunks_left = 0;
+    };
+
+    /// The low thread: takes the Mutex, does the critical section's chunks,
+    /// notes the time and releases at the end of the scope.
+    auto low_routine(void *const arg) -> i32 {
+        auto &round = *static_cast<Round *>(arg);
+        Guard guard{round.mutex};
+        round.l_holding.store(true, std::memory_order_release);
+        auto x = SEED;
+        for (u64 done = 0; done < round.cs_chunks; ++done) {
+            x = step(round.low, x);
+        }
+        round.l_released_ns = round.elapsed_ns();
+        return 0;
+    }
+
+    /// The high thread: notes when it asks, and how much the holder has left,
+    /// and when it gets the Mutex.
+    auto high_routine(void *const arg) -> i32 {
+        auto &round = *static_cast<Round *>(arg);
+        round.h_chunks_left =
+            round.cs_chunks - round.low.iterations.load(std::memory_order_relaxed);
+        round.h_arrived_ns = round.elapsed_ns();
+        Guard guard{round.mutex};
+        round.h_acquired_ns = round.elapsed_ns();
+        return 0;
+    }
+
+    auto sleep_for(Duration const duration) -> void {
+        // The result says only whether the sleep was cut short, and the
+        // interruptible mode is off, so it cannot be.
+        auto _ = Thread::Current::sleep_for(duration, task::Interruptible::No);
+    }
+
+    /// Starts a thread allowed on |cpu| alone. Null if it could not be made.
+    [[nodiscard]]
+    auto start_on(CpuNum const cpu, char const *const name, Thread::StartRoutine const entry,
+                  void *const arg, usize const priority) -> Thread * {
+        auto *const thread = Thread::spawn(name, entry, arg, priority);
+        if (thread == nullptr) {
+            return nullptr;
+        }
+        thread->set_cpu_affinity_hard(CpuMask::of(cpu));
+        // The thread is new, so it cannot already be running: resume() only
+        // says whether it was.
+        auto _ = thread->resume();
+        return thread;
+    }
+
+    [[nodiscard]]
+    auto join_thread(Thread *const thread) -> bool {
+        return thread->join(nullptr, time::Deadline::at(SteadyClock::now() + JOIN_WITHIN)) ==
+               Status::Ok;
+    }
+
+    /// The controller kept on one CPU for a scope, so the workers' CPU is not
+    /// shared with it.
+    class Pinned {
+      public:
+        explicit Pinned(CpuNum const cpu) {
+            Thread::Current::get()->set_cpu_affinity_hard(CpuMask::of(cpu));
+            // The thread moves at its next reschedule, which the sleep is.
+            sleep_for(POLL_INTERVAL);
+        }
+
+        ~Pinned() {
+            Thread::Current::get()->set_cpu_affinity_hard(cpu_all_mask());
+        }
+
+        Pinned(Pinned const &) = delete;
+        auto operator=(Pinned const &) -> Pinned & = delete;
+    };
+
+    struct Calibrator {
+        Calibrator() {
+            spinner.stop = &stop;
+        }
+
+        std::atomic<bool> stop{false};
+        Spinner spinner;
+    };
+
+    /// What one chunk takes on |cpu| alone, in nanoseconds: one spinner, for
+    /// |window_ms| by the clock. Zero if it could not be measured.
+    [[nodiscard]]
+    auto calibrate(CpuNum const cpu, usize const window_ms) -> u64 {
+        // On the heap, as the round's are, and freed only once the thread is
+        // joined.
+        auto *const state = new (mm::ALLOC_KERNEL) Calibrator();
+        if (state == nullptr) {
+            return 0;
+        }
+        auto *const thread = start_on(cpu, "inversion.bench/calibrate", spin_routine,
+                                      &state->spinner, MEDIUM_PRIORITY);
+        if (thread == nullptr) {
+            delete state;
+            return 0;
+        }
+        sleep_for(SETTLE);
+        auto const chunks_before = state->spinner.iterations.load(std::memory_order_relaxed);
+        auto const started = SteadyClock::now();
+        sleep_for(Milliseconds(window_ms));
+        auto const chunks =
+            state->spinner.iterations.load(std::memory_order_relaxed) - chunks_before;
+        auto const elapsed_ns = static_cast<u64>((SteadyClock::now() - started).count());
+        state->stop.store(true, std::memory_order_release);
+        if (!join_thread(thread)) {
+            return 0;
+        }
+        delete state;
+        if (chunks == 0) {
+            return 0;
+        }
+        return elapsed_ns / chunks;
+    }
+
+    /// What one round saw.
+    struct Sample {
+        /// Microseconds.
+        u64 h_wait_us = 0;
+        u64 l_delay_us = 0;
+        u64 h_handoff_us = 0;
+        /// Thousandths.
+        u64 stretch_milli = 0;
+        u64 chunks_left = 0;
+        /// What a chunk took in the round's control.
+        u64 chunk_ns = 0;
+    };
+
+    /// Waits for |flag| for up to HOLD_WITHIN.
+    [[nodiscard]]
+    auto wait_for(std::atomic<bool> const &flag) -> bool {
+        auto const give_up = SteadyClock::now() + HOLD_WITHIN;
+        while (!flag.load(std::memory_order_acquire)) {
+            if (SteadyClock::now() >= give_up) {
+                return false;
+            }
+            sleep_for(POLL_INTERVAL);
+        }
+        return true;
+    }
+
+    /// One round of |config|. False if the round could not be set up or a
+    /// thread did not join; |out| is then not a sample.
+    [[nodiscard]]
+    auto run_round(CpuNum const worker_cpu, Config const &config, u64 const cs_chunks,
+                   u64 const unit_ns, Sample &out) -> bool {
+        auto *const round = new (mm::ALLOC_KERNEL) Round(cs_chunks);
+        if (round == nullptr) {
+            return false;
+        }
+
+        Thread *mediums[MAX_MEDIUM]{};
+        Thread *low = nullptr;
+        Thread *high = nullptr;
+        auto ok = true;
+
+        for (usize i = 0; i < config.mediums && ok; ++i) {
+            mediums[i] = start_on(worker_cpu, "inversion.bench/medium", spin_routine,
+                                  &round->mediums[i], MEDIUM_PRIORITY);
+            ok = mediums[i] != nullptr;
+        }
+        if (ok) {
+            sleep_for(SETTLE);
+            low = start_on(worker_cpu, "inversion.bench/low", low_routine, round, LOW_PRIORITY);
+            ok = low != nullptr && wait_for(round->l_holding);
+        }
+        if (ok) {
+            high = start_on(worker_cpu, "inversion.bench/high", high_routine, round, HIGH_PRIORITY);
+            ok = high != nullptr;
+        }
+
+        auto joined = true;
+        if (high != nullptr) {
+            joined &= join_thread(high);
+        }
+        if (low != nullptr) {
+            joined &= join_thread(low);
+        }
+        round->stop.store(true, std::memory_order_release);
+        for (auto *const medium: mediums) {
+            if (medium != nullptr) {
+                joined &= join_thread(medium);
+            }
+        }
+
+        if (!joined) {
+            // A thread that did not join may still read the state, and there
+            // is nothing more to do about it here.
+            log::error("inversion.bench: {}: a thread did not join", config.name);
+            return false;
+        }
+        if (!ok) {
+            log::error("inversion.bench: {}: the round did not get going", config.name);
+            delete round;
+            return false;
+        }
+
+        auto const left = round->h_chunks_left;
+        if (left < cs_chunks / LATE_DIVISOR) {
+            log::error("inversion.bench: {}: the high thread arrived with {} of {} chunks left",
+                       config.name, left, cs_chunks);
+            delete round;
+            return false;
+        }
+
+        auto const l_delay_ns = round->l_released_ns - round->h_arrived_ns;
+        auto const h_wait_ns = round->h_acquired_ns - round->h_arrived_ns;
+        auto const h_handoff_ns = round->h_acquired_ns - round->l_released_ns;
+        delete round;
+        if (l_delay_ns < 0 || h_wait_ns < 0 || h_handoff_ns < 0) {
+            log::error("inversion.bench: {}: the time stamps are out of order", config.name);
+            return false;
+        }
+
+        out.h_wait_us = static_cast<u64>(h_wait_ns) / 1000;
+        out.l_delay_us = static_cast<u64>(l_delay_ns) / 1000;
+        out.h_handoff_us = static_cast<u64>(h_handoff_ns) / 1000;
+        out.chunks_left = left;
+        if (config.mediums == 0) {
+            // The control is the unit the others are measured in.
+            out.chunk_ns = static_cast<u64>(l_delay_ns) / left;
+            out.stretch_milli = 1000;
+        } else {
+            out.chunk_ns = unit_ns;
+            out.stretch_milli = static_cast<u64>(l_delay_ns) * 1000 / (left * unit_ns);
+        }
+        return true;
+    }
+
+    /// Where the run's lines go, and whether its raw samples do too.
+    struct Output {
+        bench::Run const &run;
+        bool csv;
+
+        /// One raw sample; |milli| is the value in thousandths.
+        auto sample(char const *const config, char const *const metric, char const *const unit,
+                    u64 const milli) const -> void {
+            if (csv) {
+                log::info("{}: csv: {},{},{},{}.{:03}", run.name(), config, metric, unit,
+                          milli / 1000, milli % 1000);
+            }
+        }
+    };
+
+    auto report(Output const &out, usize const round, Config const &config, Sample const &s)
+        -> void {
+        log::info("{}: round {} {}: h wait {}.{:03} ms, l delay {}.{:03} ms, l stretch {}.{:03}, "
+                  "h handoff {}.{:03} ms, {} chunks left, {} ns a chunk",
+                  out.run.name(), round, config.name, s.h_wait_us / 1000, s.h_wait_us % 1000,
+                  s.l_delay_us / 1000, s.l_delay_us % 1000, s.stretch_milli / 1000,
+                  s.stretch_milli % 1000, s.h_handoff_us / 1000, s.h_handoff_us % 1000,
+                  s.chunks_left, s.chunk_ns);
+        if (round == 0) {
+            return;
+        }
+        out.sample(config.name, "h wait", "ms", s.h_wait_us);
+        out.sample(config.name, "l delay", "ms", s.l_delay_us);
+        out.sample(config.name, "h handoff", "ms", s.h_handoff_us);
+        if (config.mediums == 0) {
+            out.sample(config.name, "chunk", "ns", s.chunk_ns * 1000);
+        } else {
+            out.sample(config.name, "l stretch", "x", s.stretch_milli);
+        }
+    }
+
+    auto inversion_bench(gktl::Invocation const &invocation) -> int {
+        auto options = gktl::Options{"inversion.bench"};
+        options.add<bool>("all").help("run the hardware-only metrics on an emulator too");
+        options.add<bool>("csv").help("print the samples as CSV rows instead of lines");
+        options.add<usize>("rounds")
+            .defaults_to(usize{DEFAULT_ROUNDS})
+            .help("how many rounds each case runs, the warm-up included");
+        auto const parsed = options.parse(invocation);
+        if (parsed.is_err()) {
+            gktl::reject(options, parsed.unwrap_err());
+            return 1;
+        }
+        auto const values = parsed.unwrap();
+        auto const rounds = values.get<usize>("rounds");
+        if (rounds == 0 || rounds > MAX_ROUNDS) {
+            log::error("inversion.bench: rounds takes a number from 1 to {}", MAX_ROUNDS);
+            gktl::print_usage(options);
+            return 1;
+        }
+        auto const run = bench::Run("inversion.bench", values.get<bool>("all"));
+        auto const out = Output{.run = run, .csv = values.get<bool>("csv")};
+
+        CpuNum cpus[2];
+        usize found = 0;
+        Cpu::online_mask().for_each([&cpus, &found](CpuNum const cpu) {
+            if (found < 2) {
+                cpus[found++] = cpu;
+            }
+        });
+        if (found < 2) {
+            log::info("inversion.bench: skip  needs 2 online CPUs, {} are", found);
+            return run.finish();
+        }
+
+        // Times of the scheduler's own decisions, in work an emulator does
+        // too: relative figures that mean the same on any machine.
+        for (auto const *const metric: METRICS) {
+            if (!run.measures(metric, bench::Needs::AnyMachine)) {
+                return run.finish();
+            }
+        }
+        if (values.get<bool>("csv") && rounds == 1) {
+            log::warn("inversion.bench: one round is the warm-up alone, and prints no raw rows");
+        }
+
+        log::info("inversion.bench: discipline: {}, priorities low {} medium {} high {}",
+                  DISCIPLINE, LOW_PRIORITY, MEDIUM_PRIORITY, HIGH_PRIORITY);
+
+        Pinned const pinned{cpus[0]};
+        auto const chunk_ns = calibrate(cpus[1], CALIBRATION_MS);
+        if (chunk_ns == 0) {
+            log::error("inversion.bench: the calibration thread did not run");
+            return 1;
+        }
+        // Measured once, to size the critical section: the same number of
+        // chunks in every round, so that the rounds do the same work. What a
+        // chunk costs in a round is that round's control's to say.
+        auto const cs_chunks = CS_MS * 1'000'000 / chunk_ns;
+        log::info("inversion.bench: one chunk takes {} ns alone, the critical section is {} "
+                  "chunks ({} ms)",
+                  chunk_ns, cs_chunks, CS_MS);
+
+        for (usize round = 0; round < rounds; ++round) {
+            // What a chunk took in this round's control, which comes first: the
+            // host's load, which an emulated CPU's speed follows, is then the
+            // same in the unit and in the rounds measured in it.
+            u64 unit_ns = 0;
+            for (auto const &config: CONFIGS) {
+                Sample sample;
+                if (!run_round(cpus[1], config, cs_chunks, unit_ns, sample)) {
+                    return 1;
+                }
+                if (config.mediums == 0) {
+                    unit_ns = sample.chunk_ns;
+                }
+                report(out, round, config, sample);
+            }
+        }
+        return run.finish();
+    }
+} // namespace
+} // namespace ours
+
+GKTL_COMMAND(InversionBench, "inversion.bench", ours::inversion_bench,
+             "inversion.bench [all] [csv] [rounds=N]: how long a high-priority thread waits for "
+             "a Mutex held by a low-priority one while medium-priority threads run");

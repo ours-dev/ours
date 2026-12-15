@@ -13,3 +13,19 @@ source_set("steal-bench") {
   ]
   visibility = [ "//benches/kernel:*" ]
 }
+
+# `inversion.bench`: how long a high-priority thread waits for a Mutex held by
+# a low-priority one while medium-priority threads keep the CPU busy. Linked
+# through //benches/kernel:commands.
+source_set("inversion-bench") {
+  sources = [ "inversion_bench.cpp" ]
+  deps = [
+    "//benches/kernel:bench",
+    "//kernel/lib/gktl",
+    "//kernel/lib/heap:headers",
+    "//kernel/mm:headers",
+    "//kernel/object:headers",
+    "//system/lib/logz4:headers",
+  ]
+  visibility = [ "//benches/kernel:*" ]
+}

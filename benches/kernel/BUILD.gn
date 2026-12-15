@@ -30,6 +30,7 @@ group("commands") {
     "mm:slab-bench",
     "mm:tlb-shootdown-bench",
     "mm:vmo-io-bench",
+    "sched:inversion-bench",
     "sched:steal-bench",
     "time:preemption-deadline-bench",
   ]
