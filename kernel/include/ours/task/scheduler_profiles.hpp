@@ -65,12 +65,51 @@ struct Profile {
 
     ~Profile() = default;
 
-    auto recompute_effective_profile() -> void;
+    /// Works out what the scheduler runs the thread at from what the thread has
+    /// and what it inherits.
+    ///
+    /// The weights add. A thread that owns a lock others wait for stands in
+    /// for them: it must get the CPU time they would have got, as well as its
+    /// own, or the lock's owner is outweighed by threads the waiters outweigh
+    /// and the waiters wait for as long as that lasts. So `inherited` holds the
+    /// total weight of what waits behind the thread, not the largest of it.
+    ///
+    /// Called with the thread off its run queue, if it was on one, since a
+    /// queued thread's place in it depends on its weight.
+    constexpr auto recompute_effective_profile() -> void {
+        effective.weight = base.weight + inherited.inherited_weight;
+        effective.discipline = base.discipline;
+    }
 
     BaseProfile base;
     EffectiveProfile effective;
     InheritedProfile inherited;
 };
+
+/// A thread that inherits nothing runs at its own weight, and one that inherits
+/// runs at its own and what it inherits.
+static_assert(
+    [] {
+        constexpr auto OWN = priority_to_weight(LOWEST_PRIORITY + 8);
+        constexpr auto WAITER = priority_to_weight(HIGHEST_PRIORITY);
+
+        auto profile = Profile{BaseProfile{static_cast<i32>(LOWEST_PRIORITY + 8)}};
+        profile.recompute_effective_profile();
+        if (profile.effective.weight != OWN) {
+            return false;
+        }
+
+        profile.inherited.inherited_weight = WAITER;
+        profile.recompute_effective_profile();
+        if (profile.effective.weight != OWN + WAITER) {
+            return false;
+        }
+
+        profile.inherited.inherited_weight = Weight{};
+        profile.recompute_effective_profile();
+        return profile.effective.weight == OWN;
+    }(),
+    "the effective weight is the base weight and the inherited weight");
 
 } // namespace ours::task
 
