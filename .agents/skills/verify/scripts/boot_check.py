@@ -315,13 +315,24 @@ def test_output(serial: str, name: str, limit: int = 12) -> list[str]:
     return lines[:limit]
 
 
-def run_kernel_tests(root: Path, out: Path, logdir: Path, timeout: float) -> bool:
+def ktest_command(skip: list[str]) -> str:
+    """"ktest all", or every test but those in |skip| when there are any: the
+    runner's filter takes ":"-separated names and a leading "-" excludes."""
+    if not skip:
+        return "ktest all"
+    return "ktest sel=" + ":".join(f"-{name}" for name in skip)
+
+
+def run_kernel_tests(root: Path, out: Path, logdir: Path, timeout: float,
+                     skip: list[str]) -> bool:
     """"ktest all" in a dbg boot of its own, judged by scripts/kshell_run.py.
-    Its serial log is kept beside the boot logs as ktest.log."""
+    Its serial log is kept beside the boot logs as ktest.log. The tests in
+    |skip| are left out, and the ktest line says how many."""
     started = time.monotonic()
     done = subprocess.run(
         [sys.executable, str(root / "scripts/kshell_run.py"), "--out", str(out),
-         "--boot-timeout", str(timeout), "--command-timeout", str(4 * timeout), "ktest all"],
+         "--boot-timeout", str(timeout), "--command-timeout", str(4 * timeout),
+         ktest_command(skip)],
         cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
     elapsed = time.monotonic() - started
 
@@ -339,7 +350,8 @@ def run_kernel_tests(root: Path, out: Path, logdir: Path, timeout: float) -> boo
     if summary:
         counts = "{1} passed, {2} failed, {3} skipped".format(*summary.groups())
     ok = done.returncode == 0 and summary is not None
-    print(f"{'ktest':<10} {'PASS' if ok else 'FAIL'}  {counts} · {elapsed:.1f}s · log {log_path}")
+    left_out = f" · {len(skip)} left out: {', '.join(skip)}" if skip else ""
+    print(f"{'ktest':<10} {'PASS' if ok else 'FAIL'}  {counts}{left_out} · {elapsed:.1f}s · log {log_path}")
     if not ok:
         failed = [line for line in serial.splitlines() if "ktest: FAIL " in line]
         verdict = [line for line in done.stdout.splitlines() if line.startswith(("ktest all:", "boot:"))]
@@ -614,6 +626,8 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--only", choices=sorted(IMAGES), help="boot one image instead of both")
     parser.add_argument("--timeout", type=float, default=60, help="seconds per boot (default: 60)")
     parser.add_argument("--no-tests", action="store_true", help="skip the host tests and the kernel tests")
+    parser.add_argument("--ktest-skip", action="append", default=[], metavar="Suite.Name",
+                        help="leave this kernel test out of the ktest run; repeat for several")
     args = parser.parse_args(argv)
 
     root = repo_root()
@@ -652,7 +666,7 @@ def main(argv: list[str]) -> int:
         results.append(tests.report())
     if "dbg" in passed and not args.no_tests:
         if passed["dbg"]:
-            results.append(run_kernel_tests(root, out, logdir, args.timeout))
+            results.append(run_kernel_tests(root, out, logdir, args.timeout, args.ktest_skip))
         else:
             print(f"{'ktest':<10} SKIP  the dbg image did not boot")
     print(f"logs       {logdir}/{{{','.join(b.tag for b in boots)}}}.log")

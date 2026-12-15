@@ -185,7 +185,7 @@ the same script; nothing about the image or the console changes:
 ```bash
 python3 scripts/kshell_run.py --out out/<dir> 'ktest list'
 python3 scripts/kshell_run.py --out out/<dir> 'ktest all'
-python3 scripts/kshell_run.py --out out/<dir> 'ktest Sched.*:-Sched.Slow'
+python3 scripts/kshell_run.py --out out/<dir> 'ktest sel=Sched.*:-Sched.Slow'
 ```
 
 The script knows that grammar: a run ends at its `ktest: SUMMARY` line and

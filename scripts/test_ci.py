@@ -172,5 +172,15 @@ class ArtifactsTest(unittest.TestCase):
         self.assertTrue((self.dest / "logs/dbg.log").is_file())
 
 
+class VerifyTest(unittest.TestCase):
+    def test_boot_check_is_told_which_kernel_tests_to_leave_out(self):
+        with mock.patch.object(ci, "run_step", return_value=True) as run_step:
+            self.assertTrue(ci.verify("out/x", 60))
+        command = run_step.call_args.args[1]
+        skipped = [command[i + 1] for i, word in enumerate(command) if word == "--ktest-skip"]
+        self.assertEqual(skipped, list(ci.KTEST_SKIPPED))
+        self.assertIn("Timer.ForwardLatenessHoldOffAndRestartCancel", skipped)
+
+
 if __name__ == "__main__":
     unittest.main()

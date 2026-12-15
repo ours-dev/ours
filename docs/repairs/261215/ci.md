@@ -1,0 +1,21 @@
+# ci outstanding repairs
+
+## 1. CI does not run the two kernel timer-latency tests
+
+**Severity**
+Medium: a regression in how late timers fire would not turn CI red, though it still turns a local `boot_check.py` red.
+
+**Symptom**
+`scripts/ci.py` runs `ktest` without `Timer.ForwardLatenessHoldOffAndRestartCancel` and `TickBroadcast.ServesTicksThroughAGroup` (`KTEST_SKIPPED`), and the `ktest` line of a CI run says `2 left out`. On a CI runner, timers fire a median of 4189 us late (maximum 6758 us), against 281 us on a developer's machine.
+
+**Cause**
+Both tests judge lateness against a fixed bound, which is how a one-shot timer is told from a periodic one (a 5 ms tick, whose median lateness is about 5 ms). A runner about fifteen times slower puts a one-shot timer's median at 4.2 ms, so no bound separates the two, and loosening it only makes the test unable to fail. Nothing is wrong in the kernel; the measurement does not carry to that machine. The first test fails on every run there, the second on about one in two.
+
+**Change**
+Ruled out: raising `ONESHOT_MEDIAN_LIMIT`, which cannot work for the reason above. Open: have a test measure the machine first (a one-shot timer's median lateness with nothing else running) and judge a run against a multiple of it, or compare the one-shot and the periodic modes with each other in the same run, so that the answer does not depend on the machine's speed. Either is a change to the tests' design, to be decided with the user before it is written.
+
+**Reference**
+None, this project's own design.
+
+**Acceptance**
+`KTEST_SKIPPED` in `scripts/ci.py` is empty and a CI run of `ktest` passes ten times in a row.
