@@ -21,7 +21,7 @@ The question this report answers is how much longer the high thread waits than t
   - the high thread (priority 24) starts once the low one holds, notes the time and how many chunks the low one has left, and asks for the `Mutex`;
   - the low thread notes the time and releases; the high thread notes the time it holds it.
 - **Weights**: a medium thread outweighs the low one 1.225^8 = 5.07 times, and the high one the medium as much.
-- **Cases**: the number of medium threads, none (`alone`, the control), one (`1-medium`) and two (`2-medium`), and the same one and two with the holder started at the high thread's priority (`1-medium-boosted`, `2-medium-boosted`). A round runs the five in this order. The `boosted` cases were added later on 2026-12-15, and the whole set run again on the build with `Profile::recompute_effective_profile()` defined, which nothing calls yet, so no number here depends on it.
+- **Cases**: the number of medium threads, none (`alone`, the control), one (`1-medium`) and two (`2-medium`), and the same one and two with the holder started at the high thread's priority (`1-medium-boosted`, `2-medium-boosted`). A round runs the five in this order. Stage 1 adds two (`1-medium-boost-mid`, `2-medium-boost-mid`): the holder starts at the low priority and the controller raises it to the high thread's through `Thread::override_base_profile()` a millisecond after the high thread asked for the `Mutex`. The `boosted` cases were added later on 2026-12-15, and the whole set run again on the build with `Profile::recompute_effective_profile()` defined, which nothing calls yet, so no number here depends on it.
 - **Metrics**:
   - `h wait`: from the high thread asking for the `Mutex` to holding it, in ms.
   - `l delay`: from the high thread asking to the low thread releasing, in ms. What the holder kept it waiting.
@@ -92,12 +92,119 @@ What they say:
 
 ## Stages
 
-None.
+### Stage 1: `Scheduler::on_thread_base_profile_overrided()` reweights a running or queued thread
+
+- **Commit**: `b2f591036` (`feat(task): Scheduler::on_thread_base_profile_overrided() puts a thread back in its run queue at its new weight`; `docs/changes/261215/kernel-task-sched.md`), with the bench of the commit after it (`docs/changes/261215/benches-sched.md`), which added the two cases and moved the loop of a chunk to an aligned, non-inlined function.
+- **Decision and prediction**: the user approved the step on 2026-12-15: the dequeue, recompute and enqueue in `scheduler_pi.cpp`, so that raising a holder in the middle of its critical section takes effect, with `fair.cpp` untouched. No prediction: the user has paused them.
+- **Samples**: `n = 30` for each case and metric in each build, three boots of 10 rounds each, in `priority-inversion/stage-1-rr.csv` and `priority-inversion/stage-1-fair.csv`. Same command as the baseline, with `rounds=11`. Three of the first six boots of this stage failed while the host was loaded (`docs/changes/261215/kernel-task-sched.md`, Verification); their samples are not here, and the six boots here are a later collection. Their `chunk` is the sample the aligned loop gives: 0.85 us and 0.82 us, as against 0.77 and 0.75 us in the baseline.
+
+Round-robin (`stage-1-rr.csv`):
+
+| case | metric | unit | n | min | median | p90 | p99 | max | mean | stddev |
+|---|---|---|---|---|---|---|---|---|---|---|
+| alone | h wait | ms | 30 | 283.2 | 309.2 | 320.6 | 354.9 | 368.3 | 308.0 | 15.7 |
+| alone | l delay | ms | 30 | 283.1 | 309.1 | 320.6 | 354.9 | 368.2 | 308.0 | 15.6 |
+| alone | h handoff | ms | 30 | 0.033 | 0.053 | 0.0711 | 0.0781 | 0.079 | 0.0539 | 0.0131 |
+| alone | chunk | ns | 30 | 796.0 | 846.0 | 894.7 | 1014 | 1052 | 858.7 | 50.6 |
+| 1-medium | h wait | ms | 30 | 600.0 | 621.1 | 638.0 | 651.9 | 654.2 | 622.5 | 12.6 |
+| 1-medium | l delay | ms | 30 | 535.2 | 555.8 | 572.4 | 586.4 | 588.4 | 556.9 | 12.6 |
+| 1-medium | h handoff | ms | 30 | 64.3 | 65.6 | 66.6 | 67.0 | 67.1 | 65.6 | 0.75 |
+| 1-medium | l stretch | x | 30 | 1.58 | 1.81 | 1.87 | 1.91 | 1.92 | 1.81 | 0.0621 |
+| 2-medium | h wait | ms | 30 | 930.0 | 949.3 | 961.3 | 968.2 | 969.0 | 948.7 | 10.0 |
+| 2-medium | l delay | ms | 30 | 798.4 | 818.2 | 830.4 | 837.1 | 837.7 | 817.6 | 9.94 |
+| 2-medium | h handoff | ms | 30 | 129.3 | 130.9 | 131.8 | 132.7 | 133.0 | 131.1 | 0.72 |
+| 2-medium | l stretch | x | 30 | 2.27 | 2.65 | 2.78 | 2.82 | 2.83 | 2.66 | 0.10 |
+| 1-medium-boosted | h wait | ms | 30 | 600.9 | 622.7 | 631.9 | 710.4 | 740.3 | 625.0 | 23.4 |
+| 1-medium-boosted | l delay | ms | 30 | 536.1 | 557.6 | 565.5 | 644.6 | 674.7 | 559.5 | 23.3 |
+| 1-medium-boosted | h handoff | ms | 30 | 64.4 | 65.5 | 66.5 | 67.1 | 67.1 | 65.5 | 0.77 |
+| 1-medium-boosted | l stretch | x | 30 | 1.51 | 1.82 | 1.90 | 2.05 | 2.10 | 1.82 | 0.0891 |
+| 2-medium-boosted | h wait | ms | 30 | 927.5 | 948.6 | 957.1 | 963.9 | 964.1 | 947.3 | 10.1 |
+| 2-medium-boosted | l delay | ms | 30 | 797.3 | 817.7 | 826.3 | 832.5 | 832.6 | 816.4 | 10.0 |
+| 2-medium-boosted | h handoff | ms | 30 | 129.7 | 130.8 | 131.6 | 133.0 | 133.3 | 130.9 | 0.75 |
+| 2-medium-boosted | l stretch | x | 30 | 2.24 | 2.66 | 2.77 | 2.81 | 2.82 | 2.66 | 0.11 |
+| 1-medium-boost-mid | h wait | ms | 30 | 603.3 | 622.0 | 634.9 | 702.5 | 723.3 | 624.2 | 21.5 |
+| 1-medium-boost-mid | l delay | ms | 30 | 537.5 | 556.4 | 570.5 | 637.3 | 658.3 | 558.7 | 21.6 |
+| 1-medium-boost-mid | h handoff | ms | 30 | 64.1 | 65.5 | 66.3 | 66.7 | 66.8 | 65.5 | 0.69 |
+| 1-medium-boost-mid | l stretch | x | 30 | 1.50 | 1.81 | 1.89 | 2.09 | 2.16 | 1.82 | 0.0984 |
+| 2-medium-boost-mid | h wait | ms | 30 | 926.7 | 949.5 | 961.7 | 1085 | 1126 | 954.4 | 34.2 |
+| 2-medium-boost-mid | l delay | ms | 30 | 796.1 | 818.3 | 830.7 | 953.6 | 994.6 | 823.4 | 34.1 |
+| 2-medium-boost-mid | h handoff | ms | 30 | 129.2 | 131.0 | 131.6 | 132.6 | 132.9 | 131.0 | 0.70 |
+| 2-medium-boost-mid | l stretch | x | 30 | 2.22 | 2.66 | 2.78 | 3.30 | 3.48 | 2.68 | 0.19 |
+
+Fair (`stage-1-fair.csv`):
+
+| case | metric | unit | n | min | median | p90 | p99 | max | mean | stddev |
+|---|---|---|---|---|---|---|---|---|---|---|
+| alone | h wait | ms | 30 | 271.5 | 311.2 | 315.4 | 347.5 | 358.5 | 301.7 | 20.8 |
+| alone | l delay | ms | 30 | 271.4 | 311.2 | 315.3 | 347.4 | 358.4 | 301.6 | 20.8 |
+| alone | h handoff | ms | 30 | 0.025 | 0.0615 | 0.0911 | 0.0951 | 0.096 | 0.0622 | 0.02 |
+| alone | chunk | ns | 30 | 796.0 | 824.5 | 865.9 | 924.9 | 944.0 | 833.4 | 27.8 |
+| 1-medium | h wait | ms | 30 | 1306 | 1671 | 1681 | 1687 | 1688 | 1632 | 110.2 |
+| 1-medium | l delay | ms | 30 | 1306 | 1671 | 1681 | 1687 | 1688 | 1632 | 110.2 |
+| 1-medium | h handoff | ms | 30 | 0.04 | 0.065 | 0.0981 | 0.12 | 0.12 | 0.0672 | 0.0216 |
+| 1-medium | l stretch | x | 30 | 4.62 | 5.37 | 6.05 | 6.07 | 6.08 | 5.43 | 0.39 |
+| 2-medium | h wait | ms | 30 | 2546 | 3269 | 3329 | 3779 | 3944 | 3254 | 196.3 |
+| 2-medium | l delay | ms | 30 | 2546 | 3269 | 3329 | 3778 | 3944 | 3254 | 196.3 |
+| 2-medium | h handoff | ms | 30 | 0.039 | 0.0725 | 0.0961 | 0.12 | 0.12 | 0.0691 | 0.0205 |
+| 2-medium | l stretch | x | 30 | 9.11 | 10.6 | 12.0 | 12.5 | 12.5 | 10.8 | 0.87 |
+| 1-medium-boosted | h wait | ms | 30 | 321.9 | 363.6 | 374.1 | 385.6 | 389.7 | 354.7 | 19.6 |
+| 1-medium-boosted | l delay | ms | 30 | 321.8 | 363.5 | 374.0 | 385.5 | 389.6 | 354.6 | 19.6 |
+| 1-medium-boosted | h handoff | ms | 30 | 0.041 | 0.068 | 0.0857 | 0.10 | 0.10 | 0.0672 | 0.017 |
+| 1-medium-boosted | l stretch | x | 30 | 1.03 | 1.17 | 1.23 | 1.27 | 1.29 | 1.18 | 0.0419 |
+| 2-medium-boosted | h wait | ms | 30 | 259.8 | 493.1 | 503.6 | 510.8 | 511.4 | 455.8 | 67.0 |
+| 2-medium-boosted | l delay | ms | 30 | 259.8 | 493.0 | 503.5 | 510.7 | 511.3 | 453.6 | 68.0 |
+| 2-medium-boosted | h handoff | ms | 30 | 0.034 | 0.0575 | 0.12 | 46.6 | 65.6 | 2.25 | 12.0 |
+| 2-medium-boosted | l stretch | x | 30 | 1.24 | 1.59 | 1.69 | 1.72 | 1.72 | 1.57 | 0.10 |
+| 1-medium-boost-mid | h wait | ms | 30 | 319.9 | 363.1 | 371.9 | 380.6 | 380.8 | 355.9 | 18.4 |
+| 1-medium-boost-mid | l delay | ms | 30 | 319.8 | 363.0 | 371.8 | 380.6 | 380.7 | 355.9 | 18.4 |
+| 1-medium-boost-mid | h handoff | ms | 30 | 0.035 | 0.059 | 0.092 | 0.12 | 0.14 | 0.0643 | 0.0222 |
+| 1-medium-boost-mid | l stretch | x | 30 | 1.02 | 1.18 | 1.23 | 1.28 | 1.29 | 1.18 | 0.0463 |
+| 2-medium-boost-mid | h wait | ms | 30 | 388.1 | 432.8 | 493.8 | 497.5 | 497.6 | 441.9 | 34.7 |
+| 2-medium-boost-mid | l delay | ms | 30 | 388.0 | 430.7 | 493.7 | 497.5 | 497.5 | 439.7 | 35.8 |
+| 2-medium-boost-mid | h handoff | ms | 30 | 0.03 | 0.068 | 0.0882 | 46.5 | 65.4 | 2.24 | 11.9 |
+| 2-medium-boost-mid | l stretch | x | 30 | 1.26 | 1.43 | 1.60 | 1.72 | 1.73 | 1.46 | 0.11 |
+
+**Gain over the baseline.** The baseline's times in ms were measured with the loop inlined, which made the `alone` case 237 and 230 ms and now makes it 309 and 311 ms (the critical section is sized from a calibration the loop's cost enters), so the cases without a raise in this stage's own boots are what the raised cases are compared with. `perf_stats.py --compare`, before the rows of `1-medium` and `2-medium` of the stage file, after the rows of `1-medium-boost-mid` and `2-medium-boost-mid` renamed to them (`sed` on the case names; the files are not kept, the rows are in the stage files):
+
+Round-robin:
+
+| case | metric | unit | median before | median after | ratio | change |
+|---|---|---|---|---|---|---|
+| 1-medium | h wait | ms | 621.1 | 622.0 | 1.00x (within noise) | +0.1% |
+| 1-medium | l delay | ms | 555.8 | 556.4 | 1.00x (within noise) | +0.1% |
+| 1-medium | h handoff | ms | 65.6 | 65.5 | 1.00x (within noise) | -0.1% |
+| 1-medium | l stretch | x | 1.81 | 1.81 | 1.00x (within noise) | -0.1% |
+| 2-medium | h wait | ms | 949.3 | 949.5 | 1.00x (within noise) | +0.0% |
+| 2-medium | l delay | ms | 818.2 | 818.3 | 1.00x (within noise) | +0.0% |
+| 2-medium | h handoff | ms | 130.9 | 131.0 | 1.00x (within noise) | +0.1% |
+| 2-medium | l stretch | x | 2.65 | 2.66 | 1.00x (within noise) | +0.3% |
+
+Fair:
+
+| case | metric | unit | median before | median after | ratio | change |
+|---|---|---|---|---|---|---|
+| 1-medium | h wait | ms | 1671 | 363.1 | 4.60x | -78.3% |
+| 1-medium | l delay | ms | 1671 | 363.0 | 4.60x | -78.3% |
+| 1-medium | h handoff | ms | 0.065 | 0.059 | 1.10x (within noise) | -9.2% |
+| 1-medium | l stretch | x | 5.37 | 1.18 | 4.57x | -78.1% |
+| 2-medium | h wait | ms | 3269 | 432.8 | 7.55x | -86.8% |
+| 2-medium | l delay | ms | 3269 | 430.7 | 7.59x | -86.8% |
+| 2-medium | h handoff | ms | 0.0725 | 0.068 | 1.07x (within noise) | -6.2% |
+| 2-medium | l stretch | x | 10.6 | 1.43 | 7.44x | -86.6% |
+
+**Gain over the stage before.** There is none before it: the baseline is the stage before, and the cases that the stage does not touch say it changed nothing for them. Round-robin `l stretch` of `1-medium` and `2-medium` is 1.81 and 2.65, the baseline's 1.79 and 2.61; Fair's is 5.37 and 10.6, the baseline's 5.52 and 11.1. The `boosted` cases are the ceiling the baseline measured, and the raised ones reach it: Fair `l stretch` 1.18 and 1.43 for `boost-mid` against 1.17 and 1.59 for `boosted` in the same boots, and `h wait` 363.6 and 363.1 ms for one medium thread.
+
+**What it says.**
+
+- **The weight reaches the run queue.** Under Fair raising the holder in the middle of the critical section brings the high thread's wait down by 4.6 times with one medium thread (1671 to 363 ms) and 7.6 times with two (3269 to 433 ms), to what a holder that started at the high priority gets. Before the stage the call changed nothing, and the cases would have come out as the ones without a raise.
+- **Round-robin ignores it, as it must.** The raised cases are within 0.3 percent of the others at the median, the control that shows the stage did not break round-robin and the `rr.cpp` line was needed: without it the first raised round hangs.
+- **Not explained.** Under Fair `2-medium-boost-mid` has a tail (`h wait` p90 494 ms, max 498 ms against a median of 433) and `2-medium-boosted` and `2-medium-boost-mid` each have one `h handoff` of about 65 ms in 30 samples, which no other case under Fair has: it is the size of a round-robin slice in a Fair build, and it is in a case that never calls the override, so it is not the stage's; these samples do not say what it is. `1-medium` and `2-medium` under Fair are wider than in the baseline (`l stretch` standard deviation 0.39 and 0.87 against 0.23 and 0.56, p90 of `1-medium` 6.05 against 5.63), which these samples do not explain either.
+- **Prediction**: none was made.
 
 ## Conclusion
 
 The problem exists and is measurable, but only under Fair. There the high thread waits 5.5 to 11 times as long as the critical section needs, by the weights' own arithmetic about 5.07 times longer for each medium thread added. Under round-robin priority is not read at all, so a thread that inherits a higher one's priority changes nothing, and the `boosted` cases show it: round-robin has no inversion to fix, only the equal sharing and the handoff behind it, which inheritance does not reach.
 
-What a stage that fixes it has to move is `l stretch` under Fair, from 5.52 and 11.1 towards the 1.24 and 1.52 the `boosted` cases reach, and `h wait` from 1271 ms and 2545 ms towards the 286 ms and 351 ms they reach. Nothing in the tree makes the scheduler run a thread at an inherited weight yet: `Scheduler::on_thread_base_profile_overrided()` is empty and `Scheduler::Pi::common()` is a skeleton nothing calls, so the effective weight, now computed by `Profile::recompute_effective_profile()`, never reaches a run queue.
+What a stage that fixes it has to move is `l stretch` under Fair, from 5.52 and 11.1 towards the 1.24 and 1.52 the `boosted` cases reach, and `h wait` from 1271 ms and 2545 ms towards the 286 ms and 351 ms they reach. Stage 1 made the last hop work: a thread whose base profile is overridden is reweighted where it stands, and raising the holder by hand in the middle of its critical section brings `l stretch` under Fair from 5.37 and 10.6 to 1.18 and 1.43, which is the ceiling. What is not there is the first hop: nothing makes a `Mutex` do the raise. A waiter's weight is not added to its holder's `InheritedProfile`, the lock protocol that would let a chain of them be walked without a lock order cycle (`lock_for_owner_replacement()` and the rest of `owned_wait_queue.cpp`) is stubs, and `Scheduler::Pi::common()` is still a skeleton nothing calls.
 
-Not done: a run on hardware; a smaller gap between the priorities (a gap of one level is 1.225, and the stretch with it); a holder on another CPU than the medium threads, where there is nothing to be outweighed by and no inversion; and a lock of another kind than `Mutex`.
+Not done: the stage that computes the inherited weight and does the raise on a `Mutex` (the next one, and the one that needs the lock protocol); a reschedule when the raised thread outranks the running one (it waits for its CPU's next pick; the `h wait` here includes that); a run on hardware; a smaller gap between the priorities (a gap of one level is 1.225, and the stretch with it); a holder on another CPU than the medium threads, where there is nothing to be outweighed by and no inversion; and a lock of another kind than `Mutex`.

@@ -73,3 +73,44 @@ None; the user has paused predictions.
 - Why is a holder started at the high thread's priority within 4 percent of what inheritance would give?
 - Why is the weights' arithmetic, 1.20 and 1.39, below what Fair measured, 1.24 and 1.52, and what does this report do about the difference?
 
+
+## inversion.bench raises the holder in the middle of its critical section, and pins its loop to a page (2026-12-15)
+
+**Files**
+- `benches/kernel/sched/inversion_bench.cpp` — two `boost-mid` cases; a failed join names the thread, its state and CPU; the loop of a chunk is not inlined and aligned to 256 bytes
+- `docs/perf/261215/priority-inversion/stage-1-rr.csv`, `stage-1-fair.csv` — the raw samples of Stage 1, kept with the report
+
+**Symptom**
+Latent: the `boosted` cases start the holder at the high priority, so they cannot say whether a weight changed while a thread runs reaches its run queue, which is what `Scheduler::on_thread_base_profile_overrided()` was written for (`docs/changes/261215/kernel-task-sched.md`). And a round that failed said only `a thread did not join`.
+
+The loop is the other symptom, found by accident. After the join diagnostics were added, and with no change to the loop, a chunk cost 6.3 us in the rounds of the round-robin build, against 0.75 us before and 1 us in the calibration of the same boot, for every one of its boots and in no boot of the Fair build. Taking the diagnostics out again brought 0.73 us back.
+
+**Cause**
+The `boost-mid` cases are new. For the loop, the emulator (QEMU `tcg`) chains one translated block to the next only within a page, so a loop that crosses a page boundary goes back to the emulator's block lookup on every pass; the 5.5 us added, over the 500 passes of a chunk, is 11 ns a pass. Where the loop falls is the linker's to say and moves with any change to any file that comes before it, which is how adding a log call to the bench moved it. This is the explanation that fits and that the fix removes: that the loop sat across a page boundary in the slow builds was not looked at in a disassembly.
+
+**Change**
+- Two cases, `1-medium-boost-mid` and `2-medium-boost-mid`: the holder starts at the low priority, and the controller raises it to the high thread's through `Thread::override_base_profile()` a millisecond after the high thread asked for the Mutex (`BOOST_DELAY`), once it has parked on it. That is what priority inheritance does, done by hand, and the weight it gives, the high thread's alone and not the two together, is within 4 percent of it. A round waits for the high thread's `h_asking` flag, so it never raises a holder the high thread is not waiting for.
+- `run_round()` joins through `join_named()`, which logs the thread (`high`, `low` or `medium`), whether it is running, ready, parked, sleeping or dead, and the CPU it names.
+- `do_chunk()` is `[[gnu::noinline, gnu::aligned(256)]]`: the loop is well under 256 bytes, so a 256-byte start keeps it inside one page whatever the linker does. The chunk now includes a call, which the calibration includes as well; the critical section is sized from the calibration, so the `alone` case reads about 310 ms where it read about 235 ms before, and a Stage 1 time in ms is compared with a time of the same boots, not with the baseline files, which were measured with the inlined loop. `l stretch` is a ratio and compares across.
+
+**Reference**
+None, this project's own design.
+
+**Verification**
+`boot_check.py --out out/pi`: dbg PASS (48 passed, 5 skipped), rel PASS (46 passed, 8 skipped, 7/7 required), host tests 186 passed, ktest 107 passed, 17 skipped; `--out out/pi-fair --no-tests`: both PASS. `inversion.bench csv rounds=11`, three boots of each build, 280 raw rows a boot. With the aligned loop a chunk costs 0.85 us in the round-robin build and 0.82 us in the Fair build, and the calibration 0.8 us in both. `clang-tidy` on the file: nothing on it.
+
+**Deliberately not done**
+- Looking at the slow build's disassembly to see the loop on the page boundary.
+- Aligning the loops the other benches run, which may have the same exposure: this is the only one measured.
+- A stress that raises a holder while `steal_work_from()` moves it.
+
+**How it was found**
+Stage 1 of `docs/perf/261215/priority-inversion.md`: the first collection of its samples had three of six boots fail, which is what the join diagnostics were added to look into, and the round-robin build was then 8 times slower in every round of every boot.
+
+**The user's prediction**
+None; the user has paused predictions.
+
+**Three questions you should be able to answer**
+- Why does the `boost-mid` case wait for the high thread to have asked, and a millisecond more, before it raises the holder?
+- Why is a time in ms measured with the aligned loop not comparable with the baseline files, and a stretch is?
+- Why can a log call added to a file make a loop in the same file 8 times slower on an emulator, and what would it do on a CPU?

@@ -49,6 +49,14 @@
 // priority, which is what priority inheritance would make of it, to within 4
 // percent. Under round-robin, which reads no priority, those two are a control
 // of their own: they must come out as the cases without `boosted`.
+//
+// The `boost-mid` cases start the holder at the low priority and raise it to
+// the high thread's through `Thread::override_base_profile()` once the high
+// thread is waiting, a millisecond after it asked: what priority inheritance
+// does, done by hand. They say whether a weight changed while a thread runs
+// reaches its CPU's run queue, which the `boosted` cases (a weight set before
+// the thread starts) cannot: with no reweighting they come out as the cases
+// without a boost, and with it, close to the `boosted` ones.
 // Every metric is a time the scheduler's own clock-driven decisions make and
 // no cache or TLB figure, so none needs real hardware; but a slice is long
 // against the emulator's own noise only because `CS_MS` is.
@@ -113,6 +121,10 @@ namespace {
     /// starts.
     constexpr auto SETTLE = Milliseconds(100);
     constexpr auto POLL_INTERVAL = Milliseconds(1);
+    /// From the high thread asking for the Mutex to the holder being raised:
+    /// long enough for it to have parked on the Mutex, short against a
+    /// critical section.
+    constexpr auto BOOST_DELAY = Milliseconds(1);
     /// The low thread has to be given the CPU, behind the mediums.
     constexpr auto HOLD_WITHIN = Seconds(10);
     constexpr auto JOIN_WITHIN = Seconds(60);
@@ -145,6 +157,9 @@ namespace {
         char const *name;
         usize mediums;
         usize holder_priority;
+        /// The priority the holder is raised to once the high thread waits for
+        /// the Mutex, or zero for no raise.
+        usize boost_priority = 0;
     };
 
     /// The `boosted` cases run the holder at the high thread's priority from
@@ -158,10 +173,28 @@ namespace {
         {.name = "2-medium", .mediums = 2, .holder_priority = LOW_PRIORITY},
         {.name = "1-medium-boosted", .mediums = 1, .holder_priority = HIGH_PRIORITY},
         {.name = "2-medium-boosted", .mediums = 2, .holder_priority = HIGH_PRIORITY},
+        {.name = "1-medium-boost-mid",
+         .mediums = 1,
+         .holder_priority = LOW_PRIORITY,
+         .boost_priority = HIGH_PRIORITY},
+        {.name = "2-medium-boost-mid",
+         .mediums = 2,
+         .holder_priority = LOW_PRIORITY,
+         .boost_priority = HIGH_PRIORITY},
     };
 
     /// The unit of work, one loop of register-only steps whose cost does not
     /// depend on a cache.
+    ///
+    /// Not inlined and aligned past its own size, so that the loop never
+    /// straddles a page. An emulator that translates code a block at a time
+    /// chains one block to the next only within a page; a loop that crosses
+    /// one goes back to the emulator's lookup on every pass, which costs eight
+    /// times what a chunk does (measured: 6.3 us against 0.75 us under
+    /// round-robin, from one build to the next, with nothing but unrelated
+    /// code added to this file). Where the loop falls is otherwise the
+    /// linker's to say, and moves with every change to the kernel.
+    [[gnu::noinline, gnu::aligned(256)]]
     auto do_chunk(u64 x) -> u64 {
         for (usize i = 0; i < CHUNK; ++i) {
             x ^= x << 13;
@@ -230,6 +263,9 @@ namespace {
         std::atomic<bool> l_holding{false};
         Spinner low;
 
+        /// Set by the high thread when it is about to ask for |mutex|.
+        std::atomic<bool> h_asking{false};
+
         /// Each written by one thread before it is joined and read by the
         /// controller after, so none needs to be atomic.
         i64 l_released_ns = 0;
@@ -259,6 +295,7 @@ namespace {
         round.h_chunks_left =
             round.cs_chunks - round.low.iterations.load(std::memory_order_relaxed);
         round.h_arrived_ns = round.elapsed_ns();
+        round.h_asking.store(true, std::memory_order_release);
         Guard guard{round.mutex};
         round.h_acquired_ns = round.elapsed_ns();
         return 0;
@@ -283,6 +320,26 @@ namespace {
         // says whether it was.
         auto _ = thread->resume();
         return thread;
+    }
+
+    /// What a thread that did not join is doing, for the line that says so.
+    auto state_name(Thread *const thread) -> char const * {
+        if (thread->is_state_running()) {
+            return "running";
+        }
+        if (thread->is_state_ready()) {
+            return "ready";
+        }
+        if (thread->is_state_parked()) {
+            return "parked";
+        }
+        if (thread->is_state_sleeping()) {
+            return "sleeping";
+        }
+        if (thread->is_state_dead()) {
+            return "dead";
+        }
+        return "in another state";
     }
 
     [[nodiscard]]
@@ -408,25 +465,35 @@ namespace {
             high = start_on(worker_cpu, "inversion.bench/high", high_routine, round, HIGH_PRIORITY);
             ok = high != nullptr;
         }
-
-        auto joined = true;
-        if (high != nullptr) {
-            joined &= join_thread(high);
-        }
-        if (low != nullptr) {
-            joined &= join_thread(low);
-        }
-        round->stop.store(true, std::memory_order_release);
-        for (auto *const medium: mediums) {
-            if (medium != nullptr) {
-                joined &= join_thread(medium);
+        if (ok && config.boost_priority != 0) {
+            ok = wait_for(round->h_asking);
+            if (ok) {
+                sleep_for(BOOST_DELAY);
+                low->override_base_profile(
+                    task::BaseProfile(static_cast<i32>(config.boost_priority)));
             }
         }
 
-        if (!joined) {
+        auto joined = true;
+        auto const join_named = [&joined, &config](char const *const who, Thread *const thread) {
+            if (thread == nullptr || join_thread(thread)) {
+                return;
+            }
             // A thread that did not join may still read the state, and there
             // is nothing more to do about it here.
-            log::error("inversion.bench: {}: a thread did not join", config.name);
+            log::error("inversion.bench: {}: the {} thread did not join, it is {}, on cpu {}",
+                       config.name, who, state_name(thread),
+                       static_cast<usize>(thread->curr_cpu()));
+            joined = false;
+        };
+        join_named("high", high);
+        join_named("low", low);
+        round->stop.store(true, std::memory_order_release);
+        for (auto *const medium: mediums) {
+            join_named("medium", medium);
+        }
+
+        if (!joined) {
             return false;
         }
         if (!ok) {
