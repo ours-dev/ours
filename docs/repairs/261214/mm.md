@@ -40,27 +40,7 @@ None.
 **Acceptance**
 `smp-clone-shared-fault-64` at 8 CPUs is no slower than with one mutex per tree.
 
-## 3. No test runs faults, clones and deaths of one tree together and checks what they read
-
-**Severity**
-Medium: the lock order of the per-node locks rests on the argument, on lockdep and on a benchmark that checks no content.
-
-**Symptom**
-Latent: nothing seen.
-
-**Cause**
-`ktest` runs the snapshot tests on one thread. `cowclone.bench mixed` runs faults beside clone and destroy but does not look at the pages, and builds no chain deeper than one.
-
-**Change**
-A test that writes a known pattern, then faults, clones and destroys at random on several CPUs, with chains several nodes deep and siblings that die together, and checks every page it reads; run it with `lockdep_enable=true` too.
-
-**Reference**
-None.
-
-**Acceptance**
-The test passes at 4 and 8 CPUs with and without lockdep.
-
-## 4. A VMO's slices and mappings share one lock
+## 3. A VMO's slices and mappings share one lock
 
 **Severity**
 Low: a possible point of contention, not measured.

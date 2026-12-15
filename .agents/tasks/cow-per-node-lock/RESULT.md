@@ -15,4 +15,4 @@ DESIGN.md recommended a reader-writer lock per tree; the user chose a mutex per 
 `sync::RwLock` starved readers behind a writer in a loop, fixed. Open: `docs/repairs/261214/kernel-sync.md`, `docs/repairs/261214/mm.md`.
 
 ## Not done
-The hidden node as a point of contention, a concurrent content-checking test, and the lock shared by a VMO's slices: `docs/repairs/261214/mm.md`.
+The hidden node as a point of contention and the lock shared by a VMO's slices: `docs/repairs/261214/mm.md`. The concurrent content-checking test came after (`kernel/tests/vmo_cow_stress_test.cpp`, `docs/changes/261214/kernel-tests.md`).

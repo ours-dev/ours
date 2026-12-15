@@ -213,6 +213,11 @@ kernel_test("vmo_snapshot") {
   deps = _HEADER_DEPS
 }
 
+kernel_test("vmo_cow_stress") {
+  sources = [ "vmo_cow_stress_test.cpp" ]
+  deps = _HEADER_DEPS
+}
+
 kernel_test("idle") {
   sources = [ "idle_test.cpp" ]
   deps = _HEADER_DEPS
@@ -381,6 +386,7 @@ source_set("kernel.tests") {
     ":vma_wx",
     ":vmo_contiguous",
     ":vmo_snapshot",
+    ":vmo_cow_stress",
     ":vmo_pin",
     ":wait_queue",
     "//kernel/lib/ktest",
