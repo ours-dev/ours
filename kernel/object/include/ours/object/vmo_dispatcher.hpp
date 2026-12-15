@@ -270,6 +270,18 @@ class VmoDispatcher final: public VmoDispatcherBase {
     /// No rights are checked here; the system call has checked Write.
     auto write_user(user_copy::UserInPtr<u8 const> in, u64 offset, usize length) -> Status;
 
+    /// Does |op| to [|offset|, |offset| + |size|): the body of the vmo_op_range
+    /// system call.
+    ///
+    ///   - InvArgs for a value that is not a VmoOp, checked first.
+    ///   - NotSupported for Commit and Zero, which are not built.
+    ///   - Decommit is the VMO's (mm::VmObject::decommit()): OutOfRange,
+    ///     InvArgs for a range off a page, BadState for a pinned page,
+    ///     NotSupported for a VMO that cannot say what a hole in it reads.
+    ///
+    /// No rights are checked here; the system call has checked Write.
+    auto op_range(VmoOp op, u64 offset, u64 size) -> Status;
+
   private:
     /// RefCounted::destroy() calls ~Self() when the last reference goes, so
     /// the destructor is reachable from the base rather than from callers.

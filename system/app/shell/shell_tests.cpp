@@ -4266,6 +4266,211 @@ auto check_vmo_get_size(ours::Uandle const bootfs) -> void {
     }
 }
 
+/// vmo_op_range: Decommit gives pages back and leaves the range reading zero.
+///
+/// The handle is looked at before anything else (design 4.5): BadHandle,
+/// BadType, and AccessDenied for a handle without Write, each paired with an
+/// operation and a range that would be refused on their own. Then the
+/// operation: Commit and Zero are NotSupported and 0 or an unknown value
+/// InvArgs. Then, on a 4-page VMO this program has filled and mapped:
+///   - a decommit of two pages reads zero through vmo_read and through the
+///     mapping, whose entries it took, and leaves the other pages as written;
+///   - a store through the mapping after it is read back, so the range is
+///     usable again;
+///   - OutOfRange for a range past the end, InvArgs for one off a page, and an
+///     empty range Ok, each changing nothing;
+///   - a slice decommits its own window, and no more;
+///   - a VMO that has been snapshotted is NotSupported, as is its snapshot,
+///     and the parent may decommit again once the snapshot is closed;
+///   - the BootFS, which this program may not write, is AccessDenied.
+auto check_vmo_op_range(ours::Uandle const vma, ours::Uandle const bootfs) -> void {
+    using ours::Rights;
+    using ours::Status;
+    using ours::VmoChildOptions;
+    using ours::VmoOp;
+    using ours::VmoOptions;
+    using ours::VmOptions;
+
+    constexpr auto PAGE = u64{4096};
+    constexpr auto FAR = u64{0xffff'ffff'ffff'0000};
+    constexpr auto RW = VmOptions::PermRead | VmOptions::PermWrite;
+
+    if (vma == ours::Uandle::Invalid) {
+        auto _ = ort::debug_line("shell: vmo_op_range checks FAILED (no VmaRoot)");
+        return;
+    }
+
+    auto ok = true;
+
+    // The handle first, whatever the operation and the range.
+    ok &=
+        expect("shell: vmo_op_range(Uandle::Invalid) = ",
+               ours::vmo_op_range(ours::Uandle::Invalid, VmoOp::Decommit, 1, 1), Status::BadHandle);
+    ours::Uandle a = ours::Uandle::Invalid;
+    ours::Uandle b = ours::Uandle::Invalid;
+    if (expect("shell: channel_create = ",
+               ours::channel_create(ours::ChannelCreateOptions::None, &a, &b), Status::Ok)) {
+        ok &= expect("shell: vmo_op_range(a channel, far offset) = ",
+                     ours::vmo_op_range(a, static_cast<VmoOp>(0), FAR, 1), Status::BadType);
+        ok &= expect("shell: close(a) = ", ours::handle_close(a), Status::Ok);
+        ok &= expect("shell: close(b) = ", ours::handle_close(b), Status::Ok);
+    } else {
+        ok = false;
+    }
+    if (bootfs != ours::Uandle::Invalid) {
+        ok &= expect("shell: vmo_op_range(bootfs) = ",
+                     ours::vmo_op_range(bootfs, VmoOp::Decommit, 0, PAGE), Status::AccessDenied);
+        ok &= expect("shell: vmo_op_range(bootfs, unknown op, far offset) = ",
+                     ours::vmo_op_range(bootfs, static_cast<VmoOp>(99), FAR, 1),
+                     Status::AccessDenied);
+    }
+
+    ours::Uandle vmo = ours::Uandle::Invalid;
+    if (!expect("shell: vmo_create(4 pages) = ", ours::vmo_create(4 * PAGE, VmoOptions::None, &vmo),
+                Status::Ok)) {
+        auto _ = ort::debug_line("shell: vmo_op_range checks FAILED");
+        return;
+    }
+
+    // The handle without Write is refused before the range is looked at.
+    ours::Uandle read_only = ours::Uandle::Invalid;
+    if (expect("shell: handle_duplicate(vmo, Read) = ",
+               ours::handle_duplicate(vmo, Rights::Read, &read_only), Status::Ok)) {
+        ok &= expect("shell: vmo_op_range(a handle without Write) = ",
+                     ours::vmo_op_range(read_only, VmoOp::Decommit, FAR, 1), Status::AccessDenied);
+        ok &= expect("shell: close(read_only) = ", ours::handle_close(read_only), Status::Ok);
+    } else {
+        ok = false;
+    }
+
+    // The operation.
+    ok &= expect("shell: vmo_op_range(Commit) = ", ours::vmo_op_range(vmo, VmoOp::Commit, 0, PAGE),
+                 Status::NotSupported);
+    ok &= expect("shell: vmo_op_range(Zero) = ", ours::vmo_op_range(vmo, VmoOp::Zero, 0, PAGE),
+                 Status::NotSupported);
+    ok &= expect("shell: vmo_op_range(op 0) = ",
+                 ours::vmo_op_range(vmo, static_cast<VmoOp>(0), 0, PAGE), Status::InvArgs);
+    ok &= expect("shell: vmo_op_range(op 99) = ",
+                 ours::vmo_op_range(vmo, static_cast<VmoOp>(99), 0, PAGE), Status::InvArgs);
+
+    // Every page tagged with its number, and the VMO mapped.
+    for (u64 page = 0; page < 4; ++page) {
+        u8 const tag = static_cast<u8>(0x40 + page);
+        ok &=
+            expect("shell: vmo_write(a page's tag) = ", ours::vmo_write(vmo, &tag, page * PAGE, 1),
+                   Status::Ok);
+    }
+    ours::VirtAddr at{};
+    ok &= expect("shell: vma_map(RW, 4 pages) = ", ours::vma_map(vma, RW, 0, vmo, 0, 4 * PAGE, &at),
+                 Status::Ok);
+    auto *const bytes = reinterpret_cast<u8 volatile *>(at);
+
+    // What each page reads, through the call and through the mapping.
+    auto const reads = [&](u64 const page, u8 const want) -> bool {
+        u8 got = 0xee;
+        auto const status = ours::vmo_read(vmo, &got, page * PAGE, 1);
+        return status == Status::Ok && got == want && bytes[page * PAGE] == want;
+    };
+
+    if (at != ours::VirtAddr{0}) {
+        // Touch every page through the mapping, so that it has entries to lose.
+        auto layout = true;
+        for (u64 page = 0; page < 4; ++page) {
+            layout &= reads(page, static_cast<u8>(0x40 + page));
+        }
+        ok &= layout;
+
+        ok &= expect("shell: vmo_op_range(Decommit, pages 1 and 2) = ",
+                     ours::vmo_op_range(vmo, VmoOp::Decommit, PAGE, 2 * PAGE), Status::Ok);
+        auto const decommitted = reads(0, 0x40) && reads(1, 0) && reads(2, 0) && reads(3, 0x43);
+        ok &= decommitted;
+        if (decommitted) {
+            auto _ = ort::debug_line("shell: the range reads zero, the rest as written");
+        } else {
+            auto _ = ort::debug_line("shell: a decommitted range DOES NOT read zero");
+        }
+
+        // Written again, the range is a VMO's page like any other.
+        bytes[PAGE] = 0x99;
+        auto const again = reads(1, 0x99) && reads(2, 0);
+        ok &= again;
+        if (!again) {
+            auto _ = ort::debug_line("shell: a decommitted range DID NOT take a new write");
+        }
+    }
+
+    // The range.
+    ok &= expect("shell: vmo_op_range(Decommit, past the end) = ",
+                 ours::vmo_op_range(vmo, VmoOp::Decommit, 3 * PAGE, 2 * PAGE), Status::OutOfRange);
+    ok &= expect("shell: vmo_op_range(Decommit, far offset) = ",
+                 ours::vmo_op_range(vmo, VmoOp::Decommit, FAR, PAGE), Status::OutOfRange);
+    ok &= expect("shell: vmo_op_range(Decommit, size that wraps) = ",
+                 ours::vmo_op_range(vmo, VmoOp::Decommit, PAGE, ~u64{0}), Status::OutOfRange);
+    ok &= expect("shell: vmo_op_range(Decommit, off a page) = ",
+                 ours::vmo_op_range(vmo, VmoOp::Decommit, 1, PAGE), Status::InvArgs);
+    ok &= expect("shell: vmo_op_range(Decommit, a size off a page) = ",
+                 ours::vmo_op_range(vmo, VmoOp::Decommit, 0, PAGE + 1), Status::InvArgs);
+    ok &= expect("shell: vmo_op_range(Decommit, 0 bytes) = ",
+                 ours::vmo_op_range(vmo, VmoOp::Decommit, 2 * PAGE, 0), Status::Ok);
+    if (at != ours::VirtAddr{0}) {
+        auto const intact = reads(0, 0x40) && reads(1, 0x99) && reads(3, 0x43);
+        ok &= intact;
+        if (!intact) {
+            auto _ = ort::debug_line("shell: a refused decommit CHANGED the VMO");
+        }
+    }
+
+    // A slice's window is its own: it frees its parent's pages there, no more.
+    ours::Uandle slice = ours::Uandle::Invalid;
+    if (expect("shell: vmo_create_child(Slice, pages 2 and 3) = ",
+               ours::vmo_create_child(vmo, VmoChildOptions::Slice, 2 * PAGE, 2 * PAGE, &slice),
+               Status::Ok)) {
+        ok &=
+            expect("shell: vmo_op_range(slice, past its end) = ",
+                   ours::vmo_op_range(slice, VmoOp::Decommit, PAGE, 2 * PAGE), Status::OutOfRange);
+        ok &= expect("shell: vmo_op_range(slice, its second page) = ",
+                     ours::vmo_op_range(slice, VmoOp::Decommit, PAGE, PAGE), Status::Ok);
+        if (at != ours::VirtAddr{0}) {
+            auto const window = reads(3, 0) && reads(1, 0x99) && reads(0, 0x40);
+            ok &= window;
+            if (!window) {
+                auto _ = ort::debug_line("shell: a slice's decommit went outside its window");
+            }
+        }
+        ok &= expect("shell: close(slice) = ", ours::handle_close(slice), Status::Ok);
+    } else {
+        ok = false;
+    }
+
+    // A snapshot makes every page of the VMO shared with it until it is gone.
+    ours::Uandle snapshot = ours::Uandle::Invalid;
+    if (expect("shell: vmo_create_child(SnapshotFull) = ",
+               ours::vmo_create_child(vmo, VmoChildOptions::SnapshotFull, 0, 4 * PAGE, &snapshot),
+               Status::Ok)) {
+        ok &= expect("shell: vmo_op_range(a snapshotted VMO) = ",
+                     ours::vmo_op_range(vmo, VmoOp::Decommit, 0, PAGE), Status::NotSupported);
+        ok &= expect("shell: vmo_op_range(its snapshot) = ",
+                     ours::vmo_op_range(snapshot, VmoOp::Decommit, 0, PAGE), Status::NotSupported);
+        ok &= expect("shell: close(snapshot) = ", ours::handle_close(snapshot), Status::Ok);
+        ok &= expect("shell: vmo_op_range(the VMO, snapshot closed) = ",
+                     ours::vmo_op_range(vmo, VmoOp::Decommit, 0, PAGE), Status::Ok);
+    } else {
+        ok = false;
+    }
+
+    if (at != ours::VirtAddr{0}) {
+        ok &= expect("shell: vma_unmap(the 4 pages) = ", ours::vma_unmap(vma, at, 4 * PAGE),
+                     Status::Ok);
+    }
+    ok &= expect("shell: close(vmo) = ", ours::handle_close(vmo), Status::Ok);
+
+    if (ok) {
+        auto _ = ort::debug_line("shell: vmo_op_range checks passed");
+    } else {
+        auto _ = ort::debug_line("shell: vmo_op_range checks FAILED");
+    }
+}
+
 /// vmo_replace_as_executable: vmex turns a VMO handle into one that may be
 /// executed, and the handle it is given is consumed whatever the answer (K19).
 ///
@@ -8764,6 +8969,7 @@ auto run(Inputs const &inputs) -> void {
     check_handle_duplicate(inputs.bootfs);
     check_vmo_create_child(inputs.bootfs);
     check_vmo_get_size(inputs.bootfs);
+    check_vmo_op_range(inputs.vma, inputs.bootfs);
     check_vmo_replace_as_executable(inputs.bootfs, inputs.vmex);
     check_resources(inputs.irq, inputs.ioport, inputs.vmex, inputs.component);
     check_vma_map(inputs.vma, inputs.bootfs, inputs.vmex);

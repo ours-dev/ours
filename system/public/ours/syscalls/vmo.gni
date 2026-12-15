@@ -236,6 +236,51 @@ ours_syscalls_vmo = [
     category = "vmo"
   },
   {
+    name = "vmo_op_range"
+    brief = "Does |op| to the range [|offset|, |offset| + |size|) of the VMO |vmo| names."
+    doc = [
+      "Needs Write on |vmo|: BadHandle, BadType and AccessDenied come ahead",
+      "of every argument error. |op| is Commit, Decommit or Zero (VmoOp); an",
+      "unknown value, 0 included, is InvArgs, and Commit and Zero are",
+      "NotSupported. Decommit frees the pages of the range and leaves it",
+      "reading zero, so a program that is done with memory gives it back",
+      "without giving up the VMO or its mappings: every mapping of the range",
+      "loses its entries at once, and a touch of it afterwards faults in a",
+      "page of zeros. A page nobody has written is already free, so a range",
+      "of those is Ok and changes nothing. OutOfRange when the range does not",
+      "lie wholly inside the VMO, and nothing is freed then; a range of 0",
+      "bytes inside it is Ok. InvArgs when |offset| or |size| is not a whole",
+      "number of pages. BadState when a page of the range is pinned by a",
+      "device (bti_pin), and nothing is freed then. NotSupported on a VMO",
+      "that has pages it shares with another and so cannot say what a hole in",
+      "it reads: one that has been snapshotted, or is a snapshot, until the",
+      "other side is gone; one whose pages a pager supplies; and one that is",
+      "a window onto physical memory. A slice frees the pages of its window,",
+      "which are its parent's too.",
+    ]
+    args = [
+      {
+        name = "vmo"
+        type = "Uandle"
+      },
+      {
+        name = "op"
+        type = "VmoOp"
+      },
+      {
+        name = "offset"
+        type = "u64"
+      },
+      {
+        name = "size"
+        type = "u64"
+      },
+    ]
+    attrs = []
+    ret = "Status"
+    category = "vmo"
+  },
+  {
     name = "vmo_create_physical"
     brief = "Makes a VMO over the physical memory [|paddr|, |paddr| + |size|) and puts a handle to it in |out|."
     doc = [

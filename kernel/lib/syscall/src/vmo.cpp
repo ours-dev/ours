@@ -213,6 +213,21 @@ auto vmo_write(ours::Uandle const vmo, user_copy::UserInPtr<u8 const> const buff
     return dispatcher->write_user(buffer, offset, length);
 }
 
+/// The handle with Write, then the operation: BadHandle, BadType and
+/// AccessDenied come ahead of every argument error (design 4.5), so a call on
+/// a VMO this handle may not write says so whatever |op| and the range are.
+/// Everything about the operation is the object's (VmoDispatcher::op_range()).
+auto vmo_op_range(ours::Uandle const vmo, VmoOp const op, u64 const offset, u64 const size)
+    -> Status {
+    ustl::Arc<VmoDispatcher> dispatcher;
+    if (auto const status = ProcessDispatcher::current()->handle_table().get_dispatcher(
+            vmo, Rights::Write, &dispatcher);
+        status != Status::Ok) {
+        return status;
+    }
+    return dispatcher->op_range(op, offset, size);
+}
+
 /// The handle, then the size, then the copy out.
 ///
 /// No right is asked of the handle (Rights::None): anyone should be able to get

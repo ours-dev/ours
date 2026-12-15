@@ -36,6 +36,7 @@ A clone gives the cloned object a hidden parent, so decommit of a cloned VMO is 
 |---|---|---|---|---|
 | Which nodes may be decommitted | Zircon's rule; also nodes with a parent | Zircon's rule | None | Zircon's rule, 2026-12-15 |
 | A decommit through a slice | Refuse it; free its window | Free its window, since our slice is a window over the same node and the effect is a write of zeros | None | Open: taken as recommended, to be confirmed |
+| The arguments of `vmo_op_range` | The design's six, with `buffer` and `buffer_size`; four, without them | Four: no operation built uses a buffer, and the generator cannot declare one without a direction | None | Open: taken as recommended, to be confirmed |
 
 ## Testing and verification
 - A ktest for each answer: Ok with the range reading zero afterwards and the frames back, an entry that maps a freed page gone, a slice's window, InvArgs, OutOfRange, an empty range, BadState on a pin, NotSupported on a clone and on a pager object.
