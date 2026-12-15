@@ -79,8 +79,8 @@ class VmoDispatcher final: public VmoDispatcherBase {
     /// The VMO a vmo_create call makes: |size| bytes of anonymous memory,
     /// committed lazily -- a page exists only once it is touched.
     ///
-    ///   - InvArgs for an option bit that means nothing; NotSupported for
-    ///     Resizable, which is known and deferred.
+    ///   - InvArgs for an option bit that means nothing. Resizable makes a VMO
+    ///     whose size set_size() can change.
     ///   - OutOfRange when |size| is past mm::VmObjectPaged::MAX_SIZE.
     ///   - |size| is rounded up to a page; zero is a valid, empty VMO.
     ///   - The handle's rights are the default VMO rights, which have no
@@ -145,10 +145,10 @@ class VmoDispatcher final: public VmoDispatcherBase {
     /// system call checks none either: any handle may ask.
     ///
     /// This is the object layer's answer, so that the system call never
-    /// spells m_vmo->size() and reaches into mm itself. No lock is taken
-    /// because nothing can change the size yet (Resizable is NotSupported;
-    /// see mm::VmObjectPaged::size()). The day something can, the read moves
-    /// under the VMO's lock.
+    /// spells m_vmo->size() and reaches into mm itself. No lock is taken: the
+    /// size of a VMO made Resizable can change, so this is a snapshot (see
+    /// mm::VmObjectPaged::size()), and whatever acts on it checks again under
+    /// the VMO's lock.
     ///
     /// It returns the size and no Status, because nothing about asking can
     /// fail.
@@ -269,6 +269,18 @@ class VmoDispatcher final: public VmoDispatcherBase {
     ///
     /// No rights are checked here; the system call has checked Write.
     auto write_user(user_copy::UserInPtr<u8 const> in, u64 offset, usize length) -> Status;
+
+    /// Makes the VMO |size| bytes long, rounded up to a page: the body of the
+    /// vmo_set_size system call.
+    ///
+    ///   - NotSupported for a VMO that was not made Resizable, whatever |size|.
+    ///   - OutOfRange past mm::VmObjectPaged::MAX_SIZE, checked before the
+    ///     rounding.
+    ///   - Otherwise the VMO's own answer (mm::VmObject::resize()): BadState
+    ///     for a pinned page of a tail being cut.
+    ///
+    /// No rights are checked here; the system call has checked Write.
+    auto set_size(u64 size) -> Status;
 
     /// Does |op| to [|offset|, |offset| + |size|): the body of the vmo_op_range
     /// system call.

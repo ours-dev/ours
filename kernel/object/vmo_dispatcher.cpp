@@ -116,8 +116,9 @@ auto VmoDispatcher::create_user(u64 const size, VmoOptions const options,
     if ((bits & ~KNOWN) != 0) {
         return Status::InvArgs;
     }
-    if (bits != 0) {
-        return Status::NotSupported;
+    auto flags = mm::VmoFlags::Lazy;
+    if ((bits & std::to_underlying(VmoOptions::Resizable)) != 0) {
+        flags |= mm::VmoFlags::Resizable;
     }
 
     // Checked before rounding: MAX_SIZE leaves a page of headroom below the
@@ -131,8 +132,7 @@ auto VmoDispatcher::create_user(u64 const size, VmoOptions const options,
     // mapping of it, or by vmo_write/vmo_read. A page nobody has written
     // reads as zero.
     ustl::Arc<mm::VmObjectPaged> vmo;
-    auto const status =
-        mm::VmObjectPaged::create(mm::ALLOC_USER_VMO, rounded, mm::VmoFlags::Lazy, &vmo);
+    auto const status = mm::VmObjectPaged::create(mm::ALLOC_USER_VMO, rounded, flags, &vmo);
     if (Status::Ok != status) {
         return status;
     }
@@ -313,6 +313,19 @@ auto VmoDispatcher::write_user(user_copy::UserInPtr<u8 const> const in, u64 cons
     }
 
     return m_vmo->write_user(in, offset, length);
+}
+
+auto VmoDispatcher::set_size(u64 const size) -> Status {
+    // Asked first, so that a VMO that cannot be resized says so for any size.
+    if (!(m_vmo->flags() & mm::VmoFlags::Resizable)) {
+        return Status::NotSupported;
+    }
+    // Checked before rounding: MAX_SIZE leaves a page of headroom below the
+    // top of the range, so anything that passes rounds up without wrapping.
+    if (size > mm::VmObjectPaged::MAX_SIZE) {
+        return Status::OutOfRange;
+    }
+    return m_vmo->resize(ustl::round_up(size, PAGE_SIZE));
 }
 
 auto VmoDispatcher::op_range(VmoOp const op, u64 const offset, u64 const size) -> Status {

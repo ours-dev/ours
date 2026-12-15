@@ -213,6 +213,20 @@ auto vmo_write(ours::Uandle const vmo, user_copy::UserInPtr<u8 const> const buff
     return dispatcher->write_user(buffer, offset, length);
 }
 
+/// The handle with Write, then the size: BadHandle, BadType and AccessDenied
+/// come ahead of every argument error (design 4.5), so a call on a VMO this
+/// handle may not write says so whatever |size| is. Everything about the size
+/// and the VMO is the object's (VmoDispatcher::set_size()).
+auto vmo_set_size(ours::Uandle const vmo, u64 const size) -> Status {
+    ustl::Arc<VmoDispatcher> dispatcher;
+    if (auto const status = ProcessDispatcher::current()->handle_table().get_dispatcher(
+            vmo, Rights::Write, &dispatcher);
+        status != Status::Ok) {
+        return status;
+    }
+    return dispatcher->set_size(size);
+}
+
 /// The handle with Write, then the operation: BadHandle, BadType and
 /// AccessDenied come ahead of every argument error (design 4.5), so a call on
 /// a VMO this handle may not write says so whatever |op| and the range are.

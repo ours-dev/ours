@@ -53,8 +53,9 @@ ours_syscalls_vmo = [
     doc = [
       "|size| is rounded up to a page; zero makes an empty VMO. The memory is",
       "committed lazily: a page exists once something touches it, and a page",
-      "nobody has written reads as zero. |options| must be None: Resizable is",
-      "NotSupported, any other bit InvArgs. OutOfRange past the largest size",
+      "nobody has written reads as zero. |options| is None or Resizable (a VMO",
+      "whose size vmo_set_size can change, and which then has no child and no",
+      "slice); any other bit is InvArgs. OutOfRange past the largest size",
       "a VMO can have. The handle has the default VMO rights, never Execute.",
       "Its value goes to |out|, and it is in this process's table only once",
       "that write has worked: InvArgs, and no new handle, when |out| cannot be",
@@ -98,7 +99,8 @@ ours_syscalls_vmo = [
       "BadState for a snapshot of a VMO whose pages are pinned, such as the",
       "vDSO's. |size| rounds up to a page; OutOfRange past the largest size a",
       "VMO can have. NotSupported on a VMO that is a window onto physical",
-      "memory. The handle must grant Duplicate and Read (AccessDenied). A",
+      "memory, and on one made Resizable, which has no child and no slice. The",
+      "handle must grant Duplicate and Read (AccessDenied). A",
       "slice's handle has the same rights; a snapshot's has them with Write",
       "added and Execute taken away. Its value goes to |out|, and it is in",
       "this process's table only once that write has worked: InvArgs, and no",
@@ -217,8 +219,9 @@ ours_syscalls_vmo = [
       "whole number of pages: vmo_create and vmo_create_child round the size",
       "they are given up to a page, so a slice of a 5-byte file is a page",
       "long, and its tail is whatever its parent holds there. A slice's size",
-      "is its window's, not its parent's. It never changes, since no VMO is",
-      "resizable yet. InvArgs when |size| cannot be written.",
+      "is its window's, not its parent's. It changes only for a VMO made",
+      "Resizable, by vmo_set_size, and may have changed again by the time the",
+      "caller uses the answer. InvArgs when |size| cannot be written.",
     ]
     args = [
       {
@@ -229,6 +232,37 @@ ours_syscalls_vmo = [
         name = "size"
         type = "u64"
         dir = "out"
+      },
+    ]
+    attrs = []
+    ret = "Status"
+    category = "vmo"
+  },
+  {
+    name = "vmo_set_size"
+    brief = "Makes the VMO |vmo| names |size| bytes long, rounded up to a page."
+    doc = [
+      "Needs Write on |vmo|: BadHandle, BadType and AccessDenied come ahead",
+      "of every argument error. NotSupported for a VMO that was not made",
+      "Resizable (vmo_create, VmoOptions::Resizable), whatever |size| is.",
+      "OutOfRange past the largest size a VMO can have. Growing gives the VMO",
+      "a tail that reads zero, and commits nothing. Shrinking gives back the",
+      "pages of the tail and takes every mapping's entries over it; a mapping",
+      "that reached into the tail keeps its range, and touching it faults as",
+      "an address with nothing behind it does. Growing again shows zero, never",
+      "what the tail held. vmo_read, vmo_write and vmo_op_range past the new",
+      "end are OutOfRange. BadState when a page of a tail being cut is pinned",
+      "by a device (bti_pin), and nothing is freed then. The size the VMO has",
+      "is vmo_get_size's to say.",
+    ]
+    args = [
+      {
+        name = "vmo"
+        type = "Uandle"
+      },
+      {
+        name = "size"
+        type = "u64"
       },
     ]
     attrs = []

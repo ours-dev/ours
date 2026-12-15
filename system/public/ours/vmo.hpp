@@ -13,12 +13,13 @@
 #include <ustl/util/enum_bits.hpp>
 
 namespace ours {
-/// vmo_create's options. Only None is accepted: Resizable is recognised and
-/// answered NotSupported (it is deferred past M1), and any other bit is
-/// InvArgs. Resizable already has its ABI value, so that a program asking for
-/// it now asks the same question once it is built.
+/// vmo_create's options. Any bit not named here is InvArgs. The values are ABI
+/// and never change.
 enum class VmoOptions : u32 {
     None = 0,
+
+    /// The VMO's size can be changed later with vmo_set_size(). Such a VMO has
+    /// no child and no slice, and is not made a child.
     Resizable = 1U << 1,
 };
 

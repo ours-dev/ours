@@ -3399,8 +3399,9 @@ auto check_vmo_write(ours::Uandle const bootfs) -> void {
 /// vmo_create, and vmo_write on a VMO this program may write (K17).
 ///
 /// Runs in every image: a VMO of its own is all it needs. What it pins down:
-///   - the options: Resizable is known and NotSupported, any other bit InvArgs,
-///     and an unknown bit wins over Resizable beside it;
+///   - the options: Resizable makes a VMO (closed at once here; vmo_set_size's
+///     checks use it), any other bit is InvArgs, and an unknown bit beside
+///     Resizable is still InvArgs;
 ///   - the size: rounded up to a page (a 3-page-and-a-byte VMO reads at its
 ///     last byte of page 4 and not one past it), zero is a valid empty VMO,
 ///     and a size no VMO can have is OutOfRange;
@@ -3418,8 +3419,12 @@ auto check_vmo_create() -> void {
 
     auto ok = true;
     ours::Uandle vmo = ours::Uandle::Invalid;
-    ok &= expect("shell: vmo_create(Resizable) = ",
-                 ours::vmo_create(PAGE, VmoOptions::Resizable, &vmo), Status::NotSupported);
+    if (expect("shell: vmo_create(Resizable) = ",
+               ours::vmo_create(PAGE, VmoOptions::Resizable, &vmo), Status::Ok)) {
+        ok &= expect("shell: close(the resizable VMO) = ", ours::handle_close(vmo), Status::Ok);
+    } else {
+        ok = false;
+    }
     ok &= expect("shell: vmo_create(an unknown option) = ",
                  ours::vmo_create(PAGE, static_cast<VmoOptions>(1U << 5), &vmo), Status::InvArgs);
     ok &= expect("shell: vmo_create(Resizable and an unknown option) = ",
@@ -4468,6 +4473,184 @@ auto check_vmo_op_range(ours::Uandle const vma, ours::Uandle const bootfs) -> vo
         auto _ = ort::debug_line("shell: vmo_op_range checks passed");
     } else {
         auto _ = ort::debug_line("shell: vmo_op_range checks FAILED");
+    }
+}
+
+/// vmo_set_size: a VMO made Resizable grows and shrinks, and no other does.
+///
+/// The handle is looked at before anything else (design 4.5): BadHandle,
+/// BadType, and AccessDenied for a handle without Write, each paired with a
+/// size no VMO could have. Then the VMO: one that was not made Resizable is
+/// NotSupported for any size, the one it has included, and a snapshot or a
+/// slice of a resizable one is NotSupported to make. Then, on a resizable
+/// VMO of 2 pages that this program has tagged and mapped:
+///   - growing to 4 pages gives a tail that reads zero and takes a write;
+///   - a size that is not a whole number of pages is rounded up, and one no
+///     VMO could have is OutOfRange and changes nothing;
+///   - shrinking to 1 page makes vmo_read and vmo_write past the new end
+///     OutOfRange, and vmo_get_size says so;
+///   - growing again shows zero where the tag was, through vmo_read and
+///     through the mapping, which was kept across both changes, and the page
+///     before the cut is as written.
+auto check_vmo_set_size(ours::Uandle const vma, ours::Uandle const bootfs) -> void {
+    using ours::Rights;
+    using ours::Status;
+    using ours::VmoChildOptions;
+    using ours::VmoOptions;
+    using ours::VmOptions;
+
+    constexpr auto PAGE = u64{4096};
+    constexpr auto RW = VmOptions::PermRead | VmOptions::PermWrite;
+
+    if (vma == ours::Uandle::Invalid) {
+        auto _ = ort::debug_line("shell: vmo_set_size checks FAILED (no VmaRoot)");
+        return;
+    }
+
+    auto ok = true;
+
+    // The handle first, whatever the size.
+    ok &= expect("shell: vmo_set_size(Uandle::Invalid) = ",
+                 ours::vmo_set_size(ours::Uandle::Invalid, ~u64{0}), Status::BadHandle);
+    ours::Uandle a = ours::Uandle::Invalid;
+    ours::Uandle b = ours::Uandle::Invalid;
+    if (expect("shell: channel_create = ",
+               ours::channel_create(ours::ChannelCreateOptions::None, &a, &b), Status::Ok)) {
+        ok &= expect("shell: vmo_set_size(a channel) = ", ours::vmo_set_size(a, ~u64{0}),
+                     Status::BadType);
+        ok &= expect("shell: close(a) = ", ours::handle_close(a), Status::Ok);
+        ok &= expect("shell: close(b) = ", ours::handle_close(b), Status::Ok);
+    } else {
+        ok = false;
+    }
+    if (bootfs != ours::Uandle::Invalid) {
+        ok &= expect("shell: vmo_set_size(bootfs) = ", ours::vmo_set_size(bootfs, ~u64{0}),
+                     Status::AccessDenied);
+    }
+
+    // A VMO that was not made Resizable.
+    ours::Uandle fixed = ours::Uandle::Invalid;
+    if (expect("shell: vmo_create(2 pages) = ",
+               ours::vmo_create(2 * PAGE, VmoOptions::None, &fixed), Status::Ok)) {
+        ok &= expect("shell: vmo_set_size(not resizable, a new size) = ",
+                     ours::vmo_set_size(fixed, PAGE), Status::NotSupported);
+        ok &= expect("shell: vmo_set_size(not resizable, its own size) = ",
+                     ours::vmo_set_size(fixed, 2 * PAGE), Status::NotSupported);
+        ok &= expect("shell: vmo_set_size(not resizable, too big) = ",
+                     ours::vmo_set_size(fixed, ~u64{0}), Status::NotSupported);
+        ok &= expect("shell: close(fixed) = ", ours::handle_close(fixed), Status::Ok);
+    } else {
+        ok = false;
+    }
+
+    ours::Uandle vmo = ours::Uandle::Invalid;
+    if (!expect("shell: vmo_create(2 pages, Resizable) = ",
+                ours::vmo_create(2 * PAGE, VmoOptions::Resizable, &vmo), Status::Ok)) {
+        auto _ = ort::debug_line("shell: vmo_set_size checks FAILED");
+        return;
+    }
+
+    // Without Write: refused before the size is looked at.
+    ours::Uandle read_only = ours::Uandle::Invalid;
+    if (expect("shell: handle_duplicate(vmo, Read) = ",
+               ours::handle_duplicate(vmo, Rights::Read, &read_only), Status::Ok)) {
+        ok &= expect("shell: vmo_set_size(a handle without Write) = ",
+                     ours::vmo_set_size(read_only, ~u64{0}), Status::AccessDenied);
+        ok &= expect("shell: close(read_only) = ", ours::handle_close(read_only), Status::Ok);
+    } else {
+        ok = false;
+    }
+
+    // No child, no slice.
+    ours::Uandle child = ours::Uandle::Invalid;
+    ok &= expect("shell: vmo_create_child(Slice of a resizable VMO) = ",
+                 ours::vmo_create_child(vmo, VmoChildOptions::Slice, 0, PAGE, &child),
+                 Status::NotSupported);
+    ok &= expect("shell: vmo_create_child(SnapshotFull of a resizable VMO) = ",
+                 ours::vmo_create_child(vmo, VmoChildOptions::SnapshotFull, 0, PAGE, &child),
+                 Status::NotSupported);
+
+    // The size it has, asked for and checked.
+    auto const has_size = [&](std::string_view const what, u64 const want) -> bool {
+        u64 size = ~u64{0};
+        auto const status = ours::vmo_get_size(vmo, &size);
+        if (status != Status::Ok || size != want) {
+            auto _ = ort::debug_line({"shell: vmo_get_size(", what, ") WRONG"});
+            return false;
+        }
+        return true;
+    };
+    auto const reads_byte = [&](u64 const offset, u8 const want) -> bool {
+        u8 got = 0xee;
+        return ours::vmo_read(vmo, &got, offset, 1) == Status::Ok && got == want;
+    };
+
+    u8 const tag = 0x5a;
+    ok &= expect("shell: vmo_write(page 1) = ", ours::vmo_write(vmo, &tag, PAGE, 1), Status::Ok);
+    ok &= expect("shell: vmo_write(page 0) = ", ours::vmo_write(vmo, &tag, 0, 1), Status::Ok);
+    ours::VirtAddr at{};
+    ok &= expect("shell: vma_map(RW, 2 pages) = ", ours::vma_map(vma, RW, 0, vmo, 0, 2 * PAGE, &at),
+                 Status::Ok);
+    if (at != ours::VirtAddr{0}) {
+        auto const *const bytes = reinterpret_cast<u8 const volatile *>(at);
+        ok &= bytes[0] == tag && bytes[PAGE] == tag;
+    }
+
+    // Grown: the tail reads zero and takes a write.
+    ok &= expect("shell: vmo_set_size(4 pages) = ", ours::vmo_set_size(vmo, 4 * PAGE), Status::Ok);
+    ok &= has_size("after growing", 4 * PAGE);
+    ok &= reads_byte(2 * PAGE, 0) && reads_byte(4 * PAGE - 1, 0);
+    ok &=
+        expect("shell: vmo_write(page 3) = ", ours::vmo_write(vmo, &tag, 3 * PAGE, 1), Status::Ok);
+    ok &= reads_byte(3 * PAGE, tag);
+
+    // Rounded, and a size no VMO could have.
+    ok &=
+        expect("shell: vmo_set_size(3 pages and a byte) = ", ours::vmo_set_size(vmo, 3 * PAGE + 1),
+               Status::Ok);
+    ok &= has_size("after a size off a page", 4 * PAGE);
+    ok &= expect("shell: vmo_set_size(the largest u64) = ", ours::vmo_set_size(vmo, ~u64{0}),
+                 Status::OutOfRange);
+    ok &= has_size("after a size no VMO could have", 4 * PAGE);
+    ok &= reads_byte(3 * PAGE, tag);
+
+    // Shrunk: past the new end is OutOfRange, and what was there is gone.
+    ok &= expect("shell: vmo_set_size(1 page) = ", ours::vmo_set_size(vmo, PAGE), Status::Ok);
+    ok &= has_size("after shrinking", PAGE);
+    u8 byte = 0;
+    ok &= expect("shell: vmo_read(past the new end) = ", ours::vmo_read(vmo, &byte, PAGE, 1),
+                 Status::OutOfRange);
+    ok &= expect("shell: vmo_write(past the new end) = ", ours::vmo_write(vmo, &tag, PAGE, 1),
+                 Status::OutOfRange);
+    ok &= expect("shell: vmo_op_range(past the new end) = ",
+                 ours::vmo_op_range(vmo, ours::VmoOp::Decommit, PAGE, PAGE), Status::OutOfRange);
+    ok &= reads_byte(0, tag);
+
+    // Grown again: zero where the tags were, and the mapping, which was kept
+    // across both changes, shows the same.
+    ok &= expect("shell: vmo_set_size(4 pages, again) = ", ours::vmo_set_size(vmo, 4 * PAGE),
+                 Status::Ok);
+    ok &= reads_byte(PAGE, 0) && reads_byte(3 * PAGE, 0) && reads_byte(0, tag);
+    if (at != ours::VirtAddr{0}) {
+        auto const *const bytes = reinterpret_cast<u8 const volatile *>(at);
+        auto const mapped = bytes[0] == tag && bytes[PAGE] == 0;
+        ok &= mapped;
+        if (mapped) {
+            auto _ = ort::debug_line("shell: the mapping reads zero where the tail was cut");
+        } else {
+            auto _ = ort::debug_line("shell: the mapping READS what the cut tail held");
+        }
+        ok &= expect("shell: vma_unmap(the 2 pages) = ", ours::vma_unmap(vma, at, 2 * PAGE),
+                     Status::Ok);
+    }
+    ok &= expect("shell: vmo_set_size(0) = ", ours::vmo_set_size(vmo, 0), Status::Ok);
+    ok &= has_size("after shrinking to nothing", 0);
+    ok &= expect("shell: close(vmo) = ", ours::handle_close(vmo), Status::Ok);
+
+    if (ok) {
+        auto _ = ort::debug_line("shell: vmo_set_size checks passed");
+    } else {
+        auto _ = ort::debug_line("shell: vmo_set_size checks FAILED");
     }
 }
 
@@ -8970,6 +9153,7 @@ auto run(Inputs const &inputs) -> void {
     check_vmo_create_child(inputs.bootfs);
     check_vmo_get_size(inputs.bootfs);
     check_vmo_op_range(inputs.vma, inputs.bootfs);
+    check_vmo_set_size(inputs.vma, inputs.bootfs);
     check_vmo_replace_as_executable(inputs.bootfs, inputs.vmex);
     check_resources(inputs.irq, inputs.ioport, inputs.vmex, inputs.component);
     check_vma_map(inputs.vma, inputs.bootfs, inputs.vmex);
