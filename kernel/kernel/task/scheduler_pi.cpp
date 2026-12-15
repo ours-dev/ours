@@ -2,6 +2,7 @@
 
 #include "ours/task/schedule.hpp"
 #include "ours/task/scheduler.hpp"
+#include <arch/spin_hint.hpp>
 
 namespace ours::task {
 /// CRTP base class.
@@ -78,7 +79,69 @@ template <typename Upstream, typename UpdateDynamicParams>
 auto Scheduler::Pi::common(Upstream &upstream, OwnedWaitQueue &owq,
                            UpdateDynamicParams update_dynamic_params) -> void {}
 
-auto Scheduler::on_thread_base_profile_overrided(Thread &thread) -> void {}
+/// |thread|'s base profile has just been replaced, with its PI lock held by
+/// the caller. Works out the effective profile from it again, and puts the
+/// thread back in its run queue where the new weight places it.
+///
+/// A queued thread's place in its run queue, and the queue's total weight,
+/// depend on its weight, so the weight cannot be changed in place: the thread
+/// comes off the queue, the profile is recomputed, and it goes back on, the
+/// pair `Save | SkipClock` and `Restore | SkipClock` the discipline sees as a
+/// re-placement and not as a sleep and a wakeup. The running thread goes
+/// through the same pair: a discipline takes the thread off its run queue for
+/// the whole time it runs, and so charges it and places it again without a
+/// queue to put it in or take it from.
+///
+/// The thread is taken by the CPU it names, `curr_cpu()`, under that CPU's run
+/// queue lock, which nests inside the PI lock the caller holds. It may have
+/// left by the time the lock is held, and it may be on its way: a thread that
+/// is Migrating is on no queue and still names the CPU it left, so dequeuing
+/// it would take it off a queue it is not in and would leave the queue's count
+/// and weight one thread short. That window is the two locks of a move, which
+/// no thread waits for while it is in, so this waits for it to close, outside
+/// the lock, and reads where the thread is again.
+///
+/// A thread that is on no queue and not running -- one that has not started, or
+/// is parked or asleep -- has only its profile to recompute: its weight is read
+/// when it is enqueued, which is when it wakes.
+auto Scheduler::on_thread_base_profile_overrided(Thread &thread) -> void {
+    auto &context = thread.scheduler_state();
+
+    for (;;) {
+        auto const which_cpu = context.curr_cpu();
+        auto &scheduler = Scheduler::Current::get(which_cpu);
+        Guard<sync::SpinLock, IrqSave> guard{scheduler.get_lock()};
+
+        if (context.curr_cpu() != which_cpu ||
+            context.runqueue_state().is_transient_state_migrating()) {
+            // Moved, or moving: not ours to place until it lands.
+            arch::spin_hint();
+            continue;
+        }
+
+        auto &profile = context.m_profile;
+        auto const state = thread.state();
+        if (state != Thread::State::Ready && state != Thread::State::Running) {
+            profile.recompute_effective_profile();
+            return;
+        }
+
+        scheduler.assert_thread_in_scheduler(&thread);
+
+        using enum DequeueOptions;
+        [[maybe_unused]]
+        auto const dequeued = scheduler.dequeue_thread(&thread, Save | SkipClock);
+        DEBUG_ASSERT(Status::Ok == dequeued);
+
+        profile.recompute_effective_profile();
+
+        [[maybe_unused]]
+        auto const enqueued =
+            scheduler.enqueue_thread(&thread, EnqueueOptions::Restore | EnqueueOptions::SkipClock);
+        DEBUG_ASSERT(Status::Ok == enqueued);
+        return;
+    }
+}
 
 template <typename Target>
 auto Scheduler::on_upstream_thread_base_profile_overrided(Thread &thread, Target &target) -> void {}

@@ -215,10 +215,11 @@ auto OwnedWaitQueue::override_thread_base_profile(Thread *thread, BaseProfile co
     //
     // Preemption off as well as interrupts. A new base profile can make
     // |thread| -- or whatever it now boosts through the queue it waits in --
-    // outrank the running thread. The scheduler hook below is where that
-    // reschedule will be asked for (it is empty today), and it must be
-    // deferred until the PI lock is dropped, as it is for every other holder
-    // of a PI lock around a wake. Eager reschedules are not held off as
+    // outrank the running thread. The scheduler hook below recomputes the
+    // effective profile and places the thread again, but does not ask for that
+    // reschedule yet: a boosted thread waits for its CPU's next pick. When it
+    // does, it must be deferred until the PI lock is dropped, as it is for
+    // every other holder of a PI lock around a wake. Eager reschedules are not held off as
     // well: this tree's lockdep has no eager-resched tag, and preemption is
     // the part that matters to the local CPU.
     Guard<sync::SpinLock, IrqSaveAndPreemptDisable> guard{thread->get_pi_lock()};
@@ -234,7 +235,6 @@ auto OwnedWaitQueue::override_thread_base_profile(Thread *thread, BaseProfile co
 
     auto &context = thread->scheduler_state();
     context.m_profile.base = profile;
-    context.m_profile.effective.notify_base_profile_overrided();
     Scheduler::on_thread_base_profile_overrided(*thread);
 
     if (owq) {
