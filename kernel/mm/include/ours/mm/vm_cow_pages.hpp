@@ -659,6 +659,28 @@ class VmCowPages: public ustl::RefCounted<VmCowPages, ustl::sync::ThreadSafePoli
         LockedNode held;
     };
 
+    /// The ancestors a run of lookups has climbed to, from a node's parent up,
+    /// each locked the first time it is reached and held until the run ends, so
+    /// a lookup that goes no higher than an earlier one takes no lock. Strung on
+    /// the nodes as LockedChain's are.
+    class LockedPath {
+      public:
+        /// |from| is held by the caller for as long as this is.
+        explicit LockedPath(VmCowPages &from) : m_from(&from) {}
+        ~LockedPath();
+
+        /// find_content() of the node the path starts at. The locks stay with
+        /// the path and not with the answer.
+        [[nodiscard]]
+        auto find(u64 offset) -> FoundContent;
+
+      private:
+        USTL_NO_MOVEABLE_AND_COPYABLE(LockedPath);
+
+        VmCowPages *m_from;
+        VmCowPages *m_first{nullptr};
+    };
+
     /// What this node sees at |offset|, an offset in its own coordinates: the
     /// content of its own slot if that holds any, and if not the nearest
     /// ancestor's. One walk for both, because they are one question -- what

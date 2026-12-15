@@ -129,3 +129,37 @@ None.
 - Why can the last viewer's page not move while the hidden node's lock is let go, except downwards?
 - Why must a sibling be locked before the parent, and what makes two dying siblings agree on which is first?
 - What would go wrong if a walk let go of a node before it locked that node's parent?
+
+## A run of COW lookups locks each ancestor once, on `perf/cow-per-node` (2026-12-14)
+
+**Files**
+- `kernel/mm/include/ours/mm/vm_cow_pages.hpp`, `vm_cow_pages.cpp` — `LockedPath`; `maybe_pages()`, `maybe_pages_matching()` and `find_block_locked()` look up through it
+
+**Symptom**
+A read fault on a page shared through a hidden node took about 2 ms while another CPU cloned in the same tree, and 14 us with nobody cloning at 4 CPUs.
+
+**Cause**
+Each neighbouring page of a fault was looked up with `find_content()`, which locks the parent, looks and unlocks: about 17 acquisitions of the hidden node's mutex a fault. A mutex that has a queue hands itself to a sleeper, so every extra acquisition waits for a wake-up.
+
+**Change**
+The locks a lookup climbs to are kept until the run ends. They are taken upwards only, which is the order every other walk takes them in, so no new ordering is introduced. The path is strung on the nodes like `LockedChain`, but grows as far as a lookup needs.
+
+**Reference**
+Zircon `VmCowPages::LookupCursor` keeps the owner of the current page locked while it hands out the pages that follow.
+
+**Verification**
+`ktest all`: 94 passed and the known `PmNode.LowZonesKeepAReserve` failed; with `lockdep_enable=true` 95 passed, 0 failed; no lockdep report there or in `cowclone.bench mixed`. `boot_check.py`: dbg PASS, rel PASS.
+
+**Deliberately not done**
+A read fault still locks the hidden node twice, once for its own page and once for the run.
+
+**How it was found**
+`cowclone.bench mixed`, then a build that mapped one page instead of sixteen above a hidden node.
+
+**The user's prediction**
+None.
+
+**Three questions you should be able to answer**
+- Why can the path keep a node locked and still take its parent's lock afterwards, but not a child's?
+- What keeps the parent pointer of a node in the path from changing?
+- Why did 17 short holds cost far more than one hold of the same total length?

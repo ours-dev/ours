@@ -468,6 +468,46 @@ VmCowPages::LockedChain::~LockedChain() {
     }
 }
 
+TA_NO_THREAD_SAFETY_ANALYSIS
+VmCowPages::LockedPath::~LockedPath() {
+    for (auto *node = m_first; node;) {
+        auto *const next = node->m_chain_next;
+        Guard<sync::Mutex> guard{lockdep::ADOPT_LOCK, node->m_lock, ustl::move(node->m_chain_held)};
+        node = next;
+    }
+}
+
+TA_NO_THREAD_SAFETY_ANALYSIS
+auto VmCowPages::LockedPath::find(u64 offset) -> FoundContent {
+    auto *node = m_from;
+    // Where the path keeps the node one step above |node|.
+    auto **link = &m_first;
+    while (true) {
+        if (auto const *const slot = node->m_pages.lookup(PgOff(offset >> PAGE_SHIFT))) {
+            return {.page = slot->page(),
+                    .zero_marker = slot->is_zero(),
+                    .owner = node,
+                    .offset = offset,
+                    .held = {}};
+        }
+        if (!node->m_parent || offset >= node->m_parent_limit) {
+            return {
+                .page = nullptr, .zero_marker = false, .owner = nullptr, .offset = 0, .held = {}};
+        }
+        offset += node->m_parent_offset;
+        node = node->m_parent.as_ptr_mut();
+        // A node below is held, so the parent it names cannot have changed.
+        if (*link == nullptr) {
+            Guard guard{node->m_lock, node->lock_order()};
+            node->m_chain_held = guard.take();
+            node->m_chain_next = nullptr;
+            *link = node;
+        }
+        DEBUG_ASSERT(*link == node);
+        link = &node->m_chain_next;
+    }
+}
+
 auto VmCowPages::maybe_dead_transition() -> void {
     // A loop and not a recursion: a node that dies hands up the reference it
     // held on its parent, and the parent is asked next.
@@ -1249,11 +1289,11 @@ auto VmCowPages::find_block_locked(u64 const offset) -> ustl::Option<FoundBlock>
     if (!ustl::is_aligned(offset, BLOCK) || BLOCK > m_size || offset > m_size - BLOCK) {
         return ustl::NONE;
     }
-    auto first = find_content(offset);
+    LockedPath path{*this};
+    auto const first = path.find(offset);
     if (first.page == nullptr) {
         return ustl::NONE;
     }
-    first.held.reset();
     auto const base = frame_to_phys(first.page);
     if (!ustl::is_aligned(base, BLOCK)) {
         return ustl::NONE;
@@ -1261,7 +1301,7 @@ auto VmCowPages::find_block_locked(u64 const offset) -> ustl::Option<FoundBlock>
     // The page at |index| is the block's own: held where the first one is, and
     // the frame right after the one before it.
     auto const in_line = [&](usize const index) {
-        auto const found = find_content(offset + index * PAGE_SIZE);
+        auto const found = path.find(offset + index * PAGE_SIZE);
         return found.page != nullptr && found.owner == first.owner &&
                frame_to_phys(found.page) == base + index * PAGE_SIZE;
     };
@@ -2084,18 +2124,18 @@ auto VmCowPages::Cursor::maybe_pages(PhysAddr *const out_pa, usize const max_pag
         return {.count = count, .writable = writable};
     }
 
-    auto first = m_target->find_content(m_offset);
+    LockedPath path{*m_target};
+    auto const first = path.find(m_offset);
     if (!first.page) {
         return {};
     }
     bool const writable = writable_here(first);
-    first.held.reset();
     auto const first_lookup = handed_out({.page = first.page, .writable = writable});
     out_pa[0] = frame_to_phys(first_lookup.page);
     advance();
     usize count = 1;
     while (count < limit) {
-        auto const next = m_target->find_content(m_offset);
+        auto const next = path.find(m_offset);
         if (!next.page || writable_here(next) != writable) {
             break;
         }
@@ -2134,9 +2174,10 @@ auto VmCowPages::Cursor::maybe_pages_matching(PhysAddr *const out_pa, usize cons
         return count;
     }
 
+    LockedPath path{*m_target};
     usize count = 0;
     while (count < limit) {
-        auto const next = m_target->find_content(m_offset);
+        auto const next = path.find(m_offset);
         if (!next.page || writable_here(next) != expected_writable) {
             break;
         }
