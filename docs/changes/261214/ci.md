@@ -35,3 +35,37 @@ None.
 - Why does the kernel's test run need a boot of its own and not the ones the check already makes?
 - Why does it run after the other boots and not beside them?
 - What does a red `ktest` line on CI not tell you, and what do you read next?
+
+## A failed kernel test's own numbers are printed (2026-12-14)
+
+**Files**
+- `.agents/skills/verify/scripts/boot_check.py` — `test_output()`
+
+**Symptom**
+The first CI run with the kernel's tests failed two timer tests on `median < limit`, and the log said `expected <unprintable>, actual <unprintable>`: how far over the limit they were could not be read, and `ktest.log` is only in the run's artifact.
+
+**Cause**
+A check on a `Duration` has no printable form, and the test's own `log::info` line with the median was not in `boot_check`'s output.
+
+**Change**
+For each failed test the `ktest` line is followed by the info-level lines the test logged between its RUN and FAILED lines, 12 at most.
+
+**Reference**
+None.
+
+**Verification**
+`SMP=2` on the default build, where `Steal.IdleCpuTakesQueuedThreadsByNodeAndAffinity` fails: its `steal:` lines follow the FAIL line.
+
+**Deliberately not done**
+`Duration` is not made printable.
+
+**How it was found**
+Reading the first red CI run.
+
+**The user's prediction**
+None.
+
+**Three questions you should be able to answer**
+- Why is a test's own info line more useful than the failed check's message here?
+- Why does the output stop at 12 lines?
+- Where else does the full serial log of the run end up?

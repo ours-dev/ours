@@ -300,6 +300,21 @@ class HostTests:
 KTEST_SUMMARY = re.compile(r"ktest: SUMMARY ran=(\d+) passed=(\d+) failed=(\d+) skipped=(\d+)")
 
 
+def test_output(serial: str, name: str, limit: int = 12) -> list[str]:
+    """What test |name| logged at info level between its RUN and its FAILED
+    line, apart from ktest's own lines: the numbers a failed check measured."""
+    lines: list[str] = []
+    running = False
+    for line in serial.splitlines():
+        if f"ktest: RUN {name}" in line:
+            running = True
+        elif f"ktest: FAILED {name} " in line:
+            break
+        elif running and " info] " in line and "ktest: " not in line:
+            lines.append(line)
+    return lines[:limit]
+
+
 def run_kernel_tests(root: Path, out: Path, logdir: Path, timeout: float) -> bool:
     """"ktest all" in a dbg boot of its own, judged by scripts/kshell_run.py.
     Its serial log is kept beside the boot logs as ktest.log."""
@@ -330,6 +345,11 @@ def run_kernel_tests(root: Path, out: Path, logdir: Path, timeout: float) -> boo
         verdict = [line for line in done.stdout.splitlines() if line.startswith(("ktest all:", "boot:"))]
         for line in failed[:10] + verdict[-3:]:
             print(f"    {line[:200]}")
+        # The failing checks say what was expected; the test's own lines say
+        # what it measured, and a CI run keeps no other copy of them in its log.
+        for name in dict.fromkeys(re.findall(r"ktest: FAILED (\S+)", serial)):
+            for line in test_output(serial, name):
+                print(f"    {name}: {line[:200]}")
     return ok
 
 
