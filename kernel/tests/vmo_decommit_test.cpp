@@ -475,6 +475,26 @@ namespace {
             return ustl::some(mm::PhysMap::phys_to_virt<u64>(pa));
         }
 
+        /// The two ends of the frame |page| is mapped to, when it is mapped and
+        /// stayed mapped to that frame while they were read. Only this thread
+        /// puts an entry in its mapping, and it does not while it is here, so an
+        /// entry that is still there afterwards was there throughout: the frame
+        /// had not been freed. One that is gone may have been freed before the
+        /// read, and the frame given to another page, so it says nothing.
+        auto read_mapped(usize const page, u64 *const first, u64 *const last) -> bool {
+            mm::MmuFlags flags{};
+            PhysAddr before{};
+            if (m_aspace->arch_aspace().query(m_base + page * P, &before, &flags) != Status::Ok) {
+                return false;
+            }
+            auto const *const words = mm::PhysMap::phys_to_virt<u64>(before);
+            *first = words[0];
+            *last = words[LAST_WORD];
+            PhysAddr after{};
+            return m_aspace->arch_aspace().query(m_base + page * P, &after, &flags) == Status::Ok &&
+                   after == before;
+        }
+
         auto check_read(usize const page) -> void {
             auto const ends = read_ends(*m_vmo, page);
             auto const want = m_model[page - first_page()];
@@ -552,14 +572,14 @@ namespace {
         /// over the thread's own region is exact, since only it writes there.
         auto check_mapped() -> void {
             for (usize page = 0; page < m_num_workers * REGION; ++page) {
-                mm::MmuFlags flags{};
-                auto const words = entry(page, &flags);
-                if (!words) {
+                u64 first = 0;
+                u64 last = 0;
+                if (!read_mapped(page, &first, &last)) {
                     continue;
                 }
                 ++m_entries;
                 auto const owner = page / REGION;
-                for (auto const word: {(*words)[0], (*words)[LAST_WORD]}) {
+                for (auto const word: {first, last}) {
                     if (owner == m_index) {
                         if (word != m_model[page - first_page()]) {
                             fail("mapped own", page, m_model[page - first_page()], word);
