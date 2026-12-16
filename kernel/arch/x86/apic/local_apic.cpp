@@ -147,8 +147,9 @@ class ApicTimerEvent {
     /// every replica. Each CPU re-points it at its own copy when it is up.
     ApicTimerEvent()
         : m_canary(this)
-        , m_clkevt("LVT", &Self::VTABLE, ClockEventDevice::Feature::Oneshot, LAPIC_CLKEVT_RATING,
-                   nullptr)
+        , m_clkevt("LVT", &Self::VTABLE,
+                   ClockEventDevice::Feature::Oneshot | ClockEventDevice::Feature::PerCpu,
+                   LAPIC_CLKEVT_RATING, nullptr)
         , m_cpumask() {}
 
     ~ApicTimerEvent() = default;

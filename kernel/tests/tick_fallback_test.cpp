@@ -47,12 +47,14 @@ namespace {
         using Self = OneshotRefusingDevice;
 
       public:
-        explicit OneshotRefusingDevice(CpuNum const cpu)
+        /// |per_cpu| is whether the device says it is |cpu|'s own. Its mask
+        /// names |cpu| either way: a device that does not say so is a global
+        /// device on a machine with one CPU.
+        OneshotRefusingDevice(CpuNum const cpu, bool const per_cpu)
             : m_cpumask(CpuMask::of(cpu))
             , m_oneshot_asked(0)
             , m_clkevt("oneshot-refusing", &time::CLKEVT_VTABLE_OF<Self, &Self::m_clkevt>,
-                       ClockEventDevice::Feature::Periodic | ClockEventDevice::Feature::Oneshot,
-                       ClockEventDevice::Rating(700), &m_cpumask) {}
+                       features_of(per_cpu), ClockEventDevice::Rating(700), &m_cpumask) {}
 
         auto set_mode_oneshot() -> Status {
             m_oneshot_asked += 1;
@@ -79,6 +81,15 @@ namespace {
         }
 
       private:
+        static auto features_of(bool const per_cpu) -> ClockEventDevice::Feature {
+            auto features =
+                ClockEventDevice::Feature::Periodic | ClockEventDevice::Feature::Oneshot;
+            if (per_cpu) {
+                features = features | ClockEventDevice::Feature::PerCpu;
+            }
+            return features;
+        }
+
         CpuMask m_cpumask;
         usize m_oneshot_asked;
         ClockEventDevice m_clkevt;
@@ -102,7 +113,7 @@ namespace {
             // that no interrupt can find it half way.
             arch::AutoInterruptDisabler const no_interrupts;
 
-            OneshotRefusingDevice fake(Cpu::id());
+            OneshotRefusingDevice fake(Cpu::id(), true);
             fake.device().configure(1'000'000'000, 0xF, 0x7FFFFFFF);
 
             TickDevice own;
@@ -121,6 +132,40 @@ namespace {
         EXPECT_TRUE(fake_periodic, "and the device runs Periodic");
         EXPECT_TRUE(fake_has_handler, "with the periodic tick's handler on it");
         EXPECT_EQ(oneshot_asked, usize{1}, "after being asked for one-shot once");
+    }
+
+    /// The machine with one CPU, in miniature: a device that every CPU shares
+    /// has a mask that names exactly this CPU there, and a mask is all the old
+    /// test of "per-CPU" read. The device does not say it is the CPU's own, so
+    /// it is global and is never asked for the one-shot tick a CPU's own timer
+    /// runs; it keeps the periodic tick. This is what let the PIT, parked by
+    /// an empty queue it cannot be parked on, take the tick away on SMP=1.
+    KTEST(TickFallback, ADeviceThatDoesNotSayPerCpuIsNotAskedForOneshot) {
+        if (!TickDevice::Current::is_mode_oneshot()) {
+            KTEST_SKIP("kernel.time.oneshot is off, so no device is asked for a one-shot tick");
+        }
+
+        Status offered = Status::BadState;
+        bool holds_fake = false;
+        bool still_periodic = false;
+        usize oneshot_asked = 0;
+        {
+            arch::AutoInterruptDisabler const no_interrupts;
+
+            OneshotRefusingDevice fake(Cpu::id(), false);
+            fake.device().configure(1'000'000'000, 0xF, 0x7FFFFFFF);
+
+            TickDevice own;
+            offered = own.check_new_device(&fake.device());
+            holds_fake = own.device() == &fake.device();
+            still_periodic = own.mode() == TickDevice::Mode::Periodic;
+            oneshot_asked = fake.oneshot_asked();
+        }
+
+        EXPECT_OK(offered, "a global device is taken as the periodic tick");
+        EXPECT_TRUE(holds_fake, "the tick device points at it");
+        EXPECT_TRUE(still_periodic, "and the CPU keeps the periodic tick");
+        EXPECT_EQ(oneshot_asked, usize{0}, "without the device being asked for one-shot");
     }
 
 } // namespace

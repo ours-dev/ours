@@ -93,6 +93,19 @@ auto ClockEventDevice::enroll(Self &self, usize freq, Ticks min_delta, Ticks max
         return;
     }
 
+    // A device that says it is one CPU's own has to name that CPU. The tick
+    // layer reads the claim, so a claim beside a wider mask is a device that
+    // is nobody's own, and a driver bug like the missing method above.
+    [[maybe_unused]]
+    auto const names_its_cpu = !(self.m_feature & Feature::PerCpu) ||
+                               (self.m_cpumask != nullptr && self.m_cpumask->count() == 1);
+    if (!names_its_cpu) {
+        log::error("ClockEventDevice {} claims PerCpu but its mask is not exactly one CPU",
+                   self.m_name);
+        DEBUG_ASSERT(names_its_cpu, "a per-CPU clock-event device names no single CPU");
+        return;
+    }
+
     if (self.m_cpumask == nullptr || self.m_cpumask->none() ||
         self.m_cpumask->count() == CpuMask::BIT_COUNT) {
         self.m_cpumask = &cpu_possible_mask();
