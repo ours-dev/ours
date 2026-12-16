@@ -48,7 +48,6 @@
 /// device tree's work (dev/class/block), a later round's.
 #include <ours/process_args.hpp>
 #include <ours/status.hpp>
-#include <ours/time.hpp>
 #include <ours/types.hpp>
 #include <ours/vdso.hpp>
 
@@ -65,7 +64,6 @@
 #include <loop/loop.hpp>
 #include <ort/debug.hpp>
 #include <ort/main.hpp>
-#include <ort/spin_hint.hpp>
 #include <ort/startup.hpp>
 #include <ours_gpt/ours_gpt.hpp>
 #include <prot/block.hpp>
@@ -138,8 +136,7 @@ constinit std::array<ustl::LazyInit<prot::block::Client>, PV_ROUTES.size()> DEVI
 /// |plain| is the first device that is no PV and names a GPT, with its
 /// client, still open; null when there is none.
 ///
-/// A client owns its end: destroying it is how a connection is given back,
-/// and a slot is constructed again only after its client was destroyed.
+/// A client owns its end: destroying it is how a connection is given back.
 struct Scan {
     std::array<volume::Header, MAX_PVS> headers{};
     std::array<prot::block::Client *, MAX_PVS> clients{};
@@ -151,27 +148,13 @@ struct Scan {
     prot::block::Client *plain = nullptr;
 };
 
-/// Gives back the plain disk's connection, when the round that found it did
-/// not need it: a retry starts clean, and a group that completed has no use
-/// for a second way to a disk.
+/// Gives back the plain disk's connection when a group formed: a complete
+/// group has no use for a second way to a disk.
 auto release_plain(Scan &found) -> void {
     if (found.plain != nullptr) {
         std::destroy_at(found.plain);
         found.plain = nullptr;
     }
-}
-
-/// Gives back the connections of the PVs a round found, when the round did
-/// not complete a group: a driver serves a few clients (two, for virtio-blk)
-/// and frees a place only when its client's end closes, so a round that kept
-/// its ends would leave the next one, and the third at the latest, with no
-/// place to connect to.
-auto release_joined(Scan &found) -> void {
-    for (auto index = usize{0}; index < found.count; ++index) {
-        std::destroy_at(found.clients[index]);
-        found.clients[index] = nullptr;
-    }
-    found.count = 0;
 }
 
 auto scan() -> Scan {
@@ -283,44 +266,21 @@ auto main(int, char **) -> int {
         return 1;
     }
 
-    // The scan races the drivers' own boot: the root starts its children
-    // one after another, and a driver's block protocol appears in its
-    // outgoing only once its first rescan has claimed the disk. The scan
-    // is redone until the group completes or the seconds run out -- the
-    // bounded wait the nvme driver spins on its controller with -- and
-    // each round's ends close before the pause, so a retry starts clean
-    // and the drivers have the pause to free the places they held.
+    // The scan reads each route once. A driver serves its outgoing before
+    // its boot's first rescan and runs its Loop only after it, and an Open
+    // of its block protocol is answered by that Loop: so a route answers
+    // once the rescan has claimed the disk, and a NotFound is the machine's
+    // -- it carries no such disk -- not "not yet". A second round would wait
+    // out a gap that is not there, and on a machine with no disk it would
+    // wait out its whole deadline for nothing.
     auto group = volume::VolumeGroup{};
     auto found = scan();
-    auto const started = ours::clock_get_monotonic();
-    for (;;) {
-        for (auto index = usize{0}; index < found.count; ++index) {
-            auto const added = group.add_pv(found.headers[index]);
-            found.joined[index] = added == Status::Ok;
-            if (added != Status::Ok) {
-                auto _ =
-                    ort::debug_line({"volume-manager: a PV refused: ", ours::to_string(added)});
-            }
+    for (auto index = usize{0}; index < found.count; ++index) {
+        auto const added = group.add_pv(found.headers[index]);
+        found.joined[index] = added == Status::Ok;
+        if (added != Status::Ok) {
+            auto _ = ort::debug_line({"volume-manager: a PV refused: ", ours::to_string(added)});
         }
-        if (group.is_complete()) {
-            break;
-        }
-        auto const now = ours::clock_get_monotonic();
-        if (now - started > 5'000'000) {
-            break;
-        }
-        group = volume::VolumeGroup{};
-        release_joined(found);
-        release_plain(found);
-        // The wait between rounds: a quarter-second of spins, wall-clock,
-        // so the drivers behind the routes see a visitor and not a
-        // hammer -- the devices answer at their own pace, and a resident
-        // scanner that reads a device thousands of times a second is a
-        // denial of service to whoever shares it.
-        while (ours::clock_get_monotonic() - now < 250'000) {
-            ort::spin_hint();
-        }
-        found = scan();
     }
     auto const has_group = group.is_complete();
     if (has_group) {
