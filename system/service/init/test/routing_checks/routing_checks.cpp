@@ -2099,7 +2099,9 @@ auto check_block() -> void {
     // A logical volume's block 0 is the filesystem's own superblock: the
     // volume IS the filesystem, and a raw write past its superblock would
     // be corruption, not a check -- the file checks on /disk ran the stack
-    // end to end, and the raw ones stop here.
+    // end to end, and the raw ones stop here. They ran before this check
+    // (main's order is the point): the volume is formatted only once btreefs
+    // has mounted it, and the open of /disk waits for that.
     constexpr auto BTREEFS_SIGNATURE = std::string_view{"BTREEFS"};
     if (std::string_view{reinterpret_cast<char const *>(block.data()), BTREEFS_SIGNATURE.size()} ==
         BTREEFS_SIGNATURE) {
@@ -3394,11 +3396,17 @@ auto main(int argc, char **argv) -> int {
         check_spawn(job);
     }
     check_cwd();
+    // The filesystem on the disk before the raw block checks: the open of
+    // /disk is answered only once btreefs has mounted, and on a fresh
+    // logical volume mounting is formatting, which writes the superblock
+    // that check_block() expects at block 0. The other way round the two
+    // raced -- nothing orders routing_checks against btreefs -- and a read
+    // that came first saw zeroes.
+    check_disk();
     check_block();
     check_nvme();
     DEV_TREE_LEAVES = check_dev_tree();
     check_gpt();
-    check_disk();
     check_echo();
     // Last, whatever else is added above: it ends the provider that the
     // entries of /files route to (check_files_stop()).

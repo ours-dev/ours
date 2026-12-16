@@ -150,3 +150,53 @@ None.
 - Which two places now refuse an index of `MAX_PVS`, and why is refusing it in the codec alone not enough?
 - Why does the client list have holes instead of `is_complete()` requiring dense indices, and what answers a request that lands on a hole?
 - What went to the wrong disk when two disks named one index, and how does the `joined` flag stop it?
+
+## routing_checks formats the logical volume before it reads it raw (2026-12-15)
+
+**Files**
+- `system/service/init/test/routing_checks/routing_checks.cpp` — `main()` runs `check_disk()` before `check_block()`, and the comments of both say why the order is the point
+- `docs/repairs/261215/volume.md` — the fixed item is deleted, and a new one records the unit of the volume manager's retry deadline
+
+**Symptom**
+One boot in four of a fresh one-VG-disk image failed with `routing_checks: Block.Read: block 0 does not start with the disk's magic FAILED`; the next boots of the same image passed.
+
+**Cause**
+`check_block()` reads block 0 of the logical volume and expects the `BTREEFS` signature, which `btreefs` writes when it mounts a volume that holds none: mounting a fresh volume is formatting it. QEMU attaches every disk with `snapshot=on`, so each boot starts with an unformatted volume. Nothing ordered the read against the mount: routing_checks read whenever its earlier checks were done, and when `btreefs` was later than that, block 0 was zeroes. The two components share no handshake, and the check had been written for an image on which the block device was the plain disk, whose magic is there from the first byte.
+
+**Change**
+The order of two calls in `main()`, with the reason in a comment:
+
+```cpp
+check_cwd();
+check_disk();
+check_block();
+check_nvme();
+```
+
+`check_disk()` opens `/disk`, a directory `btreefs` serves only after its mount, so the open is answered after the format, and by then block 0 holds the signature that `check_block()` accepts. Where `btreefs` finds no volume to serve it exits, the open fails, and the check skips as it did before; the verifier's `routing_checks: disk checks not run` line still fails a boot with a disk attached.
+
+Ruled out, as in the repair item: retrying the raw read while block 0 is zero, which lets a check wait on a state it cannot tell from a broken volume, and formatting the volume in `scripts/make_vg_disk.py`, which needs `btreefs`'s format code in Python.
+
+**Reference**
+None, this project's own design.
+
+**Verification**
+The repair item's acceptance, twenty passing boots in a row, cannot tell the fix from its absence: twenty boots of the old order passed too (the flake did not show in them), and twenty of the new order passed. So the race was made on demand: `btreefs` got a temporary six-second busy-wait before `mount()`, in the working tree and never committed.
+- Old order, delayed mount: 2 of 2 boots FAIL with the exact message above.
+- New order, same build: 3 of 3 boots PASS, the shell finishing at about 10 s instead of 5 s, which is the open of `/disk` waiting for `btreefs`.
+The probe was then removed. Full `boot_check` with a one-VG disk: dbg PASS (48 passed, 5 skipped), rel PASS 7/7, host tests 186, `ktest` 108 passed and 17 skipped. The matrix of machine shapes on the final build: plain GPT disk PASS, one VG disk PASS, two VG disks PASS, no disk PASS, blank disk FAIL as the verifier demands. Not run: a single-CPU boot, which fails on every try in this tree with `tick device I8253 failed and no other device can serve it` before any of this code runs.
+
+**Deliberately not done**
+- The leaked connections of a retry round and the unit of the retry deadline: items 1 and 2 of `docs/repairs/261215/volume.md`.
+- A handshake between routing_checks and `btreefs`: the open of `/disk` already is one, and a second would be a mechanism for a test.
+
+**How it was found**
+The first boot of a one-VG disk after the passthrough change failed once in four; the repair item was written from that log, and the delay probe came from asking why twenty boots could not show the fix. Looking for the probe's unit turned up the retry deadline's: the 8'000'000 first written for eight seconds was eight milliseconds, and the volume manager's `5'000'000` next to a comment about seconds is the same mistake.
+
+**The user's prediction**
+None.
+
+**Three questions you should be able to answer**
+- Why does the open of `/disk` come back only after the format, and what does it return when `btreefs` found no volume?
+- Why did twenty passing boots of the old order prove nothing, and what did the delayed mount change about the experiment?
+- What does `check_block()` expect in block 0 of a volume, and who writes it?

@@ -1,26 +1,6 @@
 # volume outstanding repairs
 
-## 1. routing_checks reads a fresh LV's block 0 before btreefs has formatted it
-
-**Severity**
-Medium: a verification flake on the one-VG-disk machine, not a kernel fault.
-
-**Symptom**
-One boot in four of a fresh one-VG-disk image failed with `routing_checks: Block.Read: block 0 does not start with the disk's magic FAILED` and `routing_checks: 1 check(s) FAILED`; the next three boots of the same image passed. The three passing logs show `btreefs: serving the volume at /disk` printed just before `routing_checks: a logical volume, raw block checks skipped`.
-
-**Cause**
-QEMU boots every disk with `snapshot=on`, so each boot starts with an unformatted LV. `check_block()` reads block 0 through the volume manager and expects the `BTREEFS` signature, which `btreefs::mount_whole()` writes when it formats the LV. Nothing orders the two components: routing_checks reads whenever it runs, and when it gets there before the format, block 0 is zeroes. The path was not run against a build without the passthrough change, but that change does not touch the VG path.
-
-**Change**
-Make routing_checks wait for btreefs before the raw read: do the `/disk` file checks first (they reach btreefs, whose outgoing is served only after the mount), or retry the read a bounded number of times while block 0 is zero. Ruled out: formatting the LV in `scripts/make_vg_disk.py`, which would need btreefs's format code in Python.
-
-**Reference**
-None, this project's own design.
-
-**Acceptance**
-Twenty boots in a row with one VG disk (`DISK=<make_vg_disk image>`, rel, `--no-build --no-tests`) all report PASS.
-
-## 2. Each retry round leaves the joined PVs' connections open
+## 1. Each retry round leaves the joined PVs' connections open
 
 **Severity**
 Low: a leaked connection to a driver per retry, at most about twenty over the five seconds.
@@ -39,3 +19,23 @@ None, this project's own design.
 
 **Acceptance**
 A boot with two PV disks, the second one attached late, leaves one connection per driver (counted in the driver's client table).
+
+## 2. The volume manager's retry deadline and pause are written in microseconds
+
+**Severity**
+Medium: the bounded wait for a driver that comes up late is a thousand times shorter than written, so a machine whose driver claims its disk after the first scan has no volume. Today's start order keeps every machine shape passing.
+
+**Symptom**
+Latent, cannot be triggered today. `main()` ends the retry at `now - started > 5'000'000` and pauses between rounds for `clock_get_monotonic() - now < 250'000`, and its comments say five seconds and a quarter of a second. `clock_get_monotonic()` is nanoseconds since boot (`system/public/ours/syscalls/time.gni`), so the deadline is 5 ms and the pause 250 µs.
+
+**Cause**
+The two numbers were written as microseconds, and nothing names the unit: they are bare integers compared with an `Instant`, which is an `i64` of nanoseconds.
+
+**Change**
+Name them as nanosecond constants (5'000'000'000 and 250'000'000) beside the loop. This is a decision for the user before it is a fix: with the wait as written, a machine with no disk attached has no `ours.block.Block` for five seconds, so `btreefs` and every `/disk` open wait the whole deadline on every diskless boot. The options are to accept that wait, or to wait only when a route offers a block protocol and no disk was claimed yet.
+
+**Reference**
+None, this project's own design.
+
+**Acceptance**
+With the driver's first rescan delayed by one second, the volume is still served; and the diskless boot's time to `routing_checks: passed` is stated in the change record, whichever option is taken.
