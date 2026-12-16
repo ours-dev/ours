@@ -60,7 +60,7 @@ auto RwLock::acquire_exclusive_slowpath() -> void {
             return;
         }
 
-        Guard<SpinLock, IrqSaveAndPreemptDisable> pi_guard{curr->get_pi_lock()};
+        Guard<sync::ChainSpinLock, IrqSaveAndPreemptDisable> pi_guard{curr->get_pi_lock()};
         {
             Guard<SpinLock, IrqSave> slow_guard{m_slow_lock};
             auto state = m_state.load(std::memory_order_relaxed);
@@ -128,7 +128,7 @@ auto RwLock::acquire_shared() -> void {
 
 auto RwLock::acquire_shared_slowpath() -> void {
     auto *const curr = Thread::Current::get();
-    Guard<SpinLock, IrqSaveAndPreemptDisable> pi_guard{curr->get_pi_lock()};
+    Guard<sync::ChainSpinLock, IrqSaveAndPreemptDisable> pi_guard{curr->get_pi_lock()};
     {
         Guard<SpinLock, IrqSave> slow_guard{m_slow_lock};
         auto state = m_state.load(std::memory_order_relaxed);

@@ -30,7 +30,8 @@ auto Event::wait_etc(time::Deadline deadline, task::Interruptible interruptible,
     // first park died on "Enter reschedule_common() with IRQ enabled". Same
     // shape as Thread::Current::sleep_etc().
     auto const current_thread = Thread::Current::get();
-    Guard<SpinLock, lockdep::IrqSaveAndPreemptDisable> guard{current_thread->get_pi_lock()};
+    Guard<sync::ChainSpinLock, lockdep::IrqSaveAndPreemptDisable> guard{
+        current_thread->get_pi_lock()};
 
     // m_result belongs to the wait queue's lock, not the PI lock: signal()
     // and unsignal() both write it under the queue lock, so reading it under

@@ -155,7 +155,7 @@ auto Mutex::acquire_slowpath(Duration spining_duration, task::Thread *current_th
     // WaitQueueBase::enqueue_waiter), and with interrupts and preemption off
     // because the postamble carries it into reschedule_common(). Same shape
     // as Event::wait_etc().
-    Guard<SpinLock, IrqSaveAndPreemptDisable> pi_guard{current_thread->get_pi_lock()};
+    Guard<sync::ChainSpinLock, IrqSaveAndPreemptDisable> pi_guard{current_thread->get_pi_lock()};
     {
         // IrqSave although pi_guard already has interrupts off: a wait
         // queue's lock is also taken from interrupt context -- a timeout

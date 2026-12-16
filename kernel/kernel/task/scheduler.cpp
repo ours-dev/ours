@@ -201,7 +201,7 @@ auto Scheduler::on_thread_init(Thread *thread, BaseProfile const &profile, CpuNu
     auto &context = thread->scheduler_state();
 
     {
-        Guard<SpinLock, IrqSave> thread_guard{thread->get_pi_lock()};
+        Guard<sync::ChainSpinLock, IrqSave> thread_guard{thread->get_pi_lock()};
 
         // Affinity first, CPU second, in both arms. select_target_cpu()
         // filters its candidates through CpuAffinity::get_available_mask(),
@@ -255,7 +255,7 @@ auto Scheduler::init_first_thread(Thread *thread, CpuNum cpunum) -> void {
     self.m_canary.verify<Self>();
 
     auto &context = thread->scheduler_state();
-    Guard<SpinLock, IrqSave> thread_guard{thread->get_pi_lock()};
+    Guard<sync::ChainSpinLock, IrqSave> thread_guard{thread->get_pi_lock()};
 
     // The thread is where it is and stays there: hard-pinned to |cpunum| the
     // way on_thread_init() pins an idler, and recorded as having last run
@@ -328,7 +328,7 @@ auto Scheduler::unpark_thread(Thread::UnparkList threads, UnparkOptions options)
         thread->m_canary.verify<Thread>();
         // IrqSave only: the reschedule this may call for is collected in
         // |to_resched| and requested after the loop, once no PI lock is held.
-        Guard<SpinLock, IrqSave> thread_guard{thread->get_pi_lock()};
+        Guard<sync::ChainSpinLock, IrqSave> thread_guard{thread->get_pi_lock()};
 
         CpuNum target_cpu;
         if (!!(options & UnparkOptions::ThisCpu)) {

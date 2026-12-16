@@ -236,7 +236,7 @@ auto WaitQueueBase::wake_dequeued_thread(Thread *thread, Status status) -> void 
     // Preemption is disabled as well as interrupts, as every other holder of
     // a PI lock around the unpark does (Thread::resume()): the thread being
     // woken must not preempt us while we still hold its lock.
-    Guard<sync::SpinLock, IrqSaveAndPreemptDisable> guard{thread->get_pi_lock()};
+    Guard<sync::ChainSpinLock, IrqSaveAndPreemptDisable> guard{thread->get_pi_lock()};
     wake_dequeued_thread_locked(thread, status);
 }
 

@@ -135,7 +135,7 @@ namespace {
     /// Whether |thread| is in sleep_etc(), asleep. Read under its PI lock,
     /// which is what suspend_or_kill() decides by.
     auto is_asleep(task::Thread *const thread) -> bool {
-        Guard<sync::SpinLock, lockdep::IrqSave> const guard{thread->get_pi_lock()};
+        Guard<sync::ChainSpinLock, lockdep::IrqSave> const guard{thread->get_pi_lock()};
         return thread->is_state_sleeping();
     }
 

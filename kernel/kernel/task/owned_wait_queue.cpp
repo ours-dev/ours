@@ -200,7 +200,7 @@ auto OwnedWaitQueue::disown_all_queues(Thread *thread) -> void {
     // Thread::Current::preempt() and the queue lock by a timeout's callback,
     // each from interrupt context on whatever CPU they fire on. Nothing here
     // wakes or re-queues a thread, so preemption can stay as it is.
-    Guard<sync::SpinLock, IrqSave> guard{thread->get_pi_lock()};
+    Guard<sync::ChainSpinLock, IrqSave> guard{thread->get_pi_lock()};
 
     while (!thread->m_owned_wait_queues.empty()) {
         auto &owq = *thread->m_owned_wait_queues.front();
@@ -222,7 +222,7 @@ auto OwnedWaitQueue::override_thread_base_profile(Thread *thread, BaseProfile co
     // every other holder of a PI lock around a wake. Eager reschedules are not held off as
     // well: this tree's lockdep has no eager-resched tag, and preemption is
     // the part that matters to the local CPU.
-    Guard<sync::SpinLock, IrqSaveAndPreemptDisable> guard{thread->get_pi_lock()};
+    Guard<sync::ChainSpinLock, IrqSaveAndPreemptDisable> guard{thread->get_pi_lock()};
 
     auto const wq = thread->waiter_state().wait_queue();
     auto const owq = as_owned(wq);
@@ -301,7 +301,7 @@ auto OwnedWaitQueue::park_and_assign_owner(Thread *const curr, time::Deadline co
     // Blocking without inheritance is a correct mutex that can invert
     // priorities; blocking with a half-built chain walk is a deadlock.
     // Recorded in docs/repairs.
-    Guard<sync::SpinLock, lockdep::IrqSaveAndPreemptDisable> guard{curr->get_pi_lock()};
+    Guard<sync::ChainSpinLock, lockdep::IrqSaveAndPreemptDisable> guard{curr->get_pi_lock()};
     return park_thread(curr, deadline, ThreadSignals::None, interruptible);
 }
 

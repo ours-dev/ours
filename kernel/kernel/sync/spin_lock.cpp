@@ -105,6 +105,14 @@ namespace spinlock {
         auto enable_preemption() -> void {
             task::Thread::Current::preemption_state().enable_preemption();
         }
+
+        auto note_lock_taken() -> void {
+            SP_SPINLOCK_NUM_HELD.add(1);
+        }
+
+        auto note_lock_dropped() -> void {
+            SP_SPINLOCK_NUM_HELD.add(-1);
+        }
     } // namespace priv
 
     constexpr static auto UNLOCKED_STATE = 0u;

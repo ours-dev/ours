@@ -76,7 +76,7 @@ auto Semaphore::wait_etc(time::Deadline const deadline, task::Interruptible cons
     m_canary.verify<Self>();
 
     auto const current_thread = Thread::Current::get();
-    Guard<SpinLock, IrqSaveAndPreemptDisable> guard{current_thread->get_pi_lock()};
+    Guard<sync::ChainSpinLock, IrqSaveAndPreemptDisable> guard{current_thread->get_pi_lock()};
     {
         Guard<SpinLock, IrqSave> queue_guard{m_wq.get_lock()};
         if (m_count > 0) {

@@ -75,13 +75,13 @@ namespace {
     /// Whether |thread| is Dead. Read under its PI lock, which guards the
     /// state; |thread| must be one nobody can have freed.
     auto is_dead(Thread *const thread) -> bool {
-        Guard<sync::SpinLock, lockdep::IrqSave> const guard{thread->get_pi_lock()};
+        Guard<sync::ChainSpinLock, lockdep::IrqSave> const guard{thread->get_pi_lock()};
         return thread->state() == Thread::State::Dead;
     }
 
     /// Whether |thread| is parked. Same rule as is_dead().
     auto is_parked(Thread *const thread) -> bool {
-        Guard<sync::SpinLock, lockdep::IrqSave> const guard{thread->get_pi_lock()};
+        Guard<sync::ChainSpinLock, lockdep::IrqSave> const guard{thread->get_pi_lock()};
         return thread->is_state_parked();
     }
 

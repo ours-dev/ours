@@ -119,7 +119,7 @@ namespace {
     /// Whether |thread| is parked, interruptibly, in a wait queue. Read
     /// under its PI lock, which is what suspend_or_kill() decides by.
     auto is_parked_interruptibly(task::Thread *const thread) -> bool {
-        Guard<sync::SpinLock, lockdep::IrqSave> const guard{thread->get_pi_lock()};
+        Guard<sync::ChainSpinLock, lockdep::IrqSave> const guard{thread->get_pi_lock()};
         auto &waiter = thread->waiter_state();
         return thread->is_state_parked() && waiter.wait_queue() != nullptr &&
                waiter.is_interruptible();
