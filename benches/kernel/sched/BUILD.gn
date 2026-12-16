@@ -29,3 +29,19 @@ source_set("inversion-bench") {
   ]
   visibility = [ "//benches/kernel:*" ]
 }
+
+# `switch.bench`: what one yield costs with another thread of the CPU waiting
+# for it, the scheduler's own path and nothing around it. Linked through
+# //benches/kernel:commands.
+source_set("switch-bench") {
+  sources = [ "switch_bench.cpp" ]
+  deps = [
+    "//benches/kernel:bench",
+    "//kernel/lib/gktl",
+    "//kernel/lib/heap:headers",
+    "//kernel/mm:headers",
+    "//kernel/object:headers",
+    "//system/lib/logz4:headers",
+  ]
+  visibility = [ "//benches/kernel:*" ]
+}

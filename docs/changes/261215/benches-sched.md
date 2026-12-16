@@ -114,3 +114,43 @@ None; the user has paused predictions.
 - Why does the `boost-mid` case wait for the high thread to have asked, and a millisecond more, before it raises the holder?
 - Why is a time in ms measured with the aligned loop not comparable with the baseline files, and a stretch is?
 - Why can a log call added to a file make a loop in the same file 8 times slower on an emulator, and what would it do on a CPU?
+
+## switch.bench times a yield with another thread of the CPU waiting for it (2026-12-15)
+
+**Files**
+- `benches/kernel/sched/switch_bench.cpp` — the `switch.bench` kshell command
+- `benches/kernel/sched/BUILD.gn`, `benches/kernel/BUILD.gn` — `sched:switch-bench`, linked through `//benches/kernel:commands`
+
+**Symptom**
+None; a benchmark that did not exist. The scheduler's own path (the pick, the put-back of the thread that leaves, the take-up of the one that comes) had no number of its own: `inversion.bench` and `steal.bench` measure what the scheduler decides, and the cost of one decision was in neither.
+
+**Cause**
+A change that makes the reschedule path shorter or longer needs a measure that has nothing else in it. The first change that asks is the schedule reference held by `SchedulerState` (`docs/perf/261215/schedule-ref.md`); the Mutex's priority inheritance, which adds work to this path, will ask next.
+
+**Change**
+Two threads are pinned to one CPU. The measured one calls `Thread::Current::yield()` 2000 times in a row and notes the time of the run; the other yields until told to stop. A sample is one run's time over 2000, in ns with three decimals. Five runs are made and dropped, then `samples=` (200 by default) are kept; `csv` prints each as `switch.bench: csv: <discipline>,yield,ns,<value>`, the format `scripts/perf_stats.py` reads.
+
+- The metric is `AnyMachine` in `bench::Run`'s terms, since it is a time of work an emulator does too, and the header says what that does and does not mean: two runs of one kernel under one emulator compare, one emulated number is not a processor's.
+- Under round-robin the two threads take turns, so each yield is a switch to the other thread and back. Under Fair a yield may return to the thread that made it, which costs less than a switch, so the figure is per yield and not per switch.
+- `do_chunk()` is `[[gnu::noinline, gnu::aligned(256)]]` for the reason `inversion.bench`'s is (a hot loop that straddles a page runs several times slower under the emulator's translation).
+
+**Reference**
+None, this project's own benchmark.
+
+**Verification**
+`boot_check.py --out out/pi`: dbg PASS (48 passed, 5 skipped), rel PASS (46 passed, 8 skipped, 7/7 required), host tests 186 passed, ktest 108 passed, 17 skipped. clang-tidy: no finding. `switch.bench samples=20` on both disciplines, SMP=4: 20 chunks of 2000 yields in 491 ms (rr) and 572 ms (fair). Not measured: how steady its samples are; the report that uses it gives that.
+
+**Deliberately not done**
+- A sleep-and-wake variant, which would exercise `enqueue_thread()`, `dequeue_thread()` and the unpark path that a yield does not reach.
+- A run on the rel image: the commands are linked into the dbg image only, so what it times has the dbg image's assertions in it.
+
+**How it was found**
+Asked for by the question of what the schedule reference gains: the request was a change to the reschedule path, and nothing timed it.
+
+**The user's prediction**
+None; the user has paused predictions.
+
+**Three questions you should be able to answer**
+- Why is a yield under Fair not always a switch, and what does that do to the figure?
+- Why is the metric not a hardware one although no cache or TLB is named in it?
+- Why does the bench pin both threads to one CPU?

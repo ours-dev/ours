@@ -32,6 +32,7 @@ group("commands") {
     "mm:vmo-io-bench",
     "sched:inversion-bench",
     "sched:steal-bench",
+    "sched:switch-bench",
     "time:preemption-deadline-bench",
   ]
   visibility = [ "//kernel/top:*" ]
