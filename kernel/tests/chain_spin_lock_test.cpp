@@ -28,6 +28,7 @@
 
 #include <arch/auto_interrupt_disabler.hpp>
 #include <arch/spin_hint.hpp>
+#include <concurrent/chain_lock.hpp>
 #include <heap/new.hpp>
 #include <ktest/ktest.hpp>
 #include <logz4/log.hpp>
@@ -152,6 +153,116 @@ namespace {
         EXPECT_EQ(not_held, 0u, "the thread inside always sees its own CPU as the holder");
         log::info("chainspinlock: {} rounds x {} threads in {} us", ROUNDS, num_workers,
                   duration_cast<Microseconds>(elapsed).count());
+    }
+
+    /// One CPU holds the lock under one token for a while; another takes it
+    /// as the first lock of a walk under the other.
+    struct FirstInChain {
+        sync::ChainSpinLock lock;
+        sync::ChainSpinLock::Token holder_token{};
+        sync::ChainSpinLock::Token taker_token{};
+        std::atomic<bool> held{false};
+        std::atomic<bool> looked{false};
+        std::atomic<usize> finished{0};
+
+        /// Written by the taker before it counts itself finished.
+        bool found_held = false;
+        bool took = false;
+    };
+
+    constexpr auto HOLD_FOR = Milliseconds(20);
+
+    TA_NO_THREAD_SAFETY_ANALYSIS
+    auto first_in_chain_holder(void *arg) -> i32 {
+        auto &state = *static_cast<FirstInChain *>(arg);
+        {
+            arch::AutoInterruptDisabler const no_interrupts;
+            state.lock.acquire_first_in_chain(state.holder_token);
+            state.held.store(true, std::memory_order_release);
+            // Held on until the taker has looked at it, however late its
+            // thread starts, and a while after, so that it waits.
+            auto const patience = time::SteadyClock::now() + STUCK_AFTER;
+            while (!state.looked.load(std::memory_order_acquire) &&
+                   time::SteadyClock::now() < patience) {
+                arch::spin_hint();
+            }
+            auto const until = time::SteadyClock::now() + HOLD_FOR;
+            while (time::SteadyClock::now() < until) {
+                arch::spin_hint();
+            }
+            state.lock.release();
+        }
+        state.finished.fetch_add(1, std::memory_order_release);
+        return 0;
+    }
+
+    TA_NO_THREAD_SAFETY_ANALYSIS
+    auto first_in_chain_taker(void *arg) -> i32 {
+        auto &state = *static_cast<FirstInChain *>(arg);
+        while (!state.held.load(std::memory_order_acquire)) {
+            arch::spin_hint();
+        }
+        {
+            arch::AutoInterruptDisabler const no_interrupts;
+            state.found_held = state.lock.is_locked();
+            state.looked.store(true, std::memory_order_release);
+            state.lock.acquire_first_in_chain(state.taker_token);
+            state.took = state.lock.held_token() == state.taker_token && state.lock.is_held();
+            state.lock.release();
+        }
+        state.finished.fetch_add(1, std::memory_order_release);
+        return 0;
+    }
+
+    /// The first lock of a walk is waited for whoever holds it: an older
+    /// holder answers "back off", which with nothing else held means only
+    /// "wait", and a younger one answers "retry".
+    KTEST(ChainSpinLock, TheFirstLockOfAWalkWaitsForAnyHolder) {
+        auto const num_cpus = Cpu::num_online_cpus();
+        if (num_cpus < 2) {
+            KTEST_SKIP("needs at least two online CPUs");
+        }
+
+        for (bool const holder_older: {true, false}) {
+            auto *const state = new (mm::ALLOC_KERNEL) FirstInChain{};
+            ASSERT_NONNULL(state, "allocate the state");
+            auto const first = concurrent::ChainLockTokenGenerator::next();
+            auto const second = concurrent::ChainLockTokenGenerator::next();
+            state->holder_token = second;
+            state->taker_token = first;
+            if (holder_older) {
+                state->holder_token = first;
+                state->taker_token = second;
+            }
+
+            // The taker first: the holder spins with interrupts off until the
+            // taker is on its way, and must not wait on this thread to start
+            // it, which may share its CPU.
+            task::Thread::StartRoutine const routines[] = {first_in_chain_taker,
+                                                           first_in_chain_holder};
+            for (usize i = 0; i < 2; ++i) {
+                auto *const thread =
+                    task::Thread::spawn("chain-first", routines[i], state, task::DEFAULT_PRIORITY);
+                ASSERT_NONNULL(thread, "spawn thread {}", i);
+                thread->set_cpu_affinity_hard(CpuMask::of(static_cast<CpuNum>(i)));
+                auto _ = thread->detach();
+                auto _ = thread->resume();
+            }
+
+            auto const give_up = time::SteadyClock::now() + STUCK_AFTER;
+            while (state->finished.load(std::memory_order_acquire) < 2 &&
+                   time::SteadyClock::now() < give_up) {
+                auto _ = task::Thread::Current::sleep_for(POLL_INTERVAL, task::Interruptible::No);
+            }
+            if (state->finished.load(std::memory_order_acquire) < 2) {
+                FAIL("both threads finish; leaking the state");
+            }
+
+            EXPECT_TRUE(state->found_held, "the taker came while the lock was held (older {})",
+                        holder_older);
+            EXPECT_TRUE(state->took, "and took it once it was let go (older {})", holder_older);
+            delete state;
+        }
     }
 } // namespace
 } // namespace ours

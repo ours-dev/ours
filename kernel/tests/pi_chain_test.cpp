@@ -37,6 +37,7 @@
 #include <ours/lockdep.hpp>
 #include <ours/mm/alloc_flags.hpp>
 #include <ours/sync/chain_spin_lock.hpp>
+#include <ours/task/auto_preempt_disabler.hpp>
 #include <ours/task/owned_wait_queue.hpp>
 #include <ours/task/thread.hpp>
 #include <ours/time/clock.hpp>
@@ -106,6 +107,20 @@ struct OwnedWaitQueueTestAccess {
 
     static auto profile_of(Thread &thread) -> Profile const & {
         return OwnedWaitQueue::profile_of(thread);
+    }
+
+    /// Read by a test after it has seen the change it made under the queue's
+    /// lock, which orders the read after the write.
+    static auto owner(OwnedWaitQueue &queue) -> Thread * {
+        return queue.m_owner;
+    }
+
+    static auto park_give_ways() -> u64 {
+        return OwnedWaitQueue::park_give_ways();
+    }
+
+    static auto walks_ended_by_a_wake() -> u64 {
+        return OwnedWaitQueue::walks_ended_by_a_wake();
     }
 };
 } // namespace ours::task
@@ -426,6 +441,7 @@ namespace {
             auto const token = concurrent::ChainLockTokenGenerator::next();
             Result result = Result::Backoff;
             void const *cycle_at = nullptr;
+            bool walk_took = true;
             usize taken = 0;
             usize left = 0;
             {
@@ -435,14 +451,16 @@ namespace {
                         OwnedWaitQueueTestAccess::lock_stopping_at_cycles(fixture->thread[0]);
                     result = walk.result;
                     cycle_at = walk.cycle_at;
+                    walk_took = walk.walk_took_cycle_node;
                     taken = held_under(*fixture, token);
-                    OwnedWaitQueueTestAccess::unlock(fixture->thread[0], nullptr);
+                    OwnedWaitQueueTestAccess::unlock(fixture->thread[0], walk.stop_point());
                     left = held_under(*fixture, token);
                     release(node_lock(*fixture, 0));
                 }
             }
             EXPECT_TRUE(result == Result::Ok, "a loop is where the walk ends");
             EXPECT_TRUE(cycle_at == fixture->thread[0], "and it names the node it came back to");
+            EXPECT_FALSE(walk_took, "which is the caller's, the walk's first");
             EXPECT_EQ(taken, ALL, "every node on the way is held");
             EXPECT_EQ(left, T0, "and the release does not take the first lock, nor loop for ever");
         }
@@ -453,6 +471,7 @@ namespace {
         {
             auto const token = concurrent::ChainLockTokenGenerator::next();
             void const *cycle_at = nullptr;
+            bool walk_took = false;
             usize taken = 0;
             usize left = 0;
             {
@@ -461,15 +480,37 @@ namespace {
                     auto const walk =
                         OwnedWaitQueueTestAccess::lock_stopping_at_cycles(fixture->thread[0]);
                     cycle_at = walk.cycle_at;
+                    walk_took = walk.walk_took_cycle_node;
                     taken = held_under(*fixture, token);
-                    OwnedWaitQueueTestAccess::unlock(fixture->thread[0], nullptr);
+                    OwnedWaitQueueTestAccess::unlock(fixture->thread[0], walk.stop_point());
                     left = held_under(*fixture, token);
                     release(node_lock(*fixture, 0));
                 }
             }
             EXPECT_TRUE(cycle_at == fixture->thread[1], "a loop into the middle names the middle");
+            EXPECT_TRUE(walk_took, "which the walk took on its way there");
             EXPECT_EQ(taken, ALL, "every node on the way is held");
             EXPECT_EQ(left, T0, "and all of them are put back");
+        }
+
+        // Refused in the middle: what the walk took after the node the loop
+        // closes on is its own too, and goes back with the rest.
+        {
+            auto const token = concurrent::ChainLockTokenGenerator::next();
+            Result result = Result::Ok;
+            usize left = ALL;
+            {
+                arch::AutoInterruptDisabler const no_interrupts;
+                if (take_first(node_lock(*fixture, 0), token)) {
+                    auto const walk =
+                        OwnedWaitQueueTestAccess::lock_refusing_cycles(fixture->thread[0]);
+                    result = walk.result;
+                    left = held_under(*fixture, token);
+                    release(node_lock(*fixture, 0));
+                }
+            }
+            EXPECT_TRUE(result == Result::Cycle, "a loop into the middle is refused");
+            EXPECT_EQ(left, T0, "and leaves nothing held but the first lock");
         }
 
         EXPECT_TRUE(tear_down(*fixture), "the parked threads come back");
@@ -656,6 +697,8 @@ namespace {
         bool waits[LENGTH] = {};
         /// Q[i] is owned by T[i + 1].
         bool owns[LENGTH - 1] = {};
+        /// What T[i] inherits from queues outside the chain it owns.
+        Weight extra[LENGTH] = {};
     };
 
     /// Every figure of the chain, and the record of each waiter.
@@ -671,8 +714,9 @@ namespace {
     auto worked_out(Fixture &fixture, Edges const &edges) -> Figures {
         Figures figures;
         for (usize i = 0; i < LENGTH; ++i) {
+            figures.inherited[i] = edges.extra[i];
             if (i > 0 && edges.owns[i - 1]) {
-                figures.inherited[i] = figures.ipv[i - 1];
+                figures.inherited[i] += figures.ipv[i - 1];
             }
             figures.effective[i] =
                 OwnedWaitQueueTestAccess::profile_of(*fixture.thread[i]).base.weight +
@@ -772,12 +816,9 @@ namespace {
                                                           walk.cycle_at);
                 }
                 // A loop that closes on the queue the caller started from
-                // comes back to a lock the walk did not take, which stays held.
-                void const *stop = nullptr;
-                if (walk.cycle_at == &fixture.queue[q]) {
-                    stop = walk.cycle_at;
-                }
-                OwnedWaitQueueTestAccess::unlock(fixture.thread[t], stop);
+                // comes back to a lock the walk did not take, which the walk
+                // says, and which stays held.
+                OwnedWaitQueueTestAccess::unlock(fixture.thread[t], walk.stop_point());
             }
             release(owner_lock);
         }
@@ -1096,6 +1137,816 @@ namespace {
         if (all_back && runner_done) {
             delete fixture;
             delete runner;
+        }
+    }
+
+    /// The walk from a parked thread and a wake of its queue on two CPUs, in
+    /// the one order that matters: the walk has read the thread's queue, and
+    /// the wake takes the thread off it before the walk holds it.
+    struct WakeRace {
+        Fixture *fixture;
+        Token walk_token{};
+        std::atomic<bool> token_drawn{false};
+        std::atomic<bool> queue_held{false};
+        std::atomic<bool> walking{false};
+        std::atomic<usize> finished{0};
+
+        /// Written by the walker before it counts itself finished.
+        Result result = Result::Backoff;
+        usize taken = 0;
+    };
+
+    /// Long enough that the walk has read the thread's queue and is waiting
+    /// for its lock, which it does within a few instructions of saying it is
+    /// walking.
+    constexpr auto WAKE_DELAY = Milliseconds(100);
+
+    auto race_notifier(void *arg) -> i32 {
+        auto &race = *static_cast<WakeRace *>(arg);
+        auto &fixture = *race.fixture;
+        while (!race.token_drawn.load(std::memory_order_acquire)) {
+            arch::spin_hint();
+        }
+
+        ustl::Option<Thread::UnparkList> batch;
+        {
+            // A lone acquisition draws its token now, after the walk's: the
+            // walk is the older, and waits for this lock rather than giving
+            // way.
+            Guard<sync::ChainSpinLock, lockdep::IrqSave> guard{fixture.queue[0].get_lock()};
+            race.queue_held.store(true, std::memory_order_release);
+            auto const started = time::SteadyClock::now();
+            while (!race.walking.load(std::memory_order_acquire) && !timed_out(started)) {
+                arch::spin_hint();
+            }
+            auto const walking_since = time::SteadyClock::now();
+            while (time::SteadyClock::now() < walking_since + WAKE_DELAY) {
+                arch::spin_hint();
+            }
+            batch = fixture.queue[0].lock_for_notify_operation<Thread::UnparkList>(
+                1, OwnedWaitQueue::default_wake_hook());
+        }
+        if (batch) {
+            fixture.queue[0].notify_threads(ustl::move(*batch), OwnedWaitQueue::default_wake_hook(),
+                                            OwnedWaitQueue::NotifyOptions::None);
+        }
+
+        race.finished.fetch_add(1, std::memory_order_release);
+        return 0;
+    }
+
+    auto race_walker(void *arg) -> i32 {
+        auto &race = *static_cast<WakeRace *>(arg);
+        auto &fixture = *race.fixture;
+        race.walk_token = concurrent::ChainLockTokenGenerator::next();
+        race.token_drawn.store(true, std::memory_order_release);
+        while (!race.queue_held.load(std::memory_order_acquire)) {
+            arch::spin_hint();
+        }
+
+        {
+            arch::AutoInterruptDisabler const no_interrupts;
+            auto &start = node_lock(fixture, 0);
+            start.acquire_first_in_chain(race.walk_token);
+            race.walking.store(true, std::memory_order_release);
+            auto const walk = OwnedWaitQueueTestAccess::lock_refusing_cycles(fixture.thread[0]);
+            race.result = walk.result;
+            race.taken = held_under(fixture, race.walk_token);
+            if (walk.result == Result::Ok) {
+                OwnedWaitQueueTestAccess::unlock(fixture.thread[0], walk.stop_point());
+            }
+            release(start);
+        }
+
+        race.finished.fetch_add(1, std::memory_order_release);
+        return 0;
+    }
+
+    KTEST(PiChain, AWalkEndsAtAThreadAWakeTookOff) {
+        auto const num_cpus = Cpu::num_online_cpus();
+        if (num_cpus < 2) {
+            KTEST_SKIP("needs at least two online CPUs");
+        }
+
+        auto *const fixture = new (mm::ALLOC_KERNEL) Fixture{};
+        ASSERT_NONNULL(fixture, "allocate the fixture");
+        auto *const race = new (mm::ALLOC_KERNEL) WakeRace{};
+        ASSERT_NONNULL(race, "allocate the race");
+        race->fixture = fixture;
+        if (!build(*fixture)) {
+            FAIL("three threads park on three queues; leaking the fixture");
+        }
+
+        auto const ended_before = OwnedWaitQueueTestAccess::walks_ended_by_a_wake();
+        task::Thread::StartRoutine const routines[] = {race_walker, race_notifier};
+        for (usize i = 0; i < 2; ++i) {
+            auto *const thread =
+                Thread::spawn("pi-chain-race", routines[i], race, task::DEFAULT_PRIORITY);
+            ASSERT_NONNULL(thread, "spawn racer {}", i);
+            thread->set_cpu_affinity_hard(CpuMask::of(static_cast<CpuNum>(i)));
+            auto _ = thread->detach();
+            auto _ = thread->resume();
+        }
+
+        auto const started = time::SteadyClock::now();
+        while (race->finished.load(std::memory_order_acquire) < 2 && !timed_out(started)) {
+            auto _ = Thread::Current::sleep_for(POLL_INTERVAL, task::Interruptible::No);
+        }
+        if (race->finished.load(std::memory_order_acquire) < 2) {
+            FAIL("the walk and the wake both finish; leaking the fixture");
+        }
+
+        EXPECT_TRUE(race->result == Result::Ok, "the walk holds what is left of the chain");
+        EXPECT_EQ(race->taken, T0,
+                  "which is the thread alone: its queue was let go, and the queue's owner was "
+                  "never reached");
+        EXPECT_TRUE(OwnedWaitQueueTestAccess::walks_ended_by_a_wake() > ended_before,
+                    "the walk found the thread gone from the queue once it held it");
+
+        auto const all_back = tear_down(*fixture);
+        EXPECT_TRUE(all_back, "the parked threads come back");
+        if (all_back) {
+            delete fixture;
+            delete race;
+        }
+    }
+
+    /// A thread that parks through park_and_assign_owner(), naming an owner,
+    /// once the test says so.
+    struct Parker {
+        OwnedWaitQueue *queue = nullptr;
+        Thread *owner = nullptr;
+        /// The spawning test's; another thread reads |self|, which the parker
+        /// publishes itself.
+        Thread *thread = nullptr;
+        std::atomic<Thread *> self{nullptr};
+        std::atomic<bool> go{false};
+        std::atomic<bool> woken{false};
+        /// Written before |woken|, read after it.
+        Status status = Status::BadState;
+    };
+
+    auto parker_routine(void *arg) -> i32 {
+        auto &parker = *static_cast<Parker *>(arg);
+        parker.self.store(Thread::Current::get(), std::memory_order_release);
+        while (!parker.go.load(std::memory_order_acquire)) {
+            auto _ = Thread::Current::sleep_for(POLL_INTERVAL, task::Interruptible::No);
+        }
+        parker.status = parker.queue->park_and_assign_owner(Thread::Current::get(), parker.owner,
+                                                            time::Deadline::infinite(),
+                                                            task::Interruptible::No);
+
+        // The last thing this thread does with |parker|.
+        parker.woken.store(true, std::memory_order_release);
+        return 0;
+    }
+
+    /// A |cpu| of zero or more pins the parker there.
+    auto spawn_parker(Parker &parker, OwnedWaitQueue &queue, Thread *owner, usize priority,
+                      i32 const cpu = -1) -> bool {
+        parker.queue = &queue;
+        parker.owner = owner;
+        parker.thread = Thread::spawn("pi-park", parker_routine, &parker, priority);
+        if (parker.thread == nullptr) {
+            return false;
+        }
+        if (cpu >= 0) {
+            parker.thread->set_cpu_affinity_hard(CpuMask::of(static_cast<CpuNum>(cpu)));
+        }
+        auto _ = parker.thread->detach();
+        auto _ = parker.thread->resume();
+        return true;
+    }
+
+    /// Whether |thread| is in |queue|, read under the queue's lock: what the
+    /// park writes, it writes before it lets go of that lock.
+    auto waits_in(Thread &thread, OwnedWaitQueue &queue) -> bool {
+        Guard<sync::ChainSpinLock, lockdep::IrqSave> const guard{queue.get_lock()};
+        return thread.waiter_state().wait_queue() == &queue;
+    }
+
+    /// Waits until |parker| is in its queue.
+    auto parked(Parker &parker) -> bool {
+        auto const started = time::SteadyClock::now();
+        while (!waits_in(*parker.thread, *parker.queue)) {
+            if (timed_out(started)) {
+                return false;
+            }
+            auto _ = Thread::Current::sleep_for(POLL_INTERVAL, task::Interruptible::No);
+        }
+        return true;
+    }
+
+    /// Lets |parker| park, and waits until it has.
+    auto park(Parker &parker) -> bool {
+        parker.go.store(true, std::memory_order_release);
+        return parked(parker);
+    }
+
+    /// Takes |thread|'s edge into |queue| back, under the chain from the
+    /// thread, as the wake is to do once it takes it under the chain. Until
+    /// then a thread parked with its edge has it taken back this way before
+    /// it is woken.
+    auto take_edge_back(Thread &thread, OwnedWaitQueue &queue) -> bool {
+        auto const token = concurrent::ChainLockTokenGenerator::next();
+        arch::AutoInterruptDisabler const no_interrupts;
+        auto &start = thread.get_pi_lock().lock();
+        start.acquire_first_in_chain(token);
+        auto const walk = OwnedWaitQueueTestAccess::lock_stopping_at_cycles(&thread);
+        bool const held = walk.result == Result::Ok;
+        if (held) {
+            OwnedWaitQueueTestAccess::remove_edge(thread, queue, walk.cycle_at);
+            OwnedWaitQueueTestAccess::unlock(&thread, walk.stop_point());
+        }
+        release(start);
+        return held;
+    }
+
+    /// Wakes the first waiter of |queue|.
+    auto wake_one(OwnedWaitQueue &queue) -> void {
+        ustl::Option<Thread::UnparkList> batch;
+        {
+            Guard<sync::ChainSpinLock, lockdep::IrqSave> const guard{queue.get_lock()};
+            batch = queue.lock_for_notify_operation<Thread::UnparkList>(
+                1, OwnedWaitQueue::default_wake_hook());
+        }
+        if (batch) {
+            queue.notify_threads(ustl::move(*batch), OwnedWaitQueue::default_wake_hook(),
+                                 OwnedWaitQueue::NotifyOptions::None);
+        }
+    }
+
+    /// Takes the edges of the |count| parkers from |parkers| back, wakes them,
+    /// and waits until they are done with what they point at. True if each
+    /// came back from a park that went through.
+    auto unpark(OwnedWaitQueue &queue, Parker *parkers, usize count) -> bool {
+        bool back = true;
+        for (usize i = 0; i < count; ++i) {
+            back = take_edge_back(*parkers[i].thread, queue) && back;
+        }
+        for (usize i = 0; i < count; ++i) {
+            wake_one(queue);
+        }
+        auto const started = time::SteadyClock::now();
+        for (usize i = 0; i < count; ++i) {
+            while (!parkers[i].woken.load(std::memory_order_acquire)) {
+                if (timed_out(started)) {
+                    return false;
+                }
+                auto _ = Thread::Current::sleep_for(POLL_INTERVAL, task::Interruptible::No);
+            }
+            back = back && parkers[i].status == Status::Ok;
+        }
+        return back;
+    }
+
+    /// A queue outside the chain, and the threads that park in it.
+    struct Outside {
+        OwnedWaitQueue queue;
+        Parker parker[2];
+    };
+
+    constexpr Step LINK_ALL[] = {
+        {true, true, 0, "owner of Q0 added"}, {true, true, 1, "owner of Q1 added"},
+        {false, true, 0, "T0 waits"},         {false, true, 1, "T1 waits"},
+        {false, true, 2, "T2 waits"},
+    };
+
+    constexpr Step UNLINK_ALL[] = {
+        {false, false, 0, "T0 stops waiting"},   {false, false, 1, "T1 stops waiting"},
+        {false, false, 2, "T2 stops waiting"},   {true, false, 1, "owner of Q1 removed"},
+        {true, false, 0, "owner of Q0 removed"},
+    };
+
+    auto weight_of(Thread &thread) -> Weight {
+        return OwnedWaitQueueTestAccess::profile_of(thread).effective.weight;
+    }
+
+    KTEST(PiPark, AParkAddsItsWeightAndTheOwnerCarriesIt) {
+        auto *const fixture = new (mm::ALLOC_KERNEL) Fixture{};
+        ASSERT_NONNULL(fixture, "allocate the fixture");
+        auto *const outside = new (mm::ALLOC_KERNEL) Outside{};
+        ASSERT_NONNULL(outside, "allocate the queue outside");
+        weigh_unevenly(*fixture);
+        if (!build(*fixture, false)) {
+            FAIL("three threads park on three queues; leaking the fixture");
+        }
+
+        Edges edges;
+        bool agreed = true;
+        for (auto const &step: LINK_ALL) {
+            agreed = apply(*fixture, edges, step) && agreed;
+        }
+
+        auto &queue = outside->queue;
+        auto &a = outside->parker[0];
+        auto &b = outside->parker[1];
+        ASSERT_TRUE(spawn_parker(a, queue, fixture->thread[0], task::DEFAULT_PRIORITY + 6),
+                    "spawn the first parker");
+        ASSERT_TRUE(spawn_parker(b, queue, fixture->thread[0], task::DEFAULT_PRIORITY + 2),
+                    "spawn the second parker");
+
+        // A new owner: T0, at the head of the chain, carries the parker's
+        // weight all the way down.
+        if (!park(a)) {
+            FAIL("the first parker parks; leaking the fixture");
+        }
+        EXPECT_TRUE(OwnedWaitQueueTestAccess::owner(queue) == fixture->thread[0],
+                    "the queue is owned by the thread the parker named");
+        EXPECT_TRUE(OwnedWaitQueueTestAccess::ipv(queue) == weight_of(*a.thread),
+                    "the queue weighs what the parker does");
+        EXPECT_TRUE(a.thread->waiter_state().pi_contribution() == weight_of(*a.thread),
+                    "and the parker has recorded adding it");
+        edges.extra[0] = OwnedWaitQueueTestAccess::ipv(queue);
+        agreed = agrees(*fixture, edges, "a parker named the head its owner") && agreed;
+
+        // The owner stays: the second weight goes the same way.
+        if (!park(b)) {
+            FAIL("the second parker parks; leaking the fixture");
+        }
+        EXPECT_TRUE(OwnedWaitQueueTestAccess::ipv(queue) ==
+                        weight_of(*a.thread) + weight_of(*b.thread),
+                    "the queue weighs both parkers");
+        edges.extra[0] = OwnedWaitQueueTestAccess::ipv(queue);
+        agreed = agrees(*fixture, edges, "a second parker named the same owner") && agreed;
+
+        // The old owner's chain (T0, Q0, T1, Q1, T2) meets the new owner's at
+        // T2: the weight leaves the head and stays where the two meet.
+        EXPECT_EQ(queue.assign_owner(fixture->thread[2]), Status::Ok, "the owner is replaced");
+        EXPECT_TRUE(OwnedWaitQueueTestAccess::owner(queue) == fixture->thread[2], "by the tail");
+        edges.extra[0] = Weight{};
+        edges.extra[2] = OwnedWaitQueueTestAccess::ipv(queue);
+        agreed = agrees(*fixture, edges, "the owner replaced by one down its chain") && agreed;
+
+        // A waiter of the queue as its owner would wait on itself.
+        EXPECT_EQ(queue.assign_owner(a.thread), Status::BadState,
+                  "a thread that waits in the queue cannot own it");
+        EXPECT_TRUE(OwnedWaitQueueTestAccess::owner(queue) == fixture->thread[2],
+                    "and the owner is as it was");
+        agreed = agrees(*fixture, edges, "an owner refused") && agreed;
+
+        EXPECT_EQ(queue.assign_owner(nullptr), Status::Ok, "the owner is taken away");
+        edges.extra[2] = Weight{};
+        agreed = agrees(*fixture, edges, "the owner taken away") && agreed;
+
+        bool const parkers_back = unpark(queue, outside->parker, 2);
+        EXPECT_TRUE(parkers_back, "the parkers come back");
+        EXPECT_TRUE(OwnedWaitQueueTestAccess::ipv(queue) == Weight{},
+                    "and the queue weighs nothing");
+
+        for (auto const &step: UNLINK_ALL) {
+            agreed = apply(*fixture, edges, step) && agreed;
+        }
+        EXPECT_TRUE(agreed, "every figure of the chain is what its edges add up to, every step");
+
+        auto const all_back = tear_down(*fixture);
+        EXPECT_TRUE(all_back, "the parked threads come back");
+        if (all_back) {
+            delete fixture;
+        }
+        // A parker still in the queue outside points at it.
+        if (all_back && parkers_back) {
+            delete outside;
+        }
+    }
+
+    KTEST(PiPark, AnOwnerThatWouldCloseALoopIsLeftOut) {
+        auto *const fixture = new (mm::ALLOC_KERNEL) Fixture{};
+        ASSERT_NONNULL(fixture, "allocate the fixture");
+        auto *const outside = new (mm::ALLOC_KERNEL) Outside{};
+        ASSERT_NONNULL(outside, "allocate the queue outside");
+        weigh_unevenly(*fixture);
+        if (!build(*fixture, false)) {
+            FAIL("three threads park on three queues; leaking the fixture");
+        }
+
+        Edges edges;
+        bool agreed = true;
+        for (auto const &step: LINK_ALL) {
+            agreed = apply(*fixture, edges, step) && agreed;
+        }
+
+        auto &queue = outside->queue;
+        auto &a = outside->parker[0];
+        auto &b = outside->parker[1];
+        ASSERT_TRUE(spawn_parker(a, queue, fixture->thread[0], task::DEFAULT_PRIORITY + 6),
+                    "spawn the first parker");
+        ASSERT_TRUE(spawn_parker(b, queue, fixture->thread[0], task::DEFAULT_PRIORITY + 2),
+                    "spawn the second parker");
+
+        // The first parker owns the tail queue: the chain from T0 ends at it.
+        auto &tail = fixture->queue[LENGTH - 1];
+        EXPECT_EQ(tail.assign_owner(a.thread), Status::Ok, "the parker owns the tail queue");
+        EXPECT_TRUE(OwnedWaitQueueTestAccess::profile_of(*a.thread).inherited.inherited_weight ==
+                        OwnedWaitQueueTestAccess::ipv(tail),
+                    "and inherits its weight");
+        EXPECT_EQ(queue.assign_owner(fixture->thread[0]), Status::Ok,
+                  "the queue outside is owned by the head");
+
+        // The owner stays, but its chain comes to the parker: parking would
+        // close the loop, so the queue loses its owner instead.
+        if (!park(a)) {
+            FAIL("the first parker parks; leaking the fixture");
+        }
+        EXPECT_TRUE(OwnedWaitQueueTestAccess::owner(queue) == nullptr,
+                    "an owner that waits on the parker is let go");
+        EXPECT_TRUE(OwnedWaitQueueTestAccess::ipv(queue) == weight_of(*a.thread),
+                    "the parker's weight is in the queue");
+        agreed = agrees(*fixture, edges, "a parker left the head out") && agreed;
+
+        // A new owner whose chain comes to a waiter of the queue is refused.
+        if (!park(b)) {
+            FAIL("the second parker parks; leaking the fixture");
+        }
+        EXPECT_TRUE(OwnedWaitQueueTestAccess::owner(queue) == nullptr,
+                    "an owner that waits on the queue is not taken");
+        EXPECT_TRUE(OwnedWaitQueueTestAccess::ipv(queue) ==
+                        weight_of(*a.thread) + weight_of(*b.thread),
+                    "both parkers' weights are in the queue");
+        EXPECT_EQ(queue.assign_owner(fixture->thread[0]), Status::BadState,
+                  "nor is it as an owner on its own");
+        agreed = agrees(*fixture, edges, "a looping owner refused") && agreed;
+
+        // Before the parker is woken: a thread that ends still owning a queue
+        // leaves the queue pointing at it.
+        EXPECT_EQ(tail.assign_owner(nullptr), Status::Ok, "the tail queue loses its owner");
+        bool const parkers_back = unpark(queue, outside->parker, 2);
+        EXPECT_TRUE(parkers_back, "the parkers come back");
+
+        for (auto const &step: UNLINK_ALL) {
+            agreed = apply(*fixture, edges, step) && agreed;
+        }
+        EXPECT_TRUE(agreed, "the chain itself is never touched");
+
+        auto const all_back = tear_down(*fixture);
+        EXPECT_TRUE(all_back, "the parked threads come back");
+        if (all_back) {
+            delete fixture;
+        }
+        // A parker still in the queue outside points at it.
+        if (all_back && parkers_back) {
+            delete outside;
+        }
+    }
+
+    /// The locking half, cancelled: the chains it takes when the new owner's
+    /// meets the old one's, and nothing held after.
+    KTEST(PiPark, ACancelledParkLeavesNothingHeld) {
+        auto *const fixture = new (mm::ALLOC_KERNEL) Fixture{};
+        ASSERT_NONNULL(fixture, "allocate the fixture");
+        auto *const outside = new (mm::ALLOC_KERNEL) Outside{};
+        ASSERT_NONNULL(outside, "allocate the queue outside");
+        if (!build(*fixture)) {
+            FAIL("three threads park on three queues; leaking the fixture");
+        }
+
+        auto &queue = outside->queue;
+        auto *const curr = Thread::Current::get();
+
+        struct Case {
+            usize old_owner;
+            usize new_owner;
+            usize stops_at;
+            char const *label;
+        };
+        // The old owner on the new one's chain; then the new owner on the old
+        // one's, which stops the old chain where it meets it.
+        constexpr Case CASES[] = {
+            {2, 0, 2, "the old owner is on the new owner's chain"},
+            {0, 1, 1, "the old owner's chain meets the new owner"},
+        };
+
+        for (auto const &c: CASES) {
+            EXPECT_EQ(queue.assign_owner(fixture->thread[c.old_owner]), Status::Ok, "{}", c.label);
+
+            auto const token = concurrent::ChainLockTokenGenerator::next();
+            bool locked = false;
+            Thread *new_owner = nullptr;
+            void const *stop_point = nullptr;
+            usize held = 0;
+            usize left = ALL;
+            bool queue_held = false;
+            {
+                arch::AutoInterruptDisabler const no_interrupts;
+                task::AutoPreemptDisabler const no_preemption;
+                auto &pi_lock = curr->get_pi_lock().lock();
+                pi_lock.acquire_first_in_chain(token);
+                auto const result = queue.lock_for_park_and_assign_owner_or_backoff(
+                    curr, fixture->thread[c.new_owner]);
+                locked = result.is_some();
+                if (locked) {
+                    new_owner = result->new_owner;
+                    stop_point = result->stop_point;
+                    held = held_under(*fixture, token);
+                    queue.cancel_park_and_assign_owner_locked(curr, *result);
+                    left = held_under(*fixture, token);
+                    queue_held = queue.get_lock().lock().held_token() == token;
+                    release(queue.get_lock().lock());
+                }
+                release(pi_lock);
+            }
+
+            EXPECT_TRUE(locked, "nothing else holds a lock: {}", c.label);
+            EXPECT_TRUE(new_owner == fixture->thread[c.new_owner], "the owner is taken: {}",
+                        c.label);
+            EXPECT_TRUE(stop_point == fixture->thread[c.stops_at], "the old chain stops: {}",
+                        c.label);
+            EXPECT_EQ(held, ALL, "the whole chain is held: {}", c.label);
+            EXPECT_EQ(left, usize{0}, "the cancel lets go of it all: {}", c.label);
+            EXPECT_TRUE(queue_held, "but the queue, which is the caller's: {}", c.label);
+            EXPECT_TRUE(OwnedWaitQueueTestAccess::owner(queue) == fixture->thread[c.old_owner],
+                        "and nothing changed: {}", c.label);
+            EXPECT_EQ(queue.assign_owner(nullptr), Status::Ok, "{}", c.label);
+        }
+
+        auto const all_back = tear_down(*fixture);
+        EXPECT_TRUE(all_back, "the parked threads come back");
+        if (all_back) {
+            delete fixture;
+            delete outside;
+        }
+    }
+
+    /// An older walk holds the queue and waits for the parking thread's PI
+    /// lock; the parking thread holds that lock and needs the queue.
+    struct GiveWayRace {
+        Outside outside;
+        Token older{};
+        std::atomic<usize> finished{0};
+        u64 give_ways_before = 0;
+
+        /// Written by the walker before it counts itself finished.
+        bool saw_give_way = false;
+        Result thread_result = Result::Backoff;
+    };
+
+    constexpr auto GIVE_WAY_PATIENCE = Seconds(2);
+
+    auto give_way_walker(void *arg) -> i32 {
+        auto &race = *static_cast<GiveWayRace *>(arg);
+        auto &parker = race.outside.parker[0];
+        {
+            arch::AutoInterruptDisabler const no_interrupts;
+            auto &queue_lock = race.outside.queue.get_lock().lock();
+            queue_lock.acquire_first_in_chain(race.older);
+
+            // The parker was spawned before this walker, on another CPU, and
+            // is let go from here: nothing this walker waits for depends on
+            // the test's thread, which may share this CPU.
+            parker.go.store(true, std::memory_order_release);
+
+            // The parker takes its own lock, finds the queue held by an older
+            // walk, and gives everything back: that it did is what lets this
+            // walk take its lock. One that waited for the queue holding its
+            // lock would never be counted, and this walk gives up waiting
+            // rather than wait for that lock for ever.
+            auto const started = time::SteadyClock::now();
+            while (OwnedWaitQueueTestAccess::park_give_ways() == race.give_ways_before &&
+                   time::SteadyClock::now() < started + GIVE_WAY_PATIENCE) {
+                arch::spin_hint();
+            }
+            race.saw_give_way = OwnedWaitQueueTestAccess::park_give_ways() != race.give_ways_before;
+            if (race.saw_give_way) {
+                // Published by the parker before it began to park, which it
+                // has, since it gave way.
+                Thread *thread = nullptr;
+                while (thread == nullptr) {
+                    thread = parker.self.load(std::memory_order_acquire);
+                }
+                auto &thread_lock = thread->get_pi_lock().lock();
+                race.thread_result = thread_lock.acquire_in_chain(race.older);
+                if (race.thread_result == Result::Ok) {
+                    release(thread_lock);
+                }
+            }
+            release(queue_lock);
+        }
+
+        race.finished.fetch_add(1, std::memory_order_release);
+        return 0;
+    }
+
+    KTEST(PiPark, AParkGivesWayToAnOlderWalk) {
+        auto const num_cpus = Cpu::num_online_cpus();
+        if (num_cpus < 2) {
+            KTEST_SKIP("needs at least two online CPUs");
+        }
+
+        auto *const race = new (mm::ALLOC_KERNEL) GiveWayRace{};
+        ASSERT_NONNULL(race, "allocate the race");
+        auto &parker = race->outside.parker[0];
+        auto &queue = race->outside.queue;
+
+        // Drawn before the parker draws its own, so the walk is the older.
+        race->older = concurrent::ChainLockTokenGenerator::next();
+        race->give_ways_before = OwnedWaitQueueTestAccess::park_give_ways();
+
+        ASSERT_TRUE(spawn_parker(parker, queue, nullptr, task::DEFAULT_PRIORITY, 1),
+                    "spawn the parker");
+        auto *const walker =
+            Thread::spawn("pi-park-walker", give_way_walker, race, task::DEFAULT_PRIORITY);
+        ASSERT_NONNULL(walker, "spawn the walker");
+        walker->set_cpu_affinity_hard(CpuMask::of(static_cast<CpuNum>(0)));
+        auto _ = walker->detach();
+        auto _ = walker->resume();
+
+        auto const started = time::SteadyClock::now();
+        while (race->finished.load(std::memory_order_acquire) < 1 && !timed_out(started)) {
+            auto _ = Thread::Current::sleep_for(POLL_INTERVAL, task::Interruptible::No);
+        }
+        if (race->finished.load(std::memory_order_acquire) < 1) {
+            FAIL("the walker finishes; leaking the race");
+        }
+        if (!parked(parker)) {
+            FAIL("the parker parks once the walk lets go; leaking the race");
+        }
+
+        EXPECT_TRUE(race->saw_give_way, "the parker gave way to the older walk");
+        EXPECT_TRUE(race->thread_result == Result::Ok,
+                    "and the walk took the lock the parker gave back");
+        EXPECT_TRUE(OwnedWaitQueueTestAccess::ipv(queue) == weight_of(*parker.thread),
+                    "then the parker parked, with its weight in the queue");
+        log::info("pipark: the parker gave way {} times",
+                  OwnedWaitQueueTestAccess::park_give_ways() - race->give_ways_before);
+
+        if (unpark(queue, &parker, 1)) {
+            delete race;
+        } else {
+            FAIL("the parker comes back; leaking the race");
+        }
+    }
+
+    /// A site that never gives way -- a CPU switching to a thread, which waits
+    /// for that thread's PI lock holding its running thread's; a thread
+    /// entering a wait, which waits for the queue's lock holding its own --
+    /// holds a lock of the old owner's chain and waits for the lock that ends
+    /// the new owner's chain. A transaction that held the new chain and
+    /// waited for the old one would wait for ever.
+    struct StubbornRace {
+        Fixture *fixture = nullptr;
+        Outside *outside = nullptr;
+        /// The node of the old owner's chain (T2, Q2) the site holds.
+        usize old_chain_node = 4;
+        Token transaction_token{};
+        std::atomic<bool> token_drawn{false};
+        std::atomic<bool> old_owner_held{false};
+        std::atomic<usize> finished{0};
+
+        /// Each written by its thread before it counts itself finished.
+        bool site_took_queue = false;
+        bool transaction_locked = false;
+        usize transaction_attempts = 0;
+    };
+
+    /// The site, with a token drawn after the transaction's, as a lone
+    /// acquisition's is: the younger, which the transaction would wait for.
+    TA_NO_THREAD_SAFETY_ANALYSIS
+    auto stubborn_site(void *arg) -> i32 {
+        auto &race = *static_cast<StubbornRace *>(arg);
+        auto &fixture = *race.fixture;
+        while (!race.token_drawn.load(std::memory_order_acquire)) {
+            arch::spin_hint();
+        }
+        {
+            arch::AutoInterruptDisabler const no_interrupts;
+            auto &old_owner_lock = node_lock(fixture, race.old_chain_node);
+            old_owner_lock.acquire_first_in_chain(concurrent::ChainLockTokenGenerator::next());
+            race.old_owner_held.store(true, std::memory_order_release);
+
+            // Q0 ends the new owner's chain (T0, Q0). Asked for once the
+            // transaction has it, and then only by tries: a site that waited
+            // for good would hang the test rather than fail it.
+            auto &queue_lock = node_lock(fixture, 1);
+            auto const started = time::SteadyClock::now();
+            auto const patient = [&] {
+                return time::SteadyClock::now() < started + GIVE_WAY_PATIENCE;
+            };
+            while (!queue_lock.is_locked() && patient()) {
+                arch::spin_hint();
+            }
+            while (!race.site_took_queue && patient()) {
+                race.site_took_queue = queue_lock.try_acquire();
+            }
+            if (race.site_took_queue) {
+                queue_lock.release();
+            }
+            old_owner_lock.release();
+        }
+        race.finished.fetch_add(1, std::memory_order_release);
+        return 0;
+    }
+
+    /// The transaction: a park on the queue outside, owned by T2, naming T0,
+    /// locked and then cancelled.
+    TA_NO_THREAD_SAFETY_ANALYSIS
+    auto replacing_transaction(void *arg) -> i32 {
+        auto &race = *static_cast<StubbornRace *>(arg);
+        auto &fixture = *race.fixture;
+        auto &queue = race.outside->queue;
+        auto *const curr = Thread::Current::get();
+        race.transaction_token = concurrent::ChainLockTokenGenerator::next();
+        race.token_drawn.store(true, std::memory_order_release);
+        while (!race.old_owner_held.load(std::memory_order_acquire)) {
+            arch::spin_hint();
+        }
+        {
+            arch::AutoInterruptDisabler const no_interrupts;
+            task::AutoPreemptDisabler const no_preemption;
+            auto &pi_lock = curr->get_pi_lock().lock();
+            auto const started = time::SteadyClock::now();
+            while (!timed_out(started)) {
+                ++race.transaction_attempts;
+                pi_lock.acquire_first_in_chain(race.transaction_token);
+                auto const locked =
+                    queue.lock_for_park_and_assign_owner_or_backoff(curr, fixture.thread[0]);
+                if (locked) {
+                    race.transaction_locked = true;
+                    queue.cancel_park_and_assign_owner_locked(curr, *locked);
+                    release(queue.get_lock().lock());
+                    release(pi_lock);
+                    break;
+                }
+                release(pi_lock);
+                arch::spin_hint();
+            }
+        }
+        race.finished.fetch_add(1, std::memory_order_release);
+        return 0;
+    }
+
+    /// One round of the race, with the site holding |node| of the old chain.
+    /// False if a thread did not finish, and the round's memory is leaked.
+    auto stubborn_round(usize const node) -> bool {
+        auto *const fixture = new (mm::ALLOC_KERNEL) Fixture{};
+        auto *const outside = new (mm::ALLOC_KERNEL) Outside{};
+        auto *const race = new (mm::ALLOC_KERNEL) StubbornRace{};
+        if (fixture == nullptr || outside == nullptr || race == nullptr) {
+            return false;
+        }
+        race->fixture = fixture;
+        race->outside = outside;
+        race->old_chain_node = node;
+        if (!build(*fixture, false)) {
+            return false;
+        }
+        EXPECT_EQ(outside->queue.assign_owner(fixture->thread[2]), Status::Ok,
+                  "the queue outside is owned by T2 (node {})", node);
+
+        task::Thread::StartRoutine const routines[] = {replacing_transaction, stubborn_site};
+        for (usize i = 0; i < 2; ++i) {
+            auto *const thread =
+                Thread::spawn("pi-park-stubborn", routines[i], race, task::DEFAULT_PRIORITY);
+            if (thread == nullptr) {
+                return false;
+            }
+            thread->set_cpu_affinity_hard(CpuMask::of(static_cast<CpuNum>(i)));
+            auto _ = thread->detach();
+            auto _ = thread->resume();
+        }
+
+        auto const started = time::SteadyClock::now();
+        while (race->finished.load(std::memory_order_acquire) < 2 && !timed_out(started)) {
+            auto _ = Thread::Current::sleep_for(POLL_INTERVAL, task::Interruptible::No);
+        }
+        if (race->finished.load(std::memory_order_acquire) < 2) {
+            return false;
+        }
+
+        EXPECT_TRUE(race->site_took_queue,
+                    "the site got the queue it waited for: the transaction let it go (node {})",
+                    node);
+        EXPECT_TRUE(race->transaction_locked,
+                    "and then the transaction locked everything (node {})", node);
+        EXPECT_TRUE(race->transaction_attempts > 1,
+                    "after backing off from the old chain at least once (node {})", node);
+        EXPECT_TRUE(OwnedWaitQueueTestAccess::owner(outside->queue) == fixture->thread[2],
+                    "and, cancelled, changed nothing (node {})", node);
+        log::info("pipark: holding node {} of the old chain, the transaction took {} attempts",
+                  node, race->transaction_attempts);
+        EXPECT_EQ(outside->queue.assign_owner(nullptr), Status::Ok, "the owner is taken away");
+
+        auto const all_back = tear_down(*fixture);
+        EXPECT_TRUE(all_back, "the parked threads come back (node {})", node);
+        if (all_back) {
+            delete fixture;
+            delete outside;
+            delete race;
+        }
+        return true;
+    }
+
+    /// The old chain is T2, then Q2: the site holds the head in one round,
+    /// and the node after it, which the walk from the head takes, in the
+    /// other.
+    KTEST(PiPark, TheOldOwnersChainIsNeverWaitedFor) {
+        auto const num_cpus = Cpu::num_online_cpus();
+        if (num_cpus < 2) {
+            KTEST_SKIP("needs at least two online CPUs");
+        }
+        for (usize const node: {usize{4}, usize{5}}) {
+            if (!stubborn_round(node)) {
+                FAIL("the round holding node {} finishes; leaking it", node);
+            }
         }
     }
 } // namespace

@@ -9,6 +9,7 @@
 #include <ustl/collections/intrusive/list.hpp>
 #include <ustl/function/function.hpp>
 #include <ustl/option.hpp>
+#include <ustl/result.hpp>
 #include <ustl/traits/is_same.hpp>
 
 namespace ours::task {
@@ -62,8 +63,34 @@ class OwnedWaitQueue final: public WaitQueueBase {
 
     ~OwnedWaitQueue();
 
+    /// Makes |new_owner| the owner of this queue, or takes the owner away when
+    /// it is null, and carries the queue's weight from the old owner's chain
+    /// to the new one's.
+    ///
+    /// Status::BadState, and nothing changed, when |new_owner| waits on this
+    /// queue, directly or down a chain: the queue's weight would go round for
+    /// ever.
     auto assign_owner(Thread *new_owner) -> Status;
 
+    /// Parks |curr|, the running thread, on this queue, and makes |new_owner|
+    /// the queue's owner as one step: the edge from |curr| to the queue, and
+    /// the one from the queue to its owner, are written with every lock they
+    /// change held, and the weight they add travels down the chain from the
+    /// owner.
+    ///
+    /// A |new_owner| that waits, down a chain, on |curr| would close a loop,
+    /// and the queue is left without an owner instead; so is a |new_owner|
+    /// that is |curr|. The park itself never fails for it.
+    ///
+    /// Until a wake takes a waiter's edge back under the chain it changes,
+    /// nothing but the tests parks this way, and they take the edge back
+    /// before they wake the thread: see the wake in docs/repairs.
+    auto park_and_assign_owner(Thread *const curr, Thread *new_owner, time::Deadline const &,
+                               Interruptible) -> Status;
+
+    /// Parks |curr| without adding its edge, and without touching the owner:
+    /// what every caller does until a wake takes a waiter's edge back under
+    /// the chain.
     auto park_and_assign_owner(Thread *const, time::Deadline const &, Interruptible) -> Status;
 
     /// The two halves of park_and_assign_owner(), for a caller whose reason
@@ -84,11 +111,69 @@ class OwnedWaitQueue final: public WaitQueueBase {
 
     auto park_and_assign_owner_postamble(Thread *const, time::Deadline const &) -> Status;
 
-    struct ParkAndAssignOwner {
+    /// What a replacement of the queue's owner holds once it has every lock it
+    /// writes under.
+    struct OwnerReplacement {
+        /// The owner the queue gets: the one asked for, or null when that one
+        /// would have closed a loop or is the thread that parks.
         Thread *new_owner;
+
+        /// Where releasing the old owner's chain stops: the node at which it
+        /// meets the new owner's, whose release takes the rest, or the thread
+        /// that parks, which is its caller's. Null when the old chain is
+        /// released to its end.
+        void const *stop_point;
     };
-    auto lock_for_park_and_assign_owner_or_backoff(Thread *const, Thread *new_owner)
+
+    /// The locking half of park_and_assign_owner(), in two forms, for a caller
+    /// that has to decide between parking and not under the queue's lock (a
+    /// mutex looks at its state word there):
+    ///
+    ///     token = draw one, kept from one attempt to the next
+    ///     loop:
+    ///         curr's PI lock, acquire_first_in_chain(token)
+    ///         locked = lock_for_park_and_assign_owner_or_backoff(curr, owner)
+    ///         none: release curr's PI lock, spin, again
+    ///         park_and_assign_owner_locked(curr, ..., *locked, ...)
+    ///           or cancel_park_and_assign_owner_locked(curr, *locked)
+    ///
+    /// The order is |curr|'s PI lock, then this queue's, then the owners'
+    /// chains: the direction a walk goes, from a thread to the queue it waits
+    /// in to that queue's owner.
+    ///
+    /// The caller holds |curr|'s PI lock, under the token every other lock is
+    /// taken under, and interrupts and preemption are off. Some: this queue's
+    /// lock is held, and the chains of the old and the new owner. None: an
+    /// older walk holds a lock on the way, everything taken here has been let
+    /// go, and the caller lets go of |curr|'s too and begins again under the
+    /// same token.
+    using ParkAndAssignOwner = OwnerReplacement;
+
+    auto lock_for_park_and_assign_owner_or_backoff(Thread *const curr, Thread *new_owner)
         -> ustl::Option<ParkAndAssignOwner>;
+
+    /// The same, for a caller that holds this queue's lock already, under the
+    /// same token. None leaves this queue's lock and |curr|'s held: the caller
+    /// lets go of both.
+    auto lock_for_park_and_assign_owner_locked(Thread *const curr, Thread *new_owner)
+        -> ustl::Option<ParkAndAssignOwner>;
+
+    /// The rest of the park, with what the locking half holds: removes the old
+    /// owner, enqueues |curr| and adds its edge, adds the new owner, lets go
+    /// of everything but |curr|'s PI lock, and parks. |curr|'s PI lock is
+    /// held on return, as a Guard's is after a park.
+    ///
+    /// If the thread cannot park (its deadline has passed, or a signal is
+    /// pending on an interruptible wait), the owner is assigned all the same
+    /// and the status says why it did not park.
+    auto park_and_assign_owner_locked(Thread *const curr, time::Deadline const &,
+                                      ParkAndAssignOwner const &, Interruptible) -> Status;
+
+    /// Lets go of the chains the locking half took, and writes nothing: for a
+    /// caller that found, under the queue's lock, that it need not park.
+    /// |curr|'s PI lock and this queue's are left to the caller.
+    auto cancel_park_and_assign_owner_locked(Thread *const curr, ParkAndAssignOwner const &)
+        -> void;
 
     /// First half of a wake: takes up to |max_notify| waiters off the queue
     /// without waking them. The caller holds get_lock() -- "lock_for" names
@@ -162,7 +247,51 @@ class OwnedWaitQueue final: public WaitQueueBase {
                                    InheritedProfile const *lost, PropagateTag<Op>,
                                    void const *cycle_at) -> void;
 
-    static auto lock_for_owner_replacement(Thread *new_owner, Thread *blocking_thread) -> void;
+    /// What lock_for_owner_replacement() does with a new owner that waits, down
+    /// a chain, on this queue or on the thread that parks.
+    enum class LoopingOwner {
+        /// Leaves the queue without an owner: a park goes on all the same.
+        NoOwner,
+
+        /// Answers Cycle, having changed and taken nothing: assign_owner()
+        /// reports it.
+        Refuse,
+    };
+
+    /// Takes, under the token this queue's lock is held under, every lock a
+    /// change of this queue's owner to |new_owner| writes under: the new
+    /// owner's PI lock and the chain after it, and the old owner's and the
+    /// chain after it, as far as it does not meet the new one or
+    /// |blocking_thread|. |blocking_thread| is the thread that parks on this
+    /// queue, whose PI lock the caller holds under the same token; null for
+    /// a change of owner alone.
+    ///
+    /// The error is Backoff, with nothing taken here still held, or Cycle,
+    /// only under LoopingOwner::Refuse.
+    TA_NO_THREAD_SAFETY_ANALYSIS
+    auto lock_for_owner_replacement(Thread *new_owner, Thread const *blocking_thread,
+                                    LoopingOwner looping)
+        -> ustl::Result<OwnerReplacement, sync::ChainSpinLock::Result>;
+
+    /// The old owner's half of a replacement: removes the edge to it, carries
+    /// the loss down its chain, and lets go of what lock_for_owner_replacement()
+    /// took for it. Nothing when the owner does not change.
+    TA_NO_THREAD_SAFETY_ANALYSIS
+    auto drop_old_owner_locked(OwnerReplacement const &, Thread const *blocking_thread) -> void;
+
+    /// The new owner's half: adds the edge to it, carries the gain down its
+    /// chain, and lets go of the chain. When the owner does not change, only
+    /// lets go of its chain.
+    TA_NO_THREAD_SAFETY_ANALYSIS
+    auto take_new_owner_locked(OwnerReplacement const &, bool owner_changes) -> void;
+
+    /// Counts park_and_assign_owner()'s attempts that found a lock held by an
+    /// older walk and gave everything back, and walks that met a thread a wake
+    /// had just taken off its queue. Read by the tests, which need to know
+    /// that the path they aimed at was the one taken.
+    static auto park_give_ways() -> u64;
+
+    static auto walks_ended_by_a_wake() -> u64;
 
     /// What a walk down the inheritance chain does on reaching a node it
     /// already holds, which is a chain that loops back on itself.
@@ -173,6 +302,22 @@ class OwnedWaitQueue final: public WaitQueueBase {
         /// The end of the walk: the nodes before the one it came back to are
         /// held, and the node is reported in PiChainLock::cycle_at.
         StopAtCycle,
+    };
+
+    /// Whether a walk waits for a lock a younger walk holds.
+    enum class Waiting {
+        /// It does: a younger walk gives way when it needs what this one
+        /// holds, so waiting for it ends.
+        ForYounger,
+
+        /// It never does: a lock anybody holds sends it back, as Backoff. For
+        /// a walk taken while the caller holds another chain. That chain may
+        /// end in a lock a site that never gives way is waiting for -- the PI
+        /// lock of a thread a CPU is switching to, which it waits for holding
+        /// its running thread's; the lock of a queue that a thread entering a
+        /// wait asks for under its own PI lock -- and if that site holds a
+        /// lock of this walk's, waiting for it is waiting for ever.
+        Never,
     };
 
     /// The answer of lock_pi_chain_common().
@@ -187,6 +332,23 @@ class OwnedWaitQueue final: public WaitQueueBase {
         /// Under StopAtCycle, the node the walk came back to; its lock is
         /// held, from the walk's first visit. Null otherwise.
         void const *cycle_at;
+
+        /// Whether the walk took |cycle_at|'s lock itself, on the visit
+        /// before. Then releasing the walk releases it with the rest. When it
+        /// is |start|, or a lock the caller took before the walk under the
+        /// same token (the queue an owner edge starts at, the thread that
+        /// parks, a node of another chain the caller holds), it is the
+        /// caller's, and the release has to stop at it.
+        bool walk_took_cycle_node;
+
+        /// What to give unlock_pi_chain_common() as its stop point.
+        [[nodiscard]]
+        auto stop_point() const -> void const * {
+            if (walk_took_cycle_node) {
+                return nullptr;
+            }
+            return cycle_at;
+        }
     };
 
     /// Takes, one after another, the locks of the chain that begins after
@@ -199,14 +361,23 @@ class OwnedWaitQueue final: public WaitQueueBase {
     /// written to the chain until the whole of it is held: backing off cannot
     /// undo a write.
     ///
+    /// The queue a thread waits in is read under the thread's lock, and a wake
+    /// takes the thread off the queue under the queue's lock alone, so the
+    /// thread may have gone from it by the time the walk holds the queue. The
+    /// walk reads it again then, and a thread no longer in the queue ends the
+    /// chain: the walk lets go of the queue and stops at the thread.
+    ///
     /// Safe against another walk: it waits only for a lock a younger walk
-    /// holds, and a younger walk gives way. Not yet against a site that holds
-    /// a PI lock and then only waits for a queue lock, as Mutex's slow path
-    /// does: such a site never gives way, so an older walk waiting for its PI
-    /// lock while it waits for the walk's queue lock is a deadlock. Those
-    /// sites are made to back off before anything but the tests calls this.
+    /// holds, and a younger walk gives way; under Waiting::Never it waits for
+    /// nothing. Not against a site that holds a PI lock and then only waits
+    /// for an owned queue's lock, as Mutex's slow path does: such a site never
+    /// gives way, so an older walk waiting for its PI lock while it waits for
+    /// the walk's queue lock is a deadlock. Such a site takes its locks as
+    /// park_and_assign_owner() does before it may meet a walk (docs/repairs).
     template <LockingBehavior Behavior, typename Applicant>
-    TA_NO_THREAD_SAFETY_ANALYSIS static auto lock_pi_chain_common(Applicant *start) -> PiChainLock;
+    TA_NO_THREAD_SAFETY_ANALYSIS static auto lock_pi_chain_common(Applicant *start,
+                                                                  Waiting = Waiting::ForYounger)
+        -> PiChainLock;
 
     /// Releases the locks lock_pi_chain_common() took after |start|, whose own
     /// lock stays the caller's, in the order it took them. Stops before
@@ -217,15 +388,24 @@ class OwnedWaitQueue final: public WaitQueueBase {
     TA_NO_THREAD_SAFETY_ANALYSIS static auto unlock_pi_chain_common(Applicant *start,
                                                                     void const *stop_point) -> void;
 
+    /// Whether |node| is one of the first |count| nodes after |start|, the
+    /// ones a walk from |start| that took |count| locks holds.
+    template <typename Applicant>
+    TA_NO_THREAD_SAFETY_ANALYSIS static auto walk_holds(Applicant *start, usize count,
+                                                        void const *node) -> bool;
+
+    /// Lets go of |head|'s PI lock and of the chain a walk from it took,
+    /// stopping before |stop_point|: an owner's chain, which
+    /// lock_for_owner_replacement() takes head first.
+    TA_NO_THREAD_SAFETY_ANALYSIS static auto unlock_chain_from(Thread &head, void const *stop_point)
+        -> void;
+
     /// The next node of the chain: the queue a thread is blocked on, under the
     /// thread's PI lock, and the owner of a queue, under the queue's lock.
     /// Null at the end of the chain.
     static auto next_in_pi_chain(Thread &thread) -> WaitQueueBase *;
 
     static auto next_in_pi_chain(WaitQueueBase &queue) -> Thread *;
-
-    auto park_and_assign_owner_locked(Thread *const curr, time::Deadline const &, Interruptible)
-        -> Status;
 
     /// Whether the figure kept equals the sum worked out from the inputs, for
     /// debug assertions: the queue's from its waiters' records, a thread's

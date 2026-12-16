@@ -105,10 +105,37 @@
   `suspend_or_kill()`) gives way by never waiting for the queue while it holds
   the thread's PI lock: `try_unpark_thread()` is one attempt, false means the
   lock was held, and the caller lets go of the PI lock and begins again from
-  looking at the thread. The `Mutex` slow path and `park_and_assign_owner()`
-  still wait (repair item 3), and change when the walk is wired into them. A
-  cycle in the chain is refused or stopped at, as the caller asks
-  (`LockingBehavior`). `release()` takes no
+  looking at the thread. The `Mutex` slow path and the three-argument
+  `park_and_assign_owner()` still wait (repair item 3), and change when the
+  `Mutex` is wired to the park below. A cycle in the chain is refused or
+  stopped at, as the caller asks (`LockingBehavior`), and the walk says
+  whether it took the node the loop closes on itself or it is the caller's
+  (`PiChainLock::walk_took_cycle_node`, `stop_point()`), which decides who
+  lets go of it. A thread's blocking queue is set under the thread's PI lock
+  and the queue's, and cleared by a notify under the queue's alone, so the
+  walk reads it again once it holds the queue, and a thread gone from it ends
+  the chain (the user's choice of 2026-12-16, over taking the PI lock before
+  the dequeue).
+- Parking with an owner (`park_and_assign_owner(curr, new_owner, ...)` and
+  its two halves, `lock_for_park_and_assign_owner_or_backoff()`/`_locked()`
+  then `park_and_assign_owner_locked()` or
+  `cancel_park_and_assign_owner_locked()`) is one transaction under a token
+  kept across retries: the parking thread's PI lock first
+  (`ChainSpinLock::acquire_first_in_chain()`), then the queue's, then the new
+  owner's chain, then the old owner's as far as it meets the new one or the
+  parking thread (`lock_for_owner_replacement()`); on back-off everything goes
+  and it begins again. The old owner's chain is taken without waiting for
+  anybody (`Waiting::Never`): a transaction may wait for a younger holder only
+  while what it holds is no lock a site that never gives way waits for, and
+  the end of the first chain can be one (the PI lock of a thread a CPU is
+  switching to, a plain queue a thread is entering), which a single walk only
+  ever takes last. PI lock before queue is a departure from Zircon, which
+  takes the queue first: it is the direction a walk goes, so every site that
+  cannot back off keeps one order (the user's choice of 2026-12-16). The old
+  owner goes before the thread is enqueued and its edge added, then the new
+  owner. An owner that would close a loop is left out for a park, which never
+  fails for it, and is `Status::BadState` for `assign_owner()` (the user's
+  choice). `release()` takes no
   token and is checked by CPU, because a context switch hands two PI locks
   across and the thread on the far side releases the one it left behind. The
   lock counts as a spin lock held (`spinlock::priv::note_lock_taken()`),
@@ -127,9 +154,10 @@
   because the two part company while a waker has dequeued the thread and not
   yet locked it. A loop in the chain is written once round and the node the
   edge starts at not at all. The debug build checks every node written against
-  the sum of its inputs. Nothing adds a waiter's edge yet: parking and waking
-  on an owned queue do not propagate until the two-phase park API and the
-  wake's lock order are done.
+  the sum of its inputs. Only the park with an owner adds a waiter's edge,
+  and only the tests call it: the wake still takes the edge back under the
+  waiter's PI lock alone (repair item 4), so `Mutex` parks without one until
+  the wake takes it back under the chain.
 - `Thread`'s two locks follow Linux's `task_struct`, not Zircon:
   `m_pi_lock` is `p->pi_lock` (PI edges, state transitions, wakeup
   serialisation; nests outside the run-queue lock), and `m_resource_lock` is

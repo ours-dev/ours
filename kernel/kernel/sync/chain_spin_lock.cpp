@@ -92,6 +92,36 @@ auto ChainSpinLock::acquire_in_chain(Token const token) -> Result {
     }
 }
 
+TA_NO_THREAD_SAFETY_ANALYSIS
+auto ChainSpinLock::try_acquire_in_chain(Token const token) -> Result {
+    auto const result = m_chain.try_acquire(token);
+    if (result == Result::Ok) {
+        record_holder();
+    }
+    return result;
+}
+
+TA_NO_THREAD_SAFETY_ANALYSIS
+auto ChainSpinLock::acquire_first_in_chain(Token const token) -> void {
+    // Written here rather than taken from the chain lock library, whose
+    // version of this traps on "back off" (docs/repairs).
+    while (true) {
+        auto const result = m_chain.try_acquire(token);
+        if (result == Result::Ok) {
+            record_holder();
+            return;
+        }
+        ASSERT(result != Result::Cycle, "the first lock of a walk is not held by the walk");
+
+        // Retry or Backoff: either way, wait for it to be let go. As in
+        // acquire(), on a load, so the waiters share the line until the
+        // holder writes it.
+        do {
+            arch::spin_hint();
+        } while (!m_chain.is_unlocked());
+    }
+}
+
 auto ChainSpinLock::held_token() const -> Token {
     return m_chain.holder();
 }
