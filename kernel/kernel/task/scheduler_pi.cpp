@@ -126,6 +126,18 @@ auto Scheduler::on_thread_base_profile_overrided(Thread &thread) -> void {
             return;
         }
 
+        if (state == Thread::State::Ready && !context.runqueue_state().is_active()) {
+            // Picked to run next by a reschedule of this CPU that gave up the
+            // run queue lock to wait for the PI lock this call holds, and so
+            // taken out of the queue (Scheduler::pick_and_lock_next_thread()).
+            // Nothing is ordered by its weight, so the new one is only
+            // recorded; that reschedule puts the thread back in the queue at
+            // it when it has the lock again, and picks anew. Dequeuing it
+            // here would take a thread off a queue it is not in.
+            profile.recompute_effective_profile();
+            return;
+        }
+
         scheduler.assert_thread_in_scheduler(&thread);
 
         using enum DequeueOptions;

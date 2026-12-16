@@ -238,6 +238,11 @@ kernel_test("mutex_stress") {
   deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
 }
 
+kernel_test("override_stress") {
+  sources = [ "override_stress.cpp" ]
+  deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
+}
+
 kernel_test("rwlock_stress") {
   sources = [ "rwlock_stress.cpp" ]
   deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
@@ -369,6 +374,7 @@ source_set("kernel.tests") {
     ":large_page",
     ":memory_pressure",
     ":mutex_stress",
+    ":override_stress",
     ":page_reclaim",
     ":page_source",
     ":pager",

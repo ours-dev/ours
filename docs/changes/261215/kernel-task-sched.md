@@ -98,3 +98,85 @@ None; the user has paused predictions.
 - Why does the running thread go through `dequeue_thread()` and `enqueue_thread()` too, when it is on no queue?
 - Why must the hook not dequeue a thread that is Migrating, and why does it wait instead of skipping it?
 - Why did round-robin lose the running thread after the pair, and which of the two disciplines' dequeues records what?
+
+## A reschedule no longer waits for the next thread's PI lock with the run queue lock held (2026-12-15)
+
+**Files**
+- `kernel/kernel/task/scheduler.cpp` — `Scheduler::pick_and_lock_next_thread()` written, called by `evaluate_next_thread()`; `switch_context()` no longer takes the PI lock of the thread it switches to, and asserts that it is held
+- `kernel/include/ours/task/scheduler.hpp` — the declaration, and the comments of `evaluate_next_thread()` and `switch_context()` say where the lock is taken now
+- `kernel/kernel/task/scheduler_pi.cpp` — `on_thread_base_profile_overrided()` only records the new weight of a thread that is Ready and not in a queue
+- `kernel/tests/override_stress.cpp`, `kernel/tests/BUILD.gn` — `OverrideStress.NoDeadlockWhileTheTargetsSwitch`, which reproduces the hang
+- `docs/repairs/261007/kernel-smp.md` — a sentence in item 1 that said this order "will matter once they are filled in" now says it did
+
+**Symptom**
+Changing the base profile of a thread that another CPU is about to switch to hangs both CPUs, with interrupts off. The test starts two threads on one CPU that call `yield()` in a loop, so each reschedule picks the other one, and has a thread on a second CPU call `override_base_profile()` on them in turn. Before this change it stopped within 0 to 210 of 50000 changes in 10 boots of 10 (5 of each discipline), and the lockup report of the NMI that `kshell_run.py` sends after 15 s of silence showed the two CPUs:
+
+```text
+cpu1 override-stress/driver  SpinLock::acquire <- Scheduler::on_thread_base_profile_overrided <- OwnedWaitQueue::override_thread_base_profile  (1 spin lock held: the target's PI lock)
+cpu2 override-stress/yield   SpinLock::acquire <- Scheduler::reschedule_common <- Thread::Current::yield                                       (2 spin locks held: its own PI lock and its run queue lock)
+```
+
+The frames are read off the addresses of the report with `llvm-nm` on the debug kernel; `switch_context()` is inlined into `reschedule_common()`. Which lock each is waiting for is read off the code, not off the report.
+
+**Cause**
+Two paths took the same two locks in opposite orders. `on_thread_base_profile_overrided()` is called with the thread's PI lock held and takes the run queue lock of the thread's CPU, to put the thread back in the queue at its new weight. That is the order of every path that changes a thread (`on_thread_init()`, the unpark, the affinity change): a PI lock outside, a run queue lock inside. `switch_context()` held the run queue lock, because `reschedule_common()` hands it over, and took the PI lock of the thread it was about to run: the reverse. When the thread to be run is the thread being changed, CPU 1 holds its PI lock and waits for the run queue lock, CPU 2 holds the run queue lock and waits for the PI lock, and neither lock is ever released. Interrupts are off on both, so nothing else on them runs either.
+
+The reverse order had been there as long as the hand-over, and had been read as harmless (`docs/repairs/261007/kernel-smp.md`) because no path held a Ready thread's PI lock and then took its run queue lock. The hook of the previous change is the first that does.
+
+The test needs the thread being changed to be the one a reschedule is about to run, not the one that is running. Calling `override_base_profile()` on the running thread cannot meet it: that thread's PI lock is held by its own reschedule from the start. So the test has two threads ping-pong on one CPU and changes the other one each time.
+
+**Change**
+`pick_and_lock_next_thread()` takes the PI lock of the thread picked, and never waits for it with the run queue lock held. It tries the lock first, which is free in nearly every reschedule. If it is not:
+
+```text
+dequeue the thread       (Save | SkipClock)
+release the run queue lock
+spin until the PI lock is taken          <- nothing held but the outgoing thread's PI lock
+take the run queue lock
+enqueue the thread       (Restore | SkipClock)
+pick again
+```
+
+The holder of the PI lock, waiting for the run queue lock, gets it while it is released and finishes. The pick is repeated because the queue may say something else by now. The lock is kept if the same thread comes out, and given up if another does. A directed yield's nomination is consumed by the pick, so it is put back when the thread picked was the one it named; otherwise the repeated pick would not find it.
+
+The thread is taken out of the queue for the wait, and the reasons are what distinguish this from simply dropping the lock and spinning:
+- With the run queue lock released, another CPU's idle thread can take a queued thread, run it and exit it, and a detached thread is then freed while this CPU spins on a lock inside it. Nothing in the lock keeps the thread alive. A thread that is out of the queue cannot be taken.
+- A path that changes the thread meanwhile must know it is not in a queue. `on_thread_base_profile_overrided()` does: for a thread that is Ready and not active it only records the weight, since nothing is ordered by it, and the enqueue after the wait places the thread at the new one. Dequeuing it there would take a thread off a queue it is not in and leave the count and the total weight one thread short.
+
+`switch_context()` asserts the lock instead of taking it. Everything after is as before: the lock travels across the switch and `complete_context_switch()` or `trampoline_handoff()` on the other side releases it.
+
+Rejected:
+- Try the lock under the run queue lock, and on failure release it, spin a pause and pick again, without touching the thread. It needs no change to the hook. But a lock released and taken again by the same CPU a few cycles later can win every round over a CPU that is waiting for it, and the order that decides is the cache line's, not the code's.
+- Take the next thread out of the queue at the pick for good, and put it in at the switch. The disciplines take a thread out of their queue in `set_next_thread()`, and splitting that would be a change to `fair.cpp`, which is not this change's to make.
+- Make the paths that hold a PI lock try the run queue lock and back off. All of `on_thread_init()`, the unpark and the affinity change would need the same, and each would have to drop and take the PI lock again, which is the lock the caller holds.
+
+**Reference**
+Zircon `Scheduler::RescheduleCommon()` (`zircon/kernel/kernel/scheduler.cc`): it drops the queue lock with `queue_guard.CallUnlocked()`, takes the next thread's chain lock by retrying `TryAcquire()` with `arch::Yield()`, and takes the queue lock back. The thread is out of its queue already, because `EvaluateNextThread()` has taken it, which is why it cannot be stolen meanwhile. Here the disciplines take it out one step later (`set_next_thread()`), so the same state is reached by `dequeue_thread()` and `enqueue_thread()` around the wait. Zircon's operations that invalidate the pick reschedule the CPU; here the pick is repeated.
+
+**Verification**
+`OverrideStress.NoDeadlockWhileTheTargetsSwitch`, SMP=4 under QEMU TCG, alone with `ktest sel=OverrideStress.*`:
+
+| | boots | result |
+|---|---|---|
+| before, rr and Fair | 10 | 10 stuck, after 0 to 210 of 50000 changes |
+| after, rr | 11 | 11 pass, 50000 changes in 646 to 746 ms |
+| after, Fair | 11 | 11 pass, 50000 changes in 750 to 857 ms |
+
+`boot_check.py --out out/pi`: dbg PASS (48 passed, 5 skipped), rel PASS (46 passed, 8 skipped, 7/7 required), host tests 186 passed, ktest 108 passed, 0 failed, 17 skipped; `--out out/pi-fair --no-tests`: both images PASS. clang-tidy: no findings in the three C++ files. Not measured: the cost of the reschedule, which pays one `try_acquire()` more than it paid `acquire()`; and how often the waiting path runs.
+
+**Deliberately not done**
+- The lock protocol of the PI chain. Once chain locks that back off exist, `pick_and_lock_next_thread()` is a participant that cannot back off: it holds the outgoing thread's PI lock while it waits for the next one's. Zircon's `RescheduleCommon()` has a note about exactly this, and it is a thing to settle with the protocol, not before it.
+- A reschedule of the CPU when a change outranks the running thread (still the step after).
+- Fair: nothing in `fair.cpp` or `fair.hpp` changed. It is called with a dequeue and an enqueue it already served for the hook.
+- Anything for a thread nominated by a directed yield that is out of the queue when it is picked: the nomination is put back, and the repeated pick returns the same thread once it is back in the queue.
+
+**How it was found**
+Reading `switch_context()` against the new hook, when the lock protocol of the PI chain was introduced to the user as the next step: the hook takes PI then run queue, and `switch_context()` takes run queue then PI. It was not run until the user asked for the reproduction first. The first versions of the test did not show it: the test thread slept between looks, and a sleeping thread's CPU goes idle and looks for work to steal, which takes a remote run queue lock with interrupts off, so it joined the hang and nothing reported it. The test thread spins now, so its CPU never goes idle. Reading the lockup report: `llvm-nm --numeric-sort` on `out/pi/kernel_x86.dbg.1/obj/kernel/products/bin/vmours.with-tests`, the addresses of the report in a bisect over the text symbols.
+
+**The user's prediction**
+None; the user has paused predictions.
+
+**Three questions you should be able to answer**
+- Why does the hang need the thread being changed to be the one about to be switched to, and not the running one?
+- Why is the thread taken out of the queue for the wait, when the run queue lock is released anyway?
+- Why is the pick made again after the wait, and what would go wrong if the lock taken before were simply used?

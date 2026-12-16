@@ -79,6 +79,7 @@
 #include <utility>
 
 #include <arch/auto_interrupt_disabler.hpp>
+#include <arch/spin_hint.hpp>
 #include <gktl/counter.hpp>
 #include <heap/new.hpp>
 #include <ktl/rwonce.hpp>
@@ -576,7 +577,7 @@ auto Scheduler::set_next_thread(Thread *next) -> void {
 }
 
 auto Scheduler::evaluate_next_thread(Thread *curr) -> Thread * {
-    auto *const next = pick_next_thread(curr);
+    auto *const next = pick_and_lock_next_thread(curr);
 
     // The hand-over. It used to sit in a gktl::defer above the selection, so
     // that it ran on each of the six `return`s the selection has. Straight-line
@@ -585,6 +586,103 @@ auto Scheduler::evaluate_next_thread(Thread *curr) -> Thread * {
     put_prev_thread(curr);
     set_next_thread(next);
     return next;
+}
+
+/// The pick, and the PI lock of the thread it picked -- the lock that
+/// switch_context() used to take, with this CPU's run queue lock held, as the
+/// last thing before the switch.
+///
+/// That was the first half of a lock-order inversion. A reschedule held the run
+/// queue lock and waited for the PI lock of the thread it was about to run;
+/// every path that changes a thread holds the thread's PI lock and then takes
+/// the run queue lock of the CPU the thread is on, to put the thread back in the
+/// queue at its new weight (on_thread_base_profile_overrided(), and the unpark,
+/// the affinity change and the thread's first enqueue before it). With the
+/// thread to be run being the one changed, each CPU held what the other waited
+/// for, with interrupts off on both: a hang that nothing could break. The test
+/// OverrideStress.NoDeadlockWhileTheTargetsSwitch (kernel/tests/
+/// override_stress.cpp) makes it happen within a few thousand changes.
+///
+/// The order that holds now is the one the PI paths have: a PI lock is never
+/// waited for with a run queue lock held. The PI lock is tried first, which
+/// takes it at no cost when nobody has it, as nearly always. When someone does,
+/// the thread is taken out of the queue, the run queue lock is let go of, the
+/// PI lock is waited for with nothing else held but |curr|'s own, and the run
+/// queue lock is taken back. Whoever held the PI lock and waited for the run
+/// queue lock gets it in between, and finishes.
+///
+/// The thread has to be out of the queue for that wait, for two reasons. Once
+/// the run queue lock is dropped another CPU's idle thread may take a queued
+/// thread to run it -- and exit it, and free it -- while this CPU spins on its
+/// lock, and nothing a lock in the thread can guard against that. And a thread
+/// that is out of the queue is one the PI paths know how to treat: they
+/// recompute its weight and leave it to this function, which puts it back in
+/// at that weight (on_thread_base_profile_overrided()).
+///
+/// What was picked before the wait may not be what the queue says now: a
+/// weight changed meanwhile, a thread came in. So the pick is made again with
+/// the lock back, and the lock taken is kept if the answer is the same thread,
+/// and given up if it is not.
+///
+/// A directed yield's nomination is consumed by the pick, and a repeated pick
+/// would not find it, so it is put back when the thread picked is the one it
+/// named.
+///
+/// Returns holding the run queue lock, as it was entered, and the PI lock of
+/// the thread returned, unless that is |curr|, whose PI lock the caller holds.
+TA_NO_THREAD_SAFETY_ANALYSIS
+auto Scheduler::pick_and_lock_next_thread(Thread *curr) -> Thread * {
+    auto *const nominated = m_run_queue.m_next_thread;
+
+    // The thread whose PI lock was taken in a round that waited, and is kept
+    // if the next round picks it again.
+    Thread *locked = nullptr;
+    for (;;) {
+        auto *const next = pick_next_thread(curr);
+        if (next == locked) {
+            return next;
+        }
+        if (locked != nullptr) {
+            locked->get_pi_lock().lock().release();
+            locked = nullptr;
+        }
+        if (next == curr) {
+            return next;
+        }
+
+        auto &pi_lock = next->get_pi_lock().lock();
+        if (pi_lock.try_acquire()) {
+            return next;
+        }
+
+        // The idle thread is never queued, and nobody changes it: what is
+        // taken out is only what is in.
+        auto &state = next->scheduler_state().runqueue_state();
+        auto const was_queued = state.is_active();
+        if (was_queued) {
+            using enum DequeueOptions;
+            [[maybe_unused]]
+            auto const dequeued = dequeue_thread(next, Save | SkipClock);
+            DEBUG_ASSERT(Status::Ok == dequeued);
+        }
+
+        get_lock().lock().release();
+        while (!pi_lock.try_acquire()) {
+            arch::spin_hint();
+        }
+        get_lock().lock().acquire();
+
+        if (was_queued) {
+            using enum EnqueueOptions;
+            [[maybe_unused]]
+            auto const enqueued = enqueue_thread(next, Restore | SkipClock);
+            DEBUG_ASSERT(Status::Ok == enqueued);
+        }
+        if (next == nominated) {
+            m_run_queue.m_next_thread = next;
+        }
+        locked = next;
+    }
 }
 
 auto Scheduler::pick_next_thread(Thread *curr) -> Thread * {
@@ -661,14 +759,16 @@ auto Scheduler::switch_context(Thread *curr, Thread *next) -> void {
     // of kernel address space.
     mm::VmAspace::switch_aspace(curr->aspace(), next->aspace());
 
-    // The incoming thread's PI lock is taken here, by the outgoing side, and
-    // travels across the switch: the thread that resumes on the other end
-    // finds its own lock held -- the state its caller's guard (or
-    // trampoline_handoff(), for a first run) expects to release -- while
-    // complete_context_switch() there drops ours. Without this, a thread
-    // resumed by a switch released a lock nobody held and died on
+    // The incoming thread's PI lock is held already, taken by the outgoing
+    // side in pick_and_lock_next_thread() -- not here, where this CPU's run
+    // queue lock is held, and waiting for a PI lock with it held is the
+    // inversion that function ends. It travels across the switch: the thread
+    // that resumes on the other end finds its own lock held -- the state its
+    // caller's guard (or trampoline_handoff(), for a first run) expects to
+    // release -- while complete_context_switch() there drops ours. Without
+    // it, a thread resumed by a switch released a lock nobody held and died on
     // assert_held().
-    next->get_pi_lock().lock().acquire();
+    next->get_pi_lock().lock().assert_held();
 
     // Before to switch context, drop current scheduler's lock
     get_lock().lock().release();

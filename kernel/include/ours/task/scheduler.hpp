@@ -270,6 +270,11 @@ class Scheduler {
     ///    unguard() already counts as one, so TA_RELEASE here reported a
     ///    double release at every call site.
     ///
+    ///  * |next|'s PI lock is held on entry too, taken by
+    ///    pick_and_lock_next_thread() when the thread was picked, and is held
+    ///    to the far side of the switch, where the thread's own caller
+    ///    releases it.
+    ///
     ///  * |curr|'s PI lock is held on entry and *not* released by this
     ///    activation. finish_switch_context() releases the PI lock of
     ///    whichever thread ran before -- the one recorded in
@@ -333,8 +338,10 @@ class Scheduler {
     TA_REQUIRES(get_lock())
     auto pick_next_thread(Thread *curr) -> Thread *;
 
-    /// Picks the next thread and hands the CPU over to it: |curr| is put back
-    /// and |next| is taken up.
+    /// Picks the next thread, takes its PI lock, and hands the CPU over to it:
+    /// |curr| is put back and |next| is taken up. The PI lock stays held, for
+    /// switch_context() to carry across the switch; see
+    /// pick_and_lock_next_thread() for how it is taken.
     ///
     /// The two halves used to be one function, with the hand-over in a
     /// gktl::defer at the top so that it ran on every `return` in the middle.
@@ -348,6 +355,14 @@ class Scheduler {
     /// while they were reached from inside it.
     TA_REQUIRES(get_lock())
     auto evaluate_next_thread(Thread *curr) -> Thread *;
+
+    /// pick_next_thread(), and the PI lock of what it picked, taken without
+    /// waiting for it under the run queue lock. May drop and take back the run
+    /// queue lock to wait for the PI lock, which is why it carries no lock
+    /// annotation: the lock is held on entry and on return, and not in
+    /// between. Not for any caller but evaluate_next_thread().
+    TA_NO_THREAD_SAFETY_ANALYSIS
+    auto pick_and_lock_next_thread(Thread *curr) -> Thread *;
 
     /// [MP] Takes migrating_threads_lock only long enough to swap the list
     /// out, then works on the private copy unlocked. Same TA_EXCLUDES logic as
