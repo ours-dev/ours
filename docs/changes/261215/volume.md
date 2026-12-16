@@ -259,3 +259,58 @@ None.
 - Why did the third round find no PV when the first two did, and where does the number that decides it live?
 - What closes a client's end, and why did the old `handle_close()` after the client was built work only because no destructor ever ran?
 - Why are the ends given back before the pause and not after it?
+
+## The volume manager scans once: a route answers only after its driver's first rescan (2026-12-15)
+
+**Files**
+- `system/service/volume-manager/volume_manager.cpp` — the retry loop, its deadline and pause, `release_joined()` and the `ours/time.hpp` and `ort/spin_hint.hpp` includes are deleted; `main()` scans once and says why in a comment
+- `docs/repairs/261215/volume.md` — deleted: its last item was the retry deadline, and there is no deadline now
+
+**Symptom**
+The repair item was that `main()` ended its retry at `now - started > 5'000'000` and paused for `250'000`, which its comments called five seconds and a quarter of a second, against a clock in nanoseconds: 5 ms and 250 µs. Nothing failed, because the retry had nothing to wait for.
+
+**Cause**
+The loop rested on a premise that is false for the drivers in this tree. The comment said that a driver's block protocol appears in its outgoing only once its first rescan has claimed the disk, and the loop read that as a scan that can find a route empty and must try again. But `virtio_blk.cpp` and `nvme.cpp` end `main()` the same way: serve the outgoing (the control protocol only), run the boot's first rescan, then `loop.run()`. An Open of `ours.block.Block` is answered by that Loop, so it waits in the channel until the rescan is done; when the connect returns, a disk the machine carries is already there, and `NotFound` means the machine has none. Fixing the unit would not have fixed a bug: it would have made every diskless boot wait five seconds for a gap that does not exist.
+
+**Change**
+One scan, then the group is assembled from what it found:
+
+```cpp
+auto group = volume::VolumeGroup{};
+auto found = scan();
+for (auto index = usize{0}; index < found.count; ++index) {
+    auto const added = group.add_pv(found.headers[index]);
+    found.joined[index] = added == Status::Ok;
+    // a refusal is logged
+}
+auto const has_group = group.is_complete();
+```
+
+The comment that replaced the loop's gives the ordering the single scan relies on, so a driver that one day served its Loop before its first rescan breaks a comment that says where to look.
+
+Ruled out, in the order they were discussed:
+- Only fixing the unit (5 s and 250 ms): every diskless boot, the standard verify's three, waits five seconds.
+- A shorter measured deadline: still a guess, and shorter than an NVMe controller's bring-up.
+- A `Control.Rescan` call to each driver as a barrier, which was the choice made in the discussion: it is not needed, and it is not harmless. A rescan claims the next function the driver does not own (`m_owned`), and a claim re-points the block server at the new device (`set_device()`), so on a machine with two disks of one family the barrier would have moved the served disk from the first to the second. It also needs two manifest offers and a client in the component.
+- Having init order the drivers before the volume manager: the ordering already holds, inside each driver.
+
+**Reference**
+None, this project's own design.
+
+**Verification**
+The premise was measured before it was used. With a temporary two-second busy-wait before the first rescan of `virtio-blk` and of `nvme` (in a worktree, never committed) and the loop still in, with its 5 ms deadline: one VG disk PASS, the shell finishing at 8.1 s instead of 5 s, the log showing `volume-manager: serving LV root`; two VG disks, both drivers delayed, PASS at 6.5 s with both PVs joined. With the loop deleted and the same delays: one VG disk PASS at 6.4 s, two VG disks PASS at 6.8 s. The delays were then removed, and the matrix of machine shapes on the final code: plain GPT disk with the full `boot_check` (dbg 48 passed and 5 skipped, rel 7/7, host tests 186, `ktest` 108 passed and 17 skipped), one VG disk, two VG disks and no disk PASS, the blank disk FAILS as the verifier demands. clang-tidy has nothing to say. Not covered: a disk hot-plugged after boot, which the one scan does not see, as the loop's 5 ms did not either.
+
+**Deliberately not done**
+- The `Control.Rescan` barrier, for the reasons above; if a driver is ever written to serve before it rescans, the barrier is where to start, with a call that claims nothing.
+- The header comment's "resident": a scan that finds nothing makes the component return 0, and the comment says it waits.
+
+**How it was found**
+While discussing the deadline: the barrier was proposed because a route could read as empty before the driver's rescan, and the first probe, a late rescan under the old loop, passed with a deadline far shorter than the delay. The log showed the volume manager had waited in its connect.
+
+**The user's prediction**
+None.
+
+**Three questions you should be able to answer**
+- Who answers an Open of `ours.block.Block` in a driver, and what has run by the time it does?
+- What does `NotFound` from a route mean for this component, and what would it have meant if the driver served before rescanning?
+- Why would a `Control.Rescan` barrier have been wrong on a machine with two virtio disks?
