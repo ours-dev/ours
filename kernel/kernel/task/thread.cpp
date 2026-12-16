@@ -17,6 +17,7 @@
 
 #include <arch/auto_interrupt_disabler.hpp>
 #include <arch/auto_interrupt_enabler.hpp>
+#include <arch/spin_hint.hpp>
 #include <gktl/counter.hpp>
 #include <gktl/defer.hpp>
 #include <gktl/init_hook.hpp>
@@ -227,6 +228,21 @@ auto Thread::resume() -> Status {
 auto Thread::suspend_or_kill(SuspendOrKillOp op) -> Status {
     m_canary.verify<Self>();
 
+    // A thread parked on a queue is woken through the queue's lock, which an
+    // older walk along the inheritance chain may hold while it waits for this
+    // thread's PI lock. try_suspend_or_kill() holds that lock, so it does not
+    // wait for the queue: it lets the lock go and says so, and this tries
+    // again from what the thread is doing by then.
+    while (!try_suspend_or_kill(op)) {
+        arch::spin_hint();
+    }
+    return Status::Ok;
+}
+
+/// One go at suspend_or_kill(). False means the thread is parked on a queue
+/// whose lock is held, and nothing has been done to the thread beyond setting
+/// the signal, which is the same on every go: the caller starts again.
+auto Thread::try_suspend_or_kill(SuspendOrKillOp op) -> bool {
     auto const is_to_suspend = SuspendOrKillOp::Suspend == op;
     // What a waiter this wakes reads from its wait: the same two answers the
     // wait's own preamble gives for a signal already pending when it parks
@@ -262,7 +278,7 @@ auto Thread::suspend_or_kill(SuspendOrKillOp op) -> Status {
     // Attempt to kill a thread in dead state, so do nothing. Just get out of here.
     if (curr_state == State::Dead) {
         set_signals.cancel();
-        return Status::Ok;
+        return true;
     }
 
     // Invoke it before to handle the following cases since in the code bottom thread
@@ -313,7 +329,7 @@ auto Thread::suspend_or_kill(SuspendOrKillOp op) -> Status {
             // And it is not interruptible so just set the corresponding signal, which will
             // be handle after the thread woken.
             if (!m_waiter_state.is_interruptible()) {
-                return Status::Ok;
+                return true;
             }
 
             // Parked but in no queue: a queue-driven wake has claimed it.
@@ -327,7 +343,9 @@ auto Thread::suspend_or_kill(SuspendOrKillOp op) -> Status {
             if (wq == nullptr) {
                 break;
             }
-            wq->unpark_thread(this, wakeup_status);
+            if (!wq->try_unpark_thread(this, wakeup_status)) {
+                return false;
+            }
             break;
         }
         case State::Sleeping: {
@@ -337,7 +355,7 @@ auto Thread::suspend_or_kill(SuspendOrKillOp op) -> Status {
             // kind this is. This branch used to wake every sleeper, and with
             // Status() -- Ok -- so an interrupted sleep read as a full one.
             if (!m_waiter_state.is_interruptible()) {
-                return Status::Ok;
+                return true;
             }
 
             // Same as the Suspend case: unsleep() ends in unpark_thread(),
@@ -365,7 +383,7 @@ auto Thread::suspend_or_kill(SuspendOrKillOp op) -> Status {
             break;
     }
 
-    return Status::Ok;
+    return true;
 }
 
 /// The joiner side of option B in .agents/tasks/thread-join/DESIGN.md; the

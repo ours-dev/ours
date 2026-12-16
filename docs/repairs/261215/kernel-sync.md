@@ -39,3 +39,26 @@ Zircon draws one token per transaction from a global counter and keeps a reserve
 
 **Acceptance**
 A report in `docs/perf/` with the raw samples of the baseline and of each candidate, from a machine with more than one real CPU.
+
+## 3. The slow paths that hold the running thread's PI lock and wait for an owned queue's lock cannot give way to an older walk
+
+**Severity**
+Medium: not reached today, because nothing but the `PiChain` tests walks a chain, and the owned queue has no owner assigned on the `Mutex` path yet. It becomes a deadlock the moment the walk is wired into them.
+
+**Symptom**
+Latent, cannot be triggered today. `Mutex::acquire_slowpath()` and `OwnedWaitQueue::park_and_assign_owner()` hold the running thread's PI lock and then take the queue's lock with a Guard, which waits. Once they walk the chain from there, one of them can hold the queue and wait for a lock further down while an older walk holds that lock and waits for the PI lock they hold. The wake paths of a parked thread (`handle_timeout()` and `suspend_or_kill()`) were made to give way in the entry of 2026-12-15, "A wake aimed at one parked thread gives way to an older walk"; these two were left because their shape is not known until the walk is called from them.
+
+A plain `WaitQueue` (`Event`, `Semaphore`, `RwLock`) is not affected: every chain ends at it, so a walk holding its lock waits for nothing after it.
+
+**Cause**
+The site takes the second lock with a plain `acquire()`, which draws a token younger than any holder and waits, never giving up the first. A walk gives way only to an older holder, and the site is the younger one that never does. Zircon has no such site because every acquisition of a second lock is a chain-lock transaction that can back off.
+
+**Change**
+Decide when the walk is wired into the `Mutex` slow path. The wake paths took a try on the inner lock and a retry from the top (option B of the user's choice of 2026-12-15); these two hold the lock across a reschedule, so a retry has to give the PI lock back before the thread parks, and the other option, a token kept by the site that takes both locks with `acquire_in_chain()` and begins again under it on `Backoff`, may suit them better. The `Mutex` step puts that choice to the user.
+
+**Reference**
+`zircon/kernel/kernel/owned_wait_queue.cc`, `OwnedWaitQueue::BlockAndAssignOwner()`: the queue's lock first with `AcquireFirstInChain()`, then the thread's lock with a retry loop around the whole.
+
+**Acceptance**
+A test in which the `Mutex` slow path and an older walk run on two CPUs, with the lock the slow path waits for the one the walk holds, finishes.
+

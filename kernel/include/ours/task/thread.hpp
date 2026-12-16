@@ -583,6 +583,7 @@ namespace task {
             Kill,
         };
         auto suspend_or_kill(SuspendOrKillOp) -> Status;
+        auto try_suspend_or_kill(SuspendOrKillOp) -> bool;
 
         auto destroy() -> void;
 

@@ -28,8 +28,10 @@ namespace ours::sync {
 ///    holder's, and waits for the holder to let go. A lock taken this way
 ///    never backs off.
 ///  - **In a chain**, where the holder of one node's lock reaches for the
-///    next's, through a token the whole walk shares. Not here yet: this is
-///    the type change that gets every thread's lock ready for it.
+///    next's, through a token the whole walk shares: acquire_in_chain(). A
+///    lock taken this way answers "back off" when its holder is older than
+///    the walk, and the walk gives up every lock it holds and starts again
+///    under the same token. release() is the same for both.
 ///
 /// What it does not change from a SpinLock, because the code around it
 /// relies on each:
@@ -60,6 +62,32 @@ class TA_CAPABILITY("ChainSpinLock") ChainSpinLock {
     /// One attempt. Draws a token only when the lock looks free, so a lock
     /// that is busy costs a load and not a shared counter.
     TA_TRY_ACQUIRE(true) auto try_acquire() -> bool;
+
+    using Token = concurrent::ChainLockToken;
+    using Result = concurrent::ChainLock::Result;
+
+    /// Takes the lock for a walk, under the walk's |token|: one attempt per
+    /// answer, spinning only while the walk is older than the holder.
+    ///
+    ///  - Ok: held, and counted as a spin lock held.
+    ///  - Backoff: the holder is older. The walk must release every lock it
+    ///    holds, this one's predecessors included, and start again under the
+    ///    same token; keeping it is what makes the walk older each time round.
+    ///  - Cycle: |token| already holds this lock, so the walk has come back to
+    ///    a node it took. Nothing changed.
+    ///
+    /// Interrupts are off for the whole of the walk, as for any spin lock.
+    /// Whether a walk may wait for a lock at all is the walk's business, not
+    /// this lock's: see OwnedWaitQueue::lock_pi_chain_common().
+    [[nodiscard]]
+    auto acquire_in_chain(Token token) -> Result;
+
+    /// The token of whoever holds the lock, invalid while it is free. A walk
+    /// starts from a lock its caller holds, and takes the rest under that
+    /// lock's token; and a walk that is releasing what it took asks whether
+    /// the next lock is its own.
+    [[nodiscard]]
+    auto held_token() const -> Token;
 
     /// Releases a lock held by this CPU, whichever thread took it.
     TA_RELEASE() auto release() -> void;

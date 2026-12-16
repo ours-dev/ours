@@ -126,11 +126,65 @@ class OwnedWaitQueue final: public WaitQueueBase {
 
     static auto lock_for_owner_replacement(Thread *new_owner, Thread *blocking_thread) -> void;
 
-    template <typename Applicant>
-    static auto lock_pi_chain_common(Applicant *start) -> void;
+    /// What a walk down the inheritance chain does on reaching a node it
+    /// already holds, which is a chain that loops back on itself.
+    enum class LockingBehavior {
+        /// An error: the walk lets go of what it took and reports Cycle.
+        RefuseCycle,
 
+        /// The end of the walk: the nodes before the one it came back to are
+        /// held, and the node is reported in PiChainLock::cycle_at.
+        StopAtCycle,
+    };
+
+    /// The answer of lock_pi_chain_common().
+    struct PiChainLock {
+        /// Ok: the walk holds the chain it was asked for. Backoff: a lock on
+        /// the way is held by an older walk, and the caller has to let go of
+        /// everything it holds, |start| included, and begin again under the
+        /// same token. Cycle: RefuseCycle met one. After either of the last
+        /// two the walk holds nothing but |start|.
+        sync::ChainSpinLock::Result result;
+
+        /// Under StopAtCycle, the node the walk came back to; its lock is
+        /// held, from the walk's first visit. Null otherwise.
+        void const *cycle_at;
+    };
+
+    /// Takes, one after another, the locks of the chain that begins after
+    /// |start|, a thread or a queue whose lock the caller holds. Thread, then
+    /// the queue it is blocked on, then that queue's owner, and so on to a
+    /// thread that is not blocked or a queue with no owner.
+    ///
+    /// Every lock is taken under the token |start|'s lock was taken under, so
+    /// the whole chain is one walk to the locks it meets. Nothing may be
+    /// written to the chain until the whole of it is held: backing off cannot
+    /// undo a write.
+    ///
+    /// Safe against another walk: it waits only for a lock a younger walk
+    /// holds, and a younger walk gives way. Not yet against a site that holds
+    /// a PI lock and then only waits for a queue lock, as Mutex's slow path
+    /// does: such a site never gives way, so an older walk waiting for its PI
+    /// lock while it waits for the walk's queue lock is a deadlock. Those
+    /// sites are made to back off before anything but the tests calls this.
+    template <LockingBehavior Behavior, typename Applicant>
+    TA_NO_THREAD_SAFETY_ANALYSIS static auto lock_pi_chain_common(Applicant *start) -> PiChainLock;
+
+    /// Releases the locks lock_pi_chain_common() took after |start|, whose own
+    /// lock stays the caller's, in the order it took them. Stops before
+    /// |stop_point| if the walk reaches it, which leaves that node and what
+    /// follows it held; and at the first lock that is not held under the
+    /// walk's token, which is where a walk that gave way stopped.
     template <typename Applicant>
-    static auto unlock_pi_chain_common(Applicant *start, void *stop_point) -> void;
+    TA_NO_THREAD_SAFETY_ANALYSIS static auto unlock_pi_chain_common(Applicant *start,
+                                                                    void const *stop_point) -> void;
+
+    /// The next node of the chain: the queue a thread is blocked on, under the
+    /// thread's PI lock, and the owner of a queue, under the queue's lock.
+    /// Null at the end of the chain.
+    static auto next_in_pi_chain(Thread &thread) -> WaitQueueBase *;
+
+    static auto next_in_pi_chain(WaitQueueBase &queue) -> Thread *;
 
     static auto snapshot_thread_inherited_profile(Thread *thread) -> InheritedProfile;
 
@@ -142,6 +196,9 @@ class OwnedWaitQueue final: public WaitQueueBase {
     auto reset_owner() -> void;
 
     friend class WaitQueueBase;
+
+    /// The chain-walk test builds a chain by hand and calls what is private.
+    friend struct OwnedWaitQueueTestAccess;
 
     FORCE_INLINE
     auto verify_owned() const -> void {

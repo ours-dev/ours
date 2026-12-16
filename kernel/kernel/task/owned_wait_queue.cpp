@@ -383,31 +383,163 @@ auto OwnedWaitQueue::complete_propagate(Upstream &upstream, Downstream &downstre
     }
 }
 
-template <typename Applicant>
-auto OwnedWaitQueue::lock_pi_chain_common(Applicant *start) -> void {
-    auto [thread, owq] = ustl::make_tuple<Thread *, Self *>(0, 0);
-    if constexpr (IsSameV<Applicant, Thread>) {
-        thread = start;
-    } else {
-        owq = start;
-        goto start_from_owq;
+namespace {
+    /// The lock of a node of the chain: a thread's PI lock, a queue's lock.
+    auto node_lock(Thread &thread) -> sync::ChainSpinLock & {
+        return thread.get_pi_lock().lock();
     }
 
-    while (true) {
-        if (!thread->get_pi_lock().lock().try_acquire()) {
+    auto node_lock(WaitQueueBase &queue) -> sync::ChainSpinLock & {
+        return queue.get_lock().lock();
+    }
+} // namespace
+
+auto OwnedWaitQueue::next_in_pi_chain(Thread &thread) -> WaitQueueBase * {
+    return thread.waiter_state().wait_queue();
+}
+
+auto OwnedWaitQueue::next_in_pi_chain(WaitQueueBase &queue) -> Thread * {
+    // A queue that is not an OwnedWaitQueue has no owner: the chain ends in it.
+    auto *const owq = as_owned(&queue);
+    if (owq == nullptr) {
+        return nullptr;
+    }
+    return owq->m_owner;
+}
+
+template <OwnedWaitQueue::LockingBehavior Behavior, typename Applicant>
+TA_NO_THREAD_SAFETY_ANALYSIS auto OwnedWaitQueue::lock_pi_chain_common(Applicant *const start)
+    -> PiChainLock {
+    using Result = sync::ChainSpinLock::Result;
+
+    auto &start_lock = node_lock(*start);
+    DEBUG_ASSERT(start_lock.is_held(), "a chain is walked from a node whose lock is held");
+    auto const token = start_lock.held_token();
+
+    // The node to take next. A thread and a queue alternate, so exactly one of
+    // the two is set until the chain ends and neither is after.
+    Thread *next_thread = nullptr;
+    WaitQueueBase *next_queue = nullptr;
+    if constexpr (IsSameV<Applicant, Thread>) {
+        next_queue = Self::next_in_pi_chain(*start);
+    } else {
+        next_thread = Self::next_in_pi_chain(*start);
+    }
+
+    while (next_thread != nullptr || next_queue != nullptr) {
+        // Every pointer read below is read under the lock of the node before
+        // it, which is what keeps the node it names alive while this walk
+        // reaches for its lock.
+        void const *node = nullptr;
+        auto result = Result::Ok;
+        if (next_thread != nullptr) {
+            node = next_thread;
+            result = node_lock(*next_thread).acquire_in_chain(token);
+            if (result == Result::Ok) {
+                next_queue = Self::next_in_pi_chain(*next_thread);
+                next_thread = nullptr;
+            }
+        } else {
+            node = next_queue;
+            result = node_lock(*next_queue).acquire_in_chain(token);
+            if (result == Result::Ok) {
+                next_thread = Self::next_in_pi_chain(*next_queue);
+                next_queue = nullptr;
+            }
         }
 
-        thread = owq->m_owner;
+        if (result == Result::Ok) {
+            continue;
+        }
 
-    [[maybe_unused]] start_from_owq:
+        if constexpr (Behavior == LockingBehavior::StopAtCycle) {
+            if (result == Result::Cycle) {
+                return PiChainLock{Result::Ok, node};
+            }
+        }
+
+        // Backoff, or a cycle that is refused: put back what this walk took.
+        // The node it stopped at is not held under its token, or is held
+        // from the visit before.
+        unlock_pi_chain_common(start, node);
+        return PiChainLock{result, nullptr};
     }
+
+    return PiChainLock{Result::Ok, nullptr};
 }
 
 template <typename Applicant>
-auto OwnedWaitQueue::unlock_pi_chain_common(Applicant *new_owner, void *stop_point) -> void {}
+TA_NO_THREAD_SAFETY_ANALYSIS auto
+OwnedWaitQueue::unlock_pi_chain_common(Applicant *const start, void const *const stop_point)
+    -> void {
+    auto &start_lock = node_lock(*start);
+    DEBUG_ASSERT(start_lock.is_held(), "a chain is released from a node whose lock is held");
+    auto const token = start_lock.held_token();
+
+    Thread *next_thread = nullptr;
+    WaitQueueBase *next_queue = nullptr;
+    if constexpr (IsSameV<Applicant, Thread>) {
+        next_queue = Self::next_in_pi_chain(*start);
+    } else {
+        next_thread = Self::next_in_pi_chain(*start);
+    }
+
+    // The walk's own: not the stop point, not |start| (a chain that loops
+    // comes back to it, and it is the caller's), and held under the token. A
+    // node the walk released on the way is no longer held under it, which is
+    // what ends a chain that loops back into itself.
+    auto const is_ours = [&](void const *node, sync::ChainSpinLock &lock) -> bool {
+        return node != stop_point && node != static_cast<void const *>(start) &&
+               lock.held_token() == token;
+    };
+
+    // The next node is read before this one is released, and checked before
+    // it is touched at all: once this lock is gone nothing keeps the next
+    // node from going away unless the walk holds it.
+    while (true) {
+        if (next_thread != nullptr) {
+            auto &lock = node_lock(*next_thread);
+            if (!is_ours(next_thread, lock)) {
+                return;
+            }
+            auto *const released = next_thread;
+            next_queue = Self::next_in_pi_chain(*released);
+            next_thread = nullptr;
+            lock.release();
+        } else if (next_queue != nullptr) {
+            auto &lock = node_lock(*next_queue);
+            if (!is_ours(next_queue, lock)) {
+                return;
+            }
+            auto *const released = next_queue;
+            next_thread = Self::next_in_pi_chain(*released);
+            next_queue = nullptr;
+            lock.release();
+        } else {
+            return;
+        }
+    }
+}
 
 /// Exported to WaitQueueBase::wake_dequeued_thread_locked
 template auto OwnedWaitQueue::begin_propagate(Thread &, OwnedWaitQueue &,
                                               decltype(REMOVE_SINGLE_EDGE_OP)) -> void;
+
+// What the chain-walk test calls; the walks themselves are not called outside
+// it yet.
+template auto
+OwnedWaitQueue::lock_pi_chain_common<OwnedWaitQueue::LockingBehavior::RefuseCycle, Thread>(Thread *)
+    -> OwnedWaitQueue::PiChainLock;
+template auto
+OwnedWaitQueue::lock_pi_chain_common<OwnedWaitQueue::LockingBehavior::RefuseCycle, OwnedWaitQueue>(
+    OwnedWaitQueue *) -> OwnedWaitQueue::PiChainLock;
+template auto
+OwnedWaitQueue::lock_pi_chain_common<OwnedWaitQueue::LockingBehavior::StopAtCycle, Thread>(Thread *)
+    -> OwnedWaitQueue::PiChainLock;
+template auto
+OwnedWaitQueue::lock_pi_chain_common<OwnedWaitQueue::LockingBehavior::StopAtCycle, OwnedWaitQueue>(
+    OwnedWaitQueue *) -> OwnedWaitQueue::PiChainLock;
+template auto OwnedWaitQueue::unlock_pi_chain_common(Thread *, void const *) -> void;
+template auto OwnedWaitQueue::unlock_pi_chain_common(OwnedWaitQueue *, void const *) -> void;
 
 } // namespace ours::task

@@ -75,6 +75,28 @@ auto ChainSpinLock::try_acquire() -> bool {
 }
 
 TA_NO_THREAD_SAFETY_ANALYSIS
+auto ChainSpinLock::acquire_in_chain(Token const token) -> Result {
+    while (true) {
+        auto const result = m_chain.try_acquire(token);
+        if (result == Result::Ok) {
+            record_holder();
+            return result;
+        }
+
+        // Held by a younger walk, which has to give way: wait for it. Every
+        // other answer is the walk's to act on.
+        if (result != Result::Retry) {
+            return result;
+        }
+        arch::spin_hint();
+    }
+}
+
+auto ChainSpinLock::held_token() const -> Token {
+    return m_chain.holder();
+}
+
+TA_NO_THREAD_SAFETY_ANALYSIS
 auto ChainSpinLock::release() -> void {
     assert_held();
 
