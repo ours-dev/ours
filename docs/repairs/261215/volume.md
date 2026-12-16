@@ -20,27 +20,7 @@ None, this project's own design.
 **Acceptance**
 Twenty boots in a row with one VG disk (`DISK=<make_vg_disk image>`, rel, `--no-build --no-tests`) all report PASS.
 
-## 2. The volume manager indexes its client array with a pv_index read from the disk
-
-**Severity**
-Medium: latent, needs a header with a valid CRC whose `pv_index` is wrong, which only a bad maker or a hand-edited disk produces.
-
-**Symptom**
-Latent, cannot be triggered today. A header with `pv_index` 2 or more joins the group (`VolumeGroup::add_pv()` takes up to eight PVs and does not bound the index), and `pv_clients[found.headers[index].pv_index]` in `main` writes past the end of a two-element array. A group whose segments all sit on PV 1, with only that disk present, is complete, but `pv_clients` is cut to `first(found.count)` = 1 element, so the server's `m_pvs[1]` stays null and the first request dereferences it.
-
-**Cause**
-The component assumes the PV indices of the joined headers are exactly 0 to count-1. Nothing checks that: not `decode_header()`, not `add_pv()`, not `is_complete()`.
-
-**Change**
-Refuse `pv_index >= MAX_PVS` in `decode_header()` and `encode_header()`, make `is_complete()` require the indices of the joined PVs to be dense from 0, and size the client span by the highest index. The component also bounds the index by its own route count before storing.
-
-**Reference**
-None, this project's own design.
-
-**Acceptance**
-Host tests in `volume_test.cpp`: a header with `pv_index` 8 is refused by encode and decode; a group whose only PV has index 1 is not complete.
-
-## 3. Each retry round leaves the joined PVs' connections open
+## 2. Each retry round leaves the joined PVs' connections open
 
 **Severity**
 Low: a leaked connection to a driver per retry, at most about twenty over the five seconds.

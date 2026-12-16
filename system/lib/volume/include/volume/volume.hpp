@@ -57,6 +57,13 @@ inline constexpr usize MAX_SEGMENTS = 32;
 /// The longest LV or VG name, NUL padded.
 inline constexpr usize MAX_NAME = 16;
 
+/// How many PVs one VG holds: the group's table, and every server's list of
+/// PV connections, are this long, and a PV's index names its place in them.
+/// A header whose index is this or more is refused where it is read or
+/// joined, so nothing past this point ever indexes a table with a number
+/// the disk chose.
+inline constexpr usize MAX_PVS = 8;
+
 /// An LV's two kinds.
 enum class Kind : u32 {
     Linear = 0,
@@ -116,14 +123,15 @@ auto crc32(std::span<u8 const> bytes) -> u32;
 /// Encodes |header| into |out| (HEADER_BYTES): the fields little-endian,
 /// the CRC at the tail. The names are stored NUL padded; a longer one, a
 /// segment naming an LV past lv_count, a segment past its PV's extents,
-/// or a striped LV whose geometry does not add up (legs whose extents do
-/// not match the stripe's shape) is refused with InvArgs.
+/// a PV index of MAX_PVS or more, or a striped LV whose geometry does not
+/// add up (legs whose extents do not match the stripe's shape) is refused
+/// with InvArgs.
 [[nodiscard]]
 auto encode_header(std::span<u8> out, Header const &header) -> ustl::Result<void, ours::Status>;
 
 /// Decodes a header block: the CRC first, then the fields. Refused with
-/// InvArgs: bad magic, version, size, CRC, counts past the slots, or a
-/// striped LV whose geometry does not add up.
+/// InvArgs: bad magic, version, size, CRC, counts past the slots, a PV
+/// index of MAX_PVS or more, or a striped LV whose geometry does not add up.
 [[nodiscard]]
 auto decode_header(std::span<u8 const> in) -> ustl::Result<Header, ours::Status>;
 
@@ -159,7 +167,8 @@ class VolumeGroup {
 
     /// Adds one PV's header. The first header names the group (its VG
     /// uuid); a header whose VG uuid differs is refused with InvArgs, as
-    /// is a second header of one pv_index. The group is complete when
+    /// is a second header of one pv_index and an index of MAX_PVS or more.
+    /// The group is complete when
     /// every segment's pv has a header and every striped LV has all its
     /// legs; is_complete() says which.
     auto add_pv(Header const &header) -> ours::Status;
@@ -211,7 +220,7 @@ class VolumeGroup {
                   usize &made) const -> ours::Status;
 
   private:
-    std::array<PvEntry, 8> m_pvs{};
+    std::array<PvEntry, MAX_PVS> m_pvs{};
     usize m_pv_count = 0;
     std::array<Lv, MAX_LVS> m_lvs{};
     u32 m_lv_count = 0;

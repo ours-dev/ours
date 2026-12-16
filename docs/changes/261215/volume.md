@@ -76,3 +76,77 @@ None.
 - Why does the manager serve a header-less disk only when it names a GPT, and what would btreefs do to a device that names none?
 - Why did `boot_check` print PASS on a boot where `/disk` was never mounted?
 - Why are the device clients indexed by route, and what would have happened to the plain disk's client with the old index?
+
+## A PV index read from a disk can no longer index past the end of a table (2026-12-15)
+
+**Files**
+- `system/lib/volume/include/volume/volume.hpp` — `MAX_PVS` moves here from `lv_server.hpp`, the group's table is sized by it, and the comments of `encode_header()`, `decode_header()` and `add_pv()` name the bound
+- `system/lib/volume/src/volume.cpp` — `encode_header()`, `decode_header()` and `add_pv()` refuse a `pv_index` of `MAX_PVS` or more with `InvArgs`
+- `system/lib/volume/include/volume/lv_server.hpp` — the constant is gone; `start()` answers `NotFound` for a run whose PV has no connection, before the first PV call; the constructor says an entry may be null
+- `system/service/volume-manager/volume_manager.cpp` — the client list is `volume::MAX_PVS` long and filled only from headers the group accepted, and the span handed to the server runs to the highest index that joined
+- `system/lib/volume/test/volume_test.cpp`, `system/lib/volume/test/lv_server_test.cpp` — tests for each refusal, for a group with a hole in its indices, and for a server with no connection for one PV
+
+**Symptom**
+Latent, cannot be triggered today: it needs a header with a valid CRC whose index is wrong, which only a faulty maker or a hand-edited disk produces. Three shapes, all in `main()` of the component:
+- A header with `pv_index` 2 to 7 joined the group (`add_pv()` took up to eight PVs and never looked at the index), and `pv_clients[pv_index]` wrote past the end of a two-element array on the stack.
+- A group whose only attached PV had index 1 and whose segments all sat on it was complete, but the span of clients was cut to `first(found.count)` = 1 element, so the server's slot 1 stayed null and the first request dereferenced it.
+- Two disks that named one `pv_index`: `add_pv()` refused the second, but the component stored its client in the same slot, so the first disk's requests went to the second disk.
+
+**Cause**
+The component treated the indices of the joined headers as exactly 0 to count-1, and used a number the disk chose as an array subscript. Nothing between the disk and the subscript held the number to a bound: `decode_header()` read 32 bits into `pv_index`, `add_pv()` bounded how many PVs joined and not what they were called, `is_complete()` asks only that every segment's PV joined. Each layer owned a different fact (the codec what a header may say, the group which PVs joined) and the one invariant the subscript needed, an index below the table's length, belonged to nobody. It now belongs to the codec and the group, which both refuse it, so the component can trust it; and the component stops trusting the other half, which PV a client answers for, by taking only what the group accepted.
+
+**Change**
+The bound, in the codec and in the group (a header built in memory is held to what a header read from a disk is):
+
+```cpp
+if (header.lv_count > MAX_LVS || header.segment_count > MAX_SEGMENTS ||
+    header.pv_index >= MAX_PVS) {
+    return ustl::err(Status::InvArgs);
+}
+```
+
+The component, before and after:
+
+```cpp
+// before: indexed by a number from the disk, span cut at the count
+std::array<prot::block::Client *, MAX_PVS> pv_clients{};   // MAX_PVS == 2 routes
+for (auto index = usize{0}; index < found.count; ++index) {
+    pv_clients[found.headers[index].pv_index] = found.clients[index];
+}
+auto const pv_span = std::span{pv_clients}.first(found.count);
+
+// after: the table's own length, accepted headers only, span to the highest index
+std::array<prot::block::Client *, volume::MAX_PVS> pv_clients{};
+auto pv_length = usize{0};
+for (auto index = usize{0}; index < found.count; ++index) {
+    if (!found.joined[index]) {
+        continue;
+    }
+    auto const at = usize{found.headers[index].pv_index};
+    pv_clients[at] = found.clients[index];
+    pv_length = std::max(pv_length, at + 1);
+}
+```
+
+Ruled out: making `is_complete()` require the indices to be dense from 0. Density is not an invariant of a volume group: a PV 0 that carries no segment and is not attached leaves a group that still maps through PV 1, and refusing it would refuse a working volume. The list has holes instead, and the server answers `NotFound` for a run that lands on one, where it used to dereference it.
+
+**Reference**
+None, this project's own design.
+
+**Verification**
+Host tests: `volume` 16 (was 15) and `lv_server` 11 (was 10); clang-tidy has nothing to say about the changed lines. The new cases: decode accepts index 7 and refuses 8 and 0xFFFFFFFF (with the CRC recomputed, so the bound is what refuses); encode accepts 7 and refuses 8; `add_pv()` refuses `MAX_PVS` with room left in the table and leaves the group as it was; a group whose only PV is index 1 is complete and maps to PV 1; an LV server with no connection for PV 1 answers `NotFound` for a read on PV 1's extent, still reads PV 0's, and refuses a write across the seam whole, leaving PV 0 untouched. Boots of the rel image after the change, same machines as the entry above: plain GPT disk PASS 7/7 (full `boot_check`: host tests 186, `ktest` 108 passed and 17 skipped), one VG disk PASS, two VG disks PASS, no disk PASS, blank disk FAIL as the verifier now demands. Not booted: two disks that name one `pv_index` (`make_vg_disk.py` numbers its images in order, so no maker produces them) and a header with an out-of-range index on a real disk; both are host-tested at the codec and the group, but not at the component's `main()`, which no host test runs.
+
+**Deliberately not done**
+- The leaked connections of a retry round: item 2 of `docs/repairs/261215/volume.md`.
+- A host test of the component's own client-list code: it lives in `main()`, and moving it into a function only to test it was not asked for.
+
+**How it was found**
+By reading `main()` while judging how usable the merged branch was: `pv_clients[found.headers[index].pv_index]` indexes a two-element array with a field of a disk. The third shape came out of the same lines once the fix needed to say which header's client goes where.
+
+**The user's prediction**
+None.
+
+**Three questions you should be able to answer**
+- Which two places now refuse an index of `MAX_PVS`, and why is refusing it in the codec alone not enough?
+- Why does the client list have holes instead of `is_complete()` requiring dense indices, and what answers a request that lands on a hole?
+- What went to the wrong disk when two disks named one index, and how does the `joined` flag stop it?

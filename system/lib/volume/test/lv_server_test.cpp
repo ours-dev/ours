@@ -311,7 +311,11 @@ auto open_block(Uandle const directory, loop::Loop &loop) -> Uandle {
 /// server over the group served as ours.block.Block, and a client on it.
 class LvServerTest: public testing::Test {
   protected:
-    LvServerTest() {
+    LvServerTest() : LvServerTest(false) {}
+
+    /// |without_pv1| hands the server no connection for PV 1: the entry is
+    /// null, as the entry of a PV that is not attached is.
+    explicit LvServerTest(bool const without_pv1) {
         fake::kernel().reset();
         auto port = Uandle::Invalid;
         EXPECT_EQ(ours::port_create(ours::PortCreateOptions::None, &port), Status::Ok);
@@ -326,6 +330,9 @@ class LvServerTest: public testing::Test {
         clients_[0] = std::make_unique<prot::block::Client>(pvs_[0]->client());
         clients_[1] = std::make_unique<prot::block::Client>(pvs_[1]->client());
         std::array<prot::block::Client *, 2> pv_clients{clients_[0].get(), clients_[1].get()};
+        if (without_pv1) {
+            pv_clients[1] = nullptr;
+        }
 
         outgoing_.emplace(*out_storage_, *loop_);
         server_ = std::make_unique<Server>(*server_storage_, *loop_, group_,
@@ -378,6 +385,12 @@ class LvServerTest: public testing::Test {
     std::unique_ptr<Server> server_;
     volume::VolumeGroup group_{};
     Uandle directory_ = Uandle::Invalid;
+};
+
+/// The same machine with no connection for PV 1.
+class LvServerHoleTest: public LvServerTest {
+  protected:
+    LvServerHoleTest() : LvServerTest(true) {}
 };
 
 TEST_F(LvServerTest, GeometryIsTheLvs) {
@@ -454,6 +467,29 @@ TEST_F(LvServerTest, WriteLandsOnTheMappedPvs) {
     EXPECT_EQ(pvs_[0]->held(EXTENT_SECTORS - 2), data[0]);
     EXPECT_EQ(pvs_[0]->held(EXTENT_SECTORS - 1), data[SECTOR]);
     EXPECT_EQ(pvs_[1]->held(3 * u64{EXTENT_SECTORS}), data[2 * SECTOR]);
+}
+
+/// A run that lands on a PV the server has no connection for answers
+/// NotFound instead of dereferencing the hole, and a request that would
+/// reach the PV after one that has a connection changes neither: the check
+/// comes before the first call.
+TEST_F(LvServerHoleTest, ARunOnAMissingPvAnswersNotFound) {
+    auto control = prot::block::Client{connect_block()};
+    auto data = std::array<u8, 3 * SECTOR>{};
+    // Logical 2048 is PV 1's first extent: the hole.
+    EXPECT_EQ(control.read(EXTENT_SECTORS, 1, data), Status::NotFound);
+    // PV 0's own side still answers, on the same connection.
+    EXPECT_EQ(control.read(0, 1, data), Status::Ok);
+    EXPECT_EQ(data[0], pv_byte(0, 0));
+    // A write across the seam, the first two sectors on PV 0: refused whole,
+    // and PV 0 holds nothing of it.
+    for (auto i = usize{0}; i < data.size(); ++i) {
+        data[i] = static_cast<u8>(0x40 + i % 200);
+    }
+    EXPECT_EQ(control.write(EXTENT_SECTORS - 2, data), Status::NotFound);
+    EXPECT_EQ(pvs_[0]->held(EXTENT_SECTORS - 2), pv_byte(0, EXTENT_SECTORS - 2));
+    EXPECT_EQ(pvs_[0]->held(EXTENT_SECTORS - 1), pv_byte(0, EXTENT_SECTORS - 1));
+    run();
 }
 
 /// How many blocks the fake disk answers GetInfo with, and so the geometry

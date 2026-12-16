@@ -52,6 +52,7 @@
 #include <ours/types.hpp>
 #include <ours/vdso.hpp>
 
+#include <algorithm>
 #include <array>
 #include <span>
 #include <string_view>
@@ -138,6 +139,10 @@ constinit std::array<ustl::LazyInit<prot::block::Client>, PV_ROUTES.size()> DEVI
 struct Scan {
     std::array<volume::Header, MAX_PVS> headers{};
     std::array<prot::block::Client *, MAX_PVS> clients{};
+    /// Whether the group took the header of the same slot: a header it
+    /// refused (two disks naming one PV index) has no say in which client
+    /// answers for that index.
+    std::array<bool, MAX_PVS> joined{};
     usize count = 0;
     prot::block::Client *plain = nullptr;
     Uandle plain_end = Uandle::Invalid;
@@ -275,7 +280,9 @@ auto main(int, char **) -> int {
     auto const started = ours::clock_get_monotonic();
     for (;;) {
         for (auto index = usize{0}; index < found.count; ++index) {
-            if (auto const added = group.add_pv(found.headers[index]); added != Status::Ok) {
+            auto const added = group.add_pv(found.headers[index]);
+            found.joined[index] = added == Status::Ok;
+            if (added != Status::Ok) {
                 auto _ =
                     ort::debug_line({"volume-manager: a PV refused: ", ours::to_string(added)});
             }
@@ -351,12 +358,22 @@ auto main(int, char **) -> int {
 
     // The PV clients, constructed on the scan's ends in the group's own
     // PV order: the mapping names them by index, and the server drives
-    // them one call at a time.
-    std::array<prot::block::Client *, MAX_PVS> pv_clients{};
+    // them one call at a time. A PV index is the disk's word, bounded by
+    // the codec and the group (volume::MAX_PVS), so the list is that long
+    // and the span runs to the highest index that joined; an index no disk
+    // answered for stays null, and the server answers NotFound for a run
+    // that lands on it.
+    std::array<prot::block::Client *, volume::MAX_PVS> pv_clients{};
+    auto pv_length = usize{0};
     for (auto index = usize{0}; index < found.count; ++index) {
-        pv_clients[found.headers[index].pv_index] = found.clients[index];
+        if (!found.joined[index]) {
+            continue;
+        }
+        auto const at = usize{found.headers[index].pv_index};
+        pv_clients[at] = found.clients[index];
+        pv_length = std::max(pv_length, at + 1);
     }
-    auto const pv_span = std::span<prot::block::Client *const>{pv_clients}.first(found.count);
+    auto const pv_span = std::span<prot::block::Client *const>{pv_clients}.first(pv_length);
 
     Served server(storage, loop, group, pv_span);
     server.set_lv(SERVED_LV);

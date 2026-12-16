@@ -100,7 +100,8 @@ auto encode_header(std::span<u8> const out, Header const &header) -> ustl::Resul
     if (out.size() != HEADER_BYTES) {
         return ustl::err(Status::InvArgs);
     }
-    if (header.lv_count > MAX_LVS || header.segment_count > MAX_SEGMENTS) {
+    if (header.lv_count > MAX_LVS || header.segment_count > MAX_SEGMENTS ||
+        header.pv_index >= MAX_PVS) {
         return ustl::err(Status::InvArgs);
     }
     for (auto const &lv: std::span{header.lvs}.first(header.lv_count)) {
@@ -184,7 +185,8 @@ auto decode_header(std::span<u8 const> const in) -> ustl::Result<Header, Status>
     header.pv_extent_count = get32(in, OFF_PV_EXTENTS);
     header.lv_count = get32(in, OFF_LV_COUNT);
     header.segment_count = get32(in, OFF_SEGMENT_COUNT);
-    if (header.lv_count > MAX_LVS || header.segment_count > MAX_SEGMENTS) {
+    if (header.lv_count > MAX_LVS || header.segment_count > MAX_SEGMENTS ||
+        header.pv_index >= MAX_PVS) {
         return ustl::err(Status::InvArgs);
     }
     for (auto index = usize{0}; index < header.lv_count; ++index) {
@@ -236,6 +238,12 @@ auto decode_header(std::span<u8 const> const in) -> ustl::Result<Header, Status>
 auto VolumeGroup::add_pv(Header const &header) -> Status {
     if (m_pv_count == m_pvs.size()) {
         return Status::NoResource;
+    }
+    // The index is the disk's word, and the servers index their lists of
+    // connections with it: a header built in memory is held to the bound the
+    // codec holds a header read from a disk to.
+    if (header.pv_index >= MAX_PVS) {
+        return Status::InvArgs;
     }
     if (m_named) {
         if (header.vg_uuid != m_vg_uuid) {

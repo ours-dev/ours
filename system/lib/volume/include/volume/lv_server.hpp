@@ -31,16 +31,15 @@
 /// blocks go to the runs straight from the request, one slice each.
 namespace volume {
 
-/// How many PV clients one server drives: the mapping's PV indices name
-/// them.
-inline constexpr usize MAX_PVS = 8;
-
 template <typename Self, usize MaxClients>
 class LvBlockServer: public block_server::BlockServer<Self, MaxClients, 1> {
   public:
     using Base = block_server::BlockServer<Self, MaxClients, 1>;
     using Storage = typename Base::Storage;
 
+    /// |pvs| is indexed by PV index and at most MAX_PVS long. The entry of a
+    /// PV that is not attached is null: a group can be complete without one,
+    /// when no segment names it.
     LvBlockServer(Storage &storage, loop::Loop &loop, VolumeGroup const &group,
                   std::span<prot::block::Client *const> const pvs)
         : Base(storage, loop), m_group(group), m_pv_count(pvs.size()) {
@@ -74,6 +73,15 @@ class LvBlockServer: public block_server::BlockServer<Self, MaxClients, 1> {
         auto const split = m_group.map_runs(m_lv, parked.lba, parked.count, runs, made);
         if (split != ours::Status::Ok) {
             return split;
+        }
+        // Every run's PV has a connection before the first call is made: a
+        // complete group names only PVs that joined, but the connection is
+        // the caller's to supply, and a request that fails half way through
+        // a write has already changed the disks it reached.
+        for (auto const &run: std::span{runs}.first(made)) {
+            if (run.pv >= m_pvs.size() || m_pvs[run.pv] == nullptr) {
+                return ours::Status::NotFound;
+            }
         }
         if (data.empty()) {
             // A Read: the runs into the buffer, in order, and completed

@@ -298,6 +298,30 @@ TEST(VolumeGroup, IncompleteAndRefusals) {
     auto stranger = pv_header(3, 4, lv_list, seg_list);
     stranger.vg_uuid = {9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9};
     EXPECT_EQ(group.add_pv(stranger), Status::InvArgs);
+
+    // A PV index past the table's last slot, with room left in the table:
+    // refused, and the group is what it was.
+    EXPECT_EQ(group.add_pv(pv_header(volume::MAX_PVS, 4, lv_list, seg_list)), Status::InvArgs);
+    EXPECT_EQ(group.pv_count(), 1u);
+}
+
+/// A group is complete when every segment's PV joined, whatever the indices
+/// are: a PV 0 that carries no segment and is not attached leaves a hole in
+/// the indices, and the group still maps through PV 1. The servers' lists of
+/// connections have to be as long as the highest index for that to work.
+TEST(VolumeGroup, CompleteWithAHoleInThePvIndices) {
+    auto lv = lv_with("root");
+    lv.kind = Kind::Linear;
+    lv.sector_count = u64{EXTENT_SECTORS};
+    auto segments = std::array<Segment, 1>{Segment{
+        .lv = 0, .pv = 1, .role = 0, .first_logical = 0, .first_physical = 1, .extent_count = 1}};
+    auto group = volume::VolumeGroup{};
+    ASSERT_EQ(group.add_pv(pv_header(1, 4, {&lv, 1}, segments)), Status::Ok);
+    EXPECT_TRUE(group.is_complete());
+    auto const at = group.map(0, 5);
+    ASSERT_TRUE(at.is_ok());
+    EXPECT_EQ(at->pv, 1u);
+    EXPECT_EQ(at->sector, u64{EXTENT_SECTORS} + 5);
 }
 
 TEST(VolumeGroup, StripeMissingLegReadsNotFound) {
@@ -473,6 +497,11 @@ TEST(VolumeHeader, DecodeRefusals) {
     EXPECT_TRUE(refused(with_field(bytes, 8, 9)));
     EXPECT_TRUE(refused(with_field(bytes, 72, 5)));          // lv_count
     EXPECT_TRUE(refused(with_field(bytes, 76, 33)));         // segment_count
+    // The PV index, the disk's word, indexes the servers' lists of
+    // connections: the last slot is fine, the one past it is refused.
+    EXPECT_TRUE(volume::decode_header(with_field(bytes, 64, 7)).is_ok());
+    EXPECT_TRUE(refused(with_field(bytes, 64, 8))); // pv_index
+    EXPECT_TRUE(refused(with_field(bytes, 64, 0xFFFF'FFFF)));
     EXPECT_TRUE(refused(with_field(bytes, 80 + 16, 7)));     // the LV's kind
     EXPECT_TRUE(refused(with_field(bytes, 80 + 16 + 8, 2))); // a linear LV's stripes
     EXPECT_TRUE(refused(with_field(bytes, 240 + 4, 9)));     // the segment's role
@@ -502,6 +531,14 @@ TEST(VolumeHeader, EncodeRefusals) {
                                                .first_physical = 3,
                                                .extent_count = 4}}; // 3+4 > 4
     EXPECT_EQ(volume::encode_header(bytes, pv_header(0, 4, lv_list, past)).unwrap_err(),
+              Status::InvArgs);
+
+    // A PV index past the group's table: the last slot encodes, the one past
+    // it does not.
+    auto fits = std::array<Segment, 1>{Segment{
+        .lv = 0, .pv = 7, .role = 0, .first_logical = 0, .first_physical = 0, .extent_count = 1}};
+    EXPECT_TRUE(volume::encode_header(bytes, pv_header(7, 4, lv_list, fits)).is_ok());
+    EXPECT_EQ(volume::encode_header(bytes, pv_header(8, 4, lv_list, fits)).unwrap_err(),
               Status::InvArgs);
 }
 
