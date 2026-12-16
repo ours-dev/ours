@@ -54,6 +54,7 @@
 
 #include <algorithm>
 #include <array>
+#include <memory>
 #include <span>
 #include <string_view>
 
@@ -132,10 +133,13 @@ auto names_gpt(prot::block::Client &client) -> bool {
 constinit std::array<ustl::LazyInit<prot::block::Client>, PV_ROUTES.size()> DEVICE_CLIENTS{};
 
 /// The scan's answer: the headers that joined -- in route order, each
-/// naming the PV index its group gives it -- and the client ends they
-/// were read through, still open; the component constructs its clients
-/// on them. |plain| is the first device that is no PV and names a GPT, with
-/// the client end it was read through, still open; null when there is none.
+/// naming the PV index its group gives it -- and the clients they were read
+/// through, constructed on the device clients above, their ends still open.
+/// |plain| is the first device that is no PV and names a GPT, with its
+/// client, still open; null when there is none.
+///
+/// A client owns its end: destroying it is how a connection is given back,
+/// and a slot is constructed again only after its client was destroyed.
 struct Scan {
     std::array<volume::Header, MAX_PVS> headers{};
     std::array<prot::block::Client *, MAX_PVS> clients{};
@@ -145,7 +149,6 @@ struct Scan {
     std::array<bool, MAX_PVS> joined{};
     usize count = 0;
     prot::block::Client *plain = nullptr;
-    Uandle plain_end = Uandle::Invalid;
 };
 
 /// Gives back the plain disk's connection, when the round that found it did
@@ -153,10 +156,22 @@ struct Scan {
 /// for a second way to a disk.
 auto release_plain(Scan &found) -> void {
     if (found.plain != nullptr) {
-        auto _ = ours::handle_close(found.plain_end);
+        std::destroy_at(found.plain);
         found.plain = nullptr;
-        found.plain_end = Uandle::Invalid;
     }
+}
+
+/// Gives back the connections of the PVs a round found, when the round did
+/// not complete a group: a driver serves a few clients (two, for virtio-blk)
+/// and frees a place only when its client's end closes, so a round that kept
+/// its ends would leave the next one, and the third at the latest, with no
+/// place to connect to.
+auto release_joined(Scan &found) -> void {
+    for (auto index = usize{0}; index < found.count; ++index) {
+        std::destroy_at(found.clients[index]);
+        found.clients[index] = nullptr;
+    }
+    found.count = 0;
 }
 
 auto scan() -> Scan {
@@ -196,10 +211,9 @@ auto scan() -> Scan {
         // with it.
         if (found == Status::NotFound && scan.plain == nullptr && names_gpt(kept)) {
             scan.plain = &kept;
-            scan.plain_end = client_end;
             continue;
         }
-        auto _ = ours::handle_close(client_end);
+        std::destroy_at(&kept);
     }
     return scan;
 }
@@ -274,7 +288,8 @@ auto main(int, char **) -> int {
     // outgoing only once its first rescan has claimed the disk. The scan
     // is redone until the group completes or the seconds run out -- the
     // bounded wait the nvme driver spins on its controller with -- and
-    // each round's failed ends close, so a retry starts clean.
+    // each round's ends close before the pause, so a retry starts clean
+    // and the drivers have the pause to free the places they held.
     auto group = volume::VolumeGroup{};
     auto found = scan();
     auto const started = ours::clock_get_monotonic();
@@ -294,6 +309,9 @@ auto main(int, char **) -> int {
         if (now - started > 5'000'000) {
             break;
         }
+        group = volume::VolumeGroup{};
+        release_joined(found);
+        release_plain(found);
         // The wait between rounds: a quarter-second of spins, wall-clock,
         // so the drivers behind the routes see a visitor and not a
         // hammer -- the devices answer at their own pace, and a resident
@@ -302,8 +320,6 @@ auto main(int, char **) -> int {
         while (ours::clock_get_monotonic() - now < 250'000) {
             ort::spin_hint();
         }
-        group = volume::VolumeGroup{};
-        release_plain(found);
         found = scan();
     }
     auto const has_group = group.is_complete();

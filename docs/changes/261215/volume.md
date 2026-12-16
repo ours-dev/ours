@@ -200,3 +200,62 @@ None.
 - Why does the open of `/disk` come back only after the format, and what does it return when `btreefs` found no volume?
 - Why did twenty passing boots of the old order prove nothing, and what did the delayed mount change about the experiment?
 - What does `check_block()` expect in block 0 of a volume, and who writes it?
+
+## A retry round gives back the connections it opened (2026-12-15)
+
+**Files**
+- `system/service/volume-manager/volume_manager.cpp` — `release_joined()` is new, `release_plain()` and the path of a device that is not ours destroy the client instead of closing its handle behind it, `Scan::plain_end` is gone, and the retry loop gives a round's ends back before its pause
+- `docs/repairs/261215/volume.md` — the fixed item is deleted
+
+**Symptom**
+With a temporary probe that forced six scan rounds on one VG disk, rounds 0 and 1 found the PV and rounds 2 to 5 found nothing, and the component ended with `no complete group, no plain disk; resident`, so the boot failed the verifier's `routing_checks: disk checks not run`. Today the retry hardly runs, because its deadline is 5 ms (item 1 of `docs/repairs/261215/volume.md`); with the deadline as written, a machine whose first round did not complete would lose its disk this way. The repair item had it as Low, "a leaked connection per retry": the third round is where it stops being a leak.
+
+**Cause**
+`scan()` constructs each device's client in place on a static slot of `DEVICE_CLIENTS`, and the PVs that joined keep theirs. The retry replaced `found` with the next `scan()` and never gave the old clients back, and the next `scan()` constructed a new client over the same slot while the old one still held its end. A client's end closes only in the destructor of its `rpc::Channel`, which a static slot never runs, so each round left one connection per PV open. `virtio_blk.cpp` serves `MAX_CLIENTS = 2` connections: with the first two leaked, the third round's connect found no place, and the PV was not there to read. The code that did close an end had done it by the raw handle after the client was constructed on it, which worked only because no destructor ever ran to close it a second time.
+
+**Change**
+A client owns its end, and destroying the client is how a connection is given back. The retry loop does it for a round that did not complete, before the pause, so the driver has the pause to notice the peer closing and free the place:
+
+```cpp
+group = volume::VolumeGroup{};
+release_joined(found);
+release_plain(found);
+// the pause, then:
+found = scan();
+```
+
+```cpp
+auto release_joined(Scan &found) -> void {
+    for (auto index = usize{0}; index < found.count; ++index) {
+        std::destroy_at(found.clients[index]);
+        found.clients[index] = nullptr;
+    }
+    found.count = 0;
+}
+```
+
+`release_plain()` and the branch of `scan()` that drops a device that is neither a PV nor a GPT disk do the same instead of `handle_close()`, so there is one way to give a connection back and a slot is constructed again only after its client was destroyed, as `LazyInit` asks.
+
+Ruled out: closing the joined ends by raw handle, as the repair item proposed, which needs a second array of handles kept beside the clients and leaves the client holding a handle another call closed; and keeping the first round's connections and probing only the routes still missing, which makes the scan stateful.
+
+**Reference**
+None, this project's own design.
+
+**Verification**
+A probe that forced six rounds (temporary, never committed), on the one-VG disk: before the change rounds 0 and 1 found 1 PV and rounds 2 to 5 found 0, the boot FAILED; after it every round found 1, the boot PASSED and `btreefs: serving the volume at /disk` followed. On the plain GPT disk, the same probe: every round found the plain disk, so it is released and found again each time, and `volume-manager: serving the disk as it is` followed, PASS. Without the probe: clang-tidy has nothing to say, and the matrix of machine shapes passes as before (plain GPT disk with the full `boot_check`: dbg 48 passed and 5 skipped, rel 7/7, host tests 186, `ktest` 108 passed and 17 skipped; one VG disk, two VG disks and no disk PASS; the blank disk FAILS as the verifier demands). Not tested: a second PV that comes up late, which needs the deadline of item 1 first.
+
+**Deliberately not done**
+- The connections of the PVs of a group that never completed, while a plain disk is served: they stay open for the process's life, one per PV, not one per round.
+- A host test of `scan()`: it lives in the component's anonymous namespace, which no host test reaches, and the probe is the evidence.
+- The unit of the retry deadline: item 1 of `docs/repairs/261215/volume.md`.
+
+**How it was found**
+Reading the retry loop for the passthrough change, where `found = scan()` replaces a round that still holds open clients. The severity was a guess until the probe showed the third connect refused.
+
+**The user's prediction**
+None.
+
+**Three questions you should be able to answer**
+- Why did the third round find no PV when the first two did, and where does the number that decides it live?
+- What closes a client's end, and why did the old `handle_close()` after the client was built work only because no destructor ever ran?
+- Why are the ends given back before the pause and not after it?

@@ -1,26 +1,6 @@
 # volume outstanding repairs
 
-## 1. Each retry round leaves the joined PVs' connections open
-
-**Severity**
-Low: a leaked connection to a driver per retry, at most about twenty over the five seconds.
-
-**Symptom**
-Latent, cannot be triggered today. When the first round finds one PV of a group and the second PV comes up later, the first round's client end to the first disk is never closed and the next round opens another.
-
-**Cause**
-`scan()` closes the ends of the devices it did not keep, but a joined PV's end is kept in `Scan`, and the retry loop replaces `found` without closing the previous round's ends (only the plain disk's is closed, by `release_plain()`).
-
-**Change**
-Close the joined ends of a round that did not complete before scanning again, the way `release_plain()` does for the plain disk. Ruled out: keeping the first round's connections and only probing the missing routes, which makes the scan stateful for a case that needs five seconds of wait to happen.
-
-**Reference**
-None, this project's own design.
-
-**Acceptance**
-A boot with two PV disks, the second one attached late, leaves one connection per driver (counted in the driver's client table).
-
-## 2. The volume manager's retry deadline and pause are written in microseconds
+## 1. The volume manager's retry deadline and pause are written in microseconds
 
 **Severity**
 Medium: the bounded wait for a driver that comes up late is a thousand times shorter than written, so a machine whose driver claims its disk after the first scan has no volume. Today's start order keeps every machine shape passing.
