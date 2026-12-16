@@ -159,6 +159,15 @@ ANSI = re.compile(r"\x1b\[[0-9;=?]*[A-Za-z]")
 LEVEL = r"\[(?:\d+ )?(?:cpu\d+ )?(?:{})\]"
 ERROR_LINE = re.compile(LEVEL.format("error"))
 FAILED_LINE = re.compile(r"\bFAILED\b")
+# A line routing_checks prints when it passes without having run the checks a
+# disk attached to the boot is there for: the pass stands, but it is not a
+# disked pass. Keyed on the variable that attaches the disk, which this
+# script and the boot it starts both read from the environment, so the image
+# cannot say what only the boot knows. With the variable set, the line is a
+# failure; without it, a boot that has no disk must keep passing.
+ABSENT_WHEN_ATTACHED = {
+    "DISK": "routing_checks: disk checks not run",
+}
 # Hidden from the printed context: the dbg image logs at debug and trace
 # level, a great deal of it.
 NOISE = re.compile(LEVEL.format("debug|trace"))
@@ -385,6 +394,11 @@ class Boot:
         self.tail: collections.deque[str] = collections.deque(maxlen=15)
         self.required = list(REQUIRED[tag])
         self.seen: set[str] = set()
+        # The lines this boot must not print, given the disks it was started
+        # with, and the ones it did print.
+        self.forbidden = [(line, var) for var, line in ABSENT_WHEN_ATTACHED.items()
+                          if os.environ.get(var)]
+        self.unexpected: list[tuple[str, str]] = []
         self.keys = KEYS[tag]
         self.typed = False
         self.monitor: socket.socket | None = None  # this end of the image's monitor
@@ -497,6 +511,9 @@ class Boot:
         for required in self.required:
             if required in line:
                 self.seen.add(required)
+        for forbidden, var in self.forbidden:
+            if forbidden in line:
+                self.unexpected.append((forbidden, var))
         if self.keys and not self.typed and self.keys[0] in line:
             self.type_keys()
         if END_MARKER in line and self.end_at is None:
@@ -507,7 +524,7 @@ class Boot:
         # come (routing_checks prints "passed" only when nothing failed), and
         # waiting for it would only run the timeout out.
         if (self.end_at is not None and self.stop_after is None
-                and (not self.missing() or self.failed)):
+                and (not self.missing() or self.failed or self.unexpected)):
             self.stop_after = now + END_GRACE
         if line.strip() and not NOISE.search(line):
             self.tail.append(line)
@@ -582,6 +599,9 @@ class Boot:
             return False, "error-level line (panic or failed ASSERT)"
         if self.failed:
             return False, f"{len(self.failed)} FAILED line(s)"
+        if self.unexpected:
+            line, var = self.unexpected[0]
+            return False, f'"{line}" with {var} attached: the pass is not a disked pass'
         if self.end_at is None:
             if self.timed_out:
                 return False, f'no "{END_MARKER}" within {self.timeout:.0f}s (hung or looping)'
