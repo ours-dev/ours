@@ -191,9 +191,10 @@ class TickDevice {
     static auto handle_oneshot_event() -> void;
 
   private:
-    /// A device is per-CPU when its mask names exactly |cpu|. The local
-    /// APIC timer sets such a mask on itself; PIT and HPET carry the whole
-    /// possible mask.
+    /// A device is |cpu|'s own when it says it is per-CPU
+    /// (Feature::PerCpu) and its mask names exactly |cpu|. The local APIC
+    /// timer is; PIT and HPET are not, whatever their mask is: on a machine
+    /// with one CPU the possible mask names exactly that CPU too.
     static auto is_percpu(ClockEventDevice const &dev, CpuNum cpu) -> bool;
 
     /// Whether |newdev| may serve |cpu| at all.

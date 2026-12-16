@@ -25,10 +25,9 @@ namespace {
     /// comparison check_new_device() makes, so that the selection code never
     /// needs to special-case it either: no features, so it is never the
     /// oneshot-capable incumbent that blocks a periodic-only newcomer; rating
-    /// 0, below every real device; and an *empty* cpumask, which is neither
-    /// per-CPU (so a global device may replace it) nor equal to any real
-    /// device's mask (so check_preferred() prefers the newcomer); it is the
-    /// shared cpu_none_mask(). The one place that still asks has_device() is
+    /// 0, below every real device, so check_preferred() prefers the newcomer;
+    /// and no PerCpu feature, so a global device may replace it; its mask is
+    /// the shared cpu_none_mask(). The one place that still asks has_device() is
     /// rebind_device(), and that is a genuine semantic difference, not a null
     /// guard: a first binding has no deadline to inherit.
     ///
@@ -89,7 +88,7 @@ auto TickDevice::has_device() const -> bool {
 }
 
 auto TickDevice::is_percpu(ClockEventDevice const &dev, CpuNum cpu) -> bool {
-    return dev.cpumask() == CpuMask::of(cpu);
+    return dev.has_feature(ClockEventDevice::Feature::PerCpu) && dev.cpumask() == CpuMask::of(cpu);
 }
 
 /// Whether |newdev| may serve as this CPU's tick device at all. One clause is
@@ -128,13 +127,10 @@ auto TickDevice::check_percpu(ClockEventDevice const &newdev, CpuNum cpu) const 
 ///     device never replaces an oneshot-capable one, and is never installed
 ///     at all once this CPU has moved to Oneshot mode.
 ///
-///  2. Otherwise the higher rating wins -- except that a device with a
-///     different mask than the current one is preferred regardless. After
-///     check_percpu() the only way the masks differ is that |newdev| is
-///     per-CPU and the current device is global, and a CPU-local device is
-///     always the better tick source whatever its rating says (the local
-///     APIC is rated below the PIT and the HPET, and still belongs on every
-///     CPU).
+///  2. Otherwise the higher rating wins -- except that a per-CPU device is
+///     preferred to a global one regardless: a CPU-local device is always
+///     the better tick source whatever its rating says (the local APIC is
+///     rated below the PIT and the HPET, and still belongs on every CPU).
 auto TickDevice::check_preferred(ClockEventDevice const &newdev) const -> bool {
     if (!newdev.has_feature(ClockEventDevice::Feature::Oneshot)) {
         if (m_clkdev->has_feature(ClockEventDevice::Feature::Oneshot)) {
@@ -145,9 +141,12 @@ auto TickDevice::check_preferred(ClockEventDevice const &newdev) const -> bool {
         }
     }
 
-    // Against the placeholder both halves hold -- rating 0, empty mask -- so
-    // the first real device is always taken without a special case.
-    return newdev.rating() > m_clkdev->rating() || newdev.cpumask() != m_clkdev->cpumask();
+    // Against the placeholder the rating decides -- 0, below every real
+    // device -- so the first real device is always taken without a special
+    // case.
+    auto const cpu = Cpu::id();
+    return newdev.rating() > m_clkdev->rating() ||
+           (is_percpu(newdev, cpu) && !is_percpu(*m_clkdev, cpu));
 }
 
 auto TickDevice::check_new_device(ClockEventDevice *new_clkdev) -> Status {

@@ -48,6 +48,15 @@ class ClockEventDevice {
         Periodic = 0_bit,
         Oneshot = 1_bit,
         TimePoint = 2_bit,
+
+        /// The hardware belongs to one CPU and interrupts only it (the local
+        /// APIC timer), and the device's mask names exactly that CPU. It is
+        /// the device that says so, and not its mask: on a machine with one
+        /// CPU the mask of a device every CPU shares -- the PIT, the HPET --
+        /// also names exactly one CPU, and reading "per-CPU" off it would
+        /// put that device into the one-shot tick a CPU's own timer is made
+        /// for.
+        PerCpu = 3_bit,
     };
     USTL_ENABLE_INNER_ENUM_BITMASK(Feature);
 
@@ -98,8 +107,9 @@ class ClockEventDevice {
 
     /// |cpumask| is the set of CPUs this device can interrupt; a null mask
     /// means "any" and is replaced with cpu_possible_mask() at enrollment.
-    /// A per-CPU device (the local APIC timer) must pass a mask holding
-    /// exactly its own CPU -- that is what marks it per-CPU to TickDevice.
+    /// A per-CPU device (the local APIC timer) says so with Feature::PerCpu
+    /// and passes a mask holding exactly its own CPU; enroll() refuses a
+    /// device that claims the feature with any other mask.
     ClockEventDevice(char const *name, Vtable const *, Feature, Rating, CpuMask const *);
 
     ~ClockEventDevice() = default;

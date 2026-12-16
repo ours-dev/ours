@@ -111,8 +111,8 @@ namespace {
         explicit RefusingDevice(CpuNum const cpu)
             : m_cpumask(CpuMask::of(cpu))
             , m_clkevt("refusing", &time::CLKEVT_VTABLE_OF<Self, &Self::m_clkevt>,
-                       ClockEventDevice::Feature::Oneshot, ClockEventDevice::Rating(1000),
-                       &m_cpumask) {}
+                       ClockEventDevice::Feature::Oneshot | ClockEventDevice::Feature::PerCpu,
+                       ClockEventDevice::Rating(1000), &m_cpumask) {}
 
         auto set_mode_oneshot() -> Status {
             return Status::Ok;
@@ -145,8 +145,8 @@ namespace {
         explicit FadingDevice(CpuNum const cpu)
             : m_cpumask(CpuMask::of(cpu))
             , m_clkevt("fading", &time::CLKEVT_VTABLE_OF<Self, &Self::m_clkevt>,
-                       ClockEventDevice::Feature::Oneshot, ClockEventDevice::Rating(500),
-                       &m_cpumask) {}
+                       ClockEventDevice::Feature::Oneshot | ClockEventDevice::Feature::PerCpu,
+                       ClockEventDevice::Rating(500), &m_cpumask) {}
 
         auto set_mode_oneshot() -> Status {
             if (m_refuse_mode.load(std::memory_order_acquire)) {
@@ -188,8 +188,8 @@ namespace {
             , m_refuse(refuse)
             , m_base(TimerQueue::num_refused_programs())
             , m_clkevt("flaky", &time::CLKEVT_VTABLE_OF<Self, &Self::m_clkevt>,
-                       ClockEventDevice::Feature::Oneshot, ClockEventDevice::Rating(1000),
-                       &m_cpumask) {}
+                       ClockEventDevice::Feature::Oneshot | ClockEventDevice::Feature::PerCpu,
+                       ClockEventDevice::Rating(1000), &m_cpumask) {}
 
         auto set_mode_oneshot() -> Status {
             return Status::Ok;
@@ -225,8 +225,8 @@ namespace {
         explicit LateRefusingDevice(CpuNum const cpu)
             : m_cpumask(CpuMask::of(cpu))
             , m_clkevt("late-refusing", &time::CLKEVT_VTABLE_OF<Self, &Self::m_clkevt>,
-                       ClockEventDevice::Feature::Oneshot, ClockEventDevice::Rating(1000),
-                       &m_cpumask) {}
+                       ClockEventDevice::Feature::Oneshot | ClockEventDevice::Feature::PerCpu,
+                       ClockEventDevice::Rating(1000), &m_cpumask) {}
 
         auto set_mode_oneshot() -> Status {
             return Status::Ok;
