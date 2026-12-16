@@ -91,12 +91,21 @@
   user's decision of 2026-12-15, "follow Zircon with ChainLock"), wrapped in
   lockdep as before. A site that takes it with nothing else held uses the
   ordinary `Guard`: the lock draws a token and waits, and never backs off. A
-  walk along a chain (not written yet) takes the locks under one shared token
-  and backs off. `release()` takes no token and is checked by CPU, because a
-  context switch hands two PI locks across and the thread on the far side
-  releases the one it left behind. The lock counts as a spin lock held
-  (`spinlock::priv::note_lock_taken()`), which the page-fault path and
-  `reschedule_common()` read.
+  walk along a chain (`OwnedWaitQueue::lock_pi_chain_common()`) takes the locks
+  under one shared token (`acquire_in_chain()`) and backs off for an older
+  one. A wait queue's lock (`WaitQueueBase::m_lock`) is a `ChainSpinLock` too,
+  since a lock that cannot say "back off" deadlocks a walk (the user's
+  decision of 2026-12-15). The walk's locks bypass lockdep, which reports
+  same-class nesting as a cycle; the token order is what rules a cycle out.
+  Nothing outside the tests calls the walk yet, and none may until every site
+  that holds one chain lock and then waits for another (the `Mutex` slow
+  path, `Event`, `Semaphore`) can back off, because such a site never gives
+  way and an older walk deadlocks with it. A cycle in the chain is refused or
+  stopped at, as the caller asks (`LockingBehavior`). `release()` takes no
+  token and is checked by CPU, because a context switch hands two PI locks
+  across and the thread on the far side releases the one it left behind. The
+  lock counts as a spin lock held (`spinlock::priv::note_lock_taken()`),
+  which the page-fault path and `reschedule_common()` read.
 - `Thread`'s two locks follow Linux's `task_struct`, not Zircon:
   `m_pi_lock` is `p->pi_lock` (PI edges, state transitions, wakeup
   serialisation; nests outside the run-queue lock), and `m_resource_lock` is

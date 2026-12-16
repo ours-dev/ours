@@ -39,3 +39,24 @@ Zircon draws one token per transaction from a global counter and keeps a reserve
 
 **Acceptance**
 A report in `docs/perf/` with the raw samples of the baseline and of each candidate, from a machine with more than one real CPU.
+
+## 3. Sites that hold one chain lock and wait for another cannot give way to an older walk
+
+**Severity**
+Medium: not reached today, because nothing but the `PiChain` tests walks a chain. It becomes a deadlock the moment a walk with an older token runs beside one of these sites.
+
+**Symptom**
+Latent, cannot be triggered today. A site holds a thread's PI lock and then waits for a queue's lock (the slow paths of `Mutex`, `Event`, `Semaphore` and `RwLock`). A walk with an older token holds that queue's lock and waits for the thread's PI lock, because it is older than the site's token. The site waits for the queue and the walk waits for the thread, and neither gives way.
+
+**Cause**
+The site takes the second lock with a plain `acquire()`, which draws a token younger than any holder and waits, never giving up the first. A walk gives way only to an older holder, and the site is the younger one that never does. Zircon has no such site because every acquisition of a second lock is a chain-lock transaction that can back off.
+
+**Change**
+Give these sites a way to give way: take the first lock under a token the site keeps, take the second with `acquire_in_chain()`, and on `Backoff` release both and begin again under the same token. Before the walk is wired into the `Mutex` slow path (the next step) at the latest. The other option, a walk that never waits while it holds a lock and restarts on any failure, needs no change here and can starve, so it is not taken.
+
+**Reference**
+`zircon/kernel/kernel/owned_wait_queue.cc`, `OwnedWaitQueue::BlockAndAssignOwner()`: the queue's lock first with `AcquireFirstInChain()`, then the thread's lock with a retry loop around the whole.
+
+**Acceptance**
+A test in which a site and an older walk run on two CPUs, with the site's second lock the one the walk holds, finishes.
+
