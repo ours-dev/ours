@@ -217,11 +217,11 @@ No call asks for a schedule by discipline any more. `pick_next_thread()` calls t
 Zircon has no counterpart: its `Scheduler` has no interface for a discipline, it branches on the thread's discipline (`IsFairThread()`, `IsDeadlineThread()` in `zircon/kernel/kernel/scheduler.cc`), and `SchedulerState` keeps the fair and the deadline state in one union (`zircon/kernel/include/kernel/scheduler_state.h`).
 
 **Verification**
-`boot_check.py --out out/pi`: dbg PASS (48 passed, 5 skipped), rel PASS (46 passed, 8 skipped, 7/7 required), host tests 186 passed, ktest 108 passed, 0 failed, 17 skipped; `--out out/pi-fair --no-tests`: both images PASS. `OverrideStress.NoDeadlockWhileTheTargetsSwitch` passes on both disciplines, and it is what takes the changed hook through a recompute and a re-enqueue 50000 times. clang-tidy: no finding on a line this change added. A `Thread` is 16 bytes larger. Not measured: whether the lookup was a cost worth the 16 bytes; this is not recorded as a performance item and has no report in `docs/perf/`.
+`boot_check.py --out out/pi`: dbg PASS (48 passed, 5 skipped), rel PASS (46 passed, 8 skipped, 7/7 required), host tests 186 passed, ktest 108 passed, 0 failed, 17 skipped; `--out out/pi-fair --no-tests`: both images PASS. `OverrideStress.NoDeadlockWhileTheTargetsSwitch` passes on both disciplines, and it is what takes the changed hook through a recompute and a re-enqueue 50000 times. clang-tidy: no finding on a line this change added. A `Thread` is 16 bytes larger. Measured afterwards, in `docs/perf/261215/schedule-ref.md`: a yield runs 6 instructions fewer of 2288 under round-robin and 97 fewer of 3154 under Fair.
 
 **Deliberately not done**
 - A change of discipline of a thread that is queued. The hook swaps the schedule between the dequeue and the enqueue, which is right, but only `Normal` is implemented, so no test makes a thread change discipline.
-- A measurement of the gain.
+- A measurement of the gain in this change; it was made afterwards (`docs/perf/261215/schedule-ref.md`).
 
 **How it was found**
 The user's request, with the comment at `on_thread_init()` as the starting point.
