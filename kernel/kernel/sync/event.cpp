@@ -52,7 +52,7 @@ auto Event::wait_etc(time::Deadline deadline, task::Interruptible interruptible,
     {
         // IrqSave although the PI guard above already has interrupts off; see
         // the same guard in Mutex::acquire_slowpath().
-        Guard<SpinLock, IrqSave> queue_guard{m_wq.get_lock()};
+        Guard<sync::ChainSpinLock, IrqSave> queue_guard{m_wq.get_lock()};
         if (m_result.is_some()) {
             auto const result = *m_result;
             if (!!(m_options & Options::AutoUnsignal)) {
@@ -81,7 +81,7 @@ auto Event::wait_etc(time::Deadline deadline, task::Interruptible interruptible,
 /// the lock bare -- `Guard guard{...}` is Guard<SpinLock> with no option,
 /// which saves no state at all.
 auto Event::unsignal() -> void {
-    Guard<SpinLock, IrqSave> guard{m_wq.get_lock()};
+    Guard<sync::ChainSpinLock, IrqSave> guard{m_wq.get_lock()};
     m_result.reset();
 }
 
@@ -115,7 +115,7 @@ auto Event::signal(Status status) -> void {
     // moves this Guard to restoring the saved interrupt state along with the
     // lock, in unlock().
     arch::AutoInterruptDisabler const irq_disabler;
-    Guard<SpinLock, IrqSave> guard{m_wq.get_lock()};
+    Guard<sync::ChainSpinLock, IrqSave> guard{m_wq.get_lock()};
 
     // Already signalled and not yet consumed. A second signal has nothing to
     // add: the standing result is what the next waiter will read, and no one

@@ -166,7 +166,7 @@ auto WaitQueueBase::update_parked_thread_effective_profile(Thread *thread) -> vo
 
     auto &waiter = thread->waiter_state();
 
-    Guard<sync::SpinLock, IrqSave> guard(m_lock);
+    Guard<sync::ChainSpinLock, IrqSave> guard(m_lock);
     if (waiter.m_waitqueue != this) {
         return;
     }
@@ -181,7 +181,7 @@ auto WaitQueueBase::update_parked_thread_effective_profile(Thread *thread) -> vo
 }
 
 auto WaitQueueBase::enqueue_waiter(WaiterState &waiter) -> void {
-    Guard<sync::SpinLock, IrqSave> guard(m_lock);
+    Guard<sync::ChainSpinLock, IrqSave> guard(m_lock);
     enqueue_waiter_locked(waiter);
 }
 
@@ -198,7 +198,7 @@ auto WaitQueueBase::enqueue_waiter_locked(WaiterState &waiter) -> void {
 }
 
 auto WaitQueueBase::dequeue_waiter(WaiterState &waiter, Status status) -> bool {
-    Guard<sync::SpinLock, IrqSave> guard(m_lock);
+    Guard<sync::ChainSpinLock, IrqSave> guard(m_lock);
 
     // A timeout firing on one CPU can meet a notify on another, both aimed
     // at this waiter. Whoever takes the lock second must not erase the

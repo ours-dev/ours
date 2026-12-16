@@ -81,7 +81,7 @@ namespace {
 
         EXPECT_EQ(status, Status::TimeOut, "the owned wait ends at its deadline");
         EXPECT_TRUE(current->waiter_state().wait_queue() == nullptr, "the back-pointer is clear");
-        Guard<sync::SpinLock, lockdep::IrqSave> const guard{queue.get_lock()};
+        Guard<sync::ChainSpinLock, lockdep::IrqSave> const guard{queue.get_lock()};
         EXPECT_TRUE(queue.is_empty(), "the timer removed the waiter from the owned queue");
     }
 

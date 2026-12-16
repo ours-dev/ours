@@ -67,3 +67,51 @@ None; the user has paused predictions.
 - Why does a lock taken alone never need to back off, although the token it draws is younger than the holder's?
 - Why does `release()` take no token, and what would break if it did?
 - What does `m_holder` say that the chain lock's word does not, and who asks for it?
+
+## A wait queue's lock is a ChainSpinLock too (2026-12-15)
+
+**Files**
+- `kernel/include/ours/task/wait_queue_base.hpp` — `m_lock` and `get_lock()` are `lockdep::Lock<sync::ChainSpinLock>`
+- `kernel/kernel/sync/mutex.cpp`, `event.cpp`, `rwlock.cpp`, `semaphore.cpp`, `kernel/kernel/task/wait_queue.cpp`, `wait_queue_base.cpp`, `owned_wait_queue.cpp`, `kernel/tests/wait_queue_test.cpp` — the 22 guards of a queue's lock name the new type (`rwlock.cpp`'s `m_slow_lock` is a different lock and stays a `SpinLock`)
+
+**Symptom**
+None; the second step of priority inheritance for `Mutex`. A walk along the inheritance chain locks thread, queue, owner thread, queue, and so on, so it takes queue locks in the middle of a run of thread locks.
+
+**Cause**
+A lock that cannot answer "back off" deadlocks a walk. Two walks, W2 (token 7) holding queue Q and wanting thread B, and W3 (token 9) holding B and wanting Q: W2 is older, so it waits for B; W3 is younger, so it should give B up, but Q is a `SpinLock` and has no such answer, so W3 waits too, and neither moves. With Q a `ChainSpinLock`, W3 is told to back off, drops B, and W2 goes on. Every lock a walk can meet has to be one that can say it.
+
+**Change**
+Before, in `WaitQueueBase`:
+
+```cpp
+lockdep::Lock<sync::SpinLock> m_lock{lockdep::lock_class<struct WaitQueueLock>()};
+```
+
+After:
+
+```cpp
+lockdep::Lock<sync::ChainSpinLock> m_lock{lockdep::lock_class<struct WaitQueueLock>()};
+```
+
+and each `Guard<SpinLock, IrqSave>` on a queue's lock is `Guard<sync::ChainSpinLock, IrqSave>`. Nothing else moves: a queue lock taken as a `Guard` draws a token and waits, as a PI lock does since the change above, and the order PI lock then queue lock then run-queue lock is the same.
+
+**Reference**
+Zircon's `WaitQueueBase` is a `ChainLockable` (`zircon/kernel/include/kernel/wait.h`), and `OwnedWaitQueue::LockPiChainCommon()` takes a thread's lock and its queue's alternately (`zircon/kernel/kernel/owned_wait_queue.cc`).
+
+**Verification**
+`boot_check.py --out out/pi`: dbg and rel PASS, host tests 186 passed, ktest 110 passed, 0 failed, 17 skipped. `--out out/pi-fair --no-tests`: dbg and rel PASS.
+
+**Deliberately not done**
+- A site that takes a PI lock and then a queue lock (the `Mutex` slow path, `Event`, `Semaphore`) still takes the second with a plain acquire, which waits and never backs off. That is safe while only plain acquires exist, and not once a walk holds an older token: the walk can wait for a thread lock that such a site holds while the site waits for the queue lock the walk holds. Those sites are made able to back off when the walk is wired in.
+- The cost. Every queue lock is now one more token drawn from the shared counter on the block and wake paths (`docs/repairs/261215/kernel-sync.md`, item 2). Not measured on those paths.
+
+**How it was found**
+The user's choice of option A on the question "should the queue lock become a chain lock too" (2026-12-15), after the example above.
+
+**The user's prediction**
+None; the user has paused predictions.
+
+**Three questions you should be able to answer**
+- Why can a walk that holds a thread lock never simply wait for a `SpinLock` queue lock?
+- Which locks does a site that holds a PI lock and takes a queue lock hold, and why is it safe today and not once a walk uses an older token?
+- What does a queue lock cost now that it did not, and where is that recorded?

@@ -204,7 +204,7 @@ auto OwnedWaitQueue::disown_all_queues(Thread *thread) -> void {
 
     while (!thread->m_owned_wait_queues.empty()) {
         auto &owq = *thread->m_owned_wait_queues.front();
-        Guard<sync::SpinLock, IrqSave> queue_guard{owq.get_lock()};
+        Guard<sync::ChainSpinLock, IrqSave> queue_guard{owq.get_lock()};
         owq.reset_owner();
     }
 }
