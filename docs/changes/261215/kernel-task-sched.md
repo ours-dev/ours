@@ -180,3 +180,56 @@ None; the user has paused predictions.
 - Why does the hang need the thread being changed to be the one about to be switched to, and not the running one?
 - Why is the thread taken out of the queue for the wait, when the run queue lock is released anyway?
 - Why is the pick made again after the wait, and what would go wrong if the lock taken before were simply used?
+
+## SchedulerState holds the schedule of its thread's discipline, and a call on a thread goes through it (2026-12-15)
+
+**Files**
+- `kernel/include/ours/task/scheduler_state.hpp` — `SchedulerState::m_schedule`, `schedule()`, `schedule_if_any()` and `recompute_profile()`; the constructor binds the schedule of the base profile's discipline
+- `kernel/include/ours/task/schedule.hpp` — `find_schedule()` declared; the include of `run_queue.hpp` is gone, since `scheduler_state.hpp` includes this header now and `run_queue.hpp` includes `scheduler_state.hpp`
+- `kernel/include/ours/task/rr.hpp` — includes `run_queue.hpp` itself; it used to get it through `schedule.hpp`
+- `kernel/kernel/task/scheduler.cpp` — `find_schedule()` is a function of the namespace and not of the file; `schedule_of()` is removed; the calls that are on one thread go through its `schedule()`
+- `kernel/kernel/task/scheduler_pi.cpp` — the hook, and the skeleton of `Pi::common()`, recompute through `recompute_profile()`
+
+**Symptom**
+None; a change of shape the user asked for. Every call to a discipline on a thread (`enqueue_thread`, `dequeue_thread`, `put_prev_thread`, `set_next_thread`, `yield_thread`, `on_thread_unpark` and the others) first read the thread's discipline, then asked `schedule_of()` for the schedule of it, a switch that answers through `normal_schedule()`, which under Fair is a function in another translation unit (`fair_schedule()`), and only then called.
+
+**Cause**
+The thread's discipline and the schedule that implements it were two facts kept apart, and the second was worked out from the first at every use. The comment at `on_thread_init()` gave the reason: nothing bound the one to the other, so there was no pointer to call through. The binding is what was missing, and it has a natural place: `m_profile.effective.discipline` decides the schedule, so the two have to change together, and the only places the effective discipline is written are the constructor and `Profile::recompute_effective_profile()`.
+
+Two things differ from what the request said. The stored thing is a `ustl::Ref<Schedule>`, two words (the object and the table of its type), not a `Schedule *`: `Schedule` is an interface in the sense of `ustl::Dyn` and has no object of its own to point at, so a bare pointer could not dispatch. And storing it in `SchedulerState` closed an include cycle: `schedule.hpp` included `run_queue.hpp` for the `TA_REQUIRES(first.lock())` of its accessors, `run_queue.hpp` includes `scheduler_state.hpp`, and the state now needs the `Schedule` type. The accessors' annotations are in templates and name `RunQueue` only through a template argument, so they need the class complete where an accessor is used and not where the interface is declared. `schedule.hpp` takes its forward declaration from `scheduler_types.hpp` and no longer includes the run queue; whoever calls through a schedule includes `run_queue.hpp` (`rr.hpp` did not, and the build said so).
+
+**Change**
+```cpp
+// before
+schedule_of(ctx.discipline())->put_prev_thread(m_run_queue, prev);
+
+// after
+ctx.schedule()->put_prev_thread(m_run_queue, prev);
+```
+
+`recompute_profile()` is `m_profile.recompute_effective_profile()` followed by `m_schedule = find_schedule(discipline())`, and it is what the hook calls in place of the profile's own. The hook dequeues a thread before it recomputes and enqueues it after, so the dequeue goes through the schedule the thread had and the enqueue through the one it has: the same as before, when each call read the discipline when it was made, and now it is the field's value that says so.
+
+An empty reference is a valid state, for a discipline nothing implements (Deadline). `schedule()` asserts it is not empty, as `schedule_of()` did; `schedule_if_any()` is for the one caller that has an answer for it, `select_target_cpu()`.
+
+No call asks for a schedule by discipline any more. `pick_next_thread()` calls through the running thread's, and `unpark_preempt()` through the woken thread's, which in the branch that calls it has the running thread's discipline: the two were compared equal first.
+
+**Reference**
+Zircon has no counterpart: its `Scheduler` has no interface for a discipline, it branches on the thread's discipline (`IsFairThread()`, `IsDeadlineThread()` in `zircon/kernel/kernel/scheduler.cc`), and `SchedulerState` keeps the fair and the deadline state in one union (`zircon/kernel/include/kernel/scheduler_state.h`).
+
+**Verification**
+`boot_check.py --out out/pi`: dbg PASS (48 passed, 5 skipped), rel PASS (46 passed, 8 skipped, 7/7 required), host tests 186 passed, ktest 108 passed, 0 failed, 17 skipped; `--out out/pi-fair --no-tests`: both images PASS. `OverrideStress.NoDeadlockWhileTheTargetsSwitch` passes on both disciplines, and it is what takes the changed hook through a recompute and a re-enqueue 50000 times. clang-tidy: no finding on a line this change added. A `Thread` is 16 bytes larger. Not measured: whether the lookup was a cost worth the 16 bytes; this is not recorded as a performance item and has no report in `docs/perf/`.
+
+**Deliberately not done**
+- A change of discipline of a thread that is queued. The hook swaps the schedule between the dequeue and the enqueue, which is right, but only `Normal` is implemented, so no test makes a thread change discipline.
+- A measurement of the gain.
+
+**How it was found**
+The user's request, with the comment at `on_thread_init()` as the starting point.
+
+**The user's prediction**
+None; the user has paused predictions.
+
+**Three questions you should be able to answer**
+- Why are the thread's discipline and its schedule written in one function, and what would go wrong if a path wrote the effective discipline alone?
+- Why is the stored thing a `ustl::Ref<Schedule>` and not a `Schedule *`?
+- Why did storing it in `SchedulerState` need `schedule.hpp` to stop including `run_queue.hpp`?

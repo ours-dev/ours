@@ -45,7 +45,7 @@ auto Scheduler::Pi::common(Upstream &upstream, Thread &thread,
         }
 
         auto const oldep = profile.effective;
-        profile.recompute_effective_profile();
+        context.recompute_profile();
         auto const newep = profile.effective;
 
         update_dynamic_params(oldep, newep);
@@ -69,7 +69,7 @@ auto Scheduler::Pi::common(Upstream &upstream, Thread &thread,
             wq->get_lock().assert_held();
             wq->update_parked_thread_effective_profile(&thread);
         } else {
-            profile.recompute_effective_profile();
+            context.recompute_profile();
         }
         update_dynamic_params(oldep, profile.effective);
     }
@@ -119,10 +119,9 @@ auto Scheduler::on_thread_base_profile_overrided(Thread &thread) -> void {
             continue;
         }
 
-        auto &profile = context.m_profile;
         auto const state = thread.state();
         if (state != Thread::State::Ready && state != Thread::State::Running) {
-            profile.recompute_effective_profile();
+            context.recompute_profile();
             return;
         }
 
@@ -134,7 +133,7 @@ auto Scheduler::on_thread_base_profile_overrided(Thread &thread) -> void {
             // recorded; that reschedule puts the thread back in the queue at
             // it when it has the lock again, and picks anew. Dequeuing it
             // here would take a thread off a queue it is not in.
-            profile.recompute_effective_profile();
+            context.recompute_profile();
             return;
         }
 
@@ -145,7 +144,7 @@ auto Scheduler::on_thread_base_profile_overrided(Thread &thread) -> void {
         auto const dequeued = scheduler.dequeue_thread(&thread, Save | SkipClock);
         DEBUG_ASSERT(Status::Ok == dequeued);
 
-        profile.recompute_effective_profile();
+        context.recompute_profile();
 
         [[maybe_unused]]
         auto const enqueued =

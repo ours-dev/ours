@@ -7,6 +7,7 @@
 #include <ours/cpu.hpp>
 #include <ours/cpu_mask.hpp>
 #include <ours/sync/types.hpp>
+#include <ours/task/schedule.hpp>
 #include <ours/task/scheduler_common.hpp>
 #include <ours/task/scheduler_profiles.hpp>
 #include <ours/task/scheduler_types.hpp>
@@ -313,6 +314,7 @@ class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
         , m_rr_hook()
         , m_metric()
         , m_profile(profile)
+        , m_schedule(find_schedule(profile.discipline))
         // Zero, which is a lie: every reader of these three tests them against
         // INVALID_CPU_NUM to mean "not on a CPU yet", and 0 is a perfectly
         // good CPU number, so "nowhere" and "on the boot CPU" are the same
@@ -334,6 +336,43 @@ class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
     FORCE_INLINE
     auto discipline() const -> Discipline {
         return m_profile.effective.discipline;
+    }
+
+    /// The schedule of this thread's discipline, to call through. Held here, not
+    /// looked up from discipline() at each call, so a call on a thread is a call
+    /// and nothing more: the lookup is a function in another translation unit
+    /// when the discipline is Fair.
+    ///
+    /// It is always the schedule of discipline(): both are set where the
+    /// effective profile is, the constructor and recompute_profile(). Empty
+    /// for a discipline nothing implements (Deadline), and a call through an
+    /// empty one traps, which the assertion here says in words first.
+    FORCE_INLINE
+    auto schedule() const -> ustl::Ref<Schedule> {
+        DEBUG_ASSERT(m_schedule, "No schedule for discipline[{}]",
+                     std::to_underlying(discipline()));
+        return m_schedule;
+    }
+
+    /// The same, for a caller that has an answer for a discipline nothing
+    /// implements: the reference is empty then, and is tested before it is
+    /// called.
+    FORCE_INLINE
+    auto schedule_if_any() const -> ustl::Ref<Schedule> {
+        return m_schedule;
+    }
+
+    /// Works the effective profile out again, and takes the schedule of the
+    /// discipline it comes out as. The base profile can name another discipline
+    /// than the thread had (Thread::override_base_profile()), and the thread has
+    /// to be called through the new one from then on.
+    ///
+    /// Called with the thread off its run queue, if it was on one: a queue holds
+    /// a thread by its weight and is the discipline's.
+    FORCE_INLINE
+    auto recompute_profile() -> void {
+        m_profile.recompute_effective_profile();
+        m_schedule = find_schedule(discipline());
     }
 
     /// The virtual deadline this thread is ordered by.
@@ -473,6 +512,9 @@ class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
     Metric m_metric;
 
     Profile m_profile;
+
+    /// The schedule of m_profile.effective.discipline; see schedule().
+    ustl::Ref<Schedule> m_schedule;
     CpuNum m_last_cpu;
     CpuNum m_curr_cpu;
     CpuNum m_wake_cpu;

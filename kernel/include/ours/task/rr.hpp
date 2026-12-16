@@ -4,6 +4,7 @@
 #define OURS_TASK_RR_HPP 1
 
 #include <ours/task/rr_run_queue.hpp>
+#include <ours/task/run_queue.hpp>
 #include <ours/task/schedule.hpp>
 #include <ours/task/scheduler_state.hpp>
 
