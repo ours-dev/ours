@@ -8,7 +8,15 @@
 #include <ours/task/wait_queue_base.hpp>
 #include <ours/time/clock.hpp>
 
+#include <atomic>
+
+#include <arch/spin_hint.hpp>
+
 namespace ours::task {
+namespace {
+    /// WaitQueueBase::unpark_give_ways().
+    std::atomic<u64> UNPARK_GIVE_WAYS{0};
+} // namespace
 
 // Both of these require |thread|'s PI lock, and the requirement cannot be
 // written as TA_REQUIRES on their declarations: wait_queue_base.hpp only has
@@ -142,7 +150,8 @@ auto WaitQueueBase::park_thread_postamble(Thread *thread, time::Deadline deadlin
     return waiter_state.status();
 }
 
-auto WaitQueueBase::unpark_thread(Thread *thread, Status status) -> void {
+TA_NO_THREAD_SAFETY_ANALYSIS
+auto WaitQueueBase::try_unpark_thread(Thread *thread, Status status) -> bool {
     // Both callers come here holding |thread|'s PI lock, and this used to
     // end in wake_dequeued_thread(), which takes that lock again. SpinLock
     // does not nest: in dbg_1 that is SpinLock::acquire()'s !is_held()
@@ -152,13 +161,37 @@ auto WaitQueueBase::unpark_thread(Thread *thread, Status status) -> void {
     thread->get_pi_lock().assert_held();
     DEBUG_ASSERT(!!(thread->state() & Thread::State::Parked));
 
-    if (!dequeue_waiter(thread->waiter_state(), status)) {
-        // Already claimed by a racing notify or timeout; that path owns
-        // the wake.
-        return;
+    // One attempt, and not a Guard: a Guard waits, and this caller holds the
+    // thread's lock while it asks for the queue's, the opposite order to the
+    // walk along the inheritance chain (see the declaration). An older walk
+    // that holds the queue and waits for the thread would wait for us, and we
+    // for it. Nothing here is waited for, so there is no such wait, and the
+    // caller starts again once the walk has let go.
+    //
+    // Both callers have interrupts off already -- suspend_or_kill() through
+    // its Guard, handle_timeout() because it runs in the timer interrupt --
+    // which is the state a Guard on this lock would leave. lockdep is not
+    // told: it learns an order from locks that are waited for, and one taken
+    // by a try cannot be the wait that closes a cycle. The analysis is off for
+    // the same reason it is in handle_timeout() -- it knows a Guard, not a
+    // lock taken by hand.
+    auto &lock = m_lock.lock();
+    if (!lock.try_acquire()) {
+        UNPARK_GIVE_WAYS.fetch_add(1, std::memory_order_relaxed);
+        return false;
     }
+    auto const dequeued = dequeue_waiter_locked(thread->waiter_state(), status);
+    lock.release();
 
-    wake_dequeued_thread_locked(thread, status);
+    // Already claimed by a racing notify or timeout; that path owns the wake.
+    if (dequeued) {
+        wake_dequeued_thread_locked(thread, status);
+    }
+    return true;
+}
+
+auto WaitQueueBase::unpark_give_ways() -> u64 {
+    return UNPARK_GIVE_WAYS.load(std::memory_order_relaxed);
 }
 
 auto WaitQueueBase::update_parked_thread_effective_profile(Thread *thread) -> void {
@@ -197,9 +230,7 @@ auto WaitQueueBase::enqueue_waiter_locked(WaiterState &waiter) -> void {
     auto _ = m_waiters.insert(waiter);
 }
 
-auto WaitQueueBase::dequeue_waiter(WaiterState &waiter, Status status) -> bool {
-    Guard<sync::ChainSpinLock, IrqSave> guard(m_lock);
-
+auto WaitQueueBase::dequeue_waiter_locked(WaiterState &waiter, Status status) -> bool {
     // A timeout firing on one CPU can meet a notify on another, both aimed
     // at this waiter. Whoever takes the lock second must not erase the
     // node a second time.
@@ -261,22 +292,37 @@ auto WaitQueueBase::wake_dequeued_thread_locked(Thread *thread, Status status) -
 /// cancel() has marked the timer -- there is nothing left to time out, the
 /// thread is already awake.
 ///
+/// The queue's lock is the other half. While an older walk holds it and waits
+/// for this thread's PI lock, this handler must not wait for the queue with
+/// the PI lock in hand, so try_unpark_thread() makes one attempt and answers
+/// false, and the handler lets the PI lock go and begins again: the walk gets
+/// the lock, finishes, and the next round finds the queue free or the thread
+/// gone from it. Each round looks at the thread afresh, because between two
+/// of them anyone may have woken it. It cannot have parked again by then:
+/// that needs the thread to run, and its first act on running is
+/// Timer::cancel(), which waits for this handler.
+///
 /// The lock is released by hand because lockdep::Guard cannot adopt a lock
 /// that was acquired by a try. Interrupts are off already (timer handlers
 /// run from the tick), which is the state Guard without IrqSave assumes.
 auto WaitQueueBase::handle_timeout(time::Timer *timer, Thread *thread) -> void {
     auto &pi_lock = thread->get_pi_lock();
-    if (timer->trylock_or_cancel(pi_lock.lock())) {
-        return;
-    }
+    while (true) {
+        if (timer->trylock_or_cancel(pi_lock.lock())) {
+            return;
+        }
 
-    // No queue: a notify dequeued the thread and is now waiting for this PI
-    // lock to unpark it (Event::signal() takes it only after dropping the
-    // queue lock). That wake is the thread's; there is nothing to time out.
-    auto const wq = thread->waiter_state().wait_queue();
-    if (wq != nullptr) {
-        wq->unpark_thread(thread, Status::TimeOut);
+        // No queue: a notify dequeued the thread and is now waiting for this
+        // PI lock to unpark it (Event::signal() takes it only after dropping
+        // the queue lock). That wake is the thread's; there is nothing to
+        // time out.
+        auto const wq = thread->waiter_state().wait_queue();
+        auto const done = wq == nullptr || wq->try_unpark_thread(thread, Status::TimeOut);
+        pi_lock.lock().release();
+        if (done) {
+            return;
+        }
+        arch::spin_hint();
     }
-    pi_lock.lock().release();
 }
 } // namespace ours::task

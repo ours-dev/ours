@@ -189,3 +189,55 @@ None; the user has paused predictions.
 - Why does a walk read its token from the lock it starts at, and what would go wrong if it drew a new one?
 - Why does `unlock_pi_chain_common()` stop at the first lock that is not held under the walk's token, and what does it do about a chain that loops back to `start`?
 - Which sites make it unsafe to call the walk from the `Mutex` slow path today, and what must change in them first?
+
+## A wake aimed at one parked thread gives way to an older walk instead of waiting for the queue (2026-12-15)
+
+**Files**
+- `kernel/include/ours/task/wait_queue_base.hpp`, `kernel/kernel/task/wait_queue_base.cpp` — `unpark_thread()` is `try_unpark_thread()`, which answers false when the queue's lock is held; `dequeue_waiter()` is `dequeue_waiter_locked()`; `handle_timeout()` retries; `unpark_give_ways()`
+- `kernel/include/ours/task/thread.hpp`, `kernel/kernel/task/thread.cpp` — `suspend_or_kill()` retries `try_suspend_or_kill()`
+- `kernel/tests/wait_queue_test.cpp` — `WaitQueue.ATimeoutGivesWayToAnOlderWalk` and `WaitQueue.ASuspendGivesWayToAnOlderWalk`
+- `docs/repairs/261215/kernel-sync.md`, `.agents/skills/kernel-design/references/task.md` — item 3 narrowed, the decision
+
+**Symptom**
+None today; the walk of the previous entry is not called yet. It is the step that has to come before it: once a walk holds a queue's lock and reaches for the PI lock of a thread parked on it, the two ways of waking that one thread deadlock with it.
+
+**Cause**
+`handle_timeout()` and `Thread::suspend_or_kill()` hold the parked thread's PI lock and then take the queue's, through `unpark_thread()` and `dequeue_waiter()`, with a Guard, which waits. A walk that starts at the queue takes it first and then the thread, the other way round. A walk older than the wake waits for the PI lock the wake holds, and the wake waits for the queue lock the walk holds. A lock gives way to an older holder only when it is asked through a token, and the wake never was.
+
+**Change**
+The wake no longer waits for the queue while it holds the thread's lock. `try_unpark_thread()` makes one `try_acquire()` of the queue's lock and answers false if it is held, having done nothing; true when the thread was woken, and equally when it was no longer in the queue, which is a notify or a timeout that got there first and owns the wake.
+
+On false the caller lets go of the PI lock and begins again from looking at the thread, because anyone may have woken it in between:
+- `handle_timeout()` loops over `trylock_or_cancel()`, the read of the thread's queue, and the attempt. A thread cannot have parked again between two rounds: it would have to run, and its first act on running is `Timer::cancel()`, which waits for this handler; and `trylock_or_cancel()` gives up once cancel has marked the timer.
+- `suspend_or_kill()` is now a loop over `try_suspend_or_kill()`, the old body returning whether it finished. The signal it sets first is the same on every round, so setting it again is harmless.
+
+The older walk takes the PI lock the next time the wake has let go of it, finishes, and the next round finds the queue free, or the thread gone from it. A site that never waits while it holds a lock cannot be one end of a deadlock, whatever the walk does; this is the whole argument, and it does not need the site to have a token. `unpark_give_ways()` counts the rounds that met a held queue, over all queues, one relaxed `fetch_add` on a path that is already the slow one.
+
+The queue's lock taken by the try is not told to lockdep, which learns an order from locks that are waited for; the same order is still recorded wherever a thread parks (its PI lock, then the queue's), and the analysis is off on `try_unpark_thread()` for the reason it is off in `handle_timeout()`.
+
+**Reference**
+Zircon avoids the case by order: `OwnedWaitQueue::BlockAndAssignOwner()` takes the queue's lock first and the thread's second, inside `ChainLockTransaction::UntilDone`, which retries the whole on a back-off. This change keeps the order of this tree (the thread's lock outer) and makes the inner acquisition a try, which is the cheaper of the two options put to the user on 2026-12-15 (B); the other, a token kept by the site with `acquire_in_chain()` on both locks (A), is what Zircon's retry amounts to.
+
+**Verification**
+`WaitQueue.ATimeoutGivesWayToAnOlderWalk` and `WaitQueue.ASuspendGivesWayToAnOlderWalk`, on 4 CPUs: a waiter parked on an owned queue on CPU 1; a walk on CPU 0 draws a token, takes the queue's lock and spins with interrupts off until the wake has met it, then takes the waiter's PI lock under that token; the wake is the waiter's own timer in one and a `suspend()` from a third thread in the other. Both wakes gave way (6 rounds and 1 in one run), the walk got the PI lock under its own token, and the waiters came back with `TimeOut` and `InternalIrqRetry`.
+
+To check that the tests can fail, I put a waiting `acquire()` back in `try_unpark_thread()`: the walk spun on CPU 0 with interrupts off holding one lock, the wake spun on CPU 1, and the lockup detector reported both and rebooted. The change is not in the tree.
+
+`boot_check.py --out out/pi`: dbg and rel PASS (48 and 46 passed), host tests 186 passed, ktest 119 passed, 0 failed, 17 skipped. `--out out/pi-fair --no-tests`: dbg and rel PASS. clang-tidy: no finding in the changed lines.
+
+**Deliberately not done**
+- `Mutex::acquire_slowpath()` and `OwnedWaitQueue::park_and_assign_owner()` hold the running thread's PI lock and then take the queue's with a Guard, and are walks themselves once PI is wired. Their shape is not known until the walk is called from them, so they change then (item 3 of `docs/repairs/261215/kernel-sync.md`, now narrowed to them).
+- `Scheduler::Pi::common()` calls `update_parked_thread_effective_profile()` after asserting the queue's lock is held, and that function takes the lock itself. Nothing calls `common()`; the propagation step rewrites it, and it was not touched.
+- A kept token (A) was not built. A wake can starve in principle: a queue that is held every time it is tried. `unpark_give_ways()` is what would show it; if it does, the site takes its token the way a walk does and each round is older than the last.
+- Event, Semaphore and RwLock: their queues end every chain, so a walk that holds one waits for nothing after it.
+
+**How it was found**
+Reading the sites that take a PI lock and then a queue lock for the previous entry's repair item 3, then separating the ones that wait on an owned queue from the ones on a plain queue.
+
+**The user's prediction**
+None; the user has paused predictions.
+
+**Three questions you should be able to answer**
+- Why can a wake that holds a thread's PI lock and makes one attempt at the queue's lock never be one end of a deadlock, when the same wake with a waiting acquire can?
+- Why is it safe for `handle_timeout()` to let go of the PI lock between rounds, and what would be wrong if the thread could park again meanwhile?
+- What would show that a wake starves, and what is the change if it does?

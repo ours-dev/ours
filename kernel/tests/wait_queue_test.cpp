@@ -14,7 +14,7 @@
 //     answers InternalIrqRetry -- not Ok, which would tell the waiter it got
 //     what it waited for.
 //
-// Both reach WaitQueueBase::unpark_thread() holding the woken thread's PI lock,
+// Both reach WaitQueueBase::try_unpark_thread() holding the woken thread's PI lock,
 // and until 2026-10-03 that function took the same lock again: dbg_1 would
 // stop on SpinLock::acquire()'s !is_held() assertion, and a build without
 // assertions would spin for good with interrupts off. Nothing in a normal
@@ -25,8 +25,19 @@
 // Why an in-kernel test: a wait queue's slow path is the scheduler, so a host
 // test can neither park a thread nor end its park from a timer interrupt, and
 // the suspend path needs another thread to run while this one is parked.
+//
+// WaitQueue.A*GivesWayToAnOlderWalk: the same two wakes, met by a walk along
+// the priority inheritance chain that is older than they are. The walk holds
+// the waiter's queue and reaches for the waiter's PI lock, the other way
+// round from the wake, which holds the PI lock and reaches for the queue. A
+// wake that waited for the queue would be waiting for the walk while the walk
+// waited for it, on two CPUs, with nothing in the kernel to end it but the
+// lockup detector. The wake must instead let go of the PI lock, and finish
+// once the walk has done.
+#include <ours/cpu.hpp>
 #include <ours/lockdep.hpp>
 #include <ours/mm/alloc_flags.hpp>
+#include <ours/sync/chain_spin_lock.hpp>
 #include <ours/sync/event.hpp>
 #include <ours/task/owned_wait_queue.hpp>
 #include <ours/task/thread.hpp>
@@ -34,6 +45,9 @@
 
 #include <atomic>
 
+#include <arch/auto_interrupt_disabler.hpp>
+#include <arch/spin_hint.hpp>
+#include <concurrent/chain_lock.hpp>
 #include <heap/new.hpp>
 #include <ktest/ktest.hpp>
 #include <logz4/log.hpp>
@@ -175,6 +189,261 @@ namespace {
             FAIL("the waiter finishes once released");
         }
         delete c;
+    }
+
+    using Result = sync::ChainSpinLock::Result;
+
+    /// How long the walk waits for the wake to meet the lock it holds. The
+    /// wake needs a timer or a thread to be scheduled, which under QEMU's TCG
+    /// takes a while.
+    constexpr auto WALK_WAITS_FOR_THE_WAKE = Seconds(4);
+    /// How long the waiter of the timed case waits: long enough for the walk
+    /// to take the queue before the timer fires, which it is spawned to do.
+    constexpr auto TIMED_WAIT = Milliseconds(400);
+
+    /// One waiter parked on a queue, one older walk holding that queue, and
+    /// one wake aimed at the waiter. On the heap, as SuspendCase is: a thread
+    /// that never comes back still points here.
+    struct GiveWayCase {
+        task::OwnedWaitQueue queue;
+        /// The waiter's wait ends at its deadline, which nothing else ends
+        /// (timed), or is interruptible and for ever, and the test suspends it.
+        bool timed = false;
+
+        task::Thread *waiter = nullptr;
+        Status woken_status = Status::Ok;
+        std::atomic<bool> woken{false};
+        std::atomic<bool> may_exit{false};
+        std::atomic<bool> done{false};
+
+        /// The walk has taken, or tried to take, the queue: the wake that is
+        /// not the timer's may begin.
+        std::atomic<bool> walk_began{false};
+        std::atomic<bool> walk_done{false};
+        u64 give_ways_before = 0;
+        Result queue_result = Result::Cycle;
+        Result thread_result = Result::Cycle;
+        bool walk_saw_wake_give_way = false;
+        bool thread_lock_is_the_walks = false;
+
+        std::atomic<bool> suspend_done{false};
+    };
+
+    auto give_way_waiter(void *arg) -> i32 {
+        auto &c = *static_cast<GiveWayCase *>(arg);
+
+        auto deadline = time::Deadline::infinite();
+        auto interruptible = task::Interruptible::Yes;
+        if (c.timed) {
+            deadline = time::Deadline::at(time::SteadyClock::now() + TIMED_WAIT);
+            interruptible = task::Interruptible::No;
+        }
+        c.woken_status =
+            c.queue.park_and_assign_owner(task::Thread::Current::get(), deadline, interruptible);
+        c.woken.store(true, std::memory_order_release);
+
+        // Not interruptible, as in suspended_waiter(): the Suspend signal is
+        // still pending until the test resumes the thread.
+        while (!c.may_exit.load(std::memory_order_acquire)) {
+            auto _ = task::Thread::Current::sleep_for(POLL_INTERVAL, task::Interruptible::No);
+        }
+
+        // Last touch of |c|.
+        c.done.store(true, std::memory_order_release);
+        return 0;
+    }
+
+    TA_NO_THREAD_SAFETY_ANALYSIS
+    auto release_lock(sync::ChainSpinLock &lock) -> void {
+        lock.release();
+    }
+
+    /// The older walk of a chain that goes through the waiter: its queue
+    /// first, then the waiter's own PI lock, both under a token drawn before
+    /// the wake's own. It waits, with both CPUs' interrupts as they are, for
+    /// the wake to find the queue held, so that "the wake gave way" is what
+    /// let it have the thread's lock and not luck.
+    auto older_walk(void *arg) -> i32 {
+        auto &c = *static_cast<GiveWayCase *>(arg);
+        auto const token = concurrent::ChainLockTokenGenerator::next();
+
+        {
+            arch::AutoInterruptDisabler const no_interrupts;
+            auto &queue_lock = c.queue.get_lock().lock();
+            auto &thread_lock = c.waiter->get_pi_lock().lock();
+
+            c.queue_result = queue_lock.acquire_in_chain(token);
+            c.walk_began.store(true, std::memory_order_release);
+
+            if (c.queue_result == Result::Ok) {
+                auto const give_up = time::SteadyClock::now() + WALK_WAITS_FOR_THE_WAKE;
+                while (task::WaitQueueBase::unpark_give_ways() == c.give_ways_before &&
+                       time::SteadyClock::now() < give_up) {
+                    arch::spin_hint();
+                }
+                c.walk_saw_wake_give_way =
+                    task::WaitQueueBase::unpark_give_ways() != c.give_ways_before;
+
+                // The wake holds this lock and has asked for the queue, or
+                // is about to hold it. It is younger, so it must give way.
+                c.thread_result = thread_lock.acquire_in_chain(token);
+                if (c.thread_result == Result::Ok) {
+                    c.thread_lock_is_the_walks = thread_lock.held_token() == token;
+                    release_lock(thread_lock);
+                }
+                release_lock(queue_lock);
+            }
+        }
+
+        // Last touch of |c|, by this thread.
+        c.walk_done.store(true, std::memory_order_release);
+        return 0;
+    }
+
+    /// The suspend, on a CPU of its own, begun once the walk has the queue.
+    auto suspender(void *arg) -> i32 {
+        auto &c = *static_cast<GiveWayCase *>(arg);
+        while (!c.walk_began.load(std::memory_order_acquire)) {
+            arch::spin_hint();
+        }
+        auto _ = c.waiter->suspend();
+        c.suspend_done.store(true, std::memory_order_release);
+        return 0;
+    }
+
+    /// Whether |thread| is parked in a queue, however it waits.
+    auto is_parked_in_a_queue(task::Thread *const thread) -> bool {
+        Guard<sync::ChainSpinLock, lockdep::IrqSave> const guard{thread->get_pi_lock()};
+        return thread->is_state_parked() && thread->waiter_state().wait_queue() != nullptr;
+    }
+
+    auto spawn_on(char const *name, task::Thread::StartRoutine routine, void *arg, CpuNum cpu)
+        -> task::Thread * {
+        auto *const thread = task::Thread::spawn(name, routine, arg, task::DEFAULT_PRIORITY);
+        if (thread == nullptr) {
+            return nullptr;
+        }
+        thread->set_cpu_affinity_hard(CpuMask::of(cpu));
+        auto _ = thread->detach();
+        return thread;
+    }
+
+    /// What the test has to say about one run, copied out of the case before
+    /// it is freed.
+    struct GiveWayOutcome {
+        bool finished = false;
+        Result queue_result = Result::Cycle;
+        Result thread_result = Result::Cycle;
+        bool walk_saw_wake_give_way = false;
+        bool thread_lock_is_the_walks = false;
+        Status woken_status = Status::Ok;
+        u64 give_ways = 0;
+    };
+
+    /// Parks a waiter on CPU 1, takes its queue with a walk on CPU 0, and
+    /// aims one wake at the waiter: its own timeout when |timed|, a suspend
+    /// from a third thread otherwise.
+    auto run_give_way_case(bool const timed) -> GiveWayOutcome {
+        GiveWayOutcome outcome;
+        constexpr auto WALK_CPU = static_cast<CpuNum>(0);
+        constexpr auto WAKE_CPU = static_cast<CpuNum>(1);
+
+        auto *const c = new (mm::ALLOC_KERNEL) GiveWayCase{};
+        if (c == nullptr) {
+            return outcome;
+        }
+        c->timed = timed;
+
+        c->waiter = spawn_on("give-way-waiter", give_way_waiter, c, WAKE_CPU);
+        if (c->waiter == nullptr) {
+            delete c;
+            return outcome;
+        }
+        auto _ = c->waiter->resume();
+        if (!poll_until([c] { return is_parked_in_a_queue(c->waiter); })) {
+            log::error("WaitQueue:   the waiter never parked; leaking its state");
+            return outcome;
+        }
+
+        c->give_ways_before = task::WaitQueueBase::unpark_give_ways();
+
+        // The walk first, so that it is older than the wake and has the queue
+        // by the time the wake looks for it.
+        auto *const walk = spawn_on("give-way-walk", older_walk, c, WALK_CPU);
+        if (walk == nullptr) {
+            log::error("WaitQueue:   no thread for the walk; leaking the waiter's state");
+            return outcome;
+        }
+        auto _ = walk->resume();
+
+        if (!timed) {
+            auto *const site = spawn_on("give-way-suspend", suspender, c, WAKE_CPU);
+            if (site == nullptr) {
+                log::error("WaitQueue:   no thread for the suspend; leaking the state");
+                return outcome;
+            }
+            auto _ = site->resume();
+        }
+
+        auto const finished = poll_until([c, timed] {
+            return c->walk_done.load(std::memory_order_acquire) &&
+                   c->woken.load(std::memory_order_acquire) &&
+                   (timed || c->suspend_done.load(std::memory_order_acquire));
+        });
+        if (!finished) {
+            log::error("WaitQueue:   the walk and the wake did not both finish; leaking the state");
+            return outcome;
+        }
+
+        outcome.queue_result = c->queue_result;
+        outcome.thread_result = c->thread_result;
+        outcome.walk_saw_wake_give_way = c->walk_saw_wake_give_way;
+        outcome.thread_lock_is_the_walks = c->thread_lock_is_the_walks;
+        outcome.woken_status = c->woken_status;
+        outcome.give_ways = task::WaitQueueBase::unpark_give_ways() - c->give_ways_before;
+
+        if (!timed) {
+            auto _ = c->waiter->resume();
+        }
+        c->may_exit.store(true, std::memory_order_release);
+        if (!poll_until([c] { return c->done.load(std::memory_order_acquire); })) {
+            log::error("WaitQueue:   the waiter did not finish; leaking its state");
+            return outcome;
+        }
+        outcome.finished = true;
+        delete c;
+        return outcome;
+    }
+
+    auto check_give_way(GiveWayOutcome const &outcome) -> void {
+        ASSERT_TRUE(outcome.finished, "the walk, the wake and the waiter all finish");
+        EXPECT_TRUE(outcome.queue_result == Result::Ok, "the walk takes the queue");
+        EXPECT_TRUE(outcome.walk_saw_wake_give_way, "the wake finds the queue held and gives way");
+        EXPECT_TRUE(outcome.thread_result == Result::Ok,
+                    "the older walk takes the waiter's PI lock the wake let go of");
+        EXPECT_TRUE(outcome.thread_lock_is_the_walks, "and holds it under its own token");
+        EXPECT_TRUE(outcome.give_ways >= 1, "the give-way is counted");
+        log::info("WaitQueue:   the wake gave way {} times", outcome.give_ways);
+    }
+
+    KTEST(WaitQueue, ATimeoutGivesWayToAnOlderWalk) {
+        if (Cpu::num_online_cpus() < 2) {
+            KTEST_SKIP("needs at least two online CPUs");
+        }
+        auto const outcome = run_give_way_case(true);
+        check_give_way(outcome);
+        EXPECT_EQ(outcome.woken_status, Status::TimeOut,
+                  "and the wait still ends in its timeout, after the walk");
+    }
+
+    KTEST(WaitQueue, ASuspendGivesWayToAnOlderWalk) {
+        if (Cpu::num_online_cpus() < 2) {
+            KTEST_SKIP("needs at least two online CPUs");
+        }
+        auto const outcome = run_give_way_case(false);
+        check_give_way(outcome);
+        EXPECT_EQ(outcome.woken_status, Status::InternalIrqRetry,
+                  "and the wait still ends in the suspend, after the walk");
     }
 
 } // namespace

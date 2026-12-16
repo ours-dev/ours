@@ -98,12 +98,17 @@
   decision of 2026-12-15). The walk's locks bypass lockdep, which reports
   same-class nesting as a cycle; the token order is what rules a cycle out.
   Nothing outside the tests calls the walk yet, and none may until every site
-  that holds a PI lock and then waits for an owned queue's lock (the timeout,
-  kill and re-key paths of a parked thread, and the `Mutex` slow path) can
-  back off, because such a site never gives way and an older walk deadlocks
-  with it. A plain `WaitQueue` (`Event`, `Semaphore`, `RwLock`) ends every
-  chain, so its sites are safe. A cycle in the chain is refused or
-  stopped at, as the caller asks (`LockingBehavior`). `release()` takes no
+  that holds a PI lock and then waits for an owned queue's lock gives way,
+  because such a site never does and an older walk deadlocks with it. A plain
+  `WaitQueue` (`Event`, `Semaphore`, `RwLock`) ends every chain, so its sites
+  are safe. The wake of one parked thread (`handle_timeout()`,
+  `suspend_or_kill()`) gives way by never waiting for the queue while it holds
+  the thread's PI lock: `try_unpark_thread()` is one attempt, false means the
+  lock was held, and the caller lets go of the PI lock and begins again from
+  looking at the thread. The `Mutex` slow path and `park_and_assign_owner()`
+  still wait (repair item 3), and change when the walk is wired into them. A
+  cycle in the chain is refused or stopped at, as the caller asks
+  (`LockingBehavior`). `release()` takes no
   token and is checked by CPU, because a context switch hands two PI locks
   across and the thread on the far side releases the one it left behind. The
   lock counts as a spin lock held (`spinlock::priv::note_lock_taken()`),

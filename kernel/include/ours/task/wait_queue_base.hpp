@@ -115,7 +115,29 @@ class WaitQueueBase {
     /// that the caller has just looked at it under that lock and decided --
     /// suspend_or_kill() saw it Parked and interruptible, handle_timeout()
     /// won the lock against the thread's own timer cancel.
-    auto unpark_thread(Thread *thread, Status = Status::Ok) -> void;
+    ///
+    /// The queue's lock is taken by one attempt, and **false means it was
+    /// held**: nothing was done, and the caller must let go of |thread|'s PI
+    /// lock and begin again from reading what the thread is doing. The order
+    /// here is the thread's lock, then the queue's, and a walk along the
+    /// priority inheritance chain takes them the other way round, queue first.
+    /// A walk that is older than this caller holds the queue and waits for
+    /// the thread; a caller that waited for the queue in turn would be
+    /// waiting for the walk while the walk waited for it. So the caller never
+    /// waits for the queue while it holds the thread's lock: it gives the
+    /// lock up, and the walk, which is older, takes it.
+    ///
+    /// True when the thread was woken, and equally when it was not still in
+    /// this queue: a notify or a timeout got there first, and that wake is
+    /// theirs.
+    [[nodiscard]]
+    auto try_unpark_thread(Thread *thread, Status = Status::Ok) -> bool;
+
+    /// How many times try_unpark_thread() has found the queue's lock held and
+    /// gone back to its caller, over all queues since boot. What a hot queue
+    /// costs a timeout or a kill is this, and so is the evidence that the
+    /// wake gave way and did not wait.
+    static auto unpark_give_ways() -> u64;
 
     auto update_parked_thread_effective_profile(Thread *thread) -> void;
 
@@ -215,12 +237,14 @@ class WaitQueueBase {
     TA_REQUIRES(get_lock())
     auto enqueue_waiter_locked(WaiterState &waiter) -> void;
 
-    /// Returns false if the waiter was already off this queue, which is
+    /// Takes |waiter| off this queue and records |status| as what it was woken
+    /// with. Returns false if the waiter was already off this queue, which is
     /// the normal outcome when a timeout and a notify race for it.
-    auto dequeue_waiter(WaiterState &waiter, Status status) -> bool;
+    TA_REQUIRES(get_lock())
+    auto dequeue_waiter_locked(WaiterState &waiter, Status status) -> bool;
 
     /// wake_dequeued_thread() for a caller that already holds |thread|'s PI
-    /// lock: unpark_thread(). A lock taken alone does not nest, so that caller must not
+    /// lock: try_unpark_thread(). A lock taken alone does not nest, so that caller must not
     /// go through the form that takes the lock. The caller's hold has to give
     /// what wake_dequeued_thread()'s own does, interrupts and preemption off:
     /// suspend_or_kill() takes it IrqSaveAndPreemptDisable, and
@@ -238,9 +262,9 @@ class WaitQueueBase {
                           WaiterState::ManagedOption);
     Queue m_waiters;
     /// Held with interrupts off, always: a timeout firing on this CPU takes it
-    /// from its timer callback (handle_timeout(), through dequeue_waiter()) to
-    /// take its waiter off the queue, and would spin for ever on a holder it
-    /// had interrupted.
+    /// from its timer callback (handle_timeout(), through try_unpark_thread())
+    /// to take its waiter off the queue, and would spin for ever on a holder
+    /// it had interrupted.
     lockdep::Lock<sync::ChainSpinLock> m_lock{lockdep::lock_class<struct WaitQueueLock>()};
     /// Hands out QueueKey::seq. Per-queue rather than global: it only has
     /// to order waiters against their own queue's peers.
