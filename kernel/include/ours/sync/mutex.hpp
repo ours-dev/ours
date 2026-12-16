@@ -38,6 +38,12 @@ class TA_CAPABILITY("Mutex") Mutex: public priv::LockNameStorage<Mutex, LOCK_TRA
     /// harmless only because the spin loop ignored its duration anyway.
     constexpr static auto SPIN_MAX_DURATION = Duration(Microseconds(150));
 
+    Mutex() = default;
+
+    /// Waits until no release is still letting go of the queue's lock: see
+    /// the definition.
+    ~Mutex();
+
     TA_ACQUIRE() FORCE_INLINE
     auto acquire(Duration spining_duration = SPIN_MAX_DURATION) -> void;
 
@@ -94,6 +100,13 @@ class TA_CAPABILITY("Mutex") Mutex: public priv::LockNameStorage<Mutex, LOCK_TRA
     auto record_initial_assigned_cpu() -> void;
 
     auto reset_initial_assigned_cpu() -> void;
+
+    /// How many attempts of a contended acquire or release, over all mutexes
+    /// since boot, found a lock held by an older walk and began again. Read
+    /// by the tests, which need to know the slow path gave way.
+    static auto give_ways() -> u64;
+
+    friend struct MutexTestAccess;
 
     std::atomic<State> m_state;
     std::atomic<CpuNum> m_cpunum;

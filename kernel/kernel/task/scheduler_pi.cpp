@@ -107,9 +107,19 @@ auto Scheduler::Pi::common(Upstream &upstream, OwnedWaitQueue &owq,
 /// A thread that is on no queue and not running -- one that has not started, or
 /// is parked or asleep -- has only its profile to recompute: its weight is read
 /// when it is enqueued, which is when it wakes.
+///
+/// A change that may change who runs asks its CPU for a reschedule: a queued
+/// thread that weighs more than it did may outrank what runs there, and a
+/// running thread that weighs less may be outranked by one that waits. Which
+/// it is, the discipline decides at that reschedule; without the request it
+/// would decide at the CPU's next tick, and a thread boosted to let go of what
+/// a heavier one waits for would wait that long to run. The request is sent
+/// once the run queue lock is gone, and is paid at the requesting CPU's next
+/// preemption point, after the PI locks its caller holds are let go.
 auto Scheduler::on_thread_profile_changed(Thread &thread) -> void {
     auto &context = thread.scheduler_state();
 
+    auto resched_cpu = INVALID_CPU_NUM;
     for (;;) {
         auto const which_cpu = context.curr_cpu();
         auto &scheduler = Scheduler::Current::get(which_cpu);
@@ -147,13 +157,25 @@ auto Scheduler::on_thread_profile_changed(Thread &thread) -> void {
         auto const dequeued = scheduler.dequeue_thread(&thread, Save | SkipClock);
         DEBUG_ASSERT(Status::Ok == dequeued);
 
+        auto const old_weight = context.m_profile.effective.weight;
         context.recompute_profile();
+        auto const new_weight = context.m_profile.effective.weight;
 
         [[maybe_unused]]
         auto const enqueued =
             scheduler.enqueue_thread(&thread, EnqueueOptions::Restore | EnqueueOptions::SkipClock);
         DEBUG_ASSERT(Status::Ok == enqueued);
-        return;
+
+        auto const may_preempt = state == Thread::State::Ready && new_weight > old_weight;
+        auto const may_be_preempted = state == Thread::State::Running && new_weight < old_weight;
+        if (may_preempt || may_be_preempted) {
+            resched_cpu = which_cpu;
+        }
+        break;
+    }
+
+    if (resched_cpu != INVALID_CPU_NUM) {
+        reschedule_mask(CpuMask::of(resched_cpu));
     }
 }
 } // namespace ours::task

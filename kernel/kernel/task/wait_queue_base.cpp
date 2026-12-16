@@ -161,32 +161,46 @@ auto WaitQueueBase::try_unpark_thread(Thread *thread, Status status) -> bool {
     thread->get_pi_lock().assert_held();
     DEBUG_ASSERT(!!(thread->state() & Thread::State::Parked));
 
-    // One attempt, and not a Guard: a Guard waits, and this caller holds the
-    // thread's lock while it asks for the queue's, the opposite order to the
-    // walk along the inheritance chain (see the declaration). An older walk
-    // that holds the queue and waits for the thread would wait for us, and we
-    // for it. Nothing here is waited for, so there is no such wait, and the
-    // caller starts again once the walk has let go.
+    // The walk from the thread, under the token its lock is held under: this
+    // queue, and for an owned queue the chain after it, which taking the
+    // thread's edge back writes. It waits only for a younger holder, which
+    // gives way, and answers Backoff for an older one: a walk along the
+    // inheritance chain takes the queue before the thread, and one that holds
+    // the queue and waits for the thread would wait for us while we waited
+    // for it. So we give the thread's lock up instead, and the caller begins
+    // again once the walk has let go.
     //
     // Both callers have interrupts off already -- suspend_or_kill() through
     // its Guard, handle_timeout() because it runs in the timer interrupt --
-    // which is the state a Guard on this lock would leave. lockdep is not
-    // told: it learns an order from locks that are waited for, and one taken
-    // by a try cannot be the wait that closes a cycle. The analysis is off for
-    // the same reason it is in handle_timeout() -- it knows a Guard, not a
-    // lock taken by hand.
-    auto &lock = m_lock.lock();
-    if (!lock.try_acquire()) {
+    // which is the state every holder of the queue's lock keeps. lockdep is
+    // not told: the locks are taken by hand under a token, which a Guard does
+    // not do, and the analysis is off for the same reason.
+    auto const chain =
+        OwnedWaitQueue::lock_pi_chain_common<OwnedWaitQueue::LockingBehavior::StopAtCycle>(thread);
+    if (chain.result != sync::ChainSpinLock::Result::Ok) {
         UNPARK_GIVE_WAYS.fetch_add(1, std::memory_order_relaxed);
         return false;
     }
-    auto const dequeued = dequeue_waiter_locked(thread->waiter_state(), status);
-    lock.release();
 
-    // Already claimed by a racing notify or timeout; that path owns the wake.
-    if (dequeued) {
-        wake_dequeued_thread_locked(thread, status);
+    // Gone from the queue: a plain queue's notify took it off under the queue's
+    // lock alone, and the walk, finding it gone once it held the queue, let go
+    // of the queue and holds nothing. That wake is the thread's.
+    auto &waiter = thread->waiter_state();
+    if (waiter.wait_queue() != this) {
+        return true;
     }
+
+    [[maybe_unused]]
+    auto const dequeued = dequeue_waiter_locked(waiter, status);
+    DEBUG_ASSERT(dequeued);
+    if (auto *const owq = as_owned(this); owq != nullptr) {
+        OwnedWaitQueue::begin_propagate(*thread, *owq, OwnedWaitQueue::REMOVE_SINGLE_EDGE_OP,
+                                        chain.cycle_at);
+        OwnedWaitQueue::unlock_pi_chain_common(owq, chain.stop_point());
+    }
+    m_lock.lock().release();
+
+    wake_dequeued_thread_locked(thread, status);
     return true;
 }
 
@@ -257,8 +271,8 @@ auto WaitQueueBase::dequeue_front_locked(Status status) -> Thread * {
 auto WaitQueueBase::wake_dequeued_thread(Thread *thread, Status status) -> void {
     // The waker takes the woken thread's PI lock: unsleep() ends in
     // Scheduler::unpark_thread(), which requires it (it changes the thread's
-    // state and queues it), and the PI propagation above it reads the
-    // thread's scheduling context, which that lock guards. Until this Guard
+    // state and queues it, reading its scheduling context, which that lock
+    // guards). Until this Guard
     // existed the wake ran with no lock on |thread| at all, racing a
     // suspend_or_kill() that reads state() under the same lock.
     //
@@ -274,9 +288,11 @@ auto WaitQueueBase::wake_dequeued_thread(Thread *thread, Status status) -> void 
 auto WaitQueueBase::wake_dequeued_thread_locked(Thread *thread, Status status) -> void {
     thread->get_pi_lock().assert_held();
 
-    if (auto *const owq = as_owned(this)) {
-        OwnedWaitQueue::begin_propagate(*thread, *owq, OwnedWaitQueue::REMOVE_SINGLE_EDGE_OP);
-    }
+    // What a waiter added to an owned queue is taken back with the queue and
+    // the chain after it held, before the queue's lock went: here only the
+    // queue's lock is gone, and nothing of the chain may be written.
+    DEBUG_ASSERT(thread->waiter_state().pi_contribution() == Weight{},
+                 "a waiter's edge is taken back under the chain before it is woken");
 
     thread->waiter_state().unsleep(thread, status);
 }
@@ -294,10 +310,10 @@ auto WaitQueueBase::wake_dequeued_thread_locked(Thread *thread, Status status) -
 ///
 /// The queue's lock is the other half. While an older walk holds it and waits
 /// for this thread's PI lock, this handler must not wait for the queue with
-/// the PI lock in hand, so try_unpark_thread() makes one attempt and answers
-/// false, and the handler lets the PI lock go and begins again: the walk gets
-/// the lock, finishes, and the next round finds the queue free or the thread
-/// gone from it. Each round looks at the thread afresh, because between two
+/// the PI lock in hand, so try_unpark_thread() answers false for an older
+/// holder of the queue or of the chain after it, and the handler lets the PI
+/// lock go and begins again: the walk gets the lock, finishes, and the next
+/// round finds the queue free or the thread gone from it. Each round looks at the thread afresh, because between two
 /// of them anyone may have woken it. It cannot have parked again by then:
 /// that needs the thread to run, and its first act on running is
 /// Timer::cancel(), which waits for this handler.

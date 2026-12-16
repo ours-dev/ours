@@ -24,8 +24,12 @@ class OwnedWaitQueue final: public WaitQueueBase {
     using Self = OwnedWaitQueue;
 
   public:
-    enum class NotifyOptions {
+    /// What a wake does with the queue's owner. Either way the owner it had
+    /// goes; AssignOwner makes the thread it wakes the new one, while others
+    /// still wait.
+    enum class WakeOption {
         None,
+        AssignOwner,
     };
 
     enum class PropagateOp {
@@ -81,35 +85,15 @@ class OwnedWaitQueue final: public WaitQueueBase {
     /// A |new_owner| that waits, down a chain, on |curr| would close a loop,
     /// and the queue is left without an owner instead; so is a |new_owner|
     /// that is |curr|. The park itself never fails for it.
-    ///
-    /// Until a wake takes a waiter's edge back under the chain it changes,
-    /// nothing but the tests parks this way, and they take the edge back
-    /// before they wake the thread: see the wake in docs/repairs.
     auto park_and_assign_owner(Thread *const curr, Thread *new_owner, time::Deadline const &,
                                Interruptible) -> Status;
 
     /// Parks |curr| without adding its edge, and without touching the owner:
-    /// what every caller does until a wake takes a waiter's edge back under
-    /// the chain.
+    /// for the tests, which build a chain by hand and add its edges
+    /// themselves. It takes its locks as the park above does, |curr|'s PI
+    /// lock and then this queue's under one token, and gives way to an older
+    /// walk the same way.
     auto park_and_assign_owner(Thread *const, time::Deadline const &, Interruptible) -> Status;
-
-    /// The two halves of park_and_assign_owner(), for a caller whose reason
-    /// to block lives outside the queue and has to be re-read under the
-    /// queue's lock -- Mutex decides between taking the mutex and queueing
-    /// for it by looking at its state word there.
-    ///
-    /// park_and_assign_owner() cannot serve such a caller: it enqueues under
-    /// a lock it takes and drops by itself, so whatever the caller checked
-    /// beforehand can change before the enqueue, and a waker that runs in that
-    /// gap sees an empty queue. Same contract as
-    /// WaitQueueBase::park_thread_preamble_locked()/park_thread_postamble():
-    /// |curr|'s PI lock is held, interrupts and preemption off, across both
-    /// halves; the queue lock across the preamble only.
-    TA_REQUIRES(get_lock())
-    auto park_and_assign_owner_preamble_locked(Thread *const, time::Deadline const &, Interruptible)
-        -> Status;
-
-    auto park_and_assign_owner_postamble(Thread *const, time::Deadline const &) -> Status;
 
     /// What a replacement of the queue's owner holds once it has every lock it
     /// writes under.
@@ -175,29 +159,53 @@ class OwnedWaitQueue final: public WaitQueueBase {
     auto cancel_park_and_assign_owner_locked(Thread *const curr, ParkAndAssignOwner const &)
         -> void;
 
-    /// First half of a wake: takes up to |max_notify| waiters off the queue
-    /// without waking them. The caller holds get_lock() -- "lock_for" names
-    /// the phase, as it does for WaitQueue::lock_for_notify_one() -- so that
-    /// whatever it publishes next (Mutex::release_slowpath() writes the new
-    /// owner into its state word) is ordered against every waiter that checks
-    /// that word under the same lock before enqueueing.
+    /// The locking half of a wake, for a caller that has something to do
+    /// under the queue's lock between choosing whom to wake and waking them
+    /// (a mutex publishes the new owner in its state word there):
     ///
-    /// Nothing is returned for an empty queue.
+    ///     token = draw one, kept from one attempt to the next
+    ///     loop:
+    ///         this queue's lock, acquire_first_in_chain(token)
+    ///         threads = lock_for_wake_operation_locked(max_wake, hook)
+    ///         none: release the queue's lock, spin, again
+    ///         ... what the caller does between the halves ...
+    ///         wake_threads_locked(threads, hook, option)
+    ///         release the queue's lock, the last thing done to the queue
+    ///
+    /// Under the token the queue's lock is held under, takes the old owner's
+    /// chain, and then the PI locks of up to |max_wake| waiters from the
+    /// front, as far as |hook| allows, leaving them in the queue. Some: those
+    /// threads, none of them if nobody is to be woken, with their locks and
+    /// the owner's chain held. None: a lock on the way was held, everything
+    /// taken here has been let go, and the caller lets go of the queue's
+    /// lock and begins again under the same token.
+    ///
+    /// The order is the queue, its owner's chain, its waiters. A waiter's
+    /// lock is waited for, if a younger walk holds it, only when the queue
+    /// has no owner or its owner is the running thread; otherwise the owner's
+    /// chain may end in a thread a CPU is switching to, which waits for that
+    /// thread's lock holding a waiter's and gives way to nobody, and a
+    /// waiter's lock anybody holds sends the wake back. See the definition.
     template <typename UnparkThreads> // Thread::UnparkList
-    TA_REQUIRES(get_lock()) auto lock_for_notify_operation(usize max_notify, INotifyRequeueHook &)
+    TA_REQUIRES(get_lock()) auto lock_for_wake_operation_locked(usize max_wake,
+                                                                INotifyRequeueHook &)
         -> ustl::Option<UnparkThreads>;
 
-    /// Second half: wakes what lock_for_notify_operation() collected.
-    ///
-    /// Called with the queue lock *dropped*. Waking takes each thread's PI
-    /// lock, and in this tree the PI lock is the outer one and the queue lock
-    /// the inner, so waking under the queue
-    /// lock would take the two in the wrong order. Hence no "_locked" suffix.
-    /// Waking under the queue lock becomes possible only once every lock the
-    /// wake needs is already held before it starts, taken up front for the
-    /// whole chain.
+    /// The writing half, with what the locking half holds: takes the old
+    /// owner away and lets go of its chain; then, for each thread, takes it
+    /// off the queue and its edge back, makes it the owner when |option| says
+    /// so and others still wait, wakes it, and lets go of its lock;
+    /// WakeOption::AssignOwner wakes one thread at most. The queue's lock
+    /// stays the caller's, and letting go of it is the last thing the caller
+    /// may do to the queue: a thread woken here may own what the queue
+    /// guards, and free it (see Mutex::~Mutex()).
     template <typename UnparkThreads> // Thread::UnparkList
-    auto notify_threads(UnparkThreads threads, INotifyRequeueHook &, NotifyOptions) -> void;
+    TA_REQUIRES(get_lock()) auto wake_threads_locked(UnparkThreads threads, INotifyRequeueHook &,
+                                                     WakeOption) -> void;
+
+    /// The whole wake, for a caller with nothing to do between the halves.
+    /// Answers how many threads it woke.
+    auto wake_threads(usize max_wake, INotifyRequeueHook &, WakeOption) -> usize;
 
   private:
     /// The weight a thread inherits is the sum of the weights that wait behind
@@ -361,19 +369,21 @@ class OwnedWaitQueue final: public WaitQueueBase {
     /// written to the chain until the whole of it is held: backing off cannot
     /// undo a write.
     ///
-    /// The queue a thread waits in is read under the thread's lock, and a wake
-    /// takes the thread off the queue under the queue's lock alone, so the
-    /// thread may have gone from it by the time the walk holds the queue. The
-    /// walk reads it again then, and a thread no longer in the queue ends the
-    /// chain: the walk lets go of the queue and stops at the thread.
+    /// The queue a thread waits in is read under the thread's lock. A wake of
+    /// an owned queue takes a waiter off it only with the waiter's lock held
+    /// too, but a plain queue's notify does it under the queue's lock alone,
+    /// so the thread may have gone from a plain queue by the time the walk
+    /// holds it. The walk reads it again then, and a thread no longer in the
+    /// queue ends the chain: the walk lets go of the queue and stops at the
+    /// thread.
     ///
     /// Safe against another walk: it waits only for a lock a younger walk
     /// holds, and a younger walk gives way; under Waiting::Never it waits for
     /// nothing. Not against a site that holds a PI lock and then only waits
-    /// for an owned queue's lock, as Mutex's slow path does: such a site never
-    /// gives way, so an older walk waiting for its PI lock while it waits for
-    /// the walk's queue lock is a deadlock. Such a site takes its locks as
-    /// park_and_assign_owner() does before it may meet a walk (docs/repairs).
+    /// for an owned queue's lock: such a site never gives way, so an older
+    /// walk waiting for its PI lock while it waits for the walk's queue lock
+    /// is a deadlock. disown_all_queues() is the one left (docs/repairs); the
+    /// parks and the wakes take their locks under a token and give way.
     template <LockingBehavior Behavior, typename Applicant>
     TA_NO_THREAD_SAFETY_ANALYSIS static auto lock_pi_chain_common(Applicant *start,
                                                                   Waiting = Waiting::ForYounger)

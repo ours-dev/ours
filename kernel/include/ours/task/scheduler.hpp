@@ -99,8 +99,9 @@ class Scheduler {
 
     /// What a thread's profile is made of has changed -- its base replaced, or
     /// the weight it inherits -- with its PI lock held by the caller: works
-    /// out the effective profile again and puts the thread back in its run
-    /// queue where the new weight places it.
+    /// out the effective profile again, puts the thread back in its run
+    /// queue where the new weight places it, and asks its CPU for a
+    /// reschedule when the change may change who runs there.
     static auto on_thread_profile_changed(Thread &thread) -> void;
 
     FORCE_INLINE

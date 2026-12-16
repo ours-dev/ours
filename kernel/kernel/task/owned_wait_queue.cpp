@@ -93,67 +93,161 @@ auto OwnedWaitQueue::default_wake_hook() -> INotifyRequeueHook & {
     return DEFAULT_WAKE_HOOK;
 }
 
-/// Takes up to |max_notify| waiters off the queue, earliest virtual deadline
-/// first, under the lock the caller already holds.
+/// The owner's chain first, from the queue, as a walk takes it: a wake changes
+/// the owner whoever it wakes, so the chain is taken even when nobody is
+/// woken. Then the waiters, front first, which is the order the queue keeps
+/// them in, and each is left in the queue until the writing half: one that is
+/// not woken after all, because a lock sends the wake back, has nothing to be
+/// put back into.
 ///
-/// This used to be a stub that answered none() unconditionally, written when
-/// WaitQueue's own lock_for_notify_one/all were stubs too. Those were filled
-/// in for Event and this one was not, so Mutex::release_slowpath() never found
-/// anybody to hand the mutex to: it dropped the mutex to Available and every
-/// thread parked in acquire_slowpath() slept for good. Any contention at all
-/// cost the loser its thread.
-///
-/// The two open questions the stub recorded are answered as follows. The
-/// queue lock is the caller's across this call and whatever it publishes
-/// after it, and is dropped before notify_threads(); see the note there for
-/// why. The hook is asked per waiter and stops the batch the first time it
-/// declines, which is all a wake-or-back-off decision can mean while the hook
-/// takes no arguments; priority inheritance is still unarmed (see
-/// park_and_assign_owner()), so there is no ownership to transfer here yet.
+/// Whether a waiter's lock is waited for depends on what the owner's chain
+/// holds. When the queue has no owner, or its owner is the thread running
+/// here -- a mutex's release, where it always is -- the wake holds no thread
+/// another CPU can be switching to: the running thread is on no run queue,
+/// and with preemption off its own CPU does not switch away from it. Then a
+/// waiter's lock is waited for if a younger walk holds it, which gives way,
+/// as every walk does; that is what lets the older side win when a wake and
+/// a walk from the waiter meet, whose own token is fresh at every attempt and
+/// so never grows older than the wake's. Otherwise the chain may end in a
+/// thread a CPU is switching to from a waiter on its way into the park, which
+/// waits for that thread's lock holding the waiter's and gives way to
+/// nobody, and a waiter's lock is taken without waiting.
 template <typename UnparkThreads>
-auto OwnedWaitQueue::lock_for_notify_operation(usize max_notify, INotifyRequeueHook &hook)
+TA_NO_THREAD_SAFETY_ANALYSIS auto
+OwnedWaitQueue::lock_for_wake_operation_locked(usize const max_wake, INotifyRequeueHook &hook)
     -> ustl::Option<UnparkThreads> {
+    using Result = sync::ChainSpinLock::Result;
     verify_owned();
-    get_lock().assert_held();
+    auto &queue_lock = node_lock(*this);
+    DEBUG_ASSERT(queue_lock.is_held(), "a wake is locked from the queue's lock");
+    auto const token = queue_lock.held_token();
+
+    auto const chain = lock_pi_chain_common<LockingBehavior::StopAtCycle>(this);
+    if (chain.result != Result::Ok) {
+        return ustl::none();
+    }
+    ASSERT(chain.cycle_at == nullptr, "an owner does not wait, down a chain, on its own queue");
+
+    auto waiting = Waiting::Never;
+    if (m_owner == nullptr || m_owner == Thread::Current::get()) {
+        waiting = Waiting::ForYounger;
+    }
+    auto const take = [token, waiting](sync::ChainSpinLock &lock) -> Result {
+        if (waiting == Waiting::Never) {
+            return take_without_waiting(lock, token);
+        }
+        return lock.acquire_in_chain(token);
+    };
 
     UnparkThreads threads;
-    for (usize i = 0; i < max_notify && !is_empty(); ++i) {
-        if (!hook.allow()) {
+    usize taken = 0;
+    for (auto &waiter: m_waiters) {
+        if (taken == max_wake || !hook.allow()) {
             break;
         }
-        threads.push_back(*dequeue_front_locked(Status::Ok));
-    }
 
-    if (threads.empty()) {
-        return ustl::none();
+        auto *const thread = Thread::of(&waiter);
+        auto const result = take(node_lock(*thread));
+        if (result != Result::Ok) {
+            ASSERT(result == Result::Backoff, "a waiter is not on its queue owner's chain");
+            while (!threads.empty()) {
+                auto *const locked = &*threads.front();
+                threads.pop_front();
+                node_lock(*locked).release();
+            }
+            unlock_pi_chain_common(this, nullptr);
+            return ustl::none();
+        }
+        threads.push_back(*thread);
+        ++taken;
     }
     return ustl::some(ustl::move(threads));
 }
 
-/// Wakes each thread lock_for_notify_operation() dequeued, one PI lock at a
-/// time, through the same wake_dequeued_thread() that notify_one() uses --
-/// which also drops the waiter's edge into this queue's PI node.
+/// The owner goes before any thread is taken off: the weight each one takes
+/// back then stops at the queue, and the woken thread that becomes the owner
+/// is given what is left in it. The new owner is not waiting any more by then,
+/// so the weight stops at it; it is not running yet either, and the scheduler
+/// places it by what it weighs when it is woken.
 ///
-/// Mind |this| after the first wake. The thread woken may be the new owner of
-/// whatever this queue guards; once it runs, it can release that and free the
-/// storage the queue lives in. A mutex hands off to exactly one thread, so
-/// the loop never comes back round to touch the queue again; a caller that
-/// wakes more than one has to keep the queue alive itself.
+/// Each thread's lock goes once it is woken: the CPU it is woken onto needs
+/// that lock to switch to it, so letting go of it is what lets it run.
 template <typename UnparkThreads>
-auto OwnedWaitQueue::notify_threads(UnparkThreads threads, INotifyRequeueHook &, NotifyOptions)
+TA_NO_THREAD_SAFETY_ANALYSIS auto OwnedWaitQueue::wake_threads_locked(UnparkThreads threads,
+                                                                      INotifyRequeueHook &hook,
+                                                                      WakeOption const option)
     -> void {
+    verify_owned();
+    DEBUG_ASSERT(node_lock(*this).is_held(), "a wake writes under the queue's lock");
+    // The first thread woken would own the queue, and the second's edge,
+    // taken back, would carry its loss on into the first after its lock is
+    // gone, and then make the second an owner too.
+    ASSERT(option != WakeOption::AssignOwner || threads.size() <= 1,
+           "a wake that assigns the owner wakes one thread");
+
+    if (auto *const old_owner = m_owner; old_owner != nullptr) {
+        Self::begin_propagate(*this, *old_owner, REMOVE_SINGLE_EDGE_OP);
+        unlock_chain_from(*old_owner, nullptr);
+    }
+
     while (!threads.empty()) {
         auto *const thread = &*threads.front();
         threads.pop_front();
-        wake_dequeued_thread(thread, Status::Ok);
+        DEBUG_ASSERT(node_lock(*thread).is_held(), "a thread is woken under its PI lock");
+
+        auto _ = hook.on_notify();
+        [[maybe_unused]]
+        auto const dequeued = dequeue_waiter_locked(thread->waiter_state(), Status::Ok);
+        DEBUG_ASSERT(dequeued,
+                     "a waiter stays in its queue while its lock and the queue's are held");
+        Self::begin_propagate(*thread, *this, REMOVE_SINGLE_EDGE_OP);
+
+        if (option == WakeOption::AssignOwner && !is_empty()) {
+            DEBUG_ASSERT(m_owner == nullptr, "a wake makes one thread the owner");
+            Self::begin_propagate(*this, *thread, ADD_SINGLE_EDGE_OP);
+        }
+
+        thread->waiter_state().unsleep(thread, Status::Ok);
+        node_lock(*thread).release();
     }
 }
 
-template auto OwnedWaitQueue::lock_for_notify_operation<Thread::UnparkList>(usize,
-                                                                            INotifyRequeueHook &)
+/// Interrupts and preemption are off for the whole of it, as for
+/// assign_owner(): a timeout takes the queue's lock from interrupt context,
+/// and a thread woken here may outrank the waker on its CPU.
+TA_NO_THREAD_SAFETY_ANALYSIS
+auto OwnedWaitQueue::wake_threads(usize const max_wake, INotifyRequeueHook &hook,
+                                  WakeOption const option) -> usize {
+    verify_owned();
+    ASSERT(option != WakeOption::AssignOwner || max_wake <= 1,
+           "a wake that assigns the owner wakes one thread");
+
+    IrqAndPreemptOff const off;
+    auto const token = concurrent::ChainLockTokenGenerator::next();
+    auto &queue_lock = node_lock(*this);
+    while (true) {
+        queue_lock.acquire_first_in_chain(token);
+        auto threads = lock_for_wake_operation_locked<Thread::UnparkList>(max_wake, hook);
+        if (!threads) {
+            // A lock on the way is held; its holder may be waiting for the
+            // queue's.
+            queue_lock.release();
+            arch::spin_hint();
+            continue;
+        }
+
+        auto const woken = threads->size();
+        wake_threads_locked(ustl::move(*threads), hook, option);
+        queue_lock.release();
+        return woken;
+    }
+}
+
+template auto
+OwnedWaitQueue::lock_for_wake_operation_locked<Thread::UnparkList>(usize, INotifyRequeueHook &)
     -> ustl::Option<Thread::UnparkList>;
-template auto OwnedWaitQueue::notify_threads(Thread::UnparkList, INotifyRequeueHook &,
-                                             NotifyOptions) -> void;
+template auto OwnedWaitQueue::wake_threads_locked(Thread::UnparkList, INotifyRequeueHook &,
+                                                  WakeOption) -> void;
 
 /// Both halves of an ownership edge run under the owner thread's PI lock:
 /// the list they splice into is that thread's outgoing edge set in the
@@ -224,22 +318,21 @@ auto OwnedWaitQueue::override_thread_base_profile(Thread *thread, BaseProfile co
         // Preemption off as well as interrupts. A new base profile can make
         // |thread| -- or whatever it now boosts through the queue it waits in
         // -- outrank the running thread. The scheduler hook below recomputes
-        // the effective profile and places the thread again, but does not ask
-        // for that reschedule yet: a boosted thread waits for its CPU's next
-        // pick. When it does, it must be deferred until the PI lock is
-        // dropped, as it is for every other holder of a PI lock around a wake.
-        // Eager reschedules are not held off as well: this tree's lockdep has
-        // no eager-resched tag, and preemption is the part that matters to the
+        // the effective profile, places the thread again, and asks for that
+        // reschedule, which must be deferred until the PI lock is dropped, as
+        // it is for every other holder of a PI lock around a wake. Eager
+        // reschedules are not held off as well: this tree's lockdep has no
+        // eager-resched tag, and preemption is the part that matters to the
         // local CPU.
         Guard<sync::ChainSpinLock, IrqSaveAndPreemptDisable> guard{thread->get_pi_lock()};
 
         // The thread passes its change on only if it has added its weight to
-        // the owned queue it waits in. One that has not -- every waiter until
-        // the park path adds the edge -- changes alone, and takes no lock but
-        // its own.
+        // the owned queue it waits in. One that has not -- a thread the tests
+        // park without its edge -- changes alone, and takes no lock but its
+        // own.
         auto &waiter = thread->waiter_state();
         auto *const owq = as_owned(waiter.wait_queue());
-        bool passes_on = owq != nullptr && waiter.pi_contribution() != Weight{};
+        bool const passes_on = owq != nullptr && waiter.pi_contribution() != Weight{};
 
         PiChainLock chain{sync::ChainSpinLock::Result::Ok, nullptr, false};
         if (passes_on) {
@@ -252,15 +345,11 @@ auto OwnedWaitQueue::override_thread_base_profile(Thread *thread, BaseProfile co
                 continue;
             }
 
-            // A waker takes a waiter off the queue under the queue's lock
-            // alone, so the thread may have gone between reading its queue
-            // and the walk locking it; the walk then ends at the thread and
-            // holds nothing. The edge is the waker's to drop, and it drops
-            // what was added, not what the thread weighs now.
-            if (waiter.wait_queue() != owq) {
-                unlock_pi_chain_common(thread, chain.stop_point());
-                passes_on = false;
-            }
+            // A wake of an owned queue takes a waiter off it only under the
+            // waiter's PI lock, which is held here, so the thread is in the
+            // queue it was in when its queue was read.
+            DEBUG_ASSERT(waiter.wait_queue() == owq,
+                         "a waiter leaves an owned queue only under its own PI lock");
         }
 
         auto &context = thread->scheduler_state();
@@ -664,36 +753,45 @@ auto OwnedWaitQueue::walks_ended_by_a_wake() -> u64 {
 }
 
 /// Parks |curr| and nothing more: its edge is not added and the owner is not
-/// touched, so a wake has nothing to take back. Every caller parks this way
-/// until a wake takes a waiter's edge back under the chain it changes (see
-/// docs/repairs); the form above does both.
+/// touched, so a wake has nothing to take back but the thread itself. The
+/// tests park this way to build a chain whose edges they add by hand.
 ///
-/// The PI lock is taken here rather than asked of the caller, and it is taken
-/// with interrupts and preemption disabled, because the guard is carried into
-/// reschedule_common() through park_thread() and that is the state it
-/// requires. Event::wait_etc() takes it the same way for the same reason.
+/// The locks are taken as park_and_assign_owner() above takes them, and for
+/// the same reason: |curr|'s PI lock held while the queue's is waited for
+/// alone is a site that never gives way, and an older walk that holds the
+/// queue and waits for that PI lock (|curr| owns a queue on its chain) would
+/// wait for ever.
+TA_NO_THREAD_SAFETY_ANALYSIS
 auto OwnedWaitQueue::park_and_assign_owner(Thread *const curr, time::Deadline const &deadline,
                                            Interruptible interruptible) -> Status {
     verify_owned();
-    Guard<sync::ChainSpinLock, lockdep::IrqSaveAndPreemptDisable> guard{curr->get_pi_lock()};
-    return park_thread(curr, deadline, ThreadSignals::None, interruptible);
-}
+    DEBUG_ASSERT(curr == Thread::Current::get());
 
-/// Enqueues |curr| under the lock the caller holds; see the declaration for
-/// the contract. Like the three-argument park_and_assign_owner(), it adds no
-/// edge: Mutex parks this way until it takes its locks as
-/// park_and_assign_owner_locked() asks.
-auto OwnedWaitQueue::park_and_assign_owner_preamble_locked(Thread *const curr,
-                                                           time::Deadline const &deadline,
-                                                           Interruptible interruptible) -> Status {
-    verify_owned();
-    return park_thread_preamble_locked(curr, deadline, ThreadSignals::None, interruptible);
-}
+    IrqAndPreemptOff const off;
+    auto const token = concurrent::ChainLockTokenGenerator::next();
+    auto &pi_lock = node_lock(*curr);
+    auto &queue_lock = node_lock(*this);
+    while (true) {
+        pi_lock.acquire_first_in_chain(token);
+        auto const result = queue_lock.acquire_in_chain(token);
+        if (result == sync::ChainSpinLock::Result::Ok) {
+            break;
+        }
+        ASSERT(result == sync::ChainSpinLock::Result::Backoff,
+               "a thread does not park in a queue it holds");
+        pi_lock.release();
+        PARK_GIVE_WAYS.fetch_add(1, std::memory_order_relaxed);
+        arch::spin_hint();
+    }
 
-auto OwnedWaitQueue::park_and_assign_owner_postamble(Thread *const curr,
-                                                     time::Deadline const &deadline) -> Status {
-    verify_owned();
-    return park_thread_postamble(curr, deadline);
+    auto status = park_thread_preamble_locked(curr, deadline, ThreadSignals::None, interruptible);
+    queue_lock.release();
+    if (status == Status::Ok) {
+        status = park_thread_postamble(curr, deadline);
+    }
+    // Held again on the way back from the park.
+    pi_lock.release();
+    return status;
 }
 
 /// The two sums a propagation keeps, worked out from scratch, for the debug
