@@ -7,6 +7,7 @@
 #include <type_traits>
 #include <utility>
 
+#include <arch/spin_hint.hpp>
 #include <gktl/counter.hpp>
 #include <ustl/util/tuple.hpp>
 
@@ -21,37 +22,13 @@ namespace {
     GKTL_COUNTER(PI_DEMOTIONS, "kernel.pi.adjustment.demotions");
     GKTL_COUNTER(PI_BASE_PROFILE_OVERRIDED, "kernel.pi.adjustment.base_profile_overrided");
 
-    template <OwnedWaitQueue::PropagateOp Op, typename Upstream, typename Downstream>
-        requires PropagatingStream<Upstream, Downstream>
-    [[maybe_unused]]
-    auto propagate(Upstream &upstream, Downstream &downstream,
-                   decltype(OwnedWaitQueue::REMOVE_SINGLE_EDGE_OP)) -> void {
-        Scheduler::split_node_from_pi_graph(upstream, downstream);
-        if constexpr (IsSameV<Downstream, Thread>) {
-            PI_DEMOTIONS.add(1);
-        }
+    /// The lock of a node of the chain: a thread's PI lock, a queue's lock.
+    auto node_lock(Thread &thread) -> sync::ChainSpinLock & {
+        return thread.get_pi_lock().lock();
     }
 
-    template <OwnedWaitQueue::PropagateOp Op, typename Upstream, typename Downstream>
-        requires PropagatingStream<Upstream, Downstream>
-    [[maybe_unused]]
-    auto propagate(Upstream &upstream, Downstream &downstream,
-                   decltype(OwnedWaitQueue::ADD_SINGLE_EDGE_OP)) -> void {
-        Scheduler::join_node_to_pi_graph(upstream, downstream);
-        if constexpr (IsSameV<Downstream, Thread>) {
-            PI_PROMOTIONS.add(1);
-        }
-    }
-
-    template <OwnedWaitQueue::PropagateOp Op, typename Upstream, typename Downstream>
-        requires PropagatingStream<Upstream, Downstream>
-    [[maybe_unused]]
-    auto propagate(Upstream &upstream, Downstream &downstream,
-                   decltype(OwnedWaitQueue::BASE_PROFILE_OVERRIDED_OP)) -> void {
-        Scheduler::on_upstream_thread_base_profile_overrided(upstream, downstream);
-        if constexpr (IsSameV<Downstream, Thread>) {
-            PI_BASE_PROFILE_OVERRIDED.add(1);
-        }
+    auto node_lock(WaitQueueBase &queue) -> sync::ChainSpinLock & {
+        return queue.get_lock().lock();
     }
 
 } // namespace
@@ -78,12 +55,6 @@ namespace {
 
 auto OwnedWaitQueue::default_wake_hook() -> INotifyRequeueHook & {
     return DEFAULT_WAKE_HOOK;
-}
-
-/// Copies out a thread's inherited profile so a propagation can compare the
-/// before and after states; see begin_propagate/complete_propagate.
-auto OwnedWaitQueue::snapshot_thread_inherited_profile(Thread *thread) -> InheritedProfile {
-    return thread->scheduler_state().m_profile.inherited.snapshot();
 }
 
 /// Takes up to |max_notify| waiters off the queue, earliest virtual deadline
@@ -211,38 +182,69 @@ auto OwnedWaitQueue::disown_all_queues(Thread *thread) -> void {
 
 auto OwnedWaitQueue::override_thread_base_profile(Thread *thread, BaseProfile const &profile)
     -> void {
-    // Acquires |thread|'s lock before to get the wait queue it owned.
-    //
-    // Preemption off as well as interrupts. A new base profile can make
-    // |thread| -- or whatever it now boosts through the queue it waits in --
-    // outrank the running thread. The scheduler hook below recomputes the
-    // effective profile and places the thread again, but does not ask for that
-    // reschedule yet: a boosted thread waits for its CPU's next pick. When it
-    // does, it must be deferred until the PI lock is dropped, as it is for
-    // every other holder of a PI lock around a wake. Eager reschedules are not held off as
-    // well: this tree's lockdep has no eager-resched tag, and preemption is
-    // the part that matters to the local CPU.
-    Guard<sync::ChainSpinLock, IrqSaveAndPreemptDisable> guard{thread->get_pi_lock()};
+    while (true) {
+        // Acquires |thread|'s lock before to get the wait queue it owned.
+        //
+        // Preemption off as well as interrupts. A new base profile can make
+        // |thread| -- or whatever it now boosts through the queue it waits in
+        // -- outrank the running thread. The scheduler hook below recomputes
+        // the effective profile and places the thread again, but does not ask
+        // for that reschedule yet: a boosted thread waits for its CPU's next
+        // pick. When it does, it must be deferred until the PI lock is
+        // dropped, as it is for every other holder of a PI lock around a wake.
+        // Eager reschedules are not held off as well: this tree's lockdep has
+        // no eager-resched tag, and preemption is the part that matters to the
+        // local CPU.
+        Guard<sync::ChainSpinLock, IrqSaveAndPreemptDisable> guard{thread->get_pi_lock()};
 
-    auto const wq = thread->waiter_state().wait_queue();
-    auto const owq = as_owned(wq);
+        // The thread passes its change on only if it has added its weight to
+        // the owned queue it waits in. One that has not -- every waiter until
+        // the park path adds the edge -- changes alone, and takes no lock but
+        // its own.
+        auto &waiter = thread->waiter_state();
+        auto *const owq = as_owned(waiter.wait_queue());
+        bool passes_on = owq != nullptr && waiter.pi_contribution() != Weight{};
 
-    InheritedProfile oldip;
-    if (owq) {
-        owq->verify_owned();
-        oldip = Self::snapshot_thread_inherited_profile(thread);
+        PiChainLock chain{sync::ChainSpinLock::Result::Ok, nullptr};
+        if (passes_on) {
+            // Held before anything is written: backing off cannot undo a write.
+            chain = lock_pi_chain_common<LockingBehavior::StopAtCycle>(thread);
+            if (chain.result != sync::ChainSpinLock::Result::Ok) {
+                // A lock on the way is held by an older walk. Let go of this
+                // thread's, which that walk may be waiting for, and begin again.
+                arch::spin_hint();
+                continue;
+            }
+
+            // A waker takes a waiter off the queue under the queue's lock
+            // alone, which this walk now holds, so the thread may have gone
+            // between reading its queue and locking it. Then the edge is the
+            // waker's to drop, and it drops what was added, not what the
+            // thread weighs now.
+            if (waiter.wait_queue() != owq) {
+                unlock_pi_chain_common(thread, nullptr);
+                passes_on = false;
+            }
+        }
+
+        auto &context = thread->scheduler_state();
+        context.m_profile.base = profile;
+        Scheduler::on_thread_profile_changed(*thread);
+
+        if (passes_on) {
+            // What the thread has added is what it weighed; what it adds now
+            // is what it weighs.
+            InheritedProfile const added{.inherited_weight = context.m_profile.effective.weight};
+            InheritedProfile const lost{.inherited_weight = waiter.pi_contribution()};
+            waiter.m_pi_contribution = added.inherited_weight;
+            Self::complete_propagate(*thread, *owq, &added, &lost, BASE_PROFILE_OVERRIDED_OP,
+                                     chain.cycle_at);
+            unlock_pi_chain_common(thread, nullptr);
+        }
+
+        PI_BASE_PROFILE_OVERRIDED.add(1);
+        return;
     }
-
-    auto &context = thread->scheduler_state();
-    context.m_profile.base = profile;
-    Scheduler::on_thread_base_profile_overrided(*thread);
-
-    if (owq) {
-        auto newip = Self::snapshot_thread_inherited_profile(thread);
-        Self::complete_propagate(*thread, *owq, &newip, &oldip, BASE_PROFILE_OVERRIDED_OP);
-    }
-
-    PI_BASE_PROFILE_OVERRIDED.add(1);
 }
 
 auto OwnedWaitQueue::assign_owner(Thread *new_owner) -> Status {
@@ -323,6 +325,33 @@ auto OwnedWaitQueue::park_and_assign_owner_postamble(Thread *const curr,
     return park_thread_postamble(curr, deadline);
 }
 
+/// The two sums a propagation keeps, worked out from scratch, for the debug
+/// build to hold the running totals to: every node it writes is checked
+/// against what its inputs add up to, which finds a figure that has drifted
+/// at the hop that drifted it. Not the release build's business: it is as
+/// long as the queue.
+TA_NO_THREAD_SAFETY_ANALYSIS
+auto OwnedWaitQueue::ipv_is_the_waiters_sum() const -> bool {
+    auto sum = Weight{};
+    for (auto const &waiter: m_waiters) {
+        sum += waiter.pi_contribution();
+    }
+    return sum == m_ipv.inherited_weight;
+}
+
+TA_NO_THREAD_SAFETY_ANALYSIS
+auto OwnedWaitQueue::inherited_is_the_owned_sum(Thread &thread) -> bool {
+    auto sum = Weight{};
+    for (auto const &owq: thread.m_owned_wait_queues) {
+        sum += owq.m_ipv.inherited_weight;
+    }
+    return sum == thread.scheduler_state().m_profile.inherited.inherited_weight;
+}
+
+auto OwnedWaitQueue::profile_of(Thread &thread) -> Profile const & {
+    return thread.scheduler_state().m_profile;
+}
+
 template <typename Upstream, typename Downstream>
 constexpr static auto THREAD_TO_OWQ =
     std::is_same_v<Upstream, Thread> && std::is_same_v<Downstream, OwnedWaitQueue>;
@@ -330,69 +359,134 @@ constexpr static auto THREAD_TO_OWQ =
 template <OwnedWaitQueue::PropagateOp Op, typename Upstream, typename Downstream>
     requires PropagatingStream<Upstream, Downstream>
 auto OwnedWaitQueue::begin_propagate(Upstream &upstream, Downstream &downstream,
-                                     PropagateTag<Op> op) -> void {
+                                     PropagateTag<Op> op, void const *const cycle_at) -> void {
     static_assert(Op != PropagateOp::BaseProfileOverrided);
 
-    InheritedProfile inherited_profile;
-    if constexpr (THREAD_TO_OWQ<Upstream, Downstream>) {   // From Thread to OWQ.
-        Self &owq = downstream;                            // Type annotation.
-        Thread &thread = upstream;                         // Type annotation.
+    InheritedProfile added;
+    InheritedProfile lost;
+    if constexpr (THREAD_TO_OWQ<Upstream, Downstream>) { // From Thread to OWQ.
+        Thread &thread = upstream;                       // Type annotation.
+        auto &waiter = thread.waiter_state();
 
-        if (Op == PropagateOp::RemoveSingleEdge) {
-            if (owq.is_empty() && owq.m_owner == nullptr) {
-                return;
-            }
+        if constexpr (Op == PropagateOp::AddSingleEdge) {
+            DEBUG_ASSERT(waiter.m_waitqueue == &downstream,
+                         "an edge is added to the queue the thread waits in");
+            DEBUG_ASSERT(waiter.m_pi_contribution == Weight{}, "a waiter adds its weight once");
+            waiter.m_pi_contribution = thread.scheduler_state().m_profile.effective.weight;
+            added.inherited_weight = waiter.m_pi_contribution;
+        } else {
+            // The waker has taken the thread off the queue already, so the
+            // queue is not in its record; the record is the whole of it.
+            lost.inherited_weight = waiter.m_pi_contribution;
+            waiter.m_pi_contribution = Weight{};
         }
-        inherited_profile = thread.scheduler_state().m_profile.inherited.snapshot();
     } else {                         // From OWQ to Thread.
         Self &owq = upstream;        // Type annotation.
         Thread &thread = downstream; // Type annotation.
 
         if constexpr (Op == PropagateOp::AddSingleEdge) {
             owq.set_owner(&thread);
-        } else if constexpr (Op == PropagateOp::RemoveSingleEdge) {
+            added = owq.m_ipv;
+        } else {
             owq.reset_owner();
+            lost = owq.m_ipv;
         }
-
-        if (owq.is_empty()) {
-            return;
-        }
-
-        inherited_profile = owq.m_ipv;
     }
 
-    if constexpr (Op == PropagateOp::AddSingleEdge) {
-        Self::complete_propagate(upstream, downstream, &inherited_profile, 0, op);
-    } else if constexpr (Op == PropagateOp::RemoveSingleEdge) {
-        Self::complete_propagate(upstream, downstream, 0, &inherited_profile, op);
-    }
+    Self::complete_propagate(upstream, downstream, &added, &lost, op, cycle_at);
 }
 
 template <OwnedWaitQueue::PropagateOp Op, typename Upstream, typename Downstream>
     requires PropagatingStream<Upstream, Downstream>
 auto OwnedWaitQueue::complete_propagate(Upstream &upstream, Downstream &downstream,
                                         InheritedProfile const *added, InheritedProfile const *lost,
-                                        PropagateTag<Op> op) -> void {
-    auto [thread, owq] = ustl::make_tuple<Thread *, Self *>(0, 0);
+                                        PropagateTag<Op>, void const *const cycle_at) -> void {
+    auto delta = Weight{};
+    if (added != nullptr) {
+        delta += added->inherited_weight;
+    }
+    if (lost != nullptr) {
+        delta -= lost->inherited_weight;
+    }
+    if (delta == Weight{}) {
+        return;
+    }
+
+    // The next node to write, a thread or a queue, and nothing once the chain
+    // ends.
+    Thread *thread = nullptr;
+    Self *queue = nullptr;
     if constexpr (THREAD_TO_OWQ<Upstream, Downstream>) {
-        owq = &downstream;
-        thread = &upstream;
+        queue = &downstream;
     } else {
-        owq = &upstream;
         thread = &downstream;
     }
+
+    // A chain that loops comes back to |cycle_at|. The weight goes round once:
+    // a node the loop closes on is written the first time and not the second,
+    // and the node the edge starts at is not written at all, for its own
+    // weight is what is going round.
+    void const *const origin = &upstream;
+    bool met_cycle_node = false;
+
+    while (thread != nullptr || queue != nullptr) {
+        void const *node = queue;
+        if (thread != nullptr) {
+            node = thread;
+        }
+        if (node == cycle_at) {
+            if (node == origin || met_cycle_node) {
+                break;
+            }
+            met_cycle_node = true;
+        }
+
+        if (queue != nullptr) {
+            auto &owq = *queue;
+            queue = nullptr;
+            DEBUG_ASSERT(node_lock(owq).is_held(), "a queue is written under its own lock");
+
+            owq.m_ipv.inherited_weight += delta;
+            DEBUG_ASSERT(cycle_at != nullptr || owq.ipv_is_the_waiters_sum(),
+                         "a queue's weight is its waiters' weights");
+
+            // On to the owner, if there is one.
+            thread = owq.m_owner;
+            continue;
+        }
+
+        auto &target = *thread;
+        thread = nullptr;
+        DEBUG_ASSERT(node_lock(target).is_held(), "a thread is written under its PI lock");
+
+        auto &profile = target.scheduler_state().m_profile;
+        profile.inherited.inherited_weight += delta;
+        Scheduler::on_thread_profile_changed(target);
+        if (delta > Weight{}) {
+            PI_PROMOTIONS.add(1);
+        } else {
+            PI_DEMOTIONS.add(1);
+        }
+        DEBUG_ASSERT(cycle_at != nullptr || Self::inherited_is_the_owned_sum(target),
+                     "a thread's inherited weight is its owned queues' weights");
+
+        // A thread that waits in an owned queue, and has added its weight to
+        // it, passes on what its own weight has changed by: the difference
+        // from what it added, which for a node that has been in step is
+        // |delta|.
+        auto &waiter = target.waiter_state();
+        auto *const waits_in = as_owned(waiter.wait_queue());
+        if (waits_in == nullptr || waiter.m_pi_contribution == Weight{}) {
+            break;
+        }
+        delta = profile.effective.weight - waiter.m_pi_contribution;
+        waiter.m_pi_contribution = profile.effective.weight;
+        if (delta == Weight{}) {
+            break;
+        }
+        queue = waits_in;
+    }
 }
-
-namespace {
-    /// The lock of a node of the chain: a thread's PI lock, a queue's lock.
-    auto node_lock(Thread &thread) -> sync::ChainSpinLock & {
-        return thread.get_pi_lock().lock();
-    }
-
-    auto node_lock(WaitQueueBase &queue) -> sync::ChainSpinLock & {
-        return queue.get_lock().lock();
-    }
-} // namespace
 
 auto OwnedWaitQueue::next_in_pi_chain(Thread &thread) -> WaitQueueBase * {
     return thread.waiter_state().wait_queue();
@@ -521,9 +615,18 @@ OwnedWaitQueue::unlock_pi_chain_common(Applicant *const start, void const *const
     }
 }
 
-/// Exported to WaitQueueBase::wake_dequeued_thread_locked
+/// Exported to WaitQueueBase::wake_dequeued_thread_locked, and to the
+/// propagation tests, which add and remove the four kinds of edge.
 template auto OwnedWaitQueue::begin_propagate(Thread &, OwnedWaitQueue &,
-                                              decltype(REMOVE_SINGLE_EDGE_OP)) -> void;
+                                              decltype(ADD_SINGLE_EDGE_OP), void const *) -> void;
+template auto OwnedWaitQueue::begin_propagate(Thread &, OwnedWaitQueue &,
+                                              decltype(REMOVE_SINGLE_EDGE_OP), void const *)
+    -> void;
+template auto OwnedWaitQueue::begin_propagate(OwnedWaitQueue &, Thread &,
+                                              decltype(ADD_SINGLE_EDGE_OP), void const *) -> void;
+template auto OwnedWaitQueue::begin_propagate(OwnedWaitQueue &, Thread &,
+                                              decltype(REMOVE_SINGLE_EDGE_OP), void const *)
+    -> void;
 
 // What the chain-walk test calls; the walks themselves are not called outside
 // it yet.

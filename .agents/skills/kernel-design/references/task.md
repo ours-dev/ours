@@ -113,6 +113,23 @@
   across and the thread on the far side releases the one it left behind. The
   lock counts as a spin lock held (`spinlock::priv::note_lock_taken()`),
   which the page-fault path and `reschedule_common()` read.
+- Inherited weight is a sum (`effective = base + inherited`, the user's
+  decision): an owned queue's `m_ipv` is the sum of its waiters' effective
+  weights, and a thread's `inherited` is the sum of `m_ipv` over the queues
+  it owns. Adding or removing an edge therefore changes the node after it by
+  one number, the same number at every node down the chain
+  (`OwnedWaitQueue::begin_propagate()`, `complete_propagate()`), written with
+  the whole chain held and handed to `Scheduler::on_thread_profile_changed()`
+  at each thread, which re-places it in its run queue if it is in one. Each
+  waiter keeps a record of what it has added to its queue
+  (`WaiterState::pi_contribution()`, zero when it has added nothing), and
+  removing the edge takes the record back and not the thread's weight now,
+  because the two part company while a waker has dequeued the thread and not
+  yet locked it. A loop in the chain is written once round and the node the
+  edge starts at not at all. The debug build checks every node written against
+  the sum of its inputs. Nothing adds a waiter's edge yet: parking and waking
+  on an owned queue do not propagate until the two-phase park API and the
+  wake's lock order are done.
 - `Thread`'s two locks follow Linux's `task_struct`, not Zircon:
   `m_pi_lock` is `p->pi_lock` (PI edges, state transitions, wakeup
   serialisation; nests outside the run-queue lock), and `m_resource_lock` is

@@ -83,14 +83,34 @@ class WaiterState {
         return m_queue_key;
     }
 
+    /// What this waiter has added to the inherited weight of the owned queue it
+    /// waits in: its effective weight when it was added, and since then every
+    /// change of it that a propagation carried to the queue. Zero when it has
+    /// added nothing, which is every waiter until the park path adds its edge.
+    ///
+    /// It is the waiter's own record, and not read off its effective weight
+    /// when the edge is removed, because the two part company: a waiter's
+    /// weight can change in the window between a waker taking it off the queue
+    /// and the waker taking its PI lock, and the queue is owed back what it
+    /// was given and not what the waiter has become. It is written under the
+    /// waiter's PI lock and the queue's lock, both of which every edge change
+    /// holds.
+    [[nodiscard]]
+    FORCE_INLINE
+    auto pi_contribution() const noexcept -> Weight {
+        return m_pi_contribution;
+    }
+
   private:
     friend class WaitQueueBase;
+    friend class OwnedWaitQueue;
 
     gktl::Canary m_canary;
     WaitQueueBase *m_waitqueue;
     Status m_blocked_status;
     Interruptible m_interruptible;
     QueueKey m_queue_key;
+    Weight m_pi_contribution{};
     ustl::collections::intrusive::SetMemberHook<> m_managed_hook;
 
   public:

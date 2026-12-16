@@ -97,20 +97,11 @@ class Scheduler {
     static auto set_cpu_affinity(Thread *thread, CpuMask const &affinity, CpuAffinity::Kind kind)
         -> void;
 
-    // TODO(SmallHuaZi)
-    static auto on_thread_base_profile_overrided(Thread &thread) -> void;
-
-    // TODO(SmallHuaZi)
-    template <typename Target>
-    static auto on_upstream_thread_base_profile_overrided(Thread &, Target &) -> void;
-
-    // TODO(SmallHuaZi)
-    template <typename Upstream, typename Target>
-    static auto join_node_to_pi_graph(Upstream &, Target &) -> void;
-
-    // TODO(SmallHuaZi)
-    template <typename Upstream, typename Target>
-    static auto split_node_from_pi_graph(Upstream &, Target &) -> void;
+    /// What a thread's profile is made of has changed -- its base replaced, or
+    /// the weight it inherits -- with its PI lock held by the caller: works
+    /// out the effective profile again and puts the thread back in its run
+    /// queue where the new weight places it.
+    static auto on_thread_profile_changed(Thread &thread) -> void;
 
     FORCE_INLINE
     static auto peek_active_mask() -> CpuMask {

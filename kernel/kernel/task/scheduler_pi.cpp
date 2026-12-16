@@ -79,8 +79,11 @@ template <typename Upstream, typename UpdateDynamicParams>
 auto Scheduler::Pi::common(Upstream &upstream, OwnedWaitQueue &owq,
                            UpdateDynamicParams update_dynamic_params) -> void {}
 
-/// |thread|'s base profile has just been replaced, with its PI lock held by
-/// the caller. Works out the effective profile from it again, and puts the
+/// One of the two things |thread|'s effective profile is made of has just
+/// changed -- its base profile replaced (Thread::override_base_profile()), or
+/// the weight it inherits, which a propagation along the inheritance chain
+/// moves (OwnedWaitQueue::complete_propagate()) -- with its PI lock held by
+/// the caller. Works out the effective profile from them again, and puts the
 /// thread back in its run queue where the new weight places it.
 ///
 /// A queued thread's place in its run queue, and the queue's total weight,
@@ -104,7 +107,7 @@ auto Scheduler::Pi::common(Upstream &upstream, OwnedWaitQueue &owq,
 /// A thread that is on no queue and not running -- one that has not started, or
 /// is parked or asleep -- has only its profile to recompute: its weight is read
 /// when it is enqueued, which is when it wakes.
-auto Scheduler::on_thread_base_profile_overrided(Thread &thread) -> void {
+auto Scheduler::on_thread_profile_changed(Thread &thread) -> void {
     auto &context = thread.scheduler_state();
 
     for (;;) {
@@ -153,23 +156,4 @@ auto Scheduler::on_thread_base_profile_overrided(Thread &thread) -> void {
         return;
     }
 }
-
-template <typename Target>
-auto Scheduler::on_upstream_thread_base_profile_overrided(Thread &thread, Target &target) -> void {}
-
-template <typename Upstream, typename Target>
-auto Scheduler::join_node_to_pi_graph(Upstream &upstream, Target &target) -> void {}
-
-template <typename Upstream, typename Target>
-auto Scheduler::split_node_from_pi_graph(Upstream &upstream, Target &target) -> void {}
-
-template auto Scheduler::on_upstream_thread_base_profile_overrided(Thread &, Thread &) -> void;
-template auto Scheduler::on_upstream_thread_base_profile_overrided(Thread &, OwnedWaitQueue &)
-    -> void;
-
-template auto Scheduler::join_node_to_pi_graph(Thread &, OwnedWaitQueue &) -> void;
-template auto Scheduler::join_node_to_pi_graph(OwnedWaitQueue &, Thread &) -> void;
-
-template auto Scheduler::split_node_from_pi_graph(Thread &, OwnedWaitQueue &) -> void;
-template auto Scheduler::split_node_from_pi_graph(OwnedWaitQueue &, Thread &) -> void;
 } // namespace ours::task

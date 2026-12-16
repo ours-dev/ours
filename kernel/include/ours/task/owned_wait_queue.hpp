@@ -115,14 +115,52 @@ class OwnedWaitQueue final: public WaitQueueBase {
     auto notify_threads(UnparkThreads threads, INotifyRequeueHook &, NotifyOptions) -> void;
 
   private:
+    /// The weight a thread inherits is the sum of the weights that wait behind
+    /// it, and each queue's is the sum of its waiters' and passes whole to its
+    /// owner:
+    ///
+    ///     queue.m_ipv     = sum of its waiters' effective weights
+    ///     thread.inherited = sum of m_ipv over the queues it owns
+    ///     thread.effective = thread.base + thread.inherited
+    ///
+    /// An edge is a thread waiting in an owned queue (Thread to queue) or a
+    /// queue owned by a thread (queue to Thread). Adding or removing one
+    /// changes the downstream node by a weight, and the change of a node's
+    /// weight is the same change in the next, so one number travels down the
+    /// chain, written into each node on the way. Linear sums are what make
+    /// this so: with a maximum instead, each hop would have to ask what else
+    /// the node has.
+    ///
+    /// Both functions are called with the chain held, every lock after the
+    /// edge's upstream node and the upstream node's own (lock_pi_chain_common()
+    /// under the walk's token), and the caller lets it go afterwards. Nothing
+    /// here waits.
+    ///
+    /// begin_propagate() changes the edge itself -- the owner of the queue, or
+    /// the waiter's record of what it added -- and works out what the edge
+    /// adds and loses. Thread to queue: the waiter's effective weight is what
+    /// it adds, and what it lost is its own record, zero if it never added
+    /// any. Queue to Thread: what it adds or loses is the queue's m_ipv.
+    ///
+    /// |cycle_at| is what lock_pi_chain_common<StopAtCycle>() reported: the
+    /// node the chain came back to. The weight goes round the loop once and is
+    /// not written to the same node twice.
     template <PropagateOp Op, typename Upstream, typename Downstream>
         requires PropagatingStream<Upstream, Downstream>
-    static auto begin_propagate(Upstream &, Downstream &, PropagateTag<Op>) -> void;
+    static auto begin_propagate(Upstream &, Downstream &, PropagateTag<Op>,
+                                void const *cycle_at = nullptr) -> void;
 
+    /// Writes |added| less |lost| into |downstream| and on down the chain from
+    /// it, to a node that passes nothing on: a thread that is not waiting in an
+    /// owned queue (the one whose run queue place changes), or a queue without
+    /// an owner. A thread waiting in a queue passes on its own change, which
+    /// is the difference between what it weighs now and what it has added to
+    /// the queue, and it records the new figure.
     template <PropagateOp Op, typename Upstream, typename Downstream>
         requires PropagatingStream<Upstream, Downstream>
-    static auto complete_propagate(Upstream &, Downstream &, InheritedProfile const *,
-                                   InheritedProfile const *, PropagateTag<Op>) -> void;
+    static auto complete_propagate(Upstream &, Downstream &, InheritedProfile const *added,
+                                   InheritedProfile const *lost, PropagateTag<Op>,
+                                   void const *cycle_at) -> void;
 
     static auto lock_for_owner_replacement(Thread *new_owner, Thread *blocking_thread) -> void;
 
@@ -186,10 +224,18 @@ class OwnedWaitQueue final: public WaitQueueBase {
 
     static auto next_in_pi_chain(WaitQueueBase &queue) -> Thread *;
 
-    static auto snapshot_thread_inherited_profile(Thread *thread) -> InheritedProfile;
-
     auto park_and_assign_owner_locked(Thread *const curr, time::Deadline const &, Interruptible)
         -> Status;
+
+    /// Whether the figure kept equals the sum worked out from the inputs, for
+    /// debug assertions: the queue's from its waiters' records, a thread's
+    /// from the queues it owns.
+    auto ipv_is_the_waiters_sum() const -> bool;
+
+    static auto inherited_is_the_owned_sum(Thread &thread) -> bool;
+
+    /// What a propagation wrote into |thread|, for the tests that check it.
+    static auto profile_of(Thread &thread) -> Profile const &;
 
     auto set_owner(Thread *thread) -> void;
 

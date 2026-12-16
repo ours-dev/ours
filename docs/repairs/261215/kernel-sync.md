@@ -62,3 +62,43 @@ Decide when the walk is wired into the `Mutex` slow path. The wake paths took a 
 **Acceptance**
 A test in which the `Mutex` slow path and an older walk run on two CPUs, with the lock the slow path waits for the one the walk holds, finishes.
 
+
+## 4. The chain walk reads a thread's blocking queue under the thread's lock, and a notify clears it under the queue's
+
+**Severity**
+Medium: not reached today, because only the tests and `override_thread_base_profile()` for a waiter that has added its weight (none does yet) walk a chain. It is a race the first time a walk starts at a thread while a notify wakes it.
+
+**Symptom**
+Latent, cannot be triggered today. `lock_pi_chain_common()` takes the queue a thread is blocked on from `waiter_state().wait_queue()` under the thread's PI lock, and then locks that queue. A notify takes the waiter off the queue (`dequeue_front_locked()`) under the queue's lock alone and clears the pointer there, and takes the woken thread's PI lock only afterwards. A walk that read the pointer before the notify and locks the queue after it holds a queue the thread is no longer in, and writes weight into it.
+
+**Cause**
+The pointer is guarded by two locks that no one holds together: the queue's for the dequeue, the thread's for the park. `override_thread_base_profile()` re-reads it once the queue is held and gives up if it changed; the walk itself does not.
+
+**Change**
+Decide with the park and wake paths (the two-phase park API): either the wake takes the thread's PI lock before it dequeues, which is the order of the walk, or the walk re-reads the pointer once the queue is held and treats a mismatch as the end of the chain. The first also fixes where an edge is removed; it changes the order `Mutex::release_slowpath()` publishes the new owner in.
+
+**Reference**
+Zircon's `Thread::blocking_wait_queue_` is guarded by the thread's lock, and an unblock takes it before it takes the queue off.
+
+**Acceptance**
+A test in which a walk from a parked thread and a notify of its queue run on two CPUs, many rounds, finishes and leaves every weight as the edges add up to.
+
+## 5. A walk's caller cannot tell a loop that closes on its own lock from one that closes on the walk's
+
+**Severity**
+Low: the callers are tests.
+
+**Symptom**
+`lock_pi_chain_common<StopAtCycle>()` reports the node the chain came back to. When it is a lock the caller took first (the queue an owner edge starts at), `unlock_pi_chain_common(start, nullptr)` would release it and the caller would release it again; when it is a lock the walk took, passing it as the stop point leaves it held for ever. The tests pass the node as the stop point only when it is the caller's own, which the caller has to know.
+
+**Cause**
+`PiChainLock` names the node and not whose it is.
+
+**Change**
+Say it in the result, or have `unlock_pi_chain_common()` stop at any lock the caller holds under the token, as it already stops at `start`. Decide with the two-phase park API, the first real caller.
+
+**Reference**
+None.
+
+**Acceptance**
+The test helper that adds an owner edge no longer needs to compare the node with the queue.
