@@ -1,6 +1,7 @@
 # The volume library's host tests: the codec and the mapping on plain
 # bytes, and the LV block server on the fake kernel -- its requests split
-# across two fake PV providers the pump plays, one pattern per PV.
+# across two fake PV providers the pump plays, one pattern per PV -- and the
+# passthrough server beside it, one fake disk behind it.
 executable("volume") {
   testonly = true
   sources = [ "volume_test.cpp" ]
@@ -25,6 +26,7 @@ executable("lv_server") {
     "//system/lib/rpc:headers",
     "//system/lib/testing/fake_kernel",
     "//system/lib/volume",
+    "//system/lib/volume:passthrough_server",
     "//system/lib/wire",
     "//vendor/googletest:gtest",
     "//vendor/googletest:gtest_main",

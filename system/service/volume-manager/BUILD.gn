@@ -14,7 +14,9 @@ assert(
 # root.cm routes to it for PV headers, assembles the volume group through
 # system/lib/volume, and serves the group's logical volumes as
 # ours.block.Block -- the same protocol the drivers speak, so the
-# filesystem on top cannot tell an LV from a disk and does not have to.
+# filesystem on top cannot tell an LV from a disk and does not have to. A
+# disk that carries a partition table and no PV header is served as it is
+# when no group forms.
 user_executable("volume-manager") {
   visibility = [
     ":*",
@@ -26,8 +28,10 @@ user_executable("volume-manager") {
     "//system/lib/fsio",
     "//system/lib/ioservice:outgoing",
     "//system/lib/loop",
+    "//system/lib/ours.gpt",
     "//system/lib/protocols:block_client.headers",
     "//system/lib/volume:lv_server",
+    "//system/lib/volume:passthrough_server",
     "//system/lib/volume",
   ]
 }

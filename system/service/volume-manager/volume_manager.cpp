@@ -10,24 +10,37 @@
 ///
 /// The scan: each routed device is read at its first sectors, where a PV
 /// header names itself -- magic, version, CRC, the VG it belongs to and
-/// the segments this PV carries. A device without one is not ours; a
+/// the segments this PV carries. A device without one is not a PV; a
 /// device with one joins the group. The group is complete when every
 /// segment's PV joined and every striped LV's legs are all present; then
 /// the served LV answers as a block device whose geometry is its own.
 ///
+/// A device that is not a PV may still be a disk the filesystem is meant
+/// to use: the filesystem's only route to a block device runs through this
+/// component, so a machine whose disk carries a partition table and no
+/// volume group would otherwise have no filesystem at all. The first such
+/// device that names a GPT is kept apart, and when no complete group forms
+/// it is served as it is. A device that names no GPT is not served: the
+/// filesystem lays a volume on a device that names no partition table, and
+/// it would do that to a blank disk, to a foreign filesystem's, or to a PV
+/// whose header is damaged.
+///
 /// The objects:
-///   - the PV clients, one per joined device, constructed in place on the
+///   - the device clients, one per route, constructed in place on the
 ///     scan's ends and kept for the component's life (the process carries
-///     no heap; the LV server drives them one call at a time);
+///     no heap; the servers drive them one call at a time): the joined
+///     PVs' and the plain disk's;
 ///   - the group, assembled from the headers the scan found;
 ///   - the LV server, block_server's subclass over the group -- the
-///     requests split into runs, one PV call per run;
+///     requests split into runs, one PV call per run -- or, with no group,
+///     the passthrough server over the plain disk, one call per request;
 ///   - the Loop, the outgoing directory, and the one served protocol.
 ///
 /// The events: the root routes the device drivers' ours.block.Block to
 /// this component under the names its manifest uses; the scan reads each;
 /// the complete group's first LV is served, and the filesystem routes to
-/// it open the LV and never the disk.
+/// it open the LV and never the disk. Without a complete group the plain
+/// disk is served the same way, under the same name.
 ///
 /// Resident, as the drivers are: a scan that finds no complete group is
 /// an answer, not an exit -- the component serves nothing and waits. One
@@ -43,6 +56,7 @@
 #include <span>
 #include <string_view>
 
+#include <block_server/block_server.hpp>
 #include <ddk/ddk.hpp>
 #include <fsio/fsio.hpp>
 #include <ioservice/outgoing.hpp>
@@ -51,9 +65,12 @@
 #include <ort/main.hpp>
 #include <ort/spin_hint.hpp>
 #include <ort/startup.hpp>
+#include <ours_gpt/ours_gpt.hpp>
 #include <prot/block.hpp>
 #include <ustl/lazy_init.hpp>
+#include <ustl/result.hpp>
 #include <volume/lv_server.hpp>
+#include <volume/passthrough_server.hpp>
 #include <volume/volume.hpp>
 #include <wire/wire.hpp>
 
@@ -98,26 +115,49 @@ auto read_pv_header(prot::block::Client &client, volume::Header &header) -> Stat
     return Status::NotFound;
 }
 
-/// The PV clients, constructed in place on the scan's ends: the process
-/// carries no heap, and the clients' buffers live here for its life.
-constinit std::array<ustl::LazyInit<prot::block::Client>, MAX_PVS> PV_CLIENTS{};
+/// Whether the device names a GPT: the one thing that makes a disk with no
+/// PV header one to serve as it is. A GPT that cannot be read through (a
+/// failed CRC, a block that is not 512 bytes) is the filesystem's refusal
+/// too, so it is not served either.
+auto names_gpt(prot::block::Client &client) -> bool {
+    auto partitions = std::array<ours_gpt::Partition, 16>{};
+    return ours_gpt::read(client, volume::SECTOR_BYTES, std::span{partitions}).is_ok();
+}
+
+/// The device clients, one per route, constructed in place on the scan's
+/// ends: the process carries no heap, and the clients' buffers live here for
+/// its life. A route has a slot of its own, so the plain disk's client
+/// survives the routes scanned after it.
+constinit std::array<ustl::LazyInit<prot::block::Client>, PV_ROUTES.size()> DEVICE_CLIENTS{};
 
 /// The scan's answer: the headers that joined -- in route order, each
 /// naming the PV index its group gives it -- and the client ends they
 /// were read through, still open; the component constructs its clients
-/// on them.
+/// on them. |plain| is the first device that is no PV and names a GPT, with
+/// the client end it was read through, still open; null when there is none.
 struct Scan {
     std::array<volume::Header, MAX_PVS> headers{};
     std::array<prot::block::Client *, MAX_PVS> clients{};
     usize count = 0;
+    prot::block::Client *plain = nullptr;
+    Uandle plain_end = Uandle::Invalid;
 };
+
+/// Gives back the plain disk's connection, when the round that found it did
+/// not need it: a retry starts clean, and a group that completed has no use
+/// for a second way to a disk.
+auto release_plain(Scan &found) -> void {
+    if (found.plain != nullptr) {
+        auto _ = ours::handle_close(found.plain_end);
+        found.plain = nullptr;
+        found.plain_end = Uandle::Invalid;
+    }
+}
 
 auto scan() -> Scan {
     auto scan = Scan{};
-    for (auto const route: PV_ROUTES) {
-        if (scan.count == MAX_PVS) {
-            break;
-        }
+    for (auto route_index = usize{0}; route_index < PV_ROUTES.size(); ++route_index) {
+        auto const route = PV_ROUTES[route_index];
         auto client_end = Uandle::Invalid;
         auto server_end = Uandle::Invalid;
         if (auto const made =
@@ -133,21 +173,44 @@ auto scan() -> Scan {
             continue;
         }
         // The probing client is the kept one: constructed in place, it
-        // reads the header now and serves the LV server for the
-        // component's life.
-        auto &kept = *PV_CLIENTS[scan.count].init(client_end);
+        // reads the header now and serves its server for the component's
+        // life.
+        auto &kept = *DEVICE_CLIENTS[route_index].init(client_end);
         auto header = volume::Header{};
-        if (read_pv_header(kept, header) != Status::Ok) {
-            // A plain disk, or a gone one: not ours, skipped -- the
-            // client end goes with it.
-            auto _ = ours::handle_close(client_end);
+        auto const found = read_pv_header(kept, header);
+        if (found == Status::Ok) {
+            scan.headers[scan.count] = header;
+            scan.clients[scan.count] = &kept;
+            scan.count += 1;
             continue;
         }
-        scan.headers[scan.count] = header;
-        scan.clients[scan.count] = &kept;
-        scan.count += 1;
+        // No PV header. A disk that names a GPT, the first of them, is the
+        // one served as it is when no group forms: its client end stays
+        // open. Any other device -- one that read badly, one that names no
+        // partition table -- is not ours to serve, and its client end goes
+        // with it.
+        if (found == Status::NotFound && scan.plain == nullptr && names_gpt(kept)) {
+            scan.plain = &kept;
+            scan.plain_end = client_end;
+            continue;
+        }
+        auto _ = ours::handle_close(client_end);
     }
     return scan;
+}
+
+/// The plain disk's geometry, once: what the passthrough server answers
+/// GetInfo with. A disk whose block is not the 512 bytes ours.block names
+/// is refused here, as the client refuses it on a read.
+auto disk_geometry(prot::block::Client &disk) -> ustl::Result<block_server::Geometry, Status> {
+    auto const info = disk.get_info();
+    if (info.is_err()) {
+        return ustl::err(info.unwrap_err());
+    }
+    if (info->block_size != prot::block::BLOCK_SIZE) {
+        return ustl::err(Status::NotSupported);
+    }
+    return ustl::ok(block_server::Geometry{.block_size = info->block_size, .blocks = info->blocks});
 }
 
 constexpr auto SLOTS = ioservice::Outgoing::MAX_CONNECTIONS + 2;
@@ -160,9 +223,37 @@ struct Served final: volume::LvBlockServer<Served, 2> {
 
 constinit ustl::LazyInit<ioservice::Outgoing::Storage> OUTGOING_STORAGE;
 constinit ustl::LazyInit<Served::Storage> SERVER_STORAGE;
+
+/// The passthrough server's self, likewise.
+struct ServedDisk final: volume::PassthroughBlockServer<ServedDisk, 2> {
+    using PassthroughBlockServer::PassthroughBlockServer;
+};
+
+constinit ustl::LazyInit<ServedDisk::Storage> DISK_SERVER_STORAGE;
 constinit std::array<loop::Slot, SLOTS> SLOT_STORAGE{};
-/// The PV clients, constructed in place on the scan's ends: the process
-/// carries no heap, and the clients' buffers live here for its life.
+
+/// Puts |server| on the outgoing directory as ours.block.Block and runs the
+/// Loop, which does not return while the component lives. |kind| and |name|
+/// are the one line's words that say what is answering.
+template <typename Server>
+auto serve(loop::Loop &loop, ioservice::Outgoing &outgoing, Uandle const directory_request,
+           Server &server, std::string_view const kind, std::string_view const name) -> int {
+    if (auto const status = outgoing.add_protocol(prot::block::BLOCK_NAME, server);
+        status != Status::Ok) {
+        auto _ = ort::debug_line(
+            {"volume-manager: cannot serve its protocol: ", ours::to_string(status)});
+        return 1;
+    }
+    if (auto const status = outgoing.serve(directory_request); status != Status::Ok) {
+        auto _ = ort::debug_line(
+            {"volume-manager: cannot serve its outgoing: ", ours::to_string(status)});
+        return 1;
+    }
+    auto _ = ort::debug_line({"volume-manager: serving ", kind, name});
+    auto _ = ort::debug_line(
+        {"volume-manager: its Loop stopped: ", ours::to_string(loop.run(ours::INSTANT_INFINITE))});
+    return 1;
+}
 
 } // namespace
 
@@ -205,19 +296,39 @@ auto main(int, char **) -> int {
             ort::spin_hint();
         }
         group = volume::VolumeGroup{};
+        release_plain(found);
         found = scan();
     }
-    if (!group.is_complete()) {
-        // No complete group: an answer, not a failure -- the routes to
-        // this component's protocol answer NotFound while it is gone,
-        // and a later round's rescan would look again.
-        auto _ = ort::debug_line("volume-manager: no complete group; resident");
-        auto _ = ours::handle_close(directory_request.unwrap());
-        return 0;
+    auto const has_group = group.is_complete();
+    if (has_group) {
+        // A group that formed needs no second way to a disk.
+        release_plain(found);
     }
 
-    // The machine: the port, the Loop, the outgoing, the LV server over
-    // the group's first LV, served as ours.block.Block.
+    // Without a group the plain disk is what is served, and its geometry is
+    // asked once: a disk's size does not change under the one server that
+    // speaks to it. Nothing to serve is an answer, not a failure -- the
+    // routes to this component's protocol answer NotFound while it is gone,
+    // and a later round's rescan would look again.
+    auto geometry = block_server::Geometry{};
+    if (!has_group) {
+        if (found.plain == nullptr) {
+            auto _ = ort::debug_line("volume-manager: no complete group, no plain disk; resident");
+            auto _ = ours::handle_close(directory_request.unwrap());
+            return 0;
+        }
+        auto const probed = disk_geometry(*found.plain);
+        if (probed.is_err()) {
+            auto _ = ort::debug_line({"volume-manager: the plain disk cannot be served: ",
+                                      ours::to_string(probed.unwrap_err())});
+            auto _ = ours::handle_close(directory_request.unwrap());
+            return 0;
+        }
+        geometry = probed.unwrap();
+    }
+
+    // The machine: the port, the Loop, the outgoing, and the server over
+    // the group's first LV or the plain disk, served as ours.block.Block.
     auto port = Uandle::Invalid;
     if (auto const status = ours::port_create(ours::PortCreateOptions::None, &port);
         status != Status::Ok) {
@@ -228,6 +339,14 @@ auto main(int, char **) -> int {
     loop::Loop loop(port, SLOT_STORAGE);
     auto &outgoing_storage = *OUTGOING_STORAGE.init();
     ioservice::Outgoing outgoing(outgoing_storage, loop);
+
+    if (!has_group) {
+        auto &disk_storage = *DISK_SERVER_STORAGE.init();
+        ServedDisk disk_server(disk_storage, loop, *found.plain, geometry);
+        return serve(loop, outgoing, directory_request.unwrap(), disk_server, "the disk as it is",
+                     "");
+    }
+
     auto &storage = *SERVER_STORAGE.init();
 
     // The PV clients, constructed on the scan's ends in the group's own
@@ -241,23 +360,7 @@ auto main(int, char **) -> int {
 
     Served server(storage, loop, group, pv_span);
     server.set_lv(SERVED_LV);
-    if (auto const status = outgoing.add_protocol(prot::block::BLOCK_NAME, server);
-        status != Status::Ok) {
-        auto _ = ort::debug_line(
-            {"volume-manager: cannot serve its protocol: ", ours::to_string(status)});
-        return 1;
-    }
-    if (auto const status = outgoing.serve(directory_request.unwrap()); status != Status::Ok) {
-        auto _ = ort::debug_line(
-            {"volume-manager: cannot serve its outgoing: ", ours::to_string(status)});
-        return 1;
-    }
-
     auto const &lv = group.lv(SERVED_LV);
     auto const name = std::string_view{reinterpret_cast<char const *>(lv.name.data())};
-    auto _ = ort::debug_line({"volume-manager: serving LV ", name});
-
-    auto _ = ort::debug_line(
-        {"volume-manager: its Loop stopped: ", ours::to_string(loop.run(ours::INSTANT_INFINITE))});
-    return 1;
+    return serve(loop, outgoing, directory_request.unwrap(), server, "LV ", name);
 }

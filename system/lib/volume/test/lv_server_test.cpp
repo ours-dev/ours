@@ -10,7 +10,14 @@
 // round-robin's answers, a write lands on the PVs the mapping names (the
 // providers record what they were asked to hold), and a PV that fails
 // fails the request.
+//
+// The passthrough server is played on the same machine with one fake disk
+// behind it: the geometry is the disk's, a read is the disk's own sectors
+// at the LBAs the request names, a write lands where it was aimed, a request
+// past the disk's end is refused before the disk hears of it, and a disk
+// that fails fails the request.
 #include <volume/lv_server.hpp>
+#include <volume/passthrough_server.hpp>
 
 #include <array>
 #include <memory>
@@ -278,6 +285,28 @@ auto make_group() -> volume::VolumeGroup {
     return group;
 }
 
+/// Opens ours.block.Block through an outgoing directory served on
+/// |directory| and returns the client end; the Loop dispatches the Open.
+auto open_block(Uandle const directory, loop::Loop &loop) -> Uandle {
+    auto ends = std::array<Uandle, 2>{Uandle::Invalid, Uandle::Invalid};
+    EXPECT_EQ(ours::channel_create(ours::ChannelCreateOptions::None, &ends[0], &ends[1]),
+              Status::Ok);
+    auto bytes = std::array<u8, wire::MAX_MESSAGE_BYTES>{};
+    auto handles = std::array<Uandle, 1>{};
+    auto const encoded = prot::io::encode_open(bytes, handles,
+                                               {.flags = prot::io::Flags::ProtocolService,
+                                                .path = "svc/ours.block.Block",
+                                                .object = ends[1]});
+    EXPECT_TRUE(encoded.is_ok());
+    auto const message = encoded.unwrap();
+    EXPECT_EQ(ours::channel_write(directory, ours::ChannelWriteOptions::None, message.bytes.data(),
+                                  static_cast<u32>(message.bytes.size()), message.handles.data(),
+                                  static_cast<u32>(message.handles.size())),
+              Status::Ok);
+    EXPECT_EQ(loop.run(0), Status::TimeOut);
+    return ends[0];
+}
+
 /// The harness: the fake kernel, the Loop, the two fake PVs, the LV
 /// server over the group served as ours.block.Block, and a client on it.
 class LvServerTest: public testing::Test {
@@ -331,24 +360,7 @@ class LvServerTest: public testing::Test {
     /// Opens the LV's protocol through the outgoing directory and returns
     /// the client end.
     auto connect_block() -> Uandle {
-        auto ends = std::array<Uandle, 2>{Uandle::Invalid, Uandle::Invalid};
-        EXPECT_EQ(ours::channel_create(ours::ChannelCreateOptions::None, &ends[0], &ends[1]),
-                  Status::Ok);
-        auto bytes = std::array<u8, wire::MAX_MESSAGE_BYTES>{};
-        auto handles = std::array<Uandle, 1>{};
-        auto const encoded = prot::io::encode_open(bytes, handles,
-                                                   {.flags = prot::io::Flags::ProtocolService,
-                                                    .path = "svc/ours.block.Block",
-                                                    .object = ends[1]});
-        EXPECT_TRUE(encoded.is_ok());
-        auto const message = encoded.unwrap();
-        EXPECT_EQ(ours::channel_write(directory_, ours::ChannelWriteOptions::None,
-                                      message.bytes.data(), static_cast<u32>(message.bytes.size()),
-                                      message.handles.data(),
-                                      static_cast<u32>(message.handles.size())),
-                  Status::Ok);
-        EXPECT_EQ(loop_->run(0), Status::TimeOut);
-        return ends[0];
+        return open_block(directory_, *loop_);
     }
 
     /// Dispatches everything queued.
@@ -442,5 +454,123 @@ TEST_F(LvServerTest, WriteLandsOnTheMappedPvs) {
     EXPECT_EQ(pvs_[0]->held(EXTENT_SECTORS - 2), data[0]);
     EXPECT_EQ(pvs_[0]->held(EXTENT_SECTORS - 1), data[SECTOR]);
     EXPECT_EQ(pvs_[1]->held(3 * u64{EXTENT_SECTORS}), data[2 * SECTOR]);
+}
+
+/// How many blocks the fake disk answers GetInfo with, and so the geometry
+/// the passthrough server is built over.
+constexpr auto DISK_BLOCKS = u64{4096};
+
+/// The passthrough harness: the fake kernel, the Loop, one fake disk, the
+/// passthrough server over a client on it served as ours.block.Block, and a
+/// client on that.
+class PassthroughServerTest: public testing::Test {
+  protected:
+    PassthroughServerTest() {
+        fake::kernel().reset();
+        auto port = Uandle::Invalid;
+        EXPECT_EQ(ours::port_create(ours::PortCreateOptions::None, &port), Status::Ok);
+        m_slots = std::make_unique<std::array<loop::Slot, 40>>();
+        m_out_storage = std::make_unique<ioservice::Outgoing::Storage>();
+        m_server_storage = std::make_unique<Server::Storage>();
+        m_loop.emplace(port, *m_slots);
+        m_disk = std::make_unique<FakePv>(0, uandle_pair{});
+        m_disk_client = std::make_unique<prot::block::Client>(m_disk->client());
+
+        m_outgoing.emplace(*m_out_storage, *m_loop);
+        m_server = std::make_unique<Server>(
+            *m_server_storage, *m_loop, *m_disk_client,
+            block_server::Geometry{.block_size = prot::block::BLOCK_SIZE, .blocks = DISK_BLOCKS});
+        EXPECT_EQ(m_outgoing->add_protocol(prot::block::BLOCK_NAME, *m_server), Status::Ok);
+        auto ends = std::array<Uandle, 2>{Uandle::Invalid, Uandle::Invalid};
+        EXPECT_EQ(ours::channel_create(ours::ChannelCreateOptions::None, &ends[0], &ends[1]),
+                  Status::Ok);
+        EXPECT_EQ(m_outgoing->serve(ends[1]), Status::Ok);
+        m_directory = ends[0];
+        // As the LV harness's: the disk answers its channel, and the Loop
+        // dispatches what the server parked.
+        WAIT_PUMP = [this] {
+            m_disk->pump();
+            auto _ = m_loop->run(0);
+        };
+    }
+
+    ~PassthroughServerTest() override {
+        WAIT_PUMP = [] {};
+    }
+
+    struct TestDisk final: volume::PassthroughBlockServer<TestDisk, 2> {
+        using PassthroughBlockServer::PassthroughBlockServer;
+    };
+    using Server = TestDisk;
+
+    std::unique_ptr<std::array<loop::Slot, 40>> m_slots;
+    std::unique_ptr<ioservice::Outgoing::Storage> m_out_storage;
+    std::unique_ptr<Server::Storage> m_server_storage;
+    std::optional<loop::Loop> m_loop;
+    std::unique_ptr<FakePv> m_disk;
+    std::unique_ptr<prot::block::Client> m_disk_client;
+    std::optional<ioservice::Outgoing> m_outgoing;
+    std::unique_ptr<Server> m_server;
+    Uandle m_directory = Uandle::Invalid;
+};
+
+TEST_F(PassthroughServerTest, GeometryIsTheDisks) {
+    auto control = prot::block::Client{open_block(m_directory, *m_loop)};
+    auto const info = control.get_info();
+    ASSERT_TRUE(info.is_ok());
+    EXPECT_EQ(info->block_size, prot::block::BLOCK_SIZE);
+    EXPECT_EQ(info->blocks, DISK_BLOCKS);
+}
+
+TEST_F(PassthroughServerTest, ReadIsTheDisksOwnSectors) {
+    auto control = prot::block::Client{open_block(m_directory, *m_loop)};
+    // The fake disk answers a sector with its pattern at that very LBA: the
+    // bytes that come back are the ones of LBAs 100-102, not of any other.
+    auto data = std::array<u8, 3 * SECTOR>{};
+    ASSERT_EQ(control.read(100, 3, data), Status::Ok);
+    for (auto i = usize{0}; i < data.size(); ++i) {
+        EXPECT_EQ(data[i], pv_byte(0, 100 + i / SECTOR)) << i;
+    }
+}
+
+TEST_F(PassthroughServerTest, WriteLandsWhereItWasAimed) {
+    auto control = prot::block::Client{open_block(m_directory, *m_loop)};
+    auto data = std::array<u8, 2 * SECTOR>{};
+    for (auto i = usize{0}; i < data.size(); ++i) {
+        data[i] = static_cast<u8>(0x40 + i % 200);
+    }
+    ASSERT_EQ(control.write(7, data), Status::Ok);
+    EXPECT_EQ(m_disk->held(7), data[0]);
+    EXPECT_EQ(m_disk->held(8), data[SECTOR]);
+    // The neighbours are untouched.
+    EXPECT_EQ(m_disk->held(6), pv_byte(0, 6));
+    EXPECT_EQ(m_disk->held(9), pv_byte(0, 9));
+}
+
+/// The disk's last sector is the last one a request may name; one more is
+/// the server's own refusal, the disk never asked, and the connection
+/// stays for the request after it.
+TEST_F(PassthroughServerTest, PastTheEndIsRefused) {
+    auto control = prot::block::Client{open_block(m_directory, *m_loop)};
+    auto data = std::array<u8, 2 * SECTOR>{};
+    EXPECT_EQ(control.read(DISK_BLOCKS - 1, 1, data), Status::Ok);
+    EXPECT_EQ(control.read(DISK_BLOCKS - 1, 2, data), Status::InvArgs);
+    EXPECT_EQ(control.read(DISK_BLOCKS, 1, data), Status::InvArgs);
+    EXPECT_EQ(control.write(DISK_BLOCKS - 1, data), Status::InvArgs);
+    // Nothing was held by the refused write: the last sector still answers
+    // with its pattern.
+    EXPECT_EQ(m_disk->held(DISK_BLOCKS - 1), pv_byte(0, DISK_BLOCKS - 1));
+    EXPECT_EQ(control.read(0, 1, data), Status::Ok);
+}
+
+TEST_F(PassthroughServerTest, FailingDiskFailsTheRequest) {
+    auto control = prot::block::Client{open_block(m_directory, *m_loop)};
+    auto data = std::array<u8, 2 * SECTOR>{};
+    m_disk->fail_next_ = Status::BadState;
+    EXPECT_EQ(control.read(10, 2, data), Status::BadState);
+    m_disk->fail_next_ = Status::BadState;
+    EXPECT_EQ(control.write(10, data), Status::BadState);
+    // The disk answering again: the next request goes through.
+    EXPECT_EQ(control.read(10, 2, data), Status::Ok);
 }
 } // namespace

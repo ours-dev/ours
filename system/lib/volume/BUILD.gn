@@ -45,6 +45,20 @@ cpp_interface("lv_server") {
   visibility = [ "*" ]
 }
 
+# One disk served as it is, as ours.block.Block: what the volume manager
+# answers for a disk that carries no PV header. Header-only, a template over
+# its own type like the LV server.
+cpp_interface("passthrough_server") {
+  public = [ "include/volume/passthrough_server.hpp" ]
+  public_deps = [
+    "//system/lib/block-server:headers",
+    "//system/lib/loop:headers",
+    "//system/lib/protocols:block_client.headers",
+    "//system/public",
+  ]
+  visibility = [ "*" ]
+}
+
 # Host unit tests; wired into //:default.
 group("tests") {
   testonly = true
