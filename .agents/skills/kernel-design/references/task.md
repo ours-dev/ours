@@ -98,9 +98,11 @@
   decision of 2026-12-15). The walk's locks bypass lockdep, which reports
   same-class nesting as a cycle; the token order is what rules a cycle out.
   Nothing outside the tests calls the walk yet, and none may until every site
-  that holds one chain lock and then waits for another (the `Mutex` slow
-  path, `Event`, `Semaphore`) can back off, because such a site never gives
-  way and an older walk deadlocks with it. A cycle in the chain is refused or
+  that holds a PI lock and then waits for an owned queue's lock (the timeout,
+  kill and re-key paths of a parked thread, and the `Mutex` slow path) can
+  back off, because such a site never gives way and an older walk deadlocks
+  with it. A plain `WaitQueue` (`Event`, `Semaphore`, `RwLock`) ends every
+  chain, so its sites are safe. A cycle in the chain is refused or
   stopped at, as the caller asks (`LockingBehavior`). `release()` takes no
   token and is checked by CPU, because a context switch hands two PI locks
   across and the thread on the far side releases the one it left behind. The

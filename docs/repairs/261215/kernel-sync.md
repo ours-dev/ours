@@ -46,13 +46,15 @@ A report in `docs/perf/` with the raw samples of the baseline and of each candid
 Medium: not reached today, because nothing but the `PiChain` tests walks a chain. It becomes a deadlock the moment a walk with an older token runs beside one of these sites.
 
 **Symptom**
-Latent, cannot be triggered today. A site holds a thread's PI lock and then waits for a queue's lock (the slow paths of `Mutex`, `Event`, `Semaphore` and `RwLock`). A walk with an older token holds that queue's lock and waits for the thread's PI lock, because it is older than the site's token. The site waits for the queue and the walk waits for the thread, and neither gives way.
+Latent, cannot be triggered today. A site holds the PI lock of a thread parked on an owned queue and then waits for that queue's lock: `handle_timeout()` and `Thread::suspend_or_kill()` through `unpark_thread()` and `dequeue_waiter()`, and `update_parked_thread_effective_profile()`. A walk that starts at the queue, a hand-off on release or an owner replacement, holds the queue's lock and, being older, waits for the thread's PI lock. The site waits for the queue and the walk waits for the thread, and neither gives way. `Mutex::acquire_slowpath()` and `OwnedWaitQueue::park_and_assign_owner()` hold the running thread's PI lock and then take the queue's, and are walks themselves once PI is wired: they have to give way when a lock further down the chain is held by an older walk.
+
+A plain `WaitQueue` (`Event`, `Semaphore`, `RwLock`) is not affected: every chain ends at it, so a walk holding its lock waits for nothing after it.
 
 **Cause**
 The site takes the second lock with a plain `acquire()`, which draws a token younger than any holder and waits, never giving up the first. A walk gives way only to an older holder, and the site is the younger one that never does. Zircon has no such site because every acquisition of a second lock is a chain-lock transaction that can back off.
 
 **Change**
-Give these sites a way to give way: take the first lock under a token the site keeps, take the second with `acquire_in_chain()`, and on `Backoff` release both and begin again under the same token. Before the walk is wired into the `Mutex` slow path (the next step) at the latest. The other option, a walk that never waits while it holds a lock and restarts on any failure, needs no change here and can starve, so it is not taken.
+Give the sites above a way to give way: take the first lock under a token the site keeps, take the second with `acquire_in_chain()`, and on `Backoff` release both and begin again under the same token. Before the walk is wired into the `Mutex` slow path (the next step) at the latest. The other option, a walk that never waits while it holds a lock and restarts on any failure, needs no change here and can starve, so it is not taken.
 
 **Reference**
 `zircon/kernel/kernel/owned_wait_queue.cc`, `OwnedWaitQueue::BlockAndAssignOwner()`: the queue's lock first with `AcquireFirstInChain()`, then the thread's lock with a retry loop around the whole.

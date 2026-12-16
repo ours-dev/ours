@@ -102,7 +102,7 @@ Zircon's `WaitQueueBase` is a `ChainLockable` (`zircon/kernel/include/kernel/wai
 `boot_check.py --out out/pi`: dbg and rel PASS, host tests 186 passed, ktest 110 passed, 0 failed, 17 skipped. `--out out/pi-fair --no-tests`: dbg and rel PASS.
 
 **Deliberately not done**
-- A site that takes a PI lock and then a queue lock (the `Mutex` slow path, `Event`, `Semaphore`) still takes the second with a plain acquire, which waits and never backs off. That is safe while only plain acquires exist, and not once a walk holds an older token: the walk can wait for a thread lock that such a site holds while the site waits for the queue lock the walk holds. Those sites are made able to back off when the walk is wired in.
+- A site that takes a PI lock and then waits for an owned queue's lock (the timeout, kill and re-key paths of a thread parked on one; and `Mutex`'s slow path, which walks the chain from there once PI is wired) still takes it with a plain acquire, which waits and never backs off. That is safe while only plain acquires exist, and not once a walk holds an older token: the walk can wait for the thread lock such a site holds while the site waits for the queue lock the walk holds. A plain `WaitQueue` (`Event`, `Semaphore`, `RwLock`) ends every chain at itself, so a walk that holds its lock waits for nothing after it, and those sites cannot deadlock with one. The sites that can are made able to back off when the walk is wired in.
 - The cost. Every queue lock is now one more token drawn from the shared counter on the block and wake paths (`docs/repairs/261215/kernel-sync.md`, item 2). Not measured on those paths.
 
 **How it was found**
@@ -174,7 +174,7 @@ To check that the last test can fail, I made `acquire_in_chain()` wait for an ol
 `boot_check.py --out out/pi`: dbg and rel PASS, host tests 186 passed, ktest 117 passed, 0 failed, 17 skipped. `--out out/pi-fair --no-tests`: dbg and rel PASS. clang-tidy: no finding in the changed lines.
 
 **Deliberately not done**
-- Nothing calls the walk. A site that takes a PI lock and then waits for a queue lock (`Mutex`'s slow path, `Event`, `Semaphore`) never gives way, and an older walk that waits for its PI lock while it waits for the walk's queue lock is a deadlock (`docs/repairs/261215/kernel-sync.md`, item 3). Those sites have to be able to back off first.
+- Nothing calls the walk. A site that holds a PI lock and waits for an owned queue's lock (the timeout, kill and re-key paths of a thread parked on one, and `Mutex`'s slow path) never gives way, and an older walk that waits for its PI lock while it waits for the walk's queue lock is a deadlock (`docs/repairs/261215/kernel-sync.md`, item 3). Those sites have to be able to back off first. Corrected on the same day: this and the entry above first named `Event` and `Semaphore` too, whose queues are plain and end the chain.
 - No edge is added or removed and no profile propagates: `begin_propagate()` and `complete_propagate()` are still stubs.
 - `assign_owner()` still calls `unlock_pi_chain_common()` on locks it never took, and would now trip the assertion that `start` is held. It has no caller; the next step rewrites it.
 - The reserved token a reschedule runs under, and the `ChainLockTransaction` of `kernel/lib/kconcurrent`: the walk takes its token as an argument.
