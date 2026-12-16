@@ -16,6 +16,7 @@
 #include <ours/mm/stack.hpp>
 #include <ours/mm/types.hpp>
 #include <ours/mm/vm_fault.hpp>
+#include <ours/sync/chain_spin_lock.hpp>
 #include <ours/sync/event.hpp>
 #include <ours/sync/spin_lock.hpp>
 #include <ours/task/config.hpp>
@@ -418,7 +419,7 @@ namespace task {
         }
 
         TA_RETURN_CAPABILITY(m_pi_lock)
-        FORCE_INLINE auto get_pi_lock() -> lockdep::Lock<sync::SpinLock> & {
+        FORCE_INLINE auto get_pi_lock() -> lockdep::Lock<sync::ChainSpinLock> & {
             return m_pi_lock;
         }
 
@@ -649,7 +650,7 @@ namespace task {
         /// a thread holds preemption off as well -- IrqSaveAndPreemptDisable --
         /// so that a reschedule the wake asks for waits until the lock is
         /// dropped.
-        lockdep::Lock<sync::SpinLock> m_pi_lock{
+        lockdep::Lock<sync::ChainSpinLock> m_pi_lock{
             lockdep::lock_class<struct ThreadPiLock,
                                 lockdep::ValidationOptions::ActiveListDisabled>()};
 

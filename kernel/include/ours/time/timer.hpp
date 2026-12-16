@@ -6,6 +6,7 @@
 #include <ours/chrono.hpp>
 #include <ours/mm/cpu_local.hpp>
 #include <ours/platform/timer.hpp>
+#include <ours/sync/chain_spin_lock.hpp>
 #include <ours/sync/spin_lock.hpp>
 #include <ours/time/mod.hpp>
 #include <ours/time/types.hpp>
@@ -240,7 +241,7 @@ class Timer {
     /// the annotation has to say so, or the analysis reads the caller's
     /// `if (trylock_or_cancel(lock)) return;` as the success branch and
     /// reports the release that follows as releasing a lock never taken.
-    TA_TRY_ACQUIRE(false, lock) auto trylock_or_cancel(sync::SpinLock &lock) -> bool;
+    TA_TRY_ACQUIRE(false, lock) auto trylock_or_cancel(sync::ChainSpinLock &lock) -> bool;
 
     FORCE_INLINE
     auto on_expired() -> HandlerResult {

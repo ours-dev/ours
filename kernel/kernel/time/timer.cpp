@@ -119,7 +119,7 @@ auto Timer::cancel() -> bool {
     return handler_not_running;
 }
 
-auto Timer::trylock_or_cancel(sync::SpinLock &lock) -> bool {
+auto Timer::trylock_or_cancel(sync::ChainSpinLock &lock) -> bool {
     while (!lock.try_acquire()) {
         if (is_cancelled()) {
             return true;

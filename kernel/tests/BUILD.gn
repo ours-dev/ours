@@ -238,6 +238,11 @@ kernel_test("mutex_stress") {
   deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
 }
 
+kernel_test("chain_spin_lock") {
+  sources = [ "chain_spin_lock_test.cpp" ]
+  deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
+}
+
 kernel_test("override_stress") {
   sources = [ "override_stress.cpp" ]
   deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
@@ -362,6 +367,7 @@ source_set("kernel.tests") {
     ":cpu_local",
     ":pin_lines",
     ":bti",
+    ":chain_spin_lock",
     ":hotplug",
     ":idle",
     ":interrupt",

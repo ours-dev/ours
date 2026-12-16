@@ -44,7 +44,7 @@ auto Semaphore::post() -> void {
     // unlock(), for the reason Event::signal() gives: the run-queue and PI
     // locks unpark_thread() takes are ones an interrupt on this CPU can want.
     arch::AutoInterruptDisabler const irq_disabler;
-    Guard<SpinLock, IrqSave> guard{m_wq.get_lock()};
+    Guard<sync::ChainSpinLock, IrqSave> guard{m_wq.get_lock()};
 
     // Nobody queued: bank the unit for the next wait(). lock_for_notify_one()
     // answers none() for an empty queue, and a non-empty list otherwise.
@@ -76,9 +76,9 @@ auto Semaphore::wait_etc(time::Deadline const deadline, task::Interruptible cons
     m_canary.verify<Self>();
 
     auto const current_thread = Thread::Current::get();
-    Guard<SpinLock, IrqSaveAndPreemptDisable> guard{current_thread->get_pi_lock()};
+    Guard<sync::ChainSpinLock, IrqSaveAndPreemptDisable> guard{current_thread->get_pi_lock()};
     {
-        Guard<SpinLock, IrqSave> queue_guard{m_wq.get_lock()};
+        Guard<sync::ChainSpinLock, IrqSave> queue_guard{m_wq.get_lock()};
         if (m_count > 0) {
             m_count -= 1;
             return Status::Ok;
@@ -100,12 +100,12 @@ auto Semaphore::wait_etc(time::Deadline const deadline, task::Interruptible cons
 }
 
 auto Semaphore::count() -> u64 {
-    Guard<SpinLock, IrqSave> guard{m_wq.get_lock()};
+    Guard<sync::ChainSpinLock, IrqSave> guard{m_wq.get_lock()};
     return m_count;
 }
 
 auto Semaphore::num_waiters() -> usize {
-    Guard<SpinLock, IrqSave> guard{m_wq.get_lock()};
+    Guard<sync::ChainSpinLock, IrqSave> guard{m_wq.get_lock()};
     return m_wq.size();
 }
 } // namespace ours::sync

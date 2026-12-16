@@ -87,6 +87,16 @@
   `zircon/kernel/lib/kconcurrent/docs/chainlock.md`). The
   `OwnedWaitQueue::lock_pi_chain_*` stubs are reserved for it, and the empty
   `system/lib/concurrent` exists to hold it.
+- `m_pi_lock` is a `ChainSpinLock` (`ours/sync/chain_spin_lock.hpp`, the
+  user's decision of 2026-12-15, "follow Zircon with ChainLock"), wrapped in
+  lockdep as before. A site that takes it with nothing else held uses the
+  ordinary `Guard`: the lock draws a token and waits, and never backs off. A
+  walk along a chain (not written yet) takes the locks under one shared token
+  and backs off. `release()` takes no token and is checked by CPU, because a
+  context switch hands two PI locks across and the thread on the far side
+  releases the one it left behind. The lock counts as a spin lock held
+  (`spinlock::priv::note_lock_taken()`), which the page-fault path and
+  `reschedule_common()` read.
 - `Thread`'s two locks follow Linux's `task_struct`, not Zircon:
   `m_pi_lock` is `p->pi_lock` (PI edges, state transitions, wakeup
   serialisation; nests outside the run-queue lock), and `m_resource_lock` is

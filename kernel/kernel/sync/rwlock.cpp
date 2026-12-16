@@ -21,12 +21,12 @@ auto RwLock::waiter_bits_locked() -> u64 {
     u64 bits = 0;
     bool has_writers = false;
     {
-        Guard<SpinLock, IrqSave> q_guard{m_writer_waiters.get_lock()};
+        Guard<sync::ChainSpinLock, IrqSave> q_guard{m_writer_waiters.get_lock()};
         has_writers = !m_writer_waiters.is_empty();
     }
     bool has_readers = false;
     {
-        Guard<SpinLock, IrqSave> q_guard{m_reader_waiters.get_lock()};
+        Guard<sync::ChainSpinLock, IrqSave> q_guard{m_reader_waiters.get_lock()};
         has_readers = !m_reader_waiters.is_empty();
     }
     if (has_writers) {
@@ -60,7 +60,7 @@ auto RwLock::acquire_exclusive_slowpath() -> void {
             return;
         }
 
-        Guard<SpinLock, IrqSaveAndPreemptDisable> pi_guard{curr->get_pi_lock()};
+        Guard<sync::ChainSpinLock, IrqSaveAndPreemptDisable> pi_guard{curr->get_pi_lock()};
         {
             Guard<SpinLock, IrqSave> slow_guard{m_slow_lock};
             auto state = m_state.load(std::memory_order_relaxed);
@@ -84,7 +84,7 @@ auto RwLock::acquire_exclusive_slowpath() -> void {
                 }
             }
 
-            Guard<SpinLock, IrqSave> q_guard{m_writer_waiters.get_lock()};
+            Guard<sync::ChainSpinLock, IrqSave> q_guard{m_writer_waiters.get_lock()};
             auto const status = m_writer_waiters.park_thread_preamble_locked(
                 curr, time::Deadline::infinite(), ThreadSignals::None, Interruptible::No);
             if (Status::Ok != status) {
@@ -128,7 +128,7 @@ auto RwLock::acquire_shared() -> void {
 
 auto RwLock::acquire_shared_slowpath() -> void {
     auto *const curr = Thread::Current::get();
-    Guard<SpinLock, IrqSaveAndPreemptDisable> pi_guard{curr->get_pi_lock()};
+    Guard<sync::ChainSpinLock, IrqSaveAndPreemptDisable> pi_guard{curr->get_pi_lock()};
     {
         Guard<SpinLock, IrqSave> slow_guard{m_slow_lock};
         auto state = m_state.load(std::memory_order_relaxed);
@@ -149,7 +149,7 @@ auto RwLock::acquire_shared_slowpath() -> void {
             }
         }
 
-        Guard<SpinLock, IrqSave> q_guard{m_reader_waiters.get_lock()};
+        Guard<sync::ChainSpinLock, IrqSave> q_guard{m_reader_waiters.get_lock()};
         auto const status = m_reader_waiters.park_thread_preamble_locked(
             curr, time::Deadline::infinite(), ThreadSignals::None, Interruptible::No);
         ASSERT(Status::Ok == status, "a wait with no deadline failed to start");
@@ -179,7 +179,7 @@ auto RwLock::release_wake_slowpath(Held const released) -> void {
 
         // Every waiting reader, off the queue; how many there were.
         auto const take_readers = [&]() -> u64 {
-            Guard<SpinLock, IrqSave> q_guard{m_reader_waiters.get_lock()};
+            Guard<sync::ChainSpinLock, IrqSave> q_guard{m_reader_waiters.get_lock()};
             woken = m_reader_waiters.lock_for_notify_all<Thread::UnparkList>(Status::Ok);
             if (woken.is_none()) {
                 return 0;
@@ -187,7 +187,7 @@ auto RwLock::release_wake_slowpath(Held const released) -> void {
             return (*woken).size();
         };
         auto const take_writer = [&]() -> void {
-            Guard<SpinLock, IrqSave> q_guard{m_writer_waiters.get_lock()};
+            Guard<sync::ChainSpinLock, IrqSave> q_guard{m_writer_waiters.get_lock()};
             woken = m_writer_waiters.lock_for_notify_one<Thread::UnparkList>(Status::Ok);
             writer_woken = woken.is_some();
         };

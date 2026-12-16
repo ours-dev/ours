@@ -81,7 +81,7 @@ namespace {
 
         EXPECT_EQ(status, Status::TimeOut, "the owned wait ends at its deadline");
         EXPECT_TRUE(current->waiter_state().wait_queue() == nullptr, "the back-pointer is clear");
-        Guard<sync::SpinLock, lockdep::IrqSave> const guard{queue.get_lock()};
+        Guard<sync::ChainSpinLock, lockdep::IrqSave> const guard{queue.get_lock()};
         EXPECT_TRUE(queue.is_empty(), "the timer removed the waiter from the owned queue");
     }
 
@@ -119,7 +119,7 @@ namespace {
     /// Whether |thread| is parked, interruptibly, in a wait queue. Read
     /// under its PI lock, which is what suspend_or_kill() decides by.
     auto is_parked_interruptibly(task::Thread *const thread) -> bool {
-        Guard<sync::SpinLock, lockdep::IrqSave> const guard{thread->get_pi_lock()};
+        Guard<sync::ChainSpinLock, lockdep::IrqSave> const guard{thread->get_pi_lock()};
         auto &waiter = thread->waiter_state();
         return thread->is_state_parked() && waiter.wait_queue() != nullptr &&
                waiter.is_interruptible();

@@ -204,7 +204,7 @@ auto Thread::switch_thread(Self *curr, Self *next) -> void {
 auto Thread::resume() -> Status {
     m_canary.verify<Self>();
 
-    Guard<SpinLock, lockdep::IrqSaveAndPreemptDisable> guard{get_pi_lock()};
+    Guard<sync::ChainSpinLock, lockdep::IrqSaveAndPreemptDisable> guard{get_pi_lock()};
     auto const state = this->state();
 
     // Do nothing to a dead thread.
@@ -256,7 +256,7 @@ auto Thread::suspend_or_kill(SuspendOrKillOp op) -> Status {
     // its own PI lock, it takes a timer interrupt, and the interrupt's exit
     // path calls Thread::Current::preempt(), which acquires that same lock on
     // the same CPU -- a self-deadlock with nothing else involved.
-    Guard<SpinLock, lockdep::IrqSaveAndPreemptDisable> thread_guard{get_pi_lock()};
+    Guard<sync::ChainSpinLock, lockdep::IrqSaveAndPreemptDisable> thread_guard{get_pi_lock()};
     auto const curr_state = state();
 
     // Attempt to kill a thread in dead state, so do nothing. Just get out of here.
@@ -390,7 +390,7 @@ auto Thread::join(i32 *retcode, time::Deadline deadline) -> Status {
     // detach() are refused. That is what makes it safe to touch the thread
     // again after the wait -- whether to reap it or to give the claim back.
     {
-        Guard<SpinLock, lockdep::IrqSave> guard{get_pi_lock()};
+        Guard<sync::ChainSpinLock, lockdep::IrqSave> guard{get_pi_lock()};
         if (!!(m_flags & (Flags::Detached | Flags::Joined))) {
             return Status::BadState;
         }
@@ -406,7 +406,7 @@ auto Thread::join(i32 *retcode, time::Deadline deadline) -> Status {
         // TimeOut: give the claim back and leave the thread as it was. It
         // may have exited since the wait gave up; then it stays Dead and
         // joinable, and the next join() or detach() reaps it.
-        Guard<SpinLock, lockdep::IrqSave> guard{get_pi_lock()};
+        Guard<sync::ChainSpinLock, lockdep::IrqSave> guard{get_pi_lock()};
         m_flags &= ~Flags::Joined;
         return status;
     }
@@ -429,7 +429,7 @@ auto Thread::detach() -> Status {
     m_canary.verify<Self>();
 
     {
-        Guard<SpinLock, lockdep::IrqSave> guard{get_pi_lock()};
+        Guard<sync::ChainSpinLock, lockdep::IrqSave> guard{get_pi_lock()};
 
         // A join() has the claim, and with it the duty to free the thread.
         // Waking the joiner with BadState instead would mean signalling an
@@ -475,7 +475,7 @@ auto Thread::bind_user_thread(ustl::Arc<object::ThreadDispatcher> user_thread) -
 
     // The PI lock, because that is what guards m_flags; m_user_thread has
     // no readers that race this (the thread is still Initial).
-    Guard<SpinLock, lockdep::IrqSave> guard{get_pi_lock()};
+    Guard<sync::ChainSpinLock, lockdep::IrqSave> guard{get_pi_lock()};
     m_user_thread = user_thread;
 
     m_flags |= Flags::Detached;
@@ -490,7 +490,7 @@ auto Thread::destroy() -> void {
     // for and it costs nothing here.
     auto nofree = false;
     {
-        Guard<SpinLock, lockdep::IrqSave> guard{get_pi_lock()};
+        Guard<sync::ChainSpinLock, lockdep::IrqSave> guard{get_pi_lock()};
         nofree = !!(m_flags & Flags::NoFree);
     }
 
@@ -541,7 +541,8 @@ auto Thread::Current::preempt() -> void {
     // Interrupts and preemption both off across reschedule_common(): that is
     // the state it requires, and the PI lock it takes here is the one the
     // switch hands to the incoming thread.
-    Guard<SpinLock, lockdep::IrqSaveAndPreemptDisable> guard{current_thread->get_pi_lock()};
+    Guard<sync::ChainSpinLock, lockdep::IrqSaveAndPreemptDisable> guard{
+        current_thread->get_pi_lock()};
     Scheduler::Current::preempt(current_thread);
 }
 
@@ -562,7 +563,8 @@ auto Thread::Current::reschedule() -> void {
         return;
     }
 
-    Guard<SpinLock, lockdep::IrqSaveAndPreemptDisable> guard{current_thread->get_pi_lock()};
+    Guard<sync::ChainSpinLock, lockdep::IrqSaveAndPreemptDisable> guard{
+        current_thread->get_pi_lock()};
     Scheduler::Current::reschedule(current_thread);
 }
 
@@ -570,7 +572,8 @@ auto Thread::Current::yield() -> void {
     auto const current_thread = Thread::Current::get();
     current_thread->m_canary.verify<Thread>();
 
-    Guard<SpinLock, lockdep::IrqSaveAndPreemptDisable> guard{current_thread->get_pi_lock()};
+    Guard<sync::ChainSpinLock, lockdep::IrqSaveAndPreemptDisable> guard{
+        current_thread->get_pi_lock()};
     Scheduler::Current::yield_thread(current_thread);
 }
 
@@ -578,7 +581,8 @@ auto Thread::Current::yield_to(Self *next) -> Status {
     auto const current_thread = Thread::Current::get();
     current_thread->m_canary.verify<Thread>();
 
-    Guard<SpinLock, lockdep::IrqSaveAndPreemptDisable> guard{current_thread->get_pi_lock()};
+    Guard<sync::ChainSpinLock, lockdep::IrqSaveAndPreemptDisable> guard{
+        current_thread->get_pi_lock()};
     return Scheduler::Current::yield_to_thread(current_thread, next);
 }
 
@@ -633,7 +637,8 @@ auto Thread::Current::sleep_etc(time::Deadline const &deadline, Interruptible in
         // alone, the first sleep_for() of the boot -- inside x86_bring_aps()
         // -- died on "Enter reschedule_common() with preempt enabled" the
         // moment Guard began honouring its options.
-        Guard<SpinLock, lockdep::IrqSaveAndPreemptDisable> guard{current_thread->get_pi_lock()};
+        Guard<sync::ChainSpinLock, lockdep::IrqSaveAndPreemptDisable> guard{
+            current_thread->get_pi_lock()};
         DEBUG_ASSERT(current_thread->state() == Thread::State::Running);
 
         if (Interruptible::Yes == interruptible &&
@@ -710,7 +715,8 @@ auto Thread::Current::do_suspend() -> void {
         // guard's release at the end of this scope restores the interrupt and
         // preemption state process_pending_signals() entered with -- both on,
         // which is what Thread::Current::exit() below asserts.
-        Guard<SpinLock, lockdep::IrqSaveAndPreemptDisable> guard{current_thread->get_pi_lock()};
+        Guard<sync::ChainSpinLock, lockdep::IrqSaveAndPreemptDisable> guard{
+            current_thread->get_pi_lock()};
 
         if (current_thread->check_kill_signal()) {
             need_exit = true;
@@ -785,7 +791,7 @@ auto Thread::Current::process_pending_signals() -> void {
         if (!!(signals & ThreadSignals::SampleStack)) {
             auto request = sampler::StackSampleRequest{};
             {
-                Guard<SpinLock, lockdep::IrqSaveAndPreemptDisable> guard{
+                Guard<sync::ChainSpinLock, lockdep::IrqSaveAndPreemptDisable> guard{
                     current_thread->get_pi_lock()};
                 ktl::write_once(current_thread->m_signals,
                                 current_thread->m_signals & ~ThreadSignals::SampleStack);
@@ -814,7 +820,8 @@ auto Thread::Current::request_stack_sample(sampler::StackSampleRequest const req
     // may be raising Kill or Suspend on this thread at the same moment. This
     // CPU cannot hold it already -- the tick interrupted user space -- and
     // every holder keeps interrupts off, so the interrupt never meets it here.
-    Guard<SpinLock, lockdep::IrqSaveAndPreemptDisable> guard{current_thread->get_pi_lock()};
+    Guard<sync::ChainSpinLock, lockdep::IrqSaveAndPreemptDisable> guard{
+        current_thread->get_pi_lock()};
     ktl::write_once(current_thread->m_signals,
                     current_thread->m_signals | ThreadSignals::SampleStack);
 }
@@ -902,7 +909,8 @@ auto Thread::Current::exit(i32 retcode) -> void {
         // The disablers above already hold interrupts and preemption off, and
         // this guard says the same of itself: it is carried into
         // reschedule_common() on the Kept path, which needs both.
-        Guard<SpinLock, lockdep::IrqSaveAndPreemptDisable> guard{current_thread->get_pi_lock()};
+        Guard<sync::ChainSpinLock, lockdep::IrqSaveAndPreemptDisable> guard{
+            current_thread->get_pi_lock()};
         current_thread->set_state_dead();
         current_thread->m_task_state.set_retcode(retcode);
 
@@ -955,7 +963,7 @@ auto Thread::Current::exit(i32 retcode) -> void {
                 // Scheduler::complete_context_switch(). The pinning above
                 // already orders this after that, so this is the check that
                 // it did, not a wait.
-                Guard<SpinLock, lockdep::IrqSave> guard{thread->get_pi_lock()};
+                Guard<sync::ChainSpinLock, lockdep::IrqSave> guard{thread->get_pi_lock()};
                 DEBUG_ASSERT(thread->state() == State::Dead);
             }
             // The last touch of |thread| from here: once signalled, its
@@ -985,7 +993,8 @@ auto Thread::Current::exit(i32 retcode) -> void {
     // panic() rather than unreachable() for what follows: falling through is
     // precisely the defect this replaces, and it cost a silent triple fault
     // to find.
-    Guard<SpinLock, lockdep::IrqSaveAndPreemptDisable> guard{current_thread->get_pi_lock()};
+    Guard<sync::ChainSpinLock, lockdep::IrqSaveAndPreemptDisable> guard{
+        current_thread->get_pi_lock()};
     Scheduler::Current::reschedule(current_thread);
     panic("Thread |{}| fell through exit()", current_thread->name());
 }

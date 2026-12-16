@@ -1,0 +1,157 @@
+/// SPDX-License-Identifier: MIT
+/// Copyright (c) 2026 ours Developers
+//
+// ChainSpinLock: the lock of a thread's PI lock, taken alone, as a SpinLock is.
+//
+// AloneBehavesLikeASpinLock checks what the code around the lock relies on,
+// on one CPU: a held lock is seen as held by this CPU and not by a try, it is
+// counted among the spin locks held (what the page fault path and the
+// reschedule's assertion read), and releasing it makes it free again.
+//
+// ExcludesAcrossCpus is the one that needs more CPUs: every CPU takes the same
+// lock for a plain read-spin-write of a counter, so two inside at once lose an
+// increment, and each draws its own token to wait under, so a token that
+// ranked two waiters the same way, or never let an older one in, shows as a
+// wrong count or a thread that does not finish.
+//
+// Not covered here: the lock handed across a context switch and released by
+// the thread on the far side. Every yield does that, so every test that
+// switches threads covers it, and OverrideStress covers it under contention.
+#include <ours/cpu.hpp>
+#include <ours/lockdep.hpp>
+#include <ours/mm/alloc_flags.hpp>
+#include <ours/sync/chain_spin_lock.hpp>
+#include <ours/task/thread.hpp>
+#include <ours/time/clock.hpp>
+
+#include <atomic>
+
+#include <arch/auto_interrupt_disabler.hpp>
+#include <arch/spin_hint.hpp>
+#include <heap/new.hpp>
+#include <ktest/ktest.hpp>
+#include <logz4/log.hpp>
+
+namespace ours {
+namespace {
+    constexpr usize ROUNDS = 20'000;
+    constexpr auto STUCK_AFTER = Seconds(20);
+    constexpr auto POLL_INTERVAL = Milliseconds(10);
+
+    /// A try on a lock the caller holds, which the analysis refuses to see: the
+    /// point of the call is what the lock answers to it.
+    TA_NO_THREAD_SAFETY_ANALYSIS
+    auto try_acquire_held(sync::ChainSpinLock &lock) -> bool {
+        return lock.try_acquire();
+    }
+
+    KTEST(ChainSpinLock, AloneBehavesLikeASpinLock) {
+        lockdep::Lock<sync::ChainSpinLock> lock{lockdep::lock_class<struct ChainSpinLockAlone>()};
+
+        // Interrupts off for the whole of it, so every count read below is one
+        // CPU's and nothing can move the thread to another between the reads.
+        arch::AutoInterruptDisabler const no_interrupts;
+        auto const held_before = sync::SpinLock::num_held_cpu();
+        EXPECT_FALSE(lock.lock().is_locked(), "a new lock is free");
+
+        {
+            Guard<sync::ChainSpinLock, IrqSave> const guard{lock};
+            EXPECT_TRUE(lock.lock().is_locked(), "a held lock is locked");
+            EXPECT_TRUE(lock.lock().is_held(), "and this CPU is its holder");
+            EXPECT_EQ(sync::SpinLock::num_held_cpu(), held_before + 1,
+                      "and is counted among the spin locks held");
+
+            EXPECT_FALSE(try_acquire_held(lock.lock()), "a try on a held lock fails");
+            EXPECT_EQ(sync::SpinLock::num_held_cpu(), held_before + 1, "and counts nothing");
+            EXPECT_TRUE(lock.lock().is_held(), "and leaves the holder as it was");
+        }
+
+        EXPECT_FALSE(lock.lock().is_locked(), "a released lock is free");
+        EXPECT_FALSE(lock.lock().is_held(), "and has no holder");
+        EXPECT_EQ(sync::SpinLock::num_held_cpu(), held_before, "and is no longer counted");
+
+        if (lock.lock().try_acquire()) {
+            EXPECT_TRUE(lock.lock().is_held(), "a try on a free lock takes it, as the holder");
+            EXPECT_EQ(sync::SpinLock::num_held_cpu(), held_before + 1, "and counts it");
+            lock.lock().release();
+        } else {
+            FAIL("a try on a free lock takes it");
+        }
+        EXPECT_EQ(sync::SpinLock::num_held_cpu(), held_before, "and its release uncounts it");
+    }
+
+    struct StressState {
+        lockdep::Lock<sync::ChainSpinLock> lock{lockdep::lock_class<struct ChainSpinLockStress>()};
+        /// Guarded by |lock|. Deliberately not atomic: see the file note.
+        usize counter = 0;
+        std::atomic<usize> finished{0};
+        std::atomic<usize> not_held{0};
+    };
+
+    auto worker_routine(void *arg) -> i32 {
+        auto &state = *static_cast<StressState *>(arg);
+
+        for (usize i = 0; i < ROUNDS; ++i) {
+            Guard<sync::ChainSpinLock, IrqSave> const guard{state.lock};
+            if (!state.lock.lock().is_held()) {
+                state.not_held.fetch_add(1, std::memory_order_relaxed);
+            }
+
+            auto const before = state.counter;
+            arch::spin_hint();
+            state.counter = before + 1;
+        }
+
+        // The last thing this thread does with |state|.
+        state.finished.fetch_add(1, std::memory_order_release);
+        return 0;
+    }
+
+    KTEST(ChainSpinLock, ExcludesAcrossCpus) {
+        auto const num_cpus = Cpu::num_online_cpus();
+        if (num_cpus < 2) {
+            KTEST_SKIP("needs at least two online CPUs");
+        }
+        auto const num_workers = num_cpus < 4 ? num_cpus : usize{4};
+
+        // On the heap and leaked when a worker does not come back: it still
+        // points here after the test has returned.
+        auto *const state = new (mm::ALLOC_KERNEL) StressState{};
+        ASSERT_NONNULL(state, "allocate the stress state");
+
+        auto const started = time::SteadyClock::now();
+        for (usize i = 0; i < num_workers; ++i) {
+            auto *const thread = task::Thread::spawn("chain-spin-lock", worker_routine, state,
+                                                     task::DEFAULT_PRIORITY);
+            ASSERT_NONNULL(thread, "spawn worker {}", i);
+            thread->set_cpu_affinity_hard(CpuMask::of(static_cast<CpuNum>(i % num_cpus)));
+            auto _ = thread->detach();
+            auto _ = thread->resume();
+        }
+
+        auto const give_up = started + STUCK_AFTER;
+        while (state->finished.load(std::memory_order_acquire) < num_workers &&
+               time::SteadyClock::now() < give_up) {
+            auto _ = task::Thread::Current::sleep_for(POLL_INTERVAL, task::Interruptible::No);
+        }
+        auto const elapsed = time::SteadyClock::now() - started;
+
+        auto const finished = state->finished.load(std::memory_order_acquire);
+        if (finished < num_workers) {
+            log::error("chainspinlock: STUCK -- {}/{} workers finished after {} ms", finished,
+                       num_workers, duration_cast<Milliseconds>(elapsed).count());
+            FAIL("all the workers finish before the timeout; leaking the state");
+        }
+
+        auto const counter = state->counter;
+        auto const not_held = state->not_held.load(std::memory_order_relaxed);
+        delete state;
+
+        EXPECT_EQ(counter, ROUNDS * num_workers,
+                  "no increment is lost, so no two threads were inside at once");
+        EXPECT_EQ(not_held, 0u, "the thread inside always sees its own CPU as the holder");
+        log::info("chainspinlock: {} rounds x {} threads in {} us", ROUNDS, num_workers,
+                  duration_cast<Microseconds>(elapsed).count());
+    }
+} // namespace
+} // namespace ours

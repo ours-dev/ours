@@ -89,6 +89,11 @@ template("kernel_switchset") {
         # declare an explicit lockdep dependency.
         "//system/lib/lockdep:lockdep.config",
 
+        # ours/sync/chain_spin_lock.hpp includes <concurrent/chain_lock.hpp>
+        # directly, and it is reached from ours/task/thread.hpp, which holds a
+        # thread's PI lock in it: the same broad reach as lockdep above.
+        "//system/lib/concurrent:headers.config",
+
         # <logz4/log.hpp> is reached from unrelated corners of kernel-proper
         # (kernel/lib/ktl, kernel/kernel/task, ...) that don't otherwise
         # depend on each other, the same shape as gktl/lockdep above.

@@ -9,7 +9,7 @@ auto WaitQueue::notify_one(Status status) -> void {
 
     Thread *thread = nullptr;
     {
-        Guard<sync::SpinLock, IrqSave> guard{get_lock()};
+        Guard<sync::ChainSpinLock, IrqSave> guard{get_lock()};
         if (is_empty()) {
             return;
         }
@@ -28,7 +28,7 @@ auto WaitQueue::notify_all(Status status) -> void {
     for (;;) {
         Thread *thread = nullptr;
         {
-            Guard<sync::SpinLock, IrqSave> guard{get_lock()};
+            Guard<sync::ChainSpinLock, IrqSave> guard{get_lock()};
             if (is_empty()) {
                 return;
             }

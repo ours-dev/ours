@@ -4,6 +4,7 @@
 #define OURS_TASK_WAIT_QUEUE_BASE_HPP 1
 
 #include <ours/status.hpp>
+#include <ours/sync/chain_spin_lock.hpp>
 #include <ours/sync/spin_lock.hpp>
 #include <ours/sync/types.hpp>
 #include <ours/task/scheduler_types.hpp>
@@ -134,10 +135,11 @@ class WaitQueueBase {
     }
 
     /// TA_RETURN_CAPABILITY is what lets `TA_REQUIRES(get_lock())` on a method
-    /// be satisfied by a `Guard<sync::SpinLock, IrqSave> guard{m_lock}` in its
+    /// be satisfied by a `Guard<sync::ChainSpinLock, IrqSave> guard{m_lock}` in its
     /// caller: the analysis matches capabilities by expression, and without
     /// this a call to get_lock() is an opaque value unrelated to m_lock.
-    TA_RETURN_CAPABILITY(m_lock) FORCE_INLINE auto get_lock() -> lockdep::Lock<sync::SpinLock> & {
+    TA_RETURN_CAPABILITY(m_lock)
+    FORCE_INLINE auto get_lock() -> lockdep::Lock<sync::ChainSpinLock> & {
         return m_lock;
     }
 
@@ -164,7 +166,7 @@ class WaitQueueBase {
     /// waiter enqueues and sleeps for good. sync::Event::wait_etc() did
     /// exactly that. The fix is to enqueue before the lock is let go:
     ///
-    ///     Guard<sync::SpinLock, IrqSave> guard{queue.get_lock()};
+    ///     Guard<sync::ChainSpinLock, IrqSave> guard{queue.get_lock()};
     ///     if (condition) { ...return; }
     ///     status = queue.park_thread_preamble_locked(...);   // enqueued
     ///     guard.unlock();
@@ -218,7 +220,7 @@ class WaitQueueBase {
     auto dequeue_waiter(WaiterState &waiter, Status status) -> bool;
 
     /// wake_dequeued_thread() for a caller that already holds |thread|'s PI
-    /// lock: unpark_thread(). SpinLock does not nest, so that caller must not
+    /// lock: unpark_thread(). A lock taken alone does not nest, so that caller must not
     /// go through the form that takes the lock. The caller's hold has to give
     /// what wake_dequeued_thread()'s own does, interrupts and preemption off:
     /// suspend_or_kill() takes it IrqSaveAndPreemptDisable, and
@@ -239,7 +241,7 @@ class WaitQueueBase {
     /// from its timer callback (handle_timeout(), through dequeue_waiter()) to
     /// take its waiter off the queue, and would spin for ever on a holder it
     /// had interrupted.
-    lockdep::Lock<sync::SpinLock> m_lock{lockdep::lock_class<struct WaitQueueLock>()};
+    lockdep::Lock<sync::ChainSpinLock> m_lock{lockdep::lock_class<struct WaitQueueLock>()};
     /// Hands out QueueKey::seq. Per-queue rather than global: it only has
     /// to order waiters against their own queue's peers.
     u64 m_next_seq;
