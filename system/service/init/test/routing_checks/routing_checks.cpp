@@ -2427,9 +2427,31 @@ auto check_disk() -> void {
                                   ours::to_string(status_of(root)), "), skipped"});
         return;
     }
+    // An Open is one-way, so that it returned Ok says only that the request
+    // was written, not that anything took it: the answer is the first call
+    // on the handle. On a machine with no disk the answer is the filesystem
+    // component giving up, which it does some time after this Open was
+    // written, so an Open that wins the race against it reads as a disk
+    // that is there, and the first write then fails with PeerClosed.
+    // Listing the root is that first call, before anything depends on the
+    // disk: it is answered by the filesystem once it is serving, and by its
+    // going away when it has no volume.
+    auto root_listing = std::array<u8, 512>{};
+    auto const answered = status_of(fsio::read_dirents(root.unwrap(), root_listing));
+    if (answered == Status::PeerClosed || answered == Status::NotFound) {
+        auto _ = ort::debug_line(
+            {"routing_checks: no disk directory (", ours::to_string(answered), "), skipped"});
+        auto _ = fsio::close(root.unwrap());
+        return;
+    }
+
     // Past this line the disk suite is really running, and the verdict's
     // not-run line stays quiet.
     DISK_CHECKS_RAN = true;
+    if (!expect("/disk root listing", answered, Status::Ok)) {
+        auto _ = fsio::close(root.unwrap());
+        return;
+    }
 
     // Create (or find, a past boot having made it) and write the pattern.
     auto file =
