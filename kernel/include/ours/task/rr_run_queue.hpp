@@ -10,14 +10,10 @@
 #include <ustl/collections/intrusive/list.hpp>
 
 namespace ours::task {
-/// The round-robin discipline's per-CPU state: one FIFO of runnable contexts.
-///
-/// Held by RunQueue -- the per-CPU object a discipline is handed -- so that
-/// RoundRobin reaches it straight off its own parameter instead of
-/// recovering the whole Scheduler to find it. It is intrusive
-/// through SchedulerState::m_rr_hook, a list hook distinct from the set hook Fair's
-/// RunQueue uses: a SchedulerState is never on both queues, but the two containers
-/// need different node shapes.
+/// The round-robin discipline's per-CPU state: one FIFO of runnable contexts, held by RunQueue so
+/// RoundRobin reaches it straight off its parameter. Intrusive through SchedulerState::m_rr_hook, a
+/// list hook distinct from the set hook Fair's RunQueue uses: a SchedulerState is never on both
+/// queues.
 class RrRunQueue {
     using Self = RrRunQueue;
 
@@ -32,15 +28,11 @@ class RrRunQueue {
     auto enqueue(SchedulerState &ctx) -> void;
     auto dequeue(SchedulerState &ctx) -> void;
 
-    /// Puts back a context that dequeue() took out only to place it again
-    /// (DequeueOptions::Save, then EnqueueOptions::Restore), where it stood:
-    /// before the first context that arrived after it, by its stamp. Nothing
-    /// about a thread that this discipline reads changes in between, so
-    /// nothing should move it -- and putting it at the back would cost it its
-    /// turn each time its profile changed, or each time a reschedule had to
-    /// wait for its PI lock after picking it. A walk from the head as far as
-    /// its place, which nothing caps: the head for a pick's thread, unless a
-    /// directed yield named it, and anywhere for a change of profile.
+    /// Puts back a context that dequeue() took out only to place it again (DequeueOptions::Save,
+    /// then EnqueueOptions::Restore), where it stood: before the first context that arrived after
+    /// it, by its stamp, so it does not lose its turn. A walk from the head as far as its place:
+    /// the head for a pick's thread, unless a directed yield named it, and anywhere for a change of
+    /// profile.
     auto restore(SchedulerState &ctx) -> void;
 
     /// The context at the head of the FIFO, or null when it is empty.

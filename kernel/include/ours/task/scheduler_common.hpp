@@ -12,19 +12,11 @@
 #include <ffl/wider.hpp>
 
 namespace ours::task {
-/// How much heavier one priority is than the one below it, as an exact ratio.
-///
-/// 49/40 -- one priority level is worth 22.5% more CPU than the one below it,
-/// and the thirty-one levels of the table therefore span a factor of about
-/// 542. This is the one number that says what a priority *means*, which is
-/// why it is the input and the table is the output: adding priority levels
-/// must not silently change what one level is worth, and it would if the
-/// table were parameterised by its span instead.
-///
-/// Written as a ratio rather than a decimal because the kernel has no
-/// floating point (`-mno-sse`), and because an exact rational makes the
-/// generated values reproducible rather than dependent on how a constant
-/// folded.
+/// How much heavier one priority is than the one below it, as an exact ratio: 49/40, so one level
+/// is worth 22.5% more CPU and the thirty-one levels span a factor of about 542. This is the one
+/// number that says what a priority means, so it is the input and the table is the output; a ratio,
+/// not a decimal, because the kernel has no floating point (`-mno-sse`) and an exact rational makes
+/// the generated values reproducible.
 constexpr i64 WEIGHT_RATIO_NUMERATOR = 49;
 constexpr i64 WEIGHT_RATIO_DENOMINATOR = 40;
 
@@ -32,36 +24,22 @@ constexpr i64 WEIGHT_RATIO_DENOMINATOR = 40;
 /// see the assertions below for the point at which the format runs out.
 constexpr usize NUM_PRIORITIES = 32;
 
-/// Priority to weight.
-///
-/// Generated, not written out. A literal table is a set of numbers whose
-/// relationship to each other is a claim in a comment: nothing checks that
-/// entry 17 really is 1.225 times entry 16, and extending the table means
-/// recomputing thirty-two values by hand and hoping. Here the relationship is
-/// the code and the numbers are its output. (These are the same thirty-two
-/// values the literal table held, to the unit -- it was itself 1.225^k, which
-/// is how this rewrite could be checked.)
+/// Priority to weight: generated, not written out, so each entry's relationship to the next (1.225
+/// times) is the code and not a claim in a comment.
 constexpr std::array<Weight, NUM_PRIORITIES> PRIORITY_TO_WEIGHT_MAP = [] {
     using Accumulator = ffl::Wider<i64>;
 
-    // Guard digits carried below the stored format while stepping down the
-    // table. Rounding to the stored sixteen bits at every step would compound,
-    // and it would compound worst exactly where it hurts: at the bottom of the
-    // table one unit in the last place is nearly a percent, so the ratio
-    // between adjacent low priorities would stop being the ratio above them.
-    // Forty-eight spare bits put the per-step error far below the final
-    // rounding, and the widest intermediate is 70 bits -- comfortably inside
-    // the 128-bit accumulator.
+    // Guard digits carried below the stored format while stepping down the table: rounding to the
+    // stored sixteen bits at every step would compound, worst at the bottom where one unit in the
+    // last place is nearly a percent. Forty-eight spare bits put the per-step error far below the
+    // final rounding; the widest intermediate is 70 bits, inside the 128-bit accumulator.
     constexpr usize GUARD_BITS = 48;
     constexpr Accumulator GUARD_HALF = Accumulator{1} << (GUARD_BITS - 1);
 
     std::array<Weight, NUM_PRIORITIES> map{};
 
-    // Built downward from exactly 1.0, never upward from the smallest weight.
-    // The top of the table is the value every other entry is a fraction of, so
-    // it is the one that has to be exact; accumulating up to it would leave it
-    // a rounding error short of 1.0 and quietly break the invariant asserted
-    // below.
+    // Built downward from exactly 1.0, never upward from the smallest weight: the top is the value
+    // every other entry is a fraction of, so it must be exact.
     auto accumulator = Accumulator{Weight::Format::ONE} << GUARD_BITS;
     map[NUM_PRIORITIES - 1] = Weight::from_raw(Weight::Format::ONE);
 
@@ -87,16 +65,13 @@ constexpr usize HIGHEST_PRIORITY = NUM_PRIORITIES - 1;
 constexpr usize DEFAULT_PRIORITY = HIGHEST_PRIORITY >> 1;
 constexpr usize IDLE_PRIORITY = DEFAULT_PRIORITY >> 1;
 
-/// The top of the range is exactly 1.0. Everything that reads a weight as "a
-/// fraction of the heaviest thread" depends on it, and it is what the
-/// downward construction above exists to guarantee.
+/// The top of the range is exactly 1.0; everything that reads a weight as "a fraction of the
+/// heaviest thread" depends on it.
 static_assert(MAX_WEIGHT == Weight{1});
 
-/// Adjacent entries really stand in the declared ratio. This is the property
-/// a literal table could only assert in prose. The bound is the numerator:
-/// `map[i - 1]` is `map[i] * DEN / NUM` carried at extra precision and then
-/// rounded once, so the two cross-products can differ by at most one rounding
-/// of the numerator -- and they do not drift with the table's size.
+/// Adjacent entries stand in the declared ratio, within one rounding of the numerator: `map[i - 1]`
+/// is `map[i] * DEN / NUM` carried at extra precision and rounded once, so the error does not drift
+/// with the table's size.
 static_assert(
     [] {
         for (usize i = 1; i < NUM_PRIORITIES; ++i) {
@@ -111,14 +86,10 @@ static_assert(
     }(),
     "the generated weights do not stand in WEIGHT_RATIO_NUMERATOR/DENOMINATOR");
 
-/// A higher priority has to mean a strictly larger weight.
-///
-/// This is also the guard on extending the table, and it is the first one to
-/// fire. Each step down divides by 1.225, so the entries shrink geometrically
-/// while the format's resolution does not; past about fifty priorities at
-/// sixteen fractional bits two adjacent entries round to the same number and
-/// the bottom of the range stops distinguishing anything. The fix then is to
-/// give Weight more fractional bits, not to shorten the table.
+/// A higher priority has to mean a strictly larger weight. This is the guard on extending the
+/// table: each step down divides by 1.225 while the format's resolution does not, so past about
+/// fifty priorities at sixteen fractional bits adjacent entries round to the same number. The fix
+/// then is more fractional bits in Weight, not a shorter table.
 static_assert(
     [] {
         for (usize i = 1; i < NUM_PRIORITIES; ++i) {
@@ -130,77 +101,48 @@ static_assert(
     }(),
     "the table has outgrown Weight's format; give it more fractional bits");
 
-/// No weight may be zero. A zero weight is not a small share, it is a thread
-/// that contributes nothing to the run queue's weight sum and then divides by
-/// it.
+/// No weight may be zero: a thread that contributes nothing to the run queue's weight sum would
+/// then divide by it.
 static_assert(MIN_WEIGHT > Weight{0});
 
-/// The smallest slice a thread is meant to be given in a single round.
-///
-/// A constant, not a per-CPU field. It never varied per CPU -- every RunQueue
-/// initialised it from the same expression -- and a value that is the same on
-/// every CPU costs a cache line in each run queue to say so.
+/// The smallest slice a thread is meant to be given in a single round. A constant, since it never
+/// varied per CPU.
 constexpr auto MIN_SCHED_GRANULARITY = Milliseconds(1);
 
-/// The targeted latency: the window in which every runnable thread should
-/// get the CPU once.
-///
-/// Each thread then runs for a slice proportional to its weight over the total
-/// weight of everything runnable. A smaller target is better interactivity and
-/// a closer approximation of perfect multitasking, paid for in switching cost
-/// and so in throughput.
+/// The targeted latency: the window in which every runnable thread should get the CPU once, each
+/// running for a slice proportional to its weight over the total weight of everything runnable. A
+/// smaller target is better interactivity, paid for in switching cost and so in throughput.
 constexpr auto TARGETED_LATENCY = Milliseconds(8);
 
 /// How many granularity units make up one scheduling period.
 constexpr usize SCHEDULING_PERIOD_GRANS = TARGETED_LATENCY / MIN_SCHED_GRANULARITY;
 
-/// The unit the scheduling period is actually built from.
-///
-/// **This is TARGETED_LATENCY, not MIN_SCHED_GRANULARITY, and that is wrong.**
-/// The field this replaces was named `minimal_granularity`, its comment said
-/// "the smallest timeslice a thread is allocated in a single round", and it
-/// was initialised from the 8 ms latency with the unused 1 ms constant sitting
-/// directly above it -- so scheduling_period() answers 64 ms, and 64 ms is
-/// every thread's slice base today.
-///
-/// It is preserved here deliberately. Correcting it multiplies the
-/// context-switch rate by eight, which is a behaviour change and belongs in
-/// its own commit with its own measurements, not smuggled in under a move of
-/// some constants. See docs/repairs/260917/kernel-task-sched.md.
+/// The unit the scheduling period is built from. It is TARGETED_LATENCY, not MIN_SCHED_GRANULARITY,
+/// which is wrong: scheduling_period() answers 64 ms, and 64 ms is every thread's slice base today.
+/// Correcting it multiplies the context-switch rate by eight, a behaviour change that belongs in
+/// its own commit with its own measurements (docs/repairs/260917/kernel-task-sched.md).
 constexpr SchedDuration SCHED_GRANULARITY = to_sched_duration(TARGETED_LATENCY);
 
-/// The period in which every runnable thread executes once.
-///
-/// Free function rather than a RunQueue member: it reads nothing per-CPU, and
-/// leaving it on RunQueue meant a discipline had to be handed the whole run
-/// queue to ask a question with a compile-time answer.
+/// The period in which every runnable thread executes once. A free function: it reads nothing
+/// per-CPU.
 FORCE_INLINE
 constexpr auto scheduling_period() -> SchedDuration {
     return SCHED_GRANULARITY * static_cast<i64>(SCHEDULING_PERIOD_GRANS);
 }
 
-/// HIGHEST_PRIORITY is the table's last index, so the range is closed at
-/// both ends. The check used to be `priority < HIGHEST_PRIORITY`, which
-/// rejected the one priority the name promises is valid; nothing tripped it
-/// only because this function had no callers.
+/// HIGHEST_PRIORITY is the table's last index, so the range is closed at both ends.
 FORCE_INLINE
 constexpr auto priority_to_weight(usize priority) -> Weight {
     DEBUG_ASSERT(LOWEST_PRIORITY <= priority && priority <= HIGHEST_PRIORITY);
     return PRIORITY_TO_WEIGHT_MAP[priority];
 }
 
-/// The virtual time a thread of |weight| is charged for |real| of CPU time.
-///
-/// The Fair discipline hands out equal virtual time, and virtual time is real
-/// time divided by weight: a heavier thread's clock runs slower, so equal
-/// clocks mean it was given more real time. The scale is anchored at
-/// MID_WEIGHT, the weight whose clock reads real time. DEFAULT_PRIORITY is one
-/// step below the priority MID_WEIGHT belongs to, so a default thread's clock
-/// runs 1.225 times as fast as the wall clock.
-///
-/// Divides where `weighted_offset()` multiplies. They are not interchangeable
-/// and the two used to be one function, `calc_weighted_time()`: a heavier
-/// thread then earned virtual time faster, and so was given less CPU, not more.
+/// The virtual time a thread of |weight| is charged for |real| of CPU time. The Fair discipline
+/// hands out equal virtual time, and virtual time is real time divided by weight: a heavier
+/// thread's clock runs slower, so equal clocks mean it was given more real time. The scale is
+/// anchored at MID_WEIGHT, the weight whose clock reads real time; DEFAULT_PRIORITY is one step
+/// below it, so a default thread's clock runs 1.225 times as fast as the wall clock. Divides where
+/// `weighted_offset()` multiplies; they are not interchangeable.
 [[nodiscard]]
 FORCE_INLINE
 constexpr auto to_virtual_time(SchedDuration const real, Weight const weight) -> SchedDuration {
@@ -212,27 +154,20 @@ constexpr auto to_virtual_time(SchedDuration const real, Weight const weight) ->
     return real / (weight / MID_WEIGHT);
 }
 
-/// A thread's term in the run queue's weighted sum: |offset|, how far its
-/// virtual time stands from the queue's zero, times its weight.
-///
-/// The sum of these over the queue divided by the sum of the weights is the
-/// weighted mean offset, which is what makes a thread eligible or not. The unit
-/// is weight times time, so it is never converted back with `to_virtual_time()`.
-/// The product is exact: a whole number of nanoseconds times a weight is a whole
-/// number of `WeightedTime` units, so a term can be taken out of the sum again,
-/// or the whole sum moved to another zero, without leaving a remainder.
+/// A thread's term in the run queue's weighted sum: |offset|, how far its virtual time stands from
+/// the queue's zero, times its weight. The sum over the queue divided by the sum of the weights is
+/// the weighted mean offset, which decides eligibility. The unit is weight times time, never
+/// converted back with `to_virtual_time()`; the product is exact, so a term can be taken out of the
+/// sum, or the sum moved to another zero, without a remainder.
 [[nodiscard]]
 FORCE_INLINE
 constexpr auto weighted_offset(SchedDuration const offset, Weight const weight) -> WeightedTime {
     return WeightedTime(offset) * weight;
 }
 
-/// The weighted mean of the offsets whose weighted sum is |sum| and whose
-/// weights add up to |weight_sum|, rounded down to a nanosecond.
-///
-/// Down, so that a thread placed at the mean passes the eligibility test: the
-/// test compares against the exact mean, and a mean rounded up could sit up to
-/// half a nanosecond ahead of it.
+/// The weighted mean of the offsets whose weighted sum is |sum| and whose weights add up to
+/// |weight_sum|, rounded down to a nanosecond: down, so a thread placed at the mean passes the
+/// eligibility test, which compares against the exact mean.
 [[nodiscard]]
 FORCE_INLINE
 constexpr auto weighted_mean_offset(WeightedTime const sum, Weight const weight_sum)
@@ -241,12 +176,9 @@ constexpr auto weighted_mean_offset(WeightedTime const sum, Weight const weight_
     return SchedDuration((sum / weight_sum).floor());
 }
 
-/// Whether a thread at |offset| is owed service: it stands at or behind the
-/// weighted mean, `sum / weight_sum`, compared without the division.
-///
-/// |sum| and |weight_sum| have to be taken over the same threads. A sum that
-/// leaves the running thread out against a weight sum that counts it is not a
-/// mean of anything.
+/// Whether a thread at |offset| is owed service: it stands at or behind the weighted mean, `sum /
+/// weight_sum`, compared without the division. |sum| and |weight_sum| have to be taken over the
+/// same threads.
 [[nodiscard]]
 FORCE_INLINE
 constexpr auto offset_is_eligible(WeightedTime const sum, Weight const weight_sum,
@@ -257,13 +189,10 @@ constexpr auto offset_is_eligible(WeightedTime const sum, Weight const weight_su
 /// MID_WEIGHT's clock reads real time.
 static_assert(to_virtual_time(SchedDuration{1'000'000}, MID_WEIGHT) == SchedDuration{1'000'000});
 
-/// A clock runs inversely to its weight, at every priority and for a
-/// millisecond and for a thousand seconds: virtual time times weight is the same
-/// for the same real time, up to the conversion's error. That is the rate kept
-/// in sixteen fractional bits, 1/2539 of itself at worst, and the quotient's
-/// truncation; the bound is 1/2048 of the expected product and a nanosecond.
-/// Multiplying instead of dividing fails it by the square of
-/// `weight / MID_WEIGHT`.
+/// A clock runs inversely to its weight, at every priority and for a millisecond and for a thousand
+/// seconds: virtual time times weight is the same for the same real time, up to the conversion's
+/// error (the rate kept in sixteen fractional bits, 1/2539 of itself at worst, and the quotient's
+/// truncation). Multiplying instead of dividing fails it by the square of `weight / MID_WEIGHT`.
 static_assert(
     [] {
         constexpr SchedDuration REALS[] = {
@@ -285,9 +214,8 @@ static_assert(
     }(),
     "a thread's virtual time is not inversely proportional to its weight");
 
-/// The heaviest thread's clock runs about 21 times slower than MID_WEIGHT's
-/// and the lightest's about 26 times faster, which is the whole span of the
-/// table seen from its middle. A default thread's runs 1.225 times as fast.
+/// The heaviest thread's clock runs about 21 times slower than MID_WEIGHT's and the lightest's
+/// about 26 times faster: the whole span of the table seen from its middle.
 static_assert(to_virtual_time(SchedDuration{1'000'000}, MAX_WEIGHT) < SchedDuration{50'000});
 static_assert(to_virtual_time(SchedDuration{1'000'000}, MAX_WEIGHT) > SchedDuration{45'000});
 static_assert(to_virtual_time(SchedDuration{1'000'000}, MIN_WEIGHT) > SchedDuration{25'000'000});
@@ -346,11 +274,8 @@ static_assert(
     }(),
     "the weighted mean is not rounded down");
 
-/// The weighted sum against the weight sum: two MID_WEIGHT threads whose
-/// offsets are 100 ms and 0 average to 50 ms, and only the one ahead of the
-/// average fails the eligibility test. The earlier helper, `calc_weighted_time()`,
-/// divided the term by MID_WEIGHT as well and answered about 1050 ms, which made
-/// both eligible.
+/// The weighted sum against the weight sum: two MID_WEIGHT threads whose offsets are 100 ms and 0
+/// average to 50 ms, and only the one ahead of the average fails the eligibility test.
 static_assert(
     [] {
         constexpr auto AHEAD = SchedDuration{100'000'000};
@@ -365,11 +290,9 @@ static_assert(
     }(),
     "the weighted sum does not average the offsets of its threads");
 
-/// The running thread is part of the mean, in the sum and in the weights alike.
-/// A priority-31 thread running at 10 ms and a default thread waiting at 5 ms:
-/// the mean is about 9.8 ms, so the waiting one is eligible and the running one,
-/// just ahead, is not. Taking the sum over the waiting thread only while the
-/// weights count both answers "ineligible" to the waiting thread.
+/// The running thread is part of the mean, in the sum and in the weights alike: a priority-31
+/// thread running at 10 ms and a default thread waiting at 5 ms have a mean of about 9.8 ms, so the
+/// waiting one is eligible and the running one, just ahead, is not.
 static_assert(
     [] {
         constexpr auto RUNNING = SchedDuration{10'000'000};

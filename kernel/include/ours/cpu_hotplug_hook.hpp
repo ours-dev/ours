@@ -11,10 +11,8 @@ namespace ours {
 /// CPU coming back sets them up. Going offline runs them the other way round,
 /// so each level's teardown finds every lower level still standing.
 enum class CpuHotplugLevel : u8 {
-    /// The page tables the CPU runs on: moved onto the kernel's own first,
-    /// off whatever its start left it on, so that every level above runs on
-    /// the tables it would at any other time. Nothing comes down going
-    /// offline: the CPU halts on the kernel's tables.
+    /// The page tables the CPU runs on: moved onto the kernel's own first, so the levels above run
+    /// on them. Nothing comes down going offline.
     AddressSpace,
     /// The CPU's tick and timer device: up first among the devices, so that
     /// the levels above may arm timers; down last, once nothing above is left

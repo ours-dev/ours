@@ -29,19 +29,11 @@ class PreemptionState {
 
     ~PreemptionState() = default;
 
-    /// Enabled iff no disable count is outstanding and no timeslice extension
-    /// is in force. Those are not the whole word: it also packs the two
-    /// NoResched flags, and the constructor sets both to true, so the old
-    /// `!raw_value()` was false for every thread from birth: no
-    /// enable_preemption() ever flushed a pending request and every voluntary
-    /// reschedule was refused. Those flags record whether a *request* is
-    /// pending; they say nothing about whether preemption is *allowed*, and are
-    /// left out here on purpose.
-    ///
-    /// Nor is there an interrupt or NMI term. An interrupt handler is covered
-    /// by the two disable counts, which irq::enter_trap() raises on
-    /// the way in; an NMI takes no bookkeeping at all, by design. See the note
-    /// on Tag for why the word keeps no nesting count of its own.
+    /// Enabled iff no disable count is outstanding and no timeslice extension is in force. The word
+    /// also packs the two NoResched flags, which record whether a request is pending and say
+    /// nothing about whether preemption is allowed, so they are left out. There is no interrupt or
+    /// NMI term: an interrupt handler is covered by the two disable counts irq::enter_trap()
+    /// raises, and an NMI takes no bookkeeping by design (see Tag).
     FORCE_INLINE
     auto is_preemption_enabled() const -> bool {
         return preemption_disabled_count() == 0 && eager_resched_disabled_count() == 0 &&
@@ -117,14 +109,10 @@ class PreemptionState {
         return !m_counter.get<Tag::NoReschedPreempt>();
     }
 
-    /// Consumes the local CPU's pending preemption: clears its bit in the mask
-    /// and the request flag, and says whether there was one. The two live
-    /// apart -- add_pending() sets both, and until now only clear_pending()
-    /// cleared the flag, wholesale -- so a consumer that cleared the mask bit
-    /// alone left has_preempt_request() true forever, and every later
-    /// interrupt exit would have preempted again for nothing. This only
-    /// consumes the request: the answer goes to the caller, who owns the
-    /// preemption.
+    /// Consumes the local CPU's pending preemption: clears its bit in the mask and the request
+    /// flag, and says whether there was one. The two live apart (add_pending() sets both), so
+    /// clearing the mask bit alone would leave has_preempt_request() true forever. The answer goes
+    /// to the caller, who owns the preemption.
     [[nodiscard]]
     FORCE_INLINE
     auto take_pending_local() -> bool {
@@ -160,41 +148,22 @@ class PreemptionState {
 
     auto flush_pending_local() -> void;
 
-    /// The word keeps no interrupt nesting counts. Ours had IrqNestedCounter
-    /// and NmiNestedCounter here, both read by is_preemption_enabled() and
-    /// neither ever written. They were removed rather than maintained:
+    /// The word keeps no interrupt nesting counts:
     ///
-    ///  - Keeping the IRQ count would have changed nothing. The IRQ preamble
-    ///    already raises both disable counts, so is_preemption_enabled() is
-    ///    false for the whole handler without it. That question needs the
-    ///    disable counts and the timeslice extension flag, and nothing more.
-    ///  - Nothing here needs what a nesting count is otherwise for: letting
-    ///    the outermost interrupt exit know it is the outermost, so that it
-    ///    may run deferred interrupt work, and telling interrupt context from
-    ///    deferred-work context from task context. Ours runs no deferred work
-    ///    on interrupt exit.
-    ///  - Ours has one preamble for every vector, #PF included, so a count
-    ///    kept there would call a page fault an interrupt unless the preamble
-    ///    learned to tell device interrupts from exceptions -- all of it for a
-    ///    field nobody reads.
-    ///  - The NMI path takes no bookkeeping at all (arch_handle_exception()).
-    ///    An NMI lands anywhere, halfway through the IRQ preamble included,
-    ///    and must not touch the state the code beneath it is changing. A
-    ///    count here could only ever be written from exactly that path.
+    ///  - The IRQ preamble already raises both disable counts, so is_preemption_enabled() is false
+    ///    for the whole handler; that question needs only the disable counts and the timeslice
+    ///    extension.
+    ///  - Nothing needs a nesting count's other uses: no deferred work runs on interrupt exit, and
+    ///    one preamble serves every vector, #PF included, so a count there could not tell a page
+    ///    fault from a device interrupt.
+    ///  - The NMI path takes no bookkeeping (arch_handle_exception()): an NMI lands anywhere,
+    ///    halfway through the IRQ preamble included, and must not touch the state beneath it.
     ///
-    /// Nested interrupt service does not want a count here either. Nesting is
-    /// a property of the CPU, not of the thread, and while any handler is on
-    /// the stack the thread cannot switch, so a per-thread count would only
-    /// mirror per-CPU state. For preemption, the disable counts already nest:
-    /// an inner handler's exit sees the outer handler's count still raised,
-    /// so only the outermost exit takes a pending preemption. Entry bookkeeping
-    /// saves the previous frame on the trap stack and restores it on exit. No separate depth count is needed unless a
-    /// consumer actually needs the numeric depth.
-    ///
-    /// "Is this CPU handling an interrupt" is answered per CPU by
-    /// irq::current_frame(), which entry sets and exit restores; logz4 and the
-    /// sampling profiler read it. A second signal kept
-    /// here would only drift from the first, as these did.
+    /// Nesting belongs to the CPU, not the thread: while any handler is on the stack the thread
+    /// cannot switch, and the disable counts already nest, so only the outermost exit takes a
+    /// pending preemption. "Is this CPU handling an interrupt" is answered per CPU by
+    /// irq::current_frame(), which entry sets and exit restores; logz4 and the sampling profiler
+    /// read it.
     enum class Tag {
         PreemptionDisabledCounter,
         EagerReschedDisabledCounter,

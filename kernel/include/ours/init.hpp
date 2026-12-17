@@ -8,27 +8,15 @@
 
 #define INIT_SECTION(name) LINK_SECTION(".init." name)
 
-/// The code marked this just called once on boot time.
+/// Code that runs once, at boot.
 #define INIT_CODE INIT_SECTION("text")
 
-/// The data marked this just used on boot time.
+/// Data used only at boot.
 #define INIT_DATA INIT_SECTION("data")
 
-/// Boot-time data that is only read. The section, and only the section --
-/// `const` belongs at the declaration.
-///
-/// Named for what it does, like INIT_CODE and INIT_DATA above. It was
-/// INIT_CONST, which claimed a constness it never conferred: its one user was
-/// a plainly mutable array, and the name was the only thing suggesting
-/// otherwise.
-///
-/// Teaching it to emit `const` was the other way out, and it does not work. A
-/// macro can only prepend, and a leading `const` binds to the pointee: given a
-/// pointer declaration it produces `const int *p` -- a mutable pointer to
-/// constant data -- where the author wanted `int *const p`. It would be
-/// silently wrong for exactly the declarations where constness matters and
-/// right only where writing `const` by hand costs nothing. So the keyword stays
-/// at the declaration, where whoever writes it can put it on the correct side.
+/// Boot-time data that is only read: the section, and only the section. `const` belongs at the
+/// declaration, since a macro can only prepend and a leading `const` would bind to a pointer's
+/// pointee.
 #define INIT_RODATA INIT_SECTION("rodata")
 
 #ifdef CONFIG_MEM_HOTPLUG

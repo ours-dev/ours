@@ -8,14 +8,10 @@
 #include <ustl/util/enum_bits.hpp>
 
 namespace ours::irq {
-/// Names an interrupt domain: a controller's own table of lines. A number the
-/// domain's registrant chooses, by the rule of the platform that has more
-/// than one: the root controller is Root on every platform, and the kernel
-/// only refuses a duplicate. Not a name that outlives the domain: the id of a
-/// removed domain may be registered again, for a controller that is not the
-/// one it named, and only a virq is never reused. So a (domain, hardware
-/// number) pair is a scoped name, resolved to the virq that is the line's
-/// canonical one, and a program asks for the pair and does not cache it.
+/// Names an interrupt domain: a controller's own table of lines, a number the registrant chooses
+/// (the root controller is Root on every platform; the kernel only refuses a duplicate). The id of
+/// a removed domain may be registered again for another controller, so a (domain, hardware number)
+/// pair is a scoped name to resolve to the virq, which is never reused; do not cache the pair.
 enum class DomainId : u32 {
     Root = 0,
     Invalid = 0xFFFF'FFFF,
@@ -39,13 +35,10 @@ enum class RegistrationOptions : u32 {
     None,
     Shared = 0_bit,
     Permanent = 1_bit,
-    /// Asks for the line to stay masked from an interrupt the registration's
-    /// handler answers WakeThread for until the registration calls
-    /// irq::finalize_oneshot(). On a level line that is what keeps a device
-    /// still asserting its pin from raising the line again before the thread
-    /// has serviced it; an edge line raises nothing until the device signals
-    /// anew, so its flow ignores the flag. Refused together with Permanent
-    /// or Shared.
+    /// Asks for the line to stay masked after the handler answers WakeThread, until
+    /// irq::finalize_oneshot(): a level line whose device still asserts would otherwise raise again
+    /// before the thread has serviced it. An edge line ignores the flag. Refused together with
+    /// Permanent or Shared.
     Oneshot = 2_bit,
 };
 USTL_ENABLE_ENUM_BITMASK(RegistrationOptions);
@@ -57,10 +50,9 @@ enum class Eoi : u8 {
     /// is, the controller holds back every interrupt of its priority and
     /// below on that CPU.
     Send,
-    /// An interrupt a kernel test plays from thread context. Nothing is in
-    /// service on this CPU to end, and an end of interrupt that reaches the
-    /// line's controller itself would tell it the line was serviced while a
-    /// real interrupt from it may still be in service on another CPU.
+    /// An interrupt a kernel test plays from thread context: nothing is in service on this CPU, and
+    /// an end of interrupt reaching the controller would claim a line serviced while a real
+    /// interrupt from it may be in service on another CPU.
     Skip,
 };
 
@@ -95,16 +87,11 @@ using IrqHandler = auto (*)(VIrqNum id, void *context) -> IrqReturn;
 /// order. The callback cannot sleep or call line control operations.
 using IrqCompletionCheck = auto (*)(void *context) -> bool;
 
-/// What an registration may ask to be told when the kernel takes its line away
-/// from it (Line::revoke()), instead of its owner letting the line go: the
-/// line's virq and the registration's context, as the handler gets them.
-///
-/// Called with the line's lock (L1) held, interrupts off and preemption off,
-/// once the registration is off the line and before the registration's line is cleared.
-/// So it runs where a handler runs: it may wake a thread and take the locks a
-/// handler takes after L1, and must not call into the irq layer, which would
-/// take L1 again. Its owner may free the registration and its context only after
-/// irq::detach() has returned, which waits for this call to finish.
+/// Called when the kernel takes a registration's line away (Line::revoke()), with the line's lock
+/// (L1) held, interrupts and preemption off, once the registration is off the line and before its
+/// line is cleared. It runs where a handler runs: it may wake a thread and take the locks a handler
+/// takes after L1, and must not call into the irq layer. The owner may free the registration and
+/// its context only after irq::detach() has returned, which waits for this call.
 using IrqRevocationHandler = auto (*)(VIrqNum id, void *context) -> void;
 } // namespace ours::irq
 

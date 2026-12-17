@@ -18,16 +18,11 @@ class WaitQueue final: public WaitQueueBase {
 
     auto park_thread_common(Thread *thread, time::Deadline, ThreadSignals) -> Status;
 
-    /// Collect waiters without waking them, so the caller can act while they
-    /// are committed but not yet running -- Mutex::release_slowpath publishes
-    /// the new owner between the two, Event::signal records its result.
-    ///
-    /// The queue lock is the *caller's*: "lock_for" names the phase, not an
-    /// acquisition. Event::signal already holds it when it calls in, and the
-    /// SpinLock is not recursive.
-    ///
-    /// Nothing is returned for an empty queue, so a caller can tell "nobody
-    /// was waiting" from "somebody was" without inspecting the list.
+    /// Collects waiters without waking them, so the caller can act while they are committed but not
+    /// yet running: Mutex::release_slowpath publishes the new owner between the two, Event::signal
+    /// records its result. The queue lock is the caller's: "lock_for" names the phase, not an
+    /// acquisition, and Event::signal already holds it when it calls in. Returns nothing for an
+    /// empty queue, so a caller can tell "nobody was waiting" from "somebody was".
     template <typename UnparkThreads> // Thread::UnparkList
     TA_REQUIRES(get_lock()) auto lock_for_notify_one(Status) -> ustl::Option<UnparkThreads>;
 

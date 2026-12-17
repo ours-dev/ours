@@ -1,38 +1,24 @@
 /// SPDX-License-Identifier: MIT
 /// Copyright (c) 2026 ours Developers
 ///
-/// Sequence locks: for data read far more often than it is written, where
-/// readers must never hold a writer up.
+/// Sequence locks: for data read far more often than it is written, where readers must never hold a
+/// writer up. A writer bumps a counter on the way in and again on the way out, leaving it odd
+/// meanwhile; a reader takes the counter before and after its read and keeps the result only if
+/// both agree and neither was odd. Readers never write or block, but may have to read again.
 ///
-/// A writer bumps a counter on the way in and again on the way out, leaving
-/// it odd for the duration. A reader takes the counter before and after its
-/// read and keeps the result only if both readings agree and neither was odd.
-/// Readers therefore never write, never block, and never appear in the
-/// writer's path at all -- the price being that they may have to read again.
+/// The API takes the read and the write as functions, since every part of the counter protocol is
+/// load-bearing. Three rules the type cannot enforce:
 ///
-/// The API takes the read and the write as functions rather than exposing the
-/// counter protocol, because every part of that protocol is load-bearing and
-/// none of it is obvious: forget the retry and you keep torn data, forget a
-/// barrier and the compiler hoists the read out of the window that was meant
-/// to cover it.
-///
-/// Three rules the type cannot enforce for you:
-///
-///   1. A read function must have no side effects. It runs on data a writer
-///      may be part-way through changing, and only afterwards is that found
-///      out and the function run again. Compute and return; do not publish,
-///      do not take another lock, do not fault on what you see.
-///
-///   2. Writers must be serialised against each other. SeqCount does not do
-///      it -- two writers overlapping leave the counter even while the data is
-///      half written, which no reader can detect. Use SeqCount only where
-///      something else already guarantees a single writer; otherwise use
-///      SeqLock, which carries the lock.
-///
-///   3. A writer must not be interruptible by a reader on the same CPU. The
-///      reader would spin on the odd counter waiting for a writer that cannot
-///      run until the reader returns. SeqLock closes this by keeping
-///      interrupts off across the write; a bare SeqCount leaves it to you.
+///   1. A read function must have no side effects: it runs on data a writer may be changing and
+///      is run again afterwards. Compute and return; do not publish, take another lock, or
+///      fault on what you see.
+///   2. Writers must be serialised against each other. SeqCount does not do it: two overlapping
+///      writers leave the counter even while the data is half written, which no reader can
+///      detect. Use SeqCount only where something else guarantees a single writer; otherwise
+///      use SeqLock, which carries the lock.
+///   3. A writer must not be interruptible by a reader on the same CPU, which would spin on the
+///      odd counter for a writer that cannot run until it returns. SeqLock keeps interrupts off
+///      across the write; a bare SeqCount leaves it to you.
 #ifndef OURS_SYNC_SEQLOCK_HPP
 #define OURS_SYNC_SEQLOCK_HPP 1
 
@@ -56,11 +42,9 @@ class SeqCount {
     using Self = SeqCount;
 
   public:
-    /// 32 bits, not 8. The counter moves twice per write, so a narrow one
-    /// wraps in ordinary time -- at 8 bits, after 128 writes -- and a
-    /// reader delayed across a wrap reads the same value twice and
-    /// concludes, wrongly, that nothing happened. 32 bits needs two
-    /// billion writes to come back around.
+    /// 32 bits, not 8: the counter moves twice per write, so a narrow one wraps in ordinary time
+    /// and a reader delayed across a wrap would read the same value twice and conclude nothing
+    /// happened.
     using Sequence = u32;
 
     constexpr SeqCount() : m_sequence(0) {}
@@ -116,16 +100,13 @@ class SeqCount {
                 return seq;
             }
 
-            // Odd, so a write is in flight and reading now would only be
-            // thrown away. Wait on it the way any spin waits.
             arch::spin_hint();
         }
     }
 
     auto read_retry(Sequence start) const -> bool {
-        // The mirror of the acquire above: the read of the data must not
-        // sink past this second look at the counter, or the comparison
-        // would be covering nothing.
+        // The mirror of the acquire above: the data read must not sink past this second look at the
+        // counter.
         std::atomic_thread_fence(std::memory_order_acquire);
         return m_sequence.load(std::memory_order_relaxed) != start;
     }
@@ -133,8 +114,8 @@ class SeqCount {
     auto write_begin() -> void {
         auto const seq = m_sequence.load(std::memory_order_relaxed);
 
-        // Catches the overlap rule 2 warns about, in the one case where it
-        // is catchable: a second writer arriving while the first is inside.
+        // Catches overlapping writers (rule 2) when a second writer arrives while the first is
+        // inside.
         DEBUG_ASSERT((seq & 1) == 0, "SeqCount: overlapping writers");
 
         m_sequence.store(seq + 1, std::memory_order_relaxed);
@@ -142,8 +123,8 @@ class SeqCount {
     }
 
     auto write_end() -> void {
-        // Release before the counter goes even, so that a reader seeing
-        // the even value sees every write that came before it.
+        // Release before the counter goes even, so a reader seeing the even value sees every write
+        // before it.
         std::atomic_thread_fence(std::memory_order_release);
         m_sequence.store(m_sequence.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
     }
@@ -173,10 +154,7 @@ class SeqLock {
     template <typename F>
         requires ustl::traits::Invocable<F>
     auto write(F &&fn) -> void {
-        // Interrupts stay off for the whole write, not merely for the
-        // lock. A reader taken as an interrupt on this CPU would spin on
-        // the odd counter, waiting on a writer that cannot resume until
-        // that interrupt returns.
+        // Interrupts stay off for the whole write, not merely for the lock (rule 3).
         Guard<SpinLock, IrqSave> guard{m_lock};
 
         m_seq.write(static_cast<F &&>(fn));

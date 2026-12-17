@@ -46,22 +46,17 @@ class IdleThread {
     /// Run loop executed by the CPU's idle/power thread.
     auto run() -> void;
 
-    /// Asks this CPU's idle thread to take the CPU to |target| and waits
-    /// until it has, or until |deadline|. Offline: the scheduler runs the
-    /// idle thread at once (has_pending_transition()), which, interrupts
-    /// off, moves the CPU's threads away, leaves the active and online
-    /// masks, closes its IPI mailbox, stops its tick, and halts
-    /// (arch_cpu_halt_offline()). Running: the CPU is started again
-    /// (arch_activate_cpu()) and comes back through come_back().
+    /// Asks this CPU's idle thread to take the CPU to |target| and waits until it has, or until
+    /// |deadline|. Offline: the scheduler runs the idle thread at once (has_pending_transition()),
+    /// which, interrupts off, moves the CPU's threads away, leaves the active and online masks,
+    /// closes its IPI mailbox, stops its tick, and halts (arch_cpu_halt_offline()). Running: the
+    /// CPU is started again (arch_activate_cpu()) and comes back through come_back().
     ///
-    /// BadState while another transition is in flight. At |deadline| the
-    /// transition is withdrawn unless the CPU has claimed it, and TimeOut
-    /// means the CPU is as it was: one asked to go offline goes on running,
-    /// and one started again that arrives late halts again by itself. A
-    /// transition claimed by then is waited for to its end, without a
-    /// deadline: what is left of it is the CPU's own work, done with
-    /// interrupts off. The caller serialises transitions of one CPU and does
-    /// what has to be done around them (task::take_cpu_offline()).
+    /// BadState while another transition is in flight. At |deadline| the transition is withdrawn
+    /// unless the CPU has claimed it, and TimeOut means the CPU is as it was; a transition claimed
+    /// by then is waited for to its end, without a deadline, since what is left is the CPU's own
+    /// work with interrupts off. The caller serialises transitions of one CPU and does what has to
+    /// be done around them (task::take_cpu_offline()).
     [[nodiscard]]
     auto transition(State target, time::Deadline deadline) -> Status;
 
@@ -79,11 +74,9 @@ class IdleThread {
         return m_states.load(std::memory_order_acquire).current;
     }
 
-    /// How many times |cpu| has halted in its idle loop since boot, and for
-    /// how long in all up to |now|: the halts alone, from just before each to
-    /// the moment it ends, not the time other threads ran once it had, and
-    /// the part already gone of a halt still in progress at |now|. Read from
-    /// any CPU (idle.stats).
+    /// How many times |cpu| has halted in its idle loop since boot, and for how long in all up to
+    /// |now|: the halts alone, from just before each to the moment it ends, including the part gone
+    /// of a halt still in progress. Read from any CPU (idle.stats).
     [[nodiscard]]
     static auto num_halts(CpuNum cpu) -> u64;
     [[nodiscard]]
@@ -118,11 +111,9 @@ class IdleThread {
 
     explicit IdleThread(CpuNum cpunum);
 
-    /// Moves the state from |asked| to |on_the_way| (Booting or Leaving),
-    /// keeping the target: the CPU's side of the race with transition()'s
-    /// withdrawal, which moves it from |asked| back to where it was. One
-    /// compare-and-swap decides which of the two happened. False if the
-    /// state is no longer |asked|, the transition having been withdrawn.
+    /// Moves the state from |asked| to |on_the_way| (Booting or Leaving), keeping the target: the
+    /// CPU's side of the race with transition()'s withdrawal, which moves it from |asked| back. One
+    /// compare-and-swap decides; false if the state is no longer |asked|.
     auto claim(StateMachine asked, State on_the_way) -> bool;
 
     /// Takes the CPU offline and halts it, once the idle loop has claimed

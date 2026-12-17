@@ -11,9 +11,8 @@ struct IrqFrame;
 } // namespace arch
 
 namespace ours::task {
-/// The kinds of exception and policy codes are ABI since exception channels
-/// report them (<ours/exception.hpp>); the kernel uses the same definitions
-/// rather than a copy that could drift.
+/// The kinds of exception and policy codes are ABI (<ours/exception.hpp>); the kernel uses the same
+/// definitions, not a copy.
 using ours::ExceptionType;
 using ours::PolicyCode;
 
@@ -60,14 +59,10 @@ enum class ExceptionOutcome : u8 {
     End,
 };
 
-/// Everything known about one user exception, gathered by the architecture
-/// where it happened and carried up to the object layer, which decides what
-/// becomes of the thread (today: its process is killed).
-///
-/// The architecture fills in what only it can read -- the vector's name, the
-/// error code, CR2 -- at the point it can still read it, so that nothing above
-/// has to include an arch header or re-read a register that may have changed
-/// since.
+/// Everything known about one user exception, gathered by the architecture where it happened and
+/// carried up to the object layer, which decides what becomes of the thread. The architecture fills
+/// in what only it can read (the vector's name, the error code, CR2) while it still can, so nothing
+/// above includes an arch header or re-reads a register.
 struct ExceptionContext {
     ExceptionType type;
     /// The architecture's name for the vector ("page fault"), or the reason

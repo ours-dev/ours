@@ -7,34 +7,20 @@
 #include <ours/task/thread.hpp>
 
 namespace ours::task {
-/// Holds off preemption of the current thread on this CPU for a scope.
+/// Holds off preemption of the current thread on this CPU for a scope. While one is alive, a
+/// reschedule that becomes due is only recorded (PreemptionState::add_pending()) and delivered when
+/// the last disabler goes out of scope; interrupt handlers are included.
 ///
-/// While one of these is alive, a reschedule that becomes due is only
-/// *recorded* -- PreemptionState::add_pending() notes which CPUs want one --
-/// and is delivered when the last disabler goes out of scope. Interrupt
-/// handlers are included: an interrupt may arrive and make a thread
-/// runnable, but it will not switch away from the current one.
-///
-/// It does **not** make the scope non-blocking. A thread that sleeps, or
-/// takes a contended mutex, still switches away with preemption disabled.
-/// This guards against being switched away *involuntarily*, and nothing
-/// more; if a region must not block either, that is a separate concern.
-///
-/// Requests to *other* CPUs are still delivered immediately -- see
-/// AutoEagerReschedDisabler below for the stronger form that batches those
-/// too.
-///
-/// Pass `Defer` to construct one without disabling anything yet, and call
+/// It does not make the scope non-blocking: a thread that sleeps or takes a contended mutex still
+/// switches away. Requests to other CPUs are still delivered immediately; AutoEagerReschedDisabler
+/// batches those too. Pass `Defer` to construct one without disabling anything yet, and call
 /// disable() later.
 class AutoPreemptDisabler {
   public:
     enum DeferType { Defer };
 
-    /// |m_disabled| means "this object is currently holding preemption
-    /// off", so it starts false and disable() is what turns it on. It used
-    /// to start true and call enable(), which did the exact opposite of
-    /// what the class is named: constructing one *enabled* preemption, and
-    /// left m_disabled false so the destructor did nothing at all.
+    /// |m_disabled| means "this object is holding preemption off": it starts false and disable()
+    /// turns it on.
     FORCE_INLINE
     AutoPreemptDisabler()
         : m_disabled(false) {
@@ -74,31 +60,20 @@ class AutoPreemptDisabler {
     bool m_disabled = false;
 };
 
-/// The strictly stronger form of AutoPreemptDisabler: holds off delivering
-/// reschedules to *every* CPU, not just this one.
+/// The stronger form of AutoPreemptDisabler: holds off delivering reschedules to every CPU, not
+/// just this one. Local preemption is suppressed as above, and no reschedule IPI is sent to a
+/// remote CPU that becomes due during the scope; both kinds accumulate in PreemptionState's pending
+/// mask and go out together when the count drops to zero, so an interrupt handler that wakes
+/// several threads across several CPUs sends one IPI per CPU (irq/mod.cpp wraps every handler in
+/// this pair).
 ///
-/// Local preemption is suppressed exactly as above, and in addition no
-/// reschedule IPI is sent to any remote CPU that becomes due during the
-/// scope. Both kinds accumulate in PreemptionState's pending mask and go
-/// out together when the count drops to zero -- which is the point: an
-/// interrupt handler that wakes several threads across several CPUs would
-/// otherwise fire one IPI per wakeup instead of one IPI per CPU. The IRQ
-/// path (irq/mod.cpp) wraps every handler in exactly this pair.
-///
-/// Because it covers everything the preempt disable count covers, holding
-/// this implies holding that: is_preemption_enabled() is false while the
-/// eager count is raised, and enable_eager_reschedule() returns early rather
-/// than flushing while that count is still non-zero.
-///
-/// As with AutoPreemptDisabler, blocking operations remain allowed.
+/// Holding this implies holding the preempt disable count: is_preemption_enabled() is false while
+/// the eager count is raised. Blocking operations remain allowed.
 class AutoEagerReschedDisabler {
   public:
     enum DeferType { Defer };
 
-    /// Same correction as AutoPreemptDisabler above. Starting true made
-    /// disable()'s `if (!m_disabled)` guard fall through, so nothing was
-    /// ever disabled -- while the destructor still called enable(),
-    /// re-enabling eager rescheduling that this object never took away.
+    /// As in AutoPreemptDisabler: m_disabled starts false, and disable() takes the hold.
     FORCE_INLINE
     AutoEagerReschedDisabler()
         : m_disabled(false) {

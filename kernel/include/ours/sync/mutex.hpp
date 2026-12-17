@@ -30,12 +30,8 @@ class TA_CAPABILITY("Mutex") Mutex: public priv::LockNameStorage<Mutex, LOCK_TRA
     };
     USTL_ENABLE_INNER_ENUM_BITMASK(State);
 
-    /// How long a contended acquire spins before it parks: long enough to
-    /// cover a short critical section running on another CPU, short against
-    /// the cost of a park and a wake.
-    ///
-    /// The default argument used to be Duration{} -- zero -- which was
-    /// harmless only because the spin loop ignored its duration anyway.
+    /// How long a contended acquire spins before it parks: long enough to cover a short critical
+    /// section on another CPU, short against the cost of a park and a wake.
     constexpr static auto SPIN_MAX_DURATION = Duration(Microseconds(150));
 
     Mutex() = default;
@@ -55,20 +51,10 @@ class TA_CAPABILITY("Mutex") Mutex: public priv::LockNameStorage<Mutex, LOCK_TRA
     [[nodiscard]]
     auto is_locked() const -> bool;
 
-    /// Asserts that the calling thread holds this mutex, and tells the
-    /// thread-safety analysis so.
-    ///
-    /// The second half is the point where the analysis cannot see the
-    /// acquisition: a lock reached through another object -- a child
-    /// mapping's aspace lock, which is the parent's -- or taken by a caller
-    /// the analysis does not follow. The first half is checked in debug builds
+    /// Asserts that the calling thread holds this mutex, and tells the thread-safety analysis so:
+    /// for a lock reached through another object (a child mapping's aspace lock is the parent's) or
+    /// taken by a caller the analysis does not follow. The assertion is checked in debug builds
     /// only; the claim to the analysis holds in every build.
-    ///
-    /// void, not bool. It used to return a bool marked [[nodiscard]], which
-    /// is at odds with TA_ASSERT: the annotation says the lock is held once
-    /// the call returns, while a bool hands the verdict to the caller to act
-    /// on. It was also declared and never defined, so the first caller would
-    /// have failed to link.
     TA_ASSERT() auto assert_held() const -> void;
 
     auto holder() const -> task::Thread * {
@@ -157,11 +143,8 @@ FORCE_INLINE
 inline auto Mutex::acquire(Duration spining_duration) -> void {
     m_canary.verify<Self>();
 
-    // acquire_common() answers "you still do not hold it" -- true after a park
-    // that could not happen, false once the mutex is this thread's. Dropping
-    // that answer, which is what this used to do, turned every contended
-    // acquire into a silent no-op: the caller walked into the critical section
-    // with m_state naming somebody else.
+    // acquire_common() answers true while the caller still does not hold the mutex (after a park
+    // that could not happen), and false once it is this thread's.
     while (acquire_common(spining_duration, TimesliceExtension<false>{})) {
     }
 }

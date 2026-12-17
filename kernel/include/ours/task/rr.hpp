@@ -11,20 +11,11 @@
 #include <gktl/canary.hpp>
 
 namespace ours::task {
-/// A deliberately plain round-robin discipline for bring-up.
-///
-/// It exists so the rest of the kernel can be brought up on a scheduler with
-/// no arithmetic to get wrong: run the head of the FIFO for a fixed slice,
-/// which ends at the CPU's preemption deadline, then move it to the back. There is no weighting, no lag, no deadline. The Fair (EEVDF)
-/// discipline is the intended one; it is off by default while the boot is being
-/// walked, and `sched_normal_discipline = "fair"` selects it for
-/// Discipline::Normal in its place.
-///
-/// Only the parts of Schedule the generic Scheduler actually drives are
-/// implemented; the optional methods it leaves out are answered by their
-/// defaults. Its RunQueue bookkeeping -- curr_started_time in particular --
-/// is the discipline's to maintain (nothing outside Fair touched it before),
-/// so this one keeps it too.
+/// A deliberately plain round-robin discipline for bring-up: run the head of the FIFO for a fixed
+/// slice, which ends at the CPU's preemption deadline, then move it to the back. No weighting, lag
+/// or deadline. The Fair (EEVDF) discipline is the intended one; `sched_normal_discipline = "fair"`
+/// selects it for Discipline::Normal in its place. Only the parts of Schedule the generic Scheduler
+/// drives are implemented, and it keeps the RunQueue bookkeeping (curr_started_time) itself.
 class RoundRobin final {
     using Self = RoundRobin;
 
@@ -46,10 +37,9 @@ class RoundRobin final {
     TA_REQUIRES(rq.lock())
     auto set_next_thread(RunQueue &rq, Thread *) -> void;
 
-    /// Never: no weight is read here, so a change of profile moves no thread
-    /// ahead of the running one, and a reschedule is not free. put_prev_thread()
-    /// sends the running thread to the back of the FIFO, so a reschedule asked
-    /// for would cut its slice short for nothing.
+    /// Never: no weight is read here, so a change of profile moves no thread ahead of the running
+    /// one, and put_prev_thread() sends the running thread to the back of the FIFO, so a reschedule
+    /// would cut its slice short for nothing.
     [[nodiscard]]
     auto profile_changed_preempt(RunQueue &, Thread *curr, Thread *thread) const -> bool;
 

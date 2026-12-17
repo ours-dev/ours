@@ -22,18 +22,11 @@
 
 namespace ours::sync {
 namespace spinlock {
-    /// Two of these are placeholders for machinery this kernel does not have
-    /// yet. They are kept because they name real axes of the design -- being
-    /// watched by a lockup detector and being left out of lockdep's graph are
-    /// separate concerns, not two spellings of one -- but neither is read
-    /// anywhere today, so do not expect a lock to behave differently for
-    /// selecting them.
+    /// Monitored and NoTrace are placeholders: they name real axes of the design but nothing reads
+    /// them today, so selecting them changes no lock's behaviour.
     enum class Option {
-        /// For the lockup detector: a monitored lock times its own critical
-        /// section, so a CPU wedged holding one can be spotted. Unimplemented;
-        /// there is no lockup detector here yet, and the detector is also why
-        /// the axis has to exist at all -- it takes spin locks itself and must
-        /// not recurse into its own instrumentation.
+        /// For the lockup detector: a monitored lock would time its own critical section, so a CPU
+        /// wedged holding one can be spotted. Not read yet.
         Monitored = 0_bit,
 
         /// For lockdep: the dependency tracker takes spin locks of its own, so
@@ -41,27 +34,20 @@ namespace spinlock {
         /// via this flag and stay out of the dependency graph.
         NoTrace = 1_bit,
 
-        /// For the preemption state the caller wants held across the critical
-        /// section. Acquiring and releasing touch neither preemption nor
-        /// interrupts -- the Guard a caller wraps around the lock owns that,
-        /// through the `lockdep_policy` declarations at the bottom of this
-        /// header.
+        /// The preemption state the caller wants held across the critical section. Acquiring and
+        /// releasing touch neither preemption nor interrupts: the Guard a caller wraps around the
+        /// lock owns that, through the `lockdep_policy` declarations at the bottom of this header.
         DisablePreempt = 2_bit,
 
-        /// Unimplemented, and unlike the two above this one would be unsafe to
-        /// ignore quietly, so asking for it fails to compile. See the
+        /// Unimplemented, and unsafe to ignore quietly, so asking for it fails to compile: see the
         /// static_assert in SpinLock.
         DisableIrq = 3_bit,
     };
     USTL_ENABLE_ENUM_BITMASK(Option);
 
-    /// None of these changes what acquire()/release() do to the running
-    /// thread's state: the lock is bare, and preemption is the Guard's
-    /// concern. Monitored, NoTrace and DisablePreempt only select how much
-    /// bookkeeping the lock will eventually do. In particular DisablePreempt
-    /// here does not make an option-less Guard hold preemption off: such a
-    /// Guard would disable nothing at all, and is refused at compile time --
-    /// see lockdep_option_required() below.
+    /// The lock is bare: none of these options changes what acquire()/release() do to the running
+    /// thread's state, and DisablePreempt here does not make an option-less Guard hold preemption
+    /// off; such a Guard is refused at compile time (lockdep_option_required() below).
     constexpr static auto DEFAULT_OPTIONS = Option::DisablePreempt;
 
     constexpr static auto MONITORED_OPTIONS = Option::Monitored | Option::DisablePreempt;
@@ -74,8 +60,7 @@ namespace spinlock {
         using Self = SpinLock;
 
       public:
-        /// Both are unused: they are here ready for the lockup detector and
-        /// lockdep to be wired in, and are what those call sites will test.
+        /// Unused until the lockup detector and lockdep are wired in.
         constexpr static auto IS_MONITORED = !!(Options & Option::Monitored);
 
         constexpr static auto IS_NO_TRACE = !!(Options & Option::NoTrace);
@@ -88,13 +73,10 @@ namespace spinlock {
 
         ~SpinLock();
 
-        /// Acquire the lock.
         TA_ACQUIRE() auto acquire() -> void;
 
-        /// Try to acquire the lock, return true if success.
         TA_TRY_ACQUIRE(true) auto try_acquire() -> bool;
 
-        /// Release the lock.
         TA_RELEASE() auto release() -> void;
 
         TA_ACQUIRE() auto acquire_irq_save(::arch::IrqSavedState &state) -> void {
@@ -102,9 +84,8 @@ namespace spinlock {
             acquire();
         }
 
-        /// Order matters: the lock has to be dropped before interrupts come
-        /// back. Restoring first leaves a window in which an interrupt taken
-        /// on this CPU can reach for this same lock and self-deadlock.
+        /// Order matters: drop the lock before interrupts come back, or an interrupt taken in the
+        /// window can reach for this same lock and self-deadlock.
         TA_RELEASE() auto release_irq_restore(::arch::IrqSavedState state) -> void {
             release();
             ::arch::local_irq_restore_state(state);
@@ -112,28 +93,25 @@ namespace spinlock {
 
         auto is_locked() const -> bool;
 
-        /// Return whether this lock is being held on the current CPU.
+        /// Whether this CPU holds the lock.
         auto is_held() const -> bool;
 
-        /// TA_ASSERT: tells the analysis the lock is held from here on,
-        /// for code that inherits a lock it cannot prove it holds.
+        /// TA_ASSERT: tells the analysis the lock is held from here on, for code that inherits a
+        /// lock it cannot prove it holds.
         TA_ASSERT() auto assert_held() const -> void;
 
         USTL_NO_MOVEABLE_AND_COPYABLE(SpinLock);
 
       private:
-        /// The bare exchange, with no bookkeeping around it. acquire() and
-        /// try_acquire() both come through here and differ only in what they
-        /// do when it reports failure. `holder` is the state the word takes
-        /// on success, one plus the holder's CPU number.
+        /// The bare exchange, with no bookkeeping: acquire() and try_acquire() differ only in what
+        /// they do when it reports failure. `holder` is the word's value on success, one plus the
+        /// holder's CPU number.
         auto do_lock(usize holder) -> bool;
 
-        /// Nothing stands behind Option::DisableIrq: acquire() never touches
-        /// the interrupt state, so a lock declared with it would be no safer
-        /// than a plain one while reading as though it were. Interrupt-safe
-        /// sections go through acquire_irq_save()/release_irq_restore(),
-        /// which keep the saved state on the caller's stack, where nesting
-        /// still works. Refuse to compile rather than quietly do nothing.
+        /// Option::DisableIrq has nothing behind it: acquire() never touches interrupt state, so
+        /// the lock would read as safer than it is. Interrupt-safe sections use
+        /// acquire_irq_save()/release_irq_restore(), which keep the saved state on the caller's
+        /// stack.
         static_assert(!(Options & Option::DisableIrq),
                       "Option::DisableIrq is not implemented; use "
                       "acquire_irq_save()/release_irq_restore() instead");
@@ -145,11 +123,9 @@ namespace spinlock {
         auto disable_preemption() -> void;
         auto enable_preemption() -> void;
 
-        /// Move this CPU's count of spin locks held (SpinLock::num_held_cpu()).
-        /// SpinLock does it itself; they are for a lock that is held like a
-        /// spin lock without being one (ChainSpinLock), so that what reads the
-        /// count -- the page fault path, the lockup report, the reschedule's
-        /// "a lock is held" assertion -- still sees it.
+        /// Move this CPU's count of spin locks held (SpinLock::num_held_cpu()). For a lock held
+        /// like a spin lock without being one (ChainSpinLock), so what reads the count (page fault
+        /// path, lockup report, the reschedule's "a lock is held" assertion) still sees it.
         auto note_lock_taken() -> void;
         auto note_lock_dropped() -> void;
     } // namespace priv
@@ -291,26 +267,16 @@ namespace spinlock {
     auto lockdep_policy(SpinLock<Options> *, lockdep::IrqSaveAndPreemptDisable *)
         -> IrqSaveAndPreemptDisablePolicy<SpinLock<Options>>;
 
-    /// Makes `Guard guard{lock}` on any SpinLock a compile error; see
-    /// lockdep::OptionRequired. acquire() touches neither interrupts nor
-    /// preemption, so an option-less Guard -- which the deduction guide
-    /// produces from the most natural spelling there is -- held the lock with
-    /// both enabled.
+    /// Makes `Guard guard{lock}` on any SpinLock a compile error (see lockdep::OptionRequired):
+    /// acquire() touches neither interrupts nor preemption, so an option-less Guard would hold the
+    /// lock with both enabled. Write `Guard<SpinLock, IrqSave>` (every spin lock held with
+    /// interrupts off), or `Guard<SpinLock, IrqSaveAndPreemptDisable>` where the scope reaches
+    /// reschedule_common() or wakes a thread, so the reschedule a wake asks for waits until the
+    /// lock is dropped.
     ///
-    /// Refusing it was chosen over quietly honouring DEFAULT_OPTIONS
-    /// (DisablePreempt) as the Guard's default, for two reasons. Preemption
-    /// alone is the wrong answer for every lock also taken from interrupt
-    /// context -- the run queues, the wait queues, the IPI mailboxes -- so a
-    /// default would only have moved the audit from every call site to the
-    /// ones that silently needed more. AutoPreemptDisabler reaches the current
-    /// thread's PreemptionState, which does not exist yet for the locks the
-    /// boot takes before the first thread is set up.
-    ///
-    /// What to write instead is the rule the tree follows: `Guard<SpinLock,
-    /// IrqSave>` -- every spin lock held with interrupts off -- and
-    /// `Guard<SpinLock, IrqSaveAndPreemptDisable>` where the scope reaches
-    /// reschedule_common() or wakes a thread, so that the reschedule a wake
-    /// asks for waits until the lock is dropped.
+    /// DEFAULT_OPTIONS is not honoured as a default: preemption alone is wrong for locks also taken
+    /// from interrupt context, and a thread's PreemptionState does not exist yet for the locks the
+    /// boot takes first.
     template <Option Options>
     auto lockdep_option_required(SpinLock<Options> *) -> void;
 

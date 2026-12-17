@@ -30,9 +30,9 @@ class ClockEventDevice {
     using Self = ClockEventDevice;
 
   public:
-    /// Runs in the device's interrupt handler, so it must not allocate; see
-    /// Timer::Handler. Move-only, so a handler changes hands through
-    /// set_event_handler() and take_event_handler() and is never duplicated.
+    /// Runs in the device's interrupt handler, so it must not allocate; see Timer::Handler.
+    /// Move-only: a handler changes hands through set_event_handler() and take_event_handler() and
+    /// is never duplicated.
     using Handler = ustl::function::Function<auto(Self *)->void>;
 
     enum class Mode : u8 {
@@ -49,67 +49,49 @@ class ClockEventDevice {
         Oneshot = 1_bit,
         TimePoint = 2_bit,
 
-        /// The hardware belongs to one CPU and interrupts only it (the local
-        /// APIC timer), and the device's mask names exactly that CPU. It is
-        /// the device that says so, and not its mask: on a machine with one
-        /// CPU the mask of a device every CPU shares -- the PIT, the HPET --
-        /// also names exactly one CPU, and reading "per-CPU" off it would
-        /// put that device into the one-shot tick a CPU's own timer is made
-        /// for.
+        /// The hardware belongs to one CPU and interrupts only it (the local APIC timer), and the
+        /// device's mask names exactly that CPU. The device says so, not its mask: on a one-CPU
+        /// machine the mask of a device every CPU shares (the PIT, the HPET) also names exactly one
+        /// CPU.
         PerCpu = 3_bit,
     };
     USTL_ENABLE_INNER_ENUM_BITMASK(Feature);
 
-    /// What program_event() does with a deadline it cannot meet -- one that
-    /// has already passed, or one the device refuses as too close.
-    ///
-    /// The two callers want opposite things from such a deadline, which is
-    /// why this is the caller's choice and not the device's.
+    /// What program_event() does with a deadline it cannot meet, one that has already passed or
+    /// that the device refuses as too close. The two callers want opposite things, so it is the
+    /// caller's choice.
     enum class LateDeadline : u8 {
-        /// Arm the soonest interrupt the hardware can deliver instead. For a
-        /// caller whose only interest in a missed deadline is to be
-        /// interrupted about it as soon as possible: the timer queue, which
-        /// then runs whatever has expired.
+        /// Arms the soonest interrupt the hardware can deliver instead: for a caller that only
+        /// wants to be interrupted about a missed deadline as soon as possible, the timer queue,
+        /// which then runs whatever has expired.
         Force,
 
-        /// Arm nothing and return Status::TimeOut. For a caller that has
-        /// something cheaper to do with a missed deadline than take an
-        /// interrupt for it: the emulated periodic tick, which counts the
-        /// missed period in place and moves on to the next one.
+        /// Arms nothing and returns Status::TimeOut: for a caller with something cheaper to do with
+        /// a missed deadline, the emulated periodic tick, which counts the missed period in place
+        /// and moves on to the next.
         Reject,
     };
 
     struct Vtable;
 
-    /// How good a tick source this device is, relative to the others on the
-    /// same CPU; TickDevice::check_new_device() picks the highest. The x86
-    /// drivers rate the PIT 110, the local APIC timer 100 and the HPET 120.
-    /// Only the order matters, and only among devices that may compete for the
-    /// same CPU: a per-CPU device wins over a global one regardless of rating,
-    /// see TickDevice::check_preferred().
+    /// How good a tick source this device is, relative to the others on the same CPU;
+    /// TickDevice::check_new_device() picks the highest. The x86 drivers rate the PIT 110, the
+    /// local APIC timer 100 and the HPET 120. Only the order matters, and only among devices that
+    /// may compete for the same CPU: a per-CPU device wins over a global one regardless of rating
+    /// (TickDevice::check_preferred()).
     using Rating = u32;
 
-    /// Registers |self| as a device whose counter ticks at |freq| Hz and can
-    /// be programmed between |min_delta| and |max_delta| ticks ahead, then
-    /// offers it to this CPU's TickDevice.
-    ///
-    /// There is no defaulted form. An earlier one filled in (HZ, 128, HZ),
-    /// which failed its own min < max assertion and, worse, told the device
-    /// that one tick was 10 ms -- every delta it was ever asked for came out
-    /// a hundred thousand times too long.
-    ///
-    /// Nothing is returned: there is nothing a driver could do with an answer.
-    /// Whether this CPU takes the device is the TickDevice's choice (it may
-    /// keep a better one), a device that lacks a method its features claim is a
-    /// driver bug, refused with a message and an assertion, and a device that
-    /// fails to start is logged here.
+    /// Registers |self| as a device whose counter ticks at |freq| Hz and can be programmed between
+    /// |min_delta| and |max_delta| ticks ahead, then offers it to this CPU's TickDevice. Returns
+    /// nothing: whether this CPU takes the device is the TickDevice's choice, a device that lacks a
+    /// method its features claim is a driver bug refused with a message and an assertion, and a
+    /// device that fails to start is logged here.
     static auto enroll(Self &self, usize freq, Ticks min_delta, Ticks max_delta) -> void;
 
-    /// |cpumask| is the set of CPUs this device can interrupt; a null mask
-    /// means "any" and is replaced with cpu_possible_mask() at enrollment.
-    /// A per-CPU device (the local APIC timer) says so with Feature::PerCpu
-    /// and passes a mask holding exactly its own CPU; enroll() refuses a
-    /// device that claims the feature with any other mask.
+    /// |cpumask| is the set of CPUs this device can interrupt; null means "any" and is replaced
+    /// with cpu_possible_mask() at enrollment. A per-CPU device (the local APIC timer) says so with
+    /// Feature::PerCpu and passes a mask holding exactly its own CPU; enroll() refuses a device
+    /// that claims the feature with any other mask.
     ClockEventDevice(char const *name, Vtable const *, Feature, Rating, CpuMask const *);
 
     ~ClockEventDevice() = default;
@@ -117,18 +99,15 @@ class ClockEventDevice {
     /// Configure the clock event device with the specified frequency and delta ticks.
     auto configure(usize frequency, Ticks min_delta, Ticks max_delta) -> void;
 
-    /// Arms the device to interrupt at |expiry|. |late| says what happens when
-    /// that cannot be done as asked; see LateDeadline. Defaulted to Force
-    /// because that is what every caller but one wants, and the one exception
-    /// (TickDevice::handle_periodic_event) has to say so where it is written.
+    /// Arms the device to interrupt at |expiry|. |late| says what happens when that cannot be done
+    /// as asked (see LateDeadline); it defaults to Force, which every caller but
+    /// TickDevice::handle_periodic_event wants.
     auto program_event(TimePoint<> expiry, LateDeadline late = LateDeadline::Force) -> Status;
 
-    /// Arms the device for |expiry|, or parks it when |expiry| is
-    /// INFINITE_TIME: a device in Oneshot mode is stopped
-    /// (Mode::OneshotStopped) and one already stopped or not one-shot is left
-    /// alone, and a stopped device is woken first when there is a deadline.
-    /// The step the CPU's own tick device and a broadcast group share, for
-    /// a device that is not in Periodic mode.
+    /// Arms the device for |expiry|, or parks it when |expiry| is INFINITE_TIME: a device in
+    /// Oneshot mode is stopped (Mode::OneshotStopped), one already stopped or not one-shot is left
+    /// alone, and a stopped device is woken first when there is a deadline. The step the CPU's own
+    /// tick device and a broadcast group share, for a device not in Periodic mode.
     auto arm_or_park(TimePoint<> expiry) -> Status;
 
     /// Switch the clock event device to a new state and modify its work mode.
@@ -139,11 +118,9 @@ class ClockEventDevice {
         m_event_handler = ustl::move(handler);
     }
 
-    /// Moves the handler out and leaves the device with none, which is what
-    /// detaching a device needs anyway: a straggling interrupt from the
-    /// outgoing device then finds nothing to run. A getter that copied would
-    /// need a copyable Handler, and one that is copyable cannot hold a
-    /// move-only target.
+    /// Moves the handler out and leaves the device with none, so a straggling interrupt from a
+    /// detached device finds nothing to run. A copying getter would need a copyable Handler, which
+    /// cannot hold a move-only target.
     FORCE_INLINE
     auto take_event_handler() -> Handler {
         return ustl::move(m_event_handler);
@@ -228,19 +205,15 @@ class ClockEventDevice {
         return m_next_event;
     }
 
-    /// Says this device cannot be relied on to interrupt: it refused a
-    /// deadline, or would not enter a mode, after the device layer had
-    /// retried. A failed device is never chosen as the replacement for
-    /// another (TickDevice::pick_replacement()). A device that enrols is new
-    /// and has not failed, so the choice of a newcomer
-    /// (TickDevice::check_new_device()) has nothing to ask. There is no way
-    /// back by itself, because nothing says why it failed or that it has
-    /// stopped (clear_failed()).
+    /// Says this device cannot be relied on to interrupt: it refused a deadline, or would not enter
+    /// a mode, after the device layer had retried. A failed device is never chosen as the
+    /// replacement for another (TickDevice::pick_replacement()); a device that enrols is new and
+    /// has not failed, so the choice of a newcomer (TickDevice::check_new_device()) does not ask.
+    /// Only clear_failed() takes the mark back.
     ///
-    /// Written by whichever CPU saw the failure, read by every CPU that picks
-    /// a device. The flag publishes nothing else, so the accesses are
-    /// relaxed: a CPU that reads it a moment late chooses the device once
-    /// more, which fails once more and marks it again.
+    /// Written by whichever CPU saw the failure, read by every CPU that picks a device. It
+    /// publishes nothing else, so the accesses are relaxed: a CPU that reads it late chooses the
+    /// device once more, which fails once more and marks it again.
     FORCE_INLINE
     auto mark_failed() -> void {
         m_failed.store(true, std::memory_order_relaxed);
@@ -252,18 +225,16 @@ class ClockEventDevice {
         return m_failed.load(std::memory_order_relaxed);
     }
 
-    /// Takes the mark back. For a test that fails a device on purpose, and for
-    /// someone who knows something the kernel does not: it will not do this
-    /// itself.
+    /// Takes the mark back: for a test that fails a device on purpose, and for someone who knows
+    /// something the kernel does not.
     FORCE_INLINE
     auto clear_failed() -> void {
         m_failed.store(false, std::memory_order_relaxed);
     }
 
-    /// Calls |visit| on every enrolled device, in the order they enrolled,
-    /// until it answers false. From any context, interrupt handlers included:
-    /// it reads a table that is only ever appended to, without a lock. A
-    /// device that enrols while it runs may or may not be visited.
+    /// Calls |visit| on every enrolled device, in the order they enrolled, until it answers false.
+    /// From any context, interrupt handlers included: it reads a table that is only ever appended
+    /// to, without a lock. A device that enrols while it runs may or may not be visited.
     using Visitor = auto (*)(Self &device, void *context) -> bool;
     static auto for_each_enrolled(Visitor visit, void *context) -> void;
 
@@ -322,9 +293,8 @@ class ClockEventDevice {
 
     Handler m_event_handler;
 
-    /// See mark_failed(). The one fact about the device that more than one
-    /// CPU writes or reads, so it is an atomic of its own and not a bit in
-    /// anything else.
+    /// See mark_failed(). The one fact about the device that more than one CPU writes or reads, so
+    /// it is an atomic of its own.
     std::atomic<bool> m_failed;
 
   private:
@@ -338,20 +308,16 @@ class ClockEventDevice {
 };
 
 struct ClockEventDevice::Vtable {
-    /// Helper meta function, which packs member methods into an Vtable instance.
+    /// Packs a driver's member methods into a Vtable instance:
     ///
-    /// # Usage:
     ///     class YourDevice {
     ///         auto set_next_event_tick() -> void;
     ///         auto set_next_event_time() -> void;
-    ///         ...
     ///         ClockEventDevice m_clkevt;
-    ///         ...
     ///         using Packer = ClockEventDevice::Vtable::Packer<&YourDevice::m_clkevt>;
     ///         static ClockEventDevice::Vtable const VTABLE {
     ///             .set_next_event_tick = Packer::pack<&YourDevice::set_next_event_tick>();
     ///             .set_next_event_time = Packer::pack<&YourDevice::set_next_event_time>();
-    ///             ...
     ///         };
     ///     };
     template <auto Member>
@@ -370,30 +336,12 @@ struct ClockEventDevice::Vtable {
 };
 
 namespace priv {
-    /// Assembles a Vtable for |Driver| by asking, slot by slot, whether the
-    /// driver defines the matching method.
-    ///
-    /// This replaces a table written out by hand in every driver. That was
-    /// wrong in three ways beyond being tedious. Every driver had to list all
-    /// nine slots including the `nullptr`s, so the file said "this device
-    /// does not support suspend" nine times over instead of just not
-    /// mentioning it. Adding a slot to Vtable did not break any driver --
-    /// designated initialisers value-initialise what is not listed -- it
-    /// silently left the new slot null in all of them, which is worse than a
-    /// compile error. And the pairing of slot name to method name was written
-    /// out by hand while several slots share the signature
-    /// `(ClockEventDevice *) -> Status`, so putting resume() in the suspend
-    /// slot type-checked.
-    ///
-    /// The detection is in two steps on purpose. First, does a member of that
-    /// name exist at all; then, a static_assert that it has the right
-    /// signature. Testing callability alone would silently drop a method
-    /// whose return type had drifted, which is the same silent-null failure
-    /// this is meant to remove.
-    ///
-    /// Two things a driver has to respect: the methods must be public, since
-    /// this is not a friend of the driver, and none of these names may be
-    /// overloaded, since `&Driver::name` has to name exactly one function.
+    /// Assembles a Vtable for |Driver| by asking, slot by slot, whether the driver defines the
+    /// matching method, so a driver lists only what it supports. Detection is in two steps: does a
+    /// member of that name exist, then a static_assert that it has the right signature, so a method
+    /// whose return type drifted is an error and not a silent null slot. The methods must be
+    /// public, since this is not a friend of the driver, and none of these names may be overloaded,
+    /// since `&Driver::name` has to name exactly one function.
     template <typename Driver, auto Member>
     consteval auto clkevt_vtable() -> ClockEventDevice::Vtable {
         using Vtable = ClockEventDevice::Vtable;
@@ -485,12 +433,10 @@ namespace priv {
     }
 } // namespace priv
 
-/// The operations table for |Driver|, assembled from whichever of the
-/// operations that driver actually defines.
-///
-/// |Member| is the pointer to Driver's ClockEventDevice member, which is how
-/// a call gets from the device back to its driver. A driver names itself and
-/// that member once, and writes no table:
+/// The operations table for |Driver|, assembled from whichever of the operations that driver
+/// defines. |Member| is the pointer to Driver's ClockEventDevice member, which is how a call gets
+/// from the device back to its driver. A driver names itself and that member once, and writes no
+/// table:
 ///
 ///     class HpetChannel {
 ///         ClockEventDevice m_clkevt;
@@ -501,14 +447,11 @@ namespace priv {
 ///         auto set_next_event_tick(Ticks) -> Status;
 ///         auto set_mode_periodic() -> Status;
 ///         auto shutdown() -> void;
-///         // Nothing else: an operation the driver does not define is an
-///         // operation it does not support.
+///         // An operation the driver does not define is one it does not support.
 ///     };
 ///
-/// It lives out here rather than as a member of ClockEventDevice because a
-/// static member could not be declared `constexpr` in-class -- Vtable is
-/// still incomplete there -- and without that the table would be correct at
-/// run time but not inspectable at compile time.
+/// It is a free variable template because Vtable is still incomplete inside ClockEventDevice, where
+/// a static member could not be `constexpr`.
 template <typename Driver, auto Member>
 inline constexpr ClockEventDevice::Vtable CLKEVT_VTABLE_OF = priv::clkevt_vtable<Driver, Member>();
 

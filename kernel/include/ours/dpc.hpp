@@ -18,11 +18,9 @@
 #include <ustl/collections/intrusive/list.hpp>
 
 namespace ours {
-/// The tier a `Dpc` is submitted at. `DpcRunner` runs one dedicated
-/// worker thread per tier per CPU, so a `Dpc` queued at a higher tier is
-/// only guaranteed to *start* ahead of same-CPU work still waiting behind
-/// it at a lower tier -- each tier's worker still runs one callback to
-/// completion before looking at its next one.
+/// The tier a `Dpc` is submitted at. `DpcRunner` runs one worker per tier per CPU, each running a
+/// callback to completion before its next, so a higher tier only starts ahead of lower-tier work
+/// still waiting.
 enum class DpcPriority {
     Low,
     Normal,
@@ -30,31 +28,17 @@ enum class DpcPriority {
     Count,
 };
 
-/// A deferred callback, run later on the enqueuing CPU's `DpcRunner`
-/// worker thread instead of inline -- e.g. from interrupt or scheduler
-/// context, where the work either must not run there or must not block.
-///
-/// `Dpc` is a bare descriptor, not a self-running task: `DpcRunner`
-/// enqueue()/cancel() link and unlink it by reference, never by copy or
-/// allocation. The owner is responsible for keeping the object alive and
-/// at a fixed address for as long as `state()` reports anything other
-/// than `Idle`.
+/// A deferred callback, run later on the enqueuing CPU's `DpcRunner` worker thread, for interrupt
+/// or scheduler context where the work must not run inline or must not block. A bare descriptor,
+/// linked and unlinked by reference: the owner keeps it alive and at a fixed address while
+/// `state()` is anything other than `Idle`.
 class Dpc final: public ustl::collections::intrusive::ListBaseHook<> {
     using Self = Dpc;
 
   public:
-    /// A plain function pointer, handed the `Dpc` itself; whatever context
-    /// the callback needs travels in `arg()`.
-    ///
-    /// Deliberately not a `std::function`. A `Dpc` is submitted from the
-    /// places that must not allocate -- interrupt and scheduler context --
-    /// and this kernel has no global `operator new` at all, only a panic
-    /// stub. The old shape took `std::bind_front(f, args...)` into a
-    /// `std::function`, which is fine only while the bound object fits the
-    /// small-buffer optimisation; the tree's one call site binds a member
-    /// function pointer (16 bytes on the Itanium ABI) plus a `this`, which
-    /// does not, so every thread exit panicked in `operator new`. A
-    /// function pointer and a `void *` cannot outgrow anything.
+    /// A plain function pointer, handed the `Dpc` itself; the callback's context travels in
+    /// `arg()`. Not a `std::function`: a `Dpc` is submitted where nothing may allocate, and this
+    /// kernel has no global `operator new`.
     using Func = auto (*)(Self *) -> void;
 
     enum class State {
@@ -73,10 +57,8 @@ class Dpc final: public ustl::collections::intrusive::ListBaseHook<> {
         DEBUG_ASSERT(m_func, "Dpc constructed without a callback");
     }
 
-    /// The context handed to the constructor, typed at the use site rather
-    /// than on the class so that `Dpc` stays one type no matter what it
-    /// carries -- which is what lets `DpcRunner` keep a single intrusive list
-    /// of them.
+    /// The context handed to the constructor, typed at the use site so `Dpc` stays one type and
+    /// `DpcRunner` keeps a single intrusive list.
     template <typename T>
     [[nodiscard]]
     auto arg() const -> T * {
@@ -100,9 +82,8 @@ class Dpc final: public ustl::collections::intrusive::ListBaseHook<> {
 
     State m_state{State::Idle};
 
-    /// Where this `Dpc` is currently linked, valid only while `m_state`
-    /// is not `Idle`. Lets `DpcRunner::cancel()` find the right queue
-    /// without the caller having to remember what it enqueued onto.
+    /// Where this `Dpc` is linked, valid while `m_state` is not `Idle`; lets `DpcRunner::cancel()`
+    /// find the queue.
     CpuNum m_owner_cpu{};
     DpcPriority m_owner_priority{};
 
@@ -115,11 +96,9 @@ class Dpc final: public ustl::collections::intrusive::ListBaseHook<> {
     }
 };
 
-/// Per-CPU home for `Dpc` worker threads: one `mm::CpuLocal` instance per
-/// CPU, one worker thread per `DpcPriority` tier on each. `enqueue()`
-/// always resolves through the *calling* CPU's instance, so a `Dpc`
-/// always runs on the CPU that submitted it -- there is deliberately no
-/// "run this on CPU N" option yet.
+/// Per-CPU home for `Dpc` worker threads: one `mm::CpuLocal` instance per CPU, one worker per
+/// `DpcPriority` tier on each. `enqueue()` resolves through the calling CPU's instance, so a `Dpc`
+/// runs on the CPU that submitted it.
 class DpcRunner {
     using Self = DpcRunner;
 
@@ -132,40 +111,27 @@ class DpcRunner {
     /// possible CPU before anything can enqueue.
     static auto init(CpuNum cpu) -> void;
 
-    /// Starts |cpu|'s worker threads, one per `Level`.
-    ///
-    /// Separate from init() because it spawns, and a spawned thread pinned to
-    /// a CPU cannot be placed until that CPU is online: resume() routes
-    /// through select_target_cpu(), which only ever answers with an online
-    /// CPU, so pinning a worker to a secondary before init_platform() has
-    /// started it leaves the selection with an empty candidate set.
+    /// Starts |cpu|'s worker threads, one per `Level`. Separate from init() because a spawned
+    /// thread pinned to a CPU cannot be placed until that CPU is online.
     static auto start_workers(CpuNum cpu) -> void;
 
-    /// Stops |cpu|'s worker threads, so that no thread pinned to |cpu| is
-    /// left to run there: what taking the CPU offline needs first. Each
-    /// worker leaves its loop at the next Dpc boundary; a Dpc it has not
-    /// started stays queued, as does every one enqueued on |cpu| from now
-    /// on, until start_workers() gives the CPU workers again. Waits for each
-    /// worker until |deadline|: TimeOut leaves the ones not yet out
-    /// stopping, and a later call waits for them again. BadState when |cpu|
-    /// has no workers.
+    /// Stops |cpu|'s worker threads so no thread pinned to |cpu| is left to run there, as taking
+    /// the CPU offline needs. Each worker leaves at its next Dpc boundary; a Dpc it has not started
+    /// stays queued, as does every one enqueued on |cpu| from now on, until start_workers() runs
+    /// again. Waits for each worker until |deadline|: TimeOut leaves the rest stopping, and a later
+    /// call waits for them again. BadState when |cpu| has no workers.
     ///
-    /// The workers are not joined: a thread's exit queues the Dpc that reaps
-    /// it on its own CPU's Normal queue, which the Normal worker would be
-    /// waiting on itself to run. Each worker frees itself through that Dpc
-    /// once the CPU has a Normal worker again.
-    ///
-    /// The caller serialises this with start_workers() for the same CPU.
+    /// The workers are not joined: a thread's exit queues its reaping Dpc on its own CPU's Normal
+    /// queue, which that Normal worker would be waiting on; each worker frees itself through that
+    /// Dpc once the CPU has a Normal worker again. The caller serialises this with start_workers()
+    /// for the same CPU.
     [[nodiscard]]
     static auto stop_workers(CpuNum cpu, time::Deadline deadline) -> Status;
 
-    /// Moves every Dpc queued on |cpu|, whose workers are stopped, onto the
-    /// calling CPU's queue of the same level, where this CPU's workers run
-    /// them: |cpu| is going offline, and they would otherwise wait for it.
-    /// Each Dpc's owner becomes this CPU, so cancel() finds it here. A Dpc a
-    /// thread queued as it exited on |cpu| (Thread::Current::exit()) may run
-    /// here: by then that thread has made its last switch, since |cpu| has
-    /// stopped. The caller serialises this with start_workers() for |cpu|.
+    /// Moves every Dpc queued on |cpu|, whose workers are stopped, onto the calling CPU's queue of
+    /// the same level, since |cpu| is going offline. Each Dpc's owner becomes this CPU, so cancel()
+    /// finds it here; a Dpc a thread queued as it exited on |cpu| may run here. The caller
+    /// serialises this with start_workers() for |cpu|.
     static auto take_over_from(CpuNum cpu) -> void;
 
     /// Queues `dpc` on the calling CPU's `level` worker.
@@ -191,11 +157,8 @@ class DpcRunner {
     static auto cancel(Dpc &dpc) -> Status;
 
   private:
-    /// The only code outside `Dpc` itself allowed to touch its
-    /// bookkeeping fields. `Queue`, as `DpcRunner`'s own nested class,
-    /// reaches these through their shared enclosing scope rather than
-    /// needing its own friendship into `Dpc` -- `Dpc` is defined before
-    /// `Queue` even has a name to grant that to.
+    /// The only code outside `Dpc` itself allowed to touch its bookkeeping fields; the nested
+    /// `Queue` reaches them through the shared enclosing scope.
     static auto mark_queued(Dpc &dpc, CpuNum cpu, Level level) -> void {
         dpc.m_state = Dpc::State::Queued;
         dpc.m_owner_cpu = cpu;
@@ -225,9 +188,8 @@ class DpcRunner {
         return dpc.m_owner_priority;
     }
 
-    /// One priority tier's worker: its own thread, its own queue. Fully
-    /// self-contained -- `start()` spawns and pins the thread, callers
-    /// never touch the thread handle directly.
+    /// One priority tier's worker: its own thread and queue. Self-contained: `start()` spawns and
+    /// pins the thread.
     class Queue {
       public:
         /// Spawns the worker thread for this queue, pinned to `cpu`. The

@@ -3,15 +3,8 @@
 #ifndef OURS_CHRONO_HPP
 #define OURS_CHRONO_HPP 1
 
-// The kernel's time vocabulary: durations and time points. It used to live
-// in system/public as <ours/syscall/time.hpp> -- misfiled: nothing user-side
-// includes it, its 18 includers are all kernel-side, and it sat on the
-// would-be sysroot path for the no reason. Here it is with the rest of the
-// kernel's own headers (kernel/include/ours/), named for what it is.
-//
-// It is NOT <ours/time.hpp>, which is the clock syscalls' public header
-// (system/public/ours/time.hpp): the two live on the kernel toolchain's
-// include path together, so the names must not collide.
+// The kernel's time vocabulary: durations and time points. Not <ours/time.hpp>, the clock syscalls'
+// public header; both are on the kernel toolchain's include path, so the names must not collide.
 
 #include <ours/types.hpp>
 

@@ -19,25 +19,17 @@
 #include <ustl/util/noncopyable.hpp>
 
 namespace ours::sync {
-/// Sleepable, writer-fair reader-writer lock.
+/// Sleepable, writer-fair reader-writer lock. Readers share it through `SharedGuard`
+/// (`acquire_shared()` / `release_shared()`), writers hold it exclusively through `Guard`
+/// (`acquire()` / `release()`).
 ///
-/// Multiple readers may hold the lock concurrently via `SharedGuard`
-/// (`acquire_shared()` / `release_shared()`), while writers hold it exclusively
-/// via `Guard` (`acquire()` / `release()`).
+/// Uncontended fast paths are one atomic operation on `m_state`, with no spin lock. Contended
+/// callers park on separate reader and writer wait queues serialized by `m_slow_lock`; while a
+/// writer is queued (`WRITER_WAITING`), newly arriving readers take the slow path.
 ///
-/// Uncontended reader and writer fast paths execute a single atomic operation
-/// on `m_state` without touching any spinlock. Contended callers park on
-/// separate reader and writer wait queues serialized by `m_slow_lock`. While
-/// any writer is queued (`WRITER_WAITING`), newly arriving readers take the
-/// slow path.
-///
-/// Neither side starves the other. A writer that releases gives the lock to the
-/// readers that wait: they wake holding it, so a writer that comes straight
-/// back waits for them and cannot keep them out. A writer is only woken and
-/// takes the lock itself; until it has, `WRITER_WAITING` stays set, so no new
-/// reader gets in ahead of it, while another writer still may. Giving the woken
-/// writer the lock too would leave it held through every writer's wake-up, and
-/// two writers would take turns at a wake-up each.
+/// Neither side starves the other. A releasing writer gives the lock to the readers that wait: they
+/// wake holding it. A woken writer takes the lock itself, and until it has, `WRITER_WAITING` stays
+/// set so no new reader gets in ahead of it, while another writer still may.
 class TA_CAPABILITY("RwLock") RwLock final {
     using Self = RwLock;
 
@@ -46,16 +38,12 @@ class TA_CAPABILITY("RwLock") RwLock final {
     ~RwLock() = default;
     USTL_NO_MOVEABLE_AND_COPYABLE(RwLock);
 
-    /// Acquires the lock exclusively (writer mode).
     TA_ACQUIRE() auto acquire() -> void;
 
-    /// Releases an exclusive (writer) hold.
     TA_RELEASE() auto release() -> void;
 
-    /// Acquires the lock in shared (reader) mode.
     TA_ACQUIRE_SHARED() auto acquire_shared() -> void;
 
-    /// Releases a shared (reader) hold.
     TA_RELEASE_SHARED() auto release_shared() -> void;
 
     /// Asserts that the calling thread holds this lock exclusively and informs

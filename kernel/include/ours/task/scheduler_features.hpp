@@ -3,9 +3,7 @@
 #ifndef OURS_TASK_SCHEDULER_FEATURES_HPP
 #define OURS_TASK_SCHEDULER_FEATURES_HPP 1
 
-// USTL_ENABLE_ENUM_BITMASK below comes from here. The header used to rely on
-// some earlier include dragging it in, so it only compiled when included after
-// one -- including it first, as features.cpp does, failed.
+// USTL_ENABLE_ENUM_BITMASK below comes from here.
 #include <ustl/util/enum_bits.hpp>
 
 namespace ours::task {

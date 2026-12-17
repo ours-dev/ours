@@ -8,27 +8,13 @@
 #include <ours/task/scheduler_types.hpp>
 
 namespace ours::task {
-/// This CPU's scheduler clock: what time it is for scheduling decisions, and
-/// when to be interrupted next.
-///
-/// It was called `Driver`, which in a kernel means a device driver and so
-/// named none of this. The rename is not only tidiness: the class holds two
-/// clocks -- the scheduler's own and the last real reading it advanced from --
-/// of the same type and with similar names, and a version of this file crossed
-/// them, storing the scheduler clock where the real reading belonged. The
-/// result tracked real time correctly on average and jittered by a whole tick
-/// within every six updates, which is the kind of defect a name that says
-/// nothing helps to hide.
-///
-/// The scheduler clock is a *freezable* view of the steady clock: it advances
-/// by real elapsed time, except across an update the caller asked to skip,
-/// whose interval is folded into the next one rather than lost.
-///
-/// set_preemption_deadline() and clear_preemption_deadline() are the members that are not about
-/// telling the time. They belong here because "when should this CPU be
-/// interrupted next" is asked and answered in the same breath as "what time
-/// is it". They are also the members to look at first if this class is ever
-/// split.
+/// This CPU's scheduler clock: what time it is for scheduling decisions, and when to be interrupted
+/// next. It holds two clocks of the same type: the scheduler's own, a freezable view of the steady
+/// clock that advances by real elapsed time except across an update the caller asked to skip (whose
+/// interval is folded into the next one), and the last real reading it advanced from.
+/// set_preemption_deadline() and clear_preemption_deadline() are not about telling the time; they
+/// live here because "when should this CPU be interrupted next" is answered in the same breath as
+/// "what time is it".
 class SchedClock {
     using Self = SchedClock;
 

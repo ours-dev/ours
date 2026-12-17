@@ -10,36 +10,19 @@
 #include <gktl/canary.hpp>
 
 namespace ours::sync {
-/// A counting semaphore: post() hands out one unit, wait() takes one, and a
-/// wait blocks while there is none.
+/// A counting semaphore: post() hands out one unit, wait() takes one, and a wait blocks while there
+/// is none. Unlike an Event's signal(), every post() is kept until a wait() takes it.
 ///
-/// post() is not an Event's signal() under another name. A signal sets a
-/// state and is not counted; every post() is kept until a wait() takes it.
-/// See Event for which of the two a waiter wants.
+/// For a producer that cannot take a sleeping lock, such as an interrupt handler queueing a port
+/// packet: it tells a consumer "there is one more thing for you" without agreeing on what. The port
+/// queues under its own lock, lets it go, then posts; a unit is a claim on one turn at the queue,
+/// never on a particular packet.
 ///
-/// What it is for: a producer that cannot take a sleeping lock -- an
-/// interrupt handler queueing a port packet -- tells a consumer "there is one
-/// more thing for you" without the two having to agree on what the thing is.
-/// The port queues under its own lock, lets the lock go, then posts; a
-/// consumer waits first, then takes the queue's lock. A unit is never a
-/// claim on a particular packet, only on one turn at the queue.
-///
-/// The objects:
-///   - m_count, the units posted and not yet taken.
-///   - m_wq, the threads blocked in wait().
-/// Both are guarded by m_wq's spin lock, and together they keep one
-/// invariant: **a thread is waiting only while the count is zero**. post()
-/// hands its unit straight to the first waiter if there is one, and banks it
-/// in the count only if there is none; wait() takes a banked unit if there is
-/// one, and queues itself only if there is none.
-///
-/// The count is never negative: post() hands its unit to the first waiter or
-/// increments the count, both under the one IRQ-safe spin lock. The other
-/// design lets wait() decrement the count below zero before it blocks, so
-/// that post() and wait() can skip the queue lock entirely when no thread has
-/// to block (an atomic fast path). That is an optimisation, and this class
-/// leaves it out: every post() and wait() takes the queue lock.
-/// docs/repairs/261004/kernel-sync.md records it.
+/// m_count (units posted and not yet taken) and m_wq (threads blocked in wait()), both guarded by
+/// m_wq's spin lock, keep one invariant: a thread is waiting only while the count is zero. post()
+/// hands its unit to the first waiter, or banks it; wait() takes a banked unit, or queues itself.
+/// Every post() and wait() takes the queue lock; an atomic fast path is recorded in
+/// docs/repairs/261004/kernel-sync.md.
 class Semaphore {
     using Self = Semaphore;
 
@@ -53,12 +36,9 @@ class Semaphore {
     Semaphore(Self const &) = delete;
     auto operator=(Self const &) -> Self & = delete;
 
-    /// Releases the first waiter, or banks one unit for the next wait() if
-    /// no thread is waiting.
-    ///
-    /// May be called in IRQ context. It takes only spin locks, each with
-    /// interrupts off, and asks for a reschedule rather than performing one
-    /// (Scheduler::reschedule_mask()).
+    /// Releases the first waiter, or banks one unit for the next wait(). May be called in IRQ
+    /// context: it takes only spin locks, each with interrupts off, and asks for a reschedule
+    /// rather than performing one (Scheduler::reschedule_mask()).
     auto post() -> void;
 
     /// Takes one unit, blocking for as long as there is none. Not
@@ -67,12 +47,9 @@ class Semaphore {
         return wait_etc(time::Deadline::infinite(), task::Interruptible::No);
     }
 
-    /// Takes one unit, blocking until |deadline| at most. Interruptible: a
-    /// kill or a suspend ends the wait with the status the sleep returned.
-    ///
-    /// TimeOut once the deadline has passed with no unit taken. A deadline
-    /// already in the past makes this a poll: it takes a banked unit or
-    /// answers TimeOut at once, and never blocks.
+    /// Takes one unit, blocking until |deadline| at most. Interruptible: a kill or a suspend ends
+    /// the wait with the status the sleep returned. TimeOut once the deadline has passed with no
+    /// unit taken; a deadline already in the past makes this a poll that never blocks.
     auto wait(time::Deadline const &deadline) -> Status {
         return wait_etc(deadline, task::Interruptible::Yes);
     }

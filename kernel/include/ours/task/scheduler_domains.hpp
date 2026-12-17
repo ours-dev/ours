@@ -1,13 +1,10 @@
 /// SPDX-License-Identifier: MIT
 /// Copyright (c) 2026 ours Developers
 ///
-/// The scheduling domains of each CPU: the tiers of CPUs it looks at for work.
-///
-/// The scheduler reads this table and nothing else to know what is near. Where
-/// the table comes from is in domains.cpp and nowhere else, so the code that
-/// walks the tiers (Scheduler::steal_work_from()) never asks the memory manager
-/// about nodes, and a kind of distance that has no source yet is one more tier
-/// built there. The numbers that steer the walk are StealPolicy's.
+/// The scheduling domains of each CPU: the tiers of CPUs it looks at for work. The scheduler reads
+/// this table and nothing else to know what is near; where it comes from is domains.cpp's business,
+/// so Scheduler::steal_work_from() never asks the memory manager about nodes. The numbers that
+/// steer the walk are StealPolicy's.
 #ifndef OURS_TASK_SCHEDULER_DOMAINS_HPP
 #define OURS_TASK_SCHEDULER_DOMAINS_HPP 1
 
@@ -16,41 +13,29 @@
 #include <sched_domain/sched_domain.hpp>
 
 namespace ours::task {
-/// |cpu|'s tiers, nearest first, the CPU itself in none of them.
-///
-/// Built once, at InitLevel::Threading, before any CPU but the first runs the
-/// scheduler, and read-only after: no lock. Empty before that, which makes a
-/// look for work find nothing rather than something wrong. A CPU placed on
-/// another node later (CpuNodeMap::move(), which has no caller yet) does
-/// not change it (item 35 of docs/repairs/261103/kernel-task-sched.md).
+/// |cpu|'s tiers, nearest first, the CPU itself in none of them. Built once, at
+/// InitLevel::Threading, before any CPU but the first runs the scheduler, and read-only after: no
+/// lock. Empty before that, so a look for work finds nothing. A CPU placed on another node later
+/// (CpuNodeMap::move()) does not change it (item 35 of docs/repairs/261103/kernel-task-sched.md).
 [[nodiscard]]
 auto domains_of(CpuNum cpu) -> sched_domain::Domains const &;
 
-/// The numbers that steer a look for threads to take: whether it happens, how
-/// deep a queue must be to be worth taking from and how many threads a look
-/// takes, each by tier kind (sched_domain::Knob names them, and says what each
-/// may be).
+/// The numbers that steer a look for threads to take: whether it happens, how deep a queue must be
+/// to be worth taking from and how many threads a look takes, each by tier kind (sched_domain::Knob
+/// names them and says what each may be).
 ///
-/// Given a first value from the boot options (kernel.sched.steal.<name>) when
-/// the domains are built, and changeable while the machine runs. The writers
-/// are the boot hook, the console command `steal.policy` (which runs one at a
-/// time on the one console), and the tests, which put a knob back as they found
-/// it: a test's restore would overwrite a setting made meanwhile, so a test runs
-/// alone.
+/// Given a first value from the boot options (kernel.sched.steal.<name>) when the domains are
+/// built, and changeable while the machine runs by the boot hook, the console command
+/// `steal.policy` and the tests, which run alone because a test's restore would overwrite a setting
+/// made meanwhile.
 ///
-/// Each knob is a word of its own, written and read relaxed, because each alone
-/// is a complete and valid setting. A look that reads the new threshold with the
-/// old batch is one of the settings someone could have asked for, so nothing
-/// has to make the reads agree with one another; a look reads a tier's pair once
-/// and uses it for the whole tier. What a setting touches is a hint that is
-/// confirmed under a lock afterwards, and the range of each
-/// (sched_domain::knob_info()) keeps a setting meaningful: a threshold of one
-/// would make a CPU with a single heavy thread the victim, and a batch of none
-/// takes nothing. The code that uses a value clamps it as well (the batch to the
-/// room it keeps), so a wrong range would not break it.
+/// Each knob is a word of its own, written and read relaxed, because each alone is a complete and
+/// valid setting: a look that reads the new threshold with the old batch is one of the settings
+/// someone could have asked for, and a look reads a tier's pair once. What a setting touches is a
+/// hint confirmed under a lock afterwards, and the range of each (sched_domain::knob_info()) keeps
+/// it meaningful; the code that uses a value clamps it as well.
 ///
-/// Before the domains are built every knob reads 0: not enabled, so a look for
-/// work that comes early finds nothing, as it does with no domains.
+/// Before the domains are built every knob reads 0, not enabled.
 class StealPolicy {
   public:
     /// |knob|'s value now.

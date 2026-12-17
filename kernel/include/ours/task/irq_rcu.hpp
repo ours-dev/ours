@@ -14,45 +14,28 @@
 #include <ustl/util/noncopyable.hpp>
 
 namespace ours::task {
-/// Read-copy-update for state that is read with interrupts off and removed
-/// rarely: the interrupt controllers' directory (.agents/tasks/irq-multi-arch/
-/// DESIGN.md, "Reclaiming a removed domain").
+/// Read-copy-update for state read with interrupts off and removed rarely: the interrupt
+/// controllers' directory (.agents/tasks/irq-multi-arch/DESIGN.md, "Reclaiming a removed domain").
 ///
-/// A reader runs with interrupts off from the moment it loads a pointer to the
-/// last time it uses what the pointer names, in an IrqRcuReadGuard or in an
-/// interrupt handler, whose gate has interrupts off already. A writer that
-/// wants to free something unlinks it first (IrqRcuPointer::retract() or its
-/// own list), then calls irq_rcu_synchronize(), and frees after it returns.
+/// A reader runs with interrupts off from the moment it loads a pointer to the last time it uses
+/// what the pointer names, in an IrqRcuReadGuard or in an interrupt handler. A writer that wants to
+/// free something unlinks it first (IrqRcuPointer::retract() or its own list), calls
+/// irq_rcu_synchronize(), and frees after it returns.
 ///
-/// What makes that safe is that irq_rcu_synchronize() runs a function on
-/// every online CPU through an inter-processor interrupt and returns only once
-/// they all have, and an interrupt is not taken on a CPU that has interrupts
-/// off. So each CPU takes it at an instant when no reader is open on it, and
-/// every reader is wholly before that instant, and done with the object, or
-/// wholly after it, and then finds the unlinked object gone. There is no
-/// counter and no report from the scheduler: a CPU that is idle is woken by
-/// the interrupt, and one that runs a single thread for ever is reached the
-/// same way.
+/// That is safe because irq_rcu_synchronize() runs a function on every online CPU through an
+/// inter-processor interrupt and returns once they all have, and an interrupt is not taken with
+/// interrupts off: each CPU takes it when no reader is open on it, so every reader is wholly before
+/// that instant and done with the object, or wholly after it and finds the unlinked object gone.
+/// There is no counter and no report from the scheduler.
 ///
-/// The price is that interrupts are off for the whole read, so a read is
-/// short and never blocks: no sleeping, no allocation that can wait, no copy
-/// from user memory, no mutex. That is also what a read of the line layer is
-/// already, because the line lock is taken with interrupts off.
+/// So a read is short and never blocks: no sleeping, no allocation that can wait, no copy from user
+/// memory, no mutex. It is also never switched out: a read that wakes another thread on this CPU
+/// would otherwise be parked in the middle when the preemption count falls to zero, so the guard
+/// holds preemption off as well, for a thread; at boot, before the first thread exists, there is
+/// none to hold. A handler has both off by its gate and its preamble.
 ///
-/// A read is also never switched out. Interrupts off keep the CPU from taking
-/// the rendezvous, but not a thread from being parked in the middle of its
-/// read: a read that wakes another thread on this CPU asks for a reschedule,
-/// and the next time the preemption count falls to zero (the release of a
-/// lock that disables preemption, say) the thread is switched out with its
-/// read open, and the CPU runs another thread with interrupts on. So the
-/// guard holds preemption off as well, for a thread; before the first thread
-/// exists, at boot, there is none to switch and nothing to hold. A handler
-/// has both off by its gate and its preamble.
-///
-/// A CPU reads only while it is in the online mask: the rendezvous asks the
-/// online CPUs. The only reads outside it are on the way in and the way out
-/// of a CPU's life, with interrupts off, before the bit is set and after it
-/// is cleared, and those must not touch what this protects.
+/// A CPU reads only while it is in the online mask, since the rendezvous asks the online CPUs; the
+/// reads outside it, on the way into and out of a CPU's life, must not touch what this protects.
 
 /// A read of what irq_rcu_synchronize() protects: interrupts are off on this
 /// CPU for the guard's life. Nests, and is legal with interrupts already off
@@ -60,8 +43,8 @@ namespace ours::task {
 class IrqRcuReadGuard final {
   public:
     IrqRcuReadGuard() : m_preempt(AutoPreemptDisabler::Defer) {
-        // After the interrupts are off, so the current thread cannot change
-        // under the check, and before the thread is set up there is none.
+        // After interrupts are off, so the current thread cannot change under the check; before the
+        // first thread there is none.
         if (Thread::Current::get() != nullptr) {
             m_preempt.disable();
         }
@@ -71,34 +54,27 @@ class IrqRcuReadGuard final {
     ~IrqRcuReadGuard() = default;
 
   private:
-    /// Declared in this order on purpose: the members are destroyed last
-    /// first, so a reschedule that waited for the read to end is delivered
-    /// here, with interrupts still off and nothing left open.
+    /// Declared in this order on purpose: members are destroyed last first, so a reschedule that
+    /// waited for the read to end is delivered with interrupts still off and nothing left open.
     arch::AutoInterruptDisabler m_irqs;
     AutoPreemptDisabler m_preempt;
 };
 
-/// Returns once every read that began before the call has ended, and so
-/// every pointer a writer had retracted before the call is no longer in use.
+/// Returns once every read that began before the call has ended, so every pointer a writer
+/// retracted before the call is no longer in use.
 ///
-/// Thread context, interrupts and preemption on, no spin lock held, not
-/// inside a guard, not on an idle thread, and not under cpu_hotplug_lock(),
-/// which it takes: all asserted. A Dpc callback must not call it either,
-/// since take_cpu_offline() waits for a running Dpc with that lock held (this
-/// one is by convention, a Dpc worker being a thread like any other), and a
-/// CPU hotplug hook runs with interrupts off, which the assert catches. It
-/// waits for the longest span with interrupts off on any online CPU, as a
-/// TLB shootdown does, and holds the hotplug lock for as long, so nothing
-/// that can run under that lock may wait for it.
+/// Thread context, interrupts and preemption on, no spin lock held, not inside a guard, not on an
+/// idle thread, and not under cpu_hotplug_lock(), which it takes: all asserted. A Dpc callback must
+/// not call it either (by convention), since take_cpu_offline() waits for a running Dpc with that
+/// lock held; a CPU hotplug hook runs with interrupts off, which the assert catches. It waits for
+/// the longest span with interrupts off on any online CPU, as a TLB shootdown does, and holds the
+/// hotplug lock as long, so nothing that can run under that lock may wait for it.
 ///
-/// What the argument rests on for a CPU that joins while it runs, an
-/// application processor that took longer than the boot waited for it being
-/// the one that can: the full fence between the writer's retract and its read
-/// of the online mask, and the joining CPU's store of its bit being ordered
-/// before its first read (Cpu::set_state()). Either the mask read sees the
-/// bit and the CPU is asked, or the CPU's read sees the retract. The hotplug
-/// lock and the second read of the mask narrow what can change during the
-/// call; they are not what the argument needs.
+/// For a CPU that joins while it runs, the argument rests on the full fence between the writer's
+/// retract and its read of the online mask, and the joining CPU's store of its bit being ordered
+/// before its first read (Cpu::set_state()): either the mask read sees the bit and the CPU is
+/// asked, or the CPU's read sees the retract. The hotplug lock and the second read of the mask only
+/// narrow what can change during the call.
 auto irq_rcu_synchronize() -> void;
 
 /// A pointer to a thing readers find through it, which a writer installs

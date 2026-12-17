@@ -50,10 +50,7 @@ constexpr auto operator""_bit(unsigned long long v) -> usize {
     return usize{1} << v;
 }
 
-/// Byte sizes. usize, because a size is never negative and every interface
-/// that takes one -- Stack::init(), kmalloc(), a mapping's length -- takes a
-/// usize; these used to return isize, which made a constant spelled with them
-/// deduce as signed wherever it was declared `auto`.
+/// Byte sizes, as usize: a size is never negative and every interface that takes one takes a usize.
 constexpr auto operator""_kb(unsigned long long v) -> usize {
     return usize(v) << 10;
 }

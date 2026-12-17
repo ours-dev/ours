@@ -65,9 +65,7 @@ namespace task {
             m_retcode = 0;
         }
 
-        /// Runs the entry point. It used to wake the joiners here as well, on
-        /// the way back from the entry -- before the thread was even Dead, let
-        /// alone off its stack. Joiners are woken through exited() now.
+        /// Runs the entry point; joiners are woken through exited().
         FORCE_INLINE
         auto invoke() -> i32 {
             DEBUG_ASSERT(m_entry_point);
@@ -85,18 +83,13 @@ namespace task {
             m_retcode = retcode;
         }
 
-        /// Signalled once, with Ok, after the thread has switched out for the
-        /// last time -- by a Dpc that Thread::Current::exit() queues for a
-        /// joinable thread, which runs on the exiting thread's CPU only once
-        /// that thread is off it. Until then the thread is running on its
-        /// stack even if it is already Dead, so this, not the state, is what
-        /// tells a joiner that it may free the thread. Manual-reset: a join
-        /// that comes after the signal returns at once.
-        ///
-        /// It replaces a wait queue that exit() woke under the thread's own PI
-        /// lock, which took each joiner's PI lock inside it: two PI locks
-        /// nested, with nothing to order them (design option B in
-        /// .agents/tasks/thread-join/DESIGN.md).
+        /// Signalled once, with Ok, after the thread has switched out for the last time: by a Dpc
+        /// that Thread::Current::exit() queues for a joinable thread, which runs on the exiting
+        /// thread's CPU only once that thread is off it. Until then the thread is running on its
+        /// stack even if it is already Dead, so this, not the state, tells a joiner it may free the
+        /// thread. Manual-reset: a join that comes after the signal returns at once. A wait queue
+        /// woken under the thread's own PI lock would nest two PI locks with nothing to order them
+        /// (design option B in .agents/tasks/thread-join/DESIGN.md).
         FORCE_INLINE
         auto exited() -> sync::Event & {
             return m_exited;
@@ -138,87 +131,57 @@ namespace task {
 
         class Current;
 
-        /// Creates a thread with `name` that will execute `entry` at `priority`. |arg|
-        /// will be passed to `entry` when executed, the return value of `entry` will be
-        /// passed to Current::exit().
+        /// Creates a thread with `name` that will execute `entry` at `priority`. |arg| is handed to
+        /// `entry`, and is the only context it gets; the return value of `entry` is passed to
+        /// Current::exit(). A caller with a non-static member function or an extra argument wraps
+        /// it in a captureless lambda, which converts to a plain function pointer and allocates
+        /// nothing.
         ///
-        /// This call allocates a thread and places it in the global thread list. This
-        /// memory will be freed by either join() or detach(), one of these must be called.
-        /// The thread will not be scheduled until resume() is called.
-        /// |arg| is handed to |entry| when the thread runs, and is the only
-        /// context it gets. The variadic overloads that used to sit here bound
-        /// their arguments into a std::function; see ThreadStartRoutine for
-        /// why that could not stay. A caller with a non-static member function
-        /// or an extra argument wraps it in a captureless lambda, which
-        /// converts to a plain function pointer and allocates nothing.
+        /// This allocates a thread and places it in the global thread list; join() or detach()
+        /// frees it, and one of them must be called. The thread is not scheduled until resume().
         static auto spawn(char const *, StartRoutine, void *arg, BaseProfile const &) -> Self *;
 
         static auto spawn(char const *, StartRoutine, void *arg, usize priority) -> Self *;
 
-        /// |target_cpu| pins the new thread to one CPU instead of letting the
-        /// scheduler choose. INVALID_CPU_NUM, the default, means "no opinion"
-        /// and is what an ordinary thread passes.
-        ///
-        /// It exists for threads whose CPU is a property of what they are
-        /// rather than a placement decision -- the idlers, one per CPU, whose
-        /// number IdleThread::init() already knows. Sending those through
-        /// generic selection is not merely redundant: selection can only
-        /// answer with a CPU that is online, and task::init() builds every
-        /// idler while walking cpu_possible_mask(), long before the secondary
-        /// CPUs come up. The answer for a CPU that is not online yet has to
-        /// come from the caller, because there is nothing for selection to
-        /// read.
+        /// |target_cpu| pins the new thread to one CPU instead of letting the scheduler choose;
+        /// INVALID_CPU_NUM, the default, means "no opinion". It is for threads whose CPU is a
+        /// property of what they are, the idlers, one per CPU: selection can only answer with an
+        /// online CPU, and task::init() builds every idler while walking cpu_possible_mask(), long
+        /// before the secondaries come up.
         static auto spawn_etc(KoId, char const *, StartRoutine, void *arg, BaseProfile const &,
                               TrampolineRoutine, Self *, CpuNum target_cpu = INVALID_CPU_NUM)
             -> Status;
 
-        /// Builds a thread around the execution context that is already running.
-        ///
-        /// The boot-path counterpart of spawn_etc(): no stack is allocated and no
-        /// entry point is installed, because the caller is already executing on the
-        /// stack the linker script provided and its context lives in the live
-        /// registers. `Stack::init_first()` is what adopts that stack.
-        ///
-        /// This exists because spawn_etc() cannot run this early. It reaches
-        /// Stack::init(), which needs both the slab (VmObjectPaged::create) and
-        /// VmAspace::kernel_aspace(); neither is up until init_pmm() and init_vmm(),
-        /// four steps after task::init_early(). Scheduler::on_thread_init() is
-        /// likewise skipped: it does a CPU-indexed Scheduler::Current lookup, and
-        /// CpuLocal has only installed the running CPU's offset at this point.
+        /// Builds a thread around the execution context that is already running: the boot-path
+        /// counterpart of spawn_etc(), with no stack allocated and no entry point installed, since
+        /// the caller is already on the stack the linker script provided (`Stack::init_first()`
+        /// adopts it). spawn_etc() cannot run this early: Stack::init() needs the slab and
+        /// VmAspace::kernel_aspace(), which come with init_pmm() and init_vmm().
+        /// Scheduler::on_thread_init() is skipped likewise, as CpuLocal has installed only the
+        /// running CPU's offset.
         static auto create_first(KoId, char const *, BaseProfile const &, Self *) -> void;
 
         /// Core method family.
 
-        /// Waits until this thread has exited and left its stack, then reaps
-        /// it: stores its return code in |retcode| when that is not null,
-        /// takes it off SPAWNED_THREADS and destroys it. The caller must not
-        /// be this thread.
+        /// Waits until this thread has exited and left its stack, then reaps it: stores its return
+        /// code in |retcode| when that is not null, takes it off SPAWNED_THREADS and destroys it.
+        /// The caller must not be this thread.
         ///
-        /// At most one thread may reap a given thread. The first join() claims
-        /// it (Flags::Joined); a second join(), or a join() of a thread that is
-        /// detached, answers BadState and touches nothing. The wait is not
-        /// interruptible and ends at |deadline|: on TimeOut the claim is given
-        /// back and the thread is left as it was, so it can be joined or
-        /// detached again.
-        ///
-        /// The wait is on TaskState::exited(), which the exit side signals only
-        /// once the thread has switched out for the last time; "Dead" alone is
-        /// not enough, because a Dead thread is still running on its stack
-        /// until its final reschedule. The design is in
-        /// .agents/tasks/thread-join/DESIGN.md.
-        /// `threadjoin.test` checks it against this contract.
+        /// At most one thread may reap a given thread. The first join() claims it (Flags::Joined);
+        /// a second join(), or a join() of a detached thread, answers BadState and touches nothing.
+        /// The wait is not interruptible and ends at |deadline|: on TimeOut the claim is given back
+        /// and the thread is left as it was. It waits on TaskState::exited(), signalled only once
+        /// the thread has switched out for the last time, since a Dead thread is still running on
+        /// its stack until its final reschedule (.agents/tasks/thread-join/DESIGN.md;
+        /// `threadjoin.test` checks this contract).
         auto join(i32 *retcode, time::Deadline deadline) -> Status;
 
-        /// Gives up the right to join this thread: it frees itself when it
-        /// exits. A thread that has already exited is reaped here, through
-        /// join(). A thread that a join() has claimed answers BadState rather
-        /// than waking the joiner, which would race the thread freeing itself
-        /// (see the design).
+        /// Gives up the right to join this thread: it frees itself when it exits. A thread that has
+        /// already exited is reaped here, through join(). A thread a join() has claimed answers
+        /// BadState, since waking the joiner would race the thread freeing itself.
         auto detach() -> Status;
 
-        /// Make the thread transition to runnable or running state.
-        ///
-        /// Paired with Thread::suspend.
+        /// Makes the thread runnable or running; paired with Thread::suspend.
         auto resume() -> Status;
 
         auto detach_and_resume() -> Status;
@@ -231,9 +194,8 @@ namespace task {
             return suspend_or_kill(SuspendOrKillOp::Kill);
         }
 
-        /// Both take a copy of the mask, so a temporary built at the call
-        /// site -- `CpuMask::of(n)` -- is fine. It was not always: the mask
-        /// used to be stored by address.
+        /// Both take a copy of the mask, so a temporary built at the call site (`CpuMask::of(n)`)
+        /// is fine.
         auto set_cpu_affinity_hard(CpuMask const &) -> void;
 
         auto set_cpu_affinity_soft(CpuMask const &) -> void;
@@ -242,48 +204,38 @@ namespace task {
 
         auto bind_user_thread(ustl::Arc<object::ThreadDispatcher> user_thread) -> void;
 
-        /// The user-mode thread this one is running on behalf of, or an empty
-        /// Arc for an ordinary kernel thread.
-        ///
-        /// Read-only, and the only way out of this class to the object layer.
-        /// Thread::Current::fault() has always made this walk, but from
-        /// *inside* Thread, where the member is reachable; the syscall path
-        /// needs the same answer from outside it -- it has to ask which
-        /// process trapped in order to check the trap came from that process's
+        /// The user-mode thread this one is running on behalf of, or an empty Arc for an ordinary
+        /// kernel thread. Read-only, and the only way out of this class to the object layer; the
+        /// syscall path asks it which process trapped, to check the trap came from that process's
         /// vDSO.
         FORCE_INLINE
         auto user_thread() const -> ustl::Arc<object::ThreadDispatcher> const & {
             return m_user_thread;
         }
 
-        /// The same user thread, as the mutable object it is, for the object
-        /// layer (object::ThreadDispatcher::current()). The accessor above
-        /// cannot give it out that way: ustl::Rc makes its pointee const
-        /// through a const Arc, and the dispatcher is shared, mutable state.
-        /// Raw, and not an Arc, because every caller is running on this
-        /// thread, which keeps the dispatcher alive for as long as it looks.
+        /// The same user thread, as the mutable object it is, for the object layer
+        /// (object::ThreadDispatcher::current()): ustl::Rc makes its pointee const through a const
+        /// Arc, and the dispatcher is shared, mutable state. Raw, not an Arc, because every caller
+        /// runs on this thread, which keeps the dispatcher alive for as long as it looks.
         FORCE_INLINE
         auto user_thread_mut() -> object::ThreadDispatcher * {
             return m_user_thread.as_ptr_mut();
         }
 
-        /// The kernel objects this thread has been handed to delete while it
-        /// was already deleting one, or null when it is deleting none; see
-        /// object::Dispatcher::rc_recycle(). An incomplete type here -- the
-        /// task layer does not know what a dispatcher is -- and borrowed, not
-        /// owned: the list is a local of the outermost deletion on this
-        /// thread, registered for that call's length by a
-        /// PendingDeletionsScope. Only ever touched by the thread itself, so
-        /// it needs no lock.
+        /// The kernel objects this thread has been handed to delete while it was already deleting
+        /// one, or null when it is deleting none; see object::Dispatcher::rc_recycle(). An
+        /// incomplete type here, since the task layer does not know what a dispatcher is, and
+        /// borrowed: the list is a local of the outermost deletion, registered for that call's
+        /// length by a PendingDeletionsScope. Only the thread itself touches it, so it needs no
+        /// lock.
         FORCE_INLINE
         auto pending_deletions() const -> object::PendingDeletions * {
             return m_pending_deletions;
         }
 
-        /// Registers |deletions| as this thread's pending deletions for the
-        /// scope's length, and withdraws them as the scope ends, on whichever
-        /// path it ends by. The list is a local of the call that opens the
-        /// scope: a pointer to it left behind would send the next deletion on
+        /// Registers |deletions| as this thread's pending deletions for the scope's length, and
+        /// withdraws them as the scope ends, on whichever path it ends by. The list is a local of
+        /// the call that opens the scope: a pointer left behind would send the next deletion on
         /// this thread into a dead stack frame.
         class PendingDeletionsScope final {
           public:
@@ -317,19 +269,16 @@ namespace task {
         FORCE_INLINE
         auto signals() -> ThreadSignals {
             // read_once: a thread reads its own signals without the PI lock
-            // (process_pending_signals()) while another CPU may be setting
-            // them under it.
+            // (process_pending_signals()) while another CPU may be setting them under it.
             return ktl::read_once(m_signals);
         }
 
         FORCE_INLINE
-        /// The address space this thread runs in, or null for a kernel
-        /// thread -- Scheduler::switch_context() reads it on every switch and
-        /// VmAspace::switch_aspace() reads null as "the kernel's".
-        ///
-        /// Set before the thread is first resumed. Changing it under a
-        /// running thread would leave the CPU on a CR3 the scheduler no
-        /// longer believes is loaded.
+        /// The address space this thread runs in, or null for a kernel thread:
+        /// Scheduler::switch_context() reads it on every switch, and VmAspace::switch_aspace()
+        /// reads null as "the kernel's". Set before the thread is first resumed; changing it under
+        /// a running thread would leave the CPU on a CR3 the scheduler no longer believes is
+        /// loaded.
         auto set_aspace(mm::VmAspace *aspace) -> void {
             m_aspace = aspace;
         }
@@ -393,12 +342,10 @@ namespace task {
             return m_state == State::Special;
         }
 
-        /// Reads m_flags without its lock, on purpose: Idle is set once,
-        /// before the thread is published (IdleThread::init), and never
-        /// changes, so there is nothing for the lock to order against. The
-        /// callers are scheduler paths that hold the runqueue lock, not the
-        /// PI lock, and asking them to take it for an immutable bit would be
-        /// ceremony. Detached is the only bit of m_flags that moves.
+        /// Reads m_flags without its lock, on purpose: Idle is set once, before the thread is
+        /// published (IdleThread::init), and never changes, so there is nothing for the lock to
+        /// order against. The callers are scheduler paths that hold the runqueue lock, not the PI
+        /// lock. Detached is the only bit of m_flags that moves.
         TA_NO_THREAD_SAFETY_ANALYSIS
         FORCE_INLINE
         auto is_idle_thread() const -> bool {
@@ -410,9 +357,9 @@ namespace task {
             return m_name.data();
         }
 
-        /// Both accessors carry TA_RETURN_CAPABILITY so that the TA_GUARDED
-        /// members below, which name the lock through the accessor, are seen
-        /// as protected by the same capability a caller's Guard takes.
+        /// Both accessors carry TA_RETURN_CAPABILITY so the TA_GUARDED members below, which name
+        /// the lock through the accessor, are seen as protected by the capability a caller's Guard
+        /// takes.
         TA_RETURN_CAPABILITY(m_resource_lock)
         FORCE_INLINE auto get_resource_lock() -> lockdep::Lock<sync::SpinLock> & {
             return m_resource_lock;
@@ -593,12 +540,10 @@ namespace task {
 
         gktl::Canary m_canary{this};
 
-        /// Written once by spawn_etc()/init_first() before the thread is
-        /// published, then touched only by the context switch, which runs on
-        /// the CPU that owns the thread and is serialised by the runqueue
-        /// lock hand-off (switch_context). No lock is taken by any reader,
-        /// and none is needed; the TA_GUARDED(get_resource_lock()) it carried
-        /// described a lock nobody held.
+        /// Written once by spawn_etc()/init_first() before the thread is published, then touched
+        /// only by the context switch, which runs on the CPU that owns the thread and is serialised
+        /// by the runqueue lock hand-off (switch_context). No lock is taken by any reader, and none
+        /// is needed.
         ArchThread m_arch_thread;
         Name m_name;
 
@@ -609,32 +554,25 @@ namespace task {
         /// See pending_deletions().
         object::PendingDeletions *m_pending_deletions = nullptr;
 
-        /// Same story as m_arch_thread: set up before publication, afterwards
-        /// only its top is read (TSS.sp0 on the switch, the AP bring-up
-        /// stack). kernel_stack() hands out a reference for that.
+        /// As m_arch_thread: set up before publication, afterwards only its top is read (TSS.sp0 on
+        /// the switch, the AP bring-up stack); kernel_stack() hands out a reference for that.
         mm::Stack m_stack;
 
         /// Using a KoId if kernel thread, otherwise an user-space thread id
         /// copied from object::ThreadDispatcher.
         KoId m_tid;
 
-        /// Guards what the thread *holds* -- such as its memory allocation
-        /// policy, which may be replaced only under this lock -- as
-        /// opposed to its place in the PI graph, which is the PI lock's (see
-        /// m_owned_wait_queues). It is taken IrqSave: that is the rule for
-        /// every spin lock in the tree, and one of its holders --
-        /// mm's thread_policy(), reading the memory policy --
-        /// runs on the frame-allocation path, which the page fault path
-        /// reaches with interrupts already off.
+        /// Guards what the thread holds, such as its memory allocation policy, which may be
+        /// replaced only under this lock, as opposed to its place in the PI graph, which is the PI
+        /// lock's (see m_owned_wait_queues). Taken IrqSave, like every spin lock in the tree: one
+        /// of its holders, mm's thread_policy(), runs on the frame-allocation path, which the page
+        /// fault path reaches with interrupts already off.
         lockdep::Lock<sync::SpinLock> m_resource_lock{
             lockdep::lock_class<struct ThreadResourceLock>()};
 
-        /// Under the PI lock. That is the lock every path that changes the
-        /// thread's fate already holds -- detach(), Current::exit(),
-        /// suspend_or_kill(), resume() -- and Detached is the only bit that
-        /// changes after the thread is published (Idle and NoFree are set
-        /// before it is). It used to say resource lock, which none of those
-        /// paths took.
+        /// Under the PI lock: every path that changes the thread's fate already holds it (detach(),
+        /// Current::exit(), suspend_or_kill(), resume()), and Detached is the only bit that changes
+        /// after the thread is published (Idle and NoFree are set before it is).
         Flags m_flags TA_GUARDED(get_pi_lock());
         State m_state;
         ThreadSignals m_signals;
@@ -644,78 +582,50 @@ namespace task {
         /// SampleStack is raised (request_stack_sample()).
         sampler::StackSampleRequest m_stack_sample;
 
-        /// Held with interrupts off by every holder: the tick's
-        /// Thread::Current::preempt() takes the running thread's from interrupt
-        /// context, and a sleep's timeout takes the sleeper's from its timer
-        /// callback. A holder whose scope reaches reschedule_common() or wakes
-        /// a thread holds preemption off as well -- IrqSaveAndPreemptDisable --
-        /// so that a reschedule the wake asks for waits until the lock is
-        /// dropped.
+        /// Held with interrupts off by every holder: the tick's Thread::Current::preempt() takes
+        /// the running thread's from interrupt context, and a sleep's timeout takes the sleeper's
+        /// from its timer callback. A holder whose scope reaches reschedule_common() or wakes a
+        /// thread holds preemption off as well (IrqSaveAndPreemptDisable), so the reschedule the
+        /// wake asks for waits until the lock is dropped.
         lockdep::Lock<sync::ChainSpinLock> m_pi_lock{
             lockdep::lock_class<struct ThreadPiLock,
                                 lockdep::ValidationOptions::ActiveListDisabled>()};
 
-        /// Owned by the runqueue: the lock of the scheduler this thread is
-        /// on (`Scheduler::get_lock()` on `Current::get(curr_cpu())`)
-        /// protects it. The scheduler reads and writes it under that lock
-        /// throughout (enqueue/dequeue, evaluate_next_thread,
-        /// put_prev/set_next); the PI paths that touch the profile do so while
-        /// the thread is off a runqueue or with the runqueue lock also held.
-        ///
-        /// Not TA_GUARDED, because the analysis needs a capability
-        /// *expression*, and "whichever runqueue this thread is on" is a
-        /// value read out of the context itself -- there is no expression
-        /// naming it from here. It said TA_GUARDED(get_pi_lock()) before,
-        /// which no scheduler path satisfied, so it produced 33 warnings per
-        /// translation unit and protected nothing. The gap can be closed only
-        /// at run time, by asserting that the runqueue's lock is held.
+        /// Owned by the runqueue: the lock of the scheduler this thread is on
+        /// (`Scheduler::get_lock()` on `Current::get(curr_cpu())`) protects it. The scheduler reads
+        /// and writes it under that lock throughout (enqueue/dequeue, evaluate_next_thread,
+        /// put_prev/set_next); the PI paths that touch the profile do so while the thread is off a
+        /// runqueue or with the runqueue lock also held. Not TA_GUARDED, because the analysis needs
+        /// a capability expression and "whichever runqueue this thread is on" is a value read out
+        /// of the context itself; the gap is closed at run time by asserting that the runqueue's
+        /// lock is held.
         SchedulerState m_scheduler_state;
         PreemptionState m_preemption_state;
 
-        /// Self-synchronising: the exit side writes the retcode under the PI
-        /// lock and later signals TaskState::exited(), the join side waits on
-        /// that event and reads the retcode after it returns, so the event's
-        /// own lock is what orders the two. Nothing takes the resource lock
-        /// around it and the old annotation said it did. There is no global
-        /// thread lock to put it under: the event is the handshake.
+        /// Self-synchronising: the exit side writes the retcode under the PI lock and later signals
+        /// TaskState::exited(), the join side waits on that event and reads the retcode after it
+        /// returns, so the event's own lock orders the two. There is no global thread lock to put
+        /// it under.
         TaskState m_task_state;
         WaiterState m_waiter_state;
         mm::AllocState m_alloc_state;
 
-        /// The logz4::LogDomain scope this thread is in, or null: what every
-        /// line it logs through the free functions is attributed to.
-        ///
-        /// Per thread and not per CPU, because a thread can sleep inside a
-        /// scope -- kshell does, waiting on the serial port -- and whatever
-        /// runs on its CPU meanwhile has not entered it. Unguarded: the
-        /// thread itself is the only writer (the guard runs on it) and the
-        /// only reader (so does vlog()). An interrupt that arrives while the
-        /// thread is in a scope neither reads nor writes this; it gets a slot
-        /// of its own (kernel/lib/logz4/kernel.cpp).
+        /// The logz4::LogDomain scope this thread is in, or null: what every line it logs through
+        /// the free functions is attributed to. Per thread, not per CPU, because a thread can sleep
+        /// inside a scope (kshell does, waiting on the serial port) and whatever runs on its CPU
+        /// meanwhile has not entered it. Unguarded: the thread itself is the only writer and the
+        /// only reader; an interrupt that arrives meanwhile gets a slot of its own
+        /// (kernel/lib/logz4/kernel.cpp).
         logz4::Domain const *m_log_domain = nullptr;
 
-        /// The wait queues this thread owns: the outgoing edges of its node in
-        /// the profile inheritance graph.
-        ///
-        /// This belongs under the PI lock and not the resource lock, and the
-        /// distinction is not cosmetic. Every walk of a PI chain -- thread ->
-        /// owned queue -> that queue's owner -> ... -- arrives at a thread
-        /// holding only its PI lock, which is the contract
-        /// OwnedWaitQueue::assign_owner already asserts before it touches an
-        /// owner. If the edge set hung off a second, unrelated lock, each hop
-        /// would have to take two locks of different classes, and the
-        /// back-off protocol that is meant to make such a walk deadlock-free
-        /// orders a single lock class only. Guarding it with the resource lock
-        /// also put the two directions of one edge under different locks:
-        /// set_owner() ran under the PI lock while reset_owner() asserted the
-        /// resource lock, so the list could be spliced and unspliced
-        /// concurrently.
-        ///
-        /// That is where the line between the two locks falls: the PI lock
-        /// covers the thread's edges in the inheritance graph, which every PI
-        /// walk reaches, while the resource lock covers what the thread
-        /// *holds*, such as its memory allocation policy, and no PI walk takes
-        /// it.
+        /// The wait queues this thread owns: the outgoing edges of its node in the profile
+        /// inheritance graph. Under the PI lock, not the resource lock: every walk of a PI chain
+        /// (thread, owned queue, that queue's owner, ...) arrives at a thread holding only its PI
+        /// lock, which OwnedWaitQueue::assign_owner asserts before it touches an owner. An edge set
+        /// under a second lock would make each hop take two locks of different classes, and the
+        /// back-off protocol orders a single lock class only. The PI lock covers the thread's edges
+        /// in the inheritance graph; the resource lock covers what the thread holds, and no PI walk
+        /// takes it.
         OwnedWaitQueue::List m_owned_wait_queues TA_GUARDED(get_pi_lock());
 
         /// [Optional] Available on LockDep enabled.
@@ -734,21 +644,14 @@ namespace task {
 
         static SpawnedList SPAWNED_THREADS;
 
-        /// Always taken with interrupts off (`Guard<SpinLock, IrqSave>`),
-        /// because Thread::Current::exit() takes it with interrupts off.
-        ///
-        /// A dying Detached thread -- every user thread is one -- unlinks
-        /// itself from inside exit()'s interrupts-off, preemption-off,
-        /// PI-locked section. If spawn_etc() on the same CPU held this lock
-        /// with interrupts on, a tick could preempt it mid-section; the exiting
-        /// thread would then spin on a lock whose holder sits in this CPU's run
-        /// queue, and this CPU never reschedules while it spins with interrupts
-        /// off: a hang in dbg_0, SpinLock::acquire()'s !is_held() assertion in
-        /// dbg_1. Another CPU might take the holder (Scheduler::steal_work_from()
-        /// takes a thread that waits, for an idle CPU or for one running
-        /// something that the mean leaves room for, and not from a queue of
-        /// one), so it does not save this. Once any holder runs with interrupts off, all of
-        /// them must.
+        /// Always taken with interrupts off (`Guard<SpinLock, IrqSave>`), because
+        /// Thread::Current::exit() takes it with interrupts off: a dying Detached thread (every
+        /// user thread is one) unlinks itself from inside exit()'s interrupts-off, preemption-off,
+        /// PI-locked section. If spawn_etc() on the same CPU held this lock with interrupts on, a
+        /// tick could preempt it mid-section and the exiting thread would spin on a lock whose
+        /// holder sits in this CPU's run queue, which never reschedules while it spins. Another CPU
+        /// taking the holder (Scheduler::steal_work_from()) does not save this. Once any holder
+        /// runs with interrupts off, all of them must.
         static lockdep::Lock<sync::SpinLock> SPAWNED_THREADS_LOCK;
 
       public:
@@ -777,20 +680,16 @@ namespace task {
 
         static auto process_pending_signals() -> void;
 
-        /// The sampling timer interrupted the running thread in user space
-        /// and asks for its user stack. Keeps |request| and raises
-        /// SampleStack, which process_pending_signals() acts on before the
-        /// thread returns to user space, by carrying the request out: the
-        /// user stack can be read there, with interrupts on, but not in the
-        /// interrupt. Interrupt context, on the thread's own CPU.
+        /// The sampling timer interrupted the running thread in user space and asks for its user
+        /// stack. Keeps |request| and raises SampleStack, which process_pending_signals() acts on
+        /// before the thread returns to user space: the user stack can be read there, with
+        /// interrupts on, but not in the interrupt. Interrupt context, on the thread's own CPU.
         static auto request_stack_sample(sampler::StackSampleRequest request) -> void;
 
-        /// The running user thread raised |context| in ring 3 and the
-        /// architecture cannot resolve it. Hands it to the thread's
-        /// ThreadDispatcher and passes on its answer: Resume, or End, in
-        /// which case the thread exits when the caller next processes its
-        /// signals. Interrupts must be on: the object layer takes sleeping
-        /// locks.
+        /// The running user thread raised |context| in ring 3 and the architecture cannot resolve
+        /// it. Hands it to the thread's ThreadDispatcher and passes on its answer: Resume, or End,
+        /// in which case the thread exits when the caller next processes its signals. Interrupts
+        /// must be on: the object layer takes sleeping locks.
         [[nodiscard]]
         static auto on_user_exception(ExceptionContext const &context) -> ExceptionOutcome;
 
@@ -801,16 +700,10 @@ namespace task {
         [[noreturn]]
         static auto exit(i32 retcode) -> void;
 
-        /// Preempt the current thread from an interrupt.
-        ///
-        /// Assumptions:
-        ///     1. Interrupts has been disabled.
+        /// Preempts the current thread from an interrupt; interrupts have been disabled.
         static auto preempt() -> void;
 
-        /// Schedule the current thread from non-atomic context.
-        ///
-        /// Assumptions:
-        ///     1. Interrupts has been disabled.
+        /// Reschedules the current thread from non-atomic context; interrupts have been disabled.
         static auto reschedule() -> void;
 
         static auto yield() -> void;
@@ -823,11 +716,9 @@ namespace task {
 
         static auto soft_fault(VirtAddr va, mm::VmFault::Cause cause) -> Status;
 
-        /// Through get(), like every accessor below. CpuLocal::read() takes a
-        /// CPU_LOCAL variable itself, never a field reached through one:
-        /// `CURRENT_INSTANCE->m_tid` dereferences the template copy, which is
-        /// a null pointer, so the "variable" read() was given was address
-        /// 0x88, and %gs:0x88 is no address at all.
+        /// Through get(), like every accessor below: CpuLocal::read() takes a CPU_LOCAL variable
+        /// itself, never a field reached through one, since `CURRENT_INSTANCE->m_tid` dereferences
+        /// the template copy, a null pointer.
         FORCE_INLINE
         static auto tid() -> KoId {
             return Thread::Current::get()->tid();

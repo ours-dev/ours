@@ -17,9 +17,8 @@ struct AnchorReading {
     u64 frequency_hz = 0;
 };
 
-/// Copies |bytes| into the published page at |offset|. An 8-byte copy is one
-/// store: the sequence word is read on another CPU and a torn one never
-/// finishes the odd-then-even protocol.
+/// Copies |bytes| into the published page at |offset|. An 8-byte copy is one store: the sequence
+/// word is read on another CPU and a torn one never finishes the odd-then-even protocol.
 using AnchorStore = auto (*)(void *context, u64 offset, void const *bytes, usize size) -> Status;
 
 /// Remembers where the page is and writes the steady clock's anchor into it.

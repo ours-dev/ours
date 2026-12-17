@@ -31,11 +31,10 @@ class ClockSource {
 
     class Default;
 
-    /// How good a time source this is, higher being better. The HPET, the
-    /// only source enrolled today, rates itself 250, which leaves room above
-    /// it for a better counter (a TSC) and below it for a worse one (an ACPI
-    /// PM timer). enqueue_source() keeps the registered list in descending
-    /// order of it, so select_best_source() only has to walk from the front.
+    /// How good a time source this is, higher being better. The HPET, the only source enrolled
+    /// today, rates itself 250, leaving room above for a better counter (a TSC) and below for a
+    /// worse one (an ACPI PM timer). enqueue_source() keeps the registered list in descending order
+    /// of it, so select_best_source() walks from the front.
     using Rating = u32;
 
     struct Vtable {
@@ -49,15 +48,11 @@ class ClockSource {
         auto (*resume)(Self *) -> Status;
     };
 
-    /// Registers |self| as a source ticking at |hz|, and switches the kernel
-    /// clocks to it if it is the best one enrolled so far.
-    ///
-    /// The frequency is the one thing a Clock needs from its source and the
-    /// one thing the driver knows, so it is taken here and turned into the
-    /// tick-to-nanosecond ratio once; nothing downstream sees a raw Hz.
-    /// Requires a 64-bit counter: Clock reads it through an unsigned
-    /// subtraction from a fixed anchor and never re-anchors, so a narrower
-    /// counter would wrap under it.
+    /// Registers |self| as a source ticking at |hz|, and switches the kernel clocks to it if it is
+    /// the best one enrolled so far. The frequency is turned into the tick-to-nanosecond ratio
+    /// once, so nothing downstream sees a raw Hz. Requires a 64-bit counter: Clock reads it through
+    /// an unsigned subtraction from a fixed anchor and never re-anchors, so a narrower counter
+    /// would wrap under it.
     static auto enroll(Self *self, usize hz, Rating rating) -> Status;
 
     [[nodiscard]]
@@ -70,11 +65,9 @@ class ClockSource {
         return m_freq_hz;
     }
 
-    /// Scales a count of this source's ticks to nanoseconds, exactly, through
-    /// mtl::Ratio's 96-bit intermediate. This is why Clock can use an affine
-    /// map instead of a (mult, shift) pair: (mult, shift) is a 32x64 product
-    /// that stays exact only while the delta is bounded, which a per-tick
-    /// accumulation would guarantee and Clock deliberately does not.
+    /// Scales a count of this source's ticks to nanoseconds, exactly, through mtl::Ratio's 96-bit
+    /// intermediate. That is why Clock can use an affine map instead of a (mult, shift) pair, which
+    /// stays exact only while the delta is bounded.
     [[nodiscard]]
     auto ticks_to_time(Ticks ticks) const -> Duration {
         return Duration(m_ticks_to_ns.scale(ticks));
@@ -90,15 +83,9 @@ class ClockSource {
         return m_ticks_to_ns.denominator();
     }
 
-    /// The raw counter, in this source's own ticks.
-    ///
-    /// Unsigned, and deliberately so: these are hardware counters that wrap,
-    /// and Clock reads them by subtracting a fixed anchor, which only gives
-    /// the right answer across a wrap in unsigned arithmetic. (The review
-    /// that led to this cleanup suggested making Ticks signed, on the
-    /// grounds that unsigned made `< 0` checks vacuous.
-    /// Those two checks were dead code and have been removed instead; the
-    /// wraparound argument is the one that survives.)
+    /// The raw counter, in this source's own ticks. Unsigned on purpose: these are hardware
+    /// counters that wrap, and Clock reads them by subtracting a fixed anchor, which gives the
+    /// right answer across a wrap only in unsigned arithmetic.
     auto read() -> Ticks {
         if (m_vtable->read) {
             return m_vtable->read(this);
@@ -166,27 +153,24 @@ class ClockSource {
     Rating m_rating;
     usize m_freq_hz;
 
-    /// Neither is read yet. They are for the watchdog that has not been
-    /// written: the largest delta this counter can represent before it wraps,
-    /// and the last value seen, which is how a watchdog notices a source
-    /// that has jumped and marks it Flags::Unstable.
+    /// Reserved for a watchdog that is not written yet: the largest delta this counter can
+    /// represent before it wraps, and the last value seen, by which a watchdog notices a source
+    /// that has jumped and marks it Flags::Unstable. Neither is read.
     Ticks m_max_cycle;
     Ticks m_last_cycle;
 
     static Self *CURRENT_CLKSRC;
 };
 
-/// Jiffies: the software clock source that a periodic tick advances. It is
-/// the fallback that exists before any hardware counter has been found, and
-/// the yardstick the local APIC calibrates against. Only a periodic tick
-/// advances it: once its CPU runs one-shot, which has no tick, it stands
-/// still, read by nothing.
+/// Jiffies: the software clock source that a periodic tick advances. It is the fallback before any
+/// hardware counter has been found, and the yardstick the local APIC calibrates against. Only a
+/// periodic tick advances it: once its CPU runs one-shot, which has no tick, it stands still, read
+/// by nothing.
 ///
-/// Only the counter half of it is live. read() and advance_ticks() work --
-/// the periodic tick calls the latter -- but init() has no definition and
-/// SOURCE is never filled, so this is not yet enrolled as a ClockSource and
-/// get() must not be called. Until it is, SteadyClock has no source, and
-/// therefore reads zero, until the HPET enrolls at InitLevel::Irq + 2.
+/// Only the counter half is live. read() and advance_ticks() work (the periodic tick calls the
+/// latter), but init() has no definition and SOURCE is never filled, so it is not enrolled as a
+/// ClockSource and get() must not be called. Until it is, SteadyClock has no source and reads zero,
+/// until the HPET enrolls at InitLevel::Irq + 2.
 class ClockSource::Default {
     using Self = ClockSource::Default;
 
@@ -201,10 +185,9 @@ class ClockSource::Default {
         return *SOURCE;
     }
 
-    /// The CPU that advances jiffies (CPUNUM): the boot CPU, the first to
-    /// bind a tick device. It never changes, so it is the one CPU that may
-    /// not go offline (task::take_cpu_offline()). INVALID_CPU_NUM before any
-    /// CPU has bound one.
+    /// The CPU that advances jiffies (CPUNUM): the boot CPU, the first to bind a tick device. It
+    /// never changes, so it is the one CPU that may not go offline (task::take_cpu_offline()).
+    /// INVALID_CPU_NUM before any CPU has bound one.
     [[nodiscard]]
     static auto cpunum() -> CpuNum {
         return CPUNUM;
@@ -219,26 +202,17 @@ class ClockSource::Default {
 
     static inline ClockSource *SOURCE;
 
-    /// The one CPU that advances jiffies, so that a tick on every CPU does
-    /// not advance it once per CPU. Nobody until the first CPU binds a tick
-    /// device (TickDevice::rebind_device claims it), because only a CPU with
-    /// a running device is sure to tick.
+    /// The one CPU that advances jiffies, so a tick on every CPU does not advance it once per CPU.
+    /// Nobody until the first CPU binds a tick device (TickDevice::rebind_device claims it), since
+    /// only a CPU with a running device is sure to tick.
     static inline CpuNum CPUNUM = INVALID_CPU_NUM;
 
-    /// One unit is equal to 1/HZ second.
-    ///
-    /// Atomic and lock-free: one CPU writes it and every reader only loads it.
-    /// It used to be guarded by a spin lock taken as `Guard<SpinLock, IrqSave>`
-    /// on both sides, and that was a self-deadlock waiting to happen: the
-    /// IrqSave option is inert (see TimerQueue's note), so the tick interrupt
-    /// could land on this CPU while read() held the lock, and advance_ticks()
-    /// would then spin forever on a lock held by the code it interrupted. The
-    /// window is a handful of instructions, but the local APIC calibration
-    /// polls read() in a tight loop for tens of milliseconds, which is exactly
-    /// how you find one.
-    ///
-    /// Relaxed ordering is enough: this counter carries no data with it, and
-    /// only ClockSource::Default::CPUNUM ever writes it.
+    /// One unit is 1/HZ second. Atomic and lock-free: one CPU writes it and every reader only loads
+    /// it. A spin lock would not do, since the IrqSave option is inert (see TimerQueue's note) and
+    /// the tick interrupt could land on this CPU while read() held the lock, leaving
+    /// advance_ticks() spinning on a lock held by the code it interrupted. Relaxed ordering is
+    /// enough: the counter carries no data with it, and only ClockSource::Default::CPUNUM writes
+    /// it.
     static inline std::atomic<Ticks> TICKS;
     static inline Ticks LAST_TICKS;
     static inline TimePoint<> NEXT_PERIOD;

@@ -16,26 +16,15 @@
 namespace ours::irq {
 class Line;
 
-/// One handler hung on an interrupt line: the function to call and the
-/// context it is called with.
+/// One handler hung on an interrupt line: the function to call and the context it is called with.
+/// The owner owns the registration (a static for a driver, embedded in an interrupt object) and
+/// passes it to irq::attach(); the irq layer never allocates one.
 ///
-/// Whoever registers a handler owns its registration -- a kernel driver keeps it
-/// in a static, an interrupt object on a line embeds it -- and passes it to
-/// irq::attach(). The irq layer never allocates one, so a failed attach has
-/// nothing to free, and irq::detach() names the very registration to take off
-/// the line rather than a line number that cannot tell two registrations apart.
-///
-/// The owner keeps the registration alive, and at the same address, until
-/// irq::detach() has returned: the line links it into its list through
-/// `m_hook`. The hook is a SafeLink one, so destroying a registration that is
-/// still linked traps instead of leaving the line a dangling pointer, and
-/// the class can be neither copied nor moved.
-///
-/// The owner also never attaches and detaches one registration at the same time
-/// on two CPUs. The line's lock covers the line, not the registration: detach()
-/// reads `m_line` to find the line before it holds that line's lock, and
-/// attach() reads it under the lock of the line it is about to join, which
-/// is not the lock of a line the registration may be leaving.
+/// The owner keeps it alive and at the same address until irq::detach() has returned, since the
+/// line links it through `m_hook`, a SafeLink hook: destroying a still-linked registration traps,
+/// and the class can be neither copied nor moved. The owner never attaches and detaches one
+/// registration at the same time on two CPUs: the line's lock covers the line, not the
+/// registration.
 class Registration final {
     using Self = Registration;
 
@@ -75,12 +64,9 @@ class Registration final {
         return !!(m_options & RegistrationOptions::Oneshot);
     }
 
-    /// The line this registration is attached to, or VIrqNum::Invalid when it
-    /// is on none. An acquire load: a reader that sees INVALID after a
-    /// removal also sees everything the removal did to the registration and its
-    /// owner's state first, which is what lets irq::detach() answer NotFound
-    /// for a registration a removal has finished with, without taking the line's
-    /// lock.
+    /// The line this registration is attached to, or VIrqNum::Invalid when it is on none. An
+    /// acquire load: a reader that sees Invalid after a removal also sees everything the removal
+    /// did first, which lets irq::detach() answer NotFound without the line's lock.
     [[nodiscard]]
     auto line_id() const -> VIrqNum {
         return m_line.load(std::memory_order_acquire);
@@ -92,9 +78,7 @@ class Registration final {
     }
 
   private:
-    // Only the line may say which line a registration is on: Line::attach() and
-    // detach() write `m_line` together with linking `m_hook`, so the two
-    // cannot disagree.
+    // Line writes `m_line` together with linking `m_hook`, so the two cannot disagree.
     friend class Line;
 
     [[nodiscard]]

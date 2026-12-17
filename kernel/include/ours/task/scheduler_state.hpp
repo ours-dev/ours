@@ -28,49 +28,29 @@ class CpuAffinity {
   public:
     enum class Kind { Hard, Soft };
 
-    /// Each affinity is a mask this object owns plus a pointer that usually
-    /// aims at it.
-    ///
-    /// The pointer alone was not enough. It is non-owning, and nothing in
-    /// `set_affinity_hard(CpuMask const &)` told a caller that the argument
-    /// had to outlive the thread, so all three callers passed a temporary
-    /// `CpuMask::of(n)` and left the thread holding a dangling pointer the
-    /// moment the statement ended. An interface that every one of its callers
-    /// used incorrectly is the thing at fault, not the callers.
-    ///
-    /// Owning the mask is not enough either, because one of the masks stored
-    /// here must NOT be copied: a thread whose affinity is "wherever is
-    /// online" has to keep tracking Cpu::online_mask() as the secondaries come
-    /// up, and a copy would freeze it at whatever was online when the thread
-    /// was created -- on the boot path, the boot CPU alone, forever. So both
-    /// forms exist and the safe one is the one with the plain name.
-    ///
-    /// Both masks start out unrestricted rather than null. get_available_mask()
-    /// dereferences both pointers unconditionally, and a value-initialized
-    /// CpuAffinity left them null: every caller that ran before a Scheduler had
-    /// installed a real affinity -- which is every caller on the thread-creation
-    /// path -- read a CpuMask out of address 0. cpu_all_mask() is the right
-    /// default because "not yet narrowed" should be a wider set than any real
-    /// machine, so a later set only ever restricts it.
+    /// Each affinity is a mask this object owns plus a pointer that usually aims at it. The owning
+    /// form is the safe one, with the plain name: it copies the mask, so a temporary is fine. The
+    /// tracking form exists because a thread whose affinity is "wherever is online" must keep
+    /// following Cpu::online_mask() as secondaries come up, which a copy would freeze at the boot
+    /// CPU alone. Both masks start out unrestricted (cpu_all_mask()), not null:
+    /// get_available_mask() dereferences both unconditionally, and "not yet narrowed" is a wider
+    /// set than any real machine, so a later set only restricts it.
     CpuAffinity()
         : m_owned_soft(cpu_all_mask())
         , m_owned_hard(cpu_all_mask())
         , m_soft_affinity(&m_owned_soft)
         , m_hard_affinity(&m_owned_hard) {}
 
-    /// The pointers aim into this object, so neither copying nor moving one
-    /// would leave the copy pointing at its own masks. Nothing needs to: a
-    /// CpuAffinity lives inside a Thread's scheduling context and is built in
-    /// place with it. Deleting these turns a silent aliasing bug into a
-    /// compile error if that ever changes.
+    /// The pointers aim into this object, so a copy or move would leave the copy pointing at its
+    /// own masks. A CpuAffinity lives inside a Thread's scheduling context and is built in place
+    /// with it, so neither is needed.
     CpuAffinity(Self const &) = delete;
     CpuAffinity(Self &&) = delete;
     auto operator=(Self const &) -> Self & = delete;
     auto operator=(Self &&) -> Self & = delete;
 
-    /// Take a copy of |affinity_mask|. Safe for any mask, a temporary
-    /// included, and the right choice unless the caller specifically needs
-    /// later changes to |affinity_mask| to be followed.
+    /// Takes a copy of |affinity_mask|: safe for any mask, a temporary included, unless the caller
+    /// needs later changes to |affinity_mask| to be followed.
     FORCE_INLINE
     auto set_affinity_soft(CpuMask const &affinity_mask) -> void {
         m_owned_soft.store(affinity_mask, std::memory_order_relaxed);
@@ -83,19 +63,11 @@ class CpuAffinity {
         m_hard_affinity = &m_owned_hard;
     }
 
-    /// Track |affinity_mask| in place instead of copying it, so that later
-    /// changes to it are changes to this thread's affinity.
-    ///
-    /// |affinity_mask| MUST outlive the thread -- these are for the masks that
-    /// live as long as the kernel does, Cpu::online_mask_live() above all,
-    /// whose whole point here is that it is still growing while early threads
-    /// exist. Anything else, including anything built at the call site, wants
-    /// the copying form above.
-    ///
-    /// It is an atomic cell, not a plain mask, because that is what a mask
-    /// still being written by other CPUs has to be: the secondaries publish
-    /// themselves into Cpu's Online mask from their own bring-up path, so a
-    /// thread reading it through a plain reference would be racing them.
+    /// Tracks |affinity_mask| in place instead of copying it, so later changes to it are changes to
+    /// this thread's affinity. |affinity_mask| MUST outlive the thread: for masks that live as long
+    /// as the kernel, Cpu::online_mask_live() above all; anything else wants the copying form. It
+    /// is an atomic cell because secondaries publish themselves into Cpu's Online mask from their
+    /// own bring-up path, so a plain reference would race.
     FORCE_INLINE
     auto set_affinity_soft_shared(std::atomic<CpuMask> const &affinity_mask) -> void {
         m_soft_affinity = &affinity_mask;
@@ -108,10 +80,8 @@ class CpuAffinity {
 
     [[nodiscard]]
     auto get_available_mask(CpuMask const &mask) const -> CpuMask {
-        // Relaxed: this only narrows a candidate set, and a CPU that joins
-        // between these two loads is one this thread simply was not offered
-        // this time round. Nothing is published through the affinity masks, so
-        // there is no ordering for an acquire to establish.
+        // Relaxed: this only narrows a candidate set, a CPU that joins between the two loads is
+        // simply not offered this time, and nothing is published through the masks.
         auto const available_mask = mask & m_hard_affinity->load(std::memory_order_relaxed);
         if (auto const available_mask_relaxed =
                 available_mask & m_soft_affinity->load(std::memory_order_relaxed);
@@ -125,14 +95,10 @@ class CpuAffinity {
   private:
     friend class Scheduler;
 
-    /// Storage for the copying setters. Read through the pointers below, never
-    /// directly, because the sharing setters leave these stale on purpose.
-    ///
-    /// Atomic so that the two pointers can have one type: they aim either here
-    /// or at a kernel-lifetime mask that other CPUs write, and the latter has
-    /// to be an atomic cell. The owned case never actually contends -- an
-    /// affinity is set under the thread's PI lock -- it just pays the same
-    /// spelling.
+    /// Storage for the copying setters, read through the pointers below, never directly, because
+    /// the sharing setters leave these stale on purpose. Atomic so the two pointers have one type:
+    /// they aim here or at a kernel-lifetime mask other CPUs write. The owned case never contends,
+    /// since an affinity is set under the thread's PI lock.
     std::atomic<CpuMask> m_owned_soft;
     std::atomic<CpuMask> m_owned_hard;
 
@@ -160,9 +126,7 @@ class RunQueueState {
         /// The object was left on the runqueue by a deliberately delayed
         /// dequeue (see Fair::try_to_delay_dequeue, SCHED_DELAY_DEQUEUE).
         DequeueDelayed,
-        /// The object is been migrating onto another processor. Means
-        /// "runnable, in flight between runqueues" -- never merely "off the
-        /// runqueue", which is None.
+        /// Runnable, in flight between runqueues: never merely "off the runqueue", which is None.
         Migrating,
         /// The object is been rescheduling by current scheduler.
         Rescheduling,
@@ -224,23 +188,10 @@ class RunQueueState {
     TransientState m_transient_state{TransientState::None};
 };
 
-/// The Fair discipline's private per-thread state.
-///
-/// Split out of a single flat `SchedParams` that held these beside the
-/// framework's own accounting, seven fields of one type in one struct. That
-/// shape is what let `deadline` and `vdeadline` sit next to each other with
-/// the compiler unable to say a word about which one a call site meant --
-/// `deadline` has no writer anywhere and three readers, `vdeadline` four
-/// writers and no reader, and both are `ffl::Fixed<i64, 0>`. Whatever the
-/// right answer is there, it is Fair's to give; what the framework can do is
-/// stop offering the two of them from the same bag.
-///
-/// Nothing outside `fair.*` reads these except through two accessors,
-/// `virtual_deadline()` (Fair's run-queue comparator and the wait queue's key)
-/// and `vruntime()` (Fair's run queue).
-///
-/// SchedulerState holds one such sub-struct per discipline that has private
-/// per-thread state, each owned by the discipline that reads it.
+/// The Fair discipline's private per-thread state, owned by the discipline that reads it. Nothing
+/// outside `fair.*` reads these except through two accessors: `virtual_deadline()` (Fair's
+/// run-queue comparator and the wait queue's key) and `vruntime()` (Fair's run queue).
+/// SchedulerState holds one such sub-struct per discipline that has private per-thread state.
 struct FairState {
     SchedTime deadline;
     SchedDuration vruntime;
@@ -306,17 +257,13 @@ class SchedulingState {
 
   public:
   private:
-}; // class SchedulingState
+};
 
 class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
     using Self = SchedulerState;
 
   public:
-    /// Every member, in declaration order. The six after m_profile used to be
-    /// left out, so a fresh context carried indeterminate values for them.
-    /// That read as zero in practice only because a Thread comes out of a
-    /// zeroing allocator; that is luck, not a guarantee, and it is not
-    /// something to rely on.
+    /// Every member, in declaration order, so a fresh context carries no indeterminate values.
     SchedulerState(BaseProfile profile)
         : m_affinity()
         , m_runqueue_state()
@@ -325,16 +272,12 @@ class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
         , m_metric()
         , m_profile(profile)
         , m_schedule(find_schedule(profile.discipline))
-        // Zero, which is a lie: every reader of these three tests them against
-        // INVALID_CPU_NUM to mean "not on a CPU yet", and 0 is a perfectly
-        // good CPU number, so "nowhere" and "on the boot CPU" are the same
-        // answer here. It is left alone deliberately -- see
-        // docs/repairs/260910/task-sched.md. Initialising them honestly turns
-        // on three branches that have never executed in this tree (the else
-        // arm of Scheduler::Pi::common(), the migration check in
-        // set_cpu_affinity(), the "never ran" arm of select_target_cpu()) and
-        // the first of them faults, so it is a change that has to be made with
-        // those branches, not before them.
+        // Zero stands in for "not on a CPU yet", which readers test against INVALID_CPU_NUM, and 0
+        // is a valid CPU number. Left alone deliberately (docs/repairs/260910/task-sched.md):
+        // initialising them honestly turns on three branches never executed in this tree (the else
+        // arm of Scheduler::Pi::common(), the migration check in set_cpu_affinity(), the "never
+        // ran" arm of select_target_cpu()), and the first of them faults, so the change belongs
+        // with those branches.
         , m_last_cpu()
         , m_curr_cpu()
         , m_wake_cpu()
@@ -349,15 +292,12 @@ class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
         return m_profile.effective.discipline;
     }
 
-    /// The schedule of this thread's discipline, to call through. Held here, not
-    /// looked up from discipline() at each call, so a call on a thread is a call
-    /// and nothing more: the lookup is a function in another translation unit
-    /// when the discipline is Fair.
-    ///
-    /// It is always the schedule of discipline(): both are set where the
-    /// effective profile is, the constructor and recompute_profile(). Empty
-    /// for a discipline nothing implements (Deadline), and a call through an
-    /// empty one traps, which the assertion here says in words first.
+    /// The schedule of this thread's discipline, to call through. Held here, not looked up from
+    /// discipline() at each call, since the lookup is a function in another translation unit when
+    /// the discipline is Fair. It is always the schedule of discipline(): both are set where the
+    /// effective profile is, the constructor and recompute_profile(). Empty for a discipline
+    /// nothing implements (Deadline), and a call through an empty one traps, which the assertion
+    /// here says in words first.
     FORCE_INLINE
     auto schedule() const -> ustl::Ref<Schedule> {
         DEBUG_ASSERT(m_schedule, "No schedule for discipline[{}]",
@@ -373,78 +313,44 @@ class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
         return m_schedule;
     }
 
-    /// Works the effective profile out again, and takes the schedule of the
-    /// discipline it comes out as. The base profile can name another discipline
-    /// than the thread had (Thread::override_base_profile()), and the thread has
-    /// to be called through the new one from then on.
-    ///
-    /// Called with the thread off its run queue, if it was on one: a queue holds
-    /// a thread by its weight and is the discipline's.
+    /// Works the effective profile out again and takes the schedule of the discipline it comes out
+    /// as: the base profile can name another discipline (Thread::override_base_profile()), and the
+    /// thread has to be called through the new one from then on. Called with the thread off its run
+    /// queue, if it was on one: a queue holds a thread by its weight and is the discipline's.
     FORCE_INLINE
     auto recompute_profile() -> void {
         m_profile.recompute_effective_profile();
         m_schedule = find_schedule(discipline());
     }
 
-    /// The virtual deadline this thread is ordered by.
-    ///
-    /// Reaches into FairState because two of its three readers are Fair's own
-    /// -- the run-queue comparator and the preemption test -- and both only
-    /// have a SchedulerState to work from. The third is WaitQueue, which orders
-    /// parked threads by the same key (see the EEVDF note on
-    /// WaitQueue::QueueKey).
-    ///
-    /// It returns `vdeadline`, not `deadline`. The two are the same type and
-    /// sat side by side in one flat struct until recently, and the readers had
-    /// ended up on the wrong one: `deadline` has no writer anywhere in the
-    /// tree, while `vdeadline` is what Fair actually maintains, writing it in
-    /// four places. A key that is always zero is not an ordering -- every
-    /// comparison tied and the tie-break carried the whole decision, so both
-    /// the run queue and the wait queue were in arrival order while their
-    /// comments described EEVDF.
-    ///
-    /// The tell was WaitQueue's own field name: `m_queue_key.vdeadline`, fed
-    /// from `deadline()`. The name had said which one it wanted all along.
-    ///
-    /// No behaviour changes under RoundRobin, which writes neither: the key
-    /// stays zero and the queues stay in arrival order, which is the right
-    /// answer for a discipline that has no notion of a deadline. It starts
-    /// mattering when Fair returns.
-    ///
-    /// `FairState::deadline` keeps no accessor now. It is left in place per
-    /// the scaffolding rule, and it is the field a future Deadline discipline
-    /// would want -- at which point it belongs in that discipline's state,
-    /// not in Fair's.
+    /// The virtual deadline this thread is ordered by. Reaches into FairState because two of its
+    /// three readers are Fair's own (the run-queue comparator and the preemption test) and have
+    /// only a SchedulerState; the third is WaitQueue, which orders parked threads by the same key
+    /// (see WaitQueue::QueueKey). It returns `vdeadline`, which Fair maintains, not `deadline`.
+    /// Under RoundRobin, which writes neither, the key stays zero and the queues stay in arrival
+    /// order, which suits a discipline with no notion of a deadline. `FairState::deadline` has no
+    /// accessor: it is the field a future Deadline discipline would want, and belongs in that
+    /// discipline's state.
     FORCE_INLINE
     auto virtual_deadline() const -> SchedTime {
         return m_fair.vdeadline;
     }
 
-    /// This thread's virtual clock, the one Fair's run queue measures its
-    /// average, lag and eligibility on: the real time it has been charged,
-    /// scaled by its weight (`to_virtual_time()`), from the queue's average
-    /// less the lag it carried when it was last placed (`avg_vruntime() - vlag`,
-    /// `Fair::adjust_vlag()`).
-    ///
-    /// An accessor because `FairRunQueue` is not a friend, for the reason
-    /// `virtual_deadline()` is one. It is not comparable with `exec_runtime()`:
-    /// that starts at zero and is not scaled by the weight.
+    /// This thread's virtual clock, the one Fair's run queue measures its average, lag and
+    /// eligibility on: the real time it has been charged, scaled by its weight
+    /// (`to_virtual_time()`), from the queue's average less the lag it carried when it was last
+    /// placed (`avg_vruntime() - vlag`, `Fair::adjust_vlag()`). An accessor because `FairRunQueue`
+    /// is not a friend. Not comparable with `exec_runtime()`: that starts at zero and is not scaled
+    /// by the weight.
     [[nodiscard]]
     FORCE_INLINE
     auto vruntime() const -> SchedDuration {
         return m_fair.vruntime;
     }
 
-    /// Execution time charged to this thread so far -- real time on a CPU, not
-    /// any discipline's virtual time.
-    ///
-    /// The `exec_` is load bearing. Plain `runtime()` used to sit beside a
-    /// per-CPU object called `Runtime` that had nothing to do with it, and it
-    /// still sits beside Fair's `vruntime()`, which is the same quantity
-    /// measured in virtual time. The two are not comparable: this one starts at
-    /// zero and is not scaled by the weight, so arithmetic on Fair's virtual
-    /// clock reads `vruntime()`. The name at least stops the framework from
-    /// implying they are interchangeable.
+    /// Execution time charged to this thread so far: real time on a CPU, not any discipline's
+    /// virtual time. Not comparable with Fair's `vruntime()`, the same quantity in virtual time:
+    /// this one starts at zero and is not scaled by the weight.
     FORCE_INLINE
     auto exec_runtime() const -> SchedDuration {
         return m_exec_runtime;
@@ -514,11 +420,9 @@ class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
     RunQueueState m_runqueue_state;
     ustl::collections::intrusive::SetMemberHook<> m_runqueue_hook;
 
-    /// The round-robin discipline's FIFO membership. A second hook rather
-    /// than a reuse of m_runqueue_hook: that one is a set node for Fair's
-    /// ordered RunQueue, and a list and a set do not share a node shape. A
-    /// context is on at most one discipline's queue at a time, so the two are
-    /// never both linked.
+    /// The round-robin discipline's FIFO membership: a second hook rather than m_runqueue_hook,
+    /// which is a set node for Fair's ordered RunQueue, since a list and a set do not share a node
+    /// shape. A context is on at most one discipline's queue at a time.
     ustl::collections::intrusive::ListMemberHook<> m_rr_hook;
 
     Metric m_metric;
@@ -538,13 +442,9 @@ class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
     SchedDuration m_exec_runtime;
     SchedDuration m_prev_exec_runtime;
 
-    /// One sub-struct per discipline that has private per-thread state.
-    ///
-    /// The queue hooks are not in them: an intrusive container needs a
-    /// pointer-to-member, and there is no way to spell one that reaches into a
-    /// nested struct. Moving the hooks in as well means the queues would have
-    /// to hold the sub-struct and recover the entity from it -- a change to
-    /// each discipline's own run queue, so it is theirs to make.
+    /// One sub-struct per discipline that has private per-thread state. The queue hooks stay out of
+    /// them: an intrusive container needs a pointer-to-member, which cannot reach into a nested
+    /// struct.
     FairState m_fair;
     RrState m_rr;
 

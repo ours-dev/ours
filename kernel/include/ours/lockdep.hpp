@@ -31,11 +31,9 @@ using lockdep::PREEMPT_DISABLE;
 using lockdep::PreemptDisable;
 using lockdep::ScopedGuard;
 
-/// Scoped shared (reader) guard for reader-writer locks.
-///
-/// Records shared acquisitions under the same lockdep class as exclusive
-/// `Guard<LockType>` so ordering cycles involving reader or writer locks are
-/// checked uniformly.
+/// Scoped shared (reader) guard for reader-writer locks; recorded under the same lockdep class as
+/// the exclusive `Guard<LockType>`, so ordering cycles through reader or writer locks are checked
+/// uniformly.
 template <typename LockType>
 class TA_SCOPED_CAPABILITY SharedGuard final {
     using Policy = lockdep::PolicyFor<LockType, lockdep::NoOption>;
