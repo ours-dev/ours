@@ -77,7 +77,16 @@ using prot::io::Operations;
 
 /// How many connections may be live at once: the outgoing directory, plus
 /// every directory and file connection clients hold.
-constexpr auto MAX_CONNECTIONS = usize{8};
+///
+/// Seven of them are held for the whole boot by the root's users, and every
+/// operation a client runs on the volume opens one more, so the table has to
+/// leave room beyond that for a row whose client has already closed its end
+/// and whose closing event the Loop has not reached yet: the Loop arms a
+/// slot's wait only after its callback returns, and a client that runs in
+/// between closes the channel and sends its next Open before the slot's
+/// PeerClosed packet is queued, behind that Open. On one CPU it happens, and
+/// with eight rows that Open finds none free.
+constexpr auto MAX_CONNECTIONS = usize{16};
 
 /// The Loop's slots: one per connection, one spare.
 constexpr auto SLOTS = MAX_CONNECTIONS + 1;
