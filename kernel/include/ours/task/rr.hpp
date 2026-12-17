@@ -46,6 +46,13 @@ class RoundRobin final {
     TA_REQUIRES(rq.lock())
     auto set_next_thread(RunQueue &rq, Thread *) -> void;
 
+    /// Never: no weight is read here, so a change of profile moves no thread
+    /// ahead of the running one, and a reschedule is not free. put_prev_thread()
+    /// sends the running thread to the back of the FIFO, so a reschedule asked
+    /// for would cut its slice short for nothing.
+    [[nodiscard]]
+    auto profile_changed_preempt(RunQueue &, Thread *curr, Thread *thread) const -> bool;
+
     auto on_thread_init(RunQueue &, Thread *) -> void;
     auto on_thread_tick(RunQueue &, Thread *, bool queued) -> void;
 

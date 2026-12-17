@@ -2481,5 +2481,116 @@ namespace {
                     "and the queue is left with no owner");
         delete race;
     }
+
+    /// A thread that spins on its CPU until the test stops it, so that a change
+    /// of its profile finds it running or waiting its turn.
+    struct Spinner {
+        Thread *thread = nullptr;
+        /// The CPU it found itself on when it first ran.
+        std::atomic<CpuNum> cpu{INVALID_CPU_NUM};
+        std::atomic<bool> ran{false};
+        std::atomic<bool> stop{false};
+        std::atomic<bool> done{false};
+    };
+
+    auto spinner_routine(void *arg) -> i32 {
+        auto &spinner = *static_cast<Spinner *>(arg);
+        spinner.cpu.store(Cpu::id(), std::memory_order_relaxed);
+        spinner.ran.store(true, std::memory_order_release);
+        while (!spinner.stop.load(std::memory_order_acquire)) {
+            arch::spin_hint();
+        }
+        spinner.done.store(true, std::memory_order_release);
+        return 0;
+    }
+
+    struct ReschedCase {
+        Spinner spinner[2];
+    };
+
+    /// Lets every spinner of |c| that runs go, before a check fails and leaks
+    /// the case, so that none is left spinning on its CPU for the rest of the
+    /// boot.
+    auto stop_spinners(ReschedCase &c) -> void {
+        for (auto &spinner: c.spinner) {
+            spinner.stop.store(true, std::memory_order_release);
+        }
+    }
+
+    /// Each spinner's priority is changed this many times, up and down in
+    /// turn.
+    constexpr usize PROFILE_CHANGES = 16;
+    constexpr usize RAISED_PRIORITY = task::DEFAULT_PRIORITY + 8;
+    static_assert(RAISED_PRIORITY <= task::HIGHEST_PRIORITY);
+    constexpr CpuNum SPINNERS_CPU = 1;
+
+    /// Two threads share a CPU, one running and the other waiting its turn,
+    /// and their priorities are changed from another CPU, up and down: every
+    /// kind of change there is, a ready thread made heavier and lighter and the
+    /// running one too. Whether any of them reschedules is the discipline's to
+    /// say, and no discipline in the tree says yes: round-robin answers never,
+    /// as a reschedule would send the running thread to the back of the queue
+    /// with its slice cut short for a change that puts no thread ahead of it,
+    /// and Fair has no answer of its own yet, so it gets the default, none. A
+    /// rule of the caller's own, such as rescheduling for a ready thread that
+    /// got heavier, would show here as reschedules sent to the spinners' CPU,
+    /// which nothing else sends one to while they keep it busy. That the
+    /// changes were made at all is checked by the weights they leave. Under
+    /// round-robin, the default build, this sees the caller's rules and
+    /// round-robin's answer; only a Fair build sees the default.
+    KTEST(PiResched, ADisciplineThatDoesNotAskGetsNoReschedule) {
+        if (Cpu::num_online_cpus() < 2 || !Cpu::is_online(SPINNERS_CPU)) {
+            KTEST_SKIP("needs the spinners' CPU and another online");
+        }
+
+        auto *const c = new (mm::ALLOC_KERNEL) ReschedCase{};
+        ASSERT_NONNULL(c, "allocate the case");
+        for (auto &spinner: c->spinner) {
+            spinner.thread =
+                Thread::spawn("pi-resched", spinner_routine, &spinner, task::DEFAULT_PRIORITY);
+            if (spinner.thread == nullptr) {
+                stop_spinners(*c);
+                FAIL("spawn a spinner; leaking the case");
+            }
+            spinner.thread->set_cpu_affinity_hard(CpuMask::of(SPINNERS_CPU));
+            auto _ = spinner.thread->detach();
+            auto _ = spinner.thread->resume();
+        }
+        if (!until(c->spinner[0].ran) || !until(c->spinner[1].ran)) {
+            stop_spinners(*c);
+            FAIL("both spinners get the CPU; leaking the case");
+        }
+
+        auto const before = task::Scheduler::Current::num_profile_reschedules(SPINNERS_CPU);
+        for (usize i = 0; i < 2 * PROFILE_CHANGES; ++i) {
+            auto priority = task::DEFAULT_PRIORITY;
+            // Ends raised, so that the last change of each is seen in its
+            // weight.
+            if ((i / 2) % 2 == 1) {
+                priority = RAISED_PRIORITY;
+            }
+            c->spinner[i % 2].thread->override_base_profile(
+                task::BaseProfile(static_cast<i32>(priority)));
+        }
+        auto const sent = task::Scheduler::Current::num_profile_reschedules(SPINNERS_CPU) - before;
+
+        auto const raised = task::BaseProfile(static_cast<i32>(RAISED_PRIORITY)).weight;
+        for (auto const &spinner: c->spinner) {
+            EXPECT_TRUE(spinner.cpu.load(std::memory_order_relaxed) == SPINNERS_CPU,
+                        "each spinner runs on the spinners' CPU");
+            auto const &profile = OwnedWaitQueueTestAccess::profile_of(*spinner.thread);
+            EXPECT_TRUE(profile.effective.weight == raised,
+                        "and its last change of profile reached its weight");
+        }
+        EXPECT_TRUE(sent == 0, "no change of profile sends the spinners' CPU a reschedule");
+        log::info("piresched: {} reschedules sent for {} changes of profile", sent,
+                  2 * PROFILE_CHANGES);
+
+        stop_spinners(*c);
+        if (!until(c->spinner[0].done) || !until(c->spinner[1].done)) {
+            FAIL("both spinners stop; leaking the case");
+        }
+        delete c;
+    }
 } // namespace
 } // namespace ours

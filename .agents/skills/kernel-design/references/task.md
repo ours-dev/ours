@@ -159,10 +159,23 @@
   and the owner's chain held, before the queue's lock goes
   (`OwnedWaitQueue::wake_threads_locked()`,
   `WaitQueueBase::try_unpark_thread()`); a plain queue's wake writes nothing of
-  a chain. A change of weight asks the thread's CPU for a reschedule when a
-  ready thread now weighs more or the running one less
-  (`Scheduler::on_thread_profile_changed()`, the user's decision of 2026-12-16),
-  so a boosted owner does not wait for a tick to run.
+  a chain. A change of weight asks the thread's discipline whether its CPU
+  should reschedule (`profile_changed_preempt`, called by
+  `Scheduler::on_thread_profile_changed()` under the run queue lock), and a
+  discipline with no answer of its own gets no reschedule (the user's two
+  decisions of 2026-12-16, after Linux `prio_changed_fair()`, which asks the
+  class through `wakeup_preempt()`, where Zircon's `Scheduler::Pi::Common()`
+  reschedules every runnable target and its pick weighs the current thread). The
+  caller does not work the answer out from the weights, because what a weight
+  means to the order of a queue and what a reschedule does to the running thread
+  are the discipline's to know. A reschedule is not a free comparison here:
+  round-robin rotates the running thread at each, and Fair's pick leaves the
+  running thread out and switches to the first eligible waiter, so one by
+  default would switch a lock's owner out the moment it was boosted. Round-robin
+  answers never; until Fair answers, a change waits for the CPU's next
+  reschedule for another reason. As for a wakeup
+  (`Scheduler::unpark_preempt()`), a CPU running its idle thread is always sent
+  one, and a thread of another discipline is ranked by discipline.
 - `Mutex` takes part in priority inheritance through its `OwnedWaitQueue`. A
   contended acquire is one transaction under a kept token: its PI lock
   (`acquire_first_in_chain()`), the queue's, Contended set in the state word
