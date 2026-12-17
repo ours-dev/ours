@@ -145,6 +145,10 @@ auto RoundRobin::set_next_thread(RunQueue &rq, Thread *next) -> void {
     rq.restart_current_slice();
 }
 
+auto RoundRobin::profile_changed_preempt(RunQueue &, Thread *, Thread *) const -> bool {
+    return false;
+}
+
 /// Yielding under round-robin is giving up the rest of the slice: mark it
 /// spent and let put_prev_thread() rotate. Pointless with nobody else queued.
 auto RoundRobin::yield_thread(RunQueue &rq, Thread *curr) -> void {

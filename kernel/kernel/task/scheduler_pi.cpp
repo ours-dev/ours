@@ -3,9 +3,15 @@
 #include "ours/task/schedule.hpp"
 #include "ours/task/scheduler.hpp"
 #include <arch/spin_hint.hpp>
+#include <gktl/counter.hpp>
 
 namespace ours::task {
-/// CRTP base class.
+namespace {
+    /// The reschedules a change of profile sent, kept by the CPU each was sent
+    /// to (Scheduler::Current::num_profile_reschedules()).
+    GKTL_COUNTER(SCHEDULE_PROFILE_RESCHEDULES, "schedule.profile_reschedules");
+} // namespace
+
 class Scheduler::Pi {
     using Self = Scheduler::Pi;
 
@@ -25,7 +31,6 @@ auto Scheduler::Pi::common(Upstream &upstream, Thread &thread,
     auto &context = thread.scheduler_state();
     auto &profile = context.m_profile;
 
-    // Is the thread in active state?
     if (auto const which_cpu = context.curr_cpu(); which_cpu != INVALID_CPU_NUM) {
         auto &scheduler = Scheduler::Current::get(which_cpu);
         Guard<sync::SpinLock, IrqSave> guard{scheduler.get_lock()};
@@ -35,8 +40,6 @@ auto Scheduler::Pi::common(Upstream &upstream, Thread &thread,
         auto const state = thread.state();
         if (state == Thread::State::Ready) {
             using enum DequeueOptions;
-            // We are in queue. The change of it's priority must effects on where to place this thread.
-            // Not a sleeper's dequeue, so it is never delayed.
             [[maybe_unused]]
             auto const status = scheduler.dequeue_thread(&thread, Save | SkipClock);
             DEBUG_ASSERT(Status::Ok == status);
@@ -52,20 +55,15 @@ auto Scheduler::Pi::common(Upstream &upstream, Thread &thread,
 
         if (state == Thread::State::Ready) {
             using enum EnqueueOptions;
-            // No schedule refuses an enqueue.
             [[maybe_unused]]
             auto const status = scheduler.enqueue_thread(&thread, Restore | SkipClock);
             DEBUG_ASSERT(Status::Ok == status);
         } else if (state == Thread::State::Running) {
             scheduler.set_next_thread(&thread);
         }
-
-        // Almost finished. Try once to preempt.
     } else {
         auto const oldep = profile.effective;
         if (auto wq = thread.waiter_state().wait_queue(); wq != nullptr) {
-            // If the thread is on a wait queue, then the change on it's profile will affects
-            // wait queue's profile.
             wq->get_lock().assert_held();
             wq->update_parked_thread_effective_profile(&thread);
         } else {
@@ -108,14 +106,26 @@ auto Scheduler::Pi::common(Upstream &upstream, OwnedWaitQueue &owq,
 /// is parked or asleep -- has only its profile to recompute: its weight is read
 /// when it is enqueued, which is when it wakes.
 ///
-/// A change that may change who runs asks its CPU for a reschedule: a queued
-/// thread that weighs more than it did may outrank what runs there, and a
-/// running thread that weighs less may be outranked by one that waits. Which
-/// it is, the discipline decides at that reschedule; without the request it
-/// would decide at the CPU's next tick, and a thread boosted to let go of what
-/// a heavier one waits for would wait that long to run. The request is sent
-/// once the run queue lock is gone, and is paid at the requesting CPU's next
-/// preemption point, after the PI locks its caller holds are let go.
+/// Whether the change may change who runs on that CPU is asked of the
+/// thread's discipline (`profile_changed_preempt`), under the run queue lock,
+/// and a yes asks the CPU for a reschedule, so that a thread boosted to let go
+/// of what a heavier one waits for need not wait for the end of the running
+/// thread's slice. The answer is not worked out here from the weights: what a
+/// weight means to the order of the queue, and what a reschedule does to the
+/// running thread, are the discipline's to say (round-robin sends the running
+/// thread to the back of its queue at each), and a discipline with no answer
+/// gets no reschedule. No discipline answers yes yet -- round-robin never
+/// will, and Fair has no answer of its own -- so for now a change takes effect
+/// at the CPU's next reschedule for another reason: the end of the slice, a
+/// block or a wakeup. A thread of another discipline than the running one is
+/// not asked about: it is ranked by discipline, as a woken one is
+/// (Scheduler::unpark_preempt()), so the CPU reschedules if the thread's
+/// discipline outranks the running one's -- a new base profile may have moved
+/// it to another -- and not otherwise. Nor is a CPU that runs its idle thread,
+/// which is always asked to reschedule, as there is nothing there to weigh
+/// against. The request is sent once the run queue lock is gone, and is paid at
+/// the requesting CPU's next preemption point, after the PI locks its caller
+/// holds are let go.
 auto Scheduler::on_thread_profile_changed(Thread &thread) -> void {
     auto &context = thread.scheduler_state();
 
@@ -127,7 +137,6 @@ auto Scheduler::on_thread_profile_changed(Thread &thread) -> void {
 
         if (context.curr_cpu() != which_cpu ||
             context.runqueue_state().is_transient_state_migrating()) {
-            // Moved, or moving: not ours to place until it lands.
             arch::spin_hint();
             continue;
         }
@@ -157,25 +166,31 @@ auto Scheduler::on_thread_profile_changed(Thread &thread) -> void {
         auto const dequeued = scheduler.dequeue_thread(&thread, Save | SkipClock);
         DEBUG_ASSERT(Status::Ok == dequeued);
 
-        auto const old_weight = context.m_profile.effective.weight;
         context.recompute_profile();
-        auto const new_weight = context.m_profile.effective.weight;
 
         [[maybe_unused]]
         auto const enqueued =
             scheduler.enqueue_thread(&thread, EnqueueOptions::Restore | EnqueueOptions::SkipClock);
         DEBUG_ASSERT(Status::Ok == enqueued);
 
-        auto const may_preempt = state == Thread::State::Ready && new_weight > old_weight;
-        auto const may_be_preempted = state == Thread::State::Running && new_weight < old_weight;
-        if (may_preempt || may_be_preempted) {
+        auto *const curr = scheduler.m_run_queue.current_thread();
+        auto const theirs = curr->scheduler_state().discipline();
+        if (curr->is_idle_thread() || context.discipline() > theirs) {
+            resched_cpu = which_cpu;
+        } else if (context.discipline() == theirs && context.schedule()->profile_changed_preempt(
+                                                         scheduler.m_run_queue, curr, &thread)) {
             resched_cpu = which_cpu;
         }
         break;
     }
 
     if (resched_cpu != INVALID_CPU_NUM) {
+        SCHEDULE_PROFILE_RESCHEDULES.add(resched_cpu, 1);
         reschedule_mask(CpuMask::of(resched_cpu));
     }
+}
+
+auto Scheduler::Current::num_profile_reschedules(CpuNum const cpu) -> u64 {
+    return static_cast<u64>(SCHEDULE_PROFILE_RESCHEDULES.get(cpu));
 }
 } // namespace ours::task

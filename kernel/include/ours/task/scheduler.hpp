@@ -101,7 +101,9 @@ class Scheduler {
     /// the weight it inherits -- with its PI lock held by the caller: works
     /// out the effective profile again, puts the thread back in its run
     /// queue where the new weight places it, and asks its CPU for a
-    /// reschedule when the change may change who runs there.
+    /// reschedule when its discipline says the change may change who runs
+    /// there, when the CPU runs its idle thread, or when the thread's
+    /// discipline outranks the running one's.
     static auto on_thread_profile_changed(Thread &thread) -> void;
 
     FORCE_INLINE
@@ -466,6 +468,13 @@ class Scheduler::Current: public mm::CpuLocal::Current<Scheduler> {
     static auto steal_nanoseconds(CpuNum cpu) -> u64;
     [[nodiscard]]
     static auto longest_steal_nanoseconds(CpuNum cpu) -> u64;
+
+    /// How many reschedules a change of profile has sent |cpu|
+    /// (Scheduler::on_thread_profile_changed()), for a test to see whether
+    /// changes of the profiles of threads on |cpu| asked for any. Read while
+    /// |cpu| may be counting.
+    [[nodiscard]]
+    static auto num_profile_reschedules(CpuNum cpu) -> u64;
 
   private:
     friend class Thread;
