@@ -82,6 +82,24 @@ class TA_CAPABILITY("ChainSpinLock") ChainSpinLock {
     [[nodiscard]]
     auto acquire_in_chain(Token token) -> Result;
 
+    /// One attempt of acquire_in_chain(), which answers Retry rather than
+    /// waiting for a younger holder: for a walk that must not wait for
+    /// anybody, because what it already holds may be what a site that never
+    /// gives way is waiting for.
+    [[nodiscard]]
+    auto try_acquire_in_chain(Token token) -> Result;
+
+    /// Takes the first lock of a walk under the walk's |token|, the one it
+    /// keeps from one attempt to the next, and waits for it whoever holds it:
+    /// with nothing else held there is nothing to give up, so "back off" means
+    /// only "wait until it is free". What makes the walk older each time round
+    /// is that the token stays the same, which a lone acquire() cannot do; it
+    /// draws a fresh one every time.
+    ///
+    /// A |token| that holds the lock already is the caller's mistake, and
+    /// traps.
+    auto acquire_first_in_chain(Token token) -> void;
+
     /// The token of whoever holds the lock, invalid while it is free. A walk
     /// starts from a lock its caller holds, and takes the rest under that
     /// lock's token; and a walk that is releasing what it took asks whether

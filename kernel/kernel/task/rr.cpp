@@ -67,7 +67,7 @@ auto RoundRobin::enqueue_thread(RunQueue &rq, Thread *thread, EnqueueOptions) ->
     //
     // It does have to be left active, though: put_prev_thread() re-queues a
     // thread only if it is, and a running thread that was dequeued to have its
-    // profile changed (Scheduler::on_thread_base_profile_overrided()) and is
+    // profile changed (Scheduler::on_thread_profile_changed()) and is
     // enqueued again would otherwise be dropped from the FIFO at its next
     // switch, and never run again.
     if (thread == rq.current_thread()) {

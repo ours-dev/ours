@@ -79,8 +79,11 @@ template <typename Upstream, typename UpdateDynamicParams>
 auto Scheduler::Pi::common(Upstream &upstream, OwnedWaitQueue &owq,
                            UpdateDynamicParams update_dynamic_params) -> void {}
 
-/// |thread|'s base profile has just been replaced, with its PI lock held by
-/// the caller. Works out the effective profile from it again, and puts the
+/// One of the two things |thread|'s effective profile is made of has just
+/// changed -- its base profile replaced (Thread::override_base_profile()), or
+/// the weight it inherits, which a propagation along the inheritance chain
+/// moves (OwnedWaitQueue::complete_propagate()) -- with its PI lock held by
+/// the caller. Works out the effective profile from them again, and puts the
 /// thread back in its run queue where the new weight places it.
 ///
 /// A queued thread's place in its run queue, and the queue's total weight,
@@ -104,9 +107,19 @@ auto Scheduler::Pi::common(Upstream &upstream, OwnedWaitQueue &owq,
 /// A thread that is on no queue and not running -- one that has not started, or
 /// is parked or asleep -- has only its profile to recompute: its weight is read
 /// when it is enqueued, which is when it wakes.
-auto Scheduler::on_thread_base_profile_overrided(Thread &thread) -> void {
+///
+/// A change that may change who runs asks its CPU for a reschedule: a queued
+/// thread that weighs more than it did may outrank what runs there, and a
+/// running thread that weighs less may be outranked by one that waits. Which
+/// it is, the discipline decides at that reschedule; without the request it
+/// would decide at the CPU's next tick, and a thread boosted to let go of what
+/// a heavier one waits for would wait that long to run. The request is sent
+/// once the run queue lock is gone, and is paid at the requesting CPU's next
+/// preemption point, after the PI locks its caller holds are let go.
+auto Scheduler::on_thread_profile_changed(Thread &thread) -> void {
     auto &context = thread.scheduler_state();
 
+    auto resched_cpu = INVALID_CPU_NUM;
     for (;;) {
         auto const which_cpu = context.curr_cpu();
         auto &scheduler = Scheduler::Current::get(which_cpu);
@@ -144,32 +157,25 @@ auto Scheduler::on_thread_base_profile_overrided(Thread &thread) -> void {
         auto const dequeued = scheduler.dequeue_thread(&thread, Save | SkipClock);
         DEBUG_ASSERT(Status::Ok == dequeued);
 
+        auto const old_weight = context.m_profile.effective.weight;
         context.recompute_profile();
+        auto const new_weight = context.m_profile.effective.weight;
 
         [[maybe_unused]]
         auto const enqueued =
             scheduler.enqueue_thread(&thread, EnqueueOptions::Restore | EnqueueOptions::SkipClock);
         DEBUG_ASSERT(Status::Ok == enqueued);
-        return;
+
+        auto const may_preempt = state == Thread::State::Ready && new_weight > old_weight;
+        auto const may_be_preempted = state == Thread::State::Running && new_weight < old_weight;
+        if (may_preempt || may_be_preempted) {
+            resched_cpu = which_cpu;
+        }
+        break;
+    }
+
+    if (resched_cpu != INVALID_CPU_NUM) {
+        reschedule_mask(CpuMask::of(resched_cpu));
     }
 }
-
-template <typename Target>
-auto Scheduler::on_upstream_thread_base_profile_overrided(Thread &thread, Target &target) -> void {}
-
-template <typename Upstream, typename Target>
-auto Scheduler::join_node_to_pi_graph(Upstream &upstream, Target &target) -> void {}
-
-template <typename Upstream, typename Target>
-auto Scheduler::split_node_from_pi_graph(Upstream &upstream, Target &target) -> void {}
-
-template auto Scheduler::on_upstream_thread_base_profile_overrided(Thread &, Thread &) -> void;
-template auto Scheduler::on_upstream_thread_base_profile_overrided(Thread &, OwnedWaitQueue &)
-    -> void;
-
-template auto Scheduler::join_node_to_pi_graph(Thread &, OwnedWaitQueue &) -> void;
-template auto Scheduler::join_node_to_pi_graph(OwnedWaitQueue &, Thread &) -> void;
-
-template auto Scheduler::split_node_from_pi_graph(Thread &, OwnedWaitQueue &) -> void;
-template auto Scheduler::split_node_from_pi_graph(OwnedWaitQueue &, Thread &) -> void;
 } // namespace ours::task

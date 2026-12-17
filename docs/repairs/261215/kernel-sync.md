@@ -12,7 +12,7 @@ Latent, cannot be triggered today. It fires the first time a transaction takes t
 The comment says back-off is impossible with nothing held, and the code takes that to mean the answer cannot be `Backoff`. It can: what is impossible is *backing off*, which has nothing to release, so the right answer to `Backoff` there is to wait. Zircon's `AcquireFirstInChain()` spins on both and asserts only against a cycle.
 
 **Change**
-Spin on `Retry` and on `Backoff`, trap on `Cycle`; add a test that takes the first lock of a walk while it is held under an older token. The library is the submodule `system/lib/concurrent`, so it is a commit there and a bump of the gitlink here. `ChainSpinLock::acquire()` does not call it for this reason.
+Spin on `Retry` and on `Backoff`, trap on `Cycle`; add a test that takes the first lock of a walk while it is held under an older token. The library is the submodule `system/lib/concurrent`, so it is a commit there and a bump of the gitlink here. `ChainSpinLock::acquire()` does not call it for this reason, nor does `ChainSpinLock::acquire_first_in_chain()`, which waits on both answers in this tree's own code (entry of 2026-12-16 in `docs/changes/261216/kernel-sync.md`); the library's function stays wrong for any other caller.
 
 **Reference**
 `zircon/system/ulib/concurrent/include/lib/concurrent/chainlock.h`, `ChainLock::AcquireFirstInChain()`.
@@ -40,25 +40,22 @@ Zircon draws one token per transaction from a global counter and keeps a reserve
 **Acceptance**
 A report in `docs/perf/` with the raw samples of the baseline and of each candidate, from a machine with more than one real CPU.
 
-## 3. The slow paths that hold the running thread's PI lock and wait for an owned queue's lock cannot give way to an older walk
+## 3. A thread that ends while it owns queues leaves them pointing at it
 
 **Severity**
-Medium: not reached today, because nothing but the `PiChain` tests walks a chain, and the owned queue has no owner assigned on the `Mutex` path yet. It becomes a deadlock the moment the walk is wired into them.
+Medium: a read of freed memory the first time a thread exits while it owns a queue. A mutex's owner releases it before it exits, as every caller does, and the queue's owner goes with the release; the tests take the owners they assign away first. A thread that exits holding a mutex does reach it.
 
 **Symptom**
-Latent, cannot be triggered today. `Mutex::acquire_slowpath()` and `OwnedWaitQueue::park_and_assign_owner()` hold the running thread's PI lock and then take the queue's lock with a Guard, which waits. Once they walk the chain from there, one of them can hold the queue and wait for a lock further down while an older walk holds that lock and waits for the PI lock they hold. The wake paths of a parked thread (`handle_timeout()` and `suspend_or_kill()`) were made to give way in the entry of 2026-12-15, "A wake aimed at one parked thread gives way to an older walk"; these two were left because their shape is not known until the walk is called from them.
-
-A plain `WaitQueue` (`Event`, `Semaphore`, `RwLock`) is not affected: every chain ends at it, so a walk holding its lock waits for nothing after it.
+Reached only by a thread that exits holding a mutex another thread waits for, which no caller in the tree does. `OwnedWaitQueue::disown_all_queues()` has no caller, so a thread that exits as the owner of a queue leaves the queue's `m_owner` pointing at its freed storage; the next owner change or park through that queue walks into it. Seen while writing `PiPark.AnOwnerThatWouldCloseALoopIsLeftOut`: a parker woken while it still owned a queue exited, and the next `assign_owner(nullptr)` on that queue trapped in `reset_owner()`. Nothing stops an exiting thread from being made an owner either.
 
 **Cause**
-The site takes the second lock with a plain `acquire()`, which draws a token younger than any holder and waits, never giving up the first. A walk gives way only to an older holder, and the site is the younger one that never does. Zircon has no such site because every acquisition of a second lock is a chain-lock transaction that can back off.
+The exit path was written before anything assigned owners. Zircon marks a thread that may no longer own queues and disowns them on exit, and the owner replacement refuses such a thread.
 
 **Change**
-Decide when the walk is wired into the `Mutex` slow path. The wake paths took a try on the inner lock and a retry from the top (option B of the user's choice of 2026-12-15); these two hold the lock across a reschedule, so a retry has to give the PI lock back before the thread parks, and the other option, a token kept by the site that takes both locks with `acquire_in_chain()` and begins again under it on `Backoff`, may suit them better. The `Mutex` step puts that choice to the user.
+Call `disown_all_queues()` from the exit path before the thread's storage can go, and add a flag, under the thread's PI lock, that `lock_for_owner_replacement()` checks to refuse an exiting thread. `disown_all_queues()` holds the PI lock and waits for each queue's lock with a Guard, which never gives way: an older walk that holds the queue and waits for that PI lock deadlocks with it. It has to take its locks as a transaction, as the parks and the wakes do since the entry of 2026-12-16 ("A mutex lends its waiters' weight..."), before it has a caller.
 
 **Reference**
-`zircon/kernel/kernel/owned_wait_queue.cc`, `OwnedWaitQueue::BlockAndAssignOwner()`: the queue's lock first with `AcquireFirstInChain()`, then the thread's lock with a retry loop around the whole.
+`zircon/kernel/kernel/thread.cc`, `Thread::Current::Exit()`; `zircon/kernel/kernel/owned_wait_queue.cc`, `OwnedWaitQueue::DisownAllQueues()` and the `can_own_wait_queues_` check in `LockForOwnerReplacement()`.
 
 **Acceptance**
-A test in which the `Mutex` slow path and an older walk run on two CPUs, with the lock the slow path waits for the one the walk holds, finishes.
-
+A test in which a thread exits while it owns a queue with a waiter: the queue has no owner afterwards, the waiter's weight is where its edges say, and a later `assign_owner()` on the queue works.

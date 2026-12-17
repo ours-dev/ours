@@ -8,7 +8,7 @@
 // It exists for one bug class: two paths that take the same two locks in
 // opposite orders. Changing a thread's profile holds the thread's PI lock and
 // then takes the run queue lock of the CPU the thread is on, to put it back in
-// the queue at its new weight (Scheduler::on_thread_base_profile_overrided()).
+// the queue at its new weight (Scheduler::on_thread_profile_changed()).
 // A reschedule holds the run queue lock and then takes the PI lock of the
 // thread it switches to (Scheduler::switch_context()). If the profile of the
 // thread that is about to be switched to is being changed, each waits for the

@@ -588,7 +588,7 @@ auto Scheduler::evaluate_next_thread(Thread *curr) -> Thread * {
 /// queue lock and waited for the PI lock of the thread it was about to run;
 /// every path that changes a thread holds the thread's PI lock and then takes
 /// the run queue lock of the CPU the thread is on, to put the thread back in the
-/// queue at its new weight (on_thread_base_profile_overrided(), and the unpark,
+/// queue at its new weight (on_thread_profile_changed(), and the unpark,
 /// the affinity change and the thread's first enqueue before it). With the
 /// thread to be run being the one changed, each CPU held what the other waited
 /// for, with interrupts off on both: a hang that nothing could break. The test
@@ -609,7 +609,7 @@ auto Scheduler::evaluate_next_thread(Thread *curr) -> Thread * {
 /// lock, and nothing a lock in the thread can guard against that. And a thread
 /// that is out of the queue is one the PI paths know how to treat: they
 /// recompute its weight and leave it to this function, which puts it back in
-/// at that weight (on_thread_base_profile_overrided()).
+/// at that weight (on_thread_profile_changed()).
 ///
 /// What was picked before the wait may not be what the queue says now: a
 /// weight changed meanwhile, a thread came in. So the pick is made again with

@@ -241,3 +241,67 @@ None; the user has paused predictions.
 - Why can a wake that holds a thread's PI lock and makes one attempt at the queue's lock never be one end of a deadlock, when the same wake with a waiting acquire can?
 - Why is it safe for `handle_timeout()` to let go of the PI lock between rounds, and what would be wrong if the thread could park again meanwhile?
 - What would show that a wake starves, and what is the change if it does?
+
+## The weight an edge adds or removes travels down the inheritance chain (2026-12-15)
+
+**Files**
+- `kernel/include/ours/task/owned_wait_queue.hpp`, `kernel/kernel/task/owned_wait_queue.cpp` — `begin_propagate()` and `complete_propagate()` in place of the two stubs; `override_thread_base_profile()` carries a replaced base on; the debug sums; `profile_of()` for the tests
+- `kernel/include/ours/task/wait_queue_base.hpp` — `WaiterState::pi_contribution()`, the waiter's record
+- `kernel/include/ours/task/scheduler.hpp`, `kernel/kernel/task/scheduler_pi.cpp` — `on_thread_base_profile_overrided()` is `on_thread_profile_changed()`; the three TODO stubs `join_node_to_pi_graph()`, `split_node_from_pi_graph()` and `on_upstream_thread_base_profile_overrided()` are gone
+- `kernel/kernel/task/rr.cpp`, `kernel/kernel/task/scheduler.cpp`, `kernel/tests/override_stress.cpp` — comments that named the renamed hook
+- `kernel/tests/pi_chain_test.cpp` — four `PiPropagate.*` tests
+- `docs/repairs/261215/kernel-sync.md`, `.agents/skills/kernel-design/references/task.md` — items 4 and 5, the decision
+
+**Symptom**
+None; the fourth step of priority inheritance for `Mutex`. Nothing adds a waiter's edge yet, so a boot does the same as before.
+
+**Cause**
+Nothing was ever written into the inheritance graph: `begin_propagate()` set the owner and stopped, `complete_propagate()` was empty, and the three scheduler functions it was meant to call were empty templates. `override_thread_base_profile()` took snapshots of the thread's inherited weight, which a change of base weight does not change, and handed them to the empty function.
+
+**Change**
+The weights are sums, as the user decided: a queue's `m_ipv` is the sum of its waiters' effective weights, a thread's `inherited` is the sum of `m_ipv` over the queues it owns, and `effective = base + inherited`. With sums, the change an edge makes is the same number at every node down the chain, so `complete_propagate()` is a loop that adds it to each node and carries on:
+- a queue: `m_ipv` changes, and the loop goes on to its owner, if it has one;
+- a thread: `inherited` changes and `Scheduler::on_thread_profile_changed()` recomputes the effective profile and puts the thread back in its run queue (the function the base override already used, renamed because the base is no longer the only thing that changes). Then, if the thread waits in an owned queue and has added its weight to it, the loop goes on to that queue with the difference between what the thread weighs now and what it has added; otherwise the chain ends here.
+
+`begin_propagate()` makes the edge and works out its first number. A waiter that is added adds its effective weight and records it; a waiter that is removed takes its record back, whatever the thread weighs now, because a waker takes a thread off the queue before it takes its PI lock and the thread's weight can change in between (the user's choice of 2026-12-16, a record per waiter). An owner that is added or removed passes the queue's `m_ipv`.
+
+A loop is written once round: the node it closes on is written the first time and not the second, and the node the edge starts at, whose weight is what goes round, not at all. The walk's `cycle_at` says where.
+
+The wake's `begin_propagate()` for a removed edge is live and runs on every wake of an owned queue; the record is zero for every waiter until the park path adds its edge, so it returns before it asks for a lock. It asserts the first node's lock is held for the day it is not zero.
+
+The debug build checks each node it writes against what its inputs add up to, from scratch (the queue's waiters' records, a thread's owned queues), and skips the check for a chain with a loop, whose figures do not add up by design.
+
+`override_thread_base_profile()` walks the chain only for a thread that has added its weight to the queue it waits in, so nothing walks today. On back-off it lets go of the thread's lock and begins again; once the queue is held it reads the thread's queue again, because a notify takes the thread off it under the queue's lock alone (repair item 4).
+
+**Reference**
+Zircon's `OwnedWaitQueue::BeginPropagate()`/`Propagate()` and `Scheduler::JoinNodeToPiGraph()`, `SplitNodeFromPiGraph()` and `UpstreamThreadBaseProfileChanged()`. Departures: Zircon keeps a profile per node and combines them (a maximum of deadlines, a sum of weights), so each hop has to ask what else the node has; here every figure is a sum, and one number passes unchanged. The scheduler half is one function, because the queue half is the queue's own arithmetic and the only thing the scheduler owns is the run queue place. The waiter's record is this tree's, and not Zircon's.
+
+**Verification**
+`PiPropagate.*`, four tests, with the chain of the previous entry given weights that differ (the threads are spawned at three priorities) and its edges added and removed one at a time:
+- owners first and waiters first, from the head and from the tail, removed from the middle and from the ends, 20 steps in all; after each, every figure of the chain (each queue's, each thread's inherited and effective, each waiter's record) equals the figure worked out from scratch out of the base weights and the edges that exist;
+- a base replaced at the head, in the middle, and at a thread that has added nothing;
+- a loop closed by Q2 owned by T0: the head inherits the loop's weight once, the queue it closes on is not written again, and removing the edge restores every figure;
+- a runner pinned to CPU 1, which owns the last queue: it inherits the sum of everything that waits behind it, runs at its own weight and that, and gives it back (this one needs two CPUs).
+
+To check that the tests can fail, I made `complete_propagate()` ignore the weight an edge loses, and then stop at the first waiting thread: the first showed every removal's figures off by the weight, the second failed all four tests. Neither change is in the tree.
+
+`boot_check.py --out out/pi`: dbg and rel PASS (48 and 46 passed), host tests 186 passed, ktest 123 passed, 0 failed, 17 skipped. `--out out/pi-fair --no-tests`: dbg and rel PASS. clang-tidy: no finding in the changed lines (the three `use nullptr` findings are in `assign_owner()`, which this change does not touch).
+
+**Deliberately not done**
+- Nothing adds a waiter's edge: `park_and_assign_owner()` and `Mutex` do not call `begin_propagate()`, and the wake's removal finds no record. That is the two-phase park API and the `Mutex` step, which also need the order of locks at a hand-off decided.
+- No reschedule is asked for when a thread is boosted: a boosted thread waits for its CPU's next pick (the `Mutex` step).
+- `Scheduler::Pi::common()` and `update_parked_thread_effective_profile()` are untouched: nothing calls them, and their repair items (`docs/repairs/261023/kernel-task.md` item 2, `docs/repairs/261103/kernel-task-sched.md` item 26) are the next steps'.
+- A waiter parked in an owned queue is not moved in the queue when its weight changes: its place is the virtual deadline it was given when it was enqueued, and a new one is the discipline's to work out (`fair.cpp`).
+- `assign_owner()` still calls `unlock_pi_chain_common()` on locks it never took and now `begin_propagate()` without a chain; it has no caller and is rewritten by the two-phase park API.
+- The cost of a propagation, per hop and with many waiters, is not measured: it is one addition per hop in release, and a sum over the waiters per hop in debug. The user's rule is that performance comes after the feature, with a report in `docs/perf/`.
+
+**How it was found**
+Reading the stubs for the step: the thread's contribution in `begin_propagate()` was its inherited weight, where it is its effective weight (what it runs at), and the base override's snapshots could not see the change they were meant to carry.
+
+**The user's prediction**
+None; the user has paused predictions.
+
+**Three questions you should be able to answer**
+- Why does the change an edge makes have the same value at every node down the chain, and what would stop that being so if a thread inherited the largest weight waiting behind it instead of the sum?
+- Why does a waiter keep a record of what it has added, and what goes wrong at the wake if the queue is given back the weight the thread has now?
+- Why is a loop written round once and the node the edge starts at not at all?

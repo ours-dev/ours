@@ -83,14 +83,34 @@ class WaiterState {
         return m_queue_key;
     }
 
+    /// What this waiter has added to the inherited weight of the owned queue it
+    /// waits in: its effective weight when it was added, and since then every
+    /// change of it that a propagation carried to the queue. Zero when it has
+    /// added nothing, which is every waiter until the park path adds its edge.
+    ///
+    /// It is the waiter's own record, and not read off its effective weight
+    /// when the edge is removed, because the queue is owed back exactly what
+    /// it was given: the record is what every propagation through the waiter
+    /// has kept in step with the queue, and a figure read off anything else
+    /// leaves the queue's sum wrong by the difference. It is written under the
+    /// waiter's PI lock and the queue's lock, both of which every edge change
+    /// holds.
+    [[nodiscard]]
+    FORCE_INLINE
+    auto pi_contribution() const noexcept -> Weight {
+        return m_pi_contribution;
+    }
+
   private:
     friend class WaitQueueBase;
+    friend class OwnedWaitQueue;
 
     gktl::Canary m_canary;
     WaitQueueBase *m_waitqueue;
     Status m_blocked_status;
     Interruptible m_interruptible;
     QueueKey m_queue_key;
+    Weight m_pi_contribution{};
     ustl::collections::intrusive::SetMemberHook<> m_managed_hook;
 
   public:
@@ -116,16 +136,19 @@ class WaitQueueBase {
     /// suspend_or_kill() saw it Parked and interruptible, handle_timeout()
     /// won the lock against the thread's own timer cancel.
     ///
-    /// The queue's lock is taken by one attempt, and **false means it was
-    /// held**: nothing was done, and the caller must let go of |thread|'s PI
-    /// lock and begin again from reading what the thread is doing. The order
-    /// here is the thread's lock, then the queue's, and a walk along the
-    /// priority inheritance chain takes them the other way round, queue first.
-    /// A walk that is older than this caller holds the queue and waits for
-    /// the thread; a caller that waited for the queue in turn would be
-    /// waiting for the walk while the walk waited for it. So the caller never
-    /// waits for the queue while it holds the thread's lock: it gives the
-    /// lock up, and the walk, which is older, takes it.
+    /// The queue's lock, and for an owned queue the chain after it, is taken
+    /// as a walk from the thread under the token |thread|'s lock is held
+    /// under, and **false means an older walk held a lock on the way**:
+    /// nothing was done, and the caller must let go of |thread|'s PI lock and
+    /// begin again from reading what the thread is doing. A walk along the
+    /// priority inheritance chain may hold the queue and wait for the thread;
+    /// a caller that waited for the queue in turn would be waiting for the
+    /// walk while the walk waited for it. So the caller waits only for a
+    /// younger holder, which gives way, and gives the thread's lock up to an
+    /// older one.
+    ///
+    /// The thread's edge into an owned queue is taken back under that chain,
+    /// before the queue's lock goes.
     ///
     /// True when the thread was woken, and equally when it was not still in
     /// this queue: a notify or a timeout got there first, and that wake is
@@ -133,8 +156,8 @@ class WaitQueueBase {
     [[nodiscard]]
     auto try_unpark_thread(Thread *thread, Status = Status::Ok) -> bool;
 
-    /// How many times try_unpark_thread() has found the queue's lock held and
-    /// gone back to its caller, over all queues since boot. What a hot queue
+    /// How many times try_unpark_thread() has found a lock on the way held by
+    /// an older walk and gone back to its caller, over all queues since boot. What a hot queue
     /// costs a timeout or a kill is this, and so is the evidence that the
     /// wake gave way and did not wait.
     static auto unpark_give_ways() -> u64;
@@ -209,11 +232,12 @@ class WaitQueueBase {
     TA_REQUIRES(get_lock())
     auto dequeue_front_locked(Status status) -> Thread *;
 
-    /// Second half of a wake: propagates the lost PI edge and resumes the
-    /// thread. Must be called with the queue lock dropped, and only for a
-    /// thread this queue actually dequeued. Takes |thread|'s PI lock itself,
-    /// which is why the queue lock has to be gone first (PI lock is the outer
-    /// one).
+    /// Second half of a plain queue's wake: resumes the thread. Must be
+    /// called with the queue lock dropped, and only for a thread this queue
+    /// actually dequeued. Takes |thread|'s PI lock itself, which is why the
+    /// queue lock has to be gone first (PI lock is the outer one). An owned
+    /// queue wakes through OwnedWaitQueue::wake_threads_locked() instead,
+    /// which takes the edge back under the chain first.
     auto wake_dequeued_thread(Thread *thread, Status status) -> void;
 
     auto verify_type(Type type) const -> void;
