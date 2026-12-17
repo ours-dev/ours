@@ -280,7 +280,10 @@ namespace {
         EXPECT_TRUE(!irq::is_kernel_owned(free_line()), "the free line is not");
         EXPECT_TRUE(!irq::is_kernel_owned(VIrqNum::Invalid),
                     "and VIrqNum::Invalid, which is no line, is not");
-        // Every line the machine has: the timer's is the only one.
+        // Every line the machine has: the timer's and the console's, COM1's,
+        // are the only two.
+        EXPECT_TRUE(irq::is_kernel_owned(platform::isa_irq_line(ISA_IRQ_SERIAL1)),
+                    "the console's line, COM1's, is the kernel's own too");
         auto owned = usize{0};
         for (u32 source = 0; source < 256; ++source) {
             auto const hwirq = HIrqNum{source};
@@ -289,7 +292,7 @@ namespace {
                 owned += 1;
             }
         }
-        EXPECT_EQ(owned, usize{1}, "and it is the only line of the machine that is");
+        EXPECT_EQ(owned, usize{2}, "and they are the only lines of the machine that are");
         EXPECT_TRUE(before.is_ok() && after.is_ok() && *before == irq::TriggerMode::Edge &&
                         *after == irq::TriggerMode::Edge,
                     "the timer's line is still edge-triggered after both");

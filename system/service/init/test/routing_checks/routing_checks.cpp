@@ -3293,6 +3293,7 @@ auto check_acpi_route() -> void {
     constexpr auto NUM_ISA_IRQS = u32{16};
     constexpr auto CASCADE = u32{2};
     constexpr auto ISA_TIMER = u32{0};
+    constexpr auto ISA_COM1 = u32{4};
     constexpr auto GSI_TIMER = u32{2};
     constexpr auto UNTOUCHED = u32{0xA5A5'A5A5};
 
@@ -3328,10 +3329,11 @@ auto check_acpi_route() -> void {
         }
 
         // A pin the kernel has a line for answers Ok, or AccessDenied if the
-        // kernel holds that line itself, as it does the timer's.
+        // kernel holds that line itself, as it does the timer's and COM1's,
+        // the console's.
         auto line = UNTOUCHED;
         auto wanted = Status::Ok;
-        if (moved) {
+        if (moved || isa == ISA_COM1) {
             wanted = Status::AccessDenied;
         }
         expect("interrupt_map(the service's domain and GSI for an ISA number)",
