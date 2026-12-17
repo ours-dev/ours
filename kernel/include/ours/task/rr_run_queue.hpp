@@ -27,9 +27,21 @@ class RrRunQueue {
         m_canary.verify<Self>();
     }
 
-    /// Runnable contexts in arrival order; the head is the next to run.
+    /// Runnable contexts in arrival order; the head is the next to run. A
+    /// context joins at the back and is stamped as the latest arrival.
     auto enqueue(SchedulerState &ctx) -> void;
     auto dequeue(SchedulerState &ctx) -> void;
+
+    /// Puts back a context that dequeue() took out only to place it again
+    /// (DequeueOptions::Save, then EnqueueOptions::Restore), where it stood:
+    /// before the first context that arrived after it, by its stamp. Nothing
+    /// about a thread that this discipline reads changes in between, so
+    /// nothing should move it -- and putting it at the back would cost it its
+    /// turn each time its profile changed, or each time a reschedule had to
+    /// wait for its PI lock after picking it. A walk from the head as far as
+    /// its place, which nothing caps: the head for a pick's thread, unless a
+    /// directed yield named it, and anywhere for a change of profile.
+    auto restore(SchedulerState &ctx) -> void;
 
     /// The context at the head of the FIFO, or null when it is empty.
     [[nodiscard]]
@@ -59,6 +71,8 @@ class RrRunQueue {
     gktl::Canary m_canary{this};
     Queue m_queue;
     usize m_num_queued = 0;
+    /// Arrivals so far, the stamp of the next. Never wraps: a u64 of arrivals.
+    u64 m_arrivals = 0;
 };
 } // namespace ours::task
 

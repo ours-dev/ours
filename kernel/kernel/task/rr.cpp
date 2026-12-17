@@ -41,7 +41,28 @@ auto RoundRobin::charge(RunQueue &rq, Thread *curr) -> void {
 }
 
 auto RrRunQueue::enqueue(SchedulerState &ctx) -> void {
+    ctx.m_rr.ticket = m_arrivals;
+    m_arrivals += 1;
     m_queue.push_back(ctx);
+    m_num_queued += 1;
+}
+
+auto RrRunQueue::restore(SchedulerState &ctx) -> void {
+    // Only a context this queue stamped can be put back by its stamp: one
+    // taken out of another queue, or never stamped, would break the order.
+    DEBUG_ASSERT(ctx.m_rr.ticket < m_arrivals, "restored a context this queue did not stamp");
+
+    // The queue is in the order of the stamps: every context but a restored
+    // one joins at the back with the latest, and a restored one goes back
+    // between the stamps around its own.
+    auto place = m_queue.begin();
+    for (auto const last = m_queue.end(); place != last; ++place) {
+        if (place->m_rr.ticket > ctx.m_rr.ticket) {
+            break;
+        }
+    }
+    // The iterator to the restored context; nothing walks on from it.
+    auto _ = m_queue.insert(place, ctx);
     m_num_queued += 1;
 }
 
@@ -55,7 +76,7 @@ auto RrRunQueue::peek() -> SchedulerState * {
     return head ? &head.value() : nullptr;
 }
 
-auto RoundRobin::enqueue_thread(RunQueue &rq, Thread *thread, EnqueueOptions) -> Status {
+auto RoundRobin::enqueue_thread(RunQueue &rq, Thread *thread, EnqueueOptions options) -> Status {
     auto &queue = rq.queue<Discipline::Normal>();
     queue.verify();
 
@@ -75,7 +96,13 @@ auto RoundRobin::enqueue_thread(RunQueue &rq, Thread *thread, EnqueueOptions) ->
         return Status::Ok;
     }
 
-    queue.enqueue(ctx);
+    // Placed again after a change of its profile or a pick that had to wait
+    // for its PI lock: back where it stood, not behind every waiting thread.
+    if (!!(options & EnqueueOptions::Restore)) {
+        queue.restore(ctx);
+    } else {
+        queue.enqueue(ctx);
+    }
     ctx.runqueue_state().on_enqueue();
     return Status::Ok;
 }

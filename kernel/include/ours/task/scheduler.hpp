@@ -208,6 +208,15 @@ class Scheduler {
 
   private:
     class Migrator;
+    /// A test's reading of a CPU's queue order and switch count, under its
+    /// run queue lock (kernel/tests/rr_place_test.cpp).
+    friend struct SchedulerTestAccess;
+
+    /// The thread a run queue entry belongs to, for SchedulerTestAccess,
+    /// which is a friend of this class and not of Thread.
+    static auto thread_of(SchedulerState &ctx) -> Thread * {
+        return Thread::of(&ctx);
+    }
 
     auto assert_thread_in_scheduler(Thread *thread) -> void;
 

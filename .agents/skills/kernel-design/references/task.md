@@ -14,6 +14,14 @@
   fix beyond a plain seeding or ordering defect.
 - The framework around the algorithm may be restructured boldly; what the user
   protects is the scheduling algorithm, not the size of a change.
+- A thread taken out of its run queue only to be placed again
+  (`DequeueOptions::Save`, then `EnqueueOptions::Restore`: a change of its
+  profile, or a pick that waits for the picked thread's PI lock) keeps its place
+  under round-robin: the FIFO is kept in the order of stamps of arrival, and a
+  restored thread goes back between the stamps around its own
+  (`RrRunQueue::restore()`, the user's approval of 2026-12-16). Sent to the
+  back, a thread boosted by priority inheritance waited behind every other for
+  having been boosted.
 - A discipline is a plain class with no base class and no virtual function,
   reached through a `ustl::Ref<Schedule>` (`ustl/dyn.hpp`; the user's call of
   2026-11-03, design in `.agents/tasks/sched-facade/DESIGN.md`).

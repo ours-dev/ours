@@ -249,6 +249,16 @@ struct FairState {
     usize generations;
 };
 
+/// The round-robin discipline's per-thread state: where the thread stands in
+/// its CPU's FIFO. Owned by RrRunQueue, which stamps a thread as it joins the
+/// back of the queue and keeps the queue in the order of the stamps, so that a
+/// thread taken out only to be placed again (DequeueOptions::Save, then
+/// EnqueueOptions::Restore) goes back where it was rather than to the back.
+struct RrState {
+    /// The queue's count of arrivals when this thread last joined it.
+    u64 ticket;
+};
+
 struct Metric {
     auto inc_context_switch_count(bool is_involuntary) -> void {
         if (is_involuntary) {
@@ -331,6 +341,7 @@ class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
         , m_exec_runtime()
         , m_prev_exec_runtime()
         , m_fair()
+        , m_rr()
         , m_timeslice() {}
 
     FORCE_INLINE
@@ -496,6 +507,7 @@ class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
     friend class Scheduler;
     friend class Fair;
     friend class RoundRobin;
+    friend class RrRunQueue;
     friend class task::OwnedWaitQueue;
 
     CpuAffinity m_affinity;
@@ -528,14 +540,13 @@ class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
 
     /// One sub-struct per discipline that has private per-thread state.
     ///
-    /// RoundRobin has none: its only per-thread datum is its queue hook, and
-    /// that has to stay a direct member of this class because an intrusive
-    /// container needs a pointer-to-member and there is no way to spell one
-    /// that reaches into a nested struct. Moving the hooks in as well means
-    /// the queues would have to hold the sub-struct and recover the entity
-    /// from it -- a change to each discipline's own run queue, so it is
-    /// theirs to make.
+    /// The queue hooks are not in them: an intrusive container needs a
+    /// pointer-to-member, and there is no way to spell one that reaches into a
+    /// nested struct. Moving the hooks in as well means the queues would have
+    /// to hold the sub-struct and recover the entity from it -- a change to
+    /// each discipline's own run queue, so it is theirs to make.
     FairState m_fair;
+    RrState m_rr;
 
     Timeslice m_timeslice;
 
