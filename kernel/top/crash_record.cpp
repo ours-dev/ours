@@ -1,10 +1,9 @@
 /// SPDX-License-Identifier: MIT
 /// Copyright (c) 2026 ours Developers
 //
-// The kernel's half of the crash record: where the region is, what a panic
-// writes into it, and what the next boot does with what it finds. The format
-// is //kernel/lib/crashlog's; .agents/tasks/panic-crashlog/DESIGN.md has the
-// design.
+// The kernel's half of the crash record: where the region is, what a panic writes into it, and what
+// the next boot does with what it finds. The format is //kernel/lib/crashlog's; the design is
+// .agents/tasks/panic-crashlog/DESIGN.md.
 #include "crash_record.hpp"
 
 #include <ours/boot/handoff.hpp>
@@ -24,11 +23,8 @@
 
 namespace ours {
 namespace {
-    /// The region, through the physmap, or empty when the image declared
-    /// none. Written once, by find_region() on the boot CPU before any other
-    /// CPU runs; read by the panic path and by recover_record(). Plain is
-    /// enough: every reader is ordered after the write by the bring-up of the
-    /// CPU or thread it runs on.
+    /// The region through the physmap, or empty if the image declared none. Written once by
+    /// find_region() on the boot CPU before any other CPU runs, so readers need no synchronization.
     std::span<std::byte> CRASH_REGION;
 
     /// A log sink that appends to the record rather than printing.
@@ -44,13 +40,10 @@ namespace {
         crashlog::Writer &m_writer;
     };
 
-    /// Finds the range phys reserved as MemoryType::Crashlog in the memory
-    /// map the handoff carries. The range is RAM inside the physmap, which
-    /// phys maps whole, so nothing has to be mapped for it -- least of all at
-    /// panic time.
+    /// Finds the range phys reserved as MemoryType::Crashlog in the handoff's memory map. It is RAM
+    /// inside the physmap, so nothing needs mapping, least of all at panic time.
     ///
-    /// As early as the hooks run, so that a panic during the rest of the boot
-    /// still leaves a record. A panic before this point leaves none.
+    /// Runs as early as the hooks allow; a panic before it leaves no record.
     auto find_region() -> void {
         for (auto const &entry: boot::handoff().mem.ranges) {
             if (entry.type != bootmem::MemoryType::Crashlog) {
@@ -68,12 +61,9 @@ namespace {
         }
     }
 
-    /// Reports the record the previous boot left, if it left one, and clears
-    /// it so that the next boot does not report it again.
-    ///
-    /// Each line of the record is logged at Warn under "crashlog: | ". Warn,
-    /// not Error: the panic happened on the previous boot, and this boot is
-    /// fine.
+    /// Reports the record the previous boot left, if any, and clears it so the next boot does not
+    /// report it again. Each line is logged at Warn under "crashlog: | ": the panic belongs to the
+    /// previous boot.
     auto recover_record() -> void {
         if (CRASH_REGION.empty()) {
             return;
@@ -120,7 +110,6 @@ auto record_panic(std::string_view message, usize tail_lines) -> void {
 
 GKTL_INIT_HOOK(CrashRecordRegion, ours::find_region, gktl::InitLevel::PlatformEarly);
 
-// Late, on the laborer thread: the report is for whoever reads the boot log,
-// and the copy for userboot needs the VMM, which is up by then. Before
-// userboot_init(), which hands that copy on, on the same thread.
+// Late, on the laborer thread: the userboot copy needs the VMM, and this runs before
+// userboot_init(), which hands that copy on.
 GKTL_INIT_HOOK(CrashRecordRecover, ours::recover_record, gktl::InitLevel::Platform);

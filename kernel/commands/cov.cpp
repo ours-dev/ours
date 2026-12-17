@@ -1,17 +1,13 @@
 /// SPDX-License-Identifier: MIT
 /// Copyright (c) 2026 ours Developers
 //
-// `cov dump`: print the kernel's source-based coverage counters as a raw
-// profile, framed as text lines for scripts/cov_kernel.py to turn back into a
-// file llvm-profdata reads. The profile itself is built by //system/lib/profdata;
-// this file is only the console's side of it.
+// `cov dump`: prints the kernel's source-based coverage counters as a raw profile, in text lines
+// that scripts/cov_kernel.py turns back into a file llvm-profdata reads. The profile is built by
+// //system/lib/profdata; this file is the console's side of it.
 //
-// The console is shared. The debug image's other CPUs log thousands of lines a
-// second, and each line this command writes lands whole between theirs, but
-// never in a predictable place. So every line says what it is: a `COV` line
-// carries its own offset into the profile, the script keeps only lines with
-// the tag, and the closing line carries a checksum of all the bytes, so a line
-// lost or damaged shows up as a mismatch and the script asks again.
+// Other CPUs log to the shared console meanwhile, so every line is tagged `COV` and carries its
+// offset into the profile, and the closing line carries a checksum of all the bytes. The script
+// keeps only tagged lines and asks again on a mismatch.
 #include <ours/mm/alloc_flags.hpp>
 
 #include <algorithm>
@@ -40,9 +36,7 @@ extern char const __build_id_note_end[];
 
 namespace {
 
-/// A reply to whoever typed the command, written straight to the console sink
-/// as one line and not through the log: it is not something the kernel said,
-/// and a log floor must not be able to silence it.
+/// Writes one reply line to the console sink; not a log line, so no log floor can silence it.
 template <typename... Args>
 auto reply(std::format_string<Args const &...> fmt, Args const &...args) -> void {
     char line[128];
@@ -52,9 +46,7 @@ auto reply(std::format_string<Args const &...> fmt, Args const &...args) -> void
     logz4::get_global_logger().write(line, length);
 }
 
-/// The build ID the linker put in the kernel image's note: a header of the name's
-/// size, the ID's size and a type, 4 bytes each; the name, padded to 4 bytes;
-/// then the ID. Empty if the note is not what that describes.
+/// The build ID from the kernel image's ELF note, or empty if the note is malformed.
 auto build_id() -> std::span<std::byte const> {
     constexpr usize NOTE_HEADER_SIZE = 12;
     constexpr u32 NAME_ALIGN = 4;
@@ -121,12 +113,10 @@ auto checksum(std::span<std::byte const> const bytes) -> u64 {
     return hash;
 }
 
-/// Bytes of profile per line. 144 is divisible by three, so every line's base64
-/// is whole, and its 192 characters leave room for the tag and the offset.
+/// Bytes of profile per line; divisible by three so each line's base64 is whole.
 constexpr usize CHUNK_BYTES = 144;
 
-/// The longest line: the tag, an offset, a space, the base64 of a chunk, a
-/// newline.
+/// The longest line: tag, offset, space, a chunk's base64, newline.
 constexpr usize LINE_SIZE = 4 + 20 + 1 + ((CHUNK_BYTES / 3) * 4) + 1;
 
 auto print_profile(std::span<std::byte const> const profile) -> void {
@@ -145,7 +135,6 @@ auto print_profile(std::span<std::byte const> const profile) -> void {
     reply("COV-END {} {:016x}", profile.size(), checksum(profile));
 }
 
-/// `cov dump`
 auto cov_dump() -> int {
     profdata::RawProfile const profile{build_id()};
     if (profile.size_bytes() == 0) {
@@ -153,8 +142,8 @@ auto cov_dump() -> int {
         return 1;
     }
 
-    // 64-bit words, because the counters in the profile are and the buffer must
-    // start on a multiple of profdata::RawProfile::ALIGNMENT.
+    // u64 words: the profile's counters are, and the buffer must be aligned to
+    // profdata::RawProfile::ALIGNMENT.
     auto const word_count = (profile.size_bytes() + sizeof(u64) - 1) / sizeof(u64);
     auto *const words = new (ours::mm::ALLOC_KERNEL) u64[word_count]();
     if (words == nullptr) {

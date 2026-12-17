@@ -1,24 +1,17 @@
 /// SPDX-License-Identifier: MIT
 /// Copyright (c) 2026 ours Developers
 //
-// `steal.policy`: the numbers that steer a CPU when it looks for threads to
-// take (task::StealPolicy), and how often each CPU has looked and
-// taken, and how long its looks took, whichever CPU made them.
+// `steal.policy`: the knobs that steer a CPU looking for threads to take (task::StealPolicy), and
+// each CPU's counts of looks, takes and time spent looking.
 //
-//   steal.policy                    each knob with its value, default and range,
-//                                   then each online CPU's looks, takes and the time
-//                                   it spent in steal_work_from()
-//   steal.policy name=<n> value=<v> sets a knob; a name that is none, or a value
-//                                   out of the knob's range, changes nothing and is
-//                                   logged as an error, so that a script that sweeps
-//                                   a knob sees the refusal
+//   steal.policy                     each knob with its value, default and range, then each online
+//                                    CPU's looks, takes and time in steal_work_from()
+//   steal.policy name=<n> value=<v>  sets a knob; an unknown name or out-of-range value changes
+//                                    nothing and is logged as an error
 //
-// A setting takes effect at the next look of any CPU; nothing has to stop. A CPU
-// that is halted looks when something wakes it, and a change of a setting does
-// not: it is used the next time that CPU is woken (item 23 of
-// docs/repairs/261103/kernel-task-sched.md). It is the way to sweep a threshold
-// or a batch without building another image (kernel.sched.steal.<name> on the
-// command line gives the first value).
+// A setting takes effect at the next look of any CPU; a halted CPU uses it when next woken
+// (docs/repairs/261103/kernel-task-sched.md item 23). kernel.sched.steal.<name> on the command line
+// gives the first value.
 #include <ours/cpu.hpp>
 #include <ours/cpu_mask.hpp>
 #include <ours/task/scheduler.hpp>
@@ -68,7 +61,6 @@ namespace {
         if (!values.has("name")) {
             return show();
         }
-        // The knob named but nothing to set it to: the pair is one request.
         if (!values.has("value")) {
             log::error("steal.policy: name needs value=<number>");
             gktl::print_usage(options);

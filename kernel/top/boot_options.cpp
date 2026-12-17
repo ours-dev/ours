@@ -19,12 +19,8 @@ namespace {
     /// Null until setup_options() has filled `PARSED`; see options().
     BootOptions const *INSTALLED;
 
-    /// Copies `value` into one of the fixed-size name buffers.
-    ///
-    /// A name that does not fit is rejected rather than truncated: a truncated
-    /// name would be looked up, not found, and reported as a missing file --
-    /// which sends the reader looking in the package for something the kernel
-    /// itself mangled.
+    /// Copies `value` into one of the fixed-size name buffers; a name that does not fit is
+    /// rejected, not truncated, so a mangled name is never looked up.
     template <usize N>
     auto parse_name(std::string_view const option, std::string_view const value, char (&buffer)[N])
         -> void {
@@ -37,9 +33,8 @@ namespace {
         buffer[value.size()] = '\0';
     }
 
-    /// `value` as a decimal count, or none.
-    ///
-    /// Digits only, as many as a u32 holds: no sign, no unit, no base prefix.
+    /// `value` as a decimal count, or none: digits only, as many as a u32 holds, with no sign, unit
+    /// or base prefix.
     auto parse_digits(std::string_view const value) -> ustl::Option<u32> {
         auto count = u64{0};
         if (value.empty()) {
@@ -57,10 +52,7 @@ namespace {
         return ustl::Option<u32>(static_cast<u32>(count));
     }
 
-    /// Reads `value` as a decimal count into `out`.
-    ///
-    /// Anything that is not one keeps what `out` had, and says so, like a
-    /// boolean outside its grammar.
+    /// Reads `value` as a decimal count into `out`; anything else keeps what `out` had and logs it.
     auto parse_count(std::string_view const option, std::string_view const value, u32 &out)
         -> void {
         auto const count = parse_digits(value);
@@ -72,11 +64,8 @@ namespace {
     }
 } // namespace
 
-/// The bare key means true, and `key=<value>` takes
-/// CommandLineView::parse_bool()'s grammar -- the one phys::BootOptions reads
-/// `aslr.disabled` with, so a word means the same thing to every reader of the
-/// one command line. A value outside that grammar keeps the default, and says
-/// so.
+/// The bare key means true; `key=<value>` takes CommandLineView::parse_bool()'s grammar, as
+/// phys::BootOptions does. A value outside it keeps the default and logs it.
 auto BootOptions::apply_flag(obi::CommandLineView const &cmdline, std::string_view const option,
                              Flags const flag) -> void {
     if (cmdline.contains(option)) {
@@ -128,11 +117,9 @@ auto BootOptions::apply(obi::CommandLineView const &cmdline) -> void {
         }
     }
 
-    // The work-stealing knobs: a boolean, then counts.
     for (usize i = 0; i < NUM_STEAL_OPTIONS; ++i) {
         auto const option = STEAL_OPTIONS[i];
         if (0 == i) {
-            // A boolean, read as the flags are: the bare key means true.
             if (cmdline.contains(option)) {
                 m_steal[i] = 1;
             }
@@ -142,9 +129,8 @@ auto BootOptions::apply(obi::CommandLineView const &cmdline) -> void {
             continue;
         }
         if (0 != i) {
-            // The knob's default is not known here, so a value that is no count
-            // leaves the option unset, and the reader keeps its default. The
-            // one number that is the mark of "unset" is refused too.
+            // The default is unknown here, so a value that is no count, or is the "unset" mark,
+            // leaves the option unset.
             auto const count = parse_digits(value.value());
             if (count.is_none() || STEAL_UNSET == count.value()) {
                 log::error("boot: {}={} is not a count, keeping the default", option,
@@ -167,11 +153,8 @@ auto BootOptions::apply(obi::CommandLineView const &cmdline) -> void {
 }
 
 auto setup_options() -> void {
-    // No package, or a package with no command line, is not an error: it is
-    // the common case of an image that asks for nothing, and every option
-    // then keeps its default. setup_handoff() has already panicked on a
-    // package it could not reconstruct, so is_err() here is not expected --
-    // but "the defaults" is the same answer either way.
+    // A missing package or command line means an image that asks for nothing: every option keeps
+    // its default.
     auto const package = boot_package();
     if (package.is_ok()) {
         if (auto const cmdline = package.unwrap().command_line(); cmdline.is_some()) {

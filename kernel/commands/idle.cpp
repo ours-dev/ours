@@ -1,19 +1,13 @@
 /// SPDX-License-Identifier: MIT
 /// Copyright (c) 2026 ours Developers
 //
-// What an idle CPU does with its time, measured over a window
-// (.agents/tasks/idle-power, step 1):
+// `idle.stats [<seconds>]` (.agents/tasks/idle-power, step 1): for each online CPU over a window,
+// the timer interrupts it took per second, the halts per second, and the share of the window spent
+// halted.
 //
-//   idle.stats [<seconds>]   for each online CPU: the timer interrupts it took
-//                            per second, the times it halted per second, and
-//                            the share of the window it spent halted
-//
-// A timer interrupt is a run of the CPU's expired timers
-// (TimerQueue::num_runs()), whichever device or IPI delivered it; a halt is
-// one wait in the idle loop, `hlt` or `mwait`, and the time halted is the
-// wait alone (IdleThread::num_halts(), halted_time()). With `mwait`, a wait a
-// waker ended by writing the CPU's monitor word, not by an IPI, is counted
-// too (ArchIdleThread::num_monitor_wakes()).
+// A timer interrupt is a run of the CPU's expired timers (TimerQueue::num_runs()) however it was
+// delivered; a halt is one `hlt` or `mwait` wait in the idle loop, and the halted time is that wait
+// alone.
 #include <ours/cpu.hpp>
 #include <ours/cpu_mask.hpp>
 #include <ours/task/idle_thread.hpp>
@@ -32,8 +26,8 @@ namespace ours {
 namespace {
     using task::IdleThread;
 
-    /// The longest window idle.stats measures, so a mistyped number does not
-    /// hold the console for hours.
+    /// The longest window idle.stats measures, so a mistyped number cannot hold the console for
+    /// hours.
     constexpr u64 MAX_SECONDS = 600;
     constexpr u64 DEFAULT_SECONDS = 5;
 
@@ -73,9 +67,8 @@ namespace {
         u64 monitor_wakes;
         Duration halted;
 
-        /// |count| per second over the window, in tenths: an idle CPU with no
-        /// tick takes about one timer interrupt a second, which whole numbers
-        /// round down to zero over a window a hair longer than its seconds.
+        /// |count| per second over the window, in tenths, so an idle CPU's one interrupt a second
+        /// is not rounded to zero.
         [[nodiscard]]
         auto per_second_tenths(u64 const count) const -> u64 {
             auto const ns = static_cast<u64>(Nanoseconds(length).count());
@@ -117,8 +110,7 @@ namespace {
         take(after);
     }
 
-    // Static: two snapshots of MAX_CPU samples each are more than a kernel
-    // stack should carry. One command runs at a time on the console.
+    // Static: too large for a kernel stack; the console runs one command at a time.
     Snapshot BEFORE;
     Snapshot AFTER;
 

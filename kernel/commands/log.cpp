@@ -1,10 +1,8 @@
 /// SPDX-License-Identifier: MIT
 /// Copyright (c) 2026 ours Developers
 //
-// `log`: dump logz4's record ring, list the log domains, or move a level
-// floor -- the global one or a single domain's. The logging library itself
-// stays free of any dependency on gktl's command registry -- phys links
-// //system/lib/logz4 and has no console at all.
+// `log`: dumps logz4's record ring, lists the log domains, or moves the global level floor or one
+// domain's. It lives here, not in logz4, which phys links without a console.
 #include <format>
 #include <string_view>
 
@@ -18,18 +16,9 @@
 #include <ustl/fmt/format_to.hpp>
 
 namespace {
-/// A reply to whoever typed the command, written straight to the console
-/// sink as one line.
-///
-/// Not a log line: it would pass through the very floors this command sets,
-/// so `log level error` followed by `log domains` would print nothing, and
-/// a typo'd level would be reported at a severity the operator may just have
-/// silenced. It is also kept out of the record ring, which holds what the
-/// kernel said, not the console's answers -- the same routing dump_recent()
-/// already uses for the lines it replays.
-///
-/// A reply longer than the buffer is cut rather than wrapped; one byte is
-/// held back so the newline always fits.
+/// Writes one reply line to the console sink. Not a log line: it must not pass through the floors
+/// this command sets, nor enter the record ring, which holds what the kernel said. A reply longer
+/// than the buffer is cut, with one byte held back for the newline.
 template <typename... Args>
 auto reply(std::format_string<Args const &...> fmt, Args const &...args) -> void {
     char line[128];
@@ -39,11 +28,10 @@ auto reply(std::format_string<Args const &...> fmt, Args const &...args) -> void
     logz4::get_global_logger().write(line, length);
 }
 
-/// `default` hands a domain back to the global floor. A word rather than a
-/// level name because it is not a level: the domain stops having one.
+/// `default` hands a domain back to the global floor.
 constexpr std::string_view FOLLOW_GLOBAL = "default";
 
-/// The verbs `log verb=` names, the static table the choices check reads.
+/// The verbs `log verb=` names.
 constexpr std::string_view VERBS[] = {"dump", "domains", "level"};
 
 auto find_domain(std::string_view const name) -> logz4::Domain * {
@@ -82,12 +70,8 @@ auto list_domains() -> int {
     return 0;
 }
 
-/// `log verb=level level=<l>` moves the global floor; `log verb=level
-/// domain=<d> level=<l|default>` gives one domain its own floor, or takes it
-/// away. Which of the two runs is the domain word's presence, so a domain
-/// that happens to be called "warn" is still reachable -- the rule the
-/// argument count used to settle, now settled by which options the line
-/// carried.
+/// `log verb=level level=<l>` moves the global floor; `log verb=level domain=<d> level=<l|default>`
+/// gives one domain its own floor or takes it away. The domain word's presence selects which.
 auto set_level(gktl::Parsed const &values) -> int {
     auto const word = values.get<std::string_view>("level");
     if (!values.has("domain")) {
@@ -131,8 +115,7 @@ auto log_command(gktl::Invocation const &invocation) -> int {
     }
     auto const values = parsed.unwrap();
 
-    // Bare `log` keeps meaning "dump everything": it is what panic triage
-    // and the older notes in docs/ type.
+    // Bare `log` dumps everything.
     if (!values.has("verb")) {
         logz4::dump_recent();
         return 0;
@@ -147,8 +130,6 @@ auto log_command(gktl::Invocation const &invocation) -> int {
     if (verb == "level" && values.has("level")) {
         return set_level(values);
     }
-    // The line was accepted but the words do not compose into one of the
-    // verb's shapes; the usage lines say which words each one takes.
     reply("usage: log [dump [domain=<d>] | verb=domains | verb=level [domain=<d>] "
           "level=<level|default>]");
     return 1;

@@ -1,12 +1,11 @@
 /// SPDX-License-Identifier: MIT
 /// Copyright (c) 2026 ours Developers
 //
-// `cpu`: take a CPU offline and bring it back (.agents/tasks/cpu-hotplug),
-// and say which CPUs are where.
+// `cpu`: takes a CPU offline or back online (.agents/tasks/cpu-hotplug) and reports where each CPU
+// stands.
 //
-//   cpu status          what runs the kernel (bare metal, a hypervisor or
-//                       an emulator), then each possible CPU: online,
-//                       active, and its idle thread's state
+//   cpu status          what runs the kernel (bare metal, hypervisor, emulator), then each CPU's
+//                       online and active state and its idle thread's state
 //   cpu offline <cpu>   task::take_cpu_offline()
 //   cpu online <cpu>    task::bring_cpu_online()
 #include <ours/cpu.hpp>
@@ -27,8 +26,7 @@
 
 namespace ours {
 namespace {
-    /// How long a Dpc worker of the CPU going offline may take to finish
-    /// the callback it is in.
+    /// How long a Dpc worker of the CPU going offline may take to finish the callback it is in.
     constexpr auto STOP_WORKERS_WITHIN = Seconds(5);
 
 
@@ -75,8 +73,6 @@ namespace {
         auto const values = parsed.unwrap();
         auto const which = values.get<std::string_view>("verb");
         if (which == "status") {
-            // status names nothing: a cpu word beside it is the old grammar's
-            // usage error, and stays one.
             if (values.has("cpu")) {
                 log::error("cpu: verb=status takes no cpu");
                 gktl::print_usage(options);
@@ -84,7 +80,6 @@ namespace {
             }
             return status();
         }
-        // Moving a CPU names it; status has nothing to name.
         if (!values.has("cpu")) {
             log::error("cpu: verb={} needs cpu=<number>", which);
             gktl::print_usage(options);
