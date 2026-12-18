@@ -62,19 +62,14 @@ auto Timer::cancel() -> bool {
     // the other side of a lock we hold is waiting to see exactly this.
     m_cancelled.store(true, std::memory_order_release);
 
-    // Cancelling from inside our own handler. We cannot wait for the handler
-    // to finish -- we are it -- so disarm what we can and report that the
-    // handler ran. The queue does not hold us (run_expired_timers() unlinks
-    // before calling), so there is nothing to remove.
-    //
-    // The CPU number is read in the same interrupts-off stretch as the
-    // comparison it feeds. A thread cancelling from outside may be preempted
-    // after reading it and resume on another CPU, the very one whose handler
-    // is running this timer: the numbers would then be equal for the wrong
-    // reason, and we would return while the handler still uses a timer the
-    // caller is about to free. With interrupts off on this CPU nothing but
-    // its handler can be running here, so equality can only mean that this
-    // is the handler.
+    // Cancelling from inside our own handler: we cannot wait for the handler to finish, we are it,
+    // so disarm what we can and report that the handler ran. The queue does not hold us
+    // (run_expired_timers() unlinks before calling). The CPU number is read in the same
+    // interrupts-off stretch as the comparison it feeds: a thread cancelling from outside,
+    // preempted after reading it and resumed on the CPU whose handler is running this timer, would
+    // see equal numbers for the wrong reason and return while the handler still uses a timer the
+    // caller is about to free. With interrupts off nothing but this CPU's handler can be running
+    // here, so equality means this is the handler.
     {
         arch::AutoInterruptDisabler const no_interrupts;
         if (m_active_cpu.load(std::memory_order_acquire) == Cpu::id()) {
@@ -83,15 +78,14 @@ auto Timer::cancel() -> bool {
         }
     }
 
-    // Still queued means the handler has not started, and once we unlink
-    // under the queue lock it never will. Not queued means it has already
-    // finished or is running right now -- the spin below covers that.
+    // Still queued means the handler has not started, and once we unlink under the queue lock it
+    // never will; not queued means it has finished or is running right now, which the spin below
+    // covers.
     bool handler_not_running = false;
     {
-        // Removing the head reprograms the device of the CPU this runs on,
-        // which can refuse, and the queue to ask afterwards is that CPU's. A
-        // thread that moved in between would ask another CPU's queue, and the
-        // refusal would be left up on the first with nothing to take it.
+        // Removing the head reprograms the device of the CPU this runs on, which can refuse, and
+        // the queue to ask afterwards is that CPU's: a thread that moved in between would ask
+        // another CPU's queue and leave the refusal up on the first.
         arch::AutoInterruptDisabler const no_interrupts;
 
         // The analysis cannot follow the lock across the callback: with_queue_locked()
@@ -105,9 +99,8 @@ auto Timer::cancel() -> bool {
         TimerQueue::get().notify_refusal();
     }
 
-    // Not queued and not on this CPU: either the handler already finished,
-    // or it is running on another CPU right now. Wait it out, so that the
-    // caller may free the timer -- and everything the handler touches --
+    // Not queued and not on this CPU: the handler already finished, or is running on another CPU
+    // right now. Wait it out, so the caller may free the timer, and everything the handler touches,
     // the moment we return.
     while (m_active_cpu.load(std::memory_order_acquire) != INVALID_CPU_NUM) {
         arch::spin_hint();

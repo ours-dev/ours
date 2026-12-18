@@ -26,19 +26,12 @@ namespace ours::task {
 using mm::CpuLocal;
 
 namespace {
-    /// This CPU's time halted, as other CPUs read it: the halts that have
-    /// ended, and when the one in progress began, so that a reader counts the
-    /// part of it already gone. Without that, a halt that began before a
-    /// window and ended in it counted whole, and one still going at its end
-    /// not at all: up to a halt's length of error at each end, which is a
-    /// tick's 10 ms now and a second once the tick is gone.
-    ///
-    /// Written only by its own CPU, in the idle loop with interrupts off;
-    /// read by any CPU. The two fields change together, so they are guarded
-    /// by a sequence count: the writer makes it odd before it changes them
-    /// and even after, and a reader that saw it odd, or saw it change
-    /// across its reads, reads again. Every field is an atomic, so a read
-    /// that loses the race is a retry, never a torn value.
+    /// This CPU's time halted, as other CPUs read it: the halts that have ended, and when the one
+    /// in progress began, so a reader counts the part of it already gone. Written only by its own
+    /// CPU, in the idle loop with interrupts off; read by any CPU. The two fields change together,
+    /// so a sequence count guards them: the writer makes it odd before it changes them and even
+    /// after, and a reader that saw it odd, or saw it change across its reads, reads again. Every
+    /// field is an atomic, so a read that loses the race is a retry, never a torn value.
     struct HaltClock {
         std::atomic<u32> sequence;
         /// The halts that have ended, in nanoseconds.
@@ -137,8 +130,7 @@ auto IdleThread::halted_time(CpuNum const cpu, TimePoint<> const now) -> Duratio
     }
 }
 
-// Ordered as the members are declared; m_thread and m_arch used to be listed
-// the other way round, which -Wreorder rejects under -Werror.
+// Ordered as the members are declared (-Wreorder).
 IdleThread::IdleThread(CpuNum cpunum)
     : m_states({.current = State::Booting, .target = State::Running})
     , m_cpu(cpunum)
@@ -184,10 +176,8 @@ auto IdleThread::init(CpuNum cpunum) -> void {
 
     m_thread->set_state_running();
 
-    // Nobody else can see the thread yet, so the lock orders nothing; it is
-    // taken because the flag setters require it and an exemption for "not
-    // published yet" is exactly the kind of reasoning the analysis exists to
-    // replace.
+    // Nobody else can see the thread yet, so the lock orders nothing; it is taken because the flag
+    // setters require it.
     {
         Guard<sync::ChainSpinLock, IrqSave> guard{m_thread->get_pi_lock()};
         m_thread->set_flag_idle();
@@ -196,45 +186,37 @@ auto IdleThread::init(CpuNum cpunum) -> void {
 }
 
 auto IdleThread::run() -> void {
-    // The idler is Running from the moment it runs. The state machine was
-    // constructed {Booting, Running} and nothing ever advanced it, so
-    // `current != target` held forever and the old loop rescheduled on every
-    // iteration -- with interrupts and preemption both disabled, which is
-    // exactly the state in which Scheduler::Current::reschedule() refuses
-    // (add_pending() and return), so the CPU spun here silently with
-    // interrupts off and no tick could ever arrive.
+    // The idler is Running from the moment it runs: a state machine left at {Booting, Running}
+    // would have the loop reschedule on every iteration with interrupts and preemption disabled,
+    // where Scheduler::Current::reschedule() only records a pending request, so the CPU would spin
+    // with interrupts off and no tick could arrive.
     m_states.store({.current = State::Running, .target = State::Running},
                    std::memory_order_release);
 
     auto &scheduler = Scheduler::Current::get();
     for (;;) {
-        // Whether there is work is decided with interrupts off, so a wakeup
-        // cannot land between the check and the halt and be slept through:
-        // idle() re-enables interrupts only as part of the halt itself
-        // (`sti; hlt`), which is atomic against a pending interrupt.
+        // Whether there is work is decided with interrupts off, so a wakeup cannot land between the
+        // check and the halt and be slept through: idle() re-enables interrupts only as part of the
+        // halt itself (`sti; hlt`), which is atomic against a pending interrupt.
         {
             arch::AutoInterruptDisabler irq_disabler;
-            // Before anything else: the scheduler switched here, runnable
-            // threads or not, because a transition is due. The only one a
-            // running CPU can be asked for is Offline. Withdrawn before the
-            // claim, it leaves nothing to do here.
+            // Before anything else: the scheduler switched here because a transition is due,
+            // runnable threads or not. The only one a running CPU can be asked for is Offline.
+            // Withdrawn before the claim, it leaves nothing to do here.
             if (has_pending_transition() &&
                 claim({.current = State::Running, .target = State::Offline}, State::Leaving)) {
                 go_offline_and_halt();
             }
-            // Nothing queued here: before sleeping, take a thread that waits
-            // behind another on a busier CPU. A CPU looks when it goes idle
-            // and when it has just come back (come_back() enters this loop
-            // without picking a thread, so a look in the pick would miss it).
-            // One that has already halted takes no tick and looks again only
-            // when an interrupt wakes it (item 23 of
+            // Nothing queued here: before sleeping, take a thread that waits behind another on a
+            // busier CPU. A CPU looks when it goes idle and when it has just come back (come_back()
+            // enters this loop without picking a thread). One that has already halted takes no tick
+            // and looks again only when an interrupt wakes it (item 23 of
             // docs/repairs/261103/kernel-task-sched.md).
             if (!scheduler.num_runnable() && 0 == scheduler.steal_work_from(Cpu::online_mask())) {
-                // Preemption off across the halt, so that the interrupt
-                // ending it does not switch away from here on its way out:
-                // the time read after the halt is then the halt's end, not
-                // the end of whatever ran next. A preemption it asked for is
-                // taken as this goes, after the count.
+                // Preemption off across the halt, so the interrupt ending it does not switch away
+                // on its way out: the time read after the halt is then the halt's end, not the end
+                // of whatever ran next. A preemption it asked for is taken as this goes, after the
+                // count.
                 AutoPreemptDisabler const no_preemption;
                 auto const now = start_halt();
                 m_arch.idle(m_last_halt, until_next_deadline(now));
@@ -244,10 +226,9 @@ auto IdleThread::run() -> void {
             }
         }
 
-        // Something is runnable. Reschedule with interrupts and preemption
-        // enabled -- Scheduler::Current::reschedule() will not switch from a
-        // non-preemptible context, it only records a pending request -- and
-        // let the next thread run; we are back here when it is our turn again.
+        // Something is runnable. Reschedule with interrupts and preemption enabled, since
+        // Scheduler::Current::reschedule() only records a pending request from a non-preemptible
+        // context; we are back here when it is our turn again.
         Thread::Current::reschedule();
     }
 }
@@ -257,20 +238,14 @@ auto IdleThread::claim(StateMachine asked, State const on_the_way) -> bool {
                                             std::memory_order_acq_rel, std::memory_order_acquire);
 }
 
-/// Offline needs this CPU to run its idle thread, which the next reschedule
-/// there does; Running needs the halted CPU started again. A start that
-/// fails leaves the CPU offline and the target as it was.
+/// Offline needs this CPU to run its idle thread, which the next reschedule there does; Running
+/// needs the halted CPU started again. A start that fails leaves the CPU offline and the target as
+/// it was.
 ///
-/// The CPU and the caller race at |deadline|: the CPU to claim the
-/// transition (claim()), the caller to withdraw it. Both are a
-/// compare-and-swap from the state asked for, so exactly one succeeds. A
-/// caller that withdrew may leave: the CPU, when it looks, finds nothing
-/// asked of it. A caller that lost has a CPU already on its way, past the
-/// point of turning back, and waits for it to arrive. Without the race the
-/// two could each believe the other's answer: a start given up on and a
-/// CPU online behind the caller's back, with nobody starting its Dpc
-/// workers; or a CPU asked to go offline that never could, and a caller
-/// waiting for it for ever.
+/// The CPU and the caller race at |deadline|: the CPU to claim the transition (claim()), the caller
+/// to withdraw it. Both are a compare-and-swap from the state asked for, so exactly one succeeds. A
+/// caller that withdrew may leave: the CPU, when it looks, finds nothing asked of it. A caller that
+/// lost has a CPU already on its way, past the point of turning back, and waits for it to arrive.
 auto IdleThread::transition(State const target, time::Deadline const deadline) -> Status {
     DEBUG_ASSERT(target == State::Offline || target == State::Running);
     auto const states = m_states.load(std::memory_order_acquire);
@@ -313,18 +288,15 @@ auto IdleThread::transition(State const target, time::Deadline const deadline) -
 /// The CPU's own two steps first, then every subsystem's (run_offline_hooks()):
 ///
 ///   1. no thread placed here, and the queued ones moved (deactivate());
-///   2. out of the online mask, which every IPI and TLB shootdown sender
-///      reads first;
-///   3. the hooks, from the highest level down (ours/cpu_hotplug_hook.hpp):
-///      the IPI mailbox closed, for a sender that read the mask just before;
-///      the CPU's own timers cancelled; then the tick stopped, so that the
-///      queue another CPU takes over holds only timers that belong to it.
+///   2. out of the online mask, which every IPI and TLB shootdown sender reads first;
+///   3. the hooks, from the highest level down (ours/cpu_hotplug_hook.hpp): the IPI mailbox
+///      closed, for a sender that read the mask just before; the CPU's own timers cancelled;
+///      then the tick stopped, so the queue another CPU takes over holds only timers that
+///      belong to it.
 ///
-/// Then the halt, whose flag is the last thing written: the control thread
-/// resets the CPU with an INIT once it sees it, and a CPU reset while it held
-/// a lock, here in the signal or the log, would hold it for ever.
-///
-/// The state is Leaving throughout, from run()'s claim: transition() can no
+/// Then the halt, whose flag is the last thing written: the control thread resets the CPU with an
+/// INIT once it sees it, and a CPU reset while it held a lock, here in the signal or the log, would
+/// hold it for ever. The state is Leaving throughout, from run()'s claim: transition() can no
 /// longer withdraw, and waits for the signal below.
 auto IdleThread::go_offline_and_halt() -> void {
     DEBUG_ASSERT(arch::irqs_disabled());
@@ -340,16 +312,13 @@ auto IdleThread::go_offline_and_halt() -> void {
     arch_cpu_halt_offline(m_halted);
 }
 
-/// Going offline in reverse: the hooks from the lowest level up, then the
-/// online mask and Active. INIT has flushed the TLB, so the shootdowns the
-/// CPU missed while away are not missed. Interrupts go on before the loop,
-/// as Thread::Current::become_idle() turns them on at boot; this thread's
-/// preemption state is as the loop left it when the CPU halted.
-///
-/// The claim comes before anything is touched. A CPU that arrives after
-/// transition() gave up on it finds the start withdrawn and halts again,
-/// as it was before the start, taking no lock on the way: the next start
-/// resets it with an INIT, which must not catch it holding one.
+/// Going offline in reverse: the hooks from the lowest level up, then the online mask and Active.
+/// INIT has flushed the TLB, so the shootdowns the CPU missed while away are not missed. Interrupts
+/// go on before the loop, as Thread::Current::become_idle() turns them on at boot; this thread's
+/// preemption state is as the loop left it when the CPU halted. The claim comes before anything is
+/// touched: a CPU that arrives after transition() gave up on it finds the start withdrawn and halts
+/// again, taking no lock, since the next start resets it with an INIT, which must not catch it
+/// holding one.
 auto IdleThread::come_back() -> void {
     DEBUG_ASSERT(arch::irqs_disabled());
     DEBUG_ASSERT(Cpu::id() == m_cpu);

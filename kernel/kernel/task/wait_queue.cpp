@@ -40,22 +40,13 @@ auto WaitQueue::notify_all(Status status) -> void {
     }
 }
 
-/// Takes waiters off the queue without waking them, so the caller can act in
-/// between.
-///
-/// This is the two-phase form of notify_one()/notify_all(): those dequeue and
-/// wake in one step, which is wrong when something has to happen while the
-/// waiters are already committed but not yet running. Mutex::release_slowpath
-/// publishes the new owner into m_state between the two, and Event::signal
-/// records the result before dropping its guard.
-///
-/// The caller already holds m_lock -- "lock_for" names the phase, not an
-/// acquisition. Taking it here would deadlock on the non-recursive SpinLock
-/// that Event::signal is holding when it calls in.
-///
-/// Nothing is returned when the queue is empty, which is what lets the caller
-/// distinguish "nobody was waiting" from "somebody was" without inspecting the
-/// list.
+/// Takes waiters off the queue without waking them, so the caller can act in between: the two-phase
+/// form of notify_one()/notify_all(), for when something has to happen while the waiters are
+/// committed but not yet running (Mutex::release_slowpath publishes the new owner into m_state
+/// between the two, Event::signal records the result before dropping its guard). The caller already
+/// holds m_lock: "lock_for" names the phase, not an acquisition, and taking it here would deadlock
+/// on the non-recursive SpinLock. Nothing is returned when the queue is empty, so the caller can
+/// tell "nobody was waiting" from "somebody was".
 template <typename UnparkThreads>
 auto WaitQueue::lock_for_notify_one(Status status) -> ustl::Option<UnparkThreads> {
     verify_type(Type::Plain);
@@ -65,8 +56,7 @@ auto WaitQueue::lock_for_notify_one(Status status) -> ustl::Option<UnparkThreads
         return ustl::none();
     }
 
-    // begin() is the earliest virtual deadline -- the waiter the scheduler
-    // would have run first had none of them blocked.
+    // begin() is the earliest virtual deadline: the waiter the scheduler would have run first.
     UnparkThreads threads;
     threads.push_back(*dequeue_front_locked(status));
     return ustl::some(ustl::move(threads));

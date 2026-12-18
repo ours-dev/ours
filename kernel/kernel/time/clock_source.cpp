@@ -34,10 +34,8 @@ auto ClockSource::enroll(Self *self, usize hz, Rating rating) -> Status {
         return Status::InvArgs;
     }
 
-    // ns/tick = 1e9 / hz, reduced so both halves fit the u32 ratio. The
-    // reduction is what makes ordinary frequencies fit (1e9/14318180 reduces
-    // to 50000000/715909); a frequency above 2^32 Hz would not, and nothing
-    // enrolled today comes within a factor of two of that.
+    // ns/tick = 1e9 / hz, reduced so both halves fit the u32 ratio: ordinary frequencies fit
+    // (1e9/14318180 reduces to 50000000/715909), a frequency above 2^32 Hz would not.
     auto numerator = usize(duration_cast<Duration>(1_s).count());
     auto denominator = hz;
     mtl::reduce(numerator, denominator);
@@ -96,12 +94,10 @@ auto ClockSource::enqueue_source(Self *self) -> void {
     auto _ = REGISTERED_SOURCES.insert(iter, *self);
 }
 
-/// The list is kept in priority order by enqueue_source(), so the best
-/// source is the first one that is not ruled out. Two things rule one out: a
-/// source marked Unstable (the watchdog's verdict, once there is one), and --
-/// while the tick device runs in oneshot mode -- a source without HpClock: a
-/// coarse source cannot drive high-resolution timers, so oneshot mode must
-/// not switch onto one.
+/// The list is kept in priority order by enqueue_source(), so the best source is the first one not
+/// ruled out: a source marked Unstable (the watchdog's verdict, once there is one), or, while the
+/// tick device runs in oneshot mode, a source without HpClock, since a coarse source cannot drive
+/// high-resolution timers.
 auto ClockSource::select_best_source(bool skipcur) -> Self * {
     auto const oneshot = TickDevice::Current::is_mode_oneshot();
 
@@ -125,9 +121,8 @@ auto ClockSource::Default::read() -> Ticks {
     return TICKS.load(std::memory_order_relaxed);
 }
 
-/// Only ClockSource::Default::CPUNUM calls this, from the periodic tick, so
-/// there is exactly one writer and no lock is needed to keep the three
-/// fields consistent with each other.
+/// Only ClockSource::Default::CPUNUM calls this, from the periodic tick, so there is one writer and
+/// no lock keeps the three fields consistent.
 auto ClockSource::Default::advance_ticks(Ticks num_ticks) -> void {
     auto const before = TICKS.load(std::memory_order_relaxed);
 

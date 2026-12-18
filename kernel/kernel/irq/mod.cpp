@@ -55,11 +55,9 @@ auto attach(VIrqNum const id, Registration &registration, ustl::Option<LineMode>
                      [&](Line &line) { return line.attach(registration, mode); });
 }
 
-/// The registration knows its line, so the caller names only the registration: on a
-/// shared line a number alone cannot say which of its registrations to remove.
-/// VIrqNum::Invalid, which is what an registration not on any line holds, is in no
-/// domain's block and answers NotFound, as it did when the machine had one
-/// table.
+/// The registration knows its line, so the caller names only the registration: on a shared line a
+/// number alone cannot say which registration to remove. VIrqNum::Invalid, which a registration on
+/// no line holds, is in no domain's block and answers NotFound.
 auto detach(Registration &registration) -> Status {
     task::IrqRcuReadGuard const guard;
     auto *const table = get_domain_registry()->domain_for(registration.line_id(), guard);
@@ -100,8 +98,8 @@ auto is_masked_for_test(VIrqNum const id) -> ktl::Result<bool> {
 }
 
 auto irq_for_source(DomainId const id, HIrqNum const source) -> VIrqNum {
-    // One read of the directory, and the answer is a plain number: good after
-    // the guard closes, because a virq is never reused.
+    // One read of the directory; the answer is a plain number, good after the guard closes because
+    // a virq is never reused.
     task::IrqRcuReadGuard const guard;
     return get_domain_registry()->irq_for_source(id, source, guard);
 }
@@ -115,12 +113,10 @@ auto source_for_irq(VIrqNum const id) -> HIrqNum {
     return table->source_for_irq(id);
 }
 
-/// A played interrupt names its line by virq, as every caller outside the
-/// interrupt entry does, and a thread-context entrant into the interrupt path
-/// is a read of the directory like any control call: the guard covers the
-/// lookup and the flow both. The virq is turned into the hardware number
-/// inside the table; a number that is no line becomes HIrqNum::Invalid,
-/// which has no line.
+/// A played interrupt names its line by virq, as every caller outside the interrupt entry does, and
+/// a thread-context entrant into the interrupt path is a read of the directory like any control
+/// call: the guard covers the lookup and the flow both. A number that is no line becomes
+/// HIrqNum::Invalid, which has no line.
 auto handle_irq_for_test(VIrqNum const id) -> IrqReturn {
     task::IrqRcuReadGuard const guard;
     auto *const table = get_domain_registry()->domain_for(id, guard);

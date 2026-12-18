@@ -3,12 +3,10 @@
 #include <ours/task/scheduler_features.hpp>
 
 namespace ours::task {
-/// Answers the runtime form of the same question the SCHED_* switches
-/// answer at compile time.
-///
-/// Each feature is wired to the switch that already gates it, so the two
-/// forms cannot disagree: Fair::try_to_delay_dequeue() asks this, and its
-/// only caller is itself guarded by `if constexpr (SCHED_DELAY_DEQUEUE)`.
+/// The runtime form of the question the SCHED_* switches answer at compile time. Each feature is
+/// wired to the switch that already gates it, so the two cannot disagree
+/// (Fair::try_to_delay_dequeue() asks this, and its only caller is guarded by `if constexpr
+/// (SCHED_DELAY_DEQUEUE)`).
 auto has_feature(Feature features) -> bool {
     auto enabled = Feature{};
 

@@ -18,15 +18,11 @@
 
 namespace ours {
 namespace {
-    /// One sync_exec() request, as the CPUs being asked see it.
-    ///
-    /// It lives on the *caller's stack*, and is linked into every target's
-    /// mailbox from there. That is safe because sync_exec() does not return
-    /// until |outstanding| is empty, and a target's last touch of this object
-    /// is the store that clears its own bit -- so the frame cannot go away
-    /// under a CPU that is still reading it. Living on the caller's stack is
-    /// also what makes this allocation-free, which matters because the first
-    /// caller may run long before there is a heap.
+    /// One sync_exec() request, as the CPUs being asked see it. It lives on the caller's stack and
+    /// is linked into every target's mailbox from there: sync_exec() does not return until
+    /// |outstanding| is empty, and a target's last touch is the store that clears its own bit, so
+    /// the frame cannot go away under a CPU still reading it. That also makes it allocation-free,
+    /// which matters because the first caller may run before there is a heap.
     struct SyncCall {
         IpiService::SyncTask task;
         void *context;
@@ -36,13 +32,9 @@ namespace {
         std::atomic<CpuMask> outstanding;
     };
 
-    /// One target CPU's place in that target's queue.
-    ///
-    /// Split from SyncCall because an intrusive hook may be on exactly one list
-    /// at a time, and one request goes into several CPUs' mailboxes at once.
-    /// Linking a single node into three lists is not a subtle mistake -- the
-    /// list caught it with a `ud2` on the second push -- but it is an easy one
-    /// to make, because the request really is one thing.
+    /// One target CPU's place in that target's queue. Split from SyncCall because an intrusive hook
+    /// may be on exactly one list at a time, and one request goes into several CPUs' mailboxes at
+    /// once.
     struct SyncSlot {
         SyncCall *call;
         ustl::collections::intrusive::ListMemberHook<> queue_hook;
@@ -50,18 +42,11 @@ namespace {
     };
     USTL_DECLARE_LIST(SyncSlot, SyncSlotList, SyncSlot::QueueListOption);
 
-    /// What a CPU has been asked to run.
-    ///
-    /// A queue rather than a single slot: two CPUs may each start a sync_exec()
-    /// naming this one, and neither may drop the other's request. The lock is
-    /// only ever taken by a *sender* for a CPU that is not itself, or by this
-    /// CPU's own handler -- never both from the same CPU -- so a handler
-    /// interrupting a sender on the same core cannot deadlock on it.
-    ///
-    /// That argument does not cover preemption, so the lock is still held
-    /// with interrupts off on both sides. A sender preempted while holding
-    /// CPU B's mailbox lock leaves it held by its own CPU, and the next
-    /// thread there to sync_exec() B spins on it for good.
+    /// What a CPU has been asked to run: a queue rather than a single slot, since two CPUs may each
+    /// start a sync_exec() naming this one and neither may drop the other's request. The lock is
+    /// taken only by a sender for another CPU or by this CPU's own handler, never both from one
+    /// CPU, but a sender preempted while holding CPU B's mailbox lock would leave it held by its
+    /// own CPU, so it is held with interrupts off on both sides.
     struct Mailbox {
         Lock<sync::SpinLock> lock{lock_class<struct IpiMailboxLock>()};
         SyncSlotList calls TA_GUARDED(lock);
@@ -70,14 +55,10 @@ namespace {
         bool closed TA_GUARDED(lock) = false;
     };
 
-    /// Clears |cpu|'s bit in |call|: the CPU has run the task, or will never
-    /// be asked to. The last time that CPU's side touches |call|, whose frame
-    /// may go the instant the final bit clears.
-    ///
-    /// Release, and a CAS loop because std::atomic<CpuMask> has no fetch_and:
-    /// two CPUs answering the same request at once would otherwise each store
-    /// a mask still carrying the other's bit, and the caller would wait for
-    /// an answer that had already been given.
+    /// Clears |cpu|'s bit in |call|: the CPU has run the task, or will never be asked to. The last
+    /// time that CPU's side touches |call|, whose frame may go the instant the final bit clears.
+    /// Release, in a CAS loop because std::atomic<CpuMask> has no fetch_and: two CPUs answering at
+    /// once would otherwise each store a mask still carrying the other's bit.
     auto answer(SyncCall &call, CpuNum const cpu) -> void {
         auto const others = ~CpuMask::of(cpu);
         auto expected = call.outstanding.load(std::memory_order_relaxed);
@@ -93,33 +74,19 @@ namespace {
     using CurrentMailbox = mm::CpuLocal::Current<Mailbox>;
 } // namespace
 
-/// Builds every CPU's mailbox.
-///
-/// A Mailbox holds a SpinLock and an intrusive list, and an intrusive list is
-/// not a valid empty list when it is merely zeroed -- its sentinel has to point
-/// at itself. The per-CPU template memory a CPU_LOCAL object starts life in is
-/// zeroed, so it cannot be used as one: the first push_back() wrote through a
-/// null next-pointer and took a page fault. Placement-new over each CPU's copy
-/// is how Scheduler::init(), IdleThread::init() and DpcRunner::init() each
-/// answer the same thing.
-///
-/// Every possible CPU, driven from the boot CPU, rather than each CPU building
-/// its own on the way up: an AP can take a generic IPI from the moment it
-/// enables interrupts, and the CPU that sends it fills the target's mailbox
-/// before that. time::init() builds every TimerQueue here for the same reason.
+/// Builds every CPU's mailbox. A Mailbox holds a SpinLock and an intrusive list, which is not a
+/// valid empty list when merely zeroed (its sentinel must point at itself), and the per-CPU
+/// template memory starts zeroed; placement-new over each CPU's copy is how Scheduler::init(),
+/// IdleThread::init() and DpcRunner::init() answer the same thing. Every possible CPU is built from
+/// the boot CPU, since an AP can take a generic IPI from the moment it enables interrupts and the
+/// sender fills the target's mailbox before that.
 INIT_CODE
 auto IpiService::init() -> void {
     cpu_possible_mask().for_each([](CpuNum cpu) { new (&CurrentMailbox::get(cpu)) Mailbox(); });
 }
 
-/// Delegates rather than repeating the filter.
-///
-/// The two overloads disagreed: this one dropped an inactive CPU but would
-/// happily interrupt the calling CPU, which the mask form refuses on purpose
-/// and explains at length below. Nothing calls this one today, so the
-/// disagreement had never been paid for -- and an overload whose behaviour
-/// differs from its sibling's for no stated reason is a trap laid for whoever
-/// calls it first.
+/// Delegates to the mask form, which drops the calling CPU (a reschedule request for it is a
+/// pending-preemption bit, not an interrupt to itself) and inactive CPUs.
 auto IpiService::send_resched(CpuNum cpu) -> void {
     send_resched(CpuMask::of(cpu));
 }
@@ -127,13 +94,9 @@ auto IpiService::send_resched(CpuNum cpu) -> void {
 auto IpiService::send_resched(CpuMask const &mask) -> void {
     auto const local_cpu = Cpu::id();
 
-    // The local CPU is never a target: a reschedule request for this CPU is a
-    // pending-preemption bit, not an interrupt to itself, and every caller has
-    // already recorded that bit before coming here. Inactive CPUs cannot take
-    // a reschedule either. What is left is what gets the IPI -- |targets|,
-    // not |mask|: this used to filter into |targets| and then test and send
-    // |mask| anyway, so every wakeup on the boot CPU interrupted itself
-    // ("IPI-Resched on CPU[0]" in the boot log) and inactive CPUs were IPI'd.
+    // The local CPU is never a target: a reschedule request for this CPU is a pending-preemption
+    // bit, not an interrupt to itself, and every caller has already recorded that bit. Inactive
+    // CPUs cannot take a reschedule either. What is left, |targets|, gets the IPI.
     auto targets = mask;
     targets.set(local_cpu, 0);
     targets &= task::Scheduler::peek_active_mask();
@@ -154,11 +117,9 @@ auto IpiService::suspend_others() -> void {
 
     arch_mp_suspend(targets);
 
-    // Wait for the machine to go quiet, but do not insist. Each CPU clears its
-    // own Online bit as the last thing it does, so "quiet" is something that
-    // can be observed rather than waited out with a made-up delay -- and the
-    // bound is what keeps a CPU that cannot answer from taking the caller down
-    // with it.
+    // Wait for the machine to go quiet, but do not insist. Each CPU clears its own Online bit as
+    // the last thing it does, so "quiet" can be observed rather than waited out, and the bound
+    // keeps a CPU that cannot answer from taking the caller down with it.
     constexpr auto MAX_SPINS = usize{10'000'000};
     for (auto spin = usize{0}; spin < MAX_SPINS; ++spin) {
         if (Cpu::num_online_cpus() <= 1) {
@@ -180,31 +141,21 @@ auto IpiService::sync_exec(CpuMask targets, SyncTask task, void *context) -> voi
     DEBUG_ASSERT(task);
     DEBUG_ASSERT(!arch::irqs_disabled(), "sync_exec() spins on CPUs that answer from interrupts");
 
-    // Interrupts off from asking which CPU this is until this CPU's share has
-    // run, for two reasons.
-    //
-    //  - The thread stays on this CPU. |self| is taken out of the targets and
-    //    served here instead of being interrupted; a thread preempted and moved
-    //    in between would serve the CPU it moved to, which also gets the IPI,
-    //    and the CPU it left would never run |task| at all. For a TLB shootdown
-    //    that CPU keeps the stale translation.
-    //  - The share runs in the context |task| is promised: the other CPUs run
-    //    theirs in their interrupt handlers, with interrupts off. Run here with
-    //    them on, a task that takes a lock an interrupt handler also takes
-    //    would deadlock against the first interrupt to arrive on this CPU.
-    //
-    // Disabling preemption alone would give the first and not the second.
-    //
-    // Back on before the wait, which has to be able to take the other CPUs'
-    // requests: two CPUs each waiting on the other with interrupts off would
-    // wait for ever. Nothing in the wait depends on which CPU this is.
+    // Interrupts off from asking which CPU this is until this CPU's share has run, for two reasons:
+    // the thread stays on this CPU (|self| is served here instead of being interrupted, so a thread
+    // moved in between would serve the CPU it moved to, which also gets the IPI, and the CPU it
+    // left would never run |task|), and the share runs in the context |task| is promised (the other
+    // CPUs run theirs in interrupt handlers with interrupts off, so a task that takes a lock an
+    // interrupt handler also takes would deadlock against the first interrupt here). Disabling
+    // preemption alone gives the first and not the second. Back on before the wait, which has to
+    // take the other CPUs' requests: two CPUs each waiting on the other with interrupts off would
+    // wait for ever.
     ::arch::AutoInterruptDisabler no_interrupts;
     auto const self = Cpu::id();
     auto const run_here = targets.test(self);
 
-    // Only CPUs that can actually take the interrupt. A CPU that is not online
-    // has no mailbox worth filling and would never clear its bit, which would
-    // turn the wait below into a hang.
+    // Only CPUs that can take the interrupt: a CPU that is not online has no mailbox worth filling
+    // and would never clear its bit, turning the wait below into a hang.
     targets &= Cpu::online_mask();
     targets.set(self, false);
 
@@ -217,15 +168,13 @@ auto IpiService::sync_exec(CpuMask targets, SyncTask task, void *context) -> voi
 
     SyncCall call{.task = task, .context = context, .outstanding = targets};
 
-    // One slot per CPU, on this stack beside the request. MAX_CPU of them
-    // rather than one per target so that a slot can be indexed by CPU number;
-    // at sixteen CPUs that is 384 bytes of a 16 KiB kernel stack.
+    // One slot per CPU, on this stack beside the request, indexed by CPU number (MAX_CPU of them:
+    // 384 bytes of a 16 KiB kernel stack at sixteen CPUs).
     SyncSlot slots[MAX_CPU]{};
 
-    // One mailbox lock at a time, never two at once, so two CPUs asking each
-    // other cannot build a cycle. A mailbox found closed belongs to a CPU
-    // that left the online mask after it was read above: it is answered for
-    // here, and not interrupted.
+    // One mailbox lock at a time, never two, so two CPUs asking each other cannot build a cycle. A
+    // mailbox found closed belongs to a CPU that left the online mask after it was read above: it
+    // is answered for here, and not interrupted.
     auto queued = targets;
     targets.for_each([&call, &slots, &queued](CpuNum cpu) {
         slots[cpu].call = &call;
@@ -244,8 +193,8 @@ auto IpiService::sync_exec(CpuMask targets, SyncTask task, void *context) -> voi
         send_event(queued, Event::Generic);
     }
 
-    // The caller's own share, run here rather than sent: a CPU cannot service
-    // its own IPI while it is standing in this function.
+    // The caller's own share, run here rather than sent: a CPU cannot service its own IPI while it
+    // is standing in this function.
     if (run_here) {
         task(context);
     }
@@ -263,15 +212,14 @@ auto IpiService::handle_generic() -> void {
     for (;;) {
         SyncCall *call = nullptr;
         {
-            // Interrupts are already off in the handler; IrqSave states the
-            // lock's rule here as well, see Mailbox.
+            // Interrupts are already off in the handler; IrqSave states the lock's rule here as
+            // well (see Mailbox).
             Guard<sync::SpinLock, IrqSave> guard{mailbox.lock};
             if (mailbox.calls.empty()) {
                 return;
             }
-            // The slot is read out here and not held: it lives on the caller's
-            // stack next to the request, and both go away the moment the last
-            // bit clears below.
+            // The slot is read out here and not held: it lives on the caller's stack next to the
+            // request, and both go away the moment the last bit clears below.
             call = mailbox.calls.front().value().call;
             mailbox.calls.pop_front();
         }
@@ -281,11 +229,10 @@ auto IpiService::handle_generic() -> void {
     }
 }
 
-/// Closed in the same critical section that a sender queues in, so a request
-/// is either queued before the close, and run here, or finds the mailbox
-/// closed. The requests are run with the lock held, as handle_generic() does
-/// not, because nothing else may queue meanwhile; a task takes no mailbox
-/// lock (sync_exec() forbids it to call sync_exec()).
+/// Closed in the same critical section that a sender queues in, so a request is either queued
+/// before the close and run here, or finds the mailbox closed. The requests run with the lock held,
+/// unlike handle_generic(), because nothing else may queue meanwhile; a task takes no mailbox lock
+/// (sync_exec() forbids it to call sync_exec()).
 auto IpiService::close_mailbox() -> void {
     DEBUG_ASSERT(arch::irqs_disabled());
     auto &mailbox = CurrentMailbox::get();

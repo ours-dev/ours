@@ -59,15 +59,10 @@ auto TimerQueue::base_of(ClockId clockid) -> ClockBase & {
     return m_bases[static_cast<usize>(clockid)];
 }
 
-/// The earliest deadline on this queue, in monotonic time: the timers' and
-/// the preemption deadline.
-///
-/// A timer's deadline is expressed in its own clock, and the tick device is
-/// programmed in monotonic time, so each base's head has to be brought back
-/// across that base's offset before the minimum means anything. Every offset
-/// is zero today -- Boottime only diverges from Monotonic across a suspend,
-/// which does not exist yet -- so this is the expression being right rather
-/// than a behaviour change.
+/// The earliest deadline on this queue, in monotonic time: the timers' and the preemption deadline.
+/// A timer's deadline is in its own clock and the tick device is programmed in monotonic time, so
+/// each base's head is brought back across that base's offset before the minimum means anything
+/// (every offset is zero today).
 auto TimerQueue::earliest_deadline_locked() const -> TimePoint<> {
     TimePoint<> deadline = INFINITE_TIME;
     for (auto const &base: m_bases) {
@@ -106,13 +101,11 @@ auto TimerQueue::reprogram_locked() -> void {
     TIMER_QUEUE_PROGRAMS.add(1);
     auto const status = TickDevice::Current::get().program_event(deadline);
     if (Status::Ok != status) {
-        // The device did not take the deadline, so it may be unarmed or armed
-        // for an older one; either way it is not armed for |deadline|, and
-        // saying it was would make the next reprogram for the same deadline a
-        // no-op. Forgetting what it holds makes that call try again. Nothing
-        // here can retry by itself: the next activation, cancellation or
-        // expiry on this queue does. A refusal is rare, since the device has
-        // already retried at its minimum delta by the time it says no.
+        // The device did not take the deadline, so it may be unarmed or armed for an older one;
+        // saying it was armed for |deadline| would make the next reprogram for that deadline a
+        // no-op. Forgetting what it holds makes that call try again, which the next activation,
+        // cancellation or expiry on this queue does. A refusal is rare: the device has already
+        // retried at its minimum delta.
         m_armed_deadline = UNKNOWN_DEADLINE;
         TIMER_QUEUE_PROGRAM_REFUSED.add(1);
         m_refused.store(true, std::memory_order_relaxed);
@@ -178,16 +171,13 @@ auto TimerQueue::set_preemption_deadline(TimePoint<> const deadline) -> void {
         reprogram_locked();
     }
 
-    // A refusal cannot be passed on here: the caller holds the run queue
-    // lock, and the answer swaps devices under locks of its own. Nor can it
-    // wait for the next visit to this queue, as a refusal from a timer does:
-    // a CPU that runs one thread and arms no timer makes no such visit, and
-    // with the device refusing it gets no tick, so nothing would ever come.
-    // A timer IPI to this CPU is that visit, made as soon as interrupts are
-    // back on: its handler runs the queue, which reprograms and passes the
-    // refusal on with no lock held. Read with interrupts off, as the caller
-    // has them, so nothing on this CPU takes the flag between here and the
-    // send.
+    // A refusal cannot be passed on here: the caller holds the run queue lock, and the answer swaps
+    // devices under locks of its own. Nor can it wait for the next visit to this queue, as a
+    // refusal from a timer does: a CPU that runs one thread and arms no timer makes no such visit,
+    // and with the device refusing it gets no tick. A timer IPI to this CPU is that visit, made as
+    // soon as interrupts are back on: its handler runs the queue, which reprograms and passes the
+    // refusal on with no lock held. Read with interrupts off, so nothing on this CPU takes the flag
+    // between here and the send.
     if (m_refused.load(std::memory_order_relaxed)) {
         IpiService::send_event(Cpu::id(), IpiEvent::Timer);
     }
@@ -223,14 +213,14 @@ auto TimerQueue::try_rearm_device() -> bool {
     return !m_refused.exchange(false, std::memory_order_relaxed);
 }
 
-/// The dying queue's lock, then this one's. Nothing else holds two queue
-/// locks at once -- with_queue_locked() and every queue operation take one --
-/// so the order cannot meet its reverse. Interrupts off for the whole move,
-/// so this CPU's queue is the one reprogrammed and asked about a refusal.
+/// The dying queue's lock, then this one's. Nothing else holds two queue locks at once
+/// (with_queue_locked() and every queue operation take one), so the order cannot meet its reverse.
+/// Interrupts off for the whole move, so this CPU's queue is the one reprogrammed and asked about a
+/// refusal.
 ///
-/// A timer keeps its deadline and handler; only the queue it names changes,
-/// under both locks. Its m_active_cpu is INVALID_CPU_NUM, since only a
-/// timer popped by run_expired_timers() has another, and |cpu| runs none.
+/// A timer keeps its deadline and handler; only the queue it names changes, under both locks. Its
+/// m_active_cpu is INVALID_CPU_NUM: only a timer popped by run_expired_timers() has another, and
+/// |cpu| runs none.
 auto TimerQueue::take_over_from(CpuNum const cpu) -> void {
     arch::AutoInterruptDisabler const no_interrupts;
     auto &self = TimerQueue::get();
@@ -291,11 +281,9 @@ auto TimerQueue::remove_locked(Timer &timer) -> void {
 
 auto TimerQueue::activate_timer(Timer &timer, Deadline deadline, Timer::Handler on_expired)
     -> void {
-    // This CPU from the choice of the queue to the notify at the end. A thread
-    // may be preempted and move to another CPU at any point it is not
-    // disabled for, and then it would lock the queue of the CPU it left,
-    // reprogram the device of the CPU it is on for that queue's deadline, and
-    // ask the wrong queue whether its device refused.
+    // This CPU from the choice of the queue to the notify at the end: a thread preempted and moved
+    // to another CPU would lock the queue of the CPU it left, reprogram the device of the CPU it is
+    // on for that queue's deadline, and ask the wrong queue whether its device refused.
     arch::AutoInterruptDisabler const no_interrupts;
     auto &self = TimerQueue::get();
     self.m_canary.verify<Self>();
@@ -305,11 +293,10 @@ auto TimerQueue::activate_timer(Timer &timer, Deadline deadline, Timer::Handler 
 
         ASSERT(!timer.is_linked(), "Timer activated while still queued");
 
-        // Inside our own handler: run_expired_timers() has unlinked us and is
-        // waiting for the handler to return, so re-arming is safe -- unless a
-        // cancel() raced in, in which case the canceller is about to destroy
-        // the timer and the right thing is to do nothing at all. On any other
-        // CPU's handler it is a bug: that CPU still owns the timer.
+        // Inside our own handler: run_expired_timers() has unlinked us and is waiting for the
+        // handler to return, so re-arming is safe, unless a cancel() raced in, in which case the
+        // canceller is about to destroy the timer and nothing is to be done. On any other CPU's
+        // handler it is a bug: that CPU still owns the timer.
         auto const cpu = Cpu::id();
         auto const active_cpu = timer.m_active_cpu.load(std::memory_order_acquire);
         if (active_cpu == cpu) {
@@ -357,11 +344,9 @@ auto TimerQueue::pop_expired_locked(TimePoint<> now) -> Timer * {
     return nullptr;
 }
 
-/// Runs this CPU's expired timers. Each expired timer is unlinked and marked
-/// active under the queue's lock, run with the lock dropped, and marked
-/// inactive afterwards; the ordering of those three is the whole cancel()
-/// protocol (see Timer), so it is spelled out rather than folded into a
-/// helper.
+/// Runs this CPU's expired timers. Each is unlinked and marked active under the queue's lock, run
+/// with the lock dropped, and marked inactive afterwards; the ordering of those three is the whole
+/// cancel() protocol (see Timer), so it is spelled out rather than folded into a helper.
 auto TimerQueue::run_expired_timers() -> usize {
     m_canary.verify<Self>();
     DEBUG_ASSERT(this == &TimerQueue::get(), "Running another CPU's timers");
@@ -375,9 +360,9 @@ auto TimerQueue::run_expired_timers() -> usize {
         // The device has fired, so nothing is armed any more; whatever is
         // left after this pass gets programmed afresh at the end.
         m_armed_deadline = INFINITE_TIME;
-        // Emptied here, not left for the scheduler: until the reschedule
-        // sets the next one, a slot still in the past would arm the device
-        // for "now" at the end of this pass, and again after every interrupt.
+        // Emptied here, not left for the scheduler: until the reschedule sets the next one, a slot
+        // still in the past would arm the device for "now" at the end of this pass, and again after
+        // every interrupt.
         slice_over = now >= m_preemption_deadline;
         if (slice_over) {
             m_preemption_deadline = INFINITE_TIME;
@@ -397,16 +382,15 @@ auto TimerQueue::run_expired_timers() -> usize {
             if (!timer) {
                 break;
             }
-            // From here until the lock is retaken below, this CPU is inside
-            // the handler; the flag goes up in the same critical section
-            // that hands the timer out so there is no instant where the
-            // handler runs unrecorded.
+            // From here until the lock is retaken below, this CPU is inside the handler; the flag
+            // goes up in the same critical section that hands the timer out, so there is no instant
+            // where the handler runs unrecorded.
             m_running = timer;
         }
         num_expired += 1;
 
-        // Lock dropped, interrupts still off (we are the tick). Releasing the
-        // lock above is the release fence that publishes m_active_cpu.
+        // Lock dropped, interrupts still off (we are the tick); releasing the lock above is the
+        // release fence that publishes m_active_cpu.
         auto const result = timer->on_expired();
 
         {
@@ -414,17 +398,13 @@ auto TimerQueue::run_expired_timers() -> usize {
             m_running = nullptr;
 
             if (result == Timer::HandlerResult::Restart && !timer->is_cancelled()) {
-                // The handler forwarded the deadline and wants to go back in.
-                // It is still marked active on this CPU, which is the state
-                // activate_timer() recognises as "re-arming from the handler";
-                // a cancel() that raced the handler wins and the timer stays
-                // out.
-                //
-                // The device is not armed for it here: put in as the head it
-                // would be armed now and again, for the same timer, at the end
-                // of the pass, which arms it once for everything that is left.
-                // The timer is in its set from this lock hold on, so a
-                // cancel() on any CPU finds it where it always has.
+                // The handler forwarded the deadline and wants to go back in. It is still marked
+                // active on this CPU, the state activate_timer() recognises as "re-arming from the
+                // handler"; a cancel() that raced the handler wins and the timer stays out. The
+                // device is not armed for it here: put in as the head it would be armed now and
+                // again at the end of the pass, which arms it once for everything left. The timer
+                // is in its set from this lock hold on, so a cancel() on any CPU finds it where it
+                // always has.
                 ASSERT(!timer->is_linked(), "Restarted timer re-armed itself as well");
                 insert_locked(*timer);
             }
@@ -434,12 +414,10 @@ auto TimerQueue::run_expired_timers() -> usize {
         timer->m_active_cpu.store(INVALID_CPU_NUM, std::memory_order_release);
     }
 
-    // A pass that ran a callback holds the device off for as long as it took.
-    // Without that, a periodic timer whose callback is slower than its period
-    // is due again within one period of the pass's end, the device interrupts
-    // as soon as it can, and the thread it interrupts is left the gap between
-    // two callbacks and nothing more. The clock is read before the lock is
-    // taken. A pass that ran nothing leaves an earlier hold-off as it is.
+    // A pass that ran a callback holds the device off for as long as it took: otherwise a periodic
+    // timer whose callback is slower than its period is due again within one period of the pass's
+    // end, and the thread it interrupts is left only the gap between two callbacks. The clock is
+    // read before the lock is taken. A pass that ran nothing leaves an earlier hold-off as it is.
     TimePoint<> hold_off_until = NO_HOLD_OFF;
     if (num_expired != 0) {
         auto const end = SteadyClock::now();

@@ -29,9 +29,8 @@ auto DpcRunner::Queue::start(char const *name, CpuNum cpu) -> Status {
     }
     m_stopped.unsignal();
 
-    // A captureless lambda so this converts to a plain function pointer: the
-    // queue travels as the thread's argument rather than being bound into the
-    // entry point, which is what used to allocate.
+    // A captureless lambda converts to a plain function pointer: the queue travels as the thread's
+    // argument, not bound into the entry point.
     m_thread = task::Thread::spawn(
         name, [](void *arg) -> i32 { return static_cast<Queue *>(arg)->do_work(); }, this,
         task::DEFAULT_PRIORITY);
@@ -40,9 +39,8 @@ auto DpcRunner::Queue::start(char const *name, CpuNum cpu) -> Status {
     }
 
     m_thread->set_cpu_affinity_hard(CpuMask::of(cpu));
-    // detach() fails only for a thread that is already Dead or that a
-    // join() has claimed, and one just spawned is neither; resume()
-    // answers only Ok.
+    // detach() fails only for a thread that is Dead or that a join() has claimed, and one just
+    // spawned is neither; resume() answers only Ok.
     [[maybe_unused]]
     auto const detached = m_thread->detach();
     DEBUG_ASSERT(Status::Ok == detached);
@@ -50,16 +48,11 @@ auto DpcRunner::Queue::start(char const *name, CpuNum cpu) -> Status {
     return Status::Ok;
 }
 
-/// Interrupts stay off for the whole critical section, which is what every
-/// other queue in the tree does (TimerQueue takes its own lock exactly this
-/// way) and what this one needs now that the interrupt exit really preempts.
-///
-/// With a plain Guard the tick could land inside the section and switch the
-/// holder away; a spinlock is not released by a context switch, so the next
-/// thread on this CPU to reach the queue -- Thread::Current::exit() queueing
-/// its teardown Dpc -- found the lock held by a thread that was no longer
-/// running and died on SpinLock::acquire()'s !is_held(). Nothing else can
-/// release it, since the holder is only rescheduled by this same CPU.
+/// Interrupts stay off for the whole critical section, as in every other queue in the tree
+/// (TimerQueue takes its own lock this way): with a plain Guard the tick could land inside the
+/// section and switch the holder away, and a spin lock is not released by a context switch, so the
+/// next thread on this CPU to reach the queue (Thread::Current::exit() queueing its teardown Dpc)
+/// would find the lock held by a thread no longer running.
 auto DpcRunner::Queue::enqueue(Dpc &dpc, CpuNum cpu, Level level) -> void {
     Guard<sync::SpinLock, IrqSave> guard{m_lock};
 
@@ -86,9 +79,8 @@ auto DpcRunner::Queue::cancel(Dpc &dpc) -> Status {
     return Status::Ok;
 }
 
-/// The flag is set and the worker woken in one critical section, the one
-/// the worker reads the flag and pops a Dpc in; see do_work() for why that
-/// loses no Dpc and runs none twice.
+/// The flag is set and the worker woken in one critical section, the one the worker reads the flag
+/// and pops a Dpc in (see do_work()), so no Dpc is lost and none runs twice.
 auto DpcRunner::Queue::stop(time::Deadline const deadline) -> Status {
     {
         Guard<sync::SpinLock, IrqSave> guard{m_lock};
@@ -134,11 +126,10 @@ auto DpcRunner::Queue::do_work() -> i32 {
         {
             Guard<sync::SpinLock, IrqSave> guard{m_lock};
 
-            // Read where a Dpc is popped, under the same lock as enqueue()
-            // and stop(): a Dpc already popped runs, once, on this worker;
-            // one still in the list stays there for the next worker, whether
-            // it was queued before stop() or after. The event is left
-            // signalled, so the next worker looks at the list at once.
+            // Read where a Dpc is popped, under the same lock as enqueue() and stop(): a Dpc
+            // already popped runs, once, on this worker; one still in the list stays for the next
+            // worker, whether queued before stop() or after. The event is left signalled, so the
+            // next worker looks at the list at once.
             if (m_stopping) {
                 break;
             }
@@ -152,26 +143,12 @@ auto DpcRunner::Queue::do_work() -> i32 {
             next = &front.value();
             m_list.pop_front();
 
-            // The queue is done with this Dpc *here*, while the lock is still
-            // held -- not after the callback returns.
-            //
-            // A Dpc may be destroyed by its own callback: the one on this
-            // path lives on the exiting thread's kernel stack and the callback
-            // frees that stack (Thread::Current::exit()). Marking it idle
-            // afterwards, as this used to, wrote through a dangling pointer
-            // and hung the boot at the first thread exit. Nothing below
-            // touches |next| except the invoke() itself, which the object is
-            // still alive for.
-            //
-            // Copying the Dpc onto this worker's stack under the lock and
-            // invoking the copy would also leave the original untouched once
-            // it leaves the list; no copy is needed, because nothing reads
-            // the Dpc after the call.
-            //
-            // The visible consequence is that State::Running is no longer
-            // observable and cancel() of an already-popped Dpc reports
-            // NotFound rather than BadState: once a Dpc has left the list it
-            // cannot be cancelled.
+            // The queue is done with this Dpc here, under the lock, not after the callback returns:
+            // a Dpc may be destroyed by its own callback (the one on this path lives on the exiting
+            // thread's kernel stack, which the callback frees, Thread::Current::exit()), so nothing
+            // below touches |next| except the invoke() itself. No copy is needed, since nothing
+            // reads the Dpc after the call. State::Running is therefore not observable, and
+            // cancel() of an already-popped Dpc reports NotFound, not BadState.
             DpcRunner::mark_idle(*next);
         }
 
@@ -184,19 +161,10 @@ auto DpcRunner::Queue::do_work() -> i32 {
     return 0;
 }
 
-/// Construct |cpu|'s runner before anything touches it. CpuLocal hands out
-/// zero-filled storage, and a zeroed Queue is not an empty Queue: its
-/// intrusive list header is {null, null} rather than self-pointing, and its
-/// Event's canary is 0. Nothing notices until the first enqueue -- do_work()
-/// parks on the event without ever inspecting the list, and List::insert()
-/// does not consult empty(), it links against the header directly, so
-/// link_before() writes through the header's null prev and takes a page
-/// fault at the first Dpc ever queued.
-///
-/// Every other per-CPU object in this tree is built the same way:
-/// Scheduler::init() opens with `new (this) Self()`, IdleThread::init() with
-/// `new (this) IdleThread(cpunum)`, IpiService::init() with a placement-new
-/// per possible CPU.
+/// Constructs |cpu|'s runner before anything touches it. CpuLocal hands out zero-filled storage,
+/// and a zeroed Queue is not an empty one: its intrusive list header is {null, null} rather than
+/// self-pointing, so the first Dpc ever queued would fault in List::insert(). Every other per-CPU
+/// object is built the same way (Scheduler::init(), IdleThread::init(), IpiService::init()).
 auto DpcRunner::init(CpuNum cpu) -> void {
     new (&Current::get(cpu)) Self();
 }
@@ -255,37 +223,26 @@ auto DpcRunner::cancel(Dpc &dpc) -> Status {
 }
 
 namespace {
-    /// Every possible CPU's runner, and the boot CPU's workers.
-    ///
-    /// Threading is the first level at which either can run: the workers are
-    /// threads, and task::init() -- which builds the schedulers and each CPU's
-    /// idler -- is what main.cpp finishes immediately before publishing this
-    /// level. Registered as a hook rather than called from main.cpp so the
-    /// dependency lives next to the code that has it; the tick's
-    /// start_ticks() sits on the same level for the same reason.
-    ///
-    /// The *storage* is built for every possible CPU here, not just the boot
-    /// one, because a Dpc can be enqueued on a CPU long before that CPU has
-    /// anything to drain it -- and enqueueing onto zeroed storage faults. This
-    /// used to build only the running CPU's, with a comment saying a secondary
-    /// still owed itself the call from its own bring-up path; nothing ever
-    /// paid it, so the first thread to exit on an AP took a page fault in
-    /// DpcRunner::Queue::enqueue().
+    /// Every possible CPU's runner, and the boot CPU's workers. Threading is the first level at
+    /// which either can run: the workers are threads, and task::init() builds the schedulers and
+    /// each CPU's idler. A hook rather than a call from main.cpp, so the dependency lives next to
+    /// the code that has it. The storage is built for every possible CPU, because a Dpc can be
+    /// enqueued on a CPU long before that CPU has anything to drain it, and enqueueing onto zeroed
+    /// storage faults.
     INIT_CODE
     auto init_dpc_runners() -> void {
         cpu_possible_mask().for_each([](CpuNum cpu) { DpcRunner::init(cpu); });
 
-        // Only the boot CPU's workers, because it is the only CPU online at
-        // this level; the rest follow at Platform, below.
+        // Only the boot CPU's workers: it is the only CPU online at this level; the rest follow at
+        // Platform, below.
         DpcRunner::start_workers(Cpu::id());
     }
     GKTL_INIT_HOOK(DpcRunnerInit, init_dpc_runners, gktl::InitLevel::Threading);
 
-    /// The secondaries' workers, once x86_bring_aps() has actually started
-    /// them. A worker is pinned to its CPU with set_cpu_affinity_hard(), and
-    /// resume() places a thread through select_target_cpu(), whose candidate
-    /// sets are all subsets of the online mask -- so a worker pinned to a CPU
-    /// that is not online yet has nowhere to be put.
+    /// The secondaries' workers, once x86_bring_aps() has started them: a worker is pinned to its
+    /// CPU with set_cpu_affinity_hard(), and resume() places a thread through select_target_cpu(),
+    /// whose candidate sets are subsets of the online mask, so a worker pinned to a CPU not yet
+    /// online has nowhere to be put.
     INIT_CODE
     auto start_secondary_dpc_workers() -> void {
         auto secondaries = Cpu::online_mask();

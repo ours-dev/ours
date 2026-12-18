@@ -9,9 +9,9 @@ namespace {
     AnchorStore STORE = nullptr;
     void *CONTEXT = nullptr;
     u64 OFFSET = 0;
-    /// The generation the page's sequence word is at. Even means the other words
-    /// agree. Kept here so a publish does not have to read the page back: the
-    /// page starts at zero, and every publish advances this by two.
+    /// The generation the page's sequence word is at: even means the other words agree. Kept here
+    /// so a publish does not read the page back; the page starts at zero and every publish advances
+    /// this by two.
     u64 SEQ = 0;
     /// User VA of the counter, or 0 when ring 3 has no mapping of it.
     VirtAddr COUNTER_VA{};
@@ -60,14 +60,14 @@ auto publish_anchor(AnchorReading const &reading) -> void {
         return;
     }
 
-    // Odd first, so a reader who catches the payload mid-copy retries.
-    // |accessible| is 1 only when a user VA of the counter has been bound:
-    // a sample of a different counter scaled by this anchor is not a time.
+    // Odd first, so a reader who catches the payload mid-copy retries. |accessible| is 1 only when
+    // a user VA of the counter has been bound: a sample of a different counter scaled by this
+    // anchor is not a time.
     SEQ += 1;
     auto const odd = SEQ;
     if (STORE(CONTEXT, OFFSET + offsetof(ours::TimeValues, seq), &odd, sizeof(odd)) != Status::Ok) {
-        // The page was not touched, so the kernel's count goes back too. A
-        // page left odd makes every read spin.
+        // The page was not touched, so the kernel's count goes back too: a page left odd makes
+        // every read spin.
         SEQ -= 1;
         return;
     }

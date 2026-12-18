@@ -1,86 +1,29 @@
 /// SPDX-License-Identifier: MIT
 /// Copyright (c) 2026 ours Developers
 ///
-/// How this lock waits, and why it waits that way.
+/// The lock word holds UNLOCKED_STATE when free and one plus the holder's CPU number otherwise, so
+/// acquiring is one compare-exchange of 0 -> one plus the calling CPU's number.
 ///
-/// The lock word holds UNLOCKED_STATE when free and one plus the holder's CPU
-/// number otherwise, so acquiring is one compare-exchange of 0 -> one plus the
-/// calling CPU's number. That much is ordinary. What follows is about the
-/// wait, which is where the cost of a contended lock actually lives.
+/// The wait reads instead of exchanging (test-and-test-and-set). A compare-exchange is a
+/// read-modify-write that takes the cache line exclusively even when it decides not to write, so
+/// waiters built of exchanges drag the line around a ring, none of their attempts can succeed, and
+/// the holder's release write queues behind them: contention stretches the critical section, which
+/// breeds more waiters. Waiting on a relaxed load leaves the line Shared on every waiter and the
+/// interconnect quiet until the holder writes the release; then each re-reads, finds it free and
+/// tries the exchange.
 ///
-/// Everything below rests on one hardware rule: a core may read a cache line
-/// that other cores also hold, but to *write* one it must first own it
-/// exclusively, which means invalidating every other copy and waiting for the
-/// acknowledgements. Reads share; writes serialise.
+/// Preemption is left to the Guard callers wrap around the lock (the LOCKDEP_STATE_SAVER
+/// declarations in spin_lock.hpp), so the lock itself is bare, and a Guard that names no option is
+/// a compile error (lockdep_option_required()).
 ///
-/// -- Why the wait loop reads instead of exchanging ------------------------
+/// The exchange names its orders: Acquire on success pairs with the Release store in release(), and
+/// Relaxed on failure, since nothing was acquired (the SeqCst default would put a full barrier on
+/// the path that runs most).
 ///
-/// A compare-exchange is a read-modify-write, so the hardware has to take the
-/// line exclusively for the whole operation -- even on the attempts that
-/// decide not to write anything. A wait loop built out of exchanges therefore
-/// has every waiter tearing the line out of every other waiter's cache, and
-/// none of those attempts can succeed while the lock is held. Three costs
-/// come out of that, in rising order of how much they hurt:
-///
-///   1. Each invalidation turns the next read into a cache miss: tens of
-///      cycles where an L1 hit would have been a handful.
-///   2. Only one core can own the line at a time, so the attempts serialise.
-///      Eight spinners are not eight cores spinning in parallel, they are one
-///      cache line being dragged around a ring of eight.
-///   3. The holder is in that queue too. Releasing the lock is a write, so it
-///      needs the line exclusively like everyone else -- and the more waiters
-///      there are, the longer the holder waits to get it. Contention stretches
-///      the critical section, which produces more waiters, which stretches it
-///      further. This is why a contended spin lock degrades off a cliff
-///      rather than gradually.
-///
-/// So the loop waits on a plain relaxed load. The line settles in Shared on
-/// every waiter, reads hit L1, and the interconnect goes quiet until the
-/// holder writes the release -- at which point every copy is invalidated once
-/// and the waiters re-read, find it free, and try the exchange. Head and tail
-/// pay for a line transfer; the middle pays nothing. The point is less that
-/// waiters read faster and more that they stop obstructing the holder.
-///
-/// -- Why the lock leaves preemption to the Guard --------------------------
-///
-/// It used to be this lock's job: acquire() disabled preemption once for the
-/// whole wait, because driving the wait through try_acquire() meant two
-/// updates of the preemption counter per failed round and a window between
-/// them in which the waiter could be preempted away mid-spin. That state
-/// keeping now belongs to the Guard callers wrap around the lock, which saves
-/// and restores it through the LOCKDEP_STATE_SAVER declarations in
-/// spin_lock.hpp; the lock itself is bare. The corollary -- a Guard that names
-/// no option holds the lock with nothing disabled -- used to be a trap every
-/// `Guard guard{lock}` in the tree fell into. It is a compile error now: see
-/// lockdep_option_required() in spin_lock.hpp.
-///
-/// -- Why the exchange names its failure order ----------------------------
-///
-/// Acquire on success is what pairs with the Release store in release().
-/// Failure is a different question: nothing was acquired, so nothing needs
-/// ordering, and Relaxed is right. It has to be said out loud because the
-/// default is SeqCst -- which __atomic_compare_exchange does not permit above
-/// the success order, and which would put a full barrier on the one path that
-/// runs most.
-///
-/// Even uncontended, a lock-prefixed instruction is not free: x86 gives it
-/// full-barrier semantics, so it drains the store buffer before completing.
-/// That is most of the ~20 cycles it costs with the line already local,
-/// against ~4 for an ordinary load.
-///
-/// -- What this shape still does not solve --------------------------------
-///
-/// Fairness. Waiters all leave the read loop together and race on the
-/// exchange, and whoever wins is whoever the coherence fabric happened to
-/// serve first -- arrival order is not recorded anywhere. A core in a tight
-/// acquire/release loop is favoured further still, because it releases with
-/// the line already in its own cache and can re-take it before anyone else
-/// has even re-read it. A waiter can lose arbitrarily many rounds.
-///
-/// Fixing that means recording arrival, which is what a ticket lock does: a
-/// counter handed out by fetch_add, and a second one naming whose turn it is.
-/// It costs the holder identity currently kept in the lock word, so it is a
-/// design decision rather than a drop-in change.
+/// Not fair: waiters leave the read loop together and race on the exchange, arrival order is not
+/// recorded, and a core in a tight acquire/release loop can re-take the lock before anyone
+/// re-reads, so a waiter can lose arbitrarily many rounds. Fairness means recording arrival, as a
+/// ticket lock does, at the cost of the holder identity kept in the lock word.
 
 #include <ours/mm/cpu_local.hpp>
 #include <ours/sync/spin_lock.hpp>
@@ -117,9 +60,8 @@ namespace spinlock {
 
     constexpr static auto UNLOCKED_STATE = 0u;
 
-    /// The state the word takes when `cpu` holds the lock: one plus the CPU
-    /// number, so that zero stays free to name "unlocked" -- CPU 0 legitimately
-    /// reads as one.
+    /// The state the word takes when `cpu` holds the lock: one plus the CPU number, so zero stays
+    /// free to name "unlocked".
     constexpr static auto holder_state(CpuNum cpu) -> usize {
         return usize(cpu) + 1;
     }
@@ -131,13 +73,9 @@ namespace spinlock {
 
     template <Option Options>
     auto SpinLock<Options>::do_lock(usize holder) -> bool {
-        // strong, not weak: weak may fail spuriously on a free lock, and
-        // try_acquire's caller has no loop to absorb that. See the file header
-        // for the two memory orders.
-        //
-        // Reset every call: a failed exchange writes the observed value back
-        // into old_state, so reusing it would compare against the last
-        // holder's state and fail again by construction.
+        // strong, not weak: weak may fail spuriously on a free lock, and try_acquire's caller has
+        // no loop to absorb that. Reset every call: a failed exchange writes the observed value
+        // back into old_state, so reusing it would compare against the last holder's state.
         usize old_state = UNLOCKED_STATE;
         if (!m_lockval.compare_exchange_strong(old_state, holder, std::memory_order_acquire,
                                                std::memory_order_relaxed)) {
@@ -155,20 +93,15 @@ namespace spinlock {
 
     template <Option Options>
     auto SpinLock<Options>::acquire() -> void {
-        // The ownership token is the running CPU, read out of its per-CPU
-        // unit; the boot CPU is CPU 0 by construction and reads as such even
-        // before that unit is attached, so nothing here needs Thread::Current
-        // to be live.
-        //
-        // Re-acquiring from the holder's own CPU can never succeed, so without
-        // this the CPU just spins here forever with nothing to show for it.
+        // The ownership token is the running CPU, read out of its per-CPU unit; the boot CPU reads
+        // as CPU 0 before that unit is attached, so nothing here needs Thread::Current.
+        // Re-acquiring from the holder's own CPU can never succeed; trap instead of spinning for
+        // ever.
         DEBUG_ASSERT(!is_held());
 
         while (!do_lock(holder_state(mm::CpuLocal::current_cpu()))) {
-            // Test-and-test-and-set: wait on a load, not on the exchange.
-            // The hint comes first because reaching here means the exchange
-            // just failed, so the lock is certainly held right now and there
-            // is nothing to re-read yet.
+            // Test-and-test-and-set: wait on a load, not on the exchange. The hint comes first
+            // because the exchange just failed, so the lock is certainly held.
             do {
                 arch::spin_hint();
             } while (m_lockval.load(std::memory_order_relaxed) != UNLOCKED_STATE);
@@ -188,8 +121,7 @@ namespace spinlock {
 
     template <Option Options>
     auto SpinLock<Options>::is_locked() const -> bool {
-        // Just observes the state of this lock. It does not change the state
-        // therefore using relaxed memory order.
+        // Only observes the state, so relaxed.
         return m_lockval.load(std::memory_order_relaxed) != UNLOCKED_STATE;
     }
 

@@ -3,27 +3,18 @@
 #include <ours/time/clock_source.hpp>
 
 namespace ours::time {
-/// A Clock is born without a source, and says so.
-///
-/// Both Clocks in <ours/time/clock.hpp> are `static inline`, so this runs
-/// inside `ccrt::init_global_static_objects()`, the very first thing
-/// `start_kernel()` does and many init levels ahead of `time::init()` -- no
-/// source can exist yet, and an earlier draft that installed
-/// `ClockSource::Default::get()` here was dereferencing a null pointer that
-/// the identity map turned into garbage instead of a fault. Starting empty
-/// costs nothing: now() and ticks() both answer zero until change_source()
-/// pins the first anchor.
+/// A Clock is born without a source: both Clocks in <ours/time/clock.hpp> are `static inline`, so
+/// this runs inside `ccrt::init_global_static_objects()`, many init levels ahead of time::init(),
+/// when no source can exist. now() and ticks() answer zero until change_source() pins the first
+/// anchor.
 Clock::Clock() : m_canary(this), m_seqlock(), m_anchor{nullptr, 0, Duration::zero()} {}
 
-/// The affine map itself. Reading the counter outside the seqlock is fine:
-/// the snapshot is internally consistent, sources are never destroyed, and a
-/// counter read that lands after a concurrent switch only makes the delta
-/// under the *old* source a little larger, which is still the right answer
-/// for the snapshot that was taken.
-///
-/// The unsigned subtraction is what makes a 64-bit counter that has wrapped
-/// still read correctly; a narrower counter would need a mask here and a
-/// periodic re-anchoring, which is why enroll() only takes 64-bit sources.
+/// The affine map itself. Reading the counter outside the seqlock is fine: the snapshot is
+/// internally consistent, sources are never destroyed, and a counter read that lands after a
+/// concurrent switch only makes the delta under the old source a little larger, still the right
+/// answer for the snapshot taken. The unsigned subtraction keeps a wrapped 64-bit counter reading
+/// correctly (a narrower counter would need a mask and periodic re-anchoring, which is why enroll()
+/// takes only 64-bit sources).
 auto Clock::time_of(Anchor const &anchor) -> Duration {
     if (!anchor.source) {
         return Duration::zero();
@@ -81,10 +72,9 @@ auto Clock::override_source(ClockSource *source) -> Status {
     DEBUG_ASSERT(source);
     m_canary.verify<Self>();
 
-    // Both reads happen inside the write so no second switch can slip in
-    // between "what time is it under the old source" and "pin that time to
-    // the new source's counter". Readers that arrive meanwhile spin on the
-    // odd sequence for the few instructions this takes.
+    // Both reads happen inside the write so no second switch can slip in between "what time is it
+    // under the old source" and "pin that time to the new source's counter"; readers that arrive
+    // meanwhile spin on the odd sequence for the few instructions this takes.
     m_seqlock.write([&] {
         auto const time_now = time_of(m_anchor);
         m_anchor = Anchor{source, source->read(), time_now};
@@ -113,13 +103,9 @@ auto SteadyClock::notify(ClockSource *source) -> Status {
     return status;
 }
 
-/// The wall clock: the same counter as the steady clock, shifted by whatever
-/// REAL_BASE says the epoch was.
-///
-/// REAL_BASE is zero and nothing sets it, because nothing reads an RTC yet,
-/// so today this answers exactly what SteadyClock does. That is the right
-/// degenerate answer -- "the system booted at the epoch" -- rather than a
-/// declaration with no definition, which is what these two were.
+/// The wall clock: the same counter as the steady clock, shifted by whatever REAL_BASE says the
+/// epoch was. REAL_BASE is zero and nothing sets it (nothing reads an RTC yet), so this answers
+/// what SteadyClock does: "the system booted at the epoch".
 auto SystemClock::now() -> TimePoint {
     return TimePoint(REAL_BASE.time_since_epoch() + CLOCK.now().time_since_epoch());
 }

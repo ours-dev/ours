@@ -22,25 +22,23 @@ namespace {
 } // namespace
 
 auto irq_rcu_synchronize() -> void {
-    // Checked in the release image too: a call from inside a read would
-    // return while the read is open, and free what its frames still use.
+    // Checked in the release image too: a call from inside a read would return while the read is
+    // open, and free what its frames still use.
     ASSERT(!arch::irqs_disabled());
     ASSERT(Thread::Current::preemption_state().is_preemption_enabled());
     DEBUG_ASSERT(!Thread::Current::get()->is_idle_thread());
     DEBUG_ASSERT(cpu_hotplug_lock().lock().holder() != Thread::Current::get());
 
-    // The CPUs that go or come with the lock held stay as they are until the
-    // end; see cpu_hotplug_lock().
+    // The CPUs that go or come with the lock held stay as they are until the end
+    // (cpu_hotplug_lock()).
     Guard<sync::Mutex> hotplug{cpu_hotplug_lock()};
 
-    // The writer retracted what it is about to free with a store, and the
-    // loop below starts with a load of the online mask. A CPU that joins
-    // without the lock stores its bit and then loads what the readers find.
-    // Without a full fence between the writer's two, both could read the old
-    // value: the CPU not in the mask, and still reading the old object. The
-    // joining CPU's half is Cpu::set_state(), which orders its store of the
-    // bit before everything it reads after. This fence and that store are
-    // what the argument needs; the loop below is belt over them.
+    // The writer retracted what it is about to free with a store, and the loop below starts with a
+    // load of the online mask; a CPU that joins without the lock stores its bit and then loads what
+    // the readers find. Without a full fence between the writer's two, both could read the old
+    // value: the CPU not in the mask and still reading the old object. The joining CPU's half is
+    // Cpu::set_state(), which orders its store of the bit before everything it reads after; this
+    // fence and that store are what the argument needs.
     std::atomic_thread_fence(std::memory_order_seq_cst);
 
     // Every CPU is asked once; the mask is read again after each round for

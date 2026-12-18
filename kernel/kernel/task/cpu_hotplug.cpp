@@ -26,9 +26,9 @@ namespace {
     lockdep::Lock<sync::Mutex> HOTPLUG_LOCK{lockdep::lock_class<struct CpuHotplugLock>()};
 
 #ifdef CONFIG_CPU_HOTPLUG
-    /// How long a CPU started again is given to arrive: far longer than it
-    /// takes, and short enough that one that never will does not hang the
-    /// caller, as x86_bring_aps() bounds its wait at boot.
+    /// How long a CPU started again is given to arrive: far longer than it takes, and short enough
+    /// that one that never will does not hang the caller (x86_bring_aps() bounds its wait at boot
+    /// likewise).
     constexpr auto COMING_BACK_WITHIN = Seconds(1);
 #endif // #ifdef CONFIG_CPU_HOTPLUG
 
@@ -86,10 +86,9 @@ auto take_cpu_offline(CpuNum const cpu, [[maybe_unused]] time::Deadline const de
         return status;
     }
 
-    // The CPU halts straight after it says it is offline; reset it only once
-    // it has, so that no lock it took on the way is left held. Not bounded by
-    // |deadline|: all that is left is a cache write-back and a store, with
-    // interrupts off.
+    // The CPU halts straight after it says it is offline; reset it only once it has, so no lock it
+    // took is left held. Not bounded by |deadline|: what is left is a cache write-back and a store,
+    // with interrupts off.
     auto &idler = IdleThread::Current::get(cpu);
     while (!idler.has_halted()) {
         arch::spin_hint();
@@ -130,11 +129,10 @@ auto cpu_hotplug_lock() -> lockdep::Lock<sync::Mutex> & {
     return HOTPLUG_LOCK;
 }
 
-/// A level at a time, so the table needs no sorting: the linker lays the
-/// records out in whatever order it meets them, and the few levels there are
-/// make walking the table once per level cheaper than keeping it sorted.
-/// Within a level the online halves run in table order and the offline
-/// halves in the reverse, so a level comes down as it went up.
+/// A level at a time, so the table needs no sorting: the linker lays the records out in no set
+/// order, and the few levels make one walk per level cheaper than keeping it sorted. Within a level
+/// the online halves run in table order and the offline halves in reverse, so a level comes down as
+/// it went up.
 auto run_offline_hooks() -> void {
     auto const table = hooks();
     for (auto level = static_cast<u8>(CpuHotplugLevel::Count); level-- > 0;) {

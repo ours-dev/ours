@@ -198,13 +198,9 @@ auto Domain::finalize_oneshot(VIrqNum const id, Registration const &registration
     line->finalize_oneshot(registration);
 }
 
-/// Answers what the line's registrations answered. It used to answer Handled
-/// whatever happened, even on a line with no registration at all, so an
-/// interrupt nobody handled could not be told from one somebody did.
-///
-/// No line is an answer of its own, not None: a line ends its interrupt
-/// whatever its registrations answer, and a number with no line has nobody to end
-/// it, so the caller has to know which of the two it was.
+/// Answers what the line's registrations answered. No line is an answer of its own, not None: a
+/// line ends its interrupt whatever its registrations answer, while a number with no line has
+/// nobody to end it, so the caller has to know which of the two it was.
 auto Domain::handle_irq(HIrqNum const source, Eoi const eoi) -> ustl::Option<IrqReturn> {
     auto *const line = line_by_source(source);
     if (!line) {

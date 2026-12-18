@@ -6,31 +6,15 @@
 
 namespace ours::task {
 namespace {
-    /// The one place the queue is looked up, so every override agrees on which
-    /// CPU's it is: the one that owns the RunQueue the entry point was handed.
-    ///
-    /// It used to be `Scheduler::Current::get()`, the *running* CPU's, on the
-    /// stated assumption that "every entry point of a discipline runs on the CPU
-    /// whose RunQueue it was handed". That is not true and cannot be made true:
-    /// Scheduler::do_unpark_thread() deliberately runs on the waking CPU and
-    /// inserts into the target CPU's run queue under the target's lock, which
-    /// is how a thread reaches a CPU that is halted in its idle loop. With the
-    /// running CPU's queue, a cross-CPU wakeup incremented the target's
-    /// num_queued_threads while putting the thread on the waker's own FIFO --
 } // namespace
 
-/// Charge |curr| for the time since it was last charged. This is the whole
-/// accounting model: elapsed time goes into m_exec_runtime, and the slice is
-/// spent when that passes m_timeslice.length().
-///
-/// `curr_started_time` is the discipline's to maintain -- nothing in the
-/// generic Scheduler writes it -- and it is reset here rather than only in
-/// set_next_thread() so that a thread charged mid-slice is not charged for the
-/// same interval twice.
-///
-/// A member rather than a file-local helper because it reads SchedulerState's private
-/// accounting fields and Thread's private scheduler_state(); the friendship
-/// both classes extend to RoundRobin does not reach a free function.
+/// Charges |curr| for the time since it was last charged: elapsed time goes into m_exec_runtime,
+/// and the slice is spent when that passes m_timeslice.length(). `curr_started_time` is the
+/// discipline's to maintain (the generic Scheduler never writes it) and is reset here, not only in
+/// set_next_thread(), so a thread charged mid-slice is not charged for the same interval twice. A
+/// member, not a file-local helper, because it reads SchedulerState's private accounting fields and
+/// Thread's private scheduler_state(), which the friendship both classes extend to RoundRobin does
+/// not give a free function.
 auto RoundRobin::charge(RunQueue &rq, Thread *curr) -> void {
     auto const elapsed = rq.charge_current();
     if (elapsed == SchedDuration{0}) [[unlikely]] {
@@ -48,8 +32,7 @@ auto RrRunQueue::enqueue(SchedulerState &ctx) -> void {
 }
 
 auto RrRunQueue::restore(SchedulerState &ctx) -> void {
-    // Only a context this queue stamped can be put back by its stamp: one
-    // taken out of another queue, or never stamped, would break the order.
+    // Only a context this queue stamped can be put back by its stamp.
     DEBUG_ASSERT(ctx.m_rr.ticket < m_arrivals, "restored a context this queue did not stamp");
 
     // The queue is in the order of the stamps: every context but a restored
@@ -82,15 +65,11 @@ auto RoundRobin::enqueue_thread(RunQueue &rq, Thread *thread, EnqueueOptions opt
 
     auto &ctx = thread->scheduler_state();
 
-    // The running thread is not on the FIFO -- set_next_thread() took it off
-    // -- so an enqueue of it is a request to re-queue, which put_prev_thread()
-    // is the one to honour. Being asked here is a no-op, not an error.
-    //
-    // It does have to be left active, though: put_prev_thread() re-queues a
-    // thread only if it is, and a running thread that was dequeued to have its
-    // profile changed (Scheduler::on_thread_profile_changed()) and is
-    // enqueued again would otherwise be dropped from the FIFO at its next
-    // switch, and never run again.
+    // The running thread is not on the FIFO (set_next_thread() took it off), so an enqueue of it is
+    // a request to re-queue, which put_prev_thread() honours: here it is a no-op. It is left
+    // active, because put_prev_thread() re-queues a thread only if it is, and a running thread
+    // dequeued for a profile change (Scheduler::on_thread_profile_changed()) and enqueued again
+    // would otherwise be dropped from the FIFO at its next switch.
     if (thread == rq.current_thread()) {
         ctx.runqueue_state().on_enqueue();
         return Status::Ok;
@@ -113,10 +92,8 @@ auto RoundRobin::dequeue_thread(RunQueue &rq, Thread *thread, DequeueOptions) ->
 
     auto &ctx = thread->scheduler_state();
 
-    // Same asymmetry as enqueue: the running thread already left the FIFO at
-    // set_next_thread(), so the only thing to record is that it is no longer
-    // queueable. Charging it first keeps its rq honest for whoever reads
-    // it later.
+    // As enqueue: the running thread already left the FIFO at set_next_thread(), so the only thing
+    // to record is that it is no longer queueable. Charging it first keeps its rq honest.
     if (thread == rq.current_thread()) {
         charge(rq, thread);
     } else if (ctx.runqueue_state().is_active()) {
@@ -134,10 +111,9 @@ auto RoundRobin::evaluate_next_thread(RunQueue &rq, Thread *) -> Thread * {
     return head ? Thread::of(head) : nullptr;
 }
 
-/// |prev| is leaving the CPU. If it is still runnable it goes to the back of
-/// the FIFO -- that is the rotation that makes this round-robin -- and its
-/// slice is charged up to now first so the next set_next_thread() starts it
-/// from a clean baseline.
+/// |prev| is leaving the CPU. If it is still runnable it goes to the back of the FIFO, the rotation
+/// that makes this round-robin, and its slice is charged up to now first so the next
+/// set_next_thread() starts it from a clean baseline.
 auto RoundRobin::put_prev_thread(RunQueue &rq, Thread *prev) -> void {
     auto &queue = rq.queue<Discipline::Normal>();
     queue.verify();
@@ -152,13 +128,12 @@ auto RoundRobin::put_prev_thread(RunQueue &rq, Thread *prev) -> void {
     queue.enqueue(ctx);
 }
 
-/// |next| is about to run. It leaves the FIFO -- the running thread is not a
-/// member, see enqueue_thread() -- and its slice starts now: prev_runtime is
-/// the baseline SchedulerState::remaining_slice() measures from, so the whole
-/// slice is left and the scheduler sets this CPU's preemption deadline a slice
-/// from now; curr_started_time is where charge() measures elapsed time from.
-/// The running thread picked again, as the one runnable thread is when its
-/// slice ends, gets a new slice the same way.
+/// |next| is about to run. It leaves the FIFO (the running thread is not a member, see
+/// enqueue_thread()) and its slice starts now: prev_runtime is the baseline
+/// SchedulerState::remaining_slice() measures from, so the whole slice is left and the scheduler
+/// sets this CPU's preemption deadline a slice from now; curr_started_time is where charge()
+/// measures from. The running thread picked again, as the one runnable thread is when its slice
+/// ends, gets a new slice the same way.
 auto RoundRobin::set_next_thread(RunQueue &rq, Thread *next) -> void {
     auto &queue = rq.queue<Discipline::Normal>();
     queue.verify();
@@ -202,9 +177,9 @@ auto RoundRobin::yield_to_thread(RunQueue &rq, Thread *curr, Thread *next) -> St
     return Status::Ok;
 }
 
-/// The slice is the RunQueue's scheduling period, fixed at init because nothing
-/// in this discipline ever scales it. Timeslice::length() would otherwise read
-/// a zero base, and every pick would set the CPU's preemption deadline to now.
+/// The slice is the RunQueue's scheduling period, fixed at init because nothing in this discipline
+/// scales it; Timeslice::length() would otherwise read a zero base, and every pick would set the
+/// CPU's preemption deadline to now.
 auto RoundRobin::on_thread_init(RunQueue &rq, Thread *thread) -> void {
     auto &timeslice = thread->scheduler_state().m_timeslice;
     if (!timeslice.is_custom_timeslice()) {

@@ -10,8 +10,7 @@
 
 namespace ours {
 namespace {
-    /// This port used to reach for <builtin/instruction-pointer.hpp>, which
-    /// does not exist in this tree. Level 0 is exact for a direct call site.
+    /// Level 0 is exact for a direct call site.
     auto caller_pc() -> usize {
         return reinterpret_cast<usize>(__builtin_return_address(0));
     }
@@ -58,14 +57,11 @@ auto CpuStopper::stop_cpus(CpuMask const &cpus, Fn fn) -> Status {
 
 auto CpuStopper::stop_cpu_nowait(CpuNum cpu, Fn fn, Work *work) -> bool {
     if (!work) {
-        // Intentionally not tracked for release: the work is intrusive-listed
-        // until its worker runs it, and a nowait caller has no handle to free
-        // it through.
+        // Not tracked for release: the work is intrusive-listed until its worker runs it, and a
+        // nowait caller has no handle to free it through.
         work = new (mm::ALLOC_KERNEL) Work();
     }
-    // Filled in whether or not the caller supplied |work|. It used to be
-    // filled only when allocated here, so a caller's own buffer was queued
-    // with whatever fn it happened to hold.
+    // Filled in whether or not the caller supplied |work|.
     work->fn = ustl::move(fn);
     work->caller = caller_pc();
     work->done = nullptr;
@@ -88,8 +84,7 @@ auto CpuStopper::queue_work(Work &work) -> bool {
     }
 
     if (is_enabled) {
-        // This stopper is enabled so wakes up it to execute |work|. resume()
-        // answers only Ok.
+        // resume() answers only Ok.
         auto _ = m_worker->resume();
     }
 
@@ -108,9 +103,8 @@ auto CpuStopper::queue_work_cpus(CpuMask const &cpus, Fn const &fn, Done *done) 
         auto &stopper = Current::get(cpu);
         stopper.m_canary.verify<Self>();
 
-        // Assigned, not reconstructed over the old Work: the old fn is a
-        // Function and is destroyed properly by the assignment. Each CPU
-        // gets a forwarder to the caller's |fn|; see stop_cpus().
+        // Assigned, not reconstructed over the old Work, so the old fn is destroyed by the
+        // assignment. Each CPU gets a forwarder to the caller's |fn|; see stop_cpus().
         auto &work = stopper.m_stop_work;
         work.fn = [shared = &fn] { return (*shared)(); };
         work.caller = caller_pc();
@@ -125,10 +119,9 @@ auto CpuStopper::queue_work_cpus(CpuMask const &cpus, Fn const &fn, Done *done) 
 
 auto CpuStopper::worker_thread() -> void {
     while (1) {
-        // Declared per iteration. Hoisted out of the loop, it kept the last
-        // work once the queue ran dry, and the loop ran that work again --
-        // after its done->completion had let a stop_cpu() caller return and
-        // take the Work, which lives in that caller's frame, with it.
+        // Declared per iteration: hoisted out of the loop it would keep the last work once the
+        // queue ran dry and run it again, after its done->completion let a stop_cpu() caller return
+        // and take the Work, which lives in that caller's frame.
         Work *work = nullptr;
         {
             // IrqSave, as queue_work() takes it: queue_work() may run in any
@@ -144,9 +137,9 @@ auto CpuStopper::worker_thread() -> void {
             break;
         }
 
-        // Read through |work| rather than copied out of it: the Work owns a
-        // move-only Function. Nothing touches |work| after signal(), which is
-        // what lets a stop_cpu() caller return and take the Work with it.
+        // Read through |work| rather than copied out: the Work owns a move-only Function. Nothing
+        // touches |work| after signal(), which lets a stop_cpu() caller return and take the Work
+        // with it.
         auto *const done = work->done;
         m_caller = work->caller;
         m_fn = &work->fn;

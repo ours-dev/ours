@@ -6,12 +6,10 @@
 #include <atomic>
 
 namespace ours::task {
-/// Asks the scheduler to let this thread run a little past the end of its
-/// slice. Mutex::acquire_common() sets one before spinning so that a
-/// thread about to take a lock is not preempted while holding it, and
-/// cancels it the moment the spin fails.
-///
-/// Returns whether an extension is now in effect.
+/// Asks the scheduler to let this thread run a little past the end of its slice.
+/// Mutex::acquire_common() sets one before spinning so a thread about to take a lock is not
+/// preempted while holding it, and cancels it the moment the spin fails. Returns whether an
+/// extension is now in effect.
 auto PreemptionState::set_timeslice_extension(Duration duration) -> bool {
     if (duration <= Duration::zero()) {
         cancel_timeslice_extension();
@@ -46,15 +44,9 @@ auto PreemptionState::flush_pending_remote() -> void {
 
     IpiService::send_resched(remote);
 
-    // Keep the local bit, drop only the remote ones.
-    //
-    // Only the remote requests have just been paid; a pending local
-    // reschedule is still owed a context switch, and flush_pending_local()
-    // is what pays it. This used to call clear_pending(), which wiped the
-    // whole mask along with the NoResched flags -- so whenever eager
-    // rescheduling was re-enabled while preemption was still disabled (the
-    // local flush being skipped), the local request was dropped outright
-    // and the thread simply never got preempted.
+    // Keep the local bit, drop only the remote ones: only the remote requests have just been paid,
+    // and a pending local reschedule is still owed a context switch, which flush_pending_local()
+    // pays.
     m_pendings.store(pending & CpuMask::of(this_cpu));
 }
 

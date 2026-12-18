@@ -1,10 +1,10 @@
 /// SPDX-License-Identifier: MIT
 /// Copyright (c) 2026 ours Developers
 ///
-/// Where the scheduling domains come from: the memory manager's table of which
-/// node each CPU is on, read once. This is the only file of the scheduler that
-/// knows the table exists. And where the policy that steers the walk of them
-/// lives: the value of each knob, its first value from the boot options.
+/// Where the scheduling domains come from: the memory manager's table of which node each CPU is on,
+/// read once; this is the only file of the scheduler that knows the table exists. And where the
+/// policy that steers the walk lives: the value of each knob, its first value from the boot
+/// options.
 #include <ours/assert.hpp>
 #include <ours/boot/options.hpp>
 #include <ours/cpu.hpp>
@@ -23,22 +23,19 @@ namespace ours::task {
 namespace {
     using sched_domain::Knob;
 
-    /// Written once by build_all_domains(), while one CPU runs, and only read
-    /// after. Indexed by the CPU that owns the tiers. Empty from the first
-    /// instruction, by constinit, because a look for work may come before the
-    /// hook below has run.
+    /// Written once by build_all_domains(), while one CPU runs, and only read after. Indexed by the
+    /// CPU that owns the tiers. Empty from the first instruction (constinit), since a look for work
+    /// may come before the hook below has run.
     constinit std::array<sched_domain::Domains, MAX_CPU> DOMAINS;
 
-    /// The value of each knob, indexed by sched_domain::Knob. Zero from the
-    /// first instruction, which for `enabled` is off: a look for work that
-    /// comes before the hook below has run finds nothing, as it does with no
-    /// domains. Each is a word of its own; see StealPolicy.
+    /// The value of each knob, indexed by sched_domain::Knob. Zero from the first instruction,
+    /// which for `enabled` is off, so a look for work before the hook below has run finds nothing.
+    /// Each is a word of its own; see StealPolicy.
     constinit std::array<std::atomic<usize>, sched_domain::NUM_KNOBS> KNOBS{};
 
-    /// The boot options are the knobs, one for one and in the knobs' order:
-    /// `kernel.sched.steal.` and the knob's name. The options are parsed where
-    /// the knobs are not known, by index, so a mismatch would give a value to
-    /// the wrong knob without a word; this is why it is a compile-time check.
+    /// The boot options are the knobs, one for one and in the knobs' order: `kernel.sched.steal.`
+    /// and the knob's name. The options are parsed by index where the knobs are not known, so a
+    /// mismatch would give a value to the wrong knob silently; hence a compile-time check.
     constexpr auto options_match_knobs() -> bool {
         constexpr std::string_view PREFIX{"kernel.sched.steal."};
         if (boot::BootOptions::NUM_STEAL_OPTIONS != sched_domain::NUM_KNOBS) {
@@ -58,9 +55,8 @@ namespace {
     /// The boot options read the first one as a boolean and the rest as counts.
     static_assert(std::to_underlying(Knob::Enabled) == 0, "the boolean option is the first");
 
-    /// The first value of every knob: its default, then what the image's
-    /// command line says of it, if that is a value the knob accepts. One that
-    /// is not is said and left at the default, like any other boot option. The
+    /// The first value of every knob: its default, then what the image's command line says of it,
+    /// if that is a value the knob accepts; one that is not is said and left at the default. The
     /// defaults are first guesses to be measured (item 24 of
     /// docs/repairs/261103/kernel-task-sched.md).
     auto init_knobs() -> void {
