@@ -7,55 +7,38 @@
 #include <atomic>
 
 namespace ours::object {
-/// m_koid and m_signals were missing from this list, so every dispatcher's
-/// koid was whatever the allocator's memory held. That mattered less while
-/// nothing read it; it matters as soon as a HandleTable exists, because the
-/// table's own koid is the fifth of the five checks a handle value has to
-/// pass (docs/architecture/object/handle-lookup.md) -- the one that keeps
-/// process A's handle values from resolving in process B. A koid that is
-/// garbage is a check that can be passed by accident. KoIdGenerator is the
-/// same allocator task::Thread already draws its tid from, so a thread and
-/// the dispatcher wrapping it never collide.
+/// The next koid, from KoIdGenerator, the allocator task::Thread also draws its tid from, so a
+/// thread and the dispatcher wrapping it never collide. A handle table's own koid is the fifth of
+/// the five checks a handle value has to pass (docs/architecture/object/handle-lookup.md): the one
+/// that keeps process A's handle values from resolving in process B.
 auto Dispatcher::next_koid() -> KoId {
     return KoIdGenerator::generate();
 }
 
-/// Every observer is gone by now. An observer is linked only while the handle
-/// it was attached through lives, and that handle holds a reference to this
-/// object; a handle cancels its observers when it leaves its table
-/// (HandleTable) and, should one ever be destroyed some other way, as it is
-/// destroyed (~Handle). An observer still linked here would be one whose
-/// owner -- a waiting thread's stack, or a port -- frees it later, into a list
-/// that no longer exists.
+/// Every observer is gone by now: an observer is linked only while the handle it was attached
+/// through lives, and that handle holds a reference to this object; a handle cancels its observers
+/// when it leaves its table (HandleTable) and, should one be destroyed some other way, as it is
+/// destroyed (~Handle). An observer still linked here would be freed later by its owner (a waiting
+/// thread's stack, or a port) into a list that no longer exists.
 Dispatcher::~Dispatcher() {
     DEBUG_ASSERT(m_observers.empty(), "object (koid {}) destroyed with observers attached", m_koid);
 }
 
-/// The last reference is gone: destroy the object, without letting a chain of
-/// objects that own one another recurse down the stack.
+/// The last reference is gone: destroys the object without letting a chain of objects that own one
+/// another recurse down the stack. A dispatcher can hold the last reference to another (a channel's
+/// queued messages hold handles, a handle holds its object, a process holds its handle table), so
+/// destroying one can release another, whose destructor releases a third; done directly, a channel
+/// end sent through a channel sent through a channel, a thousand deep, then closed, would use a
+/// stack frame per link. This turns the recursion into a loop: the first release on a thread runs
+/// the deletions and records a pending list on the thread; any release during them finds the list
+/// and queues its object, and the loop takes the queued objects one by one after the object in hand
+/// is gone, so the stack depth is that of one destructor.
 ///
-/// A dispatcher can hold the last reference to another dispatcher -- a
-/// channel's queued messages hold handles, and a handle holds its object; a
-/// process holds its handle table -- so destroying one can release another,
-/// whose destructor releases a third. Done directly, each link is one more
-/// frame of destructors on the stack that dropped the first reference, and
-/// the length of the chain is the program's to choose: a channel end sent
-/// through a channel sent through a channel, a thousand deep, then closed.
-/// This turns that recursion into a loop. The first release on a thread
-/// runs the deletions and records a pending list on the thread; any release
-/// that happens during them finds the list and queues its object instead of
-/// destroying it, and the loop takes the queued objects one by one after the
-/// object in hand is gone. The stack depth is that of one destructor,
-/// whatever the chain.
-///
-/// Before there is a current thread (early boot) there is nowhere to keep
-/// the list, and the object is destroyed at once; no dispatcher chains exist
-/// that early.
-///
-/// The list's head is a local of the outermost call, and the thread only
-/// points at it (Thread::pending_deletions()) while that call runs, by a
-/// scope that withdraws it on the way out. It is pushed and popped at its
-/// front, so queued objects go last-in first-out.
+/// Before there is a current thread (early boot) there is nowhere to keep the list and the object
+/// is destroyed at once; no dispatcher chains exist that early. The list's head is a local of the
+/// outermost call, and the thread points at it (Thread::pending_deletions()) only while that call
+/// runs, by a scope that withdraws it on the way out. It is pushed and popped at its front, so
+/// queued objects go last-in first-out.
 auto Dispatcher::rc_recycle(Dispatcher *object) noexcept -> void {
     auto *const thread = task::Thread::Current::get();
     if (thread == nullptr) {
@@ -84,13 +67,10 @@ auto Dispatcher::rc_recycle(Dispatcher *object) noexcept -> void {
     }
 }
 
-// Neither of these verifies the canary. They used to call
-// m_canary.verify<Self>(), with Self = Dispatcher -- but the canary is seeded
-// with the concrete type's magic (SoloDispatcher's and PeeredDispatcher's
-// constructors pass gktl::magic<Derived>()), so on every real object that
-// check compared, say, ChannelDispatcher against Dispatcher and asserted. The
-// base cannot name the concrete type; the dispatcher methods that call these
-// do, with m_canary.verify<Self>().
+// Neither of these verifies the canary: it is seeded with the concrete type's magic
+// (SoloDispatcher's and PeeredDispatcher's constructors pass gktl::magic<Derived>()), and the base
+// cannot name the concrete type. The dispatcher methods that call these do, with
+// m_canary.verify<Self>().
 auto Dispatcher::attach_observer(SignalObserver *observer, void const *handle, Signals signals)
     -> Status {
     DEBUG_ASSERT(observer);

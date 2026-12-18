@@ -25,74 +25,55 @@ constexpr auto RIGHTS_DEFAULT_INTERRUPT = Rights::Basic | Rights::Io | Rights::S
 class InterruptDispatcher;
 using InterruptDispatcherBase = SoloDispatcher<InterruptDispatcher, RIGHTS_DEFAULT_INTERRUPT>;
 
-/// An interrupt as a kernel object: something a thread waits on for an
-/// interrupt to arrive, and acknowledges once it has dealt with it.
-///
-/// The base of a family, unlike most dispatchers, because what stands behind
-/// the interrupt differs: a physical line (InterruptEventDispatcher) or
-/// nothing at all (VirtualInterruptDispatcher). What they share is the state
-/// machine below, which an interrupt enters through handle_interrupt() or
-/// trigger(); what differs is the four operations on the hardware, which each
-/// kind supplies.
+/// An interrupt as a kernel object: something a thread waits on for an interrupt to arrive, and
+/// acknowledges once it has dealt with it. The base of a family, because what stands behind the
+/// interrupt differs: a physical line (InterruptEventDispatcher) or nothing at all
+/// (VirtualInterruptDispatcher). They share the state machine below, entered through
+/// handle_interrupt() or trigger(); each kind supplies the four operations on the hardware.
 ///
 /// The objects:
-///   - m_state, where the interrupt is in its life (State). Guarded by
-///     m_spinlock.
-///   - m_timestamp, the time of the first interrupt not yet handed to a
-///     waiter: later ones only fold into it until it is taken. Guarded by
-///     m_spinlock.
-///   - m_waiter, the one thread in a wait that has found nothing to take,
-///     from then until its park returns. Guarded by m_spinlock. It is what
-///     keeps waiters to one at a time, since m_event wakes one thread per
-///     signal: a trigger moves m_state on from Waiting before the waiter has
-///     parked, but leaves m_waiter as it is.
-///   - m_event, an auto-unsignal event the synchronous waiter parks on. Each
-///     signal goes to exactly one waiter, or is latched for the next wait
-///     when none is parked. A wait that takes an interrupt without parking
-///     unsignals it under m_spinlock, so a signal latched for an interrupt
-///     that wait has just taken does not stand to wake the next one; a bind
-///     unsignals it too, as the port takes over the interrupts it stood
-///     for.
-///   - m_port and m_port_packet: the port the interrupt is bound to, if
-///     any, and the one packet it sends there, embedded here so that sending
-///     allocates nothing. m_port is guarded by m_spinlock; the packet's
-///     fields are split between m_spinlock and the port's interrupt lock, as
-///     PortInterruptPacket says.
+///   - m_state, where the interrupt is in its life (State). Guarded by m_spinlock.
+///   - m_timestamp, the time of the first interrupt not yet handed to a waiter: later ones
+///     fold into it until it is taken. Guarded by m_spinlock.
+///   - m_waiter, the one thread in a wait that has found nothing to take, from then until
+///     its park returns. Guarded by m_spinlock. It keeps waiters to one at a time, since
+///     m_event wakes one thread per signal: a trigger moves m_state on from Waiting before
+///     the waiter has parked, but leaves m_waiter as it is.
+///   - m_event, an auto-unsignal event the synchronous waiter parks on. Each signal goes to
+///     exactly one waiter, or is latched for the next wait when none is parked. A wait that
+///     takes an interrupt without parking unsignals it under m_spinlock, and a bind
+///     unsignals it as the port takes over the interrupts it stood for.
+///   - m_port and m_port_packet: the port the interrupt is bound to, if any, and the one
+///     packet it sends there, embedded so that sending allocates nothing. m_port is guarded
+///     by m_spinlock; the packet's fields are split between m_spinlock and the port's
+///     interrupt lock, as PortInterruptPacket says.
 ///   - m_spinlock, L2 in the design's lock order (L1 -> L2 -> {LI, L3},
-///     .agents/tasks/microkernel-interrupts/DESIGN.md). A spin lock, held
-///     with interrupts off, because a physical line's handler takes it in
-///     interrupt context, under the line's lock, L1. The port's interrupt
-///     lock, L3, is taken under it to queue or take back the packet. It is
-///     never held across unmask_interrupt(), which on a physical line takes
-///     L1: under L2 that would be L2 -> L1 against the handler's L1 -> L2.
+///     .agents/tasks/microkernel-interrupts/DESIGN.md). A spin lock, held with interrupts
+///     off, because a physical line's handler takes it in interrupt context, under the
+///     line's lock, L1. The port's interrupt lock, L3, is taken under it to queue or take
+///     back the packet. It is never held across unmask_interrupt(), which on a physical
+///     line takes L1 (L2 -> L1 against the handler's L1 -> L2).
 ///
-/// What the object owes its line: from each interrupt it delivers until the
-/// ack that leaves nothing more to deliver, its driver has a device to
-/// service, and a level line must not raise the interrupt again meanwhile.
-/// The object does not mask the line for that; a physical line's flow does,
-/// told by the handler's answer (WakeThread). The object's part is to say
-/// when the debt is cleared, through unmask_interrupt(), once m_spinlock is
-/// dropped: an ack() that finds nothing more to send, or a wait in NeedAck
-/// that finds nothing pending, as that wait is the ack. An ack that sends
-/// the next packet, or a wait that takes the next interrupt, leaves the
-/// object owed an ack again, and says nothing.
+/// What the object owes its line: from each interrupt it delivers until the ack that leaves nothing
+/// more to deliver, its driver has a device to service, and a level line must not raise the
+/// interrupt again meanwhile. The line's flow does the masking, told by the handler's answer
+/// (WakeThread); the object says when the debt is cleared, through unmask_interrupt(), once
+/// m_spinlock is dropped: an ack() that finds nothing more to send, or a wait in NeedAck that finds
+/// nothing pending, as that wait is the ack. An ack that sends the next packet, or a wait that
+/// takes the next interrupt, leaves the object owed an ack again, and says nothing.
 ///
-/// A virtual interrupt has no line to tell, and tells whoever waits on it
-/// through a signal instead: Idle (<ours/signals.hpp>), up while the object is
-/// owed no ack, which sync_signals() keeps equal to the state after every
-/// change that moves the debt (trigger(), destroy(), and the moments
-/// unmask_interrupt() is called). Setting a signal takes a Mutex, so
-/// trigger(), destroy(), ack() and wait() are thread-context calls with no
-/// lock held and preemption on.
+/// A virtual interrupt has no line to tell, and tells whoever waits on it through a signal instead:
+/// Idle (<ours/signals.hpp>), up while the object is owed no ack, which sync_signals() keeps equal
+/// to the state after every change that moves the debt (trigger(), destroy(), and the moments
+/// unmask_interrupt() is called). Setting a signal takes a Mutex, so trigger(), destroy(), ack()
+/// and wait() are thread-context calls with no lock held and preemption on.
 ///
 /// The interrupt is delivered in one of two ways, never both:
-///   - Unbound, a thread takes it with interrupt_wait. Taking it is also the
-///     acknowledgement of the one before: the next wait is the only ack
-///     there is.
-///   - Bound to a port (interrupt_bind), it sends m_port_packet there, and
-///     interrupt_ack is the acknowledgement; a wait answers BadState. Until
-///     the ack it sends nothing more: later interrupts fold into the pending
-///     time, and the ack sends them as the next packet.
+///   - Unbound, a thread takes it with interrupt_wait. Taking it is also the acknowledgement
+///     of the one before: the next wait is the only ack there is.
+///   - Bound to a port (interrupt_bind), it sends m_port_packet there, and interrupt_ack is
+///     the ack; a wait answers BadState. Until the ack it sends nothing more: later
+///     interrupts fold into the pending time, and the ack sends them as the next packet.
 class InterruptDispatcher: public InterruptDispatcherBase {
     using Base = InterruptDispatcherBase;
     using Self = InterruptDispatcher;
@@ -100,18 +81,14 @@ class InterruptDispatcher: public InterruptDispatcherBase {
   public:
     static constexpr auto TYPE_TAG = type_tag(ObjectType::Interrupt);
 
-    /// Takes the next interrupt, waiting for one if none is pending, and
-    /// writes the time it arrived to |out_timestamp|.
-    ///
-    /// Cancelled once the object is destroyed, before or during the wait;
-    /// BadState while the interrupt is bound to a port, and while another
-    /// thread waits on it: from the moment that thread's wait finds nothing
-    /// to take until that thread wakes, whatever arrives meanwhile, so only
-    /// one thread is ever parked on the object. A wait from another thread
-    /// that comes in after the wake, before the woken thread looks again,
-    /// takes the interrupt that woke it, and the woken one waits again. The
-    /// wait can be interrupted (a kill, a suspend), and then answers with
-    /// what the wait returned, as the object was before it.
+    /// Takes the next interrupt, waiting for one if none is pending, and writes the time it arrived
+    /// to |out_timestamp|. Cancelled once the object is destroyed, before or during the wait;
+    /// BadState while the interrupt is bound to a port, and while another thread waits on it (from
+    /// the moment that thread's wait finds nothing to take until it wakes), so only one thread is
+    /// ever parked on the object. A wait that comes in after the wake, before the woken thread
+    /// looks again, takes the interrupt that woke it, and the woken one waits again. An interrupted
+    /// wait (a kill, a suspend) answers with the park's status and leaves the object as it was
+    /// before the wait.
     [[nodiscard]]
     auto wait(Instant *out_timestamp) -> Status;
 
@@ -191,12 +168,11 @@ class InterruptDispatcher: public InterruptDispatcherBase {
     static auto set_interleave_hook_for_test(InterleaveHook hook) -> void;
 
   protected:
-    /// What a kind of interrupt asks of the state machine, fixed when the
-    /// object is made. The one bit needed so far:
+    /// What a kind of interrupt asks of the state machine, fixed when the object is made:
     ///   - Virtual: there is no line; trigger() is allowed.
-    /// Whether a line is level-triggered is not among them: the object
-    /// behaves the same on either kind, and the line's flow, which follows
-    /// the line's mode, decides whether it is masked until the ack.
+    /// Whether a line is level-triggered is not among them: the object behaves the same on either
+    /// kind, and the line's flow, which follows the line's mode, decides whether it is masked until
+    /// the ack.
     enum class Flags : u32 {
         None = 0,
         Virtual = 0_bit,

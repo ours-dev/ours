@@ -15,9 +15,7 @@
 #include <ustl/rc.hpp>
 
 namespace ours::object {
-/// Rights a freshly created job handle carries. It was Rights::None, which
-/// would have made every job handle useless the moment a system call checked
-/// it.
+/// Rights a freshly created job handle carries.
 constexpr auto RIGHTS_DEFAULT_JOB = Rights::Basic | Rights::Io | Rights::Property | Rights::Policy |
                                     Rights::Enumerate | Rights::Destroy | Rights::Signal |
                                     Rights::ManageJob | Rights::ManageProcess |
@@ -31,12 +29,9 @@ class JobDispatcher: public JobDispatcherBase {
   public:
     static constexpr auto TYPE_TAG = type_tag(ObjectType::Job);
 
-    /// The job every process created during bring-up belongs to.
-    ///
-    /// Built once from an init hook (job_dispatcher.cpp) rather than handed
-    /// out lazily, so the reference is either valid or the kernel has already
-    /// panicked -- there is no state in which a process gets built without a
-    /// job.
+    /// The job every process created during bring-up belongs to. Built once from an init hook
+    /// (job_dispatcher.cpp), so the reference is either valid or the kernel has already panicked:
+    /// no process is built without a job.
     static auto root_job() -> ustl::Arc<Self> &;
 
     /// Puts |process| on this job's list, which is what makes it listed

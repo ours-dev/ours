@@ -17,14 +17,10 @@ namespace ours::object {
 constexpr auto RIGHTS_DEFAULT_CHANNEL =
     (Rights::Basic & ~Rights::Duplicate) | Rights::Io | Rights::Signal | Rights::SignalPeer;
 
-/// How many messages may wait on one end before a write to it is refused.
-///
-/// Kernel policy, not ABI: it bounds how much kernel memory one writer can
-/// pin in a reader that never reads. Full answers NoResource and leaves
-/// WRITABLE set (design decision D11) -- WRITABLE says only that the peer is
+/// How many messages may wait on one end before a write to it is refused. Kernel policy, not ABI:
+/// it bounds how much kernel memory one writer can pin in a reader that never reads. Full answers
+/// NoResource and leaves WRITABLE set (design decision D11): WRITABLE says only that the peer is
 /// alive, and clearing it for back-pressure would change what it means.
-/// Raising a policy exception at the limit instead is D11's planned next
-/// step, which the exception mechanism now in place allows.
 constexpr u32 CHANNEL_MAX_PENDING_MESSAGES = 64;
 
 using ChannelDispatcherBase =
@@ -45,12 +41,8 @@ class ChannelDispatcher final: public ChannelDispatcherBase {
   public:
     static constexpr auto TYPE_TAG = type_tag(ObjectType::Channel);
 
-    /// Makes the two ends of a new channel, both Writable.
-    ///
-    /// |rights| receives the rights each end's first handle should carry. It
-    /// used to be declared as a Signals out-parameter, which was a slip: what
-    /// a factory reports beside its objects is the rights for them, as every
-    /// other create() here does.
+    /// Makes the two ends of a new channel, both Writable. |rights| receives the rights each end's
+    /// first handle should carry.
     static auto create(KernelHandle<Self> *handle0, KernelHandle<Self> *handle1, Rights *rights)
         -> Status;
 

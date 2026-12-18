@@ -20,18 +20,12 @@ constexpr auto RIGHTS_DEFAULT_EXCEPTION =
 
 using ExceptionDispatcherBase = SoloDispatcher<ExceptionDispatcher, RIGHTS_DEFAULT_EXCEPTION>;
 
-/// One exception in flight: a thread stopped in the kernel, waiting for a
-/// handler's answer.
-///
-/// The handler holds the one handle to it. Closing that handle is the
-/// answer, and the ExceptionState set on it before the close says what the
-/// answer is. The faulting thread creates the object, sends it
-/// (Exceptionate::send()), and waits in wait_for_handle_close() while the
-/// handle is out; it holds a reference throughout, so the object outlives
-/// both the wait and a handler that closes late.
-///
-/// Left out until something uses them: the exception report and register
-/// context, and second chance.
+/// One exception in flight: a thread stopped in the kernel, waiting for a handler's answer. The
+/// handler holds the one handle to it; closing that handle is the answer, and the ExceptionState
+/// set on it before the close says what the answer is. The faulting thread creates the object,
+/// sends it (Exceptionate::send()), and waits in wait_for_handle_close() while the handle is out,
+/// holding a reference throughout, so the object outlives both the wait and a handler that closes
+/// late.
 class ExceptionDispatcher final: public ExceptionDispatcherBase {
     using Base = ExceptionDispatcherBase;
     using Self = ExceptionDispatcher;
@@ -123,11 +117,9 @@ class ExceptionDispatcher final: public ExceptionDispatcherBase {
     Rights m_thread_rights TA_GUARDED(get_lock());
     Rights m_process_rights TA_GUARDED(get_lock());
 
-    /// Signalled by on_zero_handles(). Manual-reset, and unsignalled again by
-    /// the one thread that waits on it once it has the answer, and by
-    /// discard_handle_close(). With one handle out at a time that is the same
-    /// as an AutoUnsignal event, an option Event did not have when this was
-    /// written.
+    /// Signalled by on_zero_handles(). Manual-reset, and unsignalled again by the one thread that
+    /// waits on it once it has the answer, and by discard_handle_close(); with one handle out at a
+    /// time that is equivalent to an AutoUnsignal event.
     sync::Event m_response;
 };
 

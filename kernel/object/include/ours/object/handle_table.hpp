@@ -16,33 +16,27 @@
 #include <ustl/util/noncopyable.hpp>
 
 namespace ours::object {
-/// The handles one process holds, and the only way from a handle value in a
-/// register to the object it names.
+/// The handles one process holds, and the only way from a handle value in a register to the object
+/// it names. The Handles themselves live in the system-wide arena (handle.hpp); a table only links
+/// the ones that are its own and answers for them. A value resolves here after five checks
+/// (docs/architecture/object/handle-lookup.md), each of which stops a different thing:
 ///
-/// The Handles themselves live in the system-wide arena (handle.hpp); a table
-/// only links the ones that are its own and answers for them. A value
-/// resolves here after five checks (docs/architecture/object/handle-lookup.md),
-/// each of which stops a different thing:
-///
-///   1. the low two bits are both set -- rules out zero and small integers
-///      made up by hand;
-///   2. XOR with this table's random value -- a program cannot compute
-///      another's values or read the arena layout off its own (the random is
-///      zero until there is a CPRNG to draw it from);
+///   1. the low two bits are both set: rules out zero and small integers made up by hand;
+///   2. XOR with this table's random value: a program cannot compute another's values or
+///      read the arena layout off its own (the random is zero until there is a CPRNG to
+///      draw it from);
 ///   3. the index lies in the backed part of the arena;
-///   4. the slot holds a live handle with exactly this base value -- a value
-///      kept after close() fails here once the slot is reused;
-///   5. that handle is in *this* table -- process A's values do not resolve
-///      in process B.
+///   4. the slot holds a live handle with exactly this base value: a value kept after
+///      close() fails here once the slot is reused;
+///   5. that handle is in *this* table: process A's values do not resolve in process B.
 ///
-/// Every failure is BadHandle; which check failed is not the caller's
-/// business. A handle that resolves but is the wrong kind of object is
-/// BadType, and one that lacks a right is AccessDenied -- in that order.
+/// Every failure is BadHandle; which check failed is not the caller's business. A handle that
+/// resolves but is the wrong kind of object is BadType, and one that lacks a right is AccessDenied,
+/// in that order.
 ///
-/// Locking: one Mutex per table. No Handle is ever destroyed under it --
-/// destroying the last handle to an object runs its on_zero_handles(), which
-/// may take that object's lock -- so remove() hands the handle back and the
-/// caller lets it go after the lock is released.
+/// Locking: one Mutex per table. No Handle is ever destroyed under it, because destroying the last
+/// handle to an object runs its on_zero_handles(), which may take that object's lock; remove()
+/// hands the handle back and the caller lets it go after the lock is released.
 class HandleTable: public ustl::RefCounted<HandleTable, ustl::sync::ThreadSafePolicy> {
     using Self = HandleTable;
 

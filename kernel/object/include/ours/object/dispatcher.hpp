@@ -23,14 +23,11 @@
 #include <ustl/rc.hpp>
 
 namespace ours::object {
-/// The tag ustl::Rc<Dispatcher>::downcast<T>() checks before it casts.
-///
-/// ustl already has a checked downcast: a class publishes `TYPE_TAG` and
-/// answers it from RefCounted::rc_type_tag(), and downcast<T>() returns an
-/// empty Arc on a mismatch instead of a pointer to the wrong type. Handles
-/// store an Arc<Dispatcher>, and every system call has to turn one back into
-/// the object it expected; the tag is the object's ObjectType, so the answer
-/// to "what is this" and the check behind the cast are the same number.
+/// The tag ustl::Rc<Dispatcher>::downcast<T>() checks before it casts: a class publishes `TYPE_TAG`
+/// and answers it from RefCounted::rc_type_tag(), and downcast<T>() returns an empty Arc on a
+/// mismatch instead of a pointer to the wrong type. Handles store an Arc<Dispatcher> and every
+/// system call has to turn one back into the object it expected; the tag is the object's
+/// ObjectType.
 [[nodiscard]]
 constexpr auto type_tag(ObjectType const type) -> std::uintptr_t {
     return static_cast<std::uintptr_t>(type);
@@ -211,18 +208,12 @@ class SoloDispatcher: public Dispatcher {
     }
 };
 
-/// The lock two peered objects share -- the two ends of one channel.
-///
-/// Every operation on a peered object touches both ends: a write queues on
-/// the peer and raises the peer's READABLE; a close clears the peer's
-/// WRITABLE. One lock for the pair is what makes each of those a single step
-/// that the other end can never see half done.
-///
-/// Returning this lock from each end's own virtual get_lock(), so that the
-/// pair's signals are guarded by it too, is deferred (design 2.4): the holder
-/// lock guards the pair's state, each end keeps its own Dispatcher lock for
-/// signals and observers, and the order between them is fixed -- holder
-/// first.
+/// The lock two peered objects share, the two ends of one channel. Every operation on a peered
+/// object touches both ends (a write queues on the peer and raises the peer's READABLE; a close
+/// clears the peer's WRITABLE), and one lock for the pair makes each a single step the other end
+/// never sees half done. The holder lock guards the pair's state; each end keeps its own Dispatcher
+/// lock for signals and observers; the order between them is fixed, holder first (design 2.4 defers
+/// having each end's get_lock() return the holder's).
 class PeerHolder final: public ustl::RefCounted<PeerHolder, ustl::sync::ThreadSafePolicy> {
   public:
     PeerHolder() = default;
@@ -259,22 +250,16 @@ class PeeredDispatcher: public Dispatcher {
         return Derived::TYPE_TAG;
     }
 
-    /// The last handle to this end went away: cut the pair apart and tell
-    /// the peer.
+    /// The last handle to this end went away: cut the pair apart and tell the peer. Centralised for
+    /// every peered type: Derived supplies on_zero_handles_locked() (what this end does about
+    /// itself) and on_peer_zero_handles_locked() (what the surviving end does), and this function
+    /// owns the part they share, breaking the reference cycle in both directions under the holder
+    /// lock (each end holds an Arc to the other, so otherwise neither would be freed). The peer's
+    /// Arc is moved out before the lock and dropped after it, so that if this was the last
+    /// reference the peer is destroyed outside the lock.
     ///
-    /// Centralised here for every peered type: Derived supplies
-    /// on_zero_handles_locked() (what this end does about itself) and
-    /// on_peer_zero_handles_locked() (what the surviving end does), and this
-    /// function owns the part they all share -- breaking the reference cycle
-    /// in both directions under the holder lock. Each end holds an Arc to the
-    /// other, so without this neither would ever be freed.
-    ///
-    /// The peer's Arc is moved out before the lock and dropped after it, so
-    /// that if this was the last reference the peer is destroyed outside the
-    /// lock rather than under it.
-    /// The peer's koid, from init_peer(): still the peer's after it has
-    /// lost its last handle and m_peer is empty, since the koid, unlike the
-    /// link, never changes and needs no lock to read.
+    /// The peer's koid, from init_peer(): still the peer's after it has lost its last handle and
+    /// m_peer is empty, since the koid, unlike the link, never changes and needs no lock to read.
     [[nodiscard]]
     auto related_koid() const -> KoId final {
         return m_peer_koid;

@@ -84,11 +84,9 @@ auto Exceptionate::send(ustl::Arc<ExceptionDispatcher> exception) -> Status {
     // next send overwrites them.
     exception->set_task_rights(m_thread_rights, m_process_rights);
 
-    // The handle before the packet: MessagePacket::create() takes finished
-    // handles. Charged to no process (the user's call, 2026-10-04): there is
-    // at most one per blocked thread, and charging the faulting process
-    // would let a process at its quota die of an exception it could not be
-    // told about.
+    // The handle before the packet: MessagePacket::create() takes finished handles. Charged to no
+    // process: there is at most one per blocked thread, and charging the faulting process would let
+    // a process at its quota die of an exception it could not be told about.
     ustl::Box<Handle> handles[1] = {
         Handle::make_uncharged(exception, ExceptionDispatcher::default_right()),
     };

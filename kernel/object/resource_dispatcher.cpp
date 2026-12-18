@@ -54,11 +54,6 @@ ResourceDispatcher::ResourceDispatcher(Kind kind, u64 base, u64 size, Flag flags
     , m_size(size)
     , m_rsrclist(nullptr) {}
 
-/// This used to check its arguments in a way no call could pass -- size 0 was
-/// refused first, and then a Root resource was refused unless its size was 0
-/// -- and returned Ok without ever constructing a dispatcher, leaving |out|
-/// empty for a caller told it had succeeded. It now builds one, for System
-/// slots and for the Irq, IoPort and MmIo ranges.
 auto ResourceDispatcher::create(KernelHandle<Self> *out, Rights &rights, Kind kind, u64 base,
                                 u64 size, Flag flags, Name const &name, Storage *storage)
     -> Status {

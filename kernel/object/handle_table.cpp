@@ -18,16 +18,11 @@ HandleTable::~HandleTable() {
     auto _ = clean();
 }
 
-/// Closes every handle in the table, one at a time: each is taken out under
-/// the lock and destroyed after it, because closing the last handle to an
-/// object runs its on_zero_handles(), which must not happen under a table
-/// lock (see the class comment).
-///
-/// One at a time rather than swapping the whole list out under the lock and
-/// destroying it outside in one pass, because a Handle is linked by an
-/// intrusive hook into exactly one list, and there is no second list type to
-/// swap into; the cost is a lock round trip per handle, on a path taken once
-/// per process.
+/// Closes every handle in the table, one at a time: each is taken out under the lock and destroyed
+/// after it, because closing the last handle to an object runs its on_zero_handles(), which must
+/// not happen under a table lock (see the class comment). One at a time, not by swapping the list
+/// out, because a Handle is linked by an intrusive hook into exactly one list; the cost is a lock
+/// round trip per handle, on a path taken once per process.
 auto HandleTable::clean() -> u32 {
     u32 closed = 0;
     for (;;) {
@@ -73,19 +68,13 @@ auto HandleTable::add(ustl::Box<Handle> handle) -> ours::Uandle {
     return value;
 }
 
-/// Takes |handle| out of this table and hands it to the caller: unlinked,
-/// table koid 0, its waits ended.
-///
-/// Every wait made through the handle ends here, as Cancelled: once the handle
-/// is gone from this table nothing here can satisfy them, and a thread
-/// blocked in object_wait_one on a handle another thread closed -- or wrote
-/// into a channel -- would otherwise sleep forever. Done under the table lock,
-/// before anyone else can see the handle gone.
-///
-/// Here rather than in two places -- a closed handle's waits as the handle is
-/// destroyed, a transferred one's as the receiver takes it into its table --
-/// because both leave through this function: no wait survives the handle
-/// leaving the process it was made in, and doing it once, here, covers both.
+/// Takes |handle| out of this table and hands it to the caller: unlinked, table koid 0, its waits
+/// ended. Every wait made through the handle ends here, as Cancelled: once the handle is gone from
+/// this table nothing here can satisfy them, and a thread blocked in object_wait_one on a handle
+/// another thread closed (or wrote into a channel) would otherwise sleep forever. Done under the
+/// table lock, before anyone else can see the handle gone. A closed handle and a transferred one
+/// both leave through this function, so no wait survives the handle leaving the process it was made
+/// in.
 auto HandleTable::unlink_locked(Handle *const handle) -> ustl::Box<Handle> {
     auto _ = m_handles.erase(m_handles.iterator_to(*handle));
     handle->set_table_koid(0);

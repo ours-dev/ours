@@ -7,11 +7,8 @@
 #include <ours/version.hpp>
 
 namespace ours::object {
-/// Nanoseconds since boot on the monotonic clock: the reading
-/// `time::SteadyClock` gives the rest of the kernel.
-///
-/// The system-call layer asks here and does not name a clock. The reading
-/// has one owner, so a later publication of it cannot disagree with this.
+/// Nanoseconds since boot on the monotonic clock: the reading `time::SteadyClock` gives the rest of
+/// the kernel. The system-call layer asks here and does not name a clock.
 [[nodiscard]]
 auto monotonic_now() -> Instant;
 

@@ -19,26 +19,19 @@ constexpr auto RIGHTS_DEFAULT_VMA = (Rights::Basic & ~Rights::Wait) | Rights::Op
 
 using VmaDispatcherBase = SoloDispatcher<VmaDispatcher, RIGHTS_DEFAULT_VMA, Signals::None>;
 
-/// The object-layer face of one mm::VmArea.
+/// The object-layer face of one mm::VmArea. It *holds* a VmArea rather than being one, because the
+/// two have different lifetimes and owners: a VmArea is owned by its address space and outlives
+/// every handle to it; the dispatcher is owned by whoever holds a handle and dies when the last one
+/// closes. Deriving would make "the process closed its VMA handle" mean "the address space lost a
+/// region".
 ///
-/// It *holds* a VmArea rather than being one. That is not only the project's
-/// standing preference for composition: the two have different lifetimes and
-/// different owners. A VmArea is owned by its address space and outlives every
-/// handle to it; the dispatcher is owned by whoever holds a handle and dies
-/// when the last one closes. Deriving would fuse those two lifetimes into one
-/// and make "the process closed its VMA handle" mean "the address space lost
-/// a region", which is not what closing a handle means.
+/// Rights live on handles: a VmArea knows what a mapping is *allowed* to be (its VmaFlags ceiling)
+/// but not who is asking. Every vma_map has to answer "may this caller map here", and the only
+/// object that can answer it is the handle that got the caller here, so the mapping entry point is
+/// on the dispatcher, not on the VmArea.
 ///
-/// The reason this type has to exist at all, rather than letting bring-up code
-/// map through mm::VmArea directly, is that rights live on handles. A VmArea
-/// knows what a mapping is *allowed* to be (its VmaFlags ceiling); it does not
-/// know who is asking. Every future syscall::vma_map has to answer "may this
-/// caller map here", and the only object in the tree that can answer it is the
-/// handle that got the caller here -- which means the mapping entry point has
-/// to be on the dispatcher, not on the VmArea.
-/// `final`: a dispatcher is a leaf. Nothing derives from one -- the type
-/// hierarchy stops at Dispatcher -> SoloDispatcher -> the concrete object --
-/// and saying so is what lets the destructor below be marked `final` too.
+/// `final`: a dispatcher is a leaf. The type hierarchy stops at Dispatcher -> SoloDispatcher -> the
+/// concrete object, which is what lets the destructor below be marked `final` too.
 class VmaDispatcher final: public VmaDispatcherBase {
     using Self = VmaDispatcher;
     using Base = VmaDispatcherBase;
@@ -81,69 +74,47 @@ class VmaDispatcher final: public VmaDispatcherBase {
         VirtAddr m_base;
     };
 
-    /// Wraps |vma| in a new dispatcher and reports the rights its first handle
-    /// should carry.
-    ///
-    /// The rights come out as a separate `Rights &` rather than being read off
-    /// the returned object because that is where they live: a Handle carries
-    /// rights, a Dispatcher does not, so the only thing create() can do is
-    /// hand the caller the value to build the Handle with.
+    /// Wraps |vma| in a new dispatcher and reports the rights its first handle should carry, as a
+    /// separate `Rights &`: a Handle carries rights, a Dispatcher does not.
     static auto create(ustl::Arc<mm::VmArea> vma, KernelHandle<Self> &handle_out,
                        Rights &rights_out) -> Status;
 
-    /// Maps [vmo_offset, vmo_offset + length) of |vmo| into this region, and
-    /// answers the address it landed at, with the mapping kept for
-    /// undo_map() (MapResult).
+    /// Maps [vmo_offset, vmo_offset + length) of |vmo| into this region, and answers the address it
+    /// landed at, with the mapping kept for undo_map() (MapResult).
     ///
-    /// One entry point taking a VMO, where there used to be two -- map_phys()
-    /// for a physical range and map_anon() for fresh anonymous pages. Building
-    /// the VMO is the caller's own step (VmoDispatcher::create_*), which is
-    /// what makes "get some memory" and "put it somewhere" two operations --
-    /// vmo_create and vma_map -- and is the reason the same VMO can be mapped
-    /// twice at two addresses.
+    /// One entry point taking a VMO: building the VMO is the caller's own step
+    /// (VmoDispatcher::create_*), which makes "get some memory" (vmo_create) and "put it somewhere"
+    /// (vma_map) two operations, and lets the same VMO be mapped twice at two addresses.
     ///
-    /// It used to take mm's placement and MMU flags and no VMO offset (mm
-    /// hardcoded it to zero), so the object layer's interface was mm's.
+    /// It takes the options word and no rights. The rights are the system call's to turn into
+    /// options (a Perm bit the handles do not allow is refused there, and the CanMap bits it sets
+    /// from them become the mapping's ceiling here), so a kernel caller, which has no handle to
+    /// ask, says what it means in the same words, and CanMap keeps one meaning from the kernel up
+    /// to vma_allocate.
     ///
-    /// It takes the options word and no rights. The rights are the system
-    /// call's to turn into options -- a Perm bit the handles do not allow is
-    /// refused there, and the CanMap bits it sets from them become the
-    /// mapping's ceiling here -- so a kernel caller, which has no handle to
-    /// ask, says what it means in the same words. Interface design 2.3 had
-    /// this take the two handles' rights instead; the options word says the
-    /// same and keeps one meaning for CanMap from the kernel up to
-    /// vma_allocate.
-    ///
-    /// Only Perm*, Specific, CanMapRead/Write/Execute, MapRange and Sealed
-    /// are acted on; any other bit is NotSupported. Otherwise:
-    ///   - InvArgs: length 0; vmo_offset not page-aligned; both PermWrite and
-    ///     PermExecute (W^X, for every caller, the kernel's own included); an
-    ///     executable mapping of the vDSO's VMO other than exactly its code
-    ///     segment, Sealed and PermRead | PermExecute, or a writable one; a
-    ///     writable mapping of a physical VMO (device MMIO is not a store);
-    ///     vma_offset without Specific, or not page-aligned; no Perm bit, or
-    ///     one this region does not allow; a Specific range not wholly inside
-    ///     this region;
-    ///   - AccessDenied: a Perm bit without its CanMap bit; a second mapping
-    ///     of the vDSO in one address space; Specific into a region without
-    ///     CanMapSpecific (mm::VmArea refuses it), which is asked before
-    ///     whether vma_offset lies inside this region;
-    ///   - OutOfRange: the length too large to round up, or the range,
-    ///     rounded up to a page, not inside the VMO. Rather than let a mapping
-    ///     run past its VMO's end and fault the access, interface design 2.3
-    ///     refuses it at the door;
+    /// Only Perm*, Specific, CanMapRead/Write/Execute, MapRange and Sealed are acted on; any other
+    /// bit is NotSupported. Otherwise:
+    ///   - InvArgs: length 0; vmo_offset not page-aligned; both PermWrite and PermExecute (W^X,
+    ///     for every caller, the kernel's own included); an executable mapping of the vDSO's VMO
+    ///     other than exactly its code segment, Sealed and PermRead | PermExecute, or a writable
+    ///     one; a writable mapping of a physical VMO (device MMIO is not a store); vma_offset
+    ///     without Specific, or not page-aligned; no Perm bit, or one this region does not
+    ///     allow; a Specific range not wholly inside this region;
+    ///   - AccessDenied: a Perm bit without its CanMap bit; a second mapping of the vDSO in one
+    ///     address space; Specific into a region without CanMapSpecific (mm::VmArea refuses it),
+    ///     which is asked before whether vma_offset lies inside this region;
+    ///   - OutOfRange: the length too large to round up, or the range, rounded up to a page, not
+    ///     inside the VMO (a mapping never runs past its VMO's end; interface design 2.3);
     ///   - AlreadyExists: a Specific range over something already there;
     ///   - NotFound: no room for it without Specific;
     ///   - BadState: this region went with its address space.
-    /// W^X is checked here, for every caller: no mapping anywhere is both
-    /// writable and executable, so the kernel's own callers are held to it as
-    /// a program is (its loader maps every image by segment,
-    /// elfload::mapping_pages()). "Write needs Read" is not: it is a rule for
-    /// what a program may ask (vma_map), which every kernel caller keeps by
-    /// mapping readable.
     ///
-    /// |name| names the mapping in the kernel's dumps; the system call passes
-    /// its own.
+    /// W^X is checked here, for every caller: no mapping anywhere is both writable and executable,
+    /// so the kernel's own callers are held to it as a program is (its loader maps every image by
+    /// segment, elfload::mapping_pages()). "Write needs Read" is not: it is a rule for what a
+    /// program may ask (vma_map), which every kernel caller keeps by mapping readable.
+    ///
+    /// |name| names the mapping in the kernel's dumps; the system call passes its own.
     auto map(VmOptions options, usize vma_offset, VmoDispatcher &vmo, u64 vmo_offset, usize length,
              char const *name) -> ktl::Result<MapResult>;
 
@@ -159,40 +130,34 @@ class VmaDispatcher final: public VmaDispatcherBase {
     /// into the address space is then its first.
     auto undo_map(MapResult made) -> Status;
 
-    /// Reserves |size| bytes of this region, where the options below say, as
-    /// a sub-region of its own, and hands back a dispatcher for it, its rights
-    /// and its address.
+    /// Reserves |size| bytes of this region, where the options below say, as a sub-region of its
+    /// own, and hands back a dispatcher for it, its rights and its address. |size| rounds up to a
+    /// page.
     ///
     /// Two uses:
-    ///   - a guard: no CanMap bit, so the sub-region can hold no mapping at all
-    ///     and nothing placed "anywhere" later can land in it (interface
-    ///     design 3.4);
-    ///   - a place to map into: CanMapRead, CanMapWrite and CanMapExecute say
-    ///     what mappings in it may have, never more than this region allows
-    ///     (AccessDenied). The launcher reserves a program's whole span this
-    ///     way and maps each segment into it at its offset, so that the
-    ///     segments keep their places relative to each other wherever the
-    ///     span lands.
-    /// With Specific, |offset| from this region's start, which this region
-    /// must have CanMapSpecific for (AccessDenied, asked before whether the
-    /// range lies inside this region); without it the kernel finds room, and
-    /// |offset| must be 0. CanMapSpecific gives the sub-region that right in
-    /// turn, whether or not this region has it. A Perm bit is InvArgs -- a
-    /// region has no protection of its own, only what it allows -- and any
-    /// other bit (Compact, OffsetIsUpperLimit, ...) is NotSupported until a
-    /// caller needs it. Otherwise InvArgs for a size of 0, an offset that is
-    /// not page-aligned, or a Specific range not wholly inside this region;
-    /// OutOfRange for a size too large to round up to a page; AlreadyExists
-    /// for a Specific range over something already there; NotFound when the
-    /// kernel finds no room; BadState once this region has gone with its
-    /// address space. |size| rounds up to a page.
+    ///   - a guard: no CanMap bit, so the sub-region can hold no mapping at all and nothing
+    ///     placed "anywhere" later can land in it (interface design 3.4);
+    ///   - a place to map into: CanMapRead, CanMapWrite and CanMapExecute say what mappings in
+    ///     it may have, never more than this region allows (AccessDenied). The launcher
+    ///     reserves a program's whole span this way and maps each segment into it at its
+    ///     offset, so the segments keep their places relative to each other wherever the span
+    ///     lands.
     ///
-    /// The sub-region belongs to this one, not to the handle: closing every
-    /// handle to it leaves it in place, and it goes with the address space.
-    /// OutOfMem when its dispatcher cannot be made, and then the sub-region
-    /// is taken down again, as undo_allocate() would: its caller never hears
-    /// of it, so nothing else would take it down before the address space
-    /// goes.
+    /// With Specific, |offset| is from this region's start, and this region must have
+    /// CanMapSpecific for it (AccessDenied, asked before whether the range lies inside this
+    /// region); without it the kernel finds room, and |offset| must be 0. CanMapSpecific gives the
+    /// sub-region that right in turn, whether or not this region has it. A Perm bit is InvArgs,
+    /// since a region has no protection of its own, only what it allows; any other bit (Compact,
+    /// OffsetIsUpperLimit, ...) is NotSupported. Otherwise InvArgs for a size of 0, an offset that
+    /// is not page-aligned, or a Specific range not wholly inside this region; OutOfRange for a
+    /// size too large to round up to a page; AlreadyExists for a Specific range over something
+    /// already there; NotFound when the kernel finds no room; BadState once this region has gone
+    /// with its address space.
+    ///
+    /// The sub-region belongs to this one, not to the handle: closing every handle to it leaves it
+    /// in place, and it goes with the address space. OutOfMem when its dispatcher cannot be made,
+    /// and then the sub-region is taken down again, as undo_allocate() would, since its caller
+    /// never hears of it.
     auto allocate(VmOptions options, usize offset, usize size, KernelHandle<Self> &child_out,
                   Rights &rights_out, VirtAddr &base_out) -> Status;
 

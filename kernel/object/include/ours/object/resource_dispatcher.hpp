@@ -45,23 +45,17 @@ class ResourceDispatcher: public ResourceDispatcherBase {
 
     /// Mints a resource over [base, base + size) of |kind|:
     ///
-    ///   - System: one slot at a time, size 1 at a base below
-    ///     RSRC_SYSTEM_COUNT;
-    ///   - Irq, IoPort and MmIo: base 0 and size 0 for the kind's root, which
-    ///     covers the kind's whole space (interrupt lines are numbered by a
-    ///     u32, I/O ports by a u16, physical addresses by as many bits as the
-    ///     CPU puts on its bus), or a range of at least one number inside
-    ///     that space.
+    ///   - System: one slot at a time, size 1 at a base below RSRC_SYSTEM_COUNT;
+    ///   - Irq, IoPort and MmIo: base 0 and size 0 for the kind's root, which covers the kind's
+    ///     whole space (interrupt lines are numbered by a u32, I/O ports by a u16, physical
+    ///     addresses by as many bits as the CPU puts on its bus), or a range of at least one
+    ///     number inside that space.
     ///
-    /// InvArgs for a range the kind does not allow and for a number that
-    /// names no kind. No range is checked against the kernel's own ports,
-    /// memory or devices here: holding a resource over one grants nothing,
-    /// since every use goes through validate_ranged_resource(), which refuses
-    /// them.
-    ///
-    /// Exclusive ranges will need overlap checks against the ranges already
-    /// minted, kept in Storage, which is why |storage| is accepted and not
-    /// yet used.
+    /// InvArgs for a range the kind does not allow and for a number that names no kind. No range is
+    /// checked against the kernel's own ports, memory or devices here: holding a resource over one
+    /// grants nothing, since every use goes through validate_ranged_resource(), which refuses them.
+    /// |storage| is accepted for the overlap checks exclusive ranges will need against the ranges
+    /// already minted, and is not yet used.
     static auto create(KernelHandle<Self> *out, Rights &rights, Kind kind, u64 base, u64 size,
                        Flag flags, Name const &name, Storage *storage = nullptr) -> Status;
 

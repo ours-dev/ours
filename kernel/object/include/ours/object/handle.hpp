@@ -22,13 +22,12 @@ class KernelHandle;
 
 /// How a handle's base value is laid out (docs/architecture/object/handle-lookup.md).
 ///
-///   [31..30]  reserved, always 0 -- so that the value can be shifted left by
-///             two to make room for the fixed low bits of a user value
+///   [31..30]  reserved, always 0, so the value can be shifted left by two to make room
+///             for the fixed low bits of a user value
 ///   [29..18]  generation, bumped every time the arena slot is reused
 ///   [17..0]   arena index
 ///
-/// The index space is 2^18 slots; only the first HANDLE_ARENA_SLOTS of them
-/// are backed by memory in this first version.
+/// The index space is 2^18 slots; only the first HANDLE_ARENA_SLOTS of them are backed by memory.
 constexpr u32 HANDLE_RESERVED_BITS = 2;
 constexpr u32 HANDLE_INDEX_BITS = 18;
 constexpr u32 HANDLE_MAX_COUNT = u32{1} << HANDLE_INDEX_BITS;
@@ -41,23 +40,17 @@ static_assert((HANDLE_MAX_COUNT & (HANDLE_MAX_COUNT - 1)) == 0,
 static_assert((HANDLE_GENERATION_MASK >> HANDLE_GENERATION_SHIFT) >= 255,
               "a generation that wraps within a few reuses defends nothing");
 
-/// How many arena slots exist. Fixed and backed up front: the kernel address
-/// space cannot fault pages in on demand, so reserving all 2^18 slots and
-/// committing them as they are used has to wait for an explicit commit path
-/// (P1). 4096 handles across the whole system is ample for a handful of boot
-/// programs, and running out is an ordinary NoResource, not a panic.
+/// How many arena slots exist. Fixed and backed up front: the kernel address space cannot fault
+/// pages in on demand, so reserving all 2^18 slots and committing them as used needs an explicit
+/// commit path (P1). Running out is an ordinary NoResource, not a panic.
 constexpr u32 HANDLE_ARENA_SLOTS = u32{1} << 12;
 static_assert(HANDLE_ARENA_SLOTS <= HANDLE_MAX_COUNT);
 
-/// The live handles one process has created (HANDLE_MAX_PER_PROCESS).
-///
-/// Its own small object, shared by the process and by every handle it
-/// created, rather than a counter in the process: a handle can outlive its
-/// creator -- sent to another process, or queued in a message -- and has to
-/// give its count back when it goes, to an account that is still there.
-///
-/// A bound per process, besides the arena's own size: design 4.8 of the
-/// userspace interface.
+/// The live handles one process has created (HANDLE_MAX_PER_PROCESS), a bound per process besides
+/// the arena's own size (design 4.8 of the userspace interface). Its own small object, shared by
+/// the process and by every handle it created, because a handle can outlive its creator (sent to
+/// another process, or queued in a message) and has to give its count back, to an account that is
+/// still there.
 class HandleAccount: public ustl::RefCounted<HandleAccount, ustl::sync::ThreadSafePolicy> {
   public:
     /// Counts one more handle, unless the account is full.
@@ -107,29 +100,20 @@ class Handle final {
     /// empty, as the one above.
     static auto make(ustl::Arc<Dispatcher> kernel_handle, Rights rights) -> ustl::Box<Self>;
 
-    /// The same, charged to no process: for a handle the kernel makes on
-    /// its own account while running on a process's thread that is not its
-    /// creator -- an exception's, minted on the faulting thread for the
-    /// handler to hold (.agents/tasks/exception-channels/DESIGN.md: at most
-    /// one per blocked thread, and the faulting process must not be refused
-    /// its exception for being at its quota). Empty when the arena is
+    /// The same, charged to no process: for a handle the kernel makes on its own account while
+    /// running on a process's thread that is not its creator, such as an exception's, minted on the
+    /// faulting thread for the handler to hold (at most one per blocked thread, and the faulting
+    /// process must not be refused its exception for being at its quota). Empty when the arena is
     /// exhausted.
     static auto make_uncharged(ustl::Arc<Dispatcher> dispatcher, Rights rights) -> ustl::Box<Self>;
 
-    /// A second handle to the object |source| names, with |rights| -- which
-    /// the caller has already checked are no more than |source| grants --
-    /// charged to the current process. Empty when that process is at its
-    /// quota or the arena is exhausted.
-    ///
-    /// |source| must still be in its table, under that table's lock, for the
-    /// whole call: the clone takes its reference to the object from |source|,
-    /// and a close in between destroys |source| and gives its slot back to
-    /// the arena, where a new handle -- possibly to another object -- may
-    /// already live. Reading its object then would clone a freed handle's, or
-    /// a stranger's. And had |source| been the object's last handle, that
-    /// close would also have run on_zero_handles(), which the clone would
-    /// then contradict. HandleTable::duplicate() is the caller that honours
-    /// this.
+    /// A second handle to the object |source| names, with |rights|, which the caller has already
+    /// checked are no more than |source| grants, charged to the current process. Empty when that
+    /// process is at its quota or the arena is exhausted. |source| must still be in its table,
+    /// under that table's lock, for the whole call: the clone takes its reference to the object
+    /// from |source|, and a close in between would give its slot back to the arena, where a new
+    /// handle (possibly to another object) may already live, and would have run on_zero_handles()
+    /// had |source| been the last handle. HandleTable::duplicate() is the caller that honours this.
     static auto clone(Self *source, Rights rights) -> ustl::Box<Self>;
 
     /// The live handle whose base value is |base_value|, if there is one.
@@ -237,54 +221,34 @@ class KernelHandle {
     FORCE_INLINE
     KernelHandle(ustl::Arc<U> object)
         : m_dispatcher(ustl::move(object)) {
-        // The member initialiser above already moved out of `object`, and
-        // ustl::Rc's move constructor nulls the source (std::exchange on
-        // m_pointer), so asserting on the parameter here asserted on a
-        // guaranteed-null pointer: every well-formed construction of this
-        // overload fired it. It never showed because nothing had constructed a
-        // KernelHandle from an Arc yet. The state worth checking is the one
-        // that survives the constructor.
+        // Checked on the member: the initialiser above moved out of `object`, and ustl::Rc's move
+        // constructor nulls the source.
         DEBUG_ASSERT(m_dispatcher);
     }
 
-    /// From a handle to a more derived type, taking over its reference.
-    ///
-    /// Through release(), because the other specialisation's m_dispatcher is
-    /// private to it: this constructor used to name that member directly and
-    /// compiled only because nothing had instantiated it with a U other than
-    /// T. release() is also the right verb -- the reference moves, and the
-    /// object must not be told it lost a holder.
+    /// From a handle to a more derived type, taking over its reference. Goes through release(),
+    /// because the other specialisation's m_dispatcher is private to it; the reference moves, and
+    /// the object must not be told it lost a holder.
     template <typename U>
     FORCE_INLINE
     KernelHandle(KernelHandle<U> &&handle)
         : m_dispatcher(handle.release()) {}
 
-    /// Move-assignment, and no copy-assignment.
-    ///
-    /// USTL_NOCOPYABLE below deletes the copy operations, and deleting the
-    /// copy constructor suppresses the implicit move ones -- so without this
-    /// there was no way to *store* a KernelHandle into one that already
-    /// exists, only to construct a fresh one. Every factory in this layer
-    /// reports its object through a `KernelHandle<T> &` out-parameter the
-    /// caller declared (ProcessDispatcher::create takes two), which is
-    /// precisely that assignment, so the type could not be used the way its
-    /// own interfaces ask for it.
+    /// Move-assignment, and no copy-assignment. USTL_NOCOPYABLE below deletes the copy operations,
+    /// which suppresses the implicit move ones; this lets a factory report its object through a
+    /// `KernelHandle<T> &` out-parameter the caller declared (ProcessDispatcher::create takes two).
     FORCE_INLINE
     auto operator=(KernelHandle &&other) -> KernelHandle & {
         reset(other.release());
         return *this;
     }
 
-    /// A KernelHandle counts as a handle: dropping the last one is the object
-    /// losing its last holder, exactly as closing its last user handle is.
-    ///
-    /// It used to be defaulted, which meant an object that never reached a
-    /// user handle table -- one end of a channel pair whose other end was
-    /// handed out and whose own end was dropped on an error path, say -- never
-    /// heard that it had lost its holders, and a peer waiting on PEER_CLOSED
-    /// would wait forever. Moving a KernelHandle into a user Handle goes
-    /// through release(), which hands the reference over without this
-    /// notification.
+    /// A KernelHandle counts as a handle: dropping the last one is the object losing its last
+    /// holder, exactly as closing its last user handle is, so an object that never reached a user
+    /// handle table (one end of a channel pair whose other end was handed out and whose own end was
+    /// dropped on an error path, say) still tells its peer, which may be waiting on PEER_CLOSED.
+    /// Moving a KernelHandle into a user Handle goes through release(), which hands the reference
+    /// over without this notification.
     ~KernelHandle() {
         if (m_dispatcher) {
             m_dispatcher->on_zero_handles();
@@ -299,12 +263,9 @@ class KernelHandle {
         return ustl::move(m_dispatcher);
     }
 
-    /// Two overloads, because ustl::Rc propagates constness through
-    /// `operator->` (`Rc<T> const` yields `T const *`), unlike
-    /// std::shared_ptr, whose constness is shallow. With only the const one, a
-    /// non-const KernelHandle still yielded a `T const *` and every dispatcher
-    /// method -- all of which are non-const, since they mutate the object they
-    /// stand for -- was unreachable through the handle that owns it.
+    /// Two overloads, because ustl::Rc propagates constness through `operator->` (`Rc<T> const`
+    /// yields `T const *`), unlike std::shared_ptr; every dispatcher method is non-const, so a
+    /// non-const KernelHandle needs the non-const overload to reach them.
     FORCE_INLINE
     auto dispatcher() const -> ustl::Arc<T> const & {
         return m_dispatcher;
@@ -316,9 +277,6 @@ class KernelHandle {
     }
 
     /// Replaces the object held, telling the old one it lost a holder.
-    ///
-    /// It called `on_zero()`, which does not exist on any dispatcher; it
-    /// compiled only because nothing had instantiated it.
     template <std::derived_from<Dispatcher> U>
     FORCE_INLINE
     auto reset(ustl::Arc<U> dispatcher) -> void {

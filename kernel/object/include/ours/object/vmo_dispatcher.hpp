@@ -13,28 +13,19 @@
 #include <user_copy/user_copy.hpp>
 
 namespace ours::object {
-/// Rights a freshly created VMO handle carries.
-///
-/// This constant used to have nowhere to live. system/public/ours/rights.hpp
-/// carried it as a comment -- per-object default rights are kernel policy
-/// rather than public ABI, so each belongs beside its dispatcher, and there
-/// was no VMO dispatcher header to put it beside. There is now.
-/// Execute is not among them: mapping a VMO executable takes a handle that
-/// was granted it separately.
+/// Rights a freshly created VMO handle carries. Execute is not among them: mapping a VMO executable
+/// takes a handle that was granted it separately.
 constexpr auto RIGHTS_DEFAULT_VMO =
     Rights::Basic | Rights::Io | Rights::Property | Rights::Map | Rights::Signal;
 
 using VmoDispatcherBase = SoloDispatcher<VmoDispatcher, RIGHTS_DEFAULT_VMO, Signals::None>;
 
-/// The object-layer face of one mm::VmObject: a range of memory that exists
-/// independently of any address space, and that a VmaDispatcher can map.
-///
-/// The split between this and VmaDispatcher is the whole shape of the VM ABI:
-/// a VMO is *what* the memory is, a VMA is *where* it appears. Keeping them
-/// apart is what lets the same pages be mapped twice, at different addresses
-/// with different protections, and what makes "hand a program some memory"
-/// (pass a VMO handle) a different operation from "put it in that program's
-/// address space" (map it into its VMA).
+/// The object-layer face of one mm::VmObject: a range of memory that exists independently of any
+/// address space, and that a VmaDispatcher can map. The split between this and VmaDispatcher is the
+/// shape of the VM ABI: a VMO is *what* the memory is, a VMA is *where* it appears. That is what
+/// lets the same pages be mapped twice, at different addresses with different protections, and
+/// makes "hand a program some memory" (pass a VMO handle) a different operation from "put it in
+/// that program's address space" (map it into its VMA).
 class VmoDispatcher final: public VmoDispatcherBase {
     using Self = VmoDispatcher;
     using Base = VmoDispatcherBase;
@@ -47,14 +38,10 @@ class VmoDispatcher final: public VmoDispatcherBase {
     static auto create(ustl::Arc<mm::VmObject> vmo, KernelHandle<Self> &handle_out,
                        Rights &rights_out) -> Status;
 
-    /// The two kinds of VMO this kernel can currently build, named here so
-    /// that a caller in the object layer never has to reach down and spell
-    /// mm::VmObjectPaged or mm::VmObjectPhysical itself.
-    ///
-    /// They exist because the system-call layer does not build the VmObject
-    /// itself and then wrap it: the rule is that the layer above uses
-    /// kernel/object and nothing below it, so the object layer owes it a way
-    /// to say what it wants without naming mm's types.
+    /// The two kinds of VMO this kernel builds, named here so that a caller in the object layer
+    /// never spells mm::VmObjectPaged or mm::VmObjectPhysical itself: the layer above uses
+    /// kernel/object and nothing below it, so the object layer owes it a way to say what it wants
+    /// without naming mm's types.
 
     /// Anonymous, zero-filled memory -- the backing for a stack, a heap, a
     /// .bss. `size` is rounded up to a page by the VMO itself.
@@ -76,22 +63,17 @@ class VmoDispatcher final: public VmoDispatcherBase {
     static auto create_from_wired_pages(PhysAddr base, usize size, KernelHandle<Self> &handle_out,
                                         Rights &rights_out) -> Status;
 
-    /// The VMO a vmo_create call makes: |size| bytes of anonymous memory,
-    /// committed lazily -- a page exists only once it is touched.
+    /// The VMO a vmo_create call makes: |size| bytes of anonymous memory, committed lazily (a page
+    /// exists only once it is touched), unlike create_paged(), which the kernel uses for memory
+    /// that must be resident before ring 3 runs.
     ///
-    ///   - InvArgs for an option bit that means nothing. Resizable makes a VMO
-    ///     whose size set_size() can change.
+    ///   - InvArgs for an option bit that means nothing. Resizable makes a VMO whose size
+    ///     set_size() can change.
     ///   - OutOfRange when |size| is past mm::VmObjectPaged::MAX_SIZE.
     ///   - |size| is rounded up to a page; zero is a valid, empty VMO.
-    ///   - The handle's rights are the default VMO rights, which have no
-    ///     Execute (D3).
+    ///   - The handle's rights are the default VMO rights, which have no Execute (D3).
     ///
-    /// Unlike create_paged(), which the kernel uses for memory that must be
-    /// resident before ring 3 runs, nothing here is committed up front: a
-    /// program may ask for a VMO far larger than it will ever touch.
-    ///
-    /// The options and the size are both checked before the VmObject is
-    /// built, the options first.
+    /// The options and the size are both checked before the VmObject is built, the options first.
     static auto create_user(u64 size, VmoOptions options, KernelHandle<Self> &handle_out,
                             Rights &rights_out) -> Status;
 
@@ -113,15 +95,11 @@ class VmoDispatcher final: public VmoDispatcherBase {
         return !!(options & MASK);
     }
 
-    /// A window onto physical memory that already exists and that this object
-    /// does not own, such as MMIO. Nothing here frees it. (Loaded ELF images
-    /// used to come through here too, which is how their frames leaked; they
-    /// are paged VMOs now.)
-    ///
-    /// |base| and |size| are whole pages and neither is 0, or InvArgs; a
-    /// window that runs past the top of the address space is OutOfRange. Whether
-    /// the caller may have this memory at all is not asked here: that is
-    /// validate_ranged_resource()'s, and vmo_create_physical() asks it first.
+    /// A window onto physical memory that already exists and that this object does not own, such as
+    /// MMIO. Nothing here frees it. |base| and |size| are whole pages and neither is 0, or InvArgs;
+    /// a window that runs past the top of the address space is OutOfRange. Whether the caller may
+    /// have this memory at all is not asked here: that is validate_ranged_resource()'s, and
+    /// vmo_create_physical() asks it first.
     static auto create_physical(PhysAddr base, usize size, KernelHandle<Self> &handle_out,
                                 Rights &rights_out) -> Status;
 
@@ -138,20 +116,13 @@ class VmoDispatcher final: public VmoDispatcherBase {
         return m_vmo;
     }
 
-    /// The VMO's size in bytes: the body of the vmo_get_size system call, and
-    /// the bound read_user(), write_user() and a mapping check a range
-    /// against. A whole number of pages, since every way this kernel builds a
-    /// VMO rounds its size up to one. No rights are checked here, and the
-    /// system call checks none either: any handle may ask.
-    ///
-    /// This is the object layer's answer, so that the system call never
-    /// spells m_vmo->size() and reaches into mm itself. No lock is taken: the
-    /// size of a VMO made Resizable can change, so this is a snapshot (see
-    /// mm::VmObjectPaged::size()), and whatever acts on it checks again under
-    /// the VMO's lock.
-    ///
-    /// It returns the size and no Status, because nothing about asking can
-    /// fail.
+    /// The VMO's size in bytes: the body of the vmo_get_size system call, and the bound
+    /// read_user(), write_user() and a mapping check a range against. A whole number of pages,
+    /// since every way this kernel builds a VMO rounds its size up to one. No rights are checked
+    /// here, and the system call checks none either: any handle may ask. No lock is taken: the size
+    /// of a VMO made Resizable can change, so this is a snapshot (see mm::VmObjectPaged::size()),
+    /// and whatever acts on it checks again under the VMO's lock. It returns the size and no
+    /// Status, because asking cannot fail.
     [[nodiscard]]
     auto size() const -> u64 {
         return m_vmo->size();
@@ -170,28 +141,22 @@ class VmoDispatcher final: public VmoDispatcherBase {
     [[nodiscard]]
     auto pager_koid() const -> KoId;
 
-    /// Marks this as the vDSO's VMO, the one kernel object every process's
-    /// system calls go through, whose one executable segment is |code|. Done
-    /// once, by whoever lays the vDSO out, before any process exists; nothing
-    /// unmarks it.
+    /// Marks this as the vDSO's VMO, the one kernel object every process's system calls go through,
+    /// whose one executable segment is |code|. Done once, by whoever lays the vDSO out, before any
+    /// process exists; nothing unmarks it.
     ///
-    /// What the mark changes (VmaDispatcher::map()): an executable mapping of
-    /// it is the registration of the address space's vDSO range, and is
-    /// allowed only as exactly |code|, sealed, once per address space; any
-    /// other mapping of it is read-only and registers nothing. It is a
-    /// property of this object and not of a handle to it, so every handle,
-    /// duplicate and holder is subject to it alike; a child of it
-    /// (vmo_create_child) is another object and is not the vDSO.
+    /// What the mark changes (VmaDispatcher::map()): an executable mapping of it is the
+    /// registration of the address space's vDSO range, and is allowed only as exactly |code|,
+    /// sealed, once per address space; any other mapping of it is read-only and registers nothing.
+    /// It is a property of this object and not of a handle to it, so every handle, duplicate and
+    /// holder is subject to it alike; a child of it (vmo_create_child) is another object and is not
+    /// the vDSO.
     ///
-    /// |code| is not a constant generated at build time: the vDSO is not
-    /// linked into the kernel but is a file of the kernel package, so |code|
-    /// is read from that file when it is laid out, and cannot disagree with
+    /// |code| is read from the vDSO file of the kernel package when it is laid out, since the vDSO
+    /// is not linked into the kernel, so it cannot disagree with that file. The mark is the code
+    /// itself: a VMO nobody marked holds an empty segment, and the vDSO's never is, so is_vdso()
+    /// asks whether the segment is empty rather than keeping a second fact that could disagree with
     /// it.
-    ///
-    /// The mark is the code itself: a VMO nobody marked holds an empty
-    /// segment, and the vDSO's never is, so is_vdso() asks whether the
-    /// segment is empty rather than keeping a second fact that could disagree
-    /// with it.
     auto mark_vdso(VdsoCode const code) -> void {
         ASSERT(code.size != 0, "the vDSO's code segment is empty");
         m_vdso_code = code;

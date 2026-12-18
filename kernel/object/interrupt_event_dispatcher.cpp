@@ -19,29 +19,21 @@ InterruptEventDispatcher::InterruptEventDispatcher(VIrqNum const line)
                       }},
                      this, irq::RegistrationOptions::Oneshot) {}
 
-/// The order is what keeps a failure from touching a line that is not the
-/// object's. Nothing is made or programmed until the options are known to be
-/// good and the number is the line's; the action goes on before the
-/// unmask, so the first interrupt finds it; and the handle comes last.
+/// The order keeps a failure from touching a line that is not the object's: nothing is made or
+/// programmed until the options are known to be good and the number is the line's; the action goes
+/// on before the unmask, so the first interrupt finds it; and the handle comes last.
 ///
-/// The mode and the action go on the line in one step, irq::attach() with
-/// the mode: under one hold of the line's lock it checks that the line is
-/// free, sets the mode asked for or reads the one the line has, chooses the
-/// line's flow from it, links the action, and leaves the line masked. The
-/// flow is what masks a level line until the ack: the action says Oneshot,
-/// which the level flow honours and the edge flow ignores. So the object
-/// needs nothing from the mode attach answers; the line is held masked
-/// exactly when it is level-triggered, for as long as the object is on it.
-/// QEMU's q35 has ISA lines the firmware made level, 9 for one, which a
-/// create that leaves the mode finds level.
-///
-/// As two steps, irq::configure() or irq::trigger_mode() and then
-/// irq::attach(), nothing held the line between them: two creates on one
-/// free line at once could each set or read its mode before either was on
-/// it, and the one that took the line then held it in the mode the other
-/// left, with that mode's flow: a level line it asked for left unmasked
-/// after each interrupt, or an edge line it asked for held masked until
-/// each ack.
+/// The mode and the action go on the line in one step, irq::attach() with the mode: under one hold
+/// of the line's lock it checks that the line is free, sets the mode asked for or reads the one the
+/// line has, chooses the line's flow from it, links the action, and leaves the line masked. The
+/// flow is what masks a level line until the ack: the action says Oneshot, which the level flow
+/// honours and the edge flow ignores. So the object needs nothing from the mode attach answers; the
+/// line is held masked exactly when it is level-triggered, for as long as the object is on it. It
+/// is one step because two (irq::configure() or irq::trigger_mode(), then irq::attach()) would
+/// leave the line unheld between them: two creates on one free line could each set or read its mode
+/// before either was on it, and the one that took the line would hold it in the mode the other
+/// left, with that mode's flow. QEMU's q35 has ISA lines the firmware made level, 9 for one, which
+/// a create that leaves the mode finds level.
 auto InterruptEventDispatcher::create(KernelHandle<InterruptDispatcher> *const out,
                                       Rights *const rights, VIrqNum const line,
                                       InterruptOptions const options) -> Status {
@@ -97,12 +89,11 @@ auto InterruptEventDispatcher::create(KernelHandle<InterruptDispatcher> *const o
     if (auto const trigger = irq::attach(virqnum, self->m_registration, mode); trigger.is_err()) {
         return trigger.unwrap_err();
     }
-    // The one unmask the object makes itself, to start the line; every later
-    // one is a finalize (unmask_interrupt()), made only once the object owes
-    // nothing. An interrupt that reached the object since the attach -- one
-    // played by hand, or one on its way before the attach masked the line --
-    // has held the line, and irq::unmask() leaves a held line masked: the
-    // object owes an ack for that interrupt, and the ack's finalize opens it.
+    // The one unmask the object makes itself, to start the line; every later one is a finalize
+    // (unmask_interrupt()), made only once the object owes nothing. An interrupt that reached the
+    // object since the attach (one played by hand, or one on its way before the attach masked the
+    // line) has held the line, and irq::unmask() leaves a held line masked: the object owes an ack
+    // for that interrupt, and the ack's finalize opens it.
     if (auto const status = irq::unmask(virqnum); status != Status::Ok) {
         // A line attach() just took has its controller's unmask, so this is
         // a removal that marked the line between the attach and here
@@ -119,18 +110,14 @@ auto InterruptEventDispatcher::create(KernelHandle<InterruptDispatcher> *const o
     return Status::Ok;
 }
 
-/// WakeThread, always. The line is exclusive, so the interrupt was this
-/// object's device's, and the object has handed it to the thread that
-/// services the device -- a waiter, or a port's reader -- or folded it into
-/// one handed over already. Either way an ack is owed for it, and on a level
-/// line the flow holds the line masked until then.
-///
-/// Once the object is destroyed too, though it hands nothing over: the
-/// device may still assert a level line, and nobody will service it.
-/// Handled would have the flow unmask the line at once, and the pin would
-/// raise the same interrupt again and again until destroy()'s detach;
-/// WakeThread leaves the line held masked until that detach, which clears
-/// held and leaves the line masked as it lets it go.
+/// WakeThread, always. The line is exclusive, so the interrupt was this object's device's, and the
+/// object has handed it to the thread that services the device (a waiter, or a port's reader) or
+/// folded it into one handed over already. Either way an ack is owed for it, and on a level line
+/// the flow holds the line masked until then. Once the object is destroyed it hands nothing over:
+/// the device may still assert a level line, and nobody will service it. Handled would have the
+/// flow unmask the line at once, and the pin would raise the same interrupt again and again until
+/// destroy()'s detach; WakeThread leaves the line held masked until that detach, which clears held
+/// and leaves the line masked as it lets it go.
 auto InterruptEventDispatcher::on_interrupt(VIrqNum, void *const context) -> irq::IrqReturn {
     static_cast<Self *>(context)->handle_interrupt();
     return irq::IrqReturn::WakeThread;

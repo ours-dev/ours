@@ -162,42 +162,35 @@ class PortObserver final: public SignalObserver, public PortPacketOwner {
 
 using PortDispatcherBase = SoloDispatcher<PortDispatcher, RIGHTS_DEFAULT_PORT>;
 
-/// A queue of packets that threads wait on: the kernel half of an event
-/// loop.
+/// A queue of packets that threads wait on: the kernel half of an event loop.
 ///
 /// The objects:
-///   - m_packets, the queue, and m_user_packets, how many of those came from
-///     port_queue. Guarded by m_port_lock.
-///   - m_interrupt_packets, the interrupt queue: the packets of the
-///     interrupts bound to this port, each embedded in its interrupt.
-///     Guarded by m_interrupt_lock, L3 in the interrupt design's lock order
-///     (L1 -> L2 -> {LI, L3}, .agents/tasks/microkernel-interrupts/DESIGN.md),
-///     a spin lock held with interrupts off, since an interrupt handler
-///     queues under it. Only a port made with BindToInterrupt has one in use.
-///   - m_sema, a counting semaphore the waiters sleep on, posted once for
-///     every packet queued on either queue. A producer queues under that
-///     queue's lock and posts after letting it go; a waiter takes a unit
-///     first and a lock after. So a unit is one turn at the queues, not a
-///     claim on a packet: a waiter whose packet was taken away
-///     (on_zero_handles() empties the queue, and an interrupt takes its
-///     packet back when it is destroyed or unbound, without taking units
-///     back) finds the queues empty and waits again. The semaphore needs no
-///     lock of the port's, which is what lets an interrupt handler post it.
-///   - m_flags, the port's yes/no facts. Guarded by m_port_lock. Its one
-///     bit, ZeroHandles, is set once the last handle is gone; nothing may
-///     queue after that.
-///   - m_armed, the observers registered and not yet matched, and
-///     m_live_observers, those plus the observers whose packets are queued.
-///     Guarded by m_port_lock. on_zero_handles() tears m_armed down, so a
-///     closed port does not live on through the waits it delivered to, and
-///     PORT_MAX_OBSERVERS bounds the count.
+///   - m_packets, the queue, and m_user_packets, how many of those came from port_queue.
+///     Guarded by m_port_lock.
+///   - m_interrupt_packets, the interrupt queue: the packets of the interrupts bound to this
+///     port, each embedded in its interrupt. Guarded by m_interrupt_lock, L3 in the
+///     interrupt design's lock order (L1 -> L2 -> {LI, L3},
+///     .agents/tasks/microkernel-interrupts/DESIGN.md), a spin lock held with interrupts
+///     off, since an interrupt handler queues under it. Only a port made with
+///     BindToInterrupt has one in use.
+///   - m_sema, a counting semaphore the waiters sleep on, posted once for every packet queued
+///     on either queue. A producer queues under that queue's lock and posts after letting it
+///     go; a waiter takes a unit first and a lock after. So a unit is one turn at the queues,
+///     not a claim on a packet: a waiter whose packet was taken away (on_zero_handles()
+///     empties the queue, and an interrupt takes its packet back when it is destroyed or
+///     unbound, without taking units back) finds the queues empty and waits again. The
+///     semaphore needs no lock of the port's, which lets an interrupt handler post it.
+///   - m_flags, the port's yes/no facts, guarded by m_port_lock. Its one bit, ZeroHandles,
+///     is set once the last handle is gone; nothing may queue after that.
+///   - m_armed, the observers registered and not yet matched, and m_live_observers, those
+///     plus the observers whose packets are queued. Guarded by m_port_lock.
+///     on_zero_handles() tears m_armed down, so a closed port does not live on through the
+///     waits it delivered to, and PORT_MAX_OBSERVERS bounds the count.
 ///
-/// m_port_lock is its own Mutex, not the Dispatcher's m_lock: once
-/// object_wait_async exists, an observer queues a packet while holding the
-/// observed object's lock, and "object lock, then port lock" needs two locks
-/// that lockdep can tell apart. m_port_lock and m_interrupt_lock are never
-/// held together: a dequeue looks at the interrupt queue, lets its lock go,
-/// and only then takes the Mutex.
+/// m_port_lock is its own Mutex, not the Dispatcher's m_lock: an observer queues a packet while
+/// holding the observed object's lock, and "object lock, then port lock" needs two locks that
+/// lockdep can tell apart. m_port_lock and m_interrupt_lock are never held together: a dequeue
+/// looks at the interrupt queue, lets its lock go, and only then takes the Mutex.
 class PortDispatcher final: public PortDispatcherBase {
     using Base = PortDispatcherBase;
     using Self = PortDispatcher;

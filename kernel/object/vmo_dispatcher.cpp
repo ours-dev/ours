@@ -61,11 +61,8 @@ auto VmoDispatcher::pager_koid() const -> KoId {
 
 auto VmoDispatcher::create_paged(usize const size, KernelHandle<Self> &handle_out,
                                  Rights &rights_out) -> Status {
-    // Pinned, and not lazy, because nothing here can service a fault on it
-    // yet: userboot's stack has to be resident the moment ring 3 touches it.
-    // This is the flag mm::VmArea::map_anon() already passes for the same
-    // reason, so this is the existing behaviour spelled out rather than a new
-    // policy.
+    // Pinned, and not lazy: userboot's stack has to be resident the moment ring 3 touches it, and
+    // nothing here can service a fault on it.
     ustl::Arc<mm::VmObjectPaged> vmo;
     auto const status = mm::VmObjectPaged::create(mm::ALLOC_USER, size, mm::VmoFlags::Pinned, &vmo);
     if (Status::Ok != status) {
@@ -93,10 +90,9 @@ auto VmoDispatcher::create_from_wired_pages(PhysAddr const base, usize const siz
                                             KernelHandle<Self> &handle_out, Rights &rights_out)
     -> Status {
     ustl::Arc<mm::VmObjectPaged> vmo;
-    // The user class, as every VMO user space can reach: the create_committed()
-    // this replaced used it too. A snapshot of the boot image allocates its
-    // copies with it, and the kernel class would spin in the allocator's slow
-    // path when memory runs out instead of answering OutOfMem.
+    // The user class, as every VMO user space can reach. A snapshot of the boot image allocates its
+    // copies with it, and the kernel class would spin in the allocator's slow path when memory runs
+    // out instead of answering OutOfMem.
     auto const status =
         mm::VmObjectPaged::create_from_wired_pages(mm::ALLOC_USER, base, size, &vmo);
     if (Status::Ok != status) {
@@ -140,31 +136,27 @@ auto VmoDispatcher::create_user(u64 const size, VmoOptions const options,
     return create(ustl::move(vmo), handle_out, rights_out);
 }
 
-/// A slice or a copy-on-write snapshot, and only of a paged VMO: the options
-/// first, then the size, then the window.
+/// A slice or a copy-on-write snapshot, and only of a paged VMO: the options first, then the size,
+/// then the window.
 ///
-///   - An unknown bit is InvArgs. A known kind other than Slice or a
-///     snapshot (is_snapshot()), or one of those with any other bit beside
-///     it -- a second kind, or a modifier -- is NotSupported (deferred, not
-///     wrong).
-///   - The three snapshots are the same clone, mm::VmObjectPaged::
-///     create_clone(): neither side ever sees the other's writes after it.
+///   - An unknown bit is InvArgs. A known kind other than Slice or a snapshot
+///     (is_snapshot()), or one of those with any other bit beside it (a second kind, or a
+///     modifier), is NotSupported.
+///   - The three snapshots are the same clone, mm::VmObjectPaged::create_clone(): neither
+///     side ever sees the other's writes after it.
 ///       - SnapshotFull asks exactly that.
-///       - SnapshotOnWrite asks less: a page the child has not written may
-///         show the parent's later writes, but need not.
-///       - SnapshotModified freezes every page that is not a pager's, and
-///         nothing here has a pager, so it asks exactly what SnapshotFull
-///         does.
-///   - A physical VMO is NotSupported: a slice of one could be made, but
-///     nothing here needs it yet.
-///   - The size rounds up to a page, as vmo_create's does; one too large to
-///     round is OutOfRange.
-///   - A slice: the offset must be page-aligned and the rounded range must lie
-///     inside the parent, or InvArgs -- mm::VmObjectPaged::create_slice().
-///   - A snapshot: the offset must be page-aligned and no further than the
-///     parent's end, or InvArgs, and the size may run past the end, which reads
-///     as zero; a parent with pinned pages is BadState --
-///     mm::VmObjectPaged::create_clone().
+///       - SnapshotOnWrite asks less: a page the child has not written may show the
+///         parent's later writes, but need not.
+///       - SnapshotModified freezes every page that is not a pager's; no VMO here has a
+///         pager, so it asks exactly what SnapshotFull does.
+///   - A physical VMO is NotSupported.
+///   - The size rounds up to a page, as vmo_create's does; one too large to round is
+///     OutOfRange.
+///   - A slice: the offset must be page-aligned and the rounded range must lie inside the
+///     parent, or InvArgs (mm::VmObjectPaged::create_slice()).
+///   - A snapshot: the offset must be page-aligned and no further than the parent's end, or
+///     InvArgs, and the size may run past the end, which reads as zero; a parent with
+///     pinned pages is BadState (mm::VmObjectPaged::create_clone()).
 auto VmoDispatcher::create_child(VmoChildOptions const options, u64 const offset, u64 const size,
                                  KernelHandle<Self> &handle_out) -> Status {
     constexpr auto KNOWN = std::to_underlying(VmoChildOptions::SnapshotFull) |
@@ -242,25 +234,18 @@ auto VmoDispatcher::create_physical(PhysAddr const base, usize const size,
     return create(ustl::move(vmo), handle_out, rights_out);
 }
 
-/// The checks that belong to the call, then straight to the VMO.
+/// The checks that belong to the call, then straight to the VMO. The bytes go from the VMO's page
+/// to the user buffer in one copy, under the VMO's lock, with no kernel buffer in between;
+/// mm::VmObjectPaged::read_user() copies with fault capture and drops the lock to resolve a fault
+/// on the user side, so holding the lock across the copy is safe.
 ///
-/// The bytes go from the VMO's page to the user buffer in one copy, under the
-/// VMO's lock, with no kernel buffer in between; mm::VmObjectPaged::read_user()
-/// copies with fault capture and drops the lock to resolve a fault on the user
-/// side, so holding the lock across the copy is safe. This used to go a page at
-/// a time through a kernel bounce page -- read into it under the lock, then copy
-/// out with no lock held -- because the copy could not yet report a fault
-/// instead of taking one. That cost a memcpy per page and a page of kmalloc per
-/// call, and bought nothing capture does not.
+/// Two answers to note:
 ///
-/// Two answers that are easy to get wrong:
-///
-///   - A buffer that cannot take the bytes is InvArgs, which is what
-///     user_copy answers everywhere (design 4.6), whether it is outside the
-///     user half, unmapped or read-only.
-///   - A physical VMO is NotSupported, but only once the range and user-half
-///     checks have passed: those come first and can answer OutOfRange or
-///     InvArgs instead. vmo_create_physical() makes one.
+///   - A buffer that cannot take the bytes is InvArgs, which is what user_copy answers
+///     everywhere (design 4.6), whether it is outside the user half, unmapped or read-only.
+///   - A physical VMO is NotSupported, but only once the range and user-half checks have
+///     passed: those come first and can answer OutOfRange or InvArgs instead.
+///     vmo_create_physical() makes one.
 auto VmoDispatcher::read_user(user_copy::UserOutPtr<u8> const out, u64 const offset,
                               usize const length) -> Status {
     // Written so that nothing overflows: |length| is bounded by the size
@@ -280,9 +265,8 @@ auto VmoDispatcher::read_user(user_copy::UserOutPtr<u8> const out, u64 const off
         return m_vmo->read_user(out, offset, 0);
     }
 
-    // The whole buffer, before the first page is read: reading a page nobody
-    // has written commits a zeroed one (there is no shared zero page yet), and
-    // a call that is bound to fail should not cost the VMO memory.
+    // The whole buffer, before the first page is read: reading a page nobody has written commits a
+    // zeroed one, and a call that is bound to fail should not cost the VMO memory.
     if (!user_copy::is_user_range(out.address(), length)) {
         return Status::InvArgs;
     }

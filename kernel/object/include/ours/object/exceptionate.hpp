@@ -17,14 +17,11 @@
 namespace ours::object {
 class ExceptionDispatcher;
 
-/// The kernel's end of one exception channel, kept by the task the channel is
-/// bound to: a thread, a process, or a job, as one of its debugger channels
-/// (JobDispatcher::bind_debugger()). Not a kernel object: user space holds
-/// the other end of the channel and never names this.
-///
-/// Its lock is the order's next after the ThreadDispatcher lock and before
-/// PeerHolder: a send runs with the faulting thread's lock held (the user's
-/// call, 2026-10-04) and writes the channel under it.
+/// The kernel's end of one exception channel, kept by the task the channel is bound to: a thread, a
+/// process, or a job, as one of its debugger channels (JobDispatcher::bind_debugger()). Not a
+/// kernel object: user space holds the other end of the channel and never names this. Its lock is
+/// the order's next after the ThreadDispatcher lock and before PeerHolder: a send runs with the
+/// faulting thread's lock held and writes the channel under it.
 class Exceptionate {
     using Self = Exceptionate;
 

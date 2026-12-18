@@ -64,27 +64,19 @@ auto InterruptDispatcher::wait(Instant *const out_timestamp) -> Status {
     }
 }
 
-/// A bound interrupt answers BadState before its state is looked at: its
-/// interrupts go to the port, and a wait would take one the port should
-/// have had. That holds once it is destroyed too, since destroy() keeps the
-/// binding.
+/// A bound interrupt answers BadState before its state is looked at: its interrupts go to the port,
+/// and a wait would take one the port should have had. That holds once it is destroyed too, since
+/// destroy() keeps the binding.
 ///
-/// One waiter at a time, and m_waiter, not the state, says whether there is
-/// one. A thread whose wait found nothing to take is m_waiter from then until
-/// its park returns, and every other wait meanwhile answers BadState, whatever
-/// the state says. The state cannot say it: a trigger moves Waiting on to
-/// Triggered before the waiter has parked. Read from the state, a second wait
-/// then found Triggered, took the interrupt and unsignalled the signal the
-/// trigger had latched for the first waiter; the first parked with nothing to
-/// wake it, the second's next wait parked beside it, and a destroy, which
-/// signals once, woke only one of the two.
+/// One waiter at a time, and m_waiter, not the state, says whether there is one. A thread whose
+/// wait found nothing to take is m_waiter from then until its park returns, and every other wait
+/// meanwhile answers BadState, whatever the state says: a trigger moves Waiting on to Triggered
+/// before the waiter has parked, so a second wait would find Triggered, take the interrupt and
+/// unsignal the signal latched for the first waiter, leaving it parked with nothing to wake it.
 ///
-/// Each answer that takes an interrupt unsignals m_event under the lock. The
-/// interrupt it takes may have signalled the event with no one parked, and an
-/// auto-unsignal event latches such a signal for the next wait. Left standing,
-/// it would wake the next park at once, for an interrupt this wait has already
-/// taken; that wait would then find NeedAck with nothing pending, move to
-/// Waiting and park -- and the time after, find Waiting and answer BadState.
+/// Each answer that takes an interrupt unsignals m_event under the lock: the interrupt it takes may
+/// have signalled the event with no one parked, and an auto-unsignal event latches such a signal,
+/// which would wake the next park at once for an interrupt this wait has already taken.
 auto InterruptDispatcher::begin_wait(Instant *const out_timestamp) -> WaitStart {
     // IrqSave alone: nothing here wakes a thread, so no reschedule can be
     // asked for under the lock. unsignal() only takes the event's queue lock.
@@ -170,13 +162,10 @@ auto InterruptDispatcher::take_timestamp_locked(Instant *const out_timestamp) ->
     m_timestamp.reset();
 }
 
-/// A pending time is kept: the first interrupt since the last was taken is
-/// the one a wait or a packet reports, and later ones fold into it.
-///
-/// The time is pending until a wait takes it, and it is kept in an Option
-/// rather than in a bare time whose 0 means "none pending": with that, a
-/// trigger at time 0 would record nothing, and in NeedAck it would be lost
-/// outright, so the next wait would park. An Option has no such value.
+/// A pending time is kept: the first interrupt since the last was taken is the one a wait or a
+/// packet reports, and later ones fold into it. The time is pending until a wait takes it, and it
+/// is kept in an Option rather than a bare time whose 0 means "none pending", so a trigger at time
+/// 0 is recorded.
 auto InterruptDispatcher::trigger(Instant const timestamp) -> Status {
     m_canary.verify<Self>();
 
@@ -295,16 +284,13 @@ auto InterruptDispatcher::send_packet_locked() -> bool {
     return queued;
 }
 
-/// The line is masked and let go of outside the lock, after the state is set:
-/// a physical line's mask_interrupt() is empty, and the detach that lets the
-/// line go masks it, under the line's lock, as the line's last action leaves.
-/// Once Destroyed is set, a handler that still runs finds it and does nothing.
-/// A physical line's handler is called under its line's lock (L1), which
-/// letting go of the line takes to wait for a handler in flight: holding L2
-/// across that would be L2 -> L1 against the handler's L1 -> L2. Whether this
-/// order is right in every interleaving is the design's open question
-/// (.agents/tasks/microkernel-interrupts/DESIGN.md, Open questions); for a
-/// virtual interrupt the three calls do nothing.
+/// The line is masked and let go of outside the lock, after the state is set: a physical line's
+/// mask_interrupt() is empty, and the detach that lets the line go masks it, under the line's lock,
+/// as the line's last action leaves. Once Destroyed is set, a handler that still runs finds it and
+/// does nothing. A physical line's handler is called under its line's lock (L1), which letting go
+/// of the line takes to wait for a handler in flight; holding L2 across that would be L2 -> L1
+/// against the handler's L1 -> L2. For a virtual interrupt the three calls do nothing. The design's
+/// open questions on this order are in .agents/tasks/microkernel-interrupts/DESIGN.md.
 auto InterruptDispatcher::destroy() -> Status {
     m_canary.verify<Self>();
 
@@ -387,11 +373,9 @@ auto InterruptDispatcher::bind(ustl::Arc<PortDispatcher> port, u64 const key) ->
     if (m_state == State::Destroyed) {
         return Status::Cancelled;
     }
-    // Nothing signals m_event once bound, nor does a destroy of a bound
-    // interrupt, so a thread left waiting under a bind would stay parked for
-    // good. m_waiter, not Waiting, says whether one is: a trigger moves the
-    // state on to Triggered before the waiter has parked, and a bind then
-    // took the interrupt to the port and unsignalled the waiter's wakeup.
+    // Nothing signals m_event once bound, nor does a destroy of a bound interrupt, so a thread left
+    // waiting under a bind would stay parked for good. m_waiter, not Waiting, says whether one is:
+    // a trigger moves the state on to Triggered before the waiter has parked.
     if (m_waiter != nullptr) {
         return Status::BadState;
     }
@@ -405,11 +389,9 @@ auto InterruptDispatcher::bind(ustl::Arc<PortDispatcher> port, u64 const key) ->
     m_port = ustl::move(port);
     m_port_packet.key = key;
 
-    // Nothing signals m_event while bound, and nothing may stand latched on
-    // it either. A trigger before the bind, with no one parked, latched a
-    // signal for an interrupt the port gets from now on: left standing, it
-    // would wake the first wait after an unbind at once, and that wait would
-    // find the Waiting it set itself and answer BadState.
+    // Nothing signals m_event while bound, and nothing may stand latched on it either: a signal
+    // latched by a trigger before the bind, with no one parked, would wake the first wait after an
+    // unbind at once, and that wait would find the Waiting it set itself and answer BadState.
     m_event.unsignal();
 
     // An interrupt nobody has taken yet goes out now. One in NeedAck waits
