@@ -1,11 +1,9 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 ours Developers
 //
-// Minimal freestanding <errno.h> for libc++'s <cerrno> wrapper. The kernel
-// does not use errno today; this exists so libc++ headers that include
-// <cerrno> can compile. `errno` itself is declared but never defined: any TU
-// that reads/writes errno will fail at link time, which is the intended loud
-// failure until a real error-reporting mechanism is wired in.
+// Minimal freestanding <errno.h> for libc++'s <cerrno> wrapper. The kernel does not use errno:
+// `errno` itself is declared but never defined, so a translation unit that reads or writes it fails
+// at link time.
 #ifndef OURS_SYSTEM_LIB_LIBC_INCLUDE_ERRNO_H
 #define OURS_SYSTEM_LIB_LIBC_INCLUDE_ERRNO_H 1
 

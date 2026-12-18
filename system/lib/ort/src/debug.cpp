@@ -20,10 +20,8 @@ auto debug_write(std::string_view const text) -> Status {
         auto const chunk = left < ours::MAX_DEBUG_WRITE ? left : ours::MAX_DEBUG_WRITE;
         auto const status = ours::debug_write(at, chunk);
         if (Status::Ok != status) {
-            // Reported rather than retried. Whatever stopped the kernel from
-            // taking this chunk will stop it taking the next one, and a caller
-            // that cannot print is usually a caller that has nothing left to
-            // say anyway.
+            // Reported rather than retried: whatever stopped the kernel from taking this chunk will
+            // stop it taking the next one.
             return status;
         }
         at += chunk;

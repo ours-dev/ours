@@ -10,21 +10,17 @@
 #include <ours/types.hpp>
 #include <ustl/result.hpp>
 
-/// The volume group's on-disk metadata and the extent mapping: how logical
-/// volumes address physical ones, linear and striped. The model follows
-/// LVM's: a physical volume is divided into extents (1 MiB here); a
-/// logical volume is not a place data lives but a mapping -- segments
-/// naming (pv, first physical extent, count) -- and every read and write
-/// on the LV goes through it. A linear LV concatenates its segments; a
-/// striped LV round-robins chunks over its legs, one segment per leg.
+/// The volume group's on-disk metadata and the extent mapping: how logical volumes address physical
+/// ones, linear and striped. A physical volume is divided into extents (1 MiB here); a logical
+/// volume is not a place data lives but a mapping, segments naming (pv, first physical extent,
+/// count), and every read and write on the LV goes through it. A linear LV concatenates its
+/// segments; a striped LV round-robins chunks over its legs, one segment per leg.
 ///
-/// The metadata is the PV header: one binary block at the partition's
-/// first sectors, double written (primary at LBA 0, secondary at LBA
-/// HEADER_SECTORS), CRC'd like the GPT's. Each PV carries its own
-/// segments; the consumer reads every PV's header, groups them by VG
-/// uuid, and assembles the group. Bytes alone, no system call: the codec
-/// and the mapping build in every toolchain, the host one included,
-/// where their tests run.
+/// The metadata is the PV header: one binary block at the partition's first sectors, double written
+/// (primary at LBA 0, secondary at LBA HEADER_SECTORS), CRC'd like the GPT's. Each PV carries its
+/// own segments; the consumer reads every PV's header, groups them by VG uuid, and assembles the
+/// group. Bytes alone, no system call: the codec and the mapping build in every toolchain, the host
+/// one included, where their tests run.
 namespace volume {
 
 /// One sector, and one extent: 1 MiB of sectors, the unit the mapping

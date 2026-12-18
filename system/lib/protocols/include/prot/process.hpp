@@ -15,15 +15,14 @@
 #include <ustl/result.hpp>
 #include <wire/wire.hpp>
 
-/// ours.process.Launcher, the protocol through which a client has a process
-/// started, written by hand on <wire/wire.hpp> (component-framework design
-/// S6, D13, D20, "The protocol subset"): the stateful Add* calls and Launch,
-/// which is what fsio::spawn() sends. Creating a process without starting
-/// it, environment variables and launch options are cut (design non-goals).
+/// ours.process.Launcher, the protocol through which a client has a process started, written by
+/// hand on <wire/wire.hpp> (component-framework design S6, D13, D20, "The protocol subset"): the
+/// stateful Add* calls and Launch, which is what fsio::spawn() sends. It has no
+/// create-without-start, environment variables or launch options (design non-goals).
 ///
-/// Each ordinal is computed from its selector, such as
-/// "ours.process/Launcher.Launch", as this header is compiled (wire::method);
-/// the bodies are flat, at fixed offsets from the start of the message:
+/// Each ordinal is computed from its selector, such as "ours.process/Launcher.Launch", as this
+/// header is compiled (wire::method); the bodies are flat, at fixed offsets from the start of the
+/// message:
 ///
 ///   Launcher.AddArgs     one-way  u32 count@16, u32 size@20, u8 args[size]@24
 ///   Launcher.AddHandles  one-way  u32 count@16, u32 0@20,
@@ -38,24 +37,20 @@
 ///
 ///   Launcher.Launch      u32 process@20 (handle)
 ///
-/// A message is exactly as long as its fields. A failed Launch is the 24-byte
-/// status form: a reply carries a process only when its status is Ok.
+/// A message is exactly as long as its fields. A failed Launch is the 24-byte status form: a reply
+/// carries a process only when its status is Ok.
 ///
-/// Strings travel packed: |count| strings, each ended by a NUL, back to back,
-/// |size| bytes in all. That is processargs' own layout for its string
-/// sections (<ours/process_args.hpp>), so a launcher copies them into the
-/// processargs it writes as they are. Since a NUL ends a string, a string
-/// that holds one cannot be sent: an encoder refuses it, and no server ever
-/// sees one.
+/// Strings travel packed: |count| strings, each ended by a NUL, back to back, |size| bytes in all.
+/// That is processargs' own layout for its string sections (<ours/process_args.hpp>), so a launcher
+/// copies them into the processargs it writes as they are. Since a NUL ends a string, a string that
+/// holds one cannot be sent: an encoder refuses it, and no server ever sees one.
 ///
-/// Launcher is a closed protocol, so a message whose ordinal is none of these
-/// is no Launcher request, and the server closes the connection. Every
-/// decoder refuses what is malformed with InvArgs, and the server closes the
-/// connection without an epitaph: a peer that sends what does not decode is
-/// not speaking the protocol, so there is no answer it could act on.
-/// What is well formed but cannot be launched (a reserved handle type, more
-/// handles or bytes than a processargs can carry, a NUL in the process name)
-/// is the server's to answer at Launch.
+/// Launcher is a closed protocol, so a message whose ordinal is none of these is no Launcher
+/// request, and the server closes the connection. Every decoder refuses what is malformed with
+/// InvArgs, and the server closes the connection without an epitaph: a peer that sends what does
+/// not decode is not speaking the protocol, so there is no answer it could act on. What is well
+/// formed but cannot be launched (a reserved handle type, more handles or bytes than a processargs
+/// can carry, a NUL in the process name) is the server's to answer at Launch.
 namespace prot::process {
 /// The name a component finds the Launcher under in its /svc: the library
 /// and the protocol, joined by a dot.

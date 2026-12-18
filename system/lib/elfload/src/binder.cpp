@@ -36,12 +36,10 @@ namespace {
 
     /// Whether |dynamic| names |tag| at all, readable or not.
     ///
-    /// Asked of the two relocation tables because eftl answers NONE both for
-    /// "this image has no such table" and for "it has one I could not read",
-    /// and only the first is harmless. Treating the second as the first is
-    /// how a .rela.plt once went unapplied without a word: the GOT kept its
-    /// link-time values and the first call through it jumped to an
-    /// unrelocated address in ring 3, far from anything that could say why.
+    /// Asked of the two relocation tables because eftl answers NONE both for "this image has no
+    /// such table" and for "it has one I could not read", and only the first is harmless: treating
+    /// the second as the first would leave a table unapplied without a word, the GOT keeping its
+    /// link-time values.
     template <typename Dynamic>
     [[nodiscard]]
     auto declares(Dynamic const &dynamic, eftl::elf::DynTag const tag) -> bool {
@@ -127,18 +125,11 @@ auto Binder::bind(Diagnostics const &diagnostics, Bytes const file, Image const 
         return Status::InvArgs;
     }
 
-    // Two tags further along, the same shape. DT_REL and DT_RELR are
-    // relocation formats this binder does not apply at all, and saying nothing
-    // about them is a51f4cd's failure wearing a different tag: there, a table
-    // eftl could not read was taken for a table that was not there, the GOT
-    // kept its link-time fill, and the first call through it left ring 3 for
-    // an address nothing had written. Skipping a format outright ends the same
-    // way. `-Wl,-z,pack-relative-relocs` is all it would take -- it moves every
-    // RELATIVE entry into .relr.dyn -- and such an image would load, bind
-    // "successfully", and run with link-time pointers.
-    //
-    // A complete binder walks whichever of the three an image declares.
-    // Until this one does, it has to refuse what it cannot apply.
+    // DT_REL and DT_RELR are relocation formats this binder does not apply at all, and saying
+    // nothing about them would let a table eftl could not read be taken for a table that was not
+    // there: the GOT would keep its link-time fill. `-Wl,-z,pack-relative-relocs` is all it takes
+    // to move every RELATIVE entry into .relr.dyn, and such an image would load, bind
+    // "successfully", and run with link-time pointers. This binder refuses what it cannot apply.
     if (declares(dynamic.value(), eftl::elf::DynTag::Rel)) {
         diagnostics({.what = "the importer declares DT_REL, which this binder does not apply"});
         return Status::Unsupported;
@@ -159,16 +150,10 @@ auto Binder::bind(Diagnostics const &diagnostics, Bytes const file, Image const 
         return Status::InvArgs;
     }
 
-    // Where a relocation lands. r_offset is a link-time address, and the
-    // Loader lays an image out as one run from image_base to image_base +
-    // span, so its place in the image is simply its distance from image_base.
-    // Refused, not clamped, when the 8 bytes do not lie wholly inside: a
+    // Where a relocation lands. r_offset is a link-time address, and the Loader lays an image out
+    // as one run from image_base to image_base + span, so its place in the image is simply its
+    // distance from image_base. Refused, not clamped, when the 8 bytes do not lie wholly inside: a
     // relocation aimed outside its own image is a corrupt or hostile file.
-    //
-    // This was eftl's MappedMemory over a pointer to the bytes, with one load
-    // region -- the same arithmetic, spelled for a contiguous buffer. The image
-    // is no longer one (see Image::writer), and with a single region the
-    // translation was never more than this subtraction.
     auto store = [&importer](u64 const r_offset, u64 const value) -> Status {
         if (ours::VirtAddr{r_offset} < importer.image_base) {
             return Status::OutOfRange;
@@ -227,14 +212,11 @@ auto Binder::bind(Diagnostics const &diagnostics, Bytes const file, Image const 
                         return Status::NotFound;
                     }
                     value = m_bias + definition.value() + static_cast<u64>(rela.r_addend);
-                    // Info, not debug. A ring-3 fault through an unbound or
-                    // wrongly bound slot lands far from anything that can say
-                    // why -- the only witness is a register dump with no
-                    // symbols -- and when exactly that happened, neither image
-                    // printed a single bound value, because debug is below the
-                    // floor in both. What a loader resolved is a handful of
-                    // lines per program and it is the first thing the next
-                    // such dump needs beside it.
+                    // Info, not debug: a ring-3 fault through an unbound or wrongly bound slot
+                    // lands far from anything that can say why, the only witness a register dump
+                    // with no symbols, and debug is below the floor in both images. What a loader
+                    // resolved is a handful of lines per program, and the first thing such a dump
+                    // needs beside it.
                     diagnostics({.severity = Severity::Note,
                                  .what = "bound",
                                  .name = spelling,

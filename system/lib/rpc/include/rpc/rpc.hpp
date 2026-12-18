@@ -13,18 +13,13 @@
 #include <ustl/result.hpp>
 #include <wire/wire.hpp>
 
-/// The call pipeline a two-way protocol client exchanges over, as an object: one
-/// rpc::Channel owns a connected channel, sends its requests, waits, reads
-/// the reply, and hands back either the message or the failure -- the
-/// epitaph a provider closed the connection with standing in for one.
+/// The call pipeline a two-way protocol client exchanges over, as an object: one rpc::Channel owns
+/// a connected channel, sends its requests, waits, reads the reply, and hands back either the
+/// message or the failure (the epitaph a provider closed the connection with standing in for one).
+/// A client's author writes the typed methods and nothing else.
 ///
-/// This is the plumbing the typed clients pasted per family; it exists so
-/// that a client's author writes the typed methods and nothing else. It is
-/// also the hand-written prototype of what a protocol generator would emit
-/// around each channel.
-///
-/// Messages travel one at a time per channel: the buffers are members, so
-/// the caller serializes, which one Loop thread makes true.
+/// Messages travel one at a time per channel: the buffers are members, so the caller serializes,
+/// which one Loop thread makes true.
 namespace rpc {
 
 /// The pipeline over |channel|, which the caller owns: send, wait, read,

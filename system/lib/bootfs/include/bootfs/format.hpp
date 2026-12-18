@@ -10,8 +10,8 @@
 #include <ours/types.hpp>
 
 namespace bootfs {
-/// The page of the format: every file's data starts on one, the Builder pads
-/// the BootFS out to one, and the page rule below is stated in them.
+/// The page of the format: every file's data starts on one, the Builder pads the BootFS out to one,
+/// and the page rule below is stated in them.
 ///
 /// The page rule, which bootfs::View enforces:
 ///   - a file's data starts on a page;
@@ -19,15 +19,10 @@ namespace bootfs {
 ///     file under two names (the same offset and the same size). A file
 ///     without bytes covers no page, so it shares none.
 ///
-/// Why: a program is given its file by slicing it out of the BootFS VMO, and
-/// a slice is made of whole pages (vmo_create_child, which also refuses an
-/// offset off a page). A file sharing its last page with a neighbour would
-/// carry the neighbour's bytes in its slice, and once that slice is made
-/// executable, those bytes would be executable too.
-///
-/// At 8 bytes, the alignment the Builder had before 2026-10-03, no file of a
-/// BootFS userboot unpacked could be sliced. The BootFS the kernel used to
-/// lay out itself aligned its files to a page for the same reason.
+/// Why: a program is given its file by slicing it out of the BootFS VMO, and a slice is made of
+/// whole pages (vmo_create_child, which also refuses an offset off a page). A file sharing its last
+/// page with a neighbour would carry the neighbour's bytes in its slice, and once that slice is
+/// made executable, those bytes would be executable too.
 inline constexpr auto ALIGNMENT = u64{4096};
 
 /// Header at the start of a BootFS blob.

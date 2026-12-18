@@ -292,13 +292,11 @@ class Slist final {
     }
 
     constexpr auto swap(Slist &other) noexcept -> void {
-        // A circular list's last node points back at its header, so swapping
-        // two lists has to re-aim those back links too, which is the work
-        // swap_nodes() does. A linear list ends in a null pointer and nothing
-        // in it refers to its header: exchanging the two headers' successors
-        // hands each chain over whole. LinearSlistAlgorithms offers only that
-        // exchange, swap_trailing_nodes(), and no swap_nodes() at all -- the
-        // same split Boost's slist_impl::swap() makes in priv_swap_lists().
+        // A circular list's last node points back at its header, so swapping two lists has to
+        // re-aim those back links too, which is the work swap_nodes() does. A linear list ends in a
+        // null pointer and nothing in it refers to its header: exchanging the two headers'
+        // successors hands each chain over whole. LinearSlistAlgorithms offers only that exchange,
+        // swap_trailing_nodes(), and no swap_nodes() at all.
         if constexpr (PackedOptions::LINEAR) {
             Algorithms::swap_trailing_nodes(header(), other.header());
         } else {
@@ -692,15 +690,12 @@ class Slist final {
         return Algorithms::get_previous_node(from, position);
     }
 
-    /// With CacheLast, records `node` as the last node if it now is the last
-    /// one, i.e. its successor is the end node. A change to the chain can only
-    /// make one of the nodes it touched the new last node, so each operation
-    /// asks about exactly those, in O(1). Finding the end again by walking
-    /// from the header would make every insert and erase O(n) -- and clear(),
-    /// which erases one node at a time, O(n^2) -- defeating the option, which
-    /// exists so that push_back() need not walk. Boost's slist_impl keeps its
-    /// cache the same way, operation by operation (insert_after() checks
-    /// `get_last_node() == prev_n`).
+    /// With CacheLast, records `node` as the last node if it now is the last one, i.e. its
+    /// successor is the end node. A change to the chain can only make one of the nodes it touched
+    /// the new last node, so each operation asks about exactly those, in O(1). Finding the end
+    /// again by walking from the header would make every insert and erase O(n), and clear(), which
+    /// erases one node at a time, O(n^2), defeating the option, which exists so that push_back()
+    /// need not walk.
     constexpr auto cache_if_last(NodePtr const node) noexcept -> void {
         if constexpr (PackedOptions::CACHE_LAST) {
             if (NodeTraits::get_next(node) == end_node()) {
@@ -716,13 +711,11 @@ class Slist final {
             *PointerTraits<typename NodeTraits::ConstNodePtr>::to_raw_pointer(node)));
     }
 
-    /// Traps when `node` is plainly in no list, which only a circular list
-    /// can tell: there every linked node has a successor, while init() leaves
-    /// an unlinked one with a null next. In a linear list the last element's
-    /// next is null too, so the same test rejects a valid iterator_to() on
-    /// the last element -- and "last" versus "unlinked" cannot be told apart
-    /// without walking the list. Boost's slist_impl::iterator_to() skips the
-    /// check for linear lists for the same reason (`LINEAR || !inited(...)`).
+    /// Traps when `node` is plainly in no list, which only a circular list can tell: there every
+    /// linked node has a successor, while init() leaves an unlinked one with a null next. In a
+    /// linear list the last element's next is null too, so the same test would reject a valid
+    /// iterator_to() on the last element, and "last" versus "unlinked" cannot be told apart without
+    /// walking the list.
     static constexpr auto require_linked(typename NodeTraits::ConstNodePtr const node) noexcept
         -> void {
         if constexpr (!PackedOptions::LINEAR) {

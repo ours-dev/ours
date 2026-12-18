@@ -21,14 +21,6 @@ namespace {
 /// straight from its file, which from a copy-on-write snapshot of it, which
 /// from a zero-filled VMO, and with what protection each is mapped.
 ///
-/// This is the core of the launcher and it does no I/O: it only decides. The
-/// launcher then does what the Plan says -- vmo_create_child(SnapshotOnWrite)
-/// of the file for every snapshot, vmo_create for every zero-fill VMO and
-/// vmo_write for every Copy into it, the relocations written into those VMOs,
-/// then vma_map for every mapping -- and, because relocation is done before
-/// anything is mapped, each mapping is made with its final protection and
-/// nothing has to be protected afterwards (interface design 3.2, step 5).
-///
 /// |segments| are the PT_LOAD entries in the order the file has them, at most
 /// Plan::MAX_SEGMENTS. |relro| is PT_GNU_RELRO. |file_size| is how many bytes
 /// the program's file has.
@@ -116,13 +108,10 @@ auto Plan::make(std::span<Segment const> segments, Relro const relro, u64 const 
         return Status::OutOfRange;
     }
 
-    // Pass 1 only judges. Everything the second pass does with a segment --
-    // `vaddr + mem_size`, the rounding up, `end - first` -- is arithmetic that
-    // would wrap for a hostile file, and the file is not trustworthy. Proving
-    // once, here, that none of it can wrap lets pass 2 add and subtract
-    // without a check at every line. It also means a refused program leaves no
-    // half-made mappings to reason about, though build() would throw them away
-    // anyway.
+    // Pass 1 only judges. Everything pass 2 does with a segment (`vaddr + mem_size`, the rounding
+    // up, `end - first`) is arithmetic that would wrap for a hostile file, so it is proved here
+    // that none of it can wrap, which lets pass 2 add and subtract without a check at every line. A
+    // refused program also leaves no half-made mappings.
 
     // End of the last page of the segment before; the next segment's first page
     // must not be below it. Starts at 0 so the first segment is unconstrained.

@@ -26,9 +26,7 @@ struct VersionBinding final {
     /// The symbol's version index: its versym entry with the hidden bit
     /// masked off.
     Version m_index{0};
-    /// The versym entry's hidden bit, which m_index has masked off, so it
-    /// cannot be read from it; the binding's only yes/no fact, so it has no
-    /// word to share.
+    /// The versym entry's hidden bit, which m_index has masked off, so it cannot be read from it.
     bool m_hidden{false};
     ByteRange m_name{};
     ByteRange m_provider{};

@@ -466,21 +466,18 @@ class Own<Dyn<Methods...>, Size, Align> final {
         }                                                                                          \
     }
 
-/// Declares the dispatch |Name| and a named accessor for the method an object
-/// answers with its member function |member|. `Name{}(object, args...)` is
-/// `object.member(args...)`, and an object without such a member does not
-/// model an interface that has the method.
+/// Declares the dispatch |Name| and a named accessor for the method an object answers with its
+/// member function |member|. `Name{}(object, args...)` is `object.member(args...)`, and an object
+/// without such a member does not model an interface that has the method.
 ///
-/// The dispatch is exempt from the thread-safety analysis, and has to be: a
-/// lock a member requires is named by one of its arguments (`TA_REQUIRES(rq.lock())`),
-/// and the dispatch forwards those without knowing which is which. A caller
-/// that needs the check makes it before the erased call, in a function that
-/// has the argument by name.
+/// The dispatch is exempt from the thread-safety analysis, and has to be: a lock a member requires
+/// is named by one of its arguments (`TA_REQUIRES(rq.lock())`), and the dispatch forwards those
+/// without knowing which is which. A caller that needs the check makes it before the erased call,
+/// in a function that has the argument by name.
 ///
-/// A macro, because a dispatch has to name a member, which only a macro or a
-/// lambda per method can do, and the lambda's closure type could not be a
-/// template argument without a constant to hold it (the user's call,
-/// 2026-11-03).
+/// A macro, because a dispatch has to name a member, which only a macro or a lambda per method can
+/// do, and the lambda's closure type could not be a template argument without a constant to hold
+/// it.
 #define USTL_DYN_MEMBER(Name, member, ...)                                                         \
     struct Name {                                                                                  \
         USTL_DETAIL_DYN_ACCESSOR(Name, member, __VA_ARGS__);                                       \

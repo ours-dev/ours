@@ -16,19 +16,16 @@
 #include <pci/pci.hpp>
 #include <ustl/result.hpp>
 
-/// The NVMe controller's device core: the register file's layout, the queue
-/// pairs, and the bring-up sequence, over an MMIO mapping and a DMA region
-/// the caller owns (the driver maps BAR0 through the MmIo root and allocates
-/// the region from vmo_create_contiguous; a host test maps neither, and
-/// points the same code at plain memory). What is here is the part a
-/// controller datasheet fixes -- which register holds what, what a bring-up
-/// writes in which order, how a polled completion names itself -- so it
-/// builds in every toolchain, the host one included, where its tests run a
-/// fake controller over an array.
+/// The NVMe controller's device core: the register file's layout, the queue pairs, and the bring-up
+/// sequence, over an MMIO mapping and a DMA region the caller owns (the driver maps BAR0 through
+/// the MmIo root and allocates the region from vmo_create_contiguous; a host test maps neither, and
+/// points the same code at plain memory). What is here is the part a controller datasheet fixes:
+/// which register holds what, what a bring-up writes in which order, how a polled completion names
+/// itself. It builds in every toolchain, the host one included, where its tests run a fake
+/// controller over an array.
 ///
-/// What is not here: kernel objects and the wire. No BTI, no VMO, no
-/// publish -- the driver assembles those around this core, and its Control
-/// protocol is a protocols family of its own.
+/// Kernel objects and the wire are not here: no BTI, no VMO, no publish. The driver assembles those
+/// around this core, and its Control protocol is a protocols family of its own.
 namespace nvme {
 
 /// The register file's layout, at byte offsets from BAR0.
@@ -388,12 +385,10 @@ auto wait_until(Until &&until, u64 const seconds, Clock &&clock, EachSecond &&ea
     }
 }
 
-/// The address range a probe assigns new BARs from: hands runs upward from
-/// its base, each aligned to its size. This round's arena begins at the
-/// ECAM window's end -- the route service names the window, and the decode
-/// space behind it is unassigned on the machines this runs on; a firmware
-/// that reserves it would hand the arena a hole, which is a repair item,
-/// not a silent overlap.
+/// The address range a probe assigns new BARs from: hands runs upward from its base, each aligned
+/// to its size. The arena begins at the ECAM window's end: the route service names the window, and
+/// the decode space behind it is unassigned on the machines this runs on. A firmware that reserves
+/// that space would hand the arena a hole.
 class Arena final {
   public:
     Arena(ours::PhysAddr const base, ours::PhysAddr const limit) : m_next(base), m_limit(limit) {}

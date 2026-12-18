@@ -125,10 +125,7 @@ auto Loop::fail_arm(u32 const index, ours::Status const cause) -> void {
     free_slot(index).on_rearm_failed(cause);
 }
 
-// The spec is the comment on Loop::run() in <loop/loop.hpp>, and the step
-// numbers below are its. P3 reserved this body for the user to write by hand;
-// the AI wrote it for the MVP on the user's instruction of 2026-10-04, and the
-// exercise stays open (docs/changes/261004/loop.md).
+// The spec is the comment on Loop::run() in <loop/loop.hpp>, and the step numbers below are its.
 auto Loop::run(ours::Instant const deadline) -> ours::Status {
     while (true) {
         auto packet = ours::PortPacket{};

@@ -12,15 +12,15 @@ namespace ustl::collections::intrusive {
 /// Red-black tree algorithms.
 ///
 /// Every operation that reshapes the tree comes in exactly two variants: the
-/// plain one, and one taking a extension set plus the policy's callback
-/// table. That pair does not grow when a extension is added -- a new
+/// plain one, and one taking an extension set plus the policy's callback
+/// table. That pair does not grow when an extension is added -- a new
 /// extension is a bit in `Extension`, a slot in the table and an
 /// `if constexpr` block, never another overload.
 ///
 /// The split between the two is deliberate. `Caps` is a template parameter,
-/// so a extension nobody asked for compiles away completely rather than
+/// so an extension nobody asked for compiles away completely rather than
 /// costing a null check in the rebalancing inner loops; the callback table
-/// stays a runtime pointer, so any number of policies sharing a extension
+/// stays a runtime pointer, so any number of policies sharing an extension
 /// set share one set of algorithm bodies. Bodies are therefore bounded by
 /// the number of distinct extension *sets* in a program, not by the number
 /// of policies.

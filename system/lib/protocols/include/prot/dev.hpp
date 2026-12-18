@@ -11,12 +11,11 @@
 #include <ustl/result.hpp>
 #include <wire/wire.hpp>
 
-/// ours.dev, the device tree's publish protocol (the device-namespace round,
-/// .agents/tasks/device-namespace/DESIGN.md): what a driver calls to put one
-/// of its devices into the registry's tree, and what the registry answers.
+/// ours.dev, the device tree's publish protocol: what a driver calls to put one of its devices into
+/// the registry's tree, and what the registry answers.
 ///
-/// The tree answers a client's enumeration and opens by forwarding into the
-/// published directories; the protocol carries only the publish itself.
+/// The tree answers a client's enumeration and opens by forwarding into the published directories;
+/// the protocol carries only the publish itself.
 ///
 ///   Registry.Publish   two-way  u32 class_size@20, u32 name_size@24,
 ///                               u32 protocol_size@28, u32 directory@32
@@ -27,18 +26,16 @@
 ///
 ///   Registry.Publish   u32 name_size@20, char name[]@24 -- the granted name
 ///
-/// The registry owns the leaf's name: the driver proposes one, and the reply
-/// says what was granted -- the proposal when it is free, otherwise the
-/// class's lowest free three-digit number. A failure is the bare status form
-/// and carries no name.
+/// The registry owns the leaf's name: the driver proposes one, and the reply says what was granted:
+/// the proposal when it is free, otherwise the class's lowest free three-digit number. A failure is
+/// the bare status form and carries no name.
 ///
-/// The class is the tree section the leaf sits in ("block"), the name the
-/// driver's own numbering of its devices ("000", "001" -- publish order),
-/// the protocol the wire name a client's open of the leaf is forwarded as
-/// ("ours.block.Block"), and the directory handle the server end of the
-/// driver's outgoing (or a subdir of it) that the forward goes into. Every decoder refuses
-/// what is malformed with InvArgs; a class or name carrying '/' or a NUL is
-/// refused, so a publisher cannot name a path.
+/// The class is the tree section the leaf sits in ("block"), the name the driver's own numbering of
+/// its devices ("000", "001", in publish order), the protocol the wire name a client's open of the
+/// leaf is forwarded as ("ours.block.Block"), and the directory handle the server end of the
+/// driver's outgoing (or a subdir of it) that the forward goes into. Every decoder refuses what is
+/// malformed with InvArgs; a class or name carrying '/' or a NUL is refused, so a publisher cannot
+/// name a path.
 namespace prot::dev {
 
 /// The name a driver finds the registry under in its /svc, and the path a

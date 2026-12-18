@@ -10,23 +10,17 @@
 
 namespace ffl {
 
-/// A number with `FractionalBits` bits after the binary point, stored in
-/// `Integer`.
+/// A number with `FractionalBits` bits after the binary point, stored in `Integer`.
 ///
-/// Exists because the kernel has no floating point (see the note on
-/// -msoft-float in //system/BUILD.gn) and integer division throws away
-/// precisely the part the scheduler needs. `weight / MID_WEIGHT` as plain
-/// integers is 0 for every below-average weight, which is how a thread's
-/// weighted time became zero regardless of how long it ran.
+/// Exists because the kernel has no floating point (see the note on -msoft-float in
+/// //system/BUILD.gn) and integer division throws away precisely the part the scheduler needs:
+/// `weight / MID_WEIGHT` as plain integers is 0 for every below-average weight.
 ///
-/// Deliberately, there are no expression templates here. They defer
-/// evaluation so that a compound expression can choose its intermediate
-/// precision from the type it is finally assigned to. That is worth the
-/// machinery when expressions are long; the arithmetic in this kernel's
-/// scheduler is binary, and an explicit widening intermediate (see Wider)
-/// covers it without asking every reader to understand a lazily evaluated
-/// tree. When a three-term chain appears, revisit this rather than nesting
-/// casts.
+/// There are no expression templates here. They defer evaluation so that a compound expression can
+/// choose its intermediate precision from the type it is finally assigned to, which pays off when
+/// expressions are long; the arithmetic in the scheduler is binary, and an explicit widening
+/// intermediate (see Wider) covers it without asking every reader to understand a lazily evaluated
+/// tree.
 template <typename Integer, usize FractionalBits>
 class Fixed {
     using Self = Fixed;
@@ -169,22 +163,15 @@ class Fixed {
 
     /// Product, rescaled back to *this* format.
     ///
-    /// Two values scaled by 2^f1 and 2^f2 multiply to something scaled by
-    /// 2^(f1+f2), so the result is shifted back down by the right operand's
-    /// f2 to land in the left operand's format.
+    /// Two values scaled by 2^f1 and 2^f2 multiply to something scaled by 2^(f1+f2), so the result
+    /// is shifted back down by the right operand's f2 to land in the left operand's format.
     ///
-    /// **The left operand's format wins.** That rule is not a coin toss: it is
-    /// forced by `operator*=`, which can only ever produce the format of the
-    /// object it assigns to, and `a * b` had better agree with `a *= b`. It
-    /// also reads the way the call sites mean it -- `duration * weight` is
-    /// "scale this duration by that fraction", and the answer is a duration.
-    ///
-    /// Expression templates would answer this better, by not answering it
-    /// eagerly at all: they defer the multiply and let the assignment target
-    /// pick the intermediate precision. That machinery is what the top of this
-    /// file declines. Where the eager rule costs precision -- a long chain,
-    /// or an intermediate that needs more fractional bits than either
-    /// operand -- convert explicitly and say why.
+    /// **The left operand's format wins.** It is forced by `operator*=`, which can only ever
+    /// produce the format of the object it assigns to, and `a * b` has to agree with `a *= b`. It
+    /// also reads the way the call sites mean it: `duration * weight` is "scale this duration by
+    /// that fraction", and the answer is a duration. Where the eager rule costs precision (a long
+    /// chain, or an intermediate that needs more fractional bits than either operand), convert
+    /// explicitly and say why.
     template <usize OtherFractionalBits>
     constexpr auto operator*(Fixed<Integer, OtherFractionalBits> rhs) const -> Self {
         // Rounds to nearest. Truncating here errs downward every time, and

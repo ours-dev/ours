@@ -11,12 +11,11 @@
 #include <ustl/result.hpp>
 #include <wire/wire.hpp>
 
-/// ours.nvme.Control, the NVMe driver's control protocol (the PCI hot-plug
-/// round): what a program calls to make a resident driver look at the bus
-/// again. The driver boots even where its class-01h/08h function is absent,
-/// and answers this instead of leaving the machine; a function that has
-/// appeared since (hot-plug) is sized, assigned, enabled and published by
-/// the rescan, and the reply says whether one was found.
+/// ours.nvme.Control, the NVMe driver's control protocol: what a program calls to make a resident
+/// driver look at the bus again. The driver boots even where its class-01h/08h function is absent,
+/// and answers this instead of leaving the machine; a function that has appeared since (hot-plug)
+/// is sized, assigned, enabled and published by the rescan, and the reply says whether one was
+/// found.
 ///
 ///   Control.Rescan   two-way  (nothing)
 ///
@@ -24,15 +23,12 @@
 ///
 ///   Control.Rescan   u32 status@16
 ///
-/// Ok when the rescan found and brought up a function; NotFound when the
-/// walk saw none it owns -- an answer, not a failure, since a rescan of an
-/// unchanged machine is legitimate. The method carries no payload: which
-/// function to claim is the driver's decision, made on the bus, not the
-/// caller's.
+/// Ok when the rescan found and brought up a function; NotFound when the walk saw none it owns: an
+/// answer, not a failure, since a rescan of an unchanged machine is legitimate. The method carries
+/// no payload: which function to claim is the driver's decision, made on the bus, not the caller's.
 ///
-/// The protocol is closed: a message with any other ordinal closes the
-/// connection, as does one the decoder refuses (InvArgs), without an
-/// epitaph.
+/// The protocol is closed: a message with any other ordinal closes the connection, as does one the
+/// decoder refuses (InvArgs), without an epitaph.
 namespace prot::nvme {
 
 /// The name a program finds the driver's control under in its /svc, and the

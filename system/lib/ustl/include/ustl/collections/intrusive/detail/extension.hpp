@@ -12,12 +12,10 @@ namespace ustl::collections::intrusive::detail {
 
 /// What a container policy asks the tree to do beyond storing elements.
 ///
-/// One policy declares a set of these, and the algorithms switch on the set
-/// with `if constexpr`, so a extension nobody asked for costs nothing at
-/// all -- not even a null check. Adding a extension means adding a bit, a
-/// slot in the callback table and an `if constexpr` block; it never adds an
-/// overload or another branch to a call site, which is what kept happening
-/// while augmentation and instrumentation were two separate options.
+/// One policy declares a set of these, and the algorithms switch on the set with `if constexpr`, so
+/// an extension nobody asked for costs nothing at all, not even a null check. Adding an extension
+/// means adding a bit, a slot in the callback table and an `if constexpr` block; it never adds an
+/// overload or another branch to a call site.
 enum class Extension : std::uint32_t {
     None = 0,
     /// Keep a per-node aggregate over that node's subtree current.

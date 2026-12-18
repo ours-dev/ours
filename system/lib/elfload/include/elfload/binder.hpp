@@ -17,26 +17,20 @@
 #include <ustl/views/span.hpp>
 
 namespace elfload {
-/// Resolves one loaded image's undefined symbols against another's exports,
-/// and applies its relocations.
+/// Resolves one loaded image's undefined symbols against another's exports, and applies its
+/// relocations.
 ///
-/// The exporter is fixed when the Binder is made, because that is what it is:
-/// a binder *against* the vDSO. Every program loaded into a process binds
-/// against the same one, and the question the constructor answers once -- is
-/// this image a dynamic object with a symbol table at all -- should not be
-/// re-asked per importer.
+/// The exporter is fixed when the Binder is made: a binder *against* the vDSO. Every program loaded
+/// into a process binds against the same one, and the question the constructor answers once (is
+/// this image a dynamic object with a symbol table at all) is not re-asked per importer.
 ///
-/// This is deliberately the smallest thing that deserves the name "dynamic
-/// linking": one exporter, no DT_NEEDED search, no lookup scope, no lazy
-/// binding, no symbol versioning. What is missing is missing because nothing
-/// here has two libraries to choose between yet.
+/// It is the smallest thing that deserves the name "dynamic linking": one exporter, no DT_NEEDED
+/// search, no lookup scope, no lazy binding, no symbol versioning.
 ///
-/// It touches no address space and no kernel object. It is handed an Image --
-/// already mapped, with a writer the loader supplies (Image::writer) -- and
-/// writes into it. That is the whole reason this is a component of its own
-/// rather than part of the loader: everything a relocation pass can get wrong
-/// is reachable from a host test with a buffer, a writer over it and two ELF
-/// files.
+/// It touches no address space and no kernel object. It is handed an Image, already mapped, with a
+/// writer the loader supplies (Image::writer), and writes into it. That is why this is a component
+/// of its own rather than part of the loader: everything a relocation pass can get wrong is
+/// reachable from a host test with a buffer, a writer over it and two ELF files.
 class Binder final {
   public:
     using Bytes = ustl::views::Span<u8 const>;
@@ -74,11 +68,9 @@ class Binder final {
 
     /// Finds one name among the exports, returning its link-time value.
     ///
-    /// A linear scan, and it stays one while the table is a handful of entries
-    /// long: an image binds each import once, at load, and building either
-    /// hash table eftl can read (DT_HASH, DT_GNU_HASH) would cost more than
-    /// the scans it saves. The tables are in the image; this just does not
-    /// need them yet.
+    /// A linear scan: an image binds each import once, at load, and building either hash table eftl
+    /// can read (DT_HASH, DT_GNU_HASH) would cost more than the scans it saves while the table is a
+    /// handful of entries long.
     [[nodiscard]]
     auto resolve(std::string_view name) const -> ustl::Option<u64>;
 

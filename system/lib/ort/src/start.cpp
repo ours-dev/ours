@@ -63,27 +63,23 @@ namespace {
         ours::process_exit(EXIT_START_FAILED);
     }
 
-    /// Reads the processargs message off |bootstrap| into the buffers above,
-    /// checks it, and closes |bootstrap|.
+    /// Reads the processargs message off |bootstrap| into the buffers above, checks it, and closes
+    /// |bootstrap|.
     ///
-    /// Waits for the message first, because the starter may have started this
-    /// process before sending its bootstrap message. Every starter here does
-    /// exactly that: the message carries the child's root VMA, which only
-    /// exists once the child does, so the kernel, userboot, init and the
-    /// shell all write it after the spawn -- and a child that read before the
-    /// write landed, on another CPU, would find nothing. The wait ends on
-    /// READABLE, or on PEER_CLOSED if the starter drops its end without
-    /// writing, and then the read reports PeerClosed rather than hanging; only
-    /// a starter that keeps its end and never writes leaves this waiting,
-    /// which is that starter's bug.
+    /// Waits for the message first, because the starter may have started this process before
+    /// sending its bootstrap message: the message carries the child's root VMA, which only exists
+    /// once the child does, so the kernel, userboot, init and the shell all write it after the
+    /// spawn, and a child that read before the write landed, on another CPU, would find nothing.
+    /// The wait ends on READABLE, or on PEER_CLOSED if the starter drops its end without writing,
+    /// and then the read reports PeerClosed rather than hanging. A starter that keeps its end and
+    /// never writes leaves this waiting.
     ///
-    /// Then one read, which must find the message: a message that does not
-    /// fit is bigger than any channel message can be.
+    /// Then one read, which must find the message: a message that does not fit is bigger than any
+    /// channel message can be.
     ///
-    /// The channel is closed once read, whatever came of it: the message was
-    /// its only purpose, and a program that needs to talk to its starter is
-    /// handed a channel for that among its startup handles. Its peer sees
-    /// PEER_CLOSED as soon as the runtime has read the message, before main
+    /// The channel is closed once read, whatever came of it: the message was its only purpose, and
+    /// a program that needs to talk to its starter is handed a channel for that among its startup
+    /// handles. Its peer sees PEER_CLOSED as soon as the runtime has read the message, before main
     /// runs.
     auto read_processargs(ours::Uandle const bootstrap) -> void {
         auto observed = ours::Signals::None;

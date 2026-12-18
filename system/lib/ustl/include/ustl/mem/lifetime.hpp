@@ -10,32 +10,26 @@
 #include <cstddef>
 
 namespace ustl::mem {
-/// Begins the lifetime of a `T` in storage that already holds its
-/// representation, without running a constructor and without changing a byte.
+/// Begins the lifetime of a `T` in storage that already holds its representation, without running a
+/// constructor and without changing a byte.
 ///
-/// This is `std::start_lifetime_as` from C++23. libc++ does not ship it yet
-/// (checked against the vendored llvm-23), so it lives here until it does --
-/// the signature and semantics match, so the eventual switch is a rename.
+/// This is `std::start_lifetime_as` from C++23, with the same signature and semantics; the vendored
+/// libc++ does not ship it.
 ///
-/// It exists for the one situation the language otherwise has no answer for:
-/// the kernel is handed a range of physical memory and wants to treat it as an
-/// array of descriptors. Casting a pointer at raw storage does *not* create
-/// objects -- reading through such a pointer is undefined however well it
-/// happens to work -- and placement-new is wrong here because it would
-/// overwrite the bytes that are the whole point. `start_lifetime_as` is the
-/// operation in between: the object begins to exist, holding whatever was
-/// already there.
+/// It exists for the one situation the language otherwise has no answer for: the kernel is handed a
+/// range of physical memory and wants to treat it as an array of descriptors. Casting a pointer at
+/// raw storage does *not* create objects, and reading through such a pointer is undefined;
+/// placement-new is wrong here because it would overwrite the bytes that are the whole point.
+/// `start_lifetime_as` is the operation in between: the object begins to exist, holding whatever
+/// was already there.
 ///
-/// The trick is that `memmove` is one of the operations the standard says
-/// implicitly creates objects in its destination ([intro.object]). Moving a
-/// region onto itself changes nothing and optimises away completely, so this
-/// costs no instructions -- it only tells the compiler that an object is now
+/// It works because `memmove` is one of the operations the standard says implicitly creates objects
+/// in its destination ([intro.object]). Moving a region onto itself changes nothing and optimises
+/// away completely, so this costs no instructions; it only tells the compiler that an object is now
 /// there.
 ///
-/// `T` must be an implicit-lifetime type: trivially destructible, with a
-/// trivial or deleted default constructor. That rules out anything whose
-/// constructor does real work, which is exactly the point -- a type that needs
-/// its constructor run cannot be conjured out of existing bytes.
+/// `T` must be an implicit-lifetime type: trivially destructible, with a trivial or deleted default
+/// constructor. A type that needs its constructor run cannot be conjured out of existing bytes.
 template <typename T>
 [[nodiscard]] [[gnu::always_inline]]
 inline auto start_lifetime_as(void *storage) noexcept -> T * {

@@ -159,14 +159,11 @@ class SubtreeHandler {
 /// sees the value the table is indexed by.
 class Outgoing final: private LoopServer::Delegate, private NodeHandler {
   public:
-    /// How many handlers one outgoing directory may hold: its protocols
-    /// (add_protocol()), its service nodes (add_service()), its Subtree nodes
-    /// (add_subtree()) and its Handler nodes (add_handler()) together, since
-    /// all four register their handler in the one table that a node's value
-    /// indexes. So it is a limit on the sum: eight protocols leave no room for
-    /// a service node, a Subtree node or a Handler node, and so on in any
-    /// order. The constant keeps the name it had before add_service(),
-    /// add_subtree() and add_handler() shared the table.
+    /// How many handlers one outgoing directory may hold: its protocols (add_protocol()), its
+    /// service nodes (add_service()), its Subtree nodes (add_subtree()) and its Handler nodes
+    /// (add_handler()) together, since all four register their handler in the one table that a
+    /// node's value indexes. So it is a limit on the sum: eight protocols leave no room for a
+    /// service node, a Subtree node or a Handler node, and so on in any order.
     static constexpr auto MAX_PROTOCOLS = usize{8};
 
     /// How many connections to the outgoing directory may be open at once:
@@ -219,10 +216,9 @@ class Outgoing final: private LoopServer::Delegate, private NodeHandler {
         u64 node_value = 0;
     };
 
-    /// Everything the directory keeps, sized by MAX_NODES, MAX_PROTOCOLS and
-    /// MAX_CONNECTIONS: about 13 KB (13,064 bytes in a user program), two
-    /// thirds of it the message buffers, so a program declares it constinit,
-    /// outside its stack. Only the Outgoing reads or writes what is inside.
+    /// Everything the directory keeps, sized by MAX_NODES, MAX_PROTOCOLS and MAX_CONNECTIONS: about
+    /// 13 KB, two thirds of it the message buffers, so a program declares it constinit, outside its
+    /// stack. Only the Outgoing reads or writes what is inside.
     struct Storage {
         /// The outgoing directory, svc/, a service node per protocol, and the
         /// trees of the directory capabilities.

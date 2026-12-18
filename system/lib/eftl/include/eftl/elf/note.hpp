@@ -85,9 +85,8 @@ class NoteSectionView final {
 
     [[nodiscard]]
     static constexpr auto align_word(usize const value) noexcept -> ustl::Option<usize> {
-        // GNU/Linux note sections (e.g. .note.gnu.build-id) are always
-        // 4-byte aligned regardless of ELF class; the strict ELF64 gABI's
-        // 8-byte word alignment is not what real toolchains emit.
+        // Note sections (e.g. .note.gnu.build-id) are 4-byte aligned whatever the ELF class; the
+        // ELF64 gABI's 8-byte word alignment is not what toolchains emit.
         constexpr usize ALIGNMENT = 4;
         if (value > std::numeric_limits<usize>::max() - (ALIGNMENT - 1)) {
             return ustl::NONE;

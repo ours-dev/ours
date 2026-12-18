@@ -11,16 +11,13 @@
 #include <ustl/result.hpp>
 #include <wire/wire.hpp>
 
-/// ours.block, the protocol the block device driver provides, written by hand
-/// on <wire/wire.hpp> as the ours.* codecs are (component-framework design
-/// D20).
+/// ours.block, the protocol the block device driver provides, written by hand on <wire/wire.hpp> as
+/// the ours.* codecs are (component-framework design D20).
 ///
-/// A block device, wrapped: the driver that drove the hardware registers it
-/// in its outgoing directory under BLOCK_NAME, and a client reaches it
-/// through a route to that name. What the contract promises is the one thing
-/// a disk is: blocks of a fixed size, one fixed size for every device, named
-/// from the start, read by number -- the device behind it (virtio, NVMe, a
-/// controller yet to be driven) is not in the contract, which is the point.
+/// A block device, wrapped: the driver that drove the hardware registers it in its outgoing
+/// directory under BLOCK_NAME, and a client reaches it through a route to that name. The contract
+/// promises the one thing a disk is: blocks of a fixed size, one fixed size for every device, named
+/// from the start, read by number. The device behind it (virtio, NVMe) is not in the contract.
 ///
 ///   Block.GetInfo     two-way  (nothing)
 ///   Block.Read        two-way  u64 lba@16, u32 count@24
@@ -32,14 +29,13 @@
 ///   Block.Read        u8 data[]@20, count * block_size bytes
 ///   Block.Write       the status only, nothing follows it
 ///
-/// GetInfo's block_size is 512 and blocks is the device's capacity in those
-/// blocks. Read reads |count| whole blocks starting at block |lba|; a count
-/// above MAX_READ_BLOCKS is refused by the encoder (InvArgs), since one
-/// reply must fit a channel message. A failure is written {.status = ...}
-/// and carries no data.
+/// GetInfo's block_size is 512 and blocks is the device's capacity in those blocks. Read reads
+/// |count| whole blocks starting at block |lba|; a count above MAX_READ_BLOCKS is refused by the
+/// encoder (InvArgs), since one reply must fit a channel message. A failure is written {.status =
+/// ...} and carries no data.
 ///
-/// Block is a closed protocol: a message with any other ordinal closes the
-/// connection, as does one its decoder refuses (InvArgs), without an epitaph.
+/// Block is a closed protocol: a message with any other ordinal closes the connection, as does one
+/// its decoder refuses (InvArgs), without an epitaph.
 namespace prot::block {
 
 /// The name a component finds the protocol under in its /svc, and the one a

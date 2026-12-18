@@ -12,20 +12,16 @@ namespace ffl {
 
 /// `(lhs * rhs) >> shift`, with the product formed in a wider type.
 ///
-/// This is how a scaled multiply is done without a division. A ratio a/b is
-/// pre-computed once as `round(2^shift / b)`, and afterwards every scaling by
-/// that ratio is one multiply and one shift -- no divide instruction, and on
-/// a 64-bit value no call into the compiler runtime at all.
+/// This is how a scaled multiply is done without a division. A ratio a/b is pre-computed once as
+/// `round(2^shift / b)`, and afterwards every scaling by that ratio is one multiply and one shift:
+/// no divide instruction, and on a 64-bit value no call into the compiler runtime at all. A 128-bit
+/// division compiles to `__divti3`, a software loop in libclang_rt.builtins costing tens to
+/// hundreds of cycles, which is the cost of the feature on a path that runs on every scheduler
+/// tick.
 ///
-/// Worth stating plainly because it is the whole reason this exists: a
-/// 128-bit division compiles to `__divti3`, a software loop in
-/// libclang_rt.builtins costing tens to hundreds of cycles. On a path that
-/// runs on every scheduler tick that is not an implementation detail, it is
-/// the cost of the feature.
-///
-/// The shift happens *before* the narrowing, because the bits being shifted
-/// down are exactly the ones that do not fit in the narrow type -- narrowing
-/// first would discard the answer and then shift the remains.
+/// The shift happens *before* the narrowing, because the bits being shifted down are exactly the
+/// ones that do not fit in the narrow type: narrowing first would discard the answer and then shift
+/// the remains.
 template <typename T>
 [[nodiscard]]
 constexpr auto mul_shr(T lhs, T rhs, usize shift) -> T {
@@ -35,18 +31,13 @@ constexpr auto mul_shr(T lhs, T rhs, usize shift) -> T {
 
 /// `mul_shr`, rounding the discarded bits to nearest instead of dropping them.
 ///
-/// Prefer this wherever the result is accumulated. A plain shift truncates,
-/// and truncation is not a random error -- it is downward every single time,
-/// so a value summed across thousands of ticks drifts by roughly half a unit
-/// per addition. Scaling 1000 by the ratio 3122/3122 with `mul_shr` answers
-/// 999 for exactly this reason.
+/// Prefer this wherever the result is accumulated. A plain shift truncates, and truncation is not a
+/// random error: it is downward every single time, so a value summed across thousands of ticks
+/// drifts by roughly half a unit per addition. Scaling 1000 by the ratio 3122/3122 with `mul_shr`
+/// answers 999 for exactly this reason. It matches Fixed's rounding.
 ///
-/// Truncating here would accept that bias; this library already chose the
-/// other way for Fixed's rounding, and one library should not hold two
-/// opinions about the same question.
-///
-/// A shift of zero discards nothing, so there is nothing to round and the
-/// half-way constant would shift out of range.
+/// A shift of zero discards nothing, so there is nothing to round and the half-way constant would
+/// shift out of range.
 template <typename T>
 [[nodiscard]]
 constexpr auto mul_shr_round(T lhs, T rhs, usize shift) -> T {

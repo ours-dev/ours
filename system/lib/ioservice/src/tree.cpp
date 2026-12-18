@@ -299,12 +299,10 @@ auto Tree::resolve(NodeId const directory, std::string_view const path) const
         return ustl::ok(Resolved{.node = directory, .rest = {}});
     }
 
-    // One segment at a time from |directory|: with no ".." in a valid path,
-    // the walk can only go down, so it never leaves the subtree it started
-    // in, which is what makes a connection's node its ceiling. A Subtree
-    // node, a Handler node or a remote entry ends the walk where it stands,
-    // the rest of the path left for the program, for the handler or for the
-    // server that owns the remote's subtree.
+    // Walks one segment at a time from |directory|. A valid path has no "..", so the walk only goes
+    // down and never leaves the subtree it started in: a connection's node is its ceiling. A
+    // Subtree node, a Handler node or a remote entry ends the walk where it stands, the rest of the
+    // path left to its owner.
     auto current = directory;
     auto rest = path;
     while (!rest.empty()) {

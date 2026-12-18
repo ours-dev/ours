@@ -52,21 +52,17 @@ class PathBuffer final {
 ///   5. a ".." that begins a relative path, or follows only other "..", is
 ///      kept, as there is nothing before it to drop;
 ///
-/// and then a trailing '/' is gone, and what is left empty becomes ".". So
-/// "/boot//bin/./x/../y/" is "/boot/bin/y", "" is ".", and "../a" stays
-/// "../a".
+/// and then a trailing '/' is gone, and what is left empty becomes ".". So "/boot//bin/./x/../y/"
+/// is "/boot/bin/y", "" is ".", and "../a" stays "../a".
 ///
-/// Lexical, so ".." means the name before it in the text, not the directory a
-/// server would call the parent. The two agree while there are no symbolic
-/// links, and an ours.io server takes only clean paths: no "." or ".." names
-/// (design D21).
+/// Lexical, so ".." means the name before it in the text, not the directory a server would call the
+/// parent. The two agree while there are no symbolic links, and an ours.io server takes only clean
+/// paths: no "." or ".." names (design D21).
 ///
 /// BadPath when |path| is longer than MAX_PATH_LENGTH. |out| is then empty.
 ///
-/// Whether the path named a directory (a trailing '/', or a last name of "."
-/// or "..") is not kept: only a POSIX open() would turn that into
-/// PROTOCOL_DIRECTORY, fsio has no POSIX layer, and its open() takes its
-/// flags from the caller.
+/// Whether the path named a directory (a trailing '/', or a last name of "." or "..") is not kept:
+/// fsio's open() takes its flags from the caller.
 [[nodiscard]]
 auto clean_path(std::string_view path, PathBuffer &out) -> ours::Status;
 } // namespace fsio

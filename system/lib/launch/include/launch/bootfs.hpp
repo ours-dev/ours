@@ -14,13 +14,10 @@
 #include <ustl/result.hpp>
 
 namespace launch {
-/// Programs started by name from a BootFS: what start() needs besides the
-/// program, made once by make_bootfs_launcher() and kept for every launch.
-/// Two processes start programs this way: userboot, which starts what
-/// userboot.next names, and the dbg_1 shell, which has no root to ask. The
-/// root on dev holds the same BootFS and VMEX but does not: it slices each
-/// file out once at ingest, starts its components from those slices with
-/// start(), and ours.process.Launcher takes a VMO, not a name.
+/// Programs started by name from a BootFS: what start() needs besides the program, made once by
+/// make_bootfs_launcher() and kept for every launch. userboot (which starts what userboot.next
+/// names) and the dbg_1 shell use it. The root holds the same BootFS and VMEX but starts components
+/// from slices it cut at ingest, because ours.process.Launcher takes a VMO, not a name.
 ///
 /// Four things, each because of how start() takes a program:
 ///   - the BootFS made executable, which every program's file VMO is a slice

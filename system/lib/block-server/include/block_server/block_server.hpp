@@ -16,8 +16,8 @@
 #include <ustl/result.hpp>
 #include <wire/wire.hpp>
 
-/// The block-driver library: what a block device driver subclasses, so that
-/// its author writes the hardware and nothing else.
+/// The block-driver library: what a block device driver subclasses, so that its author writes the
+/// hardware and nothing else.
 ///
 /// The objects:
 ///   - the `ProtocolServer` base, which owns the connection table, the
@@ -25,8 +25,8 @@
 ///   - the slot table, one `Slot` per in-flight hardware request: the parked
 ///     request's channel, generation, txid, op and extent, and the reply
 ///     bytes it will be answered from;
-///   - the derived driver, which implements `geometry()` -- the answer to
-///     GetInfo -- and `start(slot, data)`, which programs one request into
+///   - the derived driver, which implements `geometry()` (the answer to
+///     GetInfo) and `start(slot, data)`, which programs one request into
 ///     the hardware and returns once it is offered;
 ///   - the driver's completion path, which maps the hardware's own request
 ///     identifier (a virtio used-ring index, an NVMe command id) back to a
@@ -34,7 +34,7 @@
 ///
 /// The events, one READ on an interrupt-driven driver:
 ///   1. the message pump calls on_message(); the library decodes the Read,
-///      takes a free slot, and calls start(slot, {}) -- the driver offers the
+///      takes a free slot, and calls start(slot, {}): the driver offers the
 ///      work to the device and returns;
 ///   2. on_message returns Rearm: the connection stays, and the next request
 ///      of this client (or any client) may arrive while the disk works;
@@ -43,21 +43,14 @@
 ///   4. the library encodes the reply into the slot's own bytes, writes it
 ///      to the parked channel, and frees the slot.
 ///
-/// A request that arrives when every slot is busy is answered with
-/// `ShouldWait` and the connection is kept: the client retries. This is the
-/// backpressure of a fixed tag depth, the answer a full hardware queue
-/// gives.
+/// A request that arrives when every slot is busy is answered with `ShouldWait` and the connection
+/// is kept: the client retries. This is the backpressure of a fixed tag depth, the answer a full
+/// hardware queue gives.
 ///
-/// One thread, as the Loop it runs on: on_message and complete both run to
-/// completion, so the slot state needs no lock. A parked request's channel
-/// is checked against the client table at completion -- a client that went
-/// away, and a handle value the kernel has since reissued to a new
-/// connection, are both dropped silently -- which is what the slot's
-/// generation field buys.
-///
-/// The slot table is also where a future IO scheduler seats itself: a
-/// queueing policy between slot allocation and start(), and a dispatch in
-/// the completion path. Nothing here is paid for it in advance.
+/// One thread, as the Loop it runs on: on_message and complete both run to completion, so the slot
+/// state needs no lock. A parked request's channel is checked against the client table at
+/// completion, so a client that went away, and a handle value the kernel has since reissued to a
+/// new connection, are both dropped silently; that is what the slot's generation field buys.
 namespace block_server {
 
 /// What the parked request asks the hardware for.
@@ -287,10 +280,9 @@ class BlockServer
     }
 
   private:
-    /// Parks the request in a free slot and hands it to the driver; answers
-    /// the backpressure status when the tag depth is exhausted, and answers
-    /// start()'s own error inline -- the connection is kept in both cases,
-    /// as the inline model answered them.
+    /// Parks the request in a free slot and hands it to the driver; answers the backpressure status
+    /// when the tag depth is exhausted, and answers start()'s own error inline. The connection is
+    /// kept in both cases.
     auto park(ours::Uandle const channel, Op const op, u32 const txid, u64 const lba,
               u32 const count, std::span<u8 const> const data) -> loop::Action {
         auto *const free = take_slot(channel);

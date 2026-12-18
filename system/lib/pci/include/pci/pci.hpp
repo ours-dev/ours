@@ -13,15 +13,13 @@
 
 #include <ustl/result.hpp>
 
-/// The PCI configuration-space reader and the bus-0 enumerator, over an
-/// ECAM window the caller maps (the route service names its base; 4 KiB per
-/// function page). This is the shared walk the drivers each hand-rolled --
-/// and the BAR probe and assignment a hot-plugged device needs: firmware
-/// assigns BARs at boot only, so a device that appears later is lit by
-/// writing its bars here, from the sizing this library computes.
+/// The PCI configuration-space reader and the bus-0 enumerator, over an ECAM window the caller maps
+/// (the route service names its base; 4 KiB per function page), with the BAR probe and assignment a
+/// hot-plugged device needs: firmware assigns BARs at boot only, so a device that appears later is
+/// lit by writing its bars here, from the sizing this library computes.
 ///
-/// Bytes only, no system call: it reads whatever window the caller maps,
-/// and the tests feed it an array -- a fake ECAM in host memory.
+/// Bytes only, no system call: it reads whatever window the caller maps, and the tests feed it an
+/// array, a fake ECAM in host memory.
 namespace pci {
 
 /// The ECAM stride: one 4 KiB function page per bus-device-function, the

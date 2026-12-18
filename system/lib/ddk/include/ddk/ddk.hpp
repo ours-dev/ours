@@ -18,33 +18,30 @@
 #include <prot/resource_client.hpp>
 #include <ustl/result.hpp>
 
-/// The runtime helpers every userspace driver restates by hand, as objects
-/// whose destructors own the teardown orders.
+/// The runtime helpers every userspace driver restates by hand, as objects whose destructors own
+/// the teardown orders.
 ///
-/// The alignment rule, the one that keeps this library valid when the driver
-/// manager's `Claim` lands: helpers consume handles their caller holds; only
-/// `Resources` acquires, and only through a getter a host test can replace.
+/// Helpers consume handles their caller holds; only `Resources` acquires, and only through a getter
+/// a host test can replace.
 ///
 /// The objects:
 ///   - `Resources`, the resource ladder: `take(kind)` records what it holds,
-///     `drop(handle)` releases one root early -- a root is a connection from
-///     a finite pool, and both drivers today close them as soon as their line
-///     or mapping is taken -- and the destructor closes everything still
-///     recorded, newest first. The quadratic unwind ladder every driver
-///     hand-rolls becomes stack unwinding.
+///     `drop(handle)` releases one root early (a root is a connection from a
+///     finite pool, and a driver closes it as soon as its line or mapping is
+///     taken), and the destructor closes everything still recorded, newest
+///     first, so the unwind ladder is stack unwinding.
 ///   - `startup_handle(type, name)`, the take plus the "started without X"
-///     line every driver types twice.
+///     line.
 ///   - `MappedMmio`, a physical window mapped uncached and unmapped on
 ///     destruction.
-///   - `Bti` and `DmaRegion`, the DMA chain and its teardown order -- unmap,
-///     unpin, close -- that a mistake turns into a kernel quarantine.
-///   - `irq::take`, the interrupt idiom: map on the root, create on the
-///     root, close the root, because the interrupt object holds the line for
-///     as long as it lives.
+///   - `Bti` and `DmaRegion`, the DMA chain and its teardown order (unmap,
+///     unpin, close), which a mistake turns into a kernel quarantine.
+///   - `irq::take`, the interrupt idiom: map on the root, create on the root,
+///     close the root, because the interrupt object holds the line for as long
+///     as it lives.
 ///
-/// One thread, as the drivers run: nothing here locks. Every object here
-/// must outlive the work that borrows its handles, the way the drivers'
-/// `LazyInit` storages outlive their `main()`.
+/// One thread, as the drivers run: nothing here locks. Every object here must outlive the work that
+/// borrows its handles, the way the drivers' `LazyInit` storages outlive their `main()`.
 namespace ddk {
 
 /// Which resource protocol `Resources::take` asks for.
@@ -71,9 +68,7 @@ class Resources final {
     auto operator=(Resources const &) -> Resources & = delete;
 
     ~Resources() {
-        // Newest first, which is the order the hand-rolled ladders closed
-        // in; a handle already dropped is no longer recorded, so nothing is
-        // closed twice.
+        // Newest first; a handle already dropped is no longer recorded, so nothing is closed twice.
         for (auto index = m_held; index > 0; --index) {
             auto _ = ours::handle_close(m_handles[index - 1]);
         }
@@ -197,9 +192,7 @@ class MappedMmio final {
         if (at != ours::Status::Ok) {
             return ustl::err(at);
         }
-        // The destructor unmaps through the same VMA the mapping was made
-        // in. (This line was lost once already: a fix script asserted after
-        // composing it and died before writing. The review caught it.)
+        // The destructor unmaps through the same VMA the mapping was made in.
         mapped.m_vma = vma;
         return ustl::ok(std::move(mapped));
     }

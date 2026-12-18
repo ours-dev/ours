@@ -214,9 +214,8 @@ namespace detail {
         }
     };
 
-    /// For an any base hook: the tags and the node traits of the container,
-    /// to be filled in by whoever builds the value traits from them. Nothing
-    /// in the tree uses it with a container yet.
+    /// For an any base hook: the tags and the node traits of the container, to be filled in by
+    /// whoever builds the value traits from them.
     template <typename BasicHook, template <typename> class NodeTraitsTemplate>
     struct AnyBaseProtoValueTraits final {
         struct HookTags final {

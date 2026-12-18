@@ -65,17 +65,12 @@ namespace {
         char *m_end;
     };
 
-
-    /// First field is Time (when the line happened), then cpu, then
-    /// severity. The integer is printed as-is; converting units is the
-    /// clock's job, not ours.
+    /// First field is Time (when the line happened), then cpu, then severity. The integer is
+    /// printed as-is; converting units is the clock's job, not ours.
     ///
-    /// The domain follows the bracket, in parentheses: `[warn] (kshell) ...`.
-    /// Outside the bracket because it is not metadata about the moment the
-    /// way time, cpu and level are, but the start of what was said -- where
-    /// call sites in this tree put the "kshell: " prefix they wrote by hand
-    /// before domains existed. A line logged outside every LogDomain prints
-    /// no name, so it looks exactly as it did before domains.
+    /// The domain follows the bracket, in parentheses: `[warn] (kshell) ...`. It sits outside the
+    /// bracket because it is not metadata about the moment the way time, cpu and level are, but the
+    /// start of what was said. A line logged outside every LogDomain prints no name.
     auto write_prefix(LineBuilder &line, Time time, bool have_time, u32 cpu, bool have_cpu,
                       Level level, Domain const *domain) -> void {
         line.append("[");
@@ -106,13 +101,12 @@ auto vlog(Logger &logger, Level level, FormatString fmt, ustl::fmt::FormatArgs c
     // a phys image (see current_domain_slot()), and this is physload's code.
     auto const *const domain = current_domain();
 
-    // The one level check on the path: a line in a domain filters at that
-    // domain's floor (which may be looser than the global one), any other
-    // line at the global floor. It stays here, behind the vlog_dispatch()
-    // call, rather than being hoisted inline into the free functions: a phys
-    // module has its own hidden copy of the inline global floor, which nobody
-    // sets -- the boot option lands in physload's -- so an inline check there
-    // would filter module lines against the compile-time default instead.
+    // The one level check on the path: a line in a domain filters at that domain's floor (which may
+    // be looser than the global one), any other line at the global floor. It stays here, behind the
+    // vlog_dispatch() call, rather than inline in the free functions: a phys module has its own
+    // hidden copy of the inline global floor, which nobody sets (the boot option lands in
+    // physload's), so an inline check there would filter module lines against the compile-time
+    // default.
     if (domain != nullptr) {
         if (!domain->is_enabled(level)) {
             return;
@@ -145,12 +139,9 @@ auto vlog(Logger &logger, Level level, FormatString fmt, ustl::fmt::FormatArgs c
         reserve = 4;
     }
     auto const body_room = static_cast<std::ptrdiff_t>(builder.remaining() - reserve);
-    // The body writes through the direct-pointer path, the one bounded shape
-    // that never reaches an allocator: vformat_to over a class-shaped
-    // iterator buffers through one that silently grows past its first 256
-    // bytes with operator new, and this kernel's operator new is a deliberate
-    // panic. The SHUFFLE line of a `ktest all shuffle` run -- the first log
-    // body long enough to cross that buffer -- died there.
+    // The body writes through the direct-pointer path, the one bounded shape that never reaches an
+    // allocator: vformat_to over a class-shaped iterator buffers through one that grows past its
+    // first 256 bytes with operator new, and this kernel's operator new is a deliberate panic.
     auto const body = ustl::fmt::vformat_to_n(builder.cursor(), body_room, fmt, args);
 
     auto *cursor = body.out;
@@ -165,9 +156,8 @@ auto vlog(Logger &logger, Level level, FormatString fmt, ustl::fmt::FormatArgs c
     ring::append(line, total, time, cpu_id, level, domain);
 
     if (logger.is_null()) {
-        // Nothing installed yet: an Error line still deserves the boot
-        // port (early panic); everything else stays silent. The prefix is
-        // part of `line`, so unlike the old routing the emergency output
+        // Nothing installed yet: an Error line still goes to the boot port (early panic);
+        // everything else stays silent. The prefix is part of `line`, so the emergency output
         // carries it too.
         if (level == Level::Error) {
             emergency_write(line, total);

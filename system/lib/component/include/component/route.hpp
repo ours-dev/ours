@@ -20,12 +20,11 @@
 /// its providers' exposes to the capability's source. The design is "The
 /// routing walk" in docs/design/261004/component-framework.md (D3, D9, D11).
 namespace component {
-/// What route() needs of the root's record of one component instance: its
-/// place in the tree, its manifest, and a way to resolve it on demand.
+/// What route() needs of the root's record of one component instance: its place in the tree, its
+/// manifest, and a way to resolve it on demand.
 ///
-/// The root defines the instance (step 13 of the plan), and the router's test
-/// defines another over the fixtures' manifests, so the router is a template
-/// over this concept rather than a class of its own.
+/// The root defines the instance, and the router's test defines another over the fixtures'
+/// manifests, so the router is a template over this concept rather than a class of its own.
 ///
 /// - `parent()`: the parent, or nullptr for the root.
 /// - `index()`: the instance's index in its parent's `decl().children()`, the
@@ -226,12 +225,9 @@ namespace detail {
 
 /// Walks |use|, one of |target|'s uses, to the capability's source.
 ///
-/// P3 in .agents/tasks/component-framework/PLAN.md reserves this function for
-/// the user to write by hand under a time limit (step 8). On the user's
-/// instruction of 2026-10-04 the AI wrote it for the MVP instead; the exercise
-/// stays open, against this spec and test/route_test.cpp, which pins it down.
-/// Its caller is the root (steps 13 and 14): once per directory use when a
-/// component starts (D8), and again on every Open of `/svc/<name>` (D11).
+/// Its caller is the root: once per directory use when a component starts (D8),
+/// and again on every Open of `/svc/<name>` (D11). test/route_test.cpp pins this
+/// spec down.
 ///
 /// Inputs
 /// - |target|: a resolved instance, so `target.decl()` is valid.
@@ -366,8 +362,8 @@ namespace detail {
 ///   whose resolve() answered Ok. It makes no system call and allocates
 ///   nothing, so the root can run it inside a Loop callback (D16).
 /// - It terminates on every manifest the decoder accepts, because resolve()
-///   fails once the root's fixed instance pool (D27) is full. Step 13's
-///   resolve() must keep that true: one that always found room, by growing
+///   fails once the root's fixed instance pool (D27) is full. resolve() must
+///   keep that true: one that always found room, by growing
 ///   the pool or by evicting a resolved instance, would take the bound away.
 ///   The walk is monotone: a step from the parent moves one level up, a step
 ///   from a child one level down, and once it has turned down it never turns

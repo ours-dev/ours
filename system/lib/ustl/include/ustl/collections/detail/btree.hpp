@@ -30,13 +30,6 @@ struct BTreeNodeView {
     bool m_leaf{};
 };
 
-/// Structural events a B-tree reports under `Extension::Instrument`. The
-/// node-level hooks carry no node view: which internal node split is not the
-/// policy's business, the same layering rule the intrusive trees follow --
-/// counting the splits is what these were ever usable for.
-///
-/// Kept as the default policy so an unadorned BTree declares no extensions
-/// and every hook site below folds away.
 /// Placeholder aggregate for a tree with no `Extension::Augment`; empty so
 /// `[[no_unique_address]]` keeps it out of the node entirely.
 struct NoBTreeAggregate final {};
@@ -51,6 +44,10 @@ struct BTreeAggregateOf<Policy, true> final {
     using Type = typename Policy::Aggregate;
 };
 
+/// The observer that does nothing: the default for a tree that did not ask for
+/// `Extension::Instrument`, so every hook site folds away. Its hooks are the
+/// events an instrumented B-tree reports: search, insert and erase, and a node's
+/// split, merge and rebalance.
 struct NullBTreeObserver {
     template <typename Tree, typename Key>
     constexpr auto on_search(Tree const &, Key const &) noexcept -> void {}
@@ -120,7 +117,7 @@ class BTree {
                                               intrusive::detail::Extension::Augment)>::Type;
 
     /// Which extensions the policy activates. Gated with `if constexpr`
-    /// throughout, so a extension nobody asked for leaves no trace.
+    /// throughout, so an extension nobody asked for leaves no trace.
     static constexpr Extension EXTS = intrusive::detail::EXTENSIONS_OF<Policy>;
     static constexpr bool IS_INSTRUMENTED =
         intrusive::detail::has_extension(EXTS, Extension::Instrument);

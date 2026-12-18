@@ -14,16 +14,14 @@
 #include <ours/types.hpp>
 #include <ustl/views/string_view.hpp>
 
-/// The linker section every Domain is placed in, which the image's linker
-/// script bounds into the one array Domain::all() walks -- the way
-/// GKTL_COMMAND records land in .gktl.commands.
+/// The linker section every Domain is placed in, which the image's linker script bounds into the
+/// one array Domain::all() walks, as GKTL_COMMAND records land in .gktl.commands.
 ///
-/// A macro only because the spelling depends on the object format, which is
-/// build configuration: ELF takes a bare name, and this one is a C identifier
-/// so that a default GNU ld/LLD layout (a hosted test) also defines
-/// __start_logz4_domains/__stop_logz4_domains for it; Mach-O, where the host
-/// unit test is linked on macOS, wants "segment,section" and bounds it with
-/// section$start$/section$end$ symbols instead (src/domain.cpp).
+/// A macro because the spelling depends on the object format: ELF takes a bare name, a C
+/// identifier, so that a default GNU ld/LLD layout (a hosted test) also defines
+/// __start_logz4_domains/__stop_logz4_domains for it; Mach-O, where the host unit test is linked on
+/// macOS, wants "segment,section" and bounds it with section$start$/section$end$ symbols instead
+/// (src/domain.cpp).
 #if defined(__MACH__)
 #define LOGZ4_DOMAIN_SECTION LINK_SECTION("__DATA,__logz4_domains")
 #else
@@ -68,22 +66,19 @@ struct DomainName final {
     char chars[N]{};
 };
 
-/// A named log domain: who a line came from, and the level floor that
-/// applies to it.
+/// A named log domain: who a line came from, and the level floor that applies to it.
 ///
-/// A Domain does two jobs: its name is printed on every line logged in it
-/// (`[warn] (kshell) ...`) and recorded in the ring, and it carries its own
-/// level floor so one subsystem's debug output can be turned on without
+/// Its name is printed on every line logged in it (`[warn] (kshell) ...`) and recorded in the ring,
+/// and it carries its own level floor so one subsystem's debug output can be turned on without
 /// turning on everyone's.
 ///
-/// Code does not log *through* a Domain; it enters one, with LogDomain below,
-/// and logs with the ordinary free functions. A Domain is what the console
-/// finds by name (`log level kshell debug`) and what the ring filters on.
+/// Code does not log *through* a Domain; it enters one, with LogDomain below, and logs with the
+/// ordinary free functions. A Domain is what the console finds by name (`log level kshell debug`)
+/// and what the ring filters on.
 ///
-/// A Domain cannot be constructed any other way than `NAMED`, and that is
-/// what lets the name stand for the object (see DomainName above) -- and,
-/// since `NAMED` places every instance in LOGZ4_DOMAIN_SECTION, what makes
-/// all() the complete list.
+/// A Domain is constructed only through `NAMED`, which lets the name stand for the object (see
+/// DomainName above) and, since `NAMED` places every instance in LOGZ4_DOMAIN_SECTION, makes all()
+/// the complete list.
 class Domain final {
   public:
     template <DomainName Name>
@@ -94,15 +89,12 @@ class Domain final {
 
     /// Every Domain linked into this image, in link order.
     ///
-    /// Read off the linker section rather than collected as each domain
-    /// first logs, so a domain is listed from the moment it is linked in:
-    /// `log level kshell debug` has to work before kshell has said anything,
-    /// or there would be no way to see its first debug line.
+    /// Read off the linker section rather than collected as each domain first logs, so a domain is
+    /// listed from the moment it is linked in: `log level kshell debug` works before kshell has
+    /// said anything.
     ///
-    /// The list is per image. A phys module's domains sit in the module's own
-    /// section, not in physload's, and listing them would mean registering
-    /// each module's section as it is loaded. Nothing in phys needs them yet;
-    /// it has no console.
+    /// The list is per image. A phys module's domains sit in the module's own section, not in
+    /// physload's, so physload's list does not hold them.
     [[nodiscard]]
     static auto all() -> std::span<Domain>;
 
@@ -171,30 +163,28 @@ class Domain final {
     std::atomic<Level> m_min_level{FOLLOW_GLOBAL};
 };
 
-// constinit: a domain must be usable by the very first line an image logs,
-// before any dynamic initializer has run -- constant initialization is what
-// guarantees that, and it is also why the level lives in the object instead
-// of a table filled in at start-up.
+// constinit: a domain must be usable by the very first line an image logs, before any dynamic
+// initializer has run; it is also why the level lives in the object instead of a table filled in at
+// start-up.
 //
-// Each instantiation is a COMDAT member in LOGZ4_DOMAIN_SECTION, so the
-// linker keeps one copy per name and all() sees each name once.
+// Each instantiation is a COMDAT member in LOGZ4_DOMAIN_SECTION, so the linker keeps one copy per
+// name and all() sees each name once.
 template <DomainName Name>
 LOGZ4_DOMAIN_SECTION
 constinit Domain Domain::NAMED{Name.chars};
 
-/// Where "the current domain" of the running context is kept: the slot the
-/// free functions read and LogDomain writes.
+/// Where "the current domain" of the running context is kept: the slot the free functions read and
+/// LogDomain writes.
 ///
-/// It has to follow whatever the image calls a context, which logz4 cannot
-/// know, so the image plugs it in -- the way set_clock() and set_cpu() plug
-/// in time and CPU. `slot` returns a reference to the running context's own
-/// slot. Until something is installed, and in images that never install
-/// anything (phys, the host test), there is one slot for the whole image,
-/// which is right for a single thread of execution and nothing else.
+/// It follows whatever the image calls a context, which logz4 cannot know, so the image plugs it
+/// in, as set_clock() and set_cpu() plug in time and CPU. `slot` returns a reference to the running
+/// context's own slot. Until something is installed, and in images that never install anything
+/// (phys, the host test), there is one slot for the whole image, which is right for a single thread
+/// of execution and nothing else.
 ///
-/// A kernel must install a per-thread slot, not a per-CPU one: a thread may
-/// sleep inside a LogDomain scope, and whatever runs on its CPU meanwhile
-/// would otherwise log under a domain it never entered.
+/// A kernel installs a per-thread slot, not a per-CPU one: a thread may sleep inside a LogDomain
+/// scope, and whatever runs on its CPU meanwhile would otherwise log under a domain it never
+/// entered.
 auto set_domain_slot(Domain const *&(*slot)()) -> void;
 
 /// The running context's slot, through whatever set_domain_slot() installed.
@@ -215,25 +205,21 @@ inline auto current_domain() -> Domain const * {
 ///
 ///     {
 ///         logz4::LogDomain<"kshell"> domain;
-///         log::trace("Heelo");       // [trace] (kshell) Heelo
+///         log::trace("Hello");       // [trace] (kshell) Hello
 ///     }
-///     log::trace("Workd");           // [trace] Workd
+///     log::trace("World");           // [trace] World
 ///
-/// The scope is dynamic, not lexical: a function called from inside it logs
-/// in the domain too, wherever that function is written. The domain is
-/// context that travels with the thread of execution, not a name fixed per
-/// file at compile time. A scope that should not claim its callees' lines
-/// has to end before it calls them.
+/// The scope is dynamic, not lexical: a function called from inside it logs in the domain too,
+/// wherever that function is written. A scope that should not claim its callees' lines has to end
+/// before it calls them.
 ///
-/// Scopes nest: an inner LogDomain wins for its extent and hands back the
-/// outer one when it ends. The guard remembers which slot it wrote and the
-/// value it replaced, so leaving restores exactly that -- even if the
-/// context's slot changed meanwhile (a kernel installs its per-thread hook
-/// after boot has already started logging).
+/// Scopes nest: an inner LogDomain wins for its extent and hands back the outer one when it ends.
+/// The guard remembers which slot it wrote and the value it replaced, so leaving restores exactly
+/// that, even if the context's slot changed meanwhile.
 ///
-/// Leaving is the destructor, so a guard must be a named local. A bare
-/// `LogDomain<"kshell">{};` enters and leaves on the same line; the
-/// constructor is [[nodiscard]] to make the compiler say so.
+/// Leaving is the destructor, so a guard must be a named local. A bare `LogDomain<"kshell">{};`
+/// enters and leaves on the same line; the constructor is [[nodiscard]] to make the compiler say
+/// so.
 template <DomainName Name>
 class LogDomain final {
   public:

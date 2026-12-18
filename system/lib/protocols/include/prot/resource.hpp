@@ -11,11 +11,10 @@
 #include <ustl/result.hpp>
 #include <wire/wire.hpp>
 
-/// ours.resource, the protocols through which the root hands out kernel
-/// resources, written by hand on <wire/wire.hpp> (component-framework design
-/// S6, D19, D20, "The protocol subset"; .agents/tasks/microkernel-interrupts/
-/// DESIGN.md, D5). Each protocol is named after the resource it hands out and
-/// has one method, Get, whose reply carries a handle to that resource:
+/// ours.resource, the protocols through which the root hands out kernel resources, written by hand
+/// on <wire/wire.hpp> (component-framework design S6, D19, D20, "The protocol subset"). Each
+/// protocol is named after the resource it hands out and has one method, Get, whose reply carries a
+/// handle to that resource:
 ///
 ///   Debug    the System Debug resource, which debug_read takes
 ///   Irq      the root of the interrupt lines, which interrupt_create takes
@@ -27,15 +26,14 @@
 ///   Iommu    the System IOMMU resource, the capability to make an IOMMU and
 ///            with it BTIs and pins of memory for a device to reach
 ///
-/// They are built-ins of the root, and the only way to these resources: no
-/// component gets one as a startup handle. Routing is the only gate: the
-/// root answers every Get that reaches it without asking who sent it, so
-/// what keeps a resource from a component is that no manifest offers it the
+/// They are built-ins of the root, and the only way to these resources: no component gets one as a
+/// startup handle. Routing is the only gate: the root answers every Get that reaches it without
+/// asking who sent it, so what keeps a resource from a component is that no manifest offers it the
 /// protocol.
 ///
-/// Each ordinal is computed from its selector, such as "ours.resource/Irq.Get",
-/// as this header is compiled (wire::method). The Gets have one shape,
-/// flat, at fixed offsets from the start of the message:
+/// Each ordinal is computed from its selector, such as "ours.resource/Irq.Get", as this header is
+/// compiled (wire::method). The Gets have one shape, flat, at fixed offsets from the start of the
+/// message:
 ///
 ///   Get   two-way  (nothing)
 ///
@@ -43,13 +41,12 @@
 ///
 ///   Get   u32 resource@20 (handle)
 ///
-/// The reply puts a status in front of the resource, as every reply here
-/// has one, so a root that cannot duplicate the resource answers with the
-/// 24-byte status form rather than dropping the connection.
+/// The reply puts a status in front of the resource, as every reply here has one, so a root that
+/// cannot duplicate the resource answers with the 24-byte status form rather than dropping the
+/// connection.
 ///
-/// Each protocol is closed: a message with any other ordinal -- another
-/// protocol's Get among them -- closes the connection, as does one its
-/// decoder refuses (InvArgs), without an epitaph.
+/// Each protocol is closed: a message with any other ordinal (another protocol's Get among them)
+/// closes the connection, as does one its decoder refuses (InvArgs), without an epitaph.
 namespace prot::resource {
 /// One protocol of the library: the name a component finds it under in its
 /// /svc, the library and the protocol joined by a dot, and its one method.

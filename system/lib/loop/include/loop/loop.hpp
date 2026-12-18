@@ -52,97 +52,70 @@ enum class Action : u8 {
     Suspend,
 };
 
-/// What a slot waits on: an object whose on_signals() the Loop calls when the
-/// slot's wait fires. Whatever a wait serves -- a connection, a client, one of
-/// an instance's two waits -- is a Waiter, and the Loop calls it directly.
-/// |observed| is what the packet's object asserted when the packet was
+/// What a slot waits on: an object whose on_signals() the Loop calls when the slot's wait fires.
+/// Whatever a wait serves (a connection, a client, one of an instance's two waits) is a Waiter, and
+/// the Loop calls it directly. |observed| is what the packet's object asserted when the packet was
 /// queued (PacketSignal::observed).
 ///
-/// on_signals() handles one unit of work -- one message read, one exit
-/// reported -- and answers. It never closes its own handle (it answers Close
-/// instead), never closes another slot's handle, and never arms a wait (it
-/// answers Rearm, or Suspend and leaves the arming to resume()); it may add()
+/// on_signals() handles one unit of work (one message read, one exit reported) and answers. It
+/// never closes its own handle (it answers Close instead), never closes another slot's handle, and
+/// never arms a wait (it answers Rearm, or Suspend and leaves the arming to resume()); it may add()
 /// new slots, and resume() the suspended slot of another Waiter.
 ///
-/// It answers Rearm only once it has consumed what asserted the signal. The
-/// wait is level-triggered, so a Waiter that answers Rearm with its message
-/// still unread, or with only PeerClosed or Terminated asserted, has its
-/// packet queued again at once: run() calls it again on every turn, without
-/// end, and run(0) never finds the port empty. That is a spin, not a stall
-/// (the packet queues behind everyone else's, I4), but it is the one thread's
-/// CPU.
+/// It answers Rearm only once it has consumed what asserted the signal. The wait is
+/// level-triggered, so a Waiter that answers Rearm with its message still unread, or with only
+/// PeerClosed or Terminated asserted, has its packet queued again at once: run() calls it again on
+/// every turn, and run(0) never finds the port empty. That spins on the one thread's CPU, though it
+/// starves no other slot (the packet queues behind everyone else's, I4).
 ///
-/// It answers Suspend when the unit of work it took is not finished and the
-/// next one must not be handed to it before it is: a connection that took a
-/// request whose reply waits on another party. run() marks the slot suspended
-/// and does nothing else. No wait is armed, so no packet is queued, nothing
-/// calls the Waiter again, and no signal reaches it, PeerClosed included. The
-/// handle stays open and the slot stays in use, so add() never takes it and
-/// its key stays valid. Whatever the handle asserts meanwhile stays in the
-/// object, and Suspend does not spin over an unread message as Rearm does,
-/// since nothing is waiting for it. The Waiter, or whoever knows the slot's
-/// key, calls Loop::resume(key) once the Waiter is ready for the next unit of
-/// work; the wait is armed then, with the same key and signals, and a message
-/// or a closed peer that arrived meanwhile queues its packet at once (the
-/// wait is level-triggered), behind the packets already queued (I4). It sees
-/// the closed peer then, as PeerClosed alone if nothing else was queued, and
-/// answers Close as for any closed peer. resume() from inside the on_signals()
-/// that is about to answer Suspend is BadState: the slot is marked only after
-/// on_signals() returns, so it is not yet suspended. A Waiter that answers
-/// Suspend and is never resumed keeps its slot and its handle for good, and
-/// the Loop does not tell it: Suspend frees nothing, so there is nothing to
-/// let go of. The Loop's destructor closes the handle of a suspended slot as
-/// of any other.
+/// It answers Suspend when the unit of work it took is not finished and the next one must not be
+/// handed to it before it is: a connection that took a request whose reply waits on another party.
+/// run() marks the slot suspended and does nothing else: no wait is armed, so nothing calls the
+/// Waiter again and no signal reaches it, PeerClosed included. The handle stays open and the slot
+/// stays in use, so add() never takes it and its key stays valid. Whatever the handle asserts
+/// meanwhile stays in the object. The Waiter, or whoever knows the slot's key, calls
+/// Loop::resume(key) once the Waiter is ready for the next unit of work; the wait is armed then,
+/// with the same key and signals, and a message or a closed peer that arrived meanwhile queues its
+/// packet at once, behind the packets already queued (I4); a closed peer is seen as PeerClosed
+/// alone if nothing else was queued, and answered Close as for any closed peer. resume() from
+/// inside the on_signals() that is about to answer Suspend is BadState: the slot is marked only
+/// after on_signals() returns. A Waiter that answers Suspend and is never resumed keeps its slot
+/// and its handle for good; the Loop's destructor closes the handle of a suspended slot as of any
+/// other.
 ///
-/// on_rearm_failed() is the one other thing the Loop tells a Waiter. A Waiter
-/// that answered Rearm is not told whether the wait was armed again: arming
-/// is the Loop's (a Waiter never arms its next wait itself), and it can fail.
-/// The same goes for the wait resume() arms for a slot that answered Suspend.
-/// object_wait_async answers NoMemory when the kernel has no memory for the
-/// wait, and, in theory, NoResource, BadType, AccessDenied and InvArgs; it
-/// answers BadHandle when a Waiter broke the rules above and closed or sent
-/// away its own handle and still answered Rearm. The Loop then frees the slot
-/// as it does for Close, and the Waiter's owner is the only one who knows
-/// what it keeps for a slot -- an entry of a connection table, a client's
-/// state -- and so the only one who can let it go. Without the call it would
-/// keep it for ever, and a table of such entries would refuse everyone after
-/// enough failures.
+/// on_rearm_failed() is the one other thing the Loop tells a Waiter. Arming is the Loop's (a Waiter
+/// never arms its next wait itself), and it can fail: object_wait_async answers NoMemory when the
+/// kernel has no memory for the wait, and, in theory, NoResource, BadType, AccessDenied and
+/// InvArgs; it answers BadHandle when a Waiter broke the rules above and closed or sent away its
+/// own handle and still answered Rearm. The same goes for the wait resume() arms for a slot that
+/// answered Suspend. The Loop then frees the slot as it does for Close, and tells the Waiter, whose
+/// owner is the only one who knows what it keeps for a slot (an entry of a connection table, a
+/// client's state) and so the only one who can let it go.
 ///
-/// The Loop calls on_rearm_failed() once, with the status arm() answered as
-/// |cause|, after it has closed the slot's handle, bumped the slot's
-/// generation and freed the slot. run() calls it after an answer of Rearm, and
-/// resume() before it returns, after an answer of Suspend; the Waiter cannot
-/// tell the two apart, and need not. So the Waiter must not touch the handle,
-/// which is closed and whose number may name another object by now, and must
-/// release whatever it holds for the slot, the way it does when it answers
-/// Close. It may add() new slots, this one's among them: the slot is free,
-/// and a wait armed in it has the new generation. Like on_signals(), it never
-/// waits and never calls run().
+/// The Loop calls on_rearm_failed() once, with the status arm() answered as |cause|, after it has
+/// closed the slot's handle, bumped the slot's generation and freed the slot. run() calls it after
+/// an answer of Rearm, and resume() before it returns, after an answer of Suspend; the Waiter
+/// cannot tell the two apart, and need not. So the Waiter must not touch the handle, which is
+/// closed and whose number may name another object by now, and must release whatever it holds for
+/// the slot, the way it does when it answers Close. It may add() new slots, this one's among them:
+/// the slot is free, and a wait armed in it has the new generation. Like on_signals(), it never
+/// waits and never calls run(). It is not called after the answer Close, whose release the Waiter
+/// has done itself; not after the answer Suspend, which frees nothing; not when add() fails, whose
+/// caller has the status and keeps the handle; not by a resume() unless the kernel refused its arm;
+/// and not by the Loop's destructor. Its default does nothing, which is right for a Waiter that
+/// only ever answers Close.
 ///
-/// It is not called after the answer Close, whose release the Waiter has
-/// done itself; not after the answer Suspend, which frees nothing; not when
-/// add() fails, whose caller has the status and keeps the handle; not by a
-/// resume() unless the kernel refused its arm; and not by the Loop's
-/// destructor, which runs only when the Waiters' owners are going too. Its
-/// default does nothing, which is right for a Waiter that only ever answers
-/// Close, and so is never told.
+/// The Loop does not own a Waiter: add() keeps its address, and nothing copies, moves or deletes
+/// it. It must stay where it is from add() until the slot is freed (by its Close, by a re-arm that
+/// failed, or by the Loop's destructor) and, after a re-arm that failed, until on_rearm_failed()
+/// returns. A suspended slot is in use, so its Waiter stays where it is for as long as the slot is
+/// suspended. The Loop reaches it only through on_signals(), for a packet that names its slot in
+/// use and not suspended (step 1 of run()), and through on_rearm_failed(), once, right after it
+/// frees the slot.
 ///
-/// The Loop does not own a Waiter: add() keeps its address, and nothing
-/// copies, moves or deletes it. It must outlive its slot, which is to say
-/// that it stays where it is from add() until the slot is freed -- by its
-/// Close, by a re-arm that failed, or by the Loop's destructor -- and, after a
-/// re-arm that failed, until on_rearm_failed() returns. A suspended slot is
-/// in use: its Waiter stays where it is for as long as the slot is suspended.
-/// The Loop reaches it only through on_signals(), and only for a packet that
-/// names its slot in use and not suspended (step 1 of run()), and through
-/// on_rearm_failed(), once, right after it frees the slot; once the slot is
-/// freed no packet names it, so the Waiter may go then.
-///
-/// Nothing is deleted through a Waiter, so its destructor is not virtual: a
-/// virtual one would add a deleting destructor, which a program with no heap
-/// has no use for. Its constructor is constexpr, so that a derived class can
-/// be constant-initialised. The second virtual function costs a slot in the
-/// vtable of each Waiter class, and nothing in each object.
+/// Nothing is deleted through a Waiter, so its destructor is not virtual: a virtual one would add a
+/// deleting destructor, which a program with no heap has no use for. Its constructor is constexpr,
+/// so that a derived class can be constant-initialised.
 class Waiter {
   public:
     virtual auto on_signals(ours::Signals observed) -> Action = 0;
@@ -337,11 +310,8 @@ class Loop final {
     auto resume(Key key) -> ours::Status;
 
     /// Dispatches packets until port_wait answers anything but Ok, and
-    /// returns that answer. This is the Loop's dispatch, which P3 in
-    /// .agents/tasks/component-framework/PLAN.md reserved for the user to
-    /// write by hand; the AI wrote it for the MVP on the user's instruction of
-    /// 2026-10-04, and the exercise stays open. This comment is its whole
-    /// spec, and test/loop_test.cpp and the shell's check_loop() pin it down.
+    /// returns that answer. This comment is its whole spec, and
+    /// test/loop_test.cpp and the shell's check_loop() pin it down.
     ///
     /// Input. |deadline| is handed to every port_wait unchanged:
     /// INSTANT_INFINITE for a server that never stops, as the root, or 0 to
@@ -411,7 +381,7 @@ class Loop final {
     ///   - At most one live wait per slot in use, armed or with its packet
     ///     queued, and none for a free slot or a suspended one.
     ///
-    /// Why a key carries a generation: ours has no port_cancel yet, so a
+    /// Why a key carries a generation: ours has no port_cancel, so a
     /// packet already queued cannot be withdrawn. A key that named only where
     /// the wait lives -- a slot's index or address -- would hand a stale
     /// packet, one queued for a slot freed and taken again since, to the

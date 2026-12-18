@@ -19,9 +19,8 @@ namespace logz4::ring {
 /// longer than this are cut and end with an ellipsis.
 inline constexpr usize LINE_BYTES = 512;
 
-/// Record slots. 256 lines of history (~138 KiB of .bss): enough to hold
-/// a boot's worth of context around whatever ends in a panic. Compile-time
-/// constant; grow it by editing here, not at run time.
+/// Record slots: 256 lines of history (~138 KiB of .bss), enough to hold a boot's worth of context
+/// around whatever ends in a panic. A compile-time constant.
 inline constexpr usize SLOT_COUNT = 256;
 
 /// Append one already-assembled line as the newest record. Safe from any

@@ -329,9 +329,9 @@ auto install() -> Status {
     return INSTALL_ANSWER;
 }
 
-/// The runtime's start hook (ort's start.cpp), replacing its empty weak
-/// definition: binds the namespace before main. A failure is said here, since main may never ask; a program that
-/// cannot run without its namespace asks install().
+/// The runtime's start hook (ort's start.cpp), replacing its empty weak definition: binds the
+/// namespace before main. A failure is said here, since main may never ask; a program that cannot
+/// run without its namespace asks install().
 extern "C" auto ort_extensions_init() -> void {
     if (auto const status = install(); status != Status::Ok) {
         auto _ = ort::debug_line({"fsio: the namespace is not fully bound: ",

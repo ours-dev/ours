@@ -153,15 +153,11 @@ class ProcessLauncherState final {
         prot::process::LaunchReply reply = {.status = ours::Status::Ok};
     };
 
-    /// A state that calls |ops| for as long as it lives: |ops| must outlive
-    /// it.
+    /// A state that calls |ops| for as long as it lives: |ops| must outlive it.
     ///
-    /// constexpr, so that a program can keep its connections in a constinit
-    /// global: nothing runs a user program's dynamic initialisers (no
-    /// .init_array walk, //system/lib/ort), so a pool that needed a
-    /// constructor to run would start out as zeros, with a null |ops|. The
-    /// root keeps its Launcher connections that way (component-framework
-    /// step 14).
+    /// constexpr, so that a program can keep its connections in a constinit global: nothing runs a
+    /// user program's dynamic initialisers (no .init_array walk, //system/lib/ort), so a pool that
+    /// needed a constructor to run would start out as zeros, with a null |ops|.
     constexpr explicit ProcessLauncherState(LauncherOps &ops) : m_ops(&ops) {}
 
     /// Closes whatever is still held.

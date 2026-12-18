@@ -109,14 +109,10 @@ inline auto size_bar(Config &config, usize const index, usize const bar)
     }
     config.write32(index, 4, command);
 
-    // The size is the lowest set bit of the size mask -- the mask's
-    // complement-plus-one, without the width traps the complement carries:
-    // computed at 32 bits it caps a 64-bit BAR's decode at 4 GiB, and at
-    // 64 bits it reads a hot-added device's all-ones high half (every bit
-    // above the low half's is a size bit, so the high half of the mask is
-    // all ones and its own complement contributes nothing) as two to the
-    // 64th. The lowest set bit says the size whatever the width, whatever
-    // the half.
+    // The size is the lowest set bit of the size mask (the mask's complement-plus-one, without the
+    // width traps the complement carries): computed at 32 bits it caps a 64-bit BAR's decode at 4
+    // GiB, and at 64 bits it reads a hot-added device's all-ones high half as two to the 64th. The
+    // lowest set bit says the size whatever the width, whatever the half.
     if (!(is64 && bar < 5)) {
         if (mask == 0) {
             return ustl::err(ours::Status::InvArgs);

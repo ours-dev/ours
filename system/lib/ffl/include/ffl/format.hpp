@@ -49,14 +49,11 @@ struct Format {
 
     /// Rounds a raw value to a whole number, half to even.
     ///
-    /// Half-to-even ("convergent", "banker's") rather than half-away-from-zero
-    /// because these values are accumulated: a scheduler adds weighted
-    /// durations into a running virtual time thousands of times a second, and
-    /// any rule that breaks ties in a fixed direction accumulates a drift
-    /// proportional to the number of additions. Half-to-even breaks ties both
-    /// ways in equal measure, so the error stays bounded instead of growing.
-    /// This is ffl's stated reason for the same choice, and IEEE 754's default
-    /// for the same one.
+    /// Half-to-even rather than half-away-from-zero because these values are accumulated: a
+    /// scheduler adds weighted durations into a running virtual time thousands of times a second,
+    /// and any rule that breaks ties in a fixed direction accumulates a drift proportional to the
+    /// number of additions. Half-to-even breaks ties both ways in equal measure, so the error stays
+    /// bounded instead of growing.
     [[nodiscard]]
     static constexpr auto round_to_integer(Integer raw) -> Integer {
         if constexpr (FractionalBits == 0) {

@@ -15,16 +15,12 @@
 #include <loop/loop.hpp>
 #include <wire/wire.hpp>
 
-/// The plumbing every protocol server shares, so a new server starts at its
-/// methods: the client set, the message pump, and the reply and epitaph
-/// helpers, on a Loop.
+/// The plumbing every protocol server shares, so a new server starts at its methods: the client
+/// set, the message pump, and the reply and epitaph helpers, on a Loop.
 ///
-/// The shape is the echo server's (examples/echo, developer's guide chapter
-/// 2), which the block device driver repeated, and which a third server
-/// would have copied again: a fixed set of client entries, each a Loop
-/// Waiter over one channel; a fixed set of buffers, one message read and one
-/// reply built at a time; a pump that reads a message, decodes its header
-/// and hands it to the protocol's dispatch.
+/// The shape: a fixed set of client entries, each a Loop Waiter over one channel; a fixed set of
+/// buffers, one message read and one reply built at a time; and a pump that reads a message,
+/// decodes its header and hands it to the protocol's dispatch.
 ///
 /// The objects, in a server that uses this base:
 ///   - the Storage, which the derived server aliases and main() builds
@@ -32,27 +28,21 @@
 ///   - the Loop, on which the outgoing directory and every client wait;
 ///   - the derived server, which owns whatever its methods touch.
 ///
-/// The events: the outgoing directory hands an Open's channel to connect(),
-/// which takes a free entry and arms a wait. A message on the channel reads
-/// one message, decodes its header, and calls the derived server's
-/// on_message(); its answer says whether the connection stays or ends. A
-/// peer gone, a read that failed, or a reply that could not be written ends
-/// the connection the same way.
+/// The events: the outgoing directory hands an Open's channel to connect(), which takes a free
+/// entry and arms a wait. A message on the channel reads one message, decodes its header, and calls
+/// the derived server's on_message(); its answer says whether the connection stays or ends. A peer
+/// gone, a read that failed, or a reply that could not be written ends the connection the same way.
 ///
-/// One thread, as the Loop it runs on: an on_message() runs to completion
-/// before the next one starts, so a server may run its method's work inline.
+/// One thread, as the Loop it runs on: an on_message() runs to completion before the next one
+/// starts, so a server may run its method's work inline.
 ///
-/// A reply does not have to go out inside the on_message() that received the
-/// request. A server may park it: copy what it still needs -- the channel,
-/// the txid, the request's payload -- out of the shared buffers into storage
-/// of its own, and build the reply later, in a later callback on the same
-/// Loop, writing it with reply() as usual. The shared buffers are transient
-/// within one callback: the next channel_read overwrites them, so anything a
-/// parked request still needs has been copied out by then. A reply that
-/// fails because the client went away while its request was parked is
-/// dropped silently; the client is gone either way. ioservice's LoopServer
-/// states the same rule for a parked Open; the block-server library is the
-/// first server built on it.
+/// A reply does not have to go out inside the on_message() that received the request. A server may
+/// park it: copy what it still needs (the channel, the txid, the request's payload) out of the
+/// shared buffers into storage of its own, and build the reply later, in a later callback on the
+/// same Loop, writing it with reply() as usual. The shared buffers are transient within one
+/// callback: the next channel_read overwrites them. A reply that fails because the client went away
+/// while its request was parked is dropped silently; the client is gone either way. ioservice's
+/// LoopServer states the same rule for a parked Open.
 namespace server {
 template <typename Derived, usize MaxClients>
 class ProtocolServer: public ioservice::Handler {

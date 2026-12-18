@@ -35,12 +35,10 @@ class Client final {
     Client(Client const &) = delete;
     auto operator=(Client const &) -> Client & = delete;
 
-    /// Asks the driver to look at the bus again. Ok when a function was
-    /// found and brought up; NotFound when the walk saw none it owns -- an
-    /// unchanged machine's answer. Otherwise why not: the epitaph a route
-    /// that leads nowhere closed the connection with, PeerClosed for a
-    /// connection closed without one, or an answer that is not a
-    /// well-formed reply (InvArgs).
+    /// Asks the driver to look at the bus again. Ok when a function was found and brought up;
+    /// NotFound when the walk saw none it owns, an unchanged machine's answer. Otherwise the
+    /// epitaph a route that leads nowhere closed the connection with, PeerClosed for a connection
+    /// closed without one, or InvArgs for an answer that is not a well-formed reply.
     [[nodiscard]]
     auto rescan() -> ours::Status {
         auto const txid = m_channel.next_txid();

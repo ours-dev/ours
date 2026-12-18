@@ -13,15 +13,12 @@
 #include <ustl/util/enum_bits.hpp>
 #include <wire/wire.hpp>
 
-/// ours.io, the protocol files and directories are served over, written by
-/// hand on <wire/wire.hpp> (component-framework design S6, D20, "The protocol
-/// subset"): six methods and the epitaph, each kept because a step of the
-/// plan uses it.
+/// ours.io, the protocol files and directories are served over, written by hand on <wire/wire.hpp>
+/// (component-framework design S6, D20, "The protocol subset"): six methods and the epitaph.
 ///
-/// Each method's ordinal is computed from its selector, such as
-/// "ours.io/File.Read", as this header is compiled (wire::method); the
-/// bodies are flat, at fixed offsets. Offsets count from the start of the
-/// message, so every body starts at 16:
+/// Each method's ordinal is computed from its selector, such as "ours.io/File.Read", as this header
+/// is compiled (wire::method); the bodies are flat, at fixed offsets. Offsets count from the start
+/// of the message, so every body starts at 16:
 ///
 ///   Directory.Open          one-way  u64 flags@16, u32 object@24 (handle),
 ///                                    u32 path_size@28, char path[]@32
@@ -40,24 +37,20 @@
 ///   File.GetBackingMemory   u32 vmo@20 (handle)
 ///   Directory.ReadDirents   u32 size@20, u8 dirents[]@24
 ///
-/// A message is exactly as long as its fields: a trailing array ends the
-/// message. Any failure is the 24-byte status form, and a failed Open is an
-/// epitaph on its |object|.
+/// A message is exactly as long as its fields: a trailing array ends the message. Any failure is
+/// the 24-byte status form, and a failed Open is an epitaph on its |object|.
 ///
-/// Every decoder refuses what is malformed with InvArgs, and the server or
-/// client that called it closes the connection without an epitaph: a peer
-/// that sends what does not decode is not speaking the protocol, so there is
-/// no answer it could act on. What is well formed but wrong (an invalid path,
-/// a count above the transfer limit, a right the connection lacks) is the
-/// server's to answer.
+/// Every decoder refuses what is malformed with InvArgs, and the server or client that called it
+/// closes the connection without an epitaph: a peer that sends what does not decode is not speaking
+/// the protocol, so there is no answer it could act on. What is well formed but wrong (an invalid
+/// path, a count above the transfer limit, a right the connection lacks) is the server's to answer.
 namespace prot::io {
 /// The longest name of one directory entry: what a dirent's u8 name_size can
 /// count.
 inline constexpr auto MAX_NAME_LENGTH = usize{255};
 
-/// The longest path Open carries, which leaves room in a 4 KiB channel
-/// message for Open's other fields. Raising it later, with the message size,
-/// breaks no client: every path that fits now still fits.
+/// The longest path Open carries, which leaves room in a 4 KiB channel message for Open's other
+/// fields.
 inline constexpr auto MAX_PATH_LENGTH = usize{1024};
 
 /// The most bytes one Read or ReadDirents reply carries: what is left of a

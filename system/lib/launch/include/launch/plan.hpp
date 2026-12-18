@@ -98,20 +98,18 @@ struct Copy {
     u64 size;        ///< Less than PAGE_SIZE.
 };
 
-/// What the launcher is to do to map a program: the VMOs to make, what to copy
-/// into them, and the mappings, in that order.
+/// What the launcher is to do to map a program: the VMOs to make, what to copy into them, and the
+/// mappings, in that order.
 ///
-/// Worked out from the program's PT_LOAD segments by build(), which is the only
-/// way to get one: a Plan either exists and is whole, or build() answered an
-/// error and there is none. Its contents are read, never changed, from outside.
+/// Worked out from the program's PT_LOAD segments by build(), which is the only way to get one: a
+/// Plan either exists and is whole, or build() answered an error and there is none. Its contents
+/// are read, never changed, from outside.
 ///
-/// This is the core of the launcher and it does no I/O: it only decides. The
-/// launcher then does what the Plan says -- vmo_create_child(SnapshotOnWrite)
-/// of the file for every snapshot, vmo_create for every zero-fill VMO and
-/// vmo_write for every Copy into it, the relocations written into those VMOs,
-/// then vma_map for every mapping -- and, because relocation is done before
-/// anything is mapped, each mapping is made with its final protection and
-/// nothing has to be protected afterwards (interface design 3.2, step 5).
+/// It does no I/O: it only decides. The launcher then does what the Plan says:
+/// vmo_create_child(SnapshotOnWrite) of the file for every snapshot, vmo_create for every zero-fill
+/// VMO and vmo_write for every Copy into it, the relocations written into those VMOs, then vma_map
+/// for every mapping. Relocation is done before anything is mapped, so each mapping is made with
+/// its final protection and nothing has to be protected afterwards.
 class Plan {
   public:
     static constexpr usize MAX_SEGMENTS = 8;

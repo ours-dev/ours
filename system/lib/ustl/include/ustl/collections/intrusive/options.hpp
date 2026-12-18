@@ -71,7 +71,7 @@ struct PriorityOfValue final {
     };
 };
 
-/// Attaches a extension policy to the container. `T` declares which
+/// Attaches an extension policy to the container. `T` declares which
 /// extensions it provides through `static constexpr Extension
 /// EXTENSIONS` and supplies the matching hooks (see
 /// `detail/extension.hpp`); the container activates exactly those and

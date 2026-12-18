@@ -205,34 +205,26 @@ namespace {
                                      m_bytes.size());
         }
 
-        /// Maps all of |request|'s file into its |vma|, at the size
-        /// vmo_get_size answers, with PermRead and PermExecute. The status of
-        /// the step that failed, reported as start() reports its own; Ok and
-        /// bytes() the file otherwise.
+        /// Maps all of |request|'s file into its |vma|, at the size vmo_get_size answers, with
+        /// PermRead and PermExecute. The status of the step that failed, reported as start()
+        /// reports its own; Ok and bytes() the file otherwise.
         ///
-        /// Execute is asked for although nothing here runs the file, because
-        /// vma_map grants it only when the VMO's handle carries Execute
-        /// (AccessDenied otherwise), and a handle gets Execute only from
-        /// vmex (vmo_replace_as_executable) or, for the vDSO, from the
-        /// kernel; a slice keeps its parent's, a snapshot loses it. That
-        /// alone does not make the VMO read-only -- vmex takes Write off the
-        /// handle it makes, not off the others -- but on the dev image the
-        /// one holder of vmex makes only BootFS files executable, and nobody
-        /// holds the BootFS writable. So every file that gets past this is
-        /// one nobody can write, and that is what makes reading it in place
-        /// safe. A VMO the client made itself, and still holds writable,
-        /// could change under the parser between a check and the read it
-        /// guards -- a double fetch, in the root of the system once the
-        /// Launcher lives there (component-framework design, D14 and I6).
-        /// The refusal comes before a byte is read, which is the point of
-        /// asking here rather than when the code is mapped into the new
-        /// process.
+        /// Execute is asked for although nothing here runs the file, because vma_map grants it only
+        /// when the VMO's handle carries Execute (AccessDenied otherwise), and a handle gets
+        /// Execute only from vmex (vmo_replace_as_executable) or, for the vDSO, from the kernel; a
+        /// slice keeps its parent's, a snapshot loses it. That alone does not make the VMO
+        /// read-only, since vmex takes Write off the handle it makes, not off the others. On the
+        /// dev image the one holder of vmex makes only BootFS files executable, and nobody holds
+        /// the BootFS writable, so every file that gets past this is one nobody can write, and that
+        /// is what makes reading it in place safe. A VMO the client made itself and still holds
+        /// writable could change under the parser between a check and the read it guards (a double
+        /// fetch; component-framework design, D14 and I6). The refusal comes before a byte is read,
+        /// rather than when the code is mapped into the new process.
         ///
-        /// The size is the VMO's, whole pages (vmo_get_size), never one the
-        /// caller states: it bounds every offset Plan::build() and the
-        /// binder check, and only the kernel can say it truthfully. For a
-        /// slice of a BootFS file it runs past the file's end to the end of
-        /// its last page, which the BootFS fills with zeros.
+        /// The size is the VMO's, whole pages (vmo_get_size), never one the caller states: it
+        /// bounds every offset Plan::build() and the binder check, and only the kernel can say it
+        /// truthfully. For a slice of a BootFS file it runs past the file's end to the end of its
+        /// last page, which the BootFS fills with zeros.
         [[nodiscard]]
         auto map(Request const &request) -> Status {
             u64 size = 0;

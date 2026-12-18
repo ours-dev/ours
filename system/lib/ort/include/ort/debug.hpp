@@ -9,35 +9,25 @@
 #include <ours/debug.hpp>
 #include <ours/status.hpp>
 
-/// A program's way to say what it is doing while the system is brought up:
-/// ours::debug_write, made fit to call. In the runtime because every program
-/// links it and every program prints; they came from //system/lib/ou, removed
-/// once the user decided ours_* is the API a program calls.
+/// A program's way to say what it is doing while the system is brought up: ours::debug_write, made
+/// fit to call. In the runtime because every program links it and every program prints.
 namespace ort {
 /// Writes |text| to the kernel's debug console.
 ///
-/// A debug facility, not a console: it exists so a program can say what it is
-/// doing while the system is being brought up, and it has no counterpart in a
-/// finished system.
+/// A debug facility, not a console: it lets a program say what it is doing while the system is
+/// being brought up.
 ///
-/// One call to this may become several traps. The kernel caps how much one
-/// system call will copy -- it will not spend unbounded time in the kernel on
-/// a program's say-so -- and answers OutOfRange past that instead of
-/// truncating. Splitting the text to fit, at MAX_DEBUG_WRITE
-/// (<ours/syscall.hpp>), is the kind of thing every caller would otherwise
-/// write for itself.
+/// One call to this may become several traps. The kernel caps how much one system call will copy
+/// and answers OutOfRange past that instead of truncating, so this splits the text to fit, at
+/// MAX_DEBUG_WRITE (<ours/syscall.hpp>).
 auto debug_write(std::string_view text) -> ours::Status;
 
 /// Writes |pieces| one after another, then a newline, as one line.
 ///
-/// One line, one system call, whenever it fits in MAX_DEBUG_WRITE: the kernel
-/// writes each call's bytes out under its logger's lock, so a line that goes
-/// out in one call cannot be split by another program printing at the same
-/// moment. It used to go out as the text and then the newline, and a caller
-/// building a line from parts made a call per part; with two processes on
-/// two CPUs the console read `shell: close(bootstrap) = init: shell says
-/// "pongOk"`. A line longer than the limit still goes out, in several calls,
-/// and can then interleave.
+/// One line, one system call, whenever it fits in MAX_DEBUG_WRITE: the kernel writes each call's
+/// bytes out under its logger's lock, so a line that goes out in one call cannot be split by
+/// another program printing at the same moment. A line longer than the limit still goes out, in
+/// several calls, and can then interleave.
 auto debug_line(std::initializer_list<std::string_view> pieces) -> ours::Status;
 
 /// debug_line() of a single piece.

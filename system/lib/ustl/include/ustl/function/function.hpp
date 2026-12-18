@@ -32,35 +32,30 @@ namespace detail {
 template <typename Signature>
 class Function;
 
-/// A type-erased callable that never allocates: the target lives inside the
-/// Function itself, in INLINE_SIZE bytes, and a target that does not fit is a
-/// compile error rather than a silent trip to the heap.
+/// A type-erased callable that never allocates: the target lives inside the Function itself, in
+/// INLINE_SIZE bytes, and a target that does not fit is a compile error rather than a silent trip
+/// to the heap.
 ///
-/// Why not std::function (which ustl::function::Fn aliased until every user
-/// moved here and it was deleted): it moves a target larger than its small
-/// buffer to the heap, behind the caller's back, and the heap is exactly what
-/// code running under a spin lock or with interrupts off may not touch. Here the size is part of the contract. A
-/// capture list that grows past the limit stops compiling at the line that
-/// grew it, and the fix -- capture a pointer to a struct instead of the
-/// struct -- is the caller's to make on purpose.
+/// Unlike std::function, which moves a target larger than its small buffer to the heap behind the
+/// caller's back, the size is part of the contract: code running under a spin lock or with
+/// interrupts off may not touch the heap. A capture list that grows past the limit stops compiling
+/// at the line that grew it, and the fix (capture a pointer to a struct instead of the struct) is
+/// the caller's to make on purpose.
 ///
-/// Why 24 bytes: three pointers. That covers the shapes that actually get
-/// passed around -- a function pointer, a lambda capturing `this` plus a
-/// buffer and a length -- and keeps the whole object at 32 bytes, half a
-/// cache line, cheap to pass by value.
+/// The buffer is 24 bytes, three pointers. That covers the shapes that actually get passed around
+/// (a function pointer, a lambda capturing `this` plus a buffer and a length) and keeps the whole
+/// object at 32 bytes, half a cache line, cheap to pass by value.
 ///
-/// Move-only, like C++23's std::move_only_function and unlike std::function:
-/// copying would demand that every target be copyable, and a callable owning
-/// a resource is not. Moving relocates the target into the destination's
-/// buffer, so the source is left empty.
+/// Move-only, like C++23's std::move_only_function and unlike std::function: copying would demand
+/// that every target be copyable, and a callable owning a resource is not. Moving relocates the
+/// target into the destination's buffer, so the source is left empty.
 ///
-/// Calling goes through one indirect call to a per-target-type thunk. The
-/// empty state is not a null pointer but a table whose thunk traps, so the
-/// call path has no branch and calling an empty Function stops at once
-/// instead of jumping through null.
+/// Calling goes through one indirect call to a per-target-type thunk. The empty state is not a null
+/// pointer but a table whose thunk traps, so the call path has no branch and calling an empty
+/// Function stops at once instead of jumping through null.
 ///
-/// The size is fixed, not a parameter, so every Function<R(Args...)> is the
-/// same type whatever it holds.
+/// The size is fixed, not a parameter, so every Function<R(Args...)> is the same type whatever it
+/// holds.
 template <typename R, typename... Args>
 class Function<R(Args...)> final {
   public:

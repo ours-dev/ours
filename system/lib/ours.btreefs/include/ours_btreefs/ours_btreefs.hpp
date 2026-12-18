@@ -16,9 +16,8 @@
 
 #include <ustl/result.hpp>
 
-/// ours.btreefs, the on-disk filesystem the ours-fs partition carries: one
-/// copy-on-write B+tree over fixed 4 KiB blocks, whose format this project
-/// defines itself (.agents/tasks/btreefs/DESIGN.md, the COW phase).
+/// ours.btreefs, the on-disk filesystem the ours-fs partition carries: one copy-on-write B+tree
+/// over fixed 4 KiB blocks, whose format this project defines itself.
 ///
 /// The objects the volume holds:
 ///   - two superblock slots, blocks 0 and 1: the magic, a generation
@@ -36,40 +35,32 @@
 ///     everything done to them, is detail::Node's to know; the operations
 ///     ask it and never touch an offset.
 ///
-/// The one tree answers everything. A key names (object, type, offset):
-/// an object's INODE item (offset 0) carries its size and kind, a
-/// directory's DIRENT items (offset = the name's hash) its children, a
-/// file's DATA items (offset = the block's index in the file) its blocks.
-/// Lookup, insert, remove and scan are the same code for all of them; only
-/// the type byte and the value's meaning differ.
+/// The one tree answers everything. A key names (object, type, offset): an object's INODE item
+/// (offset 0) carries its size and kind, a directory's DIRENT items (offset = the name's hash) its
+/// children, a file's DATA items (offset = the block's index in the file) its blocks. Lookup,
+/// insert, remove and scan are the same code for all of them; only the type byte and the value's
+/// meaning differ.
 ///
-/// Nothing is ever modified where it lies. A mutation runs in a
-/// Transaction: the node it touches is copied to a fresh block first (the
-/// original goes on the transaction's dead list -- the committed tree
-/// still names it), the change lands in the copy, and the parent's pointer
-/// moves to the copy, the copying climbing to the root. The transaction's
-/// cache holds every copy, and reads through it see the transaction's own
-/// state; the block device beneath knows nothing of any of it. Blocks
-/// freed by the change go on the dead list too, their bits left alone;
-/// blocks taken are on the taken list, their bits left alone. commit()
-/// then does one thing in a fixed order: write the cached blocks, then
-/// the bitmap (taken bits set, dead bits cleared), and last the other
-/// superblock slot with the next generation -- the swap is the commit
-/// point, and it is LAST, after the bitmap the new tree's blocks need: a
-/// crash before the swap is a dropped rehearsal (the dead bits unset, a
-/// leak of this transaction's blocks, never a corruption), a crash after
-/// it finds the new tree whole. Dropping the transaction
-/// without committing is exactly that, on purpose.
+/// Nothing is ever modified where it lies. A mutation runs in a Transaction: the node it touches is
+/// copied to a fresh block first (the original goes on the transaction's dead list, since the
+/// committed tree still names it), the change lands in the copy, and the parent's pointer moves to
+/// the copy, the copying climbing to the root. The transaction's cache holds every copy, and reads
+/// through it see the transaction's own state; the block device beneath knows nothing of any of it.
+/// Blocks freed by the change go on the dead list too, and blocks taken on the taken list, their
+/// bitmap bits left alone. commit() then writes in a fixed order: the cached blocks, the taken
+/// bits, the other superblock slot with the next generation, and only then clears the dead bits.
+/// The superblock swap is the commit point, after the bitmap bits the new tree's blocks need: a
+/// crash before it is a dropped rehearsal (a leak of this transaction's blocks, never a
+/// corruption), a crash after it finds the new tree whole. Dropping the transaction without
+/// committing is exactly that.
 ///
-/// One thread touches a volume (the Loop serializes a server's messages),
-/// so none of this locks; the freed blocks becoming reusable at the next
-/// transaction is what serializing makes true.
+/// One thread touches a volume (the Loop serializes a server's messages), so none of this locks;
+/// the freed blocks becoming reusable at the next transaction is what serializing makes true.
 ///
-/// All fields on disk are little-endian. The library is format logic only,
-/// templated over a |Device| whose read_block(index, bytes) and
-/// write_block(index, bytes) answer ours::Status and move exactly
-/// BLOCK_BYTES bytes -- ours.block's Client behind an adapter on a booted
-/// system, a fake over memory in the tests.
+/// All fields on disk are little-endian. The library is format logic only, templated over a
+/// |Device| whose read_block(index, bytes) and write_block(index, bytes) answer ours::Status and
+/// move exactly BLOCK_BYTES bytes: ours.block's Client behind an adapter on a booted system, a fake
+/// over memory in the tests.
 namespace ours_btreefs {
 /// The byte count of one block, the unit every structure lives in.
 inline constexpr auto BLOCK_BYTES = usize{4096};
@@ -660,12 +651,10 @@ class Transaction final {
     /// The superblock slots, the bitmap from the block past them.
     static constexpr auto SUPER_FIRST_BLOCK = u64{0};
     static constexpr auto SUPER_SECOND_BLOCK = u64{1};
-    /// The intent lists' bound: enough entries that every block of the
-    /// reference volume (256) can be taken AND marked dead in one
-    /// transaction -- a full-volume rewrite -- with room to spare. A
-    /// transaction beyond this many touched blocks answers NoResource;
-    /// sizing the lists from the volume at runtime wants the heap user
-    /// space does not have (docs/repairs/261103/btreefs.md item 1).
+    /// The intent lists' bound: enough entries that every block of the reference volume (256) can
+    /// be taken AND marked dead in one transaction (a full-volume rewrite) with room to spare. A
+    /// transaction beyond this many touched blocks answers NoResource; the lists are fixed arrays
+    /// because user space has no heap.
     static constexpr auto LISTS = usize{512};
 
     /// The cache entry for |block|, made over |bytes|; the answer is the

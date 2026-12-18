@@ -5,17 +5,14 @@
 
 /// The implementations behind string.cpp's C names, under names of their own.
 ///
-/// They are here, rather than being the bodies of memcpy() and friends
-/// directly, so that a test can call them. A host test cannot call "our
-/// memcpy" by that name: the compiler knows what memcpy means and is free to
-/// answer a call to it without making one -- a deliberately wrong memcmp
-/// linked into a host program still printed the right answer, because clang
-/// had evaluated the call itself -- and a program with two memcpy
-/// definitions keeps only one of them. ours::libc::memcpy is a name no
-/// compiler knows, so a call to it is a call, and it collides with nothing.
+/// They are separate from the bodies of memcpy() and friends so that a test can call them. A host
+/// test cannot call "our memcpy" by that name: the compiler knows what memcpy means and is free to
+/// answer a call to it without making one, and a program with two memcpy definitions keeps only one
+/// of them. ours::libc::memcpy is a name no compiler knows, so a call to it is a call, and it
+/// collides with nothing.
 ///
-/// Everything else goes through the C names (string.cpp): these are an
-/// implementation detail of the library, not a second API.
+/// Everything else goes through the C names (string.cpp): these are an implementation detail of the
+/// library, not a second API.
 namespace ours::libc {
 auto memcpy(void *dst, void const *src, usize n) -> void *;
 
