@@ -17,13 +17,8 @@ constexpr static auto PIT_CH0 = 0x40;
 /// The 8254's input clock: 105/88 MHz, the classic 1.193182 MHz.
 constexpr static auto PIT_FREQUENCY = 1193182ul;
 
-/// The reload value for periodic mode: how many input cycles make one 1/HZ
-/// period, rounded to nearest.
-///
-/// It used to be 0, which the 8254 reads as 65536 -- the largest divisor,
-/// giving the DOS-era 18.2 Hz tick rather than HZ. Everything downstream
-/// assumed one interrupt per NSEC_PER_TICK, so jiffies and every timeout
-/// built on them ran roughly five times slow.
+/// The reload value for periodic mode: how many input cycles make one 1/HZ period, rounded to
+/// nearest. A reload of 0 would be read as 65536, the largest divisor (18.2 Hz), not HZ.
 constexpr static auto PIT_LATCH = (PIT_FREQUENCY + time::HZ / 2) / time::HZ;
 
 /// The PIT's place on the clock-event rating scale. Above the local APIC's
@@ -42,12 +37,9 @@ class I8253ClockDevice {
 
     constexpr ~I8253ClockDevice() = default;
 
-    /// The shutdown sequence: select channel 0, mode 0 (interrupt on
-    /// terminal count), then write a zero reload value as two bytes.
-    ///
-    /// Both bytes go to channel 0. The second one used to go to PIT_CH2 --
-    /// the PC speaker's channel -- which left channel 0 half-programmed,
-    /// waiting for its high byte, and poked the speaker gate instead.
+    /// The shutdown sequence: select channel 0, mode 0 (interrupt on terminal count), then write a
+    /// zero reload value as two bytes to channel 0, which takes its reload value as a low byte then
+    /// a high byte.
     auto shutdown() -> void {
         Guard<sync::SpinLock, IrqSave> guard{m_lock};
         arch::outb(PIT_MODE, 0x30);
@@ -85,16 +77,15 @@ class I8253ClockDevice {
     }
 
   private:
-    /// Serialises the multi-byte programming sequences: channel 0 takes its
-    /// reload value as two consecutive writes, and a second writer landing
-    /// between them leaves the counter holding half of each.
+    /// Serialises the multi-byte programming sequences: channel 0 takes its reload value as two
+    /// consecutive writes, and a second writer landing between them leaves the counter holding half
+    /// of each.
     ///
-    /// Always taken with IrqSave. set_next_event_tick() runs from the tick
-    /// interrupt, which reprograms the next one-shot event through the timer
-    /// queue, as well as from thread context whenever a timer is armed; the
-    /// mode changes run in thread context when the tick device is set up. A
-    /// thread holding the lock with interrupts on would meet that interrupt
-    /// spinning on it from the same CPU.
+    /// Always taken with IrqSave: set_next_event_tick() runs from the tick interrupt (which
+    /// reprograms the next one-shot event through the timer queue) as well as from thread context
+    /// whenever a timer is armed, and the mode changes run in thread context at tick-device setup.
+    /// A thread holding the lock with interrupts on would meet that interrupt spinning on it from
+    /// the same CPU.
     lockdep::Lock<sync::SpinLock> m_lock{
         lockdep::lock_class<struct I8253ClockLock, lockdep::ValidationOptions::Leaf>()};
 
