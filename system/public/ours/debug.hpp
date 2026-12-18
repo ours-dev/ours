@@ -13,12 +13,10 @@
 namespace ours {
 /// The most bytes one debug_write call will copy.
 ///
-/// A ceiling on one call, so that a program cannot hold a CPU inside the
-/// kernel for as long as it likes by asking for a gigabyte of output. The
-/// number is arbitrary; what is not arbitrary is that there is one, and that
-/// both sides know the same one. It lives here rather than in the handler
-/// because the caller has to split its text to fit -- a limit only the kernel
-/// knows is a limit the caller discovers as Status::OutOfRange.
+/// A ceiling on one call, so that a program cannot hold a CPU inside the kernel for as long as it
+/// likes by asking for a gigabyte of output. It lives here rather than in the handler because the
+/// caller has to split its text to fit: a limit only the kernel knows is a limit the caller
+/// discovers as Status::OutOfRange.
 inline constexpr auto MAX_DEBUG_WRITE = usize{256};
 
 /// The most bytes one debug_read call may return.

@@ -3,23 +3,19 @@
 #ifndef OURS_VDSO_HPP
 #define OURS_VDSO_HPP 1
 
-// The contract between the vDSO, whoever maps it into a process, and the code
-// that calls through it.
+// The contract between the vDSO, whoever maps it into a process, and the code that calls through
+// it.
 //
-// The vDSO is the only image whose `syscall` the kernel accepts. A process
-// whose `syscall` instruction does not lie wholly inside the range its vDSO
-// mapping registered is killed (kernel/lib/syscall/src/table.cpp,
-// trapped_from_vdso()). A user program therefore has no reason to trap
-// directly (one that does is killed, as fault_probe's trap.S shows on
-// purpose); it calls a vDSO entry, which traps on its behalf.
+// The vDSO is the only image whose `syscall` the kernel accepts. A process whose `syscall`
+// instruction does not lie wholly inside the range its vDSO mapping registered is killed
+// (kernel/lib/syscall/src/table.cpp, trapped_from_vdso()). A user program therefore has no reason
+// to trap directly (one that does is killed, as fault_probe's trap.S shows on purpose); it calls a
+// vDSO entry, which traps on its behalf.
 //
-// This file used to also describe an export table: a magic number, a version,
-// and a byte offset per entry, which every program copied into itself and
-// resolved by hand. That table is gone. A program calls the functions declared
-// below and the linker leaves them undefined. Whoever loads the program binds
-// them to the vDSO's .dynsym before it runs (elfload::Binder, from the kernel's
-// userabi::launch() or the user-space launcher), so the declarations *are* the
-// contract now, with nothing to keep in step by hand.
+// A program calls the functions declared below and the linker leaves them undefined. Whoever loads
+// the program binds them to the vDSO's .dynsym before it runs (elfload::Binder, from the kernel's
+// userabi::launch() or the user-space launcher), so the declarations *are* the contract, with
+// nothing to keep in step by hand.
 
 #ifdef __cplusplus
 

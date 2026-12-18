@@ -100,36 +100,30 @@ using Instant = i64;
 
 /// A kernel object's id: unique for the life of the system, never reused.
 ///
-/// 64 bits, because "never reused" is the whole contract and 32 bits cannot
-/// keep it. Every dispatcher and every handle table draws one, a
-/// channel_create() draws two, and at one id per microsecond -- a tight loop
-/// of creates on one core -- 2^32 runs out in 72 minutes. The wrap then hands
-/// out 0, which is KOID_INVALID and also what object::Handle::table_koid()
-/// reads while a handle is in no table, and after that ids already in use: a
-/// handle moved into a table that happens to share its koid with the old one
-/// passes the table check it was meant to fail. At 2^64 the same loop runs
-/// for half a million years.
+/// 64 bits, because "never reused" is the whole contract and 32 bits cannot keep it: every
+/// dispatcher and every handle table draws one, a channel_create() draws two, and at one id per
+/// microsecond 2^32 runs out in 72 minutes. The wrap would hand out 0, which is KOID_INVALID and
+/// also what object::Handle::table_koid() reads while a handle is in no table, and after that ids
+/// already in use, so a handle moved into a table that happens to share its koid with the old one
+/// would pass the table check it was meant to fail. At 2^64 the same loop runs for half a million
+/// years.
 using KoId = u64;
 
-/// A handle as a program holds it: a number that names an entry in the
-/// calling process's handle table, and means nothing anywhere else.
+/// A handle as a program holds it: a number that names an entry in the calling process's handle
+/// table, and means nothing anywhere else.
 ///
-/// The word is coined: "u", for the user side that holds it, and "handle".
-/// The kernel has a Handle of its own, object::Handle: the table entry a
-/// Uandle names, which holds a reference to an object and the rights the
-/// entry grants. A system call has both in view at once -- it is given a
-/// Uandle and resolves it to an object::Handle -- so the two are never
-/// spelled alike, in code or in conversation. This was HandleValue, an alias
-/// of u32, until 2026-10-03.
+/// The word is coined: "u", for the user side that holds it, and "handle". The kernel has a Handle
+/// of its own, object::Handle: the table entry a Uandle names, which holds a reference to an object
+/// and the rights the entry grants. A system call has both in view at once (it is given a Uandle
+/// and resolves it to an object::Handle), so the two are never spelled alike, in code or in
+/// conversation.
 ///
-/// A scoped enum rather than an alias of u32, so that a handle cannot be
-/// confused with a count, a size or any other integer -- passing one where
-/// the other is expected does not compile -- and cannot take part in
-/// arithmetic. Only the places where a number really becomes a handle or a
-/// handle a number (an argument register, in either direction, and the
-/// handle table encoding or decoding a value) and where a handle is shown as
-/// a number convert, and they say so. The value crosses the ABI exactly as
-/// before: a scoped enum with a fixed u32 underlying type has u32's size and
+/// A scoped enum rather than an alias of u32, so that a handle cannot be confused with a count, a
+/// size or any other integer (passing one where the other is expected does not compile) and cannot
+/// take part in arithmetic. Only the places where a number really becomes a handle or a handle a
+/// number (an argument register, in either direction, and the handle table encoding or decoding a
+/// value) and where a handle is shown as a number convert, and they say so. The value crosses the
+/// ABI exactly as a u32 does: a scoped enum with a fixed u32 underlying type has u32's size and
 /// calling convention, so it travels in the same 32-bit register.
 enum class Uandle : u32 {
     /// The value no handle ever has. Closing it is a no-op that succeeds,
@@ -150,13 +144,12 @@ enum class Rights : u32;
 
 /// What kind of kernel object a handle names.
 ///
-/// The values are ABI and never change, so that object_get_info can report
-/// them unchanged when it exists. Only the types this kernel has a
-/// dispatcher for are named. Vma, the object for a region of an address
+/// The values are ABI and never change, so that object_get_info can report them unchanged. Only the
+/// types this kernel has a dispatcher for are named. Vma, the object for a region of an address
 /// space, is named after mm::VmArea (interface design 2.3).
 ///
-/// Zero is None and never names an object -- which is also what lets it serve
-/// as ustl::Rc's "no type tag" value for the checked downcast.
+/// Zero is None and never names an object, which is also what lets it serve as ustl::Rc's "no type
+/// tag" value for the checked downcast.
 enum class ObjectType : u32 {
     None = 0,
     Process = 1,

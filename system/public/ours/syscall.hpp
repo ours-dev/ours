@@ -3,19 +3,16 @@
 #ifndef OURS_SYSCALL_HPP
 #define OURS_SYSCALL_HPP 1
 
-// The constants that cross domains: the sentinel a deadline argument takes,
-// and the name length every call that takes a name cuts to. Each is named
-// once so that both sides compile against the same value.
+// The constants that cross domains: the sentinel a deadline argument takes, and the name length
+// every call that takes a name cuts to. Each is named once so that both sides compile against the
+// same value.
 //
-// A domain's own option words and limits live with that domain's calls, in
-// its own header (<ours/port.hpp>, <ours/vma.hpp>, <ours/channel.hpp>, ...),
-// one file with the generated declarations a program calls -- not gathered
-// here. What is nowhere in system/public is the call numbers. A program names
-// a call by its vDSO symbol (<ours/vdso.hpp>), so the numbers are a private
-// agreement between the vDSO and the kernel's dispatch table (design D8).
-// Both are generated from //system/public/ours/syscalls/*.gni, into a header
-// only those two can see (//system/public:syscalls.private). Publishing the
-// numbers would only have invited the one thing the vDSO exists to prevent.
+// A domain's own option words and limits live with that domain's calls, in its own header
+// (<ours/port.hpp>, <ours/vma.hpp>, <ours/channel.hpp>, ...), beside the generated declarations a
+// program calls. The call numbers are nowhere in system/public: a program names a call by its vDSO
+// symbol (<ours/vdso.hpp>), so the numbers are a private agreement between the vDSO and the
+// kernel's dispatch table (design D8), generated from //system/public/ours/syscalls/*.gni into a
+// header only those two can see (//system/public:syscalls.private).
 
 #include <ours/types.hpp>
 

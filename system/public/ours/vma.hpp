@@ -13,9 +13,8 @@
 #include <ustl/util/enum_bits.hpp>
 
 namespace ours {
-/// vma_map's and vma_allocate's options (and, later, vma_protect's): what
-/// a mapping or sub-region may do, where it goes, and how it is populated.
-/// The values are ABI and never change.
+/// vma_map's and vma_allocate's options: what a mapping or sub-region may do, where it goes, and
+/// how it is populated. The values are ABI and never change.
 ///
 ///   Perm*       The protection the pages get. vma_map only.
 ///   Specific    At the offset from the region's start, not wherever fits;
@@ -39,10 +38,10 @@ namespace ours {
 ///               when the process dies, takes it down. It sits at bit 20,
 ///               clear of the bits the other options use and are kept for.
 ///               The vDSO's code can only be mapped executable this way.
-/// The rest are named so that a program asking for them gets NotSupported,
-/// not InvArgs: they are deferred here. Bit 15 (faulting past the end of a
-/// stream's size) and an alignment field in bits 24 to 31 are kept for later
-/// options and not named yet, so they are still InvArgs.
+///
+/// The rest are named so that a program asking for them gets NotSupported, not InvArgs. Bit 15
+/// (faulting past the end of a stream's size) and an alignment field in bits 24 to 31 are not
+/// named, so they are InvArgs.
 enum class VmOptions : u32 {
     None = 0,
     PermRead = 1U << 0,

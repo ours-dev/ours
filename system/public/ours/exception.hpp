@@ -71,9 +71,8 @@ static_assert(offsetof(ExceptionInfo, padding1) == 20);
 enum class ExceptionChannelOptions : u32 {
     /// The task's own channel: a process's or a thread's.
     None = 0,
-    /// One of a job's debugger channels, which hear ProcessStarting for every
-    /// process that starts in the job. A job takes up to
-    /// MAX_JOB_DEBUGGER_CHANNELS of them; a process does not take one yet
+    /// One of a job's debugger channels, which hear ProcessStarting for every process that starts
+    /// in the job. A job takes up to MAX_JOB_DEBUGGER_CHANNELS of them; a process does not take one
     /// (NotSupported), and a thread never does (InvArgs).
     Debugger = 1,
 };
@@ -82,12 +81,11 @@ enum class ExceptionChannelOptions : u32 {
 /// gone no longer counts.
 inline constexpr u32 MAX_JOB_DEBUGGER_CHANNELS = 32;
 
-/// What a handler decides about an exception, set on the exception's handle
-/// as Property::ExceptionState before the handle is closed. Closing it is what
-/// tells the kernel the handler is done; the state says what to do next.
+/// What a handler decides about an exception, set on the exception's handle as
+/// Property::ExceptionState before the handle is closed. Closing it is what tells the kernel the
+/// handler is done; the state says what to do next.
 ///
-/// The values are ABI. 2 is kept for a third state, in which the thread exits
-/// instead of resuming, and comes with a consumer for it.
+/// The values are ABI. 2 is reserved for a state in which the thread exits instead of resuming.
 enum class ExceptionState : u32 {
     /// The default: the exception goes on to the next handler, and once none
     /// is left the process is killed with TASK_RETCODE_EXCEPTION_KILL.

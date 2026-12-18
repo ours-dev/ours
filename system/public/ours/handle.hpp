@@ -11,17 +11,14 @@
 #include <ours/types.hpp>
 
 namespace ours {
-/// The most live handles one process may have created, wherever they are now:
-/// in its own table, in another process's, or queued in a message on the
-/// way. Creating one past it answers NoResource; closing one gives the room
-/// back.
+/// The most live handles one process may have created, wherever they are now: in its own table, in
+/// another process's, or queued in a message on the way. Creating one past it answers NoResource;
+/// closing one gives the room back.
 ///
-/// Counted against the creator, not the holder, so that sending handles
-/// away does not make room for more: a process that makes channels and
-/// writes their ends into a channel nobody reads would otherwise fill the
-/// system-wide arena from a table that always looks empty. A quarter of
-/// today's arena, so that no one process can exhaust it alone; it grows when
-/// the arena does.
+/// Counted against the creator, not the holder, so that sending handles away does not make room for
+/// more: a process that makes channels and writes their ends into a channel nobody reads would
+/// otherwise fill the system-wide arena from a table that always looks empty. A quarter of the
+/// arena, so that no one process can exhaust it alone.
 inline constexpr auto HANDLE_MAX_PER_PROCESS = u32{1024};
 
 // The handle calls, as a program calls them: generated from

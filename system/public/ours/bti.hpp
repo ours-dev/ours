@@ -17,14 +17,11 @@ inline constexpr u64 BTI_PIN_MAX_PAGES = 32768;
 /// The longest hardware description iommu_create takes, in bytes.
 inline constexpr usize IOMMU_DESC_MAX_SIZE = 4096;
 
-/// iommu_create's |type|: which IOMMU the object stands for. The values are
-/// ABI and never change.
+/// iommu_create's |type|: which IOMMU the object stands for. The values are ABI and never change.
 ///
-/// Stub is a machine without an IOMMU, or one the kernel does not drive: it
-/// translates nothing and isolates nothing, so an address a device is given
-/// is the physical address of the memory, and what the object adds is the
-/// bookkeeping of what has been pinned for DMA (BTI, PMT). A driver for a real
-/// IOMMU would be another type.
+/// Stub is a machine without an IOMMU, or one the kernel does not drive: it translates nothing and
+/// isolates nothing, so an address a device is given is the physical address of the memory, and
+/// what the object adds is the bookkeeping of what has been pinned for DMA (BTI, PMT).
 enum class IommuType : u32 {
     Stub = 0,
 };

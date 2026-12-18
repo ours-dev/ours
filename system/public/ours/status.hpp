@@ -7,20 +7,15 @@
 #include <ours/types.hpp>
 
 namespace ours {
-/// Every value is written out, because these numbers cross the system-call
-/// boundary in %rax and a program compiled against one build of this header
-/// has to mean the same thing by them as a kernel built against the next.
-/// They were implicit, so inserting a status anywhere but the end would have
-/// silently renumbered everything after it. Aliases (Unsupported,
-/// OutOfMem...) carry no number of their own.
+/// Every value is written out, because these numbers cross the system-call boundary in %rax and a
+/// program compiled against one build of this header has to mean the same thing by them as a kernel
+/// built against the next. Aliases (Unsupported, OutOfMem...) carry no number of their own.
 ///
-/// [[nodiscard]] on the type marks every function that returns a Status, so
-/// a caller that ignores one is a compile error (-Werror). A drop that is
-/// meant is written `auto _ = f(...);`, C++26's placeholder variable, with
-/// the reason beside it; one that rests on the callee not failing in this
-/// caller's state is an assertion instead. A plain integer typedef could not
-/// carry the attribute, and every function would have to be marked one by
-/// one.
+/// [[nodiscard]] on the type marks every function that returns a Status, so a caller that ignores
+/// one is a compile error (-Werror). A drop that is meant is written `auto _ = f(...);`, C++26's
+/// placeholder variable, with the reason beside it; one that rests on the callee not failing in
+/// this caller's state is an assertion instead. A plain integer typedef could not carry the
+/// attribute, and every function would have to be marked one by one.
 enum class [[nodiscard]] Status : u32 {
     /// Indicates a successful operation.
     Ok = 0,
@@ -86,9 +81,8 @@ enum class [[nodiscard]] Status : u32 {
     /// The operation is not allowed due to insufficient permissions.
     AccessDenied = 20,
 
-    /// A path is not valid, for any reason, not only its length: the
-    /// filesystem design here answers it for any invalid path. Nothing
-    /// returns it yet.
+    /// A path is not valid, for any reason, not only its length: the filesystem answers it for any
+    /// invalid path.
     BadPath = 21,
     /// The path is not a directory.
     NotDir = 22,

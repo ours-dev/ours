@@ -9,21 +9,16 @@
 #include <ustl/util/enum_bits.hpp>
 
 namespace ours {
-/// Object signals: the state of a kernel object that a program can wait on
-/// through a handle (ours::object_wait_one).
+/// Object signals: the state of a kernel object that a program can wait on through a handle
+/// (ours::object_wait_one).
 ///
-/// The bit positions are ABI and never change. Positions 0..22 are per
-/// object type: bit 3 is Signaled on an event and Terminated on a task, the
-/// same bit read two ways. Named are the ones something in this tree raises
-/// -- Readable, Writable and PeerClosed on a channel, Terminated on a
-/// process and a thread, ThreadRunning on a thread, Idle on a virtual
-/// interrupt, HandleClosed from object_wait_one -- plus Signaled,
-/// ThreadSuspended and the user bits, which nothing raises yet; more are added
-/// with the objects that raise them.
-///
-/// This enum used to hold Suspend and Kill. Those are orders the kernel gives
-/// its own threads, not observable object state, and they now live in
-/// task::ThreadSignals. Kill sat on bit 1, which is WRITABLE.
+/// The bit positions are ABI and never change. Positions 0..22 are per object type: bit 3 is
+/// Signaled on an event and Terminated on a task, the same bit read two ways. Named are the ones
+/// something in this tree raises (Readable, Writable and PeerClosed on a channel, Terminated on a
+/// process and a thread, ThreadRunning on a thread, Idle on a virtual interrupt, HandleClosed from
+/// object_wait_one), plus Signaled, ThreadSuspended and the user bits, which nothing raises.
+/// Suspend and Kill, the orders the kernel gives its own threads, are not observable object state
+/// and live in task::ThreadSignals.
 enum class Signals : u32 {
     None = 0,
 
@@ -32,16 +27,14 @@ enum class Signals : u32 {
     Writable = 1_bit,
     PeerClosed = 2_bit,
 
-    /// Bit 3: SIGNALED on an event and TERMINATED on a task. A process raises
-    /// it once it is dead, a thread once it has left its process; a job never
-    /// does yet, and there is no event object.
+    /// Bit 3: SIGNALED on an event and TERMINATED on a task. A process raises it once it is dead, a
+    /// thread once it has left its process; a job never does, and there is no event object.
     Signaled = 3_bit,
     Terminated = 3_bit,
 
-    /// Bits 4 and 5, a thread's: RUNNING from its start until it stops or
-    /// dies, SUSPENDED while a suspend holds it stopped. At most one of the
-    /// two is up, neither before the thread starts, and neither once it is
-    /// TERMINATED. Nothing raises SUSPENDED yet: nothing can suspend a thread.
+    /// Bits 4 and 5, a thread's: RUNNING from its start until it stops or dies, SUSPENDED while a
+    /// suspend holds it stopped. At most one of the two is up, neither before the thread starts,
+    /// and neither once it is TERMINATED. Nothing raises SUSPENDED: nothing can suspend a thread.
     ThreadRunning = 4_bit,
     ThreadSuspended = 5_bit,
 
@@ -66,9 +59,8 @@ enum class Signals : u32 {
     /// under it -- closed, or consumed by another call.
     HandleClosed = 23_bit,
 
-    /// Bits 24..31 belong to user programs, and the kernel assigns them no
-    /// meaning. Nothing can set them yet: there is no object_signal call to
-    /// do it.
+    /// Bits 24..31 belong to user programs, and the kernel assigns them no meaning. Nothing can set
+    /// them: there is no object_signal call.
     User0 = 24_bit,
     User1 = 25_bit,
     User2 = 26_bit,

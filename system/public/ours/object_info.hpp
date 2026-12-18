@@ -14,21 +14,19 @@
 #include <ustl/util/enum_bits.hpp>
 
 namespace ours {
-/// What ours::object_get_info is asked about. Each topic names one record
-/// layout, which the kernel writes into the caller's buffer.
+/// What ours::object_get_info is asked about. Each topic names one record layout, which the kernel
+/// writes into the caller's buffer.
 ///
-/// The values are ABI and never change, as ObjectType's. A topic carries its
-/// layout version in bits 28..31: Process is topic 3 at version 1, the layout
-/// with start_time and a flags word; version 0 had three bools in their place.
+/// The values are ABI and never change, as ObjectType's. A topic carries its layout version in bits
+/// 28..31: Process is topic 3 at version 1, the layout with start_time and a flags word.
 ///
-/// HandleBasic, Process, JobProcesses, ProcessMaps and Resource are
-/// answered; any other value is NotSupported. The others are added with the
-/// code that answers them.
+/// HandleBasic, Process, JobProcesses, ProcessMaps and Resource are answered; any other value is
+/// NotSupported.
 ///
-/// HandleBasic, Process and Resource write one record, and a buffer too
-/// small for it is BufferTooSmall. JobProcesses and ProcessMaps write an
-/// array: as many records as fit, with `actual` the number written and
-/// `avail` the number there are, and a short buffer is not an error.
+/// HandleBasic, Process and Resource write one record, and a buffer too small for it is
+/// BufferTooSmall. JobProcesses and ProcessMaps write an array: as many records as fit, with
+/// `actual` the number written and `avail` the number there are, and a short buffer is not an
+/// error.
 enum class InfoTopic : u32 {
     None = 0,
     HandleBasic = 2,

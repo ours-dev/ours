@@ -77,11 +77,9 @@ inline constexpr auto PROCARGS_PROTOCOL = u32{0x5241'504f};
 
 inline constexpr auto PROCARGS_VERSION = u32{1};
 
-/// What a startup handle is for. The values are ABI and never change (design
-/// 3.3); new types go in 0xe0-0xef, the range kept free for them. VmoVdso
-/// goes to the process that starts others: it maps the vDSO's VMO into each,
-/// and the kernel registers the mapping as that process's vDSO (2026-09-28:
-/// it used to be left out, the kernel mapping the vDSO itself).
+/// What a startup handle is for. The values are ABI and never change (design 3.3); new types go in
+/// 0xe0-0xef, the range kept free for them. VmoVdso goes to the process that starts others: it maps
+/// the vDSO's VMO into each, and the kernel registers the mapping as that process's vDSO.
 enum class HandleType : u8 {
     ProcSelf = 0x01,
     ThreadSelf = 0x02,

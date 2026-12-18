@@ -9,15 +9,11 @@
 #include <ustl/util/enum_bits.hpp>
 
 namespace ours {
-/// What a handle permits. Rights live on the handle, not on the object: two
-/// handles to one channel may carry different rights, and a system call checks
-/// the handle it was given.
+/// What a handle permits. Rights live on the handle, not on the object: two handles to one channel
+/// may carry different rights, and a system call checks the handle it was given.
 ///
-/// The bit values are ABI and never change. All of them are named, including
-/// the ones no object here uses yet. This used to be five bits in an order of
-/// its own, with Signal on bit 4 where Execute is now; nothing in user space
-/// depended on the values, so that was the cheapest moment to lay out the
-/// whole set.
+/// The bit values are ABI and never change. All of them are named, including the ones no object
+/// here uses.
 enum class Rights : u32 {
     None = 0,
     Duplicate = 0_bit,
