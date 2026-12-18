@@ -1,8 +1,7 @@
 /// SPDX-License-Identifier: MIT
 /// Copyright (c) 2026 ours Developers
 //
-// `cpu`: takes a CPU offline or back online (.agents/tasks/cpu-hotplug) and reports where each CPU
-// stands.
+// `cpu`: takes a CPU offline or back online and reports where each CPU stands.
 //
 //   cpu status          what runs the kernel (bare metal, hypervisor, emulator), then each CPU's
 //                       online and active state and its idle thread's state

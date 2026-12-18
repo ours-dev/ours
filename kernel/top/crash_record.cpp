@@ -2,8 +2,7 @@
 /// Copyright (c) 2026 ours Developers
 //
 // The kernel's half of the crash record: where the region is, what a panic writes into it, and what
-// the next boot does with what it finds. The format is //kernel/lib/crashlog's; the design is
-// .agents/tasks/panic-crashlog/DESIGN.md.
+// the next boot does with what it finds. The format is //kernel/lib/crashlog's.
 #include "crash_record.hpp"
 
 #include <ours/boot/handoff.hpp>

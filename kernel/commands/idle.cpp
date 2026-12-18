@@ -1,9 +1,8 @@
 /// SPDX-License-Identifier: MIT
 /// Copyright (c) 2026 ours Developers
 //
-// `idle.stats [<seconds>]` (.agents/tasks/idle-power, step 1): for each online CPU over a window,
-// the timer interrupts it took per second, the halts per second, and the share of the window spent
-// halted.
+// `idle.stats [<seconds>]`: for each online CPU over a window, the timer interrupts it took per
+// second, the halts per second, and the share of the window spent halted.
 //
 // A timer interrupt is a run of the CPU's expired timers (TimerQueue::num_runs()) however it was
 // delivered; a halt is one `hlt` or `mwait` wait in the idle loop, and the halted time is that wait

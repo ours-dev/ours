@@ -9,9 +9,8 @@
 //   steal.policy name=<n> value=<v>  sets a knob; an unknown name or out-of-range value changes
 //                                    nothing and is logged as an error
 //
-// A setting takes effect at the next look of any CPU; a halted CPU uses it when next woken
-// (docs/repairs/261103/kernel-task-sched.md item 23). kernel.sched.steal.<name> on the command line
-// gives the first value.
+// A setting takes effect at the next look of any CPU; a halted CPU uses it when next woken.
+// kernel.sched.steal.<name> on the command line gives the first value.
 #include <ours/cpu.hpp>
 #include <ours/cpu_mask.hpp>
 #include <ours/task/scheduler.hpp>
