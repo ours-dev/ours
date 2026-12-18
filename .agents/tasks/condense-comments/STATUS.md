@@ -1,6 +1,6 @@
 # condense-comments: running status
 
-**Date**: 2026-12-17
+**Date**: 2026-12-18
 
 ## Method
 
@@ -8,14 +8,28 @@
 
 ## Done
 
-- `kernel/commands`, `kernel/top` (except `main.cpp`).
+Every non-test C++ file under `kernel/`, `system/`, `benches/` and `examples/` except the ones listed below. `tools/` holds no C++ with comments to condense.
 
 ## Skipped: uncommitted edits from other sessions
 
-Retry these once their owners have committed.
+Retry these once their owners have committed: run the same listing over each file, rewrite only the groups that carry history, narration, other-system comparisons, discouraging wording or bug stories, and check the code is unchanged before committing.
 
+- `benches/kernel/include/bench/run.hpp`
 - `benches/kernel/lib/arch/mirror_walks.hpp`
+- `benches/kernel/lib/arch/page_walk_bench.cpp`
+- `benches/kernel/mm/large_page_bench.cpp`
 - `benches/kernel/mm/tlb_shootdown_bench.cpp`
+- `benches/kernel/mm/vma_walk_bench.cpp`
+- `benches/kernel/sched/inversion_bench.cpp`
+- `benches/kernel/sched/steal_bench.cpp`
+- `benches/kernel/sched/switch_bench.cpp`
+- `benches/kernel/time/preemption_deadline_bench.cpp`
+- `benches/system/lib/loop/loop_dispatch_bench.cpp`
+- `examples/echo/echo_server.cpp`
+- `examples/echo/protocol/include/ours_examples_echo/ours_examples_echo.hpp`
+- `examples/files/files_server.cpp`
+- `examples/hello/protocol/include/ours_examples_hello/ours_examples_hello.hpp`
+- `examples/profile/profile.cpp`
 - `kernel/arch/x86/apic/io_apic.cpp`
 - `kernel/arch/x86/apic/local_apic.cpp`
 - `kernel/arch/x86/kernel/bootstrap.cpp`
@@ -31,19 +45,21 @@ Retry these once their owners have committed.
 - `kernel/arch/x86/mm/mmu.cpp`
 - `kernel/arch/x86/mm/srat.cpp`
 - `kernel/arch/x86/phys/aspace.cpp`
+- `kernel/commands/cpu.cpp`
+- `kernel/commands/idle.cpp`
+- `kernel/commands/steal_policy.cpp`
 - `kernel/include/ours/panic.hpp`
 - `kernel/include/ours/task/fair.hpp`
-- `kernel/include/ours/task/rr_run_queue.hpp`
 - `kernel/include/ours/task/run_queue.hpp`
 - `kernel/include/ours/task/schedule.hpp`
 - `kernel/include/ours/task/scheduler.hpp`
 - `kernel/include/ours/task/scheduler_state.hpp`
+- `kernel/include/ours/task/wait_queue_base.hpp`
 - `kernel/include/ours/time/timer.hpp`
 - `kernel/kernel/sync/mutex.cpp`
 - `kernel/kernel/sync/rwlock.cpp`
 - `kernel/kernel/task/fair.cpp`
 - `kernel/kernel/task/owned_wait_queue.cpp`
-- `kernel/kernel/task/rr.cpp`
 - `kernel/kernel/task/scheduler.cpp`
 - `kernel/kernel/task/scheduler_pi.cpp`
 - `kernel/kernel/task/thread.cpp`
@@ -53,9 +69,6 @@ Retry these once their owners have committed.
 - `kernel/kernel/time/tick_device.cpp`
 - `kernel/lib/arch/include/arch/asm.hpp`
 - `kernel/lib/code_patching/include/lib/code_patching/asm.hpp`
-- `kernel/lib/gktl/include/gktl/dyn.hpp`
-- `kernel/lib/gktl/include/gktl/experiment.hpp`
-- `kernel/lib/gktl/include/gktl/vtable_packer.hpp`
 - `kernel/lib/heap/src/kmalloc.cpp`
 - `kernel/lib/kconcurrent/include/kconcurrent/chain_lock_transaction.hpp`
 - `kernel/lib/ktest/include/ktest/fixture.hpp`
@@ -81,6 +94,7 @@ Retry these once their owners have committed.
 - `kernel/object/vma_dispatcher.cpp`
 - `kernel/platform/pc/interrupt.cpp`
 - `kernel/platform/pc/pic.cpp`
+- `kernel/top/crash_record.cpp`
 - `kernel/top/main.cpp`
 - `system/lib/component/include/component/format.hpp`
 - `system/lib/eftl/include/eftl/elf/relocations.hpp`
