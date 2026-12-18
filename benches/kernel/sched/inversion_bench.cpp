@@ -3,9 +3,9 @@
 //
 // `inversion.bench`: how long a thread of high priority waits for a Mutex held
 // by a thread of low priority, while threads of medium priority keep the CPU
-// busy. The Mutex does no priority inheritance, so this is the cost of that
-// (docs/repairs/260915/sync-mutex.md item 1; docs/perf/261215/
-// priority-inversion.md is the report).
+// busy: what priority inversion costs, and what the Mutex's priority
+// inheritance leaves of it (docs/perf/261215/priority-inversion.md is the
+// report).
 //
 // What "priority" means here: a priority is a weight (`priority_to_weight()`,
 // each level 1.225 times the one below), and a weight is read by the Fair
@@ -46,17 +46,22 @@
 //
 // The cases are the number of medium threads: none (the control), one and two;
 // and the same one and two with the holder started at the high thread's
-// priority, which is what priority inheritance would make of it, to within 4
-// percent. Under round-robin, which reads no priority, those two are a control
-// of their own: they must come out as the cases without `boosted`.
+// priority. Where the Mutex inherits nothing, that is what inheritance would
+// make of the holder, to within 4 percent; where it inherits, the holder
+// carries the high thread's weight on top of its own raised one. Under
+// round-robin, which reads no priority, those two are a control of their own:
+// they must come out as the cases without `boosted`.
 //
 // The `boost-mid` cases start the holder at the low priority and raise it to
 // the high thread's through `Thread::override_base_profile()` once the high
 // thread is waiting, a millisecond after it asked: what priority inheritance
-// does, done by hand. They say whether a weight changed while a thread runs
-// reaches its CPU's run queue, which the `boosted` cases (a weight set before
-// the thread starts) cannot: with no reweighting they come out as the cases
-// without a boost, and with it, close to the `boosted` ones.
+// does, done by hand. Where the Mutex inherits nothing they say whether a
+// weight changed while a thread runs reaches its CPU's run queue, which the
+// `boosted` cases (a weight set before the thread starts) cannot: with no
+// reweighting they come out as the cases without a boost, and with it, close
+// to the `boosted` ones. Where it inherits, every case with a medium thread
+// has a raised holder, so they cannot say; the raise adds to the inherited
+// weight.
 // Every metric is a time the scheduler's own clock-driven decisions make and
 // no cache or TLB figure, so none needs real hardware; but a slice is long
 // against the emulator's own noise only because `CS_MS` is.
@@ -163,10 +168,11 @@ namespace {
     };
 
     /// The `boosted` cases run the holder at the high thread's priority from
-    /// the start. That is what priority inheritance would make of it while the
-    /// high thread waits, to within 4 percent (it would add the high thread's
-    /// weight to its own), so they are the most a stage that adds the
-    /// inheritance could win back, measured without it.
+    /// the start. Where the Mutex inherits nothing, that is what inheritance
+    /// would make of it while the high thread waits, to within 4 percent (it
+    /// adds the high thread's weight to its own), so they are the most
+    /// inheritance could win back. Where it inherits, the holder carries the
+    /// high thread's weight on top of its own raised one.
     constexpr Config CONFIGS[] = {
         {.name = "alone", .mediums = 0, .holder_priority = LOW_PRIORITY},
         {.name = "1-medium", .mediums = 1, .holder_priority = LOW_PRIORITY},
