@@ -1,0 +1,182 @@
+case,metric,unit,value
+# b5dae7e70 plus waitkey.bench (the wait queue orders by the virtual deadline Fair writes); sched_normal_discipline=fair; QEMU tcg, SMP=4, dbg image; scripts/bench_ab.py, 3 boots of 10 rounds, the two trees taking turns
+0-ahead,h wait,ms,1.331
+0-ahead,h after release,ms,0.044
+2-ahead,h wait,ms,21.509
+2-ahead,h after release,ms,20.289
+4-ahead,h wait,ms,41.633
+4-ahead,h after release,ms,40.393
+0-ahead,h wait,ms,1.371
+0-ahead,h after release,ms,0.135
+2-ahead,h wait,ms,21.432
+2-ahead,h after release,ms,20.209
+4-ahead,h wait,ms,41.620
+4-ahead,h after release,ms,40.360
+0-ahead,h wait,ms,1.276
+0-ahead,h after release,ms,0.026
+2-ahead,h wait,ms,22.434
+2-ahead,h after release,ms,20.131
+4-ahead,h wait,ms,41.635
+4-ahead,h after release,ms,40.389
+0-ahead,h wait,ms,1.067
+0-ahead,h after release,ms,0.032
+2-ahead,h wait,ms,21.472
+2-ahead,h after release,ms,20.192
+4-ahead,h wait,ms,41.406
+4-ahead,h after release,ms,40.364
+0-ahead,h wait,ms,1.314
+0-ahead,h after release,ms,0.035
+2-ahead,h wait,ms,21.490
+2-ahead,h after release,ms,20.208
+4-ahead,h wait,ms,41.626
+4-ahead,h after release,ms,40.396
+0-ahead,h wait,ms,1.318
+0-ahead,h after release,ms,0.033
+2-ahead,h wait,ms,21.435
+2-ahead,h after release,ms,20.190
+4-ahead,h wait,ms,41.608
+4-ahead,h after release,ms,40.363
+0-ahead,h wait,ms,1.281
+0-ahead,h after release,ms,0.039
+2-ahead,h wait,ms,22.459
+2-ahead,h after release,ms,20.200
+4-ahead,h wait,ms,41.636
+4-ahead,h after release,ms,40.355
+0-ahead,h wait,ms,1.048
+0-ahead,h after release,ms,0.030
+2-ahead,h wait,ms,21.443
+2-ahead,h after release,ms,20.166
+4-ahead,h wait,ms,41.398
+4-ahead,h after release,ms,40.345
+0-ahead,h wait,ms,1.290
+0-ahead,h after release,ms,0.037
+2-ahead,h wait,ms,21.460
+2-ahead,h after release,ms,20.170
+4-ahead,h wait,ms,41.666
+4-ahead,h after release,ms,40.391
+0-ahead,h wait,ms,1.311
+0-ahead,h after release,ms,0.036
+2-ahead,h wait,ms,21.425
+2-ahead,h after release,ms,20.176
+4-ahead,h wait,ms,41.437
+4-ahead,h after release,ms,40.378
+0-ahead,h wait,ms,1.320
+0-ahead,h after release,ms,0.047
+2-ahead,h wait,ms,21.642
+2-ahead,h after release,ms,20.367
+4-ahead,h wait,ms,41.809
+4-ahead,h after release,ms,40.529
+0-ahead,h wait,ms,1.311
+0-ahead,h after release,ms,0.036
+2-ahead,h wait,ms,21.448
+2-ahead,h after release,ms,20.194
+4-ahead,h wait,ms,41.649
+4-ahead,h after release,ms,40.378
+0-ahead,h wait,ms,1.307
+0-ahead,h after release,ms,0.031
+2-ahead,h wait,ms,22.566
+2-ahead,h after release,ms,20.287
+4-ahead,h wait,ms,41.686
+4-ahead,h after release,ms,40.452
+0-ahead,h wait,ms,1.291
+0-ahead,h after release,ms,0.035
+2-ahead,h wait,ms,21.428
+2-ahead,h after release,ms,20.179
+4-ahead,h wait,ms,41.424
+4-ahead,h after release,ms,40.399
+0-ahead,h wait,ms,1.270
+0-ahead,h after release,ms,0.037
+2-ahead,h wait,ms,21.483
+2-ahead,h after release,ms,20.199
+4-ahead,h wait,ms,41.782
+4-ahead,h after release,ms,40.557
+0-ahead,h wait,ms,1.270
+0-ahead,h after release,ms,0.035
+2-ahead,h wait,ms,21.548
+2-ahead,h after release,ms,20.278
+4-ahead,h wait,ms,41.639
+4-ahead,h after release,ms,40.403
+0-ahead,h wait,ms,1.305
+0-ahead,h after release,ms,0.038
+2-ahead,h wait,ms,21.261
+2-ahead,h after release,ms,20.217
+4-ahead,h wait,ms,41.664
+4-ahead,h after release,ms,40.419
+0-ahead,h wait,ms,1.283
+0-ahead,h after release,ms,0.039
+2-ahead,h wait,ms,21.472
+2-ahead,h after release,ms,20.189
+4-ahead,h wait,ms,41.403
+4-ahead,h after release,ms,40.378
+0-ahead,h wait,ms,1.330
+0-ahead,h after release,ms,0.034
+2-ahead,h wait,ms,21.478
+2-ahead,h after release,ms,20.190
+4-ahead,h wait,ms,41.635
+4-ahead,h after release,ms,40.395
+0-ahead,h wait,ms,1.285
+0-ahead,h after release,ms,0.036
+2-ahead,h wait,ms,21.546
+2-ahead,h after release,ms,20.251
+4-ahead,h wait,ms,41.763
+4-ahead,h after release,ms,40.479
+0-ahead,h wait,ms,1.311
+0-ahead,h after release,ms,0.039
+2-ahead,h wait,ms,21.528
+2-ahead,h after release,ms,20.221
+4-ahead,h wait,ms,41.787
+4-ahead,h after release,ms,40.532
+0-ahead,h wait,ms,1.326
+0-ahead,h after release,ms,0.039
+2-ahead,h wait,ms,21.468
+2-ahead,h after release,ms,20.225
+4-ahead,h wait,ms,42.023
+4-ahead,h after release,ms,40.723
+0-ahead,h wait,ms,1.301
+0-ahead,h after release,ms,0.045
+2-ahead,h wait,ms,21.574
+2-ahead,h after release,ms,20.291
+4-ahead,h wait,ms,41.784
+4-ahead,h after release,ms,40.525
+0-ahead,h wait,ms,1.263
+0-ahead,h after release,ms,0.044
+2-ahead,h wait,ms,21.280
+2-ahead,h after release,ms,20.229
+4-ahead,h wait,ms,41.780
+4-ahead,h after release,ms,40.509
+0-ahead,h wait,ms,1.284
+0-ahead,h after release,ms,0.037
+2-ahead,h wait,ms,21.490
+2-ahead,h after release,ms,20.253
+4-ahead,h wait,ms,41.802
+4-ahead,h after release,ms,40.747
+0-ahead,h wait,ms,1.396
+0-ahead,h after release,ms,0.099
+2-ahead,h wait,ms,21.457
+2-ahead,h after release,ms,20.202
+4-ahead,h wait,ms,41.560
+4-ahead,h after release,ms,40.566
+0-ahead,h wait,ms,1.342
+0-ahead,h after release,ms,0.042
+2-ahead,h wait,ms,21.471
+2-ahead,h after release,ms,20.200
+4-ahead,h wait,ms,41.714
+4-ahead,h after release,ms,40.426
+0-ahead,h wait,ms,1.264
+0-ahead,h after release,ms,0.031
+2-ahead,h wait,ms,21.556
+2-ahead,h after release,ms,20.273
+4-ahead,h wait,ms,41.824
+4-ahead,h after release,ms,40.582
+0-ahead,h wait,ms,1.345
+0-ahead,h after release,ms,0.044
+2-ahead,h wait,ms,21.741
+2-ahead,h after release,ms,20.452
+4-ahead,h wait,ms,41.969
+4-ahead,h after release,ms,40.682
+0-ahead,h wait,ms,1.291
+0-ahead,h after release,ms,0.050
+2-ahead,h wait,ms,21.544
+2-ahead,h after release,ms,20.298
+4-ahead,h wait,ms,41.849
+4-ahead,h after release,ms,40.595

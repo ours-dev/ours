@@ -30,6 +30,22 @@ source_set("inversion-bench") {
   visibility = [ "//benches/kernel:*" ]
 }
 
+# `waitkey.bench`: how long a high-priority thread waits for a Mutex whose
+# holder waits for another one behind other waiters, the order a wait queue
+# wakes its waiters in. Linked through //benches/kernel:commands.
+source_set("waitkey-bench") {
+  sources = [ "waitkey_bench.cpp" ]
+  deps = [
+    "//benches/kernel:bench",
+    "//kernel/lib/gktl",
+    "//kernel/lib/heap:headers",
+    "//kernel/mm:headers",
+    "//kernel/object:headers",
+    "//system/lib/logz4:headers",
+  ]
+  visibility = [ "//benches/kernel:*" ]
+}
+
 # `switch.bench`: what one yield costs with another thread of the CPU waiting
 # for it, the scheduler's own path and nothing around it. Linked through
 # //benches/kernel:commands.
