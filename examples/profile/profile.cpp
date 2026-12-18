@@ -76,18 +76,13 @@ auto report(std::string_view const what, ours::Status const status) -> void {
     auto _ = ort::debug_line({"profile: ", what, " = ", ours::to_string(status)});
 }
 
-/// How many times the session runs one round of kernel work and then one of
-/// user work.
+/// How many times the session runs one round of kernel work and then one of user work.
 ///
-/// Alternating many short rounds, rather than all the system calls and then
-/// all the arithmetic, keeps both kinds of sample in the buffers when they
-/// fill before the work is done. That happens: the dbg image has run this
-/// workload on one CPU fifty to a hundred times slower than usual, and a run
-/// that made its 10,000 system calls first then filled that CPU's
-/// RECORDS_PER_CPU with kernel samples and dropped every user one but one.
-/// A round is short enough that the first one reaches its user work within
-/// a CPU's records even at that speed. The total work is what one long run
-/// of each did.
+/// Alternating many short rounds, rather than all the system calls and then all the arithmetic,
+/// keeps both kinds of sample in the buffers when they fill before the work is done: a CPU that ran
+/// all its system calls first could fill its RECORDS_PER_CPU with kernel samples and drop every
+/// user one. A round is short enough that the first one reaches its user work within a CPU's
+/// records even on a slow image. The total work is what one long run of each does.
 constexpr auto ROUNDS = 40;
 
 /// One round of kernel work to sample: system calls, so that the time it

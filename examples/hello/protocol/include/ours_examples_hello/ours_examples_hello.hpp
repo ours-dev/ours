@@ -11,33 +11,30 @@
 #include <ustl/result.hpp>
 #include <wire/wire.hpp>
 
-/// ours.examples.hello, the protocol //examples/hello provides, written by hand
-/// on <wire/wire.hpp> (component-framework design D20; PLAN step 17).
+/// ours.examples.hello, the protocol //examples/hello provides, written by hand on <wire/wire.hpp>.
 ///
-/// Greet answers with the string it was given: a client that gets its
-/// string back through an offer from a sibling has proved that route, the one
-/// this protocol exists to put on the target. Stop asks the provider to exit:
-/// the routing checks send it so that they can see the next route to it answer
-/// NotFound (design D23). A client, not the parent, stops the provider because
-/// a parent has no channel here through which to stop a child, and the client
-/// that checks the route is the one that has to know when the provider is
-/// gone.
+/// Greet answers with the string it was given: a client that gets its string back through an offer
+/// from a sibling has proved that route, the one this protocol exists to put on the target. Stop
+/// asks the provider to exit: the routing checks send it so that they can see the next route to it
+/// answer NotFound (design D23). A client, not the parent, stops the provider because a parent has
+/// no channel here through which to stop a child, and the client that checks the route is the one
+/// that has to know when the provider is gone.
 ///
 /// The bodies are flat, at fixed offsets from the start of the message:
 ///
 ///   Hello.Greet   two-way  u32 size@16, the string@20
-///   Hello.Stop         two-way  (nothing)
+///   Hello.Stop    two-way  (nothing)
 ///
 /// and their Ok replies, the status at 16 as in every reply:
 ///
 ///   Hello.Greet   u32 size@20, the string@24
-///   Hello.Stop         the status form alone
+///   Hello.Stop    the status form alone
 ///
-/// The string is never absent: it is always there, possibly empty, since a
-/// flat body has no absent marker.
+/// The string is never absent: it is always there, possibly empty, since a flat body has no absent
+/// marker.
 ///
-/// Hello is a closed protocol: a message with any other ordinal closes the
-/// connection, as does one its decoder refuses (InvArgs), without an epitaph.
+/// Hello is a closed protocol: a message with any other ordinal closes the connection, as does one
+/// its decoder refuses (InvArgs), without an epitaph.
 namespace ours_examples_hello {
 /// The name a component finds the protocol under in its /svc, and the one a
 /// provider serves it under in its outgoing directory's svc/

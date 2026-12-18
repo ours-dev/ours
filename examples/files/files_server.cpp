@@ -1,12 +1,11 @@
 /// SPDX-License-Identifier: MIT
 /// Copyright (c) 2026 ours Developers
 ///
-/// files_server -- the first component that provides a directory
-/// (.agents/tasks/directory-capability/DESIGN.md, "The first provider").
+/// files_server -- a component that provides directories.
 ///
-/// dev's meta/root.cm starts it as the eager child `files`, and offers its
-/// directories from `#files` to `#routing_checks` under other names and with
-/// other rights. Its manifest (files.cm, beside this file) declares three:
+/// dev's meta/root.cm starts it as the eager child `files`, and offers its directories from
+/// `#files` to `#routing_checks` under other names and with other rights. Its manifest (files.cm,
+/// beside this file) declares three:
 ///
 ///   docs   at /export/docs, which this program serves itself: three files,
 ///          one of them in a subdirectory, and a service node that stops it;
@@ -15,10 +14,9 @@
 ///          later;
 ///   ghost  at /export/ghost, which this program does not serve, on purpose.
 ///
-/// The path of a declaration is written in the manifest and written again
-/// here, and it is the one string the two share: the name `docs` is not in
-/// this program at all. The root opens the declared path, joined with the
-/// subdirectory every hop of the route stated, when it starts a consumer.
+/// The path of a declaration is written in the manifest and written again here, and it is the one
+/// string the two share: the name `docs` is not in this program at all. The root opens the declared
+/// path, joined with the subdirectory every hop of the route stated, when it starts a consumer.
 ///
 /// The objects:
 ///   - the Loop, one port and a slot per connection, on which everything
@@ -37,40 +35,32 @@
 ///   - a VMO for each file of `docs`, which this program makes and fills from
 ///     the constants below.
 ///
-/// The events: the root writes one Open on the outgoing directory for each
-/// consumer's entry, naming the consumer's rights. The outgoing directory's
-/// server checks it on its own connection, walks it to the Subtree node
-/// export/docs, and hands it to DocsTree with the rest of the path and the
-/// Open's flags and channel, and makes no connection of its own. DocsTree
-/// forwards the Open, unchanged, to the root connection of its own tree, so
-/// that its server judges it as any Open is judged: the connection it makes
-/// on the consumer's channel is at the node the rest names and holds exactly
-/// the rights the consumer asked for. From then on the consumer and the Loop
-/// talk directly. A path that names nothing, as export/ghost does, is
-/// answered with an epitaph on the consumer's channel, NotFound, by the
-/// outgoing directory; one that names nothing below export/docs is answered
-/// the same way, by DocsTree's server.
+/// The events: the root writes one Open on the outgoing directory for each consumer's entry, naming
+/// the consumer's rights. The outgoing directory's server checks it on its own connection, walks it
+/// to the Subtree node export/docs, and hands it to DocsTree with the rest of the path and the
+/// Open's flags and channel, and makes no connection of its own. DocsTree forwards the Open,
+/// unchanged, to the root connection of its own tree, so that its server judges it as any Open is
+/// judged: the connection it makes on the consumer's channel is at the node the rest names and
+/// holds exactly the rights the consumer asked for. From then on the consumer and the Loop talk
+/// directly. A path that names nothing, as export/ghost does, is answered with an epitaph on the
+/// consumer's channel, NotFound, by the outgoing directory; one that names nothing below
+/// export/docs is answered the same way, by DocsTree's server.
 ///
-/// A Read of the slow file is the delay of the provider's own making that the
-/// design describes, so that Pending runs on real kernel objects without a disk.
-/// SlowDocs::read() writes one message on its channel pair, naming the request,
-/// and answers Pending; the message makes the slot on the other end fire, in
-/// the Loop's order, behind the packets already queued; and the slot's callback
-/// posts it again, SLOW_TURNS - 1 times, and then ends the request with
-/// Outgoing::complete(). So the Read is answered a few turns of the Loop later,
-/// and what the Loop serves in between (the other connections, docs among them)
-/// is not held up. The connection the Read came on is not read
-/// again until its reply is written, so two Reads written back to back on it
-/// are answered one after the other, in order.
+/// A Read of the slow file is delayed by the provider itself, so that Pending runs on real kernel
+/// objects without a disk. SlowDocs::read() writes one message on its channel pair, naming the
+/// request, and answers Pending; the message makes the slot on the other end fire, in the Loop's
+/// order, behind the packets already queued; and the slot's callback posts it again, SLOW_TURNS - 1
+/// times, and then ends the request with Outgoing::complete(). So the Read is answered a few turns
+/// of the Loop later, and what the Loop serves in between (the other connections, docs among them)
+/// is not held up. The connection the Read came on is not read again until its reply is written, so
+/// two Reads written back to back on it are answered one after the other, in order.
 ///
-/// A consumer that connects to `stop` through its entry (a use of r* holds
-/// CONNECT) is handing this program a channel, and the program exits at once
-/// with 0, which the root logs as `init: files exited with 0`. Every
-/// connection this program held closes with it, so the consumers see
-/// PEER_CLOSED, the entries among them. It is a way for a test to stop a
-/// provider at a moment it chooses (routing_checks, the provider-exit case),
-/// and it lets any consumer of the directory do the same: acceptable in an
-/// example, wrong in a service.
+/// A consumer that connects to `stop` through its entry (a use of r* holds CONNECT) is handing this
+/// program a channel, and the program exits at once with 0, which the root logs as `init: files
+/// exited with 0`. Every connection this program held closes with it, so the consumers see
+/// PEER_CLOSED, the entries among them. It is a way for a test to stop a provider at a moment it
+/// chooses (routing_checks, the provider-exit case), and it lets any consumer of the directory do
+/// the same: acceptable in an example, wrong in a service.
 #include <ours/port.hpp>
 #include <ours/process_args.hpp>
 #include <ours/status.hpp>
@@ -101,10 +91,9 @@ using ours::Status;
 using ours::Uandle;
 using prot::io::Flags;
 
-/// How many connections DocsTree's server allows at once: the root connection
-/// the Opens are forwarded to, a consumer's entry, every directory or file a
-/// consumer opens below it and each clone made of an entry. As many as the
-/// outgoing directory allowed for the same tree before it was served here.
+/// How many connections DocsTree's server allows at once: the root connection the Opens are
+/// forwarded to, a consumer's entry, every directory or file a consumer opens below it and each
+/// clone made of an entry.
 constexpr auto DOCS_CONNECTIONS = ioservice::Outgoing::MAX_CONNECTIONS;
 
 /// The nodes of DocsTree: the root, hello.txt, numbers.txt, stop, sub and

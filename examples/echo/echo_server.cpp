@@ -1,14 +1,11 @@
 /// SPDX-License-Identifier: MIT
 /// Copyright (c) 2026 ours Developers
 ///
-/// echo_server -- a component that provides ours.examples.echo.Echo to a
-/// sibling (component-framework plan, step 17; design D3 a, D24).
+/// echo_server -- a component that provides ours.examples.echo.Echo to a sibling.
 ///
-/// dev's meta/root.cm starts it as the eager child `echo`, and offers its
-/// protocol from `#echo` to `#routing_checks` under another name. That is the
-/// route this program exists for: until it, routes through `expose` and the
-/// forwarding of an Open into a provider's outgoing directory were tested only
-/// on the host.
+/// dev's meta/root.cm starts it as the eager child `echo`, and offers its protocol from `#echo` to
+/// `#routing_checks` under another name: the route this program exists for, through `expose` and
+/// the forwarding of an Open into a provider's outgoing directory.
 ///
 /// The objects:
 ///   - the Loop, one port and a slot per connection, on which everything
@@ -19,11 +16,10 @@
 ///   - the Echo server: one client per channel an Open of that entry brought,
 ///     each a Loop slot.
 ///
-/// The events: the root forwards a client's Open into the outgoing directory;
-/// ioservice::Outgoing hands the channel to EchoServer::connect(), which gives it a
-/// slot. EchoString is answered with the string it carried. Stop is answered
-/// Ok, and the program exits with 0, which the root logs as `init: echo
-/// exited with 0`; from then on, a route to it answers NotFound (design D23).
+/// The events: the root forwards a client's Open into the outgoing directory; ioservice::Outgoing
+/// hands the channel to EchoServer::connect(), which gives it a slot. EchoString is answered with
+/// the string it carried. Stop is answered Ok, and the program exits with 0, which the root logs as
+/// `init: echo exited with 0`; from then on, a route to it answers NotFound (design D23).
 #include <ours/port.hpp>
 #include <ours/process_args.hpp>
 #include <ours/signals.hpp>
