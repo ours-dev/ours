@@ -40,26 +40,28 @@ class WaiterState {
         return m_blocked_status;
     }
 
-    /// The order a waiter takes its turn in: the EEVDF virtual deadline, which already folds
-    /// priority and waiting time together (a heavier weight pulls it in, and so does positive lag),
-    /// so the wait queue sorts on the number the run queue uses and PI propagation moves waiters in
-    /// units the scheduler agrees with.
+    /// The order a waiter takes its turn in, smallest first: the time it parked plus a virtual
+    /// period at its weight (`finish_of()`), in the one unit every discipline shares. A waiter
+    /// that parked earlier is first, and a heavier one is moved earlier by the difference of its
+    /// period from a lighter one's, which is bounded, so a heavy waiter that parks long after
+    /// another does not pass it. Waiters of one weight are served in arrival order.
     ///
-    /// The deadline is snapshotted at enqueue instead of read live: a thread's scheduling context
-    /// is guarded by its own PI lock, which must never be taken underneath a wait queue's spin
-    /// lock. A waiter whose profile changes while it is parked is re-keyed explicitly through
-    /// WaitQueueBase::update_parked_thread_effective_profile.
+    /// The key is stored, not read off the thread each time it is compared: the tree is walked
+    /// under the queue's lock, and a thread's scheduling context is guarded by its own PI lock,
+    /// which must never be taken underneath a wait queue's spin lock. A waiter whose weight changes
+    /// while it is parked is re-keyed explicitly, by WaitQueueBase::requeue_waiter_locked(), from
+    /// the time it parked and its new weight.
     struct QueueKey {
-        /// Equal deadlines fall back to arrival order, so interchangeable waiters are served FIFO.
+        /// Equal keys fall back to arrival order, so interchangeable waiters are served FIFO.
         FORCE_INLINE
         auto operator<(QueueKey const &other) const noexcept -> bool {
-            if (vdeadline != other.vdeadline) {
-                return vdeadline < other.vdeadline;
+            if (finish != other.finish) {
+                return finish < other.finish;
             }
             return seq < other.seq;
         }
 
-        SchedTime vdeadline;
+        SchedTime finish;
         u64 seq;
     };
 
@@ -90,6 +92,8 @@ class WaiterState {
     Status m_blocked_status;
     Interruptible m_interruptible;
     QueueKey m_queue_key;
+    /// When the thread parked, which a change of its weight re-keys it from.
+    SchedTime m_arrived;
     Weight m_pi_contribution{};
     ustl::collections::intrusive::SetMemberHook<> m_managed_hook;
 
@@ -131,7 +135,13 @@ class WaitQueueBase {
     /// kill, and the evidence that the wake gave way and did not wait.
     static auto unpark_give_ways() -> u64;
 
-    auto update_parked_thread_effective_profile(Thread *thread) -> void;
+    /// Puts |thread|, which waits in this queue, back at the place its weight now gives it: out of
+    /// the tree, a new key from the time it parked and its effective weight, and in again. The
+    /// arrival number is kept, so a waiter re-keyed by priority inheritance does not lose the
+    /// tiebreak it earned by getting here first. The caller holds the queue's lock and |thread|'s
+    /// PI lock, and has already worked out its effective profile.
+    TA_REQUIRES(get_lock())
+    auto requeue_waiter_locked(Thread *thread) -> void;
 
     FORCE_INLINE
     auto size() const -> usize {

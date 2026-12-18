@@ -4,6 +4,7 @@
 #include <ours/task/auto_preempt_disabler.hpp>
 #include <ours/task/owned_wait_queue.hpp>
 #include <ours/task/scheduler.hpp>
+#include <ours/task/scheduler_common.hpp>
 #include <ours/task/thread.hpp>
 #include <ours/task/wait_queue_base.hpp>
 #include <ours/time/clock.hpp>
@@ -16,6 +17,15 @@ namespace ours::task {
 namespace {
     /// WaitQueueBase::unpark_give_ways().
     std::atomic<u64> UNPARK_GIVE_WAYS{0};
+
+    /// A waiter's place in its queue: the time it parked, and the virtual time a period of real
+    /// time is at its weight. Waiters of one weight keep the order they parked in, and a heavier
+    /// one is moved ahead of a lighter one by the difference of the two periods. The helper is the
+    /// scheduler's own, the one Fair places a thread with, so the key means the same to every
+    /// discipline.
+    auto finish_of(SchedTime const arrived, Weight const weight) -> SchedTime {
+        return arrived + to_virtual_time(scheduling_period(), weight);
+    }
 } // namespace
 
 // Both of these require |thread|'s PI lock, and the requirement cannot be
@@ -208,22 +218,16 @@ auto WaitQueueBase::unpark_give_ways() -> u64 {
     return UNPARK_GIVE_WAYS.load(std::memory_order_relaxed);
 }
 
-auto WaitQueueBase::update_parked_thread_effective_profile(Thread *thread) -> void {
+auto WaitQueueBase::requeue_waiter_locked(Thread *thread) -> void {
     m_canary.verify<Self>();
 
     auto &waiter = thread->waiter_state();
+    DEBUG_ASSERT(waiter.m_waitqueue == this, "a waiter is re-keyed in the queue it waits in");
 
-    Guard<sync::ChainSpinLock, IrqSave> guard(m_lock);
-    if (waiter.m_waitqueue != this) {
-        return;
-    }
-
-    // The key is part of the tree's ordering invariant, so the node has to
-    // come out before it changes and go back in afterwards. The arrival
-    // sequence is deliberately left alone: a waiter re-keyed by PI should
-    // not lose the tiebreak it earned by getting here first.
+    // The key is part of the tree's ordering invariant, so the node has to come out before it
+    // changes and go back in afterwards. The arrival sequence is left alone.
     auto _ = m_waiters.erase(m_waiters.iterator_to(waiter));
-    // recompute it's effective profile.
+    waiter.m_queue_key.finish = finish_of(waiter.m_arrived, thread->scheduler_state().weight());
     auto _ = m_waiters.insert(waiter);
 }
 
@@ -235,10 +239,10 @@ auto WaitQueueBase::enqueue_waiter(WaiterState &waiter) -> void {
 auto WaitQueueBase::enqueue_waiter_locked(WaiterState &waiter) -> void {
     auto const thread = Thread::of(&waiter);
 
-    // Snapshotted here rather than read on every comparison: the tree is
-    // walked under m_lock, and the scheduling context is guarded by the
-    // thread's PI lock, which the caller already holds.
-    waiter.m_queue_key.vdeadline = thread->scheduler_state().virtual_deadline();
+    // Stored here rather than read on every comparison: the tree is walked under m_lock, and the
+    // scheduling context is guarded by the thread's PI lock, which the caller already holds.
+    waiter.m_arrived = to_sched_time(time::SteadyClock::now());
+    waiter.m_queue_key.finish = finish_of(waiter.m_arrived, thread->scheduler_state().weight());
     waiter.m_queue_key.seq = m_next_seq++;
     waiter.m_waitqueue = this;
     auto _ = m_waiters.insert(waiter);

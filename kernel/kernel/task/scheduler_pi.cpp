@@ -22,8 +22,9 @@ class Scheduler::Pi {
     /// profile.
     ///
     /// The caller holds |target|'s lock: a thread's PI lock, with interrupts and preemption off,
-    /// or a queue's own lock. It holds no run queue lock, and this takes the run queue lock of the
-    /// thread's CPU inside it, in the order PI lock, wait queue lock, run queue lock.
+    /// and, for a thread parked in a wait queue, the queue's lock too, or a queue's own lock. It
+    /// holds no run queue lock, and this takes the run queue lock of the thread's CPU inside it,
+    /// in the order PI lock, wait queue lock, run queue lock.
     template <typename Upstream, typename UpdateDynamicParams>
     static auto common(Upstream &upstream, Thread &thread,
                        UpdateDynamicParams update_dynamic_params) -> void;
@@ -53,10 +54,12 @@ class Scheduler::Pi {
 /// while it is in, so this waits for it to close, outside the lock, and reads where the thread is
 /// again.
 ///
-/// A thread that is on no queue and not running -- one that has not started, or is parked or
-/// asleep -- has only its profile to recompute: its weight is read when it is enqueued, which is
-/// when it wakes. A parked waiter's place in its wait queue is its virtual deadline, which a
-/// weight alone does not change.
+/// A thread that is on no queue and not running -- one that has not started, or is asleep -- has
+/// only its profile to recompute: its weight is read when it is enqueued, which is when it wakes.
+/// A thread parked in a wait queue is placed there by its weight, so it is put back where its new
+/// one gives it (WaitQueueBase::requeue_waiter_locked()), under the queue's lock, which the caller
+/// holds. A thread a wake has taken off its queue but not yet placed on a run queue is parked and
+/// in none, and has only its profile to recompute.
 ///
 /// Whether the change may change who runs on that CPU is asked of the thread's discipline
 /// (`profile_changed_preempt`), under the run queue lock, and a yes asks the CPU for a reschedule,
@@ -78,6 +81,21 @@ auto Scheduler::Pi::common(Upstream &upstream, Thread &thread,
                            UpdateDynamicParams update_dynamic_params) -> void {
     auto &context = thread.scheduler_state();
     auto &profile = context.m_profile;
+
+    // A parked thread is on no run queue and on no CPU, and nothing wakes it while the caller
+    // holds its PI lock, so its state does not change under this. Its wait queue's lock is the
+    // caller's, held for any thread parked in one.
+    if (thread.is_state_parked()) {
+        auto const old_ep = profile.effective;
+        context.recompute_profile();
+        if (auto *const queue = thread.waiter_state().wait_queue(); queue != nullptr) {
+            // Held by the chain walk that reached this thread, under its token.
+            queue->get_lock().assert_held();
+            queue->requeue_waiter_locked(&thread);
+        }
+        update_dynamic_params(upstream, thread, old_ep, profile.effective);
+        return;
+    }
 
     auto resched_cpu = INVALID_CPU_NUM;
     for (;;) {

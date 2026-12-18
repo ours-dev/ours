@@ -190,7 +190,7 @@ class RunQueueState {
 
 /// The Fair discipline's private per-thread state, owned by the discipline that reads it. Nothing
 /// outside `fair.*` reads these except through two accessors: `virtual_deadline()` (Fair's
-/// run-queue comparator and the wait queue's key) and `vruntime()` (Fair's run queue).
+/// run-queue comparator) and `vruntime()` (Fair's run queue).
 /// SchedulerState holds one such sub-struct per discipline that has private per-thread state.
 struct FairState {
     SchedTime deadline;
@@ -323,14 +323,12 @@ class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
         m_schedule = find_schedule(discipline());
     }
 
-    /// The virtual deadline this thread is ordered by. Reaches into FairState because two of its
-    /// three readers are Fair's own (the run-queue comparator and the preemption test) and have
-    /// only a SchedulerState; the third is WaitQueue, which orders parked threads by the same key
-    /// (see WaitQueue::QueueKey). It returns `vdeadline`, which Fair maintains, not `deadline`.
-    /// Under RoundRobin, which writes neither, the key stays zero and the queues stay in arrival
-    /// order, which suits a discipline with no notion of a deadline. `FairState::deadline` has no
-    /// accessor: it is the field a future Deadline discipline would want, and belongs in that
-    /// discipline's state.
+    /// The virtual deadline this thread is ordered by in Fair's run queue. Reaches into FairState
+    /// because both of its readers are Fair's own (the run-queue comparator and the preemption
+    /// test) and have only a SchedulerState. It returns `vdeadline`, which Fair maintains, not
+    /// `deadline`. A wait queue does not read it: its key is in a unit every discipline shares
+    /// (see WaiterState::QueueKey). `FairState::deadline` has no accessor: it is the field a
+    /// future Deadline discipline would want, and belongs in that discipline's state.
     FORCE_INLINE
     auto virtual_deadline() const -> SchedTime {
         return m_fair.vdeadline;

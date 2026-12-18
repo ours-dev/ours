@@ -326,16 +326,18 @@ auto OwnedWaitQueue::override_thread_base_profile(Thread *thread, BaseProfile co
         // local CPU.
         Guard<sync::ChainSpinLock, IrqSaveAndPreemptDisable> guard{thread->get_pi_lock()};
 
-        // The thread passes its change on only if it has added its weight to
-        // the owned queue it waits in. One that has not -- a thread the tests
-        // park without its edge -- changes alone, and takes no lock but its
-        // own.
+        // A thread parked in a wait queue is placed there by its weight, so the queue's lock is
+        // held for the change, a plain queue's too: the chain is taken for any parked thread, and
+        // ends at a plain queue. The thread passes its change on only if it has added its weight
+        // to an owned queue. One that has not -- a thread the tests park without its edge --
+        // changes its place in the queue alone.
         auto &waiter = thread->waiter_state();
         auto *const owq = as_owned(waiter.wait_queue());
         bool const passes_on = owq != nullptr && waiter.pi_contribution() != Weight{};
+        bool const locks_chain = waiter.wait_queue() != nullptr;
 
         PiChainLock chain{sync::ChainSpinLock::Result::Ok, nullptr, false};
-        if (passes_on) {
+        if (locks_chain) {
             // Held before anything is written: backing off cannot undo a write.
             chain = lock_pi_chain_common<LockingBehavior::StopAtCycle>(thread);
             if (chain.result != sync::ChainSpinLock::Result::Ok) {
@@ -347,8 +349,9 @@ auto OwnedWaitQueue::override_thread_base_profile(Thread *thread, BaseProfile co
 
             // A wake of an owned queue takes a waiter off it only under the
             // waiter's PI lock, which is held here, so the thread is in the
-            // queue it was in when its queue was read.
-            DEBUG_ASSERT(waiter.wait_queue() == owq,
+            // queue it was in when its queue was read. A plain queue's wake
+            // may have taken it off first, which the walk found.
+            DEBUG_ASSERT(!passes_on || waiter.wait_queue() == owq,
                          "a waiter leaves an owned queue only under its own PI lock");
         }
 
@@ -364,6 +367,8 @@ auto OwnedWaitQueue::override_thread_base_profile(Thread *thread, BaseProfile co
             waiter.m_pi_contribution = added.inherited_weight;
             Self::complete_propagate(*thread, *owq, &added, &lost, BASE_PROFILE_OVERRIDED_OP,
                                      chain.cycle_at);
+        }
+        if (locks_chain) {
             unlock_pi_chain_common(thread, chain.stop_point());
         }
 

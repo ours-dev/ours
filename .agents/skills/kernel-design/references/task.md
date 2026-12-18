@@ -188,6 +188,17 @@
   reschedule for another reason. As for a wakeup
   (`Scheduler::unpark_preempt()`), a CPU running its idle thread is always sent
   one, and a thread of another discipline is ranked by discipline.
+- A wait queue wakes its waiters in the order of a key in a unit every
+  discipline shares: the time a thread parked plus a virtual period at its
+  weight (`WaiterState::QueueKey`, `to_virtual_time()`), so no discipline
+  implements it. A changed weight, an override or an inherited one, re-keys a
+  parked waiter from the time it parked and the new weight
+  (`WaitQueueBase::requeue_waiter_locked()`, from `Scheduler::Pi::common()`,
+  under the queue's lock the PI chain holds). The move is bounded, about 21
+  periods at most, where an order by weight alone could starve a light waiter
+  (the user's choice of 2026-12-18, after Linux `rt_mutex`, whose key is a
+  priority every scheduling class maps to, and Zircon, whose key is a stored
+  `finish_time` that a fair thread's weight does not move).
 - `Mutex` takes part in priority inheritance through its `OwnedWaitQueue`. A
   contended acquire is one transaction under a kept token: its PI lock
   (`acquire_first_in_chain()`), the queue's, Contended set in the state word
