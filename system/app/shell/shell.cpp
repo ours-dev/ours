@@ -3,34 +3,28 @@
 ///
 /// A user-mode command shell that talks to the kernel only through the vDSO.
 ///
-/// It provides a prompt, bounded line editing, built-ins, and foreground
-/// launching of programs. The syscall checks below still run before the
-/// prompt, so boot verification exercises the same kernel boundary.
+/// It provides a prompt, bounded line editing, built-ins, and foreground launching of programs. The
+/// syscall checks below run before the prompt, so boot verification exercises the same kernel
+/// boundary. Its system calls are the vDSO's entries, ours_* from <ours/vdso.hpp>, called directly,
+/// the checks of the raw ABI (bad pointers, option words) among them.
 ///
-/// Its system calls are the vDSO's entries, ours_* from <ours/vdso.hpp>,
-/// called directly, the checks of the raw ABI (bad pointers, option words)
-/// among them. It knows nothing else about the boundary -- not the symbols
-/// the loader binds, not that a trap is involved at all.
+/// It runs on the runtime (//system/lib/ort): the entry point is the runtime's, which reads the
+/// processargs message this program was started with and calls main. What main finds among the
+/// startup handles says who started it and how it starts programs:
 ///
-/// It runs on the runtime (//system/lib/ort): the entry point is the
-/// runtime's, which reads the processargs message this program was started
-/// with and calls main. What main finds among the startup handles says who
-/// started it and how it starts programs (component-framework design,
-/// "Events: the shell running a program" and "Events: dev.dbg_1"):
+///   - on dev, the root (init) starts it as a component of meta/root.cm, from its
+///     manifest, shell.cm: a namespace with /boot and /svc, which fsio binds; a
+///     duplicate of the root job; the vDSO's VMO and its root region. It runs a
+///     command by spawning /boot/bin/<name> through the root's
+///     ours.process.Launcher (fsio::spawn(), design D12), and asks /svc's
+///     ours.resource.Debug for the System Debug resource it reads serial input
+///     with (D19);
+///   - on dev.dbg_1, userboot starts it directly, with no root: the root job, the
+///     BootFS, VMEX, the vDSO's VMO, the Debug resource and its root region. It
+///     starts BootFS programs with the launch library itself.
 ///
-///   - on dev, the root (init) starts it as a component of meta/root.cm,
-///     from its manifest, shell.cm: a namespace with /boot and /svc, which
-///     fsio binds; a duplicate of the root job; the vDSO's VMO and its root
-///     region. It runs a command by spawning /boot/bin/<name> through the
-///     root's ours.process.Launcher (fsio::spawn(), design D12), and asks
-///     /svc's ours.resource.Debug for the System Debug resource it reads
-///     serial input with (D19);
-///   - on dev.dbg_1, userboot starts it directly, with no root: the root
-///     job, the BootFS, VMEX, the vDSO's VMO, the Debug resource and its root
-///     region. It starts BootFS programs with the launch library itself.
-///
-/// The C library it links is mem* and strlen (//system/lib/libc), and
-/// check_libc() is where this program makes sure it is there and right.
+/// The C library it links is mem* and strlen (//system/lib/libc), and check_libc() is where this
+/// program makes sure it is there and right.
 
 #include <ours/object_info.hpp>
 #include <ours/process_args.hpp>
@@ -76,11 +70,9 @@ using shell::Starter;
 constexpr std::string_view BOOT_PATH{"/boot"};
 constexpr std::string_view BOOT_PREFIX{"/boot/"};
 
-/// The kshell command registry, fetched into this program's own memory.
-///
-/// Sized rather than grown: there is no allocator in this image. NoSpace comes
-/// back when the registry outgrows it, and the part that fits is still shown
-/// -- a truncated list beats no list when the point is to see what exists.
+/// The kshell command registry, fetched into this program's own memory. Sized rather than grown:
+/// there is no allocator in this image. NoSpace comes back when the registry outgrows it, and the
+/// part that fits is still shown.
 class Registry {
   public:
     auto fetch() -> ours::Status {
@@ -119,10 +111,8 @@ auto is_bound(std::string_view const path) -> bool {
     return false;
 }
 
-/// Reads the BootFS header through vmo_read and says how many files it
-/// holds, as init does (the design's check for this step, K14). Only the
-/// shell userboot starts has a BootFS; on dev the root keeps it, and serves
-/// it as /boot.
+/// Reads the BootFS header through vmo_read and says how many files it holds. Only the shell
+/// userboot starts has a BootFS; on dev the root keeps it, and serves it as /boot.
 auto describe_bootfs(ours::Uandle const bootfs) -> void {
     if (bootfs == ours::Uandle::Invalid) {
         auto _ = ort::debug_line("shell: started without a BootFS");
@@ -281,18 +271,15 @@ constexpr usize SHELL_ARG_MAX = 16;
 using CommandPath =
     char[BOOT_PREFIX.size() + user_programs::DIRECTORY.size() + 1 + SHELL_LINE_BYTES];
 
-/// The path |command| runs from, built in |path| when it is not |command|
-/// itself: a BootFS name on dbg_1, where |root| is empty, and a namespace
-/// path under |root|, "/boot/", on dev.
+/// The path |command| runs from, built in |path| when it is not |command| itself: a BootFS name on
+/// dbg_1, where |root| is empty, and a namespace path under |root|, "/boot/", on dev.
 ///
-/// A command with a `/` in it is a path and is taken as typed: on dev, an
-/// absolute path in the namespace (design D29). Any other is looked up in the
-/// directory programs install to (user_programs::DIRECTORY, "bin"), as a Unix
-/// shell finds it on a PATH of one entry: `shell` runs bin/shell,
-/// /boot/bin/shell on dev. Nothing else is searched. The other top-level files
-/// are the vDSO, manifests and configuration, which no command names, and a
-/// fallback would only turn a mistyped program name into an attempt to run one
-/// of them.
+/// A command with a `/` in it is a path and is taken as typed: on dev, an absolute path in the
+/// namespace (design D29). Any other is looked up in the directory programs install to
+/// (user_programs::DIRECTORY, "bin"), a PATH of one entry: `shell` runs bin/shell, /boot/bin/shell
+/// on dev. Nothing else is searched: the other top-level files are the vDSO, manifests and
+/// configuration, which no command names, and a fallback would only turn a mistyped program name
+/// into an attempt to run one of them.
 auto command_path(std::string_view const root, std::string_view const command, CommandPath &path)
     -> std::string_view {
     if (command.find('/') != std::string_view::npos) {
@@ -380,8 +367,7 @@ auto launch_command(Starter const &starter, ours::Uandle const job,
     using ours::Signals;
     using ours::Status;
 
-    // argv[0] stays as typed, as a Unix shell leaves it; only the lookup
-    // takes the full name.
+    // argv[0] stays as typed; only the lookup takes the full name.
     CommandPath path_buffer;
     std::string_view root;
     if (starter.component) {

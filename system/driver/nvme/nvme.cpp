@@ -1,57 +1,47 @@
 /// SPDX-License-Identifier: MIT
 /// Copyright (c) 2026 ours Developers
 ///
-/// nvme -- the userspace driver of QEMU's NVMe controller (storage-layer
-/// plan, system/driver/nvme; the PCI hot-plug round made it resident), as a
-/// component that serves ours.block.Block: a client opens the protocol, asks
-/// for the namespace's geometry or for blocks by number, and the driver
-/// drives the controller on its behalf. Root.cm offers it under the name
-/// ours.block.Nvme, and its control under ours.nvme.Control.
+/// nvme: the userspace driver of QEMU's NVMe controller, a component that serves ours.block.Block:
+/// a client opens the protocol, asks for the namespace's geometry or for blocks by number, and the
+/// driver drives the controller on its behalf. Root.cm offers it under the name ours.block.Nvme,
+/// and its control under ours.nvme.Control.
 ///
-/// Resident, not scan-once: a boot without the device finds no class-01h/08h
-/// function and stays up anyway, serving ours.nvme.Control. A rescan -- the
-/// boot's own first one, or a Control.Rescan a program asked for -- walks
-/// the ECAM window through system/lib/pci, claims the first function of the
-/// class that is not already running, sizes and assigns its BAR0 if it
-/// arrived with no base (hot-plug: firmware assigns BARs at boot only),
-/// brings the controller up through system/lib/nvme's device core, and
-/// publishes the disk into the registry's tree. The device is found by class
-/// code (01h/08h, mass storage / NVM controller) rather than by vendor and
-/// device: the class names the family, and every vendor's controller is
-/// driven the same way.
+/// Resident, not scan-once: a boot without the device finds no class-01h/08h function and stays up
+/// anyway, serving ours.nvme.Control. A rescan (the boot's own first one, or a Control.Rescan a
+/// program asked for) walks the ECAM window through system/lib/pci, claims the first function of
+/// the class that is not already running, sizes and assigns its BAR0 if it arrived with no base
+/// (firmware assigns BARs at boot only), brings the controller up through system/lib/nvme's device
+/// core, and publishes the disk into the registry's tree. The device is found by class code
+/// (01h/08h, mass storage / NVM controller) rather than by vendor and device: the class names the
+/// family, and every vendor's controller is driven the same way.
 ///
 /// The objects:
-///   - the MmIo root resource and the IOMMU System resource, through /svc:
-///     the window mapping and the pin that hands the queues to the device;
-///     the IOMMU resource is kept for the driver's life, because every
-///     rescan that claims a function makes a fresh BTI for it;
-///   - the DMA region: one contiguous run of pages from
-///     vmo_create_contiguous, hand-sliced by system/lib/nvme's map -- the
-///     admin queues, the Identify page, the I/O queues, and one page per
-///     slot for the blocks, which is what PRP wants;
-///   - the Loop, on which the outgoing directory, every client connection
-///     and the control's connections wait;
-///   - the server, block_server::BlockServer over the controller: the
-///     library owns the connections, the decode, the slot table, and the
-///     reply; the driver's start() builds the 64-byte command, writes it to
-///     the I/O submission queue, rings the doorbell, and polls the
-///     completion queue's phase bit until this command's entry lands --
-///     the poll is on the same thread as everything else, so requests
-///     serialize, which one I/O queue makes true anyway. The device's
-///     interrupt pin is never unmasked: polling needs no line, and the
-///     kernel's MSI does not exist yet;
-///   - the control, a Handler whose connections answer Control.Rescan: the
-///     request runs the rescan, and the reply carries its answer -- Ok when
-///     a function was claimed, NotFound for an unchanged machine.
+///   - the MmIo root resource and the IOMMU System resource, through /svc: the window
+///     mapping and the pin that hands the queues to the device; the IOMMU resource is
+///     kept for the driver's life, because every rescan that claims a function makes
+///     a fresh BTI for it;
+///   - the DMA region: one contiguous run of pages from vmo_create_contiguous,
+///     hand-sliced by system/lib/nvme's map: the admin queues, the Identify page, the
+///     I/O queues, and one page per slot for the blocks, which is what PRP wants;
+///   - the Loop, on which the outgoing directory, every client connection and the
+///     control's connections wait;
+///   - the server, block_server::BlockServer over the controller: the library owns the
+///     connections, the decode, the slot table, and the reply; the driver's start()
+///     builds the 64-byte command, writes it to the I/O submission queue, rings the
+///     doorbell, and polls the completion queue's phase bit until this command's entry
+///     lands. The poll is on the same thread as everything else, so requests
+///     serialize, which one I/O queue makes true anyway. The device's interrupt pin is
+///     never unmasked: polling needs no line;
+///   - the control, a Handler whose connections answer Control.Rescan: the request runs
+///     the rescan, and the reply carries its answer: Ok when a function was claimed,
+///     NotFound for an unchanged machine.
 ///
-/// The events: the root routes a client's Open into the outgoing directory
-/// (design D11); the server takes the channel and parks the request in a
-/// slot; start() builds the command, submits, polls the completion, and
-/// complete() turns it into the reply. A rescan's bring-up runs inside the
-/// control's on_signals(), on the Loop thread: nothing else runs under it,
-/// which is what makes the one-at-a-time controller safe to re-enter.
-/// Before the driver leaves, CC.EN is cleared by the kernel's teardown of
-/// what it pinned; the device's own shutdown is the DMA teardown order the
+/// The events: the root routes a client's Open into the outgoing directory (design D11); the server
+/// takes the channel and parks the request in a slot; start() builds the command, submits, polls
+/// the completion, and complete() turns it into the reply. A rescan's bring-up runs inside the
+/// control's on_signals(), on the Loop thread: nothing else runs under it, which is what makes the
+/// one-at-a-time controller safe to re-enter. Before the driver leaves, CC.EN is cleared by the
+/// kernel's teardown of what it pinned; the device's own shutdown is the DMA teardown order the
 /// DmaRegion destructor keeps.
 #include <ours/bti.hpp>
 #include <ours/process_args.hpp>
@@ -442,10 +432,9 @@ class Driver final {
     }
 
   private:
-    /// The device, published into the registry's tree: a second server end
-    /// of the outgoing serves the mount, and the publish names the class,
-    /// the proposal and the protocol. One attempt, as before: the mount
-    /// handle goes with the message, and a retry would need a fresh pair.
+    /// The device, published into the registry's tree: a second server end of the outgoing serves
+    /// the mount, and the publish names the class, the proposal and the protocol. One attempt: the
+    /// mount handle goes with the message, and a retry would need a fresh pair.
     auto publish() -> Status {
         auto mount_server = Uandle::Invalid;
         auto mount = Uandle::Invalid;

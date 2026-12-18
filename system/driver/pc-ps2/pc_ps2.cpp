@@ -1,51 +1,44 @@
 /// SPDX-License-Identifier: MIT
 /// Copyright (c) 2026 ours Developers
 ///
-/// pc-ps2 -- the PS/2 keyboard driver, a component of dev's root
-/// (.agents/tasks/microkernel-interrupts/PLAN.md, step 12). It reads the
-/// keyboard from user space: the kernel only hands it the interrupt line and
-/// the I/O ports, and knows nothing of keys.
+/// pc-ps2: the PS/2 keyboard driver, a component of dev's root. It reads the keyboard from user
+/// space: the kernel only hands it the interrupt line and the I/O ports, and knows nothing of keys.
 ///
 /// The objects:
-///   - the roots of the interrupt lines and of the I/O ports, which the root
-///     hands out through its built-ins ours.resource.Irq and
-///     ours.resource.Ioport, reached through this component's /svc because
-///     root.cm offers it both;
-///   - the ACPI route service, ours.acpi.Route, which root.cm offers it too:
-///     the keyboard is ISA IRQ 1 to this driver, and the service says which
-///     global system interrupt (GSI) that is on this machine, from the
-///     firmware's tables. The kernel is given that GSI and never the ISA
-///     number;
+///   - the roots of the interrupt lines and of the I/O ports, which the root hands out
+///     through its built-ins ours.resource.Irq and ours.resource.Ioport, reached
+///     through this component's /svc because root.cm offers it both;
+///   - the ACPI route service, ours.acpi.Route, which root.cm offers it too: the
+///     keyboard is ISA IRQ 1 to this driver, and the service says which global system
+///     interrupt (GSI) that is on this machine, from the firmware's tables. The kernel
+///     is given that GSI and never the ISA number;
 ///   - the i8042's two ports, 0x60 and 0x64, opened to this process with
 ///     ioports_request (i8042.hpp);
-///   - an interrupt object on the keyboard's line, whose number interrupt_map
-///     gives for that GSI, made in the default mode, which keeps the line as
-///     the platform programmed it: edge-triggered, as an ISA line is unless
-///     the firmware's tables say otherwise. On an edge line the kernel does
-///     not mask it from a packet to its ack, and interrupts in between only
-///     fold into the next packet; on a level line it masks it until the ack,
-///     which the loop handles too (it drains the controller, then acks);
+///   - an interrupt object on the keyboard's line, whose number interrupt_map gives
+///     for that GSI, made in the default mode, which keeps the line as the platform
+///     programmed it: edge-triggered, as an ISA line is unless the firmware's tables
+///     say otherwise. On an edge line the kernel does not mask it from a packet to its
+///     ack, and interrupts in between only fold into the next packet; on a level line
+///     it masks it until the ack, which the loop handles too (it drains the
+///     controller, then acks);
 ///   - a port the interrupt is bound to, on which the one thread waits;
 ///   - the decoder, which turns the bytes into keys (keymap.hpp).
 ///
 /// The events, for one key:
-///   1. the keyboard sends its scancode; the controller holds it in its
-///      output buffer and raises its line (ISA 1);
-///   2. the kernel's handler on the line queues the interrupt object's one
-///      packet on the port, and wakes this thread in port_wait;
-///   3. the driver reads the data port while the status says a byte waits,
-///      and logs each key pressed, as `pc-ps2: key a`;
-///   4. interrupt_ack re-arms the object. A byte that came after the last
-///      read raised the line in between, so the ack sends the next packet
-///      at once, and no byte waits unread for an interrupt that already
-///      came.
+///   1. the keyboard sends its scancode; the controller holds it in its output
+///      buffer and raises its line (ISA 1);
+///   2. the kernel's handler on the line queues the interrupt object's one packet
+///      on the port, and wakes this thread in port_wait;
+///   3. the driver reads the data port while the status says a byte waits, and logs
+///      each key pressed, as `pc-ps2: key a`;
+///   4. interrupt_ack re-arms the object. A byte that came after the last read raised
+///      the line in between, so the ack sends the next packet at once, and no byte
+///      waits unread for an interrupt that already came.
 ///
-/// Before it says `pc-ps2: ready` it checks what hands the line back when a
-/// driver dies: while an interrupt object holds the line, a second create
-/// answers AlreadyBound, and once the holder's handle closes, as every
-/// handle of a dying process does, a create takes the line again. A check
-/// that fails says so with FAILED in the line, which fails ours-verify's
-/// boot check.
+/// Before it says `pc-ps2: ready` it checks what hands the line back when a driver dies: while an
+/// interrupt object holds the line, a second create answers AlreadyBound, and once the holder's
+/// handle closes, as every handle of a dying process does, a create takes the line again. A check
+/// that fails says so with FAILED in the line, which fails ours-verify's boot check.
 #include <ours/interrupt.hpp>
 #include <ours/port.hpp>
 #include <ours/signals.hpp>
@@ -163,12 +156,10 @@ auto take_line(Uandle const irq, u32 const domain, u32 const gsi) -> ustl::Resul
         report("interrupt_map(the keyboard's GSI)", status);
         return ustl::err(status);
     }
-    // The default mode, though the route service also said how the line
-    // signals: the kernel programmed every ISA pin from the same tables'
-    // interrupt source overrides when it started, by the same rules (a later
-    // override of a number replaces an earlier, the entry's bus is not read),
-    // so the pin already signals as the route says, and a mode given here
-    // would only write the same values again.
+    // The default mode, though the route service also said how the line signals: the kernel
+    // programmed every ISA pin from the same tables' interrupt source overrides when it started, by
+    // the same rules, so the pin already signals as the route says, and a mode given here would
+    // only write the same values again.
     constexpr auto OPTIONS = ours::InterruptOptions::ModeDefault;
     auto first = Uandle::Invalid;
     if (auto const status = ours::interrupt_create(irq, number, OPTIONS, &first);

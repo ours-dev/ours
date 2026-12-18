@@ -1,35 +1,24 @@
 /// SPDX-License-Identifier: MIT
 /// Copyright (c) 2026 ours Developers
 ///
-/// virtio-blk -- the userspace driver of QEMU's virtio block device
-/// (storage-layer plan, .agents/tasks/storage-layer; the PCI hot-plug round
-/// made it resident), as a component that provides ours.block.Block: a
-/// client opens the protocol, asks for the device's geometry or for blocks
-/// by number, and the driver drives the hardware on its behalf. Root.cm
-/// offers it under the name ours.block.Nvme's sibling ours.block.Virtio,
-/// and its control under ours.virtio.Control.
+/// virtio-blk: the userspace driver of QEMU's virtio block device, a component that provides
+/// ours.block.Block: a client opens the protocol, asks for the device's geometry or for blocks by
+/// number, and the driver drives the hardware on its behalf. Root.cm offers it under the name
+/// ours.block.Virtio, and its control under ours.virtio.Control.
 ///
-/// Resident, not scan-once: a boot without the device finds no
-/// vendor-0x1AF4 block function and stays up anyway, serving
-/// ours.virtio.Control. A rescan -- the boot's own first one, or a
-/// Control.Rescan a program asked for -- walks the ECAM window through
-/// system/lib/pci, claims the first function of the family that is not
-/// already running, sizes and assigns its I/O BAR0 if it arrived with no
-/// base (hot-plug: firmware assigns BARs at boot only), takes its I/O
-/// ports and its interrupt line, brings the device up through
-/// system/lib/virtio's device core, and publishes the disk into the
-/// registry's tree.
+/// Resident, not scan-once: a boot without the device finds no vendor-0x1AF4 block function and
+/// stays up anyway, serving ours.virtio.Control. A rescan (the boot's own first one, or a
+/// Control.Rescan a program asked for) walks the ECAM window through system/lib/pci, claims the
+/// first function of the family that is not already running, sizes and assigns its I/O BAR0 if it
+/// arrived with no base (firmware assigns BARs at boot only), takes its I/O ports and its interrupt
+/// line, brings the device up through system/lib/virtio's device core, and publishes the disk into
+/// the registry's tree.
 ///
-/// The device is driven through the legacy (transitional) interface: the
-/// I/O-port BAR that QEMU's virtio-pci keeps beside the modern one, whose
-/// registers are one field each, at one offset, with one width. The legacy
-/// interface is the working path, and why it is tells you what the modern
-/// one costs here: the modern common config's queue section does not answer
-/// on this QEMU build -- queue_size reads 0xFFFF, num_queues 0, and a queue
-/// whose size the device never states is never configured, so its doorbell
-/// is ignored (evidence and the monitor ground truth:
-/// .agents/tasks/storage-layer/QEMU-CFG-FINDINGS.md). The legacy registers
-/// answered from the first read.
+/// The device is driven through the legacy (transitional) interface: the I/O-port BAR that QEMU's
+/// virtio-pci keeps beside the modern one, whose registers are one field each, at one offset, with
+/// one width. The modern common config's queue section does not answer on this QEMU build
+/// (queue_size reads 0xFFFF, num_queues 0, so a queue whose size the device never states is never
+/// configured and its doorbell is ignored); the legacy registers answer from the first read.
 ///
 /// The objects:
 ///   - the MmIo root resource, through /svc: the ECAM window the
@@ -50,16 +39,13 @@
 ///     the same thread as everything else, so requests serialize, which
 ///     one device queue makes true anyway.
 ///
-/// The events: the root routes a client's Open into the outgoing directory
-/// (design D11); the server takes the channel, and each Read on it parks in
-/// the slot, writes the request header, offers the descriptor chain through
-/// the available ring, rings the queue, and parks on the interrupt line
-/// until the device answers, whose answer complete() turns into the reply.
-/// A rescan's bring-up runs inside the control's on_signals(), on the Loop
-/// thread: nothing else runs under it, which is what makes the
-/// one-at-a-time device safe to re-enter. Before the driver leaves, the
-/// device is stopped and observed stopped, so the kernel never has to
-/// quarantine what it pinned.
+/// The events: the root routes a client's Open into the outgoing directory (design D11); the server
+/// takes the channel, and each Read on it parks in the slot, writes the request header, offers the
+/// descriptor chain through the available ring, rings the queue, and parks on the interrupt line
+/// until the device answers, whose answer complete() turns into the reply. A rescan's bring-up runs
+/// inside the control's on_signals(), on the Loop thread: nothing else runs under it, which is what
+/// makes the one-at-a-time device safe to re-enter. Before the driver leaves, the device is stopped
+/// and observed stopped, so the kernel never has to quarantine what it pinned.
 #include <ours/bti.hpp>
 #include <ours/interrupt.hpp>
 #include <ours/port.hpp>
@@ -364,9 +350,8 @@ class Driver final {
         m_outgoing = outgoing;
     }
 
-    /// The rescan: walk, claim, bring up, publish. NotFound for an
-    /// unchanged machine -- the answer, not a failure; otherwise why not,
-    /// the claim's own steps' statuses.
+    /// The rescan: walk, claim, bring up, publish. NotFound for an unchanged machine, the answer
+    /// and not a failure; otherwise why not, the claim's own steps' statuses.
     auto rescan() -> Status {
         // The walk is over every bus the ECAM window covers, one Config
         // per bus slice: a hot-added function sits behind the root port
@@ -427,21 +412,14 @@ class Driver final {
             return status;
         }
 
-        // The interrupt line, on the GSI the chipset's wiring names: a
-        // function on bus 0 at slot S, pin P, is wired to GSI 20 +
-        // ((S + P) & 3) -- the boot disk sat at slot 3, pin A, whose GSI 23
-        // the first driver carried as a constant. Behind a root port (a
-        // hot-added function's bus), INTx swizzles through the port: pin P
-        // on slot S reaches the port as pin ((S + P) & 3), and the port
-        // hands the machine the GSI of its own slot with that pin, on the
-        // same wiring. The port's slot and the claimed function's pin are
-        // config-space facts, read here: the port is bus 0's bridge whose
-        // secondary bus is the claimed function's, and the pin is the
-        // function's interrupt pin register at 0x3D (0x3C is the line
-        // register, the platform's own answer). A PciIrq method on the
-        // route service, planned with the driver manager, will name the
-        // line from the firmware's tables instead of this chipset rule.
-        // PCI INTx is level and active low, which ModeLevelLow says.
+        // The interrupt line, on the GSI the chipset's wiring names: a function on bus 0 at slot S,
+        // pin P, is wired to GSI 20 + ((S + P) & 3). Behind a root port (a hot-added function's
+        // bus), INTx swizzles through the port: pin P on slot S reaches the port as pin ((S + P) &
+        // 3), and the port hands the machine the GSI of its own slot with that pin, on the same
+        // wiring. The port's slot and the claimed function's pin are config-space facts, read here:
+        // the port is bus 0's bridge whose secondary bus is the claimed function's, and the pin is
+        // the function's interrupt pin register at 0x3D (0x3C is the line register, the platform's
+        // own answer). PCI INTx is level and active low, which ModeLevelLow says.
         u32 gsi = 0;
         {
             auto const slot = static_cast<u32>(found->index / pci::FUNCTIONS_PER_DEVICE);
@@ -519,10 +497,9 @@ class Driver final {
     }
 
   private:
-    /// The device, published into the registry's tree: a second server end
-    /// of the outgoing serves the mount, and the publish names the class,
-    /// the proposal and the protocol. One attempt, as before: the mount
-    /// handle goes with the message, and a retry would need a fresh pair.
+    /// The device, published into the registry's tree: a second server end of the outgoing serves
+    /// the mount, and the publish names the class, the proposal and the protocol. One attempt: the
+    /// mount handle goes with the message, and a retry would need a fresh pair.
     auto publish() -> Status {
         auto mount_server = Uandle::Invalid;
         auto mount = Uandle::Invalid;
