@@ -10,10 +10,8 @@
 
 namespace arch {
 
-/// Just the prior SIE (S-mode Interrupt Enable, sstatus bit 1) state, not a
-/// full register snapshot — SIE is the only bit local_irq_*() ever touches,
-/// so a bool is enough, rather than the full-register capture x86 and arm64
-/// use here.
+/// The prior SIE (S-mode Interrupt Enable, sstatus bit 1) state only: SIE is the only bit
+/// local_irq_*() touches, so a bool is enough.
 class ArchCpuState final {
   public:
     constexpr ArchCpuState() noexcept = default;

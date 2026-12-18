@@ -8,11 +8,9 @@
 
 namespace arch {
 
-// The base RISC-V ISA has no hardware RNG instruction; a true-entropy source
-// only exists behind the optional Zkr extension (the `seed` CSR), which
-// isn't in this project's -march baseline (see
-// kernel/arch/riscv/BUILD.gn:abi.integer-register). Always report
-// unavailable rather than guess at an extension that may not be present.
+// The base RISC-V ISA has no hardware RNG instruction; a true-entropy source exists only behind the
+// optional Zkr extension (the `seed` CSR), which is not in this project's -march baseline (see
+// kernel/arch/riscv/BUILD.gn:abi.integer-register). Always reports unavailable.
 inline auto rand(usize *) -> bool {
     return false;
 }

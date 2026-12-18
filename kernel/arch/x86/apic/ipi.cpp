@@ -13,11 +13,9 @@ auto apic_send_ipi_self(arch::IrqVec vector, ApicDeliveryMode mode) -> void {
 }
 
 namespace {
-    /// Everything about an IPI except who it is for.
-    ///
-    /// Split out because a multicast differs from a unicast in exactly one
-    /// field: physical destination mode names one APIC per send, so the rest
-    /// of the request is the same word for every target.
+    /// Everything about an IPI except who it is for: a multicast differs from a unicast in exactly
+    /// one field (physical destination mode names one APIC per send), so the rest of the request is
+    /// the same word for every target.
     auto make_ipi_request(arch::IrqVec vector, ApicDeliveryMode mode) -> arch::IpiRequest {
         arch::IpiRequest request{};
         request.set_vector(u32(vector));
@@ -44,10 +42,8 @@ auto apic_try_send_ipi_unicast(CpuNum target, arch::IrqVec vector, ApicDeliveryM
 
 auto apic_send_ipi_multicast(CpuMask const &targets, arch::IrqVec vector, ApicDeliveryMode mode)
     -> void {
-    // The CPU-to-APIC translation happens here and not inside the send loop,
-    // because it is this layer that knows the mapping -- and because doing it
-    // up front keeps the interrupt-disabled window down there to nothing but
-    // register writes.
+    // The CPU-to-APIC translation happens here, because this layer knows the mapping, and it keeps
+    // the interrupt-disabled window below to nothing but register writes.
     u32 dests[MAX_CPU];
     auto count = usize{0};
     targets.for_each([&dests, &count](CpuNum cpunum) { dests[count++] = cpunum_to_apic_id(cpunum); });

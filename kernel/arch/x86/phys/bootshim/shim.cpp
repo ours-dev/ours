@@ -1,26 +1,20 @@
-/// x86 boot-shim — GRUB's Multiboot2 entry point.
+/// x86 boot-shim: GRUB's Multiboot2 entry point.
 ///
-/// This is where the split the rest of the tree assumes actually happens:
-/// downstream of here, nothing understands Multiboot2, only OBI.  The shim
-/// parses the Multiboot2 handoff, views the OBI container GRUB loaded as a
-/// module, loads physload (the container's item 0) out of it as a separate
-/// image, and jumps to physload's own entry point.
+/// This is where the split the rest of the tree assumes happens: downstream of here, nothing
+/// understands Multiboot2, only OBI. The shim parses the Multiboot2 handoff, views the OBI
+/// container GRUB loaded as a module, loads physload (the container's item 0) out of it as a
+/// separate image, and jumps to physload's own entry point.
 ///
-/// physload is compiled position-independent and placed wherever this
-/// finds room -- ElfImage::init/load_at/relocate are already proven by
-/// physload's own use of them to load physboot; this is the same
-/// mechanism one hop earlier.  There is no symbol binding and no build-id
-/// pairing on this hop, unlike physload<->physboot: physload's entry takes
-/// a handful of plain values (obi_main(PhysAddr, usize,
-/// LegacyPlatformInfo const*) -- no methods, no vtables, and boot-shim and
-/// physload are always built together from the same tree, unlike a
-/// physload_module()), so no fragile ABI crosses this boundary.
+/// physload is compiled position-independent and placed wherever this finds room, by the
+/// ElfImage::init/load_at/relocate mechanism physload uses to load physboot. There is no symbol
+/// binding and no build-id pairing on this hop: physload's entry takes a handful of plain values
+/// (obi_main(PhysAddr, usize, LegacyPlatformInfo const*), no methods, no vtables), and boot-shim
+/// and physload are always built together from the same tree, so no fragile ABI crosses this
+/// boundary.
 ///
-/// ACPI RSDP and the memory map cross into physload as that third
-/// argument, converted from Multiboot2's own vocabulary into the same
-/// obi::MemoryRange shape a real OBI memory item already uses
-/// (ours/phys/legacy_platform_info.hpp).  Genuinely appending them as OBI
-/// items instead is deferred; see
+/// ACPI RSDP and the memory map cross into physload as that third argument, converted from
+/// Multiboot2's own vocabulary into the obi::MemoryRange shape a real OBI memory item uses
+/// (ours/phys/legacy_platform_info.hpp). Appending them as OBI items instead is tracked in
 /// .agents/tasks/phys-module-and-obi-tree/DESIGN.md.
 
 #include <ours/panic.hpp>
@@ -50,11 +44,9 @@ namespace {
     using bootshim::LegacyMemoryTranslator;
     using bootshim::MAX_LEGACY_MEMORY_RANGES;
 
-    /// Load physload out of the OBI container's item 0 and jump to it.
-    /// Never returns.  `mbi_base` is the raw Multiboot2 info block address
-    /// phys_main was handed -- not reachable from `legacy` itself, whose
-    /// memory_map view holds a pointer into that block's bytes but not the
-    /// block's own base address.
+    /// Loads physload out of the OBI container's item 0 and jumps to it. Never returns. `mbi_base`
+    /// is the raw Multiboot2 info block address phys_main was handed; `legacy`'s memory_map view
+    /// holds a pointer into that block's bytes but not the block's own base address.
     [[noreturn]]
     auto load_physload(LegacyBoot const &legacy, PhysAddr const mbi_base) -> void {
         auto const module = legacy.ramdisk;
@@ -82,13 +74,11 @@ namespace {
             panic("Invalid physload ELF: {}", static_cast<u32>(init_status));
         }
 
-        // Keep off: this image (shim itself, still running), the Multiboot
-        // info block (legacy.memory_map is a *view* into it -- corrupting
-        // it here would corrupt the very map find_scratch is about to
-        // read), and the OBI module (physload_bytes is a view into it, and
-        // ElfImage::load_at is about to read from it while writing
-        // somewhere else -- letting the two ranges overlap could have it
-        // read its own half-written output).
+        // Keep off: this image (the shim itself, still running); the Multiboot info block
+        // (legacy.memory_map is a *view* into it, and corrupting it would corrupt the map
+        // find_scratch is about to read); and the OBI module (physload_bytes is a view into it, and
+        // ElfImage::load_at reads from it while writing somewhere else, so overlapping ranges could
+        // have it read its own half-written output).
         auto const floor = std::max(
             {PhysAddr{reinterpret_cast<usize>(__executable_end)},
              PhysAddr{reinterpret_cast<usize>(legacy.ramdisk.data())} + legacy.ramdisk.size(),
@@ -111,12 +101,10 @@ namespace {
 
         log::info("boot-shim: physload at 0x{:X}, entry 0x{:X}", target.value(), entry.unwrap());
 
-        // Stack-local, not scratch-allocated: physload and everything it
-        // loads in turn (physboot, the kernel) run as plain nested calls on
-        // this same stack -- nothing downstream switches stacks before the
-        // kernel does -- so the translator and the ranges it owns outlive
-        // every read obi_main() or arch_detect_memory() will ever make of
-        // them.
+        // Stack-local, not scratch-allocated: physload and everything it loads in turn (physboot,
+        // the kernel) run as plain nested calls on this same stack, and nothing downstream switches
+        // stacks before the kernel does, so the translator and the ranges it owns outlive every
+        // read obi_main() or arch_detect_memory() makes of them.
         LegacyMemoryTranslator translator;
         auto const converted = translator.convert(legacy.memory_map.value());
         if (converted.dropped != 0) {

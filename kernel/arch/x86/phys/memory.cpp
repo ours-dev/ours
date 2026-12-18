@@ -7,11 +7,9 @@
 #include <acpi/numa.hpp>
 #include <logz4/log.hpp>
 
-// No arch_detect_memory() override here: boot-shim converts Multiboot2's
-// memory map into the same obi::MemoryRange vocabulary a real OBI memory
-// item uses (kernel/arch/x86/phys/bootshim/shim.cpp) before ever calling
-// into physload, so the arch-neutral default in kernel/phys/memory.cpp
-// already does the right thing with what it is handed.
+// No arch_detect_memory() override here: boot-shim converts Multiboot2's memory map into the
+// obi::MemoryRange vocabulary a real OBI memory item uses (kernel/arch/x86/phys/bootshim/shim.cpp)
+// before calling into physload, so the arch-neutral default in kernel/phys/memory.cpp handles it.
 
 namespace ours::phys {
 static bootmem::MemoryRegion BOOTSTRAP_MEMORY_REGIONS[100];

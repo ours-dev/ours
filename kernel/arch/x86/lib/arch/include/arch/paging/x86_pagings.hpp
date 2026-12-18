@@ -33,43 +33,32 @@ template <X86PagingLevel Level>
 struct X86Pte {
     using ValueType = PteVal;
 
-    /// An entry pointing at |addr|: a page mapped with |flags| when |terminal|,
-    /// otherwise the next table down.
+    /// An entry pointing at |addr|: a page mapped with |flags| when |terminal|, otherwise the next
+    /// table down.
     ///
-    /// A leaf carries exactly the permissions it was asked for. This used to OR
-    /// X86_KERNEL_PAGE_FLAGS -- Present, Accessed, Dirty, Writable and Global
-    /// -- into every leaf, after MmuFlagsConv::to_arch() had worked out the
-    /// right bits, so every page in the system was writable and global:
+    /// A leaf carries exactly the permissions it was asked for, as MmuFlagsConv::to_arch() worked
+    /// them out:
     ///
-    ///  - Writable everywhere meant no read-only mapping was read-only to the
-    ///    kernel. Kernel .text and .rodata, the IDT and GDT aliases, a
-    ///    program's read-only segments and the vDSO could all be written from
-    ///    ring 0, and a system call handed a pointer into the vDSO wrote its
-    ///    answer there and returned Ok.
-    ///  - Global on a user page meant its TLB entry survived the CR3 switch to
-    ///    another process. Every program is mapped at the same addresses, so
-    ///    the next one could run through the previous one's translation --
-    ///    and once a dead process's frames are freed (VmAspace::destroy), read
-    ///    and write whoever the allocator gives them to next.
+    ///  - Writable only where asked, so a read-only mapping is read-only to the kernel too
+    ///    (kernel .text and .rodata, the IDT and GDT aliases, a program's read-only segments
+    ///    and the vDSO).
+    ///  - Global only on kernel mappings, because only they are the same in every address
+    ///    space. A global user page's TLB entry would survive the CR3 switch to another
+    ///    process, and since every program is mapped at the same addresses the next one could
+    ///    run through the previous one's translation and, once a dead process's frames are
+    ///    freed (VmAspace::destroy), read and write whoever the allocator gives them to next.
     ///
-    /// Global belongs to kernel mappings only, because only they are the same
-    /// in every address space. This layer does not know which address space it
-    /// is filling, but it does not need to: a leaf without User is a kernel
-    /// page -- the kernel aspace maps nothing with User, and a user aspace maps
-    /// nothing without it below the kernel half it shares -- so "not User" is
-    /// exactly "kernel".
+    /// This layer does not know which address space it is filling, but it does not need to: a leaf
+    /// without User is a kernel page (the kernel aspace maps nothing with User, and a user aspace
+    /// maps nothing without it below the kernel half it shares), so "not User" is exactly "kernel".
     ///
-    /// Accessed is preset on every leaf, and Dirty on a writable one, so the
-    /// CPU does not have to set them itself on the first access; nothing reads
-    /// either bit yet.
+    /// Accessed is preset on every leaf, and Dirty on a writable one, so the CPU does not have to
+    /// set them itself on the first access.
     ///
-    /// A table entry grants everything -- Writable and User, and never NX,
-    /// since NX ANDs down the hierarchy -- because only the leaf may decide: an
-    /// upper-level entry that withheld a permission would withhold it from
-    /// every page beneath, and mapping a read-only segment first would then
-    /// poison the executable one next to it. It used to be the leaf's own flags
-    /// plus the kernel defaults, which made a table's permissions depend on
-    /// whichever page happened to be mapped under it first.
+    /// A table entry grants everything (Writable and User, and never NX, since NX ANDs down the
+    /// hierarchy) because only the leaf may decide: an upper-level entry that withheld a permission
+    /// would withhold it from every page beneath, and mapping a read-only segment first would
+    /// poison the executable one next to it.
     static constexpr auto make(PhysAddr addr, X86MmuFlags flags, bool terminal) -> X86Pte {
         auto const frame = static_cast<PteVal>(std::to_underlying(addr) & X86_PG_FRAME);
         if (!terminal) {
@@ -131,9 +120,8 @@ struct X86Paging: X86PagingBase {
     using Base = X86PagingBase;
     using Level = Base::Level;
 
-    // Each paging scheme names its own PTE flag type, so the neutral layer
-    // (PagingTraits, MapContext, ...) can reach it through the template
-    // parameter instead of a global `ArchMmuFlags` alias.
+    // Each paging scheme names its own PTE flag type, so the neutral layer (PagingTraits,
+    // MapContext, ...) reaches it through the template parameter instead of a global alias.
     using ArchMmuFlags = X86MmuFlags;
 
     template <Level AtLevel>

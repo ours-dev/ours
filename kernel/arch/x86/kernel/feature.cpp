@@ -5,9 +5,8 @@
 
 namespace ours {
 auto x86_has_feature(CpuFeatureType type) -> bool {
-    // CPUID is per logical CPU.  Querying it here keeps feature-dependent
-    // register programming correct on heterogeneous systems until the
-    // CPU-local storage subsystem is available during later boot.
+    // CPUID is per logical CPU; querying it here keeps feature-dependent register programming
+    // correct on heterogeneous systems until CPU-local storage is available later in boot.
     arch::X86CpuFeature features;
     features.init();
     return features.has_feature(type);

@@ -27,13 +27,9 @@
 #include <ustl/mem/container_of.hpp>
 
 namespace ours {
-/// One of the dedicated stacks an IST gate switches to (IntrStackOrdering).
-///
-/// base() and top() mean what they mean on mm::Stack: base() is the lowest
-/// byte, top() one past the highest -- the value a downward-growing stack
-/// starts from, and so the value a TSS IST slot holds. They used to be named
-/// the other way round (top() returned the lowest byte), which is harmless
-/// only as long as nothing loads one into %rsp.
+/// One of the dedicated stacks an IST gate switches to (IntrStackOrdering). base() and top() mean
+/// what they mean on mm::Stack: base() is the lowest byte, top() one past the highest, the value a
+/// downward-growing stack starts from and so the value a TSS IST slot holds.
 struct InterruptStack {
     constexpr static auto INTR_STACK_SIZE = 16_kb;
 
@@ -58,15 +54,10 @@ enum IntrStackOrdering {
     MAX_NUM_STACKS,
 };
 
-/// The TSS slot a dedicated stack is published in, as the IDT gate's ist
-/// field names it.
-///
-/// The two numberings differ by one and this is the only place they meet.
-/// IntrStackOrdering counts from 0 because it indexes X86PerCpu::intr_stack;
-/// the gate's ist field counts from 1 because 0 there means "stay on the
-/// current stack". Handing the ordering to the gate directly -- which
-/// x86_init_idt_early() used to do -- quietly gave #DF, ordering 0, no stack
-/// switch at all.
+/// The TSS slot a dedicated stack is published in, as the IDT gate's ist field names it. The two
+/// numberings differ by one and this is the only place they meet: IntrStackOrdering counts from 0
+/// because it indexes X86PerCpu::intr_stack; the gate's ist field counts from 1 because 0 there
+/// means "stay on the current stack".
 constexpr auto ist_slot(IntrStackOrdering which) -> u8 {
     return static_cast<u8>(which + 1);
 }
@@ -78,25 +69,16 @@ struct PACKED X86Tss {
     /// there is, 0 to 0xFFFF.
     constexpr static auto NUM_IO_PORTS = static_cast<u32>(arch::MAX_IO_BITMAP_BYTES * 8);
 
-    /// Points the CPU at the I/O permission bitmap below and closes every
-    /// port in it.
-    ///
-    /// Ring 3 runs at IOPL 0, so its in/out/ins/outs are decided by this
-    /// bitmap: a set bit refuses the port with #GP, a clear bit lets the
-    /// access through without the kernel seeing anything. The bitmap used to
-    /// be left as the zero-initialised storage gave it -- every port open --
-    /// so any program could reset the machine through port 0x64 or 0xCF9,
-    /// rewrite PCI configuration through 0xCF8/0xCFC, or program the PIT and
-    /// the PIC, and none of it was a fault the kernel could kill it for.
-    /// Every bit set here is every port closed. The ports a process opened
-    /// with ioports_request are cleared again by IoBitmap::load()
-    /// (io_bitmap.hpp) while one of its threads runs on this CPU, and set
-    /// once another process's thread takes the CPU over.
-    ///
-    /// The byte after the bitmap is all ones as well, as the architecture
-    /// requires: an access that straddles the last byte reads one past it.
-    ///
-    /// Called before ltr, from x86_setup_tss_percpu() (descriptor.cpp).
+    /// Points the CPU at the I/O permission bitmap below and closes every port in it. Ring 3 runs
+    /// at IOPL 0, so its in/out/ins/outs are decided by this bitmap: a set bit refuses the port
+    /// with #GP, a clear bit lets the access through without the kernel seeing anything. Every bit
+    /// set here is every port closed, so no program can reset the machine through port 0x64 or
+    /// 0xCF9, rewrite PCI configuration through 0xCF8/0xCFC, or program the PIT and the PIC. The
+    /// ports a process opened with ioports_request are cleared again by IoBitmap::load()
+    /// (io_bitmap.hpp) while one of its threads runs on this CPU, and set once another process's
+    /// thread takes the CPU over. The byte after the bitmap is all ones as well, as the
+    /// architecture requires: an access that straddles the last byte reads one past it. Called
+    /// before ltr, from x86_setup_tss_percpu() (descriptor.cpp).
     FORCE_INLINE
     auto init() -> void {
         io_port_bitmap_base = static_cast<u16>(ustl::mem::offset_of(&Self::io_bitmap));

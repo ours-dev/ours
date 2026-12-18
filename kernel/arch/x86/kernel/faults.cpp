@@ -34,32 +34,22 @@ namespace {
                    frame.r15);
     }
 
-    /// Reports a CPU exception the kernel cannot recover from, and stops.
-    ///
-    /// The register dump is the whole point. An exception taken in kernel mode
-    /// has no other witness: there is no debugger attached, no core to inspect
-    /// afterwards, and the halt below means nothing further will be printed. So
-    /// everything needed to place the fault -- the instruction it happened on,
-    /// the error code the CPU pushed, and the register that most likely holds
-    /// the bad value -- has to go out on the serial line here or be lost.
-    ///
-    /// `rip` is printed as an image-relative offset as well as an absolute
-    /// address, because the kernel is a static PIE relocated at load time: the
-    /// absolute address differs from run to run, while the offset is what can be
-    /// looked up directly in `llvm-objdump -d vmours`.
+    /// Reports a CPU exception the kernel cannot recover from, and stops. An exception taken in
+    /// kernel mode has no other witness (no debugger attached, no core to inspect afterwards, and
+    /// the halt below means nothing further is printed), so the register dump goes out on the
+    /// serial line here: the instruction it happened on, the error code the CPU pushed, and the
+    /// register that most likely holds the bad value. `rip` is printed as an image-relative offset
+    /// as well as an absolute address: the kernel is a static PIE relocated at load time, so the
+    /// absolute address differs from run to run, while the offset can be looked up directly in
+    /// `llvm-objdump -d vmours`.
     [[noreturn]]
     static auto panic_exception(arch::IrqFrame *frame, char const *msg) -> void {
         log::error("{}: vector={}, error_code={:#x}", msg, u32(frame->vector), frame->error_code);
 
-        // The faulting address, which the dump did not carry and which is the
-        // first thing anyone reading it wants. CR2 is only meaningful for a
-        // page fault, and only until the next one, which cannot happen here --
-        // nothing below faults and the function ends in a halt loop.
-        //
-        // For an instruction-fetch fault it equals rip and says nothing new;
-        // for every data fault it is the whole question, and a dump that
-        // printed rip alone left the reader to guess which address the
-        // instruction was reaching for.
+        // The faulting address. CR2 is meaningful only for a page fault, and only until the next
+        // one, which cannot happen here (nothing below faults and the function ends in a halt
+        // loop). For an instruction-fetch fault it equals rip; for every data fault it is the
+        // address the instruction was reaching for.
         if (frame->vector == arch::IrqVec::PageFault) {
             log::error("  cr2={:#x}", arch::Cr2::read().get<arch::Cr2::Address>());
         }
@@ -75,24 +65,19 @@ namespace {
         return (frame->cs & 0x3) != 0;
     }
 
-    /// The kind of user exception |vector| is, when a thread in ring 3 raises
-    /// it and the kernel should kill its process for it; none for a vector
-    /// that is not the thread's doing.
+    /// The kind of user exception |vector| is, when a thread in ring 3 raises it and the kernel
+    /// should kill its process for it; none for a vector that is not the thread's doing.
     ///
-    /// #UD is its own kind, #PF is FatalPageFault once the address space has
-    /// failed to resolve it, #DB and #BP are breakpoints, and the rest of the
-    /// faults a program can cause are General. A ring-3 #CP is among them: it
-    /// is the program's, so it kills the program rather than the kernel. CET
-    /// is not enabled, so no #CP can arrive yet.
+    /// #UD is its own kind, #PF is FatalPageFault once the address space has failed to resolve it,
+    /// #DB and #BP are breakpoints, and the rest of the faults a program can cause are General. A
+    /// ring-3 #CP is among them: it is the program's, so it kills the program rather than the
+    /// kernel (CET is not enabled, so none arrives). #BP and #OF do not arrive from ring 3: every
+    /// IDT gate has DPL 0 (idt.cpp), so `int3` from ring 3 is a #GP, and INTO is #UD in 64-bit
+    /// mode.
     ///
-    /// #BP and #OF cannot actually arrive from ring 3 today: every IDT gate
-    /// has DPL 0 (idt.cpp), so `int3` from ring 3 is a #GP, and INTO is #UD
-    /// in 64-bit mode. They are mapped for completeness.
-    ///
-    /// Not here, and fatal whatever the ring: #NM, #DF, #CSO, #TS, #MC, #VE,
-    /// #VC -- nothing a program can cause short of a kernel bug or broken
-    /// hardware. Not here either: NMI, which is not the thread's doing; it
-    /// goes to the lockup detector, whichever ring it interrupted.
+    /// Not here, and fatal whatever the ring: #NM, #DF, #CSO, #TS, #MC, #VE, #VC, which a program
+    /// can cause only through a kernel bug or broken hardware. NMI is not here either: it is not
+    /// the thread's doing, and goes to the lockup detector whichever ring it interrupted.
     auto user_exception_type(arch::IrqVec const vector) -> ustl::Option<task::ExceptionType> {
         using arch::IrqVec;
         using task::ExceptionType;
@@ -146,9 +131,9 @@ namespace {
                                 task::ExceptionContext *user_exception) -> bool {
         using namespace arch;
         if (vector == IrqVec::PageFault) {
-            // CR2 first, before anything that could itself fault and replace
-            // it: interrupts are still off here, and the handler below may
-            // well take a fault of its own while it looks for the page.
+            // CR2 first, before anything that could itself fault and replace it: interrupts are
+            // still off here, and the handler below may take a fault of its own while it looks for
+            // the page.
             auto const cr2 = VirtAddr{Cr2::read().get<Cr2::Address>()};
             if (x86_handle_page_fault(frame, cr2) == Status::Ok) {
                 return false;
@@ -161,9 +146,8 @@ namespace {
             panic_exception(frame, "Unhandled page fault");
         }
 
-        // A fault a program raised is its own, not the kernel's: it is handed
-        // up to kill the process rather than handled -- or panicked on --
-        // below. The switch below is what ring 0 gets.
+        // A fault a program raised is its own, not the kernel's: it is handed up to kill the
+        // process. The switch below is what ring 0 gets.
         if (is_from_uspace(frame)) {
             if (auto const type = user_exception_type(vector)) {
                 *user_exception = make_user_exception(*type, frame, VirtAddr{});
@@ -171,17 +155,12 @@ namespace {
             }
         }
 
-        // Everything below that panics is a *fault*: the CPU pushes the address
-        // of the instruction that raised it, so returning re-executes that same
-        // instruction and raises it again, forever. Logging a mnemonic and
-        // breaking -- which is what these cases used to do -- therefore turns
-        // any one of them into a silent hang that buries the original cause
-        // under an endless stream of identical lines.
-        //
-        // The three that stay non-fatal are the ones where returning is
-        // meaningful: #DB and #BP are traps, so the pushed address is already
-        // past the instruction, and an NMI is external rather than a
-        // consequence of the interrupted code.
+        // Everything below that panics is a *fault*: the CPU pushes the address of the instruction
+        // that raised it, so returning would re-execute it and raise it again, forever, and
+        // panicking keeps the original cause visible. The three that stay non-fatal are the ones
+        // where returning is meaningful: #DB and #BP are traps, so the pushed address is already
+        // past the instruction, and an NMI is external rather than a consequence of the interrupted
+        // code.
         switch (vector) {
             case IrqVec::DivideError:
                 panic_exception(frame, "#DE Divide error");
@@ -264,11 +243,9 @@ namespace {
                 break;
 
             case IrqVec::ApicPmi:
-                // Nothing arms the PMU to interrupt: its LVT entry stays masked
-                // from init_apic_pmi() on, since the profiler samples from
-                // timers and the PMU is to return as a facility of its own,
-                // not as a sampling source. A PMI here is unexpected; say so
-                // and acknowledge it rather than panic.
+                // Nothing arms the PMU to interrupt: its LVT entry stays masked from
+                // init_apic_pmi() on, since the profiler samples from timers. A PMI here is
+                // unexpected; say so and acknowledge it rather than panic.
                 log::warn("APIC PMI with no PMU user");
                 apic_issue_eoi();
                 break;
@@ -317,12 +294,11 @@ namespace {
                                 task::ExceptionContext const &context) -> task::ExceptionOutcome {
         using task::Thread;
 
-        // The frame is on this thread's own kernel stack, which is what lets
-        // it outlive delivery, which can block and switch the thread out, and
-        // what a resumed thread returns to ring 3 through. It stays true while
-        // every exception uses the one kernel stack; a #DB moved onto an IST
-        // stack (percpu.hpp reserves DEBUG_BREAK_STACK) would break it, and
-        // this is where that would show.
+        // The frame is on this thread's own kernel stack, which lets it outlive delivery (which can
+        // block and switch the thread out) and is what a resumed thread returns to ring 3 through.
+        // That holds while every exception uses the one kernel stack; a #DB moved onto an IST stack
+        // (percpu.hpp reserves DEBUG_BREAK_STACK) would break it, and this is where that would
+        // show.
         auto const &stack = Thread::Current::get()->kernel_stack();
         auto const where = VirtAddr{reinterpret_cast<usize>(frame)};
         DEBUG_ASSERT(where >= stack.base() && where < stack.top(),
@@ -356,51 +332,41 @@ auto task::arch_dump_exception_context(task::ExceptionContext const &context) ->
               frame->r15);
 }
 
-/// The pending-signal check on the way out of a system call, called by
-/// x86_syscall (syscall.S) after the dispatcher returns and before the saved
-/// user registers are popped. Interrupts are off, as process_pending_signals()
-/// requires. It may not return: a pending Kill exits the thread here.
-///
-/// The saved user registers are not passed: nothing here reads them yet. A
-/// debugger that reads a suspended thread's state will need them.
+/// The pending-signal check on the way out of a system call, called by x86_syscall (syscall.S)
+/// after the dispatcher returns and before the saved user registers are popped. Interrupts are off,
+/// as process_pending_signals() requires. It may not return: a pending Kill exits the thread here.
+/// The saved user registers are not passed: nothing here reads them.
 extern "C" auto x86_syscall_process_pending_signals() -> void {
     task::Thread::Current::process_pending_signals();
 }
 
-/// The C++ half of paranoid_common (exception.S): NMI, #DF and #MC, which
-/// idt.S keeps away from interrupt_common and arch_handle_exception().
+/// The C++ half of paranoid_common (exception.S): NMI, #DF and #MC, which idt.S keeps away from
+/// interrupt_common and arch_handle_exception().
 ///
-/// %gs first. These three can interrupt a swapgs pair half done, so on entry
-/// %gs.base may be the user's even though the frame's CS says ring 0 (the
-/// comment on paranoid_common has the windows). Until the ScopedInstall below
-/// is built nothing may touch per-CPU storage -- no Cpu::id(), no
-/// Thread::Current, no logging -- which is why the CPU comes from TR. It
-/// holds because this kernel compiles with -fno-stack-protector and traps
-/// UBSan in place: no instrumentation reads %gs behind the code's back. A
-/// stack protector keyed off %gs, or a tracing hook on function entry, would
-/// have to be kept out of this function and of the two it calls first.
+/// %gs first. These three can interrupt a swapgs pair half done, so on entry %gs.base may be the
+/// user's even though the frame's CS says ring 0 (the comment on paranoid_common has the windows).
+/// Until the ScopedInstall below is built nothing may touch per-CPU storage (no Cpu::id(), no
+/// Thread::Current, no logging), which is why the CPU comes from TR. That holds because this kernel
+/// compiles with -fno-stack-protector and traps UBSan in place: no instrumentation reads %gs behind
+/// the code's back. A stack protector keyed off %gs, or a tracing hook on function entry, must be
+/// kept out of this function and of the two it calls.
 ///
-/// Then none of arch_handle_exception()'s bookkeeping. These vectors arrive
-/// anywhere -- inside another interrupt's handler, between the preamble and
-/// postamble of one, with a per-CPU structure half updated -- and the
-/// bookkeeping is exactly what they must not touch:
+/// Then none of arch_handle_exception()'s bookkeeping. These vectors arrive anywhere, inside
+/// another interrupt's handler or between its preamble and postamble, with a per-CPU structure half
+/// updated, and the bookkeeping is exactly what they must not touch:
 ///
-///  - the preamble and postamble write the per-CPU CURRENT_FRAME and move
-///    the preempt count. An NMI nested in an IRQ used to run the full set, so
-///    its postamble cleared CURRENT_FRAME to null under the IRQ still on the
-///    stack, which then carried on believing it had a frame;
-///  - preempting would switch threads while NMIs are still masked, which they
-///    stay until the next iretq, and that iretq would then belong to some
-///    other thread's return path;
+///  - the preamble and postamble write the per-CPU CURRENT_FRAME and move the preempt
+///    count; an NMI nested in an IRQ that ran them would clear CURRENT_FRAME to null under
+///    the IRQ still on the stack;
+///  - preempting would switch threads while NMIs are still masked, which they stay until
+///    the next iretq, and that iretq would then belong to some other thread's return path;
 ///  - processing signals could exit the thread from inside an NMI.
 ///
-/// #DF and #MC stop the kernel in x86_dispatch_exception() and never return;
-/// they come this way because nothing on a double-fault or machine-check path
-/// should depend on per-CPU state being consistent -- %gs included. None of
-/// the three is a user exception (user_exception_type()), so nothing comes
-/// back to deliver.
-///
-/// arch_handle_exception() asserts that none of the three ever reaches it.
+/// #DF and #MC stop the kernel in x86_dispatch_exception() and never return; they come this way
+/// because nothing on a double-fault or machine-check path should depend on per-CPU state being
+/// consistent, %gs included. None of the three is a user exception (user_exception_type()), so
+/// nothing comes back to deliver. arch_handle_exception() asserts that none of the three ever
+/// reaches it.
 extern "C" auto x86_handle_paranoid_exception(arch::IrqFrame *frame) -> void {
     mm::CpuLocal::ScopedInstall const kernel_gs{x86_cpu_num_from_tr()};
 
@@ -425,13 +391,11 @@ extern "C" auto arch_handle_exception(arch::IrqFrame *frame) -> void {
     auto const raised = x86_dispatch_exception(vector, frame, &user_exception);
     auto const need_preempt = irq::leave_trap(previous_frame);
 
-    // The order is: finish the interrupt, then preempt, then signals. Signals
-    // come last because the next change to them lets a pending Kill exit the
-    // thread from here, and a thread that exits must not leave behind the
-    // preempt count the preamble raised or a CURRENT_FRAME pointing into its
-    // dead stack -- so the interrupt has to be fully put away first. They
-    // also come after the preemption, so that a signal sent while this thread
-    // was switched out is seen before it returns to ring 3 rather than one
+    // The order is: finish the interrupt, then preempt, then signals. Signals come last because a
+    // pending Kill can exit the thread from here, and a thread that exits must not leave behind the
+    // preempt count the preamble raised or a CURRENT_FRAME pointing into its dead stack, so the
+    // interrupt has to be fully put away first. They come after the preemption so that a signal
+    // sent while this thread was switched out is seen before it returns to ring 3 rather than one
     // interrupt later.
     if (need_preempt) {
         Thread::Current::preempt();

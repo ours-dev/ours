@@ -81,20 +81,12 @@ class XApic final {
         return (read_reg(XApicRegType::LvtTimer) & TIMER_MODE_MASK) == (u32{2} << 17);
     }
 
-    /// Programs the spurious-interrupt vector register: the vector on which a
-    /// spurious interrupt is reported, and bit 8, which is the local APIC's
-    /// *software enable*.
-    ///
-    /// Bit 8 is not a detail. An x86 core comes out of reset -- and out of
-    /// INIT/SIPI -- with SVR = 0x0000'00FF, software-disabled, and a
-    /// software-disabled local APIC delivers nothing at all: no IPI, no LVT,
-    /// no timer. Only the boot CPU escapes this by accident, because the
-    /// firmware enables its APIC before handing over (QEMU's OVMF leaves
-    /// SVR = 0x10F on the BSP and 0xFF on every AP, which is exactly what the
-    /// boot log showed).
-    ///
-    /// So every CPU writes this word itself, the boot one included, rather
-    /// than relying on what the firmware left.
+    /// Programs the spurious-interrupt vector register: the vector on which a spurious interrupt is
+    /// reported, and bit 8, the local APIC's *software enable*. An x86 core comes out of reset (and
+    /// out of INIT/SIPI) with SVR = 0x0000'00FF, software-disabled, and a software-disabled local
+    /// APIC delivers nothing at all: no IPI, no LVT, no timer. The boot CPU is usually enabled by
+    /// the firmware before it hands over, so every CPU writes this word itself, the boot one
+    /// included, rather than relying on what the firmware left.
     auto enable(IrqVec spurious_vector) noexcept -> void {
         update_reg(XApicRegType::SpuriousVector, VECTOR_MASK,
                    (static_cast<u32>(spurious_vector) & VECTOR_MASK) | SOFTWARE_ENABLE);
@@ -131,13 +123,10 @@ class XApic final {
                       INTERRUPT_MASK);
     }
 
-    /// send_ipi(), but it gives up rather than hanging on an ICR that never
-    /// goes idle. Returns false when it gave up, in which case nothing was
-    /// written and no IPI was sent.
-    ///
-    /// The bounded form is for exactly the places where a wedged APIC must not
-    /// take the sender with it: starting a CPU, its caller today, and NMI
-    /// delivery. Those are the paths with nobody left to report the hang.
+    /// send_ipi(), but it gives up rather than hanging on an ICR that never goes idle. Returns
+    /// false when it gave up, in which case nothing was written and no IPI was sent. It is for the
+    /// places where a wedged APIC must not take the sender with it: starting a CPU and NMI
+    /// delivery, which have nobody left to report the hang.
     [[nodiscard]]
     auto try_send_ipi(IpiRequest const &request) noexcept -> bool {
         AutoInterruptDisabler guard;
@@ -155,26 +144,18 @@ class XApic final {
 
     /// Issues one IPI.
     ///
-    /// The ICR is two registers and the order matters: IcrHigh (0x310) only
-    /// parks the destination APIC ID, while the write to IcrLow (0x300) is
-    /// what actually sends. Both writes have to happen with interrupts off,
-    /// or a handler that sends an IPI of its own could land between them and
-    /// leave this one addressed to the wrong CPU.
+    /// The ICR is two registers and the order matters: IcrHigh (0x310) only parks the destination
+    /// APIC ID, while the write to IcrLow (0x300) is what actually sends. Both writes have to
+    /// happen with interrupts off, or a handler that sends an IPI of its own could land between
+    /// them and leave this one addressed to the wrong CPU.
     ///
-    /// The idle wait is *before* the writes, not after. What the hardware
-    /// requires is that the ICR be idle when it is next written; it does not
-    /// require the sender to watch its own IPI land. Waiting afterwards --
-    /// which is what this used to do -- bought nothing and put the delivery
-    /// latency of a message meant for another CPU on this one's critical
-    /// path, on a wakeup path that every cross-CPU unpark now walks. Moved to
-    /// the front, the check is free in the common case (a single IPI with any
-    /// gap after it finds the ICR already idle) and only actually waits when
-    /// two sends really are back to back, which is the one case the rule is
-    /// about.
-    ///
-    /// It has to be inside the interrupt disabler, not before it: waiting
-    /// outside would let an interrupt issue its own IPI in the gap and make
-    /// the ICR busy again just as this one starts writing.
+    /// The idle wait comes before the writes: the hardware requires that the ICR be idle when it is
+    /// next written, not that the sender watch its own IPI land, and waiting afterwards would put
+    /// the delivery latency of a message meant for another CPU on this one's critical path. At the
+    /// front the check is free in the common case (a single IPI with any gap after it finds the ICR
+    /// already idle) and only waits when two sends really are back to back. It is inside the
+    /// interrupt disabler, not before it: waiting outside would let an interrupt issue its own IPI
+    /// in the gap and make the ICR busy again just as this one starts writing.
     auto send_ipi(IpiRequest const &request) noexcept -> void {
         AutoInterruptDisabler guard;
         wait_icr_idle();
@@ -182,18 +163,11 @@ class XApic final {
         write_reg(XApicRegType::IcrLow, request.icr_low());
     }
 
-    /// Sends |request| to each APIC id in |dests|, one after another.
-    ///
-    /// Physical destination mode addresses exactly one APIC per write, so a
-    /// multicast really is N sends and the two register writes per target are
-    /// irreducible. What is not irreducible is everything around them, and
-    /// this used to pay all of it N times: a fresh IpiRequest built field by
-    /// field when only the destination differs, and its own pushf/cli/popf
-    /// around each one.
-    ///
-    /// One interrupt-disabled window for the whole set: interrupts go off once
-    /// and the loop runs inside. The window is longer, which is the trade being
-    /// made: N sends of a handful of MMIO writes, against N times the cost of
+    /// Sends |request| to each APIC id in |dests|, one after another. Physical destination mode
+    /// addresses exactly one APIC per write, so a multicast is N sends, with two register writes
+    /// per target. The request is built once, with only the destination differing, and the whole
+    /// set runs in one interrupt-disabled window: interrupts go off once and the loop runs inside,
+    /// trading a longer window of N sends of a handful of MMIO writes against N times the cost of
     /// entering and leaving it.
     template <typename Dests>
     auto send_ipi_multicast(IpiRequest request, Dests const &dests) noexcept -> void {
@@ -229,14 +203,10 @@ class XApic final {
         update_reg(type, INTERRUPT_MASK, 0);
     }
 
-    /// Read-modify-write of one APIC register: clear the |clear| bits, then
-    /// set the |set| bits.
-    ///
-    /// Every write to an APIC register in this class is that shape -- an LVT
-    /// entry is a vector packed beside mode and mask bits that the write must
-    /// preserve -- and it had been spelled out longhand five times. Naming it
-    /// also names the ordering: clear first, then set, so a caller that lists
-    /// a bit in both means "set it".
+    /// Read-modify-write of one APIC register: clear the |clear| bits, then set the |set| bits.
+    /// Every write to an APIC register in this class has that shape (an LVT entry is a vector
+    /// packed beside mode and mask bits that the write must preserve). Clear first, then set, so a
+    /// caller that lists a bit in both means "set it".
     auto update_reg(XApicRegType type, u32 clear, u32 set) noexcept -> void {
         write_reg(type, (read_reg(type) & ~clear) | set);
     }
@@ -258,21 +228,12 @@ class XApic final {
                                                 static_cast<u32>(type));
     }
 
-    /// Spins until the ICR is idle, i.e. until any previously issued IPI has
-    /// been accepted by its destination.
-    ///
-    /// Only the delivery-status bit is read. The loop used to read the error
-    /// status register each time round as well, as an escape hatch, and that
-    /// was worth nothing twice over: ESR only latches a new value after a
-    /// write to it, so reading it bare returns whatever was left from some
-    /// earlier error and never reports this one -- while doubling the
-    /// uncached MMIO traffic of every iteration. A stale non-zero ESR would
-    /// have broken the loop early and let the next write clobber an ICR that
-    /// was still busy, which is the exact failure the wait exists to prevent.
-    ///
-    /// Unbounded. The NMI and CPU-bring-up paths, where a wedged ICR must not
-    /// take the sender down with it, want the bounded try_wait_icr_idle()
-    /// below instead.
+    /// Spins until the ICR is idle, i.e. until any previously issued IPI has been accepted by its
+    /// destination. Only the delivery-status bit is read: the error status register only latches a
+    /// new value after a write to it, so reading it bare returns whatever an earlier error left and
+    /// never reports this one, and a stale non-zero ESR would break the loop early and let the next
+    /// write clobber an ICR that was still busy. Unbounded; the NMI and CPU-bring-up paths, where a
+    /// wedged ICR must not take the sender down with it, use the bounded try_wait_icr_idle() below.
     auto wait_icr_idle() const noexcept -> void {
         while ((read_reg(XApicRegType::IcrLow) & ICR_DELIVERY_STATUS_PENDING) != 0) {
             spin_hint();

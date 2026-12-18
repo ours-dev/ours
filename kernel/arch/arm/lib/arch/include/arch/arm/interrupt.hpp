@@ -10,11 +10,9 @@
 
 namespace arch {
 
-/// Snapshot of PSTATE.DAIF (the whole register, not just the I bit — mirrors
-/// x86's ArchCpuState capturing all of RFLAGS). Only maskable IRQs (the I
-/// bit) are touched by local_irq_disable()/enable(), matching the scope of
-/// x86's cli/sti; save/restore round-trip the full register so anything
-/// else in it is left exactly as found.
+/// Snapshot of PSTATE.DAIF (the whole register, not just the I bit). Only maskable IRQs (the I bit)
+/// are touched by local_irq_disable()/enable(); save/restore round-trip the full register so
+/// anything else in it is left exactly as found.
 class ArchCpuState final {
   public:
     constexpr ArchCpuState() noexcept = default;

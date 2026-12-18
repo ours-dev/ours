@@ -1,16 +1,13 @@
 /// SPDX-License-Identifier: MIT
 /// Copyright (c) 2026 ours Developers
 ///
-/// The TSC as a time source. Enrolled only when CPUID names the TSC
-/// invariant (fixed rate, coherent across CPUs) and the APIC calibration
-/// measured its frequency: those are what make it safe to sample from
-/// arbitrary threads. Rated above the HPET (250), which stays enrolled as
-/// the fallback the design anticipates for a machine without an invariant
-/// TSC -- the better source switches the clocks live.
+/// The TSC as a time source. Enrolled only when CPUID names the TSC invariant (fixed rate, coherent
+/// across CPUs) and the APIC calibration measured its frequency: those make it safe to sample from
+/// arbitrary threads. Rated above the HPET (250), which stays enrolled as the fallback for a
+/// machine without an invariant TSC; the better source switches the clocks live.
 ///
-/// The frequency comes from the APIC calibration rather than a fresh
-/// measurement: it already timed the TSC against a clock source over two
-/// windows, which is exactly the work a calibration would redo.
+/// The frequency comes from the APIC calibration, which already timed the TSC against a clock
+/// source over two windows.
 #include <ours/arch/apic.hpp>
 #include <ours/arch/x86/feature.hpp>
 #include <ours/time/clock.hpp>

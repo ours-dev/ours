@@ -98,46 +98,31 @@ static auto x86_set_vector_ist(arch::IrqVec vec, u8 slot) -> void {
 
 INIT_CODE
 auto x86_init_idt_early() -> void {
-    // Every stub in idt.S opens with `clac`, unconditionally, and the comment
-    // there says it must stay the first instruction. This is why: `clac` is an
-    // SMAP instruction, so on a CPU without SMAP it raises #UD -- and since the
-    // #UD stub opens with `clac` as well, the very first exception of any kind
-    // would become an endless #UD, then #DF, then a triple fault, taking the
-    // real fault down with it and leaving nothing to diagnose from.
-    //
-    // The fix is not to rewrite the text but to point every gate three bytes
-    // past it. A stub is only ever entered through the IDT, so no other path
-    // can reach the instruction being skipped, and no page has to be made
-    // writable to do it. Skipping is also correct rather than merely expedient:
-    // AC is what SMAP acts on, so with no SMAP there is nothing to clear.
-    //
-    // Patching the text at boot through `.code-patches` is not an option:
-    // this kernel does not build with them (ours_kernel_has_code_patches is
-    // false).
-    //
-    // x86_has_feature() runs its own CPUID, so this works at this point in
-    // boot without depending on any feature cache being populated yet.
+    // Every stub in idt.S opens with `clac`, which must stay the first instruction. `clac` is an
+    // SMAP instruction, so on a CPU without SMAP it raises #UD; since the #UD stub opens with
+    // `clac` as well, the very first exception of any kind would become an endless #UD, then #DF,
+    // then a triple fault, taking the real fault down with it. So without SMAP every gate points
+    // three bytes past it. A stub is only entered through the IDT, so no other path reaches the
+    // instruction being skipped, and no page has to be made writable; skipping is also correct,
+    // because AC is what SMAP acts on, so with no SMAP there is nothing to clear. Patching the text
+    // at boot through `.code-patches` is not available: this kernel does not build with them
+    // (ours_kernel_has_code_patches is false). x86_has_feature() runs its own CPUID, so this works
+    // at this point in boot without a populated feature cache.
     auto const clac_shift = x86_has_feature(CpuFeatureType::Smap) ? usize(0) : CLAC_SIZE;
     for (auto &entry: IDT) {
         rectify_idt(entry, clac_shift);
     }
 
-    // The three vectors that can arrive with %rsp unusable take a stack of
-    // their own: #DF, when a kernel stack overflow leaves nowhere to push the
-    // #PF; NMI and #MC, which can land at any instruction -- including
-    // between SYSCALL and the stack swap in syscall.S, where %rsp is still
-    // the user's. These used to pass the IntrStackOrdering straight in, which
-    // numbers from 0, so #DF got ist = 0 -- "no switch" -- and NMI and #MC
-    // named slots x86_setup_tss_percpu() never filled, switching to %rsp = 0.
-    //
-    // #DB keeps the thread's stack: DEBUG_BREAK_STACK is reserved but not
-    // assigned, because deliver_user_exception() relies on every exception
-    // frame living on the thread's kernel stack.
+    // The three vectors that can arrive with %rsp unusable take a stack of their own: #DF, when a
+    // kernel stack overflow leaves nowhere to push the #PF; NMI and #MC, which can land at any
+    // instruction, including between SYSCALL and the stack swap in syscall.S, where %rsp is still
+    // the user's. The gate's ist field is 1-based (0 means "no switch"), which ist_slot() converts
+    // from the IntrStackOrdering. #DB keeps the thread's stack: DEBUG_BREAK_STACK is reserved but
+    // not assigned, because deliver_user_exception() relies on every exception frame living on the
+    // thread's kernel stack.
     x86_set_vector_ist(arch::IrqVec::DoubleFault, ist_slot(DOUBLE_FAULT_STACK));
     x86_set_vector_ist(arch::IrqVec::Nmi, ist_slot(NMI_STACK));
     x86_set_vector_ist(arch::IrqVec::MachineCheck, ist_slot(MACHINE_CHECK_STACK));
-
-    // x86_dump_idt();
 }
 
 INIT_CODE

@@ -8,12 +8,10 @@
 
 namespace arch {
 
-// RNDR (FEAT_RNG, ARMv8.5-A) is optional, so check ID_AA64ISAR0_EL1[63:60]
-// before using it — a value of 0b0001 means the instruction is implemented.
-// Written as the raw Sop0_op1_CRn_CRm_op2 register encoding (S3_3_C2_C4_0)
-// rather than the `rndr` mnemonic so this doesn't need -march=+rng: reading
-// an unimplemented system register this way still assembles, it's the
-// feature check above that decides whether the read is meaningful.
+// RNDR (FEAT_RNG, ARMv8.5-A) is optional, so check ID_AA64ISAR0_EL1[63:60] before using it: 0b0001
+// means the instruction is implemented. Written as the raw S3_3_C2_C4_0 register encoding rather
+// than the `rndr` mnemonic so it assembles without -march=+rng; the feature check decides whether
+// the read is meaningful.
 inline auto rand(usize *value) -> bool {
     u64 isar0;
     asm volatile("mrs %0, id_aa64isar0_el1" : "=r"(isar0));

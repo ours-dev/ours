@@ -13,27 +13,23 @@
 
 namespace ours {
 namespace {
-    /// Whether `pc` may be where a user thread starts or resumes: an address
-    /// inside the user address space.
+    /// Whether `pc` may be where a user thread starts or resumes: an address inside the user
+    /// address space.
     ///
-    /// This is what keeps IRETQ and SYSRET from faulting in ring 0. On Intel
-    /// both raise #GP on a non-canonical return address *before* the
-    /// privilege change -- in ring 0, after the swapgs that put the user's
-    /// %gs back, and for SYSRET on the user's stack too. interrupt_common sees
-    /// a kernel CS in that #GP's frame, skips its swapgs, and runs the handler
-    /// on per-CPU data the user placed. AMD raises the fault in ring 3
-    /// instead, and so does QEMU's TCG, which is why booting under QEMU shows
-    /// nothing worse than a killed process.
+    /// This keeps IRETQ and SYSRET from faulting in ring 0. On Intel both raise #GP on a
+    /// non-canonical return address *before* the privilege change: in ring 0, after the swapgs that
+    /// put the user's %gs back, and for SYSRET on the user's stack too. interrupt_common sees a
+    /// kernel CS in that #GP's frame, skips its swapgs, and runs the handler on per-CPU data the
+    /// user placed. AMD raises the fault in ring 3 instead, as does QEMU's TCG, so booting under
+    /// QEMU shows nothing worse than a killed process.
     ///
-    /// The user range lies wholly below the 2^47 split, so anything inside it
-    /// is canonical. Every path that sets a user pc has to ask this:
-    /// ThreadDispatcher::start() does, and so must the future thread-state
-    /// writes, signal returns and exception resumes. SYSRET's own return
-    /// address needs no check -- see USER_ASPACE_SIZE for why.
+    /// The user range lies wholly below the 2^47 split, so anything inside it is canonical. Every
+    /// path that sets a user pc asks this (ThreadDispatcher::start() does, and so must thread-state
+    /// writes, signal returns and exception resumes). SYSRET's own return address needs no check;
+    /// see USER_ASPACE_SIZE.
     ///
-    /// 0 is refused, although a test that wants a thread to fault at once
-    /// could use it: TaskState's entry defaults to 0, so accepting it would
-    /// only let a caller that forgot to set one start a thread nowhere.
+    /// 0 is refused: TaskState's entry defaults to 0, so accepting it would only let a caller that
+    /// forgot to set one start a thread nowhere.
     [[nodiscard]]
     FORCE_INLINE
     constexpr auto arch_is_valid_user_pc(VirtAddr pc) -> bool {
@@ -69,15 +65,13 @@ namespace {
 
         frame->cs = X86_GDT_USER_CODE64;
         frame->uss = X86_GDT_USER_DATA;
-        // IOPL 0, stated rather than left to the zeroed frame, because it used
-        // to say 1 under a comment calling it "enable permission level". IOPL
-        // is the highest CPL allowed to run in/out/cli/sti without faulting;
-        // ring 3 is CPL 3, so 1 granted it nothing and only made the number
-        // look like a privilege. Port access for a user driver is the TSS I/O
-        // bitmap's job, per task, not a flag every process inherits.
+        // IOPL 0, stated rather than left to the zeroed frame: IOPL is the highest CPL allowed to
+        // run in/out/cli/sti without faulting, and ring 3 is CPL 3, so a nonzero value below 3
+        // grants nothing. Port access for a user driver is the TSS I/O bitmap's job, per task, not
+        // a flag every process inherits.
         frame->flags.set<ArchCpuState::IOPL>(0).set<ArchCpuState::IF>(1);
 
-        // Don't modify, it is required.
+        // The entry point's first argument (rdi).
         frame->di = arg1;
         frame->si = arg2;
     }

@@ -4,6 +4,4 @@
 
 #pragma once
 
-// Build-system migration stub.
-// The x86 virtual-address-space interface will replace this file when the
-// architecture VM implementation is finalized.
+// Placeholder for the x86 virtual-address-space interface.

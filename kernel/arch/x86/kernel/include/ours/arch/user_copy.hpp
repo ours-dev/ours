@@ -10,23 +10,19 @@
 #include <ustl/option.hpp>
 
 namespace ours {
-/// The architecture's half of a user copy: move the bytes, and nothing else.
+/// The architecture's half of a user copy: move the bytes, and nothing else. The range has been
+/// checked by the caller (//kernel/lib/user_copy) to lie wholly in the user half; these do not look
+/// at it again. What they add is what the generic layer cannot express: on a CPU with SMAP, ring 0
+/// may touch a user page only while RFLAGS.AC is set, so the copy is bracketed by stac/clac and
+/// those two instructions bracket nothing else.
 ///
-/// The range has been checked by the caller (//kernel/lib/user_copy) to lie
-/// wholly in the user half; these do not look at it again. What they add is
-/// the one thing the generic layer cannot express -- on a CPU with SMAP, ring
-/// 0 may touch a user page only while RFLAGS.AC is set, so the copy is
-/// bracketed by stac/clac and those two instructions bracket nothing else.
-///
-/// A copy that faults on a page the user's address space can supply (a
-/// lazily committed one) is resolved by the page-fault handler like any other
-/// and resumes. One that faults on a hole -- an unmapped page, a write to a
-/// read-only mapping -- is sent back to the copy's own fault exit (the
+/// A copy that faults on a page the user's address space can supply (a lazily committed one) is
+/// resolved by the page-fault handler like any other and resumes. One that faults on a hole (an
+/// unmapped page, a write to a read-only mapping) is sent back to the copy's own fault exit (the
 /// data-fault resume, design 4.6), and these return InvArgs.
 ///
-/// The copy is x86_user_copy or x86_user_copy_smap (user_copy.S), picked by
-/// feature_has_smap. This kernel does not build with .code-patches, so the
-/// choice is a cached flag rather than patched in at boot.
+/// The copy is x86_user_copy or x86_user_copy_smap (user_copy.S), picked by the cached flag
+/// feature_has_smap.
 [[nodiscard]]
 auto arch_copy_from_user(void *dst, VirtAddr src, usize size) -> Status;
 

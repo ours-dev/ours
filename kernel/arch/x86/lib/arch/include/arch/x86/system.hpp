@@ -14,15 +14,11 @@
 namespace arch {
 
 namespace detail {
-    // Bit positions per [intel/vol3] 2.5 Control Registers. Kept as scoped
-    // enums so each register's field list stays self-describing without
-    // leaking bit names (Pe, Wp, ...) into arch:: at large; each register
-    // class re-exposes its own enumerators via `using enum` so e.g.
-    // `Cr0::Wp` keeps working exactly like before.
-    //
-    // These enum values are the single source of truth for bit position:
-    // FieldAt<Id> below reads the position straight off the Id, so it's
-    // never repeated (and can't drift out of sync) as a separate StartBit.
+    // Bit positions per [intel/vol3] 2.5 Control Registers. Kept as scoped enums so each register's
+    // field list stays self-describing without leaking bit names (Pe, Wp, ...) into arch:: at
+    // large; each register class re-exposes its own enumerators via `using enum`, so `Cr0::Wp`
+    // works. These enum values are the single source of truth for bit position: FieldAt<Id> below
+    // reads the position straight off the Id, so it is never repeated as a separate StartBit.
     enum class Cr0Bits : usize {
         Pe = 0,
         Mp = 1,

@@ -5,9 +5,7 @@
 
 #include <arch/types.hpp>
 
-// PACKED below comes from here. The header used to rely on some earlier
-// include pulling it in, so it only compiled when it happened to be included
-// after one -- which include sorting no longer guarantees.
+// PACKED below comes from here.
 #include <cstddef>
 
 #include <ours/compiler.hpp>

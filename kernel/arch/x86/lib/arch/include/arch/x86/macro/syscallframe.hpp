@@ -3,18 +3,13 @@
 #ifndef ARCH_X86_MACRO_SYSCALLFRAME_HPP
 #define ARCH_X86_MACRO_SYSCALLFRAME_HPP 1
 
-// The register frame kernel/arch/x86/kernel/syscall.S builds on the kernel
-// stack, as byte offsets from the frame pointer it hands the dispatch table.
-//
-// Same arrangement as arch/x86/macro/irqframe.hpp and for the same reason:
-// the stub and the C++ struct have to agree on a layout that neither of them
-// can derive from the other, so both are written against these macros and
-// arch::SyscallFrame static_asserts itself against them.  Reordering a push
-// in syscall.S without touching this file is then a build failure rather
-// than a wrong register read at runtime.
-//
-// The order below is the *reverse* of the push order: the stack grows down,
-// so the last value pushed (%rax) is the one at offset 0.
+// The register frame kernel/arch/x86/kernel/syscall.S builds on the kernel stack, as byte offsets
+// from the frame pointer it hands the dispatch table. The stub and the C++ struct have to agree on
+// a layout that neither can derive from the other (as arch/x86/macro/irqframe.hpp does), so both
+// are written against these macros and arch::SyscallFrame static_asserts itself against them:
+// reordering a push in syscall.S without touching this file is a build failure rather than a wrong
+// register read at runtime. The order below is the *reverse* of the push order: the stack grows
+// down, so the last value pushed (%rax) is at offset 0.
 
 #define X86_SYSCALLFRAME_OFFSET_SCALE 8
 #define X86_SYSCALLFRAME_OFFSET_AX (0 * X86_SYSCALLFRAME_OFFSET_SCALE)

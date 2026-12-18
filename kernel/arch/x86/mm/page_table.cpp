@@ -15,11 +15,8 @@
 namespace ours::mm {
 
 auto PageTable::init_mmu(Flags const flags) -> Status {
-    // Through allocate_table() like every table below it, so that destroy()
-    // can give all of them back through one allocator pair. It was
-    // alloc_frames() directly -- the same frames today, but a root that came
-    // from somewhere else than the tables it roots is one change away from
-    // being freed to the wrong allocator.
+    // Through allocate_table() like every table below it, so that destroy() can give all of them
+    // back through one allocator pair.
     auto const phys = allocate_table();
     if (phys == PhysAddr{}) {
         return Status::NoMemory;
@@ -206,10 +203,9 @@ auto PageTable::second_level_empty(VirtAddr const va) -> bool {
     return Base::second_level_empty(va);
 }
 
-/// Deliberately not alloc_frames(). Taking table pages straight from the buddy
-/// tied every page-table edit to a point in boot after the buddy exists -- and
-/// worse, made an edit made *while* allocating from the buddy re-enter it.
-/// alloc_page_table() picks the allocator that is up.
+/// Deliberately not alloc_frames(): taking table pages straight from the buddy would tie every
+/// page-table edit to a point in boot after the buddy exists, and an edit made *while* allocating
+/// from the buddy would re-enter it. alloc_page_table() picks the allocator that is up.
 auto PageTable::allocate_table() -> PhysAddr {
 #if MM_TEST_ALLOC_FAILURE
     if (test::AllocationFailure::hit(test::AllocationSite::PageTable)) {

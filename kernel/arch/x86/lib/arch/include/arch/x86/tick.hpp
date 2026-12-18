@@ -3,9 +3,8 @@
 #ifndef ARCH_X86_TICK_HPP
 #define ARCH_X86_TICK_HPP 1
 
-// Only ever reached via <arch/tick.hpp>'s own #include (Tick's shape is
-// already declared there by the time this is processed) — don't include
-// this file directly.
+// Reached only through <arch/tick.hpp>'s own #include, after Tick's shape is declared there; do not
+// include this file directly.
 
 namespace arch {
 

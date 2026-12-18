@@ -13,34 +13,28 @@
 #include <cstddef>
 
 namespace arch {
-/// The user register state kernel/arch/x86/kernel/syscall.S saves before it
-/// calls into the dispatch table, and restores from afterwards.
+/// The user register state kernel/arch/x86/kernel/syscall.S saves before it calls into the dispatch
+/// table, and restores from afterwards.
 ///
-/// This is not an IrqFrame with fewer fields, and the difference is the
-/// SYSCALL instruction rather than a choice: SYSCALL pushes nothing at all.
-/// It puts the return address in %rcx and RFLAGS in %r11 -- destroying
-/// whatever the caller had there -- and leaves %rsp pointing at the *user*
-/// stack.  So there is no CS/SS pair in this frame (SYSRET reloads both from
-/// IA32_STAR), no error code and no vector; and `ip`/`flags` come out of
-/// %rcx/%r11 rather than off the stack.  The two slots those registers would
-/// have occupied are pushed as literal zero, because their user values are
-/// already gone by the time the first instruction of the stub runs and
-/// storing the trashed values would invite a handler to believe them.
+/// This is not an IrqFrame with fewer fields; the difference is the SYSCALL instruction, which
+/// pushes nothing at all. It puts the return address in %rcx and RFLAGS in %r11, destroying
+/// whatever the caller had there, and leaves %rsp pointing at the *user* stack. So there is no
+/// CS/SS pair in this frame (SYSRET reloads both from IA32_STAR), no error code and no vector; and
+/// `ip`/`flags` come out of %rcx/%r11 rather than off the stack. The two slots those registers
+/// would have occupied are pushed as literal zero, because their user values are already gone by
+/// the time the first instruction of the stub runs, and storing the trashed values would invite a
+/// handler to believe them.
 ///
-/// The user stack pointer is the last member, and it has to be in here rather
-/// than anywhere per-CPU. SYSCALL leaves %rsp on the user stack, so the stub
-/// can only stash it in a per-CPU scratch slot long enough to load the kernel
-/// stack -- and it used to leave it there for the whole call, restoring it on
-/// the way out. That holds exactly as long as no handler ever sleeps: the
-/// first one that blocks lets another thread's syscall on this CPU overwrite
-/// the slot, and a thread that wakes on a different CPU restores that CPU's
-/// value instead. Either way SYSRET returns onto somebody else's stack. So the
-/// stub copies the slot into the frame immediately, and the slot is scratch
+/// The user stack pointer is the last member, and it has to be in here rather than in a per-CPU
+/// slot. SYSCALL leaves %rsp on the user stack, so the stub can only stash it in a per-CPU scratch
+/// slot long enough to load the kernel stack; a slot held for the whole call would be overwritten
+/// by another thread's syscall on this CPU as soon as a handler sleeps, and a thread that wakes on
+/// a different CPU would restore that CPU's value, so SYSRET would return onto somebody else's
+/// stack. The stub therefore copies the slot into the frame immediately, and the slot is scratch
 /// for two instructions and nothing more.
 ///
-/// A handler answers by writing `ax`; the stub pops the whole frame back
-/// into the registers, so a return value passed the C++ way would be
-/// overwritten on the way out.
+/// A handler answers by writing `ax`; the stub pops the whole frame back into the registers, so a
+/// return value passed the C++ way would be overwritten on the way out.
 struct SyscallFrame final {
     usize ax;
     usize bx;
@@ -74,11 +68,9 @@ struct SyscallFrame final {
     /// way in and restored by SYSRET on the way out.
     ArchCpuState flags;
 
-    /// The user %rsp, popped straight back into %rsp on the way out.
-    ///
-    /// It is also what makes the frame an even number of slots: eighteen
-    /// pushes from a 16-byte aligned stack top leave %rsp aligned at the
-    /// `call`, which the SysV ABI requires and seventeen did not provide.
+    /// The user %rsp, popped straight back into %rsp on the way out. It also makes the frame an
+    /// even number of slots: eighteen pushes from a 16-byte aligned stack top leave %rsp aligned at
+    /// the `call`, which the SysV ABI requires.
     usize sp;
 };
 
