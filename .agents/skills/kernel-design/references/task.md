@@ -154,8 +154,12 @@
   it owns. Adding or removing an edge therefore changes the node after it by
   one number, the same number at every node down the chain
   (`OwnedWaitQueue::begin_propagate()`, `complete_propagate()`), written with
-  the whole chain held and handed to `Scheduler::on_thread_profile_changed()`
-  at each thread, which re-places it in its run queue if it is in one. Each
+  the whole chain held and handed, at each thread, to one of the scheduler's
+  four entries by the operation (`Scheduler::join_node_to_pi_graph()`,
+  `split_node_from_pi_graph()`, `upstream_thread_base_profile_changed()`;
+  `thread_base_profile_changed()` for a thread's own base), which share
+  `Scheduler::Pi::common()` and re-place the thread in its run queue if it is
+  in one. Each
   waiter keeps a record of what it has added to its queue
   (`WaiterState::pi_contribution()`, zero when it has added nothing), and
   removing the edge takes the record back and not the thread's weight now,
@@ -169,7 +173,7 @@
   `WaitQueueBase::try_unpark_thread()`); a plain queue's wake writes nothing of
   a chain. A change of weight asks the thread's discipline whether its CPU
   should reschedule (`profile_changed_preempt`, called by
-  `Scheduler::on_thread_profile_changed()` under the run queue lock), and a
+  `Scheduler::Pi::common()` under the run queue lock), and a
   discipline with no answer of its own gets no reschedule (the user's two
   decisions of 2026-12-16, after Linux `prio_changed_fair()`, which asks the
   class through `wakeup_preempt()`, where Zircon's `Scheduler::Pi::Common()`

@@ -97,14 +97,32 @@ class Scheduler {
     static auto set_cpu_affinity(Thread *thread, CpuMask const &affinity, CpuAffinity::Kind kind)
         -> void;
 
-    /// What a thread's profile is made of has changed -- its base replaced, or
-    /// the weight it inherits -- with its PI lock held by the caller: works
-    /// out the effective profile again, puts the thread back in its run
-    /// queue where the new weight places it, and asks its CPU for a
-    /// reschedule when its discipline says the change may change who runs
-    /// there, when the CPU runs its idle thread, or when the thread's
-    /// discipline outranks the running one's.
-    static auto on_thread_profile_changed(Thread &thread) -> void;
+    /// The four ways a profile reaches the scheduler under priority inheritance. Each is called
+    /// after its caller has written what changed -- a base profile, or the weight a node inherits
+    /// -- into |target|, whose lock it holds: a thread's PI lock (with interrupts and preemption
+    /// off, and, for a thread parked in a wait queue, the queue's lock too), or a queue's own.
+    /// Each works out |target|'s effective profile again and puts it where it now belongs
+    /// (Pi::common()). For a weight alone they do the same; what follows the shared part is
+    /// where a rule that depends on the cause goes.
+
+    /// The base profile of |thread| was replaced.
+    static auto thread_base_profile_changed(Thread &thread) -> void;
+
+    /// The base profile of |upstream|, a thread whose weight reaches |target| down the
+    /// inheritance chain, was replaced.
+    template <typename Target>
+    static auto upstream_thread_base_profile_changed(Thread const &upstream, Target &target)
+        -> void;
+
+    /// |upstream|, the node an edge was added at, lends its weight to |target|, a node down the
+    /// chain from it.
+    template <typename Upstream, typename Target>
+    static auto join_node_to_pi_graph(Upstream const &upstream, Target &target) -> void;
+
+    /// |upstream|, the node an edge was removed at, stops lending its weight to |target|, a node
+    /// down the chain from it.
+    template <typename Upstream, typename Target>
+    static auto split_node_from_pi_graph(Upstream &upstream, Target &target) -> void;
 
     FORCE_INLINE
     static auto peek_active_mask() -> CpuMask {
@@ -479,7 +497,7 @@ class Scheduler::Current: public mm::CpuLocal::Current<Scheduler> {
     static auto longest_steal_nanoseconds(CpuNum cpu) -> u64;
 
     /// How many reschedules a change of profile has sent |cpu|
-    /// (Scheduler::on_thread_profile_changed()), for a test to see whether
+    /// (Scheduler::Pi::common()), for a test to see whether
     /// changes of the profiles of threads on |cpu| asked for any. Read while
     /// |cpu| may be counting.
     [[nodiscard]]

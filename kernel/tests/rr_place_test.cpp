@@ -7,7 +7,7 @@
 // DequeueOptions::Save and put it back with EnqueueOptions::Restore:
 //
 //   RrPlace.ARePlacedThreadKeepsItsPlace: a change of the thread's profile
-//   (Scheduler::on_thread_profile_changed()), under one hold of the run queue
+//   (Scheduler::Pi::common()), under one hold of the run queue
 //   lock. Before the FIFO kept the order of its stamps of arrival
 //   (RrRunQueue::restore()), a boost by priority inheritance sent a waiting
 //   owner behind every thread that waited.

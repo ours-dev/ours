@@ -91,3 +91,82 @@ None: the user has paused predictions.
 - Why must a thread taken out with `Save` and put back with `Restore` go back to the same place under round-robin?
 - Why does a remembered neighbour not work for the pick's path, where a stamp does, and how does Linux avoid needing either?
 - Why does `put_prev_thread()` give the running thread a new stamp instead of keeping its old one?
+
+## A changed profile reaches the scheduler through four entries and one shared body, as in Zircon (2026-12-17)
+
+**Files**
+- `kernel/include/ours/task/scheduler.hpp` — `Scheduler::on_thread_profile_changed()` is replaced by four public statics: `thread_base_profile_changed()`, `upstream_thread_base_profile_changed()`, `join_node_to_pi_graph()` and `split_node_from_pi_graph()`
+- `kernel/kernel/task/scheduler_pi.cpp` — `Scheduler::Pi::common()` is the one body they share, now with the handling `on_thread_profile_changed()` had; the four entries, and the instantiations `complete_propagate()` needs
+- `kernel/kernel/task/owned_wait_queue.cpp` — `complete_propagate()` calls the entry its operation names for each thread it writes; `override_thread_base_profile()` calls `thread_base_profile_changed()`
+- `kernel/include/ours/task/owned_wait_queue.hpp` — `OwnedWaitQueue::effective_profile()`, what a queue weighs to its owner, for the queue-target overload
+- `kernel/include/ours/task/schedule.hpp`, `kernel/kernel/task/scheduler.cpp`, `kernel/kernel/task/rr.cpp`, `kernel/tests/override_stress.cpp`, `kernel/tests/rr_place_test.cpp`, `.agents/skills/kernel-design/references/task.md`, `docs/repairs/261216/kernel-task-sched.md` — the name in a comment or a sentence
+- `.agents/tasks/pi-interface/DESIGN.md` — the design
+
+**Symptom**
+Latent, cannot be triggered today. Priority inheritance had two paths to the scheduler and neither was whole: the function that ran (`on_thread_profile_changed()`) was written beside the skeleton that models Zircon's (`Scheduler::Pi::common()`), which nothing called and which has defects of its own. A second function for what the first is for is the parallel implementation of the layer below that `kernel-design` rules out.
+
+**Cause**
+When the first function was written, the skeleton was left as it was and its defects were recorded, not fixed (`docs/repairs/260910/task-sched.md`, `docs/repairs/261023/kernel-task.md` item 2, `docs/repairs/261103/kernel-task-sched.md` item 17). Every later change to what a changed profile does to a thread (the Migrating window, the thread a reschedule has picked, the discipline's answer) went into the function that ran. The skeleton's own arm for a thread that is on no CPU was taken for no thread, because `curr_cpu()` is never invalid.
+
+**Change**
+The entries are Zircon's, by name and by split, with the names this tree uses (`zircon/kernel/include/kernel/scheduler.h`: `ThreadBaseProfileChanged()`, `UpstreamThreadBaseProfileChanged()`, `JoinNodeToPiGraph()`, `SplitNodeFromPiGraph()`):
+
+```cpp
+static auto thread_base_profile_changed(Thread &thread) -> void;
+template <typename Target>
+static auto upstream_thread_base_profile_changed(Thread const &upstream, Target &target) -> void;
+template <typename Upstream, typename Target>
+static auto join_node_to_pi_graph(Upstream const &upstream, Target &target) -> void;
+template <typename Upstream, typename Target>
+static auto split_node_from_pi_graph(Upstream &upstream, Target &target) -> void;
+```
+
+Each ends in `Pi::common(upstream, target, update_dynamic_params)`, whose thread overload is `on_thread_profile_changed()`'s body: the run queue lock of the thread's CPU, the wait for a thread that is moving, the thread a reschedule has picked, `Save` and `Restore`, the discipline's answer. The old and the new effective profile go to the callback, as in Zircon, whose callbacks carry a deadline thread's dynamic parameters. Here they are empty: a weight has none. The queue overload computes the queue's effective profile for the callback and has no caller for a weight, as in Zircon, which calls it only when the deadline pressure in a queue changes.
+
+The caller is chosen by the operation `complete_propagate()` already has: an edge added calls `join_node_to_pi_graph()`, removed `split_node_from_pi_graph()`, a replaced base profile upstream `upstream_thread_base_profile_changed()`, each for every thread the walk writes and with the node the propagation started from as the upstream, as Zircon's `FinishPropagate()` does. A queue it writes gets no call. `override_thread_base_profile()` calls `thread_base_profile_changed()` for the thread's own.
+
+Before, in `complete_propagate()`, and after:
+
+```cpp
+profile.inherited.inherited_weight += delta;
+Scheduler::on_thread_profile_changed(target);
+```
+
+```cpp
+profile.inherited.inherited_weight += delta;
+if constexpr (Op == PropagateOp::AddSingleEdge) {
+    Scheduler::join_node_to_pi_graph(upstream, target);
+} else if constexpr (Op == PropagateOp::RemoveSingleEdge) {
+    Scheduler::split_node_from_pi_graph(upstream, target);
+} else {
+    Scheduler::upstream_thread_base_profile_changed(upstream, target);
+}
+```
+
+Rejected: one entry, the first design, which the user set aside for Zircon's four: the split is where a rule by cause goes (a join and a split place a deadline thread differently, and the penalty rules of a thread's own base change and an upstream's can differ), and the operation already says which.
+
+**Reference**
+Zircon `Scheduler::ThreadBaseProfileChanged()`, `UpstreamThreadBaseProfileChanged()`, `JoinNodeToPiGraph()`, `SplitNodeFromPiGraph()` and `Scheduler::Pi::Common()` (`zircon/kernel/kernel/scheduler_pi.cc`), called from `Propagate()` and `FinishPropagate()` in `zircon/kernel/kernel/owned_wait_queue.cc` and from `OwnedWaitQueue::SetThreadBaseProfileAndPropagate()`. Left out as deadline's: `ForceInheritance`, the `old_target_ep` of a split, and the dirty flags each entry asserts.
+
+**Verification**
+- Build: `out/pi` and `out/pi-fair` build with no warning.
+- `SMP=4 python3 scripts/kshell_run.py --out out/pi 'ktest sel=RrPlace.*:PiResched.*:PiWake.*:MutexPi.*:PiPropagate.*:OverrideStress.*:PiChain.*:PiPark.*'` ran 24 and passed 24; on `out/pi-fair`, 24 ran, 22 passed and 2 skipped (the round-robin ones).
+- Mutation: with `join_node_to_pi_graph()` returning at once, `PiPropagate.AddedAndRemovedEdgesCarryTheWeightDownTheChain`, `AnOverriddenBaseWeightIsCarriedOn` and `AWeightGoesRoundALoopOnce` fail; restored byte for byte.
+- `boot_check`: see the commit.
+- Not measured: `inversion.bench`. The Ready and Running cases are the old function's, so no behaviour changes.
+
+**Deliberately not done**
+- **A parked thread is not re-placed in its wait queue.** Zircon's `Pi::Common()` does it (`UpdateBlockedThreadEffectiveProfile()`). Here the key a wait queue orders by is the virtual deadline the thread had when it was last enqueued in a run queue, which a weight does not change, so putting the waiter back would put it back where it was. It needs a key that follows the weight, which is the user's call (`.agents/tasks/pi-interface/DESIGN.md`, first open question). Until then a parked thread is only recomputed, and `override_thread_base_profile()` still takes the chain only for a thread that has added its weight to an owned queue.
+- **`docs/repairs/261023/kernel-task.md` item 2** (`update_parked_thread_effective_profile()` takes a lock the caller holds) is moot while nothing calls it, and is left in place for when a parked waiter is re-placed.
+- **Zircon's dirty flags** on the effective profile, which each entry asserts: the effective profile is recomputed from both inputs at every change here.
+
+**How it was found**
+The user asked why the skeleton, which follows Zircon, was not used and a new function written beside it. Reading Zircon's `scheduler.h`, `scheduler_pi.cc` and `owned_wait_queue.cc` gave the shape: four entries, one `Common()`, the operation choosing the entry. Reading what a parked waiter's key is gave what was left out.
+
+**The user's prediction**
+None: the user has paused predictions.
+
+**Three questions you should be able to answer**
+- Why does a propagation call an entry for each thread it writes but not for a queue, and which upstream does it pass?
+- Why would putting a parked waiter back in its wait queue after a weight change change nothing here, and what would have to change first?
+- What did the old function have that the skeleton lacked, and where is it now?

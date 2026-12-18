@@ -128,7 +128,7 @@ USTL_DYN_MEMBER_OR(UnparkPreempt, unpark_preempt, ustl::dyn::Returns<Status::Uni
                    TA_REQUIRES(first.lock()));
 
 /// [Optional, false] |thread|'s effective profile has just changed, and it is
-/// back in |rq| at the new one (Scheduler::on_thread_profile_changed()): should
+/// back in |rq| at the new one (Scheduler::Pi::common()): should
 /// |rq|'s CPU reschedule? Yes if |thread| should now run before |curr|, the
 /// thread running there, or, when |thread| is |curr|, if a thread that waits
 /// should now run before it. Asked only when both are of this discipline and

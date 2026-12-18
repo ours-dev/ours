@@ -194,6 +194,15 @@ class OwnedWaitQueue final: public WaitQueueBase {
     /// Answers how many threads it woke.
     auto wake_threads(usize max_wake, INotifyRequeueHook &, WakeOption) -> usize;
 
+    /// What the queue weighs to its owner: the weights of its waiters, which a propagation writes
+    /// into it, and nothing of its own.
+    [[nodiscard]]
+    auto effective_profile() const -> EffectiveProfile {
+        auto profile = EffectiveProfile{};
+        profile.weight = m_ipv.inherited_weight;
+        return profile;
+    }
+
   private:
     /// The weight a thread inherits is the sum of the weights that wait behind it, and each queue's
     /// is the sum of its waiters' and passes whole to its owner:

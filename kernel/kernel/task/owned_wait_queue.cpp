@@ -354,7 +354,7 @@ auto OwnedWaitQueue::override_thread_base_profile(Thread *thread, BaseProfile co
 
         auto &context = thread->scheduler_state();
         context.m_profile.base = profile;
-        Scheduler::on_thread_profile_changed(*thread);
+        Scheduler::thread_base_profile_changed(*thread);
 
         if (passes_on) {
             // What the thread has added is what it weighed; what it adds now
@@ -930,7 +930,13 @@ auto OwnedWaitQueue::complete_propagate(Upstream &upstream, Downstream &downstre
 
         auto &profile = target.scheduler_state().m_profile;
         profile.inherited.inherited_weight += delta;
-        Scheduler::on_thread_profile_changed(target);
+        if constexpr (Op == PropagateOp::AddSingleEdge) {
+            Scheduler::join_node_to_pi_graph(upstream, target);
+        } else if constexpr (Op == PropagateOp::RemoveSingleEdge) {
+            Scheduler::split_node_from_pi_graph(upstream, target);
+        } else {
+            Scheduler::upstream_thread_base_profile_changed(upstream, target);
+        }
         if (delta > Weight{}) {
             PI_PROMOTIONS.add(1);
         } else {

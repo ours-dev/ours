@@ -68,7 +68,7 @@ auto RoundRobin::enqueue_thread(RunQueue &rq, Thread *thread, EnqueueOptions opt
     // The running thread is not on the FIFO (set_next_thread() took it off), so an enqueue of it is
     // a request to re-queue, which put_prev_thread() honours: here it is a no-op. It is left
     // active, because put_prev_thread() re-queues a thread only if it is, and a running thread
-    // dequeued for a profile change (Scheduler::on_thread_profile_changed()) and enqueued again
+    // dequeued for a profile change (Scheduler::Pi::common()) and enqueued again
     // would otherwise be dropped from the FIFO at its next switch.
     if (thread == rq.current_thread()) {
         ctx.runqueue_state().on_enqueue();
