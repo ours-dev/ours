@@ -1,11 +1,8 @@
-/// physboot — the default phys module that boots the Ours kernel (vmours)
-///
-/// physload loads this module out of the kernel package, binds its imports
-/// against physload's export table and runs its static constructors, then
-/// calls the entry declared by PHYS_MODULE() at the bottom of this file.
-/// From here physboot resolves the kernel ELF inside the `kernel.name`
-/// BootFS directory, loads it, applies KASLR relocation, and hands off to
-/// the kernel.
+/// physboot: the default phys module that boots the Ours kernel (vmours). physload loads it out of
+/// the kernel package, binds its imports against physload's export table, runs its static
+/// constructors, and calls the entry declared by PHYS_MODULE() at the bottom of this file. physboot
+/// resolves the kernel ELF inside the `kernel.name` BootFS directory, loads it, applies KASLR
+/// relocation, and hands off to the kernel.
 
 #include "physboot.hpp"
 
@@ -74,13 +71,11 @@ namespace {
         return {.base = target, .entry_offset = entry.unwrap() - target};
     }
 
-    /// Collects the mappings fix_mapping() makes, for the handoff.
-    ///
-    /// A whole page rather than a StaticVec in physboot's .bss: the array has to
-    /// outlive the jump, because the kernel's mh.mappings is a span into it, and
-    /// physboot's own image is MemoryType::PhysImage -- memory the kernel is
-    /// free to reuse. The one page is MemoryType::Handoff, the same claim the
-    /// memory-map snapshot makes, and for the same reason.
+    /// Collects the mappings fix_mapping() makes, for the handoff. The array is a whole page rather
+    /// than a StaticVec in physboot's .bss because it must outlive the jump (the kernel's
+    /// mh.mappings is a span into it) and physboot's own image is MemoryType::PhysImage, memory the
+    /// kernel is free to reuse. The page is MemoryType::Handoff, the same claim the memory-map
+    /// snapshot makes.
     class MappingRecorder final {
       public:
         MappingRecorder() {
@@ -119,17 +114,13 @@ namespace {
         usize m_count{};
     };
 
-    /// Map the kernel's segments at its linked (plus KASLR) virtual base and
-    /// the physmap window, all into the aspace physload established -- the
-    /// one whose root the kernel adopts as its own CR3.
+    /// Maps the kernel's segments at its linked (plus KASLR) virtual base and the physmap window,
+    /// all into the aspace physload established, whose root the kernel adopts as its own CR3.
     ///
-    /// Only the image's own segments are recorded for the handoff. The physmap
-    /// below is not: its address and size are architectural constants
-    /// (ARCH_PHYSMAP_VIRT_BASE, ARCH_PHYSMAP_SIZE) that the kernel compiles in
-    /// and phys reads from the same header, so telling it would be telling it
-    /// what it already knows. The image's layout is the opposite case -- where
-    /// it landed depends on KASLR and on how the ELF was split, neither of which
-    /// the kernel witnessed.
+    /// Only the image's own segments are recorded for the handoff. The physmap is not: its address
+    /// and size are architectural constants (ARCH_PHYSMAP_VIRT_BASE, ARCH_PHYSMAP_SIZE) the kernel
+    /// compiles in. The image's layout depends on KASLR and on how the ELF was split, which the
+    /// kernel did not witness.
     auto build_kernel_aspace(ElfImage &image, VirtAddr const load_base,
                              MappingRecorder *const recorder) -> void {
         auto *const aspace = global_aspace();
@@ -139,11 +130,10 @@ namespace {
             panic("Failed to map kernel ELF segments: {}", static_cast<u32>(fix_status));
         }
 
-        // Writable but never executable.  The physmap aliases every
-        // physical page, the kernel image included, so an executable
-        // physmap would hand back an executable alias of every read-only
-        // and non-executable mapping fix_mapping() just made -- W^X on the
-        // kernel's own virtual addresses would mean nothing.
+        // Writable but never executable. The physmap aliases every physical page, the kernel image
+        // included, so an executable physmap would give an executable alias of every read-only and
+        // non-executable mapping fix_mapping() made, and W^X on the kernel's own virtual addresses
+        // would mean nothing.
         constexpr auto PHYSMAP_MMU_FLAGS =
             MmuFlags::Readable | MmuFlags::Writable | MmuFlags::Present;
         auto const physmap = aspace->map(KERNEL_ASPACE_BASE, ARCH_PHYSMAP_SIZE / PAGE_SIZE,
@@ -153,20 +143,14 @@ namespace {
         }
     }
 
-    /// Snapshot the final memory map into a bootmem-owned buffer -- once
-    /// vmours reads it, nothing here reaches back into phys again.
-    /// extra_reservations=1: the buffer's own range is reserved by the
-    /// allocate() below before snapshot() runs, so the estimate has to
-    /// include it.
+    /// Snapshots the final memory map into a bootmem-owned buffer; once vmours reads it, nothing
+    /// reaches back into phys. extra_reservations=1 because the buffer's own range is reserved by
+    /// the allocate() below before snapshot() runs, so the estimate includes it.
     ///
-    /// Whole pages, at page alignment, and not alignof(MemRange): this buffer
-    /// outlives the jump -- the kernel's mh.ranges points into it -- so its
-    /// reservation has to be something the kernel can describe, and downstream
-    /// of the handoff the unit of everything is a frame. Asking for eight-byte
-    /// alignment produced a reservation that was a sub-page tail of a page it
-    /// shared with free memory ([0x3FE9DBE0, 0x3FE9E000)), which no frame
-    /// descriptor can represent: the page is neither wholly free nor wholly
-    /// handoff, and init_memmap()'s own walk had not even initialised it.
+    /// Whole pages at page alignment, not alignof(MemRange): the buffer outlives the jump (the
+    /// kernel's mh.ranges points into it), so its reservation must be something the kernel can
+    /// describe, and past the handoff the unit of everything is a frame. A sub-page reservation
+    /// would share a page with free memory, which no frame descriptor can represent.
     auto snapshot_memory_map() -> std::span<bootmem::MemRange const> {
         auto const bootmem = global_bootmem();
         auto const max_entries = bootmem->max_snapshot_entries(/*extra_reservations=*/1);
@@ -261,13 +245,13 @@ auto arch_apply_kernel_code_patches(ustl::views::Span<code_patching::CodePatchEn
 
 [[noreturn]]
 auto physboot_init(PhysLoadHandoff const &handoff) -> void {
-    // 1. View the kernel-package BootFS physload materialized — no outer
-    //    OBI re-parsing, no decompression, no scratch ownership here.
+    // View the kernel-package BootFS physload materialized: no outer OBI re-parsing, no
+    // decompression, no scratch ownership here.
     auto const storage = KernelPackageLoader::Bytes(
         reinterpret_cast<u8 const *>(handoff.kernel_storage_base), handoff.kernel_storage_size);
 
-    // 2. Resolve the kernel ELF inside the `kernel.name` directory
-    //    (default "vmours"; file names are KernelPackage's fixed vocabulary).
+    // Resolve the kernel ELF inside the `kernel.name` directory (default "vmours"; file names are
+    // KernelPackage's fixed vocabulary).
     KernelPackageLoader kpackage;
     auto const package_status =
         kpackage.init(storage, handoff.obi_package_base, handoff.obi_package_size,
@@ -276,8 +260,8 @@ auto physboot_init(PhysLoadHandoff const &handoff) -> void {
         panic("Invalid kernel package: {}", static_cast<u32>(package_status));
     }
 
-    // 3. Initialize, load, relocate, and patch the kernel image before its
-    //    executable mappings are sealed read-only.
+    // Initialize, load, relocate, and patch the kernel image before its executable mappings are
+    // sealed read-only.
     ElfImage image;
     auto const init_status = image.init(kpackage.kernel());
     if (init_status != Status::Ok) {
@@ -302,7 +286,7 @@ auto physboot_init(PhysLoadHandoff const &handoff) -> void {
     MappingRecorder recorder;
     build_kernel_aspace(image, load_base, &recorder);
 
-    // 4. Fill the kernel-side handoff: memory map, placement, boot package.
+    // Fill the kernel-side handoff: memory map, placement, boot package.
     auto *const kernel_handoff = global_handoff();
     kernel_handoff->mem.ranges = snapshot_memory_map();
     kernel_handoff->mem.kernel_load_addr = placement.base;
@@ -316,7 +300,7 @@ auto physboot_init(PhysLoadHandoff const &handoff) -> void {
     }
     kernel_handoff->boot_package = kpackage.handoff();
 
-    // 5. Hand off to the kernel. Never returns.
+    // Hand off to the kernel. Never returns.
     log::info("handoff: jumping to kernel at 0x{:X}, cr3=0x{:X}",
               load_base + placement.entry_offset, global_aspace()->pgd());
     arch_handoff_to_kernel(VirtAddr(load_base + placement.entry_offset), global_aspace()->pgd(),

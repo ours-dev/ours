@@ -14,15 +14,12 @@ extern char const PHYS_LOAD_END[] LINK_NAME("__executable_end");
 Aspace *ASPACE;
 
 namespace {
-    /// Validate and register one range against BootMem.  Shared by
-    /// MemoryProvisioner::detect() (decoding a real OBI memory item) and
-    /// arch_detect_memory()'s default body (boot-shim's platform snapshot)
-    /// so the two delivery mechanisms for the same obi::MemoryRange
-    /// vocabulary stay behaviorally identical.  A TU-local free function,
-    /// not a member: the WEAK default body below needs it too.  `added_usable`,
-    /// when given, is set on a successfully-registered Ram range; only
-    /// detect() needs to know that (to reject an item with no Ram range at
-    /// all).
+    /// Validates and registers one range against BootMem. Shared by MemoryProvisioner::detect()
+    /// (decoding a real OBI memory item) and arch_detect_memory()'s default body (boot-shim's
+    /// platform snapshot) so the two delivery mechanisms for the obi::MemoryRange vocabulary behave
+    /// identically. A TU-local free function because the WEAK default body also needs it.
+    /// `added_usable`, when given, is set on a successfully registered Ram range; detect() uses it
+    /// to reject an item with no Ram range.
     [[nodiscard]]
     auto register_range(BootMem &memory, obi::MemoryRange const &value,
                         bool *const added_usable = nullptr) -> Status {
@@ -76,9 +73,8 @@ auto MemoryProvisioner::detect(obi::ContainerView const &package,
         panic("Invalid OBI memory configuration: {}", static_cast<u32>(memory.unwrap_err()));
     }
     if (memory.unwrap().is_none()) {
-        // No typed memory item at all: the architecture's legacy fallback
-        // is the only source of a map.  (An item that is present but
-        // carries no Ram range is an error, handled below -- not this.)
+        // No typed memory item at all: the architecture's legacy fallback is the only source of a
+        // map. (An item present but carrying no Ram range is an error, handled below.)
         arch_detect_memory(legacy_ranges);
         return;
     }
@@ -146,9 +142,8 @@ auto MemoryProvisioner::reserve_crashlog(BootOptions const &options) -> void {
 }
 
 auto MemoryProvisioner::install(Aspace *aspace) -> void {
-    // The null guard is load-bearing asymmetry: ASPACE has readers (physboot)
-    // that must not see a null, while arch_init_memory is always called and
-    // its implementations decide for themselves what a null aspace means.
+    // The null guard is load-bearing: ASPACE has readers (physboot) that must not see a null, while
+    // arch_init_memory is always called and its implementations decide what a null aspace means.
     if (aspace != nullptr) {
         ASPACE = aspace;
     }

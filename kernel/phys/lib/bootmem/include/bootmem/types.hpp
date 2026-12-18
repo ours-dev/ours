@@ -44,25 +44,17 @@ struct MemoryRegion final {
     NodeId node{};
 };
 
-/// What a range of physical memory is, and -- when it is reserved -- what it is
-/// reserved *for*.
+/// What a range of physical memory is, and when reserved, what it is reserved *for*. The type lets
+/// the kernel tell a live page table from a gap in RAM and lets its frame descriptors say what they
+/// hold (mm::init_memmap_reserved()).
 ///
-/// A reservation used to be a bare Range, so every reserved range looked alike:
-/// the phys image, a page table the kernel is about to walk, a hole the firmware
-/// declared and a scratch buffer nobody needs any more were one and the same
-/// fact. That is the reason the kernel could not tell a live page table from a
-/// gap in RAM, and the reason its frame descriptors could only ever be stamped
-/// "reserved" (mm::init_memmap_reserved()) instead of saying what they hold.
-///
-/// One enum rather than a bool plus a purpose, because two fields can disagree:
-/// `Free` is a value here, so a range cannot be both free and a page table. The
-/// zero value is deliberately `Unknown` and not `Free` -- a default-constructed
-/// or memset range reads as "reserved, purpose unrecorded", which is the safe
+/// One enum rather than a bool plus a purpose, because two fields can disagree: `Free` is a value
+/// here, so a range cannot be both free and a page table. The zero value is `Unknown`, not `Free`:
+/// a default-constructed or memset range reads as "reserved, purpose unrecorded", the safe
 /// direction to be wrong in.
 enum class MemoryType : u8 {
-    /// Reserved, purpose not recorded. Nothing should produce this once every
-    /// reservation site names its type; it exists so that a range whose bytes
-    /// were never set does not read as free.
+    /// Reserved, purpose not recorded. It keeps a range whose bytes were never set from reading as
+    /// free.
     Unknown,
 
     /// Usable RAM that nobody has claimed.
@@ -95,28 +87,20 @@ enum class MemoryType : u8 {
     /// node and zone descriptors, the frame memmap.
     KernelData,
 
-    /// Reserved early and handed back to the page allocator once its one user is
-    /// done with it -- the boot CPU's provisional per-CPU unit, the AP
-    /// trampoline buffer. Distinct from KernelData because these frames *do*
-    /// become the buddy's, and from Free because until then they must not.
+    /// Reserved early and handed back to the page allocator once its one user is done with it: the
+    /// boot CPU's provisional per-CPU unit, the AP trampoline buffer. Unlike KernelData these
+    /// frames become the buddy's; unlike Free they must not be taken until then.
     Transient,
 
-    /// Handed to the memory manager at EarlyMem::do_handoff(): mm owns it now,
-    /// and bootmem must never give it out again.
-    ///
-    /// This is what the handover does to a Free range, and the reason the
-    /// handover is expressible at all. It used to be that bootmem released its
-    /// free ranges to the buddy and then went on calling them free, so the two
-    /// allocators both believed they owned the same frames and the second taker
-    /// wrote over the first. Naming the state ends that: after the handover
-    /// nothing in bootmem is Free, so find_free() finds nothing.
+    /// Handed to the memory manager at EarlyMem::do_handoff(): mm owns it, and bootmem never gives
+    /// it out again. The handover turns a Free range into this, so after it nothing in bootmem is
+    /// Free and find_free() finds nothing; the two allocators never both own the same frames.
     Mmu,
 
-    /// The crash record's region, which the image declares with
-    /// `kernel.crashlog=<size>@<address>`. It is reserved on every boot, so a
-    /// panic's record written into it on one boot is still there on the next.
-    /// It is never handed to the page allocator: unlike Transient, it outlives
-    /// the boot that reserved it.
+    /// The crash record's region, which the image declares with `kernel.crashlog=<size>@<address>`.
+    /// It is reserved on every boot so a panic's record written on one boot is still there on the
+    /// next, and never handed to the page allocator: unlike Transient, it outlives the boot that
+    /// reserved it.
     Crashlog,
 
     /// Not a type: the bound for arrays indexed by one, the way Role::Count and

@@ -16,29 +16,25 @@
 namespace ours::phys {
 class Aspace;
 
-/// The OBI→BootMem adapter.  BootMem itself stays policy-free (it neither
-/// prints, panics, nor knows the obi:: vocabulary), so the early-boot memory
-/// policy -- which firmware ranges count as usable, what to do when the OBI
-/// container carries no memory item at all, and the reservation order that
-/// keeps the boot image and the boot package off the allocator's hands --
-/// lives here, holding the one BootMem it drives.
+/// The OBI→BootMem adapter. BootMem itself stays policy-free (it neither prints, panics, nor knows
+/// the obi:: vocabulary), so the early-boot memory policy lives here, holding the one BootMem it
+/// drives: which firmware ranges count as usable, what to do when the OBI container carries no
+/// memory item at all, and the reservation order that keeps the boot image and the boot package off
+/// the allocator's hands.
 ///
-/// The four steps run in this order and no other: the arch hook that
-/// install() runs allocates through BootMem, so it must see every
-/// reservation already in place.
+/// The four steps run in this order and no other: the arch hook that install() runs allocates
+/// through BootMem, so it must see every reservation already in place.
 ///
-/// Not PHYS_EXPORT: only physload's obi_main() drives this class, and
-/// memory.cpp links into physload.core alone.
+/// Not PHYS_EXPORT: only physload's obi_main() drives this class, and memory.cpp links into
+/// physload.core alone.
 class MemoryProvisioner final {
   public:
     explicit MemoryProvisioner(BootMem &memory) : m_memory(memory) {}
 
-    /// Memory discovery.  Registers the typed OBI `memory` item when the
-    /// container carries one, and falls back to `legacy_ranges` through the
-    /// `arch_detect_memory` hook only when there is **no memory item at
-    /// all**.  An item that is present but carries no Ram range is an
-    /// invalid configuration, not a fallback.  Panics on an invalid config
-    /// -- this is early boot, there is nothing to return to.
+    /// Memory discovery. Registers the typed OBI `memory` item when the container carries one, and
+    /// falls back to `legacy_ranges` through the `arch_detect_memory` hook only when there is **no
+    /// memory item at all**. An item that is present but carries no Ram range is an invalid
+    /// configuration, not a fallback. Panics on an invalid config.
     auto detect(obi::ContainerView const &package, std::span<obi::MemoryRange const> legacy_ranges)
         -> void;
 
@@ -48,12 +44,10 @@ class MemoryProvisioner final {
     /// Reserve the outer OBI package the boot loader supplied.
     auto reserve_package(BootPackageInput const &input) -> void;
 
-    /// Reserve the crash record's region the image declares, if it declares
-    /// one, as MemoryType::Crashlog. Not fatal when it cannot: a crash record
-    /// is a convenience, and a boot without one is still a boot. After the
-    /// boot image and the package, so that a region overlapping either is
-    /// refused (BootMem::reserve() refuses a range another type holds) rather
-    /// than reserved over memory GRUB has already filled.
+    /// Reserves the crash record's region the image declares, if any, as MemoryType::Crashlog. Not
+    /// fatal when it cannot: a crash record is a convenience. It runs after the boot image and the
+    /// package, so a region overlapping either is refused (BootMem::reserve() refuses a range
+    /// another type holds) rather than reserved over memory GRUB has already filled.
     auto reserve_crashlog(BootOptions const &options) -> void;
 
     /// Bind the aspace (the ASPACE global, null-guarded), run the arch hook

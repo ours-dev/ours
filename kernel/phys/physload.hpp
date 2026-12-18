@@ -16,20 +16,13 @@ namespace ours::phys {
 
 class PHYS_EXPORT Aspace;
 
-/// PhysLoadHandoff carries all state from physload (the first-stage loader)
-/// to the next phys module (e.g. physboot), via physload-module's standard
-/// adapter.
-///
-/// physload fills it in and passes it to the entry the module declared
-/// through PHYS_MODULE() (ours/phys/module.hpp).  Everything else the module
-/// needs -- the console, the allocator, the address space -- it reaches by
-/// binding to physload's definitions, so this carries only what is specific
-/// to one load.
+/// State physload (the first-stage loader) carries to the next phys module (e.g. physboot).
+/// physload fills it in and passes it to the entry the module declared through PHYS_MODULE()
+/// (ours/phys/module.hpp). The console, the allocator and the address space are reached by binding
+/// to physload's definitions, so this holds only what is specific to one load.
 struct PhysLoadHandoff {
-    /// The global BootMem instance -- a live pointer, not a copy: the
-    /// module keeps allocating through it (its own scratch buffers, page
-    /// tables when relocating the kernel image) until it hands off to
-    /// vmours in turn.
+    /// The global BootMem instance, a live pointer: the module keeps allocating through it (its own
+    /// scratch buffers, page tables when relocating the kernel image) until it hands off to vmours.
     BootMem *bootmem;
 
     /// Address space established by physload (page table root, identity
@@ -37,10 +30,8 @@ struct PhysLoadHandoff {
     /// own page tables from scratch.
     Aspace *aspace;
 
-    /// Physical range of the decompressed kernel-storage payload (bootfs
-    /// containing phys modules and the nested kernel-package).  In Phase A
-    /// this is the kernel-package payload directly from the OBI outer
-    /// package; in Phase B it is the decompressed KSTR item.
+    /// Physical range of the decompressed kernel-storage payload: the bootfs holding the phys
+    /// modules and the nested kernel package.
     PhysAddr kernel_storage_base;
     usize kernel_storage_size;
 
@@ -56,12 +47,10 @@ struct PhysLoadHandoff {
     ustl::Option<PhysAddr> acpi_rsdp;
 };
 
-/// Architecture-specific hook run just before a loaded module's entry.
-///
-/// This lives in physload, not in the module: the module has no startup
-/// code of its own to hang it off any more.  The default is a no-op; an
-/// architecture overrides it (via WEAK_LINK) for post-load setup such as
-/// installing a page-table root or reserving arch-specific memory.
+/// Architecture-specific hook run just before a loaded module's entry. It lives in physload because
+/// the module has no startup code of its own. The default is a no-op; an architecture overrides it
+/// (via WEAK_LINK) for post-load setup such as installing a page-table root or reserving
+/// arch-specific memory.
 auto arch_on_phys_load_handoff(PhysLoadHandoff const &handoff) -> void;
 
 } // namespace ours::phys

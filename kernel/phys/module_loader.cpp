@@ -25,29 +25,21 @@ namespace {
     extern "C" char const __build_id_note_start[];
     extern "C" char const __build_id_note_end[];
 
-    /// physload's own GNU build ID, as lowercase hex with no separators --
-    /// the same format kernel_elf_interp.gni bakes into a
-    /// physload_module()'s PT_INTERP (kernel/phys/generate-elf-interp.py's
-    /// `.lower()`).
+    /// physload's own GNU build ID, as lowercase hex with no separators, the format
+    /// kernel_elf_interp.gni bakes into a physload_module()'s PT_INTERP
+    /// (kernel/phys/generate-elf-interp.py's `.lower()`).
     ///
-    /// Compared against a loaded module's PT_INTERP before calling into it
-    /// (see load() below): the module and physload share raw struct
-    /// layouts across their boundary with no ABI versioning of their own,
-    /// so the one thing that makes that safe is a guarantee they came from
-    /// the very same link -- which this build-id comparison is what
-    /// actually enforces, rather than merely documents.
+    /// ModuleLoader::load() compares it with a loaded module's PT_INTERP before calling into it:
+    /// the module and physload share raw struct layouts across their boundary with no ABI
+    /// versioning of their own, and this comparison enforces that they came from the same link.
     ///
-    /// Reads `.note.gnu.build-id` out of this image's own memory (phys.ld
-    /// places it in a segment that survives packaging).  Returns an empty
-    /// view if the note is missing or malformed -- the caller decides
-    /// whether that is fatal; this function does not panic. The only
-    /// caller here is ModuleLoader::load()'s PT_INTERP check.
+    /// Reads `.note.gnu.build-id` out of this image's own memory (phys.ld places it in a segment
+    /// that survives packaging). Returns an empty view if the note is missing or malformed; the
+    /// caller decides whether that is fatal, and this function does not panic.
     [[nodiscard]]
     auto own_build_id() -> std::string_view {
-        // Plain zero-initialized storage: constant-initialized (no
-        // dynamic-init guard machinery), and safe to refill on every call
-        // since physload is single-threaded at every point this can be
-        // reached from.
+        // Plain zero-initialized storage: constant-initialized (no dynamic-init guard), and safe to
+        // refill on every call since physload is single-threaded wherever this is reached.
         static char BUFFER[41]{}; // sha1 = 20 bytes = 40 hex chars + NUL
 
         auto const notes =
@@ -59,15 +51,14 @@ namespace {
 } // namespace
 
 auto ModuleLoader::init(BootObi const &boot) -> Status {
-    // Locate the single StorageKernel item (BootObi::from() has already
-    // asserted there is exactly one).
+    // The single StorageKernel item (BootObi::from() has already asserted there is exactly one).
     auto const item = boot.kernel_package_item();
     if (item.is_err()) {
         return item.unwrap_err();
     }
 
-    // Decompress into bootmem-owned scratch.  Ownership of the buffer
-    // moves to the module via PhysLoadHandoff; it is never released.
+    // Decompress into bootmem-owned scratch; ownership moves to the module via PhysLoadHandoff and
+    // the buffer is never released.
     auto const scratch =
         detail::allocate_top_down(item.unwrap().memory_size(), PAGE_SIZE,
                                   bootmem::MemoryType::PhysImage, "phys module");
@@ -97,8 +88,8 @@ auto ModuleLoader::load(BootOptions const &options) -> Status {
         return found.unwrap_err();
     }
     if (found.unwrap().is_none()) {
-        // A miss on the default module is fatal; a miss on an explicitly
-        // requested one warns and falls back (the fallback is not silent).
+        // A miss on the default module is fatal; a miss on an explicitly requested one warns and
+        // falls back.
         if (name == DEFAULT_MODULE) {
             panic("phys module '{}' missing from kernel package", name);
         }
@@ -129,15 +120,12 @@ auto ModuleLoader::load(BootOptions const &options) -> Status {
         return placed.unwrap_err();
     }
 
-    // Refuse before doing anything else with this image.  Everything from
-    // here on -- symbol binding, the PhysModule descriptor, and every call
-    // the module's own logic makes back into physload -- trusts that both
-    // images agree on raw struct layouts with no ABI versioning of their
-    // own.  That trust is only sound if they came from the exact same
-    // build: kernel_elf_interp.gni bakes this physload's build ID into
-    // every physload_module()'s PT_INTERP at build time, and
-    // own_build_id() above reads this physload's own copy back out of its
-    // own image right now, so the two can be compared.
+    // Refuse before doing anything else with this image: symbol binding, the PhysModule descriptor
+    // and every call the module makes back into physload trust that both images agree on raw struct
+    // layouts with no ABI versioning. That holds only if they came from the same build:
+    // kernel_elf_interp.gni bakes this physload's build ID into every physload_module()'s
+    // PT_INTERP, and own_build_id() reads this physload's copy back out of its own image for the
+    // comparison.
     auto const interp = m_image.section(".interp");
     auto pt_interp = std::string_view(reinterpret_cast<char const *>(interp.data()), interp.size());
     if (!pt_interp.empty() && pt_interp.back() == '\0') {
@@ -150,10 +138,9 @@ auto ModuleLoader::load(BootOptions const &options) -> Status {
         return Status::Unsupported;
     }
 
-    // The module links at base 0, so the relocation bias is the placement.
-    // Beyond that it arrives with its imports unresolved: physload owns the
-    // phys runtime, and the module reaches it through the export table
-    // rather than carrying a second copy (ours/phys/exports.hpp).
+    // The module links at base 0, so the relocation bias is the placement. It arrives with its
+    // imports unresolved: physload owns the phys runtime, and the module reaches it through the
+    // export table rather than carrying a second copy (ours/phys/exports.hpp).
     SymbolBinder const binder{
         .context = nullptr,
         .resolve = [](void *, std::string_view const name) -> void const * {
@@ -195,14 +182,13 @@ auto ModuleLoader::start(PhysLoadHandoff const &handoff) -> void {
         panic("No phys module loaded");
     }
 
-    // The module's own constructors, over its own image.  physload ran its
-    // own in its own image; the objects those built -- the console list, the
-    // allocator, the address space -- are the ones the module is bound to,
-    // so nothing here re-creates them.
+    // The module's own constructors, over its own image. The objects physload's constructors built
+    // (the console list, the allocator, the address space) are the ones the module is bound to, so
+    // nothing here re-creates them.
     run_initializers();
 
-    // Architecture-specific post-load setup lives on physload's side now
-    // that the module has no startup code of its own.
+    // Architecture-specific post-load setup lives on physload's side, since the module has no
+    // startup code of its own.
     arch_on_phys_load_handoff(handoff);
 
     m_descriptor->init(handoff);

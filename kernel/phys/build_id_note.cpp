@@ -13,10 +13,8 @@ namespace {
 
     constexpr u32 GNU_BUILD_ID = 3; // NT_GNU_BUILD_ID
 
-    // The universal GNU/Linux note convention.  The strict ELF64 gABI calls
-    // for 8-byte ("native word") alignment, but GNU ld's --build-id and
-    // every consumer of it (readelf, gdb, the kernel) use 4 regardless of
-    // ELF class; a real build-id note is laid out accordingly.
+    // The GNU note convention: 4-byte alignment. The strict ELF64 gABI calls for 8-byte alignment,
+    // but GNU ld's --build-id and every consumer of it use 4 regardless of ELF class.
     constexpr usize NOTE_ALIGN = 4;
 
     constexpr auto align_up(usize const value, usize const alignment) -> usize {
@@ -45,10 +43,9 @@ auto hex_encode_build_id(std::span<u8 const> const note_section, std::span<char>
     if (desc_offset < name_end || desc_end < desc_offset || desc_end > note_section.size()) {
         return 0;
     }
-    // Exactly one note: nothing follows but this note's own trailing
-    // alignment padding, matching what a single `ld --build-id` note
-    // actually produces.  A section with a second note (or trailing junk)
-    // is rejected rather than silently reading only the first.
+    // Exactly one note: nothing follows but this note's own trailing alignment padding, as a single
+    // `ld --build-id` note produces. A section with a second note (or trailing junk) is rejected
+    // rather than silently reading only the first.
     if (align_up(desc_end, NOTE_ALIGN) != align_up(note_section.size(), NOTE_ALIGN)) {
         return 0;
     }

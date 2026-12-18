@@ -31,15 +31,11 @@ auto Aspace::map(VirtAddr va, usize n, PhysAddr pa, MmuFlags flags)
     if constexpr (!DUAL_ASPACE) {
         return LowerPaging::map(m_lower_pgd, PhysToTable(), allocator, va, pa, n, flags, OPTIONS);
     } else {
-        // Two roots (arm64: TTBR0 for the lower half, TTBR1 for the upper), and
-        // the hardware sends an address to exactly one of them.  This used to
-        // map every range into *both* tables, indexing each by the same low
-        // bits of the address, which produced two wrong mappings at once: the
-        // identity map of low RAM also landed in the upper root, giving the
-        // kernel half a phantom alias of low physical memory, and the kernel's
-        // upper-half mappings also landed in the lower root, i.e. inside the
-        // user half.  It was also not unwind-safe -- an upper map that
-        // succeeded stayed in the table when the lower one then failed.
+        // Two roots (arm64: TTBR0 for the lower half, TTBR1 for the upper), and the hardware sends
+        // an address to exactly one of them, so a range goes into the one root its half names.
+        // Mapping it into both would alias low physical memory into the kernel half and put the
+        // kernel's upper-half mappings inside the user half, and an upper map that succeeded would
+        // stay in the table when the lower one then failed.
         if (n == 0) {
             return ustl::ok();
         }
@@ -48,9 +44,8 @@ auto Aspace::map(VirtAddr va, usize n, PhysAddr pa, MmuFlags flags)
             return ustl::err(MapError::InvArgs);
         }
         auto const last = va + (n * PAGE_SIZE - 1);
-        // Wrapped past the top of the address space, or straddling the two
-        // halves: no single root can hold the range, and splitting it across
-        // both is the bug above, so refuse it rather than guess.
+        // Wrapped past the top of the address space, or straddling the two halves: no single root
+        // can hold the range, so refuse it rather than guess.
         if (last < va || is_upper(va) != is_upper(last)) {
             return ustl::err(MapError::InvArgs);
         }

@@ -28,14 +28,14 @@ namespace {
 auto KernelPackageLoader::init(Bytes const storage, PhysAddr const package_base,
                                usize const package_size, std::string_view const kernel_dir)
     -> Status {
-    // 1. View the BootFS physload materialized (no decompression here).
+    // View the BootFS physload materialized; nothing is decompressed here.
     auto const bootfs = bootfs::View::from(storage);
     if (bootfs.is_err()) {
         return bootfs.unwrap_err();
     }
     auto const &files = bootfs.unwrap();
 
-    // 2. Locate the kernel ELF inside the kernel-name directory.
+    // Locate the kernel ELF inside the kernel-name directory.
     char path[160];
     auto const joined = join_path(path, sizeof(path), kernel_dir, KernelPackage::IMAGE_ELF);
     if (joined != Status::Ok) {
@@ -50,7 +50,7 @@ auto KernelPackageLoader::init(Bytes const storage, PhysAddr const package_base,
     }
     kernel_ = files.file_data(found.unwrap().value());
 
-    // Resolve optional boot-time code-patching payloads alongside image.elf.
+    // Optional boot-time code-patching payloads sit alongside image.elf.
     m_code_patches = {};
     if (join_path(path, sizeof(path), kernel_dir, KernelPackage::CODE_PATCHES) == Status::Ok) {
         auto const patches = files.find(path);
@@ -74,9 +74,8 @@ auto KernelPackageLoader::init(Bytes const storage, PhysAddr const package_base,
         }
     }
 
-    // 3. Retain the outer OBI range and the materialized package for the
-    //    kernel-side handoff. phys runs identity-mapped, so the storage's
-    //    address is its physical one.
+    // Retain the outer OBI range and the materialized package for the kernel-side handoff. phys
+    // runs identity-mapped, so the storage's address is its physical one.
     handoff_.package = {
         .base = package_base,
         .size = package_size,

@@ -1,13 +1,8 @@
-/// ElfImage::fix_mapping() only.
-///
-/// Split out of elf-image.cpp because it is the one ElfImage method that
-/// touches Aspace -- calling aspace.map() needs Aspace::map()'s
-/// implementation (aspace.cpp) linked in, which in turn needs BootMem
-/// (global_bootmem()).  physload has both; boot-shim, which links
-/// elf-image.cpp on its own to load physload, has neither and never calls
-/// fix_mapping (it runs identity-mapped already).  Keeping this in its own
-/// translation unit means boot-shim's build never has to satisfy those
-/// symbols just because they live in the same file.
+/// ElfImage::fix_mapping() only. Kept apart from elf-image.cpp because it is the one ElfImage
+/// method that touches Aspace: calling aspace.map() needs Aspace::map()'s implementation
+/// (aspace.cpp) and BootMem (global_bootmem()). physload has both; boot-shim, which links
+/// elf-image.cpp on its own to load physload, has neither and never calls fix_mapping (it runs
+/// identity-mapped already), so its build never has to satisfy those symbols.
 
 #include <ours/phys/aspace.hpp>
 #include <ours/phys/elf_image.hpp>
@@ -42,16 +37,12 @@ class SegmentMapper final {
         , m_recorder_context(recorder_context) {}
 
     auto map_all() -> Status {
-        // Map each ELF load interval independently.  Page-granularity
-        // mappings cover a segment's leading and trailing partial pages,
-        // while page-sized gaps remain unmapped.
-        //
-        // PT_GNU_RELRO is carved out of the segment that holds it and mapped
-        // without write permission.  Doing that here rather than
-        // re-protecting afterwards is what makes it reliable: an
-        // already-mapped range can have been backed by a large page that the
-        // RELRO interval only partly covers, and there is nothing left to
-        // split it with.
+        // Maps each ELF load interval independently. Page-granularity mappings cover a segment's
+        // leading and trailing partial pages, while page-sized gaps remain unmapped. PT_GNU_RELRO
+        // is carved out of the segment that holds it and mapped without write permission, at map
+        // time rather than by re-protecting afterwards: an already-mapped range may be backed by a
+        // large page that the RELRO interval only partly covers, and nothing is left to split it
+        // with.
         if (std::to_underlying(m_target_base) % PAGE_SIZE != 0 ||
             std::to_underlying(m_pa_load) % PAGE_SIZE != 0) {
             return Status::InvArgs;

@@ -8,22 +8,19 @@
 
 namespace ours::phys {
 
-/// Defined in physload.hpp, which stays out of the public include path on
-/// purpose: nothing outside kernel/phys's own sources constructs or reads
-/// one, so this only needs to name the type for init's signature below.
+/// Defined in physload.hpp, which stays out of the public include path: nothing outside
+/// kernel/phys's own sources constructs or reads one, so this only names the type for init's
+/// signature below.
 struct PhysLoadHandoff;
 
-/// What a phys module tells physload about itself.
-///
-/// A module does not have an entry point in the ELF sense.  It declares one:
-/// the PHYS_MODULE() macro plants this record in the `.phys.module` section,
-/// and ModuleLoader reads it after loading and binding the image.  Nothing on
-/// either side depends on a particular function name, and physload can refuse a
-/// module whose ABI it does not speak instead of jumping into it.
+/// What a phys module tells physload about itself. A module declares its entry rather than having
+/// one in the ELF sense: PHYS_MODULE() plants this record in the `.phys.module` section, and
+/// ModuleLoader reads it after loading and binding the image. Nothing depends on a particular
+/// function name, and physload can refuse a module whose ABI it does not speak instead of jumping
+/// into it.
 struct PhysModule {
-    /// Bumped whenever the shape of this record or the meaning of `init`
-    /// changes.  A module built against an older physload fails the load
-    /// with a diagnostic rather than running against the wrong contract.
+    /// Bumped whenever the shape of this record or the meaning of `init` changes; a module built
+    /// against an older physload fails the load with a diagnostic.
     static constexpr u32 ABI_VERSION = 1;
 
     /// Section physload looks in, and the section PHYS_MODULE() writes to.
@@ -36,10 +33,9 @@ struct PhysModule {
     /// was loaded from -- physload reports both when they differ.
     char const *name;
 
-    /// Called once, after physload has relocated the image, bound its
-    /// imports and run its static constructors.  Never returns: the module
-    /// either boots something or panics.  (The contract is on the callee;
-    /// [[noreturn]] is not part of a function pointer's type.)
+    /// Called once, after physload has relocated the image, bound its imports and run its static
+    /// constructors. Never returns: the module either boots something or panics ([[noreturn]] is
+    /// not part of a function pointer's type, so the contract is on the callee).
     auto (*init)(PhysLoadHandoff const &handoff) -> void;
 };
 

@@ -11,15 +11,12 @@
 
 #include <ustl/option.hpp>
 
-/// Numeric helpers shared by the phys loader's translation units.  Private
-/// to kernel/phys (included by relative path, never published through
-/// BUILD.gn's :headers); eftl keeps its own copies of these because it sits
-/// below phys in the layer stack and must not reach up into ours/phys.
+/// Numeric helpers shared by the phys loader's translation units. Private to kernel/phys (included
+/// by relative path, never published through BUILD.gn's :headers); eftl keeps its own copies
+/// because it sits below phys in the layer stack and must not reach up into ours/phys.
 namespace ours::phys::detail {
 
-/// Widen an unsigned value to usize, reporting overflow as NONE instead of
-/// truncating.  (Carried here from byte-identical copies in elf-image.cpp
-/// and elf-image-mapping.cpp.)
+/// Widens an unsigned value to usize, reporting overflow as NONE instead of truncating.
 template <typename Value>
 [[nodiscard]]
 constexpr auto checked_to_usize(Value value) noexcept -> ustl::Option<usize> {

@@ -13,21 +13,17 @@
 
 namespace ours::phys {
 
-/// Loads the next phys module out of the kernel package — the loader half
-/// of the physload→physboot split (the object a `physload_module()` GN
-/// target produces).
+/// Loads the next phys module out of the kernel package: the loader half of the physload→physboot
+/// split (the object a `physload_module()` GN target produces).
 ///
-/// init() materializes the kernel package (the single StorageKernel item)
-/// into a bootmem-owned scratch buffer.  load() locates the module named by
-/// `kernel.phys.next` in the resulting BootFS (falling back to "physboot"),
-/// loads it, relocates it, binds its imports against physload's export
-/// table, and reads the PHYS_MODULE() descriptor out of its `.phys.module`
-/// section.  start() then runs the module's constructors and calls the
-/// entry that descriptor names.
+/// init() materializes the kernel package (the single StorageKernel item) into a bootmem-owned
+/// scratch buffer. load() locates the module named by `kernel.phys.next` in the resulting BootFS
+/// (falling back to "physboot"), loads and relocates it, binds its imports against physload's
+/// export table, and reads the PHYS_MODULE() descriptor out of its `.phys.module` section. start()
+/// runs the module's constructors and calls the entry that descriptor names.
 ///
-/// There is no fixed entry symbol and no ELF entry address in any of this:
-/// what to call is data the module carries, which is what lets physload
-/// check the module's ABI version before jumping into it.
+/// What to call is data the module carries, with no fixed entry symbol or ELF entry address, which
+/// lets physload check the module's ABI version before jumping into it.
 class ModuleLoader final {
   public:
     /// Decompress the kernel package into bootmem scratch memory.  The
@@ -44,11 +40,9 @@ class ModuleLoader final {
     [[noreturn]]
     auto start(PhysLoadHandoff const &handoff) -> void;
 
-    /// The descriptor the loaded module declared about itself.
-    ///
-    /// Spelled `descriptor`, not `module`: since C++20 `module` is an
-    /// identifier with special meaning, and a line that starts with it can
-    /// be taken for a module-directive.
+    /// The descriptor the loaded module declared about itself. Named `descriptor` because since
+    /// C++20 `module` has special meaning and a line starting with it can be taken for a
+    /// module-directive.
     [[nodiscard]]
     auto descriptor() const -> PhysModule const * {
         return m_descriptor;

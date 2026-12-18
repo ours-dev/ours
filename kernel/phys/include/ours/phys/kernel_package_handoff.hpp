@@ -64,11 +64,10 @@ struct BootPackageHandoff {
     /// can re-parse it (ours::boot::boot_package()).
     PackagePayloadHandoff package;
 
-    /// The kernel package (the StorageKernel BootFS) as physload decompressed
-    /// it (ModuleLoader::init()), in bootmem it never releases: PhysImage,
-    /// which the kernel's allocator does not take back. The kernel reads
-    /// userboot and the vDSO out of it (ours::boot::kernel_package()) rather
-    /// than decompressing the package a second time into memory of its own.
+    /// The kernel package (the StorageKernel BootFS) as physload decompressed it
+    /// (ModuleLoader::init()), in bootmem it never releases (PhysImage, which the kernel's
+    /// allocator does not take back). The kernel reads userboot and the vDSO out of it
+    /// (ours::boot::kernel_package()) rather than decompressing the package again.
     PackagePayloadHandoff kernel_storage;
 
     [[nodiscard]]

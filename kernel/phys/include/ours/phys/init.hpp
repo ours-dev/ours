@@ -69,17 +69,14 @@ auto arch_init_memory(Aspace *aspace) -> void;
 /// nothing to fall back on need not override it.
 auto arch_detect_memory(std::span<obi::MemoryRange const> ranges) -> void;
 
-/// The whole reason boot-shim finds this by e_entry rather than by name:
-/// physload is loaded and jumped to (never symbol-resolved) by an image
-/// that predates it and cannot bind against it the way a module binds
-/// against physload.  extern "C" keeps ENTRY(obi_main) in phys.ld
-/// unambiguous; the shim itself never spells the name at all.
+/// boot-shim finds this by e_entry rather than by name: physload is loaded and jumped to (never
+/// symbol-resolved) by an image that runs before it and cannot bind against it the way a module
+/// binds against physload. extern "C" keeps ENTRY(obi_main) in phys.ld unambiguous; the shim itself
+/// never spells the name.
 ///
-/// `legacy` may be null: an architecture with no equivalent of Multiboot2
-/// has nothing to pass.  Owned by the caller for the duration of this
-/// call (obi_main never returns, so "the duration of this call" is
-/// forever in practice) -- boot-shim's own stack frame is fine, since nothing
-/// downstream of here switches stacks.
+/// `legacy` may be null: an architecture with no equivalent of Multiboot2 has nothing to pass. It
+/// is owned by the caller for the duration of this call (obi_main never returns, so in practice
+/// forever); boot-shim's own stack frame is fine, since nothing downstream switches stacks.
 extern "C" [[noreturn]]
 auto obi_main(PhysAddr package_base, usize package_size, LegacyPlatformInfo const *legacy) -> void;
 

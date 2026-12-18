@@ -45,12 +45,8 @@ namespace {
                                             std::forward<IsRelative>(is_relative));
     }
 
-    /// Relocation types that take a symbol value plus an addend and store
-    /// the result as a full-width address.  These are all a phys module can
-    /// produce: it is compiled -fno-plt, so an imported function reaches the
-    /// GOT the same way an imported variable does (kernel/phys/BUILD.gn,
-    /// config("phys-module.compile")), and nothing in a boot image could
-    /// service a lazily-bound PLT stub anyway.
+    /// Whether `type` is the machine's RELATIVE relocation: a base-relative fixup that names no
+    /// symbol.
     [[nodiscard]]
     auto relative_relocation_type(eftl::elf::Arch machine, u32 type) -> bool {
         switch (machine) {
@@ -171,11 +167,10 @@ auto ElfImage::relocate(usize load_address) -> Status {
 }
 
 namespace {
-    /// Bind one .rela table against the loader's definitions.  Exists
-    /// because relocate_and_bind() runs the same loop twice (.rela.dyn and
-    /// .rela.plt); the pass carries the parameters both calls used to
-    /// thread.  `Symbols` is fixed at construction, `Relas` per bind()
-    /// call -- the dynamic and PLT tables are distinct types.
+    /// Binds one .rela table against the loader's definitions. relocate_and_bind() runs the same
+    /// loop twice (.rela.dyn and .rela.plt), and this pass carries the parameters both calls share.
+    /// `Symbols` is fixed at construction, `Relas` per bind() call, since the dynamic and PLT
+    /// tables are distinct types.
     template <typename Symbols>
     class SymbolicRelocationPass final {
       public:

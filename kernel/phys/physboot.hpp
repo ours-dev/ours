@@ -13,11 +13,9 @@
 
 namespace ours::phys {
 
-/// physboot's module entry, declared to physload through PHYS_MODULE() in
-/// physboot.cpp.  The name is physboot's own business -- physload finds it
-/// through the module descriptor, never by symbol -- and this declaration
-/// exists only so the definition and the PHYS_MODULE() reference to it can
-/// sit in the same translation unit.
+/// physboot's module entry, declared to physload through PHYS_MODULE() in physboot.cpp. physload
+/// finds it through the module descriptor, never by symbol; this declaration lets the definition
+/// and the PHYS_MODULE() reference sit in the same translation unit.
 [[noreturn]]
 auto physboot_init(PhysLoadHandoff const &handoff) -> void;
 

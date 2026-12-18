@@ -31,23 +31,16 @@ enum class MappingPerms : u8 {
 };
 USTL_ENABLE_ENUM_BITMASK(MappingPerms);
 
-/// One mapping the phys program made that the kernel inherits.
+/// One mapping the phys program made that the kernel inherits. physboot builds the kernel's address
+/// space (it loads the image and maps each of its ELF load segments, splitting them where
+/// PT_GNU_RELRO takes write permission away) and then jumps into a kernel that is already running
+/// on those mappings. They are recorded here because the linker symbols (KERNEL_CODE_START and
+/// friends) say where sections were linked, while the mappings say what physboot actually
+/// established, and only the party that performed the act can describe it.
 ///
-/// physboot builds the kernel's address space -- it loads the image and maps
-/// each of its ELF load segments, splitting them where PT_GNU_RELRO takes write
-/// permission away -- and then jumps into a kernel that is already running on
-/// those mappings. Until now it told the kernel nothing about them, so
-/// init_vmm() rebuilt the list from the kernel's own linker symbols
-/// (KERNEL_CODE_START and friends) and hoped the two agreed. They are two
-/// descriptions of one act by the party that did not perform it, which is the
-/// definition of a thing that can drift: the symbols say where sections were
-/// linked, the mappings say what physboot actually established, and nothing
-/// checked them against each other.
-///
-/// No name field. vmours needs a name for its VMAs, but naming is its own
-/// vocabulary (the `k:` prefix) and follows from the permissions; carrying a
-/// string across the boundary would make phys the author of the kernel's
-/// diagnostics.
+/// No name field. vmours needs a name for its VMAs, but naming is its own vocabulary (the `k:`
+/// prefix) and follows from the permissions; carrying a string across the boundary would make phys
+/// the author of the kernel's diagnostics.
 struct MemoryMapping {
     /// Virtual base, whole pages, in the kernel's own address space.
     VirtAddr base;
@@ -61,15 +54,13 @@ struct MemoryMapping {
 };
 
 struct MemoryHandoff {
-    /// The final memory map physload/physboot built during early boot: one
-    /// entry per maximal run of usable RAM, each flagged as still free or
-    /// already carved out for something (kernel image, page tables, the
-    /// OBI package, BootMem's own bookkeeping, ...).  This is data, not a
-    /// live allocator -- vmours does not share physload's BootMem instance
-    /// or reach back into phys in any way; it reads this map once and
-    /// builds its own physical-memory bookkeeping from it, the same way
-    /// physload itself builds BootMem from an OBI memory item or a legacy
-    /// platform's memory map (see bootmem::PhysicalMemory::snapshot()).
+    /// The final memory map physload/physboot built during early boot: one entry per maximal run of
+    /// usable RAM, each flagged as still free or already carved out for something (kernel image,
+    /// page tables, the OBI package, BootMem's own bookkeeping, ...). This is data, not a live
+    /// allocator: vmours does not share physload's BootMem instance or reach back into phys; it
+    /// reads this map once and builds its own physical-memory bookkeeping from it, as physload
+    /// builds BootMem from an OBI memory item or a legacy platform's memory map (see
+    /// bootmem::PhysicalMemory::snapshot()).
     ustl::views::Span<bootmem::MemRange const> ranges;
     PhysAddr kernel_load_addr;
 
@@ -103,22 +94,16 @@ struct UartHandoff {
     u64 base{};
 };
 
-/// Everything physload/physboot hand off to vmours at boot time: a value vmours
-/// reads once during early init and either copies into its own permanent state
-/// or discards -- never a live object it keeps calling back into phys through.
-/// It carries only what this kernel actually needs: no vDSO/userboot/VMO-VMAR
-/// handoff (userboot and the vDSO travel in the kernel package, see
-/// BootPackageHandoff), no boot-instrumentation timestamps or entropy pool
-/// (nothing here reads them). BootOptions/the command line aren't carried
-/// either -- vmours can already re-derive both from boot_package
-/// (ours::boot::boot_package()), so duplicating them here would just be two
-/// copies of the same answer. CPU topology is the same story:
-/// kernel/platform/pc/interrupt.cpp already walks the MADT itself once it has
-/// acpi_rsdp (below), so a second, phys-computed copy of the same answer
-/// doesn't belong here either -- unlike the debug UART, which vmours cannot
-/// rediscover on its own (it is not a self-describing device; something has to
-/// already know which port is live and already configured, or logging before
-/// ACPI is up has nowhere to go).
+/// Everything physload/physboot hand off to vmours at boot time: a value vmours reads once during
+/// early init and either copies into its own permanent state or discards, never a live object it
+/// keeps calling back into phys through. It carries only what the kernel needs and cannot rederive:
+/// no vDSO/userboot/VMO-VMAR handoff (userboot and the vDSO travel in the kernel package, see
+/// BootPackageHandoff), no boot-instrumentation timestamps or entropy pool, and no
+/// BootOptions/command line (vmours derives both from boot_package, ours::boot::boot_package()).
+/// CPU topology is likewise rederived: kernel/platform/pc/interrupt.cpp walks the MADT itself from
+/// acpi_rsdp (below). The debug UART is different: vmours cannot rediscover it on its own (it is
+/// not a self-describing device; something has to already know which port is live and configured,
+/// or logging before ACPI is up has nowhere to go).
 struct Handoff {
     static constexpr auto MAGIC = 0xA1B2C3D4;
 

@@ -121,11 +121,10 @@ class BootObi final {
   private:
     explicit BootObi(obi::ContainerView package) : package_(package) {}
 
-    /// Scans for the first item of (type, format) that also parses as
-    /// View; skips items that fail to parse rather than reporting the
-    /// error, on the theory that "no config/memory item present" and
-    /// "one is present but malformed" both just mean "nothing usable
-    /// here" to command_line()/memory_config()'s callers.
+    /// Scans for the first item of (type, format) that also parses as View; items that fail to
+    /// parse are skipped rather than reported, since "no config/memory item present" and "one is
+    /// present but malformed" both mean "nothing usable here" to command_line()/memory_config()'s
+    /// callers.
     template <typename View>
     [[nodiscard]]
     auto find_view(obi::ItemType const type, obi::ItemFormat const format) const

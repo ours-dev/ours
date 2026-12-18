@@ -76,17 +76,12 @@ class PhysicalMemory final {
 
     /// Claims |range| for |type|.
     ///
-    /// Only reservations of the same type are merged. A merge is a claim that
-    /// two ranges are interchangeable, and two reservations of different types
-    /// are not: coalescing a page table with the phys image beside it would
-    /// erase the very fact the type exists to carry. The cost is that the list
-    /// can hold more entries than it used to for the same memory -- the bound is
-    /// one entry per maximal same-type run.
+    /// Only reservations of the same type are merged: a merge claims two ranges are
+    /// interchangeable, and coalescing a page table with the phys image beside it would erase the
+    /// fact the type exists to carry. The bound is one entry per maximal same-type run.
     ///
-    /// A *different* type already overlapping any of it is refused rather than
-    /// silently retyped: it means two subsystems each believe they own the
-    /// range, which is the caller's bug, and quietly picking a winner would
-    /// destroy the one fact this is here to record.
+    /// A *different* type already overlapping any of it is refused rather than silently retyped:
+    /// two subsystems each believe they own the range, which is the caller's bug.
     [[nodiscard]]
     auto reserve(Range const range, MemoryType const type) -> Status {
         if (auto const status = range_status(range); status != Status::Ok) {
@@ -318,27 +313,21 @@ class PhysicalMemory final {
         return Status::Ok;
     }
 
-    /// The most entries snapshot() can ever write: each of the usable_count_
-    /// regions, split by at most every reservation it overlaps (each
-    /// reservation contributes at most one extra split point beyond the
-    /// region it falls within).  `extra_reservations` accounts for
-    /// reservations the caller is about to add (e.g. for a buffer to hold
-    /// the snapshot itself) but hasn't yet -- each one costs the same two
-    /// extra entries a reservation already on the books would.
+    /// The most entries snapshot() can ever write: each of the usable_count_ regions, split by at
+    /// most every reservation it overlaps (each reservation adds at most one extra split point
+    /// beyond the region it falls within). `extra_reservations` accounts for reservations the
+    /// caller is about to add (e.g. for a buffer to hold the snapshot itself), each costing the
+    /// same two extra entries as one already on the books.
     [[nodiscard]]
     constexpr auto max_snapshot_entries(usize const extra_reservations = 0) const -> usize {
         return usable_count_ + 2 * (reservation_count_ + extra_reservations);
     }
 
-    /// The final, read-only memory map: one MemRange per maximal run of usable
-    /// RAM that is all one MemoryType, in address order. This is what crosses a
-    /// handoff boundary to a consumer that should read the map rather than share
-    /// this live, mutable allocator -- see ours::phys::MemoryHandoff. Returns
-    /// NoMemory if `out` is smaller than max_snapshot_entries().
-    ///
-    /// The type is the whole point of the snapshot now: the consumer on the far
-    /// side has no other way to learn what a reserved range holds, and once the
-    /// jump is made there is nothing left to ask.
+    /// The final, read-only memory map: one MemRange per maximal run of usable RAM that is all one
+    /// MemoryType, in address order. It crosses a handoff boundary to a consumer that reads the map
+    /// rather than sharing this live, mutable allocator (see ours::phys::MemoryHandoff); the type
+    /// is how that consumer learns what a reserved range holds. Returns NoMemory if `out` is
+    /// smaller than max_snapshot_entries().
     [[nodiscard]]
     auto snapshot(ustl::views::Span<MemRange> const out) const
         -> ustl::Result<ustl::views::Span<MemRange const>, Status> {
@@ -390,16 +379,10 @@ class PhysicalMemory final {
         return ustl::ok(ustl::views::Span<MemRange const>(out.data(), count));
     }
 
-    /// Every reservation, in address order, with what it is for.
-    ///
-    /// Separate from visit() rather than a third MemoryView: the usable and free
-    /// views answer "which addresses", and their visitor sees a MemoryRegion,
-    /// which has a node but no type. A caller that wants the type wants the
-    /// reservation itself, so that is what it gets. Returning false stops the
-    /// walk, as everywhere else here.
-    ///
-    /// Mutating this allocator from the visitor is not allowed: reserve() and
-    /// release() both reorder the list under it.
+    /// Every reservation, in address order, with what it is for. Separate from visit() because that
+    /// visitor sees a MemoryRegion, which has a node but no type. Returning false stops the walk.
+    /// The visitor must not mutate this allocator: reserve() and release() reorder the list under
+    /// it.
     template <typename Visitor>
     auto visit_reservations(Visitor &&visitor) const -> void {
         for (auto index = usize{0}; index < reservation_count_; ++index) {

@@ -1,16 +1,12 @@
-/// PhysLoad — first-stage boot environment initializer.
-///
-/// physload is the first program the bootloader runs.  It:
+/// PhysLoad: first-stage boot environment initializer. physload is the first program the bootloader
+/// runs. It:
 ///   1. Parses the outer OBI package and validates the boot contract
 ///   2. Applies early boot options (KASLR, load target)
 ///   3. Initializes physical memory (BootMem) and the temporary address space
-///   4. [Phase B] Decompresses KERNEL_STORAGE and loads the next phys module
+///   4. Decompresses the kernel package and loads the next phys module
+///      (`kernel.phys.next`, physboot by default) as a separate image,
+///      relocates it, and binds its undefined symbols to physload's definitions
 ///   5. Calls the entry the module declared through PHYS_MODULE()
-///
-/// physload materializes the kernel package, loads the next phys module
-/// (`kernel.phys.next`, physboot by default) as a separate image, relocates
-/// it, binds its undefined symbols to physload's own definitions, and calls
-/// the entry named by the module's descriptor.
 
 #include "physload.hpp"
 
@@ -75,12 +71,10 @@ auto obi_main(PhysAddr package_base, usize package_size, LegacyPlatformInfo cons
 
     // ---- Stage 2: Apply early boot options ----
     //
-    // Two sources, applied in precedence order.  The container's own Config
-    // item is what the build baked in; the legacy command line is what the
-    // user typed in the boot menu this boot, so it goes second and wins on
-    // any option both spell.  BootOptions::apply() only overwrites the
-    // options a command line actually names, which is what makes layering
-    // them work.
+    // Two sources, in precedence order: the container's own Config item (baked in at build time),
+    // then the legacy command line (what the user typed in the boot menu), which wins on any option
+    // both spell. BootOptions::apply() overwrites only the options a command line names, which is
+    // what makes the layering work.
     if (auto const command_line = boot.command_line(); command_line.is_some()) {
         auto const options_status = BOOT_OPTIONS.apply(command_line.value());
         if (options_status != Status::Ok) {
@@ -113,11 +107,9 @@ auto obi_main(PhysAddr package_base, usize package_size, LegacyPlatformInfo cons
 
     // ---- Stage 4: Load the next phys module ----
     //
-    // a) materialize the kernel package (the single StorageKernel item)
-    //    into bootmem-owned scratch
-    // b) find the module named by BOOT_OPTIONS.next_module
-    //    (`kernel.phys.next`, "physboot" by default) in the BootFS
-    // c) load it as an ET_DYN image and apply its relative relocations
+    // Materializes the kernel package into bootmem-owned scratch, finds the module named by
+    // BOOT_OPTIONS.next_module (`kernel.phys.next`, "physboot" by default) in the BootFS, and loads
+    // it as an ET_DYN image with its relative relocations applied.
     ModuleLoader loader;
     auto const storage_status = loader.init(boot);
     if (storage_status != Status::Ok) {
@@ -140,9 +132,8 @@ auto obi_main(PhysAddr package_base, usize package_size, LegacyPlatformInfo cons
 
     // ---- Stage 5: Hand off to the next phys module ----
     //
-    // The module declared its own entry through PHYS_MODULE(); start()
-    // runs the module's constructors and calls it.  Never returns: the
-    // module either boots the kernel or panics.
+    // The module declared its own entry through PHYS_MODULE(); start() runs its constructors and
+    // calls it. Never returns: the module either boots the kernel or panics.
     loader.start(phys_handoff);
 }
 
