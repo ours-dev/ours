@@ -23,15 +23,10 @@ class VmObjectPaged final: public VmObject {
     using Self = VmObjectPaged;
 
   public:
-    /// The largest size a paged VMO may have, in bytes: the last whole page
-    /// below the top of the 64-bit range, less one more page, so that no
-    /// offset or size inside a VMO can be rounded up to a page, or have a page
-    /// added to it, without overflowing. What vmo_create checks a request
-    /// against.
-    ///
-    /// The bound is the arithmetic, not the page tree's reach: the tree is
-    /// keyed by 64-bit page offsets and reaches further, so the arithmetic is
-    /// the tighter bound.
+    /// The largest size a paged VMO may have, in bytes: the last whole page below the top of the
+    /// 64-bit range, less one more page, so no offset or size inside a VMO can be rounded up to a
+    /// page, or have a page added to it, without overflowing. What vmo_create checks a request
+    /// against. The bound is the arithmetic, not the page tree's reach, which is further.
     constexpr static u64 MAX_SIZE = (~u64(0) & ~u64(PAGE_SIZE - 1)) - PAGE_SIZE;
     static_assert(MAX_SIZE % PAGE_SIZE == 0);
     static_assert(MAX_SIZE + PAGE_SIZE > MAX_SIZE, "a page more than MAX_SIZE must not wrap");
@@ -39,30 +34,25 @@ class VmObjectPaged final: public VmObject {
     static auto create(Gaf alloc_flags, usize size, Flags vmof, ustl::Arc<VmObjectPaged> *out)
         -> Status;
 
-    /// A VMO of |size| bytes, rounded up to whole pages, whose pages are one run
-    /// of physical memory starting on a multiple of 2^|alignment_log2| bytes,
-    /// for a device to read and write as one buffer: a ring, say, that the
-    /// device is given one address of. Every page is there from the start,
-    /// zero, and none is ever reclaimed, as a Pinned object's are not; they are
-    /// not pinned in the sense of pin_range(), which counts, so the VMO is
-    /// pinned for a device in the usual way (BtiDispatcher::pin()).
+    /// A VMO of |size| bytes, rounded up to whole pages, whose pages are one run of physical memory
+    /// starting on a multiple of 2^|alignment_log2| bytes, for a device to read and write as one
+    /// buffer (a ring the device is given one address of). Every page is there from the start,
+    /// zero, and none is ever reclaimed, as a Pinned object's are not; they are not pinned in the
+    /// sense of pin_range(), which counts, so the VMO is pinned for a device in the usual way
+    /// (BtiDispatcher::pin()).
     ///
-    /// One block of the buddy allocator, so the run is the size of a power of
-    /// two pages, aligned to itself, and what is asked for beyond |size| is
-    /// given back page by page. The block is as big as the size needs, or as
-    /// the alignment does if that is bigger: a 2-page buffer on 64 KiB is a
-    /// 16-page block with 14 pages returned. It cannot be bigger than the
-    /// allocator's largest block (MAX_FRAME_ORDER), 4 MiB: past it, and when
-    /// no block of the size is free, the answer is NoMemory.
+    /// One block of the buddy allocator, so the run is a power of two pages, aligned to itself, and
+    /// what is asked for beyond |size| is given back page by page. The block is as big as the size
+    /// needs, or as the alignment does if that is bigger: a 2-page buffer on 64 KiB is a 16-page
+    /// block with 14 pages returned. It cannot exceed the allocator's largest block
+    /// (MAX_FRAME_ORDER), 4 MiB: past it, and when no block of the size is free, the answer is
+    /// NoMemory.
     ///
-    /// |alignment_log2| 0 means a page. A value below the page's own is InvArgs,
-    /// and so is one that does not fit a shift, and an empty |size|. OutOfRange
-    /// for a |size| past MAX_SIZE. They are asked in that order, InvArgs, then
-    /// OutOfRange, then NoMemory. |vmof| is for the future: Lazy and LargePages
-    /// say the opposite of what this is, and are InvArgs.
-    ///
-    /// |alloc_flags| must not carry CanWait: the call answers NoMemory where a caller
-    /// that waits would sleep. The run can be anywhere in memory; nothing here
+    /// |alignment_log2| 0 means a page. A value below the page's own, one that does not fit a
+    /// shift, and an empty |size| are InvArgs; OutOfRange for a |size| past MAX_SIZE; checked in
+    /// that order, then NoMemory. |vmof| is for the future: Lazy and LargePages say the opposite of
+    /// what this is, and are InvArgs. |alloc_flags| must not carry CanWait: the call answers
+    /// NoMemory where a caller that waits would sleep. The run can be anywhere in memory; nothing
     /// limits it to what a device with a 32-bit address can reach.
     static auto create_contiguous(Gaf alloc_flags, usize size, usize alignment_log2, Flags vmof,
                                   ustl::Arc<VmObjectPaged> *out) -> Status;
@@ -220,18 +210,13 @@ class VmObjectPaged final: public VmObject {
         return m_size.load(std::memory_order_relaxed);
     }
 
-    /// A cursor walks VmCowPages::m_pages and inserts into it, and m_lock --
-    /// the object's lock, VmObject::lock(), which is the VmCowPages's own --
-    /// is the one lock that tree has. The fault path used to build one under
-    /// the address space's lock alone, which is how the tree came to be
-    /// written under two unrelated locks; TA_REQUIRES makes that a compile
-    /// error.
-    ///
-    /// |offset| is in this object's bytes; the cursor walks the shared pages
-    /// at m_cow_offset past it. The range is checked against this object's
-    /// size first, because nothing below would: the page tree is the parent's
-    /// too, and a mapping of a slice that ran past the slice's end would
-    /// otherwise reach the parent's pages beyond it.
+    /// A cursor walks VmCowPages::m_pages and inserts into it, and m_lock (the object's lock,
+    /// VmObject::lock(), the VmCowPages's own) is the one lock that tree has; TA_REQUIRES makes
+    /// building one under the address space's lock alone a compile error. |offset| is in this
+    /// object's bytes; the cursor walks the shared pages at m_cow_offset past it. The range is
+    /// checked against this object's size first, because the page tree is the parent's too, and a
+    /// mapping of a slice that ran past the slice's end would otherwise reach the parent's pages
+    /// beyond it.
     TA_REQUIRES(m_lock)
     FORCE_INLINE
     auto lookup_cursor_locked(usize offset, usize size)
@@ -353,15 +338,11 @@ class VmObjectPaged final: public VmObject {
     using CopyPage =
         ustl::function::Function<auto(u8 *page, usize done, usize chunk)->UserCopyCaptureResult>;
 
-    /// Copies [offset, offset + size) one page at a time, handing |copy| each
-    /// page and the matching slice of the caller's buffer -- the page walk
-    /// read(), write(), read_user() and write_user() share.
-    ///
-    /// |copy| is a Function rather than a template parameter. As a template the
-    /// walk -- range check, cursor, retry loop, livelock check -- was
-    /// instantiated once per caller, four copies of the same code, to save one
-    /// indirect call per page when each call copies up to a page. The trade
-    /// ran the wrong way, so it is one walk and one indirect call now.
+    /// Copies [offset, offset + size) one page at a time, handing |copy| each page and the matching
+    /// slice of the caller's buffer: the page walk read(), write(), read_user() and write_user()
+    /// share. |copy| is a Function rather than a template parameter: one walk (range check, cursor,
+    /// retry loop, livelock check) and one indirect call per page, each copying up to a page,
+    /// instead of one instantiation per caller.
     auto copy_page_by_page(usize offset, usize size, bool will_write, CopyPage const &copy,
                            ZeroCopyMode zero_mode = ZeroCopyMode::PerPage) -> Status;
 

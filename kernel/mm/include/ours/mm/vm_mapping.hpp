@@ -21,10 +21,8 @@ class TlbShootdownBatch;
 template <typename T>
 class ObjectCache;
 
-/// VmMapping is the representation of a or a group of area which has been mapped in
-/// virtual memory address space.
-///
-/// It was usually created by VmArea out of some mapping request.
+/// A range of virtual address space mapped to a window of a VMO. Created by VmArea out of a mapping
+/// request.
 class VmMapping final: public VmAreaOrMapping {
     using Base = VmAreaOrMapping;
     using Self = VmMapping;
@@ -39,16 +37,9 @@ class VmMapping final: public VmAreaOrMapping {
     static auto create_reserved(VmArea *, VirtAddr, usize, VmaFlags, MmuFlags, char const *,
                                 ustl::Arc<Self> *) -> Status;
 
-    /// [base, base + size) is an absolute address range, as it is throughout
-    /// VmArea and as it already was in the unmap_locked()/protect_locked()
-    /// halves below. These three took an offset from |m_base| instead, so
-    /// every call across the VmArea/VmMapping seam converted -- and
-    /// VmArea::unmap_locked() converted the wrong way, subtracting the base
-    /// before calling the absolute unmap_locked() and silently naming a range
-    /// at the bottom of the address space.
-    /// Installs page-table entries in this active mapping. Resident uses
-    /// existing pages. Commit obtains owned pages for the whole range.
-    /// Only these two modes are accepted by this operation.
+    /// [base, base + size) is an absolute address range, as throughout VmArea. Installs page-table
+    /// entries in this active mapping: Resident uses existing pages, Commit obtains owned pages for
+    /// the whole range. Only these two modes are accepted.
     auto map(VirtAddr base, usize size, MapOptions mode) -> Status;
 
     auto protect(VirtAddr base, usize size, MmuFlags) -> Status;
@@ -112,35 +103,25 @@ class VmMapping final: public VmAreaOrMapping {
     TA_REQUIRES(get_lock())
     auto unmap_locked(VirtAddr base, usize size, UnmapOptions options) -> Status;
 
-    /// Rewrite the flags of [base, base + size), assuming the aspace lock is
-    /// already held and the range was validated against this mapping.
-    ///
-    /// Split out for the same reason unmap_locked() is: get_lock() is the
-    /// address space's single lock and it is not recursive, so a VmArea that
-    /// already holds it while descending its children cannot call the public
-    /// protect(), which takes it.
+    /// Rewrites the flags of [base, base + size), assuming the aspace lock is already held and the
+    /// range was validated against this mapping. Split out like unmap_locked(): the address space's
+    /// lock is single and not recursive, so a VmArea holding it while descending its children
+    /// cannot call the public protect().
     TA_REQUIRES(get_lock())
     auto protect_locked(VirtAddr base, usize size, MmuFlags mmuf) -> Status;
 
-    /// Applies |op| to the page tables of the part of this mapping that
-    /// shows [vmo_offset, vmo_offset + len) of its object; see
-    /// VmObject::range_change_locked(). Called with the object's lock held and
-    /// without the address space's.
+    /// Applies |op| to the page tables of the part of this mapping that shows [vmo_offset,
+    /// vmo_offset + len) of its object; see VmObject::range_change_locked(). Called with the
+    /// object's lock held and without the address space's. Only the page tables change; the record
+    /// of what the mapping allows keeps what it had, because the mapping still allows it: what
+    /// changed is that an access now faults, and the page is copied, taken or found anew first.
     ///
-    /// Only the page tables change. The record of what the mapping allows
-    /// keeps what it had, because the mapping still allows it: what changed is
-    /// that an access now faults, and the page is copied, taken or found anew
-    /// first.
-    ///
-    /// Safe without the address space's lock for three reasons. The mapping is
-    /// on the object's list, which it leaves under the object's lock before it
-    /// is destroyed, so it cannot be gone. Its base, size and offset in the
-    /// object never change after it is made. And the record it reads is
-    /// written only under the object's lock as well (protect_locked(),
-    /// unmap_locked()). The page table takes its own lock.
-    ///
-    /// A failure would leave a shared page writable, or an entry to a frame
-    /// the object no longer has, and cannot be undone, so it stops the kernel.
+    /// Safe without the address space's lock for three reasons: the mapping is on the object's
+    /// list, which it leaves under the object's lock before it is destroyed, so it cannot be gone;
+    /// its base, size and offset in the object never change after it is made; and the record it
+    /// reads is written only under the object's lock as well (protect_locked(), unmap_locked()).
+    /// The page table takes its own lock. A failure would leave a shared page writable, or an entry
+    /// to a frame the object no longer has, and cannot be undone, so it stops the kernel.
     auto range_change_locked_object(VmObject &object, usize vmo_offset, usize len, RangeOp op,
                                     TlbShootdownBatch &batch) -> void;
 

@@ -16,12 +16,9 @@
 #include <ustl/views/span.hpp>
 
 namespace ours::mm {
-// Qualified from the global namespace on purpose. Inside `namespace ours::mm`
-// an unqualified `arch::` finds `ours::arch` first, and `ours::arch` really
-// does exist -- ours/mm/cfg.hpp declares it. This compiled before only
-// because <arch/paging/...> was included ahead of every ours/ header, so
-// `ours::arch` had not been declared yet at this point in the file. That is
-// not something an include order should be load-bearing for.
+// Qualified from the global namespace: inside `namespace ours::mm` an unqualified `arch::` finds
+// `ours::arch` (declared in ours/mm/cfg.hpp) first, so which `arch::` is meant would depend on
+// include order.
 using ::arch::paging::HarvestOptions;
 /// The page table's insertion and rollback options. The VMM's MapOptions
 /// governs mapping creation and the choice of pages to install.
@@ -56,9 +53,7 @@ enum class MigrateType : u32 {
 
 constexpr auto NR_MIGRATION_TYPES = std::to_underlying(MigrateType::Count);
 
-/// `SecNum` is a shordhand of section table entry
-///
-/// A address has been seen like the following layout:
+/// `SecNum` is a section table entry number. An address reads:
 ///     | Top section index | ... | leaf section index | Control flags |
 using Pfn = usize;
 using SecNum = usize;
@@ -103,11 +98,8 @@ constexpr auto resolve_page_range(VirtAddr const base, usize const size)
 
 enum class VmasFlags : usize;
 
-/// Forward declarations.
-/// Main classes for physical memory management.
-///
-/// PmFrame/VmPage/PmFolio are aliases of PageFrame (pm_frame.hpp), so they are
-/// forward-declared through it rather than as classes of their own.
+/// Forward declarations of the main classes of physical memory management. PmFrame/VmPage/PmFolio
+/// are aliases of PageFrame (pm_frame.hpp), so they are forward-declared through it.
 class PageFrame;
 using PmFrame = PageFrame;
 using PmFolio = PageFrame;

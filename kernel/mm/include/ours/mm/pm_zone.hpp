@@ -146,16 +146,12 @@ class PmZone {
 
     ~PmZone();
 
-    /// Cuts the memory of every node in |nodes| into zones, before any PmNode
-    /// exists, and puts each in the table at its node and type.
-    ///
-    /// The types are laid end to end from the lowest usable PFN, each up to
-    /// its |max_zone_pfn| entry, one per type and by type (0 for a type the
-    /// platform has none of); a node's range cut to a type's bounds that is
-    /// not empty is a zone. Each zone's structure is allocated from its own
-    /// node's memory, which needs the node's number and not its PmNode.
-    ///
-    /// Called once, on the boot CPU, before the other CPUs run and before
+    /// Cuts the memory of every node in |nodes| into zones, before any PmNode exists, and puts each
+    /// in the table at its node and type. The types are laid end to end from the lowest usable PFN,
+    /// each up to its |max_zone_pfn| entry (one per type, indexed by type; 0 for a type the
+    /// platform has none of); a node's range cut to a type's bounds that is not empty is a zone.
+    /// Each zone's structure is allocated from its own node's memory, which needs the node's number
+    /// and not its PmNode. Called once, on the boot CPU, before the other CPUs run and before
     /// anything reads the table; nothing writes it afterwards.
     static auto create_all(ustl::views::Span<Pfn> max_zone_pfn, NodeMask const &nodes) -> void;
 
@@ -181,13 +177,10 @@ class PmZone {
         return {TABLE[nid].data(), TABLE[nid].size()};
     }
 
-    /// Calls |f| on every zone of every node, each exactly once: node by node,
-    /// each node's in type order.
-    ///
-    /// No lock: the table is filled by create_all() before anything walks it,
-    /// and no zone is ever added or destroyed after. A node's fallback order
-    /// is no substitute: it lists the other nodes' zones too, and walking every
-    /// node's would count each zone once per node.
+    /// Calls |f| on every zone of every node, each exactly once: node by node, each node's in type
+    /// order. No lock: the table is filled by create_all() before anything walks it, and no zone is
+    /// added or destroyed after. A node's fallback order does not serve: it lists the other nodes'
+    /// zones too, so each zone would be counted once per node.
     template <typename F>
         requires ustl::traits::Invocable<F, PmZone &>
     static auto for_each(F &&f) -> void {
@@ -200,11 +193,10 @@ class PmZone {
         }
     }
 
-    /// Whether this zone could serve an allocation of |order| from its free
-    /// lists right now. A snapshot under the zone lock: the answer may be
-    /// stale by the time the caller acts on it, so it is for choosing where to
-    /// try, never a promise that the allocation will succeed. It looks for a
-    /// non-empty free list from |order| up.
+    /// Whether this zone could serve an allocation of |order| from its free lists right now: a
+    /// non-empty free list from |order| up. A snapshot under the zone lock, stale by the time the
+    /// caller acts on it, so it is for choosing where to try, never a promise that the allocation
+    /// will succeed.
     [[nodiscard]]
     auto contains(usize order) -> bool;
 
@@ -215,16 +207,12 @@ class PmZone {
     [[nodiscard]]
     auto alloc_frames(usize order) -> ustl::Option<PmFrame &>;
 
-    /// The zone's layer of mm::free_frames(): puts a block this zone owns
-    /// back into its stock under the zone lock. How much is the block's to
-    /// say: the order its head records.
-    ///
-    /// Returns whether this release is the one that brought the zone back to
-    /// admitting, in the Low pass, a single frame for a request that allows
-    /// up to Normal. Of several releases racing each other and allocations,
-    /// exactly the one that took the count over that line says so. A caller
-    /// below the allocation pipeline, a test giving back what it took from
-    /// the zone directly, may ignore it.
+    /// The zone's layer of mm::free_frames(): puts a block this zone owns back into its stock under
+    /// the zone lock; the order its head records says how much. Returns whether this release is the
+    /// one that brought the zone back to admitting, in the Low pass, a single frame for a request
+    /// that allows up to Normal: of several releases racing each other and allocations, exactly the
+    /// one that took the count over that line says so. A caller below the allocation pipeline, such
+    /// as a test giving back what it took from the zone directly, may ignore it.
     [[nodiscard]]
     auto free_frames(PmFrame &frame) -> bool;
 
@@ -238,17 +226,13 @@ class PmZone {
     [[nodiscard]]
     auto adopt(Pfn start, Pfn end) -> usize;
 
-    /// Works out how many frames the machine holds back from allocation and
-    /// gives every zone its share of it as three watermarks, then every
-    /// zone's reserve against the zones above it on its node. The zone
-    /// table's, like create_all() and for_each(): it touches every zone and
-    /// no node.
-    ///
-    /// Later than create_all(), because it needs numbers that cannot exist
-    /// then: a zone's managed total is what is present minus what the boot
-    /// allocator took, and the reservations are only counted once
-    /// init_memmap() has walked them. Called from init_pmm() after the
-    /// handoff, with nothing else running.
+    /// Works out how many frames the machine holds back from allocation and gives every zone its
+    /// share of it as three watermarks, then every zone's reserve against the zones above it on its
+    /// node. The zone table's, like create_all() and for_each(): it touches every zone and no node.
+    /// Later than create_all() because it needs numbers that cannot exist then: a zone's managed
+    /// total is what is present minus what the boot allocator took, and the reservations are only
+    /// counted once init_memmap() has walked them. Called from init_pmm() after the handoff, with
+    /// nothing else running.
     static auto setup_all_watermarks() -> void;
 
     /// Allocates and initializes every zone's per-CPU frame cache once
@@ -265,12 +249,9 @@ class PmZone {
     /// on CPU offline so an offline CPU never strands cached frames).
     static auto drain_local_all_zones() -> void;
 
-    /// How many frames this zone could hand out right now, counted out of the
-    /// buddy's free lists under the zone lock.
-    ///
-    /// Exact as of the moment the lock is held, and that is what it costs: it
-    /// takes the lock the allocation path wants. num_free_frames() reads the
-    /// counter snapshot without taking that lock.
+    /// How many frames this zone could hand out right now, counted out of the buddy's free lists
+    /// under the zone lock. Exact as of the moment the lock is held, at the cost of taking the lock
+    /// the allocation path wants; num_free_frames() reads the counter snapshot without it.
     [[nodiscard]]
     auto count_free_frames() -> usize;
 
@@ -329,13 +310,11 @@ class PmZone {
         return m_present_frames;
     }
 
-    /// Snapshot of this zone's buddy free-frame counter, read without the zone lock.
-    ///
-    /// Buddy transfers update the counter by the actual number of frames under
-    /// the zone lock. A lock-free reader can observe the previous count while
-    /// a buddy mutation is still in progress. The value can change before the
-    /// caller uses it, so it gives no guarantee that an allocation will succeed.
-    /// count_free_frames() instead counts the buddy lists under the zone lock.
+    /// Snapshot of this zone's buddy free-frame counter, read without the zone lock. Buddy
+    /// transfers update the counter under the zone lock, so a lock-free reader can observe the
+    /// previous count while a mutation is in progress; the value can change before the caller uses
+    /// it and guarantees nothing about a later allocation. count_free_frames() counts the buddy
+    /// lists under the zone lock instead.
     FORCE_INLINE
     constexpr auto num_free_frames() const -> usize {
         return m_free_frames;
@@ -359,13 +338,10 @@ class PmZone {
     [[nodiscard]]
     auto num_pcpu_cached_frames() -> usize;
 
-    /// How many frames the buddy owns in this zone: everything present except
-    /// what the boot allocator took before the buddy existed.
-    ///
-    /// Computed rather than stored, because it is read once at setup and never
-    /// on a hot path, and because a stored copy is a third counter to keep in
-    /// step with the two it is derived from. It is the denominator the zone's
-    /// watermarks are scaled by.
+    /// How many frames the buddy owns in this zone: everything present except what the boot
+    /// allocator took before the buddy existed. Computed, not stored: it is read once at setup,
+    /// never on a hot path, and a stored copy would be a third counter to keep in step with the two
+    /// it derives from. The denominator the zone's watermarks are scaled by.
     FORCE_INLINE
     constexpr auto managed_frames() const -> usize {
         return m_present_frames - m_reserved_frames;
@@ -421,13 +397,10 @@ class PmZone {
         return m_start_pfn + m_spanned_frames;
     }
 
-    /// How many frames this zone's free count has to stay at or above for an
-    /// allocation held to |mark| to be admitted.
-    ///
-    /// Zero until setup_all_watermarks() has run, and zero admits
-    /// everything -- which is what every zone looks like for the whole of
-    /// bring-up, on purpose: there is nothing to hold memory back for before
-    /// the allocator is serving anyone.
+    /// How many frames this zone's free count has to stay at or above for an allocation held to
+    /// |mark| to be admitted. Zero until setup_all_watermarks() has run, and zero admits
+    /// everything, which is what every zone looks like for the whole of bring-up: there is nothing
+    /// to hold memory back for before the allocator is serving anyone.
     [[nodiscard]]
     FORCE_INLINE
     constexpr auto watermark(Watermark const mark) const -> usize {
@@ -443,19 +416,13 @@ class PmZone {
         return m_watermarks.high;
     }
 
-    /// Whether |order| frames can come out of this zone without taking its
-    /// free count below |mark|.
-    ///
-    /// Reads the approximate free count rather than the exact one, so that a
-    /// zone known to be short can be passed over without taking its lock. The
-    /// answer can be stale either way the moment it is returned, which is why
-    /// it may only be used to choose where to try: a yes that was wrong costs
-    /// an allocation that dips a little below the line, and a no that was
-    /// wrong costs a walk to the next zone.
-    ///
-    /// It does not ask whether a block of |order| is actually free. That needs
-    /// the zone lock, and the buddy answers it by failing; contains() is the
-    /// form of the question that pays for a definite answer.
+    /// Whether |order| frames can come out of this zone without taking its free count below |mark|.
+    /// Reads the approximate free count rather than the exact one, so a zone known to be short can
+    /// be passed over without taking its lock. The answer can be stale either way the moment it is
+    /// returned, so it only chooses where to try: a wrong yes costs an allocation that dips a
+    /// little below the line, a wrong no a walk to the next zone. It does not ask whether a block
+    /// of |order| is actually free: that needs the zone lock, and contains() is the form of the
+    /// question that pays for a definite answer.
     [[nodiscard]]
     FORCE_INLINE
     auto watermark_ok(usize const order, Watermark const mark) const -> bool {
@@ -513,9 +480,8 @@ class PmZone {
         return 0;
     }
 
-    /// The share of the memory above a zone that it keeps back: one frame in
-    /// LOWMEM_RESERVE_RATIO. The same for every zone, 1/256 (decided with
-    /// the user, 2026-11-14).
+    /// The share of the memory above a zone that it keeps back: one frame in LOWMEM_RESERVE_RATIO.
+    /// The same for every zone.
     constexpr static usize LOWMEM_RESERVE_RATIO = 256;
 
   private:
@@ -563,9 +529,7 @@ class PmZone {
 
     Pfn m_start_pfn;
 
-    //! `present_pages` is physical pages existing within the zone,
-    //! which is calculated as:
-    //!	    present_frames_ = spanned_frames_ - absent_frames_(pages in holes).
+    /// Frames existing within the zone: spanned frames minus absent frames (those in holes).
     std::atomic<usize> m_present_frames;
 
     /// Free frames. Buddy mutations and their count deltas share the zone
@@ -596,21 +560,12 @@ class PmZone {
     TA_REQUIRES(m_lock)
     auto drain_pcpu_locked(PcpuCache &pcpu) -> usize;
 
-    /// The zone's free lists.
-    ///
-    /// The buddy has no lock of its own, on purpose, and this zone is the only
-    /// thing that reaches it: a second lock down there would serialise the
-    /// same accesses twice and, worse, give the allocator two places to take a
-    /// lock from, which is how a path that allocates and frees under one call
-    /// ends up deadlocking against itself. So the rule is that PmZone
-    /// serialises and the buddy does not, and every use of this member holds
-    /// m_lock -- except the constructor's, which gives it the zone's span
+    /// The zone's free lists. The buddy has no lock of its own and this zone is the only thing that
+    /// reaches it: a second lock down there would serialise the same accesses twice and give the
+    /// allocator two places to take a lock from, which is how a path that allocates and frees under
+    /// one call deadlocks against itself. So PmZone serialises and the buddy does not, and every
+    /// use of this member holds m_lock, except the constructor's, which gives it the zone's span
     /// before the zone is on any list another CPU could reach it through.
-    ///
-    /// The buddy used to sit behind a FrameSet that added no behaviour of its
-    /// own: five methods over this member, three of them one-line forwards,
-    /// with one caller. Its two loops are now where they are used, in
-    /// count_free_frames() and contains().
     FrameBuddy m_buddy TA_GUARDED(m_lock);
 };
 

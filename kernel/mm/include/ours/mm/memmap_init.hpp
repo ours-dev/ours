@@ -13,12 +13,9 @@ namespace ours::mm {
 INIT_CODE
 auto build_memmap() -> Status;
 
-/// Fills in those descriptors, zone by zone.
-///
-/// Deliberately not a member of MemMap. Which zone a frame belongs to and what
-/// its initial state is has nothing to do with how a pfn becomes a descriptor;
-/// this pass only happens to call pfn_to_frame(), and one pass serves either
-/// memmap.
+/// Fills in those descriptors, zone by zone. Not a member of MemMap: which zone a frame belongs to
+/// and its initial state have nothing to do with how a pfn becomes a descriptor, and one pass
+/// serves either memmap.
 INIT_CODE
 auto init_memmap() -> void;
 

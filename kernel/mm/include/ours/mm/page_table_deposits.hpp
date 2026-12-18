@@ -8,16 +8,13 @@
 #include <arch/paging/deposits.hpp>
 
 namespace ours::mm {
-/// The tables set aside for the 2 MiB leaves of a user address space's page
-/// tables, kept in the descriptors of the second-level tables that hold the
-/// leaves (page::MmuBody): what the paging engine asks for when it maps,
-/// splits and frees such leaves (arch::paging::TableDeposits).
-///
-/// No state of its own: everything is in the descriptors, so an architecture's
-/// page table makes one wherever it calls the engine. Every call is made under
-/// that page table's lock, which is what the descriptors' chains rely on; the
-/// tables come from and go back to alloc_page_table() and free_page_table(),
-/// which the engine's map already calls under it.
+/// The tables set aside for the 2 MiB leaves of a user address space's page tables, kept in the
+/// descriptors of the second-level tables that hold the leaves (page::MmuBody): what the paging
+/// engine asks for when it maps, splits and frees such leaves (arch::paging::TableDeposits). No
+/// state of its own: everything is in the descriptors, so an architecture's page table makes one
+/// wherever it calls the engine. Every call is made under that page table's lock, which the
+/// descriptors' chains rely on; the tables come from and go back to alloc_page_table() and
+/// free_page_table().
 class PageTableDeposits final {
   public:
     /// Sets a zeroed table aside with |owner|. False when the allocator has

@@ -37,8 +37,7 @@ auto VmAreaOrMapping::validate_mmuflags(MmuFlags mmuf) const -> bool {
         return false;
     }
 
-    // Except the requirements above, a qualifying MMU flag has at least one
-    // performing permission yet.
+    // A qualifying MMU flag carries at least one permission.
     return !!(mmuf & MmuFlags::PermMask);
 }
 
@@ -52,10 +51,9 @@ auto VmAreaOrMapping::destroy() -> Status {
 }
 
 VmaSet::~VmaSet() {
-    // Reaching here with areas still present means someone tore down the
-    // owning VmArea without unmapping its children first; draining keeps
-    // that from silently leaking the references the set took, and the
-    // assertion says so in a debug build rather than hiding it.
+    // Reaching here with areas still present means the owning VmArea was torn down without
+    // unmapping its children first; draining keeps the references the set took from leaking, and
+    // the assertion reports it in a debug build.
     DEBUG_ASSERT(m_tree.empty(), "destroying a VmaSet that still holds areas");
     clear();
 }
@@ -175,28 +173,19 @@ auto VmaSet::find_spot(usize size, usize align, VirtAddr low_limit, VirtAddr hig
         align = PAGE_SIZE;
     }
 
-    // Walk the candidate gaps in address order and take the first that
-    // holds the request, which keeps the lowest-address behaviour the
-    // previous implementation had.
-    //
-    // The walk is pruned rather than exhaustive: a subtree whose largest
-    // internal gap cannot hold the request is skipped whole, and only the
-    // seam between it and what came before is examined. `m_prev_end` carries
-    // the first free address after everything seen so far, so the gaps before
-    // the first area and after the last one fall out of the same bookkeeping
-    // instead of needing separate cases.
+    // Walks the candidate gaps in address order and takes the first that holds the request (lowest
+    // address). The walk is pruned: a subtree whose largest internal gap cannot hold the request is
+    // skipped whole, and only the seam between it and what came before is examined. `m_prev_end`
+    // carries the first free address after everything seen so far, so the gaps before the first
+    // area and after the last one need no separate cases.
     struct GapSeeker final {
-        /// Candidate placement at the head of the current gap, checked
-        /// against the alignment, the window, and the area that ends the gap,
-        /// if one does (the gap after the last area runs to the window's top).
-        ///
-        /// The two ends are measured differently, on purpose. An area ends a
-        /// gap with its base, one past the gap's last address. The window's
-        /// top, m_high_limit, is its last address itself: one past it is 2^64
-        /// for the kernel root VMA, which a VirtAddr cannot hold. Measuring
-        /// the window as if it were the first kind cost every window its top
-        /// page: a request that would fill the free tail of a region exactly
-        /// was refused, though it fits.
+        /// Candidate placement at the head of the current gap, checked against the alignment, the
+        /// window, and the area that ends the gap, if one does (the gap after the last area runs to
+        /// the window's top). The two ends are measured differently: an area ends a gap with its
+        /// base, one past the gap's last address, while the window's top, m_high_limit, is its last
+        /// address itself (one past it is 2^64 for the kernel root VMA, which a VirtAddr cannot
+        /// hold). Measuring the window as if it were the first kind would cost every window its top
+        /// page.
         auto fits(VirtAddr gap_start, ustl::Option<VirtAddr> next_base) -> bool {
             auto const start = ustl::round_up(std::max(gap_start, m_floor), m_align);
             if (start < gap_start) {
@@ -242,15 +231,11 @@ auto VmaSet::find_spot(usize size, usize align, VirtAddr low_limit, VirtAddr hig
             return true;
         }
 
-        /// Move the head of the next candidate gap past an extent ending at
-        /// |last|.
-        ///
-        /// `last + 1` is the first free address after it -- everywhere except
-        /// at the very top of the address space, where the increment wraps to
-        /// 0 and every later gap test would then be measured from the *bottom*
-        /// of the space and hand out an address that is already taken. Parking
-        /// on the high limit instead lets fits() end the walk on its own terms:
-        /// no start at or above the limit leaves room for a non-empty request.
+        /// Moves the head of the next candidate gap past an extent ending at |last|. `last + 1` is
+        /// the first free address after it, except at the very top of the address space, where the
+        /// increment wraps to 0 and every later gap test would be measured from the bottom and hand
+        /// out an address already taken. Parking on the high limit lets fits() end the walk: no
+        /// start at or above the limit leaves room for a non-empty request.
         auto advance_past(VirtAddr last) -> void {
             auto const first_free = last < m_high_limit ? last + 1 : m_high_limit;
             if (first_free > m_prev_end) {

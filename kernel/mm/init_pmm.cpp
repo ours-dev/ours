@@ -26,19 +26,16 @@
 #include <ustl/views/span.hpp>
 namespace ours::mm {
 namespace priv {
-    /// Declared `extern` in init_stage.hpp and moved forward by set_init_stage();
-    /// this is the one definition of it. Starts at BootStrap, which is where
-    /// the kernel is before init_pmm() runs.
+    /// Declared `extern` in init_stage.hpp and moved forward by set_init_stage(); the one
+    /// definition. Starts at BootStrap, where the kernel is before init_pmm() runs.
     InitStage INIT_STAGE = InitStage::BootStrap;
 } // namespace priv
 
 namespace {
-    /// vmours never shares physload's live BootMem: it reads the flat
-    /// memory map physload hands off once and rebuilds its own
-    /// physical-memory bookkeeping from it, replaying the same
-    /// add_usable()/reserve() calls physload itself used to build that
-    /// map in the first place.  Capacity mirrors x86/phys's own
-    /// BootMem storage (see kernel/arch/x86/phys/memory.cpp).
+    /// vmours never shares physload's live BootMem: it reads the flat memory map physload hands off
+    /// once and rebuilds its own physical-memory bookkeeping from it, replaying the
+    /// add_usable()/reserve() calls physload used to build that map. Capacity mirrors x86/phys's
+    /// own BootMem storage (kernel/arch/x86/phys/memory.cpp).
     constexpr usize MAX_EARLY_MEMORY_REGIONS = 128;
 
     INIT_DATA
@@ -63,12 +60,8 @@ auto init_pmm(ustl::views::Span<Pfn> max_zone_pfn) -> void {
                              });
     ASSERT(visit_status == Status::Ok);
 
-    // Descriptors first, nodes second. build_memmap() only needs the boot
-    // allocator's ranges. A PmZone once bound a run of descriptors as it was
-    // constructed, which this order allowed; it now reads none -- its frame
-    // set holds only the zone's span, and is handed each descriptor with its
-    // pfn as the frame is freed -- so nothing here depends on the order any
-    // more but init_memmap(), which needs both.
+    // Descriptors first, nodes second: build_memmap() needs only the boot allocator's ranges, and
+    // init_memmap(), which needs both, comes last.
     ASSERT(Status::Ok == build_memmap(), "Failed to build the memmap");
 
     auto const bootstrap_status = PmNode::bootstrap(max_zone_pfn);
@@ -79,44 +72,28 @@ auto init_pmm(ustl::views::Span<Pfn> max_zone_pfn) -> void {
     init_memmap();
     MemMap::get().dump();
 
-    // The handover itself, and the stage that says so, in the same breath.
-    //
-    // do_handoff() gives the buddy every range bootmem still calls free without
-    // marking those ranges used in bootmem, so from this line on EarlyMem and
-    // the buddy would otherwise both believe they own the same frames. Anything
-    // that still asked EarlyMem -- alloc_page_table(), for all of
-    // CpuLocal::init() -- got memory the buddy was free to hand out again.
-    // Announcing the stage here is what makes pmm_enabled() mean what its name
-    // says; see InitStage::Pmm.
+    // The handover itself, and the stage that says so, in the same breath. do_handoff() gives the
+    // buddy every range bootmem still calls free without marking those ranges used in bootmem, so
+    // EarlyMem and the buddy would otherwise both believe they own the same frames; announcing the
+    // stage here is what makes pmm_enabled() mean what its name says (see InitStage::Pmm).
     EarlyMem::do_handoff();
     set_init_stage(InitStage::Pmm);
 
-    // After the handoff, because a zone's watermarks are scaled by what the
-    // buddy manages, and that is only everything-present-minus-reserved once
-    // init_memmap() has counted the reservations above. Nothing consults them
-    // before this point: they read as zero, and zero admits every allocation.
-    //
-    // Set once and not recomputed. Frames do come back later -- unwire_frame()
-    // returns the `.init` sections and the boot image's pages -- so the managed
-    // total these were scaled by is an under-estimate of the final one by that
-    // much, which makes every watermark slightly lower than it will want to be.
-    // Recomputing belongs with whatever first has a reason to care, and that is
-    // the reclaimer.
+    // After the handoff, because a zone's watermarks are scaled by what the buddy manages, which is
+    // everything-present-minus-reserved only once init_memmap() has counted the reservations above.
+    // Nothing consults them before this point: they read as zero, and zero admits every allocation.
+    // Set once and not recomputed: frames that come back later (unwire_frame() returns the `.init`
+    // sections and the boot image's pages) leave the managed total this was scaled by slightly
+    // under the final one, so every watermark is slightly lower than it will want to be.
     PmZone::setup_all_watermarks();
 }
 
-/// The object caches and kmalloc, on top of the page allocator init_pmm() left
-/// running.
-///
-/// Split out of init_pmm() because neither is the physical memory manager, and
-/// keeping them there hid a real ordering constraint inside a function whose
-/// name did not mention it. CpuLocal::init() has to have run before this: every
-/// MemCache::init() creates reaches CpuLocal::allocate<CpuCache>(). start_kernel
-/// now drives that order in the open, one init level each.
-///
-/// Named for the cache rather than for the heap because the VMM has a heap of
-/// its own -- vmalloc, init_vmm.cpp's init_heap() -- which comes much later,
-/// after there is an address space to carve from.
+/// The object caches and kmalloc, on top of the page allocator init_pmm() left running. Separate
+/// from init_pmm() because neither is the physical memory manager, and the ordering constraint
+/// stays visible: CpuLocal::init() has to have run before this, since every MemCache::init()
+/// reaches CpuLocal::allocate<CpuCache>(). Named for the cache rather than the heap because the VMM
+/// has a heap of its own, vmalloc (init_vmm.cpp's init_heap()), which comes later, once there is an
+/// address space to carve from.
 INIT_CODE
 auto init_cache() -> void {
     // Enable each zone's per-CPU frame cache now that CpuLocal is live, before
@@ -137,38 +114,28 @@ auto init_cache() -> void {
     // kernel heap now that it is up.
     ktl::init_memory_resource();
 
-    // The heap exists now, which is what SparseMemMap's non-early allocation
-    // path waits for: it uses `new`, not a page allocation, so it needs this
-    // stage rather than InitStage::Pmm. The two used to be the same value, and
-    // that is the whole of the bug described on InitStage::Pmm -- one stage
-    // cannot answer both "the buddy owns the frames" (true since
-    // do_handoff(), well before this point) and "`new` works" (true only
-    // here).
+    // The heap exists now, which is what SparseMemMap's non-early allocation path waits for: it
+    // uses `new`, not a page allocation, so it needs this stage rather than InitStage::Pmm. One
+    // stage cannot answer both "the buddy owns the frames" (true since do_handoff()) and "`new`
+    // works" (true only here).
     set_init_stage(InitStage::Heap);
 }
 
 INIT_CODE
 auto handoff_early_pmm(phys::MemoryHandoff const &mh) -> Status {
-    // mh.ranges is split at every reservation boundary, so its own size
-    // is not the right bound to check here -- add_usable()/reserve()
-    // below coalesce adjacent same-node regions as they go, so what
-    // actually has to fit USABLE_STORAGE/RESERVATION_STORAGE is the
-    // number of *distinct* usable/reserved regions, which each call
-    // reports for itself via its return status.
+    // mh.ranges is split at every reservation boundary, so its own size is not the bound to check:
+    // add_usable()/reserve() below coalesce adjacent same-node regions, so what has to fit
+    // USABLE_STORAGE/RESERVATION_STORAGE is the number of distinct usable/reserved regions, which
+    // each call reports through its return status.
     auto *const bootmem = KERNEL_BOOTMEM.init(bootmem::PhysicalMemoryStorage{
         .usable = USABLE_STORAGE,
         .reservations = RESERVATION_STORAGE,
     });
-    // Every entry -- free or not -- is RAM physload knew about, so it is all
-    // usable(); a claimed entry is additionally reserved(), same as physload's
-    // own construction from an OBI memory item (kernel/phys/memory.cpp's
-    // register_range).
-    //
-    // entry.type carries the claim across verbatim: this is the only moment the
-    // kernel can learn that a given range holds a page table it is about to
-    // walk rather than a hole in RAM, because the phys program that knew is
-    // gone. Reconstructing it later is not possible, which is why the type
-    // travels with the range instead of being inferred from addresses here.
+    // Every entry, free or not, is RAM physload knew about, so it is all usable(); a claimed entry
+    // is additionally reserved(), as in physload's own construction from an OBI memory item
+    // (kernel/phys/memory.cpp's register_range). entry.type carries the claim across verbatim: this
+    // is the only moment the kernel can learn that a range holds a page table it is about to walk
+    // rather than a hole in RAM, since the phys program that knew is gone.
     for (auto const &entry: mh.ranges) {
         if (bootmem->add_usable(entry.range, 0) != Status::Ok) {
             return Status::BadState;

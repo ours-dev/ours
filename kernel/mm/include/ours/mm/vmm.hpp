@@ -28,12 +28,10 @@ extern char const KERNEL_RELRO_END[] LINK_NAME("__relro_end");
 extern char const KERNEL_INIT_START[] LINK_NAME("__init_start");
 extern char const KERNEL_INIT_END[] LINK_NAME("__init_end");
 
-/// The boot-time data that is only ever read: the init-hook table, the counter
-/// descriptors, the scheduler-discipline registry (kernel.ld's `.init.rodata`).
-///
-/// Both ends are page aligned -- kernel.ld puts an ALIGN(MAXPAGESIZE) on each
-/// side -- which is what lets the range be re-protected without splitting a
-/// mapping; see init_vmm.cpp.
+/// The boot-time data that is only ever read: the init-hook table, the counter descriptors, the
+/// scheduler-discipline registry (kernel.ld's `.init.rodata`). Both ends are page aligned
+/// (kernel.ld puts an ALIGN(MAXPAGESIZE) on each side), so the range can be re-protected without
+/// splitting a mapping; see init_vmm.cpp.
 extern char const KERNEL_INIT_RODATA_START[] LINK_NAME("__init_rodata_start");
 extern char const KERNEL_INIT_RODATA_END[] LINK_NAME("__init_rodata_end");
 
@@ -49,13 +47,11 @@ inline auto get_zero_page() -> VmPage * {
     return ZERO_PAGE;
 }
 
-/// Translates a kernel-image virtual address to the physical address behind it.
-///
-/// PhysMap's translation does not cover these: the image is mapped at the
-/// kernel's load base, outside the physmap window, so PhysMap::virt_to_phys()
-/// rejects such an address and answers PhysAddr::Invalid. Physboot
-/// placed the whole image in one contiguous physical allocation and handed its
-/// base over as KERNEL_PHYS_BASE, so the image offset carries straight across.
+/// Translates a kernel-image virtual address to the physical address behind it. PhysMap's
+/// translation does not cover these: the image is mapped at the kernel's load base, outside the
+/// physmap window, so PhysMap::virt_to_phys() answers PhysAddr::Invalid. Physboot placed the whole
+/// image in one contiguous physical allocation and handed its base over as KERNEL_PHYS_BASE, so the
+/// image offset carries straight across.
 FORCE_INLINE [[nodiscard]]
 inline auto kernel_image_virt_to_phys(VirtAddr virt_addr) -> PhysAddr {
     return KERNEL_PHYS_BASE + (virt_addr - VirtAddr{reinterpret_cast<usize>(IMAGE_START)});

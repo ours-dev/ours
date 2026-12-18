@@ -42,24 +42,18 @@ inline auto max_pfn() -> Pfn {
     return phys_to_pfn(max_phys_addr());
 }
 
-/// Whether the real page allocator has taken over from EarlyMem.
-///
-/// Derived from the init stage rather than tracked by a flag of its own: the
-/// two would say the same thing, and two things saying the same thing can
-/// disagree. set_init_stage(InitStage::Pmm) is the single point that makes
-/// this true, and it sits immediately after EarlyMem::do_handoff() because
-/// that call is the handover -- see InitStage::Pmm.
+/// Whether the real page allocator has taken over from EarlyMem. Derived from the init stage rather
+/// than tracked by a flag of its own, since two flags saying the same thing can disagree.
+/// set_init_stage(InitStage::Pmm) is the single point that makes this true, immediately after
+/// EarlyMem::do_handoff(), which is the handover (see InitStage::Pmm).
 FORCE_INLINE
 inline auto pmm_enabled() -> bool {
     return get_init_stage() >= InitStage::Pmm;
 }
 
-/// Whether the kernel heap exists, i.e. whether `new`/kmalloc may be called.
-///
-/// Separate from pmm_enabled() and never a substitute for it. A caller that
-/// only needs frames must ask pmm_enabled(); a caller that needs `new` must
-/// ask this one. Collapsing the two is what made alloc_page_table() keep
-/// taking frames from EarlyMem after the buddy already owned them.
+/// Whether the kernel heap exists, i.e. whether `new`/kmalloc may be called. Separate from
+/// pmm_enabled() and never a substitute for it: a caller that only needs frames asks pmm_enabled();
+/// a caller that needs `new` asks this one.
 FORCE_INLINE
 inline auto heap_enabled() -> bool {
     return get_init_stage() >= InitStage::Heap;
@@ -69,9 +63,8 @@ inline auto heap_enabled() -> bool {
 auto current_node() -> NodeId;
 
 [[nodiscard]]
-/// By value: the node's mask is rewritten when a CPU is re-homed, so there
-/// is no reference to it that stays valid outside the node lock. An empty
-/// mask for a node that does not exist.
+/// By value: the node's mask is rewritten when a CPU is re-homed, so no reference to it stays valid
+/// outside the node lock. An empty mask for a node that does not exist.
 auto node_work_cpus(NodeId nid) -> CpuMask;
 
 [[nodiscard]]
@@ -87,23 +80,20 @@ constexpr auto get_order(usize n) -> usize {
     return ustl::countr_zero(ustl::bit_ceil(n));
 }
 
-/// Allocates one block of 2^|order| frames. |home| is the node the walk
-/// starts from; the default names no node, and the walk then starts on the
-/// calling CPU's node, after the thread's placement policy has had its say.
-/// The other online nodes are tried after the home, nearest first, unless
+/// Allocates one block of 2^|order| frames. |home| is the node the walk starts from; the default
+/// names no node, and the walk then starts on the calling CPU's node, after the thread's placement
+/// policy has had its say. The other online nodes are tried after the home, nearest first, unless
 /// |flags| carries Gaf::ThisNode.
 ///
-/// With Gaf::CanWait, pressure can answer ShouldWait: the caller releases its
-/// locks and calls wait_for_frame_allocation(). Pressure is either of two
-/// things. The free-memory gate puts a waiting request off while free memory
-/// in the whole machine is below the level its watcher set; and a waiting
-/// request that finds every zone it may use below its Low watermark is put
-/// off there, where one that cannot wait would go on down to Min, provided
-/// something is bound to end its wait: the memory watchdog has armed the gate.
-/// A waiting request is not put off at Low, but goes on to Min and answers
-/// OutOfMem below it, when it is confined to one node (Gaf::ThisNode) or by
-/// its placement policy, when it may use zones above Normal, or when no
-/// watchdog has armed the gate (before it starts, or with none).
+/// With Gaf::CanWait, pressure can answer ShouldWait: the caller releases its locks and calls
+/// wait_for_frame_allocation(). Pressure is either of two things. The free-memory gate puts a
+/// waiting request off while free memory in the whole machine is below the level its watcher set;
+/// and a waiting request that finds every zone it may use below its Low watermark is put off there,
+/// where one that cannot wait would go on down to Min, provided something is bound to end its wait:
+/// the memory watchdog has armed the gate. A waiting request goes on to Min and answers OutOfMem
+/// below it, instead of being put off at Low, when it is confined to one node (Gaf::ThisNode) or by
+/// its placement policy, when it may use zones above Normal, or when no watchdog has armed the gate
+/// (before it starts, or with none).
 [[nodiscard]]
 auto alloc_frames(Gaf flags, usize order = 0, NodeId home = bootmem::ANY_NODE)
     -> ktl::Result<PmFrame *>;
@@ -134,28 +124,14 @@ auto alloc_frames_fragment(Gaf flags, usize n, NodeId home = bootmem::ANY_NODE)
 auto alloc_frames_contiguous(Gaf flags, usize n, usize align_log2, NodeId home = bootmem::ANY_NODE)
     -> ktl::Result<PmFrame::List>;
 
-/// A fresh, zeroed page-table page, from whichever allocator is up.
-///
-/// This is what lets the page-table walker run before the buddy exists.
-/// Everything else it needs -- the root table, the phys-to-virt view -- is
-/// there the moment KERNEL_PGD is, so the page source was the only thing
-/// tying page-table edits to a particular point in boot. Hard-coding
-/// alloc_frames() here meant CpuLocal::Mapper worked only because it happened
-/// to run after the buddy, and left VflatMemMap unable to run at all.
-///
-/// Before the buddy this comes from EarlyMem, which never gives it back:
-/// do_handoff() releases what bootmem still calls free, and an allocation is
-/// not free. A page table taken this early therefore stays reserved for the
-/// life of the kernel, which is what we want -- kernel page tables are not
-/// freed anyway.
-///
-/// That reasoning only holds *before* do_handoff(), and pmm_enabled() is what
-/// keeps it there. It used to become true two steps later, when the heap came
-/// up, so every page table allocated in between -- all of CpuLocal::init()'s --
-/// came out of EarlyMem after the buddy had already been handed the same
-/// ranges. Marking such a page used in bootmem changes nothing: the buddy's
-/// copy of it does not go away, and the next Gaf::Zero allocation to land on
-/// that frame zeroes a live page table.
+/// A fresh, zeroed page-table page, from whichever allocator is up, so the page-table walker can
+/// run before the buddy exists: everything else it needs (the root table, the phys-to-virt view) is
+/// there the moment KERNEL_PGD is. Before the buddy it comes from EarlyMem, which never gives it
+/// back (do_handoff() releases what bootmem still calls free, and an allocation is not free), so an
+/// early page table stays reserved for the life of the kernel, as kernel page tables do anyway.
+/// That holds only before do_handoff(), and pmm_enabled() is what keeps it there: after the handoff
+/// the buddy owns the same ranges, and a table taken from EarlyMem would be zeroed by the next
+/// Gaf::Zero allocation landing on that frame.
 [[nodiscard]]
 auto alloc_page_table(usize size, usize alignment, NodeId node = bootmem::ANY_NODE) -> PhysAddr;
 
@@ -177,53 +153,37 @@ auto free_page_table(PhysAddr base, usize size) -> void;
 /// counts still claim (a debug build asserts it).
 auto free_frames(PmFrame *frame) -> void;
 
-/// Gives the frames of the pfn range [|start|, |end|) to the buddy allocators
-/// for the first time: memory the boot allocator held and no zone ever handed
-/// out -- the ranges still free at the handoff, the kernel's `.init*` area
-/// once boot is done, CPU 0's provisional per-CPU unit. The range is cut into
-/// the largest blocks its alignment allows. None of the frames may be
-/// reserved, as for free_frames().
-///
-/// Not free_frames(): that returns a block, and a block is something an
-/// allocation made, with a head frame that records its order. These frames
-/// were never a block, so there is no order to read and the range is what
-/// says how much is given.
+/// Gives the frames of the pfn range [|start|, |end|) to the buddy allocators for the first time:
+/// memory the boot allocator held and no zone ever handed out (the ranges still free at the
+/// handoff, the kernel's `.init*` area once boot is done, CPU 0's provisional per-CPU unit). The
+/// range is cut into the largest blocks its alignment allows. None of the frames may be reserved,
+/// as for free_frames(). Not free_frames(): that returns a block, which an allocation made and
+/// whose head frame records its order; these frames were never a block, so the range says how much
+/// is given.
 auto adopt_frames(Pfn start, Pfn end) -> void;
 
-/// Makes the block |frame| heads into blocks of |order| each: a block of
-/// order k becomes 2^(k - |order|) of them, every one with a head frame that
-/// records |order|, so that each can be kept, handed on or freed alone. With
-/// the default a block becomes single frames.
-///
-/// The one way to return part of a block. free_frames() returns a block
-/// whole and reads how much that is from its head, so the parts have to be
-/// blocks before any of them is freed. The caller owns the block, as an
-/// allocation handed it out, and |order| is at most the block's own.
+/// Makes the block |frame| heads into blocks of |order| each: a block of order k becomes 2^(k -
+/// |order|) of them, every one with a head frame that records |order|, so each can be kept, handed
+/// on or freed alone. With the default a block becomes single frames. The one way to return part of
+/// a block, since free_frames() returns a block whole and reads how much from its head. The caller
+/// owns the block, as an allocation handed it out, and |order| is at most the block's own.
 auto split_block(PmFrame *frame, usize order = 0) -> void;
 
-/// Takes |frame|, reserved since boot, off the reserved books, so that it can
-/// be owned like a frame the allocator handed out: freed to the buddy
-/// (EarlyMem::reclaim_init_area()) or adopted into a VMO. Clears Reserved and
-/// subtracts the frame from its node's and zone's reserved counts. The role
-/// is the new owner's to set.
-///
-/// A debug build asserts the frame is reserved, has role None and is on no
-/// list. The only reserved frames with a role are boot page tables (Mmu),
-/// and nothing frees a boot page table, so nothing takes one off the books.
-/// That includes physboot's identity-map tables, which x86_setup_mmu()
-/// unhooks and leaves in place, still Reserved and counted
-/// (docs/repairs/261004/x86-mm.md). Reclaiming them would need this to
-/// accept Role::Mmu, and the page-table free path to tell a boot table apart
-/// by its Reserved flag.
+/// Takes |frame|, reserved since boot, off the reserved books so it can be owned like a frame the
+/// allocator handed out: freed to the buddy (EarlyMem::reclaim_init_area()) or adopted into a VMO.
+/// Clears Reserved and subtracts the frame from its node's and zone's reserved counts. The role is
+/// the new owner's to set. A debug build asserts the frame is reserved, has role None and is on no
+/// list. Boot page tables (Mmu) are never taken off the books, physboot's identity-map tables
+/// included, which x86_setup_mmu() unhooks and leaves in place still Reserved and counted
+/// (docs/repairs/261004/x86-mm.md).
 auto unwire_frame(PmFrame *frame) -> void;
 
 auto free_frames(PmFrame::List *list) -> void;
 
-/// Every frame the buddy allocators could hand out right now, in pages,
-/// summed over the online nodes' own zones. For diagnostics: it walks every
-/// free list under each zone's lock, and the answer is stale the moment it
-/// returns. What it is good for is a difference -- the same count taken
-/// before and after something that should have given memory back.
+/// Every frame the buddy allocators could hand out right now, in pages, summed over the online
+/// nodes' own zones. For diagnostics: it walks every free list under each zone's lock and is stale
+/// the moment it returns, so it suits a difference, the same count taken before and after something
+/// that should have given memory back.
 [[nodiscard]]
 auto free_frame_count() -> usize;
 
@@ -236,34 +196,27 @@ auto free_frame_count() -> usize;
 [[nodiscard]]
 auto approx_free_frame_count() -> usize;
 
-/// The most free memory the machine can have while every zone refuses a
-/// request that allows up to Normal a single frame in the Low pass: each
-/// zone's PmZone::normal_low_floor(), or all the zone has where that is
-/// less, summed over every zone. Fixed once the watermarks are set at boot:
-/// the cap is a zone's present frames, which do not grow when reserved
-/// frames are given back, as managed frames do.
-///
-/// The memory watchdog keeps the gate's delay level above it
-/// (MemoryPressureLevels::covering()). Then a machine where every zone
-/// refuses an ordinary request is a machine below the delay level, which the
-/// watchdog hears; and a waiting request the gate lets through finds a zone
-/// that admits it, if it is ordinary -- one frame, any node, every zone up
-/// to Normal -- and nothing moved between the gate's count and the zones'.
-/// A request of a higher order, or one confined to fewer nodes or zones, is
-/// not covered.
+/// The most free memory the machine can have while every zone refuses a request that allows up to
+/// Normal a single frame in the Low pass: each zone's PmZone::normal_low_floor(), or all the zone
+/// has where that is less, summed over every zone. Fixed once the watermarks are set at boot: the
+/// cap is a zone's present frames, which do not grow when reserved frames are given back, as
+/// managed frames do. The memory watchdog keeps the gate's delay level above it
+/// (MemoryPressureLevels::covering()), so a machine where every zone refuses an ordinary request is
+/// below the delay level, which the watchdog hears, and a waiting request the gate lets through
+/// finds a zone that admits it if it is ordinary (one frame, any node, every zone up to Normal) and
+/// nothing moved between the gate's count and the zones'. A request of a higher order, or one
+/// confined to fewer nodes or zones, is not covered.
 [[nodiscard]]
 auto zone_floor_frame_count() -> usize;
 
-/// Sleeps until the gate opens, or a release brings a zone back to admitting
-/// a frame above its Low watermark, and takes one frame for the caller, with |alloc_flags|, which
-/// carries CanWait. Called with no lock held, after alloc_frames(alloc_flags)
-/// answered ShouldWait for a single page with the default node selection.
-///
-/// Waiters wake one at a time: each that gets its frame wakes the next, so
-/// an opening does not send every waiter after the same frames at once.
-/// Answers ShouldWait when this one was put off again before it got a
-/// frame, by the gate or at a zone's Low, and the caller waits again; OutOfMem when delayed allocations are
-/// refused (DelayedAllocations::Refuse); TimeOut at |deadline|.
+/// Sleeps until the gate opens, or a release brings a zone back to admitting a frame above its Low
+/// watermark, and takes one frame for the caller, with |alloc_flags|, which carries CanWait. Called
+/// with no lock held, after alloc_frames(alloc_flags) answered ShouldWait for a single page with
+/// the default node selection. Waiters wake one at a time: each that gets its frame wakes the next,
+/// so an opening does not send every waiter after the same frames at once. Answers ShouldWait when
+/// this one was put off again before it got a frame, by the gate or at a zone's Low, and the caller
+/// waits again; OutOfMem when delayed allocations are refused (DelayedAllocations::Refuse); TimeOut
+/// at |deadline|.
 [[nodiscard]]
 auto wait_for_frame_allocation(Gaf alloc_flags, time::Deadline const &deadline,
                                task::Interruptible interruptible) -> ktl::Result<PmFrame *>;

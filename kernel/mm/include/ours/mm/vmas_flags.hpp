@@ -13,25 +13,10 @@ namespace ours::mm {
 using ::arch::paging::HarvestOptions;
 using ::arch::paging::UnmapOptions;
 
-/// Which address space this is.
-///
-/// An enum and not a bit in VmasFlags, because it is a choice of exactly one
-/// of three, and a flag word cannot say that: `User | Kernel` would be a
-/// representable value with no meaning, and every reader would have to invent
-/// its own rule for what to do with it.
-///
-/// It used to be three flag bits, and the damage was not theoretical. Every
-/// test asked with a bitwise and, `User` was the enumerator with no value and
-/// therefore 0, and `x & 0` is 0 -- so the User test was false for every
-/// address space ever created, and VmAspace::create() fell through to its
-/// kernel branch each time. Every "user" address space in this kernel spanned
-/// KERNEL_ASPACE_BASE for 512 GiB. Nothing noticed until something first
-/// tried to map into one.
-///
-/// Giving the three distinct bits would have fixed that one instance and left
-/// the shape that produced it. As an enum, each kind has one value, a switch
-/// over it is checked for exhaustiveness, and there is no catch-all branch
-/// for a fourth kind to fall into silently.
+/// Which address space this is. An enum and not a bit in VmasFlags, since it is a choice of exactly
+/// one of three, which a flag word cannot say: `User | Kernel` would be representable with no
+/// meaning. As an enum each kind has one value, a switch over it is checked for exhaustiveness, and
+/// there is no catch-all branch for a fourth kind to fall into silently.
 enum class VmasKind : u8 {
     User,
     Kernel,
@@ -47,10 +32,9 @@ enum class VmasFlags : usize {
     /// its root VMA is gone.
     Destroyed = 0_bit,
 
-    /// Set if has VDSO: from VmAspace::claim_vdso() on, so that only one
-    /// mapping of the vDSO's code can register. Cleared again only when that
-    /// mapping fails (release_vdso()) or is undone by the call that made it
-    /// (withdraw_vdso_locked()).
+    /// Set from VmAspace::claim_vdso() on, so only one mapping of the vDSO's code can register.
+    /// Cleared again only when that mapping fails (release_vdso()) or is undone by the call that
+    /// made it (withdraw_vdso_locked()).
     Vdso = 1_bit,
 
     /// Set if ASLR enabled.

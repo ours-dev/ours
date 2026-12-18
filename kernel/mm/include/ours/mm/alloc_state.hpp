@@ -14,15 +14,12 @@
 #include <ustl/util/move.hpp>
 
 namespace ours::mm {
-/// Replaces the calling thread's placement policy with |policy|, none when
-/// null, and returns the one it replaced, for the caller to let go of or put
-/// back.
-///
-/// The calling thread's only: a thread's policy is its own to set, so that its
-/// own allocations are the only ones that need to read it safely against a
-/// replacement (docs/repairs/261116/mm.md item 1). It is replaced under the
-/// thread's resource lock all the same, the rule for every reader that is not
-/// the thread itself. An Interleave starts again from its first node.
+/// Replaces the calling thread's placement policy with |policy|, none when null, and returns the
+/// one it replaced, for the caller to let go of or put back. A thread's policy is its own to set,
+/// so only its own allocations need to read it safely against a replacement
+/// (docs/repairs/261116/mm.md item 1); it is replaced under the thread's resource lock all the
+/// same, the rule for every reader that is not the thread itself. An Interleave starts again from
+/// its first node.
 auto set_thread_policy(ustl::Arc<AllocPolicy> policy) -> ustl::Arc<AllocPolicy>;
 
 class AllocState final {

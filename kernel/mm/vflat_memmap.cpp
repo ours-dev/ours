@@ -3,10 +3,9 @@
 #include <ours/mm/priv/vflat_memmap.hpp>
 
 namespace ours::mm::priv {
-/// Not written yet. Backing the window means building page tables at a point in
-/// boot where VmAspace::kernel_aspace() does not exist, so this needs the same
-/// treatment CpuLocal::Mapper gets -- a thin ArchVmAspace over the kernel PGD
-/// that is already installed.
+/// Not written yet. Backing the window means building page tables at a point in boot where
+/// VmAspace::kernel_aspace() does not exist, so it needs a thin ArchVmAspace over the kernel PGD
+/// that is already installed, as CpuLocal::Mapper uses.
 auto VflatMemMap::populate_memmap(Pfn pfn, usize nr_frames, NodeId nid, Altmap *altmap)
     -> ustl::Result<FrameSpan, Status> {
     return ustl::err(Status::NotSupported);

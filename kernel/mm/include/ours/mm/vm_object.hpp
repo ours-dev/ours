@@ -28,18 +28,10 @@ class VmObject: public ustl::RefCounted<VmObject, ustl::sync::ThreadSafePolicy> 
     using Self = VmObject;
 
   public:
-    /// Which concrete VmObject this is, for the downcast in `as<Derived>()`.
-    ///
-    /// Plain values on purpose. These used to be `gktl::magic("VmObjectPaged")`
-    /// and friends, because the type tag and the canary were the same field:
-    /// the constructor seeded `m_canary` from this enum, and `type()` read the
-    /// tag back out of the canary. That made one word do two jobs and neither
-    /// could be checked -- a canary is only worth having if it is compared
-    /// against something the object could not have produced by accident, and a
-    /// type tag has no business being a corruption sentinel. It also broke
-    /// outright: `VmObjectPaged` verified with `verify<Self>()`, which hashes
-    /// the *type name*, against a canary holding the hash of a *string
-    /// literal*. See the constructor.
+    /// Which concrete VmObject this is, for the downcast in `as<Derived>()`. Plain values, separate
+    /// from the canary: a canary is only worth having if it is compared against something the
+    /// object could not have produced by accident, and a type tag is not a corruption sentinel. See
+    /// the constructor.
     enum class Type : u8 {
         Paged,
         Physical,
@@ -55,11 +47,9 @@ class VmObject: public ustl::RefCounted<VmObject, ustl::sync::ThreadSafePolicy> 
         ///
         Resizable = 2_bit,
 
-        /// A paged VMO whose holes are filled a 2 MiB block at a time where
-        /// one fits, so that its mappings can use 2 MiB leaves (decision D2
-        /// of .agents/tasks/large-pages: kernel-internal, not offered to
-        /// programs until the measurement says whether it should be the
-        /// default). See VmCowPages::Flags::LargeBlocks.
+        /// A paged VMO whose holes are filled a 2 MiB block at a time where one fits, so its
+        /// mappings can use 2 MiB leaves (decision D2 of .agents/tasks/large-pages:
+        /// kernel-internal, not offered to programs). See VmCowPages::Flags::LargeBlocks.
         LargePages = 3_bit,
     };
     USTL_ENABLE_INNER_ENUM_BITMASK(Flags);
@@ -360,18 +350,14 @@ class VmObject: public ustl::RefCounted<VmObject, ustl::sync::ThreadSafePolicy> 
   protected:
     friend class VmMapping;
 
-    // RefCounted<VmObject,...>::destroy() calls ~VmObject() through the base
-    // class on the final release(); without this friend, that call is
-    // ill-formed since the destructor below is protected.
+    // RefCounted<VmObject,...>::destroy() calls ~VmObject() through the base class on the final
+    // release(); the destructor is protected, so the call needs this friend.
     friend class ustl::RefCounted<VmObject, ustl::sync::ThreadSafePolicy>;
 
-    /// `magic` is the derived class's own `gktl::magic<Derived>()`, passed in
-    /// because only the derived constructor knows what it is being built as,
-    /// and the canary has to hold that from the start. This is the shape
-    /// `VmAreaOrMapping` already uses, for the same reason.
-    ///
-    /// `lock` is the mutex lock() will answer (see there); it must outlive
-    /// this object, which it does by being the derived class's to keep.
+    /// `magic` is the derived class's own `gktl::magic<Derived>()`, passed in because only the
+    /// derived constructor knows what it is being built as and the canary has to hold that from the
+    /// start (the same shape as `VmAreaOrMapping`). `lock` is the mutex lock() will answer (see
+    /// there); it must outlive this object, which it does by being the derived class's to keep.
     VmObject(u32 magic, Type type, Flags vmof, lockdep::Lock<sync::Mutex> &lock,
              LockOrder lock_order);
 

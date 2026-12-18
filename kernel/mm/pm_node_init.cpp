@@ -1,10 +1,8 @@
 /// SPDX-License-Identifier: MIT
 /// Copyright (c) 2026 ours Developers
 ///
-/// Bringing the nodes up: everything PmNode does once, at boot, before the
-/// first frame is allocated. Kept apart from pm_node.cpp, which is what runs
-/// for the life of the kernel, the way memmap_init.cpp is kept apart from
-/// MemMap.
+/// Bringing the nodes up: everything PmNode does once, at boot, before the first frame is
+/// allocated. Kept apart from pm_node.cpp, which is what runs for the life of the kernel.
 #include <ours/assert.hpp>
 #include <ours/cpu.hpp>
 #include <ours/mm/cpu_local.hpp>
@@ -45,14 +43,11 @@ namespace {
         return first;
     }
 
-    /// The whole fallback table, asked of kernel/lib/numa once and reused for
-    /// every node.
-    ///
-    /// File scope rather than a local, because on a NUMA build it is MAX_NODES
-    /// rows of MAX_NODES - 1 node ids -- about four kilobytes -- and this runs
-    /// on a bring-up kernel stack. Dead the moment connect_all() returns, so
-    /// it costs .bss on a NUMA build and nothing at all on a build where
-    /// MAX_NODES is 1, where each row has capacity zero.
+    /// The whole fallback table, asked of kernel/lib/numa once and reused for every node. File
+    /// scope rather than a local because on a NUMA build it is MAX_NODES rows of MAX_NODES - 1 node
+    /// ids, about four kilobytes, and this runs on a bring-up kernel stack. Dead once connect_all()
+    /// returns: .bss on a NUMA build and nothing on a build where MAX_NODES is 1, where each row
+    /// has capacity zero.
     numa::FallbackOrders FALLBACK_ORDERS;
 
     auto dump_fallback_queues(NodeMask const &nodes) -> void {
@@ -60,22 +55,15 @@ namespace {
     }
 } // namespace
 
-/// Chains every node's zones into its fallback order. A member of PmNode so
-/// that it, and nothing after bring-up, can reach a node's list to build it. Needs every node to
-/// exist and be initialised first, for two reasons: connect() walks the
-/// other nodes' ZoneList, and the members the order is derived over are
-/// the nodes that own memory, which is a state PmNode::init() sets.
-///
-/// One call for the whole machine rather than one per node. The derivation
-/// is the same scan either way; asking once is what keeps the distance
-/// matrix to a single reader, in one place, at one moment in bring-up.
+/// Chains every node's zones into its fallback order. A member of PmNode so that it, and nothing
+/// after bring-up, can reach a node's list to build it. Needs every node to exist and be
+/// initialised first: connect() walks the other nodes' ZoneList, and the members the order is
+/// derived over are the nodes that own memory, a state PmNode::init() sets. One call for the whole
+/// machine, so the distance matrix has a single reader, in one place, at one moment in bring-up.
 auto PmNode::connect_all(NodeMask const &nodes) -> void {
-    // Every node gets a row, but only the ones that own memory can be a
-    // hop in it. The two sets were one argument before -- connect() took
-    // the candidate mask and the derivation walked the Memory state inside
-    // it -- and collapsing them here would have quietly left a
-    // memory-less node with no fallback order at all, which is the one
-    // node that cannot do without one.
+    // Every node gets a row, but only the ones that own memory can be a hop in it. The two sets
+    // stay separate: collapsing them would leave a memory-less node with no fallback order at all,
+    // the one node that cannot do without one.
     auto const members = nodes & node_memory_mask();
     numa::build_fallback_orders(nodes, members, &FALLBACK_ORDERS);
 
@@ -103,59 +91,40 @@ auto PmNode::bootstrap(ustl::views::Span<Pfn> max_zone_pfn) -> Status {
         // every allocation would fail somewhere less obvious than here.
         return Status::BadState;
     }
-    // Every CPU that no topology source claimed goes to the node |fallback|.
-    //
-    // The firmware's CPU-to-node table starts out filled with MAX_NODES
-    // -- the "no node known yet" sentinel -- and the only thing that ever
-    // overwrites it is a topology source: on x86 the SRAT parse, which a
-    // kernel built without NUMA never compiles in and a machine without an
-    // SRAT never feeds. Left on the sentinel, that is what current_node()
-    // returns, and its callers index MAX_NODES-long arrays with it --
-    // MemCache::allocate() reads m_node_caches[MAX_NODES], one past the
-    // end, takes the ListMemberHook that follows the array for a NodeCache,
-    // and spins forever on a list pointer it has mistaken for that
-    // NodeCache's lock.
-    //
-    // It has to happen here, not in CpuNodeMap::publish_all(): that hook runs at
-    // InitLevel::CpuLocal + 1, while the slab allocator starts asking which
-    // node it is on inside init_pmm(), several init levels earlier. And it
-    // has to come before the nodes' init(), which reads
+    // Every CPU that no topology source claimed goes to the node |fallback|. The firmware's
+    // CPU-to-node table starts out filled with MAX_NODES, the "no node known yet" sentinel, and
+    // only a topology source overwrites it: on x86 the SRAT parse, which a kernel built without
+    // NUMA never compiles in and a machine without an SRAT never feeds. Left on the sentinel,
+    // current_node() returns it and its callers index MAX_NODES-long arrays with it
+    // (MemCache::allocate() would read m_node_caches[MAX_NODES], one past the end). It has to
+    // happen here, not in CpuNodeMap::publish_all(), which runs at InitLevel::CpuLocal + 1 while
+    // the slab allocator starts asking which node it is on inside init_pmm(), several init levels
+    // earlier; and it has to come before the nodes' init(), which reads
     // numa::Topology::firmware_node() to build each node's hard affinity.
     //
     // The possible mask is usually empty here: the MADT parse that fills it
-    // (assign_cpunum_for_apic(), from platform_init_apic()) runs at
-    // InitLevel::Irq, long after platform_init_pmm(). The exception is a NUMA
-    // build on a machine with an SRAT, whose parse sets a possible bit for
-    // every CPU it binds, at PrePmm + 1. Otherwise it is the explicit claim of
-    // the running CPU that does the work -- and that would be needed
-    // regardless: a machine that handed us no MADT still has the CPU this code
-    // is executing on, and leaving that one on the sentinel is the exact
-    // failure above. CpuNodeMap::claim_possible() claims the rest,
-    // once the MADT has been parsed.
+    // (assign_cpunum_for_apic(), from platform_init_apic()) runs at InitLevel::Irq, long after
+    // platform_init_pmm(). The exception is a NUMA build on a machine with an SRAT, whose parse
+    // sets a possible bit for every CPU it binds, at PrePmm + 1. Otherwise the explicit claim of
+    // the running CPU does the work, which is needed regardless: a machine that handed us no MADT
+    // still has the CPU this code runs on. CpuNodeMap::claim_possible() claims the rest once the
+    // MADT has been parsed.
     //
-    // The count it returns is said, because it is the firmware's placement
-    // overruled: these CPUs are on a proximity domain with no memory, which
-    // this kernel does not bring up as a node, so they run from the fallback
-    // and belong to no node's hard affinity. Said here and not at the second
-    // seed, which would only repeat the same CPUs.
+    // The count it returns is said, because it is the firmware's placement overruled: these CPUs
+    // are on a proximity domain with no memory, which this kernel does not bring up as a node, so
+    // they run from the fallback and belong to no node's hard affinity. Said here and not at the
+    // second seed, which would only repeat the same CPUs.
     if (auto const refused = CpuNodeMap::seed_from_firmware(fallback, nodes); refused != 0) {
         log::info("pmm: the firmware put {} CPU(s) on a node with no memory; they run from node {}",
                   refused, fallback);
     }
 
-    // Said here because here it is a fact, and said on every boot because the
-    // interesting case is the one where it is 1 unexpectedly.
-    //
-    // x86_init_numa() cannot report this: it runs before the PMM, and
-    // acpi_init_numa() applies the SRAT's memory affinities region by region
-    // with nothing to roll them back, so a walk that stops part-way returns a
-    // bad status with some nodes already registered. A node count announced
-    // from there would be wrong in exactly that case. It was also wrong on an
-    // SRAT-without-SLIT machine until a missing SLIT stopped failing the
-    // discovery.
-    //
-    // This is also the only line on the subject a release image keeps: the
-    // fallback-order dump that would otherwise contradict it is log::debug.
+    // Said here because here it is a fact, and on every boot because the interesting case is the
+    // one where it is 1 unexpectedly. x86_init_numa() cannot report this: it runs before the PMM,
+    // and acpi_init_numa() applies the SRAT's memory affinities region by region with nothing to
+    // roll them back, so a walk that stops part-way returns a bad status with some nodes already
+    // registered, and a count announced from there would be wrong. This is also the only line on
+    // the subject a release image keeps: the fallback-order dump is log::debug.
     log::info("pmm: {} node(s) own memory", nodes.count());
 
     // The zones before the nodes: cutting a node's memory into zones needs
@@ -177,18 +146,12 @@ auto PmNode::bootstrap(ustl::views::Span<Pfn> max_zone_pfn) -> Status {
     return Status::Ok;
 }
 
-/// Creates and registers a PmNode for every node in |nodes|.
-///
-/// A step of its own, ahead of init(), because the steps after it reach across
-/// nodes: connect() walks every node's ZoneList, so the whole node table
-/// has to be populated before any of it runs. Registration lives here rather
-/// than at the end of init() for the same reason -- a node published only once
-/// it has finished initialising is invisible to the node that initialises
-/// before it, which is exactly the order bootstrap() runs them in.
-///
-/// EarlyMem is the only allocator up at this point, and asking it for node
-/// `nid`'s memory keeps the structure on the node it describes. Nothing ever
-/// frees these: a PmNode lives as long as the kernel does.
+/// Creates and registers a PmNode for every node in |nodes|. A step of its own, ahead of init(),
+/// because the steps after it reach across nodes: connect() walks every node's ZoneList, so the
+/// whole node table has to be populated before any of it runs, and a node published only once it
+/// has finished initialising would be invisible to the node that initialises before it. EarlyMem is
+/// the only allocator up at this point, and asking it for node `nid`'s memory keeps the structure
+/// on the node it describes. Nothing frees these: a PmNode lives as long as the kernel does.
 auto PmNode::create_nodes(NodeMask const &nodes) -> Status {
     auto status = Status::Ok;
     nodes.for_each([&status](NodeId const nid) {

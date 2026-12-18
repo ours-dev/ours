@@ -65,19 +65,11 @@ auto EarlyMem::count_present_frames(Pfn start, Pfn end, NodeId const nid) -> usi
     return nr_presents;
 }
 
-/// Gives the whole frames inside [start, end) to the buddy, and returns how
-/// many.
-///
-/// The start rounds *up* and the end down. A free range can begin or end in
-/// the middle of a frame whose other part is reserved: bootmem keeps
-/// reservations to the byte, and the boot image, for one, ends mid-page --
-/// 0x900 bytes into its last page on the rel image. Rounding the start down,
-/// as this did, handed that whole frame to the buddy, and the next owner could
-/// overwrite the image's tail while the kernel still read it (userboot_init()
-/// reads it, then gives its frames to userboot). A partial frame is not free,
-/// so it is not given away.
-/// Deliberately not INIT_CODE: EarlyMem::reclaim_init_area() calls this while
-/// freeing `.init.text`, so it must stay in plain text even if not inlined.
+/// Gives the whole frames inside [start, end) to the buddy, and returns how many. The start rounds
+/// up and the end down: a free range can begin or end in the middle of a frame whose other part is
+/// reserved (bootmem keeps reservations to the byte, and the boot image ends mid-page), and a
+/// partial frame is not free. Deliberately not INIT_CODE: EarlyMem::reclaim_init_area() calls this
+/// while freeing `.init.text`, so it must stay in plain text even if not inlined.
 FORCE_INLINE
 static auto free_frames_phys_range(PhysAddr start, PhysAddr end) -> usize {
     auto const start_pfn = phys_to_pfn(ustl::round_up(start, PAGE_SIZE));
@@ -85,10 +77,9 @@ static auto free_frames_phys_range(PhysAddr start, PhysAddr end) -> usize {
     if (start_pfn >= end_pfn) {
         return 0;
     }
-    // The guard that would have caught the rounding above: every reserved
-    // frame was stamped before this runs (stamp_reserved_frames()), and none
-    // may reach the buddy. The tail page of a reservation that ends mid-frame
-    // carries the stamp, since the stamping rounds the end up.
+    // Every reserved frame was stamped before this runs (stamp_reserved_frames()), and none may
+    // reach the buddy; the tail page of a reservation that ends mid-frame carries the stamp, since
+    // the stamping rounds the end up.
     if constexpr (KERNEL_DEBUG_LEVEL > 0) {
         for (auto pfn = start_pfn; pfn < end_pfn; ++pfn) {
             DEBUG_ASSERT(!pfn_valid(pfn) || !(pfn_to_frame(pfn)->flags() & page::Flags::Reserved),
@@ -115,51 +106,29 @@ static auto free_unused_memory() -> void {
                              });
     DEBUG_ASSERT(status == Status::Ok, "Failed to release early memory");
 
-    // The one line that says the buddy actually got something. Everything after
-    // this point allocates from it, so a zero here turns into a hang somewhere
-    // far away -- the first caller simply retries forever waiting for a reclaim
+    // The one line that says the buddy actually got something: everything after allocates from it,
+    // and a zero here becomes a hang far away, the first caller retrying for ever for a reclaim
     // that cannot happen this early.
     log::info("Released {} regions, {} frames ({} MiB) to the buddy allocator", nr_regions,
               nr_frames, (nr_frames * PAGE_SIZE) >> 20);
 }
 
-/// Hands every range bootmem still calls free over to the page allocator on the
-/// books as well as in fact, so that bootmem has nothing left to give.
+/// Hands every range bootmem still calls free over to the page allocator on the books as well as in
+/// fact, so bootmem has nothing left to give. free_unused_memory() above gives the buddy every
+/// range bootmem still calls free but leaves bootmem's bitmap untouched, so both allocators think
+/// they own the same frames and a frame is handed out twice (alloc_page_table() once ran in that
+/// window and took page tables from here; see docs/changes/260925/mm.md). pmm_enabled() becomes
+/// true on the line after do_handoff(), but "nobody asks any more" is a property of the callers:
+/// this makes it a property of bootmem, since a reservation covering everything leaves find_free()
+/// nothing, and a late allocate() returns null for its caller's null check to turn into a visible
+/// failure.
 ///
-/// free_unused_memory() above hands the buddy every range bootmem still calls
-/// free -- and then leaves bootmem's own bitmap untouched, so bootmem goes on
-/// believing those ranges are free. Both allocators then think they own the
-/// same frames, and the loser is whoever allocated first: the frame gets handed
-/// out a second time and written over. That is not theory. alloc_page_table()
-/// used to run in exactly that window and take page tables from here; the next
-/// per-CPU unit allocated with Gaf::Zero landed on a live leaf table and blanked
-/// it, and the boot died several thousand instructions later writing to a
-/// virtual address whose PTE had evaporated (see docs/changes/260925/mm.md).
-///
-/// The window is closed now -- pmm_enabled() becomes true on the line after
-/// do_handoff() -- but "nobody asks any more" is a property of the callers, and
-/// the next one that does will corrupt memory just as quietly. This makes it a
-/// property of bootmem instead: a reservation covering everything means
-/// find_free() finds nothing, so a late allocate() returns null and its caller's
-/// existing null check turns it into a visible failure.
-///
-/// One free range at a time, taken from the front, rather than a walk that
-/// reserves as it goes: a reservation changes what the free view has left to
-/// show, so mutating inside the walk would skip ranges. Sixteen or so iterations
-/// over a list of the same length, once, at boot.
-///
-/// The type is MemoryType::Mmu and not a blanket reservation over
-/// [min_address, max_address): with typed reservations a single range covering
-/// everything would overlap the phys image, the page tables and the firmware's
-/// holes, all of which are already reserved as something else -- and reserve()
-/// refuses that on purpose, because retyping someone else's claim is how the
-/// information gets lost. Claiming only what was actually released also leaves
-/// each range saying who has it, which is what the kernel reads on the other
-/// side.
-///
-/// Throwing bootmem's arrays away altogether would reach the same state from
-/// the other direction: a late allocate() would then dereference null rather
-/// than allocate a frame twice in silence.
+/// One free range at a time, taken from the front, rather than a walk that reserves as it goes: a
+/// reservation changes what the free view has left to show, so mutating inside the walk would skip
+/// ranges. The type is MemoryType::Mmu and not a blanket reservation over [min_address,
+/// max_address): a single range covering everything would overlap the phys image, the page tables
+/// and the firmware's holes, already reserved as something else, and reserve() refuses to retype
+/// another claim. Claiming only what was released also leaves each range saying who has it.
 INIT_CODE
 static auto retire_bootmem() -> void {
     for (;;) {
@@ -171,8 +140,8 @@ static auto retire_bootmem() -> void {
                                  bootmem::ANY_NODE, [&](bootmem::MemoryRegion const region) {
                                      first = region.range;
                                      found = true;
-                                     // The first one is enough: reserving it is what makes the next
-                                     // call see the one after.
+                                     // The first one is enough: reserving it makes the next call
+                                     // see the one after.
                                      return false;
                                  });
         DEBUG_ASSERT(status == Status::Ok, "Failed to enumerate the released memory");
@@ -181,9 +150,8 @@ static auto retire_bootmem() -> void {
         }
 
         auto const reserved = EarlyMem::reserve(first.base, first.size, bootmem::MemoryType::Mmu);
-        // A hard failure, not a log line. Carrying on would leave bootmem
-        // willing to hand out memory the buddy owns, which is the state this
-        // exists to end -- and the loop would not terminate either.
+        // A hard failure, not a log line: carrying on would leave bootmem willing to hand out
+        // memory the buddy owns, and the loop would not terminate.
         ASSERT(Status::Ok == reserved, "Failed to retire the boot allocator: {}",
                static_cast<u32>(reserved));
     }
@@ -195,24 +163,17 @@ auto EarlyMem::do_handoff() -> void {
     retire_bootmem();
 }
 
-/// Deliberately NOT INIT_CODE, and neither is any frame still on the stack
-/// when this runs. It hands the `.init*` sections to the buddy allocator, so
-/// anything living there is dead the moment the first later allocation reuses
-/// those frames -- and code is not exempt. Marked INIT_CODE, this function
-/// would be freeing the instructions it is about to return through, and its
-/// caller's too; nothing faults at the free itself, because the mappings stay,
-/// so the damage only lands later, silently, wherever the reused frames are
-/// written. That is exactly why `labour_routine()` in kernel/top/main.cpp is
-/// plain text as well: it calls this and then keeps running.
-///
-/// The rule, then: every INIT_CODE frame has unwound before the reclaim
-/// happens, and whatever calls this is plain text itself.
+/// Deliberately NOT INIT_CODE, and neither is any frame still on the stack when this runs. It hands
+/// the `.init*` sections to the buddy allocator, so anything living there is dead the moment a
+/// later allocation reuses those frames, code included: marked INIT_CODE, this function would free
+/// the instructions it is about to return through, and nothing faults at the free itself because
+/// the mappings stay, so the damage lands later, silently, wherever the reused frames are written.
+/// That is why `labour_routine()` in kernel/top/main.cpp is plain text as well. The rule: every
+/// INIT_CODE frame has unwound before the reclaim, and whatever calls this is plain text itself.
 auto EarlyMem::reclaim_init_area() -> void {
-    // The `.init*` sections are the tail of the kernel image (kernel.ld), so
-    // handing them back leaves physboot's single image allocation contiguous
-    // rather than punching a hole in it.  Their addresses are image addresses:
-    // PhysMap::virt_to_phys() does not translate those at all, it answers
-    // zero, which is what made this a silent no-op.
+    // The `.init*` sections are the tail of the kernel image (kernel.ld), so handing them back
+    // leaves physboot's single image allocation contiguous. Their addresses are image addresses,
+    // which PhysMap::virt_to_phys() does not translate: it answers zero.
     auto const start =
         kernel_image_virt_to_phys(VirtAddr{reinterpret_cast<usize>(KERNEL_INIT_START)});
     auto const end = kernel_image_virt_to_phys(VirtAddr{reinterpret_cast<usize>(KERNEL_INIT_END)});
@@ -221,11 +182,9 @@ auto EarlyMem::reclaim_init_area() -> void {
         return;
     }
 
-    // These frames are the kernel image's, stamped Reserved at boot
-    // (stamp_reserved_frames()), and counted so on their node and zone. They
-    // go to the buddy as any other free frame only once they are off those
-    // books: unwire_frame() clears Reserved and the reserved counts first,
-    // and the free comes after.
+    // These frames are the kernel image's, stamped Reserved at boot (stamp_reserved_frames()) and
+    // counted so on their node and zone: they go to the buddy only once off those books,
+    // unwire_frame() clearing Reserved and the reserved counts first.
     auto const start_pfn = phys_to_pfn(ustl::round_up(start, PAGE_SIZE));
     auto const end_pfn = std::min(phys_to_pfn(end), max_pfn());
     for (auto pfn = start_pfn; pfn < end_pfn; ++pfn) {
@@ -235,9 +194,8 @@ auto EarlyMem::reclaim_init_area() -> void {
         }
     }
 
-    // Detach the boot memory map before returning `.init.data` (where
-    // KERNEL_BOOTMEM and its backing arrays live) to the buddy allocator, so
-    // any late EarlyMem query sees nullptr rather than reused RAM.
+    // Detach the boot memory map before returning `.init.data` (where KERNEL_BOOTMEM and its arrays
+    // live) to the buddy, so a late EarlyMem query sees nullptr rather than reused RAM.
     BOOTMEM = nullptr;
 
     free_frames_phys_range(start, end);

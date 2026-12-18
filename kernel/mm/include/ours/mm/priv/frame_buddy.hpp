@@ -10,29 +10,22 @@
 #include <ustl/option.hpp>
 
 namespace ours::mm {
-/// Binary buddy allocator over the frames of one span of pfns: one free list
-/// per order, and no lock of its own.
+/// Binary buddy allocator over the frames of one span of pfns: one free list per order, and no lock
+/// of its own. It depends on nothing global (not the memmap, not a zone), so the same algorithm
+/// runs in the kernel and in a host unit test. What it needs from its caller:
 ///
-/// This is the seam that makes the physical-memory allocator host-testable:
-/// the same algorithm runs in the kernel and in a host unit test, because
-/// FrameBuddy depends on nothing global -- not the memmap, not a zone. What
-/// it needs from its caller instead:
+///   - The pfn of every block it is given to free. A descriptor does not say where it
+///     is; the zone asks the memmap, a test knows.
+///   - That the descriptors of the span's pfns in one max-order block (2^MAX_ORDER pfns
+///     aligned to that size) are consecutive elements of one array.
 ///
-///   - The pfn of every block it is given to free. A descriptor does not say
-///     where it is; the zone asks the memmap, a test knows.
-///   - That the descriptors of the span's pfns in one max-order block --
-///     2^MAX_ORDER pfns aligned to that size -- are consecutive elements of
-///     one array.
-///
-/// The second is what lets it find a partner with no memmap: every block it
-/// splits or merges lies inside one max-order block, and a partner outside
-/// the span is never looked at, so the partner's descriptor is the one in
-/// hand offset by the difference of their pfns, and that offset never leaves
-/// the array. It never offsets further, nor subtracts two descriptors,
-/// because nothing promises anything beyond: the sparse memmap allocates each
-/// section's descriptors on their own, so the descriptors of a zone that
-/// spans sections are several arrays, apart and in no particular order.
-/// SparseMemMap pins a max-order block inside one section.
+/// The second is what lets it find a partner with no memmap: every block it splits or merges lies
+/// inside one max-order block, and a partner outside the span is never looked at, so the partner's
+/// descriptor is the one in hand offset by the difference of their pfns, and that offset never
+/// leaves the array. It never offsets further, nor subtracts two descriptors, because nothing
+/// promises more: the sparse memmap allocates each section's descriptors on their own, so a zone
+/// that spans sections has several arrays, apart and in no particular order. SparseMemMap pins a
+/// max-order block inside one section.
 class FrameBuddy {
   public:
     using Order = usize;
@@ -44,17 +37,10 @@ class FrameBuddy {
     /// release() puts it there.
     FrameBuddy(Pfn start_pfn, Pfn end_pfn);
 
-    /// A free block of exactly 2^|order| frames, split out of the lowest
-    /// order that has one, or none when no order from |order| up does.
-    ///
-    /// An Option and not a pointer: "there is no block this large free" is an
-    /// ordinary answer here, not an error and not an absent object, and the
-    /// caller has to handle it on every call. A returned `PmFrame *` says the
-    /// same thing with a value the type system also lets a caller dereference,
-    /// which is how a null wrapped in `ustl::ok()` reached the frame-list
-    /// loops two days ago (`4929d8a0`): every `if (result)` there was true
-    /// because the test was is_ok(), not a test of the pointer. An Option's
-    /// only way out is value(), which traps when there is nothing in it.
+    /// A free block of exactly 2^|order| frames, split out of the lowest order that has one, or
+    /// none when no order from |order| up does. An Option and not a pointer: "no block this large
+    /// is free" is an ordinary answer the caller handles on every call, and an Option's only way
+    /// out is value(), which traps when there is nothing in it.
     [[nodiscard]]
     auto allocate(Order order) -> ustl::Option<PmFrame &>;
 

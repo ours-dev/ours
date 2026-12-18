@@ -51,18 +51,14 @@ class MemoryPressureLevels final {
         usize upper;
     };
 
-    /// These levels with the delay level above |held| frames: unchanged
-    /// when it already is, and otherwise all three levels moved up by the
-    /// same amount, so that each band keeps the width it was given and the
-    /// levels still nest.
-    ///
-    /// |held| is the most free memory there can be while every zone refuses
-    /// an ordinary request (zone_floor_frame_count()). With the delay level
-    /// above it, every zone refusing means free memory below the delay
-    /// level: the gate shuts and the watchdog is woken, and at OutOfMemory
-    /// the waiters are refused. Below it, every zone could refuse while
-    /// free memory stayed above the delay level, and a waiting request put
-    /// off at a zone's Low would wait for a release that need never come.
+    /// These levels with the delay level above |held| frames: unchanged when it already is,
+    /// otherwise all three levels moved up by the same amount, so each band keeps its width and the
+    /// levels still nest. |held| is the most free memory there can be while every zone refuses an
+    /// ordinary request (zone_floor_frame_count()). With the delay level above it, every zone
+    /// refusing means free memory below the delay level: the gate shuts and the watchdog is woken,
+    /// and at OutOfMemory the waiters are refused. Below it, every zone could refuse while free
+    /// memory stayed above the delay level, and a request put off at a zone's Low would wait for a
+    /// release that need never come.
     [[nodiscard]]
     auto covering(usize held) const -> MemoryPressureLevels;
 

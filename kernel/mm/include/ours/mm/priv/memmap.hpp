@@ -23,12 +23,9 @@ using FrameSpan = ustl::views::Span<PmFrame>;
 } // namespace ours::mm
 
 namespace ours::mm {
-/// Section arithmetic.
-///
-/// A section is the granularity the sparse model allocates descriptors in, but
-/// the number itself is not model-specific: `PmFrame` carries one, and
-/// init_memmap_range() stamps it whichever model is in effect. So the pure
-/// arithmetic lives here rather than beside the section table.
+/// Section arithmetic. A section is the granularity the sparse model allocates descriptors in, but
+/// the number itself is not model-specific: `PmFrame` carries one, and init_memmap_range() stamps
+/// it whichever model is in effect.
 
 FORCE_INLINE
 constexpr auto phys_to_secnum(PhysAddr const phys_addr) -> SecNum {
@@ -53,11 +50,8 @@ constexpr auto secnum_to_pfn(SecNum secnum) -> Pfn {
 
 namespace ours::mm::priv {
 
-/// An alternative home for a range's frame descriptors.
-///
-/// Placing the memmap of a device's memory inside that device rather than in
-/// ordinary RAM is the reason this exists; a null Altmap means "use the normal
-/// allocator".
+/// An alternative home for a range's frame descriptors: the memmap of a device's memory placed
+/// inside that device rather than in ordinary RAM. A null Altmap means "use the normal allocator".
 struct Altmap {
     PhysAddr start;
     PhysAddr end;

@@ -67,11 +67,9 @@ class EarlyMem final {
         return BOOTMEM->assign_node(range.unwrap(), node);
     }
 
-    /// Every overload takes the type explicitly rather than defaulting it. A
-    /// default would be the one value nobody chose, and the whole reason the
-    /// type exists is that the kernel on the far side of the handoff cannot ask
-    /// what a reserved range was for -- an allocation site that does not say is
-    /// a range that can never be described again.
+    /// Every overload takes the type explicitly rather than defaulting it: the kernel on the far
+    /// side of the handoff cannot ask what a reserved range was for, so an allocation site that
+    /// does not say is a range that can never be described again.
     template <typename T = u8>
     static auto allocate(usize const count, NodeId const node, bootmem::MemoryType const type)
         -> T * {

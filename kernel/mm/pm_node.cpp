@@ -14,17 +14,10 @@
 #include <ustl/mem/object.hpp>
 #include <ustl/util/enum_sequence.hpp>
 namespace ours::mm {
-/// Chains the zones of every node in |order| behind this node's own, in the
-/// order given.
-///
-/// Each remote node contributes its own zones from its highest type down, as
-/// this node's own come first (push_zones_of()), and each node once.
-///
-/// It used to take a NodeMask and call Router::build() to turn it into an
-/// order, which meant this function read the machine's distance matrix. The
-/// derivation is numa::build_fallback_orders(), asked once by bring-up; what
-/// arrives here is already a list of node ids, and the only thing left to
-/// decide is nothing.
+/// Chains the zones of every node in |order| behind this node's own, in the order given. Each
+/// remote node contributes its own zones from its highest type down (push_zones_of()), and each
+/// node once. The order is derived by numa::build_fallback_orders(), asked once by bring-up; what
+/// arrives here is already a list of node ids.
 auto ZoneList::connect(ustl::views::Span<NodeId const> const order) -> void {
     // Each node's zones once: a hop given twice would put its zones in the
     // walk twice, and every allocation that falls back that far would ask
@@ -114,10 +107,9 @@ auto PmNode::mark_short(PmZone const &zone) -> bool {
     DEBUG_ASSERT(zone.which_node() == m_id, "a zone of node {} was marked short on node {}",
                  zone.which_node(), m_id);
 
-    // The bits carry no other data with them -- the take reads the zones'
-    // counts afresh -- so the order only has to keep each read-modify-write
-    // whole, which any order does. acq_rel is the order the record had in
-    // the reclaimer, kept.
+    // The bits carry no other data with them (the take reads the zones' counts afresh), so the
+    // order only has to keep each read-modify-write whole, which any order does. acq_rel is the
+    // order the record has in the reclaimer.
     return m_short_zones.fetch_or(short_zone_bit(zone.zone_type()), std::memory_order_acq_rel) == 0;
 }
 

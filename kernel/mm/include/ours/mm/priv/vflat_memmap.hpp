@@ -6,18 +6,11 @@
 #include <ours/mm/priv/memmap.hpp>
 
 namespace ours::mm::priv {
-/// The virtually-flat memory model.
-///
-/// One array of `PmFrame`, indexed straight by pfn, laid out in a reserved
-/// virtual window. Nothing is looked up: a pfn becomes a descriptor with a
-/// shift and an add, which is the whole point of this model and what makes it
-/// worth having next to SparseMemMap's multi-level section table.
-///
-/// The flatness is virtual only. The window is address space, not memory: the
-/// pages behind the stretch of it that a real pfn range needs are mapped by
-/// populate_memmap(), and the holes between ranges are simply never backed. So
-/// a sparse machine costs address space rather than descriptors, which on a
-/// 64-bit kernel is the cheaper of the two.
+/// The virtually-flat memory model: one array of `PmFrame`, indexed straight by pfn, laid out in a
+/// reserved virtual window. A pfn becomes a descriptor with a shift and an add, with no lookup. The
+/// flatness is virtual only: the window is address space, not memory; the pages behind the stretch
+/// of it that a real pfn range needs are mapped by populate_memmap(), and the holes between ranges
+/// are never backed, so a sparse machine costs address space rather than descriptors.
 class VflatMemMap {
     using Self = VflatMemMap;
 

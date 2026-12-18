@@ -25,9 +25,9 @@
 namespace ours::mm {
 namespace {
     struct PhysVma {
-        /// What already stands behind the range when the VMM comes up. It
-        /// decides how far enroll_preset_vma() goes: every entry claims its
-        /// range, but only a Mapped one has page tables to stamp.
+        /// What already stands behind the range when the VMM comes up; decides how far
+        /// enroll_preset_vma() goes: every entry claims its range, but only a Mapped one has page
+        /// tables to stamp.
         enum class Backing {
             /// Mapped before the VMM existed -- by physboot, or by the PMM --
             /// and mapped for good. The VMA claims the range and rewrites the
@@ -50,44 +50,29 @@ namespace {
         Backing backing;
     };
 
-    /// The ranges the VMM records that physboot's mapping list does not cover.
-    ///
-    /// Everything the kernel image occupies used to be listed here too, copied
-    /// from the linker symbols (KERNEL_CODE_START and friends). It is gone:
-    /// physboot reports what it actually mapped, KASLR offset and RELRO splits
-    /// included, and enrol_handoff_mappings() below reads that instead. What is
-    /// left is the two ranges phys does not describe, for opposite reasons.
+    /// The ranges the VMM records that physboot's mapping list does not cover. Physboot reports
+    /// what it actually mapped, KASLR offset and RELRO splits included, and
+    /// enrol_handoff_mappings() below reads that; what is left here is the two ranges phys does not
+    /// describe, for opposite reasons.
     INIT_RODATA
     PhysVma const PRESET_VMAS[] = {
-        // The physmap. phys does map it, but its base and size are
-        // architectural constants out of aspace_layout.hpp -- the same header
-        // phys reads -- so there is nothing to be told.
-        //
-        // If ASLR is ever applied to it, this needs to fix up with
-        // get_kernel_virt_base().
+        // The physmap. phys does map it, but its base and size are architectural constants out of
+        // aspace_layout.hpp, the same header phys reads, so there is nothing to be told. If ASLR is
+        // ever applied to it, this needs to fix up with get_kernel_virt_base().
         {.name = "k:physmap",
          .base = PhysMap::VIRT_BASE,
          .size = PhysMap::SIZE,
          .vmaf = VmaFlags::Read | VmaFlags::Write,
          .backing = PhysVma::Backing::Mapped},
-        // The per-CPU window (ARCH_CPU_LOCAL_VIRT_BASE in aspace_layout.hpp).
-        // CpuLocal::Mapper populates it itself, a chunk slot at a time and
-        // only as far as the CPUs need, so most of it is never mapped and
-        // none of it is the VMM's to protect -- hence AddressSpace, and the
-        // full window rather than the part in use today, so a later chunk
-        // does not land on something the VMM has since given out.
-        //
-        // Not in phys's mapping list either, and it could not be: the units are
-        // placed per NUMA node, and the topology is parsed in the kernel long
-        // after the handoff.
-        //
-        // The window begins exactly where the physmap ends. A one-page
-        // read-only "k:padding" used to stand there as a guard against
-        // running off the physmap; once the window moved in, that guard sat
-        // on chunk 0, and reserve() write-protected the page holding CPU 0's
-        // per-CPU counters. The next spin lock acquire faulted on its
-        // counter update. There is no room for such a guard in this layout,
-        // and the physmap is bounded by its own VMA in any case.
+        // The per-CPU window (ARCH_CPU_LOCAL_VIRT_BASE in aspace_layout.hpp). CpuLocal::Mapper
+        // populates it itself, a chunk slot at a time and only as far as the CPUs need, so most of
+        // it is never mapped and none of it is the VMM's to protect: hence AddressSpace, and the
+        // full window rather than the part in use, so a later chunk does not land on something the
+        // VMM has since given out. Not in phys's mapping list either: the units are placed per NUMA
+        // node, and the topology is parsed in the kernel long after the handoff. The window begins
+        // exactly where the physmap ends, which is bounded by its own VMA, so no guard page stands
+        // between them: a read-only guard on chunk 0 would write-protect the page holding CPU 0's
+        // per-CPU counters.
         {.name = "k:cpulocal",
          .base = VirtAddr(ARCH_CPU_LOCAL_VIRT_BASE),
          .size = usize(ARCH_CPU_LOCAL_SIZE),
@@ -124,15 +109,10 @@ namespace {
         DEBUG_ASSERT(Status::Ok == status);
     }
 
-    /// A name for a mapping, from what it permits.
-    ///
-    /// physboot's list carries permissions and no name, deliberately: the `k:`
-    /// vocabulary is the kernel's, and it follows from the permissions anyway.
-    /// The answers are the same three words the hand-written table used, and
-    /// they no longer claim to know which *section* a range holds -- a claim
-    /// that table was making on the strength of a symbol, while the mapping it
-    /// described had already been split by RELRO into runs no section boundary
-    /// explains.
+    /// A name for a mapping, from what it permits. physboot's list carries permissions and no name:
+    /// the `k:` vocabulary is the kernel's and follows from the permissions. The answers claim
+    /// nothing about which section a range holds, since RELRO splits a mapping into runs no section
+    /// boundary explains.
     [[nodiscard]]
     INIT_CODE
     auto name_of(phys::MappingPerms const perms) -> char const * {
@@ -145,28 +125,19 @@ namespace {
         return "k:rodata";
     }
 
-    /// `.init.rodata` without the write permission physboot had to map it with.
+    /// `.init.rodata` without the write permission physboot had to map it with. The section holds
+    /// pointers (an init hook's function pointer, a discipline's &INSTANCE), so in this DYN image
+    /// they carry dynamic relocations and clang marks the section writable. PT_GNU_RELRO would cure
+    /// that, but lld applies it only to sections it recognises, and `.init.rodata` cannot join the
+    /// merged `.data.rel.ro`, because it has to stay in the `.init*` tail that reclaim_init_area()
+    /// hands back.
     ///
-    /// The section's name promises read-only and the toolchain cannot deliver
-    /// it: its contents hold pointers -- an init hook's function pointer, a
-    /// discipline's &INSTANCE -- so in this DYN image they carry dynamic
-    /// relocations and clang must mark the section writable. The usual cure is
-    /// PT_GNU_RELRO, and lld only applies that to the sections it recognises,
-    /// which is why kernel.ld had to merge every other RELRO section into
-    /// `.data.rel.ro`; `.init.rodata` cannot join them, because it has to stay
-    /// in the `.init*` tail that reclaim_init_area() hands back.
-    ///
-    /// But RELRO is not what this needs. RELRO exists because a dynamic linker
-    /// writes the relocations *through the mapping it is fixing up*. physboot
-    /// does not: ElfImage::fix_mapping()'s contract is that relocate() has
-    /// already run through the identity map of the image's physical pages, and
-    /// the kernel mapping is built afterwards. Nothing ever writes these pages
-    /// through this address, so the kernel is free to drop Write -- and it is
-    /// the only party that knows the section was meant to be read-only.
-    ///
-    /// This is not the kernel second-guessing the handoff list. The list
-    /// reports what physboot mapped, truthfully; this is a decision about the
-    /// kernel's own data, taken where the knowledge is.
+    /// RELRO is not what this needs anyway: it exists because a dynamic linker writes relocations
+    /// through the mapping it is fixing up, while physboot relocates through the identity map of
+    /// the image's physical pages (ElfImage::fix_mapping()'s contract) and builds the kernel
+    /// mapping afterwards. Nothing writes these pages through this address, so the kernel drops
+    /// Write. This is a decision about the kernel's own data, taken where the knowledge is; the
+    /// handoff list truthfully reports what physboot mapped and is not second-guessed.
     [[nodiscard]]
     INIT_CODE
     auto tighten_init_rodata(phys::MappingPerms const perms, VirtAddr const base, usize const size)
@@ -176,10 +147,9 @@ namespace {
         if (base >= last || first >= base + size) {
             return perms;
         }
-        // Whole mappings only. Both ends of the range are page aligned by
-        // kernel.ld and physboot maps whole pages, so a partial overlap would
-        // mean one of those two stopped being true -- and dropping Write from
-        // half a mapping is not something this can do.
+        // Whole mappings only. Both ends of the range are page aligned by kernel.ld and physboot
+        // maps whole pages, so a partial overlap means one of those stopped being true; dropping
+        // Write from half a mapping is not something this can do.
         ASSERT(first <= base && base + size <= last,
                "a mapping straddles .init.rodata: [0x{:X}, 0x{:X}) vs [0x{:X}, 0x{:X})", base,
                base + size, first, last);
@@ -202,26 +172,19 @@ namespace {
         return flags;
     }
 
-    /// Claims and re-protects every range physboot mapped for the kernel.
-    ///
-    /// This replaces a table written from the kernel's own linker symbols. The
-    /// symbols say where sections were linked; the list says what physboot
-    /// established, KASLR bias and RELRO clipping included, and only physboot
-    /// ever knew that. The list is gapless over the loaded image, which is the
-    /// property the old table's comment demanded and could only assert: a page
-    /// inside the image that no VMA claims is a page the VMM may hand out to
-    /// something else while the image still occupies it.
+    /// Claims and re-protects every range physboot mapped for the kernel. The list says what
+    /// physboot established, KASLR bias and RELRO clipping included, which the linker symbols
+    /// cannot. It is gapless over the loaded image: a page inside the image that no VMA claims is a
+    /// page the VMM may hand out to something else while the image still occupies it.
     INIT_CODE
     auto enrol_handoff_mappings() -> void {
         auto const mappings = boot::handoff().mem.mappings;
         ASSERT(!mappings.empty(), "physboot handed over no kernel mappings");
 
         for (auto const &mapping: mappings) {
-            // The permissions the VMA will carry *and* stamp into the page
-            // tables: enroll_preset_vma() reserves with extract_permissions() of
-            // exactly these flags, so tightening here keeps the VMA and the
-            // hardware saying the same thing. Re-protecting afterwards would
-            // leave the VMA claiming Write on pages that no longer have it.
+            // The permissions the VMA will carry and stamp into the page tables:
+            // enroll_preset_vma() reserves with extract_permissions() of exactly these flags, so
+            // tightening here keeps the VMA and the hardware saying the same thing.
             auto const perms = tighten_init_rodata(mapping.perms, mapping.base, mapping.size);
             enroll_preset_vma({
                 .name = name_of(perms),
@@ -242,14 +205,10 @@ namespace {
             enroll_preset_vma(PRESET_VMAS[i]);
         }
 
-        // Gaf::Zero is asked for by name: ALLOC_KERNEL does not imply it (only
-        // ALLOC_USER does), and the buddy allocator hands back the
-        // frame as the previous owner left it. A page whose whole job is to
-        // stand in for "nothing has been written here" and which is not zero
-        // is worse than having none, and nothing could have told: no code
-        // reads ZERO_PAGE yet, so this went unnoticed until the first reader
-        // -- a copy-on-write child answering a read of a hole -- would have
-        // returned another owner's bytes as if they were zeros.
+        // Gaf::Zero is asked for by name: ALLOC_KERNEL does not imply it (only ALLOC_USER does),
+        // and the buddy allocator hands back the frame as the previous owner left it. A page that
+        // stands in for "nothing has been written here" must be zero, or a copy-on-write child
+        // answering a read of a hole would return another owner's bytes.
         auto const frame = alloc_frames(ALLOC_KERNEL | Gaf::Zero);
         if (!frame) {
             panic("Failed to allocate the zero page");
@@ -259,9 +218,7 @@ namespace {
         (*frame)->become<page::VmmBody>();
         ZERO_PAGE = *frame;
 
-        // Checked rather than trusted, because a booted kernel is the only
-        // evidence a change here can offer and nothing else looks at the page.
-        // One page, once; and DEBUG_ASSERT, so the release image pays nothing.
+        // Checked rather than trusted, once; DEBUG_ASSERT, so the release image pays nothing.
         DEBUG_ASSERT(std::all_of(frame_to_virt<isize>(ZERO_PAGE),
                                  frame_to_virt<isize>(ZERO_PAGE) + PAGE_SIZE / sizeof(isize),
                                  [](isize const word) { return word == 0; }),
@@ -270,29 +227,20 @@ namespace {
         VmAspace::kernel_aspace()->root_vma()->dump();
     }
 
-    /// Placeholder for vmalloc.
-    ///
-    /// Empty on purpose, and not the kernel object heap -- that is
-    /// mm::init_cache(), which runs several init levels earlier, before the VMM
-    /// exists at all. This one is the VMM's own allocator: virtually
-    /// contiguous, physically scattered, and therefore impossible to build
-    /// before the address space it carves from. init_vmm_preheap() above is
-    /// named for being the part that runs before *this*.
+    /// Placeholder for vmalloc: the VMM's own allocator, virtually contiguous and physically
+    /// scattered, so it cannot be built before the address space it carves from. Not the kernel
+    /// object heap, which is mm::init_cache() several init levels earlier. init_vmm_preheap() above
+    /// is the part that runs before this.
     INIT_CODE
     auto init_heap() -> void {
-        // The window is not in PHYS_VMOS above, deliberately. Everything in
-        // that table is a range something else already owns and the VMM merely
-        // records; the vmalloc window is the VMM's own, and vmalloc creates the
-        // sub-VMA itself so that the area it maps into is the area it holds.
-        // It runs here, after init_vmm_preheap(), because there is no root VMA
-        // to carve from before that.
+        // The window is not in PHYS_VMOS above: everything in that table is a range something else
+        // already owns and the VMM merely records, while the vmalloc window is the VMM's own, and
+        // vmalloc creates the sub-VMA itself so the area it maps into is the area it holds. It runs
+        // after init_vmm_preheap() because there is no root VMA to carve from before that.
         heap::init_vmalloc();
 
-        // Immediately, and in both images: the allocator has no other caller
-        // yet, and a boot that reaches userspace is not evidence that it
-        // works. It costs three allocations at boot and is the only thing
-        // standing between a broken vmalloc and the first subsystem to depend
-        // on it.
+        // Immediately, and in both images: the allocator has no other caller yet, and a boot that
+        // reaches userspace is not evidence that it works. Three allocations at boot.
         heap::vmalloc_self_test();
     }
 } // namespace

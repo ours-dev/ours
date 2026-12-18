@@ -18,20 +18,14 @@
 namespace ours::mm {
 class PmNode;
 
-/// Gives memory back when the memory watchdog says it runs short: the pages
-/// that all-zero anonymous memory holds, then the clean pages a page source
-/// supplied (PageQueues::dedup_zero_pages() and PageQueues::reclaim()), on
-/// every node.
-///
-/// Zero pages go first because giving one back costs nothing later: a read
-/// finds a marker, a write commits a page. A pager page given back is asked
-/// of its source again when it is needed.
-///
-/// The watchdog requests global background work at Warning and Critical and
-/// reclaims synchronously at OutOfMemory. A zone an allocation finds short is
-/// recorded on its node by the PMM, which wakes the thread directly via
-/// wake(); the thread then walks that node alone. One reclaim walk runs at a
-/// time.
+/// Gives memory back when the memory watchdog says it runs short: the pages that all-zero anonymous
+/// memory holds, then the clean pages a page source supplied (PageQueues::dedup_zero_pages() and
+/// PageQueues::reclaim()), on every node. Zero pages go first because giving one back costs nothing
+/// later (a read finds a marker, a write commits a page), while a pager page given back is asked of
+/// its source again when needed. The watchdog requests global background work at Warning and
+/// Critical and reclaims synchronously at OutOfMemory; a zone an allocation finds short is recorded
+/// on its node by the PMM, which wakes the thread via wake(), and the thread then walks that node
+/// alone. One reclaim walk runs at a time.
 class MemoryReclaimer final {
     using Self = MemoryReclaimer;
 
@@ -53,9 +47,8 @@ class MemoryReclaimer final {
         m_signal.signal();
     }
 
-    /// Asks the thread to give back |frames| frames, and returns. Two asks
-    /// the thread has not taken keep the larger. Each is a distance from the
-    /// free memory just read, and the thread has not run between them.
+    /// Asks the thread to give back |frames| frames, and returns. Two asks the thread has not taken
+    /// keep the larger, each being a distance from the free memory just read.
     auto request(usize frames) -> void;
 
     /// Gives back up to |frames| frames now, on the calling thread: zero
@@ -64,11 +57,9 @@ class MemoryReclaimer final {
     /// already running is waited out first. Takes locks that sleep.
     auto reclaim(usize frames) -> usize;
 
-    /// reclaim(), in place of the ask the thread has not taken: the ask is
-    /// dropped first. Each is a distance from the free memory read when it was
-    /// made, so the ask left from an earlier look is stale once this walk has
-    /// its own count, and walking it afterwards would reclaim after free
-    /// memory is back. The watchdog's walk at OutOfMemory.
+    /// reclaim() in place of the ask the thread has not taken, which is dropped first: each ask is
+    /// a distance from the free memory read when it was made, so an earlier ask is stale once this
+    /// walk has its own count. The watchdog's walk at OutOfMemory.
     auto reclaim_superseding(usize frames) -> usize;
 
     /// The thread's take of |node|'s record of short zones
@@ -78,17 +69,12 @@ class MemoryReclaimer final {
     [[nodiscard]]
     auto take_node_target(PmNode &node) -> usize;
 
-    /// While one is alive nothing new is reclaimed: request() is dropped,
-    /// reclaim() refuses, and the thread takes no node's record of short
-    /// zones, so a test can read one undisturbed. A zone found short meanwhile
-    /// is still recorded on its node (the PMM marks it); the record waits, and
-    /// the last Pause to end wakes the thread, which takes it. For a test that
-    /// drives the watchdog to pressures free memory is not at, and wants to
-    /// see it decide and not what reclaiming does to the answer.
-    ///
-    /// What had already started runs to its end: a walk under way, and the
-    /// walk of a record the thread took before the Pause began (a record is
-    /// never taken and then dropped).
+    /// While one is alive nothing new is reclaimed: request() is dropped, reclaim() refuses, and
+    /// the thread takes no node's record of short zones, so a test that drives the watchdog to
+    /// pressures free memory is not at can see it decide undisturbed. A zone found short meanwhile
+    /// is still recorded on its node (the PMM marks it); the record waits, and the last Pause to
+    /// end wakes the thread, which takes it. What had already started runs to its end: a walk under
+    /// way, and the walk of a record the thread took before the Pause began.
     class Pause final {
       public:
         explicit Pause(MemoryReclaimer &reclaimer);
@@ -131,11 +117,9 @@ class MemoryReclaimer final {
 
     std::atomic<usize> m_pauses{0};
 
-    /// Held for one walk, reclaim()'s or the walk of a node record the thread
-    /// took (reclaim_node_requests()), and nothing else. request() does not take it:
-    /// the watchdog calls request() while holding its own mutex, and a walk
-    /// sleeps in the locks it takes, so taking this there would make every
-    /// look wait the walk out.
+    /// Held for one walk, reclaim()'s or the walk of a node record the thread took
+    /// (reclaim_node_requests()), and nothing else. request() does not take it: the watchdog calls
+    /// request() while holding its own mutex, and a walk sleeps in the locks it takes.
     lockdep::Lock<sync::Mutex> m_reclaim_lock{lockdep::lock_class<struct MemoryReclaimerLock>()};
 
     /// Orders the thread's take of a node record against the start of a

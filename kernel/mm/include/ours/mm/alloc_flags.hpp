@@ -11,11 +11,10 @@ namespace ours::mm {
 /// Physical-frame allocation flags, also carried through the heap and VMOs.
 /// Bit values are preserved from the original allocation interface.
 enum class Gaf : u32 {
-    /// The caller's context permits blocking. It decides how deep an
-    /// allocation may take a zone once memory is short: a caller that may
-    /// block stops at a zone's Min watermark, one that may not at three
-    /// quarters of it (AdmissionPass). It does not make an allocation wait
-    /// for memory, and the allocator performs no direct reclaim.
+    /// The caller's context permits blocking. It decides how deep an allocation may take a zone
+    /// once memory is short: a caller that may block stops at a zone's Min watermark, one that may
+    /// not at three quarters of it (AdmissionPass). It does not make an allocation wait, and the
+    /// allocator performs no direct reclaim.
     CanBlock = 7_bit,
 
     /// alloc_frames() may answer ShouldWait under memory pressure: when the

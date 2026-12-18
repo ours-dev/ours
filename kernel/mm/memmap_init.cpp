@@ -88,40 +88,27 @@ namespace {
         return page::Role::None;
     }
 
-    /// Stamps every frame the boot chain claimed with what it holds.
+    /// Stamps every frame the boot chain claimed with what it holds, so a page table the CPU is
+    /// walking, the kernel image and a hole the firmware declared are distinct facts. This gives
+    /// PmZone::m_reserved_frames (documented as `present_frames - managed_frames` and printed by
+    /// PmNode::dump()) its writer.
     ///
-    /// Until the reservations carried a type this was impossible: a reserved
-    /// range was a bare address range, so a page table the CPU is walking, the
-    /// kernel image and a hole the firmware declared were one fact, and the only
-    /// thing the memmap could say about any of them was nothing at all -- frames
-    /// inside a reservation came out of init_memmap_range() with Role::None and
-    /// not even the Reserved flag, which init_memmap_reserved() gave only to
-    /// holes. The single record that such a frame was taken was that the buddy
-    /// never received it.
-    ///
-    /// This also gives PmZone::m_reserved_frames its first writer. The field has
-    /// always been documented as `present_frames - managed_frames` and printed
-    /// by PmNode::dump(), and has always read zero.
-    ///
-    /// Runs after the descriptors exist and before EarlyMem::do_handoff(), which
-    /// is the only window where both halves are true: the frames have
-    /// descriptors to stamp, and every reservation that will ever matter is
-    /// already on the books -- the phys chain's, replayed by
-    /// handoff_early_pmm(), and the kernel's own (node and zone descriptors, the
-    /// memmap itself, the boot CPU's provisional per-CPU unit, the AP
-    /// trampoline). The one type that appears later is Mmu, which do_handoff()
-    /// creates for the ranges it gives the buddy; those frames are the buddy's
-    /// and get their role from it.
+    /// Runs after the descriptors exist and before EarlyMem::do_handoff(), the only window where
+    /// both halves hold: the frames have descriptors to stamp, and every reservation that will ever
+    /// matter is already on the books (the phys chain's, replayed by handoff_early_pmm(), and the
+    /// kernel's own: node and zone descriptors, the memmap itself, the boot CPU's provisional
+    /// per-CPU unit, the AP trampoline). The one type that appears later is Mmu, which do_handoff()
+    /// creates for the ranges it gives the buddy; those frames are the buddy's and get their role
+    /// from it.
     INIT_CODE
     auto stamp_reserved_frames() -> void {
         auto frames_by_type = std::array<usize, usize(bootmem::MemoryType::Count)>{};
 
         EarlyMem::visit_reservations([&](bootmem::Reservation const reservation) {
-            // Transient is deliberately left alone. Those frames go back to the
-            // buddy once their one user is done (CpuLocal::init() releases the
-            // provisional unit, free_bootstrap16_buffer() the trampoline), so
-            // counting them as reserved would make the tally wrong from the
-            // moment they return -- and nothing clears the flag on the way out.
+            // Transient is left alone: those frames go back to the buddy once their one user is
+            // done (CpuLocal::init() releases the provisional unit, free_bootstrap16_buffer() the
+            // trampoline), so counting them as reserved would make the tally wrong from the moment
+            // they return, and nothing clears the flag on the way out.
             if (reservation.type == bootmem::MemoryType::Transient) {
                 return true;
             }
@@ -143,19 +130,10 @@ namespace {
                     continue;
                 }
                 if (!!(frame->flags() & page::Flags::Reserved)) {
-                    // Already on the books, or never to be on them: a frame
-                    // shared with an earlier reservation (two reservations
-                    // meeting inside one page), or a hole, which
-                    // init_memmap_reserved() marked and which is not a present
-                    // frame. Counting either would make the reserved count
-                    // exceed what is there.
-                    //
-                    // This used to happen by accident: mark_reserved()
-                    // assigned the whole flag field, erasing Initialized, so
-                    // the test above skipped both. Neither case occurs on the
-                    // QEMU images today (none of their reservations shares a
-                    // frame or covers a hole), but a firmware map is not ours
-                    // to promise.
+                    // Already on the books, or never to be on them: a frame shared with an earlier
+                    // reservation (two reservations meeting inside one page), or a hole, which
+                    // init_memmap_reserved() marked and which is not a present frame. Counting
+                    // either would make the reserved count exceed what is there.
                     continue;
                 }
 
@@ -182,12 +160,9 @@ namespace {
             return true;
         });
 
-        // The line that makes the stamping checkable, next to
-        // free_unused_memory()'s "Released N regions" and there for the same
-        // reason: a total nobody can read is a total nobody can be wrong about.
-        // One line per type that has frames, so the list says which kinds of
-        // early memory this boot actually produced rather than a single number
-        // that hides them.
+        // One line per type that has frames, so the list says which kinds of early memory this boot
+        // actually produced; it makes the stamping checkable, beside free_unused_memory()'s
+        // "Released N regions".
         for (auto index = usize{0}; index < frames_by_type.size(); ++index) {
             if (frames_by_type[index] == 0) {
                 continue;
@@ -206,13 +181,8 @@ auto build_memmap() -> Status {
         return status;
     }
 
-    // Every usable range, in one pass. The boot allocator already stamps each
-    // region with the node it belongs to, so `region.node` says everything the
-    // node-by-node walk this used to do was asking PmNode for.
-    //
-    // Dropping that walk is what lets this run *before* PmNode exists, and that
-    // ordering is the point: a PmZone binds its descriptor run while it is being
-    // built, so the descriptors have to be there first.
+    // Every usable range, in one pass: the boot allocator already stamps each region with its node,
+    // so `region.node` is all the pass needs, and it can run before PmNode exists.
     auto status = Status::Ok;
     auto const visit_status = EarlyMem::visit_usable(
         EarlyMem::min_address(), EarlyMem::max_address(), bootmem::ANY_NODE,

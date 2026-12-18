@@ -10,10 +10,9 @@
 #include <ustl/mem/align.hpp>
 
 namespace ours::mm {
-/// The `PhysMap` represents a region of the kernel where all of useful physical memory
-/// is mapped in one large chunk. It's up to the individual architecture to decide
-/// how much to map but it's usually a fairly large chunk at the base of the kernel
-/// address space.
+/// A region of the kernel where all useful physical memory is mapped in one large chunk. The
+/// architecture decides how much to map; usually a large chunk at the base of the kernel address
+/// space.
 struct PhysMap {
     static constexpr auto PHYS_BASE = PhysAddr{ARCH_PHYSMAP_PHYS_BASE};
     static constexpr auto VIRT_BASE = VirtAddr{ARCH_PHYSMAP_VIRT_BASE};

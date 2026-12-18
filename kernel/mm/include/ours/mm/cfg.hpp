@@ -3,13 +3,10 @@
 #ifndef OURS_MM_CFG_HPP
 #define OURS_MM_CFG_HPP 1
 
-/// The build spells these switches MM_NUMA / MM_NUMA_EMULATION (GN booleans,
-/// so they reach source as the keywords `true`/`false` -- see
-/// //kernel/products:memory), while everything below is written in terms of the
-/// OURS_CONFIG_* names. Derive one from the other here rather than leaving two
-/// spellings of one switch to drift: they had drifted, and a build with
-/// `mm_numa = true` still got MAX_NODES == 1 and a PmFrame with its node
-/// field compiled out -- NUMA was selectable but never actually on.
+/// The build spells these switches MM_NUMA / MM_NUMA_EMULATION (GN booleans, which reach source as
+/// the keywords `true`/`false`; see //kernel/products:memory), while everything below uses the
+/// OURS_CONFIG_* names. One is derived from the other here, so the two spellings of one switch
+/// cannot drift.
 #ifndef OURS_CONFIG_NUMA
 #if defined(MM_NUMA) && MM_NUMA
 #define OURS_CONFIG_NUMA 1
@@ -46,12 +43,9 @@
 #define OURS_CONFIG_ZONE_DYNAMIC 0
 #endif
 
-/// The node count, its bit width and the not-a-node sentinel moved to
-/// <ours/node_mask.hpp>, beside MAX_CPU and CpuMask: how many nodes a machine
-/// can have is a property of the machine, and leaving it here meant that
-/// naming a node required including a memory-management header. They are
-/// `inline constexpr` there rather than macros, and the bit width is computed
-/// from the count instead of being written out next to it.
+/// The node count, its bit width and the not-a-node sentinel are in <ours/node_mask.hpp>, beside
+/// MAX_CPU and CpuMask: how many nodes a machine can have is a property of the machine, and naming
+/// a node should not require a memory-management header.
 
 #define MAX_PHYSADDR_BITS OURS_CONFIG_MAX_PHYSADDR_BITS
 

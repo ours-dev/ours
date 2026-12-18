@@ -19,15 +19,11 @@
 #include <ustl/views/span.hpp>
 
 namespace ours::mm {
-/// The set of lists a VMM page can sit on while it is owned by a VMO.
-///
-/// Membership is exclusive: a page is on exactly one of these, or on none.
-/// That is not a policy choice but a consequence of the frame descriptor
-/// carrying a single list hook (see page::VmmBody in pm_frame.hpp) -- the same
-/// hook the buddy allocator threads free frames through. Every entry point
-/// here therefore *moves* a page rather than inserting it, and the queue a
-/// page currently sits on is recorded in the descriptor so the move can find
-/// the list it has to leave.
+/// The set of lists a VMM page can sit on while it is owned by a VMO. Membership is exclusive: a
+/// page is on exactly one of these, or on none, because the frame descriptor carries a single list
+/// hook (page::VmmBody in pm_frame.hpp), the same hook the buddy allocator threads free frames
+/// through. Every entry point therefore moves a page rather than inserting it, and the queue a page
+/// sits on is recorded in the descriptor so the move can find the list to leave.
 class PageQueues final {
     using Self = PageQueues;
 
@@ -107,13 +103,10 @@ class PageQueues final {
     [[nodiscard]]
     auto generation_count(usize age) const -> usize;
 
-    /// Takes |page| off whatever queue holds it and drops its backlink.
-    ///
-    /// This is the other half of the three setters above, and it is not
-    /// optional: the setters record a raw `VmCowPages *` in the descriptor,
-    /// so a page handed back to the buddy allocator while still queued would
-    /// leave both a stale owner pointer and a list node pointing into a frame
-    /// that has since been reused for something else.
+    /// Takes |page| off whatever queue holds it and drops its backlink. The other half of the three
+    /// setters above, and not optional: they record a raw `VmCowPages *` in the descriptor, so a
+    /// page handed back to the buddy allocator while still queued would leave a stale owner pointer
+    /// and a list node pointing into a frame reused for something else.
     auto remove(VmPage *page) -> void;
 
     /// Removes every page in |pages| from its queue and clears its backlink,
@@ -137,20 +130,14 @@ class PageQueues final {
     /// period from now. For tests, which want an age without waiting for it.
     auto rotate() -> void;
 
-    /// Gives back up to |target_frames| frames of this node's reclaimable
-    /// pages, the oldest first: each is evicted by the node that holds it
-    /// (VmCowPages::reclaim_page()). How many frames it gave back, which is
-    /// fewer when the queues run out, or hold pages that stay.
-    ///
-    /// A page is found with no lock of its owner's held, so what the queues
-    /// can tell about the owner is a raw pointer. It is made a reference under
-    /// the queue lock with Rc::try_adopt(), which gives none for an owner that
-    /// has lost its last reference: that owner's destructor takes the pages
-    /// off the queues, under this lock, before its storage goes, so while the
-    /// lock is held the storage is there. The reference is dropped after the
-    /// owner's lock and this one are, and may be the last.
-    ///
-    /// Takes locks that sleep: not for interrupt context or under a spin lock.
+    /// Gives back up to |target_frames| frames of this node's reclaimable pages, the oldest first,
+    /// each evicted by the node that holds it (VmCowPages::reclaim_page()); returns how many frames
+    /// it gave back, fewer when the queues run out or hold pages that stay. A page is found with no
+    /// lock of its owner's held, so the queues know the owner only as a raw pointer, made a
+    /// reference under the queue lock with Rc::try_adopt(): that gives none for an owner that has
+    /// lost its last reference, whose destructor takes its pages off the queues, under this lock,
+    /// before its storage goes. The reference is dropped after the owner's lock and this one, and
+    /// may be the last. Takes locks that sleep: not for interrupt context or under a spin lock.
     auto reclaim(usize target_frames) -> usize;
 
     /// Turns up to |target_frames| of this node's anonymous pages that are all

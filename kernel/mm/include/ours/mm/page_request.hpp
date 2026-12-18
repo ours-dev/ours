@@ -25,21 +25,16 @@ namespace ours::mm {
 class PageRequest;
 class PageSource;
 
-/// Whoever has the content of a sourced VMO's pages.
-///
-/// The kernel cannot make such a page on the spot, as it makes a zero page
-/// for an anonymous VMO: the bytes are in a file, or in a user process that
-/// serves them. So the PageSource hands each request it cannot merge into one
-/// already outstanding to the provider, and the provider answers some time
-/// later by supplying the pages to the VMO (VmObject::supply_pages()), or by
-/// failing them (PageSource::on_pages_failed()).
-///
-/// The source calls every method here with its own lock held, so none of
-/// them may call back into the source or the VMO. A provider that has a
-/// thread of its own copies what it needs out of a request under its own lock
-/// (offset() and len() below) and does not touch the request after letting go
-/// of it: from then on the faulting thread can see it completed or cancel it,
-/// and return, and the request lives on that thread's stack.
+/// Whoever has the content of a sourced VMO's pages. The kernel cannot make such a page on the
+/// spot, as it does a zero page for an anonymous VMO: the bytes are in a file, or in a user process
+/// that serves them. So the PageSource hands each request it cannot merge into one already
+/// outstanding to the provider, which answers later by supplying the pages to the VMO
+/// (VmObject::supply_pages()) or failing them (PageSource::on_pages_failed()). The source calls
+/// every method here with its own lock held, so none of them may call back into the source or the
+/// VMO. A provider with a thread of its own copies what it needs out of a request under its own
+/// lock (offset() and len()) and does not touch the request after letting go of it: from then on
+/// the faulting thread can see it completed or cancel it, and return, and the request lives on that
+/// thread's stack.
 class PageProvider: public ustl::RefCounted<PageProvider, ustl::sync::ThreadSafePolicy> {
     using Self = PageProvider;
 
@@ -101,24 +96,16 @@ class PageProvider: public ustl::RefCounted<PageProvider, ustl::sync::ThreadSafe
     virtual auto on_close() -> void = 0;
 };
 
-/// One request for pages that are not there yet, raised by a page fault (or
-/// anything else that needs the content) and waited on by the thread that
-/// raised it.
-///
-/// It lives on the stack of that thread, because the fault path must not
-/// allocate: an allocation can recurse into reclaim and fault again. So every
-/// container it goes into is intrusive, and the request has to be taken out
-/// of all of them before its thread returns -- which is what the destructor
-/// does if nobody completed it.
-///
-/// A raised request is one of two kinds. A primary is in its source's set of
-/// outstanding requests and has been sent to the provider. An overlap is
-/// waiting on a primary that already asks for its first page: it is on that
-/// primary's list instead, and the provider never sees it. Completing a
-/// primary completes its overlaps.
-///
-/// Every field is guarded by the source's lock while the request is raised,
-/// and belongs to the owning thread otherwise.
+/// One request for pages that are not there yet, raised by a page fault (or anything else that
+/// needs the content) and waited on by the thread that raised it. It lives on that thread's stack,
+/// because the fault path must not allocate (an allocation can recurse into reclaim and fault
+/// again), so every container it goes into is intrusive and the request is taken out of all of them
+/// before its thread returns, which the destructor does if nobody completed it. A raised request is
+/// a primary, in its source's set of outstanding requests and sent to the provider, or an overlap,
+/// waiting on a primary that already asks for its first page: it is on that primary's list instead
+/// and the provider never sees it. Completing a primary completes its overlaps. Every field is
+/// guarded by the source's lock while the request is raised, and belongs to the owning thread
+/// otherwise.
 class PageRequest final {
     using Self = PageRequest;
 
@@ -259,18 +246,13 @@ inline auto PageProvider::is_queued(PageRequest const &request) -> bool {
     return request.m_provider_hook.is_linked();
 }
 
-/// A wait for a blank frame, raised when the PMM would not hand one to a VMO
-/// while free memory is short (alloc_frames() answered ShouldWait for an
-/// allocation with Gaf::CanWait).
-///
-/// Unlike a PageRequest it asks no one for content: any frame will do, so
-/// it has no offset, no source and no provider, and two of them never merge.
-/// The wait gets the frame itself and keeps it, and the call that raised the
-/// request, retried, takes that frame instead of asking the PMM again, which
-/// could answer ShouldWait once more and starve the waiter.
-///
-/// It lives on the stack of the thread that waits, beside its PageRequest in
-/// a MultiPageRequest, and is used by that thread alone.
+/// A wait for a blank frame, raised when the PMM would not hand one to a VMO while free memory is
+/// short (alloc_frames() answered ShouldWait for an allocation with Gaf::CanWait). Unlike a
+/// PageRequest it asks no one for content: any frame will do, so it has no offset, source or
+/// provider, and two of them never merge. The wait gets the frame itself and keeps it, and the
+/// retried call that raised the request takes that frame instead of asking the PMM again, which
+/// could answer ShouldWait once more and starve the waiter. It lives on the stack of the thread
+/// that waits, beside its PageRequest in a MultiPageRequest, and is used by that thread alone.
 class AnonymousPageRequest final {
     using Self = AnonymousPageRequest;
 
@@ -326,11 +308,9 @@ class AnonymousPageRequest final {
     }
 
   private:
-    /// Where the request is, as one value: nothing raised; raised for an
-    /// allocation with m_alloc_flags (make_active()); or holding the frame a
-    /// wait got, m_frame (allocate()). The two payloads share their storage,
-    /// so a request cannot be raised and holding a frame at once, which three
-    /// separate fields allowed.
+    /// Where the request is, as one value: nothing raised; raised for an allocation with
+    /// m_alloc_flags (make_active()); or holding the frame a wait got, m_frame (allocate()). The
+    /// two payloads share their storage, so a request cannot be raised and holding a frame at once.
     enum class State : u8 {
         Idle,
         Raised,

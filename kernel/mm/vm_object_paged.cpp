@@ -154,9 +154,8 @@ auto VmObjectPaged::create(Gaf alloc_flags, usize size, VmoFlags vmof,
     if (!vmo) {
         return Status::OutOfMem;
     }
-    // Adopted before the commit, not after it. If the commit fails part way,
-    // dropping this reference is what gives back the pages it did get
-    // (~VmCowPages frees every page it owns); adopted afterwards, a failed
+    // Adopted before the commit: if the commit fails part way, dropping this reference gives back
+    // the pages it did get (~VmCowPages frees every page it owns); adopted afterwards, a failed
     // commit would leave nobody holding the object or its pages.
     auto vmo_ref = ustl::Arc<Self>::adopt(vmo);
 
@@ -616,45 +615,31 @@ auto VmObjectPaged::source_owner_id() const -> ustl::Option<u64> {
     return m_cow_pages->page_source_owner_id();
 }
 
-/// One walk over the pages [offset, offset + size) touches, handing |copy| the
-/// physmap address of each and the slice of the caller's buffer that belongs
-/// to it.
+/// One walk over the pages [offset, offset + size) touches, handing |copy| the physmap address of
+/// each and the slice of the caller's buffer that belongs to it.
 ///
-/// |copy| answers with a UserCopyCaptureResult. A kernel-buffer copy (read(),
-/// write()) cannot fault and always answers Ok. A user-buffer copy
-/// (read_user(), write_user()) can, and it runs under m_lock, so the fault
-/// must not be resolved in place: resolving takes the address space's lock,
-/// which would put it inside this VMO's -- the reverse of the order the page
-/// fault path takes them in -- and would deadlock outright if the user buffer
-/// is a mapping of this very VMO. It uses the capturing copies instead and
-/// hands the fault back. This function then lets go of m_lock, resolves the
-/// fault with soft_fault() where sleeping and the address space's lock are
-/// both allowed, takes m_lock again, and carries on from the first byte not
-/// yet copied.
+/// |copy| answers with a UserCopyCaptureResult. A kernel-buffer copy (read(), write()) cannot fault
+/// and always answers Ok. A user-buffer copy (read_user(), write_user()) can, and it runs under
+/// m_lock, so the fault must not be resolved in place: resolving takes the address space's lock,
+/// which would put it inside this VMO's, the reverse of the order the page fault path takes them
+/// in, and would deadlock outright if the user buffer is a mapping of this very VMO. It uses the
+/// capturing copies and hands the fault back; this function then lets go of m_lock, resolves the
+/// fault with soft_fault() where sleeping and the address space's lock are both allowed, takes
+/// m_lock again, and carries on from the first byte not yet copied.
 ///
-/// Carrying on means looking the page up again, never reusing what was found
-/// before the lock went down. In that window the VMO is anybody's: the page at
-/// this offset may have been replaced, or decommitted and its memory handed to
-/// something else, so a pointer kept across the drop would read or write
-/// memory that no longer belongs to this VMO. What survives is |done|, which is
-/// this function's own progress and says nothing about the VMO's state; the
-/// cursor is rebuilt from it every time the lock is retaken.
+/// Carrying on means looking the page up again, never reusing what was found before the lock went
+/// down: in that window the VMO is anybody's, and the page at this offset may have been replaced,
+/// or decommitted and its memory handed to something else. What survives is |done|, this function's
+/// own progress, which says nothing about the VMO's state; the cursor is rebuilt from it every time
+/// the lock is retaken.
 ///
-/// A page that is not there yet is the other reason to let go of m_lock. For a
-/// VMO with a page source, require_page() raises a request and answers
-/// ShouldWait; the provider supplies the page under this same lock, so the
-/// wait happens with it released, and the walk carries on from |done| as it
-/// does after a fault. The request is declared outside the locked block for
-/// that reason: it is raised under the lock and waited on after it.
-///
-/// The shape: range check, a lookup cursor over the page range, require_page()
-/// per page, copy through the physmap, and on a captured fault drop the lock,
-/// soft_fault() and retry; on a page request drop the lock, wait and retry.
-/// There is no partial-length return: a call that fails here fails, and says
-/// so.
-///
-/// m_lock is a sleeping lock, not a spin lock, so a long copy holds up other
-/// users of this VMO but never a CPU with interrupts off.
+/// A page that is not there yet is the other reason to let go of m_lock. For a VMO with a page
+/// source, require_page() raises a request and answers ShouldWait; the provider supplies the page
+/// under this same lock, so the wait happens with it released and the walk carries on from |done|.
+/// The request is declared outside the locked block because it is raised under the lock and waited
+/// on after it. There is no partial-length return: a call that fails here fails. m_lock is a
+/// sleeping lock, so a long copy holds up other users of this VMO but never a CPU with interrupts
+/// off.
 auto VmObjectPaged::copy_page_by_page(usize const offset, usize const size, bool const will_write,
                                       CopyPage const &copy, ZeroCopyMode const zero_mode)
     -> Status {
@@ -679,12 +664,10 @@ auto VmObjectPaged::copy_page_by_page(usize const offset, usize const size, bool
         auto must_wait = false;
         {
             Guard guard{m_lock, lock_order()};
-            // Checked before anything is copied, and written so that it cannot
-            // wrap, as commit_range_internal() is. A range that runs off the end
-            // copies nothing rather than a prefix: no caller here wants a short
-            // read, and there is no option to trim the length instead.
-            // Rechecked each time the lock is retaken, because the size is
-            // only known to be what it was while the lock is held.
+            // Checked before anything is copied, and written so that it cannot wrap. A range that
+            // runs off the end copies nothing rather than a prefix: no caller here wants a short
+            // read. Rechecked each time the lock is retaken, because the size is only known to be
+            // what it was while the lock is held.
             if (size > m_size || offset > m_size - size) {
                 return Status::OutOfRange;
             }
@@ -793,12 +776,10 @@ auto VmObjectPaged::copy_page_by_page(usize const offset, usize const size, bool
             break;
         }
 
-        // A fault that comes back at the same address with no progress since
-        // the last one was resolved means soft_fault() said the page was fine
-        // and the copy still cannot touch it. Going round again would spin
-        // here for ever with nothing to say why, which is worse than failing.
-        // A race can land here too -- the page resolved, then unmapped again
-        // before the lock came back -- and for that InvArgs is the right answer
+        // A fault that comes back at the same address with no progress since the last one was
+        // resolved means soft_fault() said the page was fine and the copy still cannot touch it;
+        // going round again would spin for ever. A race can land here too (the page resolved, then
+        // unmapped again before the lock came back), and for that InvArgs is the right answer
         // anyway: the program took away its own buffer.
         if (retried_at.is_some() && *retried_at == fault->va && retried_done == done) {
             log::warn("VMO user copy: fault at {:#x} persists after it was resolved", fault->va);

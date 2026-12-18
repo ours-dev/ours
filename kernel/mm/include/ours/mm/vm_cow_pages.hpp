@@ -29,9 +29,8 @@ class VmCowPages: public ustl::RefCounted<VmCowPages, ustl::sync::ThreadSafePoli
   public:
     class Cursor;
 
-    /// What kind of node this is, fixed when it is made. A group of flags and
-    /// not a bool for each, because a node will have more of them, and each new
-    /// bool would have to be threaded through every factory by hand.
+    /// What kind of node this is, fixed when it is made: a group of flags, not a bool for each, so
+    /// a new one need not be threaded through every factory by hand.
     enum class Flags : u8 {
         /// No flag: an ordinary node.
         None = 0,
@@ -76,60 +75,44 @@ class VmCowPages: public ustl::RefCounted<VmCowPages, ustl::sync::ThreadSafePoli
     static auto with_source(ustl::Arc<PageSource> src, Gaf alloc_flags, usize size,
                             ustl::Arc<VmCowPages> *out) -> Status;
 
-    /// A node of |size| bytes hanging under |parent|, in the parent's tree.
+    /// A node of |size| bytes hanging under |parent|, in the parent's tree. The child's byte 0 is
+    /// the parent's byte |parent_offset|, and it sees the parent only in its first |parent_limit|
+    /// bytes: past that it reads as zero however large the child is (a segment's `.bss`, the tail
+    /// of its file's last page). The limit is clamped to what the child can hold and to what the
+    /// parent has past |parent_offset|, so a caller may pass a length it has not checked. All three
+    /// must be page aligned.
     ///
-    /// The child's byte 0 is the parent's byte |parent_offset|, and it sees the
-    /// parent only in its first |parent_limit| bytes: what lies past that
-    /// reads as zero however large the child is, which is how a segment's
-    /// `.bss`, or the tail of the last page of its file, comes out zero. The
-    /// limit given is clamped to what the child can hold and to what the
-    /// parent has past |parent_offset|, so a caller may pass a length it has
-    /// not checked. All three must be page aligned.
-    ///
-    /// |flags| is what kind of node it is; Flags::Hidden makes one that holds
-    /// pages for its children and is never a VMO of its own, see is_hidden().
-    ///
-    /// The child keeps |parent| alive and takes over its lock (lock()), which
-    /// is what lets a walk from the child up through its ancestors run under
-    /// one mutex. It is put on the parent's list of children, and takes itself
-    /// off when it dies.
-    ///
-    /// Nothing but a test makes a node this way. The tree the rest of the
-    /// kernel builds has a parent above a node only because a clone put it
-    /// there, and it is a hidden node; see create_clone_locked().
+    /// |flags| is what kind of node it is; Flags::Hidden makes one that holds pages for its
+    /// children and is never a VMO of its own, see is_hidden(). The child keeps |parent| alive and
+    /// takes over its lock (lock()), so a walk from the child up through its ancestors runs under
+    /// one mutex. It is put on the parent's list of children and takes itself off when it dies.
+    /// Only a test makes a node this way; in the tree the rest of the kernel builds, a parent sits
+    /// above a node only because a clone put a hidden node there (create_clone_locked()).
     static auto create_child(ustl::Arc<VmCowPages> parent, u64 parent_offset, u64 parent_limit,
                              usize size, Flags flags, ustl::Arc<VmCowPages> *out) -> Status;
 
-    /// A copy-on-write clone of [offset, offset + size) of this node: a new
-    /// node that sees what this one sees there, and neither ever sees the
-    /// other's later writes.
+    /// A copy-on-write clone of [offset, offset + size) of this node: a new node that sees what
+    /// this one sees there, and neither ever sees the other's later writes.
     ///
-    /// Nothing is copied. If this node holds pages of its own in the range they
-    /// move, all of this node's pages together, into a new hidden node put
-    /// between this node and its parent, and this node and the clone hang under
-    /// it; every page the clone can see is then seen by one more node, which its
-    /// share count records. If this node holds nothing in the range and hangs
-    /// under a hidden node already, the clone hangs under that one, which is why
-    /// a program started many times makes one hidden node with many leaves, not
-    /// a chain.
+    /// Nothing is copied. If this node holds pages of its own in the range they move, all of this
+    /// node's pages together, into a new hidden node put between this node and its parent, and this
+    /// node and the clone hang under it; every page the clone can see is then seen by one more
+    /// node, which its share count records. If this node holds nothing in the range and already
+    /// hangs under a hidden node, the clone hangs under that one, so a program started many times
+    /// makes one hidden node with many leaves, not a chain.
     ///
-    /// The clone sees this node's bytes only up to the end of this node: past it
-    /// reads as zero however large |size| is. |offset| and |size| must be page
-    /// aligned, and a hidden node cannot be cloned: BadState.
+    /// The clone sees this node's bytes only up to the end of this node: past it reads as zero
+    /// however large |size| is. |offset| and |size| must be page aligned, and a hidden node cannot
+    /// be cloned: BadState.
     ///
-    /// Write is taken from every mapping of the pages that move, through the
-    /// objects registered over this node (range_change_locked()), since the
-    /// pages become shared and a writable mapping would write to all of their
-    /// viewers. What this cannot check, because pinning is the object's and not
-    /// the pages', is that none of them is pinned: the object that calls this
-    /// has to check that, and answer BadState for a pinned node or page.
-    ///
-    /// The lock is taken by the caller, who has the answer to both anyway.
-    ///
-    /// |end| is where the clone stops seeing this node: an object that shows a
-    /// window of the pages passes the end of its window, so that a clone of a
-    /// slice does not see the parent's bytes past the slice. It is clamped to
-    /// this node's own size, so a caller with no window passes ~0.
+    /// Write is taken from every mapping of the pages that move, through the objects registered
+    /// over this node (range_change_locked()), since the pages become shared and a writable mapping
+    /// would write to all of their viewers. What this cannot check, because pinning is the object's
+    /// and not the pages', is that none of them is pinned: the object that calls this has to check
+    /// that, and answer BadState for a pinned node or page. The lock is taken by the caller. |end|
+    /// is where the clone stops seeing this node: an object that shows a window of the pages passes
+    /// the end of its window, so a clone of a slice does not see the parent's bytes past the slice;
+    /// it is clamped to this node's own size, so a caller with no window passes ~0.
     TA_REQUIRES(m_lock)
     auto create_clone_locked(u64 offset, usize size, u64 end, ustl::Arc<VmCowPages> *out) -> Status;
 
@@ -272,26 +255,18 @@ class VmCowPages: public ustl::RefCounted<VmCowPages, ustl::sync::ThreadSafePoli
     /// while it holds a queue lock; the caller holds one of its own.
     auto reclaim_page(PgOff index, VmPage *page) -> ReclaimResult;
 
-    /// Replaces |page|, the one a reclaimer found at |index| of this node
-    /// among those committed in place of zero content, by a zero marker if it
-    /// is all zero: removes it from every mapping, and frees it. A read then
-    /// maps the shared zero page and a write commits a new one. Takes the
-    /// node's lock itself, and checks what the reclaimer was told again, as
-    /// reclaim_page() does.
-    ///
-    /// The page is checked before touching any mapping so a non-zero page stays
-    /// mapped writable and moves straight to the anonymous queue. A page that
-    /// looks zero is unmapped across every mapping (completing TLB shootdowns
-    /// before returning); if any mapping existed, the page is checked a second
-    /// time once no CPU can write it without faulting on |m_lock|. If a write
-    /// raced before the unmap completed, the page stays in its slot on the
-    /// anonymous queue and re-faults on next touch; otherwise it is replaced
-    /// with a zero marker and freed.
-    ///
-    /// A page found not to be zero is filed anonymous, so that it is not the
-    /// reclaimer's again. So is one this node cannot dedup: a hidden node's
-    /// pages are shared with the nodes below it, and the mappings of those
-    /// are not this node's to take Write from.
+    /// Replaces |page|, the one a reclaimer found at |index| of this node among those committed in
+    /// place of zero content, by a zero marker if it is all zero: removes it from every mapping and
+    /// frees it, so a read then maps the shared zero page and a write commits a new one. Takes the
+    /// node's lock itself and checks what the reclaimer was told again, as reclaim_page() does. A
+    /// non-zero page stays mapped writable and moves to the anonymous queue; a page that looks zero
+    /// is unmapped across every mapping (completing TLB shootdowns before returning), and if any
+    /// mapping existed it is checked a second time once no CPU can write it without faulting on
+    /// |m_lock|. If a write raced before the unmap completed, the page stays in its slot on the
+    /// anonymous queue and re-faults on next touch; otherwise it becomes a zero marker and is
+    /// freed. A page found not to be zero is filed anonymous, so it is not the reclaimer's again;
+    /// so is one this node cannot dedup: a hidden node's pages are shared with the nodes below it,
+    /// whose mappings are not this node's to take Write from.
     auto dedup_zero_page(PgOff index, VmPage *page) -> ReclaimResult;
 
     /// One candidate slot queued for batched eviction or zero-page dedup.
@@ -350,19 +325,13 @@ class VmCowPages: public ustl::RefCounted<VmCowPages, ustl::sync::ThreadSafePoli
     [[nodiscard]]
     TA_REQUIRES(m_lock) auto find_block_locked(u64 offset) -> ustl::Option<FoundBlock>;
 
-    /// The lock of every VmObjectPaged over these pages: over the page tree,
-    /// and -- through VmObject::lock(), which is this same mutex for a paged
-    /// VMO -- over each such object's list of mappings.
-    ///
-    /// It lives here, with the pages, because more than one object can sit on
-    /// one set of pages: a slice child shares its parent's VmCowPages. Were
-    /// the lock in the object, parent and child would each lock the same page
-    /// tree with a different mutex, which is no lock at all.
-    ///
-    /// The mutex is not this object's own but its tree's (HierarchyState), so
-    /// that when nodes come to hang under one another one lock covers the
-    /// walk from a leaf to the pages it reads. A VmCowPages that has no
-    /// relatives is a tree of one, and behaves as before.
+    /// The lock of every VmObjectPaged over these pages: over the page tree and, through
+    /// VmObject::lock() (this same mutex for a paged VMO), over each such object's list of
+    /// mappings. It lives with the pages because more than one object can sit on one set of pages:
+    /// a slice child shares its parent's VmCowPages, and a lock in the object would give parent and
+    /// child different mutexes over the same page tree. The mutex is the tree's (HierarchyState),
+    /// so one lock covers the walk from a leaf to the pages it reads; a VmCowPages with no
+    /// relatives is a tree of one.
     TA_RETURN_CAPABILITY(m_lock) FORCE_INLINE auto lock() -> lockdep::Lock<sync::Mutex> & {
         return m_lock;
     }
@@ -665,20 +634,16 @@ class VmCowPages: public ustl::RefCounted<VmCowPages, ustl::sync::ThreadSafePoli
     [[nodiscard]]
     TA_REQUIRES(m_lock) auto has_pinned_page_locked(PgOff first, PgOff last) const -> bool;
 
-    /// Fills the hole at |offset| with the whole 2 MiB block it lies in, and
-    /// answers the block's page at |offset|; null, with nothing changed, when
-    /// the node does not take blocks (Flags::LargeBlocks, no parent, no page
-    /// source), the block's range does not fit in the node or holds a page or
-    /// a zero marker already, or the allocator has no block or the page list
-    /// cannot grow. The caller then fills the hole with one page.
-    ///
-    /// The block is an order-9 allocation made into 512 frames of order 0 as
-    /// it arrives, each a page of this node on its own: nothing records that
-    /// they were one block. A record would have to be cleared by every path
-    /// that takes one of them away, and a head left saying order 9 would make
-    /// any free by the frames' own order (free_frames() of a list) free the
-    /// whole block from under the other pages. Whether a range is still one
-    /// block is asked of the pages when it matters, by their addresses.
+    /// Fills the hole at |offset| with the whole 2 MiB block it lies in, and answers the block's
+    /// page at |offset|; null, with nothing changed, when the node does not take blocks
+    /// (Flags::LargeBlocks, no parent, no page source), the block's range does not fit in the node
+    /// or holds a page or a zero marker already, or the allocator has no block or the page list
+    /// cannot grow. The caller then fills the hole with one page. The block is an order-9
+    /// allocation made into 512 frames of order 0 as it arrives, each a page of this node on its
+    /// own, and nothing records that they were one block: a record would have to be cleared by
+    /// every path that takes one away, and a head left saying order 9 would make any free by the
+    /// frames' own order free the whole block from under the other pages. Whether a range is still
+    /// one block is asked of the pages by their addresses when it matters.
     [[nodiscard]]
     TA_REQUIRES(m_lock) auto fill_block_locked(u64 offset) -> VmPage *;
 
@@ -748,35 +713,28 @@ class VmCowPages: public ustl::RefCounted<VmCowPages, ustl::sync::ThreadSafePoli
     [[nodiscard]]
     auto find_above(u64 offset) -> FoundContent;
 
-    /// Gives this node a page of its own at |offset|, out of |found|, the page
-    /// an ancestor shows there now, and answers it. The node may write the page
-    /// it gets.
+    /// Gives this node a page of its own at |offset|, out of |found|, the page an ancestor shows
+    /// there now, and answers it. The node may write the page it gets.
     ///
-    /// A page held by a hidden node is shared with every node that sees it, and
-    /// its share count says how many others do. Above zero, someone else still
-    /// sees it, so this node gets a copy (a fork) and the count drops by one.
-    /// At zero this node is the only one left, so it takes the page itself (a
-    /// migrate): the hidden node lets go of it and this node holds it, and
-    /// nothing is copied. Never worse than a copy. A page held by a node that is
-    /// not hidden belongs to a node that can still write it, so it is only ever
-    /// copied, and no count is touched.
+    /// A page held by a hidden node is shared with every node that sees it, and its share count
+    /// says how many others do. Above zero someone else still sees it, so this node gets a copy (a
+    /// fork) and the count drops by one. At zero this node is the only one left and takes the page
+    /// itself (a migrate): the hidden node lets go of it and nothing is copied. A page held by a
+    /// node that is not hidden belongs to a node that can still write it, so it is only ever copied
+    /// and no count is touched.
     ///
-    /// Everything that can fail is done before anything changes: the copy is
-    /// allocated and put into this node's store first, and only then is the
-    /// share count dropped or the page taken from the hidden node, neither of
-    /// which can fail, so a failure leaves the tree as it was.
+    /// Everything that can fail is done before anything changes: the copy is allocated and put into
+    /// this node's store first, and only then is the share count dropped or the page taken from the
+    /// hidden node, neither of which can fail, so a failure leaves the tree as it was. All of it
+    /// runs under the one lock the caller holds, from the count that decides to the count that
+    /// changes: two writers that each read "one other viewer" and then both fork would leave the
+    /// count below zero, and a writer that reads zero while another still reads the page would take
+    /// a page the other keeps seeing.
     ///
-    /// All of it under the one lock the caller holds, from the count that decides
-    /// to the count that changes. Two writers that each read "one other viewer"
-    /// and then both fork would leave the count below zero and the page in the
-    /// hidden node for good; a writer that reads zero while another still reads
-    /// the page would take a page the other keeps seeing, and its writes would
-    /// show there.
-    ///
-    /// Whether cow_page() must unmap existing read-only mappings of the
-    /// inherited frame when forking a copy. Callers that already unmapped the
-    /// enclosing range under the same held lock (take_pages_locked()) pass
-    /// AlreadyUnmapped to avoid repeating per-page mapping walks.
+    /// CowUnmap says whether cow_page() must unmap existing read-only mappings of the inherited
+    /// frame when forking a copy. Callers that already unmapped the enclosing range under the same
+    /// held lock (take_pages_locked()) pass AlreadyUnmapped to avoid repeating per-page mapping
+    /// walks.
     enum class CowUnmap : u8 {
         Required,
         AlreadyUnmapped,
@@ -861,15 +819,12 @@ class VmCowPages: public ustl::RefCounted<VmCowPages, ustl::sync::ThreadSafePoli
     /// node that no other node hangs under or from.
     usize m_size;
 
-    /// The node this one hangs under, or empty. It is a strong reference, so a
-    /// parent lives as long as any node below it, whichever handle to it the
-    /// user closes first. A node that dies hands it to its caller. The parent's list of children points back with a
-    /// bare link and owns nothing, which is what keeps the two from being a
-    /// cycle.
-    ///
-    /// Every post-construction read and write happens under m_lock (die()
-    /// included), because merge_into_only_child_locked() rewrites a surviving
-    /// child's m_parent under m_lock while that child may be dying.
+    /// The node this one hangs under, or empty. A strong reference, so a parent lives as long as
+    /// any node below it, whichever handle to it the user closes first; a node that dies hands it
+    /// to its caller. The parent's list of children points back with a bare link and owns nothing,
+    /// so the two are not a cycle. Every post-construction read and write is under m_lock (die()
+    /// included), because merge_into_only_child_locked() rewrites a surviving child's m_parent
+    /// under m_lock while that child may be dying.
     ustl::Arc<VmCowPages> m_parent;
     /// Where this node's byte 0 is in the parent, and how many of its bytes
     /// from there on the parent's content covers: this node sees the parent
@@ -895,9 +850,8 @@ class VmCowPages: public ustl::RefCounted<VmCowPages, ustl::sync::ThreadSafePoli
     };
     USTL_ENABLE_INNER_ENUM_BITMASK(StateFlags);
 
-    // Not TA_GUARDED over m_pages: the pages are walked by Cursor, a separate
-    // object that the analysis cannot tie back to this lock. The entry points
-    // that make a cursor or commit require it instead.
+    // Not TA_GUARDED over m_pages: the pages are walked by Cursor, which the analysis cannot tie
+    // back to this lock. The entry points that make a cursor or commit require it instead.
     lockdep::Lock<sync::Mutex> m_lock{
         lockdep::lock_class<struct VmCowPagesLock, lockdep::ValidationOptions::Nestable>()};
     u64 const m_lock_order;
@@ -918,36 +872,23 @@ class VmCowPages: public ustl::RefCounted<VmCowPages, ustl::sync::ThreadSafePoli
     USTL_DECLARE_HOOK_OPTION(Self, m_sibling_hook, SiblingOptions);
     USTL_DECLARE_LIST(Self, ChildList, SiblingOptions);
 
-    /// The nodes that hang directly under this one, in no particular order.
-    /// Not references: each child already holds this node, and a list
-    /// that held the children would hold them for as long as this node lives.
-    /// A child takes itself off when it dies, under the lock.
+    /// The nodes that hang directly under this one, in no particular order. Not references: each
+    /// child already holds this node, and a list that held the children would hold them for as long
+    /// as this node lives. A child takes itself off when it dies, under the lock. Two rules about
+    /// walking it follow from leaving the list taking the tree's lock:
     ///
-    /// What reads it is what has to go down the tree: a clone that puts a new
-    /// node above an old one has to replace it in its parent's list, and a
-    /// node that dies has to find the sibling that is left. Both come later;
-    /// until they do only creation and destruction touch it.
+    ///  - A node on the list may already have lost its last reference: one that never had a
+    ///    view dies in its destructor and stays here until that gets the lock. Its fields can
+    ///    be read and changed, but a reference cannot be taken with Arc::adopt():
+    ///    RefCounted::retain() stops the program on an object being destroyed, in every
+    ///    build. A walker that has to hold a node asks Arc::try_adopt(), which answers empty
+    ///    for one that is dying.
+    ///  - The last reference to a node must not be released while the lock is held:
+    ///    ~VmCowPages() stops the program, with a message, in every build, where the thread
+    ///    would otherwise wait for itself. Hand the reference to the caller to drop after the
+    ///    lock.
     ///
-    /// Two things about walking it are enforced, not asked for, both from the
-    /// fact that leaving this list takes the tree's lock.
-    ///
-    ///  - A node on the list may already have lost its last reference: one that
-    ///    never had a view dies in its destructor, and stays here until that
-    ///    gets the lock. Its memory is intact, so its
-    ///    fields can be read and changed, but a reference cannot be taken to it
-    ///    with Arc::adopt(): RefCounted::retain() stops the program on an object
-    ///    that is being destroyed, in every build, where it would otherwise be
-    ///    destroyed twice. A walker that has to hold a node asks
-    ///    Arc::try_adopt(), which answers empty for one that is dying, and is
-    ///    ready for that. No walker needs one today: the merge of a dying node
-    ///    into its sibling changes the sibling's fields and nothing else.
-    ///  - The last reference to a node must not be released while the lock is
-    ///    held. ~VmCowPages() stops the program, with a message, in every build,
-    ///    where the thread would otherwise wait for itself. The way out is to
-    ///    hand the reference to the caller to drop after the lock.
-    ///
-    /// Under the tree's lock, like everything else here that more than one
-    /// node can see.
+    /// Under the tree's lock, like everything else here that more than one node can see.
     ChildList m_children TA_GUARDED(m_lock);
 
     /// Non-owning representative of the VMO views over this node, or null
@@ -970,17 +911,11 @@ class VmCowPages: public ustl::RefCounted<VmCowPages, ustl::sync::ThreadSafePoli
     static lockdep::Lock<sync::SpinLock> SOURCE_COW_LIST_LOCK;
 };
 
-/// A walk over one contiguous byte range of a VmCowPages, handing out the page
-/// for each offset in turn.
-///
-/// The cursor holds a position because its callers do not: map_paged() and
-/// commit_range_locked() both loop `require_*_page(1, ...)` once per page and
-/// never say which page they mean, so the cursor is the only thing that can
-/// know. It used to discard the offset it was constructed with, which made
-/// every iteration ask for the same nothing and get a fresh allocation back.
-///
-/// It carries m_offset and m_end, and steps the first in require_owned_page()
-/// and require_read_page().
+/// A walk over one contiguous byte range of a VmCowPages, handing out the page for each offset in
+/// turn. The cursor holds the position because its callers do not: map_paged() and
+/// commit_range_locked() loop `require_*_page(1, ...)` once per page and never say which page they
+/// mean. It carries m_offset and m_end, and steps the first in require_owned_page() and
+/// require_read_page().
 class VmCowPages::Cursor {
     using Self = VmCowPages::Cursor;
 
@@ -1001,25 +936,20 @@ class VmCowPages::Cursor {
 
     ~Cursor() = default;
 
-    /// Hand back the page for the offset the cursor sits on, then step past it.
+    /// Hands back the page for the offset the cursor sits on, then steps past it. |will_write|
+    /// picks the discipline: a writer needs a page this object owns, a reader would be content with
+    /// shared content.
     ///
-    /// |will_write| picks the discipline: a writer needs a page this object
-    /// owns, a reader would be content with shared content. The declaration
-    /// used to take no such flag, which is one reason it could never be
-    /// defined.
+    /// A request to write always comes back |writable|: a node that sees the page only through an
+    /// ancestor is given a page of its own first, by a copy or by taking the page (see cow_page()).
+    /// A request to read may not: a node with an ancestor answers with the ancestor's page, on
+    /// loan, or the shared zero page, and every caller has to look, because it decides how the page
+    /// is mapped.
     ///
-    /// A request to write always comes back |writable|: a node that sees the
-    /// page only through an ancestor is given a page of its own first, by a
-    /// copy or by taking the page (see cow_page()). A request to read may not:
-    /// a node with an ancestor answers with the ancestor's page, on loan, or
-    /// the shared zero page, and every caller has to look, because it decides
-    /// how the page is mapped.
-    ///
-    /// |nr_pages| is how far ahead the caller would accept pages for, and is
-    /// only consulted when a page source has to be asked; |request| is the
-    /// caller's stack-allocated waiting token, threaded down rather than
-    /// allocated here because the fault path must not enter the allocator and
-    /// risk recursing into reclaim and faulting again.
+    /// |nr_pages| is how far ahead the caller would accept pages for, and is only consulted when a
+    /// page source has to be asked; |request| is the caller's stack-allocated waiting token,
+    /// threaded down because the fault path must not enter the allocator and risk recursing into
+    /// reclaim and faulting again.
     auto require_page(bool will_write, usize nr_pages, MultiPageRequest *request)
         -> ktl::Result<PageLookup>;
     auto require_owned_page(usize nr_pages, MultiPageRequest *request) -> ktl::Result<PageLookup>;
@@ -1068,16 +998,13 @@ class VmCowPages::Cursor {
     [[nodiscard]]
     auto skip_additional_absent(usize max_bytes) -> usize;
 
-    /// Hand pages out without marking them used.
-    ///
-    /// Every page the lookups above hand out is marked used now, which brings
-    /// a page a page source supplied back to its node's newest generation: the
-    /// record of an access through the physmap, which no page table entry the
-    /// aging thread looks at sees. A caller whose access goes through a page
-    /// table entry turns that off, because the entry records the access
-    /// itself: a hardware fault, and a mapping filled ahead of use. On by
-    /// default, because a forgotten mark gets a page in use reclaimed, while
-    /// one made twice costs nothing.
+    /// Hands pages out without marking them used. Every page the lookups above hand out is marked
+    /// used, which brings a page a page source supplied back to its node's newest generation: the
+    /// record of an access through the physmap, which no page table entry the aging thread looks at
+    /// sees. A caller whose access goes through a page table entry turns that off, because the
+    /// entry records the access itself: a hardware fault, and a mapping filled ahead of use. On by
+    /// default, because a forgotten mark gets a page in use reclaimed, while one made twice costs
+    /// nothing.
     auto disable_mark_accessed() -> void {
         m_flags &= ~Flags::MarkAccessed;
     }

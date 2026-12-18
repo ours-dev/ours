@@ -33,9 +33,8 @@ namespace {
 
     constexpr auto WORD_BITS = usize(sizeof(usize) * 8);
 
-    /// Chunk 0's dynamic area is exactly `DYN_FIRST_CHUNK_SIZE` per CPU (see
-    /// Mapper::unit_size), so its bitmap is a compile-time size and needs no
-    /// allocator at all.
+    /// Chunk 0's dynamic area is exactly `DYN_FIRST_CHUNK_SIZE` per CPU (see Mapper::unit_size), so
+    /// its bitmap has a compile-time size and needs no allocator.
     constexpr auto DYN_CELLS = ArchCpuLocal::DYN_FIRST_CHUNK_SIZE / DYN_CELL_SIZE;
     constexpr auto DYN_WORDS = (DYN_CELLS + WORD_BITS - 1) / WORD_BITS;
 
@@ -50,13 +49,10 @@ namespace {
         return INITIAL_CPU_LOCAL_END - INITIAL_CPU_LOCAL_START;
     }
 
-    /// The address the linker gave the template, and so the base of the range
-    /// every handle lives in.
-    ///
-    /// Nothing is ever read or written through it after init_early(). It is the
-    /// zero point that `access()` measures from, no more -- which matters,
-    /// because the template itself lives in the `.init` area and is handed back
-    /// to the allocator by reclaim_init_area().
+    /// The address the linker gave the template, and so the base of the range every handle lives
+    /// in: the zero point `access()` measures from. Nothing is read or written through it after
+    /// init_early(); the template lives in the `.init` area, which reclaim_init_area() hands back
+    /// to the allocator.
     FORCE_INLINE
     auto canonical_base() -> VirtAddr {
         return VirtAddr{reinterpret_cast<usize>(INITIAL_CPU_LOCAL_START)};
@@ -76,17 +72,14 @@ namespace {
     }
 } // namespace
 
-/// Places the per-CPU units and manages the virtual window used for dynamic
-/// chunks (and for chunk 0 when the embedded layout cannot be used).
-///
-/// Chunk 0 prefers the embedded physmap layout so units ride the large physmap
-/// mappings without allocating extra page tables. A max-distance guard checks
-/// that the span from the lowest node group to the end of the highest fits in
-/// one virtual chunk slot (`ARCH_CPU_LOCAL_CHUNK_SLOT`): if it does, every
-/// later dynamic chunk reproduces the exact same `m_unit_offset` table inside
-/// a virtual slot so `handle + CPU_OFFSETS[cpu]` resolves uniformly across all
-/// chunks. If the embedded layout exceeds that distance or fails contiguous
-/// allocation, chunk 0 falls back to page-table mapping in slot 0.
+/// Places the per-CPU units and manages the virtual window used for dynamic chunks (and for chunk 0
+/// when the embedded layout cannot be used). Chunk 0 prefers the embedded physmap layout, so units
+/// ride the large physmap mappings without allocating extra page tables. A max-distance guard
+/// checks that the span from the lowest node group to the end of the highest fits in one virtual
+/// chunk slot (`ARCH_CPU_LOCAL_CHUNK_SLOT`); if it does, every later dynamic chunk reproduces the
+/// same `m_unit_offset` table inside a virtual slot, so `handle + CPU_OFFSETS[cpu]` resolves
+/// uniformly across all chunks. Otherwise, or if contiguous allocation fails, chunk 0 falls back to
+/// page-table mapping in slot 0.
 class CpuLocal::Mapper final {
     using Self = CpuLocal::Mapper;
 
@@ -117,11 +110,8 @@ class CpuLocal::Mapper final {
         , m_aspace_ready(false)
         , m_layout(Layout::Embedded) {}
 
-    /// Bytes one CPU owns in a chunk.
-    ///
-    /// `static_span()` is a multiple of `UNIT_ALIGN` and `DYN_FIRST_CHUNK_SIZE`
-    /// is a multiple of a page, so this is exactly
-    /// `static_span() + DYN_FIRST_CHUNK_SIZE` -- which is what lets chunk 0's
+    /// Bytes one CPU owns in a chunk: `static_span() + DYN_FIRST_CHUNK_SIZE`, since `static_span()`
+    /// is a multiple of `UNIT_ALIGN` and `DYN_FIRST_CHUNK_SIZE` of a page, which lets chunk 0's
     /// dynamic tail be a compile-time size.
     static auto unit_size() -> usize {
         return round_up(static_span() + ArchCpuLocal::DYN_FIRST_CHUNK_SIZE,
@@ -188,9 +178,8 @@ class CpuLocal::Mapper final {
         return ARCH_CPU_LOCAL_VIRT_BASE + index * usize(ARCH_CPU_LOCAL_CHUNK_SLOT);
     }
 
-    /// Reserves a virtual chunk slot index for growth. Caller serializes via
-    /// Dyn::m_lock so slot allocation is O(1) and never holds the lock across
-    /// PMM or page-table work.
+    /// Reserves a virtual chunk slot index for growth. The caller serializes via Dyn::m_lock, so
+    /// slot allocation is O(1) and the lock is never held across PMM or page-table work.
     [[nodiscard]]
     auto reserve_slot() -> ustl::Option<usize>;
 
@@ -219,10 +208,9 @@ class CpuLocal::Mapper final {
         return NodeId(m_g2n[m_unit_group[unit]]);
     }
 
-    /// Private rather than borrowed from VmAspace::kernel_aspace(): that one
-    /// is built by init_vmm(), which needs the slab, which needs us. This one
-    /// costs nothing to stand up because a kernel ArchVmAspace just adopts
-    /// the PGD kernel.phys already installed.
+    /// Private rather than borrowed from VmAspace::kernel_aspace(), which init_vmm() builds and
+    /// which needs the slab, which needs us. A kernel ArchVmAspace costs nothing to stand up: it
+    /// adopts the PGD kernel.phys already installed.
     ArchVmAspace m_aspace;
 
     std::array<i32, MAX_CPU> m_u2c;        // unit  -> CPU
@@ -254,12 +242,9 @@ auto CpuLocal::Mapper::init_early() -> Status {
     return Status::Ok;
 }
 
-/// Builds the node groups and assigns every CPU slot a unit.
-///
-/// A unit is created for all `MAX_CPU` slots, not just the CPUs that are
-/// currently possible: chunk 0 is built before the MADT is parsed, so
-/// `possible_mask()` is not yet meaningful, and `allocate()` constructs on
-/// every slot.
+/// Builds the node groups and assigns every CPU slot a unit. A unit is created for all `MAX_CPU`
+/// slots, not just the possible CPUs: chunk 0 is built before the MADT is parsed, so
+/// `possible_mask()` is not yet meaningful, and `allocate()` constructs on every slot.
 auto CpuLocal::Mapper::build_map_info() -> void {
     auto const &nodes = mm::node_possible_mask();
 
@@ -591,10 +576,8 @@ class CpuLocal::Dyn final {
     /// Chunk 0 plus every slot the window can hold.
     constexpr static usize MAX_EXTENTS = Mapper::NUM_SLOTS + 1;
 
-    /// Publishes `chunk`'s range so owns() can see it.
-    ///
-    /// Called with m_lock held, which is what lets the unlocked acquire load in
-    /// owns() pair with this store: there is exactly one writer.
+    /// Publishes `chunk`'s range so owns() can see it. Called with m_lock held, so the unlocked
+    /// acquire load in owns() pairs with this store: there is exactly one writer.
     TA_REQUIRES(m_lock)
     auto publish_locked(DynChunk const &chunk) -> void {
         auto const index = m_num_extents.load(std::memory_order_relaxed);
@@ -626,9 +609,8 @@ auto CpuLocal::Dyn::init(Mapper &mapper) -> void {
         word = 0;
     }
 
-    // Chunk 0 is the one whose unit carries the static copy, so its dynamic
-    // part is what is left over -- exactly DYN_FIRST_CHUNK_SIZE, since
-    // static_span() is already a multiple of UNIT_ALIGN.
+    // Chunk 0's unit carries the static copy, so its dynamic part is what is left over: exactly
+    // DYN_FIRST_CHUNK_SIZE, since static_span() is a multiple of UNIT_ALIGN.
     m_first_chunk.base = canonical_base() + Mapper::dyn_offset();
     m_first_chunk.size = ArchCpuLocal::DYN_FIRST_CHUNK_SIZE;
     m_first_chunk.bitmap = ustl::views::make_span(m_first_bitmap.data(), DYN_WORDS);
@@ -639,13 +621,11 @@ auto CpuLocal::Dyn::init(Mapper &mapper) -> void {
     publish_locked(m_first_chunk);
 }
 
-/// Allocates the metadata page first, then maps the reserved virtual slot.
-///
-/// Later chunks carry no static copy, so the whole unit is dynamic. The chunk
-/// header and its bitmap share one buddy page rather than coming from the
-/// slab: CpuLocal must not depend on an allocator it is a prerequisite of.
-/// Runs completely outside `m_lock` so PMM allocation, page-table mapping, and
-/// rollback TLB shootdowns never execute with IRQs disabled under Dyn's lock.
+/// Allocates the metadata page first, then maps the reserved virtual slot. Later chunks carry no
+/// static copy, so the whole unit is dynamic. The chunk header and its bitmap share one buddy page
+/// rather than coming from the slab, which CpuLocal is a prerequisite of. Runs outside `m_lock`, so
+/// PMM allocation, page-table mapping and rollback TLB shootdowns never execute with IRQs disabled
+/// under Dyn's lock.
 auto CpuLocal::Dyn::prepare_chunk(usize const slot_idx) -> DynChunk * {
     auto const frame = alloc_frames(ALLOC_GROW);
     if (!frame) {
@@ -676,12 +656,9 @@ auto CpuLocal::Dyn::prepare_chunk(usize const slot_idx) -> DynChunk * {
     return chunk;
 }
 
-/// Deliberately lock-free.
-///
-/// This answers resolve()'s debug assert, which sits under every per-CPU
-/// access. No lock is needed because a chunk is only ever appended and an
-/// entry's base and size never change once published. Reading the count with
-/// acquire guarantees every entry below it is finished and immutable.
+/// Lock-free, because it answers resolve()'s debug assert under every per-CPU access: a chunk is
+/// only ever appended and an entry's base and size never change once published, and the acquire
+/// read of the count guarantees every entry below it is finished and immutable.
 auto CpuLocal::Dyn::owns(VirtAddr handle) const -> bool {
     auto const num_extents = m_num_extents.load(std::memory_order_acquire);
     for (auto i = usize(0); i < num_extents; ++i) {
@@ -701,9 +678,9 @@ auto CpuLocal::Dyn::allocate_locked(usize cells, usize align_bytes) -> VirtAddr 
             continue;
         }
 
-        // Alignment is a property of the address, not of the cell index, so
-        // anchor the scan on the first cell whose address qualifies and step
-        // in whole multiples of the alignment from there.
+        // Alignment is a property of the address, not of the cell index: anchor the scan on the
+        // first cell whose address qualifies and step in whole multiples of the alignment from
+        // there.
         auto const first = (round_up(chunk.base, align_bytes) - chunk.base) / DYN_CELL_SIZE;
 
         for (auto start = first; start + cells <= chunk.num_cells; start += step) {
@@ -837,28 +814,22 @@ auto CpuLocal::mark_unit_online(CpuNum const cpu) -> void {
     }
 }
 
-/// Order matters: the base register has to be live before any `read`/`write`
-/// can reach the unit, so it is installed first and the bookkeeping written
-/// through it afterwards. Writing first would land in the template, which is
-/// exactly what must not be written.
+/// Order matters: the base register has to be live before any `read`/`write` can reach the unit, so
+/// it is installed first and the bookkeeping written through it afterwards; writing first would
+/// land in the template, which must not be written.
 auto CpuLocal::attach_to_unit(CpuNum cpunum, isize offset) -> void {
-    // %gs holds `base(cpu) - origin()`, so every %gs displacement -- in C++
-    // and in assembly -- is the object's own address, and the segment base
-    // supplies the rest.
+    // %gs holds `base(cpu) - origin()`, so every %gs displacement, in C++ and in assembly, is the
+    // object's own address and the segment base supplies the rest.
     ArchCpuLocal::install(offset);
     Self::write(CURRENT_CPU_OFFSET, offset);
     Self::write(CURRENT_CPUNUM, cpunum);
 }
 
-/// Gets the boot CPU onto storage of its own, as early as possible.
-///
-/// It cannot run on the linker template. That is a read-only image of the
-/// defaults, and it lives in the `.init` area that reclaim_init_area() hands
-/// back to the allocator -- it is a source to copy from, never storage. So a
-/// provisional unit is taken from the boot allocator here, seeded, and moved
-/// onto immediately.
-///
-/// Only CPU 0; no other CPU is even enumerated yet.
+/// Gets the boot CPU onto storage of its own, as early as possible. It cannot run on the linker
+/// template, a read-only image of the defaults in the `.init` area that reclaim_init_area() hands
+/// back to the allocator: the template is a source to copy from, never storage. So a provisional
+/// unit is taken from the boot allocator, seeded, and moved onto immediately. Only CPU 0; no other
+/// CPU is enumerated yet.
 auto CpuLocal::init_early() -> void {
     MAPPER = &MAPPER_STORAGE;
     ASSERT(Status::Ok == MAPPER->init_early(), "Failed to claim the boot cpu local unit");
@@ -867,9 +838,8 @@ auto CpuLocal::init_early() -> void {
         offset = 0;
     }
 
-    // The boot CPU is CPU 0 by construction, so there is nothing to look up
-    // -- which also avoids asking Cpu::id(), whose answer lives in the very
-    // storage being set up here.
+    // The boot CPU is CPU 0 by construction, so there is nothing to look up, and Cpu::id()'s answer
+    // lives in the very storage being set up here.
     auto const boot = CpuNum(0);
     auto const replica = MAPPER->replica();
     auto const offset = isize(replica - canonical_base());
@@ -880,19 +850,16 @@ auto CpuLocal::init_early() -> void {
     attach_to_unit(boot, offset);
     ONLINE_UNITS.store(CpuMask::of(boot), std::memory_order_release);
 
-    // The first dynamic chunk lives in the tail of this unit. It is recorded
-    // as a handle, so it survives the migration in init() untouched -- the
-    // same handle simply resolves against a different unit base.
+    // The first dynamic chunk lives in the tail of this unit. Recorded as a handle, it survives the
+    // migration in init() untouched: the same handle resolves against a different unit base.
     DYN = &DYN_STORAGE;
     DYN->init(*MAPPER);
 }
 
-/// Builds the real per-CPU areas, once the PMM exists.
-///
-/// This has to run *before* the slab is initialised, and must not allocate
-/// through it, because the slab is one of its users: MemCache::init() ->
-/// CpuCache::on_mem_cache_init() -> CpuLocal::allocate<CpuCache>(). Taking
-/// even one kmalloc() here would close the loop.
+/// Builds the real per-CPU areas, once the PMM exists. Runs before the slab is initialised and must
+/// not allocate through it, since the slab is one of its users (MemCache::init() ->
+/// CpuCache::on_mem_cache_init() -> CpuLocal::allocate<CpuCache>()): one kmalloc() here would close
+/// the loop.
 auto CpuLocal::init() -> void {
     DEBUG_ASSERT(MAPPER && MAPPER->replica() != VirtAddr{}, "CpuLocal::init_early() has not run");
 
@@ -907,14 +874,12 @@ auto CpuLocal::init() -> void {
         auto *base = reinterpret_cast<u8 *>(MAPPER->unit_base(unit));
 
         if (cpu == 0) {
-            // CPU 0 has been running on the provisional unit since
-            // init_early(); carry what it accumulated across, dynamic tail
-            // included, rather than resetting it to the defaults.
+            // CPU 0 has been running on the provisional unit since init_early(); carry what it
+            // accumulated across, dynamic tail included, rather than resetting it to the defaults.
             std::copy_n(reinterpret_cast<u8 const *>(replica), Mapper::unit_size(), base);
         } else {
-            // Everyone else starts from the template. Copying CPU 0's unit
-            // here instead would hand every CPU CPU 0's cached PmNode and
-            // apic_id.
+            // Everyone else starts from the template: copying CPU 0's unit would hand every CPU CPU
+            // 0's cached PmNode and apic_id.
             std::copy_n(INITIAL_CPU_LOCAL_START, initial_area_size(),
                         reinterpret_cast<char *>(base));
         }
@@ -922,9 +887,8 @@ auto CpuLocal::init() -> void {
         CPU_OFFSETS[cpu] = offset;
     }
 
-    // Only now that every offset is published can access() reach a unit from
-    // the outside; fix each one's own bookkeeping so it is self-describing
-    // before its CPU attaches.
+    // Only now that every offset is published can access() reach a unit from the outside; fix each
+    // one's own bookkeeping so it is self-describing before its CPU attaches.
     for (auto unit = u32(0); unit < nr_units; ++unit) {
         auto const cpu = MAPPER->unit_to_cpu(unit);
         Self::access(CURRENT_CPU_OFFSET, cpu) = CPU_OFFSETS[cpu];
@@ -980,10 +944,9 @@ auto CpuLocal::free_raw(VirtAddr handle, usize size) -> void {
 }
 
 namespace {
-    /// Current<T>::get() answers a value for a pointer and a reference for an
-    /// object, however small the object is. Asked of IS_VALUE rather than of
-    /// get()'s type, which would instantiate get() and with it a CPU_LOCAL
-    /// instance of each type, in every CPU's unit.
+    /// Current<T>::get() answers a value for a pointer and a reference for an object, however
+    /// small. Asked of IS_VALUE rather than of get()'s type, which would instantiate get() and with
+    /// it a CPU_LOCAL instance of each type, in every CPU's unit.
     struct SmallObject {
         u32 field;
     };

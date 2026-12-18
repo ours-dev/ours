@@ -50,25 +50,10 @@ class VmArea final: public VmAreaOrMapping {
         return create_common(va, size, vmaf, nullptr, aspace, name, out);
     }
 
-    /// Every address this class takes is an absolute virtual address, never an
-    /// offset from |m_base|.
-    ///
-    /// It used to be split: unmap/protect/reserve/create_subvma took offsets
-    /// while map/map_at handed absolute addresses back and
-    /// contains/find_mapping_locked took them, so callers converted in both
-    /// directions -- init_vmm.cpp literally wrote
-    /// `phys_vma.base - root_vma->base()`. Two of those conversions were
-    /// wrong: VmArea::unmap_locked() handed VmMapping::unmap_locked() an
-    /// offset where it wanted an address, and create_mapping() passed its VMA
-    /// offset as the VMO offset. Neither could be seen at the call site,
-    /// because both spellings were a bare u64.
-    ///
-    /// The one offset that stays an offset is |vmo_ofs|: it indexes into the
-    /// object, which has no address of its own. Keeping exactly one offset in
-    /// the interface is what makes it hard to mistake for the other.
-    ///
-    /// Internally the *_locked helpers were already absolute, so the
-    /// conversions did not buy anything even inside the class.
+    /// Every address this class takes is an absolute virtual address, never an offset from
+    /// |m_base|. The one offset that stays an offset is |vmo_ofs|: it indexes into the object,
+    /// which has no address of its own, so exactly one offset in the interface keeps it from being
+    /// mistaken for an address.
 
     /// Create a sub-VMA at |where|, with the same placement rules as map_vmo().
     ///
@@ -78,19 +63,10 @@ class VmArea final: public VmAreaOrMapping {
     auto create_subvma(VirtAddr where, usize size, VmaFlags vmaf, char const *name,
                        ustl::Arc<Self> *out) -> Status;
 
-    /// The two coarse-grained ways to get memory mapped into this area. They
-    /// differ in what backs the mapping, which is what their names say: a
-    /// range of physical memory that already exists, or anonymous pages this
-    /// creates. Where it lands is |where|'s business in both, and the address
-    /// it landed on is the returned mapping's base().
-    ///
-    /// This used to be map_at() and map(), a pair whose names read as a
-    /// placement distinction -- "at an address" versus not -- while the actual
-    /// distinction was the backing; placement was a `VirtAddr *` argument both
-    /// of them took. Two axes were spelt as one, and neither was spelt as
-    /// itself.
-    ///
-    /// With |MapOptions::Resident| the mapping is populated immediately rather
+    /// The two coarse-grained ways to get memory mapped into this area, differing in what backs the
+    /// mapping: a range of physical memory that already exists, or anonymous pages this creates.
+    /// Where it lands is |where|'s business in both, and the address it landed on is the returned
+    /// mapping's base(). With |MapOptions::Resident| the mapping is populated immediately rather
     /// than left for a page fault to resolve.
 
     /// Map |size| bytes of physical memory starting at |phys_base|.
@@ -116,45 +92,36 @@ class VmArea final: public VmAreaOrMapping {
                  ustl::Arc<VmObject> vmo, MapOptions option, char const *name)
         -> ktl::Result<ustl::Arc<VmMapping>>;
 
-    /// Tear down everything mapped in [base, base + size). AccessDenied, with
-    /// nothing torn down, if a sealed mapping (MapOptions::Sealed) overlaps
-    /// the range. A sub-area wholly inside the range is destroyed when
-    /// |scope| allows it and refuses the whole call (InvArgs) when it
-    /// does not; one only partly inside always refuses it. BadState once this
-    /// area has been destroyed, asked under the address space lock.
+    /// Tear down everything mapped in [base, base + size). AccessDenied, with nothing torn down, if
+    /// a sealed mapping (MapOptions::Sealed) overlaps the range. A sub-area wholly inside the range
+    /// is destroyed when |scope| allows it and refuses the whole call (InvArgs) when it does not;
+    /// one only partly inside always refuses it. BadState once this area has been destroyed, asked
+    /// under the address space lock.
     ///
-    /// destroy() does not look: it is the address space's own teardown (and
-    /// the way a region is dissolved), and a vma_destroy that a program can
-    /// call has to check the region for sealed mappings first, as this does.
-    ///
-    /// |scope| defaults to Subarea for the kernel's own callers,
-    /// which own every area they unmap in. vma_unmap passes what the handle's rights say.
+    /// destroy() does not look at seals: it is the address space's own teardown (and the way a
+    /// region is dissolved), while a vma_destroy that a program can call must check the region for
+    /// sealed mappings first, as this does. |scope| defaults to Subarea for the kernel's own
+    /// callers, which own every area they unmap; vma_unmap passes what the handle's rights say.
     auto unmap(VirtAddr base, usize size, UnmapScope scope = UnmapScope::Subarea) -> Status;
 
-    /// Destroys |child|, and everything under it, if it is still one of this
-    /// area's children: unmap() names a range, this names the object. The
-    /// address space lock is taken here. BadState if it is not linked here
-    /// any more: something destroyed it first -- an unmap() over its range,
-    /// or the teardown of an area above it -- and whatever lies in its range
-    /// now is not |child|.
+    /// Destroys |child|, and everything under it, if it is still one of this area's children:
+    /// unmap() names a range, this names the object. The address space lock is taken here. BadState
+    /// if it is not linked here any more, because something destroyed it first (an unmap() over its
+    /// range, or the teardown of an area above it) and whatever lies in its range now is not
+    /// |child|.
     ///
-    /// The caller holds a reference to |child| across the call. The question
-    /// compares the object at |child|'s base with |child| by address, and
-    /// without that reference a |child| destroyed in the meantime could have
-    /// its memory reused for another object at the same base, which would
-    /// then answer as |child|.
+    /// The caller holds a reference to |child| across the call: the check compares the object at
+    /// |child|'s base with |child| by address, and without the reference a |child| destroyed in the
+    /// meantime could have its memory reused for another object at the same base, which would
+    /// answer as |child|. For the call that made |child| and then could not hand it out, as the
+    /// undo of that call (object::VmaDispatcher::undo_map() and undo_allocate()): the range is
+    /// public from the moment the child is linked, so another holder of this area can unmap it and
+    /// put something of its own in the same place before the undo runs, and an undo by range would
+    /// destroy that instead.
     ///
-    /// For the call that made |child| and then could not hand it out, as the
-    /// undo of that call (object::VmaDispatcher::undo_map() and
-    /// undo_allocate()). The range is public from the moment the child is
-    /// linked, so another holder of this area can unmap it and put something
-    /// of its own in the same place before the undo runs; an undo by range
-    /// would then destroy that instead.
-    ///
-    /// Seals are not asked, as destroy() does not ask them: a child its maker
-    /// could not report has been promised to nobody, so its seal has promised
-    /// nothing yet. A sealed mapping that was reported is not this call's to
-    /// take; a program reaches only unmap(), which refuses it.
+    /// Seals are not asked, as destroy() does not ask them: a child its maker could not report has
+    /// been promised to nobody, so its seal has promised nothing yet. A sealed mapping that was
+    /// reported is not this call's to take; a program reaches only unmap(), which refuses it.
     auto destroy_child(VmAreaOrMapping &child) -> Status;
 
     /// Update rights of the subset of the area covering [base, base + size).
@@ -164,19 +131,13 @@ class VmArea final: public VmAreaOrMapping {
     /// accounts for memory the boot path installed behind its back.
     auto reserve(VirtAddr base, usize size, MmuFlags flags, char const *name) -> Status;
 
-    /// Walks a VmArea subtree overlapping [first, last] in address order
-    /// without recursion.
-    ///
-    /// What replaces the call stack is |m_parent|: the walk descends into a
-    /// sub-area and, when that sub-area is exhausted, climbs one link and
-    /// re-finds where it was by the child's base, which is the tree's key.
-    /// Nothing is remembered per level, so nesting costs no memory at all --
-    /// and nothing bounds that nesting, since create_subvma() will build a
-    /// sub-area inside a sub-area as deep as it is asked to.
-    ///
-    /// Like VmaSet::Enumerator, this must not be used by a walk that erases:
-    /// a B-tree erase can rebalance and unseat the iterator, and the climb
-    /// relies on the child it came out of still being findable by its base.
+    /// Walks a VmArea subtree overlapping [first, last] in address order without recursion. What
+    /// replaces the call stack is |m_parent|: the walk descends into a sub-area and, when that
+    /// sub-area is exhausted, climbs one link and re-finds where it was by the child's base, which
+    /// is the tree's key. Nothing is remembered per level, so nesting costs no memory, however deep
+    /// create_subvma() has built it. Like VmaSet::Enumerator, it must not be used by a walk that
+    /// erases: a B-tree erase can rebalance and unseat the iterator, and the climb relies on the
+    /// child it came out of still being findable by its base.
     enum class EnumeratorMode : u8 {
         /// Leaf mappings only, flattening nested sub-areas away.
         Mappings,
@@ -210,21 +171,14 @@ class VmArea final: public VmAreaOrMapping {
 
     VmArea(VirtAddr, usize, VmaFlags, VmArea *, VmAspace *, char const *);
 
-    /// Settle where a new child goes and how big it is, or say why it cannot.
-    ///
-    /// Placement only. Permissions used to be checked here too, through a
-    /// VmaFlags argument that both callers filled in with this area's own
-    /// m_vmaf -- so the check compared m_vmaf against m_vmaf and passed
-    /// unconditionally. The two callers do not even want the same check
-    /// (an area is bounded by a VmaFlags allowance, a mapping by the MmuFlags
-    /// it is being created with), which is why each now makes its own.
-    ///
-    /// |block_phase|, when there is one, is where in a block the child must
-    /// start if the VMM places it: the object offset modulo a block, for a
-    /// mapping of an object that takes blocks, so that the mapping's addresses
-    /// and the object's offsets agree modulo a block and every whole block of
-    /// the object can be mapped as one leaf (decision D6 of
-    /// .agents/tasks/large-pages). A child placed by its creator ignores it.
+    /// Settles where a new child goes and how big it is, or says why it cannot. Placement only:
+    /// permissions are checked by each caller, since an area is bounded by a VmaFlags allowance and
+    /// a mapping by the MmuFlags it is being created with. |block_phase|, when there is one, is
+    /// where in a block the child must start if the VMM places it: the object offset modulo a
+    /// block, for a mapping of an object that takes blocks, so the mapping's addresses and the
+    /// object's offsets agree modulo a block and every whole block of the object can be mapped as
+    /// one leaf (decision D6 of .agents/tasks/large-pages). A child placed by its creator ignores
+    /// it.
     TA_REQUIRES(get_lock())
     auto resolve_range_locked(VirtAddr where, usize size,
                               ustl::Option<usize> block_phase = ustl::NONE)

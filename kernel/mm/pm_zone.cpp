@@ -17,22 +17,14 @@
 #include <ustl/bit.hpp>
 namespace ours::mm {
 namespace {
-    /// The zone lock is taken with interrupts off, on the allocation and the
-    /// free path alike.
-    ///
-    /// It used to be `Guard guard{m_lock}`, and a Guard with no option saves no
-    /// state: it neither disables interrupts nor holds off preemption
-    /// (lockdep::Guard builds one saver per option, and there were none). So a
-    /// thread could be preempted holding a zone lock, and the next thread on
-    /// that CPU to free a frame in the zone found the lock "held by this CPU":
-    /// the debug build asserted (SpinLock::acquire(), !is_held()), a release
-    /// build would have spun until it was itself preempted. It surfaced once
-    /// dead processes started giving their memory back from a DPC thread,
-    /// which frees in bursts.
-    ///
-    /// IrqSave rather than PreemptDisable: the PMM is used before there are
-    /// threads to hold preemption off for, and a frame freed from an interrupt
-    /// must not meet the lock held underneath it either.
+    /// The zone lock is taken with interrupts off, on the allocation and the free path alike. A
+    /// Guard with no option saves no state (it neither disables interrupts nor holds off
+    /// preemption), so a thread preempted holding a zone lock would meet it "held by this CPU" when
+    /// the next thread on that CPU frees a frame in the zone: the debug build asserts
+    /// (SpinLock::acquire(), !is_held()), a release build spins until it is itself preempted.
+    /// IrqSave rather than PreemptDisable: the PMM is used before there are threads to hold
+    /// preemption off for, and a frame freed from an interrupt must not meet the lock held
+    /// underneath it either.
     using ZoneGuard = Guard<sync::SpinLock, IrqSave>;
 
     /// The gap between two of a zone's watermarks, as a fraction of the zone:
@@ -106,27 +98,18 @@ PmZone::PmZone(NodeId nid, ZoneType type, Pfn start_pfn, Pfn end_pfn, usize pres
     // zone's frames into it afterwards, each release counting itself in.
     , m_free_frames(0)
     , m_spanned_frames(end_pfn - start_pfn)
-    // Both were left out of this list although the comment above says it
-    // follows the declaration order. std::atomic and std::array value-
-    // initialise themselves, so the values were right by accident; being
-    // explicit is what the rest of the list does.
+    // Listed explicitly, in declaration order, though both value-initialise themselves.
     , m_reserved_frames(0)
     , m_watermarks()
     , m_scaled_frames(0)
     , m_lowmem_reserve()
     , m_frame_cache()
     , m_pcpu_ready(false)
-    // Set up here, once, for every zone -- one the handoff frees nothing into
-    // included. No CPU can see the zone yet: create_all() puts it in the
-    // table only after this returns. So it needs no lock, and the
-    // paths that use the set never have to ask whether it is ready -- which,
-    // asked outside the zone lock on every allocation, was a race between two
-    // CPUs meeting a fresh zone at once.
-    //
-    // The span is all it takes. It used to take the descriptor of the zone's
-    // first pfn too, and find every other descriptor by offset from that one,
-    // which reads the zone's descriptors as one array; the sparse memmap
-    // allocates them a section at a time, apart.
+    // Set up here, once, for every zone, including one the handoff frees nothing into. No CPU can
+    // see the zone yet (create_all() puts it in the table only after this returns), so it needs no
+    // lock, and the paths that use the set never ask whether it is ready. The span is all it takes:
+    // each descriptor arrives with its pfn as a frame is freed, since the sparse memmap allocates
+    // descriptors a section at a time, apart.
     , m_buddy(start_pfn, end_pfn) {}
 
 PmZone::~PmZone() {}
@@ -236,12 +219,10 @@ auto PmZone::setup_watermarks(usize const reserve_frames, usize const managed_to
     auto const managed = managed_frames();
     m_scaled_frames = managed;
 
-    // This zone's share of the reserve, in proportion to the memory it
-    // manages: a zone holding a tenth of the machine's frames holds back a
-    // tenth of the reserve. Proportional rather than equal, so that the floor
-    // costs every zone the same fraction of itself instead of costing a small
-    // zone most of what it has -- a 16 MiB Dma zone and a 500 MiB Normal zone
-    // cannot afford the same number of frames.
+    // This zone's share of the reserve, in proportion to the memory it manages: a zone holding a
+    // tenth of the machine's frames holds back a tenth of the reserve. Proportional rather than
+    // equal, so the floor costs every zone the same fraction of itself (a 16 MiB Dma zone and a 500
+    // MiB Normal zone cannot afford the same number of frames).
     auto const min = reserve_frames * managed / managed_total;
 
     // A quarter of this zone's floor, or WATERMARK_SCALE of the zone, whichever
@@ -253,12 +234,10 @@ auto PmZone::setup_watermarks(usize const reserve_frames, usize const managed_to
 
     m_watermarks = Watermarks{.min = min, .low = min + delta, .high = min + delta + delta};
 
-    // One line, and a short one on purpose. logz4 hands std::vformat_to a
-    // bounded output iterator, and libc++ gives up on its own 256-byte buffer
-    // for a body longer than that and retargets to an allocating one -- which
-    // reaches the plain operator new the kernel defines as a panic. A log line
-    // is therefore a fixed-size resource, and the limit is silent until it
-    // panics naming operator new.
+    // One line, and a short one on purpose: logz4 hands std::vformat_to a bounded output iterator,
+    // and libc++ gives up on its own 256-byte buffer for a body longer than that and retargets to
+    // an allocating one, which reaches the plain operator new the kernel defines as a panic. A log
+    // line is a fixed-size resource, and the limit is silent until it panics naming operator new.
     log::info("Zone[{}]: managed {} frames, watermarks {}/{}/{}", m_name, managed, min, min + delta,
               min + delta + delta);
 }
@@ -558,18 +537,13 @@ auto PmZone::adopt(Pfn start, Pfn const end) -> usize {
     auto const floor = normal_low_floor();
     usize crossings = 0;
     while (start < end) {
-        // Two separate limits, and the alignment one is not optional. A buddy
-        // block of order N is identified by its lowest pfn and finds its
-        // partner at `pfn ^ (1 << N)`; that identity only holds if the block
-        // is aligned to 2^N pages. A misaligned block would send the merge
-        // walk to a "buddy" that belongs to some other block entirely, and
-        // remove a live frame from its list, which is why release() asserts
-        // the alignment in every build. A range that starts anywhere but on a
-        // MAX_FRAME_ORDER boundary is the normal case, so this is not a
-        // corner.
-        //
-        // countr_zero(start) is the largest power of two |start| is aligned
-        // to; the second limit shrinks that to what is left of the range.
+        // Two separate limits, and the alignment one is not optional. A buddy block of order N is
+        // identified by its lowest pfn and finds its partner at `pfn ^ (1 << N)`, which holds only
+        // if the block is aligned to 2^N pages; a misaligned block would send the merge walk to a
+        // "buddy" that belongs to another block and remove a live frame from its list, which is why
+        // release() asserts the alignment in every build. A range that starts anywhere but on a
+        // MAX_FRAME_ORDER boundary is the normal case. countr_zero(start) is the largest power of
+        // two |start| is aligned to; the second limit shrinks that to what is left of the range.
         auto order = std::min(usize(MAX_FRAME_ORDER), usize(ustl::countr_zero(start)));
         while (start + (usize{1} << order) > end) {
             order -= 1;

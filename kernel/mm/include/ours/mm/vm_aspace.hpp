@@ -47,16 +47,9 @@ class VmAspace final: public ustl::RefCounted<VmAspace, ustl::sync::ThreadSafePo
 
     static auto switch_aspace(Self *, Self *) -> void;
 
-    /// The kernel address space, which nobody owns.
-    ///
-    /// A bare pointer rather than an Arc, because there is no ownership here
-    /// to express: the kernel aspace is a singleton built once by
-    /// init_kernel_aspace() and never destroyed, and every caller in the tree
-    /// uses it as `kernel_aspace()->something` and drops it immediately.
-    ///
-    /// Null until init_vmm() has run. Callers that run earlier -- the boot
-    /// thread is built in task::init_early(), before any address space exists
-    /// -- have to be attached later rather than ask now.
+    /// The kernel address space, which nobody owns: a bare pointer because it is a singleton built
+    /// once by init_kernel_aspace() and never destroyed. Null until init_vmm() has run; callers
+    /// that run earlier (the boot thread is built in task::init_early()) have to be attached later.
     static auto kernel_aspace() -> VmAspace * {
         return KERNEL_ASPACE;
     }
@@ -113,35 +106,29 @@ class VmAspace final: public ustl::RefCounted<VmAspace, ustl::sync::ThreadSafePo
     /// NotFound if no mapping holds it, BadState once the space is destroyed.
     auto find_mapping(VirtAddr va, ustl::Arc<VmMapping> *out) -> Status;
 
-    /// The vDSO of this address space: the mapping of its code, which is the
-    /// only place the kernel accepts a `syscall` from (vdso_contains()).
-    ///
-    /// Registered once, from the mapping of the vDSO's VMO and by nothing else
-    /// (object::VmaDispatcher::map()), in three steps, because the mapping
-    /// itself takes m_lock (it is the root VMA's lock) and so cannot run under
-    /// it:
-    ///   1. claim_vdso() sets Flags::Vdso under m_lock, so that two mappings
-    ///      racing for the vDSO cannot both win;
+    /// The vDSO of this address space: the mapping of its code, the only place the kernel accepts a
+    /// `syscall` from (vdso_contains()). Registered once, from the mapping of the vDSO's VMO and by
+    /// nothing else (object::VmaDispatcher::map()), in three steps, since the mapping itself takes
+    /// m_lock (the root VMA's lock) and so cannot run under it:
+    ///   1. claim_vdso() sets Flags::Vdso under m_lock, so that two mappings racing for the
+    ///      vDSO cannot both win;
     ///   2. the caller maps it, without the lock;
-    ///   3. set_vdso() stores the mapping, or release_vdso() clears the bit if
-    ///      the mapping failed, so that a failed call does not keep the vDSO
-    ///      from ever being mapped.
+    ///   3. set_vdso() stores the mapping, or release_vdso() clears the bit if the mapping
+    ///      failed, so a failed call does not keep the vDSO from ever being mapped.
     ///
-    /// Withdrawn only with its mapping, and only while nobody knows where it
-    /// is: the call that registered it destroys the mapping again when it
-    /// cannot report the address (VmArea::destroy_child()), and
-    /// VmMapping::destroy() withdraws the registration on the way
-    /// (withdraw_vdso_locked()). The range is then accepted no more, and the
-    /// claim is free for the next mapping of the vDSO.
+    /// Withdrawn only with its mapping, and only while nobody knows where it is: the call that
+    /// registered it destroys the mapping again when it cannot report the address
+    /// (VmArea::destroy_child()), and VmMapping::destroy() withdraws the registration
+    /// (withdraw_vdso_locked()); the range is then accepted no more and the claim is free for the
+    /// next mapping of the vDSO.
     ///
     /// Two copies of where it is, for two kinds of reader:
-    ///   - m_vdso_mapping, the mapping itself, under m_lock: for whoever
-    ///     manages it, through vdso();
-    ///   - m_vdso_code_base and m_vdso_code_size, written under m_lock by
-    ///     set_vdso() and withdraw_vdso_locked() and read without a lock on
-    ///     every system call, through vdso_contains(). A mutex there would
-    ///     put every system call of the process behind every map and fault on
-    ///     its address space.
+    ///   - m_vdso_mapping, the mapping itself, under m_lock: for whoever manages it, through
+    ///     vdso();
+    ///   - m_vdso_code_base and m_vdso_code_size, written under m_lock by set_vdso() and
+    ///     withdraw_vdso_locked() and read without a lock on every system call, through
+    ///     vdso_contains(); a mutex there would put every system call of the process behind
+    ///     every map and fault on its address space.
     [[nodiscard]]
     auto vdso() const -> ustl::Arc<VmMapping>;
 
@@ -177,25 +164,16 @@ class VmAspace final: public ustl::RefCounted<VmAspace, ustl::sync::ThreadSafePo
         return m_vdso_code_size.load(std::memory_order_acquire) != 0;
     }
 
-    /// Whether all of [addr, addr + len) lies inside the vDSO's code.
-    ///
-    /// A range and not a point, because what is asked about is an instruction
-    /// -- the `syscall` a trap came from -- and all of its bytes have to be the
-    /// vDSO's.
-    ///
-    /// Without a lock. set_vdso() stores the base first and the size last,
-    /// with release; this loads the size first, with acquire. A reader that
-    /// sees a size therefore sees the base that goes with it, and one that
-    /// sees none answers false for every range: a process without a vDSO can
-    /// make no system call at all rather than any. A withdrawal zeroes the
-    /// size alone and leaves the base, so a reader that loaded the size just
-    /// before it still pairs it with a base some registration wrote; see
-    /// withdraw_vdso_locked().
-    ///
-    /// Written as two comparisons that cannot wrap: |len| no larger than the
-    /// vDSO, then |addr|'s offset into it no further than what leaves room for
-    /// |len|. The subtraction wraps an |addr| below the base to a huge offset,
-    /// which the second comparison refuses -- the same shape
+    /// Whether all of [addr, addr + len) lies inside the vDSO's code: a range, since what is asked
+    /// about is an instruction (the `syscall` a trap came from) and all of its bytes have to be the
+    /// vDSO's. Without a lock: set_vdso() stores the base first and the size last, with release;
+    /// this loads the size first, with acquire, so a reader that sees a size sees the base that
+    /// goes with it, and one that sees none answers false for every range (a process without a vDSO
+    /// makes no system call at all). A withdrawal zeroes the size alone and leaves the base, so a
+    /// reader that loaded the size just before it still pairs it with a base some registration
+    /// wrote; see withdraw_vdso_locked(). Written as two comparisons that cannot wrap: |len| no
+    /// larger than the vDSO, then |addr|'s offset into it no further than leaves room for |len|; an
+    /// |addr| below the base wraps to a huge offset, which the second comparison refuses, the shape
     /// ours::mm::is_kernel_address() uses for one end.
     [[nodiscard]]
     FORCE_INLINE
@@ -247,26 +225,20 @@ class VmAspace final: public ustl::RefCounted<VmAspace, ustl::sync::ThreadSafePo
 
     gktl::Canary m_canary{this};
     Kind m_kind;
-    /// Destroyed and Vdso are written after construction, both under m_lock;
-    /// every bit of the word has to be, or two read-modify-writes of it
-    /// racing would erase each other's bit.
+    /// Destroyed and Vdso are written after construction, both under m_lock; the whole word is,
+    /// since two racing read-modify-writes of it would erase each other's bit.
     Flags m_flags TA_GUARDED(m_lock);
     VirtAddr m_base;
     usize m_size;
-    /// Sleepable reader-writer lock protecting the address space's VMA tree,
-    /// flags, and mapping metadata.
-    ///
-    /// Page faults, mapping lookups, and tree dumps acquire this lock in
-    /// shared mode (`SharedGuard`) so multiple CPUs can fault concurrently on
-    /// disjoint VMOs without serializing on one address space lock. Tree and
-    /// protection mutations (`map`, `unmap`, `protect`, `destroy`, vDSO
-    /// registration) acquire it exclusively (`Guard`).
-    ///
-    /// Lock order: `VmAspace::m_lock` (shared or exclusive) -> `VmObject::lock()`
-    /// -> `PageTable::m_lock`.
+    /// Sleepable reader-writer lock protecting the address space's VMA tree, flags and mapping
+    /// metadata. Page faults, mapping lookups and tree dumps take it shared (`SharedGuard`), so
+    /// CPUs fault concurrently on disjoint VMOs without serializing on one address space lock; tree
+    /// and protection mutations (`map`, `unmap`, `protect`, `destroy`, vDSO registration) take it
+    /// exclusively (`Guard`). Lock order: `VmAspace::m_lock` (shared or exclusive) ->
+    /// `VmObject::lock()` -> `PageTable::m_lock`.
     mutable lockdep::Lock<sync::RwLock> m_lock{lockdep::lock_class<struct VmAspaceLock>()};
 
-    /// For diagnostics. The constructor used to take a name and drop it.
+    /// For diagnostics.
     ktl::Name<32> m_name;
 
     /// Architecture specific context.
@@ -275,10 +247,9 @@ class VmAspace final: public ustl::RefCounted<VmAspace, ustl::sync::ThreadSafePo
     /// See vdso(). Empty until registered, and again once destroyed.
     ustl::Arc<VmMapping> m_vdso_mapping TA_GUARDED(m_lock);
 
-    /// See vdso_contains(). Zero size until registered, and again once
-    /// withdrawn, which is what makes vdso_contains() refuse everything. The
-    /// address space's teardown leaves them as they are: no thread of a
-    /// destroyed address space runs user code to ask.
+    /// See vdso_contains(). Zero size until registered, and again once withdrawn, which makes
+    /// vdso_contains() refuse everything. The address space's teardown leaves them as they are: no
+    /// thread of a destroyed address space runs user code to ask.
     std::atomic<VirtAddr> m_vdso_code_base{VirtAddr{}};
     std::atomic<usize> m_vdso_code_size{0};
 

@@ -27,31 +27,24 @@
 #define CPU_LOCAL_SPECIAL(GROUP) LINK_SECTION(".init.data.cpu_local" GROUP) USED
 
 namespace ours::mm {
-/// Per-CPU storage.
-///
-/// The whole interface is one equation:
+/// Per-CPU storage. The whole interface is one equation:
 ///
 ///     address = handle + offset(cpu)
 ///
-/// A *handle* names an object. It is the same number on every CPU, it is what
-/// callers hold, and it is deliberately not a usable pointer: it points into
-/// the linker template, which must never be read or written. `offset(cpu)` --
-/// `CPU_OFFSETS[cpu]` -- is how far that CPU's storage sits from the template.
-/// The sum always lands inside live storage -- the static block, or one of the
-/// dynamic chunks. `holds()` states that, and debug builds check it on every
-/// resolve.
+/// A handle names an object: the same number on every CPU, what callers hold, and deliberately not
+/// a usable pointer, since it points into the linker template, which must never be read or written.
+/// `offset(cpu)`, `CPU_OFFSETS[cpu]`, is how far that CPU's storage sits from the template. The sum
+/// always lands inside live storage, the static block or one of the dynamic chunks (`holds()`
+/// states that, and debug builds check it on every resolve).
 ///
-/// A `CPU_LOCAL` variable is emitted once, by the linker, and its address *is*
-/// its handle: nothing needs to be computed for the static case. The dynamic
-/// allocator hands out handles in the same range so that static and dynamic
-/// objects are addressed by the same single addition.
+/// A `CPU_LOCAL` variable is emitted once, by the linker, and its address is its handle; the
+/// dynamic allocator hands out handles in the same range, so static and dynamic objects are
+/// addressed by the same single addition.
 ///
-/// Each CPU owns a *unit*: its own copy of the template block, followed by
-/// room the dynamic allocator hands out. Units are grouped by NUMA node, so
-/// their addresses are unrelated to each other and `offset()` is a lookup, not
-/// arithmetic on a stride. Dynamic chunks are separate allocations that
-/// reproduce the same unit layout, which is what lets one handle name an
-/// object in any of them:
+/// Each CPU owns a unit: its own copy of the template block, followed by room the dynamic allocator
+/// hands out. Units are grouped by NUMA node, so their addresses are unrelated and `offset()` is a
+/// lookup, not arithmetic on a stride. Dynamic chunks are separate allocations that reproduce the
+/// same unit layout, which is what lets one handle name an object in any of them:
 ///
 ///     base(cpu) ---> +-----------------+-------------------+
 ///                    | copy of the     | dynamic area      |
@@ -59,10 +52,9 @@ namespace ours::mm {
 ///                    +-----------------+-------------------+
 ///                     \__ origin() .. origin() + static_span __/
 ///
-/// On architectures with a base register (%gs on x86) the register holds
-/// `offset(cpu)` itself, so a static object resolves in a single instruction:
-/// the handle is the variable's own address, which the linker already baked
-/// into the instruction stream.
+/// On architectures with a base register (%gs on x86) the register holds `offset(cpu)`, so a static
+/// object resolves in a single instruction: the handle is the variable's own address, which the
+/// linker already baked into the instruction stream.
 class CpuLocal {
     using Self = CpuLocal;
 
@@ -103,9 +95,9 @@ class CpuLocal {
         return handle + usize(Self::offset_of(cpu));
     }
 
-    /// Points the boot CPU at the linker-provided section so that `CPU_LOCAL`
-    /// variables are usable before the physical allocator exists. Until `init()`
-    /// runs the boot CPU *is* the canonical area, i.e. its offset is zero.
+    /// Points the boot CPU at the linker-provided section so `CPU_LOCAL` variables are usable
+    /// before the physical allocator exists: until `init()` runs the boot CPU is the canonical
+    /// area, its offset zero.
     static auto init_early() -> void;
 
     /// Gives every possible CPU its own unit and seeds it from the canonical
@@ -121,9 +113,8 @@ class CpuLocal {
     template <typename T, typename Option>
     class Pinned;
 
-    /// The two below take a CPU_LOCAL variable and reach *this CPU's copy*.
-    /// The x86 contract is that %gs holds `offset(cpu)`, so the displacement is
-    /// the variable's own address -- its handle -- and nothing has to be
+    /// The two below take a CPU_LOCAL variable and reach this CPU's copy. %gs holds `offset(cpu)`,
+    /// so the displacement is the variable's own address, its handle, and nothing has to be
     /// subtracted first.
     template <typename T>
     FORCE_INLINE
@@ -139,15 +130,11 @@ class CpuLocal {
         return ArchCpuLocal::write<T>(VirtAddr{reinterpret_cast<usize>(&t)}, value);
     }
 
-    /// Takes the address of a CPU_LOCAL variable's *template* copy and returns
-    /// the address of a unit's copy, with the compiler unable to tell they are
-    /// related.
-    ///
-    /// The addition is done in integer space rather than on `u8 *` so the
-    /// offset never forms an out-of-bounds pointer derived from `&t`, and the
-    /// empty asm barrier launders the resulting address before converting back
-    /// to a pointer so the optimizer cannot fold the load back to the template
-    /// object.
+    /// Takes the address of a CPU_LOCAL variable's template copy and returns the address of a
+    /// unit's copy, with the compiler unable to tell they are related: the addition is done in
+    /// integer space, so the offset never forms an out-of-bounds pointer derived from `&t`, and an
+    /// empty asm barrier launders the address before converting back so the optimizer cannot fold
+    /// the load back to the template object.
     [[nodiscard]]
     FORCE_INLINE
     static auto relocate(void *base, isize offset) -> void * {
@@ -174,11 +161,10 @@ class CpuLocal {
         return Self::read(CURRENT_CPUNUM);
     }
 
-    /// Whether `cpu` has a per-CPU unit installed -- that is, whether
-    /// `CPU_OFFSETS[cpu]` means anything yet. This is CpuLocal's own
-    /// bookkeeping, set for the boot CPU by init_early() and for each secondary
-    /// as it comes up, and it is a different question from ours::Cpu's online
-    /// mask, which says the CPU has finished its architectural bring-up.
+    /// Whether `cpu` has a per-CPU unit installed, that is, whether `CPU_OFFSETS[cpu]` means
+    /// anything yet. CpuLocal's own bookkeeping, set for the boot CPU by init_early() and for each
+    /// secondary as it comes up; not ours::Cpu's online mask, which says the CPU has finished its
+    /// architectural bring-up.
     [[nodiscard]]
     FORCE_INLINE
     static auto has_unit(CpuNum cpu) -> bool {
@@ -188,44 +174,25 @@ class CpuLocal {
     template <typename T, typename F>
     FORCE_INLINE
     static auto with_current(T &t, F &&f) -> ustl::traits::InvokeResultT<F, CpuNum, T &> {
-        // current_cpu() rather than Cpu::id(): identical value, but Cpu::id()
-        // is now a forwarder to it, and this is the hot path.
+        // current_cpu() rather than Cpu::id(), a forwarder to it: this is the hot path.
         auto const cpu = Self::current_cpu();
-        // has_unit(), not Cpu::online_mask(): what this needs is a valid offset
-        // for the calling CPU, which is exactly what CpuLocal tracks. The
-        // global online mask answers a later question -- the boot CPU is not in
-        // it until the end of init_arch_early() -- so asserting on it fired on
-        // every per-CPU access made before then, including the first spin lock
-        // task::init_early() takes.
+        // has_unit(), not Cpu::online_mask(): what this needs is a valid offset for the calling
+        // CPU, which CpuLocal tracks. The online mask answers a later question (the boot CPU is not
+        // in it until the end of init_arch_early()) and would fire on every per-CPU access before
+        // then, including the first spin lock task::init_early() takes.
         DEBUG_ASSERT(Self::has_unit(cpu), "The calling CPU has no per-CPU unit");
         return ustl::function::invoke(f, cpu, Self::access(t, cpu));
     }
 
-    /// Every CPU slot that has storage, in order.
-    ///
-    /// Not Cpu::online_mask(), which is what this used to walk. Two reasons,
-    /// and either alone settles it:
-    ///
-    /// A CPU can have storage and not be in that mask. init() gives the boot
-    /// CPU its unit, but Cpu::set_state(Online) does not run until the end of
-    /// init_arch_early() -- so between those two points walking the online mask
-    /// visits *nothing* and returns quietly, and MemCache::init() runs inside
-    /// that window. A loop that silently does nothing is worse than one that
-    /// faults.
-    ///
-    /// And even once everything is up, the online mask is the wrong question.
-    /// These walks exist to reach every copy of an object -- summing a counter,
-    /// draining a cache -- and a CPU that went offline still has its copy, with
-    /// whatever it accumulated in it. Skipping it loses data, which is why a
-    /// per-CPU sum walks every CPU that may have a copy, not only the online
-    /// ones.
-    ///
-    /// The predicate is "has storage" rather than possible_mask() because
-    /// possible_mask() is filled from the MADT, which is parsed after
-    /// init_pmm() -- it is not yet meaningful when the first per-CPU walks
-    /// happen. init() builds a unit for all MAX_CPU slots for the same reason,
-    /// and allocate()/reset() already construct and destroy across the same
-    /// range, so this matches what the rest of the class does.
+    /// Every CPU slot that has storage, in order. Not Cpu::online_mask(): a CPU can have storage
+    /// and not be in it (init() gives the boot CPU its unit, but Cpu::set_state(Online) does not
+    /// run until the end of init_arch_early(), and MemCache::init() runs inside that window, where
+    /// a walk of the online mask would visit nothing), and these walks exist to reach every copy of
+    /// an object, summing a counter or draining a cache, so a CPU that went offline still has its
+    /// copy and skipping it loses data. Not possible_mask() either: it is filled from the MADT,
+    /// parsed after init_pmm(), so it is not meaningful when the first per-CPU walks happen. init()
+    /// builds a unit for all MAX_CPU slots for the same reason, and allocate()/reset() construct
+    /// and destroy across the same range.
     template <typename F>
     FORCE_INLINE
     static auto for_each_unit(F &&f) -> void {
@@ -257,23 +224,17 @@ class CpuLocal {
         return acc;
     }
 
-    /// Reserves `n` objects of `T` on every CPU slot and value-initializes each
-    /// copy. The result is empty if `n == 0`, the size overflows, the alignment
-    /// is invalid, or the dynamic area is exhausted.
-    ///
-    /// Every slot up to MAX_CPU is constructed, not just the possible ones: the
-    /// first chunk is built before the MADT has been parsed, so `possible_mask`
-    /// is not yet meaningful when the slab calls this. Constructing the full
-    /// range keeps a CPU that comes online later from finding raw storage.
+    /// Reserves `n` objects of `T` on every CPU slot and value-initializes each copy. The result is
+    /// empty if `n == 0`, the size overflows, the alignment is invalid, or the dynamic area is
+    /// exhausted. Every slot up to MAX_CPU is constructed, not just the possible ones: the first
+    /// chunk is built before the MADT is parsed, so `possible_mask` is not yet meaningful when the
+    /// slab calls this, and a CPU that comes online later must not find raw storage.
     template <typename T>
     static auto allocate(usize n = 1, usize align = alignof(T)) -> PerCpu<T>;
 
-    /// Opaque here on purpose: both are defined in cpu_local.cpp, so an
-    /// outside translation unit can never do anything with the names. They are
-    /// public only because that file instantiates their storage at namespace
-    /// scope ("static, because the slab cannot be used to build what the slab
-    /// depends on"), which is not a member context and so cannot reach a
-    /// private nested type.
+    /// Opaque on purpose: both are defined in cpu_local.cpp, so no other translation unit can do
+    /// anything with the names. They are public only because that file instantiates their storage
+    /// at namespace scope, which is not a member context and cannot reach a private nested type.
     class Dyn;
     class Mapper;
 
@@ -282,22 +243,14 @@ class CpuLocal {
     /// secondary CPU bring-up).
     static auto mark_unit_online(CpuNum cpu) -> void;
 
-    /// `cpunum`'s offset, checked.
-    ///
-    /// A CPU with no unit has offset zero -- init_early() clears the table and
-    /// only fills in the boot CPU -- and zero does not fail loudly: it resolves
-    /// to the linker template itself. That is the one region nothing may write.
-    /// It lives in `.init.data.cpu_local`, so after reclaim_init_area() hands
-    /// the `.init` area back it is not even stale defaults any more, it is
-    /// memory somebody else owns. And because both the handle and the resulting
-    /// address are perfectly legal, holds() cannot see it and nothing faults.
-    ///
-    /// Checked against the offset rather than has_unit(): has_unit() says a CPU
-    /// has *attached* to its unit, which is a later event than the unit
-    /// existing. init() fills every offset in one pass and then writes each
-    /// unit's own bookkeeping through access() in the next, long before any of
-    /// those CPUs attach -- asserting on has_unit() there would fire on the
-    /// boot path.
+    /// `cpunum`'s offset, checked. A CPU with no unit has offset zero (init_early() clears the
+    /// table and fills in only the boot CPU), and zero does not fail loudly: it resolves to the
+    /// linker template itself, which nothing may write and which, in `.init.data.cpu_local`, is
+    /// memory somebody else owns after reclaim_init_area(). Both the handle and the address are
+    /// legal, so holds() cannot see it and nothing faults. Checked against the offset rather than
+    /// has_unit(), which says a CPU has attached to its unit, a later event than the unit existing:
+    /// init() fills every offset in one pass and writes each unit's own bookkeeping through
+    /// access() in the next, long before those CPUs attach.
     FORCE_INLINE
     static auto offset_of(CpuNum cpunum) -> isize {
         DEBUG_ASSERT(cpunum < MAX_CPU, "Invalid CPU Number");
@@ -331,33 +284,21 @@ class CpuLocal {
     static CpuNum CURRENT_CPUNUM;
 };
 
-/// Points the calling CPU's base register at `cpu`'s unit for the lifetime of
-/// the object, and puts back whatever it held before.
+/// Points the calling CPU's base register at `cpu`'s unit for the lifetime of the object, and puts
+/// back whatever it held before. For entry paths that cannot trust the base register: on x86 an NMI
+/// or #MC can land between SYSCALL and its swapgs, or between the exit swapgs and SYSRET (and in
+/// the same spots around every interrupt from ring 3), where the saved CS says ring 0 while
+/// %gs.base is still the user's, which with FSGSBASE ring 3 can set to anything. Those paths do not
+/// ask what %gs holds: the caller works out which CPU it is on without it (on x86 from TR, which
+/// user mode cannot load) and hands the number in. Putting back the old value, rather than deciding
+/// what ought to be there, lets one path serve every window, and the swapped-out value in
+/// KERNEL_GS_BASE is never touched.
 ///
-/// For the entry paths that cannot trust the base register. On x86 an NMI or
-/// #MC can land between SYSCALL and its swapgs, or between the exit swapgs and
-/// SYSRET -- and in the same spots around every interrupt taken from ring 3.
-/// There the saved CS already says ring 0 while %gs.base is still the user's,
-/// so "swapgs if we came from user mode" does the wrong thing, and every
-/// per-CPU access in the handler lands wherever the user pointed %gs. With
-/// FSGSBASE that is anywhere: ring 3 sets it with a plain wrgsbase. So those
-/// paths do not ask what %gs holds. The caller works out which CPU it is on
-/// without it -- on x86 from TR, which user mode cannot load -- and hands the
-/// number in here.
-///
-/// Putting back the old value, rather than deciding what ought to be there,
-/// is what lets one path serve every window: whether the interrupted code was in
-/// the kernel with the kernel's %gs, or halfway through a swapgs pair with the
-/// user's, it gets back exactly what it had, and its own swapgs still pairs.
-/// The other half of the pair (the swapped-out value in KERNEL_GS_BASE) is
-/// never touched.
-///
-/// Neither end touches per-CPU storage. The constructor reads CPU_OFFSETS by
-/// its ordinary address and the rest is the register itself, so the object is
-/// usable while %gs is still wrong -- which is the point. It reads the table
-/// directly rather than through offset_of(), whose "this CPU has a unit"
-/// assertion is false before CpuLocal::init_early(), when the boot CPU runs on
-/// the template with offset 0 and an NMI is no less possible.
+/// Neither end touches per-CPU storage: the constructor reads CPU_OFFSETS by its ordinary address
+/// and the rest is the register itself, so the object is usable while %gs is still wrong. It reads
+/// the table directly rather than through offset_of(), whose "this CPU has a unit" assertion is
+/// false before CpuLocal::init_early(), when the boot CPU runs on the template with offset 0 and an
+/// NMI is no less possible.
 class CpuLocal::ScopedInstall final {
   public:
     FORCE_INLINE
@@ -379,12 +320,9 @@ class CpuLocal::ScopedInstall final {
     isize m_saved;
 };
 
-/// Owning handle to a per-CPU allocation.
-///
-/// Holds a handle, never a usable pointer -- the same handle names the objects
-/// on every CPU, and there is no single address that would be right for more
-/// than one of them. Nothing has to stop callers dereferencing it: the type
-/// simply never offers a way to.
+/// Owning handle to a per-CPU allocation. Holds a handle, never a usable pointer: the same handle
+/// names the objects on every CPU, and no single address would be right for more than one of them,
+/// so the type offers no way to dereference it.
 template <typename T>
 class CpuLocal::PerCpu final {
     using Self = PerCpu;
@@ -460,8 +398,8 @@ class CpuLocal::PerCpu final {
             return;
         }
 
-        // Mirrors allocate(): every slot was constructed, so every slot is
-        // destroyed, independent of which CPUs happen to be possible now.
+        // Mirrors allocate(): every slot was constructed, so every slot is destroyed, whichever
+        // CPUs are possible now.
         for (auto cpunum = CpuNum(0); cpunum < MAX_CPU; ++cpunum) {
             auto *base = reinterpret_cast<T *>(CpuLocal::resolve(m_handle, cpunum));
             for (auto i = m_count; i-- > 0;) {
@@ -523,62 +461,37 @@ auto CpuLocal::allocate(usize n, usize align) -> PerCpu<T> {
     return PerCpu<T>(handle, n);
 }
 
-/// The calling CPU's copy of a per-CPU object, for a scope in which the
-/// caller cannot be moved off this CPU or have that copy changed under it.
+/// The calling CPU's copy of a per-CPU object, for a scope in which the caller cannot be moved off
+/// this CPU or have that copy changed under it. access(), with_current(), current_cpu() and
+/// PerCpu::ref_mut() work out which CPU is running once and hand the answer back; nothing keeps it
+/// true afterwards, because the kernel preempts on interrupt exit (arch_handle_exception() calls
+/// Thread::Current::preempt()), so a thread can resume on another CPU holding the first one's copy,
+/// or find that the thread which ran in between changed the copy under it. The resolve itself is
+/// the moment that has to be covered: this object protects first and resolves second, in the one
+/// order that works. The savers are its first member, so interrupts are off or preemption is held,
+/// whichever |Options| ask for, before the constructor resolves anything, and they are destroyed
+/// last, once the reference is gone. There is no way to get the reference without the protection.
 ///
-/// access(), with_current(), current_cpu() and PerCpu::ref_mut() work out
-/// which CPU is running once, when they are called, and hand the answer back.
-/// Nothing keeps it true afterwards. The kernel preempts on interrupt exit --
-/// arch_handle_exception() calls Thread::Current::preempt() -- so between the
-/// call and the last use of its result the thread can be switched out, and
-/// then either resume on another CPU still holding the first one's copy,
-/// racing that CPU's own code on it, or resume where it was to find that the
-/// thread which ran in between changed the copy under it. Protecting the
-/// scope afterwards does not help: the resolve itself is the moment that has
-/// to be covered. MemCache::allocate() gets it right by hand -- an
-/// AutoPreemptDisabler first, then ptr_mut() -- and nothing but care keeps
-/// the next caller from writing the two lines the other way round.
+/// |Options| are the tags a lock's Guard takes (<ours/lockdep.hpp>), meaning what they mean on a
+/// spin lock; at least one is required, as Guard<SpinLock> requires one:
 ///
-/// This object does both in the one order that works, and does not let them
-/// be separated. The savers are its first member, so interrupts are off or
-/// preemption is held -- whichever |Options| ask for -- before the
-/// constructor resolves anything, and they are destroyed last, once the
-/// reference is gone. There is no way to get the reference without the
-/// protection.
+///   - PreemptDisable: only threads touch the object. Other threads on this CPU are held off;
+///     interrupts still arrive. It goes through the current thread's PreemptionState, so it
+///     cannot be used before the first thread exists.
+///   - IrqSave: an interrupt handler touches it too. Interrupts off also means no preemption,
+///     and this is the one option usable before the first thread exists.
+///   - IrqSaveAndPreemptDisable: as IrqSave, for a scope that may wake a thread, so the
+///     reschedule the wake asks for waits for the scope to end (the rule spin_lock.hpp gives
+///     for its Guard).
 ///
-/// |Options| are the tags a lock's Guard takes, from <ours/lockdep.hpp>,
-/// meaning what they mean on a spin lock, and at least one is required for
-/// the reason Guard<SpinLock> requires one: without an option this would be
-/// access() with extra steps.
-///
-///   - PreemptDisable: only threads touch the object. Other threads on this
-///     CPU are held off; interrupts still arrive. It goes through the current
-///     thread's PreemptionState, so it cannot be used before the first
-///     thread exists.
-///   - IrqSave: an interrupt handler touches it too. Interrupts off also
-///     means no preemption, and this is the one option usable before the
-///     first thread exists.
-///   - IrqSaveAndPreemptDisable: as IrqSave, for a scope that may wake a
-///     thread, so that the reschedule the wake asks for waits for the scope
-///     to end -- the same rule spin_lock.hpp gives for its Guard.
-///
-/// Two things are outside what it can cover.
-///
-///   - Other CPUs. access(t, cpu), for_each() and fold() reach this copy from
-///     elsewhere without asking. An object they write still needs a lock or
-///     atomics; pinning only settles which copy is *this* CPU's.
-///   - Blocking. Holding preemption off does not stop a thread that sleeps
-///     from switching away (see AutoPreemptDisabler), and it may be woken on
-///     another CPU. Debug builds check on the way out that the thread is still
-///     on the CPU it was pinned to, which catches that after the fact.
-///
-/// And not every per-CPU read needs it. A value that is the same for the
-/// calling thread whichever CPU it reads it on -- the current thread pointer
-/// is the case in point: every CPU's slot holds whoever is running there --
-/// needs only to be read in one instruction, with CpuLocal::read() -- which
-/// is what Current<T>::get() does for a T that fits in a register. Pinning
-/// is for a copy the caller goes on using, where the CPU it belongs to
-/// matters.
+/// Outside what it covers: other CPUs (access(t, cpu), for_each() and fold() reach this copy from
+/// elsewhere, so an object they write still needs a lock or atomics), and blocking (holding
+/// preemption off does not stop a thread that sleeps from switching away, see AutoPreemptDisabler;
+/// debug builds check on the way out that the thread is still on the CPU it was pinned to). Not
+/// every per-CPU read needs it: a value that is the same for the calling thread whichever CPU it
+/// reads it on, such as the current thread pointer, needs only one instruction, CpuLocal::read(),
+/// which is what Current<T>::get() does for a T that fits in a register. Pinning is for a copy the
+/// caller goes on using.
 template <typename T, typename Option>
 class CpuLocal::Pinned final {
   public:
@@ -623,10 +536,9 @@ class CpuLocal::Pinned final {
   private:
     USTL_NO_MOVEABLE_AND_COPYABLE(Pinned);
 
-    /// Declared first because members are initialised in declaration order
-    /// and destroyed in reverse: this is what puts the saver's construction
-    /// ahead of the resolve below and its destruction after everything
-    /// else. Moving it down would resolve with nothing held.
+    /// Declared first because members are initialised in declaration order and destroyed in
+    /// reverse: the saver is constructed before the resolve below and destroyed after everything
+    /// else.
     [[no_unique_address]]
     typename CpuLocal::PinnedSaver<Option>::Type m_saver;
 
@@ -634,24 +546,16 @@ class CpuLocal::Pinned final {
     T *m_object;
 };
 
-/// The savers a CpuLocal::Pinned holds for each option: the same types a
-/// Guard<SpinLock, ...> holds for the same tag (see spin_lock.hpp), so an
-/// option means one thing whether it guards a lock or pins a CPU.
-///
-/// Spelled out here rather than obtained from lockdep's own lookup, which is
-/// that library's machinery for its Guard and not an interface for others to
-/// build on.
-///
-/// task::AutoPreemptDisabler is incomplete here and cannot be completed --
-/// its header includes thread.hpp, which includes this one. Naming it in an
-/// alias needs no more than the declaration in <ours/task/types.hpp>, and a
-/// Pinned<T, PreemptDisable> needs <ours/task/auto_preempt_disabler.hpp>
-/// where it is used, as a Guard<SpinLock, PreemptDisable> does.
-///
-/// IrqSaveAndPreemptDisable uses an explicit two-member struct rather than
-/// std::tuple so C++ member declaration order guarantees construction and
-/// destruction order across standard libraries: interrupts disable first and
-/// restore last, while preemption re-enables first with interrupts still off.
+/// The savers a CpuLocal::Pinned holds for each option: the same types a Guard<SpinLock, ...> holds
+/// for the same tag (see spin_lock.hpp), so an option means one thing whether it guards a lock or
+/// pins a CPU. Spelled out here rather than taken from lockdep's own lookup, which is that
+/// library's machinery for its Guard. task::AutoPreemptDisabler is incomplete here and cannot be
+/// completed (its header includes thread.hpp, which includes this one): naming it in an alias needs
+/// only the declaration in <ours/task/types.hpp>, and a Pinned<T, PreemptDisable> needs
+/// <ours/task/auto_preempt_disabler.hpp> where it is used. IrqSaveAndPreemptDisable is an explicit
+/// two-member struct rather than std::tuple, so member declaration order guarantees construction
+/// and destruction order across standard libraries: interrupts disable first and restore last,
+/// while preemption re-enables first with interrupts still off.
 template <>
 struct CpuLocal::PinnedSaver<IrqSave> {
     using Type = ::arch::AutoInterruptDisabler;
@@ -680,41 +584,28 @@ class CpuLocal::Current {
     /// fits in a register is a value, anything else an object.
     static constexpr bool IS_VALUE = std::is_scalar_v<T> && sizeof(T) <= sizeof(usize);
 
-    /// This CPU's instance: the value when T is a scalar that fits in a
-    /// register, a reference to it otherwise.
+    /// This CPU's instance: the value when T is a scalar that fits in a register, a reference to it
+    /// otherwise. An object is something the caller goes on working with, so it gets a reference,
+    /// and keeping the caller on this CPU meanwhile is the caller's job (CpuLocal::Pinned). A
+    /// scalar is, in every instance in the tree, a pointer naming which object is current on this
+    /// CPU (the running Thread, this CPU's PmNode), read once and used as a value, and that read
+    /// has to be one instruction: through access() it is two (load %gs:CURRENT_CPU_OFFSET, then the
+    /// slot at template + offset), and a thread preempted between them and resumed on another CPU
+    /// loads the first CPU's slot, which for Thread::Current names whichever thread that CPU
+    /// switched to. CpuLocal::read() is a single %gs-relative load, so a preemption lands before or
+    /// after it and either way it reads the slot of the CPU the caller is on at that instant.
     ///
-    /// Two shapes because the two kinds of T are used in two ways. An object
-    /// is something the caller goes on working with, so it gets a reference,
-    /// and keeping the caller on this CPU while it does is the caller's job
-    /// (CpuLocal::Pinned). A scalar is, in every instance in the tree, a
-    /// pointer naming which object is current on this CPU -- the running
-    /// Thread, this CPU's PmNode -- read once and used as a value.
+    /// A CPU with nothing to run takes a queued thread from another (Scheduler::steal_work_from()),
+    /// a preempted one included, so the two-load form is only for a caller that cannot be
+    /// preempted, with preemption or interrupts off. Every caller of the one-argument form was read
+    /// on 2026-11-05 and is such a caller (ChainLockTransaction::current() has none to check); the
+    /// forms built on a CPU read in two steps are not, and are items 28 to 31 of
+    /// docs/repairs/261103/kernel-task-sched.md.
     ///
-    /// That read has to be one instruction. Through access() it was two: load
-    /// %gs:CURRENT_CPU_OFFSET, then load the slot at template + offset. A
-    /// thread preempted between them and resumed on another CPU loads the
-    /// first CPU's slot, and for Thread::Current that slot by then names
-    /// whichever thread the first CPU switched to -- the caller would go on to
-    /// raise that thread's preemption count, or run in its address space.
-    /// CpuLocal::read() is a single %gs-relative load; a preemption lands
-    /// before it or after it, and either way it reads the slot of the CPU the
-    /// caller is on at that instant -- for Thread::Current, the caller itself.
-    ///
-    /// A CPU with nothing to run now takes a queued thread from another
-    /// (Scheduler::steal_work_from()), a preempted one included, so a thread
-    /// preempted between the two loads can resume on another CPU: the two-load
-    /// form is only for a caller that cannot be preempted, with preemption or
-    /// interrupts off. Every caller of the one-argument form was read on
-    /// 2026-11-05 and is such a caller (ChainLockTransaction::current() has
-    /// none to check); the forms built on a CPU read in two steps are not,
-    /// and are items 28 to 31 of docs/repairs/261103/kernel-task-sched.md.
-    ///
-    /// The test is whether T is a scalar, not only whether it fits: a class
-    /// that happens to be small is still an object, and a copy of it would
-    /// leave every change made through get() on the copy. Size alone once
-    /// decided, and TickSched, down to 8 bytes, came back as a copy that its
-    /// atomic member refused to make. set() makes the same test to choose
-    /// write().
+    /// The test is whether T is a scalar, not only whether it fits: a small class is still an
+    /// object, and a copy of it would leave every change made through get() on the copy (TickSched,
+    /// down to 8 bytes, once came back as a copy its atomic member refused to make). set() makes
+    /// the same test to choose write().
     FORCE_INLINE
     static auto get() -> decltype(auto) {
         if constexpr (IS_VALUE) {

@@ -56,12 +56,11 @@ auto approx_free_frame_count() -> usize {
 }
 
 auto zone_floor_frame_count() -> usize {
-    // A zone refusing a frame holds at most its floor, and never more than it
-    // has: a small zone whose reserve is above its size (the Dma zone of a
-    // large machine) refuses with every frame it has free. Present frames,
-    // not managed: managed grows after boot as reserved frames are given back
-    // (the .init sections, the boot image), and a sum taken from it at boot
-    // would fall short of the one later. Present is fixed and above both.
+    // A zone refusing a frame holds at most its floor, and never more than it has: a small zone
+    // whose reserve is above its size (the Dma zone of a large machine) refuses with every frame it
+    // has free. Present frames, not managed: managed grows after boot as reserved frames are given
+    // back (the .init sections, the boot image), so a sum taken from it at boot would fall short of
+    // the later one, while present is fixed and above both.
     usize total = 0;
     PmZone::for_each([&total](PmZone const &zone) {
         total += std::min(zone.normal_low_floor(), zone.present_frames());
@@ -322,14 +321,12 @@ namespace {
     /// for. The zone moved it and the node chose the zone; neither prepares
     /// it.
     auto prepare_alloc(PmFrame &frame, AllocRequest const &request) -> void {
-        // A pin says a frame stays where it is, and this one was on a free
-        // list a moment ago. Every mm:: path into stock asserts the same, in
-        // prepare_free() or PmZone::adopt(), under the same switch, so an owner freeing a pinned
-        // frame is stopped there. What this catches is a count that never
-        // passed prepare_free(): a frame given to PmNode::free_frames() or
-        // PmZone::free_frames() directly, a frame pinned while it was free,
-        // or descriptor storage that was not zeroed (init() does not write the
-        // count). A release build has neither check.
+        // A pin says a frame stays where it is, and this one was on a free list a moment ago. Every
+        // mm:: path into stock asserts the same, in prepare_free() or PmZone::adopt(), under the
+        // same switch, so an owner freeing a pinned frame is stopped there. What this catches is a
+        // count that never passed prepare_free(): a frame given to PmNode::free_frames() or
+        // PmZone::free_frames() directly, a frame pinned while it was free, or descriptor storage
+        // that was not zeroed (init() does not write the count). A release build has neither check.
         DEBUG_ASSERT(frame.pin_count() == 0, "frame {:#x} leaves a free list with {} pin(s)",
                      frame_to_phys(&frame), frame.pin_count());
 
@@ -412,14 +409,10 @@ namespace {
         ustl::Arc<AllocPolicy> policy;
     };
 
-    /// The calling thread's placement policy, or null.
-    ///
-    /// The thread's resource lock covers reading the policy and nothing more:
-    /// the policy may be replaced only under it (set_thread_policy()). It used
-    /// to be held by every node-less allocation entry around the whole
-    /// allocation, slow path included -- a spin lock with interrupts off, held
-    /// across a path that could reschedule(). Copying the Arc out is all that
-    /// needs it.
+    /// The calling thread's placement policy, or null. The thread's resource lock covers reading
+    /// the policy and nothing more: the policy may be replaced only under it (set_thread_policy()).
+    /// It is held only while copying the Arc out, not across the allocation, whose slow path can
+    /// reschedule().
     auto thread_policy() -> ustl::Arc<AllocPolicy> {
         auto *const thread = task::Thread::Current::get();
         // Only the calling thread replaces its own policy (set_thread_policy()),
@@ -514,19 +507,14 @@ namespace {
         auto take(usize const order) -> ktl::Result<PmFrame *> {
             DEBUG_ASSERT(m_home, "a run takes a block only after begin()");
             // Whether the calling thread may allocate at all: a thread that has
-            // disabled allocation (AllocState::disable()) is refused here,
-            // whichever way it asked. This is the one function every frame
-            // allocation reaches -- the node-less entries, the ones naming a node,
-            // and the bulk and fragment loops once per step -- so the rule cannot
-            // be walked around.
-            //
-            // It is a different question from where the frame comes from, and only
-            // that one depends on whether the caller named a node. So this is
-            // asked on every path, node named or not, and the placement policy
-            // only on the node-less ones (begin(), AllocRequest::resolve()).
-            //
-            // Thread::Current is always there by now: task::init_early() makes the
-            // boot thread current before the PMM exists.
+            // disabled allocation (AllocState::disable()) is refused here, whichever way it asked.
+            // This is the one function every frame allocation reaches (the node-less entries, the
+            // ones naming a node, and the bulk and fragment loops once per step), so the rule
+            // cannot be walked around. It is a different question from where the frame comes from,
+            // which depends on whether the caller named a node, so it is asked on every path and
+            // the placement policy only on the node-less ones (begin(), AllocRequest::resolve()).
+            // Thread::Current is always there by now: task::init_early() makes the boot thread
+            // current before the PMM exists.
             if (!task::Thread::Current::alloc_state().is_enabled()) {
                 return ustl::err(Status::AccessDenied);
             }
@@ -674,34 +662,23 @@ auto node_soft_affinity(NodeId nid) -> CpuMask const * {
 /// See the declaration in pmm.hpp for why the choice lives here.
 auto alloc_page_table(usize size, usize alignment, NodeId node) -> PhysAddr {
     if (pmm_enabled()) {
-        // With |node| as the home, so that `node` means the same thing
-        // on both sides of the handover. It used to be read only by the EarlyMem
-        // branch below, which made "a table on node N" honoured before the
-        // handover and silently ignored after it -- the caller's argument
-        // dropped in favour of whatever node the running CPU belongs to.
-        //
-        // Which node a page table sits on is not cosmetic under NUMA: the CPU
-        // that walks it is, by construction, one of the CPUs of the node whose
-        // memory it maps, and a table walk is a chain of dependent loads that
-        // the hardware cannot overlap.
-        //
-        // bootmem::ANY_NODE is >= MAX_NODES, which names no node, so "no
-        // preference" -- every in-tree caller today -- starts on the calling
-        // CPU's node, the thread's NUMA policy included (applied by
-        // resolve_home()). The AllocState counter applies either way:
+        // With |node| as the home, so that `node` means the same thing before and after the
+        // handover (EarlyMem and the buddy both honour it). Which node a page table sits on matters
+        // under NUMA: the CPU that walks it is, by construction, one of the CPUs of the node whose
+        // memory it maps, and a table walk is a chain of dependent loads the hardware cannot
+        // overlap. bootmem::ANY_NODE is >= MAX_NODES, which names no node, so "no preference"
+        // (every in-tree caller today) starts on the calling CPU's node, the thread's NUMA policy
+        // included (applied by resolve_home()); the AllocState counter applies either way, since
         // AllocationRun::take() checks it for every caller.
         //
-        // Through the pipeline under mm::alloc_frames(), not the entry itself:
-        // a page table is the page-table failure site's
-        // (test::AllocationSite::PageTable, asked in PageTable::allocate_table())
-        // and must not also count as a frame asked for with no home.
+        // Through the pipeline under mm::alloc_frames(), not the entry itself: a page table is the
+        // page-table failure site's (test::AllocationSite::PageTable, asked in
+        // PageTable::allocate_table()) and must not also count as a frame asked for with no home.
         //
-        // Without Gaf::CanBlock: every caller holds a page table's spin lock
-        // with interrupts off (PageTable::allocate_table(),
-        // PageTableDeposits::reserve()), so it cannot block, and says so. Its
-        // Min pass therefore goes a quarter below Min, as every caller that
-        // cannot block does (Watermarks::floor()): a page table is what lets the
-        // mapping that needs it go on.
+        // Without Gaf::CanBlock: every caller holds a page table's spin lock with interrupts off
+        // (PageTable::allocate_table(), PageTableDeposits::reserve()), so it cannot block, and says
+        // so. Its Min pass therefore goes a quarter below Min, as for every caller that cannot
+        // block (Watermarks::floor()): a page table is what lets the mapping that needs it go on.
         auto const result =
             priv::alloc_frames(Gaf::Zero, get_order(size / PAGE_SIZE), node, node_online_mask());
         if (!result) {
@@ -790,24 +767,15 @@ auto wake_free_memory_watcher() -> void {
     GATE.wake_watcher();
 }
 
-/// The node the calling CPU belongs to. Called from kmalloc and
-/// MemCache::allocate to resolve "no preference" into a real node, and from
-/// everywhere in mm that used to ask the topology directly.
-///
-/// Read out of the placement table rather than through the cached pointer, and
-/// not as an optimisation. That cache is a per-CPU `PmNode *`, so
-/// `CURRENT_INSTANCE->m_id` dereferences the *template* copy of that pointer
-/// at compile time -- it folds to `&(nullptr->m_id)`, i.e. the constant 4,
-/// which then gets handed to %gs as if it were a per-CPU handle. That is a
-/// wild access whichever model is in effect, and it stays wrong after the
-/// pointer is set, because the fold already happened.
-///
-/// The table is also the only answer that works this early: nothing fills the
-/// per-CPU pointer until CpuNodeMap::publish_all() runs from an init hook, while
-/// allocation starts asking for a node long before that.
-///
-/// The table is mm's own (CpuNodeMap), seeded once at bring-up from what
-/// the firmware declared. Nothing on this path asks kernel/lib/numa anything.
+/// The node the calling CPU belongs to. Called from kmalloc and MemCache::allocate to resolve "no
+/// preference" into a real node, and from everywhere in mm that needs it. Read out of the placement
+/// table (CpuNodeMap, mm's own, seeded once at bring-up from what the firmware declared) rather
+/// than through the cached per-CPU pointer: `CURRENT_INSTANCE->m_id` dereferences the template copy
+/// of that pointer at compile time, folds to `&(nullptr->m_id)`, and hands the constant 4 to %gs as
+/// if it were a per-CPU handle. The table is also the only answer that works this early: nothing
+/// fills the per-CPU pointer until CpuNodeMap::publish_all() runs from an init hook, while
+/// allocation starts asking for a node long before. Nothing on this path asks kernel/lib/numa
+/// anything.
 auto current_node() -> NodeId {
     return CpuNodeMap::node_of(CpuLocal::current_cpu());
 }
@@ -878,11 +846,8 @@ namespace priv {
 
         PmFrame::List list;
         auto rollback = gktl::defer([&list] { free_blocks(list); });
-        // One bit of |n| per step, whether or not it is set. The shift used to
-        // sit inside the branch that allocates, so the first clear bit was
-        // never shifted out: `continue` bumped the order and tested the same
-        // bit again, for ever. Any even |n| hung here -- n = 2 on its first
-        // step.
+        // One bit of |n| per step, whether or not it is set: the shift happens every step, so a
+        // clear bit is shifted out and the loop terminates for every |n|.
         for (usize order = 0; n > 0; order += 1, n >>= 1) {
             if ((n & 1) == 0) {
                 continue;

@@ -46,12 +46,9 @@ enum class MapOptions : u8 {
 };
 USTL_ENABLE_ENUM_BITMASK(MapOptions);
 
-/// An area's or mapping's attributes, fixed at construction. They describe
-/// its permission ceiling, kind, and restrictions such as sealing.
-///
-/// Not what a caller asked of a call: that is MapOptions, and a request that
-/// outlives the call is translated into a flag here at creation. See
-/// MapOptions.
+/// An area's or mapping's attributes, fixed at construction: its permission ceiling, kind, and
+/// restrictions such as sealing. Not what a caller asked of a call, which is MapOptions; a request
+/// that outlives the call is translated into a flag here at creation.
 enum class VmaFlags : u32 {
     None = 0,
 
@@ -61,25 +58,18 @@ enum class VmaFlags : u32 {
     Exec = 2_bit,
     PermMask = Write | Read | Exec,
 
-    // Set once, when a mapping is created with MapOptions::Sealed, and never
-    // cleared: an unmap, protect or destroy that meets a sealed mapping is
-    // refused (AccessDenied) whole, without touching anything else in its
-    // range. The address space's own teardown is not such an operation; it
-    // is the kernel taking the space away, not a program changing its shape.
-    // Read under the address space lock and never written after the mapping
-    // is linked, so it needs nothing more.
+    // Set once, when a mapping is created with MapOptions::Sealed, and never cleared: an unmap,
+    // protect or destroy that meets a sealed mapping is refused (AccessDenied) whole, touching
+    // nothing else in its range. The address space's own teardown is not such an operation. Read
+    // under the address space lock and never written after the mapping is linked.
     Sealed = 3_bit,
 
-    // Only serves VmArea: whether a mapping or sub-area may go at a place its
-    // creator chose. Without it, creation takes VirtAddr::Anywhere and the
-    // VMM chooses the location, so callers cannot fix their own addresses
-    // and defeat randomisation.
-    // VmArea::reserve() is a placement like any other and asks it too. A
-    // mapping never carries it.
-    // Every root area has it. A sub-area has it when it is made with it,
-    // whether or not its parent does: the sub-area itself was placed by the
-    // VMM, so places chosen inside it fix only where things lie relative to
-    // each other. Set when the area is made and never changed.
+    // Only serves VmArea: whether a mapping or sub-area may go at a place its creator chose.
+    // Without it, creation takes VirtAddr::Anywhere and the VMM chooses, so callers cannot fix
+    // their own addresses and defeat randomisation. VmArea::reserve() asks it too; a mapping never
+    // carries it. Every root area has it; a sub-area has it when made with it, whether or not its
+    // parent does, since places chosen inside a VMM-placed sub-area fix only where things lie
+    // relative to each other. Set when the area is made and never changed.
     CanMapSpecific = 4_bit,
 
     // Distinguishes VmMapping nodes from VmArea nodes.
@@ -124,9 +114,8 @@ class VmAreaOrMapping: public ustl::RefCounted<VmAreaOrMapping, ustl::sync::Thre
     using Self = VmAreaOrMapping;
     using Base = ustl::RefCounted<Self, ustl::sync::ThreadSafePolicy>;
 
-    // Base::destroy() calls ~VmAreaOrMapping() through the base class on the
-    // final release(); without this friend, that call is ill-formed since
-    // the destructor below is protected.
+    // Base::destroy() calls ~VmAreaOrMapping() through the base class on the final release(); the
+    // destructor is protected, so the call needs this friend.
     friend Base;
 
   public:
@@ -147,9 +136,8 @@ class VmAreaOrMapping: public ustl::RefCounted<VmAreaOrMapping, ustl::sync::Thre
         return m_size;
     }
 
-    /// The name it was built with. Every name is a string literal today, so
-    /// the pointer outlives the node; one copied from a caller would have to
-    /// be stored, not borrowed, before this could hand it out.
+    /// The name it was built with. Every name is a string literal, so the pointer outlives the
+    /// node.
     [[nodiscard]]
     FORCE_INLINE
     auto name() const -> char const * {
@@ -204,47 +192,30 @@ class VmAreaOrMapping: public ustl::RefCounted<VmAreaOrMapping, ustl::sync::Thre
         }
     };
 
-    /// The last address inside the area, rather than the first one past it.
-    ///
-    /// There is no exclusive end to be had here. The kernel root VMA is
-    /// [0xFFFFFF8000000000, 0x8000000000) and that sum is exactly 2^64, so
-    /// `m_base + m_size` wraps to 0: every "starts below the end" test against
-    /// the root answered no, and a walk over the whole root came back with no
-    /// children at all. An inclusive last address cannot wrap while the area is
-    /// non-empty, and every area is -- resolve_range_locked() rejects a
-    /// zero-length request before there is an area to ask.
-    ///
-    /// Containment is deliberately not written in these terms: contains() and
-    /// check_range() stay in offset form, which is wrap-free for the same
-    /// reason and reads better for "is this address mine". This is the other
-    /// half of the job -- comparing one area's extent against another's, where
-    /// an offset would first have to be rebased onto a common origin and would
-    /// stop reading like an address.
+    /// The last address inside the area, not the first one past it: the kernel root VMA is
+    /// [0xFFFFFF8000000000, 0x8000000000) and that sum is exactly 2^64, so an exclusive `m_base +
+    /// m_size` wraps to 0. An inclusive last address cannot wrap while the area is non-empty, and
+    /// every area is (resolve_range_locked() rejects a zero-length request). Containment stays in
+    /// offset form (contains(), check_range()), which is wrap-free too; this serves comparing one
+    /// area's extent against another's, where an offset would first have to be rebased onto a
+    /// common origin.
     FORCE_INLINE
     auto last() const -> VirtAddr {
         DEBUG_ASSERT(m_size, "an empty area has no last address");
         return m_base + m_size - 1;
     }
 
-    /// Augmentation that lets `VmaSet::find_spot` locate a free gap by
-    /// descending the tree instead of walking every area in order.
-    ///
-    /// The aggregate lives in the B-tree's nodes, not in the areas, so an
-    /// area carries no per-node bookkeeping at all. A node folds its
-    /// children and values strictly in key order, which is what makes the
-    /// seam term below well defined: `combine(left, right)` really does mean
-    /// "left is entirely below right in address order".
+    /// Augmentation that lets `VmaSet::find_spot` locate a free gap by descending the tree instead
+    /// of walking every area in order. The aggregate lives in the B-tree's nodes, not in the areas.
+    /// A node folds its children and values strictly in key order, which makes the seam term well
+    /// defined: `combine(left, right)` means "left is entirely below right in address order".
     struct GapAugment final {
         using Element = Self *;
         static constexpr auto EXTENSIONS = ustl::collections::intrusive::Extension::Augment;
 
         struct Aggregate {
-            /// No areas underneath: the span terms are meaningless and the
-            /// seam with a neighbour must not be computed.
-            ///
-            /// The aggregate's one yes/no fact, so it has no word to share.
-            /// An impossible span (start above last) could stand for it, but
-            /// every reader would then have to know the trick.
+            /// No areas underneath: the span terms are meaningless and the seam with a neighbour
+            /// must not be computed.
             bool m_empty{true};
             VirtAddr m_min_start{};
             VirtAddr m_max_last{};
@@ -278,13 +249,11 @@ class VmAreaOrMapping: public ustl::RefCounted<VmAreaOrMapping, ustl::sync::Thre
             if (right.m_max_gap > max_gap) {
                 max_gap = right.m_max_gap;
             }
-            // The seam the fold just closed: everything on the left ends at
-            // `left.m_max_last`, everything on the right starts at
-            // `right.m_min_start`. Spelt as a subtraction rather than as
-            // `left.m_max_last + 1 < right.m_min_start`, because that increment
-            // is precisely the wrap the inclusive form exists to avoid. Two
-            // adjacent extents give a seam of zero, which no request can want,
-            // so they need no case of their own.
+            // The seam the fold just closed: everything on the left ends at `left.m_max_last`,
+            // everything on the right starts at `right.m_min_start`. Spelt as a subtraction, since
+            // `left.m_max_last + 1 < right.m_min_start` is the wrap the inclusive form avoids. Two
+            // adjacent extents give a seam of zero, which no request can want, so they need no case
+            // of their own.
             if (right.m_min_start > left.m_max_last) {
                 auto const seam = right.m_min_start - left.m_max_last - 1;
                 if (seam > max_gap) {
@@ -302,26 +271,11 @@ class VmAreaOrMapping: public ustl::RefCounted<VmAreaOrMapping, ustl::sync::Thre
     };
 
   protected:
-    /// `magic` is the derived class's own `gktl::magic<Derived>()`, passed in
-    /// because only the derived constructor knows what it is being built as,
-    /// and the canary has to hold that from the start. Same shape, and for the
-    /// same reason, as `VmObject`'s constructor.
-    ///
-    /// It used to be a pair of `gktl::magic("VmArea")`-style constants declared
-    /// here, which gave each type two identities that disagreed in silence: the
-    /// object carried the hash of the bare literal `"VmMapping"`, while every
-    /// `Canary::verify<VmMapping>()` demanded the hash of the *qualified*
-    /// `"ours::mm::VmMapping"` that `gktl::TypeName` recovers from
-    /// `__PRETTY_FUNCTION__`. Both are `u32`, so no call site could show the
-    /// difference; the mismatch surfaced only once the checks began to be
-    /// spelt `verify<Self>()`, and then only at whichever of them the boot
-    /// reached first. `VmObject` was cut over for exactly this and left a
-    /// comment saying this class already had the right shape -- it did not.
-    ///
-    /// Seeding from the type rather than from a spelling of its name is what
-    /// removes the failure mode, not merely this instance of it: there is one
-    /// identity per type, and the constant that could drift out of step no
-    /// longer exists to be written.
+    /// `magic` is the derived class's own `gktl::magic<Derived>()`, passed in because only the
+    /// derived constructor knows what it is being built as and the canary has to hold that from the
+    /// start; the same shape as `VmObject`'s constructor. Seeding from the type rather than from a
+    /// spelling of its name gives one identity per type, so every `Canary::verify<Self>()` agrees
+    /// with the object.
     VmAreaOrMapping(u32 magic, VirtAddr base, usize size, VmaFlags vmaf, VmArea *, VmAspace *,
                     char const *);
     ~VmAreaOrMapping() override = default;
@@ -382,15 +336,10 @@ struct VmaBaseOfPointer final {
     }
 };
 
-/// The set of areas a `VmArea` owns, keyed by base address.
-///
-/// The B-tree is a *member*, not a base, and that is load-bearing rather
-/// than stylistic: the set holds a strong reference on every area it points
-/// at, and inheriting would re-expose the tree's own `insert`/`erase`, which
-/// take and drop pointers with no reference counting at all. A caller
-/// reaching one of those would leave the tree pointing at an area that can
-/// then be destroyed. Composition makes the retain/release pairing the only
-/// way in or out.
+/// The set of areas a `VmArea` owns, keyed by base address. The B-tree is a member, not a base: the
+/// set holds a strong reference on every area it points at, and inheriting would re-expose the
+/// tree's own `insert`/`erase`, which take and drop pointers with no reference counting.
+/// Composition makes the retain/release pairing the only way in or out.
 class VmaSet {
     using Self = VmaSet;
     using Tree =
@@ -442,61 +391,44 @@ class VmaSet {
         return m_tree.end();
     }
 
-    /// Takes a reference once the area is actually in the tree. Insertion
-    /// allocates node storage, so unlike the intrusive set this replaced it
-    /// can fail; no reference is taken when it does, nor when an area with
-    /// the same base is already present.
+    /// Takes a reference once the area is actually in the tree. Insertion allocates node storage
+    /// and can fail; no reference is taken when it does, nor when an area with the same base is
+    /// already present.
     auto insert(VmAreaOrMapping &value) -> Status;
 
     /// Removes `value` and drops the set's reference. The area may be
     /// destroyed by the time this returns, if nothing else holds it.
     auto erase(VmAreaOrMapping &value) -> void;
 
-    /// Removes what `pos` names and returns the position after it, so a walk
-    /// that erases as it goes keeps its place.
-    ///
-    /// The successor is not free: the underlying tree implements this by
-    /// remembering the next key, erasing, and looking that key up again, since
-    /// an erase can rebalance and no iterator survives that. So an erasing step
-    /// costs O(log n) where a plain ++ costs O(1) amortised -- which is the
-    /// reason to reach for this only on the steps that actually erase.
-    ///
-    /// Drops the set's reference, so the area may be gone when this returns
-    /// unless the caller holds one of its own.
+    /// Removes what `pos` names and returns the position after it, so a walk that erases as it goes
+    /// keeps its place. The successor costs O(log n) where a plain ++ costs O(1) amortised: the
+    /// tree remembers the next key, erases, and looks the key up again, since an erase can
+    /// rebalance and no iterator survives that. Use it only on the steps that erase. Drops the
+    /// set's reference, so the area may be gone when this returns unless the caller holds one of
+    /// its own.
     auto erase(IterMut pos) -> IterMut;
 
-    /// The first area that can cover an address at or above |addr|, or end().
-    ///
-    /// Two candidates and only one of them is the lower bound: the first area
-    /// whose base is at or after |addr|, and the one before it, which starts
-    /// lower and may still reach as far as |addr|. Anything before *that* ends
-    /// below |addr|, because the areas are disjoint and ordered.
-    ///
-    /// Every range walk begins here -- Enumerator, has_range() and the erasing
-    /// walk in VmArea::unmap_locked() -- because the step-back is the half that
-    /// is easy to omit, and omitting it drops an area silently.
+    /// The first area that can cover an address at or above |addr|, or end(). Two candidates, one
+    /// the lower bound: the first area whose base is at or after |addr|, and the one before it,
+    /// which starts lower and may still reach |addr|; anything before that ends below |addr|, since
+    /// the areas are disjoint and ordered. Every range walk begins here (Enumerator, has_range(),
+    /// the erasing walk in VmArea::unmap_locked()), so the step-back is never omitted.
     auto seek(VirtAddr addr) -> IterMut;
     auto seek(VirtAddr addr) const -> Iter;
 
     /// Releases every area and empties the set.
     auto clear() -> void;
 
-    /// Determine that in this set if a region contains the range [base, base + size).
-    ///
-    /// Return true if contains, otherwise false.
+    /// Whether a region in this set contains the range [base, base + size).
     auto has_range(VirtAddr base, usize size) const -> bool;
 
     auto find_spot(usize size, usize align, VirtAddr lower_bound, VirtAddr upper_bound) const
         -> ustl::Result<VirtAddr, Status>;
 
-    /// The first area whose base is at or after |addr|, or NONE when every
-    /// area starts below it.
-    ///
-    /// Keyed on base alone, which is the whole subtlety: an area starting
-    /// below |addr| may still reach past it, so this is never the complete
-    /// answer to "what covers |addr|". Every range walk has to look at the
-    /// area before this one too -- see Enumerator's constructor and
-    /// has_range(), which are the two places that reasoning is written out.
+    /// The first area whose base is at or after |addr|, or NONE when every area starts below it.
+    /// Keyed on base alone: an area starting below |addr| may still reach past it, so this is not
+    /// the complete answer to "what covers |addr|"; Enumerator's constructor and has_range() also
+    /// look at the area before it.
     FORCE_INLINE
     auto lower_bound(VirtAddr addr) -> ustl::Option<IterMut> {
         return m_tree.lower_bound(addr);
@@ -510,36 +442,22 @@ class VmaSet {
     Tree m_tree;
 };
 
-/// Walks the areas overlapping [min, max), in address order.
-///
-/// The seek is the entire point. The set is a B-tree keyed by base, so the
-/// first area of a range is O(log n) away; every range operation on a VmArea
-/// used to scan from the front instead, which made unmap, protect and -- worst
-/// of all, since it runs on every page fault -- find_mapping_locked() linear in
-/// the number of children.
-///
-/// Collecting the walk here rather than repeating it at each call site is not
-/// only about not repeating code: the "area before the lower bound may reach
-/// into the window" case is easy to leave out, and leaving it out loses a
-/// child silently rather than failing.
+/// Walks the areas overlapping [min, max), in address order. The set is a B-tree keyed by base, so
+/// the first area of a range is O(log n) away. The walk is collected here so the "area before the
+/// lower bound may reach into the window" case is written once.
 class VmaSet::Enumerator final {
   public:
-    /// The window is [first, last], both ends inclusive, because an exclusive
-    /// one cannot name a window that runs to the top of the address space --
-    /// see VmAreaOrMapping::last(). Dumping or tearing down a whole VmArea is
-    /// exactly that window on the kernel root VMA.
+    /// The window is [first, last], both ends inclusive, since an exclusive end cannot name a
+    /// window that runs to the top of the address space (VmAreaOrMapping::last()); dumping or
+    /// tearing down the kernel root VMA is such a window.
     Enumerator(VmaSet &, VirtAddr first, VirtAddr last);
     ~Enumerator() = default;
 
-    /// The next area overlapping the window, or nullptr once the walk is past
-    /// it. Every area handed out genuinely overlaps; the caller does not have
-    /// to re-check.
-    ///
-    /// The iterator advances before the area is returned, so a caller may drop
-    /// its own reference to what it receives. It may not erase from the set:
-    /// a B-tree erase can rebalance nodes and this iterator does not survive
-    /// that, wherever in the tree the erase happened. VmArea::unmap_locked()
-    /// shows how a walk that destroys its children is written instead.
+    /// The next area overlapping the window, or nullptr once the walk is past it. Every area handed
+    /// out genuinely overlaps. The iterator advances before the area is returned, so a caller may
+    /// drop its own reference to what it receives. It may not erase from the set: a B-tree erase
+    /// can rebalance nodes and this iterator does not survive that; VmArea::unmap_locked() shows
+    /// how a walk that destroys its children is written.
     auto next() -> VmAreaOrMapping *;
 
   private:

@@ -3,10 +3,8 @@
 #ifndef OURS_MM_PRIV_ALLOC_REQUEST_HPP
 #define OURS_MM_PRIV_ALLOC_REQUEST_HPP 1
 
-// CpuNum, NodeId and usize come from <ours/types.hpp>, so this does not pull in
-// <ours/cpu.hpp>. <ours/mm/types.hpp> is here for ZoneType, which the zone
-// range below needs; it is the one heavy include, and the host test builds
-// with it the same way the other mm smoke tests do.
+// CpuNum, NodeId and usize come from <ours/types.hpp>, so <ours/cpu.hpp> is not pulled in;
+// <ours/mm/types.hpp> is for ZoneType, which the zone range below needs.
 #include <ours/mm/alloc_flags.hpp>
 #include <ours/mm/priv/alloc_policy.hpp>
 #include <ours/mm/types.hpp>
@@ -17,48 +15,25 @@
 #include <ustl/util/enum_bits.hpp>
 
 namespace ours::mm {
-/// One allocation, resolved: what the caller asked for and what the allocator
-/// worked out from it.
-///
-/// Built once, by AllocRequest::resolve(), and read -- never written -- by every
-/// layer below. That is the whole point of it. The walk, the zones and the
-/// postamble used to be handed four parameters: an `Gaf`, an `order`, an
-/// `AllocationOptions` and a `MemoryAllocationContext`. Three of those were
-/// views of one thing and the fourth was an option set that was always empty,
-/// so each layer re-derived from them whatever it needed.
-///
-/// Immutable, and the type is what says so. A value one thread owns for the
-/// length of one allocation needs no synchronisation at all, which is what
-/// lets the zone walk read it outside every lock -- but a struct of public
-/// fields with a comment saying "immutable on purpose" enforces nothing, and
-/// `pmnode.test` was already assigning to two of them. So the state is private
-/// and reachable only through accessors, the constructor is private too, and a
-/// request that differs from another is derived with with_nodes() or
-/// with_zone_range() rather than poked.
-///
-/// The walk's cursor is deliberately not in here: a mutable iteration position
-/// inside an otherwise read-only value is what made the shape it replaces hard
-/// to reason about. ZoneCandidates holds it.
+/// One allocation, resolved: what the caller asked for and what the allocator worked out from it.
+/// Built once, by AllocRequest::resolve(), and read, never written, by every layer below. The type
+/// enforces that: the state is private and reachable only through accessors, the constructor is
+/// private, and a request that differs from another is derived with with_nodes() or
+/// with_zone_range(). A value one thread owns for the length of one allocation needs no
+/// synchronisation, which lets the zone walk read it outside every lock. The walk's cursor is not
+/// in here, since a mutable iteration position inside a read-only value is hard to reason about;
+/// ZoneCandidates holds it.
 class AllocRequest final {
     using Self = AllocRequest;
 
   public:
-    /// Where an allocation comes from: the node that is to serve it and the CPU
-    /// that asked.
-    ///
-    /// One type for the two because NodeId and CpuNum are both aliases of u32, so
-    /// as two adjacent parameters they were interchangeable to the compiler, and
-    /// a transposed call built a request that named a CPU as its home node and a
-    /// node as its initiator -- silently, and then wrongly for the rest of the
-    /// allocation: the walk would start from whatever node had the CPU's number
-    /// and the locality counters would compare against it. Folding the pair into
-    /// one argument leaves exactly one place where the two can still be confused,
-    /// the brace that builds an Origin, and both of its writers name the fields so
-    /// that even that place is checked -- a designated initialiser out of
-    /// declaration order does not compile.
-    ///
-    /// A plain record rather than a class with accessors: there is no invariant
-    /// over the pair, and its readers fill and read it field by field.
+    /// Where an allocation comes from: the node that is to serve it and the CPU that asked. One
+    /// type for the two because NodeId and CpuNum are both aliases of u32, so as two adjacent
+    /// parameters a transposed call would build a request naming a CPU as its home node and a node
+    /// as its initiator, silently and wrongly for the rest of the allocation. Folded into one
+    /// argument, the only place left to confuse them is the brace that builds an Origin, and both
+    /// writers name the fields, so a designated initialiser out of declaration order does not
+    /// compile. A plain record: there is no invariant over the pair.
     struct Origin {
         /// The node serving this allocation. Not necessarily the node |cpu| is
         /// on: a caller may name a node directly, and the thread's memory policy
@@ -69,12 +44,11 @@ class AllocRequest final {
         CpuNum cpu;
     };
 
-    /// What the caller asked for, unchanged, for logs and tests. Nothing below
-    /// the request reads bits out of it: the pipeline asks the request the
-    /// questions below (may_block(), may_wait(), waits_at_low(), zeroes(),
-    /// is_confined()), so what each bit means is decided here. Above it, only
-    /// the public entries' precondition checks read the raw flags; whether
-    /// Gaf::ThisNode keeps the placement policy out is AllocRequest::resolve()'s.
+    /// What the caller asked for, unchanged, for logs and tests. Nothing below the request reads
+    /// bits out of it: the pipeline asks the request (may_block(), may_wait(), waits_at_low(),
+    /// zeroes(), is_confined()), so what each bit means is decided here. Above it, only the public
+    /// entries' precondition checks read the raw flags; whether Gaf::ThisNode keeps the placement
+    /// policy out is AllocRequest::resolve()'s.
     [[nodiscard]]
     FORCE_INLINE
     constexpr auto flags() const -> Gaf {
@@ -116,20 +90,11 @@ class AllocRequest final {
         return m_origin.cpu;
     }
 
-    /// The lowest and the highest zone type this allocation may be served
-    /// from, both bounds inclusive.
-    ///
-    /// Here rather than implied, because zones are not interchangeable: a Dma
-    /// zone's frames are addressable by a device that cannot reach higher
-    /// memory, and a Normal zone's are not. An interface that lets every
-    /// caller treat them as one thing unifies them by pretending the
-    /// difference away, and the difference is the only reason zones exist.
-    ///
-    /// Every caller gets the whole range today because no Gaf bit names a
-    /// zone -- the Dma, Dma32 and Movable bits that once did were never passed
-    /// by anyone and are gone. What this changes is that the range is a value
-    /// on the request, set in one place, rather than a constant pair written
-    /// into the walk.
+    /// The lowest and the highest zone type this allocation may be served from, both bounds
+    /// inclusive. Explicit because zones are not interchangeable: a Dma zone's frames are
+    /// addressable by a device that cannot reach higher memory, and a Normal zone's are not. No Gaf
+    /// bit names a zone, so every caller gets the whole range; the range is a value on the request,
+    /// set in one place.
     [[nodiscard]]
     FORCE_INLINE
     constexpr auto lowest_zone() const -> ZoneType {
@@ -142,19 +107,17 @@ class AllocRequest final {
         return m_highest_zone;
     }
 
-    /// Whether this request may use less memory than an ordinary one: its
-    /// home node alone (Gaf::ThisNode), fewer nodes than its caller allowed
-    /// because the thread's placement policy narrowed them (Bind), or a
-    /// narrower range of zone types than Dma through Normal. A node set the
-    /// caller narrowed -- the mask a test hands mm::priv::alloc_frames(),
-    /// which stands in for a smaller machine -- does not count.
+    /// Whether this request may use less memory than an ordinary one: its home node alone
+    /// (Gaf::ThisNode), fewer nodes than its caller allowed because the thread's placement policy
+    /// narrowed them (Bind), or a narrower range of zone types than Dma through Normal. A node set
+    /// the caller narrowed, such as the mask a test hands mm::priv::alloc_frames() to stand in for
+    /// a smaller machine, does not count.
     ///
-    /// The free-memory gate and the memory watchdog count the whole
-    /// machine, so they say nothing about the memory such a request can
-    /// use: its zones can all be short while the machine's count is healthy,
-    /// and then nothing machine-wide is bound to end a wait of its own. So
-    /// it is not put off at a zone's Low when it could wait; it goes on to
-    /// Min like a request that cannot, and fails there (AllocationRun::take()).
+    /// The free-memory gate and the memory watchdog count the whole machine, so they say nothing
+    /// about the memory such a request can use: its zones can all be short while the machine's
+    /// count is healthy, and then nothing machine-wide is bound to end a wait of its own. So it is
+    /// not put off at a zone's Low when it could wait; it goes on to Min like a request that
+    /// cannot, and fails there (AllocationRun::take()).
     [[nodiscard]]
     FORCE_INLINE
     constexpr auto is_confined() const -> bool {
@@ -212,15 +175,8 @@ class AllocRequest final {
         return !!(m_alloc_flags & Gaf::Zero);
     }
 
-    /// This request restricted to |nodes|, as a new value.
-    ///
-    /// The sanctioned way to vary a resolved request, and the reason the
-    /// fields could become private without losing anything: a caller that
-    /// needs a different node set gets a second request rather than editing
-    /// the first, so the one every layer below reads is still the one
-    /// AllocRequest::resolve() produced. `pmnode.test` is the only caller today,
-    /// where each case needs one field of the request moved and the rest left
-    /// alone.
+    /// This request restricted to |nodes|, as a new value: the way to vary a resolved request, so
+    /// that the one every layer below reads is still the one AllocRequest::resolve() produced.
     [[nodiscard]]
     FORCE_INLINE
     constexpr auto with_nodes(NodeMask const &nodes) const -> Self {
@@ -241,24 +197,17 @@ class AllocRequest final {
         return derived;
     }
 
-    /// Resolves a caller's ask into the request every layer below reads.
+    /// Resolves a caller's ask into the request every layer below reads. Pure: everything it needs
+    /// is an argument, including |origin| (the calling CPU and node) and the thread's placement
+    /// policy, so the same code runs in a host test without a kernel.
     ///
-    /// Pure: everything it needs is an argument, including the calling CPU and
-    /// the thread's placement policy, so the same code runs in a host test
-    /// without a kernel. That is also why it takes |origin| rather than reading
-    /// the current node and CPU.
-    ///
-    /// |policy| is the calling thread's, for an allocation that names no node;
-    /// none for one that does, since a node named is the caller's choice and no
-    /// policy moves it. Gaf::ThisNode keeps the policy out too: the request is
-    /// its home node's alone, whatever the policy would say. Otherwise the
-    /// policy places it (AllocPolicy::place()): it may move the home and narrow
-    /// the nodes, and a request whose nodes it narrowed is confined.
-    /// |policy_turn| is how many allocations the thread handed |policy| before
-    /// this one, which is what Interleave counts.
-    ///
-    /// The only way to build an AllocRequest from scratch, which is what makes
-    /// "resolved" true of every request that exists.
+    /// |policy| is the calling thread's, for an allocation that names no node; none for one that
+    /// does, since a node named is the caller's choice and no policy moves it. Gaf::ThisNode keeps
+    /// the policy out too: the request is its home node's alone. Otherwise the policy places it
+    /// (AllocPolicy::place()): it may move the home and narrow the nodes, and a request whose nodes
+    /// it narrowed is confined. |policy_turn| is how many allocations the thread handed |policy|
+    /// before this one, which is what Interleave counts. The only way to build an AllocRequest from
+    /// scratch, which makes "resolved" true of every request that exists.
     [[nodiscard]]
     FORCE_INLINE
     static auto resolve(Gaf const alloc_flags, usize const order, NodeMask const &nodes,
@@ -284,10 +233,9 @@ class AllocRequest final {
             allowed,
             origin,
             resolved,
-            // No Gaf bit names a zone, so every allocation may use Dma through
-            // Normal. Movable and Dynamic are above the bound deliberately: a
-            // caller that has not said it can take movable memory must not be
-            // given it.
+            // No Gaf bit names a zone, so every allocation may use Dma through Normal. Movable and
+            // Dynamic stay above the bound: a caller that has not said it can take movable memory
+            // must not be given it.
             ZoneType::Dma,
             ZoneType::Normal,
         };
@@ -323,10 +271,9 @@ class AllocRequest final {
     usize m_order;
     NodeMask m_allowed_nodes;
 
-    /// Kept whole rather than unpacked into two members, so that the type
-    /// which made the call unconfusable is the same one a later reader of this
-    /// class sees. home_node() and initiator() are still the way out: nothing
-    /// wants the pair back.
+    /// Kept whole rather than unpacked into two members, so the type that keeps the node and the
+    /// CPU from being confused is the one a reader of this class sees. home_node() and initiator()
+    /// are the way out.
     Origin m_origin;
 
     Resolved m_resolved;

@@ -9,42 +9,22 @@
 #include <ustl/views/span.hpp>
 
 namespace ours::mm {
-/// The zones of a node an allocation may draw from, in the order it should try
-/// them: a range over a candidate list, narrowed by one request's criterion.
-///
-/// The candidate range holds eligibility filtering. Choosing a zone per
-/// allocation used to live in a lambda inside
-/// PmNode::get_frame_from_zone_list(), with the node filter written out there
-/// and again in a walk that nothing on the allocation path used -- so a
-/// question about a candidate's fitness had no home, which is why an admission
-/// check against a zone's watermarks ended up inside the zone, the object that
-/// owns the free lists, rather than beside the choice it informs.
-///
-/// The zone order and criterion are fixed for the allocation. The position
-/// belongs to the Iterator that begin() hands out. The criterion is the
-/// request's, and the request is still a separate value because it outlives
-/// no walk and is shared by every layer -- what the range adds is the
-/// walk, not the policy.
-///
-/// Three filters, in the order that rejects most cheaply first: a hole in the
-/// by-type array, then the zone's type against the request's range, then its
-/// node against the request's mask.
+/// The zones of a node an allocation may draw from, in the order it should try them: a range over a
+/// candidate list, narrowed by one request's criterion. The zone order and criterion are fixed for
+/// the allocation; the position belongs to the Iterator that begin() hands out. The criterion is
+/// the request's; what the range adds is the walk, not the policy. Three filters, in the order that
+/// rejects most cheaply first: a hole in the by-type array, then the zone's type against the
+/// request's range, then its node against the request's mask.
 class ZoneCandidates final {
     using Self = ZoneCandidates;
     using Zones = ustl::views::Span<PmZone *const>;
 
   public:
-    /// One position in the walk: parked on a candidate that passed every
-    /// filter, or past the last candidate.
-    ///
-    /// The position lives here rather than on the candidates so that the walk
-    /// is an ordinary range: a caller writes `for (auto &zone: candidates)` and
-    /// stops with `break`, which is what taking a frame from the first zone
-    /// that can spare one looks like. The shape this replaces was a `next()`
-    /// returning null as its sentinel -- a C iterator, where the end of the
-    /// candidates and a zone that failed a filter were the same answer, and
-    /// where walking the same candidates twice silently continued the first
-    /// walk.
+    /// One position in the walk: parked on a candidate that passed every filter, or past the last
+    /// candidate. The position lives here rather than on the candidates so the walk is an ordinary
+    /// range: a caller writes `for (auto &zone: candidates)` and stops with `break`, which is what
+    /// taking a frame from the first zone that can spare one looks like, and walking the same
+    /// candidates twice starts afresh.
     class Iterator final {
       public:
         FORCE_INLINE
@@ -128,9 +108,8 @@ class ZoneCandidates final {
             return false;
         }
 
-        // Both bounds, unlike the walk this replaces, which read only the
-        // upper one -- so a caller asking to keep off the low zones was
-        // served from them anyway.
+        // Both bounds of the request's zone range, so a caller asking to keep off the low zones is
+        // not served from them.
         auto const type = zone->zone_type();
         if (type < m_request.lowest_zone() || type > m_request.highest_zone()) {
             return false;
