@@ -1,28 +1,24 @@
 /// SPDX-License-Identifier: MIT
 /// Copyright (c) 2026 ours Developers
 ///
-/// volume-manager -- the logical volume layer (the LVM round): it scans
-/// the block devices its manifest routes to it for PV headers, assembles
-/// the volume group, and serves the group's logical volumes as
-/// ours.block.Block -- the same protocol the device drivers speak, so the
-/// filesystem on top cannot tell an LV from a partition-sized disk, and
-/// does not: the logical addressing is this component's.
+/// volume-manager -- the logical volume layer: it scans the block devices its manifest routes to it
+/// for PV headers, assembles the volume group, and serves the group's logical volumes as
+/// ours.block.Block, the same protocol the device drivers speak, so the filesystem on top cannot
+/// tell an LV from a partition-sized disk, and does not: the logical addressing is this
+/// component's.
 ///
-/// The scan: each routed device is read at its first sectors, where a PV
-/// header names itself -- magic, version, CRC, the VG it belongs to and
-/// the segments this PV carries. A device without one is not a PV; a
-/// device with one joins the group. The group is complete when every
-/// segment's PV joined and every striped LV's legs are all present; then
-/// the served LV answers as a block device whose geometry is its own.
+/// The scan: each routed device is read at its first sectors, where a PV header names itself
+/// (magic, version, CRC, the VG it belongs to and the segments this PV carries). A device without
+/// one is not a PV; a device with one joins the group. The group is complete when every segment's
+/// PV joined and every striped LV's legs are all present; then the served LV answers as a block
+/// device whose geometry is its own.
 ///
-/// A device that is not a PV may still be a disk the filesystem is meant
-/// to use: the filesystem's only route to a block device runs through this
-/// component, so a machine whose disk carries a partition table and no
-/// volume group would otherwise have no filesystem at all. The first such
-/// device that names a GPT is kept apart, and when no complete group forms
-/// it is served as it is. A device that names no GPT is not served: the
-/// filesystem lays a volume on a device that names no partition table, and
-/// it would do that to a blank disk, to a foreign filesystem's, or to a PV
+/// A device that is not a PV may still be a disk the filesystem is meant to use: the filesystem's
+/// only route to a block device runs through this component, so a machine whose disk carries a
+/// partition table and no volume group would otherwise have no filesystem at all. The first such
+/// device that names a GPT is kept apart, and when no complete group forms it is served as it is. A
+/// device that names no GPT is not served: the filesystem lays a volume on a device that names no
+/// partition table, and it would do that to a blank disk, to a foreign filesystem's, or to a PV
 /// whose header is damaged.
 ///
 /// The objects:
@@ -36,16 +32,14 @@
 ///     the passthrough server over the plain disk, one call per request;
 ///   - the Loop, the outgoing directory, and the one served protocol.
 ///
-/// The events: the root routes the device drivers' ours.block.Block to
-/// this component under the names its manifest uses; the scan reads each;
-/// the complete group's first LV is served, and the filesystem routes to
-/// it open the LV and never the disk. Without a complete group the plain
-/// disk is served the same way, under the same name.
+/// The events: the root routes the device drivers' ours.block.Block to this component under the
+/// names its manifest uses; the scan reads each; the complete group's first LV is served, and the
+/// filesystem routes to it open the LV and never the disk. Without a complete group the plain disk
+/// is served the same way, under the same name.
 ///
-/// Resident, as the drivers are: a scan that finds no complete group is
-/// an answer, not an exit -- the component serves nothing and waits. One
-/// group, its first LV served this round; multi-LV exposure is the
-/// device tree's work (dev/class/block), a later round's.
+/// Resident, as the drivers are: a scan that finds no complete group is an answer, not an exit: the
+/// component serves nothing and waits. One group is served, its first LV; exposing several LVs is
+/// the device tree's work (dev/class/block).
 #include <ours/process_args.hpp>
 #include <ours/status.hpp>
 #include <ours/types.hpp>
@@ -288,11 +282,9 @@ auto main(int, char **) -> int {
         release_plain(found);
     }
 
-    // Without a group the plain disk is what is served, and its geometry is
-    // asked once: a disk's size does not change under the one server that
-    // speaks to it. Nothing to serve is an answer, not a failure -- the
-    // routes to this component's protocol answer NotFound while it is gone,
-    // and a later round's rescan would look again.
+    // Without a group the plain disk is what is served, and its geometry is asked once: a disk's
+    // size does not change under the one server that speaks to it. Nothing to serve is an answer,
+    // not a failure: the routes to this component's protocol answer NotFound while it is gone.
     auto geometry = block_server::Geometry{};
     if (!has_group) {
         if (found.plain == nullptr) {

@@ -99,14 +99,11 @@ inline constexpr auto FIXED_HANDLES = usize{1} + MAX_BOOT_NODES;
 /// handles are now (<ours/syscall.hpp>, HANDLE_MAX_PER_PROCESS).
 inline constexpr auto HANDLES_PER_COMPONENT = usize{8} + 2 * MAX_DIRECTORY_USES;
 
-/// What is left for what clients ask for at run time, which no pool bounds:
-/// a GetBackingMemory or resource Get duplicate each, until the client
-/// closes it, and three handles per running Launch (the process, its root
-/// region and its vDSO duplicate), of which the process handle stays for as
-/// long as the client keeps it. The autorun program, which the root starts
-/// itself, takes one from here too, its root region, while it runs.
-/// Exhausting it is design D18's repair item, not a bug these sums could rule
-/// out.
+/// What is left for what clients ask for at run time, which no pool bounds: a GetBackingMemory or
+/// resource Get duplicate each, until the client closes it, and three handles per running Launch
+/// (the process, its root region and its vDSO duplicate), of which the process handle stays for as
+/// long as the client keeps it. The autorun program, which the root starts itself, takes one from
+/// here too, its root region, while it runs. These sums cannot rule out exhausting it (design D18).
 inline constexpr auto HANDLES_FOR_CLIENTS =
     usize{ours::HANDLE_MAX_PER_PROCESS} - FIXED_HANDLES - MAX_INSTANCES * HANDLES_PER_COMPONENT;
 

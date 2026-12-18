@@ -121,13 +121,11 @@ class LauncherServer final {
     LauncherServer(LauncherServer const &) = delete;
     auto operator=(LauncherServer const &) -> LauncherServer & = delete;
 
-    /// Serves ours.process.Launcher on |channel| as a new connection,
-    /// with nothing added yet: what a /svc Open routed to the built-in
-    /// becomes (design "Events: a component connecting to a protocol
-    /// through /svc", step 3). On Ok the channel is the server's, its slot's
-    /// to close. On failure nothing changed and the channel is still the
-    /// caller's, to close with an epitaph: NoResource when every connection
-    /// is in use (D27), or the Loop's refusal.
+    /// Serves ours.process.Launcher on |channel| as a new connection, with nothing added yet: what
+    /// a /svc Open routed to the built-in becomes (design "Events: a component connecting to a
+    /// protocol through /svc"). On Ok the channel is the server's, its slot's to close. On failure
+    /// nothing changed and the channel is still the caller's, to close with an epitaph: NoResource
+    /// when every connection is in use (D27), or the Loop's refusal.
     [[nodiscard]]
     auto bind(ours::Uandle channel) -> ours::Status;
 

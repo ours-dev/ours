@@ -3,12 +3,11 @@
 ///
 /// init -- the first system service, and the root of the component tree.
 ///
-/// userboot starts it on the runtime (//system/lib/ort), when the image
-/// names it with `userboot.next=bin/init`, with the root job, the read-only
-/// BootFS, VMEX, the vDSO's VMO, the Debug, Sampling and IOMMU resources, the roots
-/// of the interrupt lines and the I/O ports, and its root region. It runs the
-/// component framework (docs/design/261004/component-framework.md); since
-/// step 15 of that plan it starts nothing but components, and it:
+/// userboot starts it on the runtime (//system/lib/ort), when the image names it with
+/// `userboot.next=bin/init`, with the root job, the read-only BootFS, VMEX, the vDSO's VMO, the
+/// Debug, Sampling and IOMMU resources, the roots of the interrupt lines and the I/O ports, and its
+/// root region. It runs the component framework (docs/design/261004/component-framework.md), starts
+/// nothing but components, and it:
 ///
 ///   - ingests the BootFS into /boot (BootServer): a read-only slice per
 ///     file, made executable under bin/, and keeps VMEX for good, the only
@@ -30,17 +29,14 @@
 ///     connection, every Launcher and resource connection, and every
 ///     component's exit. It waits nowhere else (design I1).
 ///
-/// After the eager children it also starts the program the image's
-/// `ours.autorun.boot` option names, if there is one, so that an image can
-/// run a command at boot without anyone typing it. The root resolves the
-/// name in its own /boot and starts it with launch::start() by direct call
-/// (design D25), as the ELF runner starts a component. The option reaches
-/// init as an environment string: the kernel forwards it to userboot, and
-/// userboot hands on what is not its own.
+/// After the eager children it also starts the program the image's `ours.autorun.boot` option
+/// names, if there is one, so that an image can run a command at boot without anyone typing it. The
+/// root resolves the name in its own /boot and starts it with launch::start() by direct call
+/// (design D25), as the ELF runner starts a component. The option reaches init as an environment
+/// string: the kernel forwards it to userboot, and userboot hands on what is not its own.
 ///
-/// A root that cannot start -- no BootFS, VMEX, vDSO or root region, a BootFS
-/// it cannot serve, or no meta/root.cm that decodes -- says so in one line and
-/// halts (D28). It never returns from main: nothing yet would notice it gone.
+/// A root that cannot start (no BootFS, VMEX, vDSO or root region, a BootFS it cannot serve, or no
+/// meta/root.cm that decodes) says so in one line and halts (D28). It never returns from main.
 
 #include <ours/process_args.hpp>
 #include <ours/resource.hpp>
@@ -80,14 +76,13 @@ auto report(std::string_view const what, ours::Status const status) -> void {
 
 [[noreturn]]
 auto halt() -> void {
-    // The spin hint is load-bearing, not decoration. C++'s forward-progress rule
-    // makes a loop with no side effects undefined behaviour, and clang acts on
-    // that licence: at -O2 it deletes `for (;;) {}` outright and lets control
-    // fall off the end of the function. ort::spin_hint() is a side effect the
-    // optimiser must keep.
+    // The spin hint is load-bearing, not decoration. C++'s forward-progress rule makes a loop with
+    // no side effects undefined behaviour, and clang acts on that licence: at -O2 it deletes `for
+    // (;;) {}` outright and lets control fall off the end of the function. ort::spin_hint() is a
+    // side effect the optimiser must keep.
     //
-    // init halts rather than exiting: it is the process the system's other
-    // programs are started from, and nothing yet would notice it gone.
+    // init halts rather than exiting: it is the process the system's other programs are started
+    // from.
     for (;;) {
         ort::spin_hint();
     }
@@ -150,21 +145,17 @@ auto print_launch_error(void *, elfload::Report const &report) -> void {
         {"init: launch failed: ", {report.what.data(), report.what.size()}, separator, name});
 }
 
-/// Starts the autorun |command| under the root job by direct call (design
-/// D25), split by init::AutorunCommand::parse(): its first `+`-separated
-/// word is the program's BootFS name, which the root looks up in its own
-/// /boot, and all of them, the name included, are its argv.
+/// Starts the autorun |command| under the root job by direct call (design D25), split by
+/// init::AutorunCommand::parse(): its first `+`-separated word is the program's BootFS name, which
+/// the root looks up in its own /boot, and all of them, the name included, are its argv.
 ///
-/// The program gets argv, its root region and its handle to itself, and
-/// nothing else: no job, since nothing it could be asked to do yet starts
-/// processes, and no namespace, since it is not a component. That is what
-/// the standalone launcher gave it before step 15, and ProcSelf, which every
-/// starter adds. What it prints goes to the debug log like everyone else's.
-/// The root does not wait for it: it keeps no handle to the process.
+/// The program gets argv, its root region and its handle to itself (ProcSelf, which every starter
+/// adds), and nothing else: no job, since nothing it could be asked to do starts processes, and no
+/// namespace, since it is not a component. What it prints goes to the debug log like everyone
+/// else's. The root does not wait for it: it keeps no handle to the process.
 ///
-/// Like the ELF runner's, the program must be one the root made executable
-/// at ingest: launch::start() maps it with Execute, which a slice outside
-/// bin/ lacks (AccessDenied).
+/// Like the ELF runner's, the program must be one the root made executable at ingest:
+/// launch::start() maps it with Execute, which a slice outside bin/ lacks (AccessDenied).
 auto start_autorun(init::BootServer const &boot, init::Environment const &environment,
                    std::string_view const command) -> ours::Status {
     using ours::Status;
@@ -234,9 +225,8 @@ auto main(int, char **) -> int {
     }
     auto _ = ort::debug_line("init: started with the root job");
     auto const bootfs = ort::take_startup_handle(ours::HandleType::VmoBootfs, 0);
-    // VMEX, which the root keeps for life (design "Events: boot", step 2):
-    // only it can make a VMO executable, and it makes the files under bin/
-    // executable at ingest.
+    // VMEX, which the root keeps for life (design "Events: boot"): only it can make a VMO
+    // executable, and it makes the files under bin/ executable at ingest.
     auto const vmex = ort::take_startup_handle(ours::HandleType::SystemResource,
                                                u16(ours::RSRC_SYSTEM_VMEX_BASE));
     auto const vdso = ort::take_startup_handle(ours::HandleType::VmoVdso, 0);
@@ -260,12 +250,11 @@ auto main(int, char **) -> int {
         auto _ = ort::debug_line("init: cannot start (missing BootFS, vmex, vDSO or VmaRoot)");
         halt();
     }
-    // The roots of the interrupt lines, the I/O ports and the physical address
-    // space, which the root keeps, as it keeps VMEX: a component gets a
-    // duplicate only through ours.resource.Irq, ours.resource.Ioport or
-    // ours.resource.Mmio, when the manifests route it one, as a driver's do. A root without them still starts the rest, as
-    // one without the Debug resource does: it says what it has, and a Get it
-    // cannot answer says why in its reply.
+    // The roots of the interrupt lines, the I/O ports and the physical address space, which the
+    // root keeps, as it keeps VMEX: a component gets a duplicate only through ours.resource.Irq,
+    // ours.resource.Ioport or ours.resource.Mmio, when the manifests route it one, as a driver's
+    // do. A root without them still starts the rest, as one without the Debug resource does: it
+    // says what it has, and a Get it cannot answer says why in its reply.
     auto const irq = ort::take_startup_handle(ours::HandleType::IrqResource, 0);
     auto const ioport = ort::take_startup_handle(ours::HandleType::IoportResource, 0);
     if (irq != ours::Uandle::Invalid && ioport != ours::Uandle::Invalid) {

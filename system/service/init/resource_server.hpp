@@ -14,12 +14,10 @@
 #include <prot/resource.hpp>
 #include <wire/wire.hpp>
 
-/// The root's ours.resource protocols: built-ins (component-framework design,
-/// "built-ins", D19; .agents/tasks/microkernel-interrupts/DESIGN.md, D5),
-/// through which a component routed one gets the kernel resource it is named
-/// after, and the only way to it on dev: no component gets one as a startup
-/// handle. One ResourceServer serves one protocol -- Debug, Irq or Ioport --
-/// and answers every Get with a duplicate of the resource it was given.
+/// The root's ours.resource protocols: built-ins through which a component routed one gets the
+/// kernel resource it is named after, and the only way to it on dev: no component gets one as a
+/// startup handle. One ResourceServer serves one protocol (Debug, Irq or Ioport) and answers every
+/// Get with a duplicate of the resource it was given.
 namespace init {
 class ResourceServer;
 

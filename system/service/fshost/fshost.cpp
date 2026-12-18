@@ -1,20 +1,16 @@
 /// SPDX-License-Identifier: MIT
 /// Copyright (c) 2026 ours Developers
 ///
-/// fshost -- the composing server (macro-fs design, .agents/tasks/macro-fs):
-/// one served tree whose entries at chosen paths are other servers'
+/// fshost -- the composing server: one served tree whose entries at chosen paths are other servers'
 /// directories, a mount point each.
 ///
-/// dev's meta/root.cm starts it as the eager child `fshost`, offers it the
-/// built-in `boot` directory and memfs's `tmp` directory, and offers this
-/// program's tree to the shell and to routing_checks -- not as one capability
-/// but as two views: `all`, with every mount point, and `ro`, with the
-/// read-only one only. Each is offered under the name `vfs`, so a component's
-/// manifest says only /vfs and cannot tell which view it was handed. A use of
-/// `vfs` therefore reaches the root's /boot through two servers: the user
-/// opens /vfs/boot/... on the tree served here, the walk here stops at the
-/// mount point, and the rest of the path is forwarded to the server that owns
-/// it (macro-fs design "Events").
+/// dev's meta/root.cm starts it as the eager child `fshost`, offers it the built-in `boot`
+/// directory and memfs's `tmp` directory, and offers this program's tree to the shell and to
+/// routing_checks, not as one capability but as two views: `all`, with every mount point, and `ro`,
+/// with the read-only one only. Each is offered under the name `vfs`, so a component's manifest
+/// says only /vfs and cannot tell which view it was handed. A use of `vfs` therefore reaches the
+/// root's /boot through two servers: the user opens /vfs/boot/... on the tree served here, the walk
+/// here stops at the mount point, and the rest of the path is forwarded to the server that owns it.
 ///
 /// The objects:
 ///   - the Loop, one port and a slot per connection, on which everything
@@ -27,12 +23,11 @@
 ///     handle, so that an Open of `all` or `ro` binds the requester to that
 ///     view.
 ///
-/// The events: the root writes Open("all" | "ro", rights, server) into the
-/// outgoing directory -- this program's DirectoryRequest -- when a component
-/// whose manifest uses `vfs` starts; the server binds |server| to the view's
-/// node. From then on that component's Opens walk its view, and one reaching
-/// a mount point is forwarded with the rest of its path. Nothing here is
-/// kept per open: the forwarded Open carries the requester's own server end.
+/// The events: the root writes Open("all" | "ro", rights, server) into the outgoing directory (this
+/// program's DirectoryRequest) when a component whose manifest uses `vfs` starts; the server binds
+/// |server| to the view's node. From then on that component's Opens walk its view, and one reaching
+/// a mount point is forwarded with the rest of its path. Nothing here is kept per open: the
+/// forwarded Open carries the requester's own server end.
 #include <ours/port.hpp>
 #include <ours/process_args.hpp>
 #include <ours/status.hpp>

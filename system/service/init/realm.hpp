@@ -46,22 +46,20 @@ class Realm;
 class LauncherServer;
 class ResourceServer;
 
-/// One component instance: the root's record of it. It satisfies
-/// component::Instance, so route() walks a tree of these.
+/// One component instance: the root's record of it. It satisfies component::Instance, so route()
+/// walks a tree of these.
 ///
-/// Instances live in the Realm's fixed pool and are never destroyed (D27),
-/// so a pointer to one stays valid for good. Its children are contiguous in
-/// the pool, allocated together when it resolves.
+/// Instances live in the Realm's fixed pool and are never destroyed (D27), so a pointer to one
+/// stays valid for good. Its children are contiguous in the pool, allocated together when it
+/// resolves.
 ///
-/// An instance has two waits on the Loop, with two behaviours: one on its
-/// outgoing directory's client end, made when it resolves, and one on its
-/// process, made when it starts. Each has a Waiter of its own, a member that
-/// names the instance (OutgoingWaiter and TerminatedWaiter below), because a
-/// Waiter's on_signals() is told only the signals the packet observed, and a
-/// signal bit is read per object type (<ours/signals.hpp>), so those do not
-/// say which of the two waits fired. The Loop keeps the addresses of the two
-/// members without owning them; the pool never moves and an instance is never
-/// destroyed, so they stay valid for as long as either slot can be in use.
+/// An instance has two waits on the Loop, with two behaviours: one on its outgoing directory's
+/// client end, made when it resolves, and one on its process, made when it starts. Each has a
+/// Waiter of its own, a member that names the instance (OutgoingWaiter and TerminatedWaiter below),
+/// because a Waiter's on_signals() is told only the signals the packet observed, and a signal bit
+/// is read per object type (<ours/signals.hpp>), so those do not say which of the two waits fired.
+/// The Loop keeps the addresses of the two members without owning them; the pool never moves and an
+/// instance is never destroyed, so they stay valid for as long as either slot can be in use.
 class Instance final {
   public:
     constexpr Instance() = default;
@@ -185,14 +183,11 @@ class Instance final {
     /// when TerminatedWaiter answers Close.
     ours::Uandle m_process = ours::Uandle::Invalid;
 
-    /// What the Loop calls for the instance's two waits. Each is registered
-    /// once in the instance's life, so neither is ever handed to the Loop
-    /// while its slot is still in use. The outgoing directory's is
-    /// registered when the instance resolves, and an instance resolves once
-    /// (and a pool entry is reset once, by its parent's resolve, since the
-    /// pool only grows); the process's is registered when the instance starts,
-    /// which is once as well (D23). Both answer Close, so the Loop never
-    /// re-arms either.
+    /// What the Loop calls for the instance's two waits. Each is registered once in the instance's
+    /// life, so neither is ever handed to the Loop while its slot is still in use: the outgoing
+    /// directory's when the instance resolves (once, and a pool entry is reset once, by its
+    /// parent's resolve, since the pool only grows), the process's when the instance starts (once
+    /// as well, D23). Both answer Close, so the Loop never re-arms either.
     OutgoingWaiter m_outgoing_waiter;
     TerminatedWaiter m_terminated_waiter;
 };
@@ -233,15 +228,14 @@ class Realm final: private ioservice::LoopServer::Delegate {
     Realm(Realm const &) = delete;
     auto operator=(Realm const &) -> Realm & = delete;
 
-    /// Makes the root instance from ROOT_URL and resolves it (design "Events:
-    /// boot", step 5). A failure is the root's own, which D28 has the caller
-    /// log and halt on: no meta/root.cm, or one that fails to decode.
+    /// Makes the root instance from ROOT_URL and resolves it. A failure is the root's own, which
+    /// D28 has the caller log and halt on: no meta/root.cm, or one that fails to decode.
     [[nodiscard]]
     auto resolve_root() -> ours::Status;
 
-    /// Starts the root's eager children, one after another in manifest
-    /// order (step 6). A child that fails to start is logged and the next
-    /// one still starts: one broken child does not keep its siblings down.
+    /// Starts the root's eager children, one after another in manifest order. A child that fails to
+    /// start is logged and the next one still starts: one broken child does not keep its siblings
+    /// down.
     auto start_root() -> void;
 
   private:
@@ -272,10 +266,8 @@ class Realm final: private ioservice::LoopServer::Delegate {
     [[nodiscard]]
     auto run(Instance &instance) -> ours::Status;
 
-    /// Makes |instance|'s /svc: a directory beside /boot with a service node
-    /// per protocol use, served on |server| with r* (design "Events:
-    /// starting a component", step 3). On failure |server| is still the
-    /// caller's.
+    /// Makes |instance|'s /svc: a directory beside /boot with a service node per protocol use,
+    /// served on |server| with r*. On failure |server| is still the caller's.
     [[nodiscard]]
     auto serve_svc(Instance &instance, ours::Uandle server) -> ours::Status;
 

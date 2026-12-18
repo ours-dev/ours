@@ -29,14 +29,13 @@ struct Ingested {
 };
 
 /// /boot: the BootFS as an ioservice tree, served over ours.io on the root's Loop
-/// (component-framework design, "BootServer", and "Events: boot", step 3).
+/// (component-framework design, "BootServer").
 ///
-/// The same tree also holds the /svc directory of every component the root
-/// starts, and the same server serves both, sharing D27's connection table:
-/// an ioservice tree is a set of trees (ioservice::Tree::add_root()), and a /svc
-/// connection is an ours.io directory connection like any other. Opening
-/// a service node hands the request to the Delegate, which routes it
-/// (design "Events: a component connecting to a protocol through /svc").
+/// The same tree also holds the /svc directory of every component the root starts, and the same
+/// server serves both, sharing D27's connection table: an ioservice tree is a set of trees
+/// (ioservice::Tree::add_root()), and a /svc connection is an ours.io directory connection like any
+/// other. Opening a service node hands the request to the Delegate, which routes it (design
+/// "Events: a component connecting to a protocol through /svc").
 ///
 /// The objects:
 ///   - the tree, one node per directory and per file, each file a VmoFile
@@ -47,9 +46,8 @@ struct Ingested {
 ///   - the ioservice::LoopServer that serves the tree on the Loop, with the
 ///     connection table and a Loop slot per connection.
 ///
-/// The root itself reaches the tree by direct call (file()), never through a
-/// connection of its own (I2): its resolver reads manifests and its runner
-/// takes programs that way.
+/// The root itself reaches the tree by direct call (file()), never through a connection of its own
+/// (I2): its resolver reads manifests and its runner takes programs that way.
 class BootServer final {
   public:
     /// Everything the server keeps, sized by the pools (pools.hpp). A
@@ -101,13 +99,12 @@ class BootServer final {
     [[nodiscard]]
     auto file(std::string_view path) const -> ustl::Result<ioservice::VmoFile, ours::Status>;
 
-    /// Serves the directory |subdir| of /boot ("" for /boot itself) on
-    /// |channel|, with |rights|, as if a client had opened it, and waits on
-    /// it: a namespace entry the root gives a component (design "Events:
-    /// starting a component", step 2). On Ok the channel is the server's,
-    /// its slot's to close. On failure nothing changed and the channel is
-    /// still the caller's, to close with an epitaph: the lookup's refusals,
-    /// NotDir, or NoResource when the connections or the Loop are full.
+    /// Serves the directory |subdir| of /boot ("" for /boot itself) on |channel|, with |rights|, as
+    /// if a client had opened it, and waits on it: a namespace entry the root gives a component
+    /// (design "Events: starting a component"). On Ok the channel is the server's, its slot's to
+    /// close. On failure nothing changed and the channel is still the caller's, to close with an
+    /// epitaph: the lookup's refusals, NotDir, or NoResource when the connections or the Loop are
+    /// full.
     [[nodiscard]]
     auto serve(ours::Uandle channel, std::string_view subdir, prot::io::Operations rights)
         -> ours::Status;
@@ -119,9 +116,8 @@ class BootServer final {
     auto serve(ours::Uandle channel, ioservice::NodeId directory, prot::io::Operations rights)
         -> ours::Status;
 
-    /// Makes an empty directory beside /boot, no part of it: one
-    /// component's /svc (design "Events: starting a component", step 3).
-    /// NoResource once MAX_SVC_NODES are in use.
+    /// Makes an empty directory beside /boot, no part of it: one component's /svc (design "Events:
+    /// starting a component"). NoResource once MAX_SVC_NODES are in use.
     [[nodiscard]]
     auto add_svc_directory() -> ustl::Result<ioservice::NodeId, ours::Status>;
 

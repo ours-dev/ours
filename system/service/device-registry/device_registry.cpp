@@ -1,15 +1,12 @@
 /// SPDX-License-Identifier: MIT
 /// Copyright (c) 2026 ours Developers
 ///
-/// device-registry -- the device tree (the device-namespace round,
-/// .agents/tasks/device-namespace/DESIGN.md): one directory where every
-/// device answers, whatever driver drives it. A client enumerates the tree
-/// and opens any leaf; the open is forwarded into the directory the device's
-/// driver published, and the channel that comes back speaks the device's
-/// protocol. The leaves sit at class/<class>/<name> -- class/block/000,
-/// class/block/001, ... -- publish order, not driver identity, naming the
-/// nodes; the top level outside class/ is unallocated ground no publisher
-/// can claim.
+/// device-registry -- the device tree: one directory where every device answers, whatever driver
+/// drives it. A client enumerates the tree and opens any leaf; the open is forwarded into the
+/// directory the device's driver published, and the channel that comes back speaks the device's
+/// protocol. The leaves sit at class/<class>/<name> (class/block/000, class/block/001, ...), in
+/// publish order, not driver identity; the top level outside class/ is unallocated ground no
+/// publisher can claim.
 ///
 /// The objects:
 ///   - the outgoing directory, ioservice::Outgoing, served on the
@@ -21,15 +18,13 @@
 ///   - the Loop, on which the outgoing directory and every client connection
 ///     wait.
 ///
-/// The events: a driver connects to ours.dev.Registry and sends
-/// Publish(class, name, protocol, directory); the registry grants the name
-/// -- the proposal, or the class's lowest free three-digit number when it
-/// was taken -- adds the service node and answers the granted name. A
-/// client's Open of dev/ comes to DevSubtree::open(), which binds the
-/// channel to the node the rest of the path names; from then on the
-/// consumer's Opens of the leaves are the tree server's to walk, and a
-/// leaf's lands on the mount's handler, which writes Open("svc/<protocol>")
-/// into the publisher's directory.
+/// The events: a driver connects to ours.dev.Registry and sends Publish(class, name, protocol,
+/// directory); the registry grants the name (the proposal, or the class's lowest free three-digit
+/// number when it was taken), adds the service node and answers the granted name. A client's Open
+/// of dev/ comes to DevSubtree::open(), which binds the channel to the node the rest of the path
+/// names; from then on the consumer's Opens of the leaves are the tree server's to walk, and a
+/// leaf's lands on the mount's handler, which writes Open("svc/<protocol>") into the publisher's
+/// directory.
 #include <ours/process_args.hpp>
 #include <ours/status.hpp>
 #include <ours/types.hpp>

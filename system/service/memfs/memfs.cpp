@@ -1,23 +1,20 @@
 /// SPDX-License-Identifier: MIT
 /// Copyright (c) 2026 ours Developers
 ///
-/// memfs -- a writable in-memory filesystem (macro-fs design): a flat
-/// directory of files a client creates, writes and reads back, speaking
-/// ours.io on a Loop.
+/// memfs -- a writable in-memory filesystem: a flat directory of files a client creates, writes and
+/// reads back, speaking ours.io on a Loop.
 ///
-/// dev's meta/root.cm starts it as the eager child `memfs` and offers its
-/// directory `tmp` to fshost, whose tree mounts it at the entry `tmp`; a
-/// client of /vfs therefore reaches these files at /vfs/tmp/..., through
-/// fshost's forwarded Open. It does not serve VMOs: GetBackingMemory answers
-/// NotSupported, and nothing here is executable.
+/// dev's meta/root.cm starts it as the eager child `memfs` and offers its directory `tmp` to
+/// fshost, whose tree mounts it at the entry `tmp`; a client of /vfs therefore reaches these files
+/// at /vfs/tmp/..., through fshost's forwarded Open. It does not serve VMOs: GetBackingMemory
+/// answers NotSupported, and nothing here is executable.
 ///
-/// It speaks the protocol directly, over the wire and prot::io codecs, and
-/// not through ioservice: an ioservice Tree is read-only and closed, its
-/// nodes fixed spans a program fills before serving, and what makes memfs a
-/// filesystem is that a client changes both the set of files and their
-/// bytes. What carries over from the server library is the shape of the
-/// dispatch -- one message per wait, the Open checks in their order, an
-/// epitaph on a refused Open -- and the LoopServer's per-connection Binding.
+/// It speaks the protocol directly, over the wire and prot::io codecs, and not through ioservice:
+/// an ioservice Tree is read-only and closed, its nodes fixed spans a program fills before serving,
+/// and what makes memfs a filesystem is that a client changes both the set of files and their
+/// bytes. It shares with the server library the shape of the dispatch (one message per wait, the
+/// Open checks in their order, an epitaph on a refused Open) and the LoopServer's per-connection
+/// Binding.
 ///
 /// The objects:
 ///   - the Loop, one port and a slot per connection;
@@ -28,12 +25,11 @@
 ///     file it is to, its seek offset and its listing cursor;
 ///   - one Binding per connection, which reads one message and answers it.
 ///
-/// The events: fshost writes Open("tmp", rights, server) into the outgoing
-/// directory when a component whose manifest uses `tmp` starts; the root
-/// connection binds |server| to the root directory. An Open of a name below
-/// it finds the file or, with MAYBE_CREATE and MODIFY_DIRECTORY, makes one;
-/// Read and Write move the connection's seek offset; Close ends the
-/// connection and frees its row. The files last as long as this process.
+/// The events: fshost writes Open("tmp", rights, server) into the outgoing directory when a
+/// component whose manifest uses `tmp` starts; the root connection binds |server| to the root
+/// directory. An Open of a name below it finds the file or, with MAYBE_CREATE and MODIFY_DIRECTORY,
+/// makes one; Read and Write move the connection's seek offset; Close ends the connection and frees
+/// its row. The files last as long as this process.
 #include <ours/port.hpp>
 #include <ours/signals.hpp>
 #include <ours/status.hpp>
@@ -577,7 +573,7 @@ auto handle(usize const index) -> loop::Action {
         return loop::Action::Rearm;
     }
 
-    // GetBackingMemory: nothing here is backed by a VMO, now or ever.
+    // GetBackingMemory: nothing here is backed by a VMO.
     if (ordinal == prot::io::GET_BACKING_MEMORY.ordinal) {
         auto const request = prot::io::decode_get_backing_memory(message);
         if (request.is_err()) {

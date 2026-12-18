@@ -1,11 +1,9 @@
 /// SPDX-License-Identifier: MIT
 /// Copyright (c) 2026 ours Developers
 ///
-/// acpi-route -- the ACPI route service: the one program that reads the
-/// firmware's tables for the rest of user space, and answers, from the static
-/// ones, which GSI an ISA interrupt arrives on and where a PCI segment's
-/// configuration space is (ours.acpi.Route). Design:
-/// .agents/tasks/driver-manager/DESIGN.md, the route service.
+/// acpi-route -- the ACPI route service: the one program that reads the firmware's tables for the
+/// rest of user space, and answers, from the static ones, which GSI an ISA interrupt arrives on and
+/// where a PCI segment's configuration space is (ours.acpi.Route).
 ///
 /// The objects:
 ///   - the tables, the read-only VMO the root hands out as ours.boot.Acpi,
@@ -19,12 +17,11 @@
 ///   - the Route server: one client per channel an Open of that entry brought,
 ///     each a Loop slot.
 ///
-/// The events: the root forwards a client's Open into the outgoing directory;
-/// ioservice::Outgoing hands the channel to RouteServer::connect(), which gives
-/// it a slot. Each request is answered from the tables and nothing else: this
-/// program holds no resource but the VMO, so a crafted table can make it lie,
-/// hang or die, and can reach no hardware. Without tables it has nothing to
-/// be, and exits; a route to it then answers NotFound.
+/// The events: the root forwards a client's Open into the outgoing directory; ioservice::Outgoing
+/// hands the channel to RouteServer::connect(), which gives it a slot. Each request is answered
+/// from the tables and nothing else: this program holds no resource but the VMO, so a crafted table
+/// can make it lie, hang or die, and can reach no hardware. Without tables it has nothing to be,
+/// and exits; a route to it then answers NotFound.
 #include <ours/interrupt.hpp>
 #include <ours/port.hpp>
 #include <ours/process_args.hpp>

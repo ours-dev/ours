@@ -41,22 +41,18 @@ namespace {
     /// How many arguments after argv[0] a manifest may give its program.
     constexpr auto MAX_ARGS = usize{64};
 
-    /// What `from: "parent"` means at the root (design "built-ins"): the
-    /// directory `boot`, /boot itself with rx*, and the protocols the root
-    /// serves itself: ours.process.Launcher (launcher_server.hpp), and
-    /// ours.resource.Debug, ours.resource.Sampling, ours.resource.Irq,
-    /// ours.resource.Ioport, ours.resource.Mmio and ours.resource.Iommu
-    /// (resource_server.hpp), which hand out the Debug, Sampling and IOMMU
-    /// resources and the roots of the
-    /// interrupt lines, the I/O ports and the physical address space,
-    /// ours.boot.Acpi, which hands out the ACPI tables' VMO, and
+    /// What `from: "parent"` means at the root: the directory `boot`, /boot itself with rx*, and
+    /// the protocols the root serves itself: ours.process.Launcher (launcher_server.hpp);
+    /// ours.resource.Debug, ours.resource.Sampling, ours.resource.Irq, ours.resource.Ioport,
+    /// ours.resource.Mmio and ours.resource.Iommu (resource_server.hpp), which hand out the Debug,
+    /// Sampling and IOMMU resources and the roots of the interrupt lines, the I/O ports and the
+    /// physical address space; ours.boot.Acpi, which hands out the ACPI tables' VMO; and
     /// ours.kernel.RootJob, which hands out the root job.
     ///
-    /// The list is not written here: builtins.json is the one list of them,
-    /// which the manifest compiler also reads, to check at build time that a
-    /// route to a built-in ends at the protocol it asks for. The GN action
-    /// :builtins turns that file into builtins.inc, in the file's order, and
-    /// the definition of `BUILTINS` is that file's.
+    /// The list is not written here: builtins.json is the one list of them, which the manifest
+    /// compiler also reads, to check at build time that a route to a built-in ends at the protocol
+    /// it asks for. The GN action :builtins turns that file into builtins.inc, in the file's order,
+    /// and the definition of `BUILTINS` is that file's.
 #include "builtins.inc"
 
     /// Whether `BUILTINS` holds a protocol named |name|.
@@ -202,16 +198,12 @@ namespace {
         return "hop";
     }
 
-    /// Logs that |moniker|'s use |use| routes nowhere, and where the walk
-    /// stopped: one line per failed route, so that a use that leads nowhere
-    /// is found from the log alone (design "Events: a component connecting
-    /// to a protocol through /svc", step 5).
+    /// Logs that |moniker|'s use |use| routes nowhere, and where the walk stopped: one line per
+    /// failed route, so that a use that leads nowhere is found from the log alone.
     ///
-    /// A route that was found but ends at a capability of another protocol
-    /// than the use asked for (BadType) has a line of its own, which names
-    /// both protocols: "routes nowhere" would be false of it. Allocates
-    /// nothing: every piece of the line is a view, or the moniker's buffer on
-    /// the stack.
+    /// A route that was found but ends at a capability of another protocol than the use asked for
+    /// (BadType) has a line of its own, which names both protocols. Allocates nothing: every piece
+    /// of the line is a view, or the moniker's buffer on the stack.
     auto log_route_error(std::string_view const moniker, component::Use const &use,
                          component::RouteError<Instance> const &error) -> void {
         auto at = std::string_view{"the built-ins"};
@@ -969,11 +961,10 @@ auto Realm::forward_directory(Instance const &consumer, component::Use const &us
         return;
     }
 
-    // The declared path, then the subdirectory every hop joined: the provider
-    // opens the two together, so the root never splits a path across the
-    // places a server changes (.agents/tasks/directory-capability/DESIGN.md,
-    // "One Open crossing mount points"). route() has checked that the two fit
-    // one Open; the buffer is fixed, so the length is checked here as well.
+    // The declared path, then the subdirectory every hop joined: the provider opens the two
+    // together, so the root never splits a path across the places a server changes. route() has
+    // checked that the two fit one Open; the buffer is fixed, so the length is checked here as
+    // well.
     auto const declared = routed.path.substr(1);
     auto const subdir = routed.subdir.view();
     std::array<char, prot::io::MAX_PATH_LENGTH> path_bytes{};
