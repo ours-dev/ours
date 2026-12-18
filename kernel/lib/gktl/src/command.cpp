@@ -54,15 +54,12 @@ namespace {
     using CommandAllocator = ustl::collections::Allocator<Command>;
     using CommandTree = RadixTree<Command, CommandAllocator, CommandKeyOfValue, CommandKeyEncoder>;
 
-    /// The kernel heap is named explicitly instead of taken from the ustl
-    /// default resource. A default-constructed allocator latches whatever
-    /// the default is at construction, and TREE is constructed by
-    /// ccrt::init_global_static_objects() at the top of start_kernel(), long
-    /// before init_pmm() installs ktl::kernel_memory_resource() as that
-    /// default -- so it would latch the null resource, reserve() would fail,
-    /// and every command would quietly be "not found". Naming the resource
-    /// only records which heap to use; nothing is allocated until the first
-    /// dispatch, by which time the heap is up.
+    /// The kernel heap is named explicitly instead of taken from the ustl default resource: TREE is
+    /// constructed by ccrt::init_global_static_objects() at the top of start_kernel(), long before
+    /// init_pmm() installs ktl::kernel_memory_resource() as that default, so a default-constructed
+    /// allocator would latch the null resource, reserve() would fail, and every command would be
+    /// "not found". Naming the resource only records which heap to use; nothing is allocated until
+    /// the first dispatch, by which time the heap is up.
     CommandTree TREE{CommandAllocator{ktl::kernel_memory_resource()}};
     bool TREE_BUILT{};
 
@@ -79,10 +76,8 @@ namespace {
         }
 
         if (!TREE.reserve(capacity)) {
-            // Latching TREE_BUILT is what stops a broken image from retrying
-            // the failure on every dispatch; saying so once is what keeps it
-            // from being a mystery -- a console where nothing answers and no
-            // line says why is the worst shape a broken image can take.
+            // Latching TREE_BUILT stops a broken image from retrying the failure on every dispatch;
+            // saying so once keeps it from being a silent console.
             TREE_BUILT = true;
             log::error("gktl: ERROR the command registry could not reserve {} nodes; no command "
                        "will answer",
@@ -91,11 +86,9 @@ namespace {
         }
 
         for (auto const *command = COMMANDS_START; command != COMMANDS_END; ++command) {
-            // The insert answers false for a name the key encoder cannot
-            // carry -- anything outside [a-zA-Z0-9. -] -- and for a name some
-            // earlier command already took. Both are authoring bugs the
-            // section walk cannot see, so the first dispatch is where they
-            // must speak, not a registry that quietly omits one command.
+            // The insert answers false for a name the key encoder cannot carry (anything outside
+            // [a-zA-Z0-9. -]) and for a name an earlier command already took. Both are authoring
+            // bugs the section walk cannot see, so the first dispatch is where they must speak.
             ASSERT(TREE.insert(*command), "command '{}' did not register", command->cmd);
         }
 
@@ -115,13 +108,10 @@ auto run_command(int const argc, char **const argv) -> void {
         return;
     }
 
-    // The one place the console's C shape exists: the count and the pointers
-    // become the invocation's views here, and every handler behind the
-    // callback sees the value and not the array.
-    // The console passes at most MAX_OPTIONS words after the command, and
-    // the array is sized to that; a caller with more has them stop here
-    // rather than run past the array -- the truncation itself is what
-    // docs/repairs/261114/kshell-word-cap.md would make a report.
+    // The one place the console's C shape exists: the count and the pointers become the
+    // invocation's views here, and every handler behind the callback sees the value and not the
+    // array. The console passes at most MAX_OPTIONS words after the command, and the array is sized
+    // to that; a caller with more has them stop here rather than run past the array.
     auto words = std::array<std::string_view, MAX_OPTIONS>{};
     auto count = usize{0};
     for (auto i = 1; i < argc && argv[i] != nullptr && count != MAX_OPTIONS; ++i) {

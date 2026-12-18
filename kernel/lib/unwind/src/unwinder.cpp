@@ -74,16 +74,13 @@ namespace {
         // rules are parsed and dropped.
     }
 
-    /// Apply the CFI program in [begin, end) to `*state` until the covered
-    /// location would move past `target`. `target` may be `LOCATION_END` for
-    /// CIE initial programs, which have no location of their own.
+    /// Apply the CFI program in [begin, end) to `*state` until the covered location would move past
+    /// `target`. `target` may be `LOCATION_END` for CIE initial programs, which have no location of
+    /// their own.
     ///
-    /// `start` is the location the program begins at: the FDE's first
-    /// address, the one its first row describes. Advances are deltas from
-    /// it and `target` is a real PC, so the two must be in the same terms;
-    /// counted from 0 instead, the location never reached a kernel PC, every
-    /// row of the function applied, and a PC in the body got the epilogue's
-    /// rule.
+    /// `start` is the location the program begins at: the FDE's first address, the one its first
+    /// row describes. Advances are deltas from it and `target` is a real PC, so the two must be in
+    /// the same terms.
     auto evaluate(Section const &section, std::uint64_t begin, std::uint64_t end,
                   std::uint64_t start, std::uint64_t target, Cie const &cie, EvalState *state)
         -> bool {
@@ -284,7 +281,7 @@ namespace {
 
                 case DW_CFA_DEF_CFA_EXPRESSION:
                 case DW_CFA_VAL_EXPRESSION:
-                    // Call-site expressions need a DWARF expression evaluator.
+                    // DWARF expressions are not evaluated.
                     return false;
 
                 case DW_CFA_EXPRESSION: {
@@ -365,16 +362,12 @@ auto Unwinder::step(Registers *regs, MemoryReader const &memory) const -> StepRe
         return StepResult::BadCfi;
     }
 
-    // The CIE's initial program holds at the function's first address, and
-    // the FDE's rows follow from there up to the PC.
+    // The CIE's initial program holds at the function's first address, and the FDE's rows follow
+    // from there up to the PC.
     //
-    // rbp starts as "same value", not undefined: it is callee-saved, so a
-    // function whose CFI never mentions it never changed it, and the
-    // caller's rbp is the one in the registers now. Left undefined, every
-    // frame above a function that does not touch rbp -- a leaf built without
-    // a frame pointer -- lost its frame pointer, and its caller's CFA, which
-    // is rbp-based, came out wrong. Only DW_CFA_undefined makes it
-    // unrecoverable.
+    // rbp starts as "same value", not undefined: it is callee-saved, so a function whose CFI never
+    // mentions it never changed it, and the caller's rbp is the one in the registers now. Only
+    // DW_CFA_undefined makes it unrecoverable.
     EvalState state = {};
     state.rules[Registers::RBP] = Rule{RuleKind::Same, 0, 0};
     if (!evaluate(section, cie.instructions_begin, cie.instructions_end, fde.pc_begin, LOCATION_END,
@@ -449,13 +442,11 @@ auto Unwinder::step(Registers *regs, MemoryReader const &memory) const -> StepRe
             new_bp = regs->bp;
             break;
         case RuleKind::Offset: {
-            // A slot below the stack pointer is dead stack. Kernel code is
-            // built without a red zone, so nothing is kept there: a rule that
-            // points at it is an epilogue's, past the pop that already put the
-            // caller's rbp back in the register. At a ret or a tail call's jmp
-            // the CFI still says where rbp was saved, but the register is the
-            // value; the slot may be refused by the reader, or hold whatever an
-            // interrupt frame left in it.
+            // A slot below the stack pointer is dead stack (kernel code is built without a red
+            // zone): a rule that points at it is an epilogue's, past the pop that already put the
+            // caller's rbp back in the register. At a ret or a tail call's jmp the CFI still says
+            // where rbp was saved, but the register holds the value; the slot may be refused by the
+            // reader or hold whatever an interrupt frame left in it.
             std::uint64_t const slot = slot_address(cie, bp_rule, cfa);
             if (slot < regs->sp) {
                 new_bp = regs->bp;

@@ -15,29 +15,21 @@
 namespace user_copy {
 /// The only ways the kernel reads or writes user memory.
 ///
-/// A system call's pointer argument is an address a user program chose. The
-/// kernel may not dereference it: it may point into the kernel half, wrap past
-/// the top of the address space, or name a page another of the program's
-/// threads unmaps between a check and the access -- and on a CPU with SMAP
-/// the dereference itself faults, because ring 0 may touch user pages only
-/// inside the stac/clac window this library opens. Before it existed, both
-/// handlers read and wrote through the raw pointer after a range check, which
-/// on a SMAP CPU hung the machine at the first debug_write.
+/// A system call's pointer argument is an address a user program chose. The kernel may not
+/// dereference it: it may point into the kernel half, wrap past the top of the address space, or
+/// name a page another of the program's threads unmaps between a check and the access, and on a CPU
+/// with SMAP the dereference itself faults, because ring 0 may touch user pages only inside the
+/// stac/clac window this library opens.
 ///
 /// Rules for callers, which the types cannot check:
-///  - The plain copies resolve a fault in place, so they must not run under a
-///    spin lock, nor under any lock the page-fault path takes -- the address
-///    space's lock, or a VMO's. Resolving can sleep, and takes those locks. The
-///    first version of the SMAP check hung silently for exactly this reason: the
-///    user buffer was first touched inside the logger, under its lock, and the
-///    fault handler's own log line waited on that lock forever.
-///  - A copy that has to run under such a lock uses the *_capture_faults
-///    variants. They do not resolve the fault; they hand it back, and the
-///    caller drops its lock, resolves it with Thread::Current::soft_fault(),
-///    re-takes the lock, looks its state up again, and retries. Do not route
-///    the bytes through a kernel bounce buffer instead: it costs a copy per
-///    page and exists only to avoid holding the lock, which capture already
-///    makes safe.
+///  - The plain copies resolve a fault in place, so they must not run under a spin lock,
+///    nor under any lock the page-fault path takes (the address space's lock, or a VMO's):
+///    resolving can sleep, and takes those locks.
+///  - A copy that has to run under such a lock uses the *_capture_faults variants. They do
+///    not resolve the fault; they hand it back, and the caller drops its lock, resolves it
+///    with Thread::Current::soft_fault(), re-takes the lock, looks its state up again, and
+///    retries. A kernel bounce buffer instead costs a copy per page, and capture already
+///    makes holding the lock safe.
 
 /// Whether [addr, addr + size) is a range a user program may name.
 [[nodiscard]]

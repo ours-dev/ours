@@ -1,20 +1,11 @@
 /// SPDX-License-Identifier: MIT
 /// Copyright (c) 2026 ours Developers
+/// The machine's NUMA tables: how far apart two nodes are, and which node each CPU is on.
 ///
-/// The machine's NUMA tables: how far apart two nodes are, and which node each
-/// CPU is on.
-///
-/// This library is where NUMA lives, so that the layers around it do not have
-/// to. Whatever can read the firmware fills these in -- on x86 the SRAT and
-/// SLIT parse in kernel/arch/x86/mm/srat.cpp -- and the node layer reads them
-/// once, at bring-up, to learn each node's CPUs and the order it should fall
-/// back through. The page allocator asks nothing of this on any path an
-/// allocation takes.
-///
-/// It was nested inside the page allocator's node class, which made an arch
-/// file include mm's header to record a distance; then it was moved out of the
-/// class but left inside mm, which moved the code without moving the concept.
-/// See docs/changes/261028/mm.md.
+/// This library is where NUMA lives, so the layers around it do not have to. Whatever can read the
+/// firmware fills these in (on x86 the SRAT and SLIT parse in kernel/arch/x86/mm/srat.cpp), and the
+/// node layer reads them once, at bring-up, to learn each node's CPUs and the order it should fall
+/// back through. The page allocator asks nothing of this on any path an allocation takes.
 #ifndef NUMA_TOPOLOGY_HPP
 #define NUMA_TOPOLOGY_HPP 1
 
@@ -62,14 +53,10 @@ class Topology {
         return FIRMWARE_NODE_OF_CPU[cpu];
     }
 
-    /// Records what the firmware declared for |cpu|. Only while bringing up,
-    /// from whatever reads the firmware.
-    ///
-    /// It used to write a second table as well -- the running placement -- and
-    /// that one belongs to the node layer, which seeds it from here once and
-    /// owns it afterwards (ours::mm::CpuNodeMap). A CPU moved at run time
-    /// must not change what the firmware said, because a node's hard affinity
-    /// is built from this.
+    /// Records what the firmware declared for |cpu|. Only while bringing up, from whatever reads
+    /// the firmware. The running placement is a separate table owned by the node layer
+    /// (ours::mm::CpuNodeMap), which seeds it from here once: a CPU moved at run time must not
+    /// change what the firmware said, because a node's hard affinity is built from this.
     FORCE_INLINE
     static auto set_firmware_node(CpuNum const cpu, NodeId const nid) -> void {
         DEBUG_ASSERT(cpu < MAX_CPU, "Invalid CPU Number");

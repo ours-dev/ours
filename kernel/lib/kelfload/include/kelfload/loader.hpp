@@ -14,13 +14,10 @@
 #include <ustl/views/span.hpp>
 
 namespace kelfload {
-/// An ELF image laid out in a VMO and not yet mapped anywhere: what
-/// Loader::load() makes and Loader::map_segments() places.
-///
-/// The split exists for the vDSO. It is one image every process maps, so it
-/// is laid out once and that same VMO is mapped into each process; laying it
-/// out per process, as the loader once did with every image it mapped, gave
-/// every process a private copy of the vDSO's pages.
+/// An ELF image laid out in a VMO and not yet mapped anywhere: what Loader::load() makes and
+/// Loader::map_segments() places. The split exists for the vDSO: it is one image every process
+/// maps, so it is laid out once and that same VMO is mapped into each process, rather than every
+/// process getting a private copy of the vDSO's pages.
 struct ImageVmo {
     /// Owns the VMO. Every mapping of it takes its own reference as well.
     ours::object::KernelHandle<ours::object::VmoDispatcher> vmo;
@@ -37,17 +34,13 @@ struct ImageVmo {
     usize entry_offset = 0;
 };
 
-/// Places ELF images into one user address space.
+/// Places ELF images into one user address space. Constructed from the address space's root VMA: a
+/// loader *for* that address space. Every image a process is built out of (its program, the vDSO)
+/// goes through the same one.
 ///
-/// Constructed from the address space's root VMA, because that is what it is:
-/// a loader *for* that address space. Every image a process is built out of --
-/// its program, the vDSO -- goes through the same one, and the object that may
-/// map into the process is the thing they have in common.
-///
-/// It does placement only. What an image needs fixing up afterwards is
-/// elfload::Binder's business, and the two are kept apart because the order
-/// between them is forced: an image cannot be bound to the vDSO before the
-/// vDSO has a load address, so every image is placed first and bound second.
+/// It does placement only. What an image needs fixing up afterwards is elfload::Binder's business,
+/// and the order between them is forced: an image cannot be bound to the vDSO before the vDSO has a
+/// load address, so every image is placed first and bound second.
 class Loader final {
   public:
     using Bytes = ustl::views::Span<u8 const>;

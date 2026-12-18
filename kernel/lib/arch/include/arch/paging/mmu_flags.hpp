@@ -20,11 +20,10 @@ enum class MmuFlags : usize {
 }; // enum class MmuFlags: usize
 USTL_ENABLE_ENUM_BITMASK(MmuFlags);
 
-/// Converts between the architecture-neutral MmuFlags and an architecture's
-/// own flag representation. A trait struct rather than a function template
-/// so the conversion can be partially specialized if a future architecture
-/// ever needs that; specialized per architecture (see arch_mmu_flags.hpp
-/// for the x86 specialization).
+/// Converts between the architecture-neutral MmuFlags and an architecture's own flag
+/// representation. A trait struct rather than a function template so the conversion can be
+/// partially specialized; specialized per architecture (see arch_mmu_flags.hpp for the x86
+/// specialization).
 template <typename ArchFlags>
 struct MmuFlagsConv;
 

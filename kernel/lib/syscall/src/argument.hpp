@@ -15,27 +15,23 @@ struct IsUserPtr: std::false_type {};
 template <typename T, user_copy::Direction D>
 struct IsUserPtr<user_copy::UserPtr<T, D>>: std::true_type {};
 
-/// A system-call argument, turned from the register it arrived in into the
-/// type its handler declares.
+/// A system-call argument, turned from the register it arrived in into the type its handler
+/// declares.
 ///
-/// The generated shims (syscall_abi/kernel_shims.inc) call this once per
-/// argument, and it is the only conversion they make. Three cases:
+/// The generated shims (syscall_abi/kernel_shims.inc) call this once per argument, and it is the
+/// only conversion they make. Three cases:
 ///
-///   - A pointer becomes a user_copy::UserPtr, here and nowhere else. The
-///     register holds a number the user chose, and this is the point where it
-///     is given a type that can only be copied through, never dereferenced.
-///
-///   - An enum -- a handle, an option word, a signal set -- is truncated to
-///     its underlying type first and then converted. This is where a number
-///     becomes an ours::Uandle on the way in.
-///
+///   - A pointer becomes a user_copy::UserPtr, here and nowhere else: the register
+///     holds a number the user chose, and this is where it is given a type that can only
+///     be copied through.
+///   - An enum (a handle, an option word, a signal set) is truncated to its underlying
+///     type first and then converted; this is where a number becomes an ours::Uandle.
 ///   - An integer is truncated to its width.
 ///
-///   Both truncate for one reason. A handle, a count or an option word
-///   arrives as a u32 in the low half of a 64-bit register, and SysV leaves
-///   the upper half of that register unspecified. It is cut off here rather
-///   than trusted to be zero: a caller whose compiler left garbage above a
-///   valid handle has still passed a valid handle.
+/// The truncations exist because a handle, a count or an option word arrives as a u32 in the low
+/// half of a 64-bit register, and SysV leaves the upper half unspecified. It is cut off here rather
+/// than trusted to be zero: a caller whose compiler left garbage above a valid handle has still
+/// passed a valid handle.
 template <typename T>
 [[nodiscard]]
 constexpr auto from_register(usize const value) -> T {

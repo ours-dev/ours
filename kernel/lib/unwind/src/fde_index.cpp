@@ -29,13 +29,11 @@ auto FdeIndex::build(Section const &section, std::uint32_t section_id, void *con
         if (kind == EntryKind::Terminator) {
             break;
         }
-        // A record's declared length is the only thing that tells the parsers
-        // where its instruction stream ends (`offset + length` becomes
-        // `instructions_end`), and the unwinder later evaluates up to that
-        // end. Every Cursor read is bounded by the section, so a length that
-        // runs past it cannot make the walk itself read out of bounds -- but
-        // it would index an FDE whose program is truncated. Reject the
-        // section instead; `offset < size` holds here, so no underflow.
+        // A record's declared length is what tells the parsers where its instruction stream ends
+        // (`offset + length` becomes `instructions_end`), and the unwinder evaluates up to that
+        // end. A length that runs past the section cannot make a Cursor read out of bounds, but it
+        // would index an FDE whose program is truncated, so the section is rejected; `offset <
+        // size` holds here, so no underflow.
         if (length > section.size - offset) {
             return false;
         }

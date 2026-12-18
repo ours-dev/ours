@@ -16,13 +16,10 @@
 
 namespace gktl {
 
-/// The one error line a rejection prints, the shape every command's
-/// bad-argument line carries: `<cmd>: ERROR <the rule> '<the input>'`. A
-/// command handler calls this and returns 1; it never writes its own usage
-/// line by hand any more, because the declarations below the rejection
-/// already know the whole grammar. The command name comes from the
-/// declarations too: a handler that renames its Options cannot leave its
-/// error lines calling it by the old name.
+/// The one error line a rejection prints, the shape every command's bad-argument line carries:
+/// `<cmd>: ERROR <the rule> '<the input>'`. A command handler calls this and returns 1. The command
+/// name comes from the declarations, so a handler that renames its Options cannot leave its error
+/// lines calling it by the old name.
 inline auto report_rejection(Options const &options, Rejection const &rejection) -> void {
     auto const cmd = options.cmd();
     switch (rejection.fault) {
@@ -46,11 +43,9 @@ inline auto report_rejection(Options const &options, Rejection const &rejection)
     }
 }
 
-/// The usage the declarations generate: one line naming the command, then one
-/// line per option -- the fragment (`how=<panic|panic-locked>`,
-/// `[rounds=N]`, `[csv]`), the declaration's help, and its default when it
-/// declares one. This is what replaces the hand-written usage strings each
-/// command used to duplicate beside its help text.
+/// The usage the declarations generate: one line naming the command, then one line per option: the
+/// fragment (`how=<panic|panic-locked>`, `[rounds=N]`, `[csv]`), the declaration's help, and its
+/// default when it declares one.
 inline auto print_usage(Options const &options) -> void {
     auto const cmd = options.cmd();
     log::warn("usage: {}", cmd);

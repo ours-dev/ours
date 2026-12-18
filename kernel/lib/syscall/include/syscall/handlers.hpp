@@ -27,28 +27,21 @@
 #include <user_copy/user_copy.hpp>
 
 namespace ours::syscall {
-/// The typed system-call entry points: syscall::<name> for the call
-/// ours_<name>.
+/// The typed system-call entry points: syscall::<name> for the call ours_<name>.
 ///
-/// These take arguments and return a result like ordinary functions. A call
-/// that can fail returns Status; one that only reads returns the value.
-/// Nothing about a register frame reaches them: a generated shim per call
-/// (syscall_abi/kernel_shims.inc, included by table.cpp) pulls the arguments
-/// out of arch::SyscallFrame and puts the result back into it. That shim is
-/// the dispatch layer, and keeping it separate is what lets these be read,
-/// reviewed and eventually tested as plain functions. The names carry no
-/// prefix: the namespace already says these are system calls, so each name
-/// is the call's own.
+/// These take arguments and return a result like ordinary functions: a call that can fail returns
+/// Status, one that only reads returns the value. Nothing about a register frame reaches them: a
+/// generated shim per call (syscall_abi/kernel_shims.inc, included by table.cpp) pulls the
+/// arguments out of arch::SyscallFrame and puts the result back into it. The names carry no prefix:
+/// the namespace already says these are system calls.
 ///
-/// A pointer parameter here is a user_copy::UserPtr, not a C++ pointer. The
-/// type is the rule: it cannot be dereferenced, only copied through, and every
-/// copy checks the range and opens the SMAP window. The direction is part of
-/// the type, so writing through an input is a compile error.
+/// A pointer parameter here is a user_copy::UserPtr, not a C++ pointer. The type is the rule: it
+/// cannot be dereferenced, only copied through, and every copy checks the range and opens the SMAP
+/// window. The direction is part of the type, so writing through an input is a compile error.
 
-// The declarations are generated from //system/public/ours/syscalls.gni
-// (design 4.7), one per entry. The definitions are written by hand, one per
-// file under src/, and that split is the check: a definition whose
-// signature has drifted from its entry is a different overload that nothing
+// The declarations are generated from //system/public/ours/syscalls.gni (design 4.7), one per
+// entry. The definitions are written by hand, one per file under src/, and that split is the check:
+// a definition whose signature has drifted from its entry is a different overload that nothing
 // calls, and the generated shim's call to the declared one fails to link.
 #include <syscall_abi/kernel_decls.inc>
 

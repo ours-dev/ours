@@ -159,7 +159,7 @@ namespace xarray {
             }
 
             u8 shift;  // The order of number of slots, if zero the slot is a leaf node.
-            u8 offset; // Slot offfset in parent.
+            u8 offset; // Slot offset in parent.
             u8 nr_inuses;
             u8 nr_values;
             Node *parent;

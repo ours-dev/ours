@@ -18,79 +18,44 @@ using ours::Status;
 using ours::mm::MmuFlags;
 
 namespace {
-    /// Read/write and nothing else. A vmalloc range holds data -- buffers,
-    /// tables, arenas -- so leaving it executable would hand every one of them
-    /// to anyone looking for a place to put code, and no caller has wanted
-    /// otherwise. A vmalloc_exec(), if this kernel ever loads modules, would be
-    /// a separate entry point with its own justification.
+    /// Read/write and nothing else: a vmalloc range holds data (buffers, tables, arenas), and
+    /// leaving it executable would hand it to anyone looking for a place to put code.
     constexpr auto MMU_FLAGS = MmuFlags::Readable | MmuFlags::Writable;
 
-    /// The window, as a sub-area of the kernel root VMA.
-    ///
-    /// This is what makes vmalloc a *client* of the VMM rather than a second
-    /// implementation of it: the address inside the window is chosen by
-    /// VmArea::alloc_spot(), the pages come from a VmObjectPaged, and the
-    /// result is a VmMapping like any other -- so the range appears in the
-    /// aspace dump, and retiring it goes through the same code that retires
-    /// every other mapping.
-    ///
-    /// An earlier draft reserved the range and then drove alloc_frames() and
-    /// ArchVmAspace::map() directly, with an address allocator of its own. It
-    /// worked, and it was wrong: it grew a parallel copy of what VmArea and
-    /// VmObject already are.
+    /// The window, as a sub-area of the kernel root VMA. This makes vmalloc a *client* of the VMM:
+    /// the address inside the window is chosen by VmArea::alloc_spot(), the pages come from a
+    /// VmObjectPaged, and the result is a VmMapping like any other, so the range appears in the
+    /// aspace dump and retiring it goes through the same code that retires every other mapping.
     ustl::Arc<ours::mm::VmArea> WINDOW;
 
-    /// One record per live range, so vfree() can recover from a bare pointer
-    /// both the length and the mapping to retire.
+    /// One record per live range, so vfree() can recover from a bare pointer both the length and
+    /// the mapping to retire. Holding the Arc is not what keeps the mapping alive (the parent's
+    /// VmaSet has a reference of its own, and VmArea::unmap() retires one); it is here so vfree()
+    /// need not search the VMA tree, and so the mapping cannot be recycled underneath a pointer
+    /// still answered for.
     ///
-    /// Holding the Arc is not what keeps the mapping alive -- the parent's
-    /// VmaSet has a reference of its own, and VmArea::unmap() is what retires
-    /// one. It is here so vfree() need not search the VMA tree, and so the
-    /// mapping cannot be recycled underneath a pointer we still answer for.
-    ///
-    /// A fixed table, because an allocator that allocates in order to record
-    /// what it allocated is a recursion waiting to be discovered. The bound is
-    /// generous: this kernel's live vmalloc ranges are counted on two hands.
+    /// A fixed table, because an allocator that allocates in order to record what it allocated
+    /// recurses. The bound is generous: this kernel's live vmalloc ranges are counted on two hands.
     constexpr auto MAX_LIVE_RANGES = usize{256};
 
     ustl::Arc<ours::mm::VmMapping> BUSY[MAX_LIVE_RANGES];
     usize NR_BUSY;
     bool READY;
 
-    /// Guards WINDOW and the table.
-    ///
-    /// A Mutex rather than a SpinLock, because everything under it can block:
-    /// VmObjectPaged::create() commits through a sleeping mutex of its own and
-    /// mm::alloc_frames() takes the current thread's resource lock. That is
-    /// what makes "not callable from an interrupt handler" a property of the
-    /// design rather than a warning in a comment.
-    ///
-    /// It does not currently deliver mutual exclusion, and this is the honest
-    /// place to say so rather than a comment claiming otherwise.
-    /// Mutex::acquire() calls acquire_common() and drops its bool
-    /// (ours/sync/mutex.hpp:91); that bool means "did not acquire", and
-    /// acquire_slowpath() returns it after breaking out of a spin that never
-    /// parks -- its "Make current thread sleep" comment has no code behind it
-    /// (kernel/kernel/sync/mutex.cpp:103). A contending caller therefore walks
-    /// straight into the critical section. Filed with the full sequence in
-    /// docs/repairs/260908/sync.md; it is a defect in the primitive, not here,
-    /// and fixing it needs a wait queue rather than a change at this call site.
-    ///
-    /// What holds today is that every caller is single-threaded: the boot self
-    /// check, prof's init hook, and userboot_init() all run before anything
-    /// else allocates this large. That is a property of the current callers,
-    /// not of this code, and it stops holding the first time a running thread
-    /// asks `new` for more than KMALLOC_MAX_SIZE.
+    /// Guards WINDOW and the table. A Mutex rather than a SpinLock, because everything under it can
+    /// block: VmObjectPaged::create() commits through a sleeping mutex of its own and
+    /// mm::alloc_frames() takes the current thread's resource lock. That is what makes "not
+    /// callable from an interrupt handler" a property of the design rather than a warning in a
+    /// comment.
     ours::Lock<ours::sync::Mutex> LOCK{ours::lock_class<struct VmallocLock>()};
 } // namespace
 
 auto init_vmalloc() -> void {
     Guard guard{LOCK};
 
-    // At a fixed base, because is_vmalloc_addr() has to be a compile-time
-    // range test -- that is what `operator delete` routes on. Reserved as a
-    // sub-area rather than left to VirtAddr::Anywhere for the same reason: the window
-    // must be exactly where the constants say it is.
+    // At a fixed base, because is_vmalloc_addr() is a compile-time range test, which is what
+    // `operator delete` routes on. Reserved as a sub-area rather than left to VirtAddr::Anywhere
+    // for the same reason: the window must be exactly where the constants say.
     auto const status = ours::mm::VmAspace::kernel_aspace()->root_vma()->create_subvma(
         VMALLOC_BASE, VMALLOC_SIZE, ours::mm::VmaFlags::Read | ours::mm::VmaFlags::Write,
         "k:vmalloc", &WINDOW);
@@ -147,9 +112,7 @@ auto vmalloc(usize const size, Gaf const alloc_flags) -> void * {
         WINDOW->map_vmo(VirtAddr::Anywhere, rounded, 0, MMU_FLAGS, ours::mm::VmaFlags::PermMask,
                         vmo, ours::mm::MapOptions::Resident, "vmalloc");
     if (mapping.is_err()) {
-        // The VMO's last reference goes with this return, and ~VmCowPages
-        // gives its pages back -- which is only true since that destructor
-        // stopped being `= default`.
+        // The VMO's last reference goes with this return, and ~VmCowPages gives its pages back.
         return nullptr;
     }
 
@@ -185,16 +148,11 @@ auto vfree(void *const pointer) -> void {
 
     auto const size = BUSY[found]->size();
 
-    // Swap with the last live record rather than shifting: the table is
-    // searched linearly and has no order to preserve.
-    //
-    // Both lines are needed, including when |found| *is* the last record and
-    // the first one becomes a self-move. ustl::Rc's move assignment guards
-    // that with `if (this != &other)`, so the self-move does nothing and it is
-    // the clear on the next line that releases the reference; in the ordinary
-    // case the move releases it and the clear is the no-op. Either way exactly
-    // one release happens, and it happens here rather than whenever the slot
-    // is next overwritten.
+    // Swap with the last live record rather than shifting: the table is searched linearly and has
+    // no order to preserve. Both lines are needed, including when |found| *is* the last record and
+    // the first becomes a self-move: ustl::Rc's move assignment guards that with `if (this !=
+    // &other)`, so the clear on the next line is what releases the reference; in the ordinary case
+    // the move releases it and the clear is a no-op. Either way exactly one release happens, here.
     BUSY[found] = ustl::move(BUSY[--NR_BUSY]);
     BUSY[NR_BUSY] = {};
 
@@ -214,13 +172,10 @@ auto vmalloc_live_ranges() -> usize {
     return NR_BUSY;
 }
 
-/// Proves the allocator works on the machine it was built for, once, at boot.
-///
-/// Every case here needs an MMU underneath -- the pages, the page tables, the
-/// teardown -- which is why it runs on the target rather than as a host test.
-///
-/// The last check is the one that matters most. Every other case fails loudly;
-/// a leak does not, and a teardown path is the easiest place to grow one.
+/// Proves the allocator works on the machine it was built for, once, at boot. Every case needs an
+/// MMU underneath (the pages, the page tables, the teardown), which is why it runs on the target
+/// rather than as a host test. The last check matters most: every other case fails loudly, a leak
+/// does not, and a teardown path is the easiest place to grow one.
 auto vmalloc_self_test() -> void {
     auto const before = vmalloc_live_ranges();
     auto failed = usize{0};
@@ -246,9 +201,8 @@ auto vmalloc_self_test() -> void {
               "the page holds what was written");
     }
 
-    // A size that is neither a page multiple nor a power of two. The round-up
-    // is where an off-by-one hides, and get_frames_n() -- the hand-rolled path
-    // this replaces -- would have quietly rounded 9 KiB up to 16.
+    // A size that is neither a page multiple nor a power of two: the round-up is where an
+    // off-by-one hides.
     auto *odd = static_cast<u8 *>(vmalloc(2 * PAGE_SIZE + 1, ours::mm::ALLOC_KERNEL));
     check(odd != nullptr, "odd-sized allocation");
     if (odd) {
@@ -281,21 +235,14 @@ auto vmalloc_self_test() -> void {
     check(small != nullptr, "new below the kmalloc ladder");
     check(small == nullptr || !is_vmalloc_addr(small), "a small new is still served by kmalloc");
 
-    // Impossible, and it must come back as a null pointer rather than as a
-    // fault. That a non-trivial type's constructor would also be skipped is the
-    // language rule the noexcept on those overloads buys; the static_assert in
-    // new.cpp is what holds it, since it cannot be observed from here without
-    // arranging a failure for a type that has one.
+    // Impossible, and it must come back as a null pointer rather than as a fault. (That a
+    // non-trivial type's constructor would also be skipped is the language rule the noexcept on
+    // those overloads buys; the static_assert in new.cpp holds it.)
     //
-    // One page *past* the window, not the window's own size. Exactly
-    // VMALLOC_SIZE is a legal request that this machine cannot back, and
-    // finding that out means committing up to a million pages before the
-    // allocator runs dry. While VmObjectPaged::commit_range() still recommitted
-    // the whole range once per page, a test written that way took the boot
-    // from three seconds to over seven minutes before faulting; the loop is
-    // gone, but a boot-time self test still has no business exhausting the
-    // machine. The request under test here is the one that is refused by
-    // inspection.
+    // One page *past* the window, not the window's own size: exactly VMALLOC_SIZE is a legal
+    // request that this machine cannot back, and finding that out means committing up to a million
+    // pages before the allocator runs dry. A boot-time self test has no business exhausting the
+    // machine; the request under test here is refused by inspection.
     auto *impossible = new (ours::mm::ALLOC_KERNEL) u8[VMALLOC_SIZE + PAGE_SIZE];
     check(impossible == nullptr, "an impossible new returns null");
 
@@ -308,28 +255,11 @@ auto vmalloc_self_test() -> void {
 
     check(vmalloc_live_ranges() == before, "every range was retired");
 
-    // And the physical pages come back with them.
-    //
-    // The count above only proves the bookkeeping is empty; this exercises the
-    // path that returns the memory. It is a smoke test at this size, and
-    // deliberately stays one.
-    //
-    // Turning it into a proof was tried and abandoned. At CHURN_ROUNDS = 8192
-    // it churns half a gigabyte through a 512 MiB guest, which the fixed
-    // kernel completes; built against the `~VmCowPages() = default` this
-    // series replaced, the same run reached ~1975 rounds -- about 494 MiB
-    // leaked -- and was still going when the boot was cut off. It would not
-    // have reported anything useful past that point either: at the time mm
-    // spun for ever on exhaustion for a ALLOC_KERNEL request rather than
-    // returning null, so the null branch below was unreachable in exactly the
-    // case it was written for, and a leak of this kind hung the machine rather
-    // than failing a check. The allocator refuses what it cannot serve now, so
-    // that branch does fire -- but this stays a churn count and not a proof,
-    // for the reason below.
-    //
-    // So the standing value is small enough to cost a fraction of a second,
-    // and the real regression barrier for ~VmCowPages is the destructor's own
-    // code rather than a runtime probe.
+    // And the physical pages come back with them. The count above only proves the bookkeeping is
+    // empty; this exercises the path that returns the memory. It is a smoke test at this size and
+    // stays one: a proof would churn half a gigabyte through a 512 MiB guest per run (CHURN_ROUNDS
+    // = 8192). The standing value is small enough to cost a fraction of a second, and the
+    // regression barrier for ~VmCowPages is the destructor's own code rather than a runtime probe.
     constexpr auto CHURN_PAGES = usize{64};
     constexpr auto CHURN_ROUNDS = usize{128};
     for (auto round = usize{0}; round < CHURN_ROUNDS; ++round) {

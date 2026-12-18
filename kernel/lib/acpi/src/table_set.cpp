@@ -120,11 +120,8 @@ auto TableSet::from_rsdp(PhysMapper &mapper, PhysAddr rsdp_pa) -> ktl::Result<Ta
         return ktl::err(roots.error());
     }
 
-    // Prefer the XSDT: its 64-bit pointers can reach tables an RSDT cannot
-    // describe.  Fall back to the RSDT whenever the XSDT is absent, unmappable
-    // or malformed -- the old code fell back on a failed *validation* but bailed
-    // out entirely on a failed *mapping*, which are the same situation as far as
-    // a caller is concerned.
+    // Prefer the XSDT: its 64-bit pointers can reach tables an RSDT cannot describe. Fall back to
+    // the RSDT whenever the XSDT is absent, unmappable or malformed.
     if (roots->xsdt_addr != PhysAddr{}) {
         if (auto maybe_xsdt = map_structure<sdt::Xsdt>(mapper, roots->xsdt_addr)) {
             auto const *xsdt = maybe_xsdt.unwrap();

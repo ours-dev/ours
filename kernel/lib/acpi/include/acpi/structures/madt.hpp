@@ -11,11 +11,6 @@ namespace acpi::madt {
 /// Interrupt controller structure types.
 ///
 /// Reference: ACPI v6.5 Table 5.20.
-///
-/// The previous spelling of this enum omitted `LocalApicAddressOverride` (0x05)
-/// and invented an `IoX2Apic` that the specification does not define.  The two
-/// mistakes cancelled at 0x0A, so 0x05 through 0x09 all named the wrong
-/// structure while the tail happened to look correct.
 enum class Type : u8 {
     LocalApic = 0x00,
     IoApic = 0x01,
@@ -40,10 +35,8 @@ enum class Type : u8 {
 ///
 /// Reference: ACPI v6.5 Table 5.26.
 ///
-/// These are two-bit *fields*, not independent bits, so they are decoded with
-/// accessors rather than exposed as a bitmask enum -- `flags & PolarityLow`
-/// is true for `PolarityHigh` as well, which is exactly the trap the old
-/// `madt::Flag` enum set up.
+/// These are two-bit *fields*, not independent bits, so they are decoded with accessors rather than
+/// exposed as a bitmask enum: `flags & PolarityLow` is true for `PolarityHigh` as well.
 enum class Polarity : u8 {
     Conforms = 0b00,
     ActiveHigh = 0b01,
@@ -117,10 +110,7 @@ static_assert(sizeof(IoApicEntry) == 12);
 
 /// Type 0x02. Reference: ACPI v6.5 Section 5.2.12.5.
 ///
-/// `flags` is a WORD in the specification.  It used to be declared `u8`, which
-/// made the structure 9 bytes instead of 10; it only appeared to work because
-/// the polarity and trigger fields live in the low byte on little-endian
-/// targets.
+/// `flags` is a WORD in the specification (the structure is 10 bytes).
 struct PACKED InterruptSourceOverrideEntry {
     [[nodiscard]]
     constexpr auto polarity() const -> Polarity {
@@ -144,9 +134,8 @@ static_assert(sizeof(InterruptSourceOverrideEntry) == 10);
 
 /// Type 0x03. Reference: ACPI v6.5 Section 5.2.12.6.
 ///
-/// This is the NMI *source* structure: flags then a global system interrupt.
-/// The previous definition carried a processor id and a one byte interrupt,
-/// which is the shape of the Local APIC NMI structure (type 0x04).
+/// The NMI *source* structure: flags then a global system interrupt. The Local APIC NMI structure
+/// (type 0x04) is the one with a processor id and a one byte interrupt.
 struct PACKED NmiSourceEntry {
     [[nodiscard]]
     constexpr auto polarity() const -> Polarity {
@@ -178,9 +167,6 @@ struct PACKED LocalApicNmiEntry {
 static_assert(sizeof(LocalApicNmiEntry) == 6);
 
 /// Type 0x05. Reference: ACPI v6.5 Section 5.2.12.8.
-///
-/// Missing entirely from the previous definitions, which is what shifted every
-/// following type number by one.
 struct PACKED LocalApicAddressOverrideEntry {
     EntryHeader header;
     u16 reserved;
@@ -236,9 +222,7 @@ static_assert(sizeof(PlatformInterruptSourcesEntry) == 16);
 
 /// Type 0x09. Reference: ACPI v6.5 Section 5.2.12.12.
 ///
-/// `x2apic_id` is a DWORD.  It used to be declared `u8` behind a three byte
-/// reserved field, making the structure 14 bytes instead of 16 and reading the
-/// wrong offset for every field after it.
+/// `x2apic_id` is a DWORD (the structure is 16 bytes).
 struct PACKED LocalX2ApicEntry {
     EntryHeader header;
     u16 reserved;
@@ -262,15 +246,10 @@ struct PACKED LocalX2ApicNmiEntry {
 };
 static_assert(sizeof(LocalX2ApicNmiEntry) == 12);
 
-// Types 0x0B through 0x0F (the GIC family) are deliberately not defined here.
-//
-// They used to be, but every one of those definitions was fabricated -- the GIC
-// CPU interface structure is 80 bytes in ACPI 6.4 and 82 in 6.5, and the
-// declaration here claimed 10.  Nothing in this tree consumes them: the library
-// is only wired into the x86 platform and arch paths today.  A wrong layout is
-// worse than an absent one, so whoever brings up ARM ACPI should add these back
-// against the specification rather than inherit these.  The `Type` enumerators
-// above are complete regardless, so type dispatch stays correct.
+// Types 0x0B through 0x0F (the GIC family) are not defined here: nothing in this tree consumes
+// them, since the library serves the x86 platform and arch paths. They are added against the
+// specification when ARM ACPI is brought up. The `Type` enumerators above are complete, so type
+// dispatch stays correct.
 
 } // namespace acpi::madt
 

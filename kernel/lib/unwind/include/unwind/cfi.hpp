@@ -10,14 +10,10 @@
 
 namespace unwind {
 
-// DW_EH_PE pointer-encoding classes (DW_EH_PE_*), lower nibble is the value
-// format, the second nibble the application, 0x80 an indirection flag.
-//
-// The format nibble is not a dense enumeration: bits 0-2 pick the width
-// (uleb128, 2, 4, 8 bytes) and bit 3 (0x08) marks the signed variant, so the
-// signed formats sit at 0x09-0x0C, one bit away from their unsigned
-// counterparts (LSB 4.1 "DWARF Extensions", GCC `dwarf2.h`). Hence the
-// x86-64 psABI's usual CIE "R" byte, 0x1B, decomposes as pcrel | sdata4.
+// DW_EH_PE pointer-encoding bytes: the lower nibble is the value format, the second nibble the
+// application, 0x80 an indirection flag. The format nibble is not a dense enumeration: bits 0-2
+// pick the width (uleb128, 2, 4, 8 bytes) and bit 3 (0x08) marks the signed variant, so the CIE "R"
+// byte 0x1B of the x86-64 psABI decomposes as pcrel | sdata4 (LSB 4.1 "DWARF Extensions").
 constexpr std::uint8_t DW_EH_PE_ABSPTR = 0x00;
 constexpr std::uint8_t DW_EH_PE_ULEB128 = 0x01;
 constexpr std::uint8_t DW_EH_PE_UDATA2 = 0x02;
@@ -40,19 +36,14 @@ constexpr std::uint8_t DW_EH_PE_OMIT = 0xFF;
 constexpr std::uint8_t DW_EH_PE_FORMAT_MASK = 0x0F;
 constexpr std::uint8_t DW_EH_PE_APPLICATION_MASK = 0x70;
 
-/// A CFI section: its bytes, and where they are in the address space whose
-/// PCs it describes.
+/// A CFI section: its bytes, and where they are in the address space whose PCs it describes.
 ///
-/// `.eh_frame` stores most pointers PC-relative: a value plus the address of
-/// the field holding it, so the image can be placed anywhere without
-/// relocating its unwind tables. "The address of the field" is an address
-/// in that address space, not an offset into the section, which is what
-/// `address` gives: field address = `address` + the field's offset in the
-/// section. For a section read in place -- the kernel's own `.eh_frame` --
-/// it is just `data` as a number. For a copy (a file, a test buffer) it is
-/// where the section would be loaded; a host test that pretends its buffer
-/// sits at address 0 passes 0. `.debug_frame` stores absolute addresses and
-/// ignores it.
+/// `.eh_frame` stores most pointers PC-relative: a value plus the address of the field holding it.
+/// That address is in the PCs' address space, not an offset into the section: field address =
+/// `address` + the field's offset in the section. For a section read in place (the kernel's own
+/// `.eh_frame`) `address` is `data` as a number; for a copy (a file, a test buffer) it is where the
+/// section would be loaded, and a host test that treats its buffer as sitting at address 0 passes
+/// 0. `.debug_frame` stores absolute addresses and ignores it.
 struct Section final {
     std::uint8_t const *data;
     std::size_t size;
@@ -85,10 +76,9 @@ struct Cie final {
     std::uint64_t ra_column;
     std::uint8_t fde_encoding;
     bool augmentation_present;
-    /// 'S': the CIE's frames are signal or trap frames, whose pc is the
-    /// interrupted instruction itself rather than a return address. Recorded
-    /// only: the unwinder looks up every pc as it is, never pc - 1, so it
-    /// already treats every frame's pc as exact.
+    /// 'S': the CIE's frames are signal or trap frames, whose pc is the interrupted instruction
+    /// itself rather than a return address. Recorded only: whether a pc is exact is
+    /// Registers::pc_is_return_address's to say.
     bool signal_frame;
 };
 

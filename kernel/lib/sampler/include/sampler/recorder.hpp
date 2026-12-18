@@ -13,15 +13,10 @@
 
 namespace sampler {
 
-/// Whose a sample is, and when it was taken: what a record stores beside
-/// its stack.
-///
-/// Every field is a fact the kernel already owns, so the kernel fills them
-/// all in from its own state. This library asks nothing of the platform and
-/// calls nothing to find them out, which is what keeps it free of an arch
-/// seam -- it used to read the CPU and the time through one, and the
-/// architecture code that implemented it ended up calling back into the
-/// recorder from its interrupt handler.
+/// Whose a sample is, and when it was taken: what a record stores beside its stack. Every field is
+/// a fact the kernel already owns, so the kernel fills them all in from its own state; this library
+/// asks nothing of the platform and calls nothing to find them out, which keeps it free of an arch
+/// seam.
 struct SampleContext final {
     u32 tid;
     /// The koid of the interrupted thread's process; 0 for a kernel thread.

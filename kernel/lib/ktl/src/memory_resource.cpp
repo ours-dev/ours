@@ -25,12 +25,9 @@ auto KernelMemoryResource::do_try_allocate(std::size_t bytes, std::size_t alignm
     }
 #endif
 
-    // Through the kernel's `new`, not straight into kmalloc. That operator is
-    // the one place the kmalloc/vmalloc choice is made (heap/new.hpp), and
-    // calling kmalloc here skipped it: every request above
-    // heap::KMALLOC_MAX_SIZE came back OutOfMemory even with memory to spare.
-    // gktl's command tree -- one ~27 KiB array -- was the first container to
-    // ask for that much, and every kshell command went missing with it.
+    // Through the kernel's `new`, not straight into kmalloc: that operator is the one place the
+    // kmalloc/vmalloc choice is made (heap/new.hpp), and kmalloc alone answers OutOfMemory for
+    // every request above heap::KMALLOC_MAX_SIZE.
     auto *pointer = ::operator new(bytes, m_alloc_flags);
     if (pointer == nullptr) {
         return ustl::err(ustl::collections::Error::OutOfMemory);

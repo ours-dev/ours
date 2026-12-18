@@ -40,8 +40,7 @@ auto CommandLine::plan(std::span<std::string_view const> const words)
     auto const &values = m_parsed.unwrap();
     m_request = Request{};
 
-    // Which selection the line named. A bare `ktest` is still sel=all: it is
-    // what triage types, and what the older notes in docs/ record.
+    // Which selection the line named. A bare `ktest` is sel=all: it is what triage types.
     auto const selection =
         values.has("sel") ? values.get<std::string_view>("sel") : std::string_view{"all"};
     auto const all_selected = selection == "all";

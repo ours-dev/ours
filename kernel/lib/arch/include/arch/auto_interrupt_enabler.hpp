@@ -6,19 +6,16 @@
 #include <arch/interrupt.hpp>
 
 namespace arch {
-/// RAII object that turns the current CPU's interrupts on for its scope, and
-/// puts back the state it found when the scope ends: off again if they were
-/// off. AutoInterruptDisabler's counterpart.
+/// RAII object that turns the current CPU's interrupts on for its scope and puts back the state it
+/// found when the scope ends. AutoInterruptDisabler's counterpart.
 ///
-/// For the stretches of an exception or system call path that may block --
-/// a page fault being resolved, a system call's handler, a user exception
-/// being delivered -- entered with interrupts off and left with them off.
-/// Written as a scope rather than as a local_irq_enable() and a matching
-/// local_irq_disable(), so that no early return can leave the scope with them
-/// on.
+/// For the stretches of an exception or system call path that may block (a page fault being
+/// resolved, a system call's handler, a user exception being delivered), entered with interrupts
+/// off and left with them off. A scope rather than a local_irq_enable()/local_irq_disable() pair,
+/// so no early return can leave the scope with them on.
 ///
-/// A path that turns them on and never comes back (a thread that exits, the
-/// idle loop) has no scope to give back, and calls local_irq_enable() itself.
+/// A path that turns them on and never comes back (a thread that exits, the idle loop) has no scope
+/// to give back, and calls local_irq_enable() itself.
 class AutoInterruptEnabler {
     using Self = AutoInterruptEnabler;
 
@@ -37,9 +34,7 @@ class AutoInterruptEnabler {
     auto operator=(Self const &) -> Self & = delete;
 
   private:
-    /// Whether interrupts were off when the scope began, so the destructor
-    /// turns them off again. A scope object's one fact, so it has no word to
-    /// share.
+    /// Whether interrupts were off when the scope began, so the destructor turns them off again.
     bool const m_were_disabled;
 };
 

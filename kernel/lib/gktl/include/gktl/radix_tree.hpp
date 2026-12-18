@@ -13,18 +13,15 @@
 
 namespace gktl {
 
-/// A fixed-capacity radix tree whose nodes all live in one array, reserved up
-/// front and never grown.
+/// A fixed-capacity radix tree whose nodes all live in one array, reserved up front and never
+/// grown.
 ///
-/// `A` follows the ustl fallible allocator protocol -- `Rebind<U>`,
-/// `try_allocate(n)` returning `ustl::Result`, `deallocate(p, n)`, and
-/// `resource()` to rebind from -- the same one ustl::collections::BTree
-/// takes, so `ustl::collections::Allocator<T>` is the allocator to hand it.
-/// It deliberately does not speak std::allocator_traits: the standard
-/// protocol's default, std::allocator, bottoms out in the global
-/// `operator new(size_t)`, which in this kernel is a weak stub that panics,
-/// and its `allocate()` reports failure by throwing rather than by a value
-/// `reserve()` could return.
+/// `A` follows the ustl fallible allocator protocol (`Rebind<U>`, `try_allocate(n)` returning
+/// `ustl::Result`, `deallocate(p, n)`, and `resource()` to rebind from), the one
+/// ustl::collections::BTree takes, so `ustl::collections::Allocator<T>` is the allocator to hand
+/// it. It does not speak std::allocator_traits: std::allocator bottoms out in the global `operator
+/// new(size_t)`, a weak stub that panics in this kernel, and its `allocate()` reports failure by
+/// throwing rather than by a value `reserve()` could return.
 template <class T, class A, class KofT, class KeyEncoder>
 class RadixTree final {
   public:

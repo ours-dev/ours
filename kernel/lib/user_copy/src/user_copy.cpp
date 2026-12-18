@@ -9,11 +9,10 @@
 
 namespace user_copy {
 auto is_user_range(ours::VirtAddr const addr, usize const size) -> bool {
-    // The user half as the address-space layout defines it, not "anything
-    // below the kernel". The two differ by the null hole under
-    // USER_ASPACE_BASE and by the non-canonical gap above the 2^47 split, and
-    // an access into the gap is a #GP rather than a page fault -- a crash no
-    // range check further down would have caught.
+    // The user half as the address-space layout defines it, not "anything below the kernel". The
+    // two differ by the null hole under USER_ASPACE_BASE and by the non-canonical gap above the
+    // 2^47 split, and an access into the gap is a #GP rather than a page fault, a crash no range
+    // check further down would have caught.
     return is_within(addr, size, ours::USER_ASPACE_BASE, ours::USER_ASPACE_SIZE);
 }
 

@@ -9,9 +9,8 @@
 /// symbol a program binds to.
 extern "C" auto ours_clock_get_monotonic_via_kernel() -> ours::Instant;
 
-/// Defined in vdso.S, in the read-only data, so the compiler cannot treat
-/// the bytes as a constant it already knows.
-// The spelling is the assembly symbol's. A rename would be a different object.
+/// Defined in vdso.S, in the read-only data, so the compiler cannot treat the bytes as a constant
+/// it already knows. The spelling is the assembly symbol's; a rename would be a different object.
 extern "C" ours::TimeValues ours_time_values; // NOLINT(readability-identifier-naming)
 
 namespace {

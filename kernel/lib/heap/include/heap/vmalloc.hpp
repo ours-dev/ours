@@ -11,28 +11,23 @@ namespace heap {
 using ours::VirtAddr;
 using ours::mm::Gaf;
 
-/// The window vmalloc hands addresses out of, as a pair of constants rather
-/// than as something the allocator is told at run time: is_vmalloc_addr()
-/// below is on the path of every `operator delete`, and a compile-time range
-/// makes it two instructions.
+/// The window vmalloc hands addresses out of, as a pair of constants rather than something told to
+/// the allocator at run time: is_vmalloc_addr() is on the path of every `operator delete`, and a
+/// compile-time range makes it two instructions.
 ///
-/// The range is half-open throughout, `[VMALLOC_BASE, VMALLOC_BASE + SIZE)`,
-/// and no constant names the last valid address: an inclusive end tested
-/// with `<`, as is_vmalloc_addr() tests, would leave the window's last byte
-/// outside it.
+/// The range is half-open throughout, `[VMALLOC_BASE, VMALLOC_BASE + SIZE)`, and no constant names
+/// the last valid address: an inclusive end tested with `<`, as is_vmalloc_addr() tests, would
+/// leave the window's last byte outside it.
 inline constexpr auto VMALLOC_BASE = ours::ARCH_VMALLOC_VIRT_BASE;
 inline constexpr auto VMALLOC_SIZE = ours::ARCH_VMALLOC_SIZE;
 
-/// Whether |pointer| came from vmalloc().
+/// Whether |pointer| came from vmalloc(). It lets `operator delete` route a bare pointer: the two
+/// allocators return addresses from disjoint regions (kmalloc's from the physmap, vmalloc's from
+/// the window above), and with no header on either allocation and no size to consult, the address
+/// is the only thing to ask.
 ///
-/// This is what lets `operator delete` route a bare pointer, and it works
-/// because the two allocators return addresses from disjoint regions:
-/// kmalloc's come from the physmap, vmalloc's from the window above. There is
-/// no header on either allocation and no size to consult, so the address is
-/// the only thing there is to ask.
-///
-/// The subtraction form answers both ends at once and cannot wrap, the same
-/// shape ours::mm::is_kernel_address() uses.
+/// The subtraction form answers both ends at once and cannot wrap, the same shape
+/// ours::mm::is_kernel_address() uses.
 [[nodiscard]]
 FORCE_INLINE
 constexpr auto is_vmalloc_addr(void const *const pointer) -> bool {

@@ -8,17 +8,13 @@
 #include <ustl/views/string_view.hpp>
 
 namespace acpi {
-/// A four character ACPI table signature.
+/// A four character ACPI table signature. ACPI stores signatures as four ASCII bytes in table
+/// order, so the byte at offset 0 is the first character. The packed little-endian `u32` is the
+/// only member, built arithmetically: a union with a `char[4]` arm would make every comparison read
+/// an inactive member, which is ill-formed inside a constant expression.
 ///
-/// ACPI stores signatures as four ASCII bytes in table order, so the byte at
-/// offset 0 is the first character.  The packed little-endian `u32` is the only
-/// member, and it is built arithmetically: the previous spelling was a union
-/// with a `char[4]` arm, which made every comparison read an inactive member --
-/// ill-formed inside a constant expression, and merely tolerated outside one.
-///
-/// Kept as an aggregate with no user-provided constructors so that it stays
-/// POD.  A non-POD member of a PACKED table structure is one clang declines to
-/// pack, and says so under -Wpacked-non-pod.
+/// An aggregate with no user-provided constructors, so it stays POD: a non-POD member of a PACKED
+/// table structure is one clang declines to pack (-Wpacked-non-pod).
 struct Signature {
     /// Binds to the array rather than to a decayed pointer, so a signature
     /// spelled with too few characters is a compile error instead of a read

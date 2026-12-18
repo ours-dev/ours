@@ -74,24 +74,19 @@ auto interrupt_create(ours::Uandle const resource, u32 const line, InterruptOpti
     return Status::Ok;
 }
 
-/// Resolves the line's number: the kernel's own number (its virq) for the
-/// line made for hardware number |source| in interrupt domain |domain|, what
-/// interrupt_create takes. Nothing is taken, only resolved, so it changes no
-/// state and has nothing to give back; the only thing it can fail after is
-/// writing |out|.
+/// Resolves the line's number: the kernel's own number (its virq) for the line made for hardware
+/// number |source| in interrupt domain |domain|, what interrupt_create takes. Nothing is taken,
+/// only resolved, so it changes no state and has nothing to give back; the only thing it can fail
+/// after is writing |out|.
 ///
-/// The resolver is the root's, and for the root alone (D17 of
-/// `.agents/tasks/irq-multi-arch/DESIGN.md`): to name a line from the
-/// platform's numbers is the root's power, and it is not cut into ranges,
-/// because the platform's numbers are not the numbers a range is made of --
-/// only the holder of the whole root may ask here. |domain| and |source| come
-/// from the route service's answer, the party that reads the firmware's
-/// tables; the kernel does not read the tables and does not name a pin
-/// itself.
+/// The resolver is the root's alone: naming a line from the platform's numbers is the root's power,
+/// and it is not cut into ranges, because the platform's numbers are not the numbers a range is
+/// made of; only the holder of the whole root may ask here. |domain| and |source| come from the
+/// route service's answer, the party that reads the firmware's tables; the kernel does not read the
+/// tables and does not name a pin itself.
 ///
-/// Each check names the argument it is about: the domain and the source are
-/// checked before the resource, as interrupt_create checks its options before
-/// it looks at the resource.
+/// Each check names the argument it is about: the domain and the source are checked before the
+/// resource, as interrupt_create checks its options before it looks at the resource.
 auto interrupt_map(ours::Uandle const resource, u32 const domain, u32 const source,
                    user_copy::UserOutPtr<u32> const out) -> Status {
     if (domain == std::to_underlying(irq::DomainId::Invalid)) {

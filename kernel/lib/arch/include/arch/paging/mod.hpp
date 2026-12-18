@@ -45,11 +45,10 @@ class Paging final {
         return walk_levels<Traits::PAGING_LEVEL>(table, phys_to_table, va, visitor);
     }
 
-    /// Whether the second-level entry |va| falls under is empty, so that a
-    /// second-level leaf could be written there: none of the levels above has
-    /// a leaf over it, and the entry itself neither is a leaf nor points at a
-    /// table. A table there, even one with nothing mapped in it, is not empty:
-    /// a split leaves one behind and nothing frees it.
+    /// Whether the second-level entry |va| falls under is empty, so a second-level leaf could be
+    /// written there: no level above has a leaf over it, and the entry neither is a leaf nor points
+    /// at a table. A table there, even one with nothing mapped in it, is not empty: a split leaves
+    /// one behind and nothing frees it.
     template <typename PhysToVirt>
     [[nodiscard]]
     static auto second_level_empty(PhysAddr table, PhysToVirt &&phys_to_table, VirtAddr va)
@@ -132,11 +131,9 @@ class Paging final {
         return map_with(table, phys_to_table, allocator, deposits, options, mapped, va, n, context);
     }
 
-    /// Maps |n| pages at |va| to the frames |frames| lists, one frame a page,
-    /// in one walk: the frames need not be contiguous, so every leaf is a
-    /// final-level one. |options| and |mapped| as for map(), and so is the
-    /// undo of a failure, over the whole call. What a bulk map of scattered
-    /// pages asks for, in one call rather than one a page.
+    /// Maps |n| pages at |va| to the frames |frames| lists, one frame a page, in one walk: the
+    /// frames need not be contiguous, so every leaf is a final-level one. |options|, |mapped| and
+    /// the undo of a failure are as for map(), over the whole call.
     template <typename PhysToVirt, typename Allocator, DepositDiscipline Deposits>
     [[nodiscard]]
     static auto map_frames(PhysAddr table, PhysToVirt &&phys_to_table, Allocator &&allocator,
@@ -209,20 +206,16 @@ class Paging final {
         return ustl::ok(n);
     }
 
-    /// Takes permissions away and never gives one: the permission bits of every
-    /// leaf in the range become what they were AND |flags|, and no other bit is
-    /// touched. An entry that already has less than |flags| keeps what it has.
+    /// Takes permissions away and never gives one: the permission bits of every leaf in the range
+    /// become what they were AND |flags|, and no other bit is touched. An entry that already has
+    /// less than |flags| keeps what it has.
     ///
-    /// This is all protect() does, and it is deliberate that it cannot do
-    /// more. An operation that sets the permissions to a value also gives back
-    /// what an entry lacked, and an entry lacks a permission for a reason the
-    /// caller may not know: a page mapped read-only because other nodes share
-    /// it comes out writable, and the next write goes through to all of them.
-    /// A permission is added only by mapping the page again, which names the
-    /// frame, so that whoever adds it has to have shown the page may have it.
+    /// It cannot add a permission, because an entry lacks a permission for a reason the caller may
+    /// not know: a page mapped read-only because other nodes share it would come out writable, and
+    /// the next write would go through to all of them. A permission is added only by mapping the
+    /// page again, which names the frame, so whoever adds it has shown the page may have it.
     ///
-    /// Returns the number of pages visited, for the TLB invalidation that the
-    /// caller owes for each.
+    /// Returns the number of pages visited, for the TLB invalidation the caller owes for each.
     template <typename PhysToVirt>
     [[nodiscard]]
     static auto protect(PhysAddr table, PhysToVirt &&phys_to_table, VirtAddr va, usize n,

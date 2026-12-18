@@ -38,14 +38,10 @@ class FdeIndex final {
     static auto build(Section const &section, std::uint32_t section_id, void *context, Sink sink,
                       std::size_t *count) -> bool;
 
-    /// Take ownership of a caller-sorted entry array. The array must outlive
-    /// the index, be sorted by ascending `pc_begin`, and hold no overlapping
-    /// ranges: find() checks only the last entry that begins at or before a
-    /// pc, so a pc inside an outer range past a nested one is not found, and
-    /// of two ranges with one start the later in the array wins. A linker's
-    /// .eh_frame has none (the kernel's 1475 FDEs were checked on 2026-10-05),
-    /// and supporting them would need each entry to carry the greatest end
-    /// before it.
+    /// Uses a caller-sorted entry array in place. The array must outlive the index, be sorted by
+    /// ascending `pc_begin`, and hold no overlapping ranges: find() checks only the last entry that
+    /// begins at or before a pc, so a pc inside an outer range past a nested one is not found, and
+    /// of two ranges with one start the later in the array wins. A linker's .eh_frame has none.
     auto init(Entry const *entries, std::size_t count) noexcept -> void {
         m_entries = entries;
         m_count = count;

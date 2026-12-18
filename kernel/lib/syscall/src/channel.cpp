@@ -40,12 +40,9 @@ auto channel_create(ChannelCreateOptions const options,
         return Status::NoResource;
     }
 
-    // Both values go out to the caller before either handle goes into the
-    // table (design 4.1). A value is a pure function of the handle and the
-    // table, so it is known before the handle is installed; if either copy
-    // fails, both handles simply die here and nothing was ever visible --
-    // there is no window in which a program could see, use or close a handle
-    // this call then took back.
+    // Both values go out to the caller before either handle goes into the table (design 4.1). A
+    // value is a pure function of the handle and the table, so it is known before the handle is
+    // installed; if either copy fails, both handles die here and nothing was ever visible.
     auto &table = ProcessDispatcher::current()->handle_table();
     if (auto const status = out0.copy_to_user(table.value_of(*handle0)); status != Status::Ok) {
         return status;
@@ -63,13 +60,11 @@ auto channel_write(ours::Uandle const channel, ChannelWriteOptions const options
                    user_copy::UserInPtr<u8 const> const bytes, u32 const num_bytes,
                    user_copy::UserInPtr<ours::Uandle const> const handles, u32 const num_handles)
     -> Status {
-    // The handle values first, out of user memory and outside every lock:
-    // every handle they name leaves the caller's table below whatever this
-    // call ends up answering, and that needs the values. A count over the
-    // limit or a buffer that faults consumes nothing -- no value reaches the
-    // table: the count is refused before the copy, and a copy that faults
-    // returns before remove_for_transfer() -- which is the one way out that
-    // leaves the table as it was.
+    // The handle values first, out of user memory and outside every lock: every handle they name
+    // leaves the caller's table below whatever this call ends up answering, and that needs the
+    // values. A count over the limit or a buffer that faults consumes nothing: the count is refused
+    // before the copy, and a copy that faults returns before remove_for_transfer(), the one way out
+    // that leaves the table as it was.
     if (num_handles > CHANNEL_MAX_MSG_HANDLES) {
         return Status::OutOfRange;
     }
@@ -124,10 +119,9 @@ auto channel_read(ours::Uandle const channel, ChannelReadOptions const options,
                   user_copy::UserOutPtr<ours::Uandle> const handles, u32 const num_bytes,
                   u32 const num_handles, user_copy::UserOutPtr<u32> const actual_bytes,
                   user_copy::UserOutPtr<u32> const actual_handles) -> Status {
-    // The handle first, then the arguments: BadHandle > BadType >
-    // AccessDenied > InvArgs (design 4.5). A program that passes a closed
-    // handle and a bad option learns about the handle, which is the mistake
-    // it has to fix first.
+    // The handle first, then the arguments: BadHandle > BadType > AccessDenied > InvArgs (design
+    // 4.5), so a program that passes a closed handle and a bad option learns about the handle, the
+    // mistake to fix first.
     ustl::Arc<ChannelDispatcher> dispatcher;
     if (auto const status = ProcessDispatcher::current()->handle_table().get_dispatcher(
             channel, Rights::Read, &dispatcher);

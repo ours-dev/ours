@@ -33,7 +33,7 @@ auto identify_entry(Section const &section, std::uint64_t offset, EntryKind *kin
         return true;
     }
     if (record_length == DWARF64_ESCAPE) {
-        // DWARF64 CFI is not produced by this toolchain.
+        // 64-bit DWARF lengths are not read.
         return false;
     }
 
@@ -123,11 +123,10 @@ auto parse_cie(Section const &section, std::uint64_t offset, Cie *out) -> bool {
                     break;
                 }
                 case 'P': {
-                    // Only stepped over. Its size is set by the format bits;
-                    // the indirect bit says what the value points at, which
-                    // nothing here reads, and reading through it is what
-                    // encoded_pointer() refuses. Clang emits 0x9B
-                    // (indirect|pcrel|sdata4) in every "zPLR" CIE.
+                    // Only stepped over: its size is set by the format bits. The indirect bit says
+                    // what the value points at, which nothing here reads; reading through it is
+                    // what encoded_pointer() refuses. Clang emits 0x9B (indirect|pcrel|sdata4) in
+                    // every "zPLR" CIE.
                     std::uint8_t const personality_encoding = cursor.u8();
                     std::uint64_t const datum_base = section.address + offset + cursor.offset();
                     cursor.encoded_pointer(personality_encoding & ~DW_EH_PE_INDIRECT, datum_base);
@@ -195,11 +194,8 @@ auto parse_fde(Section const &section, std::uint64_t offset, Cie const &cie, Fde
     fde.offset = offset;
     fde.cie_offset = cie_offset;
 
-    // PC-relative means relative to where this field is in the address space
-    // the PCs live in, so the section's address goes in, not just the
-    // field's offset in the section: with the offset alone, every pc_begin
-    // came out short by the section's address, and no real PC was ever
-    // found in the index.
+    // PC-relative means relative to where this field is in the address space the PCs live in, so
+    // the section's address goes in, not just the field's offset in the section.
     std::uint64_t const pc_base = section.address + offset + cursor.offset();
     fde.pc_begin = cursor.encoded_pointer(cie.fde_encoding, pc_base);
     if (!cursor.ok()) {

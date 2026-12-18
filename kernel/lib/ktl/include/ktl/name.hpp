@@ -9,10 +9,8 @@
 #include <string_view>
 
 namespace ktl {
-// A class for managing names of kernel objects. Since we don't want
-// unbounded lengths, the constructor and setter perform
-// truncation. Names include the trailing NUL as part of their
-// N-sized buffer.
+// A class for managing names of kernel objects. The constructor and setter truncate, since lengths
+// are bounded. Names include the trailing NUL as part of their N-sized buffer.
 template <usize N, typename CharType = char>
 class Name {
     using Self = Name;
@@ -95,20 +93,14 @@ class Name {
     Char name_[N]{};
 };
 
-/// Formats a name into |buffer| and hands it back NUL-terminated.
+/// Formats a name into |buffer| and hands it back NUL-terminated. std::format_to neither bounds its
+/// writes nor terminates, and a trailing "\0" written into the *format string* does nothing: a
+/// format string is taken as a string_view built with strlen, so the extra NUL is cut off before
+/// the formatter sees it. A buffer filled that way and passed to Name::set(Char const *) would be
+/// read by strlen off the end of a stack local.
 ///
-/// The terminator is the whole point. std::format_to neither bounds its writes
-/// nor terminates, and a trailing "\0" written into the *format string* does
-/// nothing -- a format string is taken as a string_view built with strlen, so
-/// the extra NUL is cut off before the formatter ever sees it. A buffer filled
-/// that way and passed to Name::set(Char const *) is read by strlen off the end
-/// of a stack local; the boot log showed it as thread names like
-/// "Dpc/0/Highal", the tail of the previous iteration's "Dpc/0/Normal" showing
-/// through.
-///
-/// format_to_n bounds the write, and its `out` is exactly where the terminator
-/// belongs. Every caller that builds a name in a stack buffer should come
-/// through here rather than repeating those two facts.
+/// format_to_n bounds the write, and its `out` is exactly where the terminator belongs. Every
+/// caller that builds a name in a stack buffer should come through here.
 template <usize N, typename... Args>
 auto format_name(char (&buffer)[N], std::format_string<Args...> fmt, Args &&...args)
     -> char const * {

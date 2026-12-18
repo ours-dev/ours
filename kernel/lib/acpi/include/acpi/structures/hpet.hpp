@@ -10,11 +10,8 @@ namespace acpi {
 ///
 /// Reference: IA-PC HPET Specification 1.0a, Section 3.2.4.
 ///
-/// This header describes the ACPI *table* only.  The HPET's memory mapped
-/// register block used to live here too, which dragged ustl/bitfields.hpp and
-/// ours/assert.hpp into what is otherwise a plain layout header; it now lives
-/// with its only consumer, in //kernel/arch/x86/kernel:headers
-/// (ours/arch/hpet_regs.hpp).
+/// This header describes the ACPI *table* only; the HPET's memory mapped register block lives with
+/// its only consumer, in //kernel/arch/x86/kernel:headers (ours/arch/hpet_regs.hpp).
 struct PACKED HpetTable {
     [[nodiscard]]
     constexpr auto size() const -> u32 {

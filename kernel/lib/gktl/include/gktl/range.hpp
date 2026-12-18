@@ -37,7 +37,7 @@ struct Range {
             return Range<T>{start, other.start};
         }
 
-        // If no valid left difference, return an invalid range (or handle as needed)
+        // No left difference: an empty range.
         return Range<T>{start, start};
     }
 
@@ -47,7 +47,7 @@ struct Range {
             return Range<T>{other.end, end};
         }
 
-        // If no valid right difference, return an invalid range (or handle as needed)
+        // No right difference: an empty range.
         return Range<T>{end, end};
     }
 
@@ -57,7 +57,7 @@ struct Range {
             return Range<T>{std::max(start, other.start), std::min(end, other.end)};
         }
 
-        // If no valid intersection, return an invalid range (or handle as needed)
+        // No intersection: an empty range.
         return Range<T>{end, end};
     }
 
@@ -67,7 +67,7 @@ struct Range {
             return Range<T>{std::min(start, other.start), std::max(end, other.end)};
         }
 
-        // If no overlap, return an invalid range (or handle as needed)
+        // No overlap: an empty range.
         return Range<T>{end, end};
     }
 

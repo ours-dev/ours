@@ -1,23 +1,18 @@
 /// SPDX-License-Identifier: MIT
 /// Copyright (c) 2026 ours Developers
 //
-// Declared options for console commands. A command builds an Options in its
-// handler, names and types the words it accepts, and hands the console's
-// words to parse(); the answer is either every value filled or one rejection
-// naming the rule the line broke and the word that broke it. This replaces
-// the hand-written word loops, strcmp chains and digit parsers each command
-// used to carry.
+// Declared options for console commands. A command builds an Options in its handler, names and
+// types the words it accepts, and hands the console's words to parse(); the answer is either every
+// value filled or one rejection naming the rule the line broke and the word that broke it.
 //
-// The grammar is the tree's one grammar: every word is `name` (a boolean set
-// to true) or `name=value`. No dashes, no quoting -- the shell has already
-// removed the spaces, so everything else is part of the token. All tables
-// are fixed-size, sized to the console's sixteen-word cap: a command line
-// cannot carry more words than the tables hold, and nothing here allocates.
+// The grammar is the tree's one grammar: every word is `name` (a boolean set to true) or
+// `name=value`. No dashes, no quoting: the shell has already removed the spaces, so everything else
+// is part of the token. All tables are fixed-size, sized to the console's sixteen-word cap: a
+// command line cannot carry more words than the tables hold, and nothing here allocates.
 //
-// This header is pure string arithmetic over the console's words, free of
-// kernel headers, so the host tests exercise the same parsing a command runs.
-// The reporting half -- the pinned error lines and the generated usage -- is
-// <gktl/report.hpp>, which needs the log.
+// This header is pure string arithmetic over the console's words, free of kernel headers, so the
+// host tests exercise the same parsing a command runs. The reporting half (the pinned error lines
+// and the generated usage) is <gktl/report.hpp>, which needs the log.
 #ifndef GKTL_OPTIONS_HPP
 #define GKTL_OPTIONS_HPP 1
 
@@ -507,19 +502,16 @@ class Parsed {
     usize m_passthrough_count{0};
 };
 
-/// A command's declared options. The command builds one in its handler frame,
-// names every word it accepts through add<T>, and hands the line's words to
-// parse(). It is used in place: add() answers a handle into this object's
-// own table, so copying or moving an Options would strand the handles, and
-// is deleted to keep that from compiling.
-//
-// The tables are sized to the console's word cap and together with the
-// parse()'s answer they are a few kilobytes of frame -- fine for a command
-// that reports and returns, heavy for one whose handler hosts long work on
-// its own stack: the ktest runner runs every test inside its command frame,
-// and there its options sit in file-scope storage instead, the way the
-// runner's other tables do, the one-run-at-a-time guard making the storage
-// exclusive.
+/// A command's declared options. The command builds one in its handler frame, names every word it
+/// accepts through add<T>, and hands the line's words to parse(). It is used in place: add()
+/// answers a handle into this object's own table, so copying or moving an Options would strand the
+/// handles, and both are deleted.
+///
+/// The tables are sized to the console's word cap and, together with parse()'s answer, are a few
+/// kilobytes of frame: fine for a command that reports and returns, heavy for one whose handler
+/// hosts long work on its own stack. The ktest runner runs every test inside its command frame, so
+/// its options sit in file-scope storage instead, as its other tables do, with the
+/// one-run-at-a-time guard making the storage exclusive.
 class Options {
   public:
     /// A handle onto one declared option, for the fluent constraints and for

@@ -55,10 +55,8 @@ namespace {
     /// symbol table.
     constexpr std::string_view VDSO_PUBLISHED{"vdso.published"};
 
-    /// elfload's reports as lines in the kernel log: the lines elfload used to
-    /// write itself, before it took a Diagnostics so that a user program could
-    /// link it without logz4. The Note is the one it wrote at info: where an
-    /// import was bound, the first thing a later fault through it needs.
+    /// elfload's reports as lines in the kernel log. A Note, which says where an import was bound,
+    /// goes out at info.
     auto log_elfload(void *, elfload::Report const &report) -> void {
         u64 value = 0;
         if (report.value.is_some()) {
@@ -97,60 +95,37 @@ namespace {
         }
     };
 
-    /// What loading produced: the mapped image, and the top of the stack that
-    /// was mapped beside it.
-    ///
-    /// An ordinary local now. It was a file-scope variable because the thread
-    /// that entered ring 3 was a bare kernel thread reading its entry point
-    /// out of a global -- nothing else could have carried the value from
-    /// userboot_init() to a routine that runs later. ThreadDispatcher::start()
-    /// takes the entry point as an argument and keeps it on the dispatcher, so
-    /// there is nothing left to leave lying around.
+    /// What loading produced: the mapped image, and the top of the stack mapped beside it.
     struct LoadedImage {
         elfload::Image image;
         VirtAddr stack_top{};
     };
 
-    /// Where a program's stack goes, and how big.
-    ///
-    /// Placed a long way above the image rather than immediately after it, so
-    /// that a stack overflow runs into unmapped address space and faults
-    /// instead of quietly chewing through .bss -- nothing is ever mapped below
-    /// it, so that address space is the guard. 64 KiB rather than the one page
-    /// it was: that was enough for a program whose whole text was a spin
-    /// loop, and it is not enough for one that keeps a 2 KiB registry buffer
-    /// and calls through several layers. The address is fixed only because
-    /// there is no ASLR yet; every process has its own address space, so two
-    /// programs do not collide there.
+    /// Where a program's stack goes, and how big. Placed a long way above the image rather than
+    /// immediately after it, so that a stack overflow runs into unmapped address space and faults
+    /// instead of quietly chewing through .bss: nothing is mapped below it, so that address space
+    /// is the guard. 64 KiB is room for a program that keeps a 2 KiB registry buffer and calls
+    /// through several layers. The address is fixed because there is no ASLR; every process has its
+    /// own address space, so two programs do not collide there.
     constexpr VirtAddr USER_STACK_TOP = USER_ASPACE_BASE + 16_mb;
     constexpr usize USER_STACK_SIZE = 64_kb;
 
-    /// The stack pointer a program starts with, given the top of its stack.
-    ///
-    /// Not the top itself. The SysV ABI promises every function that at its
-    /// entry %rsp + 8 is 16-byte aligned -- the call that got there pushed an
-    /// 8-byte return address onto an aligned stack. `_start` is written as an
-    /// ordinary C++ function and compiled on that promise, but nothing calls
-    /// it: the kernel iretq's straight to it. Starting it at the aligned top
-    /// left it misaligned by 8 for its whole life; nothing broke only because
-    /// user code is built -mno-sse and so never spills an aligned 16-byte
-    /// value.
+    /// The stack pointer a program starts with, given the top of its stack: aligned down to 16 and
+    /// then 8 lower. The SysV ABI promises every function that at its entry %rsp + 8 is 16-byte
+    /// aligned, since the call that got there pushed an 8-byte return address onto an aligned
+    /// stack. `_start` is compiled on that promise, but nothing calls it: the kernel iretq's
+    /// straight to it, so the entry sp is made to look as a call would leave it.
     [[nodiscard]]
     constexpr auto initial_stack_pointer(VirtAddr const top) -> VirtAddr {
         return VirtAddr{std::to_underlying(top) & ~15_usize} - 8;
     }
     static_assert(std::to_underlying(initial_stack_pointer(USER_STACK_TOP)) % 16 == 8);
 
-    /// The vDSO, laid out in one VMO once and mapped into every process:
-    /// into userboot by launch(), and into every other by a user-space
-    /// launcher, through the handle userboot is given (VmoVdso) and hands on.
-    ///
-    /// It used to be laid out again for each process -- launch() called
-    /// Loader::map() on the vDSO's file, which copies it into a fresh VMO --
-    /// so every process carried a private copy of the vDSO's pages. Written
-    /// once by lay_out_vdso(), before any user thread exists. The anchor page
-    /// in its read-only data is written after that, through this VMO; the
-    /// mappings stay read-only.
+    /// The vDSO, laid out in one VMO once and mapped into every process: into userboot by launch(),
+    /// and into every other by a user-space launcher, through the handle userboot is given
+    /// (VmoVdso) and hands on. Written once by lay_out_vdso(), before any user thread exists. The
+    /// anchor page in its read-only data is written after that, through this VMO; the mappings stay
+    /// read-only.
     struct SharedVdso {
         kelfload::ImageVmo image;
 
@@ -190,22 +165,16 @@ namespace {
     /// change it -- it is the kernel's account of the last boot.
     constexpr auto CRASHLOG_RIGHTS = Rights::Basic | Rights::Read | Rights::Map;
 
-    /// The command-line options that belong to user space rather than to the
-    /// kernel: `userboot.*`, the userboot program's own -- `userboot.next`,
-    /// the program it starts next, first among them -- and `ours.autorun.*`,
-    /// which init reads (`ours.autorun.boot`, a program to start once the
-    /// shell is up). The kernel parses neither family; it only decides that
-    /// they cross.
+    /// The command-line options that belong to user space rather than to the kernel: `userboot.*`,
+    /// the userboot program's own (`userboot.next`, the program it starts next, first among them),
+    /// and `ours.autorun.*`, which init reads (`ours.autorun.boot`, a program to start once the
+    /// shell is up). The kernel parses neither family; it only decides that they cross.
     ///
-    /// The table is an allow list for what of the image's command line
-    /// crosses into user space: the kernel's own options (`kernel.shell`,
-    /// `kernel.name`, ...) steer ring 0 and stay there, and a new kernel
-    /// option does not leak out by default because nobody remembered to
-    /// filter it. A new user-space option family is one more row here.
-    ///
-    /// The kernel forwards the tokens rather than handing the boot container
-    /// on for user space to parse, and the userboot program passes on what is
-    /// not its own; nobody in user space needs a boot-container parser.
+    /// The table is an allow list: the kernel's own options (`kernel.shell`, `kernel.name`, ...)
+    /// steer ring 0 and stay there, so a new kernel option does not leak out by default. A new
+    /// user-space option family is one more row here. The kernel forwards the tokens rather than
+    /// handing the boot container on for user space to parse, and the userboot program passes on
+    /// what is not its own.
     constexpr std::string_view USER_OPTION_PREFIXES[] = {
         "userboot.",
         "ours.autorun.",
@@ -240,18 +209,11 @@ namespace {
 
     /// Picks the user-space tokens out of the image's command line.
     ///
-    /// Not a boot::BootOptions entry, although that is where the kernel's
-    /// options are parsed: nothing here is parsed. The kernel neither knows
-    /// which user-space keys exist nor what their values mean -- that is the
-    /// user programs' to decide -- so it relays whole tokens, and
-    /// BootOptions' rule of one name, one default and one grammar per option
-    /// has nothing to hold on to.
-    ///
-    /// A token that does not fit is dropped and named, not truncated, and the
-    /// rest are still forwarded: a truncated `userboot.next=` would start a
-    /// program nobody asked for, while a dropped one leaves userboot on its
-    /// defaults with the reason in the log -- as boot::BootOptions ignores a
-    /// value it cannot take rather than refusing to boot.
+    /// Not a boot::BootOptions entry: nothing here is parsed. The kernel neither knows which
+    /// user-space keys exist nor what their values mean, so it relays whole tokens. A token that
+    /// does not fit is dropped and named, not truncated, and the rest are still forwarded: a
+    /// truncated `userboot.next=` would start a program nobody asked for, while a dropped one
+    /// leaves userboot on its defaults with the reason in the log.
     auto collect_user_options() -> UserOptions {
         UserOptions options;
         auto const package = boot::boot_package();
@@ -295,25 +257,19 @@ namespace {
     /// that is merely large.
     constexpr usize ACPI_TABLES_MAX_BYTES = 8 * 1024 * 1024;
 
-    /// The boot image -- the whole OBI container phys handed over -- as a VMO
-    /// for userboot (VmoBootdata). userboot finds the user BootFS in it, a
-    /// StorageBootFs item, and unpacks it itself, so the kernel never reads
-    /// that item (.agents/tasks/userboot-bootfs/DESIGN.md).
-    ///
-    /// The whole image rather than the one item: it describes itself, with
-    /// each item's compression and decompressed size in its descriptor, and
+    /// The boot image, the whole OBI container phys handed over, as a VMO for userboot
+    /// (VmoBootdata). userboot finds the user BootFS in it, a StorageBootFs item, and unpacks it
+    /// itself, so the kernel never reads that item. The whole image rather than the one item: it
+    /// describes itself, with each item's compression and decompressed size in its descriptor, and
     /// cutting an item out would mean parsing it here.
     ///
-    /// Not a copy: the VMO takes the image's own frames
-    /// (VmoDispatcher::create_from_wired_pages()), and they go to the page
-    /// allocator when userboot closes it. A paged VMO, not a physical one: a
-    /// physical VMO would never free the frames, and vmo_read cannot read one
-    /// (.agents/tasks/boot-image-pages/DESIGN.md).
+    /// Not a copy: the VMO takes the image's own frames (VmoDispatcher::create_from_wired_pages()),
+    /// and they go to the page allocator when userboot closes it. A paged VMO, not a physical one:
+    /// a physical VMO would never free the frames, and vmo_read cannot read one.
     ///
-    /// The image is taken here (boot::take_boot_image()): after this the
-    /// kernel reads nothing of it, and a late reader panics. So this runs
-    /// last of everything that reads the image, in write_bootstrap(). An
-    /// empty Box, said why, if the VMO cannot be made.
+    /// The image is taken here (boot::take_boot_image()): after this the kernel reads nothing of
+    /// it, and a late reader panics, so this runs last of everything that reads the image, in
+    /// write_bootstrap(). An empty Box, said why, if the VMO cannot be made.
     auto make_boot_image_handle() -> ustl::Box<object::Handle> {
         auto const image = boot::take_boot_image();
         auto *const base = mm::PhysMap::phys_to_virt<u8>(image.base);
@@ -322,14 +278,12 @@ namespace {
             return {};
         }
 
-        // The slack after the image's last byte, in the frame phys reserved
-        // whole (BootPackageInput::reserve()): userboot would see it, so it is
-        // zeroed. Here and not in phys, because the RSDP pointer points into
-        // the unreserved Multiboot info block, which may share that frame, and
-        // ACPI read it long ago: its init hook runs at
-        // PlatformInitLevel::StartUp, in init_platform_early(), before the page
-        // allocator even starts, and keeps no pointer to it
-        // (docs/repairs/261003/x86-phys.md).
+        // The slack after the image's last byte, in the frame phys reserved whole
+        // (BootPackageInput::reserve()): userboot would see it, so it is zeroed. Here and not in
+        // phys, because the RSDP pointer points into the unreserved Multiboot info block, which may
+        // share that frame, and ACPI read it long ago: its init hook runs at
+        // PlatformInitLevel::StartUp, in init_platform_early(), before the page allocator starts,
+        // and keeps no pointer to it.
         auto const size = ustl::round_up(image.size, PAGE_SIZE);
         std::memset(base + image.size, 0, size - image.size);
 
@@ -482,10 +436,8 @@ namespace {
     auto write_bootstrap(object::ChannelDispatcher &kernel_end, std::string_view const program,
                          ustl::Box<object::Handle> root_vma, ustl::Box<object::Handle> process)
         -> Status {
-        // Only handles that exist go in, and each info beside its handle in
-        // the same position: MessagePacket takes the kernel's word that none
-        // is empty.
-        // Ours: 14 entries; theirs adds the clock page: 15.
+        // Only handles that exist go in, and each info beside its handle in the same position:
+        // MessagePacket takes the kernel's word that none is empty.
         ustl::Box<object::Handle> handles[15];
         u32 infos[15] = {};
         u32 count = 0;
@@ -515,13 +467,11 @@ namespace {
         }
         infos[count++] = handle_info(HandleType::SystemResource, u16(RSRC_SYSTEM_VMEX_BASE));
 
-        // The vDSO's VMO, for the launcher the first process is to become
-        // (K23): it maps the vDSO into each process it starts, and the kernel
-        // takes the mapping as the registration of that process's vDSO range.
-        // Read, map and execute, never write, and no other object has these
-        // rights over the vDSO's pages; the rights are the VMO defaults less
-        // Write plus Execute, which is a capability here as for any VMO
-        // (design D3) and is given because the kernel made this VMO itself.
+        // The vDSO's VMO, for the launcher the first process is to become (K23): it maps the vDSO
+        // into each process it starts, and the kernel takes the mapping as the registration of that
+        // process's vDSO range. The rights are the VMO defaults less Write plus Execute (design
+        // D3): read, map and execute, never write, which no other object has over the vDSO's pages.
+        // Execute is given because the kernel made this VMO itself.
         handles[count] =
             object::Handle::make(ustl::Arc<object::Dispatcher>(SHARED_VDSO.image.vmo.dispatcher()),
                                  (object::RIGHTS_DEFAULT_VMO & ~Rights::Write) | Rights::Execute);
@@ -664,37 +614,26 @@ namespace {
         return Status::Ok;
     }
 
-    /// Where the vDSO goes.
-    ///
-    /// Between the image and the stack, at a fixed address for the same reason
-    /// both of those are: there is no ASLR yet and nothing to collide with.
-    /// It is the mapping most worth randomising once there is -- it is the
-    /// only code in the address space that can enter the kernel -- so this
-    /// constant is a placeholder for a per-process placement, not a decision
-    /// that it should be fixed.
+    /// Where the vDSO goes: between the image and the stack, at a fixed address as both of those
+    /// are, since there is no ASLR. It is the mapping most worth randomising, being the only code
+    /// in the address space that can enter the kernel; a per-process placement would replace this
+    /// constant.
     constexpr VirtAddr VDSO_BASE = USER_ASPACE_BASE + 8_mb;
 
-    /// Maps the first user program's image and gives it a stack.
-    /// |name| is a plain char const * rather than a string_view because both
-    /// the mapping and the process below want a C string, and both constants it
-    /// is ever called with are literals -- so there is exactly one place
-    /// (userboot_init) where .data() is taken, and it is provably terminated
-    /// there rather than at each use.
+    /// Maps the first user program's image and gives it a stack. |name| is a plain char const *
+    /// because both the mapping and the process below want a C string.
     auto load_program(ustl::views::Span<u8 const> bytes, char const *name,
                       kelfload::Loader const &loader, object::VmaDispatcher &root_vma,
                       LoadedImage &out) -> Status {
-        // Laid out in a VMO of its own, then mapped through the root VMA,
-        // which always maps for ring 3 (User), by segment: each with its own
-        // protection, so that the code is executable and not writable, the
-        // data writable and not executable, and RELRO read-only from the
-        // start. Binding, which comes after, writes the relocations through
-        // the VMO rather than through these mappings, so nothing has to be
-        // protected afterwards. Not sealed: the launcher does not seal a
-        // program's mappings either; only the vDSO must stay as it was
-        // mapped.
+        // Laid out in a VMO of its own, then mapped through the root VMA, which always maps for
+        // ring 3 (User), by segment: each with its own protection, so that the code is executable
+        // and not writable, the data writable and not executable, and RELRO read-only from the
+        // start. Binding, which comes after, writes the relocations through the VMO rather than
+        // through these mappings, so nothing has to be protected afterwards. Not sealed: only the
+        // vDSO's mappings are.
         //
-        // The VMO's handle goes when this returns; the mappings keep the VMO
-        // alive by their own references.
+        // The VMO's handle goes when this returns; the mappings keep the VMO alive by their own
+        // references.
         kelfload::ImageVmo image;
         auto status = kelfload::Loader::load(bytes, name, image);
         if (Status::Ok != status) {
@@ -758,18 +697,9 @@ namespace {
             return status;
         }
 
-        // No magic or version check any more, and nothing is lost by that.
-        // There used to be an export table at e_entry carrying both, because
-        // the program was about to take a u32 offset out of it and call
-        // through it -- a table from another tree meant an indirect jump into
-        // whatever happened to be there, so it had to be recognised first.
-        //
-        // What replaces it is a better check, made by elfload::Binder when
-        // launch() binds the program: a vDSO that does not export what the
-        // program imports fails by name ("elfload: imported, but the exporter
-        // does not define it: ours_command_list"), before anything runs. A
-        // version number says two images disagree; this says which call is
-        // missing.
+        // No magic or version check: a vDSO that does not export what the program imports fails by
+        // name ("elfload: imported, but the exporter does not define it: ours_command_list") in
+        // elfload::Binder when launch() binds the program, before anything runs.
         log::info("userboot: vdso mapped [{:X}, {:X})", out.base, out.base + out.span);
         return Status::Ok;
     }
@@ -986,9 +916,8 @@ namespace {
                   "every process",
                   pages, code.offset, code.size / PAGE_SIZE);
 
-        // The clock page, after HPET init (this runs at userboot, well after
-        // Irq + 2). Missing, a monotonic read still traps; the vDSO is still
-        // the one that must exist.
+        // The clock page, after HPET init (this runs at userboot, well after it). Without it a
+        // monotonic read still traps into the kernel; the vDSO is the one mapping that must exist.
         auto const phys = hpet_mmio_phys();
         if (phys != PhysAddr{}) {
             Rights rights;
@@ -1046,11 +975,8 @@ namespace {
             return Status::NotFound;
         }
 
-        // Checked before the process exists, not left to the loader: until the
-        // fault path can kill a process (design P1-A), a bad entry point is a
-        // ring-3 fault the kernel cannot contain, and even after that a process
-        // that dies on its first instruction is a worse answer to the caller
-        // than an error from this call.
+        // Checked before the process exists, not left to the loader: a process that dies on its
+        // first instruction is a worse answer to the caller than an error from this call.
         if (auto const status = elfload::check_program(ELFLOAD_LOG, image.unwrap());
             Status::Ok != status) {
             log::error("userabi: '{}' is not a program this kernel can start", program.view());
@@ -1218,10 +1144,8 @@ auto stash_crashlog(std::string_view const text) -> void {
 
 auto userboot_init() -> void {
     // The kernel package as physload decompressed it, handed over
-    // (BootPackageHandoff::kernel_storage) and viewed in place through the
-    // physmap: nothing is allocated or decompressed here. It used to be
-    // decompressed a second time into a buffer of the kernel's own, about
-    // 0.8 MiB, that was never freed.
+    // (BootPackageHandoff::kernel_storage) and viewed in place through the physmap: nothing is
+    // allocated or decompressed here.
     auto const package = boot::kernel_package();
     if (package.is_err()) {
         log::error("userboot: no kernel package: {}", to_string(package.unwrap_err()));

@@ -1,23 +1,19 @@
 /// SPDX-License-Identifier: MIT
 /// Copyright (c) 2026 ours Developers
 ///
-/// The scheduling domains of a CPU: the nested sets of CPUs it looks at for
-/// work, nearest first, each of a kind that a policy sets the parameters of.
+/// The scheduling domains of a CPU: the nested sets of CPUs it looks at for work, nearest first,
+/// each of a kind whose parameters a policy sets.
 ///
-/// Pure. The scheduler asks for a CPU's domains instead of asking the memory
-/// manager which node a CPU is on every time it looks, so what it looks at is
-/// data, built once from the topology, rather than code; and the numbers that
-/// say how deep a queue has to be before it is worth taking from, and how many
-/// threads a look takes, are knobs with a name, a default and a range, here, and
-/// their value is the kernel's to keep. A new kind of distance (CPUs that
-/// share a cache, CPUs of one package) is one more kind of tier and its knobs,
-/// and no change to the code that walks them.
+/// Pure. The scheduler asks for a CPU's domains instead of asking the memory manager which node a
+/// CPU is on every time it looks, so what it looks at is data, built once from the topology, rather
+/// than code. The numbers that say how deep a queue has to be before it is worth taking from, and
+/// how many threads a look takes, are knobs with a name, a default and a range, here; their value
+/// is the kernel's to keep. A new kind of distance (CPUs that share a cache, CPUs of one package)
+/// is one more kind of tier and its knobs, with no change to the code that walks them.
 ///
-/// Header only: there is nothing here that needs a translation unit of its own.
-/// A CpuMask is MAX_CPU bits wide, and MAX_CPU is a build parameter the kernel
-/// sets (the host test names a number of its own), so whatever includes this
-/// header must be built with the same one; being inline, the code simply takes
-/// the value of the translation unit it lands in.
+/// Header only. A CpuMask is MAX_CPU bits wide, and MAX_CPU is a build parameter the kernel sets
+/// (the host test names a number of its own), so whatever includes this header must be built with
+/// the same one.
 #ifndef SCHED_DOMAIN_SCHED_DOMAIN_HPP
 #define SCHED_DOMAIN_SCHED_DOMAIN_HPP 1
 

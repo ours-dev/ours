@@ -20,16 +20,13 @@ namespace {
     extern "C" gktl::Command const COMMANDS_START[] LINK_NAME("__commands_start");
     extern "C" gktl::Command const COMMANDS_END[] LINK_NAME("__commands_end");
 
-    /// Text on its way into a user buffer, a piece at a time.
-    ///
-    /// The registry's strings live in the kernel image, and the destination is
-    /// user memory, so every piece crosses the boundary through a copy; there
-    /// is no buffer large enough on a kernel stack to assemble the whole list
-    /// first. It keeps the old contract: what fits is written, the length that
-    /// *would* have been written is still counted so the answer can tell "filled
-    /// exactly" (Ok) from "truncated" (NoSpace), and either answer leaves the
-    /// text NUL terminated; after a failed copy the answer is that copy's status
-    /// and no terminator is written.
+    /// Text on its way into a user buffer, a piece at a time. The registry's strings live in the
+    /// kernel image and the destination is user memory, so every piece crosses the boundary through
+    /// a copy; there is no buffer large enough on a kernel stack to assemble the whole list first.
+    /// What fits is written, the length that *would* have been written is still counted so the
+    /// answer can tell "filled exactly" (Ok) from "truncated" (NoSpace), and either answer leaves
+    /// the text NUL terminated; after a failed copy the answer is that copy's status and no
+    /// terminator is written.
     ///
     /// One byte of the caller's buffer is held back for that terminator.
     class UserTextWriter final {

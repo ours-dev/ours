@@ -81,24 +81,16 @@ inline auto write_file(fs::path const &path, Bytes const bytes) -> std::expected
     return {};
 }
 
-/// A parsed container together with the bytes it was parsed out of.
-///
-/// ContainerView is a non-owning view: every name and payload it hands back
-/// is a pointer into the buffer it was built from, so that buffer has to
-/// outlive it.  Returning the view on its own left every obit command
-/// reading freed heap -- which looked like it worked, because a container
-/// big enough for malloc to serve by mmap stays readable after the free,
-/// while a small one gets its block recycled and every descriptor reads
-/// back as zeroes (empty names, zero payload sizes).
+/// A parsed container together with the bytes it was parsed out of. ContainerView is a non-owning
+/// view: every name and payload it hands back is a pointer into the buffer it was built from, so
+/// that buffer has to outlive it. This type owns both.
 class OpenedContainer final {
   public:
     OpenedContainer(std::vector<u8> bytes, ContainerView view)
         : m_bytes(std::move(bytes)), m_view(view) {}
 
-    // Move keeps the view valid -- moving a vector hands over the same heap
-    // buffer.  Copy would not: it would duplicate the bytes and leave the
-    // view pointing into the original, which is the very bug this type
-    // exists to prevent.
+    // Move keeps the view valid: moving a vector hands over the same heap buffer. Copy would
+    // duplicate the bytes and leave the view pointing into the original, so it is not allowed.
     OpenedContainer(OpenedContainer &&) = default;
     auto operator=(OpenedContainer &&) -> OpenedContainer & = default;
     OpenedContainer(OpenedContainer const &) = delete;

@@ -29,9 +29,9 @@ enum class StepResult : std::uint8_t {
     End,
 };
 
-/// Asynchronous memory access seam. Stack-slot reads go through it so the
-/// unwinder never dereferences an address it cannot vet; kernel callers
-/// bound reads to the interrupted thread's stack, tests back it with a map.
+/// Memory access seam for use in interrupt context. Stack-slot reads go through it so the unwinder
+/// never dereferences an address it cannot vet; kernel callers bound reads to the interrupted
+/// thread's stack, tests back it with a map.
 struct MemoryReader final {
     void *context;
     /// Reads 8 bytes at `address` into `*out`; returns false when unmapped.

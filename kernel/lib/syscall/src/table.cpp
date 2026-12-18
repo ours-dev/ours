@@ -22,47 +22,29 @@
 
 namespace ours {
 namespace {
-    /// x86_syscall (arch/x86/kernel/syscall.S) saves the user registers into
-    /// an arch::SyscallFrame on the kernel stack and calls syscall_dispatch()
-    /// below with %rdi pointing at it; the dispatcher checks where the trap
-    /// came from, clamps and confines the number, and calls the handler out
-    /// of SYSCALL_TABLE. The stub pops the whole frame back into the
-    /// registers afterwards, so a handler answers by writing `frame->ax`
-    /// rather than by returning a value -- a C++ return value would be
-    /// overwritten on the way out.
-    ///
-    /// The frame used to be spelled `void *` here, because nothing in the tree
-    /// described the stub's push order. arch::SyscallFrame does now
-    /// (arch/x86/syscall.hpp), and it is static_asserted against the same
-    /// offset macros the stub is written from.
+    /// x86_syscall (arch/x86/kernel/syscall.S) saves the user registers into an arch::SyscallFrame
+    /// on the kernel stack and calls syscall_dispatch() below with %rdi pointing at it; the
+    /// dispatcher checks where the trap came from, clamps and confines the number, and calls the
+    /// handler out of SYSCALL_TABLE. The stub pops the whole frame back into the registers
+    /// afterwards, so a handler answers by writing `frame->ax` rather than by returning a value.
+    /// arch::SyscallFrame (arch/x86/syscall.hpp) is static_asserted against the same offset macros
+    /// the stub is written from.
     using SyscallHandler = auto (*)(arch::SyscallFrame *frame) -> void;
 
-    /// Whether this trap came from the calling process's vDSO.
+    /// Whether this trap came from the calling process's vDSO. A user program may enter the kernel
+    /// only through the vDSO. `frame->ip` is the user return address (the value SYSCALL parked in
+    /// %rcx), the address of the instruction *after* the trap, so what is checked is the
+    /// instruction itself: the SYSCALL_INSN_SIZE bytes that end at `frame->ip`, all of which have
+    /// to be the vDSO's. Checking the return address alone would admit a `syscall` sitting in the
+    /// last bytes *below* the vDSO, whose return address is the vDSO's first byte.
     ///
-    /// The rule this enforces is that a user program may enter the kernel only
-    /// through the vDSO. `frame->ip` is the user return address -- the value
-    /// SYSCALL parked in %rcx -- so it is the address of the instruction
-    /// *after* the trap, and testing it says where the trap came from.
+    /// A thread with no user thread is a kernel thread, and a kernel thread does not execute
+    /// `syscall`: it calls the functions directly. Refusing is the safe direction for a caller this
+    /// cannot identify.
     ///
-    /// It is the address after, not of, the `syscall` instruction, so what is
-    /// checked is the instruction itself: the SYSCALL_INSN_SIZE bytes that end
-    /// at `frame->ip`, all of which have to be the vDSO's. Checking the return
-    /// address alone admitted a `syscall` sitting in the last two bytes
-    /// *below* the vDSO, whose return address is the vDSO's first byte -- and
-    /// the program image is mapped below it. Nothing could reach that while no
-    /// system call maps memory, but vma_map would have.
-    ///
-    /// A thread with no user thread is a kernel thread, and a kernel thread
-    /// does not execute `syscall` -- it calls the functions directly. Refusing
-    /// is the safe direction for a caller this cannot identify.
-    ///
-    /// A range check, where a check against the exact set of approved return
-    /// addresses would be finer: it would also stop a jump into the middle of
-    /// the vDSO from forging a call site. The vDSO already labels those
-    /// addresses (OURS_VDSO_SYSRET_*); what is missing is a way to get them to
-    /// the kernel, which is a build-time question. The range check is the
-    /// honest subset: every trap from outside the vDSO is refused, which is
-    /// the property that was asked for.
+    /// A range check, where a check against the exact set of approved return addresses (the vDSO
+    /// labels them: OURS_VDSO_SYSRET_*) would also stop a jump into the middle of the vDSO from
+    /// forging a call site. Every trap from outside the vDSO is refused.
     [[nodiscard]]
     auto trapped_from_vdso(arch::SyscallFrame const *const frame) -> bool {
         auto const *const process = object::ProcessDispatcher::current();
@@ -73,15 +55,12 @@ namespace {
                                       arch::SYSCALL_INSN_SIZE);
     }
 
-    /// The answer to a trap that did not come through the vDSO: the process
-    /// is killed.
-    ///
-    /// A program that forged a trap is not one whose next instruction should
-    /// be trusted, so returning an error it could ignore is not enough. It is
-    /// raised as a PolicyError exception (BadSyscall, the call number as the
-    /// detail), whose handling today is to kill the process; the thread exits
-    /// at the pending-signal check on the way back out
-    /// (x86_syscall_process_pending_signals), before SYSRET.
+    /// The answer to a trap that did not come through the vDSO: the process is killed. A program
+    /// that forged a trap is not one whose next instruction should be trusted, so returning an
+    /// error it could ignore is not enough. It is raised as a PolicyError exception (BadSyscall,
+    /// the call number as the detail), whose handling is to kill the process; the thread exits at
+    /// the pending-signal check on the way back out (x86_syscall_process_pending_signals), before
+    /// SYSRET.
     auto not_from_vdso(arch::SyscallFrame *const frame) -> void {
         log::warn("syscall: refused a trap from {:#x}, which is outside the vDSO", frame->ip);
 
@@ -122,23 +101,15 @@ namespace {
         frame->ax = static_cast<usize>(Status::BadSyscall);
     }
 
-    /// The table syscall_dispatch() indexes, with the number from %rax
-    /// clamped and confined. %rax is user-controlled, so every slot
-    /// has to be a valid target -- a null entry would be an indirect call
-    /// through zero from user space.
+    /// The table syscall_dispatch() indexes, with the number from %rax clamped and confined. %rax
+    /// is user-controlled, so every slot has to be a valid target: a null entry would be an
+    /// indirect call through zero from user space.
     ///
-    /// One entry longer than the number of calls. The extra slot at the end
-    /// is the out-of-range answer, and it exists so the range check can clamp
-    /// rather than branch: a number at or above syscall_abi::SYSCALL_COUNT is
-    /// rewritten to this index and dispatched like any other.
-    ///
-    /// Sized by the generated count, so that every slot below the sentinel is
-    /// a call the description names. It used to be 256 slots, fixed in the
-    /// public header, with the unnamed ones answering Unimplemented -- "this
-    /// call exists and has no handler yet" -- for numbers that were never
-    /// calls at all. With the numbers private to the vDSO and the kernel,
-    /// nothing reserves a range of them any more, and a number that names no
-    /// call is BadSyscall whatever its value.
+    /// One entry longer than the number of calls. The extra slot at the end is the out-of-range
+    /// answer, and it exists so the range check can clamp rather than branch: a number at or above
+    /// syscall_abi::SYSCALL_COUNT is rewritten to this index and dispatched like any other. Sized
+    /// by the generated count, so that every slot below the sentinel is a call the description
+    /// names, and a number that names no call is BadSyscall whatever its value.
     constexpr auto TABLE_SIZE = syscall_abi::SYSCALL_COUNT + 1;
 
     constexpr auto make_syscall_table() {
@@ -172,17 +143,14 @@ static_assert(
     }(),
     "every SYSCALL_TABLE slot must have a handler");
 
-/// The one door, and the only place the vDSO rule is checked.
+/// The one door, and the only place the vDSO rule is checked. x86_syscall calls this rather than
+/// indexing SYSCALL_TABLE itself. Putting the check here rather than in each shim makes it
+/// impossible to forget: a new syscall is a new table entry, and a table entry cannot be reached
+/// except through this function.
 ///
-/// x86_syscall calls this rather than indexing SYSCALL_TABLE itself. Putting
-/// the check here rather than in each shim is what makes it impossible to
-/// forget: a new syscall is a new table entry, and a table entry cannot be
-/// reached except through this function.
-///
-/// The number is clamped here too, which used to be a `cmov` in the stub. Two
-/// mechanisms for one property read worse than one, and the assembly could not
-/// have done the vDSO half anyway -- it cannot reach the current thread, whose
-/// pointer lives behind a mangled C++ per-CPU template.
+/// The number is clamped here too, in one mechanism with the rest of the dispatch; the assembly
+/// stub could not do the vDSO half anyway, since it cannot reach the current thread, whose pointer
+/// lives behind a mangled C++ per-CPU template.
 extern "C" auto syscall_dispatch(arch::SyscallFrame *const frame) -> void {
     // The stub pushes an even number of slots onto a 16-byte aligned kernel
     // stack, so |frame| -- %rsp at its `call` -- is aligned the way the SysV

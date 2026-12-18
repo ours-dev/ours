@@ -20,14 +20,10 @@ struct CpuBinding {
     u32 domain;
 };
 
-/// A SLIT whose declared locality count has been checked to fit inside the
-/// table, so that indexing it cannot run off the end.
-///
-/// Reading `slit::Table::locality_count` used to happen before any length
-/// check -- in one place the check came on the following line, in another there
-/// was none at all -- which let a SLIT whose declared length stopped short of
-/// the count field be read past its mapping.  Making the validated matrix the
-/// only way to touch the payload removes the opportunity.
+/// A SLIT whose declared locality count has been checked to fit inside the table, so that indexing
+/// it cannot run off the end. It is the only way to touch the payload: reading
+/// `slit::Table::locality_count` before a length check could read past the mapping of a SLIT whose
+/// declared length stops short of the count field.
 class DistanceMatrix {
     using Self = DistanceMatrix;
 
@@ -83,11 +79,9 @@ template <typename Visitor>
 auto for_each_cpu_binding(srat::Table const &table, Visitor &&visit) -> Status {
     auto apics = entries<srat::ProcessorAffinityEntry>(table);
     for (auto const &entry: apics) {
-        // A disabled processor is a slot firmware described but did not
-        // populate: hot-plug capacity, or the vCPUs between `-smp N` and
-        // `maxcpus=M`.  Skipping it is what the enabled bit is for.  This used
-        // to return InternalError instead, which failed the whole CPU-to-node
-        // binding on any machine that declared a spare socket.
+        // A disabled processor is a slot firmware described but did not populate: hot-plug
+        // capacity, or the vCPUs between `-smp N` and `maxcpus=M`. It is skipped, not an error, so
+        // a machine that declares a spare socket still binds its CPUs to nodes.
         if (!entry.enabled()) {
             continue;
         }

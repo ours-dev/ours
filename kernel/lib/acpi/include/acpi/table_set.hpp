@@ -13,16 +13,13 @@
 #include <ktl/result.hpp>
 
 namespace acpi {
-/// Turns a physical address into something the caller can read.
-///
-/// Two adapters exist and they differ in kind, which is what makes this a real
-/// seam rather than a hypothetical one: //kernel/phys runs identity mapped and
-/// returns the address unchanged, while the kernel proper goes through
-/// mem::PhysMap.
+/// Turns a physical address into something the caller can read. Two adapters differ in kind:
+/// //kernel/phys runs identity mapped and returns the address unchanged, while the kernel proper
+/// goes through mem::PhysMap.
 ///
 /// Contract, which callers and adapters both depend on:
 ///   - On success the whole range [addr, addr + size) is readable.
-///   - The returned mapping stays valid for the lifetime of the program.  There
+///   - The returned mapping stays valid for the lifetime of the program. There
 ///     is no unmap; adapters that cannot promise this cannot be used here.
 ///   - `map()` may be called several times for overlapping ranges, and must
 ///     return consistent pointers when it does.
@@ -42,18 +39,14 @@ inline auto validate_checksum(void const *buffer, usize len) -> bool {
     return 0 == calc_checksum(buffer, len);
 }
 
-/// The set of ACPI tables reachable from the RSDP.
+/// The set of ACPI tables reachable from the RSDP. Tables are mapped lazily: constructing only
+/// resolves the RSDP and the root table, and each description table is mapped the first time
+/// something asks for it. Successful signature lookups are memoised, so the O(n) walk over the root
+/// table happens at most once per signature.
 ///
-/// Tables are mapped lazily: constructing only resolves the RSDP and the root
-/// table, and each description table is mapped the first time something asks
-/// for it.  Successful signature lookups are memoised, so the O(n) walk over
-/// the root table happens at most once per signature instead of once per call
-/// -- the old parser re-walked and re-mapped everything on every query, which
-/// meant seven full scans just to bring up APIC and NUMA.
-///
-/// Not thread safe: `find()` and `header_at()` mutate the lookup cache.  Every
-/// caller today runs one at a time and before user space: the platform's init,
-/// and the kernel thread that makes the first process's startup handles.
+/// Not thread safe: `find()` and `header_at()` mutate the lookup cache. Callers run one at a time
+/// and before user space: the platform's init, and the kernel thread that makes the first process's
+/// startup handles.
 class TableSet final {
     using Self = TableSet;
 
@@ -65,12 +58,9 @@ class TableSet final {
         return m_num_tables;
     }
 
-    /// The only supported way to reach a typed table.
-    ///
-    /// Checks the signature, that the table is at least `sizeof(T)` bytes, and
-    /// the checksum -- all in one place.  Callers that hand-rolled this used to
-    /// forget the length check, which is how a truncated SLIT could be read
-    /// eight bytes past the end of its mapping.
+    /// The only supported way to reach a typed table: checks the signature, that the table is at
+    /// least `sizeof(T)` bytes, and the checksum, all in one place. The length check keeps a
+    /// truncated table from being read past the end of its mapping.
     template <typename T>
     [[nodiscard]]
     auto find() -> T const * {
@@ -98,9 +88,7 @@ class TableSet final {
     static auto from_rsdp(PhysMapper &mapper, PhysAddr rsdp) -> ktl::Result<TableSet>;
 
   private:
-    /// Private, and there is no public default constructor: the previous parser
-    /// had one, left every member uninitialised, and answered `num_tables()`
-    /// with whatever was on the stack.
+    /// Private: a default-constructed TableSet would leave every member uninitialised.
     TableSet() = default;
 
     FORCE_INLINE
@@ -138,16 +126,11 @@ class TableSet final {
     usize m_cache_len{0};
 };
 
-/// Iterates the sub-entries of `Table` that have `Entry`'s type tag.
+/// Iterates the sub-entries of `Table` that have `Entry`'s type tag. A range lets the caller
+/// `break`, keeps the concrete entry type, and costs no indirection.
 ///
-/// This replaces the six near-identical "look the table up, build a reader,
-/// loop, downcast, invoke a type-erased callback" functions the library used to
-/// expose -- one per entry type, each with its own `...CommitFn` typedef, and
-/// none of them honouring the Status their callback returned.  A range lets the
-/// caller `break`, keeps the concrete entry type, and costs no indirection.
-///
-/// Walking stops at the first malformed entry; `malformed()` reports whether
-/// that happened, so callers who care can tell truncation from a clean end.
+/// Walking stops at the first malformed entry; `malformed()` reports whether that happened, so
+/// callers who care can tell truncation from a clean end.
 template <typename Entry>
 class EntryRange {
     using Self = EntryRange;

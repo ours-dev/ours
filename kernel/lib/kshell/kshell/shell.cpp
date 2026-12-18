@@ -1,10 +1,9 @@
 /// SPDX-License-Identifier: MIT
 /// Copyright (c) 2026 ours Developers
 //
-// A minimal serial-interactive shell over the gktl command registry. The
-// registry (GKTL_COMMAND) declares commands; this is the missing front end:
-// a bring-up console that reads COM1 lines and dispatches them, which is
-// also how the sampling profiler gets driven in automated runs.
+// A minimal serial-interactive shell over the gktl command registry: a bring-up console that reads
+// COM1 lines and dispatches them, which is also how the sampling profiler is driven in automated
+// runs.
 #include <ours/boot/options.hpp>
 #include <ours/task/thread.hpp>
 #include <ours/time/clock.hpp>
@@ -63,15 +62,13 @@ namespace {
             }
         }
         if (argc != 0) {
-            // The shell's own line, in the shell's domain. The scope closes
-            // before the command runs: a LogDomain reaches every callee, and
-            // `prof: stopped` is prof talking, not kshell -- nor should
-            // `log level kshell warn` be able to silence it.
+            // The shell's own line, in the shell's domain. The scope closes before the command
+            // runs: a LogDomain reaches every callee, and `prof: stopped` is prof talking, not
+            // kshell, nor should `log level kshell warn` silence it.
             //
-            // Debug, not info: one line per command is noise at the prompt.
-            // It earns its place when a command seems to do nothing, since
-            // gktl::run_command() says nothing about a name it does not
-            // know: this line shows what the shell parsed and handed over.
+            // Debug, not info: one line per command is noise at the prompt. It earns its place when
+            // a command seems to do nothing, since gktl::run_command() says nothing about a name it
+            // does not know: this line shows what the shell parsed and handed over.
             {
                 logz4::LogDomain<"kshell"> domain;
                 log::debug("run '{}' with {} argument(s)", argv[0], argc - 1);
@@ -125,19 +122,16 @@ namespace {
         // Thread::spawn() logs on the shell's behalf, is kshell's.
         logz4::LogDomain<"kshell"> domain;
 
-        // `kernel.shell` is off unless the image asks for it: this thread runs
-        // any registered command, in ring 0, for whoever can write to COM1.
-        // So a kernel that carries the shell still has to be told to run it.
+        // `kernel.shell` is off unless the image asks for it: this thread runs any registered
+        // command, in ring 0, for whoever can write to COM1. So a kernel that carries the shell
+        // still has to be told to run it.
         //
-        // Checked here, when the thread would start, rather than by leaving the
-        // hook unregistered: registration is a linker-section record and cannot
-        // depend on the command line, and not linking the shell at all is the
-        // build's decision (kernel_shell_enabled), not the boot's.
+        // Checked here, when the thread would start, rather than by leaving the hook unregistered:
+        // registration is a linker-section record and cannot depend on the command line, and not
+        // linking the shell at all is the build's decision (kernel_shell_enabled), not the boot's.
         //
-        // Said out loud rather than returning quietly: the last time this
-        // console failed to appear (the thread was spawned and never resumed,
-        // docs/changes/260910/kshell.md) nothing in the log said so, and
-        // "no prompt" looked the same as "no shell".
+        // Said out loud rather than returning quietly, so "no prompt" is distinguishable from "no
+        // shell".
         if (!ours::boot::options().shell()) {
             log::info("not started ({} is off)", ours::boot::BootOptions::SHELL_OPTION);
             return;
@@ -151,16 +145,13 @@ namespace {
             return;
         }
 
-        // spawn() builds a thread; it does not start one. Without these the
-        // console thread sits parked forever -- no prompt, no input, and no
-        // complaint, because nothing failed. Every other caller in the tree
-        // pairs spawn() with both (kernel/top/main.cpp, kernel/kernel/task/
-        // dpc.cpp), and this one was the omission.
+        // spawn() builds a thread; it does not start one, so the console thread needs both calls
+        // (every other caller pairs spawn() with them: kernel/top/main.cpp,
+        // kernel/kernel/task/dpc.cpp).
         //
-        // detach() as well as resume(): nothing joins this thread and it never
-        // returns, so leaving it joinable only keeps a corpse nobody collects.
-        // detach() fails only for a thread that is already Dead or that a
-        // join() has claimed, and one just spawned is neither; resume()
+        // detach() as well as resume(): nothing joins this thread and it never returns, so leaving
+        // it joinable only keeps a corpse nobody collects. detach() fails only for a thread that is
+        // already Dead or that a join() has claimed, and one just spawned is neither; resume()
         // answers only Ok.
         [[maybe_unused]]
         auto const detached = thread->detach();

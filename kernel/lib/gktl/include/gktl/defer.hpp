@@ -4,19 +4,14 @@
 #define GKTL_DEFER_HPP
 
 namespace gktl {
-/// Runs an action when the scope ends, unless it was run early by invoke() or
-/// dropped by cancel(). Whichever way it goes, the action runs at most once.
+/// Runs an action when the scope ends, unless it was run early by invoke() or dropped by cancel().
+/// Whichever way it goes, the action runs at most once.
 ///
-/// "At most once" is the whole contract, and it is what the old invoke() broke:
-/// it ran the action without recording that it had, so the destructor ran it
-/// again. Thread::suspend_or_kill() invokes its signal-setting action early,
-/// under the target's PI lock, and the second run came from the destructor --
-/// after the guard declared below it had released the lock and restored
-/// interrupts -- as an unlocked read-modify-write of m_signals that could drop
-/// a Kill another CPU had just set under the lock.
-///
-/// Two rules hold it to one run: invoke() marks the action spent before it
-/// calls it, and a DeferredAction is not copyable.
+/// Two rules hold it to one run: invoke() marks the action spent before it calls it, and a
+/// DeferredAction is not copyable. This matters where the action is invoked early under a lock
+/// (Thread::suspend_or_kill() sets its signal under the target's PI lock): a second run from the
+/// destructor would happen after the lock was released and could drop a Kill another CPU had just
+/// set.
 template <typename Invocable_>
 class DeferredAction final {
     using Self = DeferredAction;
@@ -37,16 +32,12 @@ class DeferredAction final {
         invoke();
     }
 
-    /// Runs the action now if it has not run and was not cancelled, and
-    /// disarms the destructor.
+    /// Runs the action now if it has not run and was not cancelled, and disarms the destructor.
     ///
-    /// The flag is set before the call, not after: an action that reaches
-    /// back into invoke() on its own DeferredAction then finds itself already
-    /// spent, instead of recursing into a second run.
+    /// The flag is set before the call, not after: an action that reaches back into invoke() on its
+    /// own DeferredAction then finds itself already spent, instead of recursing into a second run.
     ///
-    /// There is deliberately no const overload. A const object cannot record
-    /// that its action ran, so invoking it through one could only ever mean
-    /// "run it now, and again at scope exit" -- the defect this replaces.
+    /// There is no const overload: a const object cannot record that its action ran.
     auto invoke() -> void {
         if (m_invoked) {
             return;

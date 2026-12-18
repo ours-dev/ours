@@ -19,10 +19,10 @@ struct BufferStats final {
 /// Per-CPU arena of fixed-size records.
 ///
 /// One CPU has exactly one producer at a time -- the sampling interrupt, or
-/// a thread recording its user stack, each with interrupts disabled -- so a single atomic cursor gives
-/// a wait-free produce path with no locking. The drain side only runs after
-/// production has been quiesced, which is what rules out torn records: it is
-/// a protocol, not a lock.
+/// a thread recording its user stack, each with interrupts disabled -- so a
+/// single atomic cursor gives a wait-free produce path with no locking. The
+/// drain side only runs after production has been quiesced, which is what rules
+/// out torn records: it is a protocol, not a lock.
 ///
 /// The cursor is also the only atomic, and the only counter. Every produce
 /// advances it exactly once whether or not the record fit, so it *is* the
@@ -108,16 +108,11 @@ class RecordBuffer final {
         return m_write_index.load(std::memory_order_relaxed);
     }
 
-    /// Visits every retained record, oldest first.
-    ///
-    /// The buffer walks itself rather than handing out an indexable accessor.
-    /// The bound is the buffer's own business: a caller that asks for `size()`
-    /// and then indexes has to keep the two in step every time it is written,
-    /// and getting it wrong reads a slot that was never produced -- or, past
-    /// the capacity, whatever follows the slots in memory. There is no
-    /// assertion here because there is no longer anything to assert.
-    ///
-    /// Valid once production has been quiesced; see the note on the class.
+    /// Visits every retained record, oldest first. The buffer walks itself rather than handing out
+    /// an indexable accessor: a caller that asks for `size()` and then indexes has to keep the two
+    /// in step, and getting it wrong reads a slot that was never produced or, past the capacity,
+    /// whatever follows the slots in memory. Valid once production has been quiesced; see the note
+    /// on the class.
     template <typename Visitor>
     auto for_each_retained(Visitor &&visit) const -> void {
         auto const count = size();

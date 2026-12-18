@@ -49,19 +49,14 @@ auto atexit(ccrt::ExitFunction function) noexcept -> int {
 // NOLINTEND(readability-identifier-naming)
 
 #if defined(PHYS_ENVIRONMENT)
-// The physical image has no exception runtime or heap.  libc++ still emits
-// cold failure paths for bounds-checked helpers, so route them to phys panic.
-// __verbose_abort declares this function with the library's "explicit ABI
-// annotation" attributes (default visibility, no ODR abi_tag) rather than
-// the hidden+abi-tagged default every other std:: symbol gets, so matching
-// its declaration means toggling the same attribute scope around it. The
-// scope is a `#pragma clang attribute push`/`pop` pair on each side; Clang
-// warns when a push/pop pair brackets no declaration to carry the
-// attribute, which happens on both sides here since this is the only
-// declaration in this reopening of std:: -- libc++'s own header dodges it
-// only because it always declares a second, unrelated fallback (__use())
-// in the same span. Both empty brackets are intentional, not missed
-// declarations, so silence the warning around the whole reopening.
+// The physical image has no exception runtime or heap. libc++ still emits cold failure paths for
+// bounds-checked helpers, so they are routed to phys panic. __verbose_abort is declared with the
+// library's "explicit ABI annotation" attributes (default visibility, no ODR abi_tag) rather than
+// the hidden, abi-tagged default every other std:: symbol gets, so matching its declaration means
+// toggling the same attribute scope around it: a `#pragma clang attribute push`/`pop` pair on each
+// side. Clang warns when such a pair brackets no declaration, which happens on both sides here
+// since this is the only declaration in this reopening of std::, so the warning is silenced around
+// the whole reopening.
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wpragma-clang-attribute"
 _LIBCPP_BEGIN_NAMESPACE_STD

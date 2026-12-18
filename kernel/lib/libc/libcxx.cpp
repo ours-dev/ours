@@ -60,11 +60,9 @@ auto __throw_out_of_range_fmt(char const *fmt, ...) -> void {
 }
 
 #ifdef _LIBCPP_STD_VER
-// _LIBCPP_ABI_NAMESPACE, not a hardcoded __1: this is the same macro libc++'s
-// own _LIBCPP_BEGIN_NAMESPACE_STD opens, so the definitions below land in
-// whatever inline namespace this build of libc++ actually uses. Spelled __1,
-// they opened a namespace that does not enclose std::__libcpp_refstring and
-// left std::__ph unfindable.
+// _LIBCPP_ABI_NAMESPACE, not a hardcoded __1: the same macro libc++'s own
+// _LIBCPP_BEGIN_NAMESPACE_STD opens, so the definitions land in whatever inline namespace this
+// libc++ build uses.
 inline namespace _LIBCPP_ABI_NAMESPACE {
 #define TO_CHARS_ATTRS _LIBCPP_AVAILABILITY_TO_CHARS_FLOATING_POINT _LIBCPP_EXPORTED_FROM_ABI
 
@@ -76,7 +74,7 @@ inline namespace _LIBCPP_ABI_NAMESPACE {
 #define TO_CHARS_ATTRS
 #define GLIBCXX_NOEXCEPT noexcept
 #endif
-    // The functions bottom should never be used, because kernel be unable to use float point number.
+    // The functions below are never used: the kernel does not use floating point.
     TO_CHARS_ATTRS
     to_chars_result to_chars(char *__first, char *__last, float __value) GLIBCXX_NOEXCEPT {
         ours::panic(__func__);
@@ -139,9 +137,6 @@ inline namespace _LIBCPP_ABI_NAMESPACE {
     void __libcpp_verbose_abort(char const *format, ...) noexcept {
         ours::panic(format);
     }
-    // #ifndef _LIBCPP_STD_VER
-    // }
-    // #endif
     namespace placeholders {
 #ifdef _LIBCPP_STD_VER
         _LIBCPP_EXPORTED_FROM_ABI const __ph<1> _1;

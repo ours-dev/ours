@@ -24,17 +24,10 @@ enum class InitLevel {
     PlatformEarlyInternal = ArchEarly + LEVEL_DELTA,
     PlatformEarly = PlatformEarlyInternal + LEVEL_DELTA,
 
-    /// Per-CPU areas. Ahead of Heap because every MemCache brought up there
-    /// allocates a per-CPU cache of its own, and behind PlatformEarly because
-    /// the areas themselves come out of the page allocator the platform brings
-    /// up.
-    ///
-    /// This level used to sit after Vmm, which put every hook registered on it
-    /// three levels later than the thing it names: CpuLocal::init() runs inside
-    /// init_pmm(), so `CpuLocal + 1` read like "once per-CPU storage exists"
-    /// but meant "after init_vmm()". CpuNodeMap::publish_all() was registered
-    /// there, which left the per-CPU `PmNode *` null across the first
-    /// allocation and hung the boot inside it.
+    /// Per-CPU areas. Ahead of Heap because every MemCache brought up there allocates a per-CPU
+    /// cache of its own, and behind PlatformEarly because the areas themselves come out of the page
+    /// allocator the platform brings up. A hook registered at `CpuLocal + 1` runs once per-CPU
+    /// storage exists (CpuLocal::init() runs inside init_pmm()).
     CpuLocalInternal = PlatformEarly + LEVEL_DELTA,
     CpuLocal = CpuLocalInternal + LEVEL_DELTA,
 

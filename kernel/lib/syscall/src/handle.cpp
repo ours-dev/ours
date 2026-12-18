@@ -32,20 +32,15 @@ auto handle_close(ours::Uandle const handle) -> Status {
     return Status::Ok;
 }
 
-/// The checks and the copy are the table's (HandleTable::duplicate(), under
-/// its lock); this handler does the out-parameter in the order of design
-/// 4.1: the new handle's value is worked out and written to the program
-/// first, and the handle goes into the table only after that write has
-/// worked. A write that faults drops the duplicate here, after every lock,
-/// and nothing was ever visible -- channel_create() publishes its two
-/// ends the same way.
+/// The checks and the copy are the table's (HandleTable::duplicate(), under its lock); this handler
+/// does the out-parameter in the order of design 4.1: the new handle's value is worked out and
+/// written to the program first, and the handle goes into the table only after that write has
+/// worked. A write that faults drops the duplicate here, after every lock, and nothing was ever
+/// visible.
 ///
-/// The other order -- add the handle, then copy its value out -- would leave
-/// a handle in the table whose value the program never learned whenever the
-/// copy faults. Taking it back out would not undo that: from the moment it
-/// went in, any thread of the process could have found and used it. So the
-/// leak could only be reported, by a policy exception on the thread. Writing
-/// first leaves nothing to leak.
+/// The other order (add the handle, then copy its value out) would leave a handle in the table
+/// whose value the program never learned whenever the copy faults, and taking it back out would not
+/// undo that: from the moment it went in, any thread of the process could have found and used it.
 auto handle_duplicate(ours::Uandle const handle, Rights const rights,
                       user_copy::UserOutPtr<ours::Uandle> const out) -> Status {
     auto &table = object::ProcessDispatcher::current()->handle_table();

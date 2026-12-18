@@ -9,18 +9,16 @@
 
 namespace arch {
 
-/// Each system register that's accessed via a dedicated CPU instruction
-/// (x86 `mov` to/from cr0-cr4, aarch64 `mrs`/`msr`, ...) rather than a
-/// numeric address is identified by its own C++ type — the "register tag",
-/// normally the register description type itself. `SysRegIo<Tag>` is how
-/// that tag's actual hardware access is plugged in: the primary template
-/// below is a compile-time trap, and the `ARCH_*_SYSREG` macros define the
-/// per-architecture specializations that do the real `read()`/`write()`.
+/// Each system register accessed via a dedicated CPU instruction (x86 `mov` to/from cr0-cr4,
+/// aarch64 `mrs`/`msr`, ...) rather than a numeric address is identified by its own C++ type, the
+/// "register tag", normally the register description type itself. `SysRegIo<Tag>` plugs in that
+/// tag's hardware access: the primary template below is a compile-time trap, and the
+/// `ARCH_*_SYSREG` macros define the per-architecture specializations that do the real
+/// `read()`/`write()`.
 ///
-/// (See `arch::io::RegisterBase` / `arch::io::RegisterAddr` for the
-/// address-dispatched counterpart used by MSRs and MMIO registers, where
-/// several registers share one access mechanism and differ only by a
-/// numeric offset instead of by type.)
+/// `arch::io::RegisterBase` / `arch::io::RegisterAddr` are the address-dispatched counterpart used
+/// by MSRs and MMIO registers, where several registers share one access mechanism and differ only
+/// by a numeric offset.
 template <typename Tag>
 struct SysRegIo {
     static auto read() -> usize {

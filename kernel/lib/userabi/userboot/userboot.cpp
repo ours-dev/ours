@@ -1,33 +1,26 @@
 /// SPDX-License-Identifier: MIT
 /// Copyright (c) 2026 ours Developers
 ///
-/// userboot -- the first program vmours runs in ring 3, and the one that
-/// starts everything after it.
+/// userboot: the first program the kernel runs in ring 3, and the one that starts everything after
+/// it.
 ///
-/// The kernel always starts this program first (`kernel.select.userboot` picks
-/// which build of it, and defaults to this one); what runs *next* is this
-/// program's decision, made from `userboot.next=<name>` on the image's command
-/// line. Keeping the two apart is the point: userboot is userboot, init is
-/// init, and userboot starts init. An image that wants a different system says
+/// The kernel always starts this program first (`kernel.select.userboot` picks which build of it,
+/// and defaults to this one); what runs *next* is this program's decision, made from
+/// `userboot.next=<name>` on the image's command line. An image that wants a different system says
 /// so with `userboot.next`, not by putting another program in userboot's place.
 ///
-/// It runs on the runtime like every other user program (//system/lib/
-/// runtime): _start reads the processargs message the kernel queued on the
-/// bootstrap channel (make_bootstrap() in //kernel/lib/userabi/src/
-/// userboot.cpp) and calls main(). That message carries the root job, the
-/// BootFS, and -- as environment strings -- the image's user-space options
-/// (collect_user_options() in //kernel/lib/userabi/src/userboot.cpp), which
-/// is how this program sees a command line it has no other way to reach.
-/// The `userboot.*` ones are its own; the rest (`ours.autorun.boot`, which
-/// init reads) it hands on to the next program as that program's
-/// environment. The kernel forwards the tokens rather than handing the boot
-/// container on, which spares both programs a boot-container parser.
+/// It runs on the runtime like every other user program (//system/lib/runtime): _start reads the
+/// processargs message the kernel queued on the bootstrap channel (make_bootstrap() in
+/// //kernel/lib/userabi/src/userboot.cpp) and calls main(). That message carries the root job, the
+/// boot image and, as environment strings, the image's user-space options (collect_user_options()
+/// in //kernel/lib/userabi/src/userboot.cpp), the only way this program sees the command line. The
+/// `userboot.*` ones are its own; the rest (`ours.autorun.boot`, which init reads) it hands on to
+/// the next program as that program's environment.
 ///
-/// It starts the next program itself, with the user-space launcher
-/// (launch::launch_from_bootfs(), U8): the BootFS mapped into its own address
-/// space and made executable with vmex. The kernel loads this program and
-/// no other. The mapping and the executable copy go with this process when
-/// it exits.
+/// It unpacks the BootFS from the boot image and starts the next program itself, with the
+/// user-space launcher (launch::launch_from_bootfs(), U8): the BootFS mapped into its own address
+/// space and made executable with vmex. The kernel loads this program and no other. The mapping and
+/// the executable copy go with this process when it exits.
 
 #include <limits>
 #include <string_view>
@@ -107,31 +100,25 @@ auto to_str(std::string_view const text) -> std::string_view {
 
 [[noreturn]]
 auto halt() -> void {
-    // The spin hint is load-bearing, not decoration. C++'s forward-progress rule
-    // makes a loop with no side effects undefined behaviour, and clang acts on
-    // that licence: at -O2 it deletes `for (;;) {}` outright and lets control
-    // fall off the end of the function. ort::spin_hint() is a side effect the
-    // optimiser must keep.
+    // The spin hint is load-bearing: C++'s forward-progress rule makes a loop with no side effects
+    // undefined behaviour, and the compiler acts on that: at -O2 it deletes `for (;;) {}` and lets
+    // control fall off the end of the function. ort::spin_hint() is a side effect the optimiser
+    // must keep.
     //
-    // Only the proof-of-life image comes here; every path that was asked to
-    // start something ends in process_exit instead (see main). With nothing
-    // to hand on, staying keeps the one thing left to observe -- the timer
-    // interrupts the kernel goes on taking from user space -- as evidence
-    // that ring 3 resumed after its last system call.
+    // Only the proof-of-life image comes here; every path that was asked to start something ends in
+    // process_exit instead (see main). With nothing to hand on, staying keeps the timer interrupts
+    // the kernel goes on taking from user space observable, as evidence that ring 3 resumed after
+    // its last system call.
     for (;;) {
         ort::spin_hint();
     }
 }
 
-/// The environment strings that are not this program's own options.
-///
-/// Not a filter the kernel could apply for it: the kernel sends one message, to
-/// this program, and has no say in what the next one gets. Nor is everything
-/// handed on: the environment *is* the options a program sees, with nowhere
-/// else to ask for them, so what `userboot.next` was is none of init's
-/// business. One that does not fit -- only possible if something other than the
-/// kernel wrote this program's message -- is dropped and named, as the kernel
-/// does with a token it has no room for.
+/// The environment strings that are not this program's own options. The kernel cannot filter them
+/// for it: it sends one message, to this program, and has no say in what the next one gets. Nor is
+/// everything handed on: what `userboot.next` was is none of init's business. One that does not
+/// fit, which only happens if something other than the kernel wrote this program's message, is
+/// dropped and named, as the kernel does with a token it has no room for.
 auto collect_handed_on() -> HandedOn {
     HandedOn handed_on;
     for (auto const entry: ort::process_args().environ()) {
@@ -148,11 +135,9 @@ auto collect_handed_on() -> HandedOn {
     return handed_on;
 }
 
-/// The rights the BootFS is handed on with: the ones the kernel gave it when
-/// it built the BootFS itself. No Write: every program's code is mapped from
-/// slices of this VMO, through an executable duplicate of it, so a holder
-/// that could write it could change the code of every program started from
-/// it.
+/// The rights the BootFS is handed on with: no Write. Every program's code is mapped from slices of
+/// this VMO, through an executable duplicate of it, so a holder that could write it could change
+/// the code of every program started from it.
 constexpr auto BOOTFS_RIGHTS =
     ours::Rights::Basic | ours::Rights::Read | ours::Rights::Map | ours::Rights::GetProperty;
 
@@ -166,23 +151,19 @@ auto mapping_size(u64 const length) -> ustl::Result<usize, ours::Status> {
     return ustl::ok(static_cast<usize>(rounded));
 }
 
-/// The user BootFS, unpacked from |image|, the boot image the kernel handed
-/// over (VmoBootdata), into a VMO of its own: a read-only handle to it, or
-/// the step that failed, said on the console.
+/// The user BootFS, unpacked from |image|, the boot image the kernel handed over (VmoBootdata),
+/// into a VMO of its own: a read-only handle to it, or the step that failed, said on the console.
 ///
-/// The image is mapped read-only and parsed as an OBI container; its
-/// StorageBootFs item is the BootFS, LZ4-compressed. A VMO of the item's
-/// decompressed size is mapped read-write and the item materialized into
-/// it (obi::ItemView::materialize(), which decompresses or copies). Then
-/// Write goes: the handle handed back is a duplicate without it, and the
-/// writable one is closed.
+/// The image is mapped read-only and parsed as an OBI container; its StorageBootFs item is the
+/// BootFS, LZ4-compressed. A VMO of the item's decompressed size is mapped read-write and the item
+/// materialized into it (obi::ItemView::materialize(), which decompresses or copies). Then Write
+/// goes: the handle handed back is a duplicate without it, and the writable one is closed.
 ///
-/// The read-write mapping is taken down as soon as the BootFS is in it.
-/// Dropping Write from the handle is not enough on its own: a writable mapping
-/// still writes the VMO, and the launcher in every later program reads the
-/// BootFS in place, trusting that nobody can write it (the component-framework
-/// design's I6). The image's read-only mapping stays until this process exits,
-/// which it does once the next program is started.
+/// The read-write mapping is taken down as soon as the BootFS is in it. Dropping Write from the
+/// handle is not enough on its own: a writable mapping still writes the VMO, and the launcher in
+/// every later program reads the BootFS in place, trusting that nobody can write it. The image's
+/// read-only mapping stays until this process exits, which it does once the next program is
+/// started.
 auto unpack_bootfs(ours::Uandle const image, ours::Uandle const vma)
     -> ustl::Result<ours::Uandle, ours::Status> {
     using ours::Status;
@@ -320,11 +301,9 @@ auto start_next(launch::BootfsLauncher const &launcher, HandedHandles const &han
                 std::string_view const name, HandedOn const &environ) -> ours::Status {
     using ours::Status;
 
-    // The child's root VMA and its handle to itself first, filled in once
-    // the launcher has made the child and handed both back; their
-    // handle_info is known already, so the message can be encoded before.
-    // Room for them and every handle |handed| holds.
-    // Ours: 13 slots; theirs added the clock page: 14.
+    // The child's root VMA and its handle to itself first, filled in once the launcher has made the
+    // child and handed both back; their handle_info is known already, so the message can be encoded
+    // before. Room for them and every handle |handed| holds.
     ours::Uandle handles[14] = {ours::Uandle::Invalid, ours::Uandle::Invalid, handed.job};
     u32 infos[14] = {ours::handle_info(ours::HandleType::VmaRoot, 0),
                      ours::handle_info(ours::HandleType::ProcSelf, 0),
@@ -407,9 +386,8 @@ auto start_next(launch::BootfsLauncher const &launcher, HandedHandles const &han
 } // namespace
 
 /// Says so when the kernel handed over a crash record from the previous boot
-/// (HandleType::VmoCrashlog): a read-only VMO holding the record's text, the
-/// panic's message on its first line. userboot only reports that line and
-/// lets the VMO go; nothing after it reads the record yet.
+/// (HandleType::VmoCrashlog): a read-only VMO holding the record's text, the panic's message on its
+/// first line. userboot only reports that line and lets the VMO go.
 auto report_crashlog() -> void {
     auto const crashlog = ort::take_startup_handle(ours::HandleType::VmoCrashlog, 0);
     if (crashlog == ours::Uandle::Invalid) {

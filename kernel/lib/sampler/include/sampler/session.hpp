@@ -21,20 +21,17 @@
 #include <ours/time/timer.hpp>
 #include <ustl/box.hpp>
 
-/// The kernel half of the sampling profiler: what makes a sample happen, and
-/// what a session owns.
+/// The kernel half of the sampling profiler: what makes a sample happen, and what a session owns.
 ///
-/// The core (recorder.hpp, kernel_unwinder.hpp, frame_pointers.hpp, built
-/// and tested on the host) turns a stack into addresses and stores them,
-/// and knows nothing of the kernel. This decides when a sample is taken, by keeping a timer armed on every CPU while a session runs
-/// and on none otherwise, and it allocates what a session records into when
-/// the session is created, so a kernel nobody profiles pays nothing for the
-/// profiler.
+/// The core (recorder.hpp, kernel_unwinder.hpp, frame_pointers.hpp, built and tested on the host)
+/// turns a stack into addresses and stores them, and knows nothing of the kernel. This decides when
+/// a sample is taken, by keeping a timer armed on every CPU while a session runs and on none
+/// otherwise, and it allocates what a session records into when the session is created, so a kernel
+/// nobody profiles pays nothing for the profiler.
 ///
-/// A kernel library rather than part of //kernel/kernel: it is a facility
-/// user space asks for through a Sampler object, not something the kernel
-/// needs for itself. //kernel/kernel/task calls into it (a marked thread
-/// walks its user stack on its way out), and //kernel/object owns sessions
+/// A kernel library rather than part of //kernel/kernel: it is a facility user space asks for
+/// through a Sampler object, not something the kernel needs for itself. //kernel/kernel/task calls
+/// into it (a marked thread walks its user stack on its way out), and //kernel/object owns sessions
 /// through SamplerDispatcher.
 namespace sampler {
 /// The shortest period a session may sample at: the ABI's

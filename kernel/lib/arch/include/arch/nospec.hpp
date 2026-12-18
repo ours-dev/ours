@@ -35,9 +35,8 @@
 #if defined(ARCH_X86)
 #include <arch/x86/nospec.hpp>
 #else
-// Written only where it can be built and checked. The other architectures
-// need their own conditional select plus a speculation barrier (CSDB on
-// arm64); guessing at them here, unbuilt, would be worse than failing loudly.
+// Only x86 is implemented; another architecture needs its own conditional select plus a speculation
+// barrier (CSDB on arm64), so this fails loudly rather than guess.
 #error "no Spectre V1 primitives for this architecture yet"
 #endif
 

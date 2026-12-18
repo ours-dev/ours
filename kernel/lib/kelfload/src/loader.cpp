@@ -19,20 +19,12 @@ using namespace ours;
 using elfload::Image;
 
 namespace {
-    /// The 64-bit ELF header and program header, as far as loading needs
-    /// them.
-    ///
-    /// Declared here rather than reached for from //system/lib/eftl, which this
-    /// library already depends on for the binding half. Placement asks two
-    /// questions of a program header -- where does this segment go, and how much
-    /// of it is in the file -- and answering them directly is two dozen lines of
-    /// arithmetic that can be read top to bottom; eftl reaches the same fields
-    /// through traits-parameterised views built for the harder job beside it.
-    ///
-    /// Mapping segments with their own permissions is where that trade stops
-    /// being worth it, and map_segments() does not read these: it takes its
-    /// mappings from elfload::mapping_pages(), which asks eftl's
-    /// LoadPolicy::make_plan() at page granularity.
+    /// The 64-bit ELF header and program header, as far as loading needs them. Declared here rather
+    /// than reached for from //system/lib/eftl: placement asks two questions of a program header
+    /// (where does this segment go, and how much of it is in the file), and answering them directly
+    /// is two dozen lines of arithmetic. map_segments() does not read these: it takes its mappings
+    /// from elfload::mapping_pages(), which asks eftl's LoadPolicy::make_plan() at page
+    /// granularity.
     struct [[gnu::packed]] Elf64Header {
         u8 ident[16];
         u16 type;
@@ -96,12 +88,10 @@ auto Loader::load(Bytes const bytes, char const *const name, ImageVmo &out) -> S
     Elf64Header header{};
     std::memcpy(&header, bytes.data(), sizeof(header));
 
-    // The segments' virtual addresses are relative to nothing in
-    // particular for a PIE, so the span is measured from the lowest to the
-    // highest address any PT_LOAD claims, and the whole thing is then
-    // placed where the caller says. `memsz` and not `filesz`: the
-    // difference between them is .bss, which occupies address space but
-    // occupies no bytes in the file.
+    // The segments' virtual addresses are relative to nothing in particular for a PIE, so the span
+    // is measured from the lowest to the highest address any PT_LOAD claims, and the whole is then
+    // placed where the caller says. `memsz` and not `filesz`: the difference is .bss, which
+    // occupies address space but no bytes in the file.
     auto lowest = VirtAddr{~0_usize};
     auto highest = VirtAddr(0);
     for (auto index = u16(0); index < header.phnum; ++index) {
@@ -130,24 +120,12 @@ auto Loader::load(Bytes const bytes, char const *const name, ImageVmo &out) -> S
     highest = ustl::round_up(highest, PAGE_SIZE);
     out.span = highest - lowest;
 
-    // A paged VMO, whole and resident from the start. Two steps,
-    // deliberately: first say what the memory *is*, then say where it
-    // appears. That split is the whole reason a VMO is a separate object from
-    // a mapping -- it is what lets the same memory be mapped twice, and what
-    // makes "hand a program some memory" a different operation from "put it
-    // in that program's address space".
-    //
-    // This used to take a run of frames with get_frames_n(), fill them, and
-    // wrap them in a *physical* VMO. A physical VMO does not own its frames
-    // -- it is a window onto memory someone else keeps alive -- so nothing
-    // ever gave them back: every image loaded leaked all of its pages, and a
-    // process could not be torn down without leaking them for good (step K6
-    // of docs/design/260924/userspace-filesystem.md needs them returned).
-    // Paged is also simply what these are: ordinary anonymous pages, which
-    // the VMO now owns and frees with itself.
-    //
-    // Pinned, and so committed here, for the reason create_paged() gives:
-    // nothing services a fault on it yet.
+    // A paged VMO, whole and resident from the start. Two steps: first say what the memory *is*,
+    // then say where it appears. That split is why a VMO is a separate object from a mapping: it
+    // lets the same memory be mapped twice, and makes "hand a program some memory" a different
+    // operation from "put it in that program's address space". The pages are ordinary anonymous
+    // pages the VMO owns and frees with itself. Pinned, and so committed here, for the reason
+    // create_paged() gives: nothing services a fault on it.
     auto &vmo = out.vmo;
     Rights vmo_rights;
     if (auto const status = object::VmoDispatcher::create_paged(out.span, vmo, vmo_rights);
@@ -158,10 +136,8 @@ auto Loader::load(Bytes const bytes, char const *const name, ImageVmo &out) -> S
     // A reference of its own: the dispatcher hands its VMO out read-only.
     auto memory = vmo.dispatcher()->vmo();
 
-    // A new VMO reads as zero everywhere, which is what gives .bss its
-    // zeroes: the gap between filesz and memsz is never written. Each
-    // segment's file bytes then go to its offset from the lowest address --
-    // the same layout as before, through the VMO instead of a pointer.
+    // A new VMO reads as zero everywhere, which gives .bss its zeroes: the gap between filesz and
+    // memsz is never written. Each segment's file bytes go to its offset from the lowest address.
     for (auto index = u16(0); index < header.phnum; ++index) {
         Elf64ProgramHeader phdr{};
         std::memcpy(&phdr, bytes.data() + header.phoff + usize(index) * header.phentsize,
@@ -203,16 +179,14 @@ auto Loader::map_segments(ImageVmo &image, Bytes const file, VirtAddr const at,
     auto &vmo = image.vmo;
     auto memory = vmo.dispatcher()->vmo();
     for (auto const &mapping: mappings) {
-        // Through the dispatcher, not through the VmArea it stands for: a
-        // VmArea knows what a mapping is allowed to be, but cannot know who is
-        // asking, and every syscall::vma_map has to answer that. Rights live
-        // on the handle, so the entry point has to be on the object that a
+        // Through the dispatcher, not through the VmArea it stands for: a VmArea knows what a
+        // mapping is allowed to be, but cannot know who is asking, and every syscall::vma_map has
+        // to answer that. Rights live on the handle, so the entry point has to be on the object a
         // handle names.
         //
-        // At its place exactly, populated now, readable always (why is on
-        // elfload::MappingPages), and never above its own protection: each
-        // Perm bit brings its CanMap bit and nothing else, so nothing the
-        // program does later raises a mapping above what its p_flags say.
+        // At its place exactly, populated now, readable always (why is on elfload::MappingPages),
+        // and never above its own protection: each Perm bit brings its CanMap bit and nothing else,
+        // so nothing the program does later raises a mapping above what its p_flags say.
         auto options = extra | VmOptions::PermRead | VmOptions::CanMapRead | VmOptions::Specific |
                        VmOptions::MapRange;
         if (mapping.write) {

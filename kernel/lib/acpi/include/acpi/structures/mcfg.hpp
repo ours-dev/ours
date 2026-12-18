@@ -6,12 +6,10 @@
 #include <acpi/structures/header.hpp>
 
 namespace acpi::mcfg {
-/// PCI Express memory mapped configuration space base address description
-/// table, "MCFG": the header, eight reserved bytes, then `Allocation`s up to
-/// the table's `header.length`.
+/// PCI Express memory mapped configuration space base address description table, "MCFG": the
+/// header, eight reserved bytes, then `Allocation`s up to the table's `header.length`.
 ///
-/// Reference: the PCI Firmware Specification's MCFG table description
-/// (section 4.1.2 in the 3.x revisions; the number is from memory).
+/// Reference: the PCI Firmware Specification's MCFG table description.
 struct PACKED Table {
     [[nodiscard]]
     constexpr auto size() const -> u32 {

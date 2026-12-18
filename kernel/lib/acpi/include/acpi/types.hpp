@@ -8,11 +8,9 @@
 #include <ours/types.hpp>
 
 namespace acpi {
-// The integer aliases (u8 ... usize) already exist at global scope; they come
-// from ours/prelude.hpp, which every toolchain in this tree force-includes --
-// including the host toolchain (see //kernel/products:host-prelude, wired up in
-// build/config/BUILDCONFIG.gn).  Re-declaring them here, as this header used to,
-// only created a second spelling of the same types.
+// The integer aliases (u8 ... usize) already exist at global scope, from ours/prelude.hpp, which
+// every toolchain in this tree force-includes, the host toolchain too (see
+// //kernel/products:host-prelude, wired up in build/config/BUILDCONFIG.gn).
 using ours::PhysAddr;
 using ours::Status;
 using ours::VirtAddr;

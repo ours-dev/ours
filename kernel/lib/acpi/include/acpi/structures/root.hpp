@@ -10,12 +10,8 @@ namespace acpi::sdt {
 ///
 /// Reference: ACPI v6.5 Section 5.2.5.3.
 struct PACKED Rsdp {
-    /// The signature is the eight bytes "RSD PTR ", carried here as two four
-    /// byte halves because `Signature` is the natural unit everywhere else.
-    ///
-    /// Both halves must match.  This used to be spelled `||`, which let any
-    /// eight bytes whose *first* half happened to read "RSD " pass validation
-    /// and get dereferenced as an RSDP.
+    /// The signature is the eight bytes "RSD PTR ", carried as two four byte halves because
+    /// `Signature` is the natural unit everywhere else. Both halves must match.
     [[nodiscard]]
     constexpr auto validate_signature() const -> bool {
         return sig_low == SIGNATURE_LOW && sig_high == SIGNATURE_HIGH;

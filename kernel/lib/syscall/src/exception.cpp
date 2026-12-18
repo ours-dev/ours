@@ -34,24 +34,20 @@ namespace {
     constexpr auto RIGHTS_OF_THE_READING_END = Rights::Transfer | Rights::Wait | Rights::Read;
 } // namespace
 
-/// An exception channel for a process or a thread, or a debugger channel for
-/// a job: a channel pair, the kernel's end bound to the task's exceptionate,
-/// the other end, read-only, to the caller.
+/// An exception channel for a process or a thread, or a debugger channel for a job: a channel pair,
+/// the kernel's end bound to the task's exceptionate, the other end, read-only, to the caller.
 ///
-/// Which task takes which channel: a process or a thread its own (None); a
-/// job one of its debugger channels (Debugger). A job's own channel and a
-/// process's debugger channel are tasks' channels too, only not built yet
-/// (NotSupported), which is a different answer from a thread's debugger
-/// channel, which there is no such thing as (InvArgs). Each answer comes
-/// after the rights check, so a handle that may not bind anything learns
-/// nothing about what it names.
+/// Which task takes which channel: a process or a thread its own (None); a job one of its debugger
+/// channels (Debugger). A job's own channel and a process's debugger channel answer NotSupported, a
+/// different answer from a thread's debugger channel, which does not exist (InvArgs). Each answer
+/// comes after the rights check, so a handle that may not bind anything learns nothing about what
+/// it names.
 ///
-/// The out-parameter in the order of design 4.1, as channel_create() does it:
-/// the reading end's value is written to the program before anything is
-/// bound or installed, so a write that faults leaves nothing behind. Then the
-/// bind, which can still be refused (AlreadyBound, BadState): the refused
-/// pair is dropped here, and the program holds a value that names nothing, as
-/// after any failed call that writes one.
+/// The out-parameter order is design 4.1's, as channel_create() does it: the reading end's value is
+/// written to the program before anything is bound or installed, so a write that faults leaves
+/// nothing behind. Then the bind, which can still be refused (AlreadyBound, BadState): the refused
+/// pair is dropped here, and the program holds a value that names nothing, as after any failed call
+/// that writes one.
 auto task_create_exception_channel(ours::Uandle const handle, ExceptionChannelOptions const options,
                                    user_copy::UserOutPtr<ours::Uandle> const out) -> Status {
     auto const debugger = options == ExceptionChannelOptions::Debugger;

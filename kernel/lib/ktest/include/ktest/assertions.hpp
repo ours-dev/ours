@@ -178,13 +178,12 @@ auto record_status(std::source_location const location, std::string_view const e
         }                                                                                          \
     } while (false)
 
-/// One comparison body for both families. The operator is a parameter so the
-/// six relational checks keep one implementation each, and the symbol names
-/// the operator in the message.
-// The comparison macros use the language's own operator on the two operands,
-// with both bound as `auto const &`. Two C string literals therefore compare
-// as pointers; compare std::string_view instead when the content is what the
-// check is about.
+/// One comparison body for both families. The operator is a parameter so the six relational checks
+/// keep one implementation each, and the symbol names the operator in the message.
+///
+/// The macros use the language's own operator on the two operands, both bound as `auto const &`:
+/// two C string literals therefore compare as pointers; compare std::string_view instead when the
+/// content is what the check is about.
 #define KTEST_COMPARE(operator_token, symbol, expected, actual, ...)                               \
     do {                                                                                           \
         auto const &ktest_expected = (expected);                                                   \

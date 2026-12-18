@@ -31,12 +31,10 @@ inline constexpr u64 DEFAULT_SHUFFLE_SEED = 0x243F6A8885A308D3;
 /// shuffle instead of growing the array; 256 is far above the linked tests.
 inline constexpr usize MAX_SHUFFLE_TESTS = 256;
 
-/// Parses an unsigned decimal or hexadecimal digit run: digits only, no sign,
-/// no separators, |base| 10 or 16. InvArgs for an empty value, a
-/// character that is not a digit of |base|, or a value beyond u64's range.
-/// The one digit primitive every number-shaped word here goes through; the
-/// body is gktl's, promoted from here when the commands' options builder
-/// needed the same primitive and the runner keeps the name for its callers.
+/// Parses an unsigned decimal or hexadecimal digit run: digits only, no sign, no separators, |base|
+/// 10 or 16. InvArgs for an empty value, a character that is not a digit of |base|, or a value
+/// beyond u64's range. The one digit primitive every number-shaped word here goes through; the body
+/// is gktl's.
 [[nodiscard]]
 constexpr auto parse_u64(std::string_view const digits, u64 const base = 10)
     -> ustl::Result<u64, ours::Status> {

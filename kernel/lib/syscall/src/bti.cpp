@@ -28,9 +28,9 @@ namespace {
     /// How many addresses are copied out at a time, from the stack.
     constexpr usize ADDR_CHUNK = 32;
 
-    /// |object|'s handle, its value out to the caller, and only then the handle
-    /// into the table -- vmo_create's order (design 4.1), so that a failure at
-    /// any step leaves nothing the program could have seen.
+    /// |object|'s handle is made, its value goes out to the caller, and only then does the handle
+    /// go into the table (vmo_create's order, design 4.1), so that a failure at any step leaves
+    /// nothing the program could have seen.
     template <typename T>
     auto publish(KernelHandle<T> object, Rights const rights,
                  user_copy::UserOutPtr<ours::Uandle> const out) -> Status {
@@ -49,10 +49,9 @@ namespace {
     }
 } // namespace
 
-/// The resource first: BadHandle, BadType and OutOfRange come before anything
-/// about |type|. The System slot is the whole permission, as
-/// VMEX's is for vmo_replace_as_executable. Everything about |type| is the
-/// object's (IommuDispatcher::create()).
+/// The resource first: BadHandle, BadType and OutOfRange come before anything about |type|. The
+/// System slot is the whole permission, as VMEX's is for vmo_replace_as_executable. Everything
+/// about |type| is the object's (IommuDispatcher::create()).
 auto iommu_create(ours::Uandle const resource, IommuType const type,
                   user_copy::UserInPtr<u8 const> const desc, usize const desc_size,
                   user_copy::UserOutPtr<ours::Uandle> const out) -> Status {
@@ -85,7 +84,7 @@ auto bti_create(ours::Uandle const iommu, u32 const options, u64 const bti_id,
         status != Status::Ok) {
         return status;
     }
-    // None is defined yet: room is left for them.
+    // Reserved: no option is defined.
     if (options != 0) {
         return Status::InvArgs;
     }
@@ -99,21 +98,19 @@ auto bti_create(ours::Uandle const iommu, u32 const options, u64 const bti_id,
     return publish(ustl::move(bti), rights, out);
 }
 
-/// The two handles, then the rights they carry for what the device may do, then
-/// the arguments, then the pin (design 4.5: BadHandle > BadType > AccessDenied
-/// before any argument error).
+/// The two handles, then the rights they carry for what the device may do, then the arguments, then
+/// the pin (design 4.5: BadHandle > BadType > AccessDenied before any argument error).
 ///
-/// The number of addresses is worked out and checked before anything is pinned,
-/// so that the commonest mistake, a buffer of the wrong size, costs nothing.
+/// The number of addresses is worked out and checked before anything is pinned, so that the
+/// commonest mistake, a buffer of the wrong size, costs nothing.
 ///
-/// From the pin on, a failure unpins before it returns, and what was already
-/// written to |addrs| is left there: the caller is told nothing is pinned. The pin's handle is not
-/// in a table, and a handle that is dropped is a last handle closed, which the
-/// BTI reads as a program that went away with memory in reach: it would
-/// quarantine the pin, and the BTI would refuse every pin after it. The token
-/// is made into a handle from a plain reference (Handle::make() of an Arc), not
-/// from a KernelHandle, for the same reason: a make() that refuses must not
-/// close the last handle of an object it never gave anyone.
+/// From the pin on, a failure unpins before it returns, and what was already written to |addrs| is
+/// left there: the caller is told nothing is pinned. The pin's handle is not in a table, and a
+/// handle that is dropped is a last handle closed, which the BTI reads as a program that went away
+/// with memory in reach: it would quarantine the pin, and the BTI would refuse every pin after it.
+/// The token is made into a handle from a plain reference (Handle::make() of an Arc), not from a
+/// KernelHandle, for the same reason: a make() that refuses must not close the last handle of an
+/// object it never gave anyone.
 auto bti_pin(ours::Uandle const bti, BtiPinOptions const options, ours::Uandle const vmo,
              u64 const offset, u64 const size, user_copy::UserOutPtr<PhysAddr> const addrs,
              usize const addrs_count, user_copy::UserOutPtr<ours::Uandle> const out) -> Status {

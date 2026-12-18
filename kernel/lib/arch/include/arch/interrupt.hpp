@@ -3,12 +3,10 @@
 #ifndef ARCH_INTERRUPT_HPP
 #define ARCH_INTERRUPT_HPP 1
 
-// See arch/tick.hpp for why the architecture completion is pulled in here
-// rather than left for each caller to include separately. Unlike Tick, the
-// state snapshot's layout (e.g. x86's RFLAGS) is itself architecture-
-// specific, so — other than the fallback branch below, which exists only so
-// this header parses when no architecture is selected — there's nothing
-// generic to declare up front: each arch/<arch>/interrupt.hpp defines
+// See arch/tick.hpp for why the architecture completion is pulled in here rather than left for each
+// caller to include. The state snapshot's layout (e.g. x86's RFLAGS) is architecture-specific, so
+// apart from the fallback branch below (which lets this header parse when no architecture is
+// selected) nothing generic is declared up front: each arch/<arch>/interrupt.hpp defines
 // ArchCpuState, IrqSavedState, and the five functions below directly.
 #if defined(ARCH_X86)
 #include <arch/x86/interrupt.hpp>

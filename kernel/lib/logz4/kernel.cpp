@@ -133,18 +133,14 @@ auto tick_period() -> u64 {
     return ours::apic_tsc_hz() / static_cast<u64>(ours::time::HZ);
 }
 
-/// How long a write in panic mode waits for the lock before it writes
-/// without it, in TSC ticks.
-///
-/// Long enough for a live holder to finish its line: 512 bytes at 115200
-/// baud take about 45 ms, and this is 50 ms at a 5 GHz TSC and 250 ms at a
-/// 1 GHz one. It is paid at most once per panic; see
+/// How long a write in panic mode waits for the lock before it writes without it, in TSC ticks.
+/// Long enough for a live holder to finish its line: 512 bytes at 115200 baud take about 45 ms, and
+/// this is 50 ms at a 5 GHz TSC and 250 ms at a 1 GHz one. It is paid at most once per panic; see
 /// SerialLogger::m_abandoned.
 ///
-/// Ticks, not spins. A spin's cost varies by more than a hundred times:
-/// PAUSE takes about ten cycles on some cores and about 140 on others, and
-/// under QEMU's TCG one spin of this loop measured about 640 ns -- a bound
-/// of ten million spins held the rel image's panic up for 6.4 s.
+/// Ticks, not spins: a spin's cost varies by more than a hundred times (PAUSE takes about ten
+/// cycles on some cores and about 140 on others, and under QEMU's TCG one spin of this loop is
+/// about 640 ns).
 constexpr auto PANIC_LOCK_TICKS = usize{250'000'000};
 
 /// Polls COM1. The lock is a TAS, not ours::sync::SpinLock: bootstrap
@@ -276,10 +272,9 @@ auto install_cpu() -> void {
 CPU_LOCAL
 logz4::Domain const *IRQ_DOMAIN; // NOLINT(readability-identifier-naming)
 
-/// Before this CPU has a current thread -- early boot, and an AP between
-/// coming up and adopting its idle thread -- there is no per-thread slot to
-/// use. Nothing in that window enters a LogDomain today; the slot exists so
-/// that doing so is harmless rather than a null dereference.
+/// Before this CPU has a current thread (early boot, and an AP between coming up and adopting its
+/// idle thread) there is no per-thread slot to use, so this one stands in: a LogDomain opened in
+/// that window is harmless rather than a null dereference.
 logz4::Domain const *BOOT_DOMAIN = nullptr;
 
 /// logz4's current-domain slot, per execution context (see

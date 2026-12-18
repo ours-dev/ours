@@ -29,13 +29,12 @@ enum class VirtAddrExt {
     AlwaysOne,
 };
 
-/// Interface class for the specilizations to `Paging` variants on an architecture.
+/// Interface class for the specializations of `Paging` variants on an architecture.
 ///
 /// Example:
-///     struct X86PageExt; // This is a option to enable page extension on 32-bits platform.
+///     struct X86PageExt; // An option enabling page extension on 32-bit platforms.
 ///     struct X86ExtPaging {...};
 ///     template <> PagingDispatcher<3, X86PageExt> { typedef X86ExtPaging Type;  };
-///
 template <auto PagingLevel, typename... Options>
 struct PagingDispatcher;
 

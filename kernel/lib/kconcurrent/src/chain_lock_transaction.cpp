@@ -38,10 +38,9 @@ ChainLockTransaction::ChainLockTransaction()
     , m_previous(nullptr) {
     auto &slot = ours::mm::CpuLocal::access(CURRENT_TRANSACTION);
 
-    // Nesting would mean two live tokens on one CPU, and the inner one is
-    // necessarily younger -- so an inner walk could be told to back off and
-    // release locks the outer walk is relying on. If a real need for nesting
-    // ever turns up it has to be designed, not allowed to happen by accident.
+    // Nesting would mean two live tokens on one CPU, and the inner one is necessarily younger, so
+    // an inner walk could be told to back off and release locks the outer walk is relying on.
+    // Nesting would have to be designed, not allowed to happen by accident.
     DEBUG_ASSERT(slot == nullptr, "a chain lock transaction is already active on this CPU");
 
     m_previous = slot;
