@@ -18,13 +18,11 @@ namespace {
     FORCE_USED
     ustl::LazyInit<acpi::TableSet> ACPI_TABLES_STORAGE;
 
-    /// The physmap covers all of usable physical memory with a permanent linear
-    /// mapping, so a translation is readable for its whole length and never
-    /// unmapped -- both halves of acpi::PhysMapper's contract -- provided the
-    /// whole range is inside the window. The firmware chooses the length (a
-    /// table's own header says how long it is), so the end is checked as well
-    /// as the start: the window is one linear range, and a range whose last
-    /// byte is in it is in it all.
+    /// The physmap is a permanent linear mapping of all usable physical memory, so a translation is
+    /// readable for its whole length and never unmapped (both halves of acpi::PhysMapper's
+    /// contract) provided the whole range is inside the window. The firmware chooses the length (a
+    /// table's own header says how long it is), so the end is checked as well as the start: the
+    /// window is one linear range, and a range whose last byte is in it is in it all.
     struct PhysMapMapper final: public acpi::PhysMapper {
         auto map(PhysAddr addr, usize size) -> ktl::Result<void const *> override {
             if (size == 0 || addr + (size - 1) < addr ||
@@ -52,12 +50,12 @@ namespace {
 
     FORCE_USED INIT_CODE
     auto platform_init_acpi() -> void {
-        // global_handoff() lives in //kernel/phys and is not reachable from the
-        // kernel proper; ours::handoff() is the accessor on this side.
+        // global_handoff() lives in //kernel/phys and is not reachable from the kernel proper;
+        // ours::handoff() is the accessor on this side.
         //
-        // acpi_rsdp is an Option: phys only fills it in when it actually found
-        // an RSDP, so absence is a legitimate state (no ACPI on this machine),
-        // not an error. Leave ACPI_TABLES null and let consumers see that.
+        // acpi_rsdp is an Option: phys fills it in only when it found an RSDP, so absence (no ACPI
+        // on this machine) is a legitimate state, not an error. ACPI_TABLES stays null and
+        // consumers see that.
         auto const &rsdp = boot::handoff().acpi_rsdp;
         if (!rsdp.is_some()) {
             log::warn("No ACPI RSDP was handed off; skipping ACPI table setup");

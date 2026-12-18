@@ -14,19 +14,17 @@ struct MmioRange {
     u64 size;
 };
 
-/// Records that the kernel drives the device registers at [base, base + size)
-/// itself, so that touches_kernel_physical() answers yes for them from now on.
+/// Records that the kernel drives the device registers at [base, base + size) itself, so
+/// touches_kernel_physical() answers yes for them from now on.
 ///
-/// A platform's init code calls it once for each device it maps, before the
-/// first user program runs: it is not safe against a concurrent call, nor
-/// against a reader. The range grows to whole pages, as a mapping of it
-/// does, because a program that mapped the page beside a register would reach
-/// the register all the same.
+/// A platform's init code calls it once per device it maps, before the first user program runs; it
+/// is not safe against a concurrent call or reader. The range grows to whole pages, as a mapping of
+/// it does, because a program that mapped the page beside a register would reach the register all
+/// the same.
 ///
-/// There is room for a few dozen devices. A platform that names more does not
-/// stop the boot: the ones past the end cannot be recorded, so
-/// touches_kernel_physical() answers yes for every address from then on, and
-/// no MmIo resource grants anything.
+/// There is room for a few dozen devices. A platform that names more does not stop the boot: the
+/// ones past the end cannot be recorded, so touches_kernel_physical() answers yes for every address
+/// and no MmIo resource grants anything.
 auto reserve_kernel_mmio(PhysAddr base, u64 size) -> void;
 
 /// The device registers the platform has reserved so far, in the order it
@@ -35,12 +33,11 @@ auto reserve_kernel_mmio(PhysAddr base, u64 size) -> void;
 [[nodiscard]]
 auto kernel_mmio() -> ustl::views::Span<MmioRange const>;
 
-/// The RAM the memory manager knew at boot, claimed or free, in whole pages
-/// and in address order. Empty until it has been copied, which happens while
-/// the kernel initialises, and if it could not be copied.
+/// The RAM the memory manager knew at boot, claimed or free, in whole pages and in address order.
+/// Empty until it has been copied during kernel initialisation, and if it could not be copied.
 ///
-/// It is a copy kept in ordinary static storage. The map it comes from lives
-/// in the init sections, which the page allocator owns once boot is over.
+/// It is a copy kept in ordinary static storage, because the map it comes from lives in the init
+/// sections, which the page allocator owns once boot is over.
 [[nodiscard]]
 auto kernel_ram() -> ustl::views::Span<MmioRange const>;
 

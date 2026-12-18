@@ -15,26 +15,16 @@ namespace ours {
 constexpr static auto DELTA_BETWEEN_PLATFORM_INIT_LEVELS = 0x100;
 
 enum class PlatformInitLevel {
-    /// Represents the entry point for platform-specific early initialization.
-    /// - **Stage Responsibility**:
-    ///   Listeners registered at this level must perform *non-allocating* member initialization tasks,
-    ///   focusing exclusively on foundational setup of platform-critical structures.
-    ///   Strict prohibition of dynamic memory allocation ensures deterministic execution and avoids
-    ///   dependency cycles during bootstrapping phases.
-    /// - **Synchronization Note**:
-    ///   This phase executes before memory management initialization, thus requiring lock-free
-    ///   synchronization mechanisms if concurrent access is possible.
+    /// Platform-specific early initialization. Listeners at this level only initialize members
+    /// without allocating: it runs before memory management, so dynamic allocation is unavailable,
+    /// and concurrent access needs lock-free synchronization.
     StartUp = usize(gktl::InitLevel::PlatformEarlyInternal),
 
-    /// Serves as the preparatory stage for Physical Memory Manager (PMM) initialization.
-    /// - **Primary Objective**:
-    ///   Collect platform-specific memory topology metadata required for PMM's operation, such as:
-    ///   - NUMA node configurations and proximity domains
-    ///   - Reserved memory regions (ACPI-defined or firmware-reported)
-    ///   - Heterogeneous memory ranges (HBM, persistent memory, etc.)
-    /// - **Critical Constraints**:
-    ///   Must complete *before* PMM initializes its internal allocators. All gathered metadata shall be
-    ///   stored in pre-allocated architecture-specific buffers to avoid premature heap usage.
+    /// Preparation for Physical Memory Manager (PMM) initialization: collects the platform's memory
+    /// topology metadata (NUMA nodes and proximity domains, reserved regions, heterogeneous ranges
+    /// such as HBM or persistent memory). It completes before the PMM initializes its allocators
+    /// and stores what it gathers in pre-allocated architecture-specific buffers rather than the
+    /// heap.
     PrePmm = StartUp + DELTA_BETWEEN_PLATFORM_INIT_LEVELS,
 
     Pmm = PrePmm + DELTA_BETWEEN_PLATFORM_INIT_LEVELS,

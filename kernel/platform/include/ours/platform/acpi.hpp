@@ -6,10 +6,9 @@
 #include <acpi/table_set.hpp>
 
 namespace ours {
-/// The platform's ACPI tables, or nullptr when firmware gave us none.
-///
-/// Non-const because acpi::TableSet memoises its signature lookups.  Every
-/// caller runs during single threaded init, which is what that cache assumes.
+/// The platform's ACPI tables, or nullptr when firmware gave none. Non-const because acpi::TableSet
+/// memoises its signature lookups; every caller runs during single-threaded init, which that cache
+/// assumes.
 FORCE_INLINE
 inline auto get_acpi_tables() -> acpi::TableSet * {
     extern acpi::TableSet *ACPI_TABLES;

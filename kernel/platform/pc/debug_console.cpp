@@ -55,20 +55,17 @@ namespace {
         return byte;
     }
 
-    /// The console's receive side. A reader that finds the UART empty sleeps
-    /// until the UART interrupts, and does not spin: on a machine with one
-    /// CPU a thread that spins in the kernel until a key is pressed takes
-    /// that CPU from every other thread for as long as it waits.
+    /// The console's receive side. A reader that finds the UART empty sleeps until the UART
+    /// interrupts instead of spinning: on a one-CPU machine a thread spinning in the kernel until a
+    /// key is pressed takes that CPU from every other thread.
     ///
-    /// The interrupt only wakes; the bytes stay in the UART's FIFO until a
-    /// reader takes them, as they did when the read polled. The handler turns
-    /// the receive interrupt off before it wakes the reader, so a byte nobody
-    /// has read yet cannot raise the line again, on an edge or a level pin
-    /// alike, and the reader turns it on again before it sleeps.
+    /// The interrupt only wakes; the bytes stay in the UART's FIFO until a reader takes them. The
+    /// handler turns the receive interrupt off before it wakes the reader, so a byte nobody has
+    /// read cannot raise the line again (on an edge or a level pin alike), and the reader turns it
+    /// on again before it sleeps.
     ///
-    /// One reader at a time, since a wake belongs to one reader: two readers
-    /// asleep on the same wake would leave the second asleep with the
-    /// interrupt off and bytes waiting.
+    /// One reader at a time, since a wake belongs to one reader: two readers asleep on the same
+    /// wake would leave the second asleep with the interrupt off and bytes waiting.
     class ConsoleInput {
         using Self = ConsoleInput;
 

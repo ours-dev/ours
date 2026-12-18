@@ -22,16 +22,13 @@ struct DisabledZoneFilter;
 template <mm::ZoneType Type, usize Pfn, bool Enable>
 struct DisabledZoneFilter<MaxZonePfn<Type, Pfn, Enable>>: std::bool_constant<!Enable> {};
 
-/// Hands init_pmm() each zone type's bound at its type's index: the first pfn
-/// past the type, capped at the last pfn there is. A type the platform does not
-/// list, or switches off, keeps 0, which init_pmm() reads as no memory of that
-/// type.
+/// Hands init_pmm() each zone type's bound at its type's index: the first pfn past the type, capped
+/// at the last pfn there is. A type the platform does not list, or switches off, keeps 0, which
+/// init_pmm() reads as no memory of that type.
 ///
-/// By type, not by place in the list. The list holds only the types this
-/// platform has, and a switched-off one is filtered out of it, so by place a
-/// left-out type would move every later bound onto the type before it (with
-/// DMA off, DMA32's 4 GiB would become DMA's bound), and a list shorter than
-/// the types was read past its end.
+/// Indexed by type, not by place in the list: the list holds only the types this platform has, and
+/// a switched-off one is filtered out of it, so by place a left-out type would move every later
+/// bound onto the type before it (with DMA off, DMA32's 4 GiB would become DMA's bound).
 template <typename... LinearZoneMaxPfns>
 INIT_CODE
 auto platform_init_pmm_with_config(ustl::TypeList<LinearZoneMaxPfns...>) -> void {

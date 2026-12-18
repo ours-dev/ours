@@ -15,10 +15,9 @@
 
 namespace ours::platform {
 namespace {
-    /// How many devices a platform can name as the kernel's own. The PC has a
-    /// local APIC, an IO-APIC per 24 lines the firmware lists, and an HPET.
-    /// More than this is not a reason to stop the boot: it refuses every
-    /// request instead, see KERNEL_MMIO_FULL.
+    /// How many devices a platform can name as the kernel's own (the PC has a local APIC, an
+    /// IO-APIC per 24 lines the firmware lists, and an HPET). More than this does not stop the
+    /// boot: every request is refused instead, see KERNEL_MMIO_FULL.
     constexpr auto MAX_KERNEL_MMIO = usize{32};
 
     /// How many runs of RAM the snapshot holds. It mirrors the capacity of the
@@ -38,14 +37,11 @@ namespace {
     /// are safe any more: touches_kernel_physical() answers yes to everything.
     bool KERNEL_MMIO_FULL = false;
 
-    /// The RAM the memory manager knew at boot, in whole pages, copied by
-    /// snapshot_ram() before the memory its map lives in is given back.
-    ///
-    /// That map (mm::EarlyMem) is in the init sections, and the page allocator
-    /// owns those frames from the end of boot: a reader a moment later would
-    /// see whatever a new owner wrote there, and an all-zero map reads as "no
-    /// RAM anywhere". These arrays are ordinary static storage, which stays.
-    /// Written once by snapshot_ram() on the boot CPU, before any user program
+    /// The RAM the memory manager knew at boot, in whole pages, copied by snapshot_ram() before the
+    /// memory its map lives in is given back. That map (mm::EarlyMem) is in the init sections,
+    /// which the page allocator owns from the end of boot: a later reader would see whatever a new
+    /// owner wrote there, and an all-zero map reads as "no RAM anywhere". These arrays are ordinary
+    /// static storage. Written once by snapshot_ram() on the boot CPU, before any user program
     /// exists, and only read afterwards.
     std::array<MmioRange, MAX_KERNEL_RAM> KERNEL_RAM;
     usize KERNEL_RAM_COUNT = 0;

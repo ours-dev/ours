@@ -29,7 +29,6 @@ static auto platform_hpet_init() -> void {
 
     auto const status = hpet_init(PhysAddr{hpet->address.address});
     if (Status::Ok != status) {
-        // There is no to_string(Status) in the tree; log the raw value.
         log::info("Failed to initialize HPET: {}", u32(status));
     }
 }
