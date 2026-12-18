@@ -1,11 +1,11 @@
 /// SPDX-License-Identifier: MIT
 /// Copyright (c) 2026 ours Developers
 //
-// `largepage.bench`: what mapping an object with 2 MiB leaves changes, against
-// the same object mapped with 4 KiB pages (.agents/tasks/large-pages, step 6).
+// `largepage.bench`: what mapping an object with 2 MiB leaves changes, against the same object
+// mapped with 4 KiB pages.
 //
-// It maps a 64 MiB object of each kind -- plain, and VmoFlags::LargePages --
-// into an address space of its own, and measures:
+// It maps a 64 MiB object of each kind (plain, and VmoFlags::LargePages) into an address space of
+// its own, and measures:
 //
 //   faults        a byte written to every page, the first pass a program
 //                 makes over fresh memory: how many page faults that takes.
@@ -25,13 +25,11 @@
 //                 reach of a 2 MiB leaf saves. Needs the processor's TLB, so
 //                 it is skipped on an emulator (bench::Needs::Hardware).
 //
-// Every fault is taken by a real copy into the user mapping, and captured
-// rather than resolved in place, so that each one is counted; it is then
-// resolved by soft_fault(), the handler a user fault reaches, and the copy
-// redone.
+// Every fault is taken by a real copy into the user mapping, and captured rather than resolved in
+// place, so that each one is counted; it is then resolved by soft_fault(), the handler a user fault
+// reaches, and the copy redone.
 //
-// The name has no underscore for the reason usercopy.test's does not: gktl's
-// command table does not encode '_'.
+// The name has no underscore: gktl's command table does not encode '_'.
 #include <ours/arch/aspace_layout.hpp>
 #include <ours/mm/page_table_deposits.hpp>
 #include <ours/mm/vm_area.hpp>

@@ -3,32 +3,25 @@
 ///
 /// Host benchmark for the tree access patterns VmaSet's walks rest on.
 ///
-/// Lives under //benches rather than //kernel/mm/tests because it reports
-/// timings instead of passing or failing; the tree here mirrors the source
-/// tree, so it sits at the path of the code it measures.
-///
-/// It exists because the traversal changes in docs/changes/260903/mm.md
-/// sections 2 and 3 were argued from complexity alone, which is not evidence.
-/// What it measures:
+/// Lives under //benches rather than //kernel/mm/tests because it reports timings instead of
+/// passing or failing; the tree here mirrors the source tree, so it sits at the path of the code it
+/// measures. What it measures:
 ///
 ///   A. point lookup   -- the VmArea::find_mapping_locked() shape, on the page
 ///                        fault path: scanning from begin() versus seeking.
 ///   B. range walk     -- the VmArea::protect_locked() shape.
-///   C. per-step cost  -- re-seeking every step versus ++, which is the whole
-///                        source of section 3's gain.
-///   D. erase pass     -- re-seeking per erase versus erase(iterator), which is
-///                        where section 3 claims *no* gain, because ustl's
-///                        erase(iterator) is itself a re-seek.
+///   C. per-step cost  -- re-seeking every step versus ++.
+///   D. erase pass     -- re-seeking per erase versus erase(iterator); no gain is
+///                        expected, because ustl's erase(iterator) is itself a re-seek.
 ///
-/// Deliberately not built on VmaSet: that would drag in VmAreaOrMapping, the
-/// address space and the canary, none of which the numbers are about. The
-/// container, key type and key extractor are the same shape, so what is being
-/// measured is the tree. The real VmaSet also carries GapAugment, which this
-/// omits -- augmentation costs insert and erase a little more, and does not
-/// touch the walks at all.
+/// Deliberately not built on VmaSet: that would drag in VmAreaOrMapping, the address space and the
+/// canary, none of which the numbers are about. The container, key type and key extractor are the
+/// same shape, so what is being measured is the tree. The real VmaSet also carries GapAugment,
+/// which this omits: augmentation costs insert and erase a little more, and does not touch the
+/// walks at all.
 ///
-/// Host numbers, host compiler, host cache. They say how the curves behave as
-/// the child count grows, not how many nanoseconds the kernel will spend.
+/// Host numbers, host compiler, host cache. They say how the curves behave as the child count
+/// grows, not how many nanoseconds the kernel will spend.
 #include <chrono>
 #include <functional>
 #include <random>

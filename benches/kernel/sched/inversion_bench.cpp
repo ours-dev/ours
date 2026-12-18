@@ -1,20 +1,17 @@
 /// SPDX-License-Identifier: MIT
 /// Copyright (c) 2026 ours Developers
 //
-// `inversion.bench`: how long a thread of high priority waits for a Mutex held
-// by a thread of low priority, while threads of medium priority keep the CPU
-// busy: what priority inversion costs, and what the Mutex's priority
-// inheritance leaves of it (docs/perf/261215/priority-inversion.md is the
+// `inversion.bench`: how long a thread of high priority waits for a Mutex held by a thread of low
+// priority, while threads of medium priority keep the CPU busy: what priority inversion costs, and
+// what the Mutex's priority inheritance leaves of it (docs/perf/261215/priority-inversion.md is the
 // report).
 //
-// What "priority" means here: a priority is a weight (`priority_to_weight()`,
-// each level 1.225 times the one below), and a weight is read by the Fair
-// discipline only. Under the round-robin discipline every runnable thread gets
-// the same slice whatever its weight, so inversion shows up there as the
-// holder's turns being shared with the medium threads, not as being outranked
-// by them. Under Fair a medium thread outweighs the holder by 1.225^8 = 5.07, so
-// the holder runs one slice in six. Neither starves it outright, which is
-// why the figure is a stretch of the critical section, not a hang.
+// A priority is a weight (`priority_to_weight()`, each level 1.225 times the one below), and a
+// weight is read by the Fair discipline only. Under the round-robin discipline every runnable
+// thread gets the same slice whatever its weight, so inversion shows up there as the holder's turns
+// being shared with the medium threads, not as being outranked by them. Under Fair a medium thread
+// outweighs the holder by 1.225^8 = 5.07, so the holder runs one slice in six. Neither starves it
+// outright, so the figure is a stretch of the critical section, not a hang.
 //
 // One round, on one CPU (the workers' CPU) with the controller on another:
 //
@@ -44,36 +41,32 @@
 //              is in, printed for the control only and kept so that a round
 //              the host slowed down can be told. Ns.
 //
-// The cases are the number of medium threads: none (the control), one and two;
-// and the same one and two with the holder started at the high thread's
-// priority. Where the Mutex inherits nothing, that is what inheritance would
-// make of the holder, to within 4 percent; where it inherits, the holder
-// carries the high thread's weight on top of its own raised one. Under
-// round-robin, which reads no priority, those two are a control of their own:
-// they must come out as the cases without `boosted`.
+// The cases are the number of medium threads: none (the control), one and two; and the same one and
+// two with the holder started at the high thread's priority (`boosted`). Where the Mutex inherits
+// nothing, that is what inheritance would make of the holder, to within 4 percent; where it
+// inherits, the holder carries the high thread's weight on top of its own raised one. Under
+// round-robin, which reads no priority, the `boosted` cases are a control of their own: they must
+// come out as the cases without `boosted`.
 //
-// The `boost-mid` cases start the holder at the low priority and raise it to
-// the high thread's through `Thread::override_base_profile()` once the high
-// thread is waiting, a millisecond after it asked: what priority inheritance
-// does, done by hand. Where the Mutex inherits nothing they say whether a
-// weight changed while a thread runs reaches its CPU's run queue, which the
-// `boosted` cases (a weight set before the thread starts) cannot: with no
-// reweighting they come out as the cases without a boost, and with it, close
-// to the `boosted` ones. Where it inherits, every case with a medium thread
-// has a raised holder, so they cannot say; the raise adds to the inherited
-// weight.
-// Every metric is a time the scheduler's own clock-driven decisions make and
-// no cache or TLB figure, so none needs real hardware; but a slice is long
-// against the emulator's own noise only because `CS_MS` is.
+// The `boost-mid` cases start the holder at the low priority and raise it to the high thread's
+// through `Thread::override_base_profile()` once the high thread is waiting, a millisecond after it
+// asked: what priority inheritance does, done by hand. Where the Mutex inherits nothing they say
+// whether a weight changed while a thread runs reaches its CPU's run queue, which the `boosted`
+// cases (a weight set before the thread starts) cannot. Where it inherits, every case with a medium
+// thread has a raised holder, so they cannot say; the raise adds to the inherited weight.
 //
-// Each round of a case allocates its state and joins every thread. The first
-// round is a warm-up: it runs, prints its line and is not in the raw rows.
+// Every metric is a time the scheduler's own clock-driven decisions make and no cache or TLB
+// figure, so none needs real hardware; a slice is long against the emulator's own noise because
+// `CS_MS` is.
+//
+// Each round of a case allocates its state and joins every thread. The first round is a warm-up: it
+// runs, prints its line and is not in the raw rows.
 //
 //   inversion.bench [all] [csv] [rounds=N]
 //
 // `csv` also prints every raw sample, one line each, as `inversion.bench: csv:
-// case,metric,unit,value` (docs/perf/TEMPLATE.md). `rounds` is the number of
-// rounds including the warm-up, eleven if not given.
+// case,metric,unit,value` (docs/perf/TEMPLATE.md). `rounds` is the number of rounds including the
+// warm-up, eleven if not given.
 //
 // Needs two CPUs: the controller's and the workers'.
 #include <ours/cpu.hpp>
@@ -99,9 +92,8 @@ namespace {
     using task::Thread;
     using time::SteadyClock;
 
-    /// Eight levels apart, so a medium thread outweighs the low one 1.225^8
-    /// = 5.07 times and the high thread outweighs the medium one as much. The
-    /// low one is above the idle priority, whatever the table does later.
+    /// Eight levels apart, so a medium thread outweighs the low one 1.225^8 = 5.07 times and the
+    /// high thread outweighs the medium one as much. The low one is above the idle priority.
     constexpr usize LOW_PRIORITY = 8;
     constexpr usize MEDIUM_PRIORITY = 16;
     constexpr usize HIGH_PRIORITY = 24;
@@ -167,12 +159,11 @@ namespace {
         usize boost_priority = 0;
     };
 
-    /// The `boosted` cases run the holder at the high thread's priority from
-    /// the start. Where the Mutex inherits nothing, that is what inheritance
-    /// would make of it while the high thread waits, to within 4 percent (it
-    /// adds the high thread's weight to its own), so they are the most
-    /// inheritance could win back. Where it inherits, the holder carries the
-    /// high thread's weight on top of its own raised one.
+    /// The `boosted` cases run the holder at the high thread's priority from the start. Where the
+    /// Mutex inherits nothing, that is what inheritance would make of it while the high thread
+    /// waits, to within 4 percent (it adds the high thread's weight to its own), so they are the
+    /// most inheritance could win back. Where it inherits, the holder carries the high thread's
+    /// weight on top of its own raised one.
     constexpr Config CONFIGS[] = {
         {.name = "alone", .mediums = 0, .holder_priority = LOW_PRIORITY},
         {.name = "1-medium", .mediums = 1, .holder_priority = LOW_PRIORITY},
@@ -189,17 +180,13 @@ namespace {
          .boost_priority = HIGH_PRIORITY},
     };
 
-    /// The unit of work, one loop of register-only steps whose cost does not
-    /// depend on a cache.
+    /// The unit of work, one loop of register-only steps whose cost does not depend on a cache.
     ///
-    /// Not inlined and aligned past its own size, so that the loop never
-    /// straddles a page. An emulator that translates code a block at a time
-    /// chains one block to the next only within a page; a loop that crosses
-    /// one goes back to the emulator's lookup on every pass, which costs eight
-    /// times what a chunk does (measured: 6.3 us against 0.75 us under
-    /// round-robin, from one build to the next, with nothing but unrelated
-    /// code added to this file). Where the loop falls is otherwise the
-    /// linker's to say, and moves with every change to the kernel.
+    /// Not inlined and aligned past its own size, so that the loop never straddles a page. An
+    /// emulator that translates code a block at a time chains one block to the next only within a
+    /// page; a loop that crosses one goes back to the emulator's lookup on every pass, which costs
+    /// eight times what a chunk does (6.3 us against 0.75 us under round-robin). Where the loop
+    /// falls is otherwise the linker's to say, and moves with every change to the kernel.
     [[gnu::noinline, gnu::aligned(256)]]
     auto do_chunk(u64 x) -> u64 {
         for (usize i = 0; i < CHUNK; ++i) {

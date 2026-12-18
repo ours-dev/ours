@@ -1,11 +1,10 @@
 /// SPDX-License-Identifier: MIT
 /// Copyright (c) 2026 ours Developers
 //
-// `preemptdeadline.bench`: what picking a thread costs its CPU's timer queue
-// and timer device (docs/repairs/261013/kernel-time.md item 1). Each pick
-// sets the CPU's preemption deadline (TimerQueue::set_preemption_deadline()), which
-// reads the clock, takes the queue's lock, and writes the device when the
-// earliest deadline changed, reading the clock again to do it. Measured:
+// `preemptdeadline.bench`: what picking a thread costs its CPU's timer queue and timer device. Each
+// pick sets the CPU's preemption deadline (TimerQueue::set_preemption_deadline()), which reads the
+// clock, takes the queue's lock, and writes the device when the earliest deadline changed, reading
+// the clock again to do it. Measured:
 //
 //   per switch     two threads on one CPU hand a token back and forth: how
 //                  many times each switch sets the deadline, and how many
@@ -19,17 +18,15 @@
 //                  the device written.
 //   switch         one switch of the hand-off above.
 //
-// Every timing rests on the processor and on how fast the clock and the
-// timer device answer, which an emulator models not at all, so each needs
-// hardware (bench::Needs::Hardware).
+// Every timing rests on the processor and on how fast the clock and the timer device answer, which
+// an emulator models not at all, so each needs hardware (bench::Needs::Hardware).
 //
 // `csv` as the last argument also prints every raw sample, one line each, as
-// `preemptdeadline.bench: csv: case,metric,unit,value`: the rows a performance
-// report keeps (docs/perf/TEMPLATE.md). The hand-off is run HAND_OFF_RUNS
-// times, a sample each; each timing of a piece is BATCHES samples.
+// `preemptdeadline.bench: csv: case,metric,unit,value`: the rows a performance report keeps
+// (docs/perf/TEMPLATE.md). The hand-off is run HAND_OFF_RUNS times, a sample each; each timing of a
+// piece is BATCHES samples.
 //
-// The name has no underscore for the reason usercopy.test's does not: gktl's
-// command table does not encode '_'.
+// The name has no underscore: gktl's command table does not encode '_'.
 #include <ours/cpu.hpp>
 #include <ours/cpu_mask.hpp>
 #include <ours/lockdep.hpp>

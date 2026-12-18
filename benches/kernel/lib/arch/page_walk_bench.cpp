@@ -1,10 +1,8 @@
 /// SPDX-License-Identifier: MIT
 /// Copyright (c) 2026 ours Developers
 ///
-/// Host benchmark for x86's page-table walks (page_tables::X86PageTableImpl,
-/// four levels), the measurements of docs/perf/261025/page-walk.md. Until
-/// stage 3 of that report it drove the generic paging engine
-/// (arch::paging::Paging) the same way.
+/// Host benchmark for x86's page-table walks (page_tables::X86PageTableImpl, four levels), the
+/// measurements of docs/perf/261025/page-walk.md.
 ///
 /// Per operation it prints:
 ///
@@ -19,11 +17,10 @@
 ///              a fair one for that work; it is not what the kernel adds
 ///              around it (the lock, interrupts off, the TLB shootdown).
 ///
-/// The tables live in one arena whose addresses stand in for physical ones
-/// (an identity table()). Leaf frames are never touched, so any address will
-/// do for them. The table splits its large leaves, as a user address space's
-/// does, but its deposits are counted, not kept: a reservation always
-/// succeeds, and a withdrawal hands out a fresh table.
+/// The tables live in one arena whose addresses stand in for physical ones (an identity table()).
+/// Leaf frames are never touched, so any address will do for them. The table splits its large
+/// leaves, as a user address space's does, but its deposits are counted, not kept: a reservation
+/// always succeeds, and a withdrawal hands out a fresh table.
 #include <algorithm>
 #include <chrono>
 #include <string>

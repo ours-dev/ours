@@ -1,39 +1,34 @@
 /// SPDX-License-Identifier: MIT
 /// Copyright (c) 2026 ours Developers
 //
-// `switch.bench`: what one `Thread::Current::yield()` costs when another thread
-// of the same CPU is waiting for it. A yield is a reschedule, so this is the
-// price of the scheduler's own path -- the pick, the put-back of the thread that
-// leaves, the take-up of the one that comes -- with nothing else around it: no
-// lock, no timer, no wake-up. It exists to put a number on changes to that path
-// (docs/perf/261215/schedule-ref.md is the report that first used it).
+// `switch.bench`: what one `Thread::Current::yield()` costs when another thread of the same CPU is
+// waiting for it. A yield is a reschedule, so this is the price of the scheduler's own path (the
+// pick, the put-back of the thread that leaves, the take-up of the one that comes) with nothing
+// else around it: no lock, no timer, no wake-up. It puts a number on changes to that path
+// (docs/perf/261215/schedule-ref.md).
 //
-// Two threads are pinned to one CPU. One of them, the measured one, calls
-// yield() `CHUNK` times in a row and notes the time of the whole run; the other
-// calls it until it is told to stop. Under round-robin they take turns, so every
-// yield of the measured thread is a switch to the other and back. Under Fair a
-// yield may return to the thread that made it (the pick can be the same thread),
+// Two threads are pinned to one CPU. One of them, the measured one, calls yield() `CHUNK` times in
+// a row and notes the time of the whole run; the other calls it until it is told to stop. Under
+// round-robin they take turns, so every yield of the measured thread is a switch to the other and
+// back. Under Fair a yield may return to the thread that made it (the pick can be the same thread),
 // which costs less than a switch, so the number is per yield and not per switch.
 //
 // What it measures, per chunk:
 //
 //   yield   the time of the chunk over `CHUNK`, in ns with three decimals.
 //
-// The first `WARM_UP` chunks are run and not kept: the first of them finds the
-// code and the data of the path cold.
+// The first `WARM_UP` chunks are run and not kept: the first of them finds the code and the data of
+// the path cold.
 //
-// The metric is a time that rests on the work done and not on a cache or a TLB
-// -- no figure of it means anything about a particular processor's -- but it is
-// not a hardware number either, and an emulator's is not a smaller copy of one:
-// what is run is what the emulator translates, not what a processor's front end
-// and branch predictor see. Two runs of the same kernel under one emulator can be
-// compared; one emulated number is not a processor's.
+// The metric is a time that rests on the work done and not on a cache or a TLB, but it is not a
+// hardware number either, and an emulator's is not a smaller copy of one: what is run is what the
+// emulator translates, not what a processor's front end and branch predictor see. Two runs of the
+// same kernel under one emulator can be compared; one emulated number is not a processor's.
 //
 //   switch.bench [all] [csv] [samples=N]
 //
-// `csv` also prints every raw sample, one line each, as `switch.bench: csv:
-// case,metric,unit,value` (docs/perf/TEMPLATE.md). `samples` is the number of
-// chunks kept, 200 if not given.
+// `csv` also prints every raw sample, one line each, as `switch.bench: csv: case,metric,unit,value`
+// (docs/perf/TEMPLATE.md). `samples` is the number of chunks kept, 200 if not given.
 //
 // Needs one CPU: the workers', which the controller shares if it is the only one.
 #include <ours/cpu.hpp>

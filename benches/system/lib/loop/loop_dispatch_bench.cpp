@@ -1,11 +1,10 @@
 /// SPDX-License-Identifier: MIT
 /// Copyright (c) 2026 ours Developers
 ///
-/// Host benchmark of what it costs to call a Loop slot's callback, three
-/// ways, for docs/perf/261028/loop-dispatch.md:
+/// Host benchmark of what it costs to call a Loop slot's callback, three ways, for
+/// docs/perf/261028/loop-dispatch.md:
 ///
-///   A  the function pointer and the context the Loop's slots held when this
-///      was measured, and no longer hold (Callback below):
+///   A  a function pointer and a context pointer in the slot (Callback below):
 ///      slot.callback(slot.context, observed).
 ///   B  a virtual call on an abstract Waiter the slot points at:
 ///      slot.waiter->on_signals(observed).
@@ -13,14 +12,12 @@
 ///      function, with the object pointer beside it, which is what a
 ///      non-owning function reference is: slot.thunk(slot.object, observed).
 ///
-/// Only the call differs. Each variant has a table of six slots, the Loop's
-/// shape without its port, and each slot's target is a different class, as
-/// the root has six kinds of registration, so the call site has six targets,
-/// as Loop::run()'s has. The compiler cannot see which one a call goes to:
-/// the order the slots are called in is read from a table at run time.
-/// Every target does the same few instructions, a read of its own member and
-/// two bit operations, and answers a loop::Action, so the three variants
-/// return the same totals, which main() checks.
+/// Only the call differs. Each variant has a table of six slots, the Loop's shape without its port,
+/// and each slot's target is a different class, as the root has six kinds of registration, so the
+/// call site has six targets, as Loop::run()'s has. The compiler cannot see which one a call goes
+/// to: the order the slots are called in is read from a table at run time. Every target does the
+/// same few instructions, a read of its own member and two bit operations, and answers a
+/// loop::Action, so the three variants return the same totals, which main() checks.
 ///
 /// The order the slots are called in is the case:
 ///
@@ -40,12 +37,11 @@
 ///                 three compare on this processor, not what a call costs
 ///                 there.
 ///
-/// Two yardsticks put the number in proportion: a direct call to a function
-/// the compiler is told not to inline, which is the cost of calling at all;
-/// and one write(2) of a byte to /dev/null, the cheapest real system call the
-/// host has. A packet of the Loop's takes at least three system calls of the
-/// kernel's own (port_wait, channel_read and channel_write), which no host
-/// call stands for exactly; the write is only a scale.
+/// Two yardsticks put the number in proportion: a direct call to a function the compiler is told
+/// not to inline, which is the cost of calling at all; and one write(2) of a byte to /dev/null, the
+/// cheapest real system call the host has. A packet of the Loop's takes at least three system calls
+/// of the kernel's own (port_wait, channel_read and channel_write), which no host call stands for
+/// exactly; the write is only a scale.
 #include <ours/signals.hpp>
 
 #include <algorithm>
@@ -351,13 +347,10 @@ struct Pattern {
     std::vector<u8> const *order;
 };
 
-/// Runs every pattern and variant |samples| times, the three variants one
-/// after another within a round, so that a drift of the clock or the load
-/// falls on all of them. Which variant goes first rotates from round to
-/// round: A and C compile to the same dispatch loop, and the first run of
-/// this bench, which always ran A first, put them 0.38 ns apart on the random
-/// order, so a position in the round has a cost of its own. Returns false when
-/// the variants did not do the same work.
+/// Runs every pattern and variant |samples| times, the three variants one after another within a
+/// round, so that a drift of the clock or the load falls on all of them. Which variant goes first
+/// rotates from round to round, because a position in the round has a cost of its own (A and C
+/// compile to the same dispatch loop). Returns false when the variants did not do the same work.
 auto measure(Recorder &recorder, Orders const &orders, Tables const &tables, Targets &targets,
              usize const samples) -> bool {
     auto const patterns = std::array<Pattern, 3>{{

@@ -1,14 +1,11 @@
 /// SPDX-License-Identifier: MIT
 /// Copyright (c) 2026 ours Developers
 //
-// `steal.bench`: what the work-stealing knobs do to eight threads that start
-// on one CPU, and to three or four (.agents/tasks/steal-policy-measure/
-// DESIGN.md, workloads W1 and W2). A controller on the first online CPU starts
-// the workers on the next one, lets the others halt, then allows the workers on
-// the next three CPUs and wakes the two new ones with a reschedule request, as
-// a wakeup would. The
-// workers are a register-only loop, so how fast one runs does not depend on a
-// cache. For a window of two seconds from that moment it watches where the
+// `steal.bench`: what the work-stealing knobs do to eight threads that start on one CPU, and to
+// three or four. A controller on the first online CPU starts the workers on the next one, lets the
+// others halt, then allows the workers on the next three CPUs and wakes the two new ones with a
+// reschedule request, as a wakeup would. The workers are a register-only loop, so how fast one runs
+// does not depend on a cache. For a window of two seconds from that moment it watches where the
 // workers are, and measures:
 //
 //   w1 settle    when the last worker changed CPU, from the moment they were
@@ -31,41 +28,35 @@
 //                three of its CPUs run at once beside the controller's, which
 //                the one worker alone does not pay.
 //
-// A worker's CPU is the one whose scheduler holds it, running or queued
-// (Thread::curr_cpu()): a worker that was taken and waits its turn behind
-// another on the thief is already counted there, which the CPU it last ran on
-// would not say for as long as a slice. The field is written under the run
-// queue's lock and read here without it, an aligned word that cannot be seen
-// half written, so a poll sees a worker on the CPU it left or the one it
-// joined; one taken between the two steps of a take reads as still on the
-// victim, a poll late.
+// A worker's CPU is the one whose scheduler holds it, running or queued (Thread::curr_cpu()): a
+// worker that was taken and waits its turn behind another on the thief is already counted there,
+// which the CPU it last ran on would not say for as long as a slice. The field is written under the
+// run queue's lock and read here without it, an aligned word that cannot be seen half written, so a
+// poll sees a worker on the CPU it left or the one it joined; one taken between the two steps of a
+// take reads as still on the victim, a poll late.
 //
-// The knobs are set by this command between rounds (StealPolicy::set()), so
-// one boot gives samples of every configuration, interleaved so that a drift
-// of the host falls on all of them. The first round is a warm-up: it runs and
-// prints its line and is not in the raw rows. The knobs are put back as they
-// were.
+// The knobs are set by this command between rounds (StealPolicy::set()), so one boot gives samples
+// of every configuration, interleaved so that a drift of the host falls on all of them. The first
+// round is a warm-up: it runs and prints its line and is not in the raw rows. The knobs are put
+// back as they were.
 //
 //   steal.bench [all] [csv] [rounds=N]
 //
-// `csv` also prints every raw sample, one line each, as `steal.bench: csv:
-// case,metric,unit,value`: the rows a performance report keeps
-// (docs/perf/TEMPLATE.md). The case is the configuration, with `3w` or `4w` in
-// front of it when the workers are three or four and not eight. `rounds` is
-// the number of rounds, seven if not given, the warm-up included: six rows of
-// each metric and configuration a boot, thirty over five boots. A round of one
-// configuration takes 2.7 s of waiting and there are fifteen, so the default is
-// about 284 s, longer than `kshell_run.py`'s default command timeout: pass
+// `csv` also prints every raw sample, one line each, as `steal.bench: csv: case,metric,unit,value`:
+// the rows a performance report keeps (docs/perf/TEMPLATE.md). The case is the configuration, with
+// `3w` or `4w` in front of it when the workers are three or four and not eight. `rounds` is the
+// number of rounds, seven if not given, the warm-up included: six rows of each metric and
+// configuration a boot. A round of one configuration takes 2.7 s of waiting and there are fifteen,
+// so the default is about 284 s, longer than `kshell_run.py`'s default command timeout: pass
 // `--command-timeout 600`. One round is the warm-up alone and prints no rows.
 //
-// Written for a machine of four CPUs: the controller's, which holds no worker
-// and is in the mean the thieves reach, and the three of the workers. That mean
-// is why eight workers end 4/2/2 and not 3/3/2. On more CPUs the ones that hold
-// no worker are in it too, and the numbers are another machine's.
+// Written for a machine of four CPUs: the controller's, which holds no worker and is in the mean
+// the thieves reach, and the three of the workers. That mean is why eight workers end 4/2/2 and not
+// 3/3/2. On more CPUs the ones that hold no worker are in it too, and the numbers are another
+// machine's.
 //
-// The workers' records share cache lines, which a real processor would charge
-// to the configurations that spread them over CPUs and an emulator does not
-// model. That is for the run on hardware, which is not this one.
+// The workers' records share cache lines, which a real processor would charge to the configurations
+// that spread them over CPUs and an emulator does not model.
 #include <ours/cpu.hpp>
 #include <ours/cpu_mask.hpp>
 #include <ours/ipi_service.hpp>
@@ -136,14 +127,13 @@ namespace {
         usize values[2];
     };
 
-    /// Stealing off is the negative control: it must show no balance. A batch
-    /// of one stands for the old behaviour of one thread per look.
+    /// Stealing off is the negative control: it must show no balance. A batch of one takes one
+    /// thread per look.
     ///
-    /// Eight workers queue deeper than any threshold swept, so the thresholds
-    /// show only on a queue of about their depth: three or four workers, where
-    /// the run queue holds as many threads, the one running counted, as a
-    /// threshold asks for. A batch of more than one cannot show there, since a
-    /// look takes the one thread the mean leaves room for.
+    /// Eight workers queue deeper than any threshold swept, so the thresholds show only on a queue
+    /// of about their depth: three or four workers, where the run queue holds as many threads, the
+    /// one running counted, as a threshold asks for. A batch of more than one cannot show there,
+    /// since a look takes the one thread the mean leaves room for.
     constexpr Config CONFIGS[] = {
         {"off", 8, 1, {Knob::Enabled, Knob::Enabled}, {0, 0}},
         {"default", 8, 0, {Knob::Enabled, Knob::Enabled}, {0, 0}},

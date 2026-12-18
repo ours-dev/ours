@@ -1,22 +1,20 @@
 /// SPDX-License-Identifier: MIT
 /// Copyright (c) 2026 ours Developers
 //
-// How a benchmark that runs inside the kernel says which of its metrics mean
-// something on the machine it runs on.
+// How a benchmark that runs inside the kernel says which of its metrics mean something on the
+// machine it runs on.
 //
-// A metric needs one of two things. A count or a size -- faults taken, tables
-// built, pages committed -- comes out the same on any machine, emulated or
-// not. A timing that rests on the processor's caches or its TLB comes out
-// right only where the processor itself runs the code: on bare metal or under
-// a hypervisor. An emulator models neither, so the number it gives for such a
-// metric is not a smaller copy of the real effect but a different quantity,
-// and printed beside the others it would be read as one.
+// A metric needs one of two things. A count or a size (faults taken, tables built, pages committed)
+// comes out the same on any machine, emulated or not. A timing that rests on the processor's caches
+// or its TLB comes out right only where the processor itself runs the code: on bare metal or under
+// a hypervisor. An emulator models neither, so the number it gives for such a metric is not a
+// smaller copy of the real effect but a different quantity, and printed beside the others it would
+// be read as one.
 //
-// So a benchmark makes one bench::Run, which says once what machine it is on,
-// and asks it before each metric. A metric that needs hardware is skipped on
-// an emulator, with a line saying why, unless the command was given `all`:
-// then it runs, and its line says the number is not a hardware one. That is
-// how its code gets exercised on a machine that cannot give its number.
+// So a benchmark makes one bench::Run, which says once what machine it is on, and asks it before
+// each metric. A metric that needs hardware is skipped on an emulator, with a line saying why,
+// unless the command was given `all`: then it runs, and its line says the number is not a hardware
+// one, so its code is exercised on a machine that cannot give its number.
 #ifndef BENCH_RUN_HPP
 #define BENCH_RUN_HPP 1
 
@@ -37,11 +35,8 @@ enum class Needs {
 
 class Run final {
   public:
-    /// |name| starts every line the run prints. |all| is the command's
-    /// `all` option: set, the hardware metrics are measured on an emulator
-    /// too. The words themselves belong to the command's declared options
-    /// (gktl::Options); by the time the run is built, the line has been
-    /// accepted and there is nothing left to check here.
+    /// |name| starts every line the run prints. |all| is the command's `all` option: set, the
+    /// hardware metrics are measured on an emulator too.
     Run(char const *const name, bool const all)
         : m_name(name), m_machine(arch::machine_kind()), m_all(all) {
         log::info("{}: machine: {}", m_name, arch::to_string(m_machine));
