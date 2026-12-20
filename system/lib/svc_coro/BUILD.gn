@@ -1,0 +1,22 @@
+import("//build/cpp/cpp_interface.gni")
+
+# Zero-legacy user-space service runtime: compile-time NTTP RpcMethod
+# contracts, pointer-free StateVault crash-reattach shared pages, and fixed
+# slab-allocated C++20 stackless coroutines driven by EventRing completions.
+cpp_interface("headers") {
+  public = [
+    "include/svc_coro/contract.hpp",
+    "include/svc_coro/coro_host.hpp",
+    "include/svc_coro/state_vault.hpp",
+  ]
+  public_deps = [
+    "//system/lib/event_ring:headers",
+    "//system/public",
+  ]
+  visibility = [ "*" ]
+}
+
+group("tests") {
+  testonly = true
+  public_deps = [ "test:svc_coro($host_toolchain)" ]
+}

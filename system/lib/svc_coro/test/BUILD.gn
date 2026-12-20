@@ -1,0 +1,11 @@
+# Host specification tests for //system/lib/svc_coro.
+executable("svc_coro") {
+  testonly = true
+  sources = [ "svc_coro_test.cpp" ]
+  deps = [
+    "//system/lib/svc_coro:headers",
+    "//vendor/googletest:gtest",
+    "//vendor/googletest:gtest_main",
+  ]
+  visibility = [ "*" ]
+}

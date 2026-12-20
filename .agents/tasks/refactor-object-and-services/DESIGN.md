@@ -45,8 +45,8 @@ The existing `kernel/object` and `system/service` layers inherit four structural
 
 | Decision | Options | Recommendation | User's prediction | Decided |
 |---|---|---|---|---|
-| Cross-process payload transport in `EventRing` | 1. Inline 40B + `FrameObject` slice capability for large data; 2. Kernel copy between sender/receiver buffers | Option 1 (inline 40B + sealed `FrameObject` slice) | | |
-| Coroutine frame allocation in services | 1. Fixed per-service slab arena (`operator new` overload on `promise_type`); 2. General heap allocator | Option 1 (slab arena, deterministic zero-heap-fragmentation) | | |
+| Cross-process payload transport in `EventRing` | 1. Inline 32B + `FrameObject` slice capability for large data; 2. Kernel copy between sender/receiver buffers | Option 1 (inline 32B + read-only attenuated `FrameObject` slice) | | Option 1 (2026-12-20) |
+| Coroutine frame allocation in services | 1. Fixed per-service slab arena (`operator new` overload on `promise_type`); 2. General heap allocator | Option 1 (slab arena, deterministic zero-heap-fragmentation) | | Option 1 (2026-12-20) |
 
 ## Testing and verification
 

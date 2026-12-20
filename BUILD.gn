@@ -332,5 +332,9 @@ group("default") {
     # Unified shared-memory EventRing, badged multi-client routing, one-shot
     # ReplyTokens, and zero-copy FrameObject slice delivery.
     "//system/lib/event_ring:tests",
+
+    # Zero-legacy coroutine service host, fixed slab frame allocator, and
+    # pointer-free StateVault crash-reattach store.
+    "//system/lib/svc_coro:tests",
   ]
 }
