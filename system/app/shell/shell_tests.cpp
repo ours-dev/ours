@@ -27,6 +27,7 @@
 #include <elfload/diagnostics.hpp>
 #include <event_ring/mapped_ring.hpp>
 #include <fsio/fsio.hpp>
+#include <kv_vault/protocol.hpp>
 #include <launch/launch.hpp>
 #include <launch/program.hpp>
 #include <loop/loop.hpp>
@@ -8259,6 +8260,603 @@ auto check_event_ring_service(ours::Uandle const vma) -> void {
         auto _ = ort::debug_line("shell: event_ring service checks FAILED");
     }
 }
+
+constexpr auto KV_VAULT_PATH = [] {
+    std::array<char, BOOT_PREFIX.size() + user_programs::KV_VAULT.size()> path{};
+    std::ranges::copy(BOOT_PREFIX, path.begin());
+    std::ranges::copy(user_programs::KV_VAULT, path.begin() + BOOT_PREFIX.size());
+    return path;
+}();
+
+auto kv_vault_path() -> std::string_view {
+    return {KV_VAULT_PATH.data(), KV_VAULT_PATH.size()};
+}
+
+/// Starts a fresh Ring-3 `kv_vault` service process under `inputs.job`, handing it duplicates of
+/// |ring_vmo| as `User0` and |vault_vmo| as `User1` on both `dev` (via `/svc/ours.process.Launcher`)
+/// and `dev.dbg_1` (via userboot's BootFS `launch_program`).
+auto spawn_kv_vault_process(shell::tests::Inputs const &inputs, ours::Uandle const ring_vmo,
+                            ours::Uandle const vault_vmo)
+    -> ustl::Result<ours::Uandle, ours::Status> {
+    using ours::Rights;
+    using ours::Status;
+    using ours::Uandle;
+
+    if (inputs.job == Uandle::Invalid) {
+        return ustl::err(Status::InvArgs);
+    }
+
+    Uandle dup_ring = Uandle::Invalid;
+    Uandle dup_vault = Uandle::Invalid;
+    if (auto const st = ours::handle_duplicate(ring_vmo, Rights::SameRights, &dup_ring);
+        st != Status::Ok) {
+        return ustl::err(st);
+    }
+    if (auto const st = ours::handle_duplicate(vault_vmo, Rights::SameRights, &dup_vault);
+        st != Status::Ok) {
+        auto _ = ours::handle_close(dup_ring);
+        return ustl::err(st);
+    }
+
+    if (inputs.component) {
+        auto const file = fsio::open(kv_vault_path(),
+                                     prot::io::Flags::PermReadBytes | prot::io::Flags::PermExecute);
+        if (file.is_err()) {
+            auto _ = ours::handle_close(dup_ring);
+            auto _ = ours::handle_close(dup_vault);
+            return ustl::err(file.unwrap_err());
+        }
+        auto const exec_vmo = fsio::get_backing_memory(
+            file.unwrap(), prot::io::VmoFlags::Read | prot::io::VmoFlags::Execute |
+                               prot::io::VmoFlags::PrivateClone);
+        auto _ = ours::handle_close(file.unwrap());
+        if (exec_vmo.is_err()) {
+            auto _ = ours::handle_close(dup_ring);
+            auto _ = ours::handle_close(dup_vault);
+            return ustl::err(exec_vmo.unwrap_err());
+        }
+
+        auto const launcher = connect_launcher();
+        if (launcher.is_err()) {
+            auto _ = ours::handle_close(exec_vmo.unwrap());
+            auto _ = ours::handle_close(dup_ring);
+            auto _ = ours::handle_close(dup_vault);
+            return ustl::err(launcher.unwrap_err());
+        }
+
+        std::array<u8, wire::MAX_MESSAGE_BYTES> bytes{};
+        std::array<Uandle, 4> handles{};
+        std::string_view const argv[] = {kv_vault_path()};
+        auto const add_args_msg = prot::process::encode_add_args(bytes, argv);
+        if (add_args_msg.is_err() ||
+            write_message(launcher.unwrap(), add_args_msg.unwrap()) != Status::Ok) {
+            auto _ = ours::handle_close(launcher.unwrap());
+            auto _ = ours::handle_close(exec_vmo.unwrap());
+            auto _ = ours::handle_close(dup_ring);
+            auto _ = ours::handle_close(dup_vault);
+            return ustl::err(Status::InternalError);
+        }
+
+        prot::process::HandleInfo const hinfos[] = {
+            {.handle = dup_ring, .id = ours::handle_info(ours::HandleType::User0, 0)},
+            {.handle = dup_vault, .id = ours::handle_info(ours::HandleType::User1, 0)},
+        };
+        auto const add_handles_msg = prot::process::encode_add_handles(bytes, handles, hinfos);
+        if (add_handles_msg.is_err()) {
+            auto _ = ours::handle_close(launcher.unwrap());
+            auto _ = ours::handle_close(exec_vmo.unwrap());
+            auto _ = ours::handle_close(dup_ring);
+            auto _ = ours::handle_close(dup_vault);
+            return ustl::err(add_handles_msg.unwrap_err());
+        }
+        // write_message consumes dup_ring and dup_vault whatever its return status.
+        if (auto const st = write_message(launcher.unwrap(), add_handles_msg.unwrap());
+            st != Status::Ok) {
+            auto _ = ours::handle_close(launcher.unwrap());
+            auto _ = ours::handle_close(exec_vmo.unwrap());
+            return ustl::err(st);
+        }
+
+        Uandle launch_job = Uandle::Invalid;
+        if (auto const st = ours::handle_duplicate(inputs.job, Rights::SameRights, &launch_job);
+            st != Status::Ok) {
+            auto _ = ours::handle_close(launcher.unwrap());
+            auto _ = ours::handle_close(exec_vmo.unwrap());
+            return ustl::err(st);
+        }
+        constexpr u32 TXID = 1;
+        auto const launch_msg = prot::process::encode_launch(
+            bytes, handles,
+            {.txid = TXID,
+             .info = {.executable = exec_vmo.unwrap(), .job = launch_job, .name = "kv_vault"}});
+        if (launch_msg.is_err()) {
+            auto _ = ours::handle_close(launcher.unwrap());
+            auto _ = ours::handle_close(exec_vmo.unwrap());
+            auto _ = ours::handle_close(launch_job);
+            return ustl::err(launch_msg.unwrap_err());
+        }
+        if (auto const st = write_message(launcher.unwrap(), launch_msg.unwrap());
+            st != Status::Ok) {
+            auto _ = ours::handle_close(launcher.unwrap());
+            return ustl::err(st);
+        }
+
+        Received reply;
+        if (auto const st = reply.receive(launcher.unwrap()); st != Status::Ok) {
+            auto _ = ours::handle_close(launcher.unwrap());
+            return ustl::err(st);
+        }
+        auto _ = ours::handle_close(launcher.unwrap());
+        if (auto const ep = reply.epitaph(); ep.is_some()) {
+            return ustl::err(*ep);
+        }
+        auto const decoded = prot::process::decode_launch_reply(reply.message(), TXID);
+        if (decoded.is_err()) {
+            return ustl::err(decoded.unwrap_err());
+        }
+        if (decoded->status != Status::Ok) {
+            return ustl::err(decoded->status);
+        }
+        reply.take(decoded->process);
+        return ustl::ok(decoded->process);
+    }
+
+    if (inputs.launch_program == nullptr) {
+        auto _ = ours::handle_close(dup_ring);
+        auto _ = ours::handle_close(dup_vault);
+        return ustl::err(Status::NotSupported);
+    }
+
+    u8 message[128]{};
+    u32 length = 0;
+    u32 const infos[] = {
+        ours::handle_info(ours::HandleType::User0, 0),
+        ours::handle_info(ours::HandleType::User1, 0),
+        ours::handle_info(ours::HandleType::VmaRoot, 0),
+        ours::handle_info(ours::HandleType::ProcSelf, 0),
+    };
+    std::string_view const args[] = {user_programs::KV_VAULT};
+    if (auto const st = ours::encode_process_args(message, infos, args, {}, {}, &length);
+        st != Status::Ok) {
+        auto _ = ours::handle_close(dup_ring);
+        auto _ = ours::handle_close(dup_vault);
+        return ustl::err(st);
+    }
+
+    Uandle bootstrap = Uandle::Invalid;
+    Uandle bootstrap_there = Uandle::Invalid;
+    if (auto const st =
+            ours::channel_create(ours::ChannelCreateOptions::None, &bootstrap, &bootstrap_there);
+        st != Status::Ok) {
+        auto _ = ours::handle_close(dup_ring);
+        auto _ = ours::handle_close(dup_vault);
+        return ustl::err(st);
+    }
+
+    auto const started = inputs.launch_program(inputs.launcher_context, inputs.job,
+                                               user_programs::KV_VAULT, bootstrap_there);
+    if (started.is_err()) {
+        auto _ = ours::handle_close(bootstrap);
+        auto _ = ours::handle_close(dup_ring);
+        auto _ = ours::handle_close(dup_vault);
+        return ustl::err(started.unwrap_err());
+    }
+
+    auto const process = started.unwrap().process;
+    auto const root_vma = started.unwrap().root_vma;
+    Uandle self_proc = Uandle::Invalid;
+    if (auto const st = ours::handle_duplicate(process, Rights::SameRights, &self_proc);
+        st != Status::Ok) {
+        auto _ = ours::handle_close(bootstrap);
+        auto _ = ours::handle_close(root_vma);
+        auto _ = ours::handle_close(dup_ring);
+        auto _ = ours::handle_close(dup_vault);
+        auto _ = ours::task_kill(process);
+        auto _ = ours::object_wait_one(process, ours::Signals::Terminated, ours::INSTANT_INFINITE,
+                                       nullptr);
+        auto _ = ours::handle_close(process);
+        return ustl::err(st);
+    }
+
+    Uandle handed[] = {dup_ring, dup_vault, root_vma, self_proc};
+    auto const wrote = ours::channel_write(bootstrap, ours::ChannelWriteOptions::None, message,
+                                           length, handed, static_cast<u32>(std::size(handed)));
+    auto _ = ours::handle_close(bootstrap);
+    if (wrote != Status::Ok) {
+        auto _ = ours::task_kill(process);
+        auto _ = ours::object_wait_one(process, ours::Signals::Terminated, ours::INSTANT_INFINITE,
+                                       nullptr);
+        auto _ = ours::handle_close(process);
+        return ustl::err(wrote);
+    }
+    return ustl::ok(process);
+}
+
+/// End-to-end multi-process Ring-3 verification of `cap_import`, `kv_vault` running in an isolated
+/// child process, blocking `RingEnterOptions::Wait`, bidirectional in-band `CapTransfer`, SQE
+/// `HwToken` coroutine suspension (`co_await wait_and_ack_irq`) concurrent with non-blocking RPCs,
+/// asynchronous `task_kill` O(1) domain teardown, and Generation-2 crash-only hot-respawn.
+auto check_kv_vault_multiprocess(shell::tests::Inputs const &inputs) -> void {
+    using ours::CapRights;
+    using ours::CapToken;
+    using ours::RingCreateOptions;
+    using ours::RingEnterOptions;
+    using ours::Status;
+    using ours::Uandle;
+    using ours::VmOptions;
+
+    if (inputs.vma == Uandle::Invalid || inputs.job == Uandle::Invalid) {
+        auto _ = ort::debug_line("shell: kv_vault multiprocess checks FAILED (no VmaRoot or Job)");
+        return;
+    }
+
+    constexpr auto PAGE = ours::EVENT_RING_VMO_BYTES;
+    constexpr auto RW = VmOptions::PermRead | VmOptions::PermWrite;
+    constexpr u64 ALICE_BADGE = 0xA11CEull;
+    constexpr u64 BOB_BADGE = 0xB0Bull;
+    constexpr u32 IRQ_TAG = 0x55u;
+
+    auto ok = true;
+    CapToken bad_cap = CapToken::Invalid;
+
+    // 1. cap_import error precedence (BadHandle > BadType > AccessDenied > InvArgs).
+    ok &= expect("shell: cap_import(Uandle::Invalid, aux=0) = ",
+                 ours::cap_import(Uandle::Invalid, 0, CapRights::Receive,
+                                  reinterpret_cast<CapToken *>(KERNEL)),
+                 Status::BadHandle);
+
+    Uandle ch_a = Uandle::Invalid;
+    Uandle ch_b = Uandle::Invalid;
+    if (expect("shell: kv_vault channel_create = ",
+               ours::channel_create(ours::ChannelCreateOptions::None, &ch_a, &ch_b), Status::Ok)) {
+        ok &=
+            expect("shell: cap_import(a channel, bad out_cap) = ",
+                   ours::cap_import(ch_a, 0, CapRights::Read, reinterpret_cast<CapToken *>(KERNEL)),
+                   Status::BadType);
+        ok &= ours::handle_close(ch_a) == Status::Ok && ours::handle_close(ch_b) == Status::Ok;
+    } else {
+        ok = false;
+    }
+
+    if (!inputs.component && inputs.irq != Uandle::Invalid && inputs.ioport != Uandle::Invalid) {
+        ok &= expect("shell: cap_import(ioport resource) = ",
+                     ours::cap_import(inputs.ioport, 0, CapRights::Receive, &bad_cap),
+                     Status::BadType);
+        u32 free_line = 0;
+        if (expect("shell: kv_vault interrupt_map(GSI 3) = ",
+                   ours::interrupt_map(inputs.irq, ours::ROOT_INTERRUPT_DOMAIN, 3, &free_line),
+                   Status::Ok)) {
+            ok &= expect("shell: cap_import(timer line) = ",
+                         ours::cap_import(inputs.irq, free_line - 1, CapRights::Receive, &bad_cap),
+                         Status::AccessDenied);
+            ok &= expect("shell: cap_import(physical line with Send) = ",
+                         ours::cap_import(inputs.irq, free_line,
+                                          CapRights::Receive | CapRights::Send, &bad_cap),
+                         Status::AccessDenied);
+            CapToken phys_hw = CapToken::Invalid;
+            ok &= expect("shell: cap_import(physical GSI 3 HwToken) = ",
+                         ours::cap_import(inputs.irq, free_line,
+                                          CapRights::Receive | CapRights::Manage, &phys_hw),
+                         Status::Ok);
+            ok &= expect("shell: cap_revoke(physical GSI 3 HwToken) = ",
+                         ours::cap_revoke(phys_hw, CapToken::Invalid), Status::Ok);
+        } else {
+            ok = false;
+        }
+    }
+
+    CapToken server_cap = CapToken::Invalid;
+    Uandle server_vmo = Uandle::Invalid;
+    CapToken client_cap = CapToken::Invalid;
+    Uandle client_vmo = Uandle::Invalid;
+    Uandle vault_vmo = Uandle::Invalid;
+    if (!expect("shell: kv_vault ring_create(server) = ",
+                ours::ring_create(RingCreateOptions::None, &server_cap, &server_vmo), Status::Ok) ||
+        !expect("shell: kv_vault ring_create(client) = ",
+                ours::ring_create(RingCreateOptions::None, &client_cap, &client_vmo), Status::Ok) ||
+        !expect("shell: kv_vault vmo_create(vault) = ",
+                ours::vmo_create(PAGE, ours::VmoOptions::None, &vault_vmo), Status::Ok)) {
+        auto _ = ort::debug_line("shell: kv_vault multiprocess checks FAILED");
+        return;
+    }
+
+    ok &= expect(
+        "shell: cap_import(ring VMO with Manage) = ",
+        ours::cap_import(server_vmo, 0, CapRights::Manage, reinterpret_cast<CapToken *>(KERNEL)),
+        Status::AccessDenied);
+    ok &= expect("shell: cap_import(ring VMO, non-zero aux) = ",
+                 ours::cap_import(server_vmo, 7, CapRights::Receive, &bad_cap), Status::InvArgs);
+
+    CapToken imported_frame = CapToken::Invalid;
+    ok &=
+        expect("shell: cap_import(vault VMO as FrameObject) = ",
+               ours::cap_import(vault_vmo, 0, CapRights::Read | CapRights::Write, &imported_frame),
+               Status::Ok);
+    ok &= expect("shell: cap_revoke(imported FrameObject) = ",
+                 ours::cap_revoke(imported_frame, CapToken::Invalid), Status::Ok);
+
+    CapToken virt_hw_cap = CapToken::Invalid;
+    ok &= expect("shell: cap_import(HW_TOKEN_VIRTUAL) = ",
+                 ours::cap_import(Uandle::Invalid, ours::HW_TOKEN_VIRTUAL,
+                                  CapRights::Receive | CapRights::Send | CapRights::Grant |
+                                      CapRights::Manage,
+                                  &virt_hw_cap),
+                 Status::Ok);
+
+    CapToken alice_send = CapToken::Invalid;
+    CapToken bob_send = CapToken::Invalid;
+    ok &= expect("shell: kv_vault cap_attenuate(alice) = ",
+                 ours::cap_attenuate(server_cap, CapRights::Send, ALICE_BADGE, &alice_send),
+                 Status::Ok);
+    ok &=
+        expect("shell: kv_vault cap_attenuate(bob) = ",
+               ours::cap_attenuate(server_cap, CapRights::Send, BOB_BADGE, &bob_send), Status::Ok);
+
+    ours::VirtAddr client_addr{};
+    ok &= expect("shell: kv_vault vma_map(client ring) = ",
+                 ours::vma_map(inputs.vma, RW, 0, client_vmo, 0, PAGE, &client_addr), Status::Ok);
+
+    if (ok && client_addr != ours::VirtAddr{0}) {
+        using SharedPage = event_ring::SharedRingPage<ours::EVENT_RING_CAPACITY>;
+        auto *const client_page = reinterpret_cast<SharedPage *>(client_addr);
+        event_ring::MappedRingEndpoint<ours::EVENT_RING_CAPACITY> client_ep{*client_page,
+                                                                            client_cap};
+        u32 submitted = 0;
+        u32 cq_ready = 0;
+        CapToken alice_sub_send = CapToken::Invalid;
+
+        // 2. Spawn Generation 1 of kv_vault in an isolated child process.
+        auto const gen1 = spawn_kv_vault_process(inputs, server_vmo, vault_vmo);
+        ok &= expect("shell: spawn_kv_vault_process(gen1) = ", status_of(gen1), Status::Ok);
+        if (gen1.is_ok()) {
+            auto const gen1_proc = gen1.unwrap();
+
+            // Cross-process blocking RPC: Alice accumulates 40.
+            ok &= client_ep
+                      .push_sq(event_ring::SubmissionEntry::make_send(
+                          event_ring::slot_from_token(alice_send), client_ep.slot(),
+                          kv_vault::KvAccumulate::ORDINAL, /*correlation_id=*/1,
+                          kv_vault::AccumReq{.delta = 40}))
+                      .has_value();
+            ok &= ours::ring_enter(client_cap, 16, RingEnterOptions::Wait, &submitted, &cq_ready) ==
+                      Status::Ok &&
+                  submitted == 1u && cq_ready == 1u;
+            kv_vault::AccumResp accum1{};
+            auto drained = client_ep.drain_cq(16, [&](event_ring::CompletionEntry const &cqe) {
+                if (cqe.correlation_id == 1u) {
+                    accum1 = cqe.read_inline<kv_vault::AccumResp>().value_or(kv_vault::AccumResp{});
+                }
+            });
+            ok &= drained.has_value() && *drained == 1u && accum1.total == 40ull &&
+                  accum1.generation == 1u && accum1.active_sessions == 1u;
+
+            // In-band CapTransfer in RPC reply: kv_vault mints a badged sub-session capability.
+            ok &= client_ep
+                      .push_sq(event_ring::SubmissionEntry::make_send(
+                          event_ring::slot_from_token(alice_send), client_ep.slot(),
+                          kv_vault::KvMintSubSession::ORDINAL, /*correlation_id=*/2, u32{3}))
+                      .has_value();
+            ok &= ours::ring_enter(client_cap, 16, RingEnterOptions::Wait, &submitted, &cq_ready) ==
+                      Status::Ok &&
+                  submitted == 1u && cq_ready == 1u;
+            drained = client_ep.drain_cq(16, [&](event_ring::CompletionEntry const &cqe) {
+                if (cqe.correlation_id == 2u && cqe.mode == event_ring::PayloadMode::CapTransfer) {
+                    if (auto const xfer = cqe.read_cap_transfer(); xfer.has_value()) {
+                        alice_sub_send = event_ring::token_from_slot(xfer->cap_slot);
+                    }
+                }
+            });
+            ok &= drained.has_value() && *drained == 1u && alice_sub_send != CapToken::Invalid;
+
+            ok &= client_ep
+                      .push_sq(event_ring::SubmissionEntry::make_send(
+                          event_ring::slot_from_token(alice_sub_send), client_ep.slot(),
+                          kv_vault::KvAccumulate::ORDINAL, /*correlation_id=*/3,
+                          kv_vault::AccumReq{.delta = 7}))
+                      .has_value();
+            ok &= ours::ring_enter(client_cap, 16, RingEnterOptions::Wait, &submitted, &cq_ready) ==
+                      Status::Ok &&
+                  submitted == 1u && cq_ready == 1u;
+            kv_vault::AccumResp sub_accum{};
+            drained = client_ep.drain_cq(16, [&](event_ring::CompletionEntry const &cqe) {
+                if (cqe.correlation_id == 3u) {
+                    sub_accum =
+                        cqe.read_inline<kv_vault::AccumResp>().value_or(kv_vault::AccumResp{});
+                }
+            });
+            ok &= drained.has_value() && *drained == 1u && sub_accum.total == 7ull &&
+                  sub_accum.generation == 1u && sub_accum.active_sessions == 2u;
+
+            // In-band HwToken delegation + coroutine suspension on SQE IRQ concurrent with Bob!
+            ok &= client_ep
+                      .push_sq(event_ring::SubmissionEntry::make_cap_transfer_send(
+                          event_ring::slot_from_token(alice_send), client_ep.slot(),
+                          event_ring::CapTransferDesc{
+                              .cap_slot = event_ring::slot_from_token(virt_hw_cap),
+                              .rights_mask = ecs_cap::Rights::Receive,
+                              .expected_kind = ecs_cap::PrimitiveKind::HwToken,
+                              .flags = 0,
+                              .tag = IRQ_TAG,
+                              .badge_or_offset = 0,
+                              .aux_length = 0,
+                          },
+                          kv_vault::KvBindIrq::ORDINAL, /*correlation_id=*/4))
+                      .has_value();
+            ok &= ours::ring_enter(client_cap, 16, RingEnterOptions::Wait, &submitted, &cq_ready) ==
+                      Status::Ok &&
+                  submitted == 1u && cq_ready == 1u;
+            u32 bind_ack = 0;
+            drained = client_ep.drain_cq(16, [&](event_ring::CompletionEntry const &cqe) {
+                if (cqe.correlation_id == 4u) {
+                    bind_ack = cqe.read_inline<u32>().value_or(0u);
+                }
+            });
+            ok &= drained.has_value() && *drained == 1u && bind_ack == 1u;
+
+            // Alice invokes KvAwaitIrq (suspending inside kv_vault); Bob executes concurrently!
+            ok &= client_ep
+                      .push_sq(event_ring::SubmissionEntry::make_send(
+                          event_ring::slot_from_token(alice_send), client_ep.slot(),
+                          kv_vault::KvAwaitIrq::ORDINAL, /*correlation_id=*/5,
+                          static_cast<u64>(IRQ_TAG)))
+                      .has_value();
+            ok &= client_ep
+                      .push_sq(event_ring::SubmissionEntry::make_send(
+                          event_ring::slot_from_token(bob_send), client_ep.slot(),
+                          kv_vault::KvAccumulate::ORDINAL, /*correlation_id=*/6,
+                          kv_vault::AccumReq{.delta = 100}))
+                      .has_value();
+            ok &= ours::ring_enter(client_cap, 16, RingEnterOptions::Wait, &submitted, &cq_ready) ==
+                      Status::Ok &&
+                  submitted == 2u && cq_ready == 1u;
+            kv_vault::AccumResp bob_accum{};
+            drained = client_ep.drain_cq(16, [&](event_ring::CompletionEntry const &cqe) {
+                if (cqe.correlation_id == 6u) {
+                    bob_accum =
+                        cqe.read_inline<kv_vault::AccumResp>().value_or(kv_vault::AccumResp{});
+                }
+            });
+            ok &= drained.has_value() && *drained == 1u && bob_accum.total == 100ull &&
+                  bob_accum.active_sessions == 3u;
+
+            // Trigger virtual HwToken via SQE (zero dedicated IRQ syscalls) to resume KvAwaitIrq.
+            constexpr u64 SYNTH_IRQ_TS = 0x7788'99AAull;
+            ok &= client_ep
+                      .push_sq(event_ring::SubmissionEntry::make_hw_trigger(
+                          event_ring::slot_from_token(virt_hw_cap), SYNTH_IRQ_TS))
+                      .has_value();
+            ok &= ours::ring_enter(client_cap, 16, RingEnterOptions::Wait, &submitted, &cq_ready) ==
+                      Status::Ok &&
+                  submitted == 1u && cq_ready == 1u;
+            kv_vault::IrqWaitResp irq_resp{};
+            drained = client_ep.drain_cq(16, [&](event_ring::CompletionEntry const &cqe) {
+                if (cqe.correlation_id == 5u) {
+                    irq_resp =
+                        cqe.read_inline<kv_vault::IrqWaitResp>().value_or(kv_vault::IrqWaitResp{});
+                }
+            });
+            ok &= drained.has_value() && *drained == 1u && irq_resp.timestamp == SYNTH_IRQ_TS &&
+                  irq_resp.generation == 1u && irq_resp.irq_wakeups == 1u;
+
+            // Revoke Bob's session and synchronize via KvSnapshot before asynchronous kill.
+            ok &= expect("shell: kv_vault cap_revoke(bob_send, server_cap) = ",
+                         ours::cap_revoke(bob_send, server_cap), Status::Ok);
+            ok &= client_ep
+                      .push_sq(event_ring::SubmissionEntry::make_send(
+                          event_ring::slot_from_token(alice_send), client_ep.slot(),
+                          kv_vault::KvSnapshot::ORDINAL, /*correlation_id=*/7, u32{0}))
+                      .has_value();
+            ok &= ours::ring_enter(client_cap, 16, RingEnterOptions::Wait, &submitted, &cq_ready) ==
+                      Status::Ok &&
+                  submitted == 1u && cq_ready == 1u;
+            kv_vault::SnapshotResp snap1{};
+            drained = client_ep.drain_cq(16, [&](event_ring::CompletionEntry const &cqe) {
+                if (cqe.correlation_id == 7u) {
+                    snap1 = cqe.read_inline<kv_vault::SnapshotResp>().value_or(
+                        kv_vault::SnapshotResp{});
+                }
+            });
+            ok &= drained.has_value() && *drained == 1u && snap1.caller_total == 40ull &&
+                  snap1.generation == 1u && snap1.irq_wakeups == 1u && snap1.revocations == 1u &&
+                  snap1.sub_sessions_minted == 1u;
+
+            // 3. Kill Generation 1 while parked in ring_enter(Wait) and verify O(1) domain sweep.
+            ok &= expect("shell: task_kill(kv_vault gen1) = ", ours::task_kill(gen1_proc),
+                         Status::Ok);
+            ok &= expect("shell: wait_one(kv_vault gen1, Terminated) = ",
+                         ours::object_wait_one(gen1_proc, ours::Signals::Terminated,
+                                               ours::INSTANT_INFINITE, nullptr),
+                         Status::Ok);
+            ok &= ours::handle_close(gen1_proc) == Status::Ok;
+
+            // Sub-capabilities minted under gen1's domain quota were swept automatically on death!
+            ok &= expect("shell: cap_revoke(swept gen1 sub-session) = ",
+                         ours::cap_revoke(alice_sub_send, CapToken::Invalid), Status::BadHandle);
+
+            // 4. Hot-respawn Generation 2 onto the surviving EventRing and StateVault VMOs!
+            auto const gen2 = spawn_kv_vault_process(inputs, server_vmo, vault_vmo);
+            ok &= expect("shell: spawn_kv_vault_process(gen2) = ", status_of(gen2), Status::Ok);
+            if (gen2.is_ok()) {
+                auto const gen2_proc = gen2.unwrap();
+
+                // Alice uses her original alice_send capability with zero reconnection!
+                ok &= client_ep
+                          .push_sq(event_ring::SubmissionEntry::make_send(
+                              event_ring::slot_from_token(alice_send), client_ep.slot(),
+                              kv_vault::KvAccumulate::ORDINAL, /*correlation_id=*/8,
+                              kv_vault::AccumReq{.delta = 2}))
+                          .has_value();
+                ok &= client_ep
+                          .push_sq(event_ring::SubmissionEntry::make_send(
+                              event_ring::slot_from_token(alice_send), client_ep.slot(),
+                              kv_vault::KvSnapshot::ORDINAL, /*correlation_id=*/9, u32{0}))
+                          .has_value();
+
+                u32 collected = 0;
+                kv_vault::AccumResp accum2{};
+                kv_vault::SnapshotResp snap2{};
+                u32 to_submit = 16;
+                while (collected < 2u) {
+                    if (ours::ring_enter(client_cap, to_submit, RingEnterOptions::Wait, &submitted,
+                                         &cq_ready) != Status::Ok) {
+                        ok = false;
+                        break;
+                    }
+                    to_submit = 0;
+                    auto const step =
+                        client_ep.drain_cq(16, [&](event_ring::CompletionEntry const &cqe) {
+                            if (cqe.correlation_id == 8u) {
+                                accum2 = cqe.read_inline<kv_vault::AccumResp>().value_or(
+                                    kv_vault::AccumResp{});
+                                ++collected;
+                            } else if (cqe.correlation_id == 9u) {
+                                snap2 = cqe.read_inline<kv_vault::SnapshotResp>().value_or(
+                                    kv_vault::SnapshotResp{});
+                                ++collected;
+                            }
+                        });
+                    if (!step.has_value()) {
+                        ok = false;
+                        break;
+                    }
+                }
+                ok &= collected == 2u && accum2.total == 42ull && accum2.generation == 2u &&
+                      snap2.caller_total == 42ull && snap2.generation == 2u &&
+                      snap2.irq_wakeups == 1u && snap2.revocations == 1u &&
+                      snap2.sub_sessions_minted == 1u;
+
+                ok &= expect("shell: task_kill(kv_vault gen2) = ", ours::task_kill(gen2_proc),
+                             Status::Ok);
+                ok &= expect("shell: wait_one(kv_vault gen2, Terminated) = ",
+                             ours::object_wait_one(gen2_proc, ours::Signals::Terminated,
+                                                   ours::INSTANT_INFINITE, nullptr),
+                             Status::Ok);
+                ok &= ours::handle_close(gen2_proc) == Status::Ok;
+            }
+        }
+    }
+
+    if (client_addr != ours::VirtAddr{0}) {
+        ok &= ours::vma_unmap(inputs.vma, client_addr, PAGE) == Status::Ok;
+    }
+    ok &= ours::handle_close(vault_vmo) == Status::Ok;
+    ok &= ours::handle_close(client_vmo) == Status::Ok;
+    ok &= ours::handle_close(server_vmo) == Status::Ok;
+    if (virt_hw_cap != CapToken::Invalid) {
+        ok &= ours::cap_revoke(virt_hw_cap, CapToken::Invalid) == Status::Ok;
+    }
+    if (alice_send != CapToken::Invalid) {
+        ok &= ours::cap_revoke(alice_send, CapToken::Invalid) == Status::Ok;
+    }
+    ok &= ours::cap_revoke(client_cap, CapToken::Invalid) == Status::Ok;
+    ok &= ours::cap_revoke(server_cap, CapToken::Invalid) == Status::Ok;
+
+    if (ok) {
+        auto _ = ort::debug_line("shell: kv_vault multiprocess checks passed");
+    } else {
+        auto _ = ort::debug_line("shell: kv_vault multiprocess checks FAILED");
+    }
+}
 } // namespace
 
 namespace shell::tests {
@@ -9448,6 +10046,7 @@ auto run(Inputs const &inputs) -> void {
     check_profile(inputs.component, inputs.job);
     check_spawn(inputs.component, inputs.job);
     check_vfs(inputs.component);
+    check_kv_vault_multiprocess(inputs);
     check_handle_close(inputs.job);
     check_channel_loopback();
     check_handle_transfer();

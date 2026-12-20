@@ -4,8 +4,8 @@
 
 # Capability-checked EventRing calls: shared-memory submission/completion ring
 # creation, one-way badged capability attenuation, cascading session revocation,
-# and batched ring submission/completion entry. Handlers live in
-# //kernel/lib/syscall/src/event_ring.cpp.
+# batched ring submission/completion entry, and the isolated startup-handle
+# coexistence bridge (`cap_import` in event_ring_bridge.cpp).
 ours_syscalls_event_ring = [
   {
     name = "ring_create"
@@ -99,9 +99,10 @@ ours_syscalls_event_ring = [
     doc = [
       "|ring_cap| must name a live EventRing with CapRights::Receive. Copies",
       "each submission descriptor onto the kernel stack once before validating",
-      "target capabilities and routing requests or one-shot replies, then",
-      "writes the routed count to |submitted_out| and ready completion count",
-      "to |cq_ready_out|.",
+      "target capabilities and routing requests, HwToken commands, or one-shot",
+      "replies, then writes the routed count to |submitted_out| and ready",
+      "completion count to |cq_ready_out| (blocking when RingEnterOptions::Wait",
+      "is set and no completions are ready).",
     ]
     args = [
       {
@@ -124,6 +125,42 @@ ours_syscalls_event_ring = [
       {
         name = "cq_ready_out"
         type = "u32"
+        dir = "out"
+      },
+    ]
+    attrs = []
+    ret = "Status"
+    category = "event_ring"
+  },
+  {
+    name = "cap_import"
+    brief = "Imports a bootstrap VMO or interrupt resource into the caller's capability table."
+    doc = [
+      "Coexistence bridge for bootstrapping capability-actor services from",
+      "startup handles. When |handle| names a pinned EventRing VMO, installs",
+      "an EventRing capability (capped to Receive|Send|Mint|Grant without",
+      "Manage). When |handle| names another VMO, installs a FrameObject",
+      "capability bounded by the handle's Read/Write/Execute rights. When",
+      "|handle| names an RsrcKind::Irq resource covering physical line |aux|",
+      "(or |handle| is Uandle::Invalid with |aux| == HW_TOKEN_VIRTUAL), mints",
+      "an HwToken capability with |rights_mask|.",
+    ]
+    args = [
+      {
+        name = "handle"
+        type = "Uandle"
+      },
+      {
+        name = "aux"
+        type = "u64"
+      },
+      {
+        name = "rights_mask"
+        type = "CapRights"
+      },
+      {
+        name = "out_cap"
+        type = "CapToken"
         dir = "out"
       },
     ]

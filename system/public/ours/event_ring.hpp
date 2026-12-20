@@ -68,6 +68,10 @@ inline constexpr usize EVENT_RING_CAPACITY = 16;
 /// Size in bytes of the pinned shared VMO backing one EventRing.
 inline constexpr usize EVENT_RING_VMO_BYTES = 4096;
 
+/// Auxiliary selector passed to `cap_import(Uandle::Invalid, HW_TOKEN_VIRTUAL, ...)` to mint an
+/// `HwToken` capability backed by a virtual interrupt source triggered via SQEs.
+inline constexpr u64 HW_TOKEN_VIRTUAL = 0xFFFF'FFFF'FFFF'FFFFull;
+
 // Generated vDSO entry declarations from //system/public/ours/syscalls/event_ring.gni.
 #include <ours/vdso_decls/event_ring.inc>
 } // namespace ours

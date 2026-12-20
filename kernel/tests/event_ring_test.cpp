@@ -1,16 +1,21 @@
 /// SPDX-License-Identifier: MIT
 /// Copyright (c) 2026 ours Developers
 #include <ours/event_ring.hpp>
+#include <ours/interrupt.hpp>
+#include <ours/irq/mod.hpp>
 #include <ours/object/vmo_dispatcher.hpp>
+#include <ours/platform/isa.hpp>
 #include <ours/rights.hpp>
 #include <ours/status.hpp>
 #include <ours/sync/event.hpp>
+#include <ours/task/auto_preempt_disabler.hpp>
 #include <ours/task/thread.hpp>
 #include <ours/time/clock.hpp>
 #include <ours/types.hpp>
 #include <ours/vmo.hpp>
 
 #include <atomic>
+#include <utility>
 
 #include <event_ring/descriptor.hpp>
 #include <event_ring/mapped_ring.hpp>
@@ -581,6 +586,277 @@ namespace {
         ASSERT_OK(engine.revoke_cap(SERVER_DOMAIN, server_cap, CapToken::Invalid));
         ASSERT_OK(t2->join(&retcode, time::Deadline::at(time::SteadyClock::now() + Seconds(3))));
         EXPECT_EQ(Status::Cancelled, cancel_case.status.load(std::memory_order_acquire));
+    }
+
+    KTEST(EventRing, CapImportVmoAndRingBridge) {
+        ScopedDomainCleanup const cleanup{CLIENT_DOMAIN, SERVER_DOMAIN};
+        auto &engine = KernelRingEngine::global();
+
+        CapToken server_cap = CapToken::Invalid;
+        KernelHandle<VmoDispatcher> server_vmo;
+        Rights server_rights = Rights::None;
+        KernelRingEngine::SharedPage *server_page = nullptr;
+        ASSERT_OK(engine.create_ring(SERVER_DOMAIN, RingCreateOptions::None, &server_cap,
+                                     &server_vmo, &server_rights, &server_page));
+
+        auto const ring_vmo_arc = server_vmo.dispatcher()->vmo();
+        constexpr auto FULL_IMPORT_RIGHTS =
+            CapRights::Receive | CapRights::Send | CapRights::Mint | CapRights::Grant;
+
+        // Manage authority over an EventRing cannot be escalated via VMO handle import, and
+        // importing an EventRing VMO requires Read|Write|Map on the bootstrap handle.
+        EXPECT_EQ(Status::AccessDenied,
+                  engine.precheck_import_vmo(ring_vmo_arc, server_rights, CapRights::Manage));
+        EXPECT_EQ(Status::AccessDenied,
+                  engine.precheck_import_vmo(ring_vmo_arc, Rights::Read | Rights::Map,
+                                             CapRights::Receive));
+
+        CapToken worker_ring_cap = CapToken::Invalid;
+        ASSERT_OK(engine.import_vmo(CLIENT_DOMAIN, ring_vmo_arc, server_rights, FULL_IMPORT_RIGHTS,
+                                    &worker_ring_cap));
+        ASSERT_OK(engine.validate_enter_cap(CLIENT_DOMAIN, worker_ring_cap));
+
+        // Non-ring VMOs import as FrameObject capabilities bounded by the handle's Read/Write/Exec.
+        KernelHandle<VmoDispatcher> vault_vmo;
+        Rights vault_rights = Rights::None;
+        ASSERT_OK(VmoDispatcher::create_paged(EVENT_RING_VMO_BYTES, vault_vmo, vault_rights));
+        EXPECT_EQ(Status::AccessDenied,
+                  engine.precheck_import_vmo(vault_vmo.dispatcher()->vmo(), Rights::Read,
+                                             CapRights::Read | CapRights::Write));
+
+        CapToken imported_frame = CapToken::Invalid;
+        ASSERT_OK(engine.import_vmo(
+            CLIENT_DOMAIN, vault_vmo.dispatcher()->vmo(), Rights::Read | Rights::Write,
+            CapRights::Read | CapRights::Write | CapRights::Grant, &imported_frame));
+        ustl::Arc<mm::VmObject> resolved;
+        CapRights resolved_rights = CapRights::None;
+        ASSERT_OK(engine.resolve_frame_vmo(CLIENT_DOMAIN, imported_frame,
+                                           CapRights::Read | CapRights::Write, &resolved,
+                                           &resolved_rights));
+        EXPECT_EQ(CapRights::Read | CapRights::Write | CapRights::Grant, resolved_rights);
+
+        // Once CLIENT_DOMAIN imports Receive authority on server_vmo, in-band CapTransfer sent by
+        // SERVER_DOMAIN lands in CLIENT_DOMAIN's capability table (and requires Grant).
+        CapToken sup_ring_cap = CapToken::Invalid;
+        KernelHandle<VmoDispatcher> sup_ring_vmo;
+        Rights sup_ring_rights = Rights::None;
+        KernelRingEngine::SharedPage *sup_ring_page = nullptr;
+        ASSERT_OK(engine.create_ring(SERVER_DOMAIN, RingCreateOptions::None, &sup_ring_cap,
+                                     &sup_ring_vmo, &sup_ring_rights, &sup_ring_page));
+
+        CapToken no_grant_hw = CapToken::Invalid;
+        ASSERT_OK(engine.create_virtual_hw_token(SERVER_DOMAIN, CapRights::Receive, &no_grant_hw));
+        CapToken grantable_hw = CapToken::Invalid;
+        ASSERT_OK(engine.create_virtual_hw_token(
+            SERVER_DOMAIN, CapRights::Receive | CapRights::Grant, &grantable_hw));
+
+        ::event_ring::MappedRingEndpoint sup_ep{*sup_ring_page, sup_ring_cap};
+        ::event_ring::MappedRingEndpoint worker_ep{*server_page, worker_ring_cap};
+
+        // Without Grant, delegating to a ring whose active receiver is CLIENT_DOMAIN is refused.
+        ASSERT_TRUE(sup_ep
+                        .push_sq(::event_ring::SubmissionEntry::make_cap_transfer_one_way(
+                            ::event_ring::slot_from_token(server_cap),
+                            ::event_ring::CapTransferDesc{
+                                .cap_slot = ::event_ring::slot_from_token(no_grant_hw),
+                                .rights_mask = ecs_cap::Rights::Receive,
+                                .expected_kind = ecs_cap::PrimitiveKind::HwToken,
+                            },
+                            /*ordinal=*/55, /*correlation_id=*/1))
+                        .has_value());
+        u32 submitted = 0;
+        u32 cq_ready = 0;
+        ASSERT_OK(engine.enter_ring(SERVER_DOMAIN, sup_ring_cap, 16, RingEnterOptions::None,
+                                    &submitted, &cq_ready));
+        EXPECT_EQ(0u, submitted);
+
+        // With Grant, the delegated HwToken is installed in CLIENT_DOMAIN and binds cleanly!
+        ASSERT_TRUE(sup_ep
+                        .push_sq(::event_ring::SubmissionEntry::make_cap_transfer_one_way(
+                            ::event_ring::slot_from_token(server_cap),
+                            ::event_ring::CapTransferDesc{
+                                .cap_slot = ::event_ring::slot_from_token(grantable_hw),
+                                .rights_mask = ecs_cap::Rights::Receive,
+                                .expected_kind = ecs_cap::PrimitiveKind::HwToken,
+                            },
+                            /*ordinal=*/56, /*correlation_id=*/2))
+                        .has_value());
+        ASSERT_OK(engine.enter_ring(SERVER_DOMAIN, sup_ring_cap, 16, RingEnterOptions::None,
+                                    &submitted, &cq_ready));
+        EXPECT_EQ(1u, submitted);
+
+        ecs_cap::CapSlotId worker_hw_slot{};
+        ASSERT_TRUE(worker_ep
+                        .drain_cq(16,
+                                  [&](::event_ring::CompletionEntry const &cqe) {
+                                      auto const xfer = cqe.read_cap_transfer();
+                                      ASSERT_TRUE(xfer.has_value());
+                                      worker_hw_slot = xfer->cap_slot;
+                                  })
+                        .has_value());
+        ASSERT_TRUE(worker_hw_slot.alive());
+        ASSERT_TRUE(worker_ep
+                        .push_sq(::event_ring::SubmissionEntry::make_hw_bind(
+                            worker_hw_slot, worker_ep.slot(), 0x99ull))
+                        .has_value());
+        ASSERT_OK(engine.enter_ring(CLIENT_DOMAIN, worker_ring_cap, 16, RingEnterOptions::None,
+                                    &submitted, &cq_ready));
+        EXPECT_EQ(1u, submitted);
+    }
+
+    KTEST(EventRing, PhysicalAndVirtualHwTokenSqeLifecycle) {
+        ScopedDomainCleanup const cleanup{CLIENT_DOMAIN, SERVER_DOMAIN};
+        auto &engine = KernelRingEngine::global();
+
+        CapToken ring_cap = CapToken::Invalid;
+        KernelHandle<VmoDispatcher> ring_vmo;
+        Rights ring_rights = Rights::None;
+        KernelRingEngine::SharedPage *ring_page = nullptr;
+        ASSERT_OK(engine.create_ring(SERVER_DOMAIN, RingCreateOptions::None, &ring_cap, &ring_vmo,
+                                     &ring_rights, &ring_page));
+        ::event_ring::MappedRingEndpoint ep{*ring_page, ring_cap};
+
+        // 1. Virtual HwToken: pre-bind coalescing, Bind flush, in-flight coalescing, and Ack.
+        CapToken virt_hw = CapToken::Invalid;
+        ASSERT_OK(engine.create_virtual_hw_token(
+            SERVER_DOMAIN,
+            CapRights::Receive | CapRights::Send | CapRights::Grant | CapRights::Manage, &virt_hw));
+        auto const virt_slot = ::event_ring::slot_from_token(virt_hw);
+
+        ASSERT_TRUE(ep.push_sq(::event_ring::SubmissionEntry::make_hw_trigger(virt_slot, 1111ull))
+                        .has_value());
+        ASSERT_TRUE(
+            ep.push_sq(::event_ring::SubmissionEntry::make_hw_bind(virt_slot, ep.slot(), 0x77ull))
+                .has_value());
+        u32 submitted = 0;
+        u32 cq_ready = 0;
+        ASSERT_OK(engine.enter_ring(SERVER_DOMAIN, ring_cap, 16, RingEnterOptions::None, &submitted,
+                                    &cq_ready));
+        EXPECT_EQ(2u, submitted);
+        EXPECT_EQ(1u, cq_ready);
+
+        u64 seen_vec = 0;
+        u64 seen_ts = 0;
+        ASSERT_TRUE(ep.drain_cq(16, [&](::event_ring::CompletionEntry const &cqe) {
+                          EXPECT_EQ(::event_ring::CompletionKind::IrqFired, cqe.kind);
+                          seen_vec = cqe.sender_badge;
+                          seen_ts = cqe.read_inline<u64>().value_or(0u);
+                      }).has_value());
+        EXPECT_EQ(0x77ull, seen_vec);
+        EXPECT_EQ(1111ull, seen_ts);
+
+        // Two triggers while in-flight coalesce into the earlier timestamp until Ack arrives.
+        ASSERT_TRUE(ep.push_sq(::event_ring::SubmissionEntry::make_hw_trigger(virt_slot, 2222ull))
+                        .has_value());
+        ASSERT_TRUE(ep.push_sq(::event_ring::SubmissionEntry::make_hw_trigger(virt_slot, 3333ull))
+                        .has_value());
+        ASSERT_OK(engine.enter_ring(SERVER_DOMAIN, ring_cap, 16, RingEnterOptions::None, &submitted,
+                                    &cq_ready));
+        EXPECT_EQ(2u, submitted);
+        EXPECT_EQ(0u, cq_ready);
+
+        ASSERT_TRUE(ep.push_sq(::event_ring::SubmissionEntry::make_hw_ack(virt_slot)).has_value());
+        ASSERT_OK(engine.enter_ring(SERVER_DOMAIN, ring_cap, 16, RingEnterOptions::None, &submitted,
+                                    &cq_ready));
+        EXPECT_EQ(1u, submitted);
+        EXPECT_EQ(1u, cq_ready);
+        seen_ts = 0;
+        ASSERT_TRUE(ep.drain_cq(16, [&](::event_ring::CompletionEntry const &cqe) {
+                          seen_ts = cqe.read_inline<u64>().value_or(0u);
+                      }).has_value());
+        EXPECT_EQ(2222ull, seen_ts);
+
+        ASSERT_TRUE(ep.push_sq(::event_ring::SubmissionEntry::make_hw_ack(virt_slot)).has_value());
+        ASSERT_OK(engine.enter_ring(SERVER_DOMAIN, ring_cap, 16, RingEnterOptions::None, &submitted,
+                                    &cq_ready));
+        EXPECT_EQ(1u, submitted);
+        EXPECT_EQ(0u, cq_ready);
+
+        // 2. Physical HwToken on ISA_IRQ_SERIAL2: Oneshot level-triggered IO-APIC masking, Ack
+        // unmasking via finalize_oneshot, and restoration to platform default Edge+Masked.
+        auto const timer_line = platform::isa_irq_line(ISA_IRQ_PIT);
+        auto const free_line = platform::isa_irq_line(ISA_IRQ_SERIAL2);
+        CapToken bad_hw = CapToken::Invalid;
+        EXPECT_EQ(Status::AccessDenied,
+                  engine.create_physical_hw_token(SERVER_DOMAIN, timer_line, CapRights::Receive,
+                                                  &bad_hw));
+        EXPECT_EQ(Status::AccessDenied,
+                  engine.create_physical_hw_token(SERVER_DOMAIN, free_line,
+                                                  CapRights::Receive | CapRights::Send, &bad_hw));
+
+        CapToken phys_hw = CapToken::Invalid;
+        ASSERT_OK(engine.create_physical_hw_token(
+            SERVER_DOMAIN, free_line, CapRights::Receive | CapRights::Manage, &phys_hw));
+        auto const phys_slot = ::event_ring::slot_from_token(phys_hw);
+
+        ASSERT_TRUE(ep.push_sq(::event_ring::SubmissionEntry::make_hw_bind(
+                                   phys_slot, ep.slot(), 0x33ull,
+                                   std::to_underlying(InterruptOptions::ModeLevelHigh)))
+                        .has_value());
+        ASSERT_OK(engine.enter_ring(SERVER_DOMAIN, ring_cap, 16, RingEnterOptions::None, &submitted,
+                                    &cq_ready));
+        EXPECT_EQ(1u, submitted);
+        auto mask_state = irq::is_masked_for_test(free_line);
+        EXPECT_TRUE(mask_state.is_ok() && !*mask_state);
+
+        // Dispatch two hard interrupts before Ack: first delivers CQE and holds line masked; second
+        // coalesces while keeping line masked.
+        {
+            task::AutoPreemptDisabler const no_preemption;
+            EXPECT_EQ(irq::IrqReturn::WakeThread, irq::handle_irq_for_test(free_line));
+        }
+        mask_state = irq::is_masked_for_test(free_line);
+        EXPECT_TRUE(mask_state.is_ok() && *mask_state);
+        {
+            task::AutoPreemptDisabler const no_preemption;
+            EXPECT_EQ(irq::IrqReturn::WakeThread, irq::handle_irq_for_test(free_line));
+        }
+
+        u32 phys_cqe_count = 0;
+        ASSERT_TRUE(ep.drain_cq(16, [&](::event_ring::CompletionEntry const &cqe) {
+                          EXPECT_EQ(::event_ring::CompletionKind::IrqFired, cqe.kind);
+                          EXPECT_EQ(0x33ull, cqe.sender_badge);
+                          EXPECT_GT(cqe.read_inline<u64>().value_or(0u), 0ull);
+                          ++phys_cqe_count;
+                      }).has_value());
+        EXPECT_EQ(1u, phys_cqe_count);
+
+        // First Ack flushes the coalesced interrupt and keeps the level line masked.
+        ASSERT_TRUE(ep.push_sq(::event_ring::SubmissionEntry::make_hw_ack(phys_slot)).has_value());
+        ASSERT_OK(engine.enter_ring(SERVER_DOMAIN, ring_cap, 16, RingEnterOptions::None, &submitted,
+                                    &cq_ready));
+        EXPECT_EQ(1u, submitted);
+        EXPECT_EQ(1u, cq_ready);
+        mask_state = irq::is_masked_for_test(free_line);
+        EXPECT_TRUE(mask_state.is_ok() && *mask_state);
+        ASSERT_TRUE(ep.drain_cq(16, [](::event_ring::CompletionEntry const &) {}).has_value());
+
+        // Second Ack with nothing pending calls finalize_oneshot and unmasks the physical line.
+        ASSERT_TRUE(ep.push_sq(::event_ring::SubmissionEntry::make_hw_ack(phys_slot)).has_value());
+        ASSERT_OK(engine.enter_ring(SERVER_DOMAIN, ring_cap, 16, RingEnterOptions::None, &submitted,
+                                    &cq_ready));
+        EXPECT_EQ(1u, submitted);
+        mask_state = irq::is_masked_for_test(free_line);
+        EXPECT_TRUE(mask_state.is_ok() && !*mask_state);
+
+        // Unbind and restore free_line to Edge + ActiveHigh + Masked for subsequent IRQ suites.
+        ASSERT_TRUE(
+            ep.push_sq(::event_ring::SubmissionEntry::make_hw_unbind(phys_slot)).has_value());
+        ASSERT_TRUE(ep.push_sq(::event_ring::SubmissionEntry::make_hw_bind(
+                                   phys_slot, ep.slot(), 0x33ull,
+                                   std::to_underlying(InterruptOptions::ModeEdgeHigh)))
+                        .has_value());
+        ASSERT_TRUE(
+            ep.push_sq(::event_ring::SubmissionEntry::make_hw_unbind(phys_slot)).has_value());
+        ASSERT_OK(engine.enter_ring(SERVER_DOMAIN, ring_cap, 16, RingEnterOptions::None, &submitted,
+                                    &cq_ready));
+        EXPECT_EQ(3u, submitted);
+        ASSERT_OK(engine.revoke_cap(SERVER_DOMAIN, phys_hw, CapToken::Invalid));
+
+        auto const restored_mode = irq::trigger_mode(free_line);
+        mask_state = irq::is_masked_for_test(free_line);
+        EXPECT_TRUE(restored_mode.is_ok() && *restored_mode == irq::TriggerMode::Edge);
+        EXPECT_TRUE(mask_state.is_ok() && *mask_state);
     }
 } // namespace
 } // namespace ours
