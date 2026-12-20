@@ -1,7 +1,10 @@
 /// SPDX-License-Identifier: MIT
 /// Copyright (c) 2026 ours Developers
+#include <atomic>
 #include <concepts>
+#include <thread>
 #include <type_traits>
+#include <vector>
 
 #include <cstdint>
 
@@ -208,5 +211,64 @@ TEST(QuotaAndRevocationSpec, HierarchicallyChargesAndCascadesContiguousRevocatio
 
     // Further allocations against a revoked quota pool fail immediately with Revoked.
     EXPECT_EQ(pool.allocate(ledger, *child, HotState{}, ColdMeta{}).error(), Err::Revoked);
+}
+
+TEST(CapTableConcurrencySpec, LocklessConcurrentInsertRemoveNeverTearsCapability) {
+    CapTable<64> caps;
+    std::atomic<u64> packed_slot{0};
+    std::atomic<bool> stop{false};
+
+    auto const make_invariant_cap = [](u32 const seq) noexcept -> Capability {
+        auto const badge = (static_cast<u64>(seq) << 32u) | (seq ^ 0xA5A5'5A5Au);
+        return Capability::make(PrimitiveKind::Endpoint, Rights::Send | Rights::Receive, seq,
+                                (seq << 1u) | 1u, QuotaId{.index = seq & 7u, .generation = 1u},
+                                badge);
+    };
+
+    std::thread writer([&]() {
+        for (u32 seq = 1; seq <= 20000u; ++seq) {
+            auto const inserted = caps.insert(make_invariant_cap(seq));
+            ASSERT_TRUE(inserted.has_value());
+            auto const raw = (static_cast<u64>(inserted->generation) << 32u) | inserted->index;
+            packed_slot.store(raw, std::memory_order_release);
+            auto const removed = caps.remove(*inserted);
+            ASSERT_TRUE(removed.has_value());
+            EXPECT_EQ(removed->entity_index, seq);
+        }
+        stop.store(true, std::memory_order_release);
+    });
+
+    std::vector<std::thread> readers;
+    readers.reserve(4);
+    for (usize r = 0; r < 4; ++r) {
+        readers.emplace_back([&]() {
+            while (!stop.load(std::memory_order_acquire)) {
+                auto const raw = packed_slot.load(std::memory_order_acquire);
+                if (raw == 0u) {
+                    continue;
+                }
+                CapSlotId const slot{
+                    .index = static_cast<u32>(raw & 0xFFFF'FFFFull),
+                    .generation = static_cast<u32>(raw >> 32u),
+                };
+                auto const resolved = caps.resolve(slot, Rights::Send);
+                if (resolved.has_value()) {
+                    auto const seq = resolved->entity_index;
+                    auto const expected_badge =
+                        (static_cast<u64>(seq) << 32u) | (seq ^ 0xA5A5'5A5Au);
+                    EXPECT_EQ(resolved->kind, PrimitiveKind::Endpoint);
+                    EXPECT_EQ(resolved->entity_generation, (seq << 1u) | 1u);
+                    EXPECT_EQ(resolved->quota.index, seq & 7u);
+                    EXPECT_EQ(resolved->badge, expected_badge);
+                }
+            }
+        });
+    }
+
+    writer.join();
+    for (auto &t: readers) {
+        t.join();
+    }
+    EXPECT_EQ(caps.live_count(), 0u);
 }
 } // namespace

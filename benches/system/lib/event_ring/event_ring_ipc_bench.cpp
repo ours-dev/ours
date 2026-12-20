@@ -25,6 +25,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -828,22 +829,28 @@ struct HostHwToken {
 
 struct EventRingRealFixture {
     using SharedPage = event_ring::SharedRingPage<ours::EVENT_RING_CAPACITY>;
+    static constexpr u32 LOCAL_REPLIES = 64;
 
     SharedPage client_page{};
     SharedPage server_page{};
     alignas(64) std::array<u64, PAYLOAD_4K_WORDS> shared_frame_words{};
     u32 client_cq_tail = 0;
     u32 server_cq_tail = 0;
+    u32 server_reserved_async = 0;
+    u64 reply_used_mask = 0;
+    std::array<u32, LOCAL_REPLIES> reply_gens{};
+    std::array<ReplyRoute, LOCAL_REPLIES> reply_entries{};
+    bool endpoint_has_worker = false;
 
     ecs_cap::QuotaLedger<128> quotas{};
-    ecs_cap::CapTable<128> client_caps{};
-    ecs_cap::CapTable<128> server_caps{};
-    ecs_cap::SoaObjectPool<event_ring::ReplyTag, 128, ReplyRoute> replies{};
+    ecs_cap::CapTable<256> client_caps{};
+    ecs_cap::CapTable<256> server_caps{};
     FrameEntry frame{};
     HostHwToken hw_tok{};
 
     ours::CapToken client_ring_tok = ours::CapToken::Invalid;
     ours::CapToken server_ring_tok = ours::CapToken::Invalid;
+    ours::CapToken server_endpoint_tok = ours::CapToken::Invalid;
     ecs_cap::CapSlotId client_frame_slot{};
     ecs_cap::CapSlotId server_hw_slot{};
     std::array<ecs_cap::CapSlotId, FAN_IN_CLIENTS> server_session_slots{};
@@ -860,14 +867,16 @@ struct EventRingRealFixture {
         server_page.reset();
         client_cq_tail = 0;
         server_cq_tail = 0;
+        server_reserved_async = 0;
+        reply_used_mask = 0;
+        reply_gens.fill(0);
+        endpoint_has_worker = true;
         std::destroy_at(&quotas);
         std::construct_at(&quotas);
         std::destroy_at(&client_caps);
         std::construct_at(&client_caps);
         std::destroy_at(&server_caps);
         std::construct_at(&server_caps);
-        std::destroy_at(&replies);
-        std::construct_at(&replies);
         frame = FrameEntry{};
         hw_tok = HostHwToken{};
         totals.fill(0);
@@ -885,15 +894,21 @@ struct EventRingRealFixture {
             ecs_cap::Rights::Receive | ecs_cap::Rights::Send | ecs_cap::Rights::Mint |
                 ecs_cap::Rights::Grant | ecs_cap::Rights::Manage,
             1, 1, server_root_quota, 0));
+        auto const ep_slot = *server_caps.insert(ecs_cap::Capability::make(
+            ecs_cap::PrimitiveKind::Endpoint,
+            ecs_cap::Rights::Receive | ecs_cap::Rights::Send | ecs_cap::Rights::Mint |
+                ecs_cap::Rights::Grant | ecs_cap::Rights::Manage,
+            0, 1, server_root_quota, 0));
         client_ring_tok = event_ring::token_from_slot(c_slot);
         server_ring_tok = event_ring::token_from_slot(s_slot);
+        server_endpoint_tok = event_ring::token_from_slot(ep_slot);
 
-        auto const s_base = *server_caps.resolve(s_slot, ecs_cap::Rights::Mint);
+        auto const ep_base = *server_caps.resolve(ep_slot, ecs_cap::Rights::Mint);
         for (usize i = 0; i < active_clients; ++i) {
             auto const badge = static_cast<u64>(i + 1u);
             auto const session_q = *quotas.derive(server_root_quota, 32);
             auto session_cap =
-                *s_base.attenuate(ecs_cap::Rights::Send | ecs_cap::Rights::Grant, badge);
+                *ep_base.attenuate(ecs_cap::Rights::Send | ecs_cap::Rights::Grant, badge);
             session_cap.quota = session_q;
             server_session_slots[i] = *server_caps.insert(session_cap);
 
@@ -919,6 +934,7 @@ struct EventRingRealFixture {
                 server_root_quota, 0));
             hw_tok.bound = true;
             hw_tok.vector_badge = BENCH_IRQ_KEY;
+            server_reserved_async = 1u;
         }
         return true;
     }
@@ -931,18 +947,57 @@ struct EventRingRealFixture {
         page.cq_ctrl.tail.store(kernel_tail, std::memory_order_release);
     }
 
-    // Kernel ring_enter(client_ring): drains batched client SQEs into server CQ in 1 transition.
+    // V2 ring_enter(client_ring): DynamicRingView in-place SQ window + Endpoint lookup + reserved
+    // async credit conservation + per-ring 64-slot ReplySlot bitmask!
     auto enter_client_ring() -> void {
         ++transitions;
-        event_ring::SpscRingView<event_ring::SubmissionEntry> sq{client_page.sq_ctrl,
-                                                                 client_page.sq_entries};
-        auto _ = sq.drain(ours::EVENT_RING_CAPACITY, [&](event_ring::SubmissionEntry const &sqe) {
+        event_ring::DynamicRingView client_view{&client_page, ours::EVENT_RING_CAPACITY};
+        event_ring::DynamicRingView server_view{&server_page, ours::EVENT_RING_CAPACITY};
+        auto sq = client_view.sq_view();
+        auto const avail_sq = sq.available();
+        if (!avail_sq.has_value() || *avail_sq == 0u || !endpoint_has_worker) {
+            return;
+        }
+        auto const server_head = server_view.cq_ctrl().head.load(std::memory_order_acquire);
+        auto const used_cq = server_cq_tail - server_head;
+        auto const total_free = used_cq < ours::EVENT_RING_CAPACITY
+                                    ? (static_cast<u32>(ours::EVENT_RING_CAPACITY) - used_cq)
+                                    : 0u;
+        auto const free_user =
+            total_free > server_reserved_async ? (total_free - server_reserved_async) : 0u;
+        auto const limit = *avail_sq < free_user ? *avail_sq : free_user;
+
+        ecs_cap::CapSlotId cached_reply_slot{};
+        u32 committed = 0;
+        for (u32 i = 0; i < limit; ++i) {
+            auto const sqe = sq.peek_at(i);
             auto const cap = client_caps.resolve(sqe.target_slot, ecs_cap::Rights::Send);
-            if (!cap.has_value() || !quotas.is_active(cap->quota)) {
-                return;
+            if (!cap.has_value() || !quotas.is_active(cap->quota) ||
+                (cap->kind != ecs_cap::PrimitiveKind::Endpoint &&
+                 cap->kind != ecs_cap::PrimitiveKind::EventRing)) {
+                ++committed;
+                continue;
             }
-            auto const reply_tok = *replies.allocate(
-                quotas, cap->quota, ReplyRoute{.correlation_id = sqe.correlation_id});
+            if (!cached_reply_slot.alive() || sqe.aux_slot != cached_reply_slot) {
+                auto const rc = client_caps.resolve(sqe.aux_slot, ecs_cap::Rights::Receive);
+                if (!rc.has_value()) {
+                    ++committed;
+                    continue;
+                }
+                cached_reply_slot = sqe.aux_slot;
+            }
+            u64 const free_replies = ~reply_used_mask;
+            if (free_replies == 0u) {
+                break;
+            }
+            auto const r_slot = static_cast<u32>(std::countr_zero(free_replies));
+            reply_used_mask |= (u64{1} << r_slot);
+            auto const odd_gen = reply_gens[r_slot] + 1u;
+            reply_gens[r_slot] = odd_gen;
+            reply_entries[r_slot] = ReplyRoute{.correlation_id = sqe.correlation_id};
+            event_ring::ReplyToken const reply_tok{.index = (1u << 8u) | r_slot,
+                                                   .generation = odd_gen};
+
             event_ring::CompletionEntry cqe{
                 .kind = event_ring::CompletionKind::RpcRequest,
                 .mode = sqe.mode,
@@ -958,12 +1013,18 @@ struct EventRingRealFixture {
             if (sqe.mode == event_ring::PayloadMode::FrameSlice) {
                 auto const slice = sqe.read_frame_slice();
                 if (!slice.has_value()) {
-                    return;
+                    reply_used_mask &= ~(u64{1} << r_slot);
+                    ++reply_gens[r_slot];
+                    ++committed;
+                    continue;
                 }
                 auto const src_f = client_caps.resolve(
                     slice->frame_slot, ecs_cap::Rights::Read | ecs_cap::Rights::Grant);
                 if (!src_f.has_value() || slice->offset + slice->length > frame.size_bytes) {
-                    return;
+                    reply_used_mask &= ~(u64{1} << r_slot);
+                    ++reply_gens[r_slot];
+                    ++committed;
+                    continue;
                 }
                 auto const ro_f = *src_f->attenuate(ecs_cap::Rights::Read, 0);
                 auto const installed = *server_caps.insert_reclaiming(ro_f, quotas);
@@ -972,8 +1033,16 @@ struct EventRingRealFixture {
                 std::memcpy(cqe.payload.data(), &delivered, sizeof(delivered));
             }
 
-            push_cqe(server_page, server_cq_tail, cqe);
-        });
+            server_view
+                .cq_entries()[(server_cq_tail + committed) & (ours::EVENT_RING_CAPACITY - 1u)] =
+                cqe;
+            ++committed;
+        }
+        if (committed > 0u) {
+            server_cq_tail += committed;
+            server_view.cq_ctrl().tail.store(server_cq_tail, std::memory_order_release);
+            sq.advance_head(committed);
+        }
     }
 
     auto revoke_borrowed_frame(ecs_cap::CapSlotId const slot) -> void {
@@ -981,16 +1050,23 @@ struct EventRingRealFixture {
         auto _ = server_caps.remove(slot);
     }
 
-    // Kernel ring_enter(server_ring): routes HwToken SQEs (Trigger/Ack) and Reply SQEs in 1 call.
+    // V2 ring_enter(server_ring): coalesced ReplySlot bitmask retirement + reserved async IRQ.
     auto enter_server_ring() -> void {
         ++transitions;
-        event_ring::SpscRingView<event_ring::SubmissionEntry> sq{server_page.sq_ctrl,
-                                                                 server_page.sq_entries};
-        auto _ = sq.drain(ours::EVENT_RING_CAPACITY, [&](event_ring::SubmissionEntry const &sqe) {
+        event_ring::DynamicRingView server_view{&server_page, ours::EVENT_RING_CAPACITY};
+        event_ring::DynamicRingView client_view{&client_page, ours::EVENT_RING_CAPACITY};
+        auto sq = server_view.sq_view();
+        auto const avail = sq.available();
+        if (!avail.has_value() || *avail == 0u) {
+            return;
+        }
+        u32 client_pushed = 0;
+        for (u32 i = 0; i < *avail; ++i) {
+            auto const sqe = sq.peek_at(i);
             if (sqe.op == event_ring::SubmissionOp::OneWay) {
                 auto const target = server_caps.resolve(sqe.target_slot, ecs_cap::Rights::None);
                 if (!target.has_value() || target->kind != ecs_cap::PrimitiveKind::HwToken) {
-                    return;
+                    continue;
                 }
                 auto const op = static_cast<event_ring::HwTokenOp>(sqe.ordinal);
                 if (op == event_ring::HwTokenOp::Trigger) {
@@ -1025,38 +1101,46 @@ struct EventRingRealFixture {
                         hw_tok.in_flight = false;
                     }
                 }
-                return;
+                continue;
             }
 
             if (sqe.op == event_ring::SubmissionOp::Reply) {
-                event_ring::ReplyToken const tok{
-                    .index = sqe.target_slot.index,
-                    .generation = sqe.target_slot.generation,
-                };
-                auto const route = replies.column<ReplyRoute>(tok);
-                if (!route.has_value()) {
-                    return;
+                auto const ring_idx = sqe.target_slot.index >> 8u;
+                auto const slot_idx = sqe.target_slot.index & 0xFFu;
+                auto const bit = u64{1} << slot_idx;
+                if (ring_idx != 1u || slot_idx >= LOCAL_REPLIES || (reply_used_mask & bit) == 0u ||
+                    reply_gens[slot_idx] != sqe.target_slot.generation) {
+                    continue;
                 }
-                event_ring::CompletionEntry const cqe{
-                    .kind = event_ring::CompletionKind::RpcResponse,
-                    .mode = sqe.mode,
-                    .inline_size = sqe.inline_size,
-                    .status = 0,
-                    .correlation_id = (*route)->correlation_id,
-                    .sender_badge = 0,
-                    .reply_token = {},
-                    .ordinal = sqe.ordinal,
-                    .payload = sqe.payload,
+                auto const corr = reply_entries[slot_idx].correlation_id;
+                reply_used_mask &= ~bit;
+                ++reply_gens[slot_idx];
+                client_view.cq_entries()[(client_cq_tail + client_pushed) &
+                                         (ours::EVENT_RING_CAPACITY - 1u)] =
+                    event_ring::CompletionEntry{
+                        .kind = event_ring::CompletionKind::RpcResponse,
+                        .mode = sqe.mode,
+                        .inline_size = sqe.inline_size,
+                        .status = 0,
+                        .correlation_id = corr,
+                        .sender_badge = 0,
+                        .reply_token = {},
+                        .ordinal = sqe.ordinal,
+                        .payload = sqe.payload,
                 };
-                push_cqe(client_page, client_cq_tail, cqe);
-                auto _ = replies.destroy(quotas, tok);
+                ++client_pushed;
             }
-        });
+        }
+        if (client_pushed > 0u) {
+            client_cq_tail += client_pushed;
+            client_view.cq_ctrl().tail.store(client_cq_tail, std::memory_order_release);
+        }
+        sq.advance_head(*avail);
     }
 
     auto pump_server_coroutines() -> void {
-        event_ring::MappedRingEndpoint<ours::EVENT_RING_CAPACITY> server_ep{server_page,
-                                                                            server_ring_tok};
+        event_ring::DynamicMappedRing server_ep{&server_page, ours::EVENT_RING_CAPACITY,
+                                                server_ring_tok};
         auto handlers = svc_coro::Overloaded{
             [this](svc_coro::MethodTag<BenchAccumulate>, svc_coro::HandlerContext & /*ctx*/,
                    u64 const badge, BenchReq const req) -> svc_coro::SlabTask<BenchResp> {

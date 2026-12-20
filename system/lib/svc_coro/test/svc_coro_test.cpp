@@ -441,4 +441,63 @@ TEST(StateVaultSpec, HotRecoversPointerFreeServiceStateAcrossCrashWithoutClientR
         EXPECT_EQ(a_ans, 2u);
     }
 }
+
+using WatchChildMethod = RpcMethod<"sup.WatchChild", u64, i64>;
+
+TEST(SvcCoroV2Spec, SuspendsOnTimerExpiredAndSignalObservedCompletions) {
+    RingRouter<8, 8, 16, 8> router;
+    auto const sup_q = router.quotas().create_root(16);
+    auto const cli_q = router.quotas().create_root(8);
+
+    auto const sup_sb = router.create_sandbox(*sup_q);
+    auto const cli_sb = router.create_sandbox(*cli_q);
+    auto const sup_ring = router.create_ring(*sup_sb);
+    auto const cli_ring = router.create_ring(*cli_sb);
+    auto const send_cap = router.grant_badged_send(*sup_sb, sup_ring->cap_slot, *cli_sb, 0x55AAull);
+
+    CoroServiceHost<4, 512> host;
+    auto handler = [&](HandlerContext &ctx, u64 const /*badge*/,
+                       u64 const child_tag) -> SlabTask<i64> {
+        auto const fired_at = co_await ctx.wait_for_timer(child_tag);
+        auto const sig = co_await ctx.wait_for_signal(child_tag ^ 0x1ull);
+        co_return static_cast<i64>(fired_at.value_or(0u)) + sig->aux_code;
+    };
+
+    ASSERT_TRUE(router
+                    .submit(*cli_sb, *cli_ring,
+                            SubmissionEntry::make_send(*send_cap, cli_ring->cap_slot,
+                                                       WatchChildMethod::ORDINAL, /*corr=*/7,
+                                                       u64{0x9000ull}))
+                    .has_value());
+    EXPECT_EQ(*router.flush_submissions(*cli_sb, *cli_ring), 1u);
+
+    host.pump<WatchChildMethod>(router, *sup_sb, *sup_ring, handler, [](u64) {});
+    EXPECT_EQ(host.in_flight_count(), 1u);
+
+    // 1. Monotonic timer expires -> coroutine advances from wait_for_timer to wait_for_signal!
+    ASSERT_TRUE(router.post_timer(sup_ring->ring_id, 0x9000ull, /*timestamp=*/1000ull).has_value());
+    host.pump<WatchChildMethod>(router, *sup_sb, *sup_ring, handler, [](u64) {});
+    EXPECT_EQ(host.in_flight_count(), 1u);
+
+    // 2. Child process exit signal arrives -> coroutine completes and emits reply!
+    ASSERT_TRUE(router
+                    .post_signal(sup_ring->ring_id, 0x9001ull,
+                                 event_ring::SignalObservedPayload{
+                                     .asserted_signals = 1u << 3u,
+                                     .canceled = 0u,
+                                     .aux_code = 42,
+                                 })
+                    .has_value());
+    host.pump<WatchChildMethod>(router, *sup_sb, *sup_ring, handler, [](u64) {});
+    EXPECT_EQ(host.in_flight_count(), 0u);
+    EXPECT_EQ(*router.flush_submissions(*sup_sb, *sup_ring), 1u);
+
+    i64 observed = 0;
+    ASSERT_TRUE(
+        router
+            .drain_completions(
+                *cli_ring, 4, [&](auto const &cqe) { observed = *cqe.template read_inline<i64>(); })
+            .has_value());
+    EXPECT_EQ(observed, 1042);
+}
 } // namespace

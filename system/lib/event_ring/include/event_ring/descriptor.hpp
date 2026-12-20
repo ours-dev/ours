@@ -44,11 +44,24 @@ enum class CompletionKind : u8 {
     IrqFired = 3,
     BadgeRevoked = 4,
     PageFault = 5,
+    TimerExpired = 6,
+    SignalObserved = 7,
 };
+
+/// Flag bit on SubmissionEntry::flags linking consecutive descriptors into an atomic
+/// all-or-nothing transaction. Linked descriptors validate and reserve destination CQ credits as
+/// one unit before any capability slot or completion entry is committed.
+inline constexpr u8 SQE_FLAG_CHAIN = 1u << 0;
+
+/// Maximum number of descriptors permitted inside a single SQE_FLAG_CHAIN transaction.
+inline constexpr usize MAX_CHAIN_LENGTH = 8;
 
 struct ReplyTag {};
 
 /// One-shot generational reply token minted when routing a two-way Send request.
+///
+/// Encodes the reply-bearing worker ring index in the high 8 bits of |index| and the per-ring
+/// local reply slot (`0..63`) in the low bits so reply resolution touches only the replying ring.
 using ReplyToken = ecs_cap::EntityId<ReplyTag>;
 
 /// Zero-copy read-only FrameObject window carried in the 32-byte payload slot when
@@ -88,6 +101,12 @@ struct CapTransferDesc {
 };
 static_assert(sizeof(CapTransferDesc) == 32);
 
+/// Operations dispatched when a SubmissionEntry targets a Capability of PrimitiveKind::Endpoint.
+enum class EndpointOp : u64 {
+    AttachRing = 1,
+    DetachRing = 2,
+};
+
 /// Operations dispatched when a SubmissionEntry targets a Capability of PrimitiveKind::HwToken.
 enum class HwTokenOp : u64 {
     Bind = 1,
@@ -106,6 +125,47 @@ struct HwBindPayload {
 };
 static_assert(sizeof(HwBindPayload) == 16);
 
+/// Operations dispatched when a SubmissionEntry targets a Capability of PrimitiveKind::TimerToken.
+enum class TimerOp : u64 {
+    ArmAbsolute = 1,
+    Cancel = 2,
+};
+
+/// Inline payload for TimerOp::ArmAbsolute descriptors.
+struct TimerArmPayload {
+    u64 timer_badge = 0;
+    ours::Instant deadline = 0;
+
+    constexpr auto operator==(TimerArmPayload const &) const noexcept -> bool = default;
+};
+static_assert(sizeof(TimerArmPayload) == 16);
+
+/// Operations dispatched when a SubmissionEntry targets a Capability of PrimitiveKind::SignalToken.
+enum class SignalOp : u64 {
+    Bind = 1,
+    Unbind = 2,
+};
+
+/// Inline payload for SignalOp::Bind descriptors.
+struct SignalBindPayload {
+    u64 signal_badge = 0;
+    u32 trigger_signals = 0;
+    u32 reserved = 0;
+
+    constexpr auto operator==(SignalBindPayload const &) const noexcept -> bool = default;
+};
+static_assert(sizeof(SignalBindPayload) == 16);
+
+/// Inline payload delivered in CompletionKind::SignalObserved completion descriptors.
+struct SignalObservedPayload {
+    u32 asserted_signals = 0;
+    u32 canceled = 0;
+    i64 aux_code = 0;
+
+    constexpr auto operator==(SignalObservedPayload const &) const noexcept -> bool = default;
+};
+static_assert(sizeof(SignalObservedPayload) == 16);
+
 inline constexpr usize INLINE_PAYLOAD_MAX = 32;
 
 template <typename T>
@@ -122,6 +182,13 @@ struct alignas(64) SubmissionEntry {
     ecs_cap::CapSlotId aux_slot{};
     u64 ordinal = 0;
     std::array<std::byte, INLINE_PAYLOAD_MAX> payload{};
+
+    [[nodiscard]]
+    constexpr auto with_chain() const noexcept -> SubmissionEntry {
+        auto copy = *this;
+        copy.flags = static_cast<u8>(copy.flags | SQE_FLAG_CHAIN);
+        return copy;
+    }
 
     template <InlinePayload T>
     [[nodiscard]]
@@ -259,6 +326,44 @@ struct alignas(64) SubmissionEntry {
     }
 
     [[nodiscard]]
+    static auto make_endpoint_attach(ecs_cap::CapSlotId const endpoint_slot,
+                                     ecs_cap::CapSlotId const worker_ring_slot,
+                                     u32 const correlation_id = 0) noexcept -> SubmissionEntry {
+        SubmissionEntry out{
+            .op = SubmissionOp::OneWay,
+            .mode = PayloadMode::Inline,
+            .inline_size = sizeof(u64),
+            .flags = 0,
+            .correlation_id = correlation_id,
+            .target_slot = endpoint_slot,
+            .aux_slot = worker_ring_slot,
+            .ordinal = static_cast<u64>(EndpointOp::AttachRing),
+        };
+        u64 const zero = 0;
+        std::memcpy(out.payload.data(), &zero, sizeof(zero));
+        return out;
+    }
+
+    [[nodiscard]]
+    static auto make_endpoint_detach(ecs_cap::CapSlotId const endpoint_slot,
+                                     ecs_cap::CapSlotId const worker_ring_slot,
+                                     u32 const correlation_id = 0) noexcept -> SubmissionEntry {
+        SubmissionEntry out{
+            .op = SubmissionOp::OneWay,
+            .mode = PayloadMode::Inline,
+            .inline_size = sizeof(u64),
+            .flags = 0,
+            .correlation_id = correlation_id,
+            .target_slot = endpoint_slot,
+            .aux_slot = worker_ring_slot,
+            .ordinal = static_cast<u64>(EndpointOp::DetachRing),
+        };
+        u64 const zero = 0;
+        std::memcpy(out.payload.data(), &zero, sizeof(zero));
+        return out;
+    }
+
+    [[nodiscard]]
     static auto make_hw_bind(ecs_cap::CapSlotId const hw_slot,
                              ecs_cap::CapSlotId const target_ring_slot, u64 const vector_badge,
                              u32 const line_options = 0, u32 const correlation_id = 0) noexcept
@@ -299,6 +404,66 @@ struct alignas(64) SubmissionEntry {
                                 u32 const correlation_id = 0) noexcept -> SubmissionEntry {
         return make_one_way(hw_slot, static_cast<u64>(HwTokenOp::Trigger), correlation_id,
                             timestamp);
+    }
+
+    [[nodiscard]]
+    static auto make_timer_arm(ecs_cap::CapSlotId const timer_slot,
+                               ecs_cap::CapSlotId const target_ring_slot, u64 const timer_badge,
+                               ours::Instant const deadline, u32 const correlation_id = 0) noexcept
+        -> SubmissionEntry {
+        TimerArmPayload const arm_req{
+            .timer_badge = timer_badge,
+            .deadline = deadline,
+        };
+        SubmissionEntry out{
+            .op = SubmissionOp::OneWay,
+            .mode = PayloadMode::Inline,
+            .inline_size = static_cast<u8>(sizeof(TimerArmPayload)),
+            .flags = 0,
+            .correlation_id = correlation_id,
+            .target_slot = timer_slot,
+            .aux_slot = target_ring_slot,
+            .ordinal = static_cast<u64>(TimerOp::ArmAbsolute),
+        };
+        std::memcpy(out.payload.data(), &arm_req, sizeof(arm_req));
+        return out;
+    }
+
+    [[nodiscard]]
+    static auto make_timer_cancel(ecs_cap::CapSlotId const timer_slot,
+                                  u32 const correlation_id = 0) noexcept -> SubmissionEntry {
+        return make_one_way(timer_slot, static_cast<u64>(TimerOp::Cancel), correlation_id, u64{0});
+    }
+
+    [[nodiscard]]
+    static auto make_signal_bind(ecs_cap::CapSlotId const signal_slot,
+                                 ecs_cap::CapSlotId const target_ring_slot, u64 const signal_badge,
+                                 u32 const trigger_signals = 0,
+                                 u32 const correlation_id = 0) noexcept -> SubmissionEntry {
+        SignalBindPayload const bind_req{
+            .signal_badge = signal_badge,
+            .trigger_signals = trigger_signals,
+            .reserved = 0,
+        };
+        SubmissionEntry out{
+            .op = SubmissionOp::OneWay,
+            .mode = PayloadMode::Inline,
+            .inline_size = static_cast<u8>(sizeof(SignalBindPayload)),
+            .flags = 0,
+            .correlation_id = correlation_id,
+            .target_slot = signal_slot,
+            .aux_slot = target_ring_slot,
+            .ordinal = static_cast<u64>(SignalOp::Bind),
+        };
+        std::memcpy(out.payload.data(), &bind_req, sizeof(bind_req));
+        return out;
+    }
+
+    [[nodiscard]]
+    static auto make_signal_unbind(ecs_cap::CapSlotId const signal_slot,
+                                   u32 const correlation_id = 0) noexcept -> SubmissionEntry {
+        return make_one_way(signal_slot, static_cast<u64>(SignalOp::Unbind), correlation_id,
+                            u64{0});
     }
 
     template <InlinePayload T>

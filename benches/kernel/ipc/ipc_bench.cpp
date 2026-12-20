@@ -1289,7 +1289,450 @@ namespace {
     }
 
     // =========================================================================
-    // Command runner (`ipc.bench [mode=both|baseline|event-ring] [csv] [samples=N] [all]`)
+    // Extended V2 Scenarios:
+    //   1-msg-channel-call   fused 1-call synchronous channel_call vs logical Endpoint RPC
+    //   2-worker-mpmc-fan-in 32-client 2-worker shared Port vs 2-worker Endpoint MPMC
+    // =========================================================================
+
+    auto run_legacy_channel_call(KernelLegacyFixture &fx, ScopedBenchAspace &aspace,
+                                 SampleMetrics *const out) -> Status {
+        if (auto const st = fx.setup(/*clients=*/1, /*with_irq=*/false); st != Status::Ok) {
+            return st;
+        }
+        u64 checksum = 0;
+        u32 txid = 1;
+
+        auto const start = time::SteadyClock::now();
+        for (usize i = 0; i < INLINE_RPCS_PER_ROUND; ++i) {
+            WireInlineReq const req{
+                .ordinal = ORD_ACCUMULATE,
+                .txid = txid++,
+                .reserved = 0,
+                .value = 1u,
+            };
+
+            // Fused 1-call client channel_call: resolve handle once for Write|Read, enqueue request
+            // packet, wake server, and copy reply out directly once answered (1 client transition
+            // instead of separate write + poll/read syscalls).
+            ++fx.transitions;
+            std::memcpy(reinterpret_cast<void *>(aspace.req_va()), &req, sizeof(req));
+            ustl::Arc<ChannelDispatcher> client_ch;
+            if (auto const st = fx.client_table->get_dispatcher(
+                    fx.client_chs[0], Rights::Write | Rights::Read, &client_ch);
+                st != Status::Ok) {
+                return st;
+            }
+            {
+                ustl::Box<MessagePacket> req_pkt;
+                if (auto const st =
+                        MessagePacket::create(user_copy::UserInPtr<u8 const>(aspace.req_va()),
+                                              sizeof(req), nullptr, 0, &req_pkt);
+                    st != Status::Ok) {
+                    return st;
+                }
+                fx.heap_allocs += 2u;
+                if (auto const st = client_ch->write(ustl::move(req_pkt)); st != Status::Ok) {
+                    return st;
+                }
+            }
+
+            PortPacket pkt{};
+            if (auto const st = fx.syscall_port_wait(&pkt); st != Status::Ok) {
+                return st;
+            }
+            u32 actual = 0;
+            WireInlineReq server_req{};
+            if (auto const st =
+                    fx.syscall_channel_read(*fx.server_table, fx.server_chs[0], aspace.resp_va(),
+                                            &server_req, sizeof(server_req), &actual);
+                st != Status::Ok) {
+                return st;
+            }
+            fx.totals[0] += server_req.value;
+            WireInlineResp const server_resp{
+                .ordinal = server_req.ordinal,
+                .txid = server_req.txid,
+                .status = 0,
+                .result = fx.totals[0],
+                .echoed_badge = 1u,
+            };
+            if (auto const st =
+                    fx.syscall_channel_write(*fx.server_table, fx.server_chs[0], aspace.req_va(),
+                                             &server_resp, sizeof(server_resp));
+                st != Status::Ok) {
+                return st;
+            }
+            if (auto const st = fx.syscall_wait_async(0); st != Status::Ok) {
+                return st;
+            }
+
+            {
+                u32 actual_handles = 0;
+                ustl::Box<MessagePacket> resp_pkt;
+                if (auto const st = client_ch->read(sizeof(WireInlineResp), 0, &actual,
+                                                    &actual_handles, &resp_pkt);
+                    st != Status::Ok) {
+                    return st;
+                }
+                if (auto const st =
+                        resp_pkt->copy_data_to(user_copy::UserOutPtr<u8>(aspace.resp_va()));
+                    st != Status::Ok) {
+                    return st;
+                }
+                WireInlineResp client_resp{};
+                std::memcpy(&client_resp, reinterpret_cast<void const *>(aspace.resp_va()),
+                            sizeof(client_resp));
+                checksum ^= (client_resp.result + client_resp.echoed_badge);
+            }
+        }
+        auto const elapsed_ns =
+            static_cast<u64>(duration_cast<Nanoseconds>(time::SteadyClock::now() - start).count());
+
+        *out = SampleMetrics{
+            .ns_x100 = (elapsed_ns * 100u) / INLINE_RPCS_PER_ROUND,
+            .transitions_x1000 = (fx.transitions * 1000u) / INLINE_RPCS_PER_ROUND,
+            .allocs_x1000 = (fx.heap_allocs * 1000u) / INLINE_RPCS_PER_ROUND,
+            .kernel_bytes = KernelLegacyFixture::kernel_bytes(1),
+            .checksum = checksum,
+        };
+        return Status::Ok;
+    }
+
+    auto run_ring_endpoint_call(KernelEventRingFixture &fx, ScopedBenchAspace &aspace,
+                                SampleMetrics *const out) -> Status {
+        if (auto const st = fx.setup(aspace, /*clients=*/0, /*with_frame=*/false,
+                                     /*with_irq=*/false);
+            st != Status::Ok) {
+            return st;
+        }
+        auto &engine = KernelRingEngine::global();
+        CapToken ep_cap = CapToken::Invalid;
+        if (auto const st = engine.create_endpoint(BENCH_SERVER_DOMAIN, EndpointCreateOptions::None,
+                                                   &ep_cap, &fx.server_sandbox_tok);
+            st != Status::Ok) {
+            return st;
+        }
+        auto &server_page = *reinterpret_cast<KernelRingEngine::SharedPage *>(fx.server_ring_va);
+        ::event_ring::MappedRingEndpoint server_ep{server_page, fx.server_cap};
+        auto _ = server_ep.push_sq(::event_ring::SubmissionEntry::make_endpoint_attach(
+            ::event_ring::slot_from_token(ep_cap), server_ep.slot()));
+        u32 sub = 0;
+        u32 rdy = 0;
+        if (auto const st =
+                engine.enter_ring(BENCH_SERVER_DOMAIN, fx.server_cap, 4, RingEnterOptions::None,
+                                  &sub, &rdy, &fx.server_sandbox_tok);
+            st != Status::Ok) {
+            return st;
+        }
+        CapToken ep_session = CapToken::Invalid;
+        CapToken client_ep_send = CapToken::Invalid;
+        if (auto const st = engine.attenuate_cap(BENCH_SERVER_DOMAIN, ep_cap,
+                                                 CapRights::Send | CapRights::Grant, /*badge=*/1u,
+                                                 &ep_session, &fx.server_sandbox_tok);
+            st != Status::Ok) {
+            return st;
+        }
+        if (auto const st = engine.grant_cap(BENCH_SERVER_DOMAIN, ep_session, CapRights::Send,
+                                             /*badge=*/0u, BENCH_CLIENT_DOMAIN, &client_ep_send,
+                                             &fx.server_sandbox_tok, &fx.client_sandbox_tok);
+            st != Status::Ok) {
+            return st;
+        }
+
+        auto &client_page = *reinterpret_cast<KernelRingEngine::SharedPage *>(fx.client_ring_va);
+        ::event_ring::MappedRingEndpoint client_ep{client_page, fx.client_cap};
+        fx.transitions = 0;
+        fx.heap_allocs = 0;
+        u64 checksum = 0;
+        u32 corr = 1;
+
+        auto const start = time::SteadyClock::now();
+        for (usize i = 0; i < INLINE_RPCS_PER_ROUND; ++i) {
+            auto _ = client_ep.push_sq(::event_ring::SubmissionEntry::make_send(
+                ::event_ring::slot_from_token(client_ep_send), client_ep.slot(),
+                BenchAccumulate::ORDINAL, corr++, BenchReq{.value = 1u}));
+            if (auto const st = fx.enter_client(1); st != Status::Ok) {
+                return st;
+            }
+            fx.pump_coroutines();
+            if (auto const st = fx.enter_server(1); st != Status::Ok) {
+                return st;
+            }
+            auto _ = client_ep.drain_cq(1, [&](::event_ring::CompletionEntry const &cqe) {
+                if (auto const resp = cqe.read_inline<BenchResp>(); resp.has_value()) {
+                    checksum ^= (resp->result + resp->echoed_badge);
+                }
+            });
+        }
+        auto const elapsed_ns =
+            static_cast<u64>(duration_cast<Nanoseconds>(time::SteadyClock::now() - start).count());
+        fx.unmap_all(aspace);
+
+        *out = SampleMetrics{
+            .ns_x100 = (elapsed_ns * 100u) / INLINE_RPCS_PER_ROUND,
+            .transitions_x1000 = (fx.transitions * 1000u) / INLINE_RPCS_PER_ROUND,
+            .allocs_x1000 = 0,
+            .kernel_bytes = KernelEventRingFixture::kernel_bytes(1) + 96u,
+            .checksum = checksum,
+        };
+        return Status::Ok;
+    }
+
+    auto run_legacy_2worker_mpmc(KernelLegacyFixture &fx, ScopedBenchAspace &aspace,
+                                 std::array<u8, ORDER_LENGTH> const &order,
+                                 SampleMetrics *const out) -> Status {
+        if (auto const st = fx.setup(FAN_IN_CLIENTS, /*with_irq=*/false); st != Status::Ok) {
+            return st;
+        }
+        auto const batches = INLINE_RPCS_PER_ROUND / BATCH_SIZE;
+        u64 checksum = 0;
+        u32 txid = 1;
+
+        auto const start = time::SteadyClock::now();
+        for (usize b = 0; b < batches; ++b) {
+            auto const base = b * BATCH_SIZE;
+            for (usize j = 0; j < BATCH_SIZE; ++j) {
+                auto const c_idx = static_cast<usize>(order[(base + j) & (ORDER_LENGTH - 1u)]);
+                WireInlineReq const req{
+                    .ordinal = ORD_ACCUMULATE,
+                    .txid = txid++,
+                    .reserved = 0,
+                    .value = static_cast<u64>((j & 7u) + 1u),
+                };
+                if (auto const st = fx.syscall_channel_write(*fx.client_table, fx.client_chs[c_idx],
+                                                             aspace.req_va(), &req, sizeof(req));
+                    st != Status::Ok) {
+                    return st;
+                }
+            }
+
+            // Two independent worker loops sharing the single PortDispatcher queue.
+            for (usize worker = 0; worker < 2; ++worker) {
+                for (usize quota = 0;; ++quota) {
+                    if (worker == 0 && quota == (BATCH_SIZE / 2u)) {
+                        break;
+                    }
+                    PortPacket pkt{};
+                    if (fx.syscall_port_wait(&pkt) != Status::Ok) {
+                        break;
+                    }
+                    auto const s_idx = static_cast<u32>(pkt.key);
+                    u32 actual = 0;
+                    WireInlineReq req{};
+                    if (auto const st =
+                            fx.syscall_channel_read(*fx.server_table, fx.server_chs[s_idx],
+                                                    aspace.resp_va(), &req, sizeof(req), &actual);
+                        st != Status::Ok) {
+                        return st;
+                    }
+                    fx.totals[s_idx] += req.value;
+                    WireInlineResp const resp{
+                        .ordinal = req.ordinal,
+                        .txid = req.txid,
+                        .status = 0,
+                        .result = fx.totals[s_idx],
+                        .echoed_badge = static_cast<u64>(s_idx + 1u),
+                    };
+                    if (auto const st =
+                            fx.syscall_channel_write(*fx.server_table, fx.server_chs[s_idx],
+                                                     aspace.req_va(), &resp, sizeof(resp));
+                        st != Status::Ok) {
+                        return st;
+                    }
+                    if (auto const st = fx.syscall_wait_async(s_idx); st != Status::Ok) {
+                        return st;
+                    }
+                }
+            }
+
+            for (usize c = 0; c < FAN_IN_CLIENTS; ++c) {
+                u32 actual = 0;
+                WireInlineResp resp{};
+                while (fx.syscall_channel_read(*fx.client_table, fx.client_chs[c], aspace.resp_va(),
+                                               &resp, sizeof(resp), &actual) == Status::Ok) {
+                    checksum ^= (resp.result + resp.echoed_badge);
+                }
+            }
+        }
+        auto const elapsed_ns =
+            static_cast<u64>(duration_cast<Nanoseconds>(time::SteadyClock::now() - start).count());
+
+        *out = SampleMetrics{
+            .ns_x100 = (elapsed_ns * 100u) / INLINE_RPCS_PER_ROUND,
+            .transitions_x1000 = (fx.transitions * 1000u) / INLINE_RPCS_PER_ROUND,
+            .allocs_x1000 = (fx.heap_allocs * 1000u) / INLINE_RPCS_PER_ROUND,
+            .kernel_bytes = KernelLegacyFixture::kernel_bytes(FAN_IN_CLIENTS),
+            .checksum = checksum,
+        };
+        return Status::Ok;
+    }
+
+    auto run_ring_2worker_mpmc(KernelEventRingFixture &fx, ScopedBenchAspace &aspace,
+                               std::array<u8, ORDER_LENGTH> const &order, SampleMetrics *const out)
+        -> Status {
+        if (auto const st = fx.setup(aspace, /*clients=*/0, /*with_frame=*/false,
+                                     /*with_irq=*/false);
+            st != Status::Ok) {
+            return st;
+        }
+        auto &engine = KernelRingEngine::global();
+        CapToken ep_cap = CapToken::Invalid;
+        if (auto const st = engine.create_endpoint(BENCH_SERVER_DOMAIN, EndpointCreateOptions::None,
+                                                   &ep_cap, &fx.server_sandbox_tok);
+            st != Status::Ok) {
+            return st;
+        }
+        CapToken worker2_cap = CapToken::Invalid;
+        KernelHandle<VmoDispatcher> worker2_vmo{};
+        Rights w2_rights = Rights::None;
+        if (auto const st =
+                engine.create_ring(BENCH_SERVER_DOMAIN, RingCreateOptions::None, &worker2_cap,
+                                   &worker2_vmo, &w2_rights, nullptr, &fx.server_sandbox_tok);
+            st != Status::Ok) {
+            return st;
+        }
+        VirtAddr worker2_va = VirtAddr{0};
+        if (auto const st =
+                aspace.map_prefaulted(worker2_vmo.dispatcher()->vmo(), EVENT_RING_VMO_BYTES,
+                                      /*writable=*/true, &worker2_va);
+            st != Status::Ok) {
+            return st;
+        }
+
+        auto &w0_page = *reinterpret_cast<KernelRingEngine::SharedPage *>(fx.server_ring_va);
+        auto &w1_page = *reinterpret_cast<KernelRingEngine::SharedPage *>(worker2_va);
+        ::event_ring::MappedRingEndpoint w0_ep{w0_page, fx.server_cap};
+        ::event_ring::MappedRingEndpoint w1_ep{w1_page, worker2_cap};
+        auto const ep_slot = ::event_ring::slot_from_token(ep_cap);
+        auto _ = w0_ep.push_sq(
+            ::event_ring::SubmissionEntry::make_endpoint_attach(ep_slot, w0_ep.slot()));
+        auto _ = w0_ep.push_sq(
+            ::event_ring::SubmissionEntry::make_endpoint_attach(ep_slot, w1_ep.slot()));
+        u32 sub = 0;
+        u32 rdy = 0;
+        if (auto const st =
+                engine.enter_ring(BENCH_SERVER_DOMAIN, fx.server_cap, 4, RingEnterOptions::None,
+                                  &sub, &rdy, &fx.server_sandbox_tok);
+            st != Status::Ok) {
+            aspace.unmap_range(worker2_va, EVENT_RING_VMO_BYTES);
+            return st;
+        }
+
+        for (usize i = 0; i < FAN_IN_CLIENTS; ++i) {
+            auto const badge = static_cast<u64>(i + 1u);
+            if (auto const st = engine.attenuate_cap(
+                    BENCH_SERVER_DOMAIN, ep_cap, CapRights::Send | CapRights::Grant, badge,
+                    &fx.server_session_caps[i], &fx.server_sandbox_tok);
+                st != Status::Ok) {
+                aspace.unmap_range(worker2_va, EVENT_RING_VMO_BYTES);
+                return st;
+            }
+            if (auto const st = engine.grant_cap(BENCH_SERVER_DOMAIN, fx.server_session_caps[i],
+                                                 CapRights::Send, /*badge=*/0, BENCH_CLIENT_DOMAIN,
+                                                 &fx.client_send_caps[i], &fx.server_sandbox_tok,
+                                                 &fx.client_sandbox_tok);
+                st != Status::Ok) {
+                aspace.unmap_range(worker2_va, EVENT_RING_VMO_BYTES);
+                return st;
+            }
+        }
+
+        auto worker2_host = ustl::Box<svc_coro::CoroServiceHost<32, 512>>::from_raw(
+            new (mm::ALLOC_KERNEL) svc_coro::CoroServiceHost<32, 512>());
+        if (!worker2_host) {
+            aspace.unmap_range(worker2_va, EVENT_RING_VMO_BYTES);
+            return Status::NoMemory;
+        }
+
+        auto &client_page = *reinterpret_cast<KernelRingEngine::SharedPage *>(fx.client_ring_va);
+        ::event_ring::MappedRingEndpoint client_ep{client_page, fx.client_cap};
+        fx.transitions = 0;
+        fx.heap_allocs = 0;
+
+        auto const batches = INLINE_RPCS_PER_ROUND / BATCH_SIZE;
+        u64 checksum = 0;
+        u32 corr = 1;
+
+        auto accum_handler = svc_coro::Overloaded{
+            [&fx](svc_coro::MethodTag<BenchAccumulate>, svc_coro::HandlerContext & /*ctx*/,
+                  u64 const badge, BenchReq const req) -> svc_coro::SlabTask<BenchResp> {
+                auto const idx = static_cast<usize>(badge - 1u);
+                fx.totals[idx] += req.value;
+                co_return BenchResp{.result = fx.totals[idx], .echoed_badge = badge};
+            },
+            [](svc_coro::MethodTag<BenchBulkDigest>, svc_coro::HandlerContext &, u64,
+               ::event_ring::FrameSliceDesc) -> svc_coro::SlabTask<BenchResp> {
+                co_return BenchResp{};
+            },
+            [](svc_coro::MethodTag<BenchAsyncIo>, svc_coro::HandlerContext &, u64,
+               BenchReq) -> svc_coro::SlabTask<BenchResp> { co_return BenchResp{}; },
+        };
+
+        auto const start = time::SteadyClock::now();
+        for (usize b = 0; b < batches; ++b) {
+            auto const base = b * BATCH_SIZE;
+            for (usize j = 0; j < BATCH_SIZE; ++j) {
+                auto const c_idx = static_cast<usize>(order[(base + j) & (ORDER_LENGTH - 1u)]);
+                auto _ = client_ep.push_sq(::event_ring::SubmissionEntry::make_send(
+                    ::event_ring::slot_from_token(fx.client_send_caps[c_idx]), client_ep.slot(),
+                    BenchAccumulate::ORDINAL, corr++,
+                    BenchReq{.value = static_cast<u64>((j & 7u) + 1u)}));
+            }
+            if (auto const st = fx.enter_client(static_cast<u32>(BATCH_SIZE)); st != Status::Ok) {
+                aspace.unmap_range(worker2_va, EVENT_RING_VMO_BYTES);
+                return st;
+            }
+
+            // Service worker 0 and worker 1 independent lock-free SPSC rings.
+            if (w0_page.cq_ctrl.tail.load(std::memory_order_acquire) !=
+                w0_page.cq_ctrl.head.load(std::memory_order_relaxed)) {
+                fx.coro_host.pump_protocol<BenchProtocol>(
+                    w0_ep, ::event_ring::SandboxId{}, w0_ep.handle(), accum_handler, [](u64) {});
+                if (auto const st = fx.enter_server(static_cast<u32>(BATCH_SIZE));
+                    st != Status::Ok) {
+                    aspace.unmap_range(worker2_va, EVENT_RING_VMO_BYTES);
+                    return st;
+                }
+            }
+            if (w1_page.cq_ctrl.tail.load(std::memory_order_acquire) !=
+                w1_page.cq_ctrl.head.load(std::memory_order_relaxed)) {
+                worker2_host->pump_protocol<BenchProtocol>(
+                    w1_ep, ::event_ring::SandboxId{}, w1_ep.handle(), accum_handler, [](u64) {});
+                ++fx.transitions;
+                if (auto const st = engine.enter_ring(
+                        BENCH_SERVER_DOMAIN, worker2_cap, static_cast<u32>(BATCH_SIZE),
+                        RingEnterOptions::None, &sub, &rdy, &fx.server_sandbox_tok);
+                    st != Status::Ok) {
+                    aspace.unmap_range(worker2_va, EVENT_RING_VMO_BYTES);
+                    return st;
+                }
+            }
+
+            auto _ = client_ep.drain_cq(BATCH_SIZE, [&](::event_ring::CompletionEntry const &cqe) {
+                if (auto const resp = cqe.read_inline<BenchResp>(); resp.has_value()) {
+                    checksum ^= (resp->result + resp->echoed_badge);
+                }
+            });
+        }
+        auto const elapsed_ns =
+            static_cast<u64>(duration_cast<Nanoseconds>(time::SteadyClock::now() - start).count());
+        aspace.unmap_range(worker2_va, EVENT_RING_VMO_BYTES);
+        worker2_vmo.reset(ustl::Arc<VmoDispatcher>());
+        fx.unmap_all(aspace);
+
+        *out = SampleMetrics{
+            .ns_x100 = (elapsed_ns * 100u) / INLINE_RPCS_PER_ROUND,
+            .transitions_x1000 = (fx.transitions * 1000u) / INLINE_RPCS_PER_ROUND,
+            .allocs_x1000 = 0,
+            .kernel_bytes =
+                KernelEventRingFixture::kernel_bytes(FAN_IN_CLIENTS) + EVENT_RING_VMO_BYTES + 96u,
+            .checksum = checksum,
+        };
+        return Status::Ok;
+    }
+
+    // =========================================================================
+    // Command runner (`ipc.bench [mode=both|baseline|event-ring] [suite=standard|extended] [csv]`)
     // =========================================================================
 
     enum class BenchMode : u8 {
@@ -1305,6 +1748,8 @@ namespace {
         Bulk4K,
         IrqAsync,
         Lifecycle32,
+        ChannelCall1,
+        Worker2Mpmc,
     };
 
     struct ScenarioDef {
@@ -1313,13 +1758,18 @@ namespace {
         usize check_clients;
     };
 
-    constexpr std::array<ScenarioDef, 6> SCENARIOS{{
+    constexpr std::array<ScenarioDef, 6> STANDARD_SCENARIOS{{
         {"1-msg-rtt", ScenarioId::Inline1, 1},
         {"16-batch-rtt", ScenarioId::Inline16, 1},
         {"32-client-fan-in", ScenarioId::FanIn32, FAN_IN_CLIENTS},
         {"4k-payload-rpc", ScenarioId::Bulk4K, 1},
         {"irq-wakeup-ack-rpc", ScenarioId::IrqAsync, 1},
         {"32-session-lifecycle", ScenarioId::Lifecycle32, 1},
+    }};
+
+    constexpr std::array<ScenarioDef, 2> EXTENDED_SCENARIOS{{
+        {"1-msg-channel-call", ScenarioId::ChannelCall1, 1},
+        {"2-worker-mpmc-fan-in", ScenarioId::Worker2Mpmc, FAN_IN_CLIENTS},
     }};
 
     auto emit_metrics(bool const csv, bool const measure_timing, char const *const prefix,
@@ -1367,6 +1817,10 @@ namespace {
                 return run_legacy_irq(fx, aspace, out);
             case ScenarioId::Lifecycle32:
                 return run_legacy_lifecycle(fx, out);
+            case ScenarioId::ChannelCall1:
+                return run_legacy_channel_call(fx, aspace, out);
+            case ScenarioId::Worker2Mpmc:
+                return run_legacy_2worker_mpmc(fx, aspace, order, out);
         }
         return Status::InvArgs;
     }
@@ -1387,6 +1841,10 @@ namespace {
                 return run_ring_irq(fx, aspace, out);
             case ScenarioId::Lifecycle32:
                 return run_ring_lifecycle(fx, aspace, out);
+            case ScenarioId::ChannelCall1:
+                return run_ring_endpoint_call(fx, aspace, out);
+            case ScenarioId::Worker2Mpmc:
+                return run_ring_2worker_mpmc(fx, aspace, order, out);
         }
         return Status::InvArgs;
     }
@@ -1401,6 +1859,9 @@ namespace {
         options.add<std::string_view>("mode")
             .defaults_to(std::string_view{"both"})
             .help("stack to measure: both | baseline | event-ring");
+        options.add<std::string_view>("suite")
+            .defaults_to(std::string_view{"standard"})
+            .help("scenario suite: standard | extended");
 
         auto const parsed = options.parse(invocation);
         if (parsed.is_err()) {
@@ -1411,6 +1872,7 @@ namespace {
         auto const csv = args.get<bool>("csv");
         auto const samples = static_cast<usize>(args.get<u64>("samples"));
         auto const mode_str = args.get<std::string_view>("mode");
+        auto const suite_str = args.get<std::string_view>("suite");
 
         BenchMode mode = BenchMode::Both;
         if (mode_str == "baseline") {
@@ -1420,6 +1882,13 @@ namespace {
         } else if (mode_str != "both") {
             log::error("ipc.bench: unknown mode '{}' (expected both|baseline|event-ring)",
                        mode_str);
+            return 1;
+        }
+        std::span<ScenarioDef const> scenarios{STANDARD_SCENARIOS};
+        if (suite_str == "extended") {
+            scenarios = std::span<ScenarioDef const>{EXTENDED_SCENARIOS};
+        } else if (suite_str != "standard") {
+            log::error("ipc.bench: unknown suite '{}' (expected standard|extended)", suite_str);
             return 1;
         }
         if (samples == 0) {
@@ -1449,14 +1918,14 @@ namespace {
         auto const measure_timing = run.measures("ns/op", bench::Needs::Hardware);
         auto const _ = run.measures("structural-counts", bench::Needs::AnyMachine);
 
-        std::array<u64, SCENARIOS.size()> leg_ns_sum{};
-        std::array<u64, SCENARIOS.size()> er_ns_sum{};
-        std::array<SampleMetrics, SCENARIOS.size()> last_leg{};
-        std::array<SampleMetrics, SCENARIOS.size()> last_er{};
+        std::array<u64, 8> leg_ns_sum{};
+        std::array<u64, 8> er_ns_sum{};
+        std::array<SampleMetrics, 8> last_leg{};
+        std::array<SampleMetrics, 8> last_er{};
 
         for (usize round = 0; round < WARMUP_ROUNDS + samples; ++round) {
-            for (usize s = 0; s < SCENARIOS.size(); ++s) {
-                auto const &sc = SCENARIOS[s];
+            for (usize s = 0; s < scenarios.size(); ++s) {
+                auto const &sc = scenarios[s];
                 SampleMetrics leg_m{};
                 SampleMetrics er_m{};
 
@@ -1539,8 +2008,8 @@ namespace {
         }
 
         if (!csv) {
-            for (usize s = 0; s < SCENARIOS.size(); ++s) {
-                auto const &sc = SCENARIOS[s];
+            for (usize s = 0; s < scenarios.size(); ++s) {
+                auto const &sc = scenarios[s];
                 if (mode == BenchMode::Both) {
                     auto const leg_avg = (leg_ns_sum[s] / samples) / 100u;
                     auto const er_avg = (er_ns_sum[s] / samples) / 100u;
@@ -1567,5 +2036,5 @@ namespace {
 } // namespace ours
 
 GKTL_COMMAND(IpcBench, "ipc.bench", ours::ipc_bench_command,
-             "ipc.bench [mode=both|baseline|event-ring] [csv] [samples=N] [all]: "
-             "Channel+Port+Interrupt vs EventRing+CapTable+CoroServiceHost benchmark");
+             "ipc.bench [mode=both|baseline|event-ring] [suite=standard|extended] [csv] [samples=N]"
+             " [all]: Channel+Port+Interrupt vs EventRing+Endpoint+CoroServiceHost benchmark");

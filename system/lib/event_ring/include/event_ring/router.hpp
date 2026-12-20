@@ -20,22 +20,32 @@
 namespace event_ring {
 struct SandboxTag {};
 struct EventRingTag {};
+struct ServiceEndpointTag {};
 
 using SandboxId = ecs_cap::EntityId<SandboxTag>;
 using EventRingId = ecs_cap::EntityId<EventRingTag>;
+using ServiceEndpointId = ecs_cap::EntityId<ServiceEndpointTag>;
 
 struct RingEndpointHandle {
     EventRingId ring_id{};
     ecs_cap::CapSlotId cap_slot{};
 };
 
-/// Unified capability-checked event-ring router multiplexing badged RPCs, in-band capability
-/// delegation, zero-copy FrameObject slices, one-shot reply tokens, hardware IRQs, and quota
-/// revocation notices onto EventRings.
+struct LogicalEndpointHandle {
+    ServiceEndpointId endpoint_id{};
+    ecs_cap::CapSlotId cap_slot{};
+};
+
+/// Unified capability-checked event-ring router multiplexing badged RPCs, logical multi-worker
+/// Endpoints, in-band capability delegation, atomic SQE_FLAG_CHAIN transactions, zero-copy
+/// FrameObject slices, one-shot reply tokens, hardware IRQs, timers, signals, and quota revocation
+/// notices onto EventRings with lossless in-place SQ backpressure.
 template <usize MaxSandboxes = 16, usize MaxRings = 32, usize MaxReplies = 64,
-          usize RingCapacity = 16>
+          usize RingCapacity = 16, usize MaxEndpoints = 16>
 class RingRouter final {
     static_assert((RingCapacity & (RingCapacity - 1u)) == 0u);
+
+    static constexpr usize MAX_WORKERS_PER_ENDPOINT = 8;
 
     struct SandboxMeta {
         ecs_cap::QuotaId quota{};
@@ -45,6 +55,14 @@ class RingRouter final {
     /// in |m_ring_pages| indexed by `ring_id.index` so pool scans stay cache-dense.
     struct RingMeta {
         SandboxId owner{};
+        u32 reserved_async_slots = 0;
+    };
+
+    struct EndpointMeta {
+        SandboxId owner{};
+        std::array<EventRingId, MAX_WORKERS_PER_ENDPOINT> workers{};
+        u32 worker_count = 0;
+        u32 rr_cursor = 0;
     };
 
     using RingPages = SharedRingPage<RingCapacity>;
@@ -81,8 +99,8 @@ class RingRouter final {
         return &m_cap_tables[sb.index];
     }
 
-    /// Allocates an EventRing owned by |sb| and installs full Send|Receive|Mint|Grant authority
-    /// into |sb|'s capability table.
+    /// Allocates an EventRing owned by |sb| and installs full Send|Receive|Mint|Grant|Manage
+    /// authority into |sb|'s capability table.
     [[nodiscard]]
     auto create_ring(SandboxId const sb) noexcept -> std::expected<RingEndpointHandle, RingErr> {
         auto const meta = m_sandboxes.template column<SandboxMeta>(sb);
@@ -96,11 +114,11 @@ class RingRouter final {
         }
         m_ring_pages[ring_id->index].reset();
 
-        auto const cap =
-            ecs_cap::Capability::make(ecs_cap::PrimitiveKind::EventRing,
-                                      ecs_cap::Rights::Receive | ecs_cap::Rights::Send |
-                                          ecs_cap::Rights::Mint | ecs_cap::Rights::Grant,
-                                      ring_id->index, ring_id->generation, quota);
+        auto const cap = ecs_cap::Capability::make(
+            ecs_cap::PrimitiveKind::EventRing,
+            ecs_cap::Rights::Receive | ecs_cap::Rights::Send | ecs_cap::Rights::Mint |
+                ecs_cap::Rights::Grant | ecs_cap::Rights::Manage,
+            ring_id->index, ring_id->generation, quota);
         auto const slot = m_cap_tables[sb.index].insert(cap);
         if (!slot.has_value()) {
             auto _ = m_rings.destroy(m_quotas, *ring_id);
@@ -109,10 +127,51 @@ class RingRouter final {
         return RingEndpointHandle{.ring_id = *ring_id, .cap_slot = *slot};
     }
 
-    /// Attenuates |server_ring_slot| in |server_sb| into a one-way badged Send capability and
-    /// installs it into |client_sb|'s capability table.
+    /// Allocates a decoupled logical Endpoint owned by |sb| and installs full
+    /// Send|Receive|Mint|Grant|Manage authority into |sb|'s capability table.
     [[nodiscard]]
-    auto grant_badged_send(SandboxId const server_sb, ecs_cap::CapSlotId const server_ring_slot,
+    auto create_endpoint(SandboxId const sb) noexcept
+        -> std::expected<LogicalEndpointHandle, RingErr> {
+        auto const meta = m_sandboxes.template column<SandboxMeta>(sb);
+        if (!meta.has_value()) {
+            return std::unexpected(RingErr::InvalidSandbox);
+        }
+        auto const quota = (*meta)->quota;
+        auto const ep_id = m_endpoints.allocate(m_quotas, quota, EndpointMeta{.owner = sb});
+        if (!ep_id.has_value()) {
+            return std::unexpected(RingErr::CapError);
+        }
+        auto const cap = ecs_cap::Capability::make(
+            ecs_cap::PrimitiveKind::Endpoint,
+            ecs_cap::Rights::Receive | ecs_cap::Rights::Send | ecs_cap::Rights::Mint |
+                ecs_cap::Rights::Grant | ecs_cap::Rights::Manage,
+            ep_id->index, ep_id->generation, quota);
+        auto const slot = m_cap_tables[sb.index].insert(cap);
+        if (!slot.has_value()) {
+            auto _ = m_endpoints.destroy(m_quotas, *ep_id);
+            return std::unexpected(RingErr::CapError);
+        }
+        return LogicalEndpointHandle{.endpoint_id = *ep_id, .cap_slot = *slot};
+    }
+
+    /// Reserves |slots| completion credits on |ring_id| exclusively for asynchronous Oneshot kernel
+    /// sources (hardware interrupts, timers, and lifecycle signals) so user RPC floods cannot
+    /// starve or drop asynchronous wakeups.
+    [[nodiscard]]
+    auto reserve_async_slots(EventRingId const ring_id, u32 const slots) noexcept
+        -> std::expected<void, RingErr> {
+        auto const meta = m_rings.template column<RingMeta>(ring_id);
+        if (!meta.has_value() || slots >= RingCapacity) {
+            return std::unexpected(RingErr::InvalidRing);
+        }
+        (*meta)->reserved_async_slots = slots;
+        return {};
+    }
+
+    /// Attenuates |server_target_slot| (`EventRing` or `Endpoint`) in |server_sb| into a one-way
+    /// badged Send capability and installs it into |client_sb|'s capability table.
+    [[nodiscard]]
+    auto grant_badged_send(SandboxId const server_sb, ecs_cap::CapSlotId const server_target_slot,
                            SandboxId const client_sb, u64 const client_badge) noexcept
         -> std::expected<ecs_cap::CapSlotId, RingErr> {
         auto *const server_caps = cap_table(server_sb);
@@ -122,7 +181,7 @@ class RingRouter final {
             return std::unexpected(RingErr::InvalidSandbox);
         }
         auto const base =
-            server_caps->resolve(server_ring_slot, ecs_cap::Rights::Send | ecs_cap::Rights::Mint);
+            server_caps->resolve(server_target_slot, ecs_cap::Rights::Send | ecs_cap::Rights::Mint);
         if (!base.has_value()) {
             return std::unexpected(RingErr::CapError);
         }
@@ -150,9 +209,11 @@ class RingRouter final {
         return sq.try_push(sqe);
     }
 
-    /// Drains |endpoint|'s submission ring, verifies capabilities, mints one-shot ReplyTokens
-    /// charged against the caller's quota, delegates in-band capabilities and FrameSlices, and
-    /// delivers completions into destination rings.
+    /// Commits up to |budget| descriptors from |endpoint|'s submission ring.
+    ///
+    /// - Preserves backpressured descriptors (`RingFull`) in-place at `sq_ctrl.head` so zero
+    ///   valid submissions are silently dropped when a destination CQ is saturated.
+    /// - Executes `SQE_FLAG_CHAIN` runs as atomic all-or-nothing transactions.
     [[nodiscard]]
     auto flush_submissions(SandboxId const sb, RingEndpointHandle const endpoint,
                            usize const budget = RingCapacity) noexcept
@@ -166,15 +227,65 @@ class RingRouter final {
         auto &sender_caps = m_cap_tables[sb.index];
 
         SpscRingView<SubmissionEntry> sq{(*pages)->sq_ctrl, (*pages)->sq_entries};
-        usize delivered = 0;
-        auto const drained = sq.drain(budget, [&](SubmissionEntry const &sqe) {
-            if (route_one(sb, sender_quota, sender_caps, endpoint.ring_id, sqe)) {
-                ++delivered;
-            }
-        });
-        if (!drained.has_value()) {
-            return std::unexpected(drained.error());
+        auto const avail_res = sq.available();
+        if (!avail_res.has_value()) {
+            return std::unexpected(avail_res.error());
         }
+        auto const limit =
+            *avail_res < budget ? static_cast<u32>(*avail_res) : static_cast<u32>(budget);
+
+        u32 cursor = 0;
+        usize delivered = 0;
+        while (cursor < limit) {
+            std::array<SubmissionEntry, MAX_CHAIN_LENGTH> chain{};
+            usize chain_len = 0;
+            bool incomplete_chain = false;
+            bool malformed_chain = false;
+            while (true) {
+                if (cursor + static_cast<u32>(chain_len) >= *avail_res) {
+                    incomplete_chain = true;
+                    break;
+                }
+                if (chain_len >= MAX_CHAIN_LENGTH) {
+                    malformed_chain = true;
+                    break;
+                }
+                auto const entry = sq.peek_at(cursor + static_cast<u32>(chain_len));
+                chain[chain_len++] = entry;
+                if ((entry.flags & SQE_FLAG_CHAIN) == 0u) {
+                    break;
+                }
+            }
+            if (incomplete_chain) {
+                break;
+            }
+            if (malformed_chain) {
+                while (cursor < *avail_res) {
+                    auto const skipped = sq.peek_at(cursor++);
+                    if ((skipped.flags & SQE_FLAG_CHAIN) == 0u) {
+                        break;
+                    }
+                }
+                continue;
+            }
+            if (cursor + static_cast<u32>(chain_len) > limit && cursor > 0u) {
+                break;
+            }
+
+            auto const outcome =
+                commit_chain(sb, sender_quota, sender_caps, endpoint.ring_id,
+                             std::span<SubmissionEntry const>{chain.data(), chain_len});
+            if (outcome == RouteOutcome::Backpressured) {
+                // Stop in place without advancing across this descriptor/chain so the caller can
+                // retry losslessly once destination completions drain.
+                break;
+            }
+            cursor += static_cast<u32>(chain_len);
+            if (outcome == RouteOutcome::Delivered) {
+                delivered += chain_len;
+            }
+        }
+        sq.advance_head(cursor);
         return delivered;
     }
 
@@ -191,7 +302,8 @@ class RingRouter final {
         return cq.drain(budget, std::forward<Fn>(consume));
     }
 
-    /// Delivers a hardware interrupt completion directly into |target_ring|.
+    /// Delivers a hardware interrupt completion directly into |target_ring| (authorized to use
+    /// reserved asynchronous Oneshot CQ slots).
     [[nodiscard]]
     auto post_irq(EventRingId const target_ring, u64 const irq_vector, u64 const timestamp) noexcept
         -> std::expected<void, RingErr> {
@@ -214,6 +326,52 @@ class RingRouter final {
         return cq.try_push(cqe);
     }
 
+    /// Delivers a monotonic timer expiration completion directly into |target_ring|.
+    [[nodiscard]]
+    auto post_timer(EventRingId const target_ring, u64 const timer_badge,
+                    u64 const timestamp) noexcept -> std::expected<void, RingErr> {
+        auto const pages = resolve_pages(target_ring);
+        if (!pages.has_value()) {
+            return std::unexpected(pages.error());
+        }
+        CompletionEntry cqe{
+            .kind = CompletionKind::TimerExpired,
+            .mode = PayloadMode::Inline,
+            .inline_size = sizeof(u64),
+            .status = 0,
+            .correlation_id = 0,
+            .sender_badge = timer_badge,
+            .reply_token = {},
+            .ordinal = 0,
+        };
+        std::memcpy(cqe.payload.data(), &timestamp, sizeof(timestamp));
+        SpscRingView<CompletionEntry> cq{(*pages)->cq_ctrl, (*pages)->cq_entries};
+        return cq.try_push(cqe);
+    }
+
+    /// Delivers an observed object-signal completion directly into |target_ring|.
+    [[nodiscard]]
+    auto post_signal(EventRingId const target_ring, u64 const signal_badge,
+                     SignalObservedPayload const &obs) noexcept -> std::expected<void, RingErr> {
+        auto const pages = resolve_pages(target_ring);
+        if (!pages.has_value()) {
+            return std::unexpected(pages.error());
+        }
+        CompletionEntry cqe{
+            .kind = CompletionKind::SignalObserved,
+            .mode = PayloadMode::Inline,
+            .inline_size = sizeof(SignalObservedPayload),
+            .status = 0,
+            .correlation_id = 0,
+            .sender_badge = signal_badge,
+            .reply_token = {},
+            .ordinal = 0,
+        };
+        std::memcpy(cqe.payload.data(), &obs, sizeof(obs));
+        SpscRingView<CompletionEntry> cq{(*pages)->cq_ctrl, (*pages)->cq_entries};
+        return cq.try_push(cqe);
+    }
+
     /// Revokes |quota|, sweeps all derived capabilities, rings, and pending one-shot reply tokens,
     /// and posts a BadgeRevoked event onto |server_ring|.
     [[nodiscard]]
@@ -227,6 +385,7 @@ class RingRouter final {
         }
         m_replies.sweep_revoked(m_quotas);
         m_rings.sweep_revoked(m_quotas);
+        m_endpoints.sweep_revoked(m_quotas);
         m_sandboxes.sweep_revoked(m_quotas);
         auto _ = m_quotas.reclaim_inactive();
 
@@ -249,10 +408,26 @@ class RingRouter final {
     }
 
   private:
+    enum class RouteOutcome : u8 {
+        Delivered = 0,
+        Rejected = 1,
+        Backpressured = 2,
+    };
+
     struct DelegatedCapCleanup {
         SandboxId dst_sb{};
         ecs_cap::CapSlotId installed_slot{};
         ecs_cap::QuotaId minted_quota{};
+    };
+
+    struct PreparedStep {
+        bool control_only = false;
+        SubmissionEntry control_sqe{};
+        EventRingId dst_ring{};
+        CompletionEntry cqe{};
+        ReplyToken minted_reply{};
+        ReplyToken consumed_reply{};
+        DelegatedCapCleanup cleanup{};
     };
 
     [[nodiscard]]
@@ -271,6 +446,24 @@ class RingRouter final {
             return std::unexpected(RingErr::InvalidRing);
         }
         return &m_ring_pages[ring_id.index];
+    }
+
+    [[nodiscard]]
+    auto cq_unreserved_free(EventRingId const ring_id) noexcept -> u32 {
+        auto const meta = m_rings.template column<RingMeta>(ring_id);
+        if (!meta.has_value()) {
+            return 0u;
+        }
+        auto &pages = m_ring_pages[ring_id.index];
+        auto const head = pages.cq_ctrl.head.load(std::memory_order_acquire);
+        auto const tail = pages.cq_ctrl.tail.load(std::memory_order_relaxed);
+        auto const used = tail - head;
+        if (used >= RingCapacity) {
+            return 0u;
+        }
+        auto const total_free = static_cast<u32>(RingCapacity) - used;
+        auto const reserved = (*meta)->reserved_async_slots;
+        return total_free > reserved ? (total_free - reserved) : 0u;
     }
 
     auto rollback_delegated_cap(DelegatedCapCleanup const &cleanup) noexcept -> void {
@@ -383,23 +576,133 @@ class RingRouter final {
     }
 
     [[nodiscard]]
-    auto route_one(SandboxId const sender_sb, ecs_cap::QuotaId const sender_quota,
-                   ecs_cap::CapTable<64> &sender_caps, EventRingId const source_ring,
-                   SubmissionEntry const &sqe) noexcept -> bool {
+    auto handle_endpoint_control(ecs_cap::CapTable<64> &sender_caps,
+                                 SubmissionEntry const &sqe) noexcept -> bool {
+        auto const ep_cap = sender_caps.resolve(sqe.target_slot,
+                                                ecs_cap::Rights::Manage | ecs_cap::Rights::Receive);
+        if (!ep_cap.has_value() || ep_cap->kind != ecs_cap::PrimitiveKind::Endpoint ||
+            !m_quotas.is_active(ep_cap->quota)) {
+            return false;
+        }
+        ServiceEndpointId const ep_id{
+            .index = ep_cap->entity_index,
+            .generation = ep_cap->entity_generation,
+        };
+        auto const ep_meta = m_endpoints.template column<EndpointMeta>(ep_id);
+        if (!ep_meta.has_value()) {
+            return false;
+        }
+        auto const ring_cap = sender_caps.resolve(sqe.aux_slot, ecs_cap::Rights::Receive);
+        if (!ring_cap.has_value() || ring_cap->kind != ecs_cap::PrimitiveKind::EventRing ||
+            !m_quotas.is_active(ring_cap->quota)) {
+            return false;
+        }
+        EventRingId const worker_id{
+            .index = ring_cap->entity_index,
+            .generation = ring_cap->entity_generation,
+        };
+        if (!m_rings.template column<RingMeta>(worker_id).has_value()) {
+            return false;
+        }
+
+        auto &meta = **ep_meta;
+        if (sqe.ordinal == static_cast<u64>(EndpointOp::AttachRing)) {
+            for (u32 i = 0; i < meta.worker_count; ++i) {
+                if (meta.workers[i] == worker_id) {
+                    return true;
+                }
+            }
+            if (meta.worker_count >= MAX_WORKERS_PER_ENDPOINT) {
+                return false;
+            }
+            meta.workers[meta.worker_count++] = worker_id;
+            return true;
+        }
+        if (sqe.ordinal == static_cast<u64>(EndpointOp::DetachRing)) {
+            for (u32 i = 0; i < meta.worker_count; ++i) {
+                if (meta.workers[i] == worker_id) {
+                    for (u32 j = i + 1u; j < meta.worker_count; ++j) {
+                        meta.workers[j - 1u] = meta.workers[j];
+                    }
+                    meta.workers[--meta.worker_count] = {};
+                    return true;
+                }
+            }
+            return false;
+        }
+        return false;
+    }
+
+    [[nodiscard]]
+    auto select_endpoint_worker(ServiceEndpointId const ep_id, u64 const badge) noexcept
+        -> std::expected<EventRingId, RouteOutcome> {
+        auto const ep_meta = m_endpoints.template column<EndpointMeta>(ep_id);
+        if (!ep_meta.has_value()) {
+            return std::unexpected(RouteOutcome::Rejected);
+        }
+        auto &meta = **ep_meta;
+        if (meta.worker_count == 0u) {
+            return std::unexpected(RouteOutcome::Backpressured);
+        }
+        if (meta.worker_count == 1u) {
+            auto const single = meta.workers[0];
+            if (!m_rings.template column<RingMeta>(single).has_value()) {
+                meta.workers[0] = {};
+                meta.worker_count = 0u;
+                return std::unexpected(RouteOutcome::Backpressured);
+            }
+            return single;
+        }
+        u32 const start = badge != 0u
+                              ? static_cast<u32>((badge ^ (badge >> 32u)) % meta.worker_count)
+                              : (meta.rr_cursor++ % meta.worker_count);
+        for (u32 off = 0; off < meta.worker_count; ++off) {
+            auto const candidate = meta.workers[(start + off) % meta.worker_count];
+            if (m_rings.template column<RingMeta>(candidate).has_value() &&
+                cq_unreserved_free(candidate) > 0u) {
+                return candidate;
+            }
+        }
+        return std::unexpected(RouteOutcome::Backpressured);
+    }
+
+    [[nodiscard]]
+    auto prepare_step(SandboxId const sender_sb, ecs_cap::QuotaId const sender_quota,
+                      ecs_cap::CapTable<64> &sender_caps, EventRingId const source_ring,
+                      SubmissionEntry const &sqe, std::span<PreparedStep const> const prior_steps,
+                      PreparedStep &out) noexcept -> RouteOutcome {
+        auto const count_prior_to = [&](EventRingId const dst) noexcept -> u32 {
+            u32 n = 0;
+            for (auto const &p: prior_steps) {
+                if (!p.control_only && p.dst_ring == dst) {
+                    ++n;
+                }
+            }
+            return n;
+        };
+
         if (sqe.op == SubmissionOp::Reply) {
             ReplyToken const token{
                 .index = sqe.target_slot.index,
                 .generation = sqe.target_slot.generation,
             };
+            for (auto const &p: prior_steps) {
+                if (p.consumed_reply == token) {
+                    return RouteOutcome::Rejected;
+                }
+            }
             auto const route = m_replies.template column<ReplyRoute>(token);
             if (!route.has_value() || (*route)->server_ring != source_ring) {
-                return false;
+                return RouteOutcome::Rejected;
             }
             auto const dst_ring_id = (*route)->client_reply_ring;
             auto const corr = (*route)->correlation_id;
             auto const dst_meta = m_rings.template column<RingMeta>(dst_ring_id);
             if (!dst_meta.has_value()) {
-                return false;
+                return RouteOutcome::Rejected;
+            }
+            if (cq_unreserved_free(dst_ring_id) <= count_prior_to(dst_ring_id)) {
+                return RouteOutcome::Backpressured;
             }
             CompletionEntry cqe{
                 .kind = CompletionKind::RpcResponse,
@@ -415,43 +718,73 @@ class RingRouter final {
             DelegatedCapCleanup cleanup{};
             if (!prepare_delegated_payload(sender_sb, sender_caps, (*dst_meta)->owner, sqe, cqe,
                                            cleanup)) {
-                return false;
+                return RouteOutcome::Rejected;
             }
-            auto &dst_pages = m_ring_pages[dst_ring_id.index];
-            SpscRingView<CompletionEntry> cq{dst_pages.cq_ctrl, dst_pages.cq_entries};
-            if (!cq.try_push(cqe).has_value()) {
-                rollback_delegated_cap(cleanup);
-                return false;
-            }
-            auto _ = m_replies.destroy(m_quotas, token);
-            return true;
+            out = PreparedStep{
+                .control_only = false,
+                .dst_ring = dst_ring_id,
+                .cqe = cqe,
+                .consumed_reply = token,
+                .cleanup = cleanup,
+            };
+            return RouteOutcome::Delivered;
         }
 
         if (sqe.op != SubmissionOp::Send && sqe.op != SubmissionOp::OneWay) {
-            return false;
+            return RouteOutcome::Rejected;
+        }
+
+        if (sqe.op == SubmissionOp::OneWay &&
+            (sqe.ordinal == static_cast<u64>(EndpointOp::AttachRing) ||
+             sqe.ordinal == static_cast<u64>(EndpointOp::DetachRing))) {
+            auto const maybe_ep = sender_caps.resolve(
+                sqe.target_slot, ecs_cap::Rights::Manage | ecs_cap::Rights::Receive);
+            if (maybe_ep.has_value() && maybe_ep->kind == ecs_cap::PrimitiveKind::Endpoint) {
+                out = PreparedStep{.control_only = true, .control_sqe = sqe};
+                return RouteOutcome::Delivered;
+            }
         }
 
         auto const target_cap = sender_caps.resolve(sqe.target_slot, ecs_cap::Rights::Send);
-        if (!target_cap.has_value() || target_cap->kind != ecs_cap::PrimitiveKind::EventRing ||
-            !m_quotas.is_active(target_cap->quota)) {
-            return false;
+        if (!target_cap.has_value() || !m_quotas.is_active(target_cap->quota)) {
+            return RouteOutcome::Rejected;
         }
-        EventRingId const dst_ring_id{
-            .index = target_cap->entity_index,
-            .generation = target_cap->entity_generation,
-        };
+
+        EventRingId dst_ring_id{};
+        if (target_cap->kind == ecs_cap::PrimitiveKind::EventRing) {
+            dst_ring_id = EventRingId{
+                .index = target_cap->entity_index,
+                .generation = target_cap->entity_generation,
+            };
+        } else if (target_cap->kind == ecs_cap::PrimitiveKind::Endpoint) {
+            auto const chosen = select_endpoint_worker(
+                ServiceEndpointId{
+                    .index = target_cap->entity_index,
+                    .generation = target_cap->entity_generation,
+                },
+                target_cap->badge);
+            if (!chosen.has_value()) {
+                return chosen.error();
+            }
+            dst_ring_id = *chosen;
+        } else {
+            return RouteOutcome::Rejected;
+        }
+
         auto const dst_meta = m_rings.template column<RingMeta>(dst_ring_id);
         if (!dst_meta.has_value()) {
-            return false;
+            return RouteOutcome::Rejected;
         }
-        auto &dst_pages = m_ring_pages[dst_ring_id.index];
+        if (cq_unreserved_free(dst_ring_id) <= count_prior_to(dst_ring_id)) {
+            return RouteOutcome::Backpressured;
+        }
 
         ReplyToken minted_reply{};
         if (sqe.op == SubmissionOp::Send) {
             auto const reply_cap = sender_caps.resolve(sqe.aux_slot, ecs_cap::Rights::Receive);
             if (!reply_cap.has_value() || reply_cap->kind != ecs_cap::PrimitiveKind::EventRing ||
                 !m_quotas.is_active(reply_cap->quota)) {
-                return false;
+                return RouteOutcome::Rejected;
             }
             auto const reply_quota = (target_cap->badge != 0) ? target_cap->quota : sender_quota;
             auto const allocated =
@@ -467,7 +800,7 @@ class RingRouter final {
                                        .correlation_id = sqe.correlation_id,
                                    });
             if (!allocated.has_value()) {
-                return false;
+                return RouteOutcome::Rejected;
             }
             minted_reply = *allocated;
         }
@@ -491,24 +824,65 @@ class RingRouter final {
             if (minted_reply.alive()) {
                 auto _ = m_replies.destroy(m_quotas, minted_reply);
             }
-            return false;
+            return RouteOutcome::Rejected;
         }
 
-        SpscRingView<CompletionEntry> cq{dst_pages.cq_ctrl, dst_pages.cq_entries};
-        if (!cq.try_push(cqe).has_value()) {
-            rollback_delegated_cap(cleanup);
-            if (minted_reply.alive()) {
-                auto _ = m_replies.destroy(m_quotas, minted_reply);
+        out = PreparedStep{
+            .control_only = false,
+            .dst_ring = dst_ring_id,
+            .cqe = cqe,
+            .minted_reply = minted_reply,
+            .cleanup = cleanup,
+        };
+        return RouteOutcome::Delivered;
+    }
+
+    [[nodiscard]]
+    auto commit_chain(SandboxId const sender_sb, ecs_cap::QuotaId const sender_quota,
+                      ecs_cap::CapTable<64> &sender_caps, EventRingId const source_ring,
+                      std::span<SubmissionEntry const> const chain) noexcept -> RouteOutcome {
+        std::array<PreparedStep, MAX_CHAIN_LENGTH> steps{};
+        usize prepared = 0;
+        for (usize i = 0; i < chain.size(); ++i) {
+            auto const outcome =
+                prepare_step(sender_sb, sender_quota, sender_caps, source_ring, chain[i],
+                             std::span<PreparedStep const>{steps.data(), prepared}, steps[i]);
+            if (outcome != RouteOutcome::Delivered) {
+                for (usize rev = prepared; rev > 0; --rev) {
+                    auto const &st = steps[rev - 1u];
+                    rollback_delegated_cap(st.cleanup);
+                    if (st.minted_reply.alive()) {
+                        auto _ = m_replies.destroy(m_quotas, st.minted_reply);
+                    }
+                }
+                return outcome;
             }
-            return false;
+            ++prepared;
         }
-        return true;
+
+        for (usize i = 0; i < prepared; ++i) {
+            auto const &st = steps[i];
+            if (st.control_only) {
+                if (!handle_endpoint_control(sender_caps, st.control_sqe)) {
+                    return RouteOutcome::Rejected;
+                }
+                continue;
+            }
+            auto &dst_pages = m_ring_pages[st.dst_ring.index];
+            SpscRingView<CompletionEntry> cq{dst_pages.cq_ctrl, dst_pages.cq_entries};
+            auto _ = cq.try_push(st.cqe);
+            if (st.consumed_reply.alive()) {
+                auto _ = m_replies.destroy(m_quotas, st.consumed_reply);
+            }
+        }
+        return RouteOutcome::Delivered;
     }
 
     ecs_cap::QuotaLedger<MaxSandboxes * 4> m_quotas{};
     ecs_cap::SoaObjectPool<SandboxTag, MaxSandboxes, SandboxMeta> m_sandboxes{};
     std::array<ecs_cap::CapTable<64>, MaxSandboxes> m_cap_tables{};
     ecs_cap::SoaObjectPool<EventRingTag, MaxRings, RingMeta> m_rings{};
+    ecs_cap::SoaObjectPool<ServiceEndpointTag, MaxEndpoints, EndpointMeta> m_endpoints{};
     std::array<RingPages, MaxRings> m_ring_pages{};
     ecs_cap::SoaObjectPool<ReplyTag, MaxReplies, ReplyRoute> m_replies{};
 };

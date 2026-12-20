@@ -10,6 +10,8 @@
 #include <span>
 #include <type_traits>
 
+#include <cstddef>
+
 #include <event_ring/descriptor.hpp>
 
 namespace event_ring {
@@ -26,6 +28,7 @@ struct alignas(64) RingControl {
     alignas(64) std::atomic<u32> tail{0};
     alignas(64) std::atomic<u32> dropped{0};
 };
+static_assert(sizeof(RingControl) == 256);
 
 template <typename Entry>
     requires std::is_trivially_copyable_v<Entry>
@@ -38,6 +41,38 @@ class SpscRingView final {
     auto valid_shape() const noexcept -> bool {
         auto const n = m_entries.size();
         return n > 0 && (n & (n - 1u)) == 0u && m_control.capacity == static_cast<u32>(n);
+    }
+
+    /// Returns the number of queued entries ready to consume without advancing `head`.
+    [[nodiscard]]
+    auto available() const noexcept -> std::expected<u32, RingErr> {
+        if (!valid_shape()) {
+            return std::unexpected(RingErr::CorruptedRing);
+        }
+        auto const head = m_control.head.load(std::memory_order_relaxed);
+        auto const tail = m_control.tail.load(std::memory_order_acquire);
+        auto const count = tail - head;
+        if (count > m_control.capacity) {
+            return std::unexpected(RingErr::CorruptedRing);
+        }
+        return count;
+    }
+
+    /// Copies the entry at `head + offset` onto the caller's stack once for TOCTOU-free validation
+    /// before committing `head`.
+    [[nodiscard]]
+    auto peek_at(u32 const offset) const noexcept -> Entry {
+        auto const head = m_control.head.load(std::memory_order_relaxed);
+        return m_entries[(head + offset) & m_mask];
+    }
+
+    /// Advances `head` across `count` already-accepted entries with `release` ordering.
+    auto advance_head(u32 const count) noexcept -> void {
+        if (count == 0u) {
+            return;
+        }
+        auto const head = m_control.head.load(std::memory_order_relaxed);
+        m_control.head.store(head + count, std::memory_order_release);
     }
 
     [[nodiscard]]
@@ -65,21 +100,16 @@ class SpscRingView final {
     template <typename Fn>
     [[nodiscard]]
     auto drain(usize const budget, Fn &&consume) noexcept -> std::expected<usize, RingErr> {
-        if (!valid_shape()) {
-            return std::unexpected(RingErr::CorruptedRing);
+        auto const avail = available();
+        if (!avail.has_value()) {
+            return std::unexpected(avail.error());
         }
-        auto const head = m_control.head.load(std::memory_order_relaxed);
-        auto const tail = m_control.tail.load(std::memory_order_acquire);
-        auto const available = tail - head;
-        if (available > m_control.capacity) {
-            return std::unexpected(RingErr::CorruptedRing);
-        }
-        auto const take = available < budget ? static_cast<usize>(available) : budget;
+        auto const take = *avail < budget ? static_cast<usize>(*avail) : budget;
         for (usize i = 0; i < take; ++i) {
-            Entry const local_copy = m_entries[(head + static_cast<u32>(i)) & m_mask];
+            Entry const local_copy = peek_at(static_cast<u32>(i));
             consume(local_copy);
         }
-        m_control.head.store(head + static_cast<u32>(take), std::memory_order_release);
+        advance_head(static_cast<u32>(take));
         return take;
     }
 
@@ -89,10 +119,13 @@ class SpscRingView final {
     u32 m_mask;
 };
 
-/// Single-page shared-memory layout holding one EventRing's submission and completion rings.
+/// Compile-time-sized shared-memory layout holding one EventRing's submission and completion rings.
 ///
-/// Sized to fit inside a single 4 KiB VmObject page (`2560` bytes for Capacity = 16) with
-/// independent 64-byte cache lines for control indices and descriptors.
+/// Byte-for-byte identical to `DynamicRingView` for every power-of-two `Capacity`:
+/// - `[0, 256)`: `sq_ctrl`
+/// - `[256, 512)`: `cq_ctrl`
+/// - `[512, 512 + Capacity * 64)`: `sq_entries`
+/// - `[512 + Capacity * 64, 512 + Capacity * 128)`: `cq_entries`
 template <usize Capacity = 16>
 struct alignas(64) SharedRingPage {
     static_assert(Capacity > 0 && (Capacity & (Capacity - 1u)) == 0u);
@@ -117,6 +150,95 @@ struct alignas(64) SharedRingPage {
     }
 };
 static_assert(sizeof(SharedRingPage<16>) == 2560);
+
+/// Runtime-capacity shared-memory view over a contiguous mapped EventRing buffer (`16..256`
+/// entries), sharing the exact binary layout of `SharedRingPage<Capacity>`.
+class DynamicRingView final {
+  public:
+    static constexpr usize SQ_CTRL_OFFSET = 0;
+    static constexpr usize CQ_CTRL_OFFSET = sizeof(RingControl);
+    static constexpr usize ENTRIES_OFFSET = 2u * sizeof(RingControl);
+
+    DynamicRingView() = default;
+
+    DynamicRingView(void *const base, u32 const capacity) noexcept
+        : m_base(static_cast<std::byte *>(base)), m_capacity(capacity) {}
+
+    [[nodiscard]]
+    constexpr auto valid() const noexcept -> bool {
+        return m_base != nullptr && m_capacity > 0u && (m_capacity & (m_capacity - 1u)) == 0u;
+    }
+
+    [[nodiscard]]
+    constexpr auto capacity() const noexcept -> u32 {
+        return m_capacity;
+    }
+
+    [[nodiscard]]
+    auto sq_ctrl() const noexcept -> RingControl & {
+        return *reinterpret_cast<RingControl *>(m_base + SQ_CTRL_OFFSET);
+    }
+
+    [[nodiscard]]
+    auto cq_ctrl() const noexcept -> RingControl & {
+        return *reinterpret_cast<RingControl *>(m_base + CQ_CTRL_OFFSET);
+    }
+
+    [[nodiscard]]
+    auto sq_entries() const noexcept -> std::span<SubmissionEntry> {
+        auto *const ptr = reinterpret_cast<SubmissionEntry *>(m_base + ENTRIES_OFFSET);
+        return std::span<SubmissionEntry>{ptr, m_capacity};
+    }
+
+    [[nodiscard]]
+    auto cq_entries() const noexcept -> std::span<CompletionEntry> {
+        auto *const ptr = reinterpret_cast<CompletionEntry *>(
+            m_base + ENTRIES_OFFSET + static_cast<usize>(m_capacity) * sizeof(SubmissionEntry));
+        return std::span<CompletionEntry>{ptr, m_capacity};
+    }
+
+    [[nodiscard]]
+    auto sq_view() const noexcept -> SpscRingView<SubmissionEntry> {
+        return SpscRingView<SubmissionEntry>{sq_ctrl(), sq_entries()};
+    }
+
+    [[nodiscard]]
+    auto cq_view() const noexcept -> SpscRingView<CompletionEntry> {
+        return SpscRingView<CompletionEntry>{cq_ctrl(), cq_entries()};
+    }
+
+    auto reset() const noexcept -> void {
+        auto &sq = sq_ctrl();
+        sq.capacity = m_capacity;
+        sq.flags = 0;
+        sq.head.store(0u, std::memory_order_relaxed);
+        sq.tail.store(0u, std::memory_order_relaxed);
+        sq.dropped.store(0u, std::memory_order_relaxed);
+
+        auto &cq = cq_ctrl();
+        cq.capacity = m_capacity;
+        cq.flags = 0;
+        cq.head.store(0u, std::memory_order_relaxed);
+        cq.tail.store(0u, std::memory_order_relaxed);
+        cq.dropped.store(0u, std::memory_order_relaxed);
+
+        auto const sq_span = sq_entries();
+        for (auto &e: sq_span) {
+            e = SubmissionEntry{};
+        }
+        auto const cq_span = cq_entries();
+        for (auto &e: cq_span) {
+            e = CompletionEntry{};
+        }
+    }
+
+  private:
+    std::byte *m_base = nullptr;
+    u32 m_capacity = 0;
+};
+static_assert(offsetof(SharedRingPage<16>, sq_ctrl) == DynamicRingView::SQ_CTRL_OFFSET);
+static_assert(offsetof(SharedRingPage<16>, cq_ctrl) == DynamicRingView::CQ_CTRL_OFFSET);
+static_assert(offsetof(SharedRingPage<16>, sq_entries) == DynamicRingView::ENTRIES_OFFSET);
 } // namespace event_ring
 
 #endif // #ifndef EVENT_RING_RING_BUFFER_HPP

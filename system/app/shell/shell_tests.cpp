@@ -26,6 +26,7 @@
 #include <bootfs/view.hpp>
 #include <elfload/diagnostics.hpp>
 #include <event_ring/mapped_ring.hpp>
+#include <event_ring/ring_client.hpp>
 #include <fsio/fsio.hpp>
 #include <kv_vault/protocol.hpp>
 #include <launch/launch.hpp>
@@ -8001,7 +8002,10 @@ auto check_event_ring_service(ours::Uandle const vma) -> void {
 
     // Error precedence and rollback checks (design 4.1 & 4.5).
     ok &= expect("shell: ring_create(unknown option) = ",
-                 ours::ring_create(static_cast<RingCreateOptions>(1), &bad_cap, &bad_vmo),
+                 ours::ring_create(static_cast<RingCreateOptions>(1u << 7), &bad_cap, &bad_vmo),
+                 Status::InvArgs);
+    ok &= expect("shell: ring_create(invalid capacity selector) = ",
+                 ours::ring_create(static_cast<RingCreateOptions>(5u), &bad_cap, &bad_vmo),
                  Status::InvArgs);
     ok &= expect(
         "shell: ring_create(cap_out = kernel half) = ",
@@ -8760,13 +8764,113 @@ auto check_kv_vault_multiprocess(shell::tests::Inputs const &inputs) -> void {
                   snap1.generation == 1u && snap1.irq_wakeups == 1u && snap1.revocations == 1u &&
                   snap1.sub_sessions_minted == 1u;
 
-            // 3. Kill Generation 1 while parked in ring_enter(Wait) and verify O(1) domain sweep.
+            // 2b. V2 Ring-3 verification: logical Endpoint + Cap32 multi-page OwnedRingClient
+            // 2-line synchronous RPC, EVENT_SOURCE_TIMER TimerExpired CQE, and deadline timeout.
+            CapToken ep_cap = CapToken::Invalid;
+            CapToken ep_alice_send = CapToken::Invalid;
+            ok &=
+                expect("shell: endpoint_create(unknown option) = ",
+                       ours::endpoint_create(static_cast<ours::EndpointCreateOptions>(1), &bad_cap),
+                       Status::InvArgs);
+            ok &= expect("shell: endpoint_create(out = kernel half) = ",
+                         ours::endpoint_create(ours::EndpointCreateOptions::None,
+                                               reinterpret_cast<CapToken *>(KERNEL)),
+                         Status::InvArgs);
+            ok &= expect("shell: endpoint_create = ",
+                         ours::endpoint_create(ours::EndpointCreateOptions::None, &ep_cap),
+                         Status::Ok);
+            ok &= client_ep
+                      .push_sq(event_ring::SubmissionEntry::make_endpoint_attach(
+                          event_ring::slot_from_token(ep_cap),
+                          event_ring::slot_from_token(server_cap)))
+                      .has_value();
+            ok &= ours::ring_enter(client_cap, 4, RingEnterOptions::None, &submitted, &cq_ready) ==
+                      Status::Ok &&
+                  submitted == 1u;
+            ok &= expect("shell: cap_attenuate(endpoint alice) = ",
+                         ours::cap_attenuate(ep_cap, CapRights::Send, ALICE_BADGE, &ep_alice_send),
+                         Status::Ok);
+            {
+                auto owned_client =
+                    event_ring::OwnedRingClient::create(inputs.vma, RingCreateOptions::Cap32);
+                ok &= owned_client.has_value();
+                if (owned_client.has_value()) {
+                    auto const ep_snap =
+                        owned_client->call<kv_vault::KvSnapshot>(ep_alice_send, 0u);
+                    ok &= ep_snap.has_value() && ep_snap->caller_total == 40ull &&
+                          ep_snap->generation == 1u;
+                }
+            }
+
+            // Deadline timeout on empty client CQ + EVENT_SOURCE_TIMER oneshot CQE.
+            ok &= expect("shell: ring_enter(Wait, immediate deadline 0) = ",
+                         ours::ring_enter(client_cap, 0, RingEnterOptions::Wait, /*deadline=*/0,
+                                          &submitted, &cq_ready),
+                         Status::TimeOut);
+            CapToken timer_cap = CapToken::Invalid;
+            ok &= expect("shell: cap_import(EVENT_SOURCE_TIMER) = ",
+                         ours::cap_import(Uandle::Invalid, ours::EVENT_SOURCE_TIMER,
+                                          CapRights::Receive | CapRights::Manage, &timer_cap),
+                         Status::Ok);
+            auto const fire_at = ours::clock_get_monotonic() + 2'000'000;
+            ok &= client_ep
+                      .push_sq(event_ring::SubmissionEntry::make_timer_arm(
+                          event_ring::slot_from_token(timer_cap), client_ep.slot(), 0x71AEull,
+                          fire_at))
+                      .has_value();
+            ok &= ours::ring_enter(client_cap, 4, RingEnterOptions::Wait,
+                                   ours::clock_get_monotonic() + 2'000'000'000, &submitted,
+                                   &cq_ready) == Status::Ok &&
+                  submitted == 1u && cq_ready == 1u;
+            u64 timer_badge_seen = 0;
+            drained = client_ep.drain_cq(4, [&](event_ring::CompletionEntry const &cqe) {
+                if (cqe.kind == event_ring::CompletionKind::TimerExpired) {
+                    timer_badge_seen = cqe.sender_badge;
+                }
+            });
+            ok &= drained.has_value() && *drained == 1u && timer_badge_seen == 0x71AEull;
+            ok &= ours::cap_revoke(timer_cap, CapToken::Invalid) == Status::Ok;
+
+            // 3. Supervise child ProcessDispatcher exit via SignalToken over EventRing, kill
+            // Generation 1 while parked in ring_enter(Wait), and verify O(1) domain sweep.
+            auto const gen1_koid = koid_of(gen1_proc);
+            CapToken proc_sig_cap = CapToken::Invalid;
+            ok &= expect("shell: cap_import(gen1_proc SignalToken) = ",
+                         ours::cap_import(gen1_proc, std::to_underlying(ours::Signals::Terminated),
+                                          CapRights::Receive | CapRights::Manage, &proc_sig_cap),
+                         Status::Ok);
+            ok &= client_ep
+                      .push_sq(event_ring::SubmissionEntry::make_signal_bind(
+                          event_ring::slot_from_token(proc_sig_cap), client_ep.slot(),
+                          0xDEAD'CE11ull))
+                      .has_value();
+            ok &= ours::ring_enter(client_cap, 4, RingEnterOptions::None, &submitted, &cq_ready) ==
+                      Status::Ok &&
+                  submitted == 1u;
+
             ok &= expect("shell: task_kill(kv_vault gen1) = ", ours::task_kill(gen1_proc),
                          Status::Ok);
-            ok &= expect("shell: wait_one(kv_vault gen1, Terminated) = ",
-                         ours::object_wait_one(gen1_proc, ours::Signals::Terminated,
-                                               ours::INSTANT_INFINITE, nullptr),
+            ok &= expect("shell: ring_enter(Wait for gen1 SignalObserved) = ",
+                         ours::ring_enter(client_cap, 0, RingEnterOptions::Wait,
+                                          ours::clock_get_monotonic() + 3'000'000'000, &submitted,
+                                          &cq_ready),
                          Status::Ok);
+            event_ring::SignalObservedPayload proc_exit{};
+            u64 proc_sig_badge = 0;
+            drained = client_ep.drain_cq(4, [&](event_ring::CompletionEntry const &cqe) {
+                if (cqe.kind == event_ring::CompletionKind::SignalObserved) {
+                    proc_sig_badge = cqe.sender_badge;
+                    proc_exit = cqe.read_inline<event_ring::SignalObservedPayload>().value_or(
+                        event_ring::SignalObservedPayload{});
+                }
+            });
+            ok &= drained.has_value() && *drained == 1u && proc_sig_badge == 0xDEAD'CE11ull &&
+                  (proc_exit.asserted_signals & std::to_underlying(ours::Signals::Terminated)) !=
+                      0u &&
+                  proc_exit.canceled == 0u && proc_exit.aux_code == static_cast<i64>(gen1_koid);
+            ok &= ours::cap_revoke(proc_sig_cap, CapToken::Invalid) == Status::Ok;
+            ok &= ours::cap_revoke(ep_alice_send, CapToken::Invalid) == Status::Ok;
+            ok &= ours::cap_revoke(ep_cap, CapToken::Invalid) == Status::Ok;
             ok &= ours::handle_close(gen1_proc) == Status::Ok;
 
             // Sub-capabilities minted under gen1's domain quota were swept automatically on death!

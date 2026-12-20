@@ -8,18 +8,24 @@
 #include <ours/irq/types.hpp>
 #include <ours/lockdep.hpp>
 #include <ours/mm/vm_object.hpp>
+#include <ours/object/dispatcher.hpp>
 #include <ours/object/handle.hpp>
+#include <ours/object/observer.hpp>
 #include <ours/object/vmo_dispatcher.hpp>
 #include <ours/rights.hpp>
+#include <ours/signals.hpp>
 #include <ours/status.hpp>
 #include <ours/sync/event.hpp>
 #include <ours/sync/mutex.hpp>
 #include <ours/sync/spin_lock.hpp>
+#include <ours/syscall.hpp>
+#include <ours/time/timer.hpp>
 #include <ours/types.hpp>
 
 #include <array>
 #include <atomic>
 #include <expected>
+#include <span>
 
 #include <ecs_cap/capability.hpp>
 #include <ecs_cap/entity_id.hpp>
@@ -28,29 +34,46 @@
 #include <event_ring/descriptor.hpp>
 #include <event_ring/mapped_ring.hpp>
 #include <event_ring/ring_buffer.hpp>
+#include <ustl/option.hpp>
 #include <ustl/rc.hpp>
 
 namespace ours::event_ring_k {
-/// Kernel-resident ECS capability and shared-page EventRing routing engine.
+/// First-principles kernel-resident ECS capability, logical Endpoint, and shared-memory EventRing
+/// routing engine.
 ///
-/// Maps each calling domain (`KoId`, cached in O(1) via `ProcessDispatcher::sandbox_token()`)
-/// onto an isolated flat `CapTable` and root quota node in a fixed Structure-of-Arrays pool.
-/// Each `EventRing` owns a pinned 4 KiB `VmObjectPaged` page accessed directly in ring 0 via
-/// the permanent linear `PhysMap` and protected on its completion side by a per-ring leaf
-/// IRQ-safe `SpinLock` (`cq_lock`), kernel-authoritative `kernel_cq_tail`, and `sync::Event`.
-/// `PrimitiveKind::HwToken` actors attach directly to `ours::irq` (`RegistrationOptions::Oneshot`)
-/// and accept `Bind`, `Ack`, `Unbind`, and `Trigger` commands as SQEs via `ring_enter`.
+/// Architectural invariants:
+/// 1. **Lock-Free Per-Domain Capability Space**: Each active domain (`KoId`, cached in O(1) on
+///    `ProcessDispatcher::sandbox_token()`) owns a lazily allocated, generation-recycled
+///    `DomainCapSpace` containing a wait-free generational SeqLock `CapTable`. Hot `enter_ring`
+///    submissions resolve capabilities, verify quota liveness, select `Endpoint` workers, mint
+///    per-ring local `ReplyToken`s, and coalesce CQ commits with **zero global `m_lock`
+///    acquisitions**.
+/// 2. **Decoupled Logical Endpoints**: `PrimitiveKind::Endpoint` separates stable badged service
+///    routing identity from physical SPSC `EventRing` buffers (`16..256` entries), supporting
+///    `1..8` attached worker rings for MPMC distribution and transparent crash hot-rebind.
+/// 3. **Exact Reserved-Credit Lossless Flow Control**: Every armed asynchronous Oneshot kernel
+///    source (`HwToken`, `TimerToken`, `SignalToken`) pre-reserves one completion credit on its
+///    bound `EventRing` (`unreserved_free = total_free - reserved_async_slots`), guaranteeing zero
+///    dropped hardware interrupts, timers, or lifecycle signals under 100% RPC saturation while
+///    preserving backpressured user SQEs in-place at `sq_ctrl.head` (`RingEnterOptions::WaitSend`).
+/// 4. **Unified Deadlines, Timers, Signals, and Chained Transactions**: `enter_ring` enforces
+///    monotonic `Instant` deadlines across both send backpressure and completion waits, while
+///    `SQE_FLAG_CHAIN` executes multi-capability delegations as all-or-nothing transactions.
 class KernelRingEngine final {
   public:
-    static constexpr usize MAX_DOMAINS = 32;
-    static constexpr usize MAX_QUOTAS = 128;
-    static constexpr usize MAX_RINGS = 32;
-    static constexpr usize MAX_FRAMES = 32;
+    static constexpr usize MAX_DOMAINS = 64;
+    static constexpr usize MAX_QUOTAS = 256;
+    static constexpr usize MAX_RINGS = 64;
+    static constexpr usize MAX_ENDPOINTS = 64;
+    static constexpr usize MAX_ENDPOINT_WORKERS = 8;
+    static constexpr usize MAX_FRAMES = 64;
     static constexpr usize MAX_HW_TOKENS = 32;
-    static constexpr usize MAX_REPLIES = 128;
-    static constexpr usize DOMAIN_CAP_SLOTS = 128;
-    static constexpr u32 DOMAIN_QUOTA_LIMIT = 64;
-    static constexpr u32 SESSION_QUOTA_LIMIT = 32;
+    static constexpr usize MAX_TIMERS = 32;
+    static constexpr usize MAX_SIGNALS = 32;
+    static constexpr usize LOCAL_REPLIES_PER_RING = 64;
+    static constexpr usize DOMAIN_CAP_SLOTS = 256;
+    static constexpr u32 DOMAIN_QUOTA_LIMIT = 128;
+    static constexpr u32 SESSION_QUOTA_LIMIT = 64;
     static constexpr usize RING_CAPACITY = EVENT_RING_CAPACITY;
 
     using SharedPage = ::event_ring::SharedRingPage<RING_CAPACITY>;
@@ -64,9 +87,15 @@ class KernelRingEngine final {
     [[nodiscard]]
     static auto global() noexcept -> KernelRingEngine &;
 
-    /// Allocates a pinned 4 KiB shared VMO page, initializes its SQ/CQ headers and per-ring
-    /// runtime state, registers an EventRing entity under |domain_koid|'s quota, and mints its
-    /// root capability token.
+    /// Allocates a logical `Endpoint` entity under |domain_koid|'s quota and mints its root
+    /// `Send|Receive|Mint|Grant|Manage` capability token.
+    [[nodiscard]]
+    auto create_endpoint(KoId domain_koid, EndpointCreateOptions options, CapToken *cap_out,
+                         u64 *token_io = nullptr) -> Status;
+
+    /// Allocates a pinned physically contiguous shared VMO (`16..256` entries selected by
+    /// |options|), initializes its SQ/CQ headers and per-ring runtime state, registers an
+    /// `EventRing` entity under |domain_koid|'s quota, and mints its root capability token.
     [[nodiscard]]
     auto create_ring(KoId domain_koid, RingCreateOptions options, CapToken *cap_out,
                      object::KernelHandle<object::VmoDispatcher> *vmo_out, Rights *vmo_rights_out,
@@ -97,6 +126,20 @@ class KernelRingEngine final {
     [[nodiscard]]
     auto create_physical_hw_token(KoId domain_koid, VIrqNum virq, CapRights rights,
                                   CapToken *out_cap, u64 *token_io = nullptr) -> Status;
+
+    /// Allocates a monotonic `TimerToken` actor in |domain_koid| armed and cancelled via
+    /// `TimerOp::{ArmAbsolute, Cancel}` SQEs.
+    [[nodiscard]]
+    auto create_timer_token(KoId domain_koid, CapRights rights, CapToken *out_cap,
+                            u64 *token_io = nullptr) -> Status;
+
+    /// Allocates a oneshot `SignalToken` actor watching |watched| (such as a child
+    /// `ProcessDispatcher` for `Signals::Terminated`) via `object::SignalObserver` upon
+    /// `SignalOp::Bind`.
+    [[nodiscard]]
+    auto create_signal_token(KoId domain_koid, ustl::Arc<object::Dispatcher> watched,
+                             Signals default_signals, CapRights rights, CapToken *out_cap,
+                             u64 *token_io = nullptr) -> Status;
 
     /// Checks whether |src_cap| in |domain_koid| exists and permits derivation with |rights_mask|
     /// and |badge|, enforcing `BadHandle > AccessDenied > InvArgs` precedence before argument
@@ -137,16 +180,27 @@ class KernelRingEngine final {
                     u64 *token_io = nullptr) -> Status;
 
     /// Verifies that |ring_cap| in |domain_koid| names a live `EventRing` with `CapRights::Receive`
-    /// (`BadHandle > BadType > AccessDenied`).
+    /// (`BadHandle > BadType > AccessDenied`) without acquiring the global engine mutex.
     [[nodiscard]]
     auto validate_enter_cap(KoId domain_koid, CapToken ring_cap, u64 *token_io = nullptr) -> Status;
 
-    /// Drains up to |max_submit| SQ entries from |ring_cap|, routes capability-checked messages,
-    /// `HwToken` SQE commands, in-band capability transfers, and one-shot replies, and reports the
-    /// routed count and ready CQ count (blocking when `RingEnterOptions::Wait` is set).
+    /// Commits up to |max_submit| SQ entries from |ring_cap| without acquiring the global engine
+    /// mutex on hot paths, honoring in-place backpressure (`RingEnterOptions::WaitSend`), atomic
+    /// `SQE_FLAG_CHAIN` transactions, and monotonic `deadline` timeouts (`RingEnterOptions::Wait`).
     [[nodiscard]]
     auto enter_ring(KoId domain_koid, CapToken ring_cap, u32 max_submit, RingEnterOptions options,
-                    u32 *submitted_out, u32 *cq_ready_out, u64 *token_io = nullptr) -> Status;
+                    Instant deadline, u32 *submitted_out, u32 *cq_ready_out,
+                    u64 *token_io = nullptr) -> Status;
+
+    /// Convenience overload waiting without a deadline (`INSTANT_INFINITE`).
+    [[nodiscard]]
+    FORCE_INLINE
+    auto enter_ring(KoId const domain_koid, CapToken const ring_cap, u32 const max_submit,
+                    RingEnterOptions const options, u32 *const submitted_out,
+                    u32 *const cq_ready_out, u64 *const token_io = nullptr) -> Status {
+        return enter_ring(domain_koid, ring_cap, max_submit, options, INSTANT_INFINITE,
+                          submitted_out, cq_ready_out, token_io);
+    }
 
     /// Delivers a hardware or synthetic IRQ completion directly onto |ring_cap| in |domain_koid|
     /// and wakes any thread sleeping in `enter_ring(..., RingEnterOptions::Wait)`.
@@ -154,42 +208,57 @@ class KernelRingEngine final {
     auto post_irq(KoId domain_koid, CapToken ring_cap, u64 irq_vector, u64 timestamp,
                   u64 *token_io = nullptr) -> Status;
 
-    /// Revokes a domain's root quota node and reclaims all capabilities, rings, frames, HwTokens,
-    /// and pending replies owned by |domain_koid|.
+    /// Revokes a domain's root quota node and reclaims all capabilities, rings, endpoints, frames,
+    /// HwTokens, TimerTokens, SignalTokens, and pending replies owned by |domain_koid|.
     auto reclaim_domain(KoId domain_koid, u64 sandbox_token = 0) -> void;
 
   private:
     struct DomainTag {};
     struct RingTag {};
+    struct EndpointTag {};
     struct FrameTag {};
     struct HwTokenTag {};
+    struct TimerTag {};
+    struct SignalTag {};
 
     using DomainId = ecs_cap::EntityId<DomainTag>;
     using RingId = ecs_cap::EntityId<RingTag>;
+    using EndpointId = ecs_cap::EntityId<EndpointTag>;
     using FrameId = ecs_cap::EntityId<FrameTag>;
     using HwTokenId = ecs_cap::EntityId<HwTokenTag>;
-    using DoomList = std::array<ustl::Arc<mm::VmObject>, MAX_RINGS + MAX_FRAMES>;
+    using TimerId = ecs_cap::EntityId<TimerTag>;
+    using SignalId = ecs_cap::EntityId<SignalTag>;
+
+    struct DoomedObjects {
+        std::array<ustl::Arc<mm::VmObject>, MAX_RINGS + MAX_FRAMES> vmos{};
+        usize vmo_count = 0;
+        std::array<ustl::Arc<object::Dispatcher>, MAX_SIGNALS> dispatchers{};
+        usize disp_count = 0;
+    };
 
     struct DomainMeta {
         KoId koid = 0;
         ecs_cap::QuotaId root_quota{};
     };
 
-    struct RingMeta {
-        DomainId owner{};
-        DomainId receiver{};
-        SharedPage *page = nullptr;
+    /// Lazily allocated, generation-recycled per-domain capability space. Retained across domain
+    /// generations so wait-free concurrent readers never touch freed memory.
+    struct alignas(64) DomainCapSpace {
+        std::atomic<u32> live_generation{0};
+        u32 slot_index = 0;
+        std::atomic<KoId> koid{0};
+        std::atomic<u64> packed_root_quota{0};
+        ecs_cap::CapTable<DOMAIN_CAP_SLOTS> caps{};
     };
 
-    /// Per-ring leaf IRQ-safe completion synchronization and blocking wait runtime (`L3` in the
-    /// `m_lock -> L1 -> L2 -> L3` lock hierarchy). Never acquires `m_lock` or `L2`.
-    struct RingRuntime {
-        mutable lockdep::Lock<sync::SpinLock> cq_lock{
-            lockdep::lock_class<struct EventRingCqSpinLock>()};
-        u32 live_generation TA_GUARDED(cq_lock) = 0;
-        SharedPage *page TA_GUARDED(cq_lock) = nullptr;
-        u32 kernel_cq_tail TA_GUARDED(cq_lock) = 0;
-        sync::Event wake_event{};
+    struct RingMeta {
+        DomainId owner{};
+        void *base = nullptr;
+        u32 capacity = 0;
+    };
+
+    struct EndpointMeta {
+        DomainId owner{};
     };
 
     struct FrameMeta {
@@ -201,9 +270,56 @@ class KernelRingEngine final {
         DomainId owner{};
     };
 
+    struct TimerMeta {
+        DomainId owner{};
+    };
+
+    struct SignalMeta {
+        DomainId owner{};
+    };
+
+    struct LocalReplyEntry {
+        RingId client_reply_ring{};
+        ecs_cap::QuotaId quota{};
+        u32 correlation_id = 0;
+    };
+
+    /// Per-ring synchronization, local one-shot reply bitmask, Oneshot async credit reservation,
+    /// and wait queues.
+    ///
+    /// Lock order: `sq_lock -> m_lock -> actor op_lock -> L1 -> L2 -> cq_lock (L3 leaf)`.
+    struct alignas(64) RingRuntime {
+        mutable lockdep::Lock<sync::Mutex> sq_lock{lockdep::lock_class<struct EventRingSqMutex>()};
+        std::atomic<u32> fast_generation{0};
+        std::atomic<u64> packed_consumer_domain{0};
+        std::atomic<u32> space_waiters{0};
+        void *sq_base TA_GUARDED(sq_lock) = nullptr;
+        u32 sq_capacity TA_GUARDED(sq_lock) = 0;
+
+        mutable lockdep::Lock<sync::SpinLock> cq_lock{
+            lockdep::lock_class<struct EventRingCqSpinLock>()};
+        u32 live_generation TA_GUARDED(cq_lock) = 0;
+        ::event_ring::DynamicRingView view TA_GUARDED(cq_lock){};
+        u32 kernel_cq_tail TA_GUARDED(cq_lock) = 0;
+        u32 reserved_async_slots TA_GUARDED(cq_lock) = 0;
+        u32 cq_waiters TA_GUARDED(cq_lock) = 0;
+        u64 reply_used_mask TA_GUARDED(cq_lock) = 0;
+        std::array<u32, LOCAL_REPLIES_PER_RING> reply_gens TA_GUARDED(cq_lock){};
+        std::array<LocalReplyEntry, LOCAL_REPLIES_PER_RING> reply_entries TA_GUARDED(cq_lock){};
+
+        sync::Event wake_event{};
+        sync::Event space_wake_event{};
+    };
+
+    /// Lock-free logical Endpoint routing state supporting 1..8 attached worker EventRings.
+    struct alignas(64) EndpointRuntime {
+        std::atomic<u32> live_generation{0};
+        std::atomic<u32> worker_count{0};
+        std::atomic<u32> rr_cursor{0};
+        std::array<std::atomic<u64>, MAX_ENDPOINT_WORKERS> packed_workers{};
+    };
+
     /// Address-stable interrupt actor state (`L2` in `m_lock -> L1 -> L2 -> L3`).
-    /// `irq::attach`, `irq::unmask`, `irq::finalize_oneshot`, and `irq::detach` are always invoked
-    /// with `lock` (`L2`) and `RingRuntime::cq_lock` (`L3`) dropped.
     struct HwTokenRuntime {
         HwTokenRuntime() noexcept
             : registration(
@@ -225,6 +341,7 @@ class KernelRingEngine final {
         VIrqNum virq TA_GUARDED(lock) = VIrqNum::Invalid;
         RingId bound_ring TA_GUARDED(lock){};
         u64 vector_badge TA_GUARDED(lock) = 0;
+        bool credit_reserved TA_GUARDED(lock) = false;
         bool in_flight TA_GUARDED(lock) = false;
         bool pending_coalesced TA_GUARDED(lock) = false;
         u64 pending_timestamp TA_GUARDED(lock) = 0;
@@ -232,17 +349,61 @@ class KernelRingEngine final {
         irq::Registration registration;
     };
 
-    struct ReplyRoute {
-        RingId server_ring{};
-        RingId client_reply_ring{};
-        u64 client_badge = 0;
-        u32 correlation_id = 0;
+    /// Address-stable monotonic timer actor state (`op_lock` serializes thread-context arm/cancel
+    /// so `timer.cancel()` runs with `state_lock` dropped, preventing timer callback deadlocks).
+    struct TimerRuntime {
+        TimerRuntime() = default;
+        TimerRuntime(TimerRuntime const &) = delete;
+        auto operator=(TimerRuntime const &) -> TimerRuntime & = delete;
+
+        mutable lockdep::Lock<sync::Mutex> op_lock{
+            lockdep::lock_class<struct EventRingTimerOpMutex>()};
+        mutable lockdep::Lock<sync::SpinLock> state_lock{
+            lockdep::lock_class<struct EventRingTimerSpinLock>()};
+        KernelRingEngine *engine = nullptr;
+        std::atomic<u32> fast_generation{0};
+        u32 live_generation TA_GUARDED(state_lock) = 0;
+        RingId bound_ring TA_GUARDED(state_lock){};
+        u64 timer_badge TA_GUARDED(state_lock) = 0;
+        bool credit_reserved TA_GUARDED(state_lock) = false;
+        time::Timer timer{time::ClockId::Monotonic};
+    };
+
+    /// Address-stable generic kernel-object signal actor implementing `object::SignalObserver`.
+    struct SignalRuntime final: public object::SignalObserver {
+        SignalRuntime() = default;
+        SignalRuntime(SignalRuntime const &) = delete;
+        auto operator=(SignalRuntime const &) -> SignalRuntime & = delete;
+
+        auto on_match(Signals signals) -> void override;
+        auto on_cancel(Signals signals) -> void override;
+
+        mutable lockdep::Lock<sync::Mutex> op_lock{
+            lockdep::lock_class<struct EventRingSignalOpMutex>()};
+        mutable lockdep::Lock<sync::SpinLock> state_lock{
+            lockdep::lock_class<struct EventRingSignalSpinLock>()};
+        KernelRingEngine *engine = nullptr;
+        std::atomic<u32> fast_generation{0};
+        u32 live_generation TA_GUARDED(state_lock) = 0;
+        KoId watched_koid = 0;
+        Signals default_signals = Signals::None;
+        ustl::Arc<object::Dispatcher> watched TA_GUARDED(op_lock){};
+        bool attached TA_GUARDED(op_lock) = false;
+        RingId bound_ring TA_GUARDED(state_lock){};
+        u64 signal_badge TA_GUARDED(state_lock) = 0;
+        bool credit_reserved TA_GUARDED(state_lock) = false;
     };
 
     struct DelegatedCapCleanup {
         DomainId dst_domain{};
         ecs_cap::CapSlotId installed_slot{};
         ecs_cap::QuotaId minted_quota{};
+    };
+
+    enum class RouteOutcome : u8 {
+        Delivered = 0,
+        Rejected = 1,
+        Backpressured = 2,
     };
 
     [[nodiscard]]
@@ -258,24 +419,121 @@ class KernelRingEngine final {
         };
     }
 
+    [[nodiscard]]
+    static constexpr auto pack_ring_id(RingId const id) noexcept -> u64 {
+        return (static_cast<u64>(id.generation) << 32u) | static_cast<u64>(id.index);
+    }
+
+    [[nodiscard]]
+    static constexpr auto unpack_ring_id(u64 const raw) noexcept -> RingId {
+        return RingId{
+            .index = static_cast<u32>(raw & 0xFFFF'FFFFull),
+            .generation = static_cast<u32>(raw >> 32u),
+        };
+    }
+
+    [[nodiscard]]
+    static constexpr auto pack_quota_id(ecs_cap::QuotaId const id) noexcept -> u64 {
+        return (static_cast<u64>(id.generation) << 32u) | static_cast<u64>(id.index);
+    }
+
+    [[nodiscard]]
+    static constexpr auto unpack_quota_id(u64 const raw) noexcept -> ecs_cap::QuotaId {
+        return ecs_cap::QuotaId{
+            .index = static_cast<u32>(raw & 0xFFFF'FFFFull),
+            .generation = static_cast<u32>(raw >> 32u),
+        };
+    }
+
+    [[nodiscard]]
+    static constexpr auto pack_reply_index(u32 const ring_index, u32 const slot_index) noexcept
+        -> u32 {
+        return (ring_index << 8u) | (slot_index & 0xFFu);
+    }
+
     static auto on_hw_interrupt(VIrqNum id, void *context) -> irq::IrqReturn;
     static auto on_hw_line_revoked(VIrqNum id, void *context) -> void;
     static auto is_hw_oneshot_ready(void *context) -> bool;
+    static auto on_timer_expired(TimerRuntime *rt, time::Timer *timer)
+        -> time::Timer::HandlerResult;
 
     TA_REQUIRES(hw.lock)
     static auto deliver_hw_irq_locked(HwTokenRuntime &hw, u64 timestamp) noexcept -> void;
 
-    auto activate_ring_runtime(RingId ring_id, SharedPage *page) noexcept -> void;
+    auto deliver_signal_event(SignalRuntime &sig, Signals signals, bool canceled) noexcept -> void;
+
+    [[nodiscard]]
+    auto resolve_domain_fast(KoId domain_koid, u64 *token_io,
+                             DomainId *id_out = nullptr) const noexcept -> DomainCapSpace *;
+
+    [[nodiscard]]
+    auto resolve_domain_by_id_fast(DomainId id) const noexcept -> DomainCapSpace *;
+
+    auto activate_ring_runtime(RingId ring_id, DomainId owner, void *base, u32 capacity) noexcept
+        -> void;
     auto teardown_ring_runtime(u32 ring_index) noexcept -> void;
+    auto teardown_endpoint_runtime(u32 ep_index) noexcept -> void;
     auto teardown_hw_token_runtime(u32 hw_index) noexcept -> void;
+    auto teardown_timer_runtime(u32 timer_index) noexcept -> void;
+    auto teardown_signal_runtime(u32 signal_index, DoomedObjects &doomed) noexcept -> void;
+
+    [[nodiscard]]
+    auto reserve_async_slot(RingId ring_id) noexcept -> bool;
+    auto release_async_slot(RingId ring_id) noexcept -> void;
+
+    [[nodiscard]]
+    auto push_cqe_to_ring(RingId ring_id, ::event_ring::CompletionEntry const &cqe,
+                          bool use_reserved_async = false,
+                          bool consume_reserved_async = false) noexcept -> Status;
+
+    [[nodiscard]]
+    auto ring_unreserved_free(RingId ring_id) const noexcept -> u32;
+
+    [[nodiscard]]
+    auto select_endpoint_worker_fast(EndpointId ep_id, u64 badge, RingId *wait_ring_out) noexcept
+        -> std::expected<RingId, RouteOutcome>;
 
     [[nodiscard]]
     auto create_hw_token_impl(KoId domain_koid, bool is_virtual, VIrqNum virq, CapRights rights,
                               CapToken *out_cap, u64 *token_io) -> Status;
 
     [[nodiscard]]
-    auto push_cqe_to_ring(RingId ring_id, ::event_ring::CompletionEntry const &cqe) noexcept
-        -> Status;
+    auto route_hw_token_op(DomainCapSpace &sender_space, ecs_cap::Capability const &hw_cap,
+                           ::event_ring::SubmissionEntry const &sqe) noexcept -> bool;
+
+    [[nodiscard]]
+    auto route_timer_op(DomainCapSpace &sender_space, ecs_cap::Capability const &timer_cap,
+                        ::event_ring::SubmissionEntry const &sqe) noexcept -> bool;
+
+    [[nodiscard]]
+    auto route_signal_op(DomainCapSpace &sender_space, ecs_cap::Capability const &sig_cap,
+                         ::event_ring::SubmissionEntry const &sqe) noexcept -> bool;
+
+    [[nodiscard]]
+    auto route_endpoint_op(DomainCapSpace &sender_space, ecs_cap::Capability const &ep_cap,
+                           ::event_ring::SubmissionEntry const &sqe) noexcept -> bool;
+
+    [[nodiscard]]
+    auto commit_fast_inline_run(DomainCapSpace &sender_space, ecs_cap::QuotaId sender_quota,
+                                RingId source_ring,
+                                std::span<::event_ring::SubmissionEntry const> sqes,
+                                u32 *committed_out, RingId *blocked_ring_out) noexcept
+        -> RouteOutcome;
+
+    [[nodiscard]]
+    auto commit_chain_transaction(DomainId sender_domain, DomainCapSpace &sender_space,
+                                  ecs_cap::QuotaId sender_quota, RingId source_ring,
+                                  std::span<::event_ring::SubmissionEntry const> chain,
+                                  RingId *blocked_ring_out) noexcept -> RouteOutcome;
+
+    TA_REQUIRES(m_lock)
+    auto detach_ring_from_endpoints_locked(RingId dead_ring) noexcept -> void;
+
+    TA_REQUIRES(m_lock)
+    auto unbind_actors_for_ring_locked(RingId dead_ring) noexcept -> void;
+
+    TA_REQUIRES(m_lock)
+    auto drop_replies_for_ring_locked(RingId dead_ring) noexcept -> void;
 
     TA_REQUIRES(m_lock)
     auto find_ring_by_vmo_locked(mm::VmObject const *vmo) const noexcept -> ustl::Option<RingId>;
@@ -296,8 +554,7 @@ class KernelRingEngine final {
     auto is_live_entity_locked(ecs_cap::Capability const &cap) const noexcept -> bool;
 
     TA_REQUIRES(m_lock)
-    auto prepare_delegated_payload_locked(DomainId sender_domain,
-                                          ecs_cap::CapTable<DOMAIN_CAP_SLOTS> &sender_caps,
+    auto prepare_delegated_payload_locked(DomainId sender_domain, DomainCapSpace &sender_space,
                                           DomainId dst_domain,
                                           ::event_ring::SubmissionEntry const &sqe,
                                           ::event_ring::CompletionEntry &cqe,
@@ -307,44 +564,31 @@ class KernelRingEngine final {
     auto rollback_delegated_cap_locked(DelegatedCapCleanup const &cleanup) noexcept -> void;
 
     TA_REQUIRES(m_lock)
-    auto sweep_all_locked(DoomList &doomed, usize &doomed_count) noexcept -> void;
-
-    TA_REQUIRES(m_lock)
-    auto drop_replies_for_ring_locked(RingId dead_ring) noexcept -> void;
-
-    TA_REQUIRES(m_lock)
-    auto unbind_hw_tokens_for_ring_locked(RingId dead_ring) noexcept -> void;
-
-    TA_REQUIRES(m_lock)
-    auto route_hw_token_op_locked(ecs_cap::CapTable<DOMAIN_CAP_SLOTS> &sender_caps,
-                                  ecs_cap::Capability const &hw_cap,
-                                  ::event_ring::SubmissionEntry const &sqe) noexcept -> bool;
-
-    TA_REQUIRES(m_lock)
-    auto route_one_locked(DomainId sender_domain, ecs_cap::QuotaId sender_quota,
-                          ecs_cap::CapTable<DOMAIN_CAP_SLOTS> &sender_caps, RingId source_ring,
-                          ::event_ring::SubmissionEntry const &sqe) noexcept -> bool;
+    auto sweep_all_locked(DoomedObjects &doomed) noexcept -> void;
 
     std::atomic<u32> m_live_domains{0};
+    std::array<std::atomic<DomainCapSpace *>, MAX_DOMAINS> m_domain_spaces{};
     std::array<RingRuntime, MAX_RINGS> m_ring_runtimes{};
+    std::array<EndpointRuntime, MAX_ENDPOINTS> m_endpoint_runtimes{};
     std::array<HwTokenRuntime, MAX_HW_TOKENS> m_hw_runtimes{};
+    std::array<TimerRuntime, MAX_TIMERS> m_timer_runtimes{};
+    std::array<SignalRuntime, MAX_SIGNALS> m_signal_runtimes{};
 
     mutable lockdep::Lock<sync::Mutex> m_lock{lockdep::lock_class<struct KernelRingEngineLock>()};
 
-    ecs_cap::QuotaLedger<MAX_QUOTAS> m_quotas TA_GUARDED(m_lock){};
+    // Note: QuotaLedger::is_active() is atomic and safe for lock-free hot-path liveness checks;
+    // quota mutations (create_root, derive, revoke, reclaim) serialize under m_lock.
+    ecs_cap::QuotaLedger<MAX_QUOTAS> m_quotas{};
     ecs_cap::SoaObjectPool<DomainTag, MAX_DOMAINS, DomainMeta> m_domains TA_GUARDED(m_lock){};
-    std::array<ecs_cap::CapTable<DOMAIN_CAP_SLOTS>, MAX_DOMAINS> m_cap_tables TA_GUARDED(m_lock){};
-
     ecs_cap::SoaObjectPool<RingTag, MAX_RINGS, RingMeta> m_rings TA_GUARDED(m_lock){};
     std::array<ustl::Arc<mm::VmObject>, MAX_RINGS> m_ring_vmos TA_GUARDED(m_lock){};
-
+    ecs_cap::SoaObjectPool<EndpointTag, MAX_ENDPOINTS, EndpointMeta>
+        m_endpoints TA_GUARDED(m_lock){};
     ecs_cap::SoaObjectPool<FrameTag, MAX_FRAMES, FrameMeta> m_frames TA_GUARDED(m_lock){};
     std::array<ustl::Arc<mm::VmObject>, MAX_FRAMES> m_frame_vmos TA_GUARDED(m_lock){};
-
     ecs_cap::SoaObjectPool<HwTokenTag, MAX_HW_TOKENS, HwTokenMeta> m_hw_tokens TA_GUARDED(m_lock){};
-
-    ecs_cap::SoaObjectPool<::event_ring::ReplyTag, MAX_REPLIES, ReplyRoute>
-        m_replies TA_GUARDED(m_lock){};
+    ecs_cap::SoaObjectPool<TimerTag, MAX_TIMERS, TimerMeta> m_timers TA_GUARDED(m_lock){};
+    ecs_cap::SoaObjectPool<SignalTag, MAX_SIGNALS, SignalMeta> m_signals TA_GUARDED(m_lock){};
 };
 } // namespace ours::event_ring_k
 

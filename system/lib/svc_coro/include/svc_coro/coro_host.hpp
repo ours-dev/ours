@@ -268,8 +268,8 @@ class [[nodiscard]] SlabTask final {
 /// Unified completion key on which an in-flight coroutine suspends inside CoroServiceHost.
 ///
 /// Matches incoming EventRing CompletionEntries uniformly across hardware/virtual IRQs
-/// (`kind = IrqFired, match_key = irq_vector`) and nested sub-RPC responses
-/// (`kind = RpcResponse, match_key = sub_correlation_id`).
+/// (`IrqFired`), monotonic timers (`TimerExpired`), generic object lifecycle signals
+/// (`SignalObserved`), and nested sub-RPC responses (`RpcResponse`).
 struct CompletionTicket {
     bool armed = false;
     event_ring::CompletionKind kind = event_ring::CompletionKind::IrqFired;
@@ -290,6 +290,24 @@ struct CompletionTicket {
     }
 
     [[nodiscard]]
+    static constexpr auto timer(u64 const timer_badge) noexcept -> CompletionTicket {
+        return CompletionTicket{
+            .armed = true,
+            .kind = event_ring::CompletionKind::TimerExpired,
+            .match_key = timer_badge,
+        };
+    }
+
+    [[nodiscard]]
+    static constexpr auto signal(u64 const signal_badge) noexcept -> CompletionTicket {
+        return CompletionTicket{
+            .armed = true,
+            .kind = event_ring::CompletionKind::SignalObserved,
+            .match_key = signal_badge,
+        };
+    }
+
+    [[nodiscard]]
     static constexpr auto rpc_response(u32 const correlation_id) noexcept -> CompletionTicket {
         return CompletionTicket{
             .armed = true,
@@ -303,7 +321,9 @@ struct CompletionTicket {
         if (!armed || cqe.kind != kind) {
             return false;
         }
-        if (kind == event_ring::CompletionKind::IrqFired) {
+        if (kind == event_ring::CompletionKind::IrqFired ||
+            kind == event_ring::CompletionKind::TimerExpired ||
+            kind == event_ring::CompletionKind::SignalObserved) {
             return cqe.sender_badge == match_key;
         }
         if (kind == event_ring::CompletionKind::RpcResponse) {
@@ -331,12 +351,15 @@ class SuspendHooks {
     ~SuspendHooks() = default;
 };
 
-/// Context passed into each coroutine handler so it can suspend on hardware IRQs, batch HwToken
-/// acknowledgements, and co_await nested downstream RPCs over the service's unified EventRing.
+/// Address-stable per-slot context passed into each coroutine handler so it can suspend across
+/// arbitrarily many sequential hardware IRQs, monotonic timers, kernel-object signals, and nested
+/// downstream RPCs over its unified EventRing.
 class HandlerContext final {
   public:
+    constexpr HandlerContext() = default;
+
     constexpr HandlerContext(SuspendHooks &hooks, u32 const slot) noexcept
-        : m_hooks(hooks), m_slot(slot) {}
+        : m_hooks(&hooks), m_slot(slot) {}
 
     struct IrqAwaiter {
         SuspendHooks &hooks;
@@ -360,6 +383,75 @@ class HandlerContext final {
                 auto _ = hooks.enqueue_sqe(event_ring::SubmissionEntry::make_hw_ack(ack_hw_slot));
             }
             return ts;
+        }
+    };
+
+    struct TimerAwaiter {
+        SuspendHooks &hooks;
+        u32 slot = 0;
+        ecs_cap::CapSlotId timer_slot{};
+        u64 timer_badge = 0;
+        ours::Instant deadline = 0;
+        bool enqueue_ok = true;
+
+        [[nodiscard]]
+        constexpr auto await_ready() const noexcept -> bool {
+            return false;
+        }
+
+        auto await_suspend(std::coroutine_handle<> const /*caller*/) noexcept -> bool {
+            if (timer_slot.alive()) {
+                enqueue_ok = hooks.enqueue_sqe(event_ring::SubmissionEntry::make_timer_arm(
+                    timer_slot, hooks.self_ring_slot(), timer_badge, deadline));
+                if (!enqueue_ok) {
+                    return false;
+                }
+            }
+            hooks.park_on_ticket(slot, CompletionTicket::timer(timer_badge));
+            return true;
+        }
+
+        [[nodiscard]]
+        auto await_resume() const noexcept -> std::expected<u64, event_ring::RingErr> {
+            if (!enqueue_ok) {
+                return std::unexpected(event_ring::RingErr::RingFull);
+            }
+            return hooks.resumed_cqe(slot).read_inline<u64>();
+        }
+    };
+
+    struct SignalAwaiter {
+        SuspendHooks &hooks;
+        u32 slot = 0;
+        ecs_cap::CapSlotId signal_slot{};
+        u64 signal_badge = 0;
+        u32 trigger_signals = 0;
+        bool enqueue_ok = true;
+
+        [[nodiscard]]
+        constexpr auto await_ready() const noexcept -> bool {
+            return false;
+        }
+
+        auto await_suspend(std::coroutine_handle<> const /*caller*/) noexcept -> bool {
+            if (signal_slot.alive()) {
+                enqueue_ok = hooks.enqueue_sqe(event_ring::SubmissionEntry::make_signal_bind(
+                    signal_slot, hooks.self_ring_slot(), signal_badge, trigger_signals));
+                if (!enqueue_ok) {
+                    return false;
+                }
+            }
+            hooks.park_on_ticket(slot, CompletionTicket::signal(signal_badge));
+            return true;
+        }
+
+        [[nodiscard]]
+        auto await_resume() const noexcept
+            -> std::expected<event_ring::SignalObservedPayload, event_ring::RingErr> {
+            if (!enqueue_ok) {
+                return std::unexpected(event_ring::RingErr::RingFull);
+            }
+            return hooks.resumed_cqe(slot).read_inline<event_ring::SignalObservedPayload>();
         }
     };
 
@@ -403,7 +495,7 @@ class HandlerContext final {
     [[nodiscard]]
     constexpr auto wait_for_irq(u64 const irq_vector) noexcept -> IrqAwaiter {
         return IrqAwaiter{
-            .hooks = m_hooks,
+            .hooks = *m_hooks,
             .slot = m_slot,
             .irq_vector = irq_vector,
             .ack_hw_slot = {},
@@ -416,10 +508,63 @@ class HandlerContext final {
     constexpr auto wait_and_ack_irq(ecs_cap::CapSlotId const hw_slot, u64 const irq_vector) noexcept
         -> IrqAwaiter {
         return IrqAwaiter{
-            .hooks = m_hooks,
+            .hooks = *m_hooks,
             .slot = m_slot,
             .irq_vector = irq_vector,
             .ack_hw_slot = hw_slot,
+        };
+    }
+
+    /// Arms |timer_slot| for |deadline| (when alive) and suspends until `TimerExpired` arrives for
+    /// |timer_badge|.
+    [[nodiscard]]
+    constexpr auto sleep_until(ecs_cap::CapSlotId const timer_slot, u64 const timer_badge,
+                               ours::Instant const deadline) noexcept -> TimerAwaiter {
+        return TimerAwaiter{
+            .hooks = *m_hooks,
+            .slot = m_slot,
+            .timer_slot = timer_slot,
+            .timer_badge = timer_badge,
+            .deadline = deadline,
+        };
+    }
+
+    /// Suspends until `TimerExpired` arrives for an already-armed |timer_badge|.
+    [[nodiscard]]
+    constexpr auto wait_for_timer(u64 const timer_badge) noexcept -> TimerAwaiter {
+        return TimerAwaiter{
+            .hooks = *m_hooks,
+            .slot = m_slot,
+            .timer_slot = {},
+            .timer_badge = timer_badge,
+            .deadline = 0,
+        };
+    }
+
+    /// Binds |signal_slot| onto this service's EventRing (when alive) and suspends until
+    /// `SignalObserved` arrives for |signal_badge|.
+    [[nodiscard]]
+    constexpr auto bind_and_wait_signal(ecs_cap::CapSlotId const signal_slot,
+                                        u64 const signal_badge,
+                                        u32 const trigger_signals = 0) noexcept -> SignalAwaiter {
+        return SignalAwaiter{
+            .hooks = *m_hooks,
+            .slot = m_slot,
+            .signal_slot = signal_slot,
+            .signal_badge = signal_badge,
+            .trigger_signals = trigger_signals,
+        };
+    }
+
+    /// Suspends until `SignalObserved` arrives for an already-bound |signal_badge|.
+    [[nodiscard]]
+    constexpr auto wait_for_signal(u64 const signal_badge) noexcept -> SignalAwaiter {
+        return SignalAwaiter{
+            .hooks = *m_hooks,
+            .slot = m_slot,
+            .signal_slot = {},
+            .signal_badge = signal_badge,
+            .trigger_signals = 0,
         };
     }
 
@@ -431,33 +576,33 @@ class HandlerContext final {
                         typename SubMethod::Request const &req) noexcept
         -> RpcCallAwaiter<SubMethod> {
         return RpcCallAwaiter<SubMethod>{
-            .hooks = m_hooks,
+            .hooks = *m_hooks,
             .slot = m_slot,
             .target_cap = target_cap,
             .request = req,
         };
     }
 
-    /// Enqueues a one-way SubmissionEntry (such as HwTokenOp::Bind/Ack/Trigger or OneWay message)
-    /// onto the service's outbound submission ring.
+    /// Enqueues a one-way SubmissionEntry onto the service's outbound submission ring.
     [[nodiscard]]
     auto submit_one_way(event_ring::SubmissionEntry const &sqe) noexcept -> bool {
-        return m_hooks.enqueue_sqe(sqe);
+        return m_hooks->enqueue_sqe(sqe);
     }
 
     [[nodiscard]]
     auto incoming_cqe() const noexcept -> event_ring::CompletionEntry const & {
-        return m_hooks.request_cqe(m_slot);
+        return m_hooks->request_cqe(m_slot);
     }
 
   private:
-    SuspendHooks &m_hooks;
-    u32 m_slot;
+    SuspendHooks *m_hooks = nullptr;
+    u32 m_slot = 0;
 };
 
 /// Structure-of-Arrays coroutine service host multiplexing multi-method Protocol requests,
-/// hardware/virtual IRQ wakeups, nested sub-RPC replies, and BadgeRevoked teardown onto a fixed
-/// zero-heap slab pool using O(1) 64-bit occupancy bitmasks.
+/// hardware/virtual IRQ wakeups, monotonic timers, object lifecycle signals, nested sub-RPC
+/// replies, and BadgeRevoked teardown onto a fixed zero-heap slab pool using O(1) 64-bit occupancy
+/// bitmasks.
 template <usize MaxInFlight = 16, usize FrameSlotBytes = 512>
 class CoroServiceHost final: public SuspendHooks {
   public:
@@ -569,6 +714,8 @@ class CoroServiceHost final: public SuspendHooks {
                         return;
                     }
                     case event_ring::CompletionKind::IrqFired:
+                    case event_ring::CompletionKind::TimerExpired:
+                    case event_ring::CompletionKind::SignalObserved:
                     case event_ring::CompletionKind::RpcResponse: {
                         resume_matching_tickets(cqe);
                         return;
@@ -680,13 +827,14 @@ class CoroServiceHost final: public SuspendHooks {
         }
 
         m_tickets[slot] = CompletionTicket::none();
+        m_contexts[slot] = HandlerContext{*this, slot};
         auto const *const prev_req_cqe = m_current_request_cqe;
         auto const prev_starting = m_starting_slot;
         m_current_request_cqe = &cqe;
         m_starting_slot = slot;
 
-        HandlerContext ctx{*this, slot};
-        auto task = invoke_method_handler<Method>(handler, ctx, cqe.sender_badge, *req);
+        auto task =
+            invoke_method_handler<Method>(handler, m_contexts[slot], cqe.sender_badge, *req);
         if (!task.valid()) {
             m_current_request_cqe = prev_req_cqe;
             m_starting_slot = prev_starting;
@@ -797,6 +945,7 @@ class CoroServiceHost final: public SuspendHooks {
     std::array<u64, MaxInFlight> m_ordinals{};
     std::array<u32, MaxInFlight> m_correlations{};
     std::array<CompletionTicket, MaxInFlight> m_tickets{};
+    std::array<HandlerContext, MaxInFlight> m_contexts{};
     std::array<event_ring::CompletionEntry, MaxInFlight> m_request_cqes{};
     std::array<void *, MaxInFlight> m_coro_addrs{};
     std::array<SlotResumeFn, MaxInFlight> m_resume_fns{};

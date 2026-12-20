@@ -2,18 +2,21 @@
 /// Copyright (c) 2026 ours Developers
 #include <ours/interrupt.hpp>
 #include <ours/irq/mod.hpp>
+#include <ours/mm/alloc_flags.hpp>
 #include <ours/mm/physmap.hpp>
 #include <ours/object/process_dispatcher.hpp>
 #include <ours/syscall.hpp>
 #include <ours/time/clock.hpp>
 #include <ours/time/types.hpp>
 
+#include <bit>
 #include <utility>
 
 #include <cstring>
 
 #include <event_ring_k/engine.hpp>
 #include <gktl/init_hook.hpp>
+#include <heap/new.hpp>
 #include <ustl/lazy_init.hpp>
 
 namespace ours::event_ring_k {
@@ -32,7 +35,12 @@ namespace {
         std::to_underlying(CapRights::Receive) | std::to_underlying(CapRights::Send) |
         std::to_underlying(CapRights::Grant) | std::to_underlying(CapRights::Manage);
 
-    constexpr u32 VALID_RING_ENTER_OPTIONS = std::to_underlying(RingEnterOptions::Wait);
+    constexpr u32 ASYNC_TOKEN_MAX_RIGHTS = std::to_underlying(CapRights::Receive) |
+                                           std::to_underlying(CapRights::Grant) |
+                                           std::to_underlying(CapRights::Manage);
+
+    constexpr u32 VALID_RING_ENTER_OPTIONS =
+        std::to_underlying(RingEnterOptions::Wait) | std::to_underlying(RingEnterOptions::WaitSend);
 
     [[nodiscard]]
     constexpr auto has_unknown_rights_bits(CapRights const rights) noexcept -> bool {
@@ -53,6 +61,14 @@ namespace {
     [[nodiscard]]
     constexpr auto to_public_rights(ecs_cap::Rights const rights) noexcept -> CapRights {
         return static_cast<CapRights>(static_cast<u32>(std::to_underlying(rights)));
+    }
+
+    [[nodiscard]]
+    constexpr auto to_kernel_deadline(Instant const deadline) noexcept -> time::Deadline {
+        if (deadline == INSTANT_INFINITE) {
+            return time::Deadline::infinite();
+        }
+        return time::Deadline::at(TimePoint<>(Nanoseconds(deadline)));
     }
 
     [[nodiscard]]
@@ -135,6 +151,45 @@ namespace {
         return cqe;
     }
 
+    [[nodiscard]]
+    auto make_timer_cqe(u64 const timer_badge, u64 const timestamp) noexcept
+        -> ::event_ring::CompletionEntry {
+        ::event_ring::CompletionEntry cqe{
+            .kind = ::event_ring::CompletionKind::TimerExpired,
+            .mode = ::event_ring::PayloadMode::Inline,
+            .inline_size = sizeof(u64),
+            .status = 0,
+            .correlation_id = 0,
+            .sender_badge = timer_badge,
+            .reply_token = {},
+            .ordinal = 0,
+        };
+        std::memcpy(cqe.payload.data(), &timestamp, sizeof(timestamp));
+        return cqe;
+    }
+
+    [[nodiscard]]
+    auto make_signal_cqe(u64 const signal_badge, Signals const signals, bool const canceled,
+                         KoId const koid) noexcept -> ::event_ring::CompletionEntry {
+        ::event_ring::SignalObservedPayload const payload{
+            .asserted_signals = std::to_underlying(signals),
+            .canceled = canceled ? 1u : 0u,
+            .aux_code = static_cast<i64>(koid),
+        };
+        ::event_ring::CompletionEntry cqe{
+            .kind = ::event_ring::CompletionKind::SignalObserved,
+            .mode = ::event_ring::PayloadMode::Inline,
+            .inline_size = sizeof(payload),
+            .status = 0,
+            .correlation_id = 0,
+            .sender_badge = signal_badge,
+            .reply_token = {},
+            .ordinal = 0,
+        };
+        std::memcpy(cqe.payload.data(), &payload, sizeof(payload));
+        return cqe;
+    }
+
     ustl::LazyInit<KernelRingEngine> GLOBAL_ENGINE;
 
     auto on_process_dead_teardown(KoId const process_koid, u64 const sandbox_token) noexcept
@@ -154,16 +209,180 @@ auto KernelRingEngine::global() noexcept -> KernelRingEngine & {
     return *GLOBAL_ENGINE;
 }
 
-auto KernelRingEngine::deliver_hw_irq_locked(HwTokenRuntime &hw, u64 const timestamp) noexcept
-    -> void {
-    if (!hw.bound_ring.alive()) {
-        if (!hw.pending_coalesced) {
-            hw.pending_coalesced = true;
-            hw.pending_timestamp = timestamp;
+// =============================================================================
+// Lock-Free Domain Lookup & Async Credit Conservation
+// =============================================================================
+
+auto KernelRingEngine::resolve_domain_fast(KoId const domain_koid, u64 *const token_io,
+                                           DomainId *const id_out) const noexcept
+    -> DomainCapSpace * {
+    if (domain_koid == 0) {
+        return nullptr;
+    }
+    if (token_io != nullptr && *token_io != 0u) {
+        auto const id = unpack_domain_token(*token_io);
+        if (id.alive() && id.index < MAX_DOMAINS) {
+            auto *const space = m_domain_spaces[id.index].load(std::memory_order_acquire);
+            if (space != nullptr &&
+                space->live_generation.load(std::memory_order_acquire) == id.generation &&
+                space->koid.load(std::memory_order_relaxed) == domain_koid) {
+                if (id_out != nullptr) {
+                    *id_out = id;
+                }
+                return space;
+            }
         }
+    }
+
+    if (m_live_domains.load(std::memory_order_acquire) == 0u) {
+        return nullptr;
+    }
+    for (u32 i = 0; i < MAX_DOMAINS; ++i) {
+        auto *const space = m_domain_spaces[i].load(std::memory_order_acquire);
+        if (space == nullptr) {
+            continue;
+        }
+        auto const gen = space->live_generation.load(std::memory_order_acquire);
+        if ((gen & 1u) == 0u) {
+            continue;
+        }
+        if (space->koid.load(std::memory_order_relaxed) == domain_koid &&
+            space->live_generation.load(std::memory_order_acquire) == gen) {
+            DomainId const found{.index = i, .generation = gen};
+            if (token_io != nullptr) {
+                *token_io = pack_domain_token(found);
+            }
+            if (id_out != nullptr) {
+                *id_out = found;
+            }
+            return space;
+        }
+    }
+    return nullptr;
+}
+
+auto KernelRingEngine::resolve_domain_by_id_fast(DomainId const id) const noexcept
+    -> DomainCapSpace * {
+    if (!id.alive() || id.index >= MAX_DOMAINS) {
+        return nullptr;
+    }
+    auto *const space = m_domain_spaces[id.index].load(std::memory_order_acquire);
+    if (space == nullptr ||
+        space->live_generation.load(std::memory_order_acquire) != id.generation) {
+        return nullptr;
+    }
+    return space;
+}
+
+auto KernelRingEngine::reserve_async_slot(RingId const ring_id) noexcept -> bool {
+    if (!ring_id.alive() || ring_id.index >= MAX_RINGS) {
+        return false;
+    }
+    auto &rt = m_ring_runtimes[ring_id.index];
+    Guard<sync::SpinLock, IrqSave> const guard{rt.cq_lock};
+    if (rt.live_generation != ring_id.generation || !rt.view.valid()) {
+        return false;
+    }
+    auto const cap = rt.view.capacity();
+    auto const user_head = rt.view.cq_ctrl().head.load(std::memory_order_acquire);
+    auto const used = rt.kernel_cq_tail - user_head;
+    if (used > cap || rt.reserved_async_slots + 1u >= cap ||
+        (cap - used) <= rt.reserved_async_slots) {
+        return false;
+    }
+    ++rt.reserved_async_slots;
+    return true;
+}
+
+auto KernelRingEngine::release_async_slot(RingId const ring_id) noexcept -> void {
+    if (!ring_id.alive() || ring_id.index >= MAX_RINGS) {
         return;
     }
-    if (hw.in_flight) {
+    auto &rt = m_ring_runtimes[ring_id.index];
+    bool wake_senders = false;
+    {
+        Guard<sync::SpinLock, IrqSave> const guard{rt.cq_lock};
+        if (rt.live_generation == ring_id.generation && rt.reserved_async_slots > 0u) {
+            --rt.reserved_async_slots;
+            wake_senders = rt.space_waiters.load(std::memory_order_acquire) > 0u;
+        }
+    }
+    if (wake_senders) {
+        rt.space_wake_event.signal();
+    }
+}
+
+auto KernelRingEngine::ring_unreserved_free(RingId const ring_id) const noexcept -> u32 {
+    if (!ring_id.alive() || ring_id.index >= MAX_RINGS) {
+        return 0u;
+    }
+    auto const &rt = m_ring_runtimes[ring_id.index];
+    Guard<sync::SpinLock, IrqSave> const guard{rt.cq_lock};
+    if (rt.live_generation != ring_id.generation || !rt.view.valid()) {
+        return 0u;
+    }
+    auto const cap = rt.view.capacity();
+    auto const user_head = rt.view.cq_ctrl().head.load(std::memory_order_acquire);
+    auto const used = rt.kernel_cq_tail - user_head;
+    if (used >= cap) {
+        return 0u;
+    }
+    auto const total_free = cap - used;
+    return total_free > rt.reserved_async_slots ? (total_free - rt.reserved_async_slots) : 0u;
+}
+
+auto KernelRingEngine::push_cqe_to_ring(RingId const ring_id,
+                                        ::event_ring::CompletionEntry const &cqe,
+                                        bool const use_reserved_async,
+                                        bool const consume_reserved_async) noexcept -> Status {
+    if (!ring_id.alive() || ring_id.index >= MAX_RINGS) {
+        return Status::BadHandle;
+    }
+    auto &rt = m_ring_runtimes[ring_id.index];
+    Guard<sync::SpinLock, IrqSaveAndPreemptDisable> const guard{rt.cq_lock};
+    if (rt.live_generation != ring_id.generation || !rt.view.valid()) {
+        return Status::BadHandle;
+    }
+
+    auto const cap = rt.view.capacity();
+    auto &cq_ctrl = rt.view.cq_ctrl();
+    if (cq_ctrl.capacity != cap) {
+        return Status::BadState;
+    }
+    auto const user_head = cq_ctrl.head.load(std::memory_order_acquire);
+    auto const tail = rt.kernel_cq_tail;
+    auto const used = tail - user_head;
+    if (cq_ctrl.tail.load(std::memory_order_relaxed) != tail || used > cap) {
+        return Status::BadState;
+    }
+    auto const total_free = cap - used;
+    if (use_reserved_async) {
+        if (total_free == 0u) {
+            return Status::ShouldWait;
+        }
+    } else if (total_free <= rt.reserved_async_slots) {
+        return Status::ShouldWait;
+    }
+
+    rt.view.cq_entries()[tail & (cap - 1u)] = cqe;
+    rt.kernel_cq_tail = tail + 1u;
+    cq_ctrl.tail.store(tail + 1u, std::memory_order_release);
+    if (consume_reserved_async && rt.reserved_async_slots > 0u) {
+        --rt.reserved_async_slots;
+    }
+    if (rt.cq_waiters > 0u) {
+        rt.wake_event.signal();
+    }
+    return Status::Ok;
+}
+
+// =============================================================================
+// Asynchronous Actor Callbacks (HwToken, TimerToken, SignalToken)
+// =============================================================================
+
+auto KernelRingEngine::deliver_hw_irq_locked(HwTokenRuntime &hw, u64 const timestamp) noexcept
+    -> void {
+    if (!hw.bound_ring.alive() || hw.in_flight) {
         if (!hw.pending_coalesced) {
             hw.pending_coalesced = true;
             hw.pending_timestamp = timestamp;
@@ -172,7 +391,9 @@ auto KernelRingEngine::deliver_hw_irq_locked(HwTokenRuntime &hw, u64 const times
     }
 
     auto const cqe = make_irq_cqe(hw.vector_badge, timestamp);
-    if (hw.engine != nullptr && hw.engine->push_cqe_to_ring(hw.bound_ring, cqe) == Status::Ok) {
+    if (hw.engine != nullptr &&
+        hw.engine->push_cqe_to_ring(hw.bound_ring, cqe, /*use_reserved_async=*/true,
+                                    /*consume_reserved_async=*/false) == Status::Ok) {
         hw.in_flight = true;
     } else {
         hw.in_flight = true;
@@ -197,11 +418,23 @@ auto KernelRingEngine::on_hw_interrupt(VIrqNum const /*id*/, void *const context
 
 auto KernelRingEngine::on_hw_line_revoked(VIrqNum const /*id*/, void *const context) -> void {
     auto &hw = *static_cast<HwTokenRuntime *>(context);
-    Guard<sync::SpinLock, IrqSaveAndPreemptDisable> const guard{hw.lock};
-    hw.line_revoked = true;
-    hw.bound_ring = {};
-    hw.in_flight = false;
-    hw.pending_coalesced = false;
+    RingId old_ring{};
+    bool had_credit = false;
+    KernelRingEngine *eng = nullptr;
+    {
+        Guard<sync::SpinLock, IrqSaveAndPreemptDisable> const guard{hw.lock};
+        old_ring = hw.bound_ring;
+        had_credit = hw.credit_reserved;
+        eng = hw.engine;
+        hw.line_revoked = true;
+        hw.bound_ring = {};
+        hw.credit_reserved = false;
+        hw.in_flight = false;
+        hw.pending_coalesced = false;
+    }
+    if (had_credit && eng != nullptr && old_ring.alive()) {
+        eng->release_async_slot(old_ring);
+    }
 }
 
 auto KernelRingEngine::is_hw_oneshot_ready(void *const context) -> bool {
@@ -211,14 +444,100 @@ auto KernelRingEngine::is_hw_oneshot_ready(void *const context) -> bool {
            !hw.pending_coalesced;
 }
 
-auto KernelRingEngine::activate_ring_runtime(RingId const ring_id, SharedPage *const page) noexcept
+auto KernelRingEngine::on_timer_expired(TimerRuntime *const rt, time::Timer *const /*timer*/)
+    -> time::Timer::HandlerResult {
+    if (rt == nullptr || rt->engine == nullptr) {
+        return time::Timer::HandlerResult::Handled;
+    }
+    RingId target_ring{};
+    u64 badge = 0;
+    {
+        Guard<sync::SpinLock, IrqSaveAndPreemptDisable> const guard{rt->state_lock};
+        if (rt->live_generation == 0 || !rt->credit_reserved || !rt->bound_ring.alive()) {
+            return time::Timer::HandlerResult::Handled;
+        }
+        target_ring = rt->bound_ring;
+        badge = rt->timer_badge;
+        rt->credit_reserved = false;
+        rt->bound_ring = {};
+    }
+    auto const now = static_cast<u64>(time::SteadyClock::now().time_since_epoch().count());
+    auto const st =
+        rt->engine->push_cqe_to_ring(target_ring, make_timer_cqe(badge, now),
+                                     /*use_reserved_async=*/true, /*consume_reserved_async=*/true);
+    if (st != Status::Ok) {
+        rt->engine->release_async_slot(target_ring);
+    }
+    return time::Timer::HandlerResult::Handled;
+}
+
+auto KernelRingEngine::SignalRuntime::on_match(Signals const signals) -> void {
+    if (engine != nullptr) {
+        engine->deliver_signal_event(*this, signals, /*canceled=*/false);
+    }
+}
+
+auto KernelRingEngine::SignalRuntime::on_cancel(Signals const signals) -> void {
+    if (engine != nullptr) {
+        engine->deliver_signal_event(*this, signals, /*canceled=*/true);
+    }
+}
+
+auto KernelRingEngine::deliver_signal_event(SignalRuntime &sig, Signals const signals,
+                                            bool const canceled) noexcept -> void {
+    RingId target_ring{};
+    u64 badge = 0;
+    KoId koid = sig.watched_koid;
+    {
+        Guard<sync::SpinLock, IrqSaveAndPreemptDisable> const guard{sig.state_lock};
+        if (sig.live_generation == 0 || !sig.credit_reserved || !sig.bound_ring.alive()) {
+            return;
+        }
+        target_ring = sig.bound_ring;
+        badge = sig.signal_badge;
+        sig.credit_reserved = false;
+        sig.bound_ring = {};
+    }
+    auto const cqe = make_signal_cqe(badge, signals, canceled, koid);
+    auto const st = push_cqe_to_ring(target_ring, cqe, /*use_reserved_async=*/true,
+                                     /*consume_reserved_async=*/true);
+    if (st != Status::Ok) {
+        release_async_slot(target_ring);
+    }
+}
+
+// =============================================================================
+// Runtime Lifecycle Activation & Teardown
+// =============================================================================
+
+auto KernelRingEngine::activate_ring_runtime(RingId const ring_id, DomainId const owner,
+                                             void *const base, u32 const capacity) noexcept
     -> void {
     auto &rt = m_ring_runtimes[ring_id.index];
-    Guard<sync::SpinLock, IrqSave> const guard{rt.cq_lock};
-    rt.live_generation = ring_id.generation;
-    rt.page = page;
-    rt.kernel_cq_tail = 0;
+    {
+        Guard sq_guard{rt.sq_lock};
+        rt.sq_base = base;
+        rt.sq_capacity = capacity;
+    }
+    {
+        Guard<sync::SpinLock, IrqSave> const guard{rt.cq_lock};
+        rt.live_generation = ring_id.generation;
+        rt.view = ::event_ring::DynamicRingView{base, capacity};
+        rt.kernel_cq_tail = 0;
+        rt.reserved_async_slots = 0;
+        rt.cq_waiters = 0;
+        rt.reply_used_mask = 0;
+        for (auto &g: rt.reply_gens) {
+            if ((g & 1u) != 0u) {
+                ++g;
+            }
+        }
+    }
+    rt.packed_consumer_domain.store(pack_domain_token(owner), std::memory_order_release);
+    rt.space_waiters.store(0u, std::memory_order_release);
     rt.wake_event.unsignal();
+    rt.space_wake_event.unsignal();
+    rt.fast_generation.store(ring_id.generation, std::memory_order_release);
 }
 
 auto KernelRingEngine::teardown_ring_runtime(u32 const ring_index) noexcept -> void {
@@ -226,11 +545,34 @@ auto KernelRingEngine::teardown_ring_runtime(u32 const ring_index) noexcept -> v
         return;
     }
     auto &rt = m_ring_runtimes[ring_index];
-    Guard<sync::SpinLock, IrqSaveAndPreemptDisable> const guard{rt.cq_lock};
-    rt.live_generation = 0;
-    rt.page = nullptr;
-    rt.kernel_cq_tail = 0;
-    rt.wake_event.signal();
+    rt.fast_generation.store(0u, std::memory_order_release);
+    {
+        Guard<sync::SpinLock, IrqSaveAndPreemptDisable> const guard{rt.cq_lock};
+        rt.live_generation = 0;
+        rt.view = ::event_ring::DynamicRingView{};
+        rt.kernel_cq_tail = 0;
+        rt.reserved_async_slots = 0;
+        rt.reply_used_mask = 0;
+        for (auto &g: rt.reply_gens) {
+            if ((g & 1u) != 0u) {
+                ++g;
+            }
+        }
+        rt.wake_event.signal();
+    }
+    rt.space_wake_event.signal();
+}
+
+auto KernelRingEngine::teardown_endpoint_runtime(u32 const ep_index) noexcept -> void {
+    if (ep_index >= MAX_ENDPOINTS) {
+        return;
+    }
+    auto &ep = m_endpoint_runtimes[ep_index];
+    ep.live_generation.store(0u, std::memory_order_release);
+    ep.worker_count.store(0u, std::memory_order_release);
+    for (auto &w: ep.packed_workers) {
+        w.store(0u, std::memory_order_relaxed);
+    }
 }
 
 auto KernelRingEngine::teardown_hw_token_runtime(u32 const hw_index) noexcept -> void {
@@ -239,12 +581,17 @@ auto KernelRingEngine::teardown_hw_token_runtime(u32 const hw_index) noexcept ->
     }
     auto &hw = m_hw_runtimes[hw_index];
     bool detach_physical = false;
+    RingId old_ring{};
+    bool had_credit = false;
     {
         Guard<sync::SpinLock, IrqSave> const guard{hw.lock};
-        detach_physical = !hw.is_virtual;
+        detach_physical = !hw.is_virtual && hw.bound_ring.alive();
+        old_ring = hw.bound_ring;
+        had_credit = hw.credit_reserved;
         hw.live_generation = 0;
         hw.bound_ring = {};
         hw.vector_badge = 0;
+        hw.credit_reserved = false;
         hw.in_flight = false;
         hw.pending_coalesced = false;
         hw.pending_timestamp = 0;
@@ -252,38 +599,114 @@ auto KernelRingEngine::teardown_hw_token_runtime(u32 const hw_index) noexcept ->
     if (detach_physical) {
         auto _ = irq::detach(hw.registration);
     }
+    if (had_credit && old_ring.alive()) {
+        release_async_slot(old_ring);
+    }
 }
 
-auto KernelRingEngine::push_cqe_to_ring(RingId const ring_id,
-                                        ::event_ring::CompletionEntry const &cqe) noexcept
-    -> Status {
-    if (!ring_id.alive() || ring_id.index >= MAX_RINGS) {
-        return Status::BadHandle;
+auto KernelRingEngine::teardown_timer_runtime(u32 const timer_index) noexcept -> void {
+    if (timer_index >= MAX_TIMERS) {
+        return;
     }
-    auto &rt = m_ring_runtimes[ring_id.index];
-    Guard<sync::SpinLock, IrqSaveAndPreemptDisable> const guard{rt.cq_lock};
-    if (rt.live_generation != ring_id.generation || rt.page == nullptr) {
-        return Status::BadHandle;
+    auto &tm = m_timer_runtimes[timer_index];
+    tm.fast_generation.store(0u, std::memory_order_release);
+    Guard op_guard{tm.op_lock};
+    auto _ = tm.timer.cancel();
+    RingId old_ring{};
+    bool had_credit = false;
+    {
+        Guard<sync::SpinLock, IrqSave> const guard{tm.state_lock};
+        old_ring = tm.bound_ring;
+        had_credit = tm.credit_reserved;
+        tm.live_generation = 0;
+        tm.bound_ring = {};
+        tm.timer_badge = 0;
+        tm.credit_reserved = false;
+    }
+    if (had_credit && old_ring.alive()) {
+        release_async_slot(old_ring);
+    }
+}
+
+auto KernelRingEngine::teardown_signal_runtime(u32 const signal_index,
+                                               DoomedObjects &doomed) noexcept -> void {
+    if (signal_index >= MAX_SIGNALS) {
+        return;
+    }
+    auto &sig = m_signal_runtimes[signal_index];
+    sig.fast_generation.store(0u, std::memory_order_release);
+    Guard op_guard{sig.op_lock};
+    if (sig.attached && sig.watched) {
+        auto _ = sig.watched->detach_observer(&sig, nullptr);
+        sig.attached = false;
+    }
+    RingId old_ring{};
+    bool had_credit = false;
+    {
+        Guard<sync::SpinLock, IrqSave> const guard{sig.state_lock};
+        old_ring = sig.bound_ring;
+        had_credit = sig.credit_reserved;
+        sig.live_generation = 0;
+        sig.bound_ring = {};
+        sig.signal_badge = 0;
+        sig.credit_reserved = false;
+    }
+    if (had_credit && old_ring.alive()) {
+        release_async_slot(old_ring);
+    }
+    if (sig.watched && doomed.disp_count < doomed.dispatchers.size()) {
+        doomed.dispatchers[doomed.disp_count++] = ustl::move(sig.watched);
+    } else {
+        sig.watched.reset();
+    }
+}
+
+// =============================================================================
+// Primitive Creation & Coexistence Bridge Imports
+// =============================================================================
+
+auto KernelRingEngine::create_endpoint(KoId const domain_koid, EndpointCreateOptions const options,
+                                       CapToken *const cap_out, u64 *const token_io) -> Status {
+    if (options != EndpointCreateOptions::None || domain_koid == 0 || cap_out == nullptr) {
+        return Status::InvArgs;
     }
 
-    auto *const page = rt.page;
-    auto const cap = page->cq_ctrl.capacity;
-    if (cap != RING_CAPACITY) {
-        return Status::BadState;
+    Guard guard{m_lock};
+    auto const domain_id = ensure_domain_locked(domain_koid, token_io);
+    if (!domain_id.has_value()) {
+        return domain_id.error();
     }
-    auto const user_head = page->cq_ctrl.head.load(std::memory_order_acquire);
-    auto const tail = rt.kernel_cq_tail;
-    if (page->cq_ctrl.tail.load(std::memory_order_relaxed) != tail || (tail - user_head) > cap) {
-        return Status::BadState;
+    auto *const space = m_domain_spaces[domain_id->index].load(std::memory_order_relaxed);
+    auto const domain_meta = m_domains.column<DomainMeta>(*domain_id);
+    if (space == nullptr || !domain_meta.has_value()) {
+        return Status::InternalError;
     }
-    if ((tail - user_head) == cap) {
-        return Status::ShouldWait;
-    }
+    auto const quota = (*domain_meta)->root_quota;
 
-    page->cq_entries[tail & (cap - 1u)] = cqe;
-    rt.kernel_cq_tail = tail + 1u;
-    page->cq_ctrl.tail.store(tail + 1u, std::memory_order_release);
-    rt.wake_event.signal();
+    auto const ep_id = m_endpoints.allocate(m_quotas, quota, EndpointMeta{.owner = *domain_id});
+    if (!ep_id.has_value()) {
+        return to_status(ep_id.error());
+    }
+    auto &ep_rt = m_endpoint_runtimes[ep_id->index];
+    ep_rt.worker_count.store(0u, std::memory_order_relaxed);
+    ep_rt.rr_cursor.store(0u, std::memory_order_relaxed);
+    for (auto &w: ep_rt.packed_workers) {
+        w.store(0u, std::memory_order_relaxed);
+    }
+    ep_rt.live_generation.store(ep_id->generation, std::memory_order_release);
+
+    constexpr auto ROOT_EP_RIGHTS = ecs_cap::Rights::Receive | ecs_cap::Rights::Send |
+                                    ecs_cap::Rights::Mint | ecs_cap::Rights::Grant |
+                                    ecs_cap::Rights::Manage;
+    auto const cap = ecs_cap::Capability::make(ecs_cap::PrimitiveKind::Endpoint, ROOT_EP_RIGHTS,
+                                               ep_id->index, ep_id->generation, quota, /*badge=*/0);
+    auto const slot = space->caps.insert_reclaiming(cap, m_quotas);
+    if (!slot.has_value()) {
+        teardown_endpoint_runtime(ep_id->index);
+        auto _ = m_endpoints.destroy(m_quotas, *ep_id);
+        return to_status(slot.error());
+    }
+    *cap_out = ::event_ring::token_from_slot(*slot);
     return Status::Ok;
 }
 
@@ -292,34 +715,37 @@ auto KernelRingEngine::create_ring(KoId const domain_koid, RingCreateOptions con
                                    object::KernelHandle<object::VmoDispatcher> *const vmo_out,
                                    Rights *const vmo_rights_out, SharedPage **const page_out,
                                    u64 *const token_io) -> Status {
-    if (options != RingCreateOptions::None || domain_koid == 0 || cap_out == nullptr ||
-        vmo_out == nullptr || vmo_rights_out == nullptr) {
+    auto const capacity = ring_capacity_from_options(options);
+    if (capacity == 0u || domain_koid == 0 || cap_out == nullptr || vmo_out == nullptr ||
+        vmo_rights_out == nullptr) {
         return Status::InvArgs;
     }
+    auto const vmo_bytes = ring_vmo_bytes_for_capacity(capacity);
 
     object::KernelHandle<object::VmoDispatcher> vmo_disp;
     Rights vmo_rights = Rights::None;
-    if (auto const st =
-            object::VmoDispatcher::create_paged(EVENT_RING_VMO_BYTES, vmo_disp, vmo_rights);
-        st != Status::Ok) {
-        return st;
+    auto const alloc_st = vmo_bytes == PAGE_SIZE
+                              ? object::VmoDispatcher::create_paged(vmo_bytes, vmo_disp, vmo_rights)
+                              : object::VmoDispatcher::create_contiguous(
+                                    vmo_bytes, /*alignment_log2=*/0, vmo_disp, vmo_rights);
+    if (alloc_st != Status::Ok) {
+        return alloc_st;
     }
 
     PhysAddr phys{};
     auto backing_vmo = vmo_disp.dispatcher()->vmo();
-    if (auto const st = backing_vmo->lookup_contiguous(0, EVENT_RING_VMO_BYTES, &phys);
-        st != Status::Ok) {
+    if (auto const st = backing_vmo->lookup_contiguous(0, vmo_bytes, &phys); st != Status::Ok) {
         return st;
     }
     if (!mm::PhysMap::is_valid_phys_addr(phys) ||
-        !mm::PhysMap::is_valid_phys_addr(phys + (EVENT_RING_VMO_BYTES - 1))) {
+        !mm::PhysMap::is_valid_phys_addr(phys + (vmo_bytes - 1u))) {
         return Status::InternalError;
     }
-    auto *const shared_page = mm::PhysMap::phys_to_virt<SharedPage>(phys);
-    if (shared_page == nullptr) {
+    auto *const shared_base = mm::PhysMap::phys_to_virt<void>(phys);
+    if (shared_base == nullptr) {
         return Status::InternalError;
     }
-    shared_page->reset();
+    ::event_ring::DynamicRingView{shared_base, static_cast<u32>(capacity)}.reset();
 
     ustl::Arc<mm::VmObject> doomed_vmo;
     {
@@ -328,20 +754,24 @@ auto KernelRingEngine::create_ring(KoId const domain_koid, RingCreateOptions con
         if (!domain_id.has_value()) {
             return domain_id.error();
         }
+        auto *const space = m_domain_spaces[domain_id->index].load(std::memory_order_relaxed);
         auto const domain_meta = m_domains.column<DomainMeta>(*domain_id);
-        if (!domain_meta.has_value()) {
+        if (space == nullptr || !domain_meta.has_value()) {
             return Status::InternalError;
         }
         auto const quota = (*domain_meta)->root_quota;
 
-        auto const ring_id = m_rings.allocate(
-            m_quotas, quota,
-            RingMeta{.owner = *domain_id, .receiver = *domain_id, .page = shared_page});
+        auto const ring_id = m_rings.allocate(m_quotas, quota,
+                                              RingMeta{
+                                                  .owner = *domain_id,
+                                                  .base = shared_base,
+                                                  .capacity = static_cast<u32>(capacity),
+                                              });
         if (!ring_id.has_value()) {
             return to_status(ring_id.error());
         }
         m_ring_vmos[ring_id->index] = backing_vmo;
-        activate_ring_runtime(*ring_id, shared_page);
+        activate_ring_runtime(*ring_id, *domain_id, shared_base, static_cast<u32>(capacity));
 
         constexpr auto ROOT_RING_RIGHTS = ecs_cap::Rights::Receive | ecs_cap::Rights::Send |
                                           ecs_cap::Rights::Mint | ecs_cap::Rights::Grant |
@@ -349,7 +779,7 @@ auto KernelRingEngine::create_ring(KoId const domain_koid, RingCreateOptions con
         auto const cap =
             ecs_cap::Capability::make(ecs_cap::PrimitiveKind::EventRing, ROOT_RING_RIGHTS,
                                       ring_id->index, ring_id->generation, quota, /*badge=*/0);
-        auto const slot = m_cap_tables[domain_id->index].insert_reclaiming(cap, m_quotas);
+        auto const slot = space->caps.insert_reclaiming(cap, m_quotas);
         if (!slot.has_value()) {
             teardown_ring_runtime(ring_id->index);
             doomed_vmo = std::move(m_ring_vmos[ring_id->index]);
@@ -363,7 +793,7 @@ auto KernelRingEngine::create_ring(KoId const domain_koid, RingCreateOptions con
     *vmo_out = ustl::move(vmo_disp);
     *vmo_rights_out = vmo_rights;
     if (page_out != nullptr) {
-        *page_out = shared_page;
+        *page_out = static_cast<SharedPage *>(shared_base);
     }
     return Status::Ok;
 }
@@ -433,8 +863,9 @@ auto KernelRingEngine::import_vmo(KoId const domain_koid, ustl::Arc<mm::VmObject
             if (!domain_id.has_value()) {
                 return domain_id.error();
             }
+            auto *const space = m_domain_spaces[domain_id->index].load(std::memory_order_relaxed);
             auto const domain_meta = m_domains.column<DomainMeta>(*domain_id);
-            if (!domain_meta.has_value()) {
+            if (space == nullptr || !domain_meta.has_value()) {
                 return Status::InternalError;
             }
             auto const ecs_rights = to_ecs_rights(rights_mask);
@@ -442,15 +873,13 @@ auto KernelRingEngine::import_vmo(KoId const domain_koid, ustl::Arc<mm::VmObject
                 ecs_cap::PrimitiveKind::EventRing, ecs_rights, existing_ring->index,
                 existing_ring->generation, (*domain_meta)->root_quota,
                 /*badge=*/0);
-            auto const slot = m_cap_tables[domain_id->index].insert_reclaiming(cap, m_quotas);
+            auto const slot = space->caps.insert_reclaiming(cap, m_quotas);
             if (!slot.has_value()) {
                 return to_status(slot.error());
             }
             if (ecs_cap::has_all(ecs_rights, ecs_cap::Rights::Receive)) {
-                if (auto ring_meta = m_rings.column<RingMeta>(*existing_ring);
-                    ring_meta.has_value()) {
-                    (*ring_meta)->receiver = *domain_id;
-                }
+                m_ring_runtimes[existing_ring->index].packed_consumer_domain.store(
+                    pack_domain_token(*domain_id), std::memory_order_release);
             }
             *out_cap = ::event_ring::token_from_slot(*slot);
             return Status::Ok;
@@ -465,8 +894,9 @@ auto KernelRingEngine::import_vmo(KoId const domain_koid, ustl::Arc<mm::VmObject
         if (!domain_id.has_value()) {
             return domain_id.error();
         }
+        auto *const space = m_domain_spaces[domain_id->index].load(std::memory_order_relaxed);
         auto const domain_meta = m_domains.column<DomainMeta>(*domain_id);
-        if (!domain_meta.has_value()) {
+        if (space == nullptr || !domain_meta.has_value()) {
             return Status::InternalError;
         }
         auto const quota = (*domain_meta)->root_quota;
@@ -482,7 +912,7 @@ auto KernelRingEngine::import_vmo(KoId const domain_koid, ustl::Arc<mm::VmObject
         auto const cap = ecs_cap::Capability::make(ecs_cap::PrimitiveKind::FrameObject,
                                                    to_ecs_rights(rights_mask), frame_id->index,
                                                    frame_id->generation, quota, /*badge=*/0);
-        auto const slot = m_cap_tables[domain_id->index].insert_reclaiming(cap, m_quotas);
+        auto const slot = space->caps.insert_reclaiming(cap, m_quotas);
         if (!slot.has_value()) {
             doomed_vmo = std::move(m_frame_vmos[frame_id->index]);
             auto _ = m_frames.destroy(m_quotas, *frame_id);
@@ -512,7 +942,6 @@ auto KernelRingEngine::create_physical_hw_token(KoId const domain_koid, VIrqNum 
     if (irq::source_for_irq(virq) == HIrqNum::Invalid) {
         return Status::NoResource;
     }
-    // Physical interrupt lines cannot be software-triggered via CapRights::Send.
     if (!!(rights & CapRights::Send)) {
         return Status::AccessDenied;
     }
@@ -535,8 +964,9 @@ auto KernelRingEngine::create_hw_token_impl(KoId const domain_koid, bool const i
     if (!domain_id.has_value()) {
         return domain_id.error();
     }
+    auto *const space = m_domain_spaces[domain_id->index].load(std::memory_order_relaxed);
     auto const domain_meta = m_domains.column<DomainMeta>(*domain_id);
-    if (!domain_meta.has_value()) {
+    if (space == nullptr || !domain_meta.has_value()) {
         return Status::InternalError;
     }
     auto const quota = (*domain_meta)->root_quota;
@@ -555,6 +985,7 @@ auto KernelRingEngine::create_hw_token_impl(KoId const domain_koid, bool const i
         hw.virq = virq;
         hw.bound_ring = {};
         hw.vector_badge = 0;
+        hw.credit_reserved = false;
         hw.in_flight = false;
         hw.pending_coalesced = false;
         hw.pending_timestamp = 0;
@@ -564,7 +995,7 @@ auto KernelRingEngine::create_hw_token_impl(KoId const domain_koid, bool const i
     auto const cap =
         ecs_cap::Capability::make(ecs_cap::PrimitiveKind::HwToken, to_ecs_rights(rights),
                                   hw_id->index, hw_id->generation, quota, /*badge=*/0);
-    auto const slot = m_cap_tables[domain_id->index].insert_reclaiming(cap, m_quotas);
+    auto const slot = space->caps.insert_reclaiming(cap, m_quotas);
     if (!slot.has_value()) {
         teardown_hw_token_runtime(hw_id->index);
         auto _ = m_hw_tokens.destroy(m_quotas, *hw_id);
@@ -575,21 +1006,140 @@ auto KernelRingEngine::create_hw_token_impl(KoId const domain_koid, bool const i
     return Status::Ok;
 }
 
+auto KernelRingEngine::create_timer_token(KoId const domain_koid, CapRights const rights,
+                                          CapToken *const out_cap, u64 *const token_io) -> Status {
+    if (domain_koid == 0 || has_unknown_rights_bits(rights) || out_cap == nullptr) {
+        return Status::InvArgs;
+    }
+    if ((std::to_underlying(rights) & ~ASYNC_TOKEN_MAX_RIGHTS) != 0u) {
+        return Status::AccessDenied;
+    }
+
+    Guard guard{m_lock};
+    auto const domain_id = ensure_domain_locked(domain_koid, token_io);
+    if (!domain_id.has_value()) {
+        return domain_id.error();
+    }
+    auto *const space = m_domain_spaces[domain_id->index].load(std::memory_order_relaxed);
+    auto const domain_meta = m_domains.column<DomainMeta>(*domain_id);
+    if (space == nullptr || !domain_meta.has_value()) {
+        return Status::InternalError;
+    }
+    auto const quota = (*domain_meta)->root_quota;
+
+    auto const tm_id = m_timers.allocate(m_quotas, quota, TimerMeta{.owner = *domain_id});
+    if (!tm_id.has_value()) {
+        return to_status(tm_id.error());
+    }
+    {
+        auto &tm = m_timer_runtimes[tm_id->index];
+        Guard<sync::SpinLock, IrqSave> const st_guard{tm.state_lock};
+        tm.engine = this;
+        tm.live_generation = tm_id->generation;
+        tm.bound_ring = {};
+        tm.timer_badge = 0;
+        tm.credit_reserved = false;
+        tm.fast_generation.store(tm_id->generation, std::memory_order_release);
+    }
+
+    auto const cap =
+        ecs_cap::Capability::make(ecs_cap::PrimitiveKind::TimerToken, to_ecs_rights(rights),
+                                  tm_id->index, tm_id->generation, quota, /*badge=*/0);
+    auto const slot = space->caps.insert_reclaiming(cap, m_quotas);
+    if (!slot.has_value()) {
+        teardown_timer_runtime(tm_id->index);
+        auto _ = m_timers.destroy(m_quotas, *tm_id);
+        return to_status(slot.error());
+    }
+    *out_cap = ::event_ring::token_from_slot(*slot);
+    return Status::Ok;
+}
+
+auto KernelRingEngine::create_signal_token(KoId const domain_koid,
+                                           ustl::Arc<object::Dispatcher> watched,
+                                           Signals const default_signals, CapRights const rights,
+                                           CapToken *const out_cap, u64 *const token_io) -> Status {
+    if (domain_koid == 0 || !watched || has_unknown_rights_bits(rights) || out_cap == nullptr) {
+        return Status::InvArgs;
+    }
+    if ((std::to_underlying(rights) & ~ASYNC_TOKEN_MAX_RIGHTS) != 0u) {
+        return Status::AccessDenied;
+    }
+
+    DoomedObjects doomed{};
+    {
+        Guard guard{m_lock};
+        auto const domain_id = ensure_domain_locked(domain_koid, token_io);
+        if (!domain_id.has_value()) {
+            return domain_id.error();
+        }
+        auto *const space = m_domain_spaces[domain_id->index].load(std::memory_order_relaxed);
+        auto const domain_meta = m_domains.column<DomainMeta>(*domain_id);
+        if (space == nullptr || !domain_meta.has_value()) {
+            return Status::InternalError;
+        }
+        auto const quota = (*domain_meta)->root_quota;
+
+        auto const sig_id = m_signals.allocate(m_quotas, quota, SignalMeta{.owner = *domain_id});
+        if (!sig_id.has_value()) {
+            return to_status(sig_id.error());
+        }
+        {
+            auto &sig = m_signal_runtimes[sig_id->index];
+            Guard op_guard{sig.op_lock};
+            sig.engine = this;
+            sig.watched_koid = watched->koid();
+            sig.default_signals = default_signals;
+            sig.watched = ustl::move(watched);
+            sig.attached = false;
+            {
+                Guard<sync::SpinLock, IrqSave> const st_guard{sig.state_lock};
+                sig.live_generation = sig_id->generation;
+                sig.bound_ring = {};
+                sig.signal_badge = 0;
+                sig.credit_reserved = false;
+            }
+            sig.fast_generation.store(sig_id->generation, std::memory_order_release);
+        }
+
+        auto const cap =
+            ecs_cap::Capability::make(ecs_cap::PrimitiveKind::SignalToken, to_ecs_rights(rights),
+                                      sig_id->index, sig_id->generation, quota, /*badge=*/0);
+        auto const slot = space->caps.insert_reclaiming(cap, m_quotas);
+        if (!slot.has_value()) {
+            teardown_signal_runtime(sig_id->index, doomed);
+            auto _ = m_signals.destroy(m_quotas, *sig_id);
+            return to_status(slot.error());
+        }
+        *out_cap = ::event_ring::token_from_slot(*slot);
+    }
+    return Status::Ok;
+}
+
+// =============================================================================
+// Capability Attenuation, Grant, Frame VMO, and Revocation
+// =============================================================================
+
 auto KernelRingEngine::precheck_attenuate(KoId const domain_koid, CapToken const src_cap,
                                           CapRights const rights_mask, u64 const badge,
                                           u64 *const token_io) -> Status {
-    Guard guard{m_lock};
-    auto const domain_id = find_domain_locked(domain_koid, token_io);
-    if (domain_id.is_none()) {
+    auto *const space = resolve_domain_fast(domain_koid, token_io);
+    if (space == nullptr) {
         return Status::BadHandle;
     }
-    auto const base = m_cap_tables[domain_id->index].resolve(::event_ring::slot_from_token(src_cap),
-                                                             ecs_cap::Rights::None);
+    auto const base =
+        space->caps.resolve(::event_ring::slot_from_token(src_cap), ecs_cap::Rights::None);
     if (!base.has_value()) {
         return to_status(base.error());
     }
-    if (!m_quotas.is_active(base->quota) || !is_live_entity_locked(*base)) {
+    if (!m_quotas.is_active(base->quota)) {
         return Status::BadHandle;
+    }
+    {
+        Guard guard{m_lock};
+        if (!is_live_entity_locked(*base)) {
+            return Status::BadHandle;
+        }
     }
     auto const derived = base->attenuate(to_ecs_rights(rights_mask), badge);
     if (!derived.has_value()) {
@@ -617,11 +1167,14 @@ auto KernelRingEngine::grant_cap(KoId const src_domain_koid, CapToken const src_
     if (src_domain.is_none()) {
         return Status::BadHandle;
     }
+    auto *const src_space = m_domain_spaces[src_domain->index].load(std::memory_order_relaxed);
+    if (src_space == nullptr) {
+        return Status::BadHandle;
+    }
 
     auto const required =
         (src_domain_koid == dst_domain_koid) ? ecs_cap::Rights::None : ecs_cap::Rights::Grant;
-    auto const base =
-        m_cap_tables[src_domain->index].resolve(::event_ring::slot_from_token(src_cap), required);
+    auto const base = src_space->caps.resolve(::event_ring::slot_from_token(src_cap), required);
     if (!base.has_value()) {
         return to_status(base.error());
     }
@@ -642,6 +1195,10 @@ auto KernelRingEngine::grant_cap(KoId const src_domain_koid, CapToken const src_
     if (!dst_domain.has_value()) {
         return dst_domain.error();
     }
+    auto *const dst_space = m_domain_spaces[dst_domain->index].load(std::memory_order_relaxed);
+    if (dst_space == nullptr) {
+        return Status::InternalError;
+    }
 
     ecs_cap::QuotaId minted_session_quota{};
     if (badge != 0) {
@@ -653,7 +1210,7 @@ auto KernelRingEngine::grant_cap(KoId const src_domain_koid, CapToken const src_
         derived->quota = minted_session_quota;
     }
 
-    auto const installed = m_cap_tables[dst_domain->index].insert_reclaiming(*derived, m_quotas);
+    auto const installed = dst_space->caps.insert_reclaiming(*derived, m_quotas);
     if (!installed.has_value()) {
         if (minted_session_quota.alive()) {
             auto _ = m_quotas.revoke(minted_session_quota);
@@ -664,13 +1221,8 @@ auto KernelRingEngine::grant_cap(KoId const src_domain_koid, CapToken const src_
 
     if (derived->kind == ecs_cap::PrimitiveKind::EventRing &&
         ecs_cap::has_all(derived->rights, ecs_cap::Rights::Receive)) {
-        RingId const target_ring{
-            .index = derived->entity_index,
-            .generation = derived->entity_generation,
-        };
-        if (auto ring_meta = m_rings.column<RingMeta>(target_ring); ring_meta.has_value()) {
-            (*ring_meta)->receiver = *dst_domain;
-        }
+        m_ring_runtimes[derived->entity_index].packed_consumer_domain.store(
+            pack_domain_token(*dst_domain), std::memory_order_release);
     }
 
     *out_dst_cap = ::event_ring::token_from_slot(*installed);
@@ -692,8 +1244,9 @@ auto KernelRingEngine::register_frame_vmo(KoId const domain_koid, ustl::Arc<mm::
         if (!domain_id.has_value()) {
             return domain_id.error();
         }
+        auto *const space = m_domain_spaces[domain_id->index].load(std::memory_order_relaxed);
         auto const domain_meta = m_domains.column<DomainMeta>(*domain_id);
-        if (!domain_meta.has_value()) {
+        if (space == nullptr || !domain_meta.has_value()) {
             return Status::InternalError;
         }
         auto const quota = (*domain_meta)->root_quota;
@@ -708,7 +1261,7 @@ auto KernelRingEngine::register_frame_vmo(KoId const domain_koid, ustl::Arc<mm::
         auto const cap =
             ecs_cap::Capability::make(ecs_cap::PrimitiveKind::FrameObject, to_ecs_rights(rights),
                                       frame_id->index, frame_id->generation, quota, /*badge=*/0);
-        auto const slot = m_cap_tables[domain_id->index].insert_reclaiming(cap, m_quotas);
+        auto const slot = space->caps.insert_reclaiming(cap, m_quotas);
         if (!slot.has_value()) {
             doomed_vmo = std::move(m_frame_vmos[frame_id->index]);
             auto _ = m_frames.destroy(m_quotas, *frame_id);
@@ -728,13 +1281,12 @@ auto KernelRingEngine::resolve_frame_vmo(KoId const domain_koid, CapToken const 
         return Status::InvArgs;
     }
 
-    Guard guard{m_lock};
-    auto const domain_id = find_domain_locked(domain_koid, token_io);
-    if (domain_id.is_none()) {
+    auto *const space = resolve_domain_fast(domain_koid, token_io);
+    if (space == nullptr) {
         return Status::BadHandle;
     }
-    auto const resolved = m_cap_tables[domain_id->index].resolve(
-        ::event_ring::slot_from_token(frame_cap), ecs_cap::Rights::None);
+    auto const resolved =
+        space->caps.resolve(::event_ring::slot_from_token(frame_cap), ecs_cap::Rights::None);
     if (!resolved.has_value()) {
         return to_status(resolved.error());
     }
@@ -748,6 +1300,7 @@ auto KernelRingEngine::resolve_frame_vmo(KoId const domain_koid, CapToken const 
         return Status::AccessDenied;
     }
 
+    Guard guard{m_lock};
     FrameId const frame_id{.index = resolved->entity_index,
                            .generation = resolved->entity_generation};
     if (!m_frames.column<FrameMeta>(frame_id).has_value() || !m_frame_vmos[frame_id.index]) {
@@ -762,16 +1315,33 @@ auto KernelRingEngine::resolve_frame_vmo(KoId const domain_koid, CapToken const 
 
 auto KernelRingEngine::revoke_cap(KoId const domain_koid, CapToken const target_cap,
                                   CapToken const notify_ring_cap, u64 *const token_io) -> Status {
-    DoomList doomed{};
-    usize doomed_count = 0;
+    // Fast lock-free path for releasing a temporary unmanaged borrowed capability (such as a
+    // FrameSlice read-only slot in 4k-payload-rpc) without touching the global engine mutex!
+    if (notify_ring_cap == CapToken::Invalid) {
+        if (auto *const fast_space = resolve_domain_fast(domain_koid, token_io);
+            fast_space != nullptr) {
+            auto const slot = ::event_ring::slot_from_token(target_cap);
+            auto const peeked = fast_space->caps.resolve(slot, ecs_cap::Rights::None);
+            if (peeked.has_value() && peeked->badge == 0u &&
+                !ecs_cap::has_all(peeked->rights, ecs_cap::Rights::Manage)) {
+                auto const removed = fast_space->caps.remove(slot);
+                return removed.has_value() ? Status::Ok : to_status(removed.error());
+            }
+        }
+    }
 
+    DoomedObjects doomed{};
     {
         Guard guard{m_lock};
         auto const domain_id = find_domain_locked(domain_koid, token_io);
         if (domain_id.is_none()) {
             return Status::BadHandle;
         }
-        auto &caps = m_cap_tables[domain_id->index];
+        auto *const space = m_domain_spaces[domain_id->index].load(std::memory_order_relaxed);
+        if (space == nullptr) {
+            return Status::BadHandle;
+        }
+        auto &caps = space->caps;
         auto const target_slot = ::event_ring::slot_from_token(target_cap);
         auto const target = caps.resolve(target_slot, ecs_cap::Rights::None);
         if (!target.has_value()) {
@@ -813,7 +1383,7 @@ auto KernelRingEngine::revoke_cap(KoId const domain_koid, CapToken const target_
             if (!m_quotas.has_children(session_quota) && m_quotas.used(session_quota) == 0u) {
                 auto _ = m_quotas.try_reclaim_leaf(session_quota);
             } else {
-                sweep_all_locked(doomed, doomed_count);
+                sweep_all_locked(doomed);
             }
 
             if (notify_ring.alive() && m_rings.column<RingMeta>(notify_ring).has_value()) {
@@ -840,51 +1410,94 @@ auto KernelRingEngine::revoke_cap(KoId const domain_koid, CapToken const target_
         }
 
         if (ecs_cap::has_all(removed->rights, ecs_cap::Rights::Manage)) {
-            if (removed->kind == ecs_cap::PrimitiveKind::EventRing) {
-                RingId const ring_id{
-                    .index = removed->entity_index,
-                    .generation = removed->entity_generation,
-                };
-                if (m_rings.destroy(m_quotas, ring_id).has_value()) {
-                    teardown_ring_runtime(ring_id.index);
-                    unbind_hw_tokens_for_ring_locked(ring_id);
-                    drop_replies_for_ring_locked(ring_id);
-                    if (m_ring_vmos[ring_id.index]) {
-                        doomed[doomed_count++] = std::move(m_ring_vmos[ring_id.index]);
+            switch (removed->kind) {
+                case ecs_cap::PrimitiveKind::EventRing: {
+                    RingId const ring_id{
+                        .index = removed->entity_index,
+                        .generation = removed->entity_generation,
+                    };
+                    if (m_rings.destroy(m_quotas, ring_id).has_value()) {
+                        detach_ring_from_endpoints_locked(ring_id);
+                        teardown_ring_runtime(ring_id.index);
+                        unbind_actors_for_ring_locked(ring_id);
+                        drop_replies_for_ring_locked(ring_id);
+                        if (m_ring_vmos[ring_id.index] && doomed.vmo_count < doomed.vmos.size()) {
+                            doomed.vmos[doomed.vmo_count++] = std::move(m_ring_vmos[ring_id.index]);
+                        }
                     }
+                    break;
                 }
-            } else if (removed->kind == ecs_cap::PrimitiveKind::FrameObject) {
-                FrameId const frame_id{
-                    .index = removed->entity_index,
-                    .generation = removed->entity_generation,
-                };
-                if (m_frames.destroy(m_quotas, frame_id).has_value() &&
-                    m_frame_vmos[frame_id.index]) {
-                    doomed[doomed_count++] = std::move(m_frame_vmos[frame_id.index]);
+                case ecs_cap::PrimitiveKind::Endpoint: {
+                    EndpointId const ep_id{
+                        .index = removed->entity_index,
+                        .generation = removed->entity_generation,
+                    };
+                    if (m_endpoints.destroy(m_quotas, ep_id).has_value()) {
+                        teardown_endpoint_runtime(ep_id.index);
+                    }
+                    break;
                 }
-            } else if (removed->kind == ecs_cap::PrimitiveKind::HwToken) {
-                HwTokenId const hw_id{
-                    .index = removed->entity_index,
-                    .generation = removed->entity_generation,
-                };
-                if (m_hw_tokens.destroy(m_quotas, hw_id).has_value()) {
-                    teardown_hw_token_runtime(hw_id.index);
+                case ecs_cap::PrimitiveKind::FrameObject: {
+                    FrameId const frame_id{
+                        .index = removed->entity_index,
+                        .generation = removed->entity_generation,
+                    };
+                    if (m_frames.destroy(m_quotas, frame_id).has_value() &&
+                        m_frame_vmos[frame_id.index] && doomed.vmo_count < doomed.vmos.size()) {
+                        doomed.vmos[doomed.vmo_count++] = std::move(m_frame_vmos[frame_id.index]);
+                    }
+                    break;
                 }
+                case ecs_cap::PrimitiveKind::HwToken: {
+                    HwTokenId const hw_id{
+                        .index = removed->entity_index,
+                        .generation = removed->entity_generation,
+                    };
+                    if (m_hw_tokens.destroy(m_quotas, hw_id).has_value()) {
+                        teardown_hw_token_runtime(hw_id.index);
+                    }
+                    break;
+                }
+                case ecs_cap::PrimitiveKind::TimerToken: {
+                    TimerId const tm_id{
+                        .index = removed->entity_index,
+                        .generation = removed->entity_generation,
+                    };
+                    if (m_timers.destroy(m_quotas, tm_id).has_value()) {
+                        teardown_timer_runtime(tm_id.index);
+                    }
+                    break;
+                }
+                case ecs_cap::PrimitiveKind::SignalToken: {
+                    SignalId const sig_id{
+                        .index = removed->entity_index,
+                        .generation = removed->entity_generation,
+                    };
+                    if (m_signals.destroy(m_quotas, sig_id).has_value()) {
+                        teardown_signal_runtime(sig_id.index, doomed);
+                    }
+                    break;
+                }
+                default:
+                    break;
             }
         }
     }
     return Status::Ok;
 }
 
+// =============================================================================
+// Lock-Free Hot Path: validate_enter_cap, Endpoint Selection, Coalesced Routing
+// =============================================================================
+
 auto KernelRingEngine::validate_enter_cap(KoId const domain_koid, CapToken const ring_cap,
                                           u64 *const token_io) -> Status {
-    Guard guard{m_lock};
-    auto const domain_id = find_domain_locked(domain_koid, token_io);
-    if (domain_id.is_none()) {
+    auto *const space = resolve_domain_fast(domain_koid, token_io);
+    if (space == nullptr) {
         return Status::BadHandle;
     }
-    auto const resolved = m_cap_tables[domain_id->index].resolve(
-        ::event_ring::slot_from_token(ring_cap), ecs_cap::Rights::None);
+    auto const resolved =
+        space->caps.resolve(::event_ring::slot_from_token(ring_cap), ecs_cap::Rights::None);
     if (!resolved.has_value()) {
         return to_status(resolved.error());
     }
@@ -897,118 +1510,1543 @@ auto KernelRingEngine::validate_enter_cap(KoId const domain_koid, CapToken const
     if (!ecs_cap::has_all(resolved->rights, ecs_cap::Rights::Receive)) {
         return Status::AccessDenied;
     }
-    RingId const ring_id{.index = resolved->entity_index,
-                         .generation = resolved->entity_generation};
-    if (!m_rings.column<RingMeta>(ring_id).has_value()) {
+    if (resolved->entity_index >= MAX_RINGS ||
+        m_ring_runtimes[resolved->entity_index].fast_generation.load(std::memory_order_acquire) !=
+            resolved->entity_generation) {
         return Status::BadHandle;
     }
     return Status::Ok;
 }
 
-auto KernelRingEngine::enter_ring(KoId const domain_koid, CapToken const ring_cap,
-                                  u32 const max_submit, RingEnterOptions const options,
-                                  u32 *const submitted_out, u32 *const cq_ready_out,
-                                  u64 *const token_io) -> Status {
-    RingId ring_id{};
-    usize delivered = 0;
-
-    {
-        Guard guard{m_lock};
-        auto const domain_id = find_domain_locked(domain_koid, token_io);
-        if (domain_id.is_none()) {
-            return Status::BadHandle;
+auto KernelRingEngine::select_endpoint_worker_fast(EndpointId const ep_id, u64 const badge,
+                                                   RingId *const wait_ring_out) noexcept
+    -> std::expected<RingId, RouteOutcome> {
+    if (!ep_id.alive() || ep_id.index >= MAX_ENDPOINTS) {
+        return std::unexpected(RouteOutcome::Rejected);
+    }
+    auto &ep = m_endpoint_runtimes[ep_id.index];
+    if (ep.live_generation.load(std::memory_order_acquire) != ep_id.generation) {
+        return std::unexpected(RouteOutcome::Rejected);
+    }
+    auto const count = ep.worker_count.load(std::memory_order_acquire);
+    if (count == 0u || count > MAX_ENDPOINT_WORKERS) {
+        if (wait_ring_out != nullptr) {
+            *wait_ring_out = {};
         }
-        auto &sender_caps = m_cap_tables[domain_id->index];
-        auto const resolved =
-            sender_caps.resolve(::event_ring::slot_from_token(ring_cap), ecs_cap::Rights::None);
-        if (!resolved.has_value()) {
-            return to_status(resolved.error());
-        }
-        if (!m_quotas.is_active(resolved->quota)) {
-            return Status::BadHandle;
-        }
-        if (resolved->kind != ecs_cap::PrimitiveKind::EventRing) {
-            return Status::BadType;
-        }
-        if (!ecs_cap::has_all(resolved->rights, ecs_cap::Rights::Receive)) {
-            return Status::AccessDenied;
-        }
-        if (has_unknown_enter_options(options) || submitted_out == nullptr ||
-            cq_ready_out == nullptr) {
-            return Status::InvArgs;
-        }
-
-        ring_id =
-            RingId{.index = resolved->entity_index, .generation = resolved->entity_generation};
-        auto ring_meta = m_rings.column<RingMeta>(ring_id);
-        auto const domain_meta = m_domains.column<DomainMeta>(*domain_id);
-        if (!ring_meta.has_value() || !domain_meta.has_value() || (*ring_meta)->page == nullptr) {
-            return Status::BadHandle;
-        }
-        (*ring_meta)->receiver = *domain_id;
-
-        auto *const page = (*ring_meta)->page;
-        auto const sender_quota = (*domain_meta)->root_quota;
-
-        if (max_submit > 0u) {
-            ::event_ring::SpscRingView<::event_ring::SubmissionEntry> sq{page->sq_ctrl,
-                                                                         page->sq_entries};
-            std::array<::event_ring::SubmissionEntry, RING_CAPACITY> batch{};
-            usize batch_count = 0;
-            auto const budget =
-                max_submit < RING_CAPACITY ? static_cast<usize>(max_submit) : RING_CAPACITY;
-            auto const drained = sq.drain(budget, [&](::event_ring::SubmissionEntry const &sqe) {
-                batch[batch_count++] = sqe;
-            });
-            if (!drained.has_value()) {
-                return Status::BadState;
+        return std::unexpected(RouteOutcome::Backpressured);
+    }
+    if (count == 1u) {
+        auto const worker = unpack_ring_id(ep.packed_workers[0].load(std::memory_order_acquire));
+        if (!worker.alive() || worker.index >= MAX_RINGS ||
+            m_ring_runtimes[worker.index].fast_generation.load(std::memory_order_acquire) !=
+                worker.generation) {
+            if (wait_ring_out != nullptr) {
+                *wait_ring_out = {};
             }
-            for (usize i = 0; i < batch_count; ++i) {
-                if (route_one_locked(*domain_id, sender_quota, sender_caps, ring_id, batch[i])) {
-                    ++delivered;
+            return std::unexpected(RouteOutcome::Backpressured);
+        }
+        return worker;
+    }
+
+    u32 const start = badge != 0u ? static_cast<u32>((badge ^ (badge >> 32u)) % count)
+                                  : (ep.rr_cursor.fetch_add(1u, std::memory_order_relaxed) % count);
+    RingId first_live{};
+    for (u32 off = 0; off < count; ++off) {
+        auto const candidate = unpack_ring_id(
+            ep.packed_workers[(start + off) % count].load(std::memory_order_acquire));
+        if (!candidate.alive() || candidate.index >= MAX_RINGS ||
+            m_ring_runtimes[candidate.index].fast_generation.load(std::memory_order_acquire) !=
+                candidate.generation) {
+            continue;
+        }
+        if (!first_live.alive()) {
+            first_live = candidate;
+        }
+        if (ring_unreserved_free(candidate) > 0u) {
+            return candidate;
+        }
+    }
+    if (wait_ring_out != nullptr) {
+        *wait_ring_out = first_live;
+    }
+    return std::unexpected(RouteOutcome::Backpressured);
+}
+
+auto KernelRingEngine::commit_fast_inline_run(
+    DomainCapSpace &sender_space, ecs_cap::QuotaId const sender_quota, RingId const source_ring,
+    std::span<::event_ring::SubmissionEntry const> const sqes, u32 *const committed_out,
+    RingId *const blocked_ring_out) noexcept -> RouteOutcome {
+    *committed_out = 0u;
+    if (sqes.empty()) {
+        return RouteOutcome::Delivered;
+    }
+    auto const &first = sqes[0];
+
+    // Fast Sub-Path A: Coalesced run of Inline `Reply` descriptors from `source_ring`.
+    if (first.op == ::event_ring::SubmissionOp::Reply) {
+        struct PendingReply {
+            u32 local_slot = 0;
+            u32 expected_gen = 0;
+            RingId dst_ring{};
+            ::event_ring::CompletionEntry cqe{};
+        };
+        static constexpr usize MAX_REPLY_RUN = 16;
+        alignas(PendingReply) std::byte raw_run[MAX_REPLY_RUN * sizeof(PendingReply)];
+        auto *const run = reinterpret_cast<PendingReply *>(raw_run);
+        usize run_len = 0;
+        RingId common_dst{};
+        auto &src_rt = m_ring_runtimes[source_ring.index];
+
+        {
+            Guard<sync::SpinLock, IrqSave> const src_guard{src_rt.cq_lock};
+            if (src_rt.live_generation != source_ring.generation) {
+                return RouteOutcome::Rejected;
+            }
+            u64 claimed_in_run = 0;
+            auto const max_scan = sqes.size() < MAX_REPLY_RUN ? sqes.size() : MAX_REPLY_RUN;
+            for (usize i = 0; i < max_scan; ++i) {
+                auto const &sqe = sqes[i];
+                if ((sqe.flags & ::event_ring::SQE_FLAG_CHAIN) != 0u ||
+                    sqe.op != ::event_ring::SubmissionOp::Reply ||
+                    sqe.mode != ::event_ring::PayloadMode::Inline) {
+                    break;
+                }
+                auto const ring_idx = sqe.target_slot.index >> 8u;
+                auto const slot_idx = sqe.target_slot.index & 0xFFu;
+                if (ring_idx != source_ring.index || slot_idx >= LOCAL_REPLIES_PER_RING) {
+                    if (run_len == 0u) {
+                        return RouteOutcome::Rejected;
+                    }
+                    break;
+                }
+                auto const bit = u64{1} << slot_idx;
+                if ((src_rt.reply_used_mask & bit) == 0u || (claimed_in_run & bit) != 0u ||
+                    src_rt.reply_gens[slot_idx] != sqe.target_slot.generation) {
+                    if (run_len == 0u) {
+                        return RouteOutcome::Rejected;
+                    }
+                    break;
+                }
+                auto const entry = src_rt.reply_entries[slot_idx];
+                if (!m_quotas.is_active(entry.quota)) {
+                    src_rt.reply_used_mask &= ~bit;
+                    ++src_rt.reply_gens[slot_idx];
+                    if (run_len == 0u) {
+                        return RouteOutcome::Rejected;
+                    }
+                    break;
+                }
+                if (!entry.client_reply_ring.alive() ||
+                    entry.client_reply_ring.index >= MAX_RINGS ||
+                    m_ring_runtimes[entry.client_reply_ring.index].fast_generation.load(
+                        std::memory_order_acquire) != entry.client_reply_ring.generation) {
+                    src_rt.reply_used_mask &= ~bit;
+                    ++src_rt.reply_gens[slot_idx];
+                    if (run_len == 0u) {
+                        return RouteOutcome::Rejected;
+                    }
+                    break;
+                }
+                if (run_len == 0u) {
+                    common_dst = entry.client_reply_ring;
+                } else if (entry.client_reply_ring != common_dst) {
+                    break;
+                }
+                claimed_in_run |= bit;
+                run[run_len++] = PendingReply{
+                    .local_slot = slot_idx,
+                    .expected_gen = sqe.target_slot.generation,
+                    .dst_ring = common_dst,
+                    .cqe =
+                        ::event_ring::CompletionEntry{
+                            .kind = ::event_ring::CompletionKind::RpcResponse,
+                            .mode = ::event_ring::PayloadMode::Inline,
+                            .inline_size = sqe.inline_size,
+                            .status = 0,
+                            .correlation_id = entry.correlation_id,
+                            .sender_badge = 0,
+                            .reply_token = {},
+                            .ordinal = sqe.ordinal,
+                            .payload = sqe.payload,
+                        },
+                };
+            }
+        }
+
+        usize pushed = 0;
+        {
+            auto &dst_rt = m_ring_runtimes[common_dst.index];
+            Guard<sync::SpinLock, IrqSaveAndPreemptDisable> const dst_guard{dst_rt.cq_lock};
+            if (dst_rt.live_generation != common_dst.generation || !dst_rt.view.valid()) {
+                pushed = 0;
+            } else {
+                auto const cap = dst_rt.view.capacity();
+                auto &cq_ctrl = dst_rt.view.cq_ctrl();
+                auto const user_head = cq_ctrl.head.load(std::memory_order_acquire);
+                auto const tail = dst_rt.kernel_cq_tail;
+                auto const used = tail - user_head;
+                if (cq_ctrl.capacity != cap ||
+                    cq_ctrl.tail.load(std::memory_order_relaxed) != tail || used > cap) {
+                    return RouteOutcome::Rejected;
+                }
+                auto const total_free = cap - used;
+                auto const avail = total_free > dst_rt.reserved_async_slots
+                                       ? (total_free - dst_rt.reserved_async_slots)
+                                       : 0u;
+                if (avail == 0u) {
+                    if (blocked_ring_out != nullptr) {
+                        *blocked_ring_out = common_dst;
+                    }
+                    return RouteOutcome::Backpressured;
+                }
+                pushed = run_len < avail ? run_len : static_cast<usize>(avail);
+                auto const entries = dst_rt.view.cq_entries();
+                for (usize i = 0; i < pushed; ++i) {
+                    entries[(tail + static_cast<u32>(i)) & (cap - 1u)] = run[i].cqe;
+                }
+                dst_rt.kernel_cq_tail = tail + static_cast<u32>(pushed);
+                cq_ctrl.tail.store(tail + static_cast<u32>(pushed), std::memory_order_release);
+                if (dst_rt.cq_waiters > 0u) {
+                    dst_rt.wake_event.signal();
                 }
             }
-        } else {
-            ::event_ring::SpscRingView<::event_ring::SubmissionEntry> const sq{page->sq_ctrl,
-                                                                               page->sq_entries};
-            if (!sq.valid_shape()) {
-                return Status::BadState;
+        }
+
+        if (pushed == 0u) {
+            return RouteOutcome::Rejected;
+        }
+        {
+            Guard<sync::SpinLock, IrqSave> const src_guard{src_rt.cq_lock};
+            if (src_rt.live_generation == source_ring.generation) {
+                for (usize i = 0; i < pushed; ++i) {
+                    auto const s = run[i].local_slot;
+                    if (src_rt.reply_gens[s] == run[i].expected_gen) {
+                        src_rt.reply_used_mask &= ~(u64{1} << s);
+                        ++src_rt.reply_gens[s];
+                    }
+                }
             }
-            auto const sq_head = page->sq_ctrl.head.load(std::memory_order_relaxed);
-            auto const sq_tail = page->sq_ctrl.tail.load(std::memory_order_acquire);
-            if ((sq_tail - sq_head) > page->sq_ctrl.capacity) {
-                return Status::BadState;
+        }
+        *committed_out = static_cast<u32>(pushed);
+        return RouteOutcome::Delivered;
+    }
+
+    // Fast Sub-Path B: Coalesced run of Inline `Send` / `OneWay` targeting the same destination
+    // `RingRuntime` (via direct `EventRing` capabilities or `Endpoint` capabilities).
+    struct PendingSend {
+        bool needs_reply = false;
+        RingId reply_ring{};
+        ecs_cap::QuotaId reply_quota{};
+        ::event_ring::CompletionEntry cqe{};
+    };
+    static constexpr usize MAX_SEND_RUN = 16;
+    alignas(PendingSend) std::byte raw_sends[MAX_SEND_RUN * sizeof(PendingSend)];
+    auto *const sends = reinterpret_cast<PendingSend *>(raw_sends);
+    usize send_len = 0;
+    RingId common_dst{};
+
+    // Cache last resolved reply ring across the batch (clients reuse their own reply ring on all
+    // 16 entries in a pipelined batch, avoiding 15 redundant CapTable lookups!).
+    ecs_cap::CapSlotId cached_reply_slot{};
+    RingId cached_reply_ring{};
+
+    auto const max_scan = sqes.size() < MAX_SEND_RUN ? sqes.size() : MAX_SEND_RUN;
+    for (usize i = 0; i < max_scan; ++i) {
+        auto const &sqe = sqes[i];
+        if ((sqe.flags & ::event_ring::SQE_FLAG_CHAIN) != 0u ||
+            sqe.mode != ::event_ring::PayloadMode::Inline ||
+            (sqe.op != ::event_ring::SubmissionOp::Send &&
+             sqe.op != ::event_ring::SubmissionOp::OneWay)) {
+            break;
+        }
+        auto const target_any = sender_space.caps.resolve(sqe.target_slot, ecs_cap::Rights::None);
+        if (!target_any.has_value() || !m_quotas.is_active(target_any->quota)) {
+            if (send_len == 0u) {
+                return RouteOutcome::Rejected;
+            }
+            break;
+        }
+
+        // Dispatch local actor commands (HwToken, TimerToken, SignalToken, Endpoint control).
+        if (target_any->kind == ecs_cap::PrimitiveKind::HwToken) {
+            if (send_len > 0u) {
+                break;
+            }
+            *committed_out = 1u;
+            return route_hw_token_op(sender_space, *target_any, sqe) ? RouteOutcome::Delivered
+                                                                     : RouteOutcome::Rejected;
+        }
+        if (target_any->kind == ecs_cap::PrimitiveKind::TimerToken) {
+            if (send_len > 0u) {
+                break;
+            }
+            *committed_out = 1u;
+            return route_timer_op(sender_space, *target_any, sqe) ? RouteOutcome::Delivered
+                                                                  : RouteOutcome::Rejected;
+        }
+        if (target_any->kind == ecs_cap::PrimitiveKind::SignalToken) {
+            if (send_len > 0u) {
+                break;
+            }
+            *committed_out = 1u;
+            return route_signal_op(sender_space, *target_any, sqe) ? RouteOutcome::Delivered
+                                                                   : RouteOutcome::Rejected;
+        }
+        if (target_any->kind == ecs_cap::PrimitiveKind::Endpoint &&
+            sqe.op == ::event_ring::SubmissionOp::OneWay &&
+            (sqe.ordinal == static_cast<u64>(::event_ring::EndpointOp::AttachRing) ||
+             sqe.ordinal == static_cast<u64>(::event_ring::EndpointOp::DetachRing)) &&
+            ecs_cap::has_all(target_any->rights,
+                             ecs_cap::Rights::Manage | ecs_cap::Rights::Receive)) {
+            if (send_len > 0u) {
+                break;
+            }
+            *committed_out = 1u;
+            return route_endpoint_op(sender_space, *target_any, sqe) ? RouteOutcome::Delivered
+                                                                     : RouteOutcome::Rejected;
+        }
+
+        if (!ecs_cap::has_all(target_any->rights, ecs_cap::Rights::Send)) {
+            if (send_len == 0u) {
+                return RouteOutcome::Rejected;
+            }
+            break;
+        }
+
+        RingId dst_ring{};
+        if (target_any->kind == ecs_cap::PrimitiveKind::EventRing) {
+            dst_ring = RingId{
+                .index = target_any->entity_index,
+                .generation = target_any->entity_generation,
+            };
+            if (dst_ring.index >= MAX_RINGS ||
+                m_ring_runtimes[dst_ring.index].fast_generation.load(std::memory_order_acquire) !=
+                    dst_ring.generation) {
+                if (send_len == 0u) {
+                    return RouteOutcome::Rejected;
+                }
+                break;
+            }
+        } else if (target_any->kind == ecs_cap::PrimitiveKind::Endpoint) {
+            RingId wait_ring{};
+            auto const chosen = select_endpoint_worker_fast(
+                EndpointId{
+                    .index = target_any->entity_index,
+                    .generation = target_any->entity_generation,
+                },
+                target_any->badge, &wait_ring);
+            if (!chosen.has_value()) {
+                if (send_len > 0u) {
+                    break;
+                }
+                if (blocked_ring_out != nullptr) {
+                    *blocked_ring_out = wait_ring;
+                }
+                return chosen.error();
+            }
+            dst_ring = *chosen;
+        } else {
+            if (send_len == 0u) {
+                return RouteOutcome::Rejected;
+            }
+            break;
+        }
+
+        if (send_len == 0u) {
+            common_dst = dst_ring;
+        } else if (dst_ring != common_dst) {
+            break;
+        }
+
+        RingId reply_ring{};
+        ecs_cap::QuotaId reply_quota{};
+        bool const is_send = (sqe.op == ::event_ring::SubmissionOp::Send);
+        if (is_send) {
+            if (cached_reply_slot.alive() && sqe.aux_slot == cached_reply_slot) {
+                reply_ring = cached_reply_ring;
+            } else {
+                auto const reply_cap =
+                    sender_space.caps.resolve(sqe.aux_slot, ecs_cap::Rights::Receive);
+                if (!reply_cap.has_value() ||
+                    reply_cap->kind != ecs_cap::PrimitiveKind::EventRing ||
+                    !m_quotas.is_active(reply_cap->quota)) {
+                    if (send_len == 0u) {
+                        return RouteOutcome::Rejected;
+                    }
+                    break;
+                }
+                reply_ring = RingId{
+                    .index = reply_cap->entity_index,
+                    .generation = reply_cap->entity_generation,
+                };
+                if (reply_ring.index >= MAX_RINGS ||
+                    m_ring_runtimes[reply_ring.index].fast_generation.load(
+                        std::memory_order_acquire) != reply_ring.generation) {
+                    if (send_len == 0u) {
+                        return RouteOutcome::Rejected;
+                    }
+                    break;
+                }
+                cached_reply_slot = sqe.aux_slot;
+                cached_reply_ring = reply_ring;
+            }
+            reply_quota = (target_any->badge != 0u) ? target_any->quota : sender_quota;
+        }
+
+        sends[send_len++] = PendingSend{
+            .needs_reply = is_send,
+            .reply_ring = reply_ring,
+            .reply_quota = reply_quota,
+            .cqe =
+                ::event_ring::CompletionEntry{
+                    .kind = is_send ? ::event_ring::CompletionKind::RpcRequest
+                                    : ::event_ring::CompletionKind::OneWayMessage,
+                    .mode = ::event_ring::PayloadMode::Inline,
+                    .inline_size = sqe.inline_size,
+                    .status = 0,
+                    .correlation_id = sqe.correlation_id,
+                    .sender_badge = target_any->badge,
+                    .reply_token = {},
+                    .ordinal = sqe.ordinal,
+                    .payload = sqe.payload,
+                },
+        };
+    }
+
+    if (send_len == 0u) {
+        return RouteOutcome::Rejected;
+    }
+
+    // Single coalesced lock hold on `common_dst`: mints all local ReplyTokens + commits all CQEs!
+    auto &dst_rt = m_ring_runtimes[common_dst.index];
+    Guard<sync::SpinLock, IrqSaveAndPreemptDisable> const dst_guard{dst_rt.cq_lock};
+    if (dst_rt.live_generation != common_dst.generation || !dst_rt.view.valid()) {
+        return RouteOutcome::Rejected;
+    }
+    auto const cap = dst_rt.view.capacity();
+    auto &cq_ctrl = dst_rt.view.cq_ctrl();
+    auto const user_head = cq_ctrl.head.load(std::memory_order_acquire);
+    auto const tail = dst_rt.kernel_cq_tail;
+    auto const used = tail - user_head;
+    if (cq_ctrl.capacity != cap || cq_ctrl.tail.load(std::memory_order_relaxed) != tail ||
+        used > cap) {
+        return RouteOutcome::Rejected;
+    }
+    auto const total_free = cap - used;
+    auto const avail_cq =
+        total_free > dst_rt.reserved_async_slots ? (total_free - dst_rt.reserved_async_slots) : 0u;
+    if (avail_cq == 0u) {
+        if (blocked_ring_out != nullptr) {
+            *blocked_ring_out = common_dst;
+        }
+        return RouteOutcome::Backpressured;
+    }
+
+    auto const max_take = send_len < avail_cq ? send_len : static_cast<usize>(avail_cq);
+    auto const entries = dst_rt.view.cq_entries();
+    usize committed = 0;
+    for (usize i = 0; i < max_take; ++i) {
+        auto item = sends[i];
+        if (item.needs_reply) {
+            u64 const free_replies = ~dst_rt.reply_used_mask;
+            if (free_replies == 0u) {
+                if (committed == 0u) {
+                    if (blocked_ring_out != nullptr) {
+                        *blocked_ring_out = common_dst;
+                    }
+                    return RouteOutcome::Backpressured;
+                }
+                break;
+            }
+            auto const r_slot = static_cast<u32>(std::countr_zero(free_replies));
+            dst_rt.reply_used_mask |= (u64{1} << r_slot);
+            auto const odd_gen = dst_rt.reply_gens[r_slot] + 1u;
+            dst_rt.reply_gens[r_slot] = odd_gen;
+            dst_rt.reply_entries[r_slot] = LocalReplyEntry{
+                .client_reply_ring = item.reply_ring,
+                .quota = item.reply_quota,
+                .correlation_id = item.cqe.correlation_id,
+            };
+            item.cqe.reply_token = ::event_ring::ReplyToken{
+                .index = pack_reply_index(common_dst.index, r_slot),
+                .generation = odd_gen,
+            };
+        }
+        entries[(tail + static_cast<u32>(committed)) & (cap - 1u)] = item.cqe;
+        ++committed;
+    }
+
+    dst_rt.kernel_cq_tail = tail + static_cast<u32>(committed);
+    cq_ctrl.tail.store(tail + static_cast<u32>(committed), std::memory_order_release);
+    if (dst_rt.cq_waiters > 0u) {
+        dst_rt.wake_event.signal();
+    }
+    *committed_out = static_cast<u32>(committed);
+    return RouteOutcome::Delivered;
+}
+
+// =============================================================================
+// Actor Operations (EndpointOp, HwTokenOp, TimerOp, SignalOp)
+// =============================================================================
+
+auto KernelRingEngine::route_endpoint_op(DomainCapSpace &sender_space,
+                                         ecs_cap::Capability const &ep_cap,
+                                         ::event_ring::SubmissionEntry const &sqe) noexcept
+    -> bool {
+    if (sqe.op != ::event_ring::SubmissionOp::OneWay ||
+        !ecs_cap::has_all(ep_cap.rights, ecs_cap::Rights::Manage | ecs_cap::Rights::Receive) ||
+        !m_quotas.is_active(ep_cap.quota)) {
+        return false;
+    }
+    auto const ring_cap = sender_space.caps.resolve(sqe.aux_slot, ecs_cap::Rights::Receive);
+    if (!ring_cap.has_value() || ring_cap->kind != ecs_cap::PrimitiveKind::EventRing ||
+        !m_quotas.is_active(ring_cap->quota)) {
+        return false;
+    }
+    EndpointId const ep_id{.index = ep_cap.entity_index, .generation = ep_cap.entity_generation};
+    RingId const worker_id{.index = ring_cap->entity_index,
+                           .generation = ring_cap->entity_generation};
+    auto const packed = pack_ring_id(worker_id);
+
+    Guard guard{m_lock};
+    if (!m_endpoints.column<EndpointMeta>(ep_id).has_value() ||
+        !m_rings.column<RingMeta>(worker_id).has_value()) {
+        return false;
+    }
+    auto &ep = m_endpoint_runtimes[ep_id.index];
+    auto const count = ep.worker_count.load(std::memory_order_relaxed);
+
+    if (sqe.ordinal == static_cast<u64>(::event_ring::EndpointOp::AttachRing)) {
+        for (u32 i = 0; i < count; ++i) {
+            if (ep.packed_workers[i].load(std::memory_order_relaxed) == packed) {
+                return true;
+            }
+        }
+        if (count >= MAX_ENDPOINT_WORKERS) {
+            return false;
+        }
+        ep.packed_workers[count].store(packed, std::memory_order_release);
+        ep.worker_count.store(count + 1u, std::memory_order_release);
+        return true;
+    }
+    if (sqe.ordinal == static_cast<u64>(::event_ring::EndpointOp::DetachRing)) {
+        for (u32 i = 0; i < count; ++i) {
+            if (ep.packed_workers[i].load(std::memory_order_relaxed) == packed) {
+                for (u32 j = i + 1u; j < count; ++j) {
+                    ep.packed_workers[j - 1u].store(
+                        ep.packed_workers[j].load(std::memory_order_relaxed),
+                        std::memory_order_release);
+                }
+                ep.packed_workers[count - 1u].store(0u, std::memory_order_release);
+                ep.worker_count.store(count - 1u, std::memory_order_release);
+                return true;
+            }
+        }
+        return false;
+    }
+    return false;
+}
+
+auto KernelRingEngine::route_hw_token_op(DomainCapSpace &sender_space,
+                                         ecs_cap::Capability const &hw_cap,
+                                         ::event_ring::SubmissionEntry const &sqe) noexcept
+    -> bool {
+    if (sqe.op != ::event_ring::SubmissionOp::OneWay || !m_quotas.is_active(hw_cap.quota) ||
+        hw_cap.entity_index >= MAX_HW_TOKENS) {
+        return false;
+    }
+    HwTokenId const hw_id{.index = hw_cap.entity_index, .generation = hw_cap.entity_generation};
+    auto &hw = m_hw_runtimes[hw_id.index];
+    auto const op = static_cast<::event_ring::HwTokenOp>(sqe.ordinal);
+
+    switch (op) {
+        case ::event_ring::HwTokenOp::Bind: {
+            if (!ecs_cap::has_all(hw_cap.rights, ecs_cap::Rights::Receive)) {
+                return false;
+            }
+            auto const bind_req = sqe.read_inline<::event_ring::HwBindPayload>();
+            if (!bind_req.has_value() || bind_req->reserved != 0u) {
+                return false;
+            }
+            auto const target_ring_cap =
+                sender_space.caps.resolve(sqe.aux_slot, ecs_cap::Rights::Receive);
+            if (!target_ring_cap.has_value() ||
+                target_ring_cap->kind != ecs_cap::PrimitiveKind::EventRing ||
+                !m_quotas.is_active(target_ring_cap->quota)) {
+                return false;
+            }
+            RingId const target_ring{
+                .index = target_ring_cap->entity_index,
+                .generation = target_ring_cap->entity_generation,
+            };
+            if (target_ring.index >= MAX_RINGS ||
+                m_ring_runtimes[target_ring.index].fast_generation.load(
+                    std::memory_order_acquire) != target_ring.generation) {
+                return false;
+            }
+
+            ustl::Option<irq::LineMode> mode{ustl::NONE};
+            if (!decode_line_mode(bind_req->line_options, &mode)) {
+                return false;
+            }
+            if (!reserve_async_slot(target_ring)) {
+                return false;
+            }
+
+            bool is_virtual = true;
+            VIrqNum virq = VIrqNum::Invalid;
+            {
+                Guard<sync::SpinLock, IrqSaveAndPreemptDisable> const guard{hw.lock};
+                if (hw.live_generation != hw_id.generation || hw.line_revoked ||
+                    hw.bound_ring.alive() || (hw.is_virtual && bind_req->line_options != 0u)) {
+                    // Release outside hw.lock below.
+                    is_virtual = false;
+                    virq = VIrqNum::Invalid;
+                } else {
+                    is_virtual = hw.is_virtual;
+                    virq = hw.virq;
+                    hw.bound_ring = target_ring;
+                    hw.vector_badge = bind_req->vector_badge;
+                    hw.credit_reserved = true;
+                    if (is_virtual) {
+                        if (hw.pending_coalesced && !hw.in_flight) {
+                            auto const cqe = make_irq_cqe(hw.vector_badge, hw.pending_timestamp);
+                            if (push_cqe_to_ring(target_ring, cqe, /*use_reserved_async=*/true,
+                                                 /*consume_reserved_async=*/false) == Status::Ok) {
+                                hw.in_flight = true;
+                                hw.pending_coalesced = false;
+                                hw.pending_timestamp = 0;
+                            }
+                        }
+                        return true;
+                    }
+                    hw.in_flight = false;
+                    hw.pending_coalesced = false;
+                    hw.pending_timestamp = 0;
+                }
+            }
+            if (virq == VIrqNum::Invalid) {
+                release_async_slot(target_ring);
+                return false;
+            }
+
+            if (auto const attached = irq::attach(virq, hw.registration, mode); attached.is_err()) {
+                bool release = false;
+                {
+                    Guard<sync::SpinLock, IrqSave> const guard{hw.lock};
+                    release = hw.credit_reserved;
+                    hw.bound_ring = {};
+                    hw.vector_badge = 0;
+                    hw.credit_reserved = false;
+                }
+                if (release) {
+                    release_async_slot(target_ring);
+                }
+                return false;
+            }
+            if (irq::unmask(virq) != Status::Ok) {
+                auto _ = irq::detach(hw.registration);
+                bool release = false;
+                {
+                    Guard<sync::SpinLock, IrqSave> const guard{hw.lock};
+                    release = hw.credit_reserved;
+                    hw.bound_ring = {};
+                    hw.vector_badge = 0;
+                    hw.credit_reserved = false;
+                }
+                if (release) {
+                    release_async_slot(target_ring);
+                }
+                return false;
+            }
+            return true;
+        }
+
+        case ::event_ring::HwTokenOp::Ack: {
+            if (!ecs_cap::has_all(hw_cap.rights, ecs_cap::Rights::Receive)) {
+                return false;
+            }
+            bool finalize_physical = false;
+            VIrqNum virq = VIrqNum::Invalid;
+            {
+                Guard<sync::SpinLock, IrqSaveAndPreemptDisable> const guard{hw.lock};
+                if (hw.live_generation != hw_id.generation || hw.line_revoked ||
+                    !hw.bound_ring.alive()) {
+                    return false;
+                }
+                if (!hw.in_flight) {
+                    return true;
+                }
+                if (hw.pending_coalesced) {
+                    auto const cqe = make_irq_cqe(hw.vector_badge, hw.pending_timestamp);
+                    if (push_cqe_to_ring(hw.bound_ring, cqe, /*use_reserved_async=*/true,
+                                         /*consume_reserved_async=*/false) != Status::Ok) {
+                        return false;
+                    }
+                    hw.pending_coalesced = false;
+                    hw.pending_timestamp = 0;
+                    return true;
+                }
+                hw.in_flight = false;
+                finalize_physical = !hw.is_virtual;
+                virq = hw.virq;
+            }
+            if (finalize_physical) {
+                irq::finalize_oneshot(virq, hw.registration);
+            }
+            return true;
+        }
+
+        case ::event_ring::HwTokenOp::Unbind: {
+            if (!ecs_cap::has_all(hw_cap.rights, ecs_cap::Rights::Receive)) {
+                return false;
+            }
+            bool detach_physical = false;
+            RingId old_ring{};
+            bool had_credit = false;
+            {
+                Guard<sync::SpinLock, IrqSave> const guard{hw.lock};
+                if (hw.live_generation != hw_id.generation || !hw.bound_ring.alive()) {
+                    return false;
+                }
+                detach_physical = !hw.is_virtual;
+                old_ring = hw.bound_ring;
+                had_credit = hw.credit_reserved;
+                hw.bound_ring = {};
+                hw.vector_badge = 0;
+                hw.credit_reserved = false;
+                hw.in_flight = false;
+                hw.pending_coalesced = false;
+                hw.pending_timestamp = 0;
+            }
+            if (detach_physical) {
+                auto _ = irq::detach(hw.registration);
+            }
+            if (had_credit && old_ring.alive()) {
+                release_async_slot(old_ring);
+            }
+            return true;
+        }
+
+        case ::event_ring::HwTokenOp::Trigger: {
+            if (!ecs_cap::has_all(hw_cap.rights, ecs_cap::Rights::Send)) {
+                return false;
+            }
+            auto const ts = sqe.read_inline<u64>();
+            if (!ts.has_value()) {
+                return false;
+            }
+            Guard<sync::SpinLock, IrqSaveAndPreemptDisable> const guard{hw.lock};
+            if (hw.live_generation != hw_id.generation || !hw.is_virtual || hw.line_revoked) {
+                return false;
+            }
+            deliver_hw_irq_locked(hw, *ts);
+            return true;
+        }
+    }
+    return false;
+}
+
+auto KernelRingEngine::route_timer_op(DomainCapSpace &sender_space,
+                                      ecs_cap::Capability const &timer_cap,
+                                      ::event_ring::SubmissionEntry const &sqe) noexcept -> bool {
+    if (sqe.op != ::event_ring::SubmissionOp::OneWay ||
+        !ecs_cap::has_all(timer_cap.rights, ecs_cap::Rights::Receive) ||
+        !m_quotas.is_active(timer_cap.quota) || timer_cap.entity_index >= MAX_TIMERS) {
+        return false;
+    }
+    auto &tm = m_timer_runtimes[timer_cap.entity_index];
+    if (tm.fast_generation.load(std::memory_order_acquire) != timer_cap.entity_generation) {
+        return false;
+    }
+    auto const op = static_cast<::event_ring::TimerOp>(sqe.ordinal);
+
+    Guard op_guard{tm.op_lock};
+    if (tm.fast_generation.load(std::memory_order_acquire) != timer_cap.entity_generation) {
+        return false;
+    }
+
+    if (op == ::event_ring::TimerOp::Cancel) {
+        auto _ = tm.timer.cancel();
+        RingId old_ring{};
+        bool had_credit = false;
+        {
+            Guard<sync::SpinLock, IrqSave> const guard{tm.state_lock};
+            old_ring = tm.bound_ring;
+            had_credit = tm.credit_reserved;
+            tm.bound_ring = {};
+            tm.timer_badge = 0;
+            tm.credit_reserved = false;
+        }
+        if (had_credit && old_ring.alive()) {
+            release_async_slot(old_ring);
+        }
+        return true;
+    }
+
+    if (op == ::event_ring::TimerOp::ArmAbsolute) {
+        auto const arm_req = sqe.read_inline<::event_ring::TimerArmPayload>();
+        if (!arm_req.has_value()) {
+            return false;
+        }
+        auto const target_ring_cap =
+            sender_space.caps.resolve(sqe.aux_slot, ecs_cap::Rights::Receive);
+        if (!target_ring_cap.has_value() ||
+            target_ring_cap->kind != ecs_cap::PrimitiveKind::EventRing ||
+            !m_quotas.is_active(target_ring_cap->quota)) {
+            return false;
+        }
+        RingId const target_ring{
+            .index = target_ring_cap->entity_index,
+            .generation = target_ring_cap->entity_generation,
+        };
+        if (target_ring.index >= MAX_RINGS ||
+            m_ring_runtimes[target_ring.index].fast_generation.load(std::memory_order_acquire) !=
+                target_ring.generation) {
+            return false;
+        }
+
+        // Cancel any previous arming with state_lock dropped before reserving the new credit.
+        auto _ = tm.timer.cancel();
+        RingId old_ring{};
+        bool had_credit = false;
+        {
+            Guard<sync::SpinLock, IrqSave> const guard{tm.state_lock};
+            old_ring = tm.bound_ring;
+            had_credit = tm.credit_reserved;
+            tm.bound_ring = {};
+            tm.credit_reserved = false;
+        }
+        if (had_credit && old_ring.alive()) {
+            release_async_slot(old_ring);
+        }
+
+        if (!reserve_async_slot(target_ring)) {
+            return false;
+        }
+        {
+            Guard<sync::SpinLock, IrqSave> const guard{tm.state_lock};
+            if (tm.live_generation != timer_cap.entity_generation) {
+                release_async_slot(target_ring);
+                return false;
+            }
+            tm.bound_ring = target_ring;
+            tm.timer_badge = arm_req->timer_badge;
+            tm.credit_reserved = true;
+        }
+        tm.timer.activate(to_kernel_deadline(arm_req->deadline),
+                          &KernelRingEngine::on_timer_expired, &tm);
+        return true;
+    }
+    return false;
+}
+
+auto KernelRingEngine::route_signal_op(DomainCapSpace &sender_space,
+                                       ecs_cap::Capability const &sig_cap,
+                                       ::event_ring::SubmissionEntry const &sqe) noexcept -> bool {
+    if (sqe.op != ::event_ring::SubmissionOp::OneWay ||
+        !ecs_cap::has_all(sig_cap.rights, ecs_cap::Rights::Receive) ||
+        !m_quotas.is_active(sig_cap.quota) || sig_cap.entity_index >= MAX_SIGNALS) {
+        return false;
+    }
+    auto &sig = m_signal_runtimes[sig_cap.entity_index];
+    if (sig.fast_generation.load(std::memory_order_acquire) != sig_cap.entity_generation) {
+        return false;
+    }
+    auto const op = static_cast<::event_ring::SignalOp>(sqe.ordinal);
+
+    Guard op_guard{sig.op_lock};
+    if (sig.fast_generation.load(std::memory_order_acquire) != sig_cap.entity_generation ||
+        !sig.watched) {
+        return false;
+    }
+
+    if (op == ::event_ring::SignalOp::Unbind) {
+        if (sig.attached) {
+            auto _ = sig.watched->detach_observer(&sig, nullptr);
+            sig.attached = false;
+        }
+        RingId old_ring{};
+        bool had_credit = false;
+        {
+            Guard<sync::SpinLock, IrqSave> const guard{sig.state_lock};
+            old_ring = sig.bound_ring;
+            had_credit = sig.credit_reserved;
+            sig.bound_ring = {};
+            sig.signal_badge = 0;
+            sig.credit_reserved = false;
+        }
+        if (had_credit && old_ring.alive()) {
+            release_async_slot(old_ring);
+        }
+        return true;
+    }
+
+    if (op == ::event_ring::SignalOp::Bind) {
+        auto const bind_req = sqe.read_inline<::event_ring::SignalBindPayload>();
+        if (!bind_req.has_value() || bind_req->reserved != 0u) {
+            return false;
+        }
+        auto const target_ring_cap =
+            sender_space.caps.resolve(sqe.aux_slot, ecs_cap::Rights::Receive);
+        if (!target_ring_cap.has_value() ||
+            target_ring_cap->kind != ecs_cap::PrimitiveKind::EventRing ||
+            !m_quotas.is_active(target_ring_cap->quota)) {
+            return false;
+        }
+        RingId const target_ring{
+            .index = target_ring_cap->entity_index,
+            .generation = target_ring_cap->entity_generation,
+        };
+        if (target_ring.index >= MAX_RINGS ||
+            m_ring_runtimes[target_ring.index].fast_generation.load(std::memory_order_acquire) !=
+                target_ring.generation) {
+            return false;
+        }
+
+        Signals const mask = bind_req->trigger_signals != 0u
+                                 ? static_cast<Signals>(bind_req->trigger_signals)
+                                 : sig.default_signals;
+        if (mask == Signals::None) {
+            return false;
+        }
+
+        if (sig.attached) {
+            auto _ = sig.watched->detach_observer(&sig, nullptr);
+            sig.attached = false;
+        }
+        RingId old_ring{};
+        bool had_credit = false;
+        {
+            Guard<sync::SpinLock, IrqSave> const guard{sig.state_lock};
+            old_ring = sig.bound_ring;
+            had_credit = sig.credit_reserved;
+            sig.bound_ring = {};
+            sig.credit_reserved = false;
+        }
+        if (had_credit && old_ring.alive()) {
+            release_async_slot(old_ring);
+        }
+
+        if (!reserve_async_slot(target_ring)) {
+            return false;
+        }
+        {
+            Guard<sync::SpinLock, IrqSave> const guard{sig.state_lock};
+            if (sig.live_generation != sig_cap.entity_generation) {
+                release_async_slot(target_ring);
+                return false;
+            }
+            sig.bound_ring = target_ring;
+            sig.signal_badge = bind_req->signal_badge;
+            sig.credit_reserved = true;
+        }
+        if (sig.watched->attach_observer(&sig, &sig, mask) != Status::Ok) {
+            bool release = false;
+            {
+                Guard<sync::SpinLock, IrqSave> const guard{sig.state_lock};
+                release = sig.credit_reserved;
+                sig.bound_ring = {};
+                sig.credit_reserved = false;
+            }
+            if (release) {
+                release_async_slot(target_ring);
+            }
+            return false;
+        }
+        sig.attached = true;
+        return true;
+    }
+    return false;
+}
+
+// =============================================================================
+// Chained & Delegated-Capability Transactions (`FrameSlice`, `CapTransfer`, `SQE_FLAG_CHAIN`)
+// =============================================================================
+
+auto KernelRingEngine::commit_chain_transaction(
+    DomainId const sender_domain, DomainCapSpace &sender_space, ecs_cap::QuotaId const sender_quota,
+    RingId const source_ring, std::span<::event_ring::SubmissionEntry const> const chain,
+    RingId *const blocked_ring_out) noexcept -> RouteOutcome {
+    struct PreparedStep {
+        bool is_send = false;
+        bool is_reply = false;
+        RingId dst_ring{};
+        RingId reply_ring{};
+        ecs_cap::QuotaId reply_quota{};
+        u32 consumed_local_slot = 0;
+        u32 consumed_gen = 0;
+        u32 minted_local_slot = 0;
+        u32 minted_gen = 0;
+        bool has_minted_reply = false;
+        ::event_ring::CompletionEntry cqe{};
+        DelegatedCapCleanup cleanup{};
+    };
+    std::array<PreparedStep, ::event_ring::MAX_CHAIN_LENGTH> steps{};
+    usize prepared = 0;
+
+    auto rollback_steps = [&](usize const count, bool const lock_held) noexcept {
+        for (usize rev = count; rev > 0; --rev) {
+            auto const &st = steps[rev - 1u];
+            if (st.has_minted_reply && st.dst_ring.alive() && st.dst_ring.index < MAX_RINGS) {
+                auto &rt = m_ring_runtimes[st.dst_ring.index];
+                Guard<sync::SpinLock, IrqSave> const guard{rt.cq_lock};
+                if (rt.live_generation == st.dst_ring.generation &&
+                    rt.reply_gens[st.minted_local_slot] == st.minted_gen) {
+                    rt.reply_used_mask &= ~(u64{1} << st.minted_local_slot);
+                    ++rt.reply_gens[st.minted_local_slot];
+                }
+            }
+            if (st.cleanup.installed_slot.alive() || st.cleanup.minted_quota.alive()) {
+                if (lock_held) {
+                    // Caller holds m_lock.
+                } else {
+                    Guard guard{m_lock};
+                    rollback_delegated_cap_locked(st.cleanup);
+                }
+            }
+        }
+    };
+
+    for (usize i = 0; i < chain.size(); ++i) {
+        auto const &sqe = chain[i];
+        PreparedStep step{};
+
+        if (sqe.op == ::event_ring::SubmissionOp::Reply) {
+            auto const ring_idx = sqe.target_slot.index >> 8u;
+            auto const slot_idx = sqe.target_slot.index & 0xFFu;
+            if (ring_idx != source_ring.index || slot_idx >= LOCAL_REPLIES_PER_RING) {
+                rollback_steps(prepared, false);
+                return RouteOutcome::Rejected;
+            }
+            for (usize p = 0; p < prepared; ++p) {
+                if (steps[p].is_reply && steps[p].consumed_local_slot == slot_idx) {
+                    rollback_steps(prepared, false);
+                    return RouteOutcome::Rejected;
+                }
+            }
+            LocalReplyEntry entry{};
+            {
+                auto &src_rt = m_ring_runtimes[source_ring.index];
+                Guard<sync::SpinLock, IrqSave> const guard{src_rt.cq_lock};
+                if (src_rt.live_generation != source_ring.generation ||
+                    (src_rt.reply_used_mask & (u64{1} << slot_idx)) == 0u ||
+                    src_rt.reply_gens[slot_idx] != sqe.target_slot.generation) {
+                    rollback_steps(prepared, false);
+                    return RouteOutcome::Rejected;
+                }
+                entry = src_rt.reply_entries[slot_idx];
+            }
+            if (!m_quotas.is_active(entry.quota) || !entry.client_reply_ring.alive() ||
+                entry.client_reply_ring.index >= MAX_RINGS ||
+                m_ring_runtimes[entry.client_reply_ring.index].fast_generation.load(
+                    std::memory_order_acquire) != entry.client_reply_ring.generation) {
+                rollback_steps(prepared, false);
+                return RouteOutcome::Rejected;
+            }
+            step.is_reply = true;
+            step.dst_ring = entry.client_reply_ring;
+            step.consumed_local_slot = slot_idx;
+            step.consumed_gen = sqe.target_slot.generation;
+            step.cqe = ::event_ring::CompletionEntry{
+                .kind = ::event_ring::CompletionKind::RpcResponse,
+                .mode = sqe.mode,
+                .inline_size = sqe.inline_size,
+                .status = 0,
+                .correlation_id = entry.correlation_id,
+                .sender_badge = 0,
+                .reply_token = {},
+                .ordinal = sqe.ordinal,
+                .payload = sqe.payload,
+            };
+        } else if (sqe.op == ::event_ring::SubmissionOp::Send ||
+                   sqe.op == ::event_ring::SubmissionOp::OneWay) {
+            if (chain.size() == 1u && sqe.mode == ::event_ring::PayloadMode::Inline) {
+                // Single-element inline actor/message should already take commit_fast_inline_run;
+                // support fallback cleanly if reached.
+                u32 one = 0;
+                return commit_fast_inline_run(sender_space, sender_quota, source_ring, chain, &one,
+                                              blocked_ring_out);
+            }
+            auto const target_cap =
+                sender_space.caps.resolve(sqe.target_slot, ecs_cap::Rights::Send);
+            if (!target_cap.has_value() || !m_quotas.is_active(target_cap->quota)) {
+                rollback_steps(prepared, false);
+                return RouteOutcome::Rejected;
+            }
+            if (target_cap->kind == ecs_cap::PrimitiveKind::EventRing) {
+                step.dst_ring = RingId{
+                    .index = target_cap->entity_index,
+                    .generation = target_cap->entity_generation,
+                };
+            } else if (target_cap->kind == ecs_cap::PrimitiveKind::Endpoint) {
+                RingId wait_ring{};
+                auto const chosen = select_endpoint_worker_fast(
+                    EndpointId{
+                        .index = target_cap->entity_index,
+                        .generation = target_cap->entity_generation,
+                    },
+                    target_cap->badge, &wait_ring);
+                if (!chosen.has_value()) {
+                    rollback_steps(prepared, false);
+                    if (blocked_ring_out != nullptr) {
+                        *blocked_ring_out = wait_ring;
+                    }
+                    return chosen.error();
+                }
+                step.dst_ring = *chosen;
+            } else {
+                rollback_steps(prepared, false);
+                return RouteOutcome::Rejected;
+            }
+            if (step.dst_ring.index >= MAX_RINGS ||
+                m_ring_runtimes[step.dst_ring.index].fast_generation.load(
+                    std::memory_order_acquire) != step.dst_ring.generation) {
+                rollback_steps(prepared, false);
+                return RouteOutcome::Rejected;
+            }
+
+            if (sqe.op == ::event_ring::SubmissionOp::Send) {
+                auto const reply_cap =
+                    sender_space.caps.resolve(sqe.aux_slot, ecs_cap::Rights::Receive);
+                if (!reply_cap.has_value() ||
+                    reply_cap->kind != ecs_cap::PrimitiveKind::EventRing ||
+                    !m_quotas.is_active(reply_cap->quota)) {
+                    rollback_steps(prepared, false);
+                    return RouteOutcome::Rejected;
+                }
+                step.reply_ring = RingId{
+                    .index = reply_cap->entity_index,
+                    .generation = reply_cap->entity_generation,
+                };
+                if (step.reply_ring.index >= MAX_RINGS ||
+                    m_ring_runtimes[step.reply_ring.index].fast_generation.load(
+                        std::memory_order_acquire) != step.reply_ring.generation) {
+                    rollback_steps(prepared, false);
+                    return RouteOutcome::Rejected;
+                }
+                step.is_send = true;
+                step.reply_quota = (target_cap->badge != 0u) ? target_cap->quota : sender_quota;
+            }
+
+            step.cqe = ::event_ring::CompletionEntry{
+                .kind = step.is_send ? ::event_ring::CompletionKind::RpcRequest
+                                     : ::event_ring::CompletionKind::OneWayMessage,
+                .mode = sqe.mode,
+                .inline_size = sqe.inline_size,
+                .status = 0,
+                .correlation_id = sqe.correlation_id,
+                .sender_badge = target_cap->badge,
+                .reply_token = {},
+                .ordinal = sqe.ordinal,
+                .payload = sqe.payload,
+            };
+        } else {
+            rollback_steps(prepared, false);
+            return RouteOutcome::Rejected;
+        }
+
+        // Check destination CQ capacity across all steps targeting `step.dst_ring` in this chain.
+        u32 prior_to_dst = 0;
+        for (usize p = 0; p < prepared; ++p) {
+            if (steps[p].dst_ring == step.dst_ring) {
+                ++prior_to_dst;
+            }
+        }
+        if (ring_unreserved_free(step.dst_ring) <= prior_to_dst) {
+            rollback_steps(prepared, false);
+            if (blocked_ring_out != nullptr) {
+                *blocked_ring_out = step.dst_ring;
+            }
+            return RouteOutcome::Backpressured;
+        }
+
+        // Mint local ReplyToken on `step.dst_ring` if needed.
+        if (step.is_send) {
+            auto &dst_rt = m_ring_runtimes[step.dst_ring.index];
+            Guard<sync::SpinLock, IrqSave> const guard{dst_rt.cq_lock};
+            if (dst_rt.live_generation != step.dst_ring.generation) {
+                rollback_steps(prepared, false);
+                return RouteOutcome::Rejected;
+            }
+            u64 const free_replies = ~dst_rt.reply_used_mask;
+            if (free_replies == 0u) {
+                rollback_steps(prepared, false);
+                if (blocked_ring_out != nullptr) {
+                    *blocked_ring_out = step.dst_ring;
+                }
+                return RouteOutcome::Backpressured;
+            }
+            auto const r_slot = static_cast<u32>(std::countr_zero(free_replies));
+            dst_rt.reply_used_mask |= (u64{1} << r_slot);
+            auto const odd_gen = dst_rt.reply_gens[r_slot] + 1u;
+            dst_rt.reply_gens[r_slot] = odd_gen;
+            dst_rt.reply_entries[r_slot] = LocalReplyEntry{
+                .client_reply_ring = step.reply_ring,
+                .quota = step.reply_quota,
+                .correlation_id = step.cqe.correlation_id,
+            };
+            step.has_minted_reply = true;
+            step.minted_local_slot = r_slot;
+            step.minted_gen = odd_gen;
+            step.cqe.reply_token = ::event_ring::ReplyToken{
+                .index = pack_reply_index(step.dst_ring.index, r_slot),
+                .generation = odd_gen,
+            };
+        }
+
+        // Prepare delegated payload (`FrameSlice` or `CapTransfer`) if non-inline.
+        if (sqe.mode != ::event_ring::PayloadMode::Inline) {
+            auto dst_domain = unpack_domain_token(
+                m_ring_runtimes[step.dst_ring.index].packed_consumer_domain.load(
+                    std::memory_order_acquire));
+            Guard guard{m_lock};
+            if (auto const meta = m_rings.column<RingMeta>(step.dst_ring); !meta.has_value()) {
+                if (step.has_minted_reply) {
+                    auto &rt = m_ring_runtimes[step.dst_ring.index];
+                    Guard<sync::SpinLock, IrqSave> const rq_guard{rt.cq_lock};
+                    rt.reply_used_mask &= ~(u64{1} << step.minted_local_slot);
+                    ++rt.reply_gens[step.minted_local_slot];
+                }
+                for (usize rev = prepared; rev > 0; --rev) {
+                    rollback_delegated_cap_locked(steps[rev - 1u].cleanup);
+                    steps[rev - 1u].cleanup = {};
+                }
+                rollback_steps(prepared, true);
+                return RouteOutcome::Rejected;
+            } else if (!m_domains.column<DomainMeta>(dst_domain).has_value()) {
+                dst_domain = (*meta)->owner;
+            }
+            if (!prepare_delegated_payload_locked(sender_domain, sender_space, dst_domain, sqe,
+                                                  step.cqe, step.cleanup)) {
+                if (step.has_minted_reply) {
+                    auto &rt = m_ring_runtimes[step.dst_ring.index];
+                    Guard<sync::SpinLock, IrqSave> const rq_guard{rt.cq_lock};
+                    rt.reply_used_mask &= ~(u64{1} << step.minted_local_slot);
+                    ++rt.reply_gens[step.minted_local_slot];
+                }
+                for (usize rev = prepared; rev > 0; --rev) {
+                    rollback_delegated_cap_locked(steps[rev - 1u].cleanup);
+                    steps[rev - 1u].cleanup = {};
+                }
+                rollback_steps(prepared, true);
+                return RouteOutcome::Rejected;
+            }
+        }
+
+        steps[prepared++] = step;
+    }
+
+    // Commit phase: push every prepared CQE; if a concurrent sender filled a destination CQ in the
+    // narrow window since the check above, roll back any uncommitted steps cleanly if i == 0.
+    for (usize i = 0; i < prepared; ++i) {
+        auto const st = push_cqe_to_ring(steps[i].dst_ring, steps[i].cqe);
+        if (st != Status::Ok) {
+            if (i == 0u) {
+                rollback_steps(prepared, false);
+                if (blocked_ring_out != nullptr) {
+                    *blocked_ring_out = steps[0].dst_ring;
+                }
+                return st == Status::ShouldWait ? RouteOutcome::Backpressured
+                                                : RouteOutcome::Rejected;
+            }
+            // For steps >= 1 under contention, retire unused reply/delegated cap on failure.
+            if (steps[i].has_minted_reply) {
+                auto &rt = m_ring_runtimes[steps[i].dst_ring.index];
+                Guard<sync::SpinLock, IrqSave> const guard{rt.cq_lock};
+                if (rt.reply_gens[steps[i].minted_local_slot] == steps[i].minted_gen) {
+                    rt.reply_used_mask &= ~(u64{1} << steps[i].minted_local_slot);
+                    ++rt.reply_gens[steps[i].minted_local_slot];
+                }
+            }
+            if (steps[i].cleanup.installed_slot.alive() || steps[i].cleanup.minted_quota.alive()) {
+                Guard guard{m_lock};
+                rollback_delegated_cap_locked(steps[i].cleanup);
+            }
+            continue;
+        }
+        if (steps[i].is_reply) {
+            auto &src_rt = m_ring_runtimes[source_ring.index];
+            Guard<sync::SpinLock, IrqSave> const guard{src_rt.cq_lock};
+            if (src_rt.live_generation == source_ring.generation &&
+                src_rt.reply_gens[steps[i].consumed_local_slot] == steps[i].consumed_gen) {
+                src_rt.reply_used_mask &= ~(u64{1} << steps[i].consumed_local_slot);
+                ++src_rt.reply_gens[steps[i].consumed_local_slot];
             }
         }
     }
+    return RouteOutcome::Delivered;
+}
 
+// =============================================================================
+// Main `enter_ring` Entry Point (Lock-Free Hot Path + In-Place Backpressure + Deadlines)
+// =============================================================================
+
+auto KernelRingEngine::enter_ring(KoId const domain_koid, CapToken const ring_cap,
+                                  u32 const max_submit, RingEnterOptions const options,
+                                  Instant const deadline, u32 *const submitted_out,
+                                  u32 *const cq_ready_out, u64 *const token_io) -> Status {
+    DomainId domain_id{};
+    auto *const sender_space = resolve_domain_fast(domain_koid, token_io, &domain_id);
+    if (sender_space == nullptr) {
+        return Status::BadHandle;
+    }
+    auto const resolved =
+        sender_space->caps.resolve(::event_ring::slot_from_token(ring_cap), ecs_cap::Rights::None);
+    if (!resolved.has_value()) {
+        return to_status(resolved.error());
+    }
+    if (!m_quotas.is_active(resolved->quota)) {
+        return Status::BadHandle;
+    }
+    if (resolved->kind != ecs_cap::PrimitiveKind::EventRing) {
+        return Status::BadType;
+    }
+    if (!ecs_cap::has_all(resolved->rights, ecs_cap::Rights::Receive)) {
+        return Status::AccessDenied;
+    }
+    if (has_unknown_enter_options(options) || submitted_out == nullptr || cq_ready_out == nullptr) {
+        return Status::InvArgs;
+    }
+
+    RingId const ring_id{.index = resolved->entity_index,
+                         .generation = resolved->entity_generation};
+    if (ring_id.index >= MAX_RINGS) {
+        return Status::BadHandle;
+    }
     auto &rt = m_ring_runtimes[ring_id.index];
+    if (rt.fast_generation.load(std::memory_order_acquire) != ring_id.generation) {
+        return Status::BadHandle;
+    }
+
+    auto const packed_self_dom = pack_domain_token(domain_id);
+    if (rt.packed_consumer_domain.load(std::memory_order_relaxed) != packed_self_dom) {
+        rt.packed_consumer_domain.store(packed_self_dom, std::memory_order_release);
+    }
+    // If any sender was parked in WaitSend waiting for us to drain CQ entries in user space, wake
+    // them immediately now that user space has re-entered the kernel.
+    if (rt.space_waiters.load(std::memory_order_acquire) > 0u) {
+        rt.space_wake_event.signal();
+    }
+
+    auto const sender_quota =
+        unpack_quota_id(sender_space->packed_root_quota.load(std::memory_order_acquire));
+    auto const wait_deadline = to_kernel_deadline(deadline);
+    bool const wait_send = !!(options & RingEnterOptions::WaitSend);
+
+    u32 total_delivered = 0;
+    u32 remaining_budget = max_submit;
+
+    for (;;) {
+        RingId blocked_dst{};
+        bool hit_backpressure = false;
+        {
+            Guard sq_guard{rt.sq_lock};
+            if (rt.fast_generation.load(std::memory_order_acquire) != ring_id.generation ||
+                rt.sq_base == nullptr || rt.sq_capacity == 0u) {
+                return Status::BadHandle;
+            }
+            ::event_ring::DynamicRingView const sq_dyn{rt.sq_base, rt.sq_capacity};
+            auto sq = sq_dyn.sq_view();
+            static constexpr u32 SQ_WINDOW = 16;
+            alignas(::event_ring::SubmissionEntry)
+                std::byte raw_window[(SQ_WINDOW + ::event_ring::MAX_CHAIN_LENGTH) *
+                                     sizeof(::event_ring::SubmissionEntry)];
+            auto *const snapshot = reinterpret_cast<::event_ring::SubmissionEntry *>(raw_window);
+
+            while (remaining_budget > 0u) {
+                auto const avail_res = sq.available();
+                if (!avail_res.has_value()) {
+                    return Status::BadState;
+                }
+                if (*avail_res == 0u) {
+                    break;
+                }
+                auto const chunk_budget =
+                    remaining_budget < SQ_WINDOW ? remaining_budget : SQ_WINDOW;
+                auto const limit = *avail_res < chunk_budget ? *avail_res : chunk_budget;
+                auto const peek_cap =
+                    chunk_budget + static_cast<u32>(::event_ring::MAX_CHAIN_LENGTH);
+                auto const peek_count = *avail_res < peek_cap ? *avail_res : peek_cap;
+                for (u32 i = 0; i < peek_count; ++i) {
+                    snapshot[i] = sq.peek_at(i);
+                }
+
+                u32 cursor = 0;
+                while (cursor < limit) {
+                    auto const &head_sqe = snapshot[cursor];
+                    bool const is_fast_inline =
+                        (head_sqe.flags & ::event_ring::SQE_FLAG_CHAIN) == 0u &&
+                        head_sqe.mode == ::event_ring::PayloadMode::Inline;
+
+                    if (is_fast_inline) {
+                        u32 committed = 0;
+                        auto const outcome =
+                            commit_fast_inline_run(*sender_space, sender_quota, ring_id,
+                                                   std::span<::event_ring::SubmissionEntry const>{
+                                                       snapshot + cursor, limit - cursor},
+                                                   &committed, &blocked_dst);
+                        if (outcome == RouteOutcome::Backpressured) {
+                            hit_backpressure = true;
+                            break;
+                        }
+                        if (outcome == RouteOutcome::Rejected) {
+                            cursor += (committed > 0u ? committed : 1u);
+                            continue;
+                        }
+                        cursor += committed;
+                        total_delivered += committed;
+                        continue;
+                    }
+
+                    usize chain_len = 0;
+                    bool incomplete = false;
+                    bool malformed = false;
+                    while (true) {
+                        if (cursor + static_cast<u32>(chain_len) >= peek_count) {
+                            incomplete = (cursor + static_cast<u32>(chain_len) >= *avail_res);
+                            malformed = !incomplete;
+                            break;
+                        }
+                        if (chain_len >= ::event_ring::MAX_CHAIN_LENGTH) {
+                            malformed = true;
+                            break;
+                        }
+                        auto const &e = snapshot[cursor + chain_len];
+                        ++chain_len;
+                        if ((e.flags & ::event_ring::SQE_FLAG_CHAIN) == 0u) {
+                            break;
+                        }
+                    }
+                    if (incomplete) {
+                        break;
+                    }
+                    if (malformed) {
+                        while (cursor < peek_count) {
+                            auto const &skipped = snapshot[cursor++];
+                            if ((skipped.flags & ::event_ring::SQE_FLAG_CHAIN) == 0u) {
+                                break;
+                            }
+                        }
+                        continue;
+                    }
+                    if (cursor + static_cast<u32>(chain_len) > limit && cursor > 0u) {
+                        break;
+                    }
+
+                    auto const outcome =
+                        commit_chain_transaction(domain_id, *sender_space, sender_quota, ring_id,
+                                                 std::span<::event_ring::SubmissionEntry const>{
+                                                     snapshot + cursor, chain_len},
+                                                 &blocked_dst);
+                    if (outcome == RouteOutcome::Backpressured) {
+                        hit_backpressure = true;
+                        break;
+                    }
+                    cursor += static_cast<u32>(chain_len);
+                    if (outcome == RouteOutcome::Delivered) {
+                        total_delivered += static_cast<u32>(chain_len);
+                    }
+                }
+
+                sq.advance_head(cursor);
+                if (remaining_budget >= cursor) {
+                    remaining_budget -= cursor;
+                } else {
+                    remaining_budget = 0u;
+                }
+                if (hit_backpressure || cursor == 0u) {
+                    break;
+                }
+            }
+        }
+
+        if (!hit_backpressure || !wait_send) {
+            break;
+        }
+        if (deadline <= 0 || (deadline != INSTANT_INFINITE &&
+                              time::SteadyClock::now().time_since_epoch().count() >= deadline)) {
+            *submitted_out = total_delivered;
+            *cq_ready_out = 0;
+            return Status::TimeOut;
+        }
+        if (!blocked_dst.alive() || blocked_dst.index >= MAX_RINGS) {
+            *submitted_out = total_delivered;
+            *cq_ready_out = 0;
+            return Status::ShouldWait;
+        }
+
+        auto &dst_rt = m_ring_runtimes[blocked_dst.index];
+        bool should_sleep = false;
+        dst_rt.space_waiters.fetch_add(1u, std::memory_order_acq_rel);
+        {
+            Guard<sync::SpinLock, IrqSave> const dst_guard{dst_rt.cq_lock};
+            if (dst_rt.live_generation != blocked_dst.generation || !dst_rt.view.valid()) {
+                dst_rt.space_waiters.fetch_sub(1u, std::memory_order_acq_rel);
+                return Status::PeerClosed;
+            }
+            auto const cap = dst_rt.view.capacity();
+            auto const user_head = dst_rt.view.cq_ctrl().head.load(std::memory_order_acquire);
+            auto const used = dst_rt.kernel_cq_tail - user_head;
+            auto const total_free = used < cap ? (cap - used) : 0u;
+            if (total_free <= dst_rt.reserved_async_slots) {
+                dst_rt.space_wake_event.unsignal();
+                should_sleep = true;
+            }
+        }
+        Status wait_st = Status::Ok;
+        if (should_sleep) {
+            wait_st = dst_rt.space_wake_event.wait(wait_deadline);
+        }
+        dst_rt.space_waiters.fetch_sub(1u, std::memory_order_acq_rel);
+        if (wait_st != Status::Ok) {
+            *submitted_out = total_delivered;
+            *cq_ready_out = 0;
+            return wait_st;
+        }
+    }
+
     for (;;) {
         {
             Guard<sync::SpinLock, IrqSave> const cq_guard{rt.cq_lock};
-            if (rt.live_generation != ring_id.generation || rt.page == nullptr) {
+            if (rt.live_generation != ring_id.generation || !rt.view.valid()) {
                 return Status::Cancelled;
             }
-            auto *const page = rt.page;
-            auto const cap = page->cq_ctrl.capacity;
-            if (cap != RING_CAPACITY) {
+            auto const cap = rt.view.capacity();
+            auto &cq_ctrl = rt.view.cq_ctrl();
+            if (cq_ctrl.capacity != cap) {
                 return Status::BadState;
             }
-            auto const user_head = page->cq_ctrl.head.load(std::memory_order_acquire);
-            auto const shared_tail = page->cq_ctrl.tail.load(std::memory_order_relaxed);
+            auto const user_head = cq_ctrl.head.load(std::memory_order_acquire);
+            auto const shared_tail = cq_ctrl.tail.load(std::memory_order_relaxed);
             auto const ready = rt.kernel_cq_tail - user_head;
             if (shared_tail != rt.kernel_cq_tail || ready > cap) {
                 return Status::BadState;
             }
             if (ready > 0u || !(options & RingEnterOptions::Wait)) {
-                *submitted_out = static_cast<u32>(delivered);
+                *submitted_out = total_delivered;
                 *cq_ready_out = ready;
                 return Status::Ok;
             }
+            if (deadline <= 0) {
+                *submitted_out = total_delivered;
+                *cq_ready_out = 0;
+                return Status::TimeOut;
+            }
+            ++rt.cq_waiters;
             rt.wake_event.unsignal();
         }
 
-        if (auto const st = rt.wake_event.wait(time::Deadline::infinite()); st != Status::Ok) {
+        auto const st = rt.wake_event.wait(wait_deadline);
+        {
+            Guard<sync::SpinLock, IrqSave> const cq_guard{rt.cq_lock};
+            if (rt.cq_waiters > 0u) {
+                --rt.cq_waiters;
+            }
+        }
+        if (st != Status::Ok) {
+            *submitted_out = total_delivered;
+            *cq_ready_out = 0;
             return st;
         }
     }
@@ -1017,39 +3055,36 @@ auto KernelRingEngine::enter_ring(KoId const domain_koid, CapToken const ring_ca
 auto KernelRingEngine::post_irq(KoId const domain_koid, CapToken const ring_cap,
                                 u64 const irq_vector, u64 const timestamp, u64 *const token_io)
     -> Status {
-    RingId ring_id{};
-    {
-        Guard guard{m_lock};
-        auto const domain_id = find_domain_locked(domain_koid, token_io);
-        if (domain_id.is_none()) {
-            return Status::BadHandle;
-        }
-        auto const resolved = m_cap_tables[domain_id->index].resolve(
-            ::event_ring::slot_from_token(ring_cap), ecs_cap::Rights::Receive);
-        if (!resolved.has_value()) {
-            return to_status(resolved.error());
-        }
-        if (!m_quotas.is_active(resolved->quota)) {
-            return Status::BadHandle;
-        }
-        if (resolved->kind != ecs_cap::PrimitiveKind::EventRing) {
-            return Status::BadType;
-        }
-        ring_id =
-            RingId{.index = resolved->entity_index, .generation = resolved->entity_generation};
-        if (!m_rings.column<RingMeta>(ring_id).has_value()) {
-            return Status::BadHandle;
-        }
+    auto *const space = resolve_domain_fast(domain_koid, token_io);
+    if (space == nullptr) {
+        return Status::BadHandle;
     }
-    return push_cqe_to_ring(ring_id, make_irq_cqe(irq_vector, timestamp));
+    auto const resolved =
+        space->caps.resolve(::event_ring::slot_from_token(ring_cap), ecs_cap::Rights::Receive);
+    if (!resolved.has_value()) {
+        return to_status(resolved.error());
+    }
+    if (!m_quotas.is_active(resolved->quota)) {
+        return Status::BadHandle;
+    }
+    if (resolved->kind != ecs_cap::PrimitiveKind::EventRing) {
+        return Status::BadType;
+    }
+    RingId const ring_id{.index = resolved->entity_index,
+                         .generation = resolved->entity_generation};
+    return push_cqe_to_ring(ring_id, make_irq_cqe(irq_vector, timestamp),
+                            /*use_reserved_async=*/true, /*consume_reserved_async=*/false);
 }
+
+// =============================================================================
+// Cold-Path Domain Management, Payload Delegation, and Cascading Sweeps
+// =============================================================================
 
 auto KernelRingEngine::reclaim_domain(KoId const domain_koid, u64 sandbox_token) -> void {
     if (domain_koid == 0 || m_live_domains.load(std::memory_order_acquire) == 0u) {
         return;
     }
-    DoomList doomed{};
-    usize doomed_count = 0;
+    DoomedObjects doomed{};
     {
         Guard guard{m_lock};
         auto const domain_id = find_domain_locked(domain_koid, &sandbox_token);
@@ -1061,8 +3096,14 @@ auto KernelRingEngine::reclaim_domain(KoId const domain_koid, u64 sandbox_token)
             return;
         }
         auto const root_quota = (*meta)->root_quota;
+        if (auto *const space = m_domain_spaces[domain_id->index].load(std::memory_order_relaxed);
+            space != nullptr) {
+            space->live_generation.store(domain_id->generation + 1u, std::memory_order_release);
+            space->koid.store(0u, std::memory_order_relaxed);
+            space->packed_root_quota.store(0u, std::memory_order_relaxed);
+        }
         auto _ = m_quotas.revoke(root_quota);
-        sweep_all_locked(doomed, doomed_count);
+        sweep_all_locked(doomed);
     }
 }
 
@@ -1115,6 +3156,24 @@ auto KernelRingEngine::ensure_domain_locked(KoId const domain_koid, u64 *const t
         auto _ = m_quotas.reclaim_inactive();
         return std::unexpected(to_status(allocated.error()));
     }
+
+    auto *space = m_domain_spaces[allocated->index].load(std::memory_order_relaxed);
+    if (space == nullptr) {
+        space = new (mm::ALLOC_KERNEL) DomainCapSpace{};
+        if (space == nullptr) {
+            auto _ = m_domains.destroy(m_quotas, *allocated);
+            auto _ = m_quotas.revoke(*root_quota);
+            auto _ = m_quotas.reclaim_inactive();
+            return std::unexpected(Status::NoMemory);
+        }
+        space->slot_index = allocated->index;
+        m_domain_spaces[allocated->index].store(space, std::memory_order_release);
+    }
+    auto _ = space->caps.sweep_revoked(m_quotas);
+    space->koid.store(domain_koid, std::memory_order_relaxed);
+    space->packed_root_quota.store(pack_quota_id(*root_quota), std::memory_order_relaxed);
+    space->live_generation.store(allocated->generation, std::memory_order_release);
+
     m_live_domains.fetch_add(1u, std::memory_order_release);
     if (token_io != nullptr) {
         *token_io = pack_domain_token(*allocated);
@@ -1143,6 +3202,11 @@ auto KernelRingEngine::is_live_entity_locked(ecs_cap::Capability const &cap) con
                 .column<RingMeta>(
                     RingId{.index = cap.entity_index, .generation = cap.entity_generation})
                 .has_value();
+        case ecs_cap::PrimitiveKind::Endpoint:
+            return m_endpoints
+                .column<EndpointMeta>(
+                    EndpointId{.index = cap.entity_index, .generation = cap.entity_generation})
+                .has_value();
         case ecs_cap::PrimitiveKind::FrameObject:
             return m_frames
                 .column<FrameMeta>(
@@ -1153,6 +3217,16 @@ auto KernelRingEngine::is_live_entity_locked(ecs_cap::Capability const &cap) con
                 .column<HwTokenMeta>(
                     HwTokenId{.index = cap.entity_index, .generation = cap.entity_generation})
                 .has_value();
+        case ecs_cap::PrimitiveKind::TimerToken:
+            return m_timers
+                .column<TimerMeta>(
+                    TimerId{.index = cap.entity_index, .generation = cap.entity_generation})
+                .has_value();
+        case ecs_cap::PrimitiveKind::SignalToken:
+            return m_signals
+                .column<SignalMeta>(
+                    SignalId{.index = cap.entity_index, .generation = cap.entity_generation})
+                .has_value();
         default:
             return false;
     }
@@ -1160,8 +3234,12 @@ auto KernelRingEngine::is_live_entity_locked(ecs_cap::Capability const &cap) con
 
 auto KernelRingEngine::rollback_delegated_cap_locked(DelegatedCapCleanup const &cleanup) noexcept
     -> void {
-    if (cleanup.installed_slot.alive()) {
-        auto _ = m_cap_tables[cleanup.dst_domain.index].remove(cleanup.installed_slot);
+    if (cleanup.installed_slot.alive() && cleanup.dst_domain.index < MAX_DOMAINS) {
+        if (auto *const dst_space =
+                m_domain_spaces[cleanup.dst_domain.index].load(std::memory_order_relaxed);
+            dst_space != nullptr) {
+            auto _ = dst_space->caps.remove(cleanup.installed_slot);
+        }
     }
     if (cleanup.minted_quota.alive()) {
         auto _ = m_quotas.revoke(cleanup.minted_quota);
@@ -1170,11 +3248,15 @@ auto KernelRingEngine::rollback_delegated_cap_locked(DelegatedCapCleanup const &
 }
 
 auto KernelRingEngine::prepare_delegated_payload_locked(
-    DomainId const sender_domain, ecs_cap::CapTable<DOMAIN_CAP_SLOTS> &sender_caps,
-    DomainId const dst_domain, ::event_ring::SubmissionEntry const &sqe,
-    ::event_ring::CompletionEntry &cqe, DelegatedCapCleanup &cleanup) noexcept -> bool {
+    DomainId const sender_domain, DomainCapSpace &sender_space, DomainId const dst_domain,
+    ::event_ring::SubmissionEntry const &sqe, ::event_ring::CompletionEntry &cqe,
+    DelegatedCapCleanup &cleanup) noexcept -> bool {
     if (sqe.mode == ::event_ring::PayloadMode::Inline) {
         return true;
+    }
+    auto *const dst_space = resolve_domain_by_id_fast(dst_domain);
+    if (dst_space == nullptr) {
+        return false;
     }
 
     if (sqe.mode == ::event_ring::PayloadMode::FrameSlice) {
@@ -1185,7 +3267,7 @@ auto KernelRingEngine::prepare_delegated_payload_locked(
         auto const required = (sender_domain == dst_domain)
                                   ? ecs_cap::Rights::Read
                                   : (ecs_cap::Rights::Read | ecs_cap::Rights::Grant);
-        auto const src_frame = sender_caps.resolve(slice->frame_slot, required);
+        auto const src_frame = sender_space.caps.resolve(slice->frame_slot, required);
         if (!src_frame.has_value() || src_frame->kind != ecs_cap::PrimitiveKind::FrameObject ||
             !m_quotas.is_active(src_frame->quota)) {
             return false;
@@ -1203,8 +3285,7 @@ auto KernelRingEngine::prepare_delegated_payload_locked(
         if (!ro_frame.has_value()) {
             return false;
         }
-        auto const installed =
-            m_cap_tables[dst_domain.index].insert_reclaiming(*ro_frame, m_quotas);
+        auto const installed = dst_space->caps.insert_reclaiming(*ro_frame, m_quotas);
         if (!installed.has_value()) {
             return false;
         }
@@ -1226,7 +3307,7 @@ auto KernelRingEngine::prepare_delegated_payload_locked(
         }
         auto const required =
             (sender_domain == dst_domain) ? ecs_cap::Rights::None : ecs_cap::Rights::Grant;
-        auto const src_cap = sender_caps.resolve(xfer->cap_slot, required);
+        auto const src_cap = sender_space.caps.resolve(xfer->cap_slot, required);
         if (!src_cap.has_value() || !m_quotas.is_active(src_cap->quota) ||
             !is_live_entity_locked(*src_cap)) {
             return false;
@@ -1271,7 +3352,7 @@ auto KernelRingEngine::prepare_delegated_payload_locked(
             derived->quota = minted_quota;
         }
 
-        auto const installed = m_cap_tables[dst_domain.index].insert_reclaiming(*derived, m_quotas);
+        auto const installed = dst_space->caps.insert_reclaiming(*derived, m_quotas);
         if (!installed.has_value()) {
             if (minted_quota.alive()) {
                 auto _ = m_quotas.revoke(minted_quota);
@@ -1296,11 +3377,134 @@ auto KernelRingEngine::prepare_delegated_payload_locked(
     return false;
 }
 
-auto KernelRingEngine::sweep_all_locked(DoomList &doomed, usize &doomed_count) noexcept -> void {
-    for (auto &table: m_cap_tables) {
-        auto _ = table.sweep_revoked(m_quotas);
+auto KernelRingEngine::detach_ring_from_endpoints_locked(RingId const dead_ring) noexcept -> void {
+    auto const dead_packed = pack_ring_id(dead_ring);
+    for (u32 e = 0; e < MAX_ENDPOINTS; ++e) {
+        auto &ep = m_endpoint_runtimes[e];
+        if (ep.live_generation.load(std::memory_order_relaxed) == 0u) {
+            continue;
+        }
+        u32 count = ep.worker_count.load(std::memory_order_relaxed);
+        for (u32 i = 0; i < count;) {
+            if (ep.packed_workers[i].load(std::memory_order_relaxed) == dead_packed) {
+                for (u32 j = i + 1u; j < count; ++j) {
+                    ep.packed_workers[j - 1u].store(
+                        ep.packed_workers[j].load(std::memory_order_relaxed),
+                        std::memory_order_release);
+                }
+                ep.packed_workers[count - 1u].store(0u, std::memory_order_release);
+                --count;
+                ep.worker_count.store(count, std::memory_order_release);
+            } else {
+                ++i;
+            }
+        }
     }
-    auto _ = m_replies.sweep_revoked(m_quotas);
+}
+
+auto KernelRingEngine::unbind_actors_for_ring_locked(RingId const dead_ring) noexcept -> void {
+    for (u32 i = 0; i < MAX_HW_TOKENS; ++i) {
+        auto &hw = m_hw_runtimes[i];
+        bool detach_physical = false;
+        {
+            Guard<sync::SpinLock, IrqSave> const guard{hw.lock};
+            if (hw.live_generation != 0 && hw.bound_ring == dead_ring) {
+                detach_physical = !hw.is_virtual;
+                hw.bound_ring = {};
+                hw.vector_badge = 0;
+                hw.credit_reserved = false;
+                hw.in_flight = false;
+                hw.pending_coalesced = false;
+            }
+        }
+        if (detach_physical) {
+            auto _ = irq::detach(hw.registration);
+        }
+    }
+    for (u32 i = 0; i < MAX_TIMERS; ++i) {
+        auto &tm = m_timer_runtimes[i];
+        if (tm.fast_generation.load(std::memory_order_acquire) == 0u) {
+            continue;
+        }
+        Guard op_guard{tm.op_lock};
+        bool matched = false;
+        {
+            Guard<sync::SpinLock, IrqSave> const guard{tm.state_lock};
+            matched = (tm.bound_ring == dead_ring);
+        }
+        if (matched) {
+            auto _ = tm.timer.cancel();
+            Guard<sync::SpinLock, IrqSave> const guard{tm.state_lock};
+            tm.bound_ring = {};
+            tm.credit_reserved = false;
+        }
+    }
+    for (u32 i = 0; i < MAX_SIGNALS; ++i) {
+        auto &sig = m_signal_runtimes[i];
+        if (sig.fast_generation.load(std::memory_order_acquire) == 0u) {
+            continue;
+        }
+        Guard op_guard{sig.op_lock};
+        bool matched = false;
+        {
+            Guard<sync::SpinLock, IrqSave> const guard{sig.state_lock};
+            matched = (sig.bound_ring == dead_ring);
+        }
+        if (matched) {
+            if (sig.attached && sig.watched) {
+                auto _ = sig.watched->detach_observer(&sig, nullptr);
+                sig.attached = false;
+            }
+            Guard<sync::SpinLock, IrqSave> const guard{sig.state_lock};
+            sig.bound_ring = {};
+            sig.credit_reserved = false;
+        }
+    }
+}
+
+auto KernelRingEngine::drop_replies_for_ring_locked(RingId const dead_ring) noexcept -> void {
+    for (u32 r = 0; r < MAX_RINGS; ++r) {
+        auto &rt = m_ring_runtimes[r];
+        if (rt.fast_generation.load(std::memory_order_acquire) == 0u) {
+            continue;
+        }
+        Guard<sync::SpinLock, IrqSave> const guard{rt.cq_lock};
+        u64 bits = rt.reply_used_mask;
+        while (bits != 0u) {
+            auto const s = static_cast<u32>(std::countr_zero(bits));
+            bits &= (bits - 1u);
+            if (rt.reply_entries[s].client_reply_ring == dead_ring) {
+                rt.reply_used_mask &= ~(u64{1} << s);
+                ++rt.reply_gens[s];
+            }
+        }
+    }
+}
+
+auto KernelRingEngine::sweep_all_locked(DoomedObjects &doomed) noexcept -> void {
+    for (u32 d = 0; d < MAX_DOMAINS; ++d) {
+        if (auto *const space = m_domain_spaces[d].load(std::memory_order_relaxed);
+            space != nullptr) {
+            auto _ = space->caps.sweep_revoked(m_quotas);
+        }
+    }
+
+    for (u32 r = 0; r < MAX_RINGS; ++r) {
+        auto &rt = m_ring_runtimes[r];
+        if (rt.fast_generation.load(std::memory_order_acquire) == 0u) {
+            continue;
+        }
+        Guard<sync::SpinLock, IrqSave> const guard{rt.cq_lock};
+        u64 bits = rt.reply_used_mask;
+        while (bits != 0u) {
+            auto const s = static_cast<u32>(std::countr_zero(bits));
+            bits &= (bits - 1u);
+            if (!m_quotas.is_active(rt.reply_entries[s].quota)) {
+                rt.reply_used_mask &= ~(u64{1} << s);
+                ++rt.reply_gens[s];
+            }
+        }
+    }
 
     std::array<u32, MAX_HW_TOKENS> reclaimed_hw{};
     usize nr_hw = 0;
@@ -1310,12 +3514,56 @@ auto KernelRingEngine::sweep_all_locked(DoomList &doomed, usize &doomed_count) n
         teardown_hw_token_runtime(reclaimed_hw[i]);
     }
 
+    std::array<u32, MAX_TIMERS> reclaimed_tm{};
+    usize nr_tm = 0;
+    auto _ = m_timers.sweep_revoked(m_quotas, [&](u32 const idx) { reclaimed_tm[nr_tm++] = idx; });
+    for (usize i = 0; i < nr_tm; ++i) {
+        teardown_timer_runtime(reclaimed_tm[i]);
+    }
+
+    std::array<u32, MAX_SIGNALS> reclaimed_sig{};
+    usize nr_sig = 0;
+    auto _ =
+        m_signals.sweep_revoked(m_quotas, [&](u32 const idx) { reclaimed_sig[nr_sig++] = idx; });
+    for (usize i = 0; i < nr_sig; ++i) {
+        teardown_signal_runtime(reclaimed_sig[i], doomed);
+    }
+
+    std::array<u32, MAX_ENDPOINTS> reclaimed_ep{};
+    usize nr_ep = 0;
+    auto _ =
+        m_endpoints.sweep_revoked(m_quotas, [&](u32 const idx) { reclaimed_ep[nr_ep++] = idx; });
+    for (usize i = 0; i < nr_ep; ++i) {
+        teardown_endpoint_runtime(reclaimed_ep[i]);
+    }
+
     std::array<u32, MAX_RINGS> reclaimed_rings{};
     usize nr_rings = 0;
     auto _ =
         m_rings.sweep_revoked(m_quotas, [&](u32 const idx) { reclaimed_rings[nr_rings++] = idx; });
     for (usize i = 0; i < nr_rings; ++i) {
         auto const idx = reclaimed_rings[i];
+        RingId const dead_any{.index = idx, .generation = 0};
+        for (u32 e = 0; e < MAX_ENDPOINTS; ++e) {
+            auto &ep = m_endpoint_runtimes[e];
+            u32 count = ep.worker_count.load(std::memory_order_relaxed);
+            for (u32 w = 0; w < count;) {
+                if (unpack_ring_id(ep.packed_workers[w].load(std::memory_order_relaxed)).index ==
+                    idx) {
+                    for (u32 j = w + 1u; j < count; ++j) {
+                        ep.packed_workers[j - 1u].store(
+                            ep.packed_workers[j].load(std::memory_order_relaxed),
+                            std::memory_order_release);
+                    }
+                    ep.packed_workers[count - 1u].store(0u, std::memory_order_release);
+                    --count;
+                    ep.worker_count.store(count, std::memory_order_release);
+                } else {
+                    ++w;
+                }
+            }
+        }
+        (void)dead_any;
         teardown_ring_runtime(idx);
         for (u32 h = 0; h < MAX_HW_TOKENS; ++h) {
             auto &hw = m_hw_runtimes[h];
@@ -1326,6 +3574,7 @@ auto KernelRingEngine::sweep_all_locked(DoomList &doomed, usize &doomed_count) n
                     hw.bound_ring.index == idx) {
                     detach = !hw.is_virtual;
                     hw.bound_ring = {};
+                    hw.credit_reserved = false;
                     hw.in_flight = false;
                     hw.pending_coalesced = false;
                 }
@@ -1334,8 +3583,8 @@ auto KernelRingEngine::sweep_all_locked(DoomList &doomed, usize &doomed_count) n
                 auto _ = irq::detach(hw.registration);
             }
         }
-        if (m_ring_vmos[idx] && doomed_count < doomed.size()) {
-            doomed[doomed_count++] = std::move(m_ring_vmos[idx]);
+        if (m_ring_vmos[idx] && doomed.vmo_count < doomed.vmos.size()) {
+            doomed.vmos[doomed.vmo_count++] = std::move(m_ring_vmos[idx]);
         }
     }
 
@@ -1345,368 +3594,27 @@ auto KernelRingEngine::sweep_all_locked(DoomList &doomed, usize &doomed_count) n
                                     [&](u32 const idx) { reclaimed_frames[nr_frames++] = idx; });
     for (usize i = 0; i < nr_frames; ++i) {
         auto const idx = reclaimed_frames[i];
-        if (m_frame_vmos[idx] && doomed_count < doomed.size()) {
-            doomed[doomed_count++] = std::move(m_frame_vmos[idx]);
+        if (m_frame_vmos[idx] && doomed.vmo_count < doomed.vmos.size()) {
+            doomed.vmos[doomed.vmo_count++] = std::move(m_frame_vmos[idx]);
         }
     }
 
     u32 reclaimed_domains = 0;
-    auto _ = m_domains.sweep_revoked(m_quotas, [&](u32) { ++reclaimed_domains; });
+    auto _ = m_domains.sweep_revoked(m_quotas, [&](u32 const idx) {
+        if (auto *const space = m_domain_spaces[idx].load(std::memory_order_relaxed);
+            space != nullptr) {
+            auto const cur = space->live_generation.load(std::memory_order_relaxed);
+            if ((cur & 1u) != 0u) {
+                space->live_generation.store(cur + 1u, std::memory_order_release);
+            }
+            space->koid.store(0u, std::memory_order_relaxed);
+            space->packed_root_quota.store(0u, std::memory_order_relaxed);
+        }
+        ++reclaimed_domains;
+    });
     if (reclaimed_domains > 0u) {
         m_live_domains.fetch_sub(reclaimed_domains, std::memory_order_release);
-        std::array<RingId, MAX_RINGS> live_rings{};
-        usize nr_live_rings = 0;
-        m_rings.for_each_live([&](RingId const id) { live_rings[nr_live_rings++] = id; });
-        for (usize i = 0; i < nr_live_rings; ++i) {
-            if (auto meta = m_rings.column<RingMeta>(live_rings[i]);
-                meta.has_value() && !m_domains.column<DomainMeta>((*meta)->receiver).has_value()) {
-                (*meta)->receiver = (*meta)->owner;
-            }
-        }
     }
     auto _ = m_quotas.reclaim_inactive();
-}
-
-auto KernelRingEngine::drop_replies_for_ring_locked(RingId const dead_ring) noexcept -> void {
-    std::array<::event_ring::ReplyToken, MAX_REPLIES> live_replies{};
-    usize live_count = 0;
-    m_replies.for_each_live(
-        [&](::event_ring::ReplyToken const token) { live_replies[live_count++] = token; });
-    for (usize i = 0; i < live_count; ++i) {
-        if (auto const route = m_replies.column<ReplyRoute>(live_replies[i]);
-            route.has_value() &&
-            ((*route)->server_ring == dead_ring || (*route)->client_reply_ring == dead_ring)) {
-            auto _ = m_replies.destroy(m_quotas, live_replies[i]);
-        }
-    }
-}
-
-auto KernelRingEngine::unbind_hw_tokens_for_ring_locked(RingId const dead_ring) noexcept -> void {
-    for (u32 i = 0; i < MAX_HW_TOKENS; ++i) {
-        auto &hw = m_hw_runtimes[i];
-        bool detach_physical = false;
-        {
-            Guard<sync::SpinLock, IrqSave> const guard{hw.lock};
-            if (hw.live_generation != 0 && hw.bound_ring == dead_ring) {
-                detach_physical = !hw.is_virtual;
-                hw.bound_ring = {};
-                hw.vector_badge = 0;
-                hw.in_flight = false;
-                hw.pending_coalesced = false;
-            }
-        }
-        if (detach_physical) {
-            auto _ = irq::detach(hw.registration);
-        }
-    }
-}
-
-auto KernelRingEngine::route_hw_token_op_locked(ecs_cap::CapTable<DOMAIN_CAP_SLOTS> &sender_caps,
-                                                ecs_cap::Capability const &hw_cap,
-                                                ::event_ring::SubmissionEntry const &sqe) noexcept
-    -> bool {
-    if (sqe.op != ::event_ring::SubmissionOp::OneWay || !m_quotas.is_active(hw_cap.quota)) {
-        return false;
-    }
-    HwTokenId const hw_id{.index = hw_cap.entity_index, .generation = hw_cap.entity_generation};
-    if (!m_hw_tokens.column<HwTokenMeta>(hw_id).has_value() || hw_id.index >= MAX_HW_TOKENS) {
-        return false;
-    }
-    auto &hw = m_hw_runtimes[hw_id.index];
-    auto const op = static_cast<::event_ring::HwTokenOp>(sqe.ordinal);
-
-    switch (op) {
-        case ::event_ring::HwTokenOp::Bind: {
-            if (!ecs_cap::has_all(hw_cap.rights, ecs_cap::Rights::Receive)) {
-                return false;
-            }
-            auto const bind_req = sqe.read_inline<::event_ring::HwBindPayload>();
-            if (!bind_req.has_value() || bind_req->reserved != 0u) {
-                return false;
-            }
-            auto const target_ring_cap =
-                sender_caps.resolve(sqe.aux_slot, ecs_cap::Rights::Receive);
-            if (!target_ring_cap.has_value() ||
-                target_ring_cap->kind != ecs_cap::PrimitiveKind::EventRing ||
-                !m_quotas.is_active(target_ring_cap->quota)) {
-                return false;
-            }
-            RingId const target_ring{
-                .index = target_ring_cap->entity_index,
-                .generation = target_ring_cap->entity_generation,
-            };
-            if (!m_rings.column<RingMeta>(target_ring).has_value()) {
-                return false;
-            }
-
-            ustl::Option<irq::LineMode> mode{ustl::NONE};
-            if (!decode_line_mode(bind_req->line_options, &mode)) {
-                return false;
-            }
-
-            bool is_virtual = true;
-            VIrqNum virq = VIrqNum::Invalid;
-            {
-                Guard<sync::SpinLock, IrqSaveAndPreemptDisable> const guard{hw.lock};
-                if (hw.live_generation != hw_id.generation || hw.line_revoked ||
-                    hw.bound_ring.alive()) {
-                    return false;
-                }
-                if (hw.is_virtual && bind_req->line_options != 0u) {
-                    return false;
-                }
-                is_virtual = hw.is_virtual;
-                virq = hw.virq;
-                hw.bound_ring = target_ring;
-                hw.vector_badge = bind_req->vector_badge;
-
-                if (is_virtual) {
-                    if (hw.pending_coalesced && !hw.in_flight) {
-                        auto const cqe = make_irq_cqe(hw.vector_badge, hw.pending_timestamp);
-                        if (push_cqe_to_ring(target_ring, cqe) == Status::Ok) {
-                            hw.in_flight = true;
-                            hw.pending_coalesced = false;
-                            hw.pending_timestamp = 0;
-                        }
-                    }
-                    return true;
-                }
-                hw.in_flight = false;
-                hw.pending_coalesced = false;
-                hw.pending_timestamp = 0;
-            }
-
-            // Physical attach + initial unmask run with L2 dropped to respect L1 -> L2.
-            if (auto const attached = irq::attach(virq, hw.registration, mode); attached.is_err()) {
-                Guard<sync::SpinLock, IrqSave> const guard{hw.lock};
-                hw.bound_ring = {};
-                hw.vector_badge = 0;
-                return false;
-            }
-            if (irq::unmask(virq) != Status::Ok) {
-                auto _ = irq::detach(hw.registration);
-                Guard<sync::SpinLock, IrqSave> const guard{hw.lock};
-                hw.bound_ring = {};
-                hw.vector_badge = 0;
-                return false;
-            }
-            return true;
-        }
-
-        case ::event_ring::HwTokenOp::Ack: {
-            if (!ecs_cap::has_all(hw_cap.rights, ecs_cap::Rights::Receive)) {
-                return false;
-            }
-            bool finalize_physical = false;
-            VIrqNum virq = VIrqNum::Invalid;
-            {
-                Guard<sync::SpinLock, IrqSaveAndPreemptDisable> const guard{hw.lock};
-                if (hw.live_generation != hw_id.generation || hw.line_revoked ||
-                    !hw.bound_ring.alive()) {
-                    return false;
-                }
-                if (!hw.in_flight) {
-                    return true;
-                }
-                if (hw.pending_coalesced) {
-                    auto const cqe = make_irq_cqe(hw.vector_badge, hw.pending_timestamp);
-                    if (push_cqe_to_ring(hw.bound_ring, cqe) != Status::Ok) {
-                        return false;
-                    }
-                    hw.pending_coalesced = false;
-                    hw.pending_timestamp = 0;
-                    return true;
-                }
-                hw.in_flight = false;
-                finalize_physical = !hw.is_virtual;
-                virq = hw.virq;
-            }
-            if (finalize_physical) {
-                irq::finalize_oneshot(virq, hw.registration);
-            }
-            return true;
-        }
-
-        case ::event_ring::HwTokenOp::Unbind: {
-            if (!ecs_cap::has_all(hw_cap.rights, ecs_cap::Rights::Receive)) {
-                return false;
-            }
-            bool detach_physical = false;
-            {
-                Guard<sync::SpinLock, IrqSave> const guard{hw.lock};
-                if (hw.live_generation != hw_id.generation || !hw.bound_ring.alive()) {
-                    return false;
-                }
-                detach_physical = !hw.is_virtual;
-                hw.bound_ring = {};
-                hw.vector_badge = 0;
-                hw.in_flight = false;
-                hw.pending_coalesced = false;
-                hw.pending_timestamp = 0;
-            }
-            if (detach_physical) {
-                auto _ = irq::detach(hw.registration);
-            }
-            return true;
-        }
-
-        case ::event_ring::HwTokenOp::Trigger: {
-            if (!ecs_cap::has_all(hw_cap.rights, ecs_cap::Rights::Send)) {
-                return false;
-            }
-            auto const ts = sqe.read_inline<u64>();
-            if (!ts.has_value()) {
-                return false;
-            }
-            Guard<sync::SpinLock, IrqSaveAndPreemptDisable> const guard{hw.lock};
-            if (hw.live_generation != hw_id.generation || !hw.is_virtual || hw.line_revoked) {
-                return false;
-            }
-            deliver_hw_irq_locked(hw, *ts);
-            return true;
-        }
-    }
-    return false;
-}
-
-auto KernelRingEngine::route_one_locked(DomainId const sender_domain,
-                                        ecs_cap::QuotaId const sender_quota,
-                                        ecs_cap::CapTable<DOMAIN_CAP_SLOTS> &sender_caps,
-                                        RingId const source_ring,
-                                        ::event_ring::SubmissionEntry const &sqe) noexcept -> bool {
-    if (sqe.op == ::event_ring::SubmissionOp::Reply) {
-        ::event_ring::ReplyToken const token{
-            .index = sqe.target_slot.index,
-            .generation = sqe.target_slot.generation,
-        };
-        auto const route = m_replies.column<ReplyRoute>(token);
-        if (!route.has_value() || (*route)->server_ring != source_ring) {
-            return false;
-        }
-        auto const dst_ring_id = (*route)->client_reply_ring;
-        auto const corr = (*route)->correlation_id;
-        auto const dst_meta = m_rings.column<RingMeta>(dst_ring_id);
-        if (!dst_meta.has_value() || (*dst_meta)->page == nullptr) {
-            return false;
-        }
-
-        ::event_ring::CompletionEntry cqe{
-            .kind = ::event_ring::CompletionKind::RpcResponse,
-            .mode = sqe.mode,
-            .inline_size = sqe.inline_size,
-            .status = 0,
-            .correlation_id = corr,
-            .sender_badge = 0,
-            .reply_token = {},
-            .ordinal = sqe.ordinal,
-            .payload = sqe.payload,
-        };
-        auto const dst_domain = ((*dst_meta)->receiver.alive() &&
-                                 m_domains.column<DomainMeta>((*dst_meta)->receiver).has_value())
-                                    ? (*dst_meta)->receiver
-                                    : (*dst_meta)->owner;
-        DelegatedCapCleanup cleanup{};
-        if (!prepare_delegated_payload_locked(sender_domain, sender_caps, dst_domain, sqe, cqe,
-                                              cleanup)) {
-            return false;
-        }
-        if (push_cqe_to_ring(dst_ring_id, cqe) != Status::Ok) {
-            rollback_delegated_cap_locked(cleanup);
-            return false;
-        }
-        auto _ = m_replies.destroy(m_quotas, token);
-        return true;
-    }
-
-    if (sqe.op != ::event_ring::SubmissionOp::Send &&
-        sqe.op != ::event_ring::SubmissionOp::OneWay) {
-        return false;
-    }
-
-    auto const target_any = sender_caps.resolve(sqe.target_slot, ecs_cap::Rights::None);
-    if (!target_any.has_value() || !m_quotas.is_active(target_any->quota)) {
-        return false;
-    }
-    if (target_any->kind == ecs_cap::PrimitiveKind::HwToken) {
-        return route_hw_token_op_locked(sender_caps, *target_any, sqe);
-    }
-    if (target_any->kind != ecs_cap::PrimitiveKind::EventRing ||
-        !ecs_cap::has_all(target_any->rights, ecs_cap::Rights::Send)) {
-        return false;
-    }
-    auto const &target_cap = *target_any;
-
-    RingId const dst_ring_id{
-        .index = target_cap.entity_index,
-        .generation = target_cap.entity_generation,
-    };
-    auto const dst_meta = m_rings.column<RingMeta>(dst_ring_id);
-    if (!dst_meta.has_value() || (*dst_meta)->page == nullptr) {
-        return false;
-    }
-
-    ::event_ring::ReplyToken minted_reply{};
-    if (sqe.op == ::event_ring::SubmissionOp::Send) {
-        auto const reply_cap = sender_caps.resolve(sqe.aux_slot, ecs_cap::Rights::Receive);
-        if (!reply_cap.has_value() || reply_cap->kind != ecs_cap::PrimitiveKind::EventRing ||
-            !m_quotas.is_active(reply_cap->quota)) {
-            return false;
-        }
-        RingId const reply_ring_id{
-            .index = reply_cap->entity_index,
-            .generation = reply_cap->entity_generation,
-        };
-        if (!m_rings.column<RingMeta>(reply_ring_id).has_value()) {
-            return false;
-        }
-        auto const reply_quota = (target_cap.badge != 0) ? target_cap.quota : sender_quota;
-        auto const allocated = m_replies.allocate(m_quotas, reply_quota,
-                                                  ReplyRoute{
-                                                      .server_ring = dst_ring_id,
-                                                      .client_reply_ring = reply_ring_id,
-                                                      .client_badge = target_cap.badge,
-                                                      .correlation_id = sqe.correlation_id,
-                                                  });
-        if (!allocated.has_value()) {
-            return false;
-        }
-        minted_reply = *allocated;
-    }
-
-    ::event_ring::CompletionEntry cqe{
-        .kind = sqe.op == ::event_ring::SubmissionOp::Send
-                    ? ::event_ring::CompletionKind::RpcRequest
-                    : ::event_ring::CompletionKind::OneWayMessage,
-        .mode = sqe.mode,
-        .inline_size = sqe.inline_size,
-        .status = 0,
-        .correlation_id = sqe.correlation_id,
-        .sender_badge = target_cap.badge,
-        .reply_token = minted_reply,
-        .ordinal = sqe.ordinal,
-        .payload = sqe.payload,
-    };
-
-    auto const dst_domain = ((*dst_meta)->receiver.alive() &&
-                             m_domains.column<DomainMeta>((*dst_meta)->receiver).has_value())
-                                ? (*dst_meta)->receiver
-                                : (*dst_meta)->owner;
-    DelegatedCapCleanup cleanup{};
-    if (!prepare_delegated_payload_locked(sender_domain, sender_caps, dst_domain, sqe, cqe,
-                                          cleanup)) {
-        if (minted_reply.alive()) {
-            auto _ = m_replies.destroy(m_quotas, minted_reply);
-        }
-        return false;
-    }
-
-    if (push_cqe_to_ring(dst_ring_id, cqe) != Status::Ok) {
-        rollback_delegated_cap_locked(cleanup);
-        if (minted_reply.alive()) {
-            auto _ = m_replies.destroy(m_quotas, minted_reply);
-        }
-        return false;
-    }
-    return true;
 }
 } // namespace ours::event_ring_k

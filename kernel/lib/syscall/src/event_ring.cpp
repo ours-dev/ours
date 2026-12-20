@@ -18,7 +18,8 @@ using object::ProcessDispatcher;
 using object::VmoDispatcher;
 
 namespace {
-    constexpr u32 VALID_RING_ENTER_OPTIONS = std::to_underlying(RingEnterOptions::Wait);
+    constexpr u32 VALID_RING_ENTER_OPTIONS =
+        std::to_underlying(RingEnterOptions::Wait) | std::to_underlying(RingEnterOptions::WaitSend);
 
     [[nodiscard]]
     constexpr auto has_unknown_enter_options(RingEnterOptions const options) noexcept -> bool {
@@ -34,11 +35,42 @@ namespace {
     }
 } // namespace
 
-/// Allocates a pinned 4 KiB shared-memory EventRing and publishes both its capability token and
-/// its mappable VMO handle in strict rollback-safe order (design 4.1).
+/// Allocates a logical service Endpoint decoupling badged client routing identity from attached
+/// physical SPSC worker EventRings.
+auto endpoint_create(EndpointCreateOptions const options,
+                     user_copy::UserOutPtr<CapToken> const cap_out) -> Status {
+    if (options != EndpointCreateOptions::None ||
+        !user_copy::is_user_range(cap_out.address(), sizeof(CapToken))) {
+        return Status::InvArgs;
+    }
+    auto *const process = ProcessDispatcher::current();
+    if (process == nullptr) {
+        return Status::BadState;
+    }
+    auto const domain_koid = process->koid();
+    auto const before_tok = process->sandbox_token();
+    auto cached_tok = before_tok;
+    auto &engine = KernelRingEngine::global();
+
+    CapToken minted = CapToken::Invalid;
+    if (auto const st = engine.create_endpoint(domain_koid, options, &minted, &cached_tok);
+        st != Status::Ok) {
+        return st;
+    }
+    sync_sandbox_token(*process, before_tok, cached_tok);
+
+    if (auto const st = cap_out.copy_to_user(minted); st != Status::Ok) {
+        auto _ = engine.revoke_cap(domain_koid, minted, CapToken::Invalid, &cached_tok);
+        return st;
+    }
+    return Status::Ok;
+}
+
+/// Allocates a pinned physically contiguous shared-memory EventRing (`16..256` entries) and
+/// publishes both its capability token and its mappable VMO handle in rollback-safe order.
 auto ring_create(RingCreateOptions const options, user_copy::UserOutPtr<CapToken> const cap_out,
                  user_copy::UserOutPtr<ours::Uandle> const vmo_out) -> Status {
-    if (options != RingCreateOptions::None ||
+    if (ring_capacity_from_options(options) == 0u ||
         !user_copy::is_user_range(cap_out.address(), sizeof(CapToken)) ||
         !user_copy::is_user_range(vmo_out.address(), sizeof(ours::Uandle))) {
         return Status::InvArgs;
@@ -134,11 +166,11 @@ auto cap_revoke(CapToken const target_cap, CapToken const notify_ring_cap) -> St
     return st;
 }
 
-/// Drains up to |max_submit| SQ descriptors from |ring_cap| and reports routed submissions and
-/// ready CQ completions, optionally blocking until `cq_ready > 0` when `RingEnterOptions::Wait`
-/// is passed. Resolves |ring_cap| ahead of option and pointer checks (design 4.5).
+/// Commits up to |max_submit| SQ descriptors from |ring_cap| and reports committed submissions and
+/// ready CQ completions, optionally blocking up to |deadline| on send backpressure (`WaitSend`)
+/// and/or completion arrival (`Wait`). Resolves |ring_cap| ahead of option and pointer checks.
 auto ring_enter(CapToken const ring_cap, u32 const max_submit, RingEnterOptions const options,
-                user_copy::UserOutPtr<u32> const submitted_out,
+                Instant const deadline, user_copy::UserOutPtr<u32> const submitted_out,
                 user_copy::UserOutPtr<u32> const cq_ready_out) -> Status {
     auto *const process = ProcessDispatcher::current();
     if (process == nullptr) {
@@ -162,14 +194,17 @@ auto ring_enter(CapToken const ring_cap, u32 const max_submit, RingEnterOptions 
 
     u32 submitted = 0;
     u32 cq_ready = 0;
-    if (auto const st = engine.enter_ring(domain_koid, ring_cap, max_submit, options, &submitted,
-                                          &cq_ready, &cached_tok);
-        st != Status::Ok) {
+    auto const st = engine.enter_ring(domain_koid, ring_cap, max_submit, options, deadline,
+                                      &submitted, &cq_ready, &cached_tok);
+    if (st != Status::Ok && st != Status::TimeOut && st != Status::ShouldWait) {
         return st;
     }
-    if (auto const st = submitted_out.copy_to_user(submitted); st != Status::Ok) {
-        return st;
+    if (auto const copy_st = submitted_out.copy_to_user(submitted); copy_st != Status::Ok) {
+        return copy_st;
     }
-    return cq_ready_out.copy_to_user(cq_ready);
+    if (auto const copy_st = cq_ready_out.copy_to_user(cq_ready); copy_st != Status::Ok) {
+        return copy_st;
+    }
+    return st;
 }
 } // namespace ours::syscall

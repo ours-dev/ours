@@ -25,6 +25,9 @@ enum class PrimitiveKind : u8 {
     Sandbox = 6,
     ExecCtx = 7,
     HwToken = 8,
+    Endpoint = 9,
+    TimerToken = 10,
+    SignalToken = 11,
 };
 
 /// Fine-grained authority bits carried on a capability value.
@@ -120,8 +123,18 @@ struct CapSlotTag {};
 /// Generational index into a sandbox's CapTable.
 using CapSlotId = EntityId<CapSlotTag>;
 
-/// Flat, pointer-free capability table with O(1) 64-bit word occupancy bitmask allocation and
-/// amortized lazy reclamation of dead-quota slots.
+/// Flat, pointer-free capability table with lock-free O(1) 64-bit occupancy bitmask claiming,
+/// torn-read-free wait-free generational SeqLock resolution, and lazy dead-quota reclamation.
+///
+/// Concurrency protocol:
+/// - `m_live_mask` is the exclusive slot-ownership bit: `insert` claims a `0 -> 1` bit via
+///   `fetch_or(acq_rel)` while `m_generations[i]` is even, writes all four 64-bit capability words,
+///   and finally publishes odd `gen + 1` with `release`.
+/// - `remove` first transitions `m_generations[i]` from odd `g` to even `g + 1` via `acq_rel` CAS,
+///   reads the four words without zeroing them, and clears `m_live_mask` with `release` last.
+/// - `resolve` is completely lock-free and wait-free: it checks `g1 == slot.generation` (`acquire`),
+///   loads the four atomic 64-bit words (`relaxed`), executes an `acquire` thread fence, and
+///   re-verifies `g2 == slot.generation`, guaranteeing torn-read freedom with zero C++ data races.
 template <usize Capacity = 256>
 class CapTable final {
   public:
@@ -140,23 +153,21 @@ class CapTable final {
         }
         for (usize w = 0; w < WORDS; ++w) {
             auto const valid = word_valid_mask(w);
-            u64 free_bits = (~m_live_mask[w].load(std::memory_order_relaxed)) & valid;
+            u64 free_bits = (~m_live_mask[w].load(std::memory_order_acquire)) & valid;
             while (free_bits != 0u) {
                 auto const bit = static_cast<u32>(std::countr_zero(free_bits));
-                auto const i = static_cast<u32>(w * 64u) + bit;
-                auto gen = m_generations[i].load(std::memory_order_relaxed);
-                if ((gen & 1u) != 0u) {
-                    free_bits &= (free_bits - 1u);
-                    continue;
-                }
-                if (m_generations[i].compare_exchange_strong(
-                        gen, gen + 1u, std::memory_order_acq_rel, std::memory_order_relaxed)) {
-                    m_caps[i] = cap;
-                    m_live_mask[w].fetch_or(u64{1} << bit, std::memory_order_release);
+                auto const mask = u64{1} << bit;
+                auto const prev = m_live_mask[w].fetch_or(mask, std::memory_order_acq_rel);
+                if ((prev & mask) == 0u) {
+                    auto const i = static_cast<u32>(w * 64u) + bit;
+                    auto const gen = m_generations[i].load(std::memory_order_relaxed);
+                    store_slot_words(i, cap);
                     m_live_count.fetch_add(1u, std::memory_order_relaxed);
-                    return CapSlotId{.index = i, .generation = gen + 1u};
+                    auto const live_gen = gen + 1u;
+                    m_generations[i].store(live_gen, std::memory_order_release);
+                    return CapSlotId{.index = i, .generation = live_gen};
                 }
-                free_bits = (~m_live_mask[w].load(std::memory_order_relaxed)) & valid;
+                free_bits = (~m_live_mask[w].load(std::memory_order_acquire)) & valid;
             }
         }
         return std::unexpected(Err::PoolFull);
@@ -175,7 +186,7 @@ class CapTable final {
         return res;
     }
 
-    /// Resolves |slot| and verifies that it holds every right in |required|.
+    /// Wait-free, torn-read-free resolution of |slot| verifying every right in |required|.
     [[nodiscard]]
     auto resolve(CapSlotId const slot, Rights const required) const noexcept
         -> std::expected<Capability, Err> {
@@ -185,12 +196,13 @@ class CapTable final {
         if (m_generations[slot.index].load(std::memory_order_acquire) != slot.generation) {
             return std::unexpected(Err::InvalidCap);
         }
-        auto const cap = m_caps[slot.index];
+        auto const cap = load_slot_words(slot.index);
+        std::atomic_thread_fence(std::memory_order_acquire);
+        if (m_generations[slot.index].load(std::memory_order_relaxed) != slot.generation) {
+            return std::unexpected(Err::InvalidCap);
+        }
         if (!has_all(cap.rights, required)) {
             return std::unexpected(Err::AccessDenied);
-        }
-        if (m_generations[slot.index].load(std::memory_order_acquire) != slot.generation) {
-            return std::unexpected(Err::InvalidCap);
         }
         return cap;
     }
@@ -205,11 +217,10 @@ class CapTable final {
                 expected, expected + 1u, std::memory_order_acq_rel, std::memory_order_relaxed)) {
             return std::unexpected(Err::InvalidCap);
         }
-        auto const removed = m_caps[slot.index];
-        m_caps[slot.index] = Capability{};
+        auto const removed = load_slot_words(slot.index);
+        m_live_count.fetch_sub(1u, std::memory_order_relaxed);
         m_live_mask[slot.index >> 6u].fetch_and(~(u64{1} << (slot.index & 63u)),
                                                 std::memory_order_release);
-        m_live_count.fetch_sub(1u, std::memory_order_relaxed);
         return removed;
     }
 
@@ -231,7 +242,12 @@ class CapTable final {
                 if ((gen & 1u) == 0u) {
                     continue;
                 }
-                if (!ledger.is_active(m_caps[i].quota)) {
+                auto const snap = load_slot_words(i);
+                std::atomic_thread_fence(std::memory_order_acquire);
+                if (m_generations[i].load(std::memory_order_relaxed) != gen) {
+                    continue;
+                }
+                if (!ledger.is_active(snap.quota)) {
                     if (remove(CapSlotId{.index = i, .generation = gen}).has_value()) {
                         ++swept;
                     }
@@ -249,15 +265,40 @@ class CapTable final {
   private:
     static constexpr usize WORDS = (Capacity + 63u) / 64u;
 
+    struct RawWords {
+        std::array<u64, 4> w{};
+    };
+    static_assert(sizeof(RawWords) == sizeof(Capability));
+
+    struct alignas(32) AtomicCapWords {
+        std::array<std::atomic<u64>, 4> w{};
+    };
+
     [[nodiscard]]
     static constexpr auto word_valid_mask(usize const w) noexcept -> u64 {
         auto const rem = Capacity - w * 64u;
         return rem >= 64u ? ~u64{0} : ((u64{1} << rem) - 1u);
     }
 
+    auto store_slot_words(u32 const idx, Capability const &cap) noexcept -> void {
+        auto const raw = std::bit_cast<RawWords>(cap);
+        for (usize k = 0; k < 4u; ++k) {
+            m_caps[idx].w[k].store(raw.w[k], std::memory_order_relaxed);
+        }
+    }
+
+    [[nodiscard]]
+    auto load_slot_words(u32 const idx) const noexcept -> Capability {
+        RawWords raw{};
+        for (usize k = 0; k < 4u; ++k) {
+            raw.w[k] = m_caps[idx].w[k].load(std::memory_order_relaxed);
+        }
+        return std::bit_cast<Capability>(raw);
+    }
+
     alignas(64) std::array<std::atomic<u64>, WORDS> m_live_mask{};
     alignas(64) std::array<std::atomic<u32>, Capacity> m_generations{};
-    std::array<Capability, Capacity> m_caps{};
+    std::array<AtomicCapWords, Capacity> m_caps{};
     std::atomic<usize> m_live_count{0};
 };
 } // namespace ecs_cap

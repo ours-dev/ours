@@ -8,7 +8,9 @@
 #include <ecs_cap/capability.hpp>
 #include <ecs_cap/quota_pool.hpp>
 #include <event_ring/descriptor.hpp>
+#include <event_ring/mapped_ring.hpp>
 #include <event_ring/ring_buffer.hpp>
+#include <event_ring/ring_client.hpp>
 #include <event_ring/router.hpp>
 #include <gtest/gtest.h>
 
@@ -458,5 +460,282 @@ TEST(EventRingRouterSpec, DelegatesCapabilitiesInBandAcrossSendAndReplyWithFullC
                                        })
                     .has_value());
     EXPECT_EQ(observed_session_badge, 0x5E55'104Full);
+}
+
+TEST(EventRingV2Spec, DecouplesLogicalEndpointAcrossMultiWorkerRingsAndHotRebind) {
+    RingRouter<8, 8, 16, 8, 8> router;
+    auto const server_q = router.quotas().create_root(32);
+    auto const client_q = router.quotas().create_root(16);
+
+    auto const server_sb = router.create_sandbox(*server_q);
+    auto const client_sb = router.create_sandbox(*client_q);
+
+    auto const endpoint = router.create_endpoint(*server_sb);
+    auto const worker_a = router.create_ring(*server_sb);
+    auto const worker_b = router.create_ring(*server_sb);
+    auto const worker_rebind = router.create_ring(*server_sb);
+    auto const client_ring = router.create_ring(*client_sb);
+    ASSERT_TRUE(endpoint.has_value());
+    ASSERT_TRUE(worker_a.has_value());
+    ASSERT_TRUE(worker_b.has_value());
+    ASSERT_TRUE(worker_rebind.has_value());
+    ASSERT_TRUE(client_ring.has_value());
+
+    // Client holds badged Send capabilities to the logical Endpoint, NOT any physical worker ring.
+    auto const send_a =
+        router.grant_badged_send(*server_sb, endpoint->cap_slot, *client_sb, 0x1000ull);
+    auto const send_b =
+        router.grant_badged_send(*server_sb, endpoint->cap_slot, *client_sb, 0x1001ull);
+    ASSERT_TRUE(send_a.has_value());
+    ASSERT_TRUE(send_b.has_value());
+
+    // Attach worker_a and worker_b via batched EndpointOp::AttachRing SQEs.
+    ASSERT_TRUE(
+        router
+            .submit(*server_sb, *worker_a,
+                    SubmissionEntry::make_endpoint_attach(endpoint->cap_slot, worker_a->cap_slot))
+            .has_value());
+    ASSERT_TRUE(
+        router
+            .submit(*server_sb, *worker_a,
+                    SubmissionEntry::make_endpoint_attach(endpoint->cap_slot, worker_b->cap_slot))
+            .has_value());
+    EXPECT_EQ(*router.flush_submissions(*server_sb, *worker_a), 2u);
+
+    // Client sends two differently badged requests; Endpoint hashes them across the 2 workers.
+    ASSERT_TRUE(
+        router
+            .submit(*client_sb, *client_ring,
+                    SubmissionEntry::make_one_way(*send_a, /*ordinal=*/1, /*corr=*/1, u32{11}))
+            .has_value());
+    ASSERT_TRUE(
+        router
+            .submit(*client_sb, *client_ring,
+                    SubmissionEntry::make_one_way(*send_b, /*ordinal=*/1, /*corr=*/2, u32{22}))
+            .has_value());
+    EXPECT_EQ(*router.flush_submissions(*client_sb, *client_ring), 2u);
+
+    usize a_rx = 0;
+    usize b_rx = 0;
+    ASSERT_TRUE(router.drain_completions(*worker_a, 8, [&](CompletionEntry const &) { ++a_rx; })
+                    .has_value());
+    ASSERT_TRUE(router.drain_completions(*worker_b, 8, [&](CompletionEntry const &) { ++b_rx; })
+                    .has_value());
+    EXPECT_EQ(a_rx, 1u);
+    EXPECT_EQ(b_rx, 1u);
+
+    // Hot-rebind: detach both old workers and attach worker_rebind without re-granting client caps!
+    ASSERT_TRUE(
+        router
+            .submit(*server_sb, *worker_rebind,
+                    SubmissionEntry::make_endpoint_detach(endpoint->cap_slot, worker_a->cap_slot))
+            .has_value());
+    ASSERT_TRUE(
+        router
+            .submit(*server_sb, *worker_rebind,
+                    SubmissionEntry::make_endpoint_detach(endpoint->cap_slot, worker_b->cap_slot))
+            .has_value());
+    ASSERT_TRUE(router
+                    .submit(*server_sb, *worker_rebind,
+                            SubmissionEntry::make_endpoint_attach(endpoint->cap_slot,
+                                                                  worker_rebind->cap_slot))
+                    .has_value());
+    EXPECT_EQ(*router.flush_submissions(*server_sb, *worker_rebind), 3u);
+
+    ASSERT_TRUE(
+        router
+            .submit(*client_sb, *client_ring,
+                    SubmissionEntry::make_one_way(*send_a, /*ordinal=*/9, /*corr=*/3, u32{99}))
+            .has_value());
+    EXPECT_EQ(*router.flush_submissions(*client_sb, *client_ring), 1u);
+
+    u32 rebound_val = 0;
+    ASSERT_TRUE(router
+                    .drain_completions(
+                        *worker_rebind, 4,
+                        [&](CompletionEntry const &cqe) { rebound_val = *cqe.read_inline<u32>(); })
+                    .has_value());
+    EXPECT_EQ(rebound_val, 99u);
+}
+
+TEST(EventRingV2Spec, ReservesAsyncIrqCreditsPreservesBackpressuredSqeAndCommitsAtomicChain) {
+    // Capacity = 4, reserve 1 slot for async Oneshot IRQ so user RPCs can only consume 3 CQ slots.
+    RingRouter<8, 8, 16, 4, 4> router;
+    auto const server_q = router.quotas().create_root(32);
+    auto const client_q = router.quotas().create_root(32);
+
+    auto const server_sb = router.create_sandbox(*server_q);
+    auto const client_sb = router.create_sandbox(*client_q);
+    auto const server_ring = router.create_ring(*server_sb);
+    auto const client_ring = router.create_ring(*client_sb);
+    ASSERT_TRUE(router.reserve_async_slots(server_ring->ring_id, 1u).has_value());
+
+    auto const send_cap =
+        router.grant_badged_send(*server_sb, server_ring->cap_slot, *client_sb, 0x7070ull);
+    ASSERT_TRUE(send_cap.has_value());
+
+    // Push 4 user RPCs into client's SQ; flushing can only commit 3 because 1 CQ slot is reserved!
+    for (u32 i = 0; i < 4; ++i) {
+        ASSERT_TRUE(
+            router
+                .submit(*client_sb, *client_ring,
+                        SubmissionEntry::make_one_way(*send_cap, /*ordinal=*/10, i, 100u + i))
+                .has_value());
+    }
+    EXPECT_EQ(*router.flush_submissions(*client_sb, *client_ring), 3u);
+
+    // Even under 100% user RPC flood, the reserved async slot guarantees IRQ delivery NEVER drops!
+    ASSERT_TRUE(router.post_irq(server_ring->ring_id, /*irq_vector=*/42, /*timestamp=*/8888ull)
+                    .has_value());
+
+    // Drain server CQ: 3 RPCs + 1 IRQ.
+    usize seen_rpc = 0;
+    usize seen_irq = 0;
+    ASSERT_TRUE(router
+                    .drain_completions(*server_ring, 4,
+                                       [&](CompletionEntry const &cqe) {
+                                           if (cqe.kind == CompletionKind::IrqFired) {
+                                               ++seen_irq;
+                                           } else {
+                                               ++seen_rpc;
+                                           }
+                                       })
+                    .has_value());
+    EXPECT_EQ(seen_rpc, 3u);
+    EXPECT_EQ(seen_irq, 1u);
+
+    // The 4th RPC was NOT dropped from client SQ; flushing again now delivers it losslessly!
+    EXPECT_EQ(*router.flush_submissions(*client_sb, *client_ring), 1u);
+    u32 fourth_val = 0;
+    ASSERT_TRUE(router
+                    .drain_completions(
+                        *server_ring, 4,
+                        [&](CompletionEntry const &cqe) { fourth_val = *cqe.read_inline<u32>(); })
+                    .has_value());
+    EXPECT_EQ(fourth_val, 103u);
+
+    // Atomic SQE_FLAG_CHAIN multi-capability transaction: if step #2 targets an invalid cap, step
+    // #1's delegated capability is rolled back so server_sb sees zero partial state!
+    auto const frame_a =
+        router.cap_table(*client_sb)
+            ->insert(Capability::make(PrimitiveKind::FrameObject, Rights::Read | Rights::Grant,
+                                      /*entity_index=*/1, /*entity_generation=*/1, *client_q));
+    auto const frame_b =
+        router.cap_table(*client_sb)
+            ->insert(Capability::make(PrimitiveKind::FrameObject, Rights::Read | Rights::Grant,
+                                      /*entity_index=*/2, /*entity_generation=*/1, *client_q));
+    auto const server_caps_before = router.cap_table(*server_sb)->live_count();
+
+    ASSERT_TRUE(router
+                    .submit(*client_sb, *client_ring,
+                            SubmissionEntry::make_cap_transfer_one_way(
+                                *send_cap,
+                                CapTransferDesc{.cap_slot = *frame_a,
+                                                .rights_mask = Rights::Read,
+                                                .expected_kind = PrimitiveKind::FrameObject},
+                                /*ordinal=*/50, /*corr=*/1)
+                                .with_chain())
+                    .has_value());
+    ASSERT_TRUE(router
+                    .submit(*client_sb, *client_ring,
+                            SubmissionEntry::make_cap_transfer_one_way(
+                                *send_cap,
+                                CapTransferDesc{.cap_slot = {.index = 63, .generation = 99},
+                                                .rights_mask = Rights::Read,
+                                                .expected_kind = PrimitiveKind::FrameObject},
+                                /*ordinal=*/51, /*corr=*/2))
+                    .has_value());
+    EXPECT_EQ(*router.flush_submissions(*client_sb, *client_ring), 0u);
+    EXPECT_EQ(router.cap_table(*server_sb)->live_count(), server_caps_before);
+
+    // Valid 2-cap SQE_FLAG_CHAIN commits both capabilities and both messages atomically!
+    ASSERT_TRUE(router
+                    .submit(*client_sb, *client_ring,
+                            SubmissionEntry::make_cap_transfer_one_way(
+                                *send_cap,
+                                CapTransferDesc{.cap_slot = *frame_a,
+                                                .rights_mask = Rights::Read,
+                                                .expected_kind = PrimitiveKind::FrameObject},
+                                /*ordinal=*/50, /*corr=*/3)
+                                .with_chain())
+                    .has_value());
+    ASSERT_TRUE(router
+                    .submit(*client_sb, *client_ring,
+                            SubmissionEntry::make_cap_transfer_one_way(
+                                *send_cap,
+                                CapTransferDesc{.cap_slot = *frame_b,
+                                                .rights_mask = Rights::Read,
+                                                .expected_kind = PrimitiveKind::FrameObject},
+                                /*ordinal=*/51, /*corr=*/4))
+                    .has_value());
+    EXPECT_EQ(*router.flush_submissions(*client_sb, *client_ring), 2u);
+    EXPECT_EQ(router.cap_table(*server_sb)->live_count(), server_caps_before + 2u);
+}
+
+struct EchoMethod {
+    static constexpr u64 ORDINAL = 0xEC40'0001ull;
+    using Request = u64;
+    using Response = u64;
+};
+
+TEST(EventRingV2Spec, DynamicRingViewAndRingClientFilterStaleResponsesAndEnforceDeadline) {
+    constexpr u32 CAP = 32;
+    alignas(64) std::array<std::byte, ours::ring_vmo_bytes_for_capacity(CAP)> raw_storage{};
+    event_ring::DynamicRingView dyn_view{raw_storage.data(), CAP};
+    dyn_view.reset();
+
+    auto const ring_tok = ours::pack_cap_token(3, 1);
+    auto const target_tok = ours::pack_cap_token(9, 1);
+    event_ring::DynamicMappedRing mapped{raw_storage.data(), CAP, ring_tok};
+
+    bool simulate_timeout = false;
+    auto fake_enter = [&](ours::CapToken const /*cap*/, u32 const max_submit,
+                          ours::RingEnterOptions const /*opts*/, ours::Instant const deadline,
+                          u32 *const sub_out, u32 *const cq_out) noexcept -> ours::Status {
+        if (simulate_timeout && deadline != ours::INSTANT_INFINITE) {
+            *sub_out = 0;
+            *cq_out = 0;
+            return ours::Status::TimeOut;
+        }
+        u32 sub = 0;
+        auto _ = dyn_view.sq_view().drain(max_submit, [&](SubmissionEntry const &sqe) {
+            ++sub;
+            // Push a stale completion with wrong correlation_id first, then the matching reply!
+            CompletionEntry stale{
+                .kind = CompletionKind::RpcResponse,
+                .mode = PayloadMode::Inline,
+                .inline_size = sizeof(u64),
+                .correlation_id = 0xDEADu,
+                .ordinal = sqe.ordinal,
+            };
+            u64 const wrong = 999999ull;
+            std::memcpy(stale.payload.data(), &wrong, sizeof(wrong));
+            auto _ = dyn_view.cq_view().try_push(stale);
+
+            CompletionEntry good{
+                .kind = CompletionKind::RpcResponse,
+                .mode = PayloadMode::Inline,
+                .inline_size = sizeof(u64),
+                .correlation_id = sqe.correlation_id,
+                .ordinal = sqe.ordinal,
+            };
+            u64 const ans = *sqe.read_inline<u64>() * 3ull;
+            std::memcpy(good.payload.data(), &ans, sizeof(ans));
+            auto _ = dyn_view.cq_view().try_push(good);
+        });
+        *sub_out = sub;
+        *cq_out = dyn_view.cq_view().available().value_or(0u);
+        return ours::Status::Ok;
+    };
+
+    event_ring::RingClient client{mapped, fake_enter};
+    auto const ok_resp = client.call<EchoMethod>(target_tok, 14ull);
+    ASSERT_TRUE(ok_resp.has_value());
+    EXPECT_EQ(*ok_resp, 42ull);
+
+    simulate_timeout = true;
+    auto const timed_out = client.call<EchoMethod>(target_tok, 7ull, /*deadline=*/5000);
+    ASSERT_FALSE(timed_out.has_value());
+    EXPECT_EQ(timed_out.error(), ours::Status::TimeOut);
 }
 } // namespace
