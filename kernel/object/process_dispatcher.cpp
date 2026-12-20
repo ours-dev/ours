@@ -31,6 +31,9 @@ constexpr auto SHARED_ASPACE_BASE = PRIVATE_ASPACE_BASE + PRIVATE_ASPACE_SIZE + 
 [[maybe_unused]]
 constexpr auto SHARED_ASPACE_SIZE = ours::USER_ASPACE_SIZE - ours::USER_ASPACE_RESTRICTED_SIZE;
 
+constinit std::atomic<ours::object::ProcessDispatcher::SandboxTeardownFn> SANDBOX_TEARDOWN_HOOK{
+    nullptr};
+
 } // namespace
 
 namespace ours::object {
@@ -133,6 +136,10 @@ auto ProcessDispatcher::current() -> Self * {
         return nullptr;
     }
     return &thread->process();
+}
+
+auto ProcessDispatcher::set_sandbox_teardown_hook(SandboxTeardownFn const hook) noexcept -> void {
+    SANDBOX_TEARDOWN_HOOK.store(hook, std::memory_order_release);
 }
 
 /// The order the steps are in is the whole of it. The handle goes into the
@@ -432,6 +439,10 @@ auto ProcessDispatcher::finish_dead_transition() -> void {
     auto _ = m_aspace->destroy();
 
     auto const closed = m_handle_table->clean();
+    auto const sandbox = m_sandbox_token.exchange(0, std::memory_order_acq_rel);
+    if (auto const hook = SANDBOX_TEARDOWN_HOOK.load(std::memory_order_acquire); hook != nullptr) {
+        hook(koid(), sandbox);
+    }
     log::debug("object: process '{}' (koid {}) dead, {} handles closed", name(), koid(), closed);
 
     // TERMINATED last, once everything above is done: a waiter woken by it may

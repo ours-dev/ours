@@ -1,6 +1,8 @@
 /// SPDX-License-Identifier: MIT
 /// Copyright (c) 2026 ours Developers
 #include <ours/mm/physmap.hpp>
+#include <ours/object/process_dispatcher.hpp>
+#include <ours/time/types.hpp>
 
 #include <utility>
 
@@ -18,9 +20,16 @@ namespace {
         std::to_underlying(CapRights::Receive) | std::to_underlying(CapRights::Grant) |
         std::to_underlying(CapRights::Mint) | std::to_underlying(CapRights::Manage);
 
+    constexpr u32 VALID_RING_ENTER_OPTIONS = std::to_underlying(RingEnterOptions::Wait);
+
     [[nodiscard]]
     constexpr auto has_unknown_rights_bits(CapRights const rights) noexcept -> bool {
         return (std::to_underlying(rights) & ~VALID_CAP_RIGHTS_MASK) != 0u;
+    }
+
+    [[nodiscard]]
+    constexpr auto has_unknown_enter_options(RingEnterOptions const options) noexcept -> bool {
+        return (std::to_underlying(options) & ~VALID_RING_ENTER_OPTIONS) != 0u;
     }
 
     [[nodiscard]]
@@ -52,8 +61,14 @@ namespace {
 
     ustl::LazyInit<KernelRingEngine> GLOBAL_ENGINE;
 
+    auto on_process_dead_teardown(KoId const process_koid, u64 const sandbox_token) noexcept
+        -> void {
+        GLOBAL_ENGINE->reclaim_domain(process_koid, sandbox_token);
+    }
+
     auto init_event_ring_engine() -> void {
         GLOBAL_ENGINE.init();
+        object::ProcessDispatcher::set_sandbox_teardown_hook(&on_process_dead_teardown);
     }
 } // namespace
 
@@ -63,11 +78,66 @@ auto KernelRingEngine::global() noexcept -> KernelRingEngine & {
     return *GLOBAL_ENGINE;
 }
 
+auto KernelRingEngine::activate_ring_runtime(RingId const ring_id, SharedPage *const page) noexcept
+    -> void {
+    auto &rt = m_ring_runtimes[ring_id.index];
+    Guard<sync::SpinLock, IrqSave> const guard{rt.cq_lock};
+    rt.live_generation = ring_id.generation;
+    rt.page = page;
+    rt.kernel_cq_tail = 0;
+    rt.wake_event.unsignal();
+}
+
+auto KernelRingEngine::teardown_ring_runtime(u32 const ring_index) noexcept -> void {
+    if (ring_index >= MAX_RINGS) {
+        return;
+    }
+    auto &rt = m_ring_runtimes[ring_index];
+    Guard<sync::SpinLock, IrqSaveAndPreemptDisable> const guard{rt.cq_lock};
+    rt.live_generation = 0;
+    rt.page = nullptr;
+    rt.kernel_cq_tail = 0;
+    rt.wake_event.signal();
+}
+
+auto KernelRingEngine::push_cqe_to_ring(RingId const ring_id,
+                                        ::event_ring::CompletionEntry const &cqe) noexcept
+    -> Status {
+    if (!ring_id.alive() || ring_id.index >= MAX_RINGS) {
+        return Status::BadHandle;
+    }
+    auto &rt = m_ring_runtimes[ring_id.index];
+    Guard<sync::SpinLock, IrqSaveAndPreemptDisable> const guard{rt.cq_lock};
+    if (rt.live_generation != ring_id.generation || rt.page == nullptr) {
+        return Status::BadHandle;
+    }
+
+    auto *const page = rt.page;
+    auto const cap = page->cq_ctrl.capacity;
+    if (cap != RING_CAPACITY) {
+        return Status::BadState;
+    }
+    auto const user_head = page->cq_ctrl.head.load(std::memory_order_acquire);
+    auto const tail = rt.kernel_cq_tail;
+    if (page->cq_ctrl.tail.load(std::memory_order_relaxed) != tail || (tail - user_head) > cap) {
+        return Status::BadState;
+    }
+    if ((tail - user_head) == cap) {
+        return Status::ShouldWait;
+    }
+
+    page->cq_entries[tail & (cap - 1u)] = cqe;
+    rt.kernel_cq_tail = tail + 1u;
+    page->cq_ctrl.tail.store(tail + 1u, std::memory_order_release);
+    rt.wake_event.signal();
+    return Status::Ok;
+}
+
 auto KernelRingEngine::create_ring(KoId const domain_koid, RingCreateOptions const options,
                                    CapToken *const cap_out,
                                    object::KernelHandle<object::VmoDispatcher> *const vmo_out,
-                                   Rights *const vmo_rights_out, SharedPage **const page_out)
-    -> Status {
+                                   Rights *const vmo_rights_out, SharedPage **const page_out,
+                                   u64 *const token_io) -> Status {
     if (options != RingCreateOptions::None || domain_koid == 0 || cap_out == nullptr ||
         vmo_out == nullptr || vmo_rights_out == nullptr) {
         return Status::InvArgs;
@@ -100,7 +170,7 @@ auto KernelRingEngine::create_ring(KoId const domain_koid, RingCreateOptions con
     ustl::Arc<mm::VmObject> doomed_vmo;
     {
         Guard guard{m_lock};
-        auto const domain_id = ensure_domain_locked(domain_koid);
+        auto const domain_id = ensure_domain_locked(domain_koid, token_io);
         if (!domain_id.has_value()) {
             return domain_id.error();
         }
@@ -116,6 +186,7 @@ auto KernelRingEngine::create_ring(KoId const domain_koid, RingCreateOptions con
             return to_status(ring_id.error());
         }
         m_ring_vmos[ring_id->index] = backing_vmo;
+        activate_ring_runtime(*ring_id, shared_page);
 
         constexpr auto ROOT_RING_RIGHTS = ecs_cap::Rights::Receive | ecs_cap::Rights::Send |
                                           ecs_cap::Rights::Mint | ecs_cap::Rights::Grant |
@@ -125,6 +196,7 @@ auto KernelRingEngine::create_ring(KoId const domain_koid, RingCreateOptions con
                                       ring_id->index, ring_id->generation, quota, /*badge=*/0);
         auto const slot = m_cap_tables[domain_id->index].insert(cap);
         if (!slot.has_value()) {
+            teardown_ring_runtime(ring_id->index);
             doomed_vmo = std::move(m_ring_vmos[ring_id->index]);
             auto _ = m_rings.destroy(m_quotas, *ring_id);
             return to_status(slot.error());
@@ -142,9 +214,10 @@ auto KernelRingEngine::create_ring(KoId const domain_koid, RingCreateOptions con
 }
 
 auto KernelRingEngine::precheck_attenuate(KoId const domain_koid, CapToken const src_cap,
-                                          CapRights const rights_mask, u64 const badge) -> Status {
+                                          CapRights const rights_mask, u64 const badge,
+                                          u64 *const token_io) -> Status {
     Guard guard{m_lock};
-    auto const domain_id = find_domain_locked(domain_koid);
+    auto const domain_id = find_domain_locked(domain_koid, token_io);
     if (domain_id.is_none()) {
         return Status::BadHandle;
     }
@@ -153,7 +226,7 @@ auto KernelRingEngine::precheck_attenuate(KoId const domain_koid, CapToken const
     if (!base.has_value()) {
         return to_status(base.error());
     }
-    if (!m_quotas.is_active(base->quota)) {
+    if (!m_quotas.is_active(base->quota) || !is_live_entity_locked(*base)) {
         return Status::BadHandle;
     }
     auto const derived = base->attenuate(to_ecs_rights(rights_mask), badge);
@@ -168,16 +241,17 @@ auto KernelRingEngine::precheck_attenuate(KoId const domain_koid, CapToken const
 
 auto KernelRingEngine::attenuate_cap(KoId const domain_koid, CapToken const src_cap,
                                      CapRights const rights_mask, u64 const badge,
-                                     CapToken *const out_cap) -> Status {
-    return grant_cap(domain_koid, src_cap, rights_mask, badge, domain_koid, out_cap);
+                                     CapToken *const out_cap, u64 *const token_io) -> Status {
+    return grant_cap(domain_koid, src_cap, rights_mask, badge, domain_koid, out_cap, token_io,
+                     token_io);
 }
 
 auto KernelRingEngine::grant_cap(KoId const src_domain_koid, CapToken const src_cap,
                                  CapRights const rights_mask, u64 const badge,
-                                 KoId const dst_domain_koid, CapToken *const out_dst_cap)
-    -> Status {
+                                 KoId const dst_domain_koid, CapToken *const out_dst_cap,
+                                 u64 *const src_token_io, u64 *const dst_token_io) -> Status {
     Guard guard{m_lock};
-    auto const src_domain = find_domain_locked(src_domain_koid);
+    auto const src_domain = find_domain_locked(src_domain_koid, src_token_io);
     if (src_domain.is_none()) {
         return Status::BadHandle;
     }
@@ -189,7 +263,7 @@ auto KernelRingEngine::grant_cap(KoId const src_domain_koid, CapToken const src_
     if (!base.has_value()) {
         return to_status(base.error());
     }
-    if (!m_quotas.is_active(base->quota)) {
+    if (!m_quotas.is_active(base->quota) || !is_live_entity_locked(*base)) {
         return Status::BadHandle;
     }
     auto derived = base->attenuate(to_ecs_rights(rights_mask), badge);
@@ -202,7 +276,7 @@ auto KernelRingEngine::grant_cap(KoId const src_domain_koid, CapToken const src_
 
     auto const dst_domain = (src_domain_koid == dst_domain_koid)
                                 ? std::expected<DomainId, Status>{*src_domain}
-                                : ensure_domain_locked(dst_domain_koid);
+                                : ensure_domain_locked(dst_domain_koid, dst_token_io);
     if (!dst_domain.has_value()) {
         return dst_domain.error();
     }
@@ -231,8 +305,8 @@ auto KernelRingEngine::grant_cap(KoId const src_domain_koid, CapToken const src_
 }
 
 auto KernelRingEngine::register_frame_vmo(KoId const domain_koid, ustl::Arc<mm::VmObject> vmo,
-                                          CapRights const rights, CapToken *const out_cap)
-    -> Status {
+                                          CapRights const rights, CapToken *const out_cap,
+                                          u64 *const token_io) -> Status {
     if (domain_koid == 0 || !vmo || has_unknown_rights_bits(rights) || out_cap == nullptr) {
         return Status::InvArgs;
     }
@@ -241,7 +315,7 @@ auto KernelRingEngine::register_frame_vmo(KoId const domain_koid, ustl::Arc<mm::
     ustl::Arc<mm::VmObject> doomed_vmo;
     {
         Guard guard{m_lock};
-        auto const domain_id = ensure_domain_locked(domain_koid);
+        auto const domain_id = ensure_domain_locked(domain_koid, token_io);
         if (!domain_id.has_value()) {
             return domain_id.error();
         }
@@ -275,13 +349,14 @@ auto KernelRingEngine::register_frame_vmo(KoId const domain_koid, ustl::Arc<mm::
 auto KernelRingEngine::resolve_frame_vmo(KoId const domain_koid, CapToken const frame_cap,
                                          CapRights const required,
                                          ustl::Arc<mm::VmObject> *const vmo_out,
-                                         CapRights *const rights_out) -> Status {
+                                         CapRights *const rights_out, u64 *const token_io)
+    -> Status {
     if (has_unknown_rights_bits(required) || vmo_out == nullptr) {
         return Status::InvArgs;
     }
 
     Guard guard{m_lock};
-    auto const domain_id = find_domain_locked(domain_koid);
+    auto const domain_id = find_domain_locked(domain_koid, token_io);
     if (domain_id.is_none()) {
         return Status::BadHandle;
     }
@@ -313,13 +388,13 @@ auto KernelRingEngine::resolve_frame_vmo(KoId const domain_koid, CapToken const 
 }
 
 auto KernelRingEngine::revoke_cap(KoId const domain_koid, CapToken const target_cap,
-                                  CapToken const notify_ring_cap) -> Status {
+                                  CapToken const notify_ring_cap, u64 *const token_io) -> Status {
     DoomList doomed{};
     usize doomed_count = 0;
 
     {
         Guard guard{m_lock};
-        auto const domain_id = find_domain_locked(domain_koid);
+        auto const domain_id = find_domain_locked(domain_koid, token_io);
         if (domain_id.is_none()) {
             return Status::BadHandle;
         }
@@ -336,6 +411,9 @@ auto KernelRingEngine::revoke_cap(KoId const domain_koid, CapToken const target_
                 caps.resolve(::event_ring::slot_from_token(notify_ring_cap), ecs_cap::Rights::None);
             if (!notify.has_value()) {
                 return to_status(notify.error());
+            }
+            if (!m_quotas.is_active(notify->quota)) {
+                return Status::BadHandle;
             }
             if (notify->kind != ecs_cap::PrimitiveKind::EventRing) {
                 return Status::BadType;
@@ -359,24 +437,19 @@ auto KernelRingEngine::revoke_cap(KoId const domain_koid, CapToken const target_
             }
             sweep_all_locked(doomed, doomed_count);
 
-            if (notify_ring.alive()) {
-                if (auto const meta = m_rings.column<RingMeta>(notify_ring);
-                    meta.has_value() && (*meta)->page != nullptr) {
-                    ::event_ring::CompletionEntry const notice{
-                        .kind = ::event_ring::CompletionKind::BadgeRevoked,
-                        .mode = ::event_ring::PayloadMode::Inline,
-                        .inline_size = 0,
-                        .status = 0,
-                        .correlation_id = 0,
-                        .sender_badge = revoked_badge,
-                        .reply_token = {},
-                        .ordinal = 0,
-                    };
-                    ::event_ring::SpscRingView<::event_ring::CompletionEntry> cq{
-                        (*meta)->page->cq_ctrl, (*meta)->page->cq_entries};
-                    if (!cq.try_push(notice).has_value()) {
-                        return Status::ShouldWait;
-                    }
+            if (notify_ring.alive() && m_rings.column<RingMeta>(notify_ring).has_value()) {
+                ::event_ring::CompletionEntry const notice{
+                    .kind = ::event_ring::CompletionKind::BadgeRevoked,
+                    .mode = ::event_ring::PayloadMode::Inline,
+                    .inline_size = 0,
+                    .status = 0,
+                    .correlation_id = 0,
+                    .sender_badge = revoked_badge,
+                    .reply_token = {},
+                    .ordinal = 0,
+                };
+                if (auto const st = push_cqe_to_ring(notify_ring, notice); st != Status::Ok) {
+                    return st;
                 }
             }
             return Status::Ok;
@@ -394,6 +467,7 @@ auto KernelRingEngine::revoke_cap(KoId const domain_koid, CapToken const target_
                     .generation = removed->entity_generation,
                 };
                 if (m_rings.destroy(m_quotas, ring_id).has_value()) {
+                    teardown_ring_runtime(ring_id.index);
                     drop_replies_for_ring_locked(ring_id);
                     if (m_ring_vmos[ring_id.index]) {
                         doomed[doomed_count++] = std::move(m_ring_vmos[ring_id.index]);
@@ -414,10 +488,10 @@ auto KernelRingEngine::revoke_cap(KoId const domain_koid, CapToken const target_
     return Status::Ok;
 }
 
-auto KernelRingEngine::validate_enter_cap(KoId const domain_koid, CapToken const ring_cap)
-    -> Status {
+auto KernelRingEngine::validate_enter_cap(KoId const domain_koid, CapToken const ring_cap,
+                                          u64 *const token_io) -> Status {
     Guard guard{m_lock};
-    auto const domain_id = find_domain_locked(domain_koid);
+    auto const domain_id = find_domain_locked(domain_koid, token_io);
     if (domain_id.is_none()) {
         return Status::BadHandle;
     }
@@ -445,94 +519,138 @@ auto KernelRingEngine::validate_enter_cap(KoId const domain_koid, CapToken const
 
 auto KernelRingEngine::enter_ring(KoId const domain_koid, CapToken const ring_cap,
                                   u32 const max_submit, RingEnterOptions const options,
-                                  u32 *const submitted_out, u32 *const cq_ready_out) -> Status {
-    Guard guard{m_lock};
-    auto const domain_id = find_domain_locked(domain_koid);
-    if (domain_id.is_none()) {
-        return Status::BadHandle;
-    }
-    auto &sender_caps = m_cap_tables[domain_id->index];
-    auto const resolved =
-        sender_caps.resolve(::event_ring::slot_from_token(ring_cap), ecs_cap::Rights::None);
-    if (!resolved.has_value()) {
-        return to_status(resolved.error());
-    }
-    if (!m_quotas.is_active(resolved->quota)) {
-        return Status::BadHandle;
-    }
-    if (resolved->kind != ecs_cap::PrimitiveKind::EventRing) {
-        return Status::BadType;
-    }
-    if (!ecs_cap::has_all(resolved->rights, ecs_cap::Rights::Receive)) {
-        return Status::AccessDenied;
-    }
-    if (options != RingEnterOptions::None || submitted_out == nullptr || cq_ready_out == nullptr) {
-        return Status::InvArgs;
-    }
-
-    RingId const ring_id{.index = resolved->entity_index,
-                         .generation = resolved->entity_generation};
-    auto const ring_meta = m_rings.column<RingMeta>(ring_id);
-    auto const domain_meta = m_domains.column<DomainMeta>(*domain_id);
-    if (!ring_meta.has_value() || !domain_meta.has_value() || (*ring_meta)->page == nullptr) {
-        return Status::BadHandle;
-    }
-
-    auto *const page = (*ring_meta)->page;
-    auto const sender_quota = (*domain_meta)->root_quota;
-
-    ::event_ring::SpscRingView<::event_ring::SubmissionEntry> sq{page->sq_ctrl, page->sq_entries};
-    std::array<::event_ring::SubmissionEntry, RING_CAPACITY> batch{};
-    usize batch_count = 0;
-    auto const budget = max_submit < RING_CAPACITY ? static_cast<usize>(max_submit) : RING_CAPACITY;
-    auto const drained = sq.drain(
-        budget, [&](::event_ring::SubmissionEntry const &sqe) { batch[batch_count++] = sqe; });
-    if (!drained.has_value()) {
-        return Status::BadState;
-    }
+                                  u32 *const submitted_out, u32 *const cq_ready_out,
+                                  u64 *const token_io) -> Status {
+    RingId ring_id{};
     usize delivered = 0;
-    for (usize i = 0; i < batch_count; ++i) {
-        if (route_one_locked(*domain_id, sender_quota, sender_caps, ring_id, batch[i])) {
-            ++delivered;
+
+    {
+        Guard guard{m_lock};
+        auto const domain_id = find_domain_locked(domain_koid, token_io);
+        if (domain_id.is_none()) {
+            return Status::BadHandle;
+        }
+        auto &sender_caps = m_cap_tables[domain_id->index];
+        auto const resolved =
+            sender_caps.resolve(::event_ring::slot_from_token(ring_cap), ecs_cap::Rights::None);
+        if (!resolved.has_value()) {
+            return to_status(resolved.error());
+        }
+        if (!m_quotas.is_active(resolved->quota)) {
+            return Status::BadHandle;
+        }
+        if (resolved->kind != ecs_cap::PrimitiveKind::EventRing) {
+            return Status::BadType;
+        }
+        if (!ecs_cap::has_all(resolved->rights, ecs_cap::Rights::Receive)) {
+            return Status::AccessDenied;
+        }
+        if (has_unknown_enter_options(options) || submitted_out == nullptr ||
+            cq_ready_out == nullptr) {
+            return Status::InvArgs;
+        }
+
+        ring_id =
+            RingId{.index = resolved->entity_index, .generation = resolved->entity_generation};
+        auto const ring_meta = m_rings.column<RingMeta>(ring_id);
+        auto const domain_meta = m_domains.column<DomainMeta>(*domain_id);
+        if (!ring_meta.has_value() || !domain_meta.has_value() || (*ring_meta)->page == nullptr) {
+            return Status::BadHandle;
+        }
+
+        auto *const page = (*ring_meta)->page;
+        auto const sender_quota = (*domain_meta)->root_quota;
+
+        if (max_submit > 0u) {
+            ::event_ring::SpscRingView<::event_ring::SubmissionEntry> sq{page->sq_ctrl,
+                                                                         page->sq_entries};
+            std::array<::event_ring::SubmissionEntry, RING_CAPACITY> batch{};
+            usize batch_count = 0;
+            auto const budget =
+                max_submit < RING_CAPACITY ? static_cast<usize>(max_submit) : RING_CAPACITY;
+            auto const drained = sq.drain(budget, [&](::event_ring::SubmissionEntry const &sqe) {
+                batch[batch_count++] = sqe;
+            });
+            if (!drained.has_value()) {
+                return Status::BadState;
+            }
+            for (usize i = 0; i < batch_count; ++i) {
+                if (route_one_locked(*domain_id, sender_quota, sender_caps, ring_id, batch[i])) {
+                    ++delivered;
+                }
+            }
+        } else {
+            ::event_ring::SpscRingView<::event_ring::SubmissionEntry> const sq{page->sq_ctrl,
+                                                                               page->sq_entries};
+            if (!sq.valid_shape()) {
+                return Status::BadState;
+            }
+            auto const sq_head = page->sq_ctrl.head.load(std::memory_order_relaxed);
+            auto const sq_tail = page->sq_ctrl.tail.load(std::memory_order_acquire);
+            if ((sq_tail - sq_head) > page->sq_ctrl.capacity) {
+                return Status::BadState;
+            }
         }
     }
 
-    ::event_ring::SpscRingView<::event_ring::CompletionEntry> cq{page->cq_ctrl, page->cq_entries};
-    if (!cq.valid_shape()) {
-        return Status::BadState;
-    }
-    auto const cq_head = page->cq_ctrl.head.load(std::memory_order_relaxed);
-    auto const cq_tail = page->cq_ctrl.tail.load(std::memory_order_acquire);
-    auto const ready = cq_tail - cq_head;
-    if (ready > page->cq_ctrl.capacity) {
-        return Status::BadState;
-    }
+    auto &rt = m_ring_runtimes[ring_id.index];
+    for (;;) {
+        {
+            Guard<sync::SpinLock, IrqSave> const cq_guard{rt.cq_lock};
+            if (rt.live_generation != ring_id.generation || rt.page == nullptr) {
+                return Status::Cancelled;
+            }
+            auto *const page = rt.page;
+            auto const cap = page->cq_ctrl.capacity;
+            if (cap != RING_CAPACITY) {
+                return Status::BadState;
+            }
+            auto const user_head = page->cq_ctrl.head.load(std::memory_order_acquire);
+            auto const shared_tail = page->cq_ctrl.tail.load(std::memory_order_relaxed);
+            auto const ready = rt.kernel_cq_tail - user_head;
+            if (shared_tail != rt.kernel_cq_tail || ready > cap) {
+                return Status::BadState;
+            }
+            if (ready > 0u || !(options & RingEnterOptions::Wait)) {
+                *submitted_out = static_cast<u32>(delivered);
+                *cq_ready_out = ready;
+                return Status::Ok;
+            }
+            rt.wake_event.unsignal();
+        }
 
-    *submitted_out = static_cast<u32>(delivered);
-    *cq_ready_out = ready;
-    return Status::Ok;
+        if (auto const st = rt.wake_event.wait(time::Deadline::infinite()); st != Status::Ok) {
+            return st;
+        }
+    }
 }
 
 auto KernelRingEngine::post_irq(KoId const domain_koid, CapToken const ring_cap,
-                                u64 const irq_vector, u64 const timestamp) -> Status {
-    Guard guard{m_lock};
-    auto const domain_id = find_domain_locked(domain_koid);
-    if (domain_id.is_none()) {
-        return Status::BadHandle;
-    }
-    auto const resolved = m_cap_tables[domain_id->index].resolve(
-        ::event_ring::slot_from_token(ring_cap), ecs_cap::Rights::Receive);
-    if (!resolved.has_value()) {
-        return to_status(resolved.error());
-    }
-    if (resolved->kind != ecs_cap::PrimitiveKind::EventRing) {
-        return Status::BadType;
-    }
-    RingId const ring_id{.index = resolved->entity_index,
-                         .generation = resolved->entity_generation};
-    auto const meta = m_rings.column<RingMeta>(ring_id);
-    if (!meta.has_value() || (*meta)->page == nullptr) {
-        return Status::BadHandle;
+                                u64 const irq_vector, u64 const timestamp, u64 *const token_io)
+    -> Status {
+    RingId ring_id{};
+    {
+        Guard guard{m_lock};
+        auto const domain_id = find_domain_locked(domain_koid, token_io);
+        if (domain_id.is_none()) {
+            return Status::BadHandle;
+        }
+        auto const resolved = m_cap_tables[domain_id->index].resolve(
+            ::event_ring::slot_from_token(ring_cap), ecs_cap::Rights::Receive);
+        if (!resolved.has_value()) {
+            return to_status(resolved.error());
+        }
+        if (!m_quotas.is_active(resolved->quota)) {
+            return Status::BadHandle;
+        }
+        if (resolved->kind != ecs_cap::PrimitiveKind::EventRing) {
+            return Status::BadType;
+        }
+        ring_id =
+            RingId{.index = resolved->entity_index, .generation = resolved->entity_generation};
+        if (!m_rings.column<RingMeta>(ring_id).has_value()) {
+            return Status::BadHandle;
+        }
     }
 
     ::event_ring::CompletionEntry cqe{
@@ -546,25 +664,18 @@ auto KernelRingEngine::post_irq(KoId const domain_koid, CapToken const ring_cap,
         .ordinal = 0,
     };
     std::memcpy(cqe.payload.data(), &timestamp, sizeof(timestamp));
-    ::event_ring::SpscRingView<::event_ring::CompletionEntry> cq{(*meta)->page->cq_ctrl,
-                                                                 (*meta)->page->cq_entries};
-    auto const pushed = cq.try_push(cqe);
-    if (!pushed.has_value()) {
-        return pushed.error() == ::event_ring::RingErr::RingFull ? Status::ShouldWait
-                                                                 : Status::BadState;
-    }
-    return Status::Ok;
+    return push_cqe_to_ring(ring_id, cqe);
 }
 
-auto KernelRingEngine::reclaim_domain(KoId const domain_koid) -> void {
-    if (domain_koid == 0) {
+auto KernelRingEngine::reclaim_domain(KoId const domain_koid, u64 sandbox_token) -> void {
+    if (domain_koid == 0 || m_live_domains.load(std::memory_order_acquire) == 0u) {
         return;
     }
     DoomList doomed{};
     usize doomed_count = 0;
     {
         Guard guard{m_lock};
-        auto const domain_id = find_domain_locked(domain_koid);
+        auto const domain_id = find_domain_locked(domain_koid, &sandbox_token);
         if (domain_id.is_none()) {
             return;
         }
@@ -578,26 +689,38 @@ auto KernelRingEngine::reclaim_domain(KoId const domain_koid) -> void {
     }
 }
 
-auto KernelRingEngine::find_domain_locked(KoId const domain_koid) const noexcept
+auto KernelRingEngine::find_domain_locked(KoId const domain_koid,
+                                          u64 *const token_io) const noexcept
     -> ustl::Option<DomainId> {
     if (domain_koid == 0) {
         return ustl::none();
     }
+    if (token_io != nullptr && *token_io != 0) {
+        auto const fast_id = unpack_domain_token(*token_io);
+        if (auto const meta = m_domains.column<DomainMeta>(fast_id);
+            meta.has_value() && (*meta)->koid == domain_koid) {
+            return ustl::some(fast_id);
+        }
+    }
+
     std::array<DomainId, MAX_DOMAINS> live{};
     usize live_count = 0;
     m_domains.for_each_live([&](DomainId const id) { live[live_count++] = id; });
     for (usize i = 0; i < live_count; ++i) {
         if (auto const meta = m_domains.column<DomainMeta>(live[i]);
             meta.has_value() && (*meta)->koid == domain_koid) {
+            if (token_io != nullptr) {
+                *token_io = pack_domain_token(live[i]);
+            }
             return ustl::some(live[i]);
         }
     }
     return ustl::none();
 }
 
-auto KernelRingEngine::ensure_domain_locked(KoId const domain_koid) noexcept
+auto KernelRingEngine::ensure_domain_locked(KoId const domain_koid, u64 *const token_io) noexcept
     -> std::expected<DomainId, Status> {
-    if (auto const existing = find_domain_locked(domain_koid); existing.is_some()) {
+    if (auto const existing = find_domain_locked(domain_koid, token_io); existing.is_some()) {
         return *existing;
     }
     auto root_quota = m_quotas.create_root(DOMAIN_QUOTA_LIMIT);
@@ -615,6 +738,10 @@ auto KernelRingEngine::ensure_domain_locked(KoId const domain_koid) noexcept
         auto _ = m_quotas.reclaim_inactive();
         return std::unexpected(to_status(allocated.error()));
     }
+    m_live_domains.fetch_add(1u, std::memory_order_release);
+    if (token_io != nullptr) {
+        *token_io = pack_domain_token(*allocated);
+    }
     return *allocated;
 }
 
@@ -631,6 +758,161 @@ auto KernelRingEngine::derive_session_quota_locked(ecs_cap::QuotaId const parent
     return *derived;
 }
 
+auto KernelRingEngine::is_live_entity_locked(ecs_cap::Capability const &cap) const noexcept
+    -> bool {
+    switch (cap.kind) {
+        case ecs_cap::PrimitiveKind::EventRing:
+            return m_rings
+                .column<RingMeta>(
+                    RingId{.index = cap.entity_index, .generation = cap.entity_generation})
+                .has_value();
+        case ecs_cap::PrimitiveKind::FrameObject:
+            return m_frames
+                .column<FrameMeta>(
+                    FrameId{.index = cap.entity_index, .generation = cap.entity_generation})
+                .has_value();
+        default:
+            return false;
+    }
+}
+
+auto KernelRingEngine::rollback_delegated_cap_locked(DelegatedCapCleanup const &cleanup) noexcept
+    -> void {
+    if (cleanup.installed_slot.alive()) {
+        auto _ = m_cap_tables[cleanup.dst_domain.index].remove(cleanup.installed_slot);
+    }
+    if (cleanup.minted_quota.alive()) {
+        auto _ = m_quotas.revoke(cleanup.minted_quota);
+        auto _ = m_quotas.reclaim_inactive();
+    }
+}
+
+auto KernelRingEngine::prepare_delegated_payload_locked(
+    DomainId const sender_domain, ecs_cap::CapTable<DOMAIN_CAP_SLOTS> &sender_caps,
+    DomainId const dst_domain, ::event_ring::SubmissionEntry const &sqe,
+    ::event_ring::CompletionEntry &cqe, DelegatedCapCleanup &cleanup) noexcept -> bool {
+    if (sqe.mode == ::event_ring::PayloadMode::Inline) {
+        return true;
+    }
+
+    if (sqe.mode == ::event_ring::PayloadMode::FrameSlice) {
+        auto const slice = sqe.read_frame_slice();
+        if (!slice.has_value()) {
+            return false;
+        }
+        auto const required = (sender_domain == dst_domain)
+                                  ? ecs_cap::Rights::Read
+                                  : (ecs_cap::Rights::Read | ecs_cap::Rights::Grant);
+        auto const src_frame = sender_caps.resolve(slice->frame_slot, required);
+        if (!src_frame.has_value() || src_frame->kind != ecs_cap::PrimitiveKind::FrameObject ||
+            !m_quotas.is_active(src_frame->quota)) {
+            return false;
+        }
+        FrameId const frame_id{
+            .index = src_frame->entity_index,
+            .generation = src_frame->entity_generation,
+        };
+        auto const frame_meta = m_frames.column<FrameMeta>(frame_id);
+        if (!frame_meta.has_value() || slice->length > (*frame_meta)->size_bytes ||
+            slice->offset > (*frame_meta)->size_bytes - slice->length) {
+            return false;
+        }
+        auto ro_frame = src_frame->attenuate(ecs_cap::Rights::Read, /*new_badge=*/0);
+        if (!ro_frame.has_value()) {
+            return false;
+        }
+        auto const installed = m_cap_tables[dst_domain.index].insert(*ro_frame);
+        if (!installed.has_value()) {
+            return false;
+        }
+        cleanup = DelegatedCapCleanup{
+            .dst_domain = dst_domain,
+            .installed_slot = *installed,
+            .minted_quota = {},
+        };
+        ::event_ring::FrameSliceDesc delivered = *slice;
+        delivered.frame_slot = *installed;
+        std::memcpy(cqe.payload.data(), &delivered, sizeof(delivered));
+        return true;
+    }
+
+    if (sqe.mode == ::event_ring::PayloadMode::CapTransfer) {
+        auto const xfer = sqe.read_cap_transfer();
+        if (!xfer.has_value() || (xfer->flags & ~::event_ring::CAP_XFER_FRAME_SLICE) != 0u) {
+            return false;
+        }
+        auto const required =
+            (sender_domain == dst_domain) ? ecs_cap::Rights::None : ecs_cap::Rights::Grant;
+        auto const src_cap = sender_caps.resolve(xfer->cap_slot, required);
+        if (!src_cap.has_value() || !m_quotas.is_active(src_cap->quota) ||
+            !is_live_entity_locked(*src_cap)) {
+            return false;
+        }
+        if (xfer->expected_kind != ecs_cap::PrimitiveKind::None &&
+            src_cap->kind != xfer->expected_kind) {
+            return false;
+        }
+
+        auto const frame_slice = (xfer->flags & ::event_ring::CAP_XFER_FRAME_SLICE) != 0u;
+        if (frame_slice) {
+            if (src_cap->kind != ecs_cap::PrimitiveKind::FrameObject ||
+                !ecs_cap::has_all(src_cap->rights, ecs_cap::Rights::Read)) {
+                return false;
+            }
+            FrameId const frame_id{
+                .index = src_cap->entity_index,
+                .generation = src_cap->entity_generation,
+            };
+            auto const frame_meta = m_frames.column<FrameMeta>(frame_id);
+            if (!frame_meta.has_value() || xfer->aux_length > (*frame_meta)->size_bytes ||
+                xfer->badge_or_offset > (*frame_meta)->size_bytes - xfer->aux_length) {
+                return false;
+            }
+        } else if (xfer->aux_length != 0u) {
+            return false;
+        }
+
+        auto const new_badge = frame_slice ? u64{0} : xfer->badge_or_offset;
+        auto derived = src_cap->attenuate(xfer->rights_mask, new_badge);
+        if (!derived.has_value()) {
+            return false;
+        }
+
+        ecs_cap::QuotaId minted_quota{};
+        if (new_badge != 0) {
+            auto const session_q = derive_session_quota_locked(src_cap->quota);
+            if (!session_q.has_value()) {
+                return false;
+            }
+            minted_quota = *session_q;
+            derived->quota = minted_quota;
+        }
+
+        auto const installed = m_cap_tables[dst_domain.index].insert(*derived);
+        if (!installed.has_value()) {
+            if (minted_quota.alive()) {
+                auto _ = m_quotas.revoke(minted_quota);
+                auto _ = m_quotas.reclaim_inactive();
+            }
+            return false;
+        }
+
+        cleanup = DelegatedCapCleanup{
+            .dst_domain = dst_domain,
+            .installed_slot = *installed,
+            .minted_quota = minted_quota,
+        };
+        ::event_ring::CapTransferDesc delivered = *xfer;
+        delivered.cap_slot = *installed;
+        delivered.rights_mask = derived->rights;
+        delivered.expected_kind = derived->kind;
+        std::memcpy(cqe.payload.data(), &delivered, sizeof(delivered));
+        return true;
+    }
+
+    return false;
+}
+
 auto KernelRingEngine::sweep_all_locked(DoomList &doomed, usize &doomed_count) noexcept -> void {
     for (auto &table: m_cap_tables) {
         auto _ = table.sweep_revoked(m_quotas);
@@ -643,6 +925,7 @@ auto KernelRingEngine::sweep_all_locked(DoomList &doomed, usize &doomed_count) n
         m_rings.sweep_revoked(m_quotas, [&](u32 const idx) { reclaimed_rings[nr_rings++] = idx; });
     for (usize i = 0; i < nr_rings; ++i) {
         auto const idx = reclaimed_rings[i];
+        teardown_ring_runtime(idx);
         if (m_ring_vmos[idx] && doomed_count < doomed.size()) {
             doomed[doomed_count++] = std::move(m_ring_vmos[idx]);
         }
@@ -659,7 +942,11 @@ auto KernelRingEngine::sweep_all_locked(DoomList &doomed, usize &doomed_count) n
         }
     }
 
-    auto _ = m_domains.sweep_revoked(m_quotas);
+    u32 reclaimed_domains = 0;
+    auto _ = m_domains.sweep_revoked(m_quotas, [&](u32) { ++reclaimed_domains; });
+    if (reclaimed_domains > 0u) {
+        m_live_domains.fetch_sub(reclaimed_domains, std::memory_order_release);
+    }
     auto _ = m_quotas.reclaim_inactive();
 }
 
@@ -677,7 +964,7 @@ auto KernelRingEngine::drop_replies_for_ring_locked(RingId const dead_ring) noex
     }
 }
 
-auto KernelRingEngine::route_one_locked(DomainId const /*sender_domain*/,
+auto KernelRingEngine::route_one_locked(DomainId const sender_domain,
                                         ecs_cap::QuotaId const sender_quota,
                                         ecs_cap::CapTable<DOMAIN_CAP_SLOTS> &sender_caps,
                                         RingId const source_ring,
@@ -693,14 +980,12 @@ auto KernelRingEngine::route_one_locked(DomainId const /*sender_domain*/,
         }
         auto const dst_ring_id = (*route)->client_reply_ring;
         auto const corr = (*route)->correlation_id;
-        if (!m_replies.destroy(m_quotas, token).has_value()) {
-            return false;
-        }
         auto const dst_meta = m_rings.column<RingMeta>(dst_ring_id);
         if (!dst_meta.has_value() || (*dst_meta)->page == nullptr) {
             return false;
         }
-        ::event_ring::CompletionEntry const cqe{
+
+        ::event_ring::CompletionEntry cqe{
             .kind = ::event_ring::CompletionKind::RpcResponse,
             .mode = sqe.mode,
             .inline_size = sqe.inline_size,
@@ -711,9 +996,17 @@ auto KernelRingEngine::route_one_locked(DomainId const /*sender_domain*/,
             .ordinal = sqe.ordinal,
             .payload = sqe.payload,
         };
-        ::event_ring::SpscRingView<::event_ring::CompletionEntry> cq{(*dst_meta)->page->cq_ctrl,
-                                                                     (*dst_meta)->page->cq_entries};
-        return cq.try_push(cqe).has_value();
+        DelegatedCapCleanup cleanup{};
+        if (!prepare_delegated_payload_locked(sender_domain, sender_caps, (*dst_meta)->owner, sqe,
+                                              cqe, cleanup)) {
+            return false;
+        }
+        if (push_cqe_to_ring(dst_ring_id, cqe) != Status::Ok) {
+            rollback_delegated_cap_locked(cleanup);
+            return false;
+        }
+        auto _ = m_replies.destroy(m_quotas, token);
+        return true;
     }
 
     if (sqe.op != ::event_ring::SubmissionOp::Send &&
@@ -777,63 +1070,17 @@ auto KernelRingEngine::route_one_locked(DomainId const /*sender_domain*/,
         .payload = sqe.payload,
     };
 
-    ecs_cap::CapSlotId installed_ro_frame{};
-    auto const dst_domain = (*dst_meta)->owner;
-    if (sqe.mode == ::event_ring::PayloadMode::FrameSlice) {
-        auto const slice = sqe.read_frame_slice();
-        if (!slice.has_value()) {
-            if (minted_reply.alive()) {
-                auto _ = m_replies.destroy(m_quotas, minted_reply);
-            }
-            return false;
+    DelegatedCapCleanup cleanup{};
+    if (!prepare_delegated_payload_locked(sender_domain, sender_caps, (*dst_meta)->owner, sqe, cqe,
+                                          cleanup)) {
+        if (minted_reply.alive()) {
+            auto _ = m_replies.destroy(m_quotas, minted_reply);
         }
-        auto const src_frame =
-            sender_caps.resolve(slice->frame_slot, ecs_cap::Rights::Read | ecs_cap::Rights::Grant);
-        if (!src_frame.has_value() || src_frame->kind != ecs_cap::PrimitiveKind::FrameObject ||
-            !m_quotas.is_active(src_frame->quota)) {
-            if (minted_reply.alive()) {
-                auto _ = m_replies.destroy(m_quotas, minted_reply);
-            }
-            return false;
-        }
-        FrameId const frame_id{
-            .index = src_frame->entity_index,
-            .generation = src_frame->entity_generation,
-        };
-        auto const frame_meta = m_frames.column<FrameMeta>(frame_id);
-        if (!frame_meta.has_value() || slice->length > (*frame_meta)->size_bytes ||
-            slice->offset > (*frame_meta)->size_bytes - slice->length) {
-            if (minted_reply.alive()) {
-                auto _ = m_replies.destroy(m_quotas, minted_reply);
-            }
-            return false;
-        }
-        auto ro_frame = src_frame->attenuate(ecs_cap::Rights::Read, /*new_badge=*/0);
-        if (!ro_frame.has_value()) {
-            if (minted_reply.alive()) {
-                auto _ = m_replies.destroy(m_quotas, minted_reply);
-            }
-            return false;
-        }
-        auto const installed = m_cap_tables[dst_domain.index].insert(*ro_frame);
-        if (!installed.has_value()) {
-            if (minted_reply.alive()) {
-                auto _ = m_replies.destroy(m_quotas, minted_reply);
-            }
-            return false;
-        }
-        installed_ro_frame = *installed;
-        ::event_ring::FrameSliceDesc delivered_slice = *slice;
-        delivered_slice.frame_slot = installed_ro_frame;
-        std::memcpy(cqe.payload.data(), &delivered_slice, sizeof(delivered_slice));
+        return false;
     }
 
-    ::event_ring::SpscRingView<::event_ring::CompletionEntry> cq{(*dst_meta)->page->cq_ctrl,
-                                                                 (*dst_meta)->page->cq_entries};
-    if (!cq.try_push(cqe).has_value()) {
-        if (installed_ro_frame.alive()) {
-            auto _ = m_cap_tables[dst_domain.index].remove(installed_ro_frame);
-        }
+    if (push_cqe_to_ring(dst_ring_id, cqe) != Status::Ok) {
+        rollback_delegated_cap_locked(cleanup);
         if (minted_reply.alive()) {
             auto _ = m_replies.destroy(m_quotas, minted_reply);
         }

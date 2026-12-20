@@ -56,7 +56,11 @@ enum class RingCreateOptions : u32 {
 /// Options accepted by ring_enter.
 enum class RingEnterOptions : u32 {
     None = 0,
+    /// Blocks interruptibly after draining submissions until at least one completion entry is
+    /// ready on the ring's completion queue or the ring is torn down.
+    Wait = 1u << 0,
 };
+USTL_ENABLE_ENUM_BITMASK(RingEnterOptions);
 
 /// Default descriptor count per submission and completion ring inside one shared EventRing page.
 inline constexpr usize EVENT_RING_CAPACITY = 16;

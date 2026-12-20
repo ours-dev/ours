@@ -16,6 +16,7 @@ namespace {
 using ecs_cap::Capability;
 using ecs_cap::PrimitiveKind;
 using ecs_cap::Rights;
+using event_ring::CapTransferDesc;
 using event_ring::CompletionEntry;
 using event_ring::CompletionKind;
 using event_ring::FrameSliceDesc;
@@ -49,6 +50,7 @@ static_assert(sizeof(CompletionEntry) == 64);
 static_assert(alignof(CompletionEntry) == 64);
 static_assert(std::is_trivially_copyable_v<CompletionEntry>);
 static_assert(sizeof(FrameSliceDesc) == 32);
+static_assert(sizeof(CapTransferDesc) == 32);
 
 TEST(EventRingDescriptorSpec, EncodesAndDecodesTypedInlineAndFrameSlicePayloads) {
     auto sqe = SubmissionEntry::make_send(
@@ -165,6 +167,7 @@ TEST(EventRingRouterSpec, MultiplexesBadgedClientsOntoOneServerRingWithOneShotRe
     EXPECT_EQ(received[0].kind, CompletionKind::RpcRequest);
     EXPECT_EQ(received[0].sender_badge, 0xA001ull);
     EXPECT_EQ(received[0].correlation_id, 11u);
+    EXPECT_EQ(received[1].kind, CompletionKind::RpcRequest);
     EXPECT_EQ(received[1].sender_badge, 0xB002ull);
     EXPECT_EQ(received[1].correlation_id, 22u);
 
@@ -310,5 +313,150 @@ TEST(EventRingRouterSpec, TransfersZeroCopyReadOnlyFrameSliceAndDeliversIrqAndRe
                                                         901, u32{1}))
                     .has_value());
     EXPECT_EQ(*router.flush_submissions(*server_sb, *server_ring), 0u);
+}
+
+TEST(EventRingRouterSpec, DelegatesCapabilitiesInBandAcrossSendAndReplyWithFullCqRollback) {
+    // Use RingCapacity = 4 so filling a destination CQ to trigger transactional rollback is compact.
+    RingRouter<8, 8, 16, 4> router;
+
+    auto const broker_q = router.quotas().create_root(32);
+    auto const client_q = router.quotas().create_root(16);
+    ASSERT_TRUE(broker_q.has_value());
+    ASSERT_TRUE(client_q.has_value());
+
+    auto const broker_sb = router.create_sandbox(*broker_q);
+    auto const client_sb = router.create_sandbox(*client_q);
+    ASSERT_TRUE(broker_sb.has_value());
+    ASSERT_TRUE(client_sb.has_value());
+
+    auto const broker_ring = router.create_ring(*broker_sb);
+    auto const session_ring = router.create_ring(*broker_sb);
+    auto const client_ring = router.create_ring(*client_sb);
+    ASSERT_TRUE(broker_ring.has_value());
+    ASSERT_TRUE(session_ring.has_value());
+    ASSERT_TRUE(client_ring.has_value());
+
+    auto const broker_send =
+        router.grant_badged_send(*broker_sb, broker_ring->cap_slot, *client_sb, 0xBEEFull);
+    ASSERT_TRUE(broker_send.has_value());
+
+    // Client owns an ungrantable capability (no Rights::Grant): in-band transfer across domains
+    // must be rejected without mutating broker_sb's CapTable.
+    auto const ungrantable_hw =
+        router.cap_table(*client_sb)
+            ->insert(Capability::make(PrimitiveKind::HwToken, Rights::Receive,
+                                      /*entity_index=*/5, /*entity_generation=*/1, *client_q));
+    ASSERT_TRUE(ungrantable_hw.has_value());
+    ASSERT_TRUE(router
+                    .submit(*client_sb, *client_ring,
+                            SubmissionEntry::make_cap_transfer_one_way(
+                                *broker_send,
+                                CapTransferDesc{
+                                    .cap_slot = *ungrantable_hw,
+                                    .rights_mask = Rights::Receive,
+                                    .expected_kind = PrimitiveKind::HwToken,
+                                },
+                                /*ordinal=*/1, /*correlation_id=*/10))
+                    .has_value());
+    EXPECT_EQ(*router.flush_submissions(*client_sb, *client_ring), 0u);
+    EXPECT_EQ(router.cap_table(*broker_sb)->live_count(), 2u);
+
+    // Client grants a HwToken capability WITH Rights::Grant in a Send request, and broker replies
+    // with a badged Send capability to session_ring via make_cap_transfer_reply!
+    auto const grantable_hw =
+        router.cap_table(*client_sb)
+            ->insert(Capability::make(PrimitiveKind::HwToken, Rights::Receive | Rights::Grant,
+                                      /*entity_index=*/7, /*entity_generation=*/1, *client_q));
+    ASSERT_TRUE(grantable_hw.has_value());
+    ASSERT_TRUE(router
+                    .submit(*client_sb, *client_ring,
+                            SubmissionEntry::make_cap_transfer_send(
+                                *broker_send, client_ring->cap_slot,
+                                CapTransferDesc{
+                                    .cap_slot = *grantable_hw,
+                                    .rights_mask = Rights::Receive,
+                                    .expected_kind = PrimitiveKind::HwToken,
+                                    .tag = 0x1234u,
+                                },
+                                /*ordinal=*/77, /*correlation_id=*/301))
+                    .has_value());
+    EXPECT_EQ(*router.flush_submissions(*client_sb, *client_ring), 1u);
+    EXPECT_EQ(router.cap_table(*broker_sb)->live_count(), 3u);
+
+    CompletionEntry req_cqe{};
+    ASSERT_TRUE(
+        router.drain_completions(*broker_ring, 4, [&](CompletionEntry const &c) { req_cqe = c; })
+            .has_value());
+    EXPECT_EQ(req_cqe.mode, PayloadMode::CapTransfer);
+    auto const rx_hw = req_cqe.read_cap_transfer();
+    ASSERT_TRUE(rx_hw.has_value());
+    EXPECT_EQ(rx_hw->tag, 0x1234u);
+    EXPECT_TRUE(
+        router.cap_table(*broker_sb)->resolve(rx_hw->cap_slot, Rights::Receive).has_value());
+
+    // Fill client_ring's CQ (capacity 4) with synthetic IRQs so the broker's CapTransfer reply
+    // hits RingFull and must atomically roll back both the installed slot AND preserve ReplyToken!
+    for (u32 i = 0; i < 4; ++i) {
+        ASSERT_TRUE(router.post_irq(client_ring->ring_id, 50u + i, 1000ull + i).has_value());
+    }
+    auto const client_caps_before = router.cap_table(*client_sb)->live_count();
+
+    auto const reply_desc = CapTransferDesc{
+        .cap_slot = session_ring->cap_slot,
+        .rights_mask = Rights::Send,
+        .expected_kind = PrimitiveKind::EventRing,
+        .tag = 99u,
+        .badge_or_offset = 0x5E55'104Full,
+    };
+    ASSERT_TRUE(router
+                    .submit(*broker_sb, *broker_ring,
+                            SubmissionEntry::make_cap_transfer_reply(req_cqe.reply_token,
+                                                                     reply_desc, 77, 301))
+                    .has_value());
+    EXPECT_EQ(*router.flush_submissions(*broker_sb, *broker_ring), 0u);
+    // Zero leaked capability slots in client_sb when CQ was full!
+    EXPECT_EQ(router.cap_table(*client_sb)->live_count(), client_caps_before);
+
+    // Drain 1 IRQ from client_ring's CQ and retry the reply using the preserved ReplyToken.
+    ASSERT_TRUE(
+        router.drain_completions(*client_ring, 1, [](CompletionEntry const &) {}).has_value());
+    ASSERT_TRUE(router
+                    .submit(*broker_sb, *broker_ring,
+                            SubmissionEntry::make_cap_transfer_reply(req_cqe.reply_token,
+                                                                     reply_desc, 77, 301))
+                    .has_value());
+    EXPECT_EQ(*router.flush_submissions(*broker_sb, *broker_ring), 1u);
+    EXPECT_EQ(router.cap_table(*client_sb)->live_count(), client_caps_before + 1u);
+
+    // Drain remaining completions on client_ring and use the newly delegated session capability!
+    ecs_cap::CapSlotId delegated_session_slot{};
+    ASSERT_TRUE(router
+                    .drain_completions(*client_ring, 4,
+                                       [&](CompletionEntry const &cqe) {
+                                           if (cqe.kind == CompletionKind::RpcResponse) {
+                                               auto const xfer = cqe.read_cap_transfer();
+                                               ASSERT_TRUE(xfer.has_value());
+                                               EXPECT_EQ(xfer->tag, 99u);
+                                               delegated_session_slot = xfer->cap_slot;
+                                           }
+                                       })
+                    .has_value());
+    ASSERT_TRUE(delegated_session_slot.alive());
+
+    ASSERT_TRUE(router
+                    .submit(*client_sb, *client_ring,
+                            SubmissionEntry::make_one_way(delegated_session_slot, /*ordinal=*/88,
+                                                          /*correlation_id=*/404, u64{0xCAFEull}))
+                    .has_value());
+    EXPECT_EQ(*router.flush_submissions(*client_sb, *client_ring), 1u);
+
+    u64 observed_session_badge = 0;
+    ASSERT_TRUE(router
+                    .drain_completions(*session_ring, 4,
+                                       [&](CompletionEntry const &cqe) {
+                                           observed_session_badge = cqe.sender_badge;
+                                       })
+                    .has_value());
+    EXPECT_EQ(observed_session_badge, 0x5E55'104Full);
 }
 } // namespace

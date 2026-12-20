@@ -34,6 +34,7 @@ enum class SubmissionOp : u8 {
 enum class PayloadMode : u8 {
     Inline = 0,
     FrameSlice = 1,
+    CapTransfer = 2,
 };
 
 enum class CompletionKind : u8 {
@@ -61,6 +62,49 @@ struct FrameSliceDesc {
     constexpr auto operator==(FrameSliceDesc const &) const noexcept -> bool = default;
 };
 static_assert(sizeof(FrameSliceDesc) == 32);
+
+/// Flag bit on CapTransferDesc indicating that |badge_or_offset| and |aux_length| specify a
+/// bounds-checked [offset, offset + length) byte window on a FrameObject capability rather than a
+/// newly minted sender badge.
+inline constexpr u8 CAP_XFER_FRAME_SLICE = 1u << 0;
+
+/// Unified in-band capability delegation descriptor carried in the 32-byte payload slot when
+/// PayloadMode::CapTransfer is selected.
+///
+/// Attenuates |cap_slot| from the sender's CapTable (requiring CapRights::Grant across distinct
+/// domains) with |rights_mask| and optional |badge_or_offset|, installs the derived capability into
+/// the destination domain's CapTable, and rewrites |cap_slot|, |rights_mask|, and |expected_kind|
+/// in the delivered CompletionEntry.
+struct CapTransferDesc {
+    ecs_cap::CapSlotId cap_slot{};
+    ecs_cap::Rights rights_mask = ecs_cap::Rights::None;
+    ecs_cap::PrimitiveKind expected_kind = ecs_cap::PrimitiveKind::None;
+    u8 flags = 0;
+    u32 tag = 0;
+    u64 badge_or_offset = 0;
+    u64 aux_length = 0;
+
+    constexpr auto operator==(CapTransferDesc const &) const noexcept -> bool = default;
+};
+static_assert(sizeof(CapTransferDesc) == 32);
+
+/// Operations dispatched when a SubmissionEntry targets a Capability of PrimitiveKind::HwToken.
+enum class HwTokenOp : u64 {
+    Bind = 1,
+    Ack = 2,
+    Unbind = 3,
+    Trigger = 4,
+};
+
+/// Inline payload for HwTokenOp::Bind descriptors.
+struct HwBindPayload {
+    u64 vector_badge = 0;
+    u32 line_options = 0;
+    u32 reserved = 0;
+
+    constexpr auto operator==(HwBindPayload const &) const noexcept -> bool = default;
+};
+static_assert(sizeof(HwBindPayload) == 16);
 
 inline constexpr usize INLINE_PAYLOAD_MAX = 32;
 
@@ -159,6 +203,104 @@ struct alignas(64) SubmissionEntry {
         return out;
     }
 
+    [[nodiscard]]
+    static auto make_cap_transfer_send(ecs_cap::CapSlotId const target,
+                                       ecs_cap::CapSlotId const reply_ring,
+                                       CapTransferDesc const &xfer, u64 const ordinal,
+                                       u32 const correlation_id) noexcept -> SubmissionEntry {
+        SubmissionEntry out{
+            .op = SubmissionOp::Send,
+            .mode = PayloadMode::CapTransfer,
+            .inline_size = static_cast<u8>(sizeof(CapTransferDesc)),
+            .flags = 0,
+            .correlation_id = correlation_id,
+            .target_slot = target,
+            .aux_slot = reply_ring,
+            .ordinal = ordinal,
+        };
+        std::memcpy(out.payload.data(), &xfer, sizeof(xfer));
+        return out;
+    }
+
+    [[nodiscard]]
+    static auto make_cap_transfer_one_way(ecs_cap::CapSlotId const target,
+                                          CapTransferDesc const &xfer, u64 const ordinal,
+                                          u32 const correlation_id) noexcept -> SubmissionEntry {
+        SubmissionEntry out{
+            .op = SubmissionOp::OneWay,
+            .mode = PayloadMode::CapTransfer,
+            .inline_size = static_cast<u8>(sizeof(CapTransferDesc)),
+            .flags = 0,
+            .correlation_id = correlation_id,
+            .target_slot = target,
+            .aux_slot = {},
+            .ordinal = ordinal,
+        };
+        std::memcpy(out.payload.data(), &xfer, sizeof(xfer));
+        return out;
+    }
+
+    [[nodiscard]]
+    static auto make_cap_transfer_reply(ReplyToken const token, CapTransferDesc const &xfer,
+                                        u64 const ordinal, u32 const correlation_id) noexcept
+        -> SubmissionEntry {
+        SubmissionEntry out{
+            .op = SubmissionOp::Reply,
+            .mode = PayloadMode::CapTransfer,
+            .inline_size = static_cast<u8>(sizeof(CapTransferDesc)),
+            .flags = 0,
+            .correlation_id = correlation_id,
+            .target_slot = {.index = token.index, .generation = token.generation},
+            .aux_slot = {},
+            .ordinal = ordinal,
+        };
+        std::memcpy(out.payload.data(), &xfer, sizeof(xfer));
+        return out;
+    }
+
+    [[nodiscard]]
+    static auto make_hw_bind(ecs_cap::CapSlotId const hw_slot,
+                             ecs_cap::CapSlotId const target_ring_slot, u64 const vector_badge,
+                             u32 const line_options = 0, u32 const correlation_id = 0) noexcept
+        -> SubmissionEntry {
+        HwBindPayload const bind_req{
+            .vector_badge = vector_badge,
+            .line_options = line_options,
+            .reserved = 0,
+        };
+        SubmissionEntry out{
+            .op = SubmissionOp::OneWay,
+            .mode = PayloadMode::Inline,
+            .inline_size = static_cast<u8>(sizeof(HwBindPayload)),
+            .flags = 0,
+            .correlation_id = correlation_id,
+            .target_slot = hw_slot,
+            .aux_slot = target_ring_slot,
+            .ordinal = static_cast<u64>(HwTokenOp::Bind),
+        };
+        std::memcpy(out.payload.data(), &bind_req, sizeof(bind_req));
+        return out;
+    }
+
+    [[nodiscard]]
+    static auto make_hw_ack(ecs_cap::CapSlotId const hw_slot, u32 const correlation_id = 0) noexcept
+        -> SubmissionEntry {
+        return make_one_way(hw_slot, static_cast<u64>(HwTokenOp::Ack), correlation_id, u64{0});
+    }
+
+    [[nodiscard]]
+    static auto make_hw_unbind(ecs_cap::CapSlotId const hw_slot,
+                               u32 const correlation_id = 0) noexcept -> SubmissionEntry {
+        return make_one_way(hw_slot, static_cast<u64>(HwTokenOp::Unbind), correlation_id, u64{0});
+    }
+
+    [[nodiscard]]
+    static auto make_hw_trigger(ecs_cap::CapSlotId const hw_slot, u64 const timestamp,
+                                u32 const correlation_id = 0) noexcept -> SubmissionEntry {
+        return make_one_way(hw_slot, static_cast<u64>(HwTokenOp::Trigger), correlation_id,
+                            timestamp);
+    }
+
     template <InlinePayload T>
     [[nodiscard]]
     auto read_inline() const noexcept -> std::expected<T, RingErr> {
@@ -176,6 +318,16 @@ struct alignas(64) SubmissionEntry {
             return std::unexpected(RingErr::PayloadMismatch);
         }
         FrameSliceDesc out{};
+        std::memcpy(&out, payload.data(), sizeof(out));
+        return out;
+    }
+
+    [[nodiscard]]
+    auto read_cap_transfer() const noexcept -> std::expected<CapTransferDesc, RingErr> {
+        if (mode != PayloadMode::CapTransfer || inline_size != sizeof(CapTransferDesc)) {
+            return std::unexpected(RingErr::PayloadMismatch);
+        }
+        CapTransferDesc out{};
         std::memcpy(&out, payload.data(), sizeof(out));
         return out;
     }
@@ -211,6 +363,16 @@ struct alignas(64) CompletionEntry {
             return std::unexpected(RingErr::PayloadMismatch);
         }
         FrameSliceDesc out{};
+        std::memcpy(&out, payload.data(), sizeof(out));
+        return out;
+    }
+
+    [[nodiscard]]
+    auto read_cap_transfer() const noexcept -> std::expected<CapTransferDesc, RingErr> {
+        if (mode != PayloadMode::CapTransfer || inline_size != sizeof(CapTransferDesc)) {
+            return std::unexpected(RingErr::PayloadMismatch);
+        }
+        CapTransferDesc out{};
         std::memcpy(&out, payload.data(), sizeof(out));
         return out;
     }

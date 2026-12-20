@@ -17,6 +17,23 @@ using object::KernelHandle;
 using object::ProcessDispatcher;
 using object::VmoDispatcher;
 
+namespace {
+    constexpr u32 VALID_RING_ENTER_OPTIONS = std::to_underlying(RingEnterOptions::Wait);
+
+    [[nodiscard]]
+    constexpr auto has_unknown_enter_options(RingEnterOptions const options) noexcept -> bool {
+        return (std::to_underlying(options) & ~VALID_RING_ENTER_OPTIONS) != 0u;
+    }
+
+    FORCE_INLINE
+    auto sync_sandbox_token(ProcessDispatcher &process, u64 const before, u64 const after) noexcept
+        -> void {
+        if (after != 0 && after != before) {
+            process.set_sandbox_token(after);
+        }
+    }
+} // namespace
+
 /// Allocates a pinned 4 KiB shared-memory EventRing and publishes both its capability token and
 /// its mappable VMO handle in strict rollback-safe order (design 4.1).
 auto ring_create(RingCreateOptions const options, user_copy::UserOutPtr<CapToken> const cap_out,
@@ -32,30 +49,34 @@ auto ring_create(RingCreateOptions const options, user_copy::UserOutPtr<CapToken
         return Status::BadState;
     }
     auto const domain_koid = process->koid();
+    auto const before_tok = process->sandbox_token();
+    auto cached_tok = before_tok;
     auto &engine = KernelRingEngine::global();
 
     CapToken minted = CapToken::Invalid;
     KernelHandle<VmoDispatcher> vmo;
     Rights vmo_rights = Rights::None;
-    if (auto const st = engine.create_ring(domain_koid, options, &minted, &vmo, &vmo_rights);
+    if (auto const st = engine.create_ring(domain_koid, options, &minted, &vmo, &vmo_rights,
+                                           nullptr, &cached_tok);
         st != Status::Ok) {
         return st;
     }
+    sync_sandbox_token(*process, before_tok, cached_tok);
 
     auto handle =
         object::Handle::make(KernelHandle<object::Dispatcher>(ustl::move(vmo)), vmo_rights);
     if (!handle) {
-        auto _ = engine.revoke_cap(domain_koid, minted, CapToken::Invalid);
+        auto _ = engine.revoke_cap(domain_koid, minted, CapToken::Invalid, &cached_tok);
         return Status::NoResource;
     }
 
     auto &table = process->handle_table();
     if (auto const st = cap_out.copy_to_user(minted); st != Status::Ok) {
-        auto _ = engine.revoke_cap(domain_koid, minted, CapToken::Invalid);
+        auto _ = engine.revoke_cap(domain_koid, minted, CapToken::Invalid, &cached_tok);
         return st;
     }
     if (auto const st = vmo_out.copy_to_user(table.value_of(*handle)); st != Status::Ok) {
-        auto _ = engine.revoke_cap(domain_koid, minted, CapToken::Invalid);
+        auto _ = engine.revoke_cap(domain_koid, minted, CapToken::Invalid, &cached_tok);
         return st;
     }
 
@@ -72,23 +93,28 @@ auto cap_attenuate(CapToken const src_cap, CapRights const rights_mask, u64 cons
         return Status::BadState;
     }
     auto const domain_koid = process->koid();
+    auto const before_tok = process->sandbox_token();
+    auto cached_tok = before_tok;
     auto &engine = KernelRingEngine::global();
 
-    if (auto const st = engine.precheck_attenuate(domain_koid, src_cap, rights_mask, badge);
+    if (auto const st =
+            engine.precheck_attenuate(domain_koid, src_cap, rights_mask, badge, &cached_tok);
         st != Status::Ok) {
         return st;
     }
+    sync_sandbox_token(*process, before_tok, cached_tok);
     if (!user_copy::is_user_range(out_cap.address(), sizeof(CapToken))) {
         return Status::InvArgs;
     }
 
     CapToken derived = CapToken::Invalid;
-    if (auto const st = engine.attenuate_cap(domain_koid, src_cap, rights_mask, badge, &derived);
+    if (auto const st =
+            engine.attenuate_cap(domain_koid, src_cap, rights_mask, badge, &derived, &cached_tok);
         st != Status::Ok) {
         return st;
     }
     if (auto const st = out_cap.copy_to_user(derived); st != Status::Ok) {
-        auto _ = engine.revoke_cap(domain_koid, derived, CapToken::Invalid);
+        auto _ = engine.revoke_cap(domain_koid, derived, CapToken::Invalid, &cached_tok);
         return st;
     }
     return Status::Ok;
@@ -100,11 +126,17 @@ auto cap_revoke(CapToken const target_cap, CapToken const notify_ring_cap) -> St
     if (process == nullptr) {
         return Status::BadState;
     }
-    return KernelRingEngine::global().revoke_cap(process->koid(), target_cap, notify_ring_cap);
+    auto const before_tok = process->sandbox_token();
+    auto cached_tok = before_tok;
+    auto const st = KernelRingEngine::global().revoke_cap(process->koid(), target_cap,
+                                                          notify_ring_cap, &cached_tok);
+    sync_sandbox_token(*process, before_tok, cached_tok);
+    return st;
 }
 
 /// Drains up to |max_submit| SQ descriptors from |ring_cap| and reports routed submissions and
-/// ready CQ completions. Resolves |ring_cap| ahead of option and pointer checks (design 4.5).
+/// ready CQ completions, optionally blocking until `cq_ready > 0` when `RingEnterOptions::Wait`
+/// is passed. Resolves |ring_cap| ahead of option and pointer checks (design 4.5).
 auto ring_enter(CapToken const ring_cap, u32 const max_submit, RingEnterOptions const options,
                 user_copy::UserOutPtr<u32> const submitted_out,
                 user_copy::UserOutPtr<u32> const cq_ready_out) -> Status {
@@ -113,12 +145,16 @@ auto ring_enter(CapToken const ring_cap, u32 const max_submit, RingEnterOptions 
         return Status::BadState;
     }
     auto const domain_koid = process->koid();
+    auto const before_tok = process->sandbox_token();
+    auto cached_tok = before_tok;
     auto &engine = KernelRingEngine::global();
 
-    if (auto const st = engine.validate_enter_cap(domain_koid, ring_cap); st != Status::Ok) {
+    if (auto const st = engine.validate_enter_cap(domain_koid, ring_cap, &cached_tok);
+        st != Status::Ok) {
         return st;
     }
-    if (options != RingEnterOptions::None ||
+    sync_sandbox_token(*process, before_tok, cached_tok);
+    if (has_unknown_enter_options(options) ||
         !user_copy::is_user_range(submitted_out.address(), sizeof(u32)) ||
         !user_copy::is_user_range(cq_ready_out.address(), sizeof(u32))) {
         return Status::InvArgs;
@@ -126,8 +162,8 @@ auto ring_enter(CapToken const ring_cap, u32 const max_submit, RingEnterOptions 
 
     u32 submitted = 0;
     u32 cq_ready = 0;
-    if (auto const st =
-            engine.enter_ring(domain_koid, ring_cap, max_submit, options, &submitted, &cq_ready);
+    if (auto const st = engine.enter_ring(domain_koid, ring_cap, max_submit, options, &submitted,
+                                          &cq_ready, &cached_tok);
         st != Status::Ok) {
         return st;
     }

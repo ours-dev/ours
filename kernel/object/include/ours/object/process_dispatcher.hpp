@@ -14,6 +14,8 @@
 #include <ours/syscall.hpp>
 #include <ours/task/thread.hpp>
 
+#include <atomic>
+
 #include <ktl/name.hpp>
 #include <ktl/vec.hpp>
 #include <ustl/collections/intrusive/list.hpp>
@@ -87,6 +89,24 @@ class ProcessDispatcher: public ProcessDispatcherBase {
     FORCE_INLINE
     auto exceptionate() -> Exceptionate & {
         return m_exceptionate;
+    }
+
+    using SandboxTeardownFn = auto (*)(KoId process_koid, u64 sandbox_token) noexcept -> void;
+
+    /// Registers an optional subsystem teardown hook run once in `finish_dead_transition()`
+    /// after the handle table closes and before `Signals::Terminated` is raised.
+    static auto set_sandbox_teardown_hook(SandboxTeardownFn hook) noexcept -> void;
+
+    /// Opaque capability-sandbox token cached directly on the process for O(1) lookup.
+    [[nodiscard]]
+    FORCE_INLINE
+    auto sandbox_token() const noexcept -> u64 {
+        return m_sandbox_token.load(std::memory_order_acquire);
+    }
+
+    FORCE_INLINE
+    auto set_sandbox_token(u64 const token) noexcept -> void {
+        m_sandbox_token.store(token, std::memory_order_release);
     }
 
     /// Starts this process: |thread|, which must be one of its own and not
@@ -300,6 +320,9 @@ class ProcessDispatcher: public ProcessDispatcherBase {
     /// See exceptionate(). Shut down first as the process dies
     /// (finish_dead_transition()).
     Exceptionate m_exceptionate;
+
+    /// Opaque capability-domain token cleared and reclaimed in `finish_dead_transition()`.
+    std::atomic<u64> m_sandbox_token{0};
 
     /// On its job's list of processes (JobDispatcher::add_process()) from the
     /// end of create() until it dies or is destroyed. Under the job's lock.

@@ -7,12 +7,16 @@
 
 #include <array>
 #include <coroutine>
+#include <expected>
+#include <type_traits>
 #include <utility>
 
 #include <cstddef>
 
+#include <ecs_cap/capability.hpp>
 #include <event_ring/descriptor.hpp>
 #include <event_ring/router.hpp>
+#include <svc_coro/contract.hpp>
 
 namespace svc_coro {
 namespace detail {
@@ -33,7 +37,7 @@ namespace detail {
     inline thread_local ActiveSlabHooks ACTIVE_SLAB{};
 #else
     // Freestanding ring-3 binaries run without a PT_TLS segment; keep hooks in zero-initialized
-    // .bss and prefer C++20 coroutine parameter preview via HandlerContext.
+    // .bss and bind deterministically around single-threaded ring pumps.
     inline constinit ActiveSlabHooks ACTIVE_SLAB{};
 #endif
 } // namespace detail
@@ -244,27 +248,84 @@ class [[nodiscard]] SlabTask final {
     std::coroutine_handle<promise_type> m_handle{};
 };
 
-class IrqSuspendHooks {
-  public:
-    virtual auto park_on_irq(u32 slot, u32 irq_vector) noexcept -> void = 0;
-    [[nodiscard]]
-    virtual auto delivered_irq_timestamp(u32 slot) const noexcept -> u64 = 0;
+/// Unified completion key on which an in-flight coroutine suspends inside CoroServiceHost.
+///
+/// Matches incoming EventRing CompletionEntries uniformly across hardware/virtual IRQs
+/// (`kind = IrqFired, match_key = irq_vector`) and nested sub-RPC responses
+/// (`kind = RpcResponse, match_key = sub_correlation_id`).
+struct CompletionTicket {
+    bool armed = false;
+    event_ring::CompletionKind kind = event_ring::CompletionKind::IrqFired;
+    u64 match_key = 0;
 
-  protected:
-    ~IrqSuspendHooks() = default;
+    [[nodiscard]]
+    static constexpr auto none() noexcept -> CompletionTicket {
+        return CompletionTicket{.armed = false};
+    }
+
+    [[nodiscard]]
+    static constexpr auto irq(u64 const vector) noexcept -> CompletionTicket {
+        return CompletionTicket{
+            .armed = true,
+            .kind = event_ring::CompletionKind::IrqFired,
+            .match_key = vector,
+        };
+    }
+
+    [[nodiscard]]
+    static constexpr auto rpc_response(u32 const correlation_id) noexcept -> CompletionTicket {
+        return CompletionTicket{
+            .armed = true,
+            .kind = event_ring::CompletionKind::RpcResponse,
+            .match_key = correlation_id,
+        };
+    }
+
+    [[nodiscard]]
+    constexpr auto matches(event_ring::CompletionEntry const &cqe) const noexcept -> bool {
+        if (!armed || cqe.kind != kind) {
+            return false;
+        }
+        if (kind == event_ring::CompletionKind::IrqFired) {
+            return cqe.sender_badge == match_key;
+        }
+        if (kind == event_ring::CompletionKind::RpcResponse) {
+            return static_cast<u64>(cqe.correlation_id) == match_key;
+        }
+        return false;
+    }
 };
 
-/// Context passed into each coroutine handler so it can suspend on hardware IRQs arriving on the
-/// service's unified EventRing.
+class SuspendHooks {
+  public:
+    virtual auto park_on_ticket(u32 slot, CompletionTicket ticket) noexcept -> void = 0;
+    [[nodiscard]]
+    virtual auto resumed_cqe(u32 slot) const noexcept -> event_ring::CompletionEntry const & = 0;
+    [[nodiscard]]
+    virtual auto request_cqe(u32 slot) const noexcept -> event_ring::CompletionEntry const & = 0;
+    [[nodiscard]]
+    virtual auto enqueue_sqe(event_ring::SubmissionEntry const &sqe) noexcept -> bool = 0;
+    [[nodiscard]]
+    virtual auto next_sub_correlation() noexcept -> u32 = 0;
+    [[nodiscard]]
+    virtual auto self_ring_slot() const noexcept -> ecs_cap::CapSlotId = 0;
+
+  protected:
+    ~SuspendHooks() = default;
+};
+
+/// Context passed into each coroutine handler so it can suspend on hardware IRQs, batch HwToken
+/// acknowledgements, and co_await nested downstream RPCs over the service's unified EventRing.
 class HandlerContext final {
   public:
-    constexpr HandlerContext(IrqSuspendHooks &hooks, u32 const slot) noexcept
+    constexpr HandlerContext(SuspendHooks &hooks, u32 const slot) noexcept
         : m_hooks(hooks), m_slot(slot) {}
 
     struct IrqAwaiter {
-        IrqSuspendHooks &hooks;
+        SuspendHooks &hooks;
         u32 slot = 0;
-        u32 irq_vector = 0;
+        u64 irq_vector = 0;
+        ecs_cap::CapSlotId ack_hw_slot{};
 
         [[nodiscard]]
         constexpr auto await_ready() const noexcept -> bool {
@@ -272,29 +333,116 @@ class HandlerContext final {
         }
 
         auto await_suspend(std::coroutine_handle<> const /*caller*/) noexcept -> void {
-            hooks.park_on_irq(slot, irq_vector);
+            hooks.park_on_ticket(slot, CompletionTicket::irq(irq_vector));
         }
 
         [[nodiscard]]
         auto await_resume() const noexcept -> u64 {
-            return hooks.delivered_irq_timestamp(slot);
+            auto const ts = hooks.resumed_cqe(slot).read_inline<u64>().value_or(0u);
+            if (ack_hw_slot.alive()) {
+                auto _ = hooks.enqueue_sqe(event_ring::SubmissionEntry::make_hw_ack(ack_hw_slot));
+            }
+            return ts;
+        }
+    };
+
+    template <typename SubMethod>
+    struct RpcCallAwaiter {
+        SuspendHooks &hooks;
+        u32 slot = 0;
+        ecs_cap::CapSlotId target_cap{};
+        typename SubMethod::Request request{};
+        bool enqueue_ok = false;
+
+        [[nodiscard]]
+        constexpr auto await_ready() const noexcept -> bool {
+            return false;
+        }
+
+        auto await_suspend(std::coroutine_handle<> const caller) noexcept -> bool {
+            auto const corr = hooks.next_sub_correlation();
+            auto const sqe = detail::encode_method_send<typename SubMethod::Request>(
+                target_cap, hooks.self_ring_slot(), SubMethod::ORDINAL, corr, request);
+            enqueue_ok = hooks.enqueue_sqe(sqe);
+            if (!enqueue_ok) {
+                return false;
+            }
+            hooks.park_on_ticket(slot, CompletionTicket::rpc_response(corr));
+            (void)caller;
+            return true;
+        }
+
+        [[nodiscard]]
+        auto await_resume() const noexcept
+            -> std::expected<typename SubMethod::Response, event_ring::RingErr> {
+            if (!enqueue_ok) {
+                return std::unexpected(event_ring::RingErr::RingFull);
+            }
+            return detail::decode_cqe_payload<typename SubMethod::Response>(
+                hooks.resumed_cqe(slot));
         }
     };
 
     [[nodiscard]]
-    constexpr auto wait_for_irq(u32 const irq_vector) noexcept -> IrqAwaiter {
-        return IrqAwaiter{.hooks = m_hooks, .slot = m_slot, .irq_vector = irq_vector};
+    constexpr auto wait_for_irq(u64 const irq_vector) noexcept -> IrqAwaiter {
+        return IrqAwaiter{
+            .hooks = m_hooks,
+            .slot = m_slot,
+            .irq_vector = irq_vector,
+            .ack_hw_slot = {},
+        };
+    }
+
+    /// Suspends on |irq_vector| and automatically pushes an HwTokenOp::Ack SQE for |hw_slot| upon
+    /// wakeup so the acknowledgement batches into the same ring_enter call as the handler's reply.
+    [[nodiscard]]
+    constexpr auto wait_and_ack_irq(ecs_cap::CapSlotId const hw_slot, u64 const irq_vector) noexcept
+        -> IrqAwaiter {
+        return IrqAwaiter{
+            .hooks = m_hooks,
+            .slot = m_slot,
+            .irq_vector = irq_vector,
+            .ack_hw_slot = hw_slot,
+        };
+    }
+
+    /// Issues a two-way nested sub-RPC on |target_cap| with replies routed back onto this
+    /// service's own EventRing, suspending the coroutine until its RpcResponse arrives.
+    template <typename SubMethod>
+    [[nodiscard]]
+    constexpr auto call(ecs_cap::CapSlotId const target_cap,
+                        typename SubMethod::Request const &req) noexcept
+        -> RpcCallAwaiter<SubMethod> {
+        return RpcCallAwaiter<SubMethod>{
+            .hooks = m_hooks,
+            .slot = m_slot,
+            .target_cap = target_cap,
+            .request = req,
+        };
+    }
+
+    /// Enqueues a one-way SubmissionEntry (such as HwTokenOp::Bind/Ack/Trigger or OneWay message)
+    /// onto the service's outbound submission ring.
+    [[nodiscard]]
+    auto submit_one_way(event_ring::SubmissionEntry const &sqe) noexcept -> bool {
+        return m_hooks.enqueue_sqe(sqe);
+    }
+
+    [[nodiscard]]
+    auto incoming_cqe() const noexcept -> event_ring::CompletionEntry const & {
+        return m_hooks.request_cqe(m_slot);
     }
 
   private:
-    IrqSuspendHooks &m_hooks;
+    SuspendHooks &m_hooks;
     u32 m_slot;
 };
 
-/// Structure-of-Arrays coroutine service host multiplexing incoming EventRing requests, IRQ
-/// wakeups, and automatic BadgeRevoked coroutine teardown onto a fixed slab pool.
+/// Structure-of-Arrays coroutine service host multiplexing multi-method Protocol requests,
+/// hardware/virtual IRQ wakeups, nested sub-RPC replies, and BadgeRevoked teardown onto a fixed
+/// zero-heap slab pool.
 template <usize MaxInFlight = 16, usize FrameSlotBytes = 512>
-class CoroServiceHost final: public IrqSuspendHooks {
+class CoroServiceHost final: public SuspendHooks {
   public:
     constexpr CoroServiceHost() = default;
 
@@ -311,15 +459,44 @@ class CoroServiceHost final: public IrqSuspendHooks {
         }
     }
 
-    auto park_on_irq(u32 const slot, u32 const irq_vector) noexcept -> void override {
+    auto park_on_ticket(u32 const slot, CompletionTicket const ticket) noexcept -> void override {
         if (slot < MaxInFlight) {
-            m_waiting_irqs[slot] = irq_vector;
+            m_tickets[slot] = ticket;
         }
     }
 
     [[nodiscard]]
-    auto delivered_irq_timestamp(u32 const slot) const noexcept -> u64 override {
-        return slot < MaxInFlight ? m_irq_timestamps[slot] : 0u;
+    auto resumed_cqe(u32 const slot) const noexcept
+        -> event_ring::CompletionEntry const & override {
+        return slot < MaxInFlight ? m_resumed_cqes[slot] : m_empty_cqe;
+    }
+
+    [[nodiscard]]
+    auto request_cqe(u32 const slot) const noexcept
+        -> event_ring::CompletionEntry const & override {
+        return slot < MaxInFlight ? m_request_cqes[slot] : m_empty_cqe;
+    }
+
+    [[nodiscard]]
+    auto enqueue_sqe(event_ring::SubmissionEntry const &sqe) noexcept -> bool override {
+        if (m_submit_thunk == nullptr) {
+            return false;
+        }
+        return m_submit_thunk(m_submit_ctx, sqe);
+    }
+
+    [[nodiscard]]
+    auto next_sub_correlation() noexcept -> u32 override {
+        ++m_sub_corr_seq;
+        if (m_sub_corr_seq == 0) {
+            m_sub_corr_seq = 1;
+        }
+        return m_sub_corr_seq;
+    }
+
+    [[nodiscard]]
+    auto self_ring_slot() const noexcept -> ecs_cap::CapSlotId override {
+        return m_self_ring_slot;
     }
 
     [[nodiscard]]
@@ -332,78 +509,39 @@ class CoroServiceHost final: public IrqSuspendHooks {
         return m_slab.used();
     }
 
-    /// Drains all ready completions from |server_ring|, spawning coroutines for RpcRequests,
-    /// resuming parked coroutines on IrqFired, and destroying orphaned coroutine frames on
-    /// BadgeRevoked.
-    template <typename Method, typename Router, typename HandlerFn, typename RevokeFn>
-    auto pump(Router &router, event_ring::SandboxId const server_sb,
-              event_ring::RingEndpointHandle const server_ring, HandlerFn &&handler,
-              RevokeFn &&on_revoked) noexcept -> void {
+    /// Drains ready completions from |server_ring| and dispatches across all methods in |Proto|.
+    template <typename Proto, typename Router, typename HandlerFn, typename RevokeFn>
+    auto pump_protocol(Router &router, event_ring::SandboxId const server_sb,
+                       event_ring::RingEndpointHandle const server_ring, HandlerFn &&handler,
+                       RevokeFn &&on_revoked) noexcept -> void {
+        struct SubmitBinding {
+            Router *router = nullptr;
+            event_ring::SandboxId sb{};
+            event_ring::RingEndpointHandle ring{};
+        } binding{.router = &router, .sb = server_sb, .ring = server_ring};
+
+        ScopedPumpSubmit const submit_guard{
+            *this,
+            &binding,
+            [](void *const ctx, event_ring::SubmissionEntry const &sqe) noexcept -> bool {
+                auto *const b = static_cast<SubmitBinding *>(ctx);
+                return b->router->submit(b->sb, b->ring, sqe).has_value();
+            },
+            server_ring.cap_slot,
+        };
+
         ScopedSlabBinding slab_scope{m_slab};
         auto _ =
             router.drain_completions(server_ring, 64, [&](event_ring::CompletionEntry const &cqe) {
                 switch (cqe.kind) {
                     case event_ring::CompletionKind::RpcRequest: {
-                        if (cqe.ordinal != Method::ORDINAL) {
-                            return;
-                        }
-                        auto const req = cqe.read_inline<typename Method::Request>();
-                        if (!req.has_value()) {
-                            return;
-                        }
-                        auto const slot = find_free_slot();
-                        if (slot == NO_SLOT) {
-                            return;
-                        }
-                        m_waiting_irqs[slot] = NO_IRQ;
-                        m_irq_timestamps[slot] = 0;
-                        HandlerContext ctx{*this, slot};
-                        auto task = handler(ctx, cqe.sender_badge, *req);
-                        if (!task.valid()) {
-                            return;
-                        }
-                        task.resume();
-                        if (task.done()) {
-                            auto const resp = task.take_result();
-                            auto _ = router.submit(
-                                server_sb, server_ring,
-                                event_ring::SubmissionEntry::make_reply(
-                                    cqe.reply_token, cqe.ordinal, cqe.correlation_id, resp));
-                            return;
-                        }
-                        m_active[slot] = true;
-                        m_badges[slot] = cqe.sender_badge;
-                        m_reply_tokens[slot] = cqe.reply_token;
-                        m_ordinals[slot] = cqe.ordinal;
-                        m_correlations[slot] = cqe.correlation_id;
-                        m_coro_addrs[slot] = task.release_address();
-                        ++m_in_flight;
+                        dispatch_protocol_request(static_cast<Proto const *>(nullptr), cqe,
+                                                  handler);
                         return;
                     }
-                    case event_ring::CompletionKind::IrqFired: {
-                        auto const irq = static_cast<u32>(cqe.sender_badge);
-                        auto const ts = cqe.read_inline<u64>().value_or(0u);
-                        for (u32 i = 0; i < static_cast<u32>(MaxInFlight); ++i) {
-                            if (!m_active[i] || m_waiting_irqs[i] != irq) {
-                                continue;
-                            }
-                            m_waiting_irqs[i] = NO_IRQ;
-                            m_irq_timestamps[i] = ts;
-                            auto resumed =
-                                SlabTask<typename Method::Response>::from_address(m_coro_addrs[i]);
-                            m_coro_addrs[i] = nullptr;
-                            resumed.resume();
-                            if (resumed.done()) {
-                                auto const resp = resumed.take_result();
-                                auto _ = router.submit(
-                                    server_sb, server_ring,
-                                    event_ring::SubmissionEntry::make_reply(
-                                        m_reply_tokens[i], m_ordinals[i], m_correlations[i], resp));
-                                clear_slot(i);
-                            } else {
-                                m_coro_addrs[i] = resumed.release_address();
-                            }
-                        }
+                    case event_ring::CompletionKind::IrqFired:
+                    case event_ring::CompletionKind::RpcResponse: {
+                        resume_matching_tickets(cqe);
                         return;
                     }
                     case event_ring::CompletionKind::BadgeRevoked: {
@@ -427,9 +565,141 @@ class CoroServiceHost final: public IrqSuspendHooks {
             });
     }
 
+    /// Single-method convenience alias forwarding directly to `pump_protocol<Protocol<Method>>`.
+    template <typename Method, typename Router, typename HandlerFn, typename RevokeFn>
+    auto pump(Router &router, event_ring::SandboxId const server_sb,
+              event_ring::RingEndpointHandle const server_ring, HandlerFn &&handler,
+              RevokeFn &&on_revoked) noexcept -> void {
+        pump_protocol<Protocol<Method>>(router, server_sb, server_ring,
+                                        std::forward<HandlerFn>(handler),
+                                        std::forward<RevokeFn>(on_revoked));
+    }
+
   private:
     static constexpr u32 NO_SLOT = 0xFFFF'FFFFu;
-    static constexpr u32 NO_IRQ = 0xFFFF'FFFFu;
+
+    using SubmitThunk = auto (*)(void *ctx, event_ring::SubmissionEntry const &sqe) noexcept
+        -> bool;
+    using SlotResumeFn = auto (*)(CoroServiceHost &self, u32 slot) noexcept -> void;
+
+    class ScopedPumpSubmit final {
+      public:
+        ScopedPumpSubmit(CoroServiceHost &host, void *const ctx, SubmitThunk const thunk,
+                         ecs_cap::CapSlotId const ring_slot) noexcept
+            : m_host(host)
+            , m_prev_ctx(host.m_submit_ctx)
+            , m_prev_thunk(host.m_submit_thunk)
+            , m_prev_slot(host.m_self_ring_slot) {
+            m_host.m_submit_ctx = ctx;
+            m_host.m_submit_thunk = thunk;
+            m_host.m_self_ring_slot = ring_slot;
+        }
+
+        ScopedPumpSubmit(ScopedPumpSubmit const &) = delete;
+        auto operator=(ScopedPumpSubmit const &) -> ScopedPumpSubmit & = delete;
+
+        ~ScopedPumpSubmit() {
+            m_host.m_submit_ctx = m_prev_ctx;
+            m_host.m_submit_thunk = m_prev_thunk;
+            m_host.m_self_ring_slot = m_prev_slot;
+        }
+
+      private:
+        CoroServiceHost &m_host;
+        void *m_prev_ctx;
+        SubmitThunk m_prev_thunk;
+        ecs_cap::CapSlotId m_prev_slot;
+    };
+
+    template <typename... Methods, typename HandlerFn>
+    auto dispatch_protocol_request(Protocol<Methods...> const * /*tag*/,
+                                   event_ring::CompletionEntry const &cqe,
+                                   HandlerFn &handler) noexcept -> void {
+        (void)(try_start_method<Methods>(cqe, handler) || ...);
+    }
+
+    template <typename Method, typename HandlerFn>
+    [[nodiscard]]
+    auto try_start_method(event_ring::CompletionEntry const &cqe, HandlerFn &handler) noexcept
+        -> bool {
+        if (cqe.ordinal != Method::ORDINAL) {
+            return false;
+        }
+        auto const req = detail::decode_cqe_payload<typename Method::Request>(cqe);
+        if (!req.has_value()) {
+            return true;
+        }
+        auto const slot = find_free_slot();
+        if (slot == NO_SLOT) {
+            return true;
+        }
+
+        m_tickets[slot] = CompletionTicket::none();
+        m_request_cqes[slot] = cqe;
+        m_resumed_cqes[slot] = {};
+        HandlerContext ctx{*this, slot};
+
+        auto task = invoke_method_handler<Method>(handler, ctx, cqe.sender_badge, *req);
+        if (!task.valid()) {
+            return true;
+        }
+        task.resume();
+        if (task.done()) {
+            auto const resp = task.take_result();
+            auto _ = enqueue_sqe(detail::encode_method_reply<typename Method::Response>(
+                cqe.reply_token, cqe.ordinal, cqe.correlation_id, resp));
+            return true;
+        }
+
+        m_active[slot] = true;
+        m_badges[slot] = cqe.sender_badge;
+        m_reply_tokens[slot] = cqe.reply_token;
+        m_ordinals[slot] = cqe.ordinal;
+        m_correlations[slot] = cqe.correlation_id;
+        m_coro_addrs[slot] = task.release_address();
+        m_resume_fns[slot] = &resume_typed_slot<typename Method::Response>;
+        ++m_in_flight;
+        return true;
+    }
+
+    template <typename Method, typename HandlerFn>
+    [[nodiscard]]
+    static auto invoke_method_handler(HandlerFn &handler, HandlerContext &ctx, u64 const badge,
+                                      typename Method::Request const &req) noexcept
+        -> SlabTask<typename Method::Response> {
+        if constexpr (std::is_invocable_v<HandlerFn &, MethodTag<Method>, HandlerContext &, u64,
+                                          typename Method::Request>) {
+            return handler(MethodTag<Method>{}, ctx, badge, req);
+        } else {
+            return handler(ctx, badge, req);
+        }
+    }
+
+    template <typename Resp>
+    static auto resume_typed_slot(CoroServiceHost &self, u32 const slot) noexcept -> void {
+        auto resumed = SlabTask<Resp>::from_address(self.m_coro_addrs[slot]);
+        self.m_coro_addrs[slot] = nullptr;
+        resumed.resume();
+        if (resumed.done()) {
+            auto const resp = resumed.take_result();
+            auto _ = self.enqueue_sqe(detail::encode_method_reply<Resp>(
+                self.m_reply_tokens[slot], self.m_ordinals[slot], self.m_correlations[slot], resp));
+            self.clear_slot(slot);
+        } else {
+            self.m_coro_addrs[slot] = resumed.release_address();
+        }
+    }
+
+    auto resume_matching_tickets(event_ring::CompletionEntry const &cqe) noexcept -> void {
+        for (u32 i = 0; i < static_cast<u32>(MaxInFlight); ++i) {
+            if (!m_active[i] || !m_tickets[i].matches(cqe) || m_resume_fns[i] == nullptr) {
+                continue;
+            }
+            m_tickets[i] = CompletionTicket::none();
+            m_resumed_cqes[i] = cqe;
+            m_resume_fns[i](*this, i);
+        }
+    }
 
     [[nodiscard]]
     auto find_free_slot() const noexcept -> u32 {
@@ -447,8 +717,8 @@ class CoroServiceHost final: public IrqSuspendHooks {
         m_reply_tokens[i] = {};
         m_ordinals[i] = 0;
         m_correlations[i] = 0;
-        m_waiting_irqs[i] = NO_IRQ;
-        m_irq_timestamps[i] = 0;
+        m_tickets[i] = CompletionTicket::none();
+        m_resume_fns[i] = nullptr;
         --m_in_flight;
     }
 
@@ -458,9 +728,16 @@ class CoroServiceHost final: public IrqSuspendHooks {
     std::array<event_ring::ReplyToken, MaxInFlight> m_reply_tokens{};
     std::array<u64, MaxInFlight> m_ordinals{};
     std::array<u32, MaxInFlight> m_correlations{};
-    std::array<u32, MaxInFlight> m_waiting_irqs{};
-    std::array<u64, MaxInFlight> m_irq_timestamps{};
+    std::array<CompletionTicket, MaxInFlight> m_tickets{};
+    std::array<event_ring::CompletionEntry, MaxInFlight> m_request_cqes{};
+    std::array<event_ring::CompletionEntry, MaxInFlight> m_resumed_cqes{};
     std::array<void *, MaxInFlight> m_coro_addrs{};
+    std::array<SlotResumeFn, MaxInFlight> m_resume_fns{};
+    event_ring::CompletionEntry m_empty_cqe{};
+    void *m_submit_ctx = nullptr;
+    SubmitThunk m_submit_thunk = nullptr;
+    ecs_cap::CapSlotId m_self_ring_slot{};
+    u32 m_sub_corr_seq = 0x8000'0000u;
     usize m_in_flight = 0;
 };
 } // namespace svc_coro

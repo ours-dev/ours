@@ -11,11 +11,15 @@
 #include <svc_coro/state_vault.hpp>
 
 namespace {
+using event_ring::CapTransferDesc;
 using event_ring::RingRouter;
 using event_ring::SubmissionEntry;
 using svc_coro::CoroServiceHost;
 using svc_coro::CoroSlabPool;
 using svc_coro::HandlerContext;
+using svc_coro::MethodTag;
+using svc_coro::Overloaded;
+using svc_coro::Protocol;
 using svc_coro::RpcMethod;
 using svc_coro::ScopedSlabBinding;
 using svc_coro::SlabTask;
@@ -36,8 +40,12 @@ struct IoReadResp {
 
 using IoReadMethod = RpcMethod<"blk.IoRead", IoReadReq, IoReadResp>;
 using LeaseAcquireMethod = RpcMethod<"dev.Acquire", u32, u32>;
+using OpenSessionMethod = RpcMethod<"dev.OpenSession", u64, CapTransferDesc>;
+using BackendValidateMethod = RpcMethod<"auth.Validate", u64, u64>;
+using FrontendProtocol = Protocol<IoReadMethod, OpenSessionMethod>;
 
 static_assert(IoReadMethod::ORDINAL != LeaseAcquireMethod::ORDINAL);
+static_assert(FrontendProtocol::METHOD_COUNT == 2);
 
 /// RAII resource guard living on a coroutine's stack frame to prove that destroying a suspended
 /// coroutine on BadgeRevoked deterministically unwinds local leases without leaks.
@@ -190,6 +198,131 @@ TEST(SvcCoroHostSpec, SuspendsOnIrqCancelsRevokedClientFrameAndDeliversTypedRepl
                                        })
                     .has_value());
     EXPECT_EQ(a_got, 1u);
+}
+
+TEST(SvcCoroProtocolSpec, DispatchesMultiMethodProtocolWithNestedSubRpcAndCapTransfer) {
+    RingRouter<8, 8, 16, 8> router;
+    auto const frontend_q = router.quotas().create_root(32);
+    auto const backend_q = router.quotas().create_root(16);
+    auto const client_q = router.quotas().create_root(16);
+
+    auto const frontend_sb = router.create_sandbox(*frontend_q);
+    auto const backend_sb = router.create_sandbox(*backend_q);
+    auto const client_sb = router.create_sandbox(*client_q);
+
+    auto const frontend_ring = router.create_ring(*frontend_sb);
+    auto const session_ring = router.create_ring(*frontend_sb);
+    auto const backend_ring = router.create_ring(*backend_sb);
+    auto const client_ring = router.create_ring(*client_sb);
+
+    auto const client_to_frontend =
+        router.grant_badged_send(*frontend_sb, frontend_ring->cap_slot, *client_sb, 0xC11Eull);
+    auto const frontend_to_backend =
+        router.grant_badged_send(*backend_sb, backend_ring->cap_slot, *frontend_sb, 0xF20Eull);
+    ASSERT_TRUE(client_to_frontend.has_value());
+    ASSERT_TRUE(frontend_to_backend.has_value());
+
+    CoroServiceHost<8, 512> frontend_host;
+    CoroServiceHost<4, 256> backend_host;
+
+    auto frontend_handlers = Overloaded{
+        [&](MethodTag<IoReadMethod>, HandlerContext &ctx, u64 const /*badge*/,
+            IoReadReq const req) -> SlabTask<IoReadResp> {
+            auto const ts = co_await ctx.wait_for_irq(req.irq_vector);
+            co_return IoReadResp{
+                .irq_timestamp = ts,
+                .lease_epoch = req.device_id,
+                .status_code = 0,
+            };
+        },
+        [&](MethodTag<OpenSessionMethod>, HandlerContext &ctx, u64 const badge,
+            u64 const secret_nonce) -> SlabTask<CapTransferDesc> {
+            // Suspend mid-handler on a nested sub-RPC to backend_ring over the exact same CQ!
+            auto const derived_badge = co_await ctx.call<BackendValidateMethod>(
+                *frontend_to_backend, badge ^ secret_nonce);
+            co_return CapTransferDesc{
+                .cap_slot = session_ring->cap_slot,
+                .rights_mask = ecs_cap::Rights::Send,
+                .expected_kind = ecs_cap::PrimitiveKind::EventRing,
+                .tag = 0x77u,
+                .badge_or_offset = derived_badge.value_or(0u),
+            };
+        },
+    };
+
+    auto backend_handler = [&](HandlerContext & /*ctx*/, u64 const /*badge*/,
+                               u64 const token) -> SlabTask<u64> {
+        co_return (token << 4u) | 0xFull;
+    };
+
+    // Client submits BOTH methods concurrently onto frontend_ring:
+    //   1) IoReadMethod (suspends on IRQ 44, returns IoReadResp)
+    //   2) OpenSessionMethod (suspends on nested sub-RPC to backend_ring, returns CapTransferDesc)
+    ASSERT_TRUE(router
+                    .submit(*client_sb, *client_ring,
+                            SubmissionEntry::make_send(*client_to_frontend, client_ring->cap_slot,
+                                                       IoReadMethod::ORDINAL, /*correlation_id=*/11,
+                                                       IoReadReq{.device_id = 3, .irq_vector = 44}))
+                    .has_value());
+    ASSERT_TRUE(router
+                    .submit(*client_sb, *client_ring,
+                            SubmissionEntry::make_send(*client_to_frontend, client_ring->cap_slot,
+                                                       OpenSessionMethod::ORDINAL,
+                                                       /*correlation_id=*/22, u64{0x00AAull}))
+                    .has_value());
+    EXPECT_EQ(*router.flush_submissions(*client_sb, *client_ring), 2u);
+
+    // Pump frontend: IoRead suspends on IRQ 44, OpenSession emits sub-RPC SQE to backend_ring.
+    frontend_host.pump_protocol<FrontendProtocol>(router, *frontend_sb, *frontend_ring,
+                                                  frontend_handlers, [](u64) {});
+    EXPECT_EQ(frontend_host.in_flight_count(), 2u);
+    EXPECT_EQ(*router.flush_submissions(*frontend_sb, *frontend_ring), 1u);
+
+    // Backend processes BackendValidateMethod and replies to frontend_ring.
+    backend_host.pump<BackendValidateMethod>(router, *backend_sb, *backend_ring, backend_handler,
+                                             [](u64) {});
+    EXPECT_EQ(*router.flush_submissions(*backend_sb, *backend_ring), 1u);
+
+    // Pump frontend: OpenSession resumes from RpcResponse and emits a CapTransfer reply while
+    // IoRead remains suspended waiting for IRQ 44!
+    frontend_host.pump_protocol<FrontendProtocol>(router, *frontend_sb, *frontend_ring,
+                                                  frontend_handlers, [](u64) {});
+    EXPECT_EQ(frontend_host.in_flight_count(), 1u);
+    EXPECT_EQ(*router.flush_submissions(*frontend_sb, *frontend_ring), 1u);
+
+    // Now fire IRQ 44 and pump frontend to complete IoReadMethod as well.
+    ASSERT_TRUE(router.post_irq(frontend_ring->ring_id, /*irq_vector=*/44, /*timestamp=*/999111ull)
+                    .has_value());
+    frontend_host.pump_protocol<FrontendProtocol>(router, *frontend_sb, *frontend_ring,
+                                                  frontend_handlers, [](u64) {});
+    EXPECT_EQ(frontend_host.in_flight_count(), 0u);
+    EXPECT_EQ(*router.flush_submissions(*frontend_sb, *frontend_ring), 1u);
+
+    ecs_cap::CapSlotId received_session_cap{};
+    IoReadResp received_io{};
+    ASSERT_TRUE(router
+                    .drain_completions(*client_ring, 4,
+                                       [&](event_ring::CompletionEntry const &cqe) {
+                                           if (cqe.correlation_id == 22u) {
+                                               auto const xfer = cqe.read_cap_transfer();
+                                               ASSERT_TRUE(xfer.has_value());
+                                               EXPECT_EQ(xfer->tag, 0x77u);
+                                               received_session_cap = xfer->cap_slot;
+                                           } else if (cqe.correlation_id == 11u) {
+                                               auto const io = cqe.read_inline<IoReadResp>();
+                                               ASSERT_TRUE(io.has_value());
+                                               received_io = *io;
+                                           }
+                                       })
+                    .has_value());
+    EXPECT_EQ(received_io,
+              (IoReadResp{.irq_timestamp = 999111ull, .lease_epoch = 3, .status_code = 0}));
+    ASSERT_TRUE(received_session_cap.alive());
+
+    auto const resolved =
+        router.cap_table(*client_sb)->resolve(received_session_cap, ecs_cap::Rights::Send);
+    ASSERT_TRUE(resolved.has_value());
+    EXPECT_EQ(resolved->badge, ((0xC11Eull ^ 0x00AAull) << 4u) | 0xFull);
 }
 
 struct LeaseSoaTable {

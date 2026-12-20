@@ -10,10 +10,13 @@
 #include <ours/object/vmo_dispatcher.hpp>
 #include <ours/rights.hpp>
 #include <ours/status.hpp>
+#include <ours/sync/event.hpp>
 #include <ours/sync/mutex.hpp>
+#include <ours/sync/spin_lock.hpp>
 #include <ours/types.hpp>
 
 #include <array>
+#include <atomic>
 #include <expected>
 
 #include <ecs_cap/capability.hpp>
@@ -28,10 +31,12 @@
 namespace ours::event_ring_k {
 /// Kernel-resident ECS capability and shared-page EventRing routing engine.
 ///
-/// Maps each calling domain (`KoId`) onto an isolated flat `CapTable` and root quota node in a
-/// fixed Structure-of-Arrays pool. Each `EventRing` owns a pinned 4 KiB `VmObjectPaged` page
-/// accessed directly in ring 0 via the permanent linear `PhysMap` and mapped read-write into
-/// ring 3 via `vma_map`.
+/// Maps each calling domain (`KoId`, cached in O(1) via `ProcessDispatcher::sandbox_token()`)
+/// onto an isolated flat `CapTable` and root quota node in a fixed Structure-of-Arrays pool.
+/// Each `EventRing` owns a pinned 4 KiB `VmObjectPaged` page accessed directly in ring 0 via
+/// the permanent linear `PhysMap` and protected on its completion side by a per-ring leaf
+/// IRQ-safe `SpinLock` (`cq_lock`), kernel-authoritative `kernel_cq_tail`, and `sync::Event`
+/// supporting blocking `RingEnterOptions::Wait` without holding the engine mutex.
 class KernelRingEngine final {
   public:
     static constexpr usize MAX_DOMAINS = 32;
@@ -55,68 +60,77 @@ class KernelRingEngine final {
     [[nodiscard]]
     static auto global() noexcept -> KernelRingEngine &;
 
-    /// Allocates a pinned 4 KiB shared VMO page, initializes its SQ/CQ headers, registers an
-    /// EventRing entity under |domain_koid|'s quota, and mints its root capability token.
+    /// Allocates a pinned 4 KiB shared VMO page, initializes its SQ/CQ headers and per-ring
+    /// runtime state, registers an EventRing entity under |domain_koid|'s quota, and mints its
+    /// root capability token.
     [[nodiscard]]
     auto create_ring(KoId domain_koid, RingCreateOptions options, CapToken *cap_out,
                      object::KernelHandle<object::VmoDispatcher> *vmo_out, Rights *vmo_rights_out,
-                     SharedPage **page_out = nullptr) -> Status;
+                     SharedPage **page_out = nullptr, u64 *token_io = nullptr) -> Status;
 
     /// Checks whether |src_cap| in |domain_koid| exists and permits derivation with |rights_mask|
     /// and |badge|, enforcing `BadHandle > AccessDenied > InvArgs` precedence before argument
     /// pointer validation.
     [[nodiscard]]
-    auto precheck_attenuate(KoId domain_koid, CapToken src_cap, CapRights rights_mask, u64 badge)
-        -> Status;
+    auto precheck_attenuate(KoId domain_koid, CapToken src_cap, CapRights rights_mask, u64 badge,
+                            u64 *token_io = nullptr) -> Status;
 
     /// Derives a narrower capability from |src_cap| inside |domain_koid|, binding a dedicated
     /// child quota node whenever a non-zero sender |badge| is stamped.
     [[nodiscard]]
     auto attenuate_cap(KoId domain_koid, CapToken src_cap, CapRights rights_mask, u64 badge,
-                       CapToken *out_cap) -> Status;
+                       CapToken *out_cap, u64 *token_io = nullptr) -> Status;
 
     /// Attenuates |src_cap| from |src_domain_koid| (requiring `CapRights::Grant` across distinct
     /// domains) and installs the derived capability into |dst_domain_koid|'s capability table.
     [[nodiscard]]
     auto grant_cap(KoId src_domain_koid, CapToken src_cap, CapRights rights_mask, u64 badge,
-                   KoId dst_domain_koid, CapToken *out_dst_cap) -> Status;
+                   KoId dst_domain_koid, CapToken *out_dst_cap, u64 *src_token_io = nullptr,
+                   u64 *dst_token_io = nullptr) -> Status;
 
     /// Wraps an existing `VmObject` as an ECS `FrameObject` capability in |domain_koid| so
-    /// `PayloadMode::FrameSlice` descriptors can transfer read-only zero-copy slices across rings.
+    /// `PayloadMode::FrameSlice` and `PayloadMode::CapTransfer` descriptors can delegate slices or
+    /// frame capabilities across rings.
     [[nodiscard]]
     auto register_frame_vmo(KoId domain_koid, ustl::Arc<mm::VmObject> vmo, CapRights rights,
-                            CapToken *out_cap) -> Status;
+                            CapToken *out_cap, u64 *token_io = nullptr) -> Status;
 
     /// Resolves a `FrameObject` capability in |domain_koid| requiring |required| rights and returns
     /// its backing `VmObject` reference and attenuated rights mask.
     [[nodiscard]]
     auto resolve_frame_vmo(KoId domain_koid, CapToken frame_cap, CapRights required,
-                           ustl::Arc<mm::VmObject> *vmo_out, CapRights *rights_out = nullptr)
-        -> Status;
+                           ustl::Arc<mm::VmObject> *vmo_out, CapRights *rights_out = nullptr,
+                           u64 *token_io = nullptr) -> Status;
 
     /// Revokes |target_cap| in |domain_koid|, sweeping derived session capabilities and one-shot
     /// reply tokens and optionally posting a `BadgeRevoked` completion onto |notify_ring_cap|.
     [[nodiscard]]
-    auto revoke_cap(KoId domain_koid, CapToken target_cap, CapToken notify_ring_cap) -> Status;
+    auto revoke_cap(KoId domain_koid, CapToken target_cap, CapToken notify_ring_cap,
+                    u64 *token_io = nullptr) -> Status;
 
     /// Verifies that |ring_cap| in |domain_koid| names a live `EventRing` with `CapRights::Receive`
     /// (`BadHandle > BadType > AccessDenied`).
     [[nodiscard]]
-    auto validate_enter_cap(KoId domain_koid, CapToken ring_cap) -> Status;
+    auto validate_enter_cap(KoId domain_koid, CapToken ring_cap, u64 *token_io = nullptr) -> Status;
 
-    /// Drains up to |max_submit| SQ entries from |ring_cap|, routes capability-checked messages
-    /// and one-shot replies, and reports the routed count and ready CQ count.
+    /// Drains up to |max_submit| SQ entries from |ring_cap|, routes capability-checked messages,
+    /// in-band capability transfers, and one-shot replies, and reports the routed count and ready
+    /// CQ count (sleeping interruptibly on the ring's `wake_event` outside `m_lock` when
+    /// `RingEnterOptions::Wait` is set and the CQ is empty).
     [[nodiscard]]
     auto enter_ring(KoId domain_koid, CapToken ring_cap, u32 max_submit, RingEnterOptions options,
-                    u32 *submitted_out, u32 *cq_ready_out) -> Status;
+                    u32 *submitted_out, u32 *cq_ready_out, u64 *token_io = nullptr) -> Status;
 
-    /// Delivers a hardware or synthetic IRQ completion directly onto |ring_cap| in |domain_koid|.
+    /// Delivers a hardware or synthetic IRQ completion directly onto |ring_cap| in |domain_koid|
+    /// and wakes any thread sleeping in `enter_ring(..., RingEnterOptions::Wait)`.
     [[nodiscard]]
-    auto post_irq(KoId domain_koid, CapToken ring_cap, u64 irq_vector, u64 timestamp) -> Status;
+    auto post_irq(KoId domain_koid, CapToken ring_cap, u64 irq_vector, u64 timestamp,
+                  u64 *token_io = nullptr) -> Status;
 
     /// Revokes a domain's root quota node and reclaims all capabilities, rings, frames, and
-    /// pending replies owned by |domain_koid|.
-    auto reclaim_domain(KoId domain_koid) -> void;
+    /// pending replies owned by |domain_koid|. Accepts an optional O(1) |sandbox_token| cached on
+    /// `ProcessDispatcher`.
+    auto reclaim_domain(KoId domain_koid, u64 sandbox_token = 0) -> void;
 
   private:
     struct DomainTag {};
@@ -138,6 +152,17 @@ class KernelRingEngine final {
         SharedPage *page = nullptr;
     };
 
+    /// Per-ring leaf IRQ-safe completion synchronization and blocking wait runtime (`L3` in the
+    /// `m_lock -> L1 -> L2 -> L3` lock hierarchy). Never acquires `m_lock`.
+    struct RingRuntime {
+        mutable lockdep::Lock<sync::SpinLock> cq_lock{
+            lockdep::lock_class<struct EventRingCqSpinLock>()};
+        u32 live_generation TA_GUARDED(cq_lock) = 0;
+        SharedPage *page TA_GUARDED(cq_lock) = nullptr;
+        u32 kernel_cq_tail TA_GUARDED(cq_lock) = 0;
+        sync::Event wake_event{};
+    };
+
     struct FrameMeta {
         DomainId owner{};
         u64 size_bytes = 0;
@@ -150,15 +175,57 @@ class KernelRingEngine final {
         u32 correlation_id = 0;
     };
 
-    TA_REQUIRES(m_lock)
-    auto find_domain_locked(KoId domain_koid) const noexcept -> ustl::Option<DomainId>;
+    struct DelegatedCapCleanup {
+        DomainId dst_domain{};
+        ecs_cap::CapSlotId installed_slot{};
+        ecs_cap::QuotaId minted_quota{};
+    };
+
+    [[nodiscard]]
+    static constexpr auto pack_domain_token(DomainId const id) noexcept -> u64 {
+        return (static_cast<u64>(id.generation) << 32u) | static_cast<u64>(id.index);
+    }
+
+    [[nodiscard]]
+    static constexpr auto unpack_domain_token(u64 const token) noexcept -> DomainId {
+        return DomainId{
+            .index = static_cast<u32>(token & 0xFFFF'FFFFull),
+            .generation = static_cast<u32>(token >> 32u),
+        };
+    }
+
+    auto activate_ring_runtime(RingId ring_id, SharedPage *page) noexcept -> void;
+    auto teardown_ring_runtime(u32 ring_index) noexcept -> void;
+
+    [[nodiscard]]
+    auto push_cqe_to_ring(RingId ring_id, ::event_ring::CompletionEntry const &cqe) noexcept
+        -> Status;
 
     TA_REQUIRES(m_lock)
-    auto ensure_domain_locked(KoId domain_koid) noexcept -> std::expected<DomainId, Status>;
+    auto find_domain_locked(KoId domain_koid, u64 *token_io = nullptr) const noexcept
+        -> ustl::Option<DomainId>;
+
+    TA_REQUIRES(m_lock)
+    auto ensure_domain_locked(KoId domain_koid, u64 *token_io = nullptr) noexcept
+        -> std::expected<DomainId, Status>;
 
     TA_REQUIRES(m_lock)
     auto derive_session_quota_locked(ecs_cap::QuotaId parent) noexcept
         -> std::expected<ecs_cap::QuotaId, Status>;
+
+    TA_REQUIRES(m_lock)
+    auto is_live_entity_locked(ecs_cap::Capability const &cap) const noexcept -> bool;
+
+    TA_REQUIRES(m_lock)
+    auto prepare_delegated_payload_locked(DomainId sender_domain,
+                                          ecs_cap::CapTable<DOMAIN_CAP_SLOTS> &sender_caps,
+                                          DomainId dst_domain,
+                                          ::event_ring::SubmissionEntry const &sqe,
+                                          ::event_ring::CompletionEntry &cqe,
+                                          DelegatedCapCleanup &cleanup) noexcept -> bool;
+
+    TA_REQUIRES(m_lock)
+    auto rollback_delegated_cap_locked(DelegatedCapCleanup const &cleanup) noexcept -> void;
 
     TA_REQUIRES(m_lock)
     auto sweep_all_locked(DoomList &doomed, usize &doomed_count) noexcept -> void;
@@ -170,6 +237,9 @@ class KernelRingEngine final {
     auto route_one_locked(DomainId sender_domain, ecs_cap::QuotaId sender_quota,
                           ecs_cap::CapTable<DOMAIN_CAP_SLOTS> &sender_caps, RingId source_ring,
                           ::event_ring::SubmissionEntry const &sqe) noexcept -> bool;
+
+    std::atomic<u32> m_live_domains{0};
+    std::array<RingRuntime, MAX_RINGS> m_ring_runtimes{};
 
     mutable lockdep::Lock<sync::Mutex> m_lock{lockdep::lock_class<struct KernelRingEngineLock>()};
 

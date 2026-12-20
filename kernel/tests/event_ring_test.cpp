@@ -4,8 +4,13 @@
 #include <ours/object/vmo_dispatcher.hpp>
 #include <ours/rights.hpp>
 #include <ours/status.hpp>
+#include <ours/sync/event.hpp>
+#include <ours/task/thread.hpp>
+#include <ours/time/clock.hpp>
 #include <ours/types.hpp>
 #include <ours/vmo.hpp>
+
+#include <atomic>
 
 #include <event_ring/descriptor.hpp>
 #include <event_ring/mapped_ring.hpp>
@@ -17,6 +22,7 @@ namespace {
     using event_ring_k::KernelRingEngine;
     using object::KernelHandle;
     using object::VmoDispatcher;
+    using task::Thread;
 
     constexpr KoId SERVER_DOMAIN = 0xE710'0001ull;
     constexpr KoId CLIENT_DOMAIN = 0xE710'0002ull;
@@ -312,18 +318,269 @@ namespace {
         EXPECT_EQ(42ull, irq_vec);
         EXPECT_EQ(987'654'321ull, irq_ts);
 
-        // Simulate untrusted shared-memory tampering pushing tail past capacity.
+        // Simulate untrusted shared-memory tampering pushing SQ tail past capacity.
+        auto const saved_sq_head = ring_page->sq_ctrl.head.load(std::memory_order_relaxed);
         ring_page->sq_ctrl.tail.store(static_cast<u32>(EVENT_RING_CAPACITY + 5),
                                       std::memory_order_release);
         EXPECT_EQ(Status::BadState,
                   engine.enter_ring(SERVER_DOMAIN, ring_cap, 16, RingEnterOptions::None, &submitted,
                                     &cq_ready));
+        ring_page->sq_ctrl.tail.store(saved_sq_head, std::memory_order_release);
 
-        ring_page->reset();
+        // Simulate untrusted shared-memory tampering altering kernel-owned CQ tail.
+        auto const saved_cq_tail = ring_page->cq_ctrl.tail.load(std::memory_order_relaxed);
+        ring_page->cq_ctrl.tail.store(saved_cq_tail + 7u, std::memory_order_release);
+        EXPECT_EQ(Status::BadState,
+                  engine.enter_ring(SERVER_DOMAIN, ring_cap, 0, RingEnterOptions::None, &submitted,
+                                    &cq_ready));
+        EXPECT_EQ(Status::BadState, engine.post_irq(SERVER_DOMAIN, ring_cap, 43, 123ull));
+        ring_page->cq_ctrl.tail.store(saved_cq_tail, std::memory_order_release);
+
         ASSERT_OK(engine.enter_ring(SERVER_DOMAIN, ring_cap, 16, RingEnterOptions::None, &submitted,
                                     &cq_ready));
         EXPECT_EQ(0u, submitted);
         EXPECT_EQ(0u, cq_ready);
+    }
+
+    KTEST(EventRing, InBandCapabilityTransferAndFullCqRollback) {
+        ScopedDomainCleanup const cleanup{CLIENT_DOMAIN, SERVER_DOMAIN};
+        auto &engine = KernelRingEngine::global();
+
+        CapToken broker_cap = CapToken::Invalid;
+        KernelHandle<VmoDispatcher> broker_vmo;
+        Rights broker_rights = Rights::None;
+        KernelRingEngine::SharedPage *broker_page = nullptr;
+        ASSERT_OK(engine.create_ring(SERVER_DOMAIN, RingCreateOptions::None, &broker_cap,
+                                     &broker_vmo, &broker_rights, &broker_page));
+
+        CapToken session_ring_cap = CapToken::Invalid;
+        KernelHandle<VmoDispatcher> session_vmo;
+        Rights session_rights = Rights::None;
+        KernelRingEngine::SharedPage *session_page = nullptr;
+        ASSERT_OK(engine.create_ring(SERVER_DOMAIN, RingCreateOptions::None, &session_ring_cap,
+                                     &session_vmo, &session_rights, &session_page));
+
+        CapToken client_cap = CapToken::Invalid;
+        KernelHandle<VmoDispatcher> client_vmo;
+        Rights client_rights = Rights::None;
+        KernelRingEngine::SharedPage *client_page = nullptr;
+        ASSERT_OK(engine.create_ring(CLIENT_DOMAIN, RingCreateOptions::None, &client_cap,
+                                     &client_vmo, &client_rights, &client_page));
+
+        CapToken client_to_broker = CapToken::Invalid;
+        ASSERT_OK(engine.grant_cap(SERVER_DOMAIN, broker_cap, CapRights::Send, 0xCA11ull,
+                                   CLIENT_DOMAIN, &client_to_broker));
+
+        // Client registers a FrameObject and transfers Read+Write authority in-band to SERVER_DOMAIN.
+        KernelHandle<VmoDispatcher> payload_vmo;
+        Rights payload_rights = Rights::None;
+        ASSERT_OK(VmoDispatcher::create_paged(EVENT_RING_VMO_BYTES, payload_vmo, payload_rights));
+        constexpr u64 SEED = 0x1122'3344'5566'7788ull;
+        ASSERT_OK(payload_vmo.dispatcher()->write(&SEED, 0, sizeof(SEED)));
+
+        CapToken client_frame_cap = CapToken::Invalid;
+        ASSERT_OK(engine.register_frame_vmo(CLIENT_DOMAIN, payload_vmo.dispatcher()->vmo(),
+                                            CapRights::Read | CapRights::Write | CapRights::Grant,
+                                            &client_frame_cap));
+
+        ::event_ring::MappedRingEndpoint client_ep{*client_page, client_cap};
+        ::event_ring::MappedRingEndpoint broker_ep{*broker_page, broker_cap};
+        ::event_ring::MappedRingEndpoint session_ep{*session_page, session_ring_cap};
+
+        ASSERT_TRUE(client_ep
+                        .push_sq(::event_ring::SubmissionEntry::make_cap_transfer_send(
+                            ::event_ring::slot_from_token(client_to_broker), client_ep.slot(),
+                            ::event_ring::CapTransferDesc{
+                                .cap_slot = ::event_ring::slot_from_token(client_frame_cap),
+                                .rights_mask = ecs_cap::Rights::Read | ecs_cap::Rights::Write,
+                                .expected_kind = ecs_cap::PrimitiveKind::FrameObject,
+                                .tag = 0x42u,
+                            },
+                            /*ordinal=*/300, /*correlation_id=*/77))
+                        .has_value());
+
+        u32 submitted = 0;
+        u32 cq_ready = 0;
+        ASSERT_OK(engine.enter_ring(CLIENT_DOMAIN, client_cap, 16, RingEnterOptions::None,
+                                    &submitted, &cq_ready));
+        EXPECT_EQ(1u, submitted);
+
+        ::event_ring::ReplyToken reply_tok{};
+        CapToken server_rw_frame = CapToken::Invalid;
+        auto const req_drained =
+            broker_ep.drain_cq(16, [&](::event_ring::CompletionEntry const &cqe) {
+                EXPECT_EQ(::event_ring::PayloadMode::CapTransfer, cqe.mode);
+                reply_tok = cqe.reply_token;
+                auto const xfer = cqe.read_cap_transfer();
+                ASSERT_TRUE(xfer.has_value());
+                EXPECT_EQ(0x42u, xfer->tag);
+                server_rw_frame = ::event_ring::token_from_slot(xfer->cap_slot);
+            });
+        ASSERT_TRUE(req_drained.has_value());
+        EXPECT_EQ(1u, *req_drained);
+
+        // Server resolves the transferred Read+Write FrameObject and mutates it in place.
+        ustl::Arc<mm::VmObject> resolved_vmo;
+        ASSERT_OK(engine.resolve_frame_vmo(SERVER_DOMAIN, server_rw_frame,
+                                           CapRights::Read | CapRights::Write, &resolved_vmo));
+        constexpr u64 UPDATED = 0x99AA'BBCC'DDEE'FF00ull;
+        ASSERT_OK(resolved_vmo->write(&UPDATED, 0, sizeof(UPDATED)));
+
+        // Fill client_ep's CQ to capacity so the broker's CapTransfer reply triggers atomic
+        // rollback without burning reply_tok!
+        for (usize i = 0; i < EVENT_RING_CAPACITY; ++i) {
+            ASSERT_OK(engine.post_irq(CLIENT_DOMAIN, client_cap, 100u + i, 5000ull + i));
+        }
+        auto const session_reply_desc = ::event_ring::CapTransferDesc{
+            .cap_slot = ::event_ring::slot_from_token(session_ring_cap),
+            .rights_mask = ecs_cap::Rights::Send,
+            .expected_kind = ecs_cap::PrimitiveKind::EventRing,
+            .tag = 0x84u,
+            .badge_or_offset = 0x5E55ull,
+        };
+        ASSERT_TRUE(broker_ep
+                        .push_sq(::event_ring::SubmissionEntry::make_cap_transfer_reply(
+                            reply_tok, session_reply_desc, /*ordinal=*/300, /*correlation_id=*/77))
+                        .has_value());
+        ASSERT_OK(engine.enter_ring(SERVER_DOMAIN, broker_cap, 16, RingEnterOptions::None,
+                                    &submitted, &cq_ready));
+        EXPECT_EQ(0u, submitted);
+
+        // Drain 1 IRQ from client_ep's CQ and retry the reply: must succeed on the preserved token!
+        ASSERT_TRUE(
+            client_ep.drain_cq(1, [](::event_ring::CompletionEntry const &) {}).has_value());
+        ASSERT_TRUE(broker_ep
+                        .push_sq(::event_ring::SubmissionEntry::make_cap_transfer_reply(
+                            reply_tok, session_reply_desc, /*ordinal=*/300, /*correlation_id=*/77))
+                        .has_value());
+        ASSERT_OK(engine.enter_ring(SERVER_DOMAIN, broker_cap, 16, RingEnterOptions::None,
+                                    &submitted, &cq_ready));
+        EXPECT_EQ(1u, submitted);
+
+        CapToken client_session_send = CapToken::Invalid;
+        ASSERT_TRUE(client_ep
+                        .drain_cq(EVENT_RING_CAPACITY,
+                                  [&](::event_ring::CompletionEntry const &cqe) {
+                                      if (cqe.kind == ::event_ring::CompletionKind::RpcResponse) {
+                                          auto const xfer = cqe.read_cap_transfer();
+                                          ASSERT_TRUE(xfer.has_value());
+                                          EXPECT_EQ(0x84u, xfer->tag);
+                                          client_session_send =
+                                              ::event_ring::token_from_slot(xfer->cap_slot);
+                                      }
+                                  })
+                        .has_value());
+        ASSERT_NE(CapToken::Invalid, client_session_send);
+
+        u64 observed_vmo_word = 0;
+        ASSERT_OK(payload_vmo.dispatcher()->read(&observed_vmo_word, 0, sizeof(observed_vmo_word)));
+        EXPECT_EQ(UPDATED, observed_vmo_word);
+
+        // Send a one-way message over the in-band delegated session capability!
+        ASSERT_TRUE(client_ep
+                        .push_sq(::event_ring::SubmissionEntry::make_one_way(
+                            ::event_ring::slot_from_token(client_session_send), /*ordinal=*/301,
+                            /*correlation_id=*/1, u64{777ull}))
+                        .has_value());
+        ASSERT_OK(engine.enter_ring(CLIENT_DOMAIN, client_cap, 16, RingEnterOptions::None,
+                                    &submitted, &cq_ready));
+        EXPECT_EQ(1u, submitted);
+
+        u64 session_badge = 0;
+        ASSERT_TRUE(session_ep
+                        .drain_cq(16,
+                                  [&](::event_ring::CompletionEntry const &cqe) {
+                                      session_badge = cqe.sender_badge;
+                                  })
+                        .has_value());
+        EXPECT_EQ(0x5E55ull, session_badge);
+    }
+
+    struct WaiterArgs {
+        KoId domain = 0;
+        CapToken ring_cap = CapToken::Invalid;
+        sync::Event about_to_enter{};
+        std::atomic<u32> cq_ready{0};
+        std::atomic<Status> status{Status::InternalError};
+    };
+
+    auto ring_waiter_thread(void *const arg) -> i32 {
+        auto &w = *static_cast<WaiterArgs *>(arg);
+        u32 submitted = 0;
+        u32 ready = 0;
+        w.about_to_enter.signal();
+        auto const st = KernelRingEngine::global().enter_ring(
+            w.domain, w.ring_cap, /*max_submit=*/0, RingEnterOptions::Wait, &submitted, &ready);
+        w.cq_ready.store(ready, std::memory_order_relaxed);
+        w.status.store(st, std::memory_order_release);
+        return 0;
+    }
+
+    KTEST(EventRing, BlockingWaitWakeupAndTeardownCancellation) {
+        ScopedDomainCleanup const cleanup{CLIENT_DOMAIN, SERVER_DOMAIN};
+        auto &engine = KernelRingEngine::global();
+
+        CapToken server_cap = CapToken::Invalid;
+        KernelHandle<VmoDispatcher> server_vmo;
+        Rights server_rights = Rights::None;
+        KernelRingEngine::SharedPage *server_page = nullptr;
+        ASSERT_OK(engine.create_ring(SERVER_DOMAIN, RingCreateOptions::None, &server_cap,
+                                     &server_vmo, &server_rights, &server_page));
+
+        CapToken client_cap = CapToken::Invalid;
+        KernelHandle<VmoDispatcher> client_vmo;
+        Rights client_rights = Rights::None;
+        KernelRingEngine::SharedPage *client_page = nullptr;
+        ASSERT_OK(engine.create_ring(CLIENT_DOMAIN, RingCreateOptions::None, &client_cap,
+                                     &client_vmo, &client_rights, &client_page));
+
+        CapToken client_send = CapToken::Invalid;
+        ASSERT_OK(engine.grant_cap(SERVER_DOMAIN, server_cap, CapRights::Send, 0xABCDull,
+                                   CLIENT_DOMAIN, &client_send));
+
+        // 1. Spawn a server thread blocking in enter_ring(RingEnterOptions::Wait) on an empty CQ.
+        WaiterArgs wake_case{.domain = SERVER_DOMAIN, .ring_cap = server_cap};
+        auto *const t1 =
+            Thread::spawn("er-wait-wake", &ring_waiter_thread, &wake_case, task::DEFAULT_PRIORITY);
+        ASSERT_NONNULL(t1);
+        auto _ = t1->resume();
+        ASSERT_OK(wake_case.about_to_enter.wait());
+        auto _ = Thread::Current::sleep_for(Milliseconds(5), task::Interruptible::No);
+
+        // Client submits an RPC from CLIENT_DOMAIN (proving m_lock is NOT held by the sleeper!).
+        ::event_ring::MappedRingEndpoint client_ep{*client_page, client_cap};
+        ::event_ring::MappedRingEndpoint server_ep{*server_page, server_cap};
+        ASSERT_TRUE(client_ep
+                        .push_sq(::event_ring::SubmissionEntry::make_one_way(
+                            ::event_ring::slot_from_token(client_send), /*ordinal=*/9,
+                            /*correlation_id=*/1, u64{1234ull}))
+                        .has_value());
+        u32 submitted = 0;
+        u32 cq_ready = 0;
+        ASSERT_OK(engine.enter_ring(CLIENT_DOMAIN, client_cap, 16, RingEnterOptions::None,
+                                    &submitted, &cq_ready));
+        EXPECT_EQ(1u, submitted);
+
+        i32 retcode = 0;
+        ASSERT_OK(t1->join(&retcode, time::Deadline::at(time::SteadyClock::now() + Seconds(3))));
+        EXPECT_EQ(Status::Ok, wake_case.status.load(std::memory_order_acquire));
+        EXPECT_EQ(1u, wake_case.cq_ready.load(std::memory_order_relaxed));
+        ASSERT_TRUE(
+            server_ep.drain_cq(16, [](::event_ring::CompletionEntry const &) {}).has_value());
+
+        // 2. Spawn a second waiter on an empty CQ, then revoke server_cap (Manage) and confirm the
+        // parked thread wakes cleanly with Status::Cancelled!
+        WaiterArgs cancel_case{.domain = SERVER_DOMAIN, .ring_cap = server_cap};
+        auto *const t2 = Thread::spawn("er-wait-cancel", &ring_waiter_thread, &cancel_case,
+                                       task::DEFAULT_PRIORITY);
+        ASSERT_NONNULL(t2);
+        auto _ = t2->resume();
+        ASSERT_OK(cancel_case.about_to_enter.wait());
+        auto _ = Thread::Current::sleep_for(Milliseconds(5), task::Interruptible::No);
+
+        ASSERT_OK(engine.revoke_cap(SERVER_DOMAIN, server_cap, CapToken::Invalid));
+        ASSERT_OK(t2->join(&retcode, time::Deadline::at(time::SteadyClock::now() + Seconds(3))));
+        EXPECT_EQ(Status::Cancelled, cancel_case.status.load(std::memory_order_acquire));
     }
 } // namespace
 } // namespace ours

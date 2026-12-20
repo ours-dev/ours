@@ -7966,6 +7966,8 @@ struct AccumResp {
 };
 
 using KvAccumulate = svc_coro::RpcMethod<"ours.kv.Accumulate", AccumReq, AccumResp>;
+using KvReadTotal = svc_coro::RpcMethod<"ours.kv.ReadTotal", u32, u64>;
+using KvProtocol = svc_coro::Protocol<KvAccumulate, KvReadTotal>;
 using KvVault = svc_coro::StateVault<"ours.kv.StateVault", VaultCounterState>;
 
 /// End-to-end Ring-3 verification of EventRing shared-VMO system calls, one-way badged
@@ -8009,7 +8011,7 @@ auto check_event_ring_service(ours::Uandle const vma) -> void {
         ours::ring_create(RingCreateOptions::None, &bad_cap, reinterpret_cast<Uandle *>(UNMAPPED)),
         Status::InvArgs);
     ok &= expect("shell: ring_enter(CapToken::Invalid, bad options/ptrs) = ",
-                 ours::ring_enter(CapToken::Invalid, 16, static_cast<RingEnterOptions>(1),
+                 ours::ring_enter(CapToken::Invalid, 16, static_cast<RingEnterOptions>(1u << 7),
                                   reinterpret_cast<u32 *>(KERNEL), reinterpret_cast<u32 *>(KERNEL)),
                  Status::BadHandle);
     ok &= expect("shell: cap_attenuate(CapToken::Invalid, bad mask/ptr) = ",
@@ -8058,9 +8060,13 @@ auto check_event_ring_service(ours::Uandle const vma) -> void {
                  ours::cap_attenuate(alice_send, CapRights::Send, 0xFA4Eull, &bad_cap),
                  Status::AccessDenied);
     ok &= expect("shell: ring_enter(Send-only cap, bad ptrs) = ",
-                 ours::ring_enter(alice_send, 16, static_cast<RingEnterOptions>(1),
+                 ours::ring_enter(alice_send, 16, static_cast<RingEnterOptions>(1u << 7),
                                   reinterpret_cast<u32 *>(KERNEL), reinterpret_cast<u32 *>(KERNEL)),
                  Status::AccessDenied);
+    ok &= expect("shell: ring_enter(server_cap, unknown option) = ",
+                 ours::ring_enter(server_cap, 0, static_cast<RingEnterOptions>(1u << 7), &submitted,
+                                  &cq_ready),
+                 Status::InvArgs);
 
     if (ok && server_addr != ours::VirtAddr{0} && client_addr != ours::VirtAddr{0} &&
         vault_addr != ours::VirtAddr{0}) {
@@ -8074,18 +8080,30 @@ auto check_event_ring_service(ours::Uandle const vma) -> void {
         event_ring::MappedRingEndpoint<ours::EVENT_RING_CAPACITY> client_ep{*client_page,
                                                                             client_cap};
 
-        auto const make_handler = [](KvVault &vault) {
-            return [&vault](svc_coro::HandlerContext & /*ctx*/, u64 const badge,
-                            AccumReq const req) -> svc_coro::SlabTask<AccumResp> {
-                u64 next = 0;
-                if (badge == ALICE_BADGE) {
-                    vault.state().alice_total += req.delta;
-                    next = vault.state().alice_total;
-                } else if (badge == BOB_BADGE) {
-                    vault.state().bob_total += req.delta;
-                    next = vault.state().bob_total;
-                }
-                co_return AccumResp{.total = next, .generation = vault.boot_generation()};
+        auto const make_handlers = [](KvVault &vault) {
+            return svc_coro::Overloaded{
+                [&vault](svc_coro::MethodTag<KvAccumulate>, svc_coro::HandlerContext & /*ctx*/,
+                         u64 const badge, AccumReq const req) -> svc_coro::SlabTask<AccumResp> {
+                    u64 next = 0;
+                    if (badge == ALICE_BADGE) {
+                        vault.state().alice_total += req.delta;
+                        next = vault.state().alice_total;
+                    } else if (badge == BOB_BADGE) {
+                        vault.state().bob_total += req.delta;
+                        next = vault.state().bob_total;
+                    }
+                    co_return AccumResp{.total = next, .generation = vault.boot_generation()};
+                },
+                [&vault](svc_coro::MethodTag<KvReadTotal>, svc_coro::HandlerContext & /*ctx*/,
+                         u64 const badge, u32 const /*unused*/) -> svc_coro::SlabTask<u64> {
+                    if (badge == ALICE_BADGE) {
+                        co_return vault.state().alice_total;
+                    }
+                    if (badge == BOB_BADGE) {
+                        co_return vault.state().bob_total;
+                    }
+                    co_return 0ull;
+                },
             };
         };
 
@@ -8103,13 +8121,14 @@ auto check_event_ring_service(ours::Uandle const vma) -> void {
             ok &= ours::ring_enter(client_cap, 16, RingEnterOptions::None, &submitted, &cq_ready) ==
                       Status::Ok &&
                   submitted == 1u;
-            ok &= ours::ring_enter(server_cap, 0, RingEnterOptions::None, &submitted, &cq_ready) ==
+            ok &= ours::ring_enter(server_cap, 0, RingEnterOptions::Wait, &submitted, &cq_ready) ==
                       Status::Ok &&
                   cq_ready == 1u;
 
             if (vault_v1.has_value()) {
-                host_v1.pump<KvAccumulate>(server_ep, event_ring::SandboxId{}, server_ep.handle(),
-                                           make_handler(*vault_v1), [](u64) {});
+                host_v1.pump_protocol<KvProtocol>(server_ep, event_ring::SandboxId{},
+                                                  server_ep.handle(), make_handlers(*vault_v1),
+                                                  [](u64) {});
             }
             ok &= ours::ring_enter(server_cap, 16, RingEnterOptions::None, &submitted, &cq_ready) ==
                       Status::Ok &&
@@ -8144,24 +8163,33 @@ auto check_event_ring_service(ours::Uandle const vma) -> void {
                           event_ring::slot_from_token(bob_send), client_ep.slot(),
                           KvAccumulate::ORDINAL, /*correlation_id=*/3, AccumReq{.delta = 100}))
                       .has_value();
+            ok &= client_ep
+                      .push_sq(event_ring::SubmissionEntry::make_send(
+                          event_ring::slot_from_token(alice_send), client_ep.slot(),
+                          KvReadTotal::ORDINAL, /*correlation_id=*/9, u32{0}))
+                      .has_value();
             ok &= ours::ring_enter(client_cap, 16, RingEnterOptions::None, &submitted, &cq_ready) ==
                       Status::Ok &&
-                  submitted == 2u;
+                  submitted == 3u;
 
             if (vault_v2.has_value()) {
-                host_v2.pump<KvAccumulate>(server_ep, event_ring::SandboxId{}, server_ep.handle(),
-                                           make_handler(*vault_v2), [](u64) {});
+                host_v2.pump_protocol<KvProtocol>(server_ep, event_ring::SandboxId{},
+                                                  server_ep.handle(), make_handlers(*vault_v2),
+                                                  [](u64) {});
             }
             ok &= ours::ring_enter(server_cap, 16, RingEnterOptions::None, &submitted, &cq_ready) ==
                       Status::Ok &&
-                  submitted == 2u;
+                  submitted == 3u;
 
             u64 alice_after = 0;
+            u64 alice_queried = 0;
             u64 bob_after = 0;
             u32 gen_seen = 0;
             auto const drained =
                 client_ep.drain_cq(16, [&](event_ring::CompletionEntry const &cqe) {
-                    if (auto const r = cqe.read_inline<AccumResp>(); r.has_value()) {
+                    if (cqe.correlation_id == 9u) {
+                        alice_queried = cqe.read_inline<u64>().value_or(0ull);
+                    } else if (auto const r = cqe.read_inline<AccumResp>(); r.has_value()) {
                         gen_seen = r->generation;
                         if (cqe.correlation_id == 2u) {
                             alice_after = r->total;
@@ -8170,26 +8198,27 @@ auto check_event_ring_service(ours::Uandle const vma) -> void {
                         }
                     }
                 });
-            ok &= drained.has_value() && *drained == 2u && alice_after == 42ull &&
-                  bob_after == 100ull && gen_seen == 2u;
+            ok &= drained.has_value() && *drained == 3u && alice_after == 42ull &&
+                  alice_queried == 42ull && bob_after == 100ull && gen_seen == 2u;
 
             // Revoke Bob's badged session capability and notify server_ring.
             ok &= expect("shell: cap_revoke(bob badge, notify server_ring) = ",
                          ours::cap_revoke(bob_send, server_cap), Status::Ok);
-            ok &= ours::ring_enter(server_cap, 0, RingEnterOptions::None, &submitted, &cq_ready) ==
+            ok &= ours::ring_enter(server_cap, 0, RingEnterOptions::Wait, &submitted, &cq_ready) ==
                       Status::Ok &&
                   cq_ready == 1u;
 
             u64 revoked_badge = 0;
             if (vault_v2.has_value()) {
-                host_v2.pump<KvAccumulate>(server_ep, event_ring::SandboxId{}, server_ep.handle(),
-                                           make_handler(*vault_v2), [&](u64 const dead) {
-                                               revoked_badge = dead;
-                                               if (dead == BOB_BADGE) {
-                                                   vault_v2->state().bob_total = 0;
-                                                   vault_v2->state().revocations += 1u;
-                                               }
-                                           });
+                host_v2.pump_protocol<KvProtocol>(server_ep, event_ring::SandboxId{},
+                                                  server_ep.handle(), make_handlers(*vault_v2),
+                                                  [&](u64 const dead) {
+                                                      revoked_badge = dead;
+                                                      if (dead == BOB_BADGE) {
+                                                          vault_v2->state().bob_total = 0;
+                                                          vault_v2->state().revocations += 1u;
+                                                      }
+                                                  });
                 ok &= revoked_badge == BOB_BADGE && vault_v2->state().bob_total == 0ull &&
                       vault_v2->state().alice_total == 42ull && vault_v2->state().revocations == 1u;
             }
