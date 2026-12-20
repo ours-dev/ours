@@ -6,6 +6,7 @@ import("//build/cpp/cpp_interface.gni")
 cpp_interface("headers") {
   public = [
     "include/event_ring/descriptor.hpp",
+    "include/event_ring/mapped_ring.hpp",
     "include/event_ring/ring_buffer.hpp",
     "include/event_ring/router.hpp",
   ]

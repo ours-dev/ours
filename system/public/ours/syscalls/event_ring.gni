@@ -1,0 +1,134 @@
+# Copyright 2026 The Ours Authors. All rights reserved.
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+# Capability-checked EventRing calls: shared-memory submission/completion ring
+# creation, one-way badged capability attenuation, cascading session revocation,
+# and batched ring submission/completion entry. Handlers live in
+# //kernel/lib/syscall/src/event_ring.cpp.
+ours_syscalls_event_ring = [
+  {
+    name = "ring_create"
+    brief = "Creates an EventRing and writes its capability token and shared VMO handle."
+    doc = [
+      "Allocates a pinned 4 KiB shared-memory page holding the submission and",
+      "completion rings, installs full Send|Receive|Mint|Grant|Manage authority",
+      "into the caller's capability table as |cap_out|, and returns a mappable",
+      "VMO handle in |vmo_out|. |options| must be RingCreateOptions::None.",
+    ]
+    args = [
+      {
+        name = "options"
+        type = "RingCreateOptions"
+      },
+      {
+        name = "cap_out"
+        type = "CapToken"
+        dir = "out"
+      },
+      {
+        name = "vmo_out"
+        type = "Uandle"
+        dir = "out"
+      },
+    ]
+    attrs = []
+    ret = "Status"
+    category = "event_ring"
+  },
+  {
+    name = "cap_attenuate"
+    brief = "Derives a narrower capability from |src_cap| with an optional kernel-stamped |badge|."
+    doc = [
+      "Monotonically intersects |src_cap|'s rights with |rights_mask|. When",
+      "|badge| is non-zero, |src_cap| must hold CapRights::Mint and carry no",
+      "prior badge; the derived capability receives |badge|, strips Mint so",
+      "recipients can never forge or alter sender identity, and binds to a",
+      "dedicated child quota node for O(N) session revocation.",
+    ]
+    args = [
+      {
+        name = "src_cap"
+        type = "CapToken"
+      },
+      {
+        name = "rights_mask"
+        type = "CapRights"
+      },
+      {
+        name = "badge"
+        type = "u64"
+      },
+      {
+        name = "out_cap"
+        type = "CapToken"
+        dir = "out"
+      },
+    ]
+    attrs = []
+    ret = "Status"
+    category = "event_ring"
+  },
+  {
+    name = "cap_revoke"
+    brief = "Revokes |target_cap| and optionally posts a BadgeRevoked event onto |notify_ring_cap|."
+    doc = [
+      "For a badged client capability, revokes its session quota node, sweeps",
+      "all derived capabilities and in-flight one-shot reply tokens, and,",
+      "when |notify_ring_cap| is not CapToken::Invalid, posts a BadgeRevoked",
+      "completion carrying the client's badge. For an unbadged EventRing root",
+      "capability, tears down the ring and releases its pinned backing page.",
+    ]
+    args = [
+      {
+        name = "target_cap"
+        type = "CapToken"
+      },
+      {
+        name = "notify_ring_cap"
+        type = "CapToken"
+      },
+    ]
+    attrs = []
+    ret = "Status"
+    category = "event_ring"
+  },
+  {
+    name = "ring_enter"
+    brief = "Drains up to |max_submit| SQ descriptors from |ring_cap| and reports ready CQ entries."
+    doc = [
+      "|ring_cap| must name a live EventRing with CapRights::Receive. Copies",
+      "each submission descriptor onto the kernel stack once before validating",
+      "target capabilities and routing requests or one-shot replies, then",
+      "writes the routed count to |submitted_out| and ready completion count",
+      "to |cq_ready_out|.",
+    ]
+    args = [
+      {
+        name = "ring_cap"
+        type = "CapToken"
+      },
+      {
+        name = "max_submit"
+        type = "u32"
+      },
+      {
+        name = "options"
+        type = "RingEnterOptions"
+      },
+      {
+        name = "submitted_out"
+        type = "u32"
+        dir = "out"
+      },
+      {
+        name = "cq_ready_out"
+        type = "u32"
+        dir = "out"
+      },
+    ]
+    attrs = []
+    ret = "Status"
+    category = "event_ring"
+  },
+]

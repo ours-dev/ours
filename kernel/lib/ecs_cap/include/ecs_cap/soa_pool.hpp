@@ -108,9 +108,9 @@ class SoaObjectPool final {
     }
 
     /// Reclaims every live slot backed by a revoked quota node in one contiguous O(N) sweep,
-    /// refunding active ancestor pools without recursive destructor chains.
-    template <usize LedgerCap>
-    auto sweep_revoked(QuotaLedger<LedgerCap> &ledger) noexcept -> usize {
+    /// invoking |on_reclaimed| with each reclaimed slot index before refunding active ancestors.
+    template <usize LedgerCap, typename Fn>
+    auto sweep_revoked(QuotaLedger<LedgerCap> &ledger, Fn &&on_reclaimed) noexcept -> usize {
         usize reclaimed = 0;
         for (u32 i = 0; i < static_cast<u32>(Capacity); ++i) {
             auto const gen = m_generations[i].load(std::memory_order_acquire);
@@ -119,11 +119,30 @@ class SoaObjectPool final {
             }
             if (!ledger.is_active(m_owners[i])) {
                 if (destroy(ledger, EntityId<Tag>{.index = i, .generation = gen}).has_value()) {
+                    on_reclaimed(i);
                     ++reclaimed;
                 }
             }
         }
         return reclaimed;
+    }
+
+    /// Reclaims every live slot backed by a revoked quota node in one contiguous O(N) sweep,
+    /// refunding active ancestor pools without recursive destructor chains.
+    template <usize LedgerCap>
+    auto sweep_revoked(QuotaLedger<LedgerCap> &ledger) noexcept -> usize {
+        return sweep_revoked(ledger, [](u32) {});
+    }
+
+    /// Visits every currently live entity ID in contiguous slot order.
+    template <typename Fn>
+    auto for_each_live(Fn &&visit) const noexcept -> void {
+        for (u32 i = 0; i < static_cast<u32>(Capacity); ++i) {
+            auto const gen = m_generations[i].load(std::memory_order_acquire);
+            if ((gen & 1u) != 0u) {
+                visit(EntityId<Tag>{.index = i, .generation = gen});
+            }
+        }
     }
 
     [[nodiscard]]

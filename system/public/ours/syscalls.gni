@@ -30,6 +30,7 @@ import("syscalls/bti.gni")
 import("syscalls/channel.gni")
 import("syscalls/command.gni")
 import("syscalls/debug.gni")
+import("syscalls/event_ring.gni")
 import("syscalls/exception.gni")
 import("syscalls/handle.gni")
 import("syscalls/interrupt.gni")
@@ -50,7 +51,7 @@ ours_syscalls =
     ours_syscalls_process + ours_syscalls_task + ours_syscalls_vmo +
     ours_syscalls_vma + ours_syscalls_exception + ours_syscalls_interrupt +
     ours_syscalls_sampler + ours_syscalls_ioport + ours_syscalls_pager +
-    ours_syscalls_bti + ours_syscalls_time
+    ours_syscalls_bti + ours_syscalls_time + ours_syscalls_event_ring
 
 # The categories in number order, for the build steps that lay outputs out
 # from the list: system/public/BUILD.gn's action declares one generated
@@ -73,4 +74,5 @@ ours_syscall_categories = [
   "pager",
   "bti",
   "time",
+  "event_ring",
 ]

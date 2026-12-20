@@ -1,0 +1,139 @@
+/// SPDX-License-Identifier: MIT
+/// Copyright (c) 2026 ours Developers
+#include <syscall/handlers.hpp>
+
+#include <event_ring_k/engine.hpp>
+#include <ours/event_ring.hpp>
+#include <ours/object/handle.hpp>
+#include <ours/object/handle_table.hpp>
+#include <ours/object/process_dispatcher.hpp>
+#include <ours/object/vmo_dispatcher.hpp>
+#include <ours/status.hpp>
+#include <ours/types.hpp>
+
+namespace ours::syscall {
+using event_ring_k::KernelRingEngine;
+using object::KernelHandle;
+using object::ProcessDispatcher;
+using object::VmoDispatcher;
+
+/// Allocates a pinned 4 KiB shared-memory EventRing and publishes both its capability token and
+/// its mappable VMO handle in strict rollback-safe order (design 4.1).
+auto ring_create(RingCreateOptions const options, user_copy::UserOutPtr<CapToken> const cap_out,
+                 user_copy::UserOutPtr<ours::Uandle> const vmo_out) -> Status {
+    if (options != RingCreateOptions::None ||
+        !user_copy::is_user_range(cap_out.address(), sizeof(CapToken)) ||
+        !user_copy::is_user_range(vmo_out.address(), sizeof(ours::Uandle))) {
+        return Status::InvArgs;
+    }
+
+    auto *const process = ProcessDispatcher::current();
+    if (process == nullptr) {
+        return Status::BadState;
+    }
+    auto const domain_koid = process->koid();
+    auto &engine = KernelRingEngine::global();
+
+    CapToken minted = CapToken::Invalid;
+    KernelHandle<VmoDispatcher> vmo;
+    Rights vmo_rights = Rights::None;
+    if (auto const st = engine.create_ring(domain_koid, options, &minted, &vmo, &vmo_rights);
+        st != Status::Ok) {
+        return st;
+    }
+
+    auto handle =
+        object::Handle::make(KernelHandle<object::Dispatcher>(ustl::move(vmo)), vmo_rights);
+    if (!handle) {
+        auto _ = engine.revoke_cap(domain_koid, minted, CapToken::Invalid);
+        return Status::NoResource;
+    }
+
+    auto &table = process->handle_table();
+    if (auto const st = cap_out.copy_to_user(minted); st != Status::Ok) {
+        auto _ = engine.revoke_cap(domain_koid, minted, CapToken::Invalid);
+        return st;
+    }
+    if (auto const st = vmo_out.copy_to_user(table.value_of(*handle)); st != Status::Ok) {
+        auto _ = engine.revoke_cap(domain_koid, minted, CapToken::Invalid);
+        return st;
+    }
+
+    auto _ = table.add(ustl::move(handle));
+    return Status::Ok;
+}
+
+/// Derives a narrower or one-way badged capability from |src_cap| (`BadHandle > AccessDenied >
+/// InvArgs`, design 4.5), rolling back the minted slot if copying |out_cap| faults.
+auto cap_attenuate(CapToken const src_cap, CapRights const rights_mask, u64 const badge,
+                   user_copy::UserOutPtr<CapToken> const out_cap) -> Status {
+    auto *const process = ProcessDispatcher::current();
+    if (process == nullptr) {
+        return Status::BadState;
+    }
+    auto const domain_koid = process->koid();
+    auto &engine = KernelRingEngine::global();
+
+    if (auto const st = engine.precheck_attenuate(domain_koid, src_cap, rights_mask, badge);
+        st != Status::Ok) {
+        return st;
+    }
+    if (!user_copy::is_user_range(out_cap.address(), sizeof(CapToken))) {
+        return Status::InvArgs;
+    }
+
+    CapToken derived = CapToken::Invalid;
+    if (auto const st = engine.attenuate_cap(domain_koid, src_cap, rights_mask, badge, &derived);
+        st != Status::Ok) {
+        return st;
+    }
+    if (auto const st = out_cap.copy_to_user(derived); st != Status::Ok) {
+        auto _ = engine.revoke_cap(domain_koid, derived, CapToken::Invalid);
+        return st;
+    }
+    return Status::Ok;
+}
+
+/// Revokes |target_cap| and optionally posts a `BadgeRevoked` completion onto |notify_ring_cap|.
+auto cap_revoke(CapToken const target_cap, CapToken const notify_ring_cap) -> Status {
+    auto *const process = ProcessDispatcher::current();
+    if (process == nullptr) {
+        return Status::BadState;
+    }
+    return KernelRingEngine::global().revoke_cap(process->koid(), target_cap, notify_ring_cap);
+}
+
+/// Drains up to |max_submit| SQ descriptors from |ring_cap| and reports routed submissions and
+/// ready CQ completions. Resolves |ring_cap| ahead of option and pointer checks (design 4.5).
+auto ring_enter(CapToken const ring_cap, u32 const max_submit, RingEnterOptions const options,
+                user_copy::UserOutPtr<u32> const submitted_out,
+                user_copy::UserOutPtr<u32> const cq_ready_out) -> Status {
+    auto *const process = ProcessDispatcher::current();
+    if (process == nullptr) {
+        return Status::BadState;
+    }
+    auto const domain_koid = process->koid();
+    auto &engine = KernelRingEngine::global();
+
+    if (auto const st = engine.validate_enter_cap(domain_koid, ring_cap); st != Status::Ok) {
+        return st;
+    }
+    if (options != RingEnterOptions::None ||
+        !user_copy::is_user_range(submitted_out.address(), sizeof(u32)) ||
+        !user_copy::is_user_range(cq_ready_out.address(), sizeof(u32))) {
+        return Status::InvArgs;
+    }
+
+    u32 submitted = 0;
+    u32 cq_ready = 0;
+    if (auto const st =
+            engine.enter_ring(domain_koid, ring_cap, max_submit, options, &submitted, &cq_ready);
+        st != Status::Ok) {
+        return st;
+    }
+    if (auto const st = submitted_out.copy_to_user(submitted); st != Status::Ok) {
+        return st;
+    }
+    return cq_ready_out.copy_to_user(cq_ready);
+}
+} // namespace ours::syscall

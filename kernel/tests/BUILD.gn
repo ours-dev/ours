@@ -360,12 +360,18 @@ kernel_test("vma_wx") {
   deps = _HEADER_DEPS
 }
 
+kernel_test("event_ring") {
+  sources = [ "event_ring_test.cpp" ]
+  deps = _HEADER_DEPS + [ "//kernel/lib/event_ring_k:headers" ]
+}
+
 # Kernel tests and the interface that runs them. The aggregate label is what
 # vmours.with-tests links.
 source_set("kernel.tests") {
   testonly = true
   deps = [
     ":dpc",
+    ":event_ring",
     ":framework",
     ":irq_domain",
     ":ktest_death",

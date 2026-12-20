@@ -29,7 +29,13 @@ namespace detail {
         auto (*allocate)(void *pool, usize bytes) noexcept -> void * = nullptr;
     };
 
+#if defined(__STDC_HOSTED__) && __STDC_HOSTED__ == 1
     inline thread_local ActiveSlabHooks ACTIVE_SLAB{};
+#else
+    // Freestanding ring-3 binaries run without a PT_TLS segment; keep hooks in zero-initialized
+    // .bss and prefer C++20 coroutine parameter preview via HandlerContext.
+    inline constinit ActiveSlabHooks ACTIVE_SLAB{};
+#endif
 } // namespace detail
 
 /// Fixed-slot, zero-heap coroutine frame allocator providing deterministic backpressure under

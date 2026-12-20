@@ -131,6 +131,28 @@ class QuotaLedger final {
         return {};
     }
 
+    /// Recycles revoked quota slots whose live charge count has drained to zero, advancing their
+    /// generation to even so stale QuotaIds remain invalid while slots can be reused.
+    auto reclaim_inactive() noexcept -> usize {
+        usize reclaimed = 0;
+        for (u32 i = 0; i < static_cast<u32>(MaxPools); ++i) {
+            auto gen = m_generations[i].load(std::memory_order_acquire);
+            if ((gen & 1u) == 0u) {
+                continue;
+            }
+            if (!m_active[i].load(std::memory_order_acquire) &&
+                m_used[i].load(std::memory_order_acquire) == 0u) {
+                m_parents[i] = NO_PARENT;
+                m_limits[i] = 0u;
+                if (m_generations[i].compare_exchange_strong(
+                        gen, gen + 1u, std::memory_order_acq_rel, std::memory_order_relaxed)) {
+                    ++reclaimed;
+                }
+            }
+        }
+        return reclaimed;
+    }
+
   private:
     static constexpr u32 NO_PARENT = 0xFFFF'FFFFu;
 

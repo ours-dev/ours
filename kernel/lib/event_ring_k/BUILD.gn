@@ -1,0 +1,32 @@
+import("//build/cpp/cpp_interface.gni")
+import("//build/toolchain/toolchain_environment.gni")
+
+# Kernel-resident EventRing capability table, hierarchical quota ledger, and
+# pinned shared-memory ring router backing the ring_create, cap_attenuate,
+# cap_revoke, and ring_enter system calls.
+cpp_interface("headers") {
+  public = [ "include/event_ring_k/engine.hpp" ]
+  public_deps = [
+    "//kernel/lib/ecs_cap:headers",
+    "//kernel/mm:headers",
+    "//kernel/object:headers",
+    "//system/lib/event_ring:headers",
+    "//system/lib/ustl:headers",
+    "//system/public",
+  ]
+  visibility = [ "*" ]
+}
+
+if (toolchain_environment == "kernel") {
+  source_set("event_ring_k") {
+    sources = [ "src/engine.cpp" ]
+    public_deps = [ ":headers" ]
+    deps = [
+      "//kernel/lib/gktl",
+      "//kernel/lib/logz4",
+      "//kernel/mm",
+      "//kernel/object:headers",
+    ]
+    visibility = [ "*" ]
+  }
+}

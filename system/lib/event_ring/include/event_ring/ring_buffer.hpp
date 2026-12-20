@@ -88,6 +88,35 @@ class SpscRingView final {
     std::span<Entry> m_entries;
     u32 m_mask;
 };
+
+/// Single-page shared-memory layout holding one EventRing's submission and completion rings.
+///
+/// Sized to fit inside a single 4 KiB VmObject page (`2560` bytes for Capacity = 16) with
+/// independent 64-byte cache lines for control indices and descriptors.
+template <usize Capacity = 16>
+struct alignas(64) SharedRingPage {
+    static_assert(Capacity > 0 && (Capacity & (Capacity - 1u)) == 0u);
+
+    RingControl sq_ctrl{.capacity = static_cast<u32>(Capacity)};
+    RingControl cq_ctrl{.capacity = static_cast<u32>(Capacity)};
+    std::array<SubmissionEntry, Capacity> sq_entries{};
+    std::array<CompletionEntry, Capacity> cq_entries{};
+
+    auto reset() noexcept -> void {
+        sq_ctrl.capacity = static_cast<u32>(Capacity);
+        sq_ctrl.flags = 0;
+        sq_ctrl.head.store(0u, std::memory_order_relaxed);
+        sq_ctrl.tail.store(0u, std::memory_order_relaxed);
+        sq_ctrl.dropped.store(0u, std::memory_order_relaxed);
+
+        cq_ctrl.capacity = static_cast<u32>(Capacity);
+        cq_ctrl.flags = 0;
+        cq_ctrl.head.store(0u, std::memory_order_relaxed);
+        cq_ctrl.tail.store(0u, std::memory_order_relaxed);
+        cq_ctrl.dropped.store(0u, std::memory_order_relaxed);
+    }
+};
+static_assert(sizeof(SharedRingPage<16>) == 2560);
 } // namespace event_ring
 
 #endif // #ifndef EVENT_RING_RING_BUFFER_HPP

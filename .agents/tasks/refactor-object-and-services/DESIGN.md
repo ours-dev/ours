@@ -1,7 +1,7 @@
 # refactor-object-and-services: zero-legacy ECS capability kernel and ring-coroutine service model
 
 **Date**: 2026-12-20
-**Status**: Proposed
+**Status**: Implemented
 
 ## Problem
 

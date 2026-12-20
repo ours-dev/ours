@@ -60,10 +60,12 @@ user_executable("shell") {
   deps = [
     ":programs",
     "//system/lib/bootfs:headers",
+    "//system/lib/event_ring:headers",
     "//system/lib/fsio",
     "//system/lib/protocols:client",
     "//system/lib/launch",
     "//system/lib/loop",
+    "//system/lib/svc_coro:headers",
     "//system/lib/wire",
   ]
 }

@@ -46,26 +46,7 @@ class RingRouter final {
         SandboxId owner{};
     };
 
-    struct RingPages {
-        RingControl sq_ctrl{.capacity = static_cast<u32>(RingCapacity)};
-        RingControl cq_ctrl{.capacity = static_cast<u32>(RingCapacity)};
-        std::array<SubmissionEntry, RingCapacity> sq_entries{};
-        std::array<CompletionEntry, RingCapacity> cq_entries{};
-
-        auto reset() noexcept -> void {
-            sq_ctrl.capacity = static_cast<u32>(RingCapacity);
-            sq_ctrl.flags = 0;
-            sq_ctrl.head.store(0u, std::memory_order_relaxed);
-            sq_ctrl.tail.store(0u, std::memory_order_relaxed);
-            sq_ctrl.dropped.store(0u, std::memory_order_relaxed);
-
-            cq_ctrl.capacity = static_cast<u32>(RingCapacity);
-            cq_ctrl.flags = 0;
-            cq_ctrl.head.store(0u, std::memory_order_relaxed);
-            cq_ctrl.tail.store(0u, std::memory_order_relaxed);
-            cq_ctrl.dropped.store(0u, std::memory_order_relaxed);
-        }
-    };
+    using RingPages = SharedRingPage<RingCapacity>;
 
     struct ReplyRoute {
         EventRingId server_ring{};
