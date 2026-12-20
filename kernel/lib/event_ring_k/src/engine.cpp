@@ -349,7 +349,7 @@ auto KernelRingEngine::create_ring(KoId const domain_koid, RingCreateOptions con
         auto const cap =
             ecs_cap::Capability::make(ecs_cap::PrimitiveKind::EventRing, ROOT_RING_RIGHTS,
                                       ring_id->index, ring_id->generation, quota, /*badge=*/0);
-        auto const slot = m_cap_tables[domain_id->index].insert(cap);
+        auto const slot = m_cap_tables[domain_id->index].insert_reclaiming(cap, m_quotas);
         if (!slot.has_value()) {
             teardown_ring_runtime(ring_id->index);
             doomed_vmo = std::move(m_ring_vmos[ring_id->index]);
@@ -442,7 +442,7 @@ auto KernelRingEngine::import_vmo(KoId const domain_koid, ustl::Arc<mm::VmObject
                 ecs_cap::PrimitiveKind::EventRing, ecs_rights, existing_ring->index,
                 existing_ring->generation, (*domain_meta)->root_quota,
                 /*badge=*/0);
-            auto const slot = m_cap_tables[domain_id->index].insert(cap);
+            auto const slot = m_cap_tables[domain_id->index].insert_reclaiming(cap, m_quotas);
             if (!slot.has_value()) {
                 return to_status(slot.error());
             }
@@ -482,7 +482,7 @@ auto KernelRingEngine::import_vmo(KoId const domain_koid, ustl::Arc<mm::VmObject
         auto const cap = ecs_cap::Capability::make(ecs_cap::PrimitiveKind::FrameObject,
                                                    to_ecs_rights(rights_mask), frame_id->index,
                                                    frame_id->generation, quota, /*badge=*/0);
-        auto const slot = m_cap_tables[domain_id->index].insert(cap);
+        auto const slot = m_cap_tables[domain_id->index].insert_reclaiming(cap, m_quotas);
         if (!slot.has_value()) {
             doomed_vmo = std::move(m_frame_vmos[frame_id->index]);
             auto _ = m_frames.destroy(m_quotas, *frame_id);
@@ -564,7 +564,7 @@ auto KernelRingEngine::create_hw_token_impl(KoId const domain_koid, bool const i
     auto const cap =
         ecs_cap::Capability::make(ecs_cap::PrimitiveKind::HwToken, to_ecs_rights(rights),
                                   hw_id->index, hw_id->generation, quota, /*badge=*/0);
-    auto const slot = m_cap_tables[domain_id->index].insert(cap);
+    auto const slot = m_cap_tables[domain_id->index].insert_reclaiming(cap, m_quotas);
     if (!slot.has_value()) {
         teardown_hw_token_runtime(hw_id->index);
         auto _ = m_hw_tokens.destroy(m_quotas, *hw_id);
@@ -653,7 +653,7 @@ auto KernelRingEngine::grant_cap(KoId const src_domain_koid, CapToken const src_
         derived->quota = minted_session_quota;
     }
 
-    auto const installed = m_cap_tables[dst_domain->index].insert(*derived);
+    auto const installed = m_cap_tables[dst_domain->index].insert_reclaiming(*derived, m_quotas);
     if (!installed.has_value()) {
         if (minted_session_quota.alive()) {
             auto _ = m_quotas.revoke(minted_session_quota);
@@ -708,7 +708,7 @@ auto KernelRingEngine::register_frame_vmo(KoId const domain_koid, ustl::Arc<mm::
         auto const cap =
             ecs_cap::Capability::make(ecs_cap::PrimitiveKind::FrameObject, to_ecs_rights(rights),
                                       frame_id->index, frame_id->generation, quota, /*badge=*/0);
-        auto const slot = m_cap_tables[domain_id->index].insert(cap);
+        auto const slot = m_cap_tables[domain_id->index].insert_reclaiming(cap, m_quotas);
         if (!slot.has_value()) {
             doomed_vmo = std::move(m_frame_vmos[frame_id->index]);
             auto _ = m_frames.destroy(m_quotas, *frame_id);
@@ -805,10 +805,16 @@ auto KernelRingEngine::revoke_cap(KoId const domain_koid, CapToken const target_
 
         if (target->badge != 0) {
             auto const revoked_badge = target->badge;
-            if (!m_quotas.revoke(target->quota).has_value()) {
+            auto const session_quota = target->quota;
+            if (!m_quotas.revoke(session_quota).has_value()) {
                 return Status::BadHandle;
             }
-            sweep_all_locked(doomed, doomed_count);
+            auto _ = caps.remove(target_slot);
+            if (!m_quotas.has_children(session_quota) && m_quotas.used(session_quota) == 0u) {
+                auto _ = m_quotas.try_reclaim_leaf(session_quota);
+            } else {
+                sweep_all_locked(doomed, doomed_count);
+            }
 
             if (notify_ring.alive() && m_rings.column<RingMeta>(notify_ring).has_value()) {
                 ::event_ring::CompletionEntry const notice{
@@ -1197,7 +1203,8 @@ auto KernelRingEngine::prepare_delegated_payload_locked(
         if (!ro_frame.has_value()) {
             return false;
         }
-        auto const installed = m_cap_tables[dst_domain.index].insert(*ro_frame);
+        auto const installed =
+            m_cap_tables[dst_domain.index].insert_reclaiming(*ro_frame, m_quotas);
         if (!installed.has_value()) {
             return false;
         }
@@ -1264,7 +1271,7 @@ auto KernelRingEngine::prepare_delegated_payload_locked(
             derived->quota = minted_quota;
         }
 
-        auto const installed = m_cap_tables[dst_domain.index].insert(*derived);
+        auto const installed = m_cap_tables[dst_domain.index].insert_reclaiming(*derived, m_quotas);
         if (!installed.has_value()) {
             if (minted_quota.alive()) {
                 auto _ = m_quotas.revoke(minted_quota);

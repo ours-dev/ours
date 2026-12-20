@@ -7,6 +7,7 @@
 
 #include <array>
 #include <atomic>
+#include <bit>
 #include <expected>
 #include <tuple>
 #include <type_traits>
@@ -16,10 +17,12 @@
 #include <ecs_cap/quota_pool.hpp>
 
 namespace ecs_cap {
-/// Structure-of-Arrays (SoA) kernel object pool backed by explicit quota accounting.
+/// Structure-of-Arrays (SoA) kernel object pool backed by explicit quota accounting and O(1)
+/// 64-bit word occupancy bitmasks.
 ///
 /// Each component type occupies its own contiguous array so hot lookups touch only the requested
-/// column and the generation array, avoiding pointer chasing and false sharing with cold metadata.
+/// column and the generation array, while `m_live_mask` makes free-slot discovery O(1) and visits
+/// only live occupied entries during revocation sweeps.
 template <typename Tag, usize Capacity, typename... Components>
 class SoaObjectPool final {
   public:
@@ -31,7 +34,7 @@ class SoaObjectPool final {
     SoaObjectPool(SoaObjectPool const &) = delete;
     auto operator=(SoaObjectPool const &) -> SoaObjectPool & = delete;
 
-    /// Charges |quota| in |ledger| and initializes all component columns of a free slot.
+    /// Charges |quota| in |ledger| and initializes all component columns of a free slot in O(1).
     template <usize LedgerCap, typename... InitArgs>
         requires(sizeof...(InitArgs) == sizeof...(Components))
     [[nodiscard]]
@@ -41,17 +44,26 @@ class SoaObjectPool final {
             return std::unexpected(charged.error());
         }
 
-        for (u32 i = 0; i < static_cast<u32>(Capacity); ++i) {
-            auto gen = m_generations[i].load(std::memory_order_relaxed);
-            if ((gen & 1u) != 0u) {
-                continue;
-            }
-            if (m_generations[i].compare_exchange_strong(gen, gen + 1u, std::memory_order_acq_rel,
-                                                         std::memory_order_relaxed)) {
-                m_owners[i] = quota;
-                write_columns(i, std::forward<InitArgs>(args)...);
-                m_live_count.fetch_add(1u, std::memory_order_relaxed);
-                return EntityId<Tag>{.index = i, .generation = gen + 1u};
+        for (usize w = 0; w < WORDS; ++w) {
+            auto const valid = word_valid_mask(w);
+            u64 free_bits = (~m_live_mask[w].load(std::memory_order_relaxed)) & valid;
+            while (free_bits != 0u) {
+                auto const bit = static_cast<u32>(std::countr_zero(free_bits));
+                auto const i = static_cast<u32>(w * 64u) + bit;
+                auto gen = m_generations[i].load(std::memory_order_relaxed);
+                if ((gen & 1u) != 0u) {
+                    free_bits &= (free_bits - 1u);
+                    continue;
+                }
+                if (m_generations[i].compare_exchange_strong(
+                        gen, gen + 1u, std::memory_order_acq_rel, std::memory_order_relaxed)) {
+                    m_owners[i] = quota;
+                    write_columns(i, std::forward<InitArgs>(args)...);
+                    m_live_mask[w].fetch_or(u64{1} << bit, std::memory_order_release);
+                    m_live_count.fetch_add(1u, std::memory_order_relaxed);
+                    return EntityId<Tag>{.index = i, .generation = gen + 1u};
+                }
+                free_bits = (~m_live_mask[w].load(std::memory_order_relaxed)) & valid;
             }
         }
 
@@ -86,7 +98,7 @@ class SoaObjectPool final {
     }
 
     /// Destroys |id|, clears its component columns, advances generation to the next even number,
-    /// and refunds its owning quota pool.
+    /// clears its occupancy bit, and refunds its owning quota pool.
     template <usize LedgerCap>
     [[nodiscard]]
     auto destroy(QuotaLedger<LedgerCap> &ledger, EntityId<Tag> const id) noexcept
@@ -102,45 +114,64 @@ class SoaObjectPool final {
         auto const owner = m_owners[id.index];
         m_owners[id.index] = QuotaId{};
         reset_columns(id.index);
+        m_live_mask[id.index >> 6u].fetch_and(~(u64{1} << (id.index & 63u)),
+                                              std::memory_order_release);
         m_live_count.fetch_sub(1u, std::memory_order_relaxed);
         ledger.refund(owner);
         return {};
     }
 
-    /// Reclaims every live slot backed by a revoked quota node in one contiguous O(N) sweep,
-    /// invoking |on_reclaimed| with each reclaimed slot index before refunding active ancestors.
+    /// Reclaims every live slot backed by a revoked quota node by scanning only set bits in
+    /// `m_live_mask`, invoking |on_reclaimed| with each reclaimed slot index.
     template <usize LedgerCap, typename Fn>
     auto sweep_revoked(QuotaLedger<LedgerCap> &ledger, Fn &&on_reclaimed) noexcept -> usize {
+        if (m_live_count.load(std::memory_order_relaxed) == 0u) {
+            return 0u;
+        }
         usize reclaimed = 0;
-        for (u32 i = 0; i < static_cast<u32>(Capacity); ++i) {
-            auto const gen = m_generations[i].load(std::memory_order_acquire);
-            if ((gen & 1u) == 0u) {
-                continue;
-            }
-            if (!ledger.is_active(m_owners[i])) {
-                if (destroy(ledger, EntityId<Tag>{.index = i, .generation = gen}).has_value()) {
-                    on_reclaimed(i);
-                    ++reclaimed;
+        for (usize w = 0; w < WORDS; ++w) {
+            u64 bits = m_live_mask[w].load(std::memory_order_acquire);
+            while (bits != 0u) {
+                auto const bit = static_cast<u32>(std::countr_zero(bits));
+                bits &= (bits - 1u);
+                auto const i = static_cast<u32>(w * 64u) + bit;
+                auto const gen = m_generations[i].load(std::memory_order_acquire);
+                if ((gen & 1u) == 0u) {
+                    continue;
+                }
+                if (!ledger.is_active(m_owners[i])) {
+                    if (destroy(ledger, EntityId<Tag>{.index = i, .generation = gen}).has_value()) {
+                        on_reclaimed(i);
+                        ++reclaimed;
+                    }
                 }
             }
         }
         return reclaimed;
     }
 
-    /// Reclaims every live slot backed by a revoked quota node in one contiguous O(N) sweep,
-    /// refunding active ancestor pools without recursive destructor chains.
+    /// Reclaims every live slot backed by a revoked quota node without recursive destructor chains.
     template <usize LedgerCap>
     auto sweep_revoked(QuotaLedger<LedgerCap> &ledger) noexcept -> usize {
         return sweep_revoked(ledger, [](u32) {});
     }
 
-    /// Visits every currently live entity ID in contiguous slot order.
+    /// Visits every currently live entity ID by scanning only set bits in `m_live_mask`.
     template <typename Fn>
     auto for_each_live(Fn &&visit) const noexcept -> void {
-        for (u32 i = 0; i < static_cast<u32>(Capacity); ++i) {
-            auto const gen = m_generations[i].load(std::memory_order_acquire);
-            if ((gen & 1u) != 0u) {
-                visit(EntityId<Tag>{.index = i, .generation = gen});
+        if (m_live_count.load(std::memory_order_relaxed) == 0u) {
+            return;
+        }
+        for (usize w = 0; w < WORDS; ++w) {
+            u64 bits = m_live_mask[w].load(std::memory_order_acquire);
+            while (bits != 0u) {
+                auto const bit = static_cast<u32>(std::countr_zero(bits));
+                bits &= (bits - 1u);
+                auto const i = static_cast<u32>(w * 64u) + bit;
+                auto const gen = m_generations[i].load(std::memory_order_acquire);
+                if ((gen & 1u) != 0u) {
+                    visit(EntityId<Tag>{.index = i, .generation = gen});
+                }
             }
         }
     }
@@ -151,6 +182,14 @@ class SoaObjectPool final {
     }
 
   private:
+    static constexpr usize WORDS = (Capacity + 63u) / 64u;
+
+    [[nodiscard]]
+    static constexpr auto word_valid_mask(usize const w) noexcept -> u64 {
+        auto const rem = Capacity - w * 64u;
+        return rem >= 64u ? ~u64{0} : ((u64{1} << rem) - 1u);
+    }
+
     template <typename... InitArgs>
     auto write_columns(u32 const idx, InitArgs &&...args) noexcept -> void {
         (
@@ -165,6 +204,7 @@ class SoaObjectPool final {
         ([&] { std::get<std::array<Components, Capacity>>(m_columns)[idx] = Components{}; }(), ...);
     }
 
+    alignas(64) std::array<std::atomic<u64>, WORDS> m_live_mask{};
     alignas(64) std::array<std::atomic<u32>, Capacity> m_generations{};
     std::array<QuotaId, Capacity> m_owners{};
     std::tuple<std::array<Components, Capacity>...> m_columns{};

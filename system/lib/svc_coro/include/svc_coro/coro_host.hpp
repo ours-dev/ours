@@ -6,6 +6,7 @@
 #include <ours/types.hpp>
 
 #include <array>
+#include <bit>
 #include <coroutine>
 #include <expected>
 #include <type_traits>
@@ -42,8 +43,8 @@ namespace detail {
 #endif
 } // namespace detail
 
-/// Fixed-slot, zero-heap coroutine frame allocator providing deterministic backpressure under
-/// `-fno-exceptions`.
+/// Fixed-slot, zero-heap coroutine frame allocator with O(1) 64-bit word occupancy bitmask
+/// allocation providing deterministic backpressure under `-fno-exceptions`.
 template <usize SlotBytes = 512, usize MaxFrames = 16>
 class CoroSlabPool final {
   public:
@@ -57,23 +58,27 @@ class CoroSlabPool final {
 
     [[nodiscard]]
     auto allocate(usize const frame_bytes) noexcept -> void * {
-        if (frame_bytes + sizeof(detail::SlabBlockHeader) > SlotBytes) {
+        if (frame_bytes + sizeof(detail::SlabBlockHeader) > SlotBytes || m_used >= MaxFrames) {
             return nullptr;
         }
-        for (u32 i = 0; i < static_cast<u32>(MaxFrames); ++i) {
-            if (!m_in_use[i]) {
-                m_in_use[i] = true;
-                ++m_used;
-                auto *const raw = m_storage[i].bytes.data();
-                auto *const hdr = reinterpret_cast<detail::SlabBlockHeader *>(raw);
-                *hdr = detail::SlabBlockHeader{
-                    .release = &CoroSlabPool::release_thunk,
-                    .pool = this,
-                    .slot_index = i,
-                    .reserved = 0,
-                };
-                return raw + sizeof(detail::SlabBlockHeader);
+        for (usize w = 0; w < WORDS; ++w) {
+            u64 const free_bits = (~m_used_mask[w]) & word_valid_mask(w);
+            if (free_bits == 0u) {
+                continue;
             }
+            auto const bit = static_cast<u32>(std::countr_zero(free_bits));
+            auto const i = static_cast<u32>(w * 64u) + bit;
+            m_used_mask[w] |= (u64{1} << bit);
+            ++m_used;
+            auto *const raw = m_storage[i].bytes.data();
+            auto *const hdr = reinterpret_cast<detail::SlabBlockHeader *>(raw);
+            *hdr = detail::SlabBlockHeader{
+                .release = &CoroSlabPool::release_thunk,
+                .pool = this,
+                .slot_index = i,
+                .reserved = 0,
+            };
+            return raw + sizeof(detail::SlabBlockHeader);
         }
         return nullptr;
     }
@@ -89,19 +94,31 @@ class CoroSlabPool final {
 
     static auto release_thunk(void *const pool, u32 const slot_index) noexcept -> void {
         auto *const self = static_cast<CoroSlabPool *>(pool);
-        if (slot_index < MaxFrames && self->m_in_use[slot_index]) {
-            self->m_in_use[slot_index] = false;
-            --self->m_used;
+        if (slot_index < MaxFrames) {
+            auto const w = slot_index >> 6u;
+            auto const mask = u64{1} << (slot_index & 63u);
+            if ((self->m_used_mask[w] & mask) != 0u) {
+                self->m_used_mask[w] &= ~mask;
+                --self->m_used;
+            }
         }
     }
 
   private:
+    static constexpr usize WORDS = (MaxFrames + 63u) / 64u;
+
+    [[nodiscard]]
+    static constexpr auto word_valid_mask(usize const w) noexcept -> u64 {
+        auto const rem = MaxFrames - w * 64u;
+        return rem >= 64u ? ~u64{0} : ((u64{1} << rem) - 1u);
+    }
+
     struct alignas(16) SlotStorage {
         std::array<std::byte, SlotBytes> bytes{};
     };
 
     std::array<SlotStorage, MaxFrames> m_storage{};
-    std::array<bool, MaxFrames> m_in_use{};
+    std::array<u64, WORDS> m_used_mask{};
     usize m_used = 0;
 };
 
@@ -440,23 +457,32 @@ class HandlerContext final {
 
 /// Structure-of-Arrays coroutine service host multiplexing multi-method Protocol requests,
 /// hardware/virtual IRQ wakeups, nested sub-RPC replies, and BadgeRevoked teardown onto a fixed
-/// zero-heap slab pool.
+/// zero-heap slab pool using O(1) 64-bit occupancy bitmasks.
 template <usize MaxInFlight = 16, usize FrameSlotBytes = 512>
 class CoroServiceHost final: public SuspendHooks {
   public:
+    static_assert(MaxInFlight > 0);
+
     constexpr CoroServiceHost() = default;
 
     CoroServiceHost(CoroServiceHost const &) = delete;
     auto operator=(CoroServiceHost const &) -> CoroServiceHost & = delete;
 
     ~CoroServiceHost() {
-        for (u32 i = 0; i < static_cast<u32>(MaxInFlight); ++i) {
-            if (m_active[i] && m_coro_addrs[i] != nullptr) {
-                std::coroutine_handle<>::from_address(m_coro_addrs[i]).destroy();
-                m_coro_addrs[i] = nullptr;
-                m_active[i] = false;
+        for (usize w = 0; w < WORDS; ++w) {
+            u64 bits = m_active_mask[w];
+            while (bits != 0u) {
+                auto const bit = static_cast<u32>(std::countr_zero(bits));
+                bits &= (bits - 1u);
+                auto const i = static_cast<u32>(w * 64u) + bit;
+                if (m_coro_addrs[i] != nullptr) {
+                    std::coroutine_handle<>::from_address(m_coro_addrs[i]).destroy();
+                    m_coro_addrs[i] = nullptr;
+                }
             }
+            m_active_mask[w] = 0u;
         }
+        m_in_flight = 0;
     }
 
     auto park_on_ticket(u32 const slot, CompletionTicket const ticket) noexcept -> void override {
@@ -466,14 +492,17 @@ class CoroServiceHost final: public SuspendHooks {
     }
 
     [[nodiscard]]
-    auto resumed_cqe(u32 const slot) const noexcept
+    auto resumed_cqe(u32 const /*slot*/) const noexcept
         -> event_ring::CompletionEntry const & override {
-        return slot < MaxInFlight ? m_resumed_cqes[slot] : m_empty_cqe;
+        return m_current_resumed_cqe != nullptr ? *m_current_resumed_cqe : m_empty_cqe;
     }
 
     [[nodiscard]]
     auto request_cqe(u32 const slot) const noexcept
         -> event_ring::CompletionEntry const & override {
+        if (slot == m_starting_slot && m_current_request_cqe != nullptr) {
+            return *m_current_request_cqe;
+        }
         return slot < MaxInFlight ? m_request_cqes[slot] : m_empty_cqe;
     }
 
@@ -546,15 +575,24 @@ class CoroServiceHost final: public SuspendHooks {
                     }
                     case event_ring::CompletionKind::BadgeRevoked: {
                         auto const dead_badge = cqe.sender_badge;
-                        for (u32 i = 0; i < static_cast<u32>(MaxInFlight); ++i) {
-                            if (!m_active[i] || m_badges[i] != dead_badge) {
-                                continue;
+                        if (m_in_flight > 0u) {
+                            for (usize w = 0; w < WORDS; ++w) {
+                                u64 bits = m_active_mask[w];
+                                while (bits != 0u) {
+                                    auto const bit = static_cast<u32>(std::countr_zero(bits));
+                                    bits &= (bits - 1u);
+                                    auto const i = static_cast<u32>(w * 64u) + bit;
+                                    if (m_badges[i] != dead_badge) {
+                                        continue;
+                                    }
+                                    if (m_coro_addrs[i] != nullptr) {
+                                        std::coroutine_handle<>::from_address(m_coro_addrs[i])
+                                            .destroy();
+                                        m_coro_addrs[i] = nullptr;
+                                    }
+                                    clear_slot(i);
+                                }
                             }
-                            if (m_coro_addrs[i] != nullptr) {
-                                std::coroutine_handle<>::from_address(m_coro_addrs[i]).destroy();
-                                m_coro_addrs[i] = nullptr;
-                            }
-                            clear_slot(i);
                         }
                         on_revoked(dead_badge);
                         return;
@@ -577,6 +615,13 @@ class CoroServiceHost final: public SuspendHooks {
 
   private:
     static constexpr u32 NO_SLOT = 0xFFFF'FFFFu;
+    static constexpr usize WORDS = (MaxInFlight + 63u) / 64u;
+
+    [[nodiscard]]
+    static constexpr auto word_valid_mask(usize const w) noexcept -> u64 {
+        auto const rem = MaxInFlight - w * 64u;
+        return rem >= 64u ? ~u64{0} : ((u64{1} << rem) - 1u);
+    }
 
     using SubmitThunk = auto (*)(void *ctx, event_ring::SubmissionEntry const &sqe) noexcept
         -> bool;
@@ -596,7 +641,7 @@ class CoroServiceHost final: public SuspendHooks {
         }
 
         ScopedPumpSubmit(ScopedPumpSubmit const &) = delete;
-        auto operator=(ScopedPumpSubmit const &) -> ScopedPumpSubmit & = delete;
+        auto operator=(ScopedPumpSubmit const &) -> CoroServiceHost::ScopedPumpSubmit & = delete;
 
         ~ScopedPumpSubmit() {
             m_host.m_submit_ctx = m_prev_ctx;
@@ -635,15 +680,22 @@ class CoroServiceHost final: public SuspendHooks {
         }
 
         m_tickets[slot] = CompletionTicket::none();
-        m_request_cqes[slot] = cqe;
-        m_resumed_cqes[slot] = {};
-        HandlerContext ctx{*this, slot};
+        auto const *const prev_req_cqe = m_current_request_cqe;
+        auto const prev_starting = m_starting_slot;
+        m_current_request_cqe = &cqe;
+        m_starting_slot = slot;
 
+        HandlerContext ctx{*this, slot};
         auto task = invoke_method_handler<Method>(handler, ctx, cqe.sender_badge, *req);
         if (!task.valid()) {
+            m_current_request_cqe = prev_req_cqe;
+            m_starting_slot = prev_starting;
             return true;
         }
         task.resume();
+        m_current_request_cqe = prev_req_cqe;
+        m_starting_slot = prev_starting;
+
         if (task.done()) {
             auto const resp = task.take_result();
             auto _ = enqueue_sqe(detail::encode_method_reply<typename Method::Response>(
@@ -651,7 +703,8 @@ class CoroServiceHost final: public SuspendHooks {
             return true;
         }
 
-        m_active[slot] = true;
+        m_request_cqes[slot] = cqe;
+        m_active_mask[slot >> 6u] |= (u64{1} << (slot & 63u));
         m_badges[slot] = cqe.sender_badge;
         m_reply_tokens[slot] = cqe.reply_token;
         m_ordinals[slot] = cqe.ordinal;
@@ -691,28 +744,43 @@ class CoroServiceHost final: public SuspendHooks {
     }
 
     auto resume_matching_tickets(event_ring::CompletionEntry const &cqe) noexcept -> void {
-        for (u32 i = 0; i < static_cast<u32>(MaxInFlight); ++i) {
-            if (!m_active[i] || !m_tickets[i].matches(cqe) || m_resume_fns[i] == nullptr) {
-                continue;
-            }
-            m_tickets[i] = CompletionTicket::none();
-            m_resumed_cqes[i] = cqe;
-            m_resume_fns[i](*this, i);
+        if (m_in_flight == 0u) {
+            return;
         }
+        auto const *const prev_resumed = m_current_resumed_cqe;
+        m_current_resumed_cqe = &cqe;
+        for (usize w = 0; w < WORDS; ++w) {
+            u64 bits = m_active_mask[w];
+            while (bits != 0u) {
+                auto const bit = static_cast<u32>(std::countr_zero(bits));
+                bits &= (bits - 1u);
+                auto const i = static_cast<u32>(w * 64u) + bit;
+                if (!m_tickets[i].matches(cqe) || m_resume_fns[i] == nullptr) {
+                    continue;
+                }
+                m_tickets[i] = CompletionTicket::none();
+                m_resume_fns[i](*this, i);
+            }
+        }
+        m_current_resumed_cqe = prev_resumed;
     }
 
     [[nodiscard]]
     auto find_free_slot() const noexcept -> u32 {
-        for (u32 i = 0; i < static_cast<u32>(MaxInFlight); ++i) {
-            if (!m_active[i]) {
-                return i;
+        if (m_in_flight >= MaxInFlight) {
+            return NO_SLOT;
+        }
+        for (usize w = 0; w < WORDS; ++w) {
+            u64 const free_bits = (~m_active_mask[w]) & word_valid_mask(w);
+            if (free_bits != 0u) {
+                return static_cast<u32>(w * 64u) + static_cast<u32>(std::countr_zero(free_bits));
             }
         }
         return NO_SLOT;
     }
 
     auto clear_slot(u32 const i) noexcept -> void {
-        m_active[i] = false;
+        m_active_mask[i >> 6u] &= ~(u64{1} << (i & 63u));
         m_badges[i] = 0;
         m_reply_tokens[i] = {};
         m_ordinals[i] = 0;
@@ -723,17 +791,19 @@ class CoroServiceHost final: public SuspendHooks {
     }
 
     CoroSlabPool<FrameSlotBytes, MaxInFlight> m_slab{};
-    std::array<bool, MaxInFlight> m_active{};
+    std::array<u64, WORDS> m_active_mask{};
     std::array<u64, MaxInFlight> m_badges{};
     std::array<event_ring::ReplyToken, MaxInFlight> m_reply_tokens{};
     std::array<u64, MaxInFlight> m_ordinals{};
     std::array<u32, MaxInFlight> m_correlations{};
     std::array<CompletionTicket, MaxInFlight> m_tickets{};
     std::array<event_ring::CompletionEntry, MaxInFlight> m_request_cqes{};
-    std::array<event_ring::CompletionEntry, MaxInFlight> m_resumed_cqes{};
     std::array<void *, MaxInFlight> m_coro_addrs{};
     std::array<SlotResumeFn, MaxInFlight> m_resume_fns{};
     event_ring::CompletionEntry m_empty_cqe{};
+    event_ring::CompletionEntry const *m_current_request_cqe = nullptr;
+    event_ring::CompletionEntry const *m_current_resumed_cqe = nullptr;
+    u32 m_starting_slot = NO_SLOT;
     void *m_submit_ctx = nullptr;
     SubmitThunk m_submit_thunk = nullptr;
     ecs_cap::CapSlotId m_self_ring_slot{};

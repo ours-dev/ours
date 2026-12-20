@@ -1,7 +1,7 @@
 # event-ring-framework: unified capability-actor EventRing framework, multi-process service, and IPC benchmarks
 
 **Date**: 2026-12-20
-**Status**: Accepted
+**Status**: Implemented
 
 ## Problem
 

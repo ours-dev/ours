@@ -1,7 +1,7 @@
 # event-ring-framework: staged plan for unified capability-actor framework, multi-process service, and benchmarks
 
 **Date**: 2026-12-20
-**Status**: Accepted
+**Status**: Implemented
 
 ## Request
 
@@ -25,8 +25,8 @@ Eliminate Phase 1 MVP compromises by abstracting `EventRing` into a unified zero
    - Implement `PrimitiveKind::HwToken` inside `KernelRingEngine` attached directly to `ours::irq` (`RegistrationOptions::Oneshot`), delivering `CompletionKind::IrqFired` under `L1 -> L2 -> L3` into pinned `SharedRingPage` CQs, waking `ring_enter(Wait)`, and handling `HwTokenOp::Bind` / `Ack` (`irq::finalize_oneshot`) / `Unbind` / `Trigger` via SQEs.
    - Implement standalone Ring-3 executable `//system/service/kv_vault` packaged in both `dev` and `dev.dbg_1`, and verify cross-process RPCs, in-band `CapTransfer`, `HwToken` IRQ `co_await`, `task_kill` domain reclamation, and hot-respawn onto surviving `EventRing` + `StateVault` in `shell_tests.cpp` and `kernel/tests/event_ring_test.cpp`.
    - Verify dual-image QEMU boots (`dbg` + `rel`), host tests, and `ktest`, then commit Stage 2.
-3. **Stage 3 — IPC & Dispatch Microbenchmarks and `docs/perf/261220/event-ring-ipc.md`**:
-   - Add host benchmark `//benches/system/lib/event_ring:event-ring-ipc-bench` and in-kernel benchmark `//benches/kernel/ipc` comparing legacy `Channel` + `Port` + `loop::Loop` vs `EventRing` + badged capabilities + `CoroServiceHost` (1-msg RTT, 16-batch amortization, and 64-client fan-in).
+3. **Stage 3 — 6-Scenario Real-Component Benchmarks, $O(1)$ Bitmask/Leaf-Quota Upgrade, and `docs/perf/261220/event-ring-ipc.md`**:
+   - Add host benchmark `//benches/system/lib/event_ring:event-ring-ipc-bench` and in-kernel benchmark `//benches/kernel/ipc:ipc-bench` comparing the real traditional 3-component stack (`Channel` + `Port` + `Interrupt` with `loop::Loop` + `server::ProtocolServer` + `wire` and `ChannelDispatcher` + `PortDispatcher` + `VirtualInterruptDispatcher`) vs `EventRing` + badged ECS capabilities + `CoroServiceHost` across 6 scenarios (`1-msg-rtt`, `16-batch-rtt`, `32-client-fan-in`, `4k-payload-rpc`, `irq-wakeup-ack-rpc`, `32-session-lifecycle`), and upgrade `ecs_cap` + `svc_coro` to $O(1)$ 64-bit word occupancy bitmasks and $O(1)$ leaf-session quota reclamation.
    - Capture raw CSV samples in `docs/perf/261220/event-ring-ipc/`, compute statistics exclusively via `python3 scripts/perf_stats.py`, write `docs/perf/261220/event-ring-ipc.md` and `.agents/tasks/event-ring-framework/RESULT.md`, verify `lint_docs.py` + `boot_check.py`, and commit Stage 3.
 
 ## Files
@@ -36,13 +36,14 @@ Eliminate Phase 1 MVP compromises by abstracting `EventRing` into a unified zero
 - `.agents/tasks/event-ring-framework/RESULT.md` — final verification and benchmark summary (created in Stage 3).
 - `system/public/ours/event_ring.hpp` and `system/public/ours/syscalls/event_ring.gni` — `RingEnterOptions::Wait`, `HW_TOKEN_VIRTUAL`, and isolated `cap_import` bridge declaration.
 - `system/lib/event_ring/include/event_ring/{descriptor.hpp,router.hpp,mapped_ring.hpp}` and `system/lib/event_ring/tests/event_ring_test.cpp` — `PayloadMode::CapTransfer`, `CapTransferDesc`, `HwTokenOp` SQE builders, and host unit tests.
-- `system/lib/svc_coro/include/svc_coro/{contract.hpp,coro_host.hpp}` and `system/lib/svc_coro/tests/svc_coro_test.cpp` — `Protocol<Methods...>`, `CompletionTicket`, nested `ctx.call<M>`, and host unit tests.
+- `kernel/lib/ecs_cap/include/ecs_cap/{quota_pool.hpp,capability.hpp,soa_pool.hpp}` — $O(1)$ 64-bit word occupancy bitmasks, child-count tracking, and $O(1)$ leaf-session quota reclamation (`try_reclaim_leaf`, `insert_reclaiming`).
+- `system/lib/svc_coro/include/svc_coro/{contract.hpp,coro_host.hpp}` and `system/lib/svc_coro/tests/svc_coro_test.cpp` — `Protocol<Methods...>`, `CompletionTicket`, nested `ctx.call<M>`, $O(1)$ bitmask slab/slot dispatch, zero-copy CQE pointer binding, and host unit tests.
 - `kernel/object/include/ours/object/process_dispatcher.hpp` and `kernel/object/process_dispatcher.cpp` — $O(1)$ `m_sandbox_token` storage and `finish_dead_transition()` teardown hook.
-- `kernel/lib/event_ring_k/include/event_ring_k/engine.hpp` and `kernel/lib/event_ring_k/src/engine.cpp` — $O(1)$ domain lookup, per-ring leaf `SpinLock` + `kernel_cq_tail` + `sync::Event` blocking wait, `PayloadMode::CapTransfer`, and `HwTokenRuntime` `ours::irq` Oneshot actor.
+- `kernel/lib/event_ring_k/include/event_ring_k/engine.hpp` and `kernel/lib/event_ring_k/src/engine.cpp` — $O(1)$ domain lookup, per-ring leaf `SpinLock` + `kernel_cq_tail` + `sync::Event` blocking wait, `PayloadMode::CapTransfer`, `HwTokenRuntime` `ours::irq` Oneshot actor, and $O(1)$ leaf-session `revoke_cap`.
 - `kernel/lib/syscall/BUILD.gn`, `kernel/lib/syscall/include/syscall/handlers.hpp`, `kernel/lib/syscall/src/event_ring.cpp`, and `kernel/lib/syscall/src/event_ring_bridge.cpp` — `RingEnterOptions::Wait` support and isolated `cap_import` handler.
 - `system/service/kv_vault/{BUILD.gn,kv_vault_protocol.hpp,main.cpp}`, `kernel/products/image/dev/BUILD.gn`, `kernel/products/image/dev.dbg_1/BUILD.gn`, `system/app/shell/BUILD.gn`, and `system/app/shell/shell_tests.cpp` — standalone multi-process Ring-3 service and end-to-end crash/hot-respawn + IRQ verification.
 - `kernel/tests/event_ring_test.cpp` — in-kernel physical/virtual `HwToken` IRQ + blocking `RingEnterOptions::Wait` + `CapTransfer` tests.
-- `benches/BUILD.gn`, `benches/system/lib/event_ring/{BUILD.gn,event_ring_ipc_bench.cpp}`, `benches/kernel/BUILD.gn`, `benches/kernel/ipc/{BUILD.gn,event_ring_bench.cpp}`, `docs/perf/261220/event-ring-ipc.md`, and `docs/perf/261220/event-ring-ipc/*.csv` — microbenchmarks, raw samples, and `perf_stats.py` report.
+- `benches/BUILD.gn`, `benches/system/lib/event_ring/{BUILD.gn,event_ring_ipc_bench.cpp}`, `benches/kernel/BUILD.gn`, `benches/kernel/ipc/{BUILD.gn,ipc_bench.cpp}`, `docs/perf/261220/event-ring-ipc.md`, and `docs/perf/261220/event-ring-ipc/*.csv` — 6-scenario benchmarks, raw samples, and `perf_stats.py` report.
 
 ## Test plan
 

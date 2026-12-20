@@ -7,6 +7,7 @@
 
 #include <array>
 #include <atomic>
+#include <bit>
 #include <expected>
 
 #include <ecs_cap/entity_id.hpp>
@@ -119,7 +120,8 @@ struct CapSlotTag {};
 /// Generational index into a sandbox's CapTable.
 using CapSlotId = EntityId<CapSlotTag>;
 
-/// Flat, pointer-free capability table for a sandbox domain.
+/// Flat, pointer-free capability table with O(1) 64-bit word occupancy bitmask allocation and
+/// amortized lazy reclamation of dead-quota slots.
 template <usize Capacity = 256>
 class CapTable final {
   public:
@@ -130,24 +132,47 @@ class CapTable final {
     CapTable(CapTable const &) = delete;
     auto operator=(CapTable const &) -> CapTable & = delete;
 
+    /// Inserts |cap| into the lowest free slot in O(1) via hardware bit-scanning (`countr_zero`).
     [[nodiscard]]
     auto insert(Capability const &cap) noexcept -> std::expected<CapSlotId, Err> {
         if (cap.kind == PrimitiveKind::None) {
             return std::unexpected(Err::InvalidCap);
         }
-        for (u32 i = 0; i < static_cast<u32>(Capacity); ++i) {
-            auto gen = m_generations[i].load(std::memory_order_relaxed);
-            if ((gen & 1u) != 0u) {
-                continue;
-            }
-            if (m_generations[i].compare_exchange_strong(gen, gen + 1u, std::memory_order_acq_rel,
-                                                         std::memory_order_relaxed)) {
-                m_caps[i] = cap;
-                m_live_count.fetch_add(1u, std::memory_order_relaxed);
-                return CapSlotId{.index = i, .generation = gen + 1u};
+        for (usize w = 0; w < WORDS; ++w) {
+            auto const valid = word_valid_mask(w);
+            u64 free_bits = (~m_live_mask[w].load(std::memory_order_relaxed)) & valid;
+            while (free_bits != 0u) {
+                auto const bit = static_cast<u32>(std::countr_zero(free_bits));
+                auto const i = static_cast<u32>(w * 64u) + bit;
+                auto gen = m_generations[i].load(std::memory_order_relaxed);
+                if ((gen & 1u) != 0u) {
+                    free_bits &= (free_bits - 1u);
+                    continue;
+                }
+                if (m_generations[i].compare_exchange_strong(
+                        gen, gen + 1u, std::memory_order_acq_rel, std::memory_order_relaxed)) {
+                    m_caps[i] = cap;
+                    m_live_mask[w].fetch_or(u64{1} << bit, std::memory_order_release);
+                    m_live_count.fetch_add(1u, std::memory_order_relaxed);
+                    return CapSlotId{.index = i, .generation = gen + 1u};
+                }
+                free_bits = (~m_live_mask[w].load(std::memory_order_relaxed)) & valid;
             }
         }
         return std::unexpected(Err::PoolFull);
+    }
+
+    /// Inserts |cap| in O(1), lazily sweeping any slots backed by revoked quota nodes in |ledger|
+    /// only when the table's occupancy bitmask is full.
+    template <usize LedgerCap>
+    [[nodiscard]]
+    auto insert_reclaiming(Capability const &cap, QuotaLedger<LedgerCap> const &ledger) noexcept
+        -> std::expected<CapSlotId, Err> {
+        auto res = insert(cap);
+        if (!res.has_value() && res.error() == Err::PoolFull && sweep_revoked(ledger) > 0u) {
+            res = insert(cap);
+        }
+        return res;
     }
 
     /// Resolves |slot| and verifies that it holds every right in |required|.
@@ -182,22 +207,34 @@ class CapTable final {
         }
         auto const removed = m_caps[slot.index];
         m_caps[slot.index] = Capability{};
+        m_live_mask[slot.index >> 6u].fetch_and(~(u64{1} << (slot.index & 63u)),
+                                                std::memory_order_release);
         m_live_count.fetch_sub(1u, std::memory_order_relaxed);
         return removed;
     }
 
-    /// Removes every capability whose backing quota node is no longer active in |ledger|.
+    /// Removes every capability whose backing quota node is no longer active in |ledger|, visiting
+    /// only live occupied bits in `m_live_mask`.
     template <usize LedgerCap>
     auto sweep_revoked(QuotaLedger<LedgerCap> const &ledger) noexcept -> usize {
+        if (m_live_count.load(std::memory_order_relaxed) == 0u) {
+            return 0u;
+        }
         usize swept = 0;
-        for (u32 i = 0; i < static_cast<u32>(Capacity); ++i) {
-            auto const gen = m_generations[i].load(std::memory_order_acquire);
-            if ((gen & 1u) == 0u) {
-                continue;
-            }
-            if (!ledger.is_active(m_caps[i].quota)) {
-                if (remove(CapSlotId{.index = i, .generation = gen}).has_value()) {
-                    ++swept;
+        for (usize w = 0; w < WORDS; ++w) {
+            u64 bits = m_live_mask[w].load(std::memory_order_acquire);
+            while (bits != 0u) {
+                auto const bit = static_cast<u32>(std::countr_zero(bits));
+                bits &= (bits - 1u);
+                auto const i = static_cast<u32>(w * 64u) + bit;
+                auto const gen = m_generations[i].load(std::memory_order_acquire);
+                if ((gen & 1u) == 0u) {
+                    continue;
+                }
+                if (!ledger.is_active(m_caps[i].quota)) {
+                    if (remove(CapSlotId{.index = i, .generation = gen}).has_value()) {
+                        ++swept;
+                    }
                 }
             }
         }
@@ -210,6 +247,15 @@ class CapTable final {
     }
 
   private:
+    static constexpr usize WORDS = (Capacity + 63u) / 64u;
+
+    [[nodiscard]]
+    static constexpr auto word_valid_mask(usize const w) noexcept -> u64 {
+        auto const rem = Capacity - w * 64u;
+        return rem >= 64u ? ~u64{0} : ((u64{1} << rem) - 1u);
+    }
+
+    alignas(64) std::array<std::atomic<u64>, WORDS> m_live_mask{};
     alignas(64) std::array<std::atomic<u32>, Capacity> m_generations{};
     std::array<Capability, Capacity> m_caps{};
     std::atomic<usize> m_live_count{0};
