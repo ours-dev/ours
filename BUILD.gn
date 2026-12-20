@@ -324,5 +324,9 @@ group("default") {
     # is most of what running it proves.
     "//system/lib/ffl:tests",
     "//system/lib/time:tests",
+
+    # Zero-legacy ECS object pools, hierarchical quota revocation, and badged
+    # 32-byte capabilities.
+    "//kernel/lib/ecs_cap:tests",
   ]
 }

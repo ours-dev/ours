@@ -1,0 +1,21 @@
+import("//build/cpp/cpp_interface.gni")
+
+# Pure ECS object pools, hierarchical quota pools with contiguous O(N)
+# revocation, and badged 32-byte capabilities. Header-only and syscall-free so
+# the exact same code builds in the kernel and runs specification tests on the
+# host toolchain.
+cpp_interface("headers") {
+  public = [
+    "include/ecs_cap/capability.hpp",
+    "include/ecs_cap/entity_id.hpp",
+    "include/ecs_cap/quota_pool.hpp",
+    "include/ecs_cap/soa_pool.hpp",
+  ]
+  public_deps = [ "//system/public" ]
+  visibility = [ "*" ]
+}
+
+group("tests") {
+  testonly = true
+  public_deps = [ "test:ecs_cap($host_toolchain)" ]
+}
