@@ -1,0 +1,11 @@
+# Host specification tests for //system/lib/event_ring.
+executable("event_ring") {
+  testonly = true
+  sources = [ "event_ring_test.cpp" ]
+  deps = [
+    "//system/lib/event_ring:headers",
+    "//vendor/googletest:gtest",
+    "//vendor/googletest:gtest_main",
+  ]
+  visibility = [ "*" ]
+}

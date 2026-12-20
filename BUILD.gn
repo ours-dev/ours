@@ -328,5 +328,9 @@ group("default") {
     # Zero-legacy ECS object pools, hierarchical quota revocation, and badged
     # 32-byte capabilities.
     "//kernel/lib/ecs_cap:tests",
+
+    # Unified shared-memory EventRing, badged multi-client routing, one-shot
+    # ReplyTokens, and zero-copy FrameObject slice delivery.
+    "//system/lib/event_ring:tests",
   ]
 }

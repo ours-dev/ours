@@ -1,0 +1,22 @@
+import("//build/cpp/cpp_interface.gni")
+
+# Unified shared-memory submission/completion EventRing, local-copy TOCTOU
+# defense, and badged multi-client router with one-shot ReplyTokens and
+# zero-copy read-only FrameObject slice transfers.
+cpp_interface("headers") {
+  public = [
+    "include/event_ring/descriptor.hpp",
+    "include/event_ring/ring_buffer.hpp",
+    "include/event_ring/router.hpp",
+  ]
+  public_deps = [
+    "//kernel/lib/ecs_cap:headers",
+    "//system/public",
+  ]
+  visibility = [ "*" ]
+}
+
+group("tests") {
+  testonly = true
+  public_deps = [ "test:event_ring($host_toolchain)" ]
+}
