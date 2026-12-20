@@ -134,14 +134,19 @@ auto cap_import(ours::Uandle const handle, u64 const aux, CapRights const rights
         if (rsrc_disp->kind() != RsrcKind::Irq) {
             return Status::BadType;
         }
-        if (aux >= static_cast<u64>(VIrqNum::Invalid)) {
+        auto const virq_raw = static_cast<u32>(aux & 0xFFFF'FFFFull);
+        auto const mode_raw = static_cast<u32>(aux >> 32u);
+        auto const mode_opts = static_cast<InterruptOptions>(mode_raw);
+        if (!!(mode_opts & ~InterruptOptions::ModeMask) ||
+            virq_raw >= static_cast<u32>(VIrqNum::Invalid)) {
             return Status::InvArgs;
         }
-        if (auto const st = object::validate_ranged_resource(*rsrc_disp, RsrcKind::Irq, aux, 1);
+        if (auto const st =
+                object::validate_ranged_resource(*rsrc_disp, RsrcKind::Irq, virq_raw, 1);
             st != Status::Ok) {
             return st;
         }
-        auto const virq = static_cast<VIrqNum>(aux);
+        auto const virq = static_cast<VIrqNum>(virq_raw);
         if (irq::is_kernel_owned(virq) || (known_rights & ~ASYNC_TOKEN_MAX_RIGHTS) != 0u) {
             return Status::AccessDenied;
         }
@@ -154,7 +159,7 @@ auto cap_import(ours::Uandle const handle, u64 const aux, CapRights const rights
         }
         CapToken minted = CapToken::Invalid;
         if (auto const st = engine.create_physical_hw_token(domain_koid, virq, rights_mask, &minted,
-                                                            &cached_tok);
+                                                            &cached_tok, mode_raw);
             st != Status::Ok) {
             return st;
         }

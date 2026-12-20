@@ -35,6 +35,7 @@ enum class PayloadMode : u8 {
     Inline = 0,
     FrameSlice = 1,
     CapTransfer = 2,
+    HandleTransfer = 3,
 };
 
 enum class CompletionKind : u8 {
@@ -46,6 +47,7 @@ enum class CompletionKind : u8 {
     PageFault = 5,
     TimerExpired = 6,
     SignalObserved = 7,
+    SessionReady = 8,
 };
 
 /// Flag bit on SubmissionEntry::flags linking consecutive descriptors into an atomic
@@ -100,6 +102,31 @@ struct CapTransferDesc {
     constexpr auto operator==(CapTransferDesc const &) const noexcept -> bool = default;
 };
 static_assert(sizeof(CapTransferDesc) == 32);
+
+/// Maximum number of non-IPC kernel `Uandle`s transferred inside a single 32-byte
+/// `HandleTransferDesc` (chainable up to `MAX_CHAIN_LENGTH * HANDLE_XFER_MAX = 32` handles).
+inline constexpr usize HANDLE_XFER_MAX = 4;
+
+/// Operation performed on each source handle in `HandleTransferDesc`.
+enum class HandleTransferOp : u8 {
+    Move = 0,
+    Duplicate = 1,
+};
+
+/// Atomic ring-to-ring delegation descriptor for non-IPC kernel `Uandle`s (`Vmo`, `Vma`,
+/// `Process`, `Thread`, `Job`, `Resource`, `Iommu`, `Bti`, `Pmt`, `Sampler`), rejecting legacy
+/// `Channel`, `Port`, and `Interrupt` handles.
+struct HandleTransferDesc {
+    HandleTransferOp op = HandleTransferOp::Move;
+    u8 count = 0;
+    u16 reserved = 0;
+    u32 rights_mask = 0x8000'0000u; // ours::Rights::SameRights
+    std::array<u32, HANDLE_XFER_MAX> handles{};
+    u64 tag = 0;
+
+    constexpr auto operator==(HandleTransferDesc const &) const noexcept -> bool = default;
+};
+static_assert(sizeof(HandleTransferDesc) == 32);
 
 /// Operations dispatched when a SubmissionEntry targets a Capability of PrimitiveKind::Endpoint.
 enum class EndpointOp : u64 {
@@ -165,6 +192,33 @@ struct SignalObservedPayload {
     constexpr auto operator==(SignalObservedPayload const &) const noexcept -> bool = default;
 };
 static_assert(sizeof(SignalObservedPayload) == 16);
+
+/// Operations dispatched when a SubmissionEntry targets a Capability of PrimitiveKind::Session.
+enum class SessionOp : u64 {
+    Bind = 1,
+    Rearm = 2,
+    Unbind = 3,
+};
+
+/// Inline payload for SessionOp::{Bind, Rearm} descriptors.
+struct SessionBindPayload {
+    u64 session_badge = 0;
+    u32 trigger_signals = 0;
+    u32 reserved = 0;
+
+    constexpr auto operator==(SessionBindPayload const &) const noexcept -> bool = default;
+};
+static_assert(sizeof(SessionBindPayload) == 16);
+
+/// Inline payload delivered in CompletionKind::SessionReady completion descriptors.
+struct SessionReadyPayload {
+    u32 asserted_signals = 0;
+    u32 queued_messages = 0;
+    u64 reserved = 0;
+
+    constexpr auto operator==(SessionReadyPayload const &) const noexcept -> bool = default;
+};
+static_assert(sizeof(SessionReadyPayload) == 16);
 
 inline constexpr usize INLINE_PAYLOAD_MAX = 32;
 
@@ -326,6 +380,61 @@ struct alignas(64) SubmissionEntry {
     }
 
     [[nodiscard]]
+    static auto make_handle_transfer_send(ecs_cap::CapSlotId const target,
+                                          ecs_cap::CapSlotId const reply_ring,
+                                          HandleTransferDesc const &xfer, u64 const ordinal,
+                                          u32 const correlation_id) noexcept -> SubmissionEntry {
+        SubmissionEntry out{
+            .op = SubmissionOp::Send,
+            .mode = PayloadMode::HandleTransfer,
+            .inline_size = static_cast<u8>(sizeof(HandleTransferDesc)),
+            .flags = 0,
+            .correlation_id = correlation_id,
+            .target_slot = target,
+            .aux_slot = reply_ring,
+            .ordinal = ordinal,
+        };
+        std::memcpy(out.payload.data(), &xfer, sizeof(xfer));
+        return out;
+    }
+
+    [[nodiscard]]
+    static auto make_handle_transfer_one_way(ecs_cap::CapSlotId const target,
+                                             HandleTransferDesc const &xfer, u64 const ordinal,
+                                             u32 const correlation_id) noexcept -> SubmissionEntry {
+        SubmissionEntry out{
+            .op = SubmissionOp::OneWay,
+            .mode = PayloadMode::HandleTransfer,
+            .inline_size = static_cast<u8>(sizeof(HandleTransferDesc)),
+            .flags = 0,
+            .correlation_id = correlation_id,
+            .target_slot = target,
+            .aux_slot = {},
+            .ordinal = ordinal,
+        };
+        std::memcpy(out.payload.data(), &xfer, sizeof(xfer));
+        return out;
+    }
+
+    [[nodiscard]]
+    static auto make_handle_transfer_reply(ReplyToken const token, HandleTransferDesc const &xfer,
+                                           u64 const ordinal, u32 const correlation_id) noexcept
+        -> SubmissionEntry {
+        SubmissionEntry out{
+            .op = SubmissionOp::Reply,
+            .mode = PayloadMode::HandleTransfer,
+            .inline_size = static_cast<u8>(sizeof(HandleTransferDesc)),
+            .flags = 0,
+            .correlation_id = correlation_id,
+            .target_slot = {.index = token.index, .generation = token.generation},
+            .aux_slot = {},
+            .ordinal = ordinal,
+        };
+        std::memcpy(out.payload.data(), &xfer, sizeof(xfer));
+        return out;
+    }
+
+    [[nodiscard]]
     static auto make_endpoint_attach(ecs_cap::CapSlotId const endpoint_slot,
                                      ecs_cap::CapSlotId const worker_ring_slot,
                                      u32 const correlation_id = 0) noexcept -> SubmissionEntry {
@@ -466,6 +575,61 @@ struct alignas(64) SubmissionEntry {
                             u64{0});
     }
 
+    [[nodiscard]]
+    static auto make_session_bind(ecs_cap::CapSlotId const session_slot,
+                                  ecs_cap::CapSlotId const target_ring_slot,
+                                  u64 const session_badge, u32 const trigger_signals,
+                                  u32 const correlation_id = 0) noexcept -> SubmissionEntry {
+        SessionBindPayload const bind_req{
+            .session_badge = session_badge,
+            .trigger_signals = trigger_signals,
+            .reserved = 0,
+        };
+        SubmissionEntry out{
+            .op = SubmissionOp::OneWay,
+            .mode = PayloadMode::Inline,
+            .inline_size = static_cast<u8>(sizeof(SessionBindPayload)),
+            .flags = 0,
+            .correlation_id = correlation_id,
+            .target_slot = session_slot,
+            .aux_slot = target_ring_slot,
+            .ordinal = static_cast<u64>(SessionOp::Bind),
+        };
+        std::memcpy(out.payload.data(), &bind_req, sizeof(bind_req));
+        return out;
+    }
+
+    [[nodiscard]]
+    static auto make_session_rearm(ecs_cap::CapSlotId const session_slot,
+                                   ecs_cap::CapSlotId const target_ring_slot,
+                                   u64 const session_badge, u32 const trigger_signals,
+                                   u32 const correlation_id = 0) noexcept -> SubmissionEntry {
+        SessionBindPayload const bind_req{
+            .session_badge = session_badge,
+            .trigger_signals = trigger_signals,
+            .reserved = 0,
+        };
+        SubmissionEntry out{
+            .op = SubmissionOp::OneWay,
+            .mode = PayloadMode::Inline,
+            .inline_size = static_cast<u8>(sizeof(SessionBindPayload)),
+            .flags = 0,
+            .correlation_id = correlation_id,
+            .target_slot = session_slot,
+            .aux_slot = target_ring_slot,
+            .ordinal = static_cast<u64>(SessionOp::Rearm),
+        };
+        std::memcpy(out.payload.data(), &bind_req, sizeof(bind_req));
+        return out;
+    }
+
+    [[nodiscard]]
+    static auto make_session_unbind(ecs_cap::CapSlotId const session_slot,
+                                    u32 const correlation_id = 0) noexcept -> SubmissionEntry {
+        return make_one_way(session_slot, static_cast<u64>(SessionOp::Unbind), correlation_id,
+                            u64{0});
+    }
+
     template <InlinePayload T>
     [[nodiscard]]
     auto read_inline() const noexcept -> std::expected<T, RingErr> {
@@ -493,6 +657,16 @@ struct alignas(64) SubmissionEntry {
             return std::unexpected(RingErr::PayloadMismatch);
         }
         CapTransferDesc out{};
+        std::memcpy(&out, payload.data(), sizeof(out));
+        return out;
+    }
+
+    [[nodiscard]]
+    auto read_handle_transfer() const noexcept -> std::expected<HandleTransferDesc, RingErr> {
+        if (mode != PayloadMode::HandleTransfer || inline_size != sizeof(HandleTransferDesc)) {
+            return std::unexpected(RingErr::PayloadMismatch);
+        }
+        HandleTransferDesc out{};
         std::memcpy(&out, payload.data(), sizeof(out));
         return out;
     }
@@ -538,6 +712,16 @@ struct alignas(64) CompletionEntry {
             return std::unexpected(RingErr::PayloadMismatch);
         }
         CapTransferDesc out{};
+        std::memcpy(&out, payload.data(), sizeof(out));
+        return out;
+    }
+
+    [[nodiscard]]
+    auto read_handle_transfer() const noexcept -> std::expected<HandleTransferDesc, RingErr> {
+        if (mode != PayloadMode::HandleTransfer || inline_size != sizeof(HandleTransferDesc)) {
+            return std::unexpected(RingErr::PayloadMismatch);
+        }
+        HandleTransferDesc out{};
         std::memcpy(&out, payload.data(), sizeof(out));
         return out;
     }

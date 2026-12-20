@@ -4,6 +4,8 @@
 
 #include <algorithm>
 
+#include <event_ring_k/engine.hpp>
+#include <ours/event_ring.hpp>
 #include <ours/object/handle.hpp>
 #include <ours/object/handle_table.hpp>
 #include <ours/object/job_dispatcher.hpp>
@@ -120,12 +122,73 @@ auto process_create(ours::Uandle const job, user_copy::UserInPtr<char const> con
 /// is not a user address, OutOfMem for the kernel thread).
 auto process_start(ours::Uandle const process, ours::Uandle const thread, VirtAddr const entry,
                    VirtAddr const stack, ours::Uandle const arg1, usize const arg2) -> Status {
-    auto &table = object::ProcessDispatcher::current()->handle_table();
+    auto *const caller = object::ProcessDispatcher::current();
+    auto &table = caller->handle_table();
 
     ustl::Arc<object::ProcessDispatcher> target;
     ustl::Arc<object::ThreadDispatcher> first;
     auto const process_status = table.get_dispatcher(process, Rights::Write, &target);
     auto const thread_status = table.get_dispatcher(thread, Rights::Write, &first);
+
+    if (ours::is_cap_uandle(arg1)) {
+        auto &engine = event_ring_k::KernelRingEngine::global();
+        auto const before_tok = caller->sandbox_token();
+        auto caller_tok = before_tok;
+        ecs_cap::Capability extracted{};
+        bool had_grant = false;
+        auto const took = engine.extract_cap_for_transfer(caller->koid(), ours::uandle_to_cap(arg1),
+                                                          &extracted, &had_grant, &caller_tok);
+        if (caller_tok != 0 && caller_tok != before_tok) {
+            caller->set_sandbox_token(caller_tok);
+        }
+        auto discard_extracted = [&]() noexcept {
+            if (took == Status::Ok) {
+                engine.release_extracted_cap(extracted);
+            }
+        };
+
+        if (process_status != Status::Ok) {
+            discard_extracted();
+            return process_status;
+        }
+        if (thread_status != Status::Ok) {
+            discard_extracted();
+            return thread_status;
+        }
+        if (took != Status::Ok) {
+            return Status::BadHandle;
+        }
+        if (&first->process() != target.as_ptr()) {
+            discard_extracted();
+            return Status::AccessDenied;
+        }
+        if (!had_grant) {
+            discard_extracted();
+            return Status::AccessDenied;
+        }
+        if (!target->has_vdso()) {
+            discard_extracted();
+            return Status::BadState;
+        }
+
+        auto target_tok = target->sandbox_token();
+        CapToken installed = CapToken::Invalid;
+        if (auto const st = engine.install_extracted_cap(target->koid(), target->handle_table_arc(),
+                                                         extracted, &installed, &target_tok);
+            st != Status::Ok) {
+            discard_extracted();
+            return st;
+        }
+        if (target_tok != 0) {
+            target->set_sandbox_token(target_tok);
+        }
+        auto const target_arg1 = ours::cap_to_uandle(installed);
+        auto const started = target->start_with_raw_arg1(*first, entry, stack, target_arg1, arg2);
+        if (started != Status::Ok) {
+            auto _ = engine.revoke_cap(target->koid(), installed, CapToken::Invalid, &target_tok);
+        }
+        return started;
+    }
 
     ustl::Box<object::Handle> handed;
     if (arg1 != ours::Uandle::Invalid) {

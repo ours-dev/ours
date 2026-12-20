@@ -738,4 +738,51 @@ TEST(EventRingV2Spec, DynamicRingViewAndRingClientFilterStaleResponsesAndEnforce
     ASSERT_FALSE(timed_out.has_value());
     EXPECT_EQ(timed_out.error(), ours::Status::TimeOut);
 }
+
+TEST(EventRingV2Spec, CapUandleTagSpaceDisjointRoundTripAndDescriptors) {
+    EXPECT_FALSE(ours::is_cap_uandle(ours::Uandle::Invalid));
+    EXPECT_FALSE(ours::is_cap_uandle(static_cast<ours::Uandle>(0x0000'0003u)));
+    EXPECT_FALSE(ours::is_cap_uandle(static_cast<ours::Uandle>(0xDEAD'BEEFu)));
+
+    for (u32 slot: {0u, 1u, 205u, 1023u, 4095u}) {
+        for (u32 gen: {1u, 3u, 257u, 0x7'FFFFu}) {
+            auto const tok = ours::pack_cap_token(slot, gen);
+            auto const u = ours::cap_to_uandle(tok);
+            EXPECT_TRUE(ours::is_cap_uandle(u));
+            EXPECT_EQ(ours::uandle_to_cap(u), tok);
+        }
+    }
+
+    ecs_cap::CapTable<16> table{};
+    ecs_cap::QuotaLedger<4> ledger{};
+    auto const root = ledger.create_root(16);
+    ASSERT_TRUE(root.has_value());
+    auto const inserted =
+        table.insert(Capability::make(PrimitiveKind::Session, Rights::Send | Rights::Receive,
+                                      /*entity_index=*/7, /*entity_generation=*/1, *root));
+    ASSERT_TRUE(inserted.has_value());
+    auto const tok = ours::pack_cap_token(inserted->index, inserted->generation);
+    EXPECT_EQ(ours::uandle_to_cap(ours::cap_to_uandle(tok)), tok);
+    EXPECT_EQ(table.drain_all([](Capability const &) {}), 1u);
+    EXPECT_EQ(table.live_count(), 0u);
+
+    auto const bind_sqe = SubmissionEntry::make_session_bind(
+        {.index = 4, .generation = 3}, {.index = 1, .generation = 1}, 0x55AAull, 0x9u, 77u);
+    EXPECT_EQ(bind_sqe.ordinal, static_cast<u64>(event_ring::SessionOp::Bind));
+    auto const bind_payload = bind_sqe.read_inline<event_ring::SessionBindPayload>();
+    ASSERT_TRUE(bind_payload.has_value());
+    EXPECT_EQ(bind_payload->session_badge, 0x55AAull);
+    EXPECT_EQ(bind_payload->trigger_signals, 0x9u);
+
+    event_ring::HandleTransferDesc const hxfer{
+        .op = event_ring::HandleTransferOp::Duplicate,
+        .count = 2,
+        .handles = {0x13u, 0x27u, 0u, 0u},
+        .tag = 0xCAFEull,
+    };
+    auto const hx_sqe = SubmissionEntry::make_handle_transfer_one_way(
+        {.index = 2, .generation = 1}, hxfer, /*ordinal=*/99, /*correlation_id=*/12);
+    ASSERT_TRUE(hx_sqe.read_handle_transfer().has_value());
+    EXPECT_EQ(*hx_sqe.read_handle_transfer(), hxfer);
+}
 } // namespace

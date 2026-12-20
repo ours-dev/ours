@@ -2,6 +2,8 @@
 /// Copyright (c) 2026 ours Developers
 #include <syscall/handlers.hpp>
 
+#include <event_ring_k/engine.hpp>
+#include <ours/event_ring.hpp>
 #include <ours/object/handle_table.hpp>
 #include <ours/object/process_dispatcher.hpp>
 #include <ours/status.hpp>
@@ -19,6 +21,17 @@ auto handle_close(ours::Uandle const handle) -> Status {
     // Never null here: syscall_dispatch() refuses any trap that does not come
     // from a user process's vDSO before a handler runs.
     auto *const process = object::ProcessDispatcher::current();
+
+    if (ours::is_cap_uandle(handle)) {
+        auto const before_tok = process->sandbox_token();
+        auto cached_tok = before_tok;
+        auto const st = event_ring_k::KernelRingEngine::global().revoke_cap(
+            process->koid(), ours::uandle_to_cap(handle), CapToken::Invalid, &cached_tok);
+        if (cached_tok != 0 && cached_tok != before_tok) {
+            process->set_sandbox_token(cached_tok);
+        }
+        return st;
+    }
 
     // remove() returns the object::Handle rather than destroying it, and it
     // goes out of scope at the end of this statement -- after the table's

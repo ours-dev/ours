@@ -4,7 +4,9 @@
 
 #include <span>
 
+#include <event_ring_k/engine.hpp>
 #include <ktl/vec.hpp>
+#include <ours/event_ring.hpp>
 #include <ours/object/exception_dispatcher.hpp>
 #include <ours/object/job_dispatcher.hpp>
 #include <ours/object/process_dispatcher.hpp>
@@ -16,7 +18,19 @@ namespace ours::syscall {
 auto object_wait_one(ours::Uandle const handle, Signals const signals, Instant const deadline,
                      user_copy::UserOutPtr<Signals> const observed) -> Status {
     Signals current = Signals::None;
-    auto const status = object::wait_one(handle, signals, deadline, &current);
+    Status status = Status::BadHandle;
+    if (ours::is_cap_uandle(handle)) {
+        auto *const process = object::ProcessDispatcher::current();
+        auto const before_tok = process->sandbox_token();
+        auto cached_tok = before_tok;
+        status = event_ring_k::KernelRingEngine::global().wait_session_one(
+            process->koid(), ours::uandle_to_cap(handle), signals, deadline, &current, &cached_tok);
+        if (cached_tok != 0 && cached_tok != before_tok) {
+            process->set_sandbox_token(cached_tok);
+        }
+    } else {
+        status = object::wait_one(handle, signals, deadline, &current);
+    }
 
     // What was asserted is reported for every way a wait can end -- matched,
     // timed out, or cancelled by the handle leaving the table -- since each is

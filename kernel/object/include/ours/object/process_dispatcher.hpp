@@ -75,6 +75,20 @@ class ProcessDispatcher: public ProcessDispatcherBase {
         return m_handle_table.as_ref_mut();
     }
 
+    /// Shared reference to this process's handle table for cross-domain handle delegation.
+    [[nodiscard]]
+    FORCE_INLINE
+    auto handle_table_arc() const -> ustl::Arc<HandleTable> {
+        return m_handle_table;
+    }
+
+    /// Whether a vDSO mapping has been registered in this process's address space.
+    [[nodiscard]]
+    FORCE_INLINE
+    auto has_vdso() const -> bool {
+        return m_aspace->has_vdso();
+    }
+
     /// The account every handle this process creates is charged to
     /// (HANDLE_MAX_PER_PROCESS); a handle takes its own reference to it.
     [[nodiscard]]
@@ -128,6 +142,11 @@ class ProcessDispatcher: public ProcessDispatcherBase {
     /// is not started. Anything thread.start() answers otherwise.
     auto start(ThreadDispatcher &thread, VirtAddr entry, VirtAddr stack, ustl::Box<Handle> arg1,
                usize arg2) -> Status;
+
+    /// Starts this process passing a pre-installed `0b01` capability `Uandle` directly in the
+    /// first argument register without inserting into `HandleTable`.
+    auto start_with_raw_arg1(ThreadDispatcher &thread, VirtAddr entry, VirtAddr stack,
+                             ours::Uandle raw_arg1, usize arg2) -> Status;
 
     /// Makes |thread| one of this process's running threads, starting at
     /// |entry|: the first one, which takes the process from Initial to

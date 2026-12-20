@@ -194,6 +194,19 @@ auto ProcessDispatcher::start(ThreadDispatcher &thread, VirtAddr const entry, Vi
     return status;
 }
 
+auto ProcessDispatcher::start_with_raw_arg1(ThreadDispatcher &thread, VirtAddr const entry,
+                                            VirtAddr const stack, ours::Uandle const raw_arg1,
+                                            usize const arg2) -> Status {
+    m_canary.verify<Self>();
+    DEBUG_ASSERT(&thread.process() == this, "a process starts one of its own threads");
+
+    if (!m_aspace->has_vdso()) {
+        return Status::BadState;
+    }
+    return thread.start(
+        {.entry = entry, .stack = stack, .arg1 = std::to_underlying(raw_arg1), .arg2 = arg2}, true);
+}
+
 /// Makes |thread| one of this process's running threads.
 ///
 /// One lock, the process's own, over the three things that have to change

@@ -585,10 +585,11 @@ auto KernelRingEngine::teardown_hw_token_runtime(u32 const hw_index) noexcept ->
     bool had_credit = false;
     {
         Guard<sync::SpinLock, IrqSave> const guard{hw.lock};
-        detach_physical = !hw.is_virtual && hw.bound_ring.alive();
+        detach_physical = !hw.is_virtual && hw.attached_physical;
         old_ring = hw.bound_ring;
         had_credit = hw.credit_reserved;
         hw.live_generation = 0;
+        hw.attached_physical = false;
         hw.bound_ring = {};
         hw.vector_badge = 0;
         hw.credit_reserved = false;
@@ -654,10 +655,8 @@ auto KernelRingEngine::teardown_signal_runtime(u32 const signal_index,
     if (had_credit && old_ring.alive()) {
         release_async_slot(old_ring);
     }
-    if (sig.watched && doomed.disp_count < doomed.dispatchers.size()) {
-        doomed.dispatchers[doomed.disp_count++] = ustl::move(sig.watched);
-    } else {
-        sig.watched.reset();
+    if (sig.watched) {
+        doomed.push_disp(ustl::move(sig.watched));
     }
 }
 
@@ -927,13 +926,18 @@ auto KernelRingEngine::create_virtual_hw_token(KoId const domain_koid, CapRights
                                                CapToken *const out_cap, u64 *const token_io)
     -> Status {
     return create_hw_token_impl(domain_koid, /*is_virtual=*/true, VIrqNum::Invalid, rights, out_cap,
-                                token_io);
+                                token_io, 0u);
 }
 
 auto KernelRingEngine::create_physical_hw_token(KoId const domain_koid, VIrqNum const virq,
                                                 CapRights const rights, CapToken *const out_cap,
-                                                u64 *const token_io) -> Status {
+                                                u64 *const token_io, u32 const mode_options)
+    -> Status {
     if (virq == VIrqNum::Invalid) {
+        return Status::InvArgs;
+    }
+    ustl::Option<irq::LineMode> unused_mode{ustl::NONE};
+    if (!decode_line_mode(mode_options, &unused_mode)) {
         return Status::InvArgs;
     }
     if (irq::is_kernel_owned(virq)) {
@@ -945,18 +949,23 @@ auto KernelRingEngine::create_physical_hw_token(KoId const domain_koid, VIrqNum 
     if (!!(rights & CapRights::Send)) {
         return Status::AccessDenied;
     }
-    return create_hw_token_impl(domain_koid, /*is_virtual=*/false, virq, rights, out_cap, token_io);
+    return create_hw_token_impl(domain_koid, /*is_virtual=*/false, virq, rights, out_cap, token_io,
+                                mode_options);
 }
 
 auto KernelRingEngine::create_hw_token_impl(KoId const domain_koid, bool const is_virtual,
                                             VIrqNum const virq, CapRights const rights,
-                                            CapToken *const out_cap, u64 *const token_io)
-    -> Status {
+                                            CapToken *const out_cap, u64 *const token_io,
+                                            u32 const mode_options) -> Status {
     if (domain_koid == 0 || has_unknown_rights_bits(rights) || out_cap == nullptr) {
         return Status::InvArgs;
     }
     if ((std::to_underlying(rights) & ~HW_TOKEN_MAX_RIGHTS) != 0u) {
         return Status::AccessDenied;
+    }
+    ustl::Option<irq::LineMode> initial_mode{ustl::NONE};
+    if (!decode_line_mode(mode_options, &initial_mode)) {
+        return Status::InvArgs;
     }
 
     Guard guard{m_lock};
@@ -976,12 +985,13 @@ auto KernelRingEngine::create_hw_token_impl(KoId const domain_koid, bool const i
         return to_status(hw_id.error());
     }
 
+    auto &hw = m_hw_runtimes[hw_id->index];
     {
-        auto &hw = m_hw_runtimes[hw_id->index];
         Guard<sync::SpinLock, IrqSave> const hw_guard{hw.lock};
         hw.engine = this;
         hw.live_generation = hw_id->generation;
         hw.is_virtual = is_virtual;
+        hw.attached_physical = false;
         hw.virq = virq;
         hw.bound_ring = {};
         hw.vector_badge = 0;
@@ -990,6 +1000,17 @@ auto KernelRingEngine::create_hw_token_impl(KoId const domain_koid, bool const i
         hw.pending_coalesced = false;
         hw.pending_timestamp = 0;
         hw.line_revoked = false;
+    }
+
+    if (!is_virtual) {
+        if (auto const attached = irq::attach(virq, hw.registration, initial_mode);
+            attached.is_err()) {
+            teardown_hw_token_runtime(hw_id->index);
+            auto _ = m_hw_tokens.destroy(m_quotas, *hw_id);
+            return attached.unwrap_err();
+        }
+        Guard<sync::SpinLock, IrqSave> const hw_guard{hw.lock};
+        hw.attached_physical = true;
     }
 
     auto const cap =
@@ -1315,17 +1336,28 @@ auto KernelRingEngine::resolve_frame_vmo(KoId const domain_koid, CapToken const 
 
 auto KernelRingEngine::revoke_cap(KoId const domain_koid, CapToken const target_cap,
                                   CapToken const notify_ring_cap, u64 *const token_io) -> Status {
-    // Fast lock-free path for releasing a temporary unmanaged borrowed capability (such as a
-    // FrameSlice read-only slot in 4k-payload-rpc) without touching the global engine mutex!
+    // Fast lock-free path for releasing a temporary unmanaged borrowed capability or closing an
+    // unbadged Session half without touching the global engine mutex!
     if (notify_ring_cap == CapToken::Invalid) {
         if (auto *const fast_space = resolve_domain_fast(domain_koid, token_io);
             fast_space != nullptr) {
             auto const slot = ::event_ring::slot_from_token(target_cap);
             auto const peeked = fast_space->caps.resolve(slot, ecs_cap::Rights::None);
-            if (peeked.has_value() && peeked->badge == 0u &&
-                !ecs_cap::has_all(peeked->rights, ecs_cap::Rights::Manage)) {
-                auto const removed = fast_space->caps.remove(slot);
-                return removed.has_value() ? Status::Ok : to_status(removed.error());
+            if (peeked.has_value() && peeked->badge == 0u) {
+                if (peeked->kind == ecs_cap::PrimitiveKind::Session) {
+                    auto const removed = fast_space->caps.remove(slot);
+                    if (!removed.has_value()) {
+                        return to_status(removed.error());
+                    }
+                    if (ecs_cap::has_all(removed->rights, ecs_cap::Rights::Manage)) {
+                        close_session_half(removed->entity_index, removed->entity_generation);
+                    }
+                    return Status::Ok;
+                }
+                if (!ecs_cap::has_all(peeked->rights, ecs_cap::Rights::Manage)) {
+                    auto const removed = fast_space->caps.remove(slot);
+                    return removed.has_value() ? Status::Ok : to_status(removed.error());
+                }
             }
         }
     }
@@ -1421,8 +1453,8 @@ auto KernelRingEngine::revoke_cap(KoId const domain_koid, CapToken const target_
                         teardown_ring_runtime(ring_id.index);
                         unbind_actors_for_ring_locked(ring_id);
                         drop_replies_for_ring_locked(ring_id);
-                        if (m_ring_vmos[ring_id.index] && doomed.vmo_count < doomed.vmos.size()) {
-                            doomed.vmos[doomed.vmo_count++] = std::move(m_ring_vmos[ring_id.index]);
+                        if (m_ring_vmos[ring_id.index]) {
+                            doomed.push_vmo(std::move(m_ring_vmos[ring_id.index]));
                         }
                     }
                     break;
@@ -1443,8 +1475,8 @@ auto KernelRingEngine::revoke_cap(KoId const domain_koid, CapToken const target_
                         .generation = removed->entity_generation,
                     };
                     if (m_frames.destroy(m_quotas, frame_id).has_value() &&
-                        m_frame_vmos[frame_id.index] && doomed.vmo_count < doomed.vmos.size()) {
-                        doomed.vmos[doomed.vmo_count++] = std::move(m_frame_vmos[frame_id.index]);
+                        m_frame_vmos[frame_id.index]) {
+                        doomed.push_vmo(std::move(m_frame_vmos[frame_id.index]));
                     }
                     break;
                 }
@@ -1476,6 +1508,10 @@ auto KernelRingEngine::revoke_cap(KoId const domain_koid, CapToken const target_
                     if (m_signals.destroy(m_quotas, sig_id).has_value()) {
                         teardown_signal_runtime(sig_id.index, doomed);
                     }
+                    break;
+                }
+                case ecs_cap::PrimitiveKind::Session: {
+                    close_session_half(removed->entity_index, removed->entity_generation);
                     break;
                 }
                 default:
@@ -1792,6 +1828,14 @@ auto KernelRingEngine::commit_fast_inline_run(
             return route_signal_op(sender_space, *target_any, sqe) ? RouteOutcome::Delivered
                                                                    : RouteOutcome::Rejected;
         }
+        if (target_any->kind == ecs_cap::PrimitiveKind::Session) {
+            if (send_len > 0u) {
+                break;
+            }
+            *committed_out = 1u;
+            return route_session_op(sender_space, *target_any, sqe) ? RouteOutcome::Delivered
+                                                                    : RouteOutcome::Rejected;
+        }
         if (target_any->kind == ecs_cap::PrimitiveKind::Endpoint &&
             sqe.op == ::event_ring::SubmissionOp::OneWay &&
             (sqe.ordinal == static_cast<u64>(::event_ring::EndpointOp::AttachRing) ||
@@ -2095,16 +2139,19 @@ auto KernelRingEngine::route_hw_token_op(DomainCapSpace &sender_space,
 
             bool is_virtual = true;
             VIrqNum virq = VIrqNum::Invalid;
+            bool need_reattach = false;
             {
                 Guard<sync::SpinLock, IrqSaveAndPreemptDisable> const guard{hw.lock};
                 if (hw.live_generation != hw_id.generation || hw.line_revoked ||
-                    hw.bound_ring.alive() || (hw.is_virtual && bind_req->line_options != 0u)) {
+                    hw.bound_ring.alive() || (hw.is_virtual && bind_req->line_options != 0u) ||
+                    (!hw.is_virtual && !hw.attached_physical)) {
                     // Release outside hw.lock below.
                     is_virtual = false;
                     virq = VIrqNum::Invalid;
                 } else {
                     is_virtual = hw.is_virtual;
                     virq = hw.virq;
+                    need_reattach = (!is_virtual && bind_req->line_options != 0u);
                     hw.bound_ring = target_ring;
                     hw.vector_badge = bind_req->vector_badge;
                     hw.credit_reserved = true;
@@ -2130,22 +2177,26 @@ auto KernelRingEngine::route_hw_token_op(DomainCapSpace &sender_space,
                 return false;
             }
 
-            if (auto const attached = irq::attach(virq, hw.registration, mode); attached.is_err()) {
-                bool release = false;
-                {
-                    Guard<sync::SpinLock, IrqSave> const guard{hw.lock};
-                    release = hw.credit_reserved;
-                    hw.bound_ring = {};
-                    hw.vector_badge = 0;
-                    hw.credit_reserved = false;
+            if (need_reattach) {
+                auto _ = irq::detach(hw.registration);
+                if (auto const attached = irq::attach(virq, hw.registration, mode);
+                    attached.is_err()) {
+                    bool release = false;
+                    {
+                        Guard<sync::SpinLock, IrqSave> const guard{hw.lock};
+                        hw.attached_physical = false;
+                        release = hw.credit_reserved;
+                        hw.bound_ring = {};
+                        hw.vector_badge = 0;
+                        hw.credit_reserved = false;
+                    }
+                    if (release) {
+                        release_async_slot(target_ring);
+                    }
+                    return false;
                 }
-                if (release) {
-                    release_async_slot(target_ring);
-                }
-                return false;
             }
             if (irq::unmask(virq) != Status::Ok) {
-                auto _ = irq::detach(hw.registration);
                 bool release = false;
                 {
                     Guard<sync::SpinLock, IrqSave> const guard{hw.lock};
@@ -2201,7 +2252,7 @@ auto KernelRingEngine::route_hw_token_op(DomainCapSpace &sender_space,
             if (!ecs_cap::has_all(hw_cap.rights, ecs_cap::Rights::Receive)) {
                 return false;
             }
-            bool detach_physical = false;
+            VIrqNum mask_virq = VIrqNum::Invalid;
             RingId old_ring{};
             bool had_credit = false;
             {
@@ -2209,7 +2260,9 @@ auto KernelRingEngine::route_hw_token_op(DomainCapSpace &sender_space,
                 if (hw.live_generation != hw_id.generation || !hw.bound_ring.alive()) {
                     return false;
                 }
-                detach_physical = !hw.is_virtual;
+                if (!hw.is_virtual && hw.attached_physical) {
+                    mask_virq = hw.virq;
+                }
                 old_ring = hw.bound_ring;
                 had_credit = hw.credit_reserved;
                 hw.bound_ring = {};
@@ -2219,8 +2272,8 @@ auto KernelRingEngine::route_hw_token_op(DomainCapSpace &sender_space,
                 hw.pending_coalesced = false;
                 hw.pending_timestamp = 0;
             }
-            if (detach_physical) {
-                auto _ = irq::detach(hw.registration);
+            if (mask_virq != VIrqNum::Invalid) {
+                auto _ = irq::mask(mask_virq);
             }
             if (had_credit && old_ring.alive()) {
                 release_async_slot(old_ring);
@@ -2497,6 +2550,9 @@ auto KernelRingEngine::commit_chain_transaction(
                     ++rt.reply_gens[st.minted_local_slot];
                 }
             }
+            if (st.cleanup.handle_count > 0u && !lock_held) {
+                rollback_handle_transfer(st.cleanup);
+            }
             if (st.cleanup.installed_slot.alive() || st.cleanup.minted_quota.alive()) {
                 if (lock_held) {
                     // Caller holds m_lock.
@@ -2695,41 +2751,36 @@ auto KernelRingEngine::commit_chain_transaction(
             };
         }
 
-        // Prepare delegated payload (`FrameSlice` or `CapTransfer`) if non-inline.
+        // Prepare delegated payload (`FrameSlice`, `CapTransfer`, or `HandleTransfer`) if non-inline.
         if (sqe.mode != ::event_ring::PayloadMode::Inline) {
             auto dst_domain = unpack_domain_token(
                 m_ring_runtimes[step.dst_ring.index].packed_consumer_domain.load(
                     std::memory_order_acquire));
-            Guard guard{m_lock};
-            if (auto const meta = m_rings.column<RingMeta>(step.dst_ring); !meta.has_value()) {
-                if (step.has_minted_reply) {
-                    auto &rt = m_ring_runtimes[step.dst_ring.index];
-                    Guard<sync::SpinLock, IrqSave> const rq_guard{rt.cq_lock};
-                    rt.reply_used_mask &= ~(u64{1} << step.minted_local_slot);
-                    ++rt.reply_gens[step.minted_local_slot];
+            bool domain_ok = true;
+            {
+                Guard guard{m_lock};
+                if (auto const meta = m_rings.column<RingMeta>(step.dst_ring); !meta.has_value()) {
+                    domain_ok = false;
+                } else if (!m_domains.column<DomainMeta>(dst_domain).has_value()) {
+                    dst_domain = (*meta)->owner;
                 }
-                for (usize rev = prepared; rev > 0; --rev) {
-                    rollback_delegated_cap_locked(steps[rev - 1u].cleanup);
-                    steps[rev - 1u].cleanup = {};
+                if (domain_ok && sqe.mode != ::event_ring::PayloadMode::HandleTransfer) {
+                    domain_ok = prepare_delegated_payload_locked(
+                        sender_domain, sender_space, dst_domain, sqe, step.cqe, step.cleanup);
                 }
-                rollback_steps(prepared, true);
-                return RouteOutcome::Rejected;
-            } else if (!m_domains.column<DomainMeta>(dst_domain).has_value()) {
-                dst_domain = (*meta)->owner;
             }
-            if (!prepare_delegated_payload_locked(sender_domain, sender_space, dst_domain, sqe,
-                                                  step.cqe, step.cleanup)) {
+            if (domain_ok && sqe.mode == ::event_ring::PayloadMode::HandleTransfer) {
+                domain_ok =
+                    prepare_handle_transfer(sender_domain, dst_domain, sqe, step.cqe, step.cleanup);
+            }
+            if (!domain_ok) {
                 if (step.has_minted_reply) {
                     auto &rt = m_ring_runtimes[step.dst_ring.index];
                     Guard<sync::SpinLock, IrqSave> const rq_guard{rt.cq_lock};
                     rt.reply_used_mask &= ~(u64{1} << step.minted_local_slot);
                     ++rt.reply_gens[step.minted_local_slot];
                 }
-                for (usize rev = prepared; rev > 0; --rev) {
-                    rollback_delegated_cap_locked(steps[rev - 1u].cleanup);
-                    steps[rev - 1u].cleanup = {};
-                }
-                rollback_steps(prepared, true);
+                rollback_steps(prepared, false);
                 return RouteOutcome::Rejected;
             }
         }
@@ -2758,6 +2809,9 @@ auto KernelRingEngine::commit_chain_transaction(
                     rt.reply_used_mask &= ~(u64{1} << steps[i].minted_local_slot);
                     ++rt.reply_gens[steps[i].minted_local_slot];
                 }
+            }
+            if (steps[i].cleanup.handle_count > 0u) {
+                rollback_handle_transfer(steps[i].cleanup);
             }
             if (steps[i].cleanup.installed_slot.alive() || steps[i].cleanup.minted_quota.alive()) {
                 Guard guard{m_lock};
@@ -3084,6 +3138,7 @@ auto KernelRingEngine::reclaim_domain(KoId const domain_koid, u64 sandbox_token)
     if (domain_koid == 0 || m_live_domains.load(std::memory_order_acquire) == 0u) {
         return;
     }
+    SessionEnvelope *doomed_envelopes = nullptr;
     DoomedObjects doomed{};
     {
         Guard guard{m_lock};
@@ -3096,14 +3151,27 @@ auto KernelRingEngine::reclaim_domain(KoId const domain_koid, u64 sandbox_token)
             return;
         }
         auto const root_quota = (*meta)->root_quota;
+        if ((*meta)->handle_table) {
+            doomed.push_table(ustl::move((*meta)->handle_table));
+        }
         if (auto *const space = m_domain_spaces[domain_id->index].load(std::memory_order_relaxed);
             space != nullptr) {
             space->live_generation.store(domain_id->generation + 1u, std::memory_order_release);
             space->koid.store(0u, std::memory_order_relaxed);
             space->packed_root_quota.store(0u, std::memory_order_relaxed);
+            auto _ = space->caps.drain_all([&](ecs_cap::Capability const &cap) {
+                if (cap.kind == ecs_cap::PrimitiveKind::Session &&
+                    ecs_cap::has_all(cap.rights, ecs_cap::Rights::Manage)) {
+                    close_session_half_collect(cap.entity_index, cap.entity_generation,
+                                               &doomed_envelopes);
+                }
+            });
         }
         auto _ = m_quotas.revoke(root_quota);
         sweep_all_locked(doomed);
+    }
+    if (doomed_envelopes != nullptr) {
+        dispose_session_envelopes(doomed_envelopes);
     }
 }
 
@@ -3136,9 +3204,22 @@ auto KernelRingEngine::find_domain_locked(KoId const domain_koid,
     return ustl::none();
 }
 
-auto KernelRingEngine::ensure_domain_locked(KoId const domain_koid, u64 *const token_io) noexcept
+auto KernelRingEngine::ensure_domain_locked(KoId const domain_koid, u64 *const token_io,
+                                            ustl::Arc<object::HandleTable> explicit_table) noexcept
     -> std::expected<DomainId, Status> {
+    if (!explicit_table) {
+        if (auto *const cur = object::ProcessDispatcher::current();
+            cur != nullptr && cur->koid() == domain_koid) {
+            explicit_table = cur->handle_table_arc();
+        }
+    }
     if (auto const existing = find_domain_locked(domain_koid, token_io); existing.is_some()) {
+        if (explicit_table) {
+            if (auto const meta = m_domains.column<DomainMeta>(*existing);
+                meta.has_value() && !(*meta)->handle_table) {
+                (*meta)->handle_table = ustl::move(explicit_table);
+            }
+        }
         return *existing;
     }
     auto root_quota = m_quotas.create_root(DOMAIN_QUOTA_LIMIT);
@@ -3149,8 +3230,12 @@ auto KernelRingEngine::ensure_domain_locked(KoId const domain_koid, u64 *const t
             return std::unexpected(to_status(root_quota.error()));
         }
     }
-    auto const allocated = m_domains.allocate(
-        m_quotas, *root_quota, DomainMeta{.koid = domain_koid, .root_quota = *root_quota});
+    auto const allocated = m_domains.allocate(m_quotas, *root_quota,
+                                              DomainMeta{
+                                                  .koid = domain_koid,
+                                                  .root_quota = *root_quota,
+                                                  .handle_table = ustl::move(explicit_table),
+                                              });
     if (!allocated.has_value()) {
         auto _ = m_quotas.revoke(*root_quota);
         auto _ = m_quotas.reclaim_inactive();
@@ -3227,6 +3312,16 @@ auto KernelRingEngine::is_live_entity_locked(ecs_cap::Capability const &cap) con
                 .column<SignalMeta>(
                     SignalId{.index = cap.entity_index, .generation = cap.entity_generation})
                 .has_value();
+        case ecs_cap::PrimitiveKind::Session: {
+            auto const pair_idx = session_pair_index(cap.entity_index);
+            auto const side = session_side_index(cap.entity_index);
+            if (pair_idx >= MAX_SESSIONS) {
+                return false;
+            }
+            auto &pair = m_sessions[pair_idx];
+            Guard<sync::SpinLock, IrqSave> const guard{pair.lock};
+            return pair.live_generation == cap.entity_generation && pair.halves[side].open;
+        }
         default:
             return false;
     }
@@ -3405,11 +3500,13 @@ auto KernelRingEngine::detach_ring_from_endpoints_locked(RingId const dead_ring)
 auto KernelRingEngine::unbind_actors_for_ring_locked(RingId const dead_ring) noexcept -> void {
     for (u32 i = 0; i < MAX_HW_TOKENS; ++i) {
         auto &hw = m_hw_runtimes[i];
-        bool detach_physical = false;
+        VIrqNum mask_virq = VIrqNum::Invalid;
         {
             Guard<sync::SpinLock, IrqSave> const guard{hw.lock};
             if (hw.live_generation != 0 && hw.bound_ring == dead_ring) {
-                detach_physical = !hw.is_virtual;
+                if (!hw.is_virtual && hw.attached_physical) {
+                    mask_virq = hw.virq;
+                }
                 hw.bound_ring = {};
                 hw.vector_badge = 0;
                 hw.credit_reserved = false;
@@ -3417,8 +3514,8 @@ auto KernelRingEngine::unbind_actors_for_ring_locked(RingId const dead_ring) noe
                 hw.pending_coalesced = false;
             }
         }
-        if (detach_physical) {
-            auto _ = irq::detach(hw.registration);
+        if (mask_virq != VIrqNum::Invalid) {
+            auto _ = irq::mask(mask_virq);
         }
     }
     for (u32 i = 0; i < MAX_TIMERS; ++i) {
@@ -3458,6 +3555,20 @@ auto KernelRingEngine::unbind_actors_for_ring_locked(RingId const dead_ring) noe
             Guard<sync::SpinLock, IrqSave> const guard{sig.state_lock};
             sig.bound_ring = {};
             sig.credit_reserved = false;
+        }
+    }
+    for (u32 s = 0; s < MAX_SESSIONS; ++s) {
+        auto &pair = m_sessions[s];
+        Guard<sync::SpinLock, IrqSave> const guard{pair.lock};
+        if ((pair.live_generation & 1u) == 0u) {
+            continue;
+        }
+        for (auto &half: pair.halves) {
+            if (half.open && half.bound_ring == dead_ring) {
+                half.bound_ring = {};
+                half.credit_reserved = false;
+                half.armed = false;
+            }
         }
     }
 }
@@ -3506,44 +3617,37 @@ auto KernelRingEngine::sweep_all_locked(DoomedObjects &doomed) noexcept -> void 
         }
     }
 
-    std::array<u32, MAX_HW_TOKENS> reclaimed_hw{};
+    auto &scratch = m_sweep_scratch;
+
     usize nr_hw = 0;
-    auto _ =
-        m_hw_tokens.sweep_revoked(m_quotas, [&](u32 const idx) { reclaimed_hw[nr_hw++] = idx; });
+    auto _ = m_hw_tokens.sweep_revoked(m_quotas, [&](u32 const idx) { scratch.hw[nr_hw++] = idx; });
     for (usize i = 0; i < nr_hw; ++i) {
-        teardown_hw_token_runtime(reclaimed_hw[i]);
+        teardown_hw_token_runtime(scratch.hw[i]);
     }
 
-    std::array<u32, MAX_TIMERS> reclaimed_tm{};
     usize nr_tm = 0;
-    auto _ = m_timers.sweep_revoked(m_quotas, [&](u32 const idx) { reclaimed_tm[nr_tm++] = idx; });
+    auto _ = m_timers.sweep_revoked(m_quotas, [&](u32 const idx) { scratch.tm[nr_tm++] = idx; });
     for (usize i = 0; i < nr_tm; ++i) {
-        teardown_timer_runtime(reclaimed_tm[i]);
+        teardown_timer_runtime(scratch.tm[i]);
     }
 
-    std::array<u32, MAX_SIGNALS> reclaimed_sig{};
     usize nr_sig = 0;
-    auto _ =
-        m_signals.sweep_revoked(m_quotas, [&](u32 const idx) { reclaimed_sig[nr_sig++] = idx; });
+    auto _ = m_signals.sweep_revoked(m_quotas, [&](u32 const idx) { scratch.sig[nr_sig++] = idx; });
     for (usize i = 0; i < nr_sig; ++i) {
-        teardown_signal_runtime(reclaimed_sig[i], doomed);
+        teardown_signal_runtime(scratch.sig[i], doomed);
     }
 
-    std::array<u32, MAX_ENDPOINTS> reclaimed_ep{};
     usize nr_ep = 0;
-    auto _ =
-        m_endpoints.sweep_revoked(m_quotas, [&](u32 const idx) { reclaimed_ep[nr_ep++] = idx; });
+    auto _ = m_endpoints.sweep_revoked(m_quotas, [&](u32 const idx) { scratch.ep[nr_ep++] = idx; });
     for (usize i = 0; i < nr_ep; ++i) {
-        teardown_endpoint_runtime(reclaimed_ep[i]);
+        teardown_endpoint_runtime(scratch.ep[i]);
     }
 
-    std::array<u32, MAX_RINGS> reclaimed_rings{};
     usize nr_rings = 0;
     auto _ =
-        m_rings.sweep_revoked(m_quotas, [&](u32 const idx) { reclaimed_rings[nr_rings++] = idx; });
+        m_rings.sweep_revoked(m_quotas, [&](u32 const idx) { scratch.rings[nr_rings++] = idx; });
     for (usize i = 0; i < nr_rings; ++i) {
-        auto const idx = reclaimed_rings[i];
-        RingId const dead_any{.index = idx, .generation = 0};
+        auto const idx = scratch.rings[i];
         for (u32 e = 0; e < MAX_ENDPOINTS; ++e) {
             auto &ep = m_endpoint_runtimes[e];
             u32 count = ep.worker_count.load(std::memory_order_relaxed);
@@ -3563,39 +3667,62 @@ auto KernelRingEngine::sweep_all_locked(DoomedObjects &doomed) noexcept -> void 
                 }
             }
         }
-        (void)dead_any;
         teardown_ring_runtime(idx);
         for (u32 h = 0; h < MAX_HW_TOKENS; ++h) {
             auto &hw = m_hw_runtimes[h];
-            bool detach = false;
+            VIrqNum mask_virq = VIrqNum::Invalid;
             {
                 Guard<sync::SpinLock, IrqSave> const hw_guard{hw.lock};
                 if (hw.live_generation != 0 && hw.bound_ring.alive() &&
                     hw.bound_ring.index == idx) {
-                    detach = !hw.is_virtual;
+                    if (!hw.is_virtual && hw.attached_physical) {
+                        mask_virq = hw.virq;
+                    }
                     hw.bound_ring = {};
                     hw.credit_reserved = false;
                     hw.in_flight = false;
                     hw.pending_coalesced = false;
                 }
             }
-            if (detach) {
-                auto _ = irq::detach(hw.registration);
+            if (mask_virq != VIrqNum::Invalid) {
+                auto _ = irq::mask(mask_virq);
             }
         }
-        if (m_ring_vmos[idx] && doomed.vmo_count < doomed.vmos.size()) {
-            doomed.vmos[doomed.vmo_count++] = std::move(m_ring_vmos[idx]);
+        for (u32 s = 0; s < MAX_SESSIONS; ++s) {
+            auto &pair = m_sessions[s];
+            Guard<sync::SpinLock, IrqSave> const s_guard{pair.lock};
+            if ((pair.live_generation & 1u) == 0u) {
+                continue;
+            }
+            for (auto &half: pair.halves) {
+                if (half.open && half.bound_ring.alive() && half.bound_ring.index == idx) {
+                    half.bound_ring = {};
+                    half.credit_reserved = false;
+                    half.armed = false;
+                }
+            }
+        }
+        if (m_ring_vmos[idx]) {
+            doomed.push_vmo(std::move(m_ring_vmos[idx]));
         }
     }
 
-    std::array<u32, MAX_FRAMES> reclaimed_frames{};
     usize nr_frames = 0;
-    auto _ = m_frames.sweep_revoked(m_quotas,
-                                    [&](u32 const idx) { reclaimed_frames[nr_frames++] = idx; });
+    auto _ =
+        m_frames.sweep_revoked(m_quotas, [&](u32 const idx) { scratch.frames[nr_frames++] = idx; });
     for (usize i = 0; i < nr_frames; ++i) {
-        auto const idx = reclaimed_frames[i];
-        if (m_frame_vmos[idx] && doomed.vmo_count < doomed.vmos.size()) {
-            doomed.vmos[doomed.vmo_count++] = std::move(m_frame_vmos[idx]);
+        auto const idx = scratch.frames[i];
+        if (m_frame_vmos[idx]) {
+            doomed.push_vmo(std::move(m_frame_vmos[idx]));
+        }
+    }
+
+    usize nr_live_doms = 0;
+    m_domains.for_each_live([&](DomainId const id) { scratch.doms[nr_live_doms++] = id; });
+    for (usize i = 0; i < nr_live_doms; ++i) {
+        if (auto const meta = m_domains.column<DomainMeta>(scratch.doms[i]);
+            meta.has_value() && !m_quotas.is_active((*meta)->root_quota) && (*meta)->handle_table) {
+            doomed.push_table(ustl::move((*meta)->handle_table));
         }
     }
 
@@ -3616,5 +3743,1341 @@ auto KernelRingEngine::sweep_all_locked(DoomedObjects &doomed) noexcept -> void 
         m_live_domains.fetch_sub(reclaimed_domains, std::memory_order_release);
     }
     auto _ = m_quotas.reclaim_inactive();
+}
+
+// =============================================================================
+// Entangled Bidirectional Session Streams, Capability Transfer, and HandleTransfer
+// =============================================================================
+
+namespace {
+    [[nodiscard]]
+    constexpr auto is_legacy_ipc_object_type(ObjectType const type) noexcept -> bool {
+        return type == ObjectType::Channel || type == ObjectType::Port ||
+               type == ObjectType::Interrupt;
+    }
+
+    [[nodiscard]]
+    constexpr auto compute_session_signals(u32 const queued_count, bool const peer_open) noexcept
+        -> Signals {
+        Signals sigs = Signals::None;
+        if (queued_count > 0u) {
+            sigs |= Signals::Readable;
+        }
+        if (peer_open) {
+            sigs |= Signals::Writable;
+        } else {
+            sigs |= Signals::PeerClosed;
+        }
+        return sigs;
+    }
+
+    [[nodiscard]]
+    auto make_session_cqe(u64 const badge, Signals const signals, u32 const queued) noexcept
+        -> ::event_ring::CompletionEntry {
+        ::event_ring::SessionReadyPayload const payload{
+            .asserted_signals = std::to_underlying(signals),
+            .queued_messages = queued,
+            .reserved = 0,
+        };
+        ::event_ring::CompletionEntry cqe{
+            .kind = ::event_ring::CompletionKind::SessionReady,
+            .mode = ::event_ring::PayloadMode::Inline,
+            .inline_size = sizeof(payload),
+            .status = 0,
+            .correlation_id = 0,
+            .sender_badge = badge,
+            .reply_token = {},
+            .ordinal = 0,
+        };
+        std::memcpy(cqe.payload.data(), &payload, sizeof(payload));
+        return cqe;
+    }
+} // namespace
+
+KernelRingEngine::SessionEnvelope::~SessionEnvelope() {
+    delete[] heap_bytes;
+    delete[] items;
+}
+
+auto KernelRingEngine::allocate_session_pair(u32 *const pair_index_out, u32 *const gen_out) noexcept
+    -> bool {
+    u32 idx = 0;
+    {
+        Guard<sync::SpinLock, IrqSave> const pool_guard{m_session_pool_lock};
+        if (m_session_free_top > 0u) {
+            idx = m_session_free_stack[--m_session_free_top];
+        } else if (m_session_bump < MAX_SESSIONS) {
+            idx = m_session_bump++;
+        } else {
+            return false;
+        }
+    }
+    auto &pair = m_sessions[idx];
+    Guard<sync::SpinLock, IrqSave> const guard{pair.lock};
+    auto const next_odd = (pair.live_generation + 1u) | 1u;
+    pair.live_generation = next_odd;
+    for (auto &half: pair.halves) {
+        half.open = true;
+        half.credit_reserved = false;
+        half.armed = false;
+        half.queued_count = 0;
+        half.sync_waiters = 0;
+        half.head = nullptr;
+        half.tail = nullptr;
+        half.bound_ring = {};
+        half.session_badge = 0;
+        half.watched_signals = Signals::None;
+        half.read_wake_event.unsignal();
+    }
+    *pair_index_out = idx;
+    *gen_out = next_odd;
+    return true;
+}
+
+auto KernelRingEngine::free_session_pair(u32 const pair_index) noexcept -> void {
+    if (pair_index >= MAX_SESSIONS) {
+        return;
+    }
+    Guard<sync::SpinLock, IrqSave> const pool_guard{m_session_pool_lock};
+    if (m_session_free_top < MAX_SESSIONS) {
+        m_session_free_stack[m_session_free_top++] = pair_index;
+    }
+}
+
+auto KernelRingEngine::dispose_session_envelopes(SessionEnvelope *head) noexcept -> void {
+    // Iterative worklist prevents kernel stack overflow when unread session envelopes contain
+    // nested Session capabilities that themselves hold unread envelopes.
+    while (head != nullptr) {
+        auto *env = head;
+        head = head->next;
+        env->next = nullptr;
+
+        for (u32 i = 0; i < env->num_items; ++i) {
+            auto &item = env->items[i];
+            if (item.is_cap) {
+                release_extracted_cap(item.cap());
+            } else {
+                item.handle.reset();
+            }
+        }
+        delete env;
+    }
+}
+
+auto KernelRingEngine::close_session_half_collect(u32 const entity_index,
+                                                  u32 const entity_generation,
+                                                  SessionEnvelope **const doomed_list_io) noexcept
+    -> void {
+    auto const pair_idx = session_pair_index(entity_index);
+    auto const side = session_side_index(entity_index);
+    if (pair_idx >= MAX_SESSIONS) {
+        return;
+    }
+
+    auto &pair = m_sessions[pair_idx];
+    SessionEnvelope *doomed_inbox = nullptr;
+    SessionEnvelope *doomed_tail = nullptr;
+    RingId release_ring{};
+    bool had_credit = false;
+    RingId notify_peer_ring{};
+    ::event_ring::CompletionEntry peer_cqe{};
+    bool post_peer_cqe = false;
+    bool recycle_pair = false;
+
+    {
+        Guard<sync::SpinLock, IrqSaveAndPreemptDisable> const guard{pair.lock};
+        if (pair.live_generation != entity_generation) {
+            return;
+        }
+        auto &self = pair.halves[side];
+        auto &peer = pair.halves[side ^ 1u];
+        if (!self.open) {
+            return;
+        }
+
+        self.open = false;
+        doomed_inbox = self.head;
+        doomed_tail = self.tail;
+        self.head = nullptr;
+        self.tail = nullptr;
+        self.queued_count = 0;
+        release_ring = self.bound_ring;
+        had_credit = self.credit_reserved;
+        self.bound_ring = {};
+        self.credit_reserved = false;
+        self.armed = false;
+        if (self.sync_waiters > 0u) {
+            self.read_wake_event.signal();
+        }
+
+        if (peer.open) {
+            if (peer.sync_waiters > 0u) {
+                peer.read_wake_event.signal();
+            }
+            if (peer.armed && peer.credit_reserved && peer.bound_ring.alive()) {
+                auto const now = compute_session_signals(peer.queued_count, /*peer_open=*/false);
+                if ((now & peer.watched_signals) != Signals::None) {
+                    peer.armed = false;
+                    notify_peer_ring = peer.bound_ring;
+                    peer_cqe = make_session_cqe(peer.session_badge, now, peer.queued_count);
+                    post_peer_cqe = true;
+                }
+            }
+        } else {
+            pair.live_generation = (pair.live_generation + 1u) & ~1u;
+            recycle_pair = true;
+        }
+    }
+
+    if (post_peer_cqe && notify_peer_ring.alive()) {
+        auto _ = push_cqe_to_ring(notify_peer_ring, peer_cqe, /*use_reserved_async=*/true,
+                                  /*consume_reserved_async=*/false);
+    }
+    if (had_credit && release_ring.alive()) {
+        release_async_slot(release_ring);
+    }
+    if (recycle_pair) {
+        free_session_pair(pair_idx);
+    }
+    if (doomed_inbox != nullptr) {
+        if (doomed_list_io != nullptr) {
+            doomed_tail->next = *doomed_list_io;
+            *doomed_list_io = doomed_inbox;
+        } else {
+            dispose_session_envelopes(doomed_inbox);
+        }
+    }
+}
+
+auto KernelRingEngine::close_session_half(u32 const entity_index,
+                                          u32 const entity_generation) noexcept -> void {
+    close_session_half_collect(entity_index, entity_generation, nullptr);
+}
+
+auto KernelRingEngine::create_session(KoId const domain_koid, SessionCreateOptions const options,
+                                      ours::Uandle *const out0, ours::Uandle *const out1,
+                                      u64 *const token_io) -> Status {
+    if (domain_koid == 0 || options != SessionCreateOptions::None || out0 == nullptr ||
+        out1 == nullptr) {
+        return Status::InvArgs;
+    }
+
+    auto *space = resolve_domain_fast(domain_koid, token_io);
+    if (space == nullptr) {
+        Guard guard{m_lock};
+        auto const dom = ensure_domain_locked(domain_koid, token_io);
+        if (!dom.has_value()) {
+            return dom.error();
+        }
+        space = m_domain_spaces[dom->index].load(std::memory_order_relaxed);
+    }
+    if (space == nullptr) {
+        return Status::InternalError;
+    }
+    auto const quota = unpack_quota_id(space->packed_root_quota.load(std::memory_order_acquire));
+
+    u32 pair_idx = 0;
+    u32 gen = 0;
+    if (!allocate_session_pair(&pair_idx, &gen)) {
+        return Status::NoResource;
+    }
+
+    auto const rights = to_ecs_rights(SESSION_DEFAULT_RIGHTS);
+    auto const cap0 = ecs_cap::Capability::make(ecs_cap::PrimitiveKind::Session, rights,
+                                                pack_session_entity(pair_idx, 0u), gen, quota, 0);
+    auto const cap1 = ecs_cap::Capability::make(ecs_cap::PrimitiveKind::Session, rights,
+                                                pack_session_entity(pair_idx, 1u), gen, quota, 0);
+
+    auto const slot0 = space->caps.insert_reclaiming(cap0, m_quotas);
+    if (!slot0.has_value()) {
+        close_session_half(pack_session_entity(pair_idx, 0u), gen);
+        close_session_half(pack_session_entity(pair_idx, 1u), gen);
+        return to_status(slot0.error());
+    }
+    auto const slot1 = space->caps.insert_reclaiming(cap1, m_quotas);
+    if (!slot1.has_value()) {
+        auto _ = space->caps.remove(*slot0);
+        close_session_half(pack_session_entity(pair_idx, 0u), gen);
+        close_session_half(pack_session_entity(pair_idx, 1u), gen);
+        return to_status(slot1.error());
+    }
+
+    *out0 = ours::cap_to_uandle(::event_ring::token_from_slot(*slot0));
+    *out1 = ours::cap_to_uandle(::event_ring::token_from_slot(*slot1));
+    return Status::Ok;
+}
+
+auto KernelRingEngine::enqueue_session_envelope(u32 const sender_entity_index,
+                                                u32 const entity_generation,
+                                                SessionEnvelope *const env) noexcept -> Status {
+    auto const pair_idx = session_pair_index(sender_entity_index);
+    auto const side = session_side_index(sender_entity_index);
+    if (pair_idx >= MAX_SESSIONS) {
+        dispose_session_envelopes(env);
+        return Status::BadHandle;
+    }
+
+    auto &pair = m_sessions[pair_idx];
+    RingId notify_ring{};
+    ::event_ring::CompletionEntry cqe{};
+    bool post_cqe = false;
+
+    {
+        Guard<sync::SpinLock, IrqSaveAndPreemptDisable> const guard{pair.lock};
+        if (pair.live_generation != entity_generation || !pair.halves[side].open) {
+            // Release lock before disposing envelope.
+        } else {
+            auto &peer = pair.halves[side ^ 1u];
+            if (!peer.open) {
+                // Drop lock and dispose envelope below.
+                goto peer_closed;
+            }
+            if (peer.queued_count >= MAX_SESSION_MESSAGES) {
+                goto queue_full;
+            }
+            env->next = nullptr;
+            if (peer.tail != nullptr) {
+                peer.tail->next = env;
+            } else {
+                peer.head = env;
+            }
+            peer.tail = env;
+            ++peer.queued_count;
+
+            if (peer.sync_waiters > 0u) {
+                peer.read_wake_event.signal();
+            }
+            if (peer.armed && peer.credit_reserved && peer.bound_ring.alive()) {
+                auto const now = compute_session_signals(peer.queued_count, /*peer_open=*/true);
+                if ((now & peer.watched_signals) != Signals::None) {
+                    peer.armed = false;
+                    notify_ring = peer.bound_ring;
+                    cqe = make_session_cqe(peer.session_badge, now, peer.queued_count);
+                    post_cqe = true;
+                }
+            }
+            goto delivered;
+        }
+    }
+    dispose_session_envelopes(env);
+    return Status::BadHandle;
+
+peer_closed:
+    dispose_session_envelopes(env);
+    return Status::PeerClosed;
+
+queue_full:
+    dispose_session_envelopes(env);
+    return Status::ShouldWait;
+
+delivered:
+    if (post_cqe && notify_ring.alive()) {
+        auto _ = push_cqe_to_ring(notify_ring, cqe, /*use_reserved_async=*/true,
+                                  /*consume_reserved_async=*/false);
+    }
+    return Status::Ok;
+}
+
+auto KernelRingEngine::create_kernel_bootstrap_session(
+    KoId const target_koid, ustl::Arc<object::HandleTable> target_table, void const *const bytes,
+    u32 const num_bytes, ustl::Box<object::Handle> *const handles, u32 const num_handles,
+    ours::Uandle *const target_session_out) -> Status {
+    if (target_koid == 0 || target_session_out == nullptr) {
+        return Status::InvArgs;
+    }
+    if (num_bytes > SESSION_MAX_MSG_BYTES || num_handles > SESSION_MAX_MSG_HANDLES) {
+        return Status::OutOfRange;
+    }
+
+    auto *env = new (mm::ALLOC_KERNEL) SessionEnvelope{};
+    if (env == nullptr) {
+        return Status::NoMemory;
+    }
+    if (num_bytes > SessionEnvelope::INLINE_BYTES) {
+        env->heap_bytes = new (mm::ALLOC_KERNEL) u8[num_bytes];
+        if (env->heap_bytes == nullptr) {
+            delete env;
+            return Status::NoMemory;
+        }
+    }
+    if (num_handles > 0u) {
+        env->items = new (mm::ALLOC_KERNEL) SessionItem[num_handles];
+        if (env->items == nullptr) {
+            delete env;
+            return Status::NoMemory;
+        }
+    }
+
+    env->num_bytes = num_bytes;
+    if (num_bytes > 0u && bytes != nullptr) {
+        std::memcpy(env->data(), bytes, num_bytes);
+    }
+    env->num_items = num_handles;
+    for (u32 i = 0; i < num_handles; ++i) {
+        env->items[i].is_cap = false;
+        env->items[i].handle = ustl::move(handles[i]);
+    }
+
+    DomainCapSpace *dst_space = nullptr;
+    ecs_cap::QuotaId dst_quota{};
+    {
+        Guard guard{m_lock};
+        auto const dom = ensure_domain_locked(target_koid, nullptr, ustl::move(target_table));
+        if (!dom.has_value()) {
+            dispose_session_envelopes(env);
+            return dom.error();
+        }
+        dst_space = m_domain_spaces[dom->index].load(std::memory_order_relaxed);
+        dst_quota = unpack_quota_id(dst_space->packed_root_quota.load(std::memory_order_relaxed));
+    }
+
+    u32 pair_idx = 0;
+    u32 gen = 0;
+    if (!allocate_session_pair(&pair_idx, &gen)) {
+        dispose_session_envelopes(env);
+        return Status::NoResource;
+    }
+
+    auto const writer_entity = pack_session_entity(pair_idx, 0u);
+    auto const reader_entity = pack_session_entity(pair_idx, 1u);
+    if (auto const st = enqueue_session_envelope(writer_entity, gen, env); st != Status::Ok) {
+        close_session_half(writer_entity, gen);
+        close_session_half(reader_entity, gen);
+        return st;
+    }
+    // Close the kernel writer half so the process sees its single bootstrap message followed by
+    // PeerClosed.
+    close_session_half(writer_entity, gen);
+
+    auto const reader_cap = ecs_cap::Capability::make(ecs_cap::PrimitiveKind::Session,
+                                                      to_ecs_rights(SESSION_DEFAULT_RIGHTS),
+                                                      reader_entity, gen, dst_quota, 0);
+    auto const slot = dst_space->caps.insert_reclaiming(reader_cap, m_quotas);
+    if (!slot.has_value()) {
+        close_session_half(reader_entity, gen);
+        return to_status(slot.error());
+    }
+    *target_session_out = ours::cap_to_uandle(::event_ring::token_from_slot(*slot));
+    return Status::Ok;
+}
+
+auto KernelRingEngine::validate_session_cap(KoId const domain_koid, ours::Uandle const session,
+                                            CapRights const required, u64 *const token_io)
+    -> Status {
+    if (!ours::is_cap_uandle(session)) {
+        return Status::BadHandle;
+    }
+    auto *const space = resolve_domain_fast(domain_koid, token_io);
+    if (space == nullptr) {
+        return Status::BadHandle;
+    }
+    auto const slot = ::event_ring::slot_from_token(ours::uandle_to_cap(session));
+    auto const resolved = space->caps.resolve(slot, ecs_cap::Rights::None);
+    if (!resolved.has_value()) {
+        return to_status(resolved.error());
+    }
+    if (!m_quotas.is_active(resolved->quota)) {
+        return Status::BadHandle;
+    }
+    if (resolved->kind != ecs_cap::PrimitiveKind::Session) {
+        return Status::BadType;
+    }
+    if (!ecs_cap::has_all(resolved->rights, to_ecs_rights(required))) {
+        return Status::AccessDenied;
+    }
+    auto const pair_idx = session_pair_index(resolved->entity_index);
+    auto const side = session_side_index(resolved->entity_index);
+    if (pair_idx >= MAX_SESSIONS) {
+        return Status::BadHandle;
+    }
+    auto &pair = m_sessions[pair_idx];
+    Guard<sync::SpinLock, IrqSave> const guard{pair.lock};
+    if (pair.live_generation != resolved->entity_generation || !pair.halves[side].open) {
+        return Status::BadHandle;
+    }
+    return Status::Ok;
+}
+
+auto KernelRingEngine::extract_cap_for_transfer(KoId const domain_koid, CapToken const cap_tok,
+                                                ecs_cap::Capability *const out_cap,
+                                                bool *const out_had_grant, u64 *const token_io)
+    -> Status {
+    auto *const space = resolve_domain_fast(domain_koid, token_io);
+    if (space == nullptr) {
+        return Status::BadHandle;
+    }
+    auto const removed = space->caps.remove(::event_ring::slot_from_token(cap_tok));
+    if (!removed.has_value()) {
+        return to_status(removed.error());
+    }
+    if (!m_quotas.is_active(removed->quota)) {
+        if (removed->kind == ecs_cap::PrimitiveKind::Session &&
+            ecs_cap::has_all(removed->rights, ecs_cap::Rights::Manage)) {
+            close_session_half(removed->entity_index, removed->entity_generation);
+        }
+        return Status::BadHandle;
+    }
+    *out_had_grant = ecs_cap::has_all(removed->rights, ecs_cap::Rights::Grant);
+    *out_cap = *removed;
+    return Status::Ok;
+}
+
+auto KernelRingEngine::install_extracted_cap(KoId const dst_domain_koid,
+                                             ustl::Arc<object::HandleTable> dst_table,
+                                             ecs_cap::Capability const &cap,
+                                             CapToken *const out_cap, u64 *const dst_token_io)
+    -> Status {
+    auto *dst_space = resolve_domain_fast(dst_domain_koid, dst_token_io);
+    if (dst_space == nullptr) {
+        Guard guard{m_lock};
+        auto const dom = ensure_domain_locked(dst_domain_koid, dst_token_io, ustl::move(dst_table));
+        if (!dom.has_value()) {
+            return dom.error();
+        }
+        dst_space = m_domain_spaces[dom->index].load(std::memory_order_relaxed);
+    }
+    if (dst_space == nullptr) {
+        return Status::InternalError;
+    }
+
+    ecs_cap::Capability to_install = cap;
+    if (to_install.kind == ecs_cap::PrimitiveKind::Session) {
+        to_install.quota =
+            unpack_quota_id(dst_space->packed_root_quota.load(std::memory_order_acquire));
+    }
+    auto const slot = dst_space->caps.insert_reclaiming(to_install, m_quotas);
+    if (!slot.has_value()) {
+        return to_status(slot.error());
+    }
+    *out_cap = ::event_ring::token_from_slot(*slot);
+    return Status::Ok;
+}
+
+auto KernelRingEngine::release_extracted_cap(ecs_cap::Capability const &cap) noexcept -> void {
+    if (!ecs_cap::has_all(cap.rights, ecs_cap::Rights::Manage)) {
+        return;
+    }
+    if (cap.kind == ecs_cap::PrimitiveKind::Session) {
+        close_session_half(cap.entity_index, cap.entity_generation);
+        return;
+    }
+    DoomedObjects doomed{};
+    Guard guard{m_lock};
+    switch (cap.kind) {
+        case ecs_cap::PrimitiveKind::EventRing: {
+            RingId const ring_id{.index = cap.entity_index, .generation = cap.entity_generation};
+            if (m_rings.destroy(m_quotas, ring_id).has_value()) {
+                detach_ring_from_endpoints_locked(ring_id);
+                teardown_ring_runtime(ring_id.index);
+                unbind_actors_for_ring_locked(ring_id);
+                drop_replies_for_ring_locked(ring_id);
+                if (m_ring_vmos[ring_id.index]) {
+                    doomed.push_vmo(std::move(m_ring_vmos[ring_id.index]));
+                }
+            }
+            break;
+        }
+        case ecs_cap::PrimitiveKind::Endpoint: {
+            EndpointId const ep_id{.index = cap.entity_index, .generation = cap.entity_generation};
+            if (m_endpoints.destroy(m_quotas, ep_id).has_value()) {
+                teardown_endpoint_runtime(ep_id.index);
+            }
+            break;
+        }
+        case ecs_cap::PrimitiveKind::FrameObject: {
+            FrameId const frame_id{.index = cap.entity_index, .generation = cap.entity_generation};
+            if (m_frames.destroy(m_quotas, frame_id).has_value() && m_frame_vmos[frame_id.index]) {
+                doomed.push_vmo(std::move(m_frame_vmos[frame_id.index]));
+            }
+            break;
+        }
+        case ecs_cap::PrimitiveKind::HwToken: {
+            HwTokenId const hw_id{.index = cap.entity_index, .generation = cap.entity_generation};
+            if (m_hw_tokens.destroy(m_quotas, hw_id).has_value()) {
+                teardown_hw_token_runtime(hw_id.index);
+            }
+            break;
+        }
+        case ecs_cap::PrimitiveKind::TimerToken: {
+            TimerId const tm_id{.index = cap.entity_index, .generation = cap.entity_generation};
+            if (m_timers.destroy(m_quotas, tm_id).has_value()) {
+                teardown_timer_runtime(tm_id.index);
+            }
+            break;
+        }
+        case ecs_cap::PrimitiveKind::SignalToken: {
+            SignalId const sig_id{.index = cap.entity_index, .generation = cap.entity_generation};
+            if (m_signals.destroy(m_quotas, sig_id).has_value()) {
+                teardown_signal_runtime(sig_id.index, doomed);
+            }
+            break;
+        }
+        default:
+            break;
+    }
+}
+
+auto KernelRingEngine::write_session_user(object::ProcessDispatcher &caller,
+                                          ours::Uandle const session,
+                                          SessionWriteOptions const options,
+                                          user_copy::UserInPtr<u8 const> const bytes,
+                                          u32 const num_bytes,
+                                          user_copy::UserInPtr<ours::Uandle const> const handles,
+                                          u32 const num_handles) -> Status {
+    if (num_handles > SESSION_MAX_MSG_HANDLES) {
+        return Status::OutOfRange;
+    }
+    ours::Uandle values[SESSION_MAX_MSG_HANDLES]{};
+    if (num_handles > 0u) {
+        if (auto const st = handles.copy_array_from_user(values, num_handles); st != Status::Ok) {
+            return st;
+        }
+    }
+
+    auto const domain_koid = caller.koid();
+    auto const before_tok = caller.sandbox_token();
+    auto cached_tok = before_tok;
+    auto *const space = resolve_domain_fast(domain_koid, &cached_tok);
+    if (cached_tok != 0 && cached_tok != before_tok) {
+        caller.set_sandbox_token(cached_tok);
+    }
+
+    // Resolve the target session capability BEFORE extracting handles so transferring `session`
+    // over itself is caught (`Status::NotSupported`) while still consuming all passed handles!
+    Status session_status = Status::BadHandle;
+    ecs_cap::Capability sess_cap{};
+    if (ours::is_cap_uandle(session) && space != nullptr) {
+        auto const res = space->caps.resolve(
+            ::event_ring::slot_from_token(ours::uandle_to_cap(session)), ecs_cap::Rights::None);
+        if (!res.has_value()) {
+            session_status = to_status(res.error());
+        } else if (!m_quotas.is_active(res->quota)) {
+            session_status = Status::BadHandle;
+        } else if (res->kind != ecs_cap::PrimitiveKind::Session) {
+            session_status = Status::BadType;
+        } else if (!ecs_cap::has_all(res->rights, ecs_cap::Rights::Send)) {
+            session_status = Status::AccessDenied;
+        } else {
+            sess_cap = *res;
+            session_status = Status::Ok;
+        }
+    } else if (!ours::is_cap_uandle(session) && session != ours::Uandle::Invalid) {
+        // Distinguish a valid non-Session kernel HandleTable object (`BadType`) from `BadHandle`.
+        ustl::Arc<object::Dispatcher> disp;
+        Rights h_rights = Rights::None;
+        if (caller.handle_table().get_untyped(session, &disp, &h_rights) == Status::Ok) {
+            session_status = Status::BadType;
+        }
+    }
+
+    auto *env = new (mm::ALLOC_KERNEL) SessionEnvelope{};
+    if (env == nullptr) {
+        return Status::NoMemory;
+    }
+    if (num_handles > 0u) {
+        env->items = new (mm::ALLOC_KERNEL) SessionItem[num_handles];
+        if (env->items == nullptr) {
+            delete env;
+            return Status::NoMemory;
+        }
+        env->num_items = num_handles;
+    }
+
+    // Consume every passed handle from the caller's tables unconditionally after copying `values`,
+    // writing directly into `env->items` so zero large SessionItem arrays sit on the kernel stack.
+    Status extract_status = Status::Ok;
+    auto &htable = caller.handle_table();
+    for (u32 i = 0; i < num_handles; ++i) {
+        auto const h = values[i];
+        if (h == ours::Uandle::Invalid) {
+            if (extract_status == Status::Ok) {
+                extract_status = Status::BadHandle;
+            }
+            continue;
+        }
+        if (ours::is_cap_uandle(h)) {
+            bool const is_self = (session_status == Status::Ok && h == session);
+            ecs_cap::Capability extracted{};
+            bool had_grant = false;
+            auto const st = extract_cap_for_transfer(domain_koid, ours::uandle_to_cap(h),
+                                                     &extracted, &had_grant, &cached_tok);
+            if (st != Status::Ok) {
+                if (extract_status == Status::Ok) {
+                    extract_status = st;
+                }
+                continue;
+            }
+            env->items[i].is_cap = true;
+            env->items[i].set_cap(extracted);
+            if (is_self) {
+                if (extract_status == Status::Ok) {
+                    extract_status = Status::NotSupported;
+                }
+            } else if (!had_grant && extract_status == Status::Ok) {
+                extract_status = Status::AccessDenied;
+            }
+        } else {
+            auto removed = htable.remove(h);
+            if (!removed) {
+                if (extract_status == Status::Ok) {
+                    extract_status = Status::BadHandle;
+                }
+                continue;
+            }
+            bool const bad_legacy = is_legacy_ipc_object_type(removed->dispatcher()->type());
+            bool const has_xfer = removed->has_rights(Rights::Transfer);
+            env->items[i].is_cap = false;
+            env->items[i].handle = ustl::move(removed);
+            if (bad_legacy) {
+                if (extract_status == Status::Ok) {
+                    extract_status = Status::NotSupported;
+                }
+            } else if (!has_xfer && extract_status == Status::Ok) {
+                extract_status = Status::AccessDenied;
+            }
+        }
+    }
+
+    if (session_status != Status::Ok) {
+        dispose_session_envelopes(env);
+        return session_status;
+    }
+    if (options != SessionWriteOptions::None) {
+        dispose_session_envelopes(env);
+        return Status::InvArgs;
+    }
+    if (extract_status != Status::Ok) {
+        dispose_session_envelopes(env);
+        return extract_status;
+    }
+    if (num_bytes > SESSION_MAX_MSG_BYTES) {
+        dispose_session_envelopes(env);
+        return Status::OutOfRange;
+    }
+
+    if (num_bytes > SessionEnvelope::INLINE_BYTES) {
+        env->heap_bytes = new (mm::ALLOC_KERNEL) u8[num_bytes];
+        if (env->heap_bytes == nullptr) {
+            dispose_session_envelopes(env);
+            return Status::NoMemory;
+        }
+    }
+    if (num_bytes > 0u) {
+        if (auto const copy_st = bytes.copy_array_from_user(env->data(), num_bytes);
+            copy_st != Status::Ok) {
+            dispose_session_envelopes(env);
+            return copy_st;
+        }
+    }
+    env->num_bytes = num_bytes;
+
+    return enqueue_session_envelope(sess_cap.entity_index, sess_cap.entity_generation, env);
+}
+
+auto KernelRingEngine::read_session_user(
+    object::ProcessDispatcher &caller, ours::Uandle const session, SessionReadOptions const options,
+    Instant const deadline, user_copy::UserOutPtr<u8> const bytes,
+    user_copy::UserOutPtr<ours::Uandle> const handles, u32 const max_bytes, u32 const max_handles,
+    u32 *const actual_bytes, u32 *const actual_handles) -> Status {
+    auto const domain_koid = caller.koid();
+    auto const before_tok = caller.sandbox_token();
+    auto cached_tok = before_tok;
+    auto *const space = resolve_domain_fast(domain_koid, &cached_tok);
+    if (cached_tok != 0 && cached_tok != before_tok) {
+        caller.set_sandbox_token(cached_tok);
+    }
+
+    if (!ours::is_cap_uandle(session)) {
+        ustl::Arc<object::Dispatcher> disp;
+        Rights h_rights = Rights::None;
+        if (session != ours::Uandle::Invalid &&
+            caller.handle_table().get_untyped(session, &disp, &h_rights) == Status::Ok) {
+            return Status::BadType;
+        }
+        return Status::BadHandle;
+    }
+    if (space == nullptr) {
+        return Status::BadHandle;
+    }
+    auto const slot = ::event_ring::slot_from_token(ours::uandle_to_cap(session));
+    auto const resolved = space->caps.resolve(slot, ecs_cap::Rights::None);
+    if (!resolved.has_value()) {
+        return to_status(resolved.error());
+    }
+    if (!m_quotas.is_active(resolved->quota)) {
+        return Status::BadHandle;
+    }
+    if (resolved->kind != ecs_cap::PrimitiveKind::Session) {
+        return Status::BadType;
+    }
+    if (!ecs_cap::has_all(resolved->rights, ecs_cap::Rights::Receive)) {
+        return Status::AccessDenied;
+    }
+
+    auto const pair_idx = session_pair_index(resolved->entity_index);
+    auto const side = session_side_index(resolved->entity_index);
+    if (pair_idx >= MAX_SESSIONS) {
+        return Status::BadHandle;
+    }
+    auto &pair = m_sessions[pair_idx];
+    bool const should_wait = !!(options & SessionReadOptions::Wait);
+    bool const discard = !!(options & SessionReadOptions::Discard);
+    auto const wait_deadline = to_kernel_deadline(deadline);
+
+    SessionEnvelope *dequeued = nullptr;
+    Status wait_result = Status::Ok;
+
+    for (;;) {
+        {
+            Guard<sync::SpinLock, IrqSave> const guard{pair.lock};
+            if (pair.live_generation != resolved->entity_generation || !pair.halves[side].open) {
+                return Status::BadHandle;
+            }
+            auto &self = pair.halves[side];
+            auto const &peer = pair.halves[side ^ 1u];
+
+            if (self.head != nullptr) {
+                auto *front = self.head;
+                *actual_bytes = front->num_bytes;
+                *actual_handles = front->num_items;
+                if (front->num_bytes > max_bytes || front->num_items > max_handles) {
+                    if (discard) {
+                        self.head = front->next;
+                        if (self.head == nullptr) {
+                            self.tail = nullptr;
+                        }
+                        --self.queued_count;
+                        front->next = nullptr;
+                        dequeued = front;
+                    }
+                    wait_result = Status::BufferTooSmall;
+                    break;
+                }
+                self.head = front->next;
+                if (self.head == nullptr) {
+                    self.tail = nullptr;
+                }
+                --self.queued_count;
+                front->next = nullptr;
+                dequeued = front;
+                wait_result = Status::Ok;
+                break;
+            }
+
+            if (!peer.open) {
+                return Status::PeerClosed;
+            }
+            if (!should_wait) {
+                return Status::ShouldWait;
+            }
+            if (deadline <= 0) {
+                return Status::TimeOut;
+            }
+            ++self.sync_waiters;
+            self.read_wake_event.unsignal();
+        }
+
+        auto const st = pair.halves[side].read_wake_event.wait(wait_deadline);
+        {
+            Guard<sync::SpinLock, IrqSave> const guard{pair.lock};
+            if (pair.halves[side].sync_waiters > 0u) {
+                --pair.halves[side].sync_waiters;
+            }
+        }
+        if (st != Status::Ok) {
+            return st;
+        }
+    }
+
+    if (wait_result == Status::BufferTooSmall) {
+        if (dequeued != nullptr) {
+            dispose_session_envelopes(dequeued);
+        }
+        return Status::BufferTooSmall;
+    }
+
+    // Copy message bytes out outside all locks.
+    if (dequeued->num_bytes > 0u) {
+        if (auto const copy_st = bytes.copy_array_to_user(dequeued->data(), dequeued->num_bytes);
+            copy_st != Status::Ok) {
+            dispose_session_envelopes(dequeued);
+            return copy_st;
+        }
+    }
+
+    auto const count = dequeued->num_items;
+    if (count == 0u) {
+        delete dequeued;
+        return Status::Ok;
+    }
+
+    // Install capabilities first (recording slots for rollback if user handle-array copy faults),
+    // compute HandleTable values without installing handles yet, copy array to user, and only then
+    // commit HandleTable additions.
+    ours::Uandle out_values[SESSION_MAX_MSG_HANDLES]{};
+    ecs_cap::CapSlotId installed_caps[SESSION_MAX_MSG_HANDLES]{};
+    auto &htable = caller.handle_table();
+    auto const dst_quota =
+        unpack_quota_id(space->packed_root_quota.load(std::memory_order_acquire));
+
+    for (u32 i = 0; i < count; ++i) {
+        auto &item = dequeued->items[i];
+        if (item.is_cap) {
+            ecs_cap::Capability to_install = item.cap();
+            if (to_install.kind == ecs_cap::PrimitiveKind::Session) {
+                to_install.quota = dst_quota;
+            }
+            auto const ins = space->caps.insert_reclaiming(to_install, m_quotas);
+            if (!ins.has_value()) {
+                for (u32 r = 0; r < i; ++r) {
+                    if (installed_caps[r].alive()) {
+                        if (auto const rem = space->caps.remove(installed_caps[r]);
+                            rem.has_value()) {
+                            release_extracted_cap(*rem);
+                        }
+                    }
+                }
+                for (u32 r = i; r < count; ++r) {
+                    if (dequeued->items[r].is_cap) {
+                        release_extracted_cap(dequeued->items[r].cap());
+                        dequeued->items[r].is_cap = false;
+                    }
+                }
+                dispose_session_envelopes(dequeued);
+                return to_status(ins.error());
+            }
+            installed_caps[i] = *ins;
+            item.is_cap = false;
+            out_values[i] = ours::cap_to_uandle(::event_ring::token_from_slot(*ins));
+        } else {
+            out_values[i] = htable.value_of(*item.handle);
+        }
+    }
+
+    if (auto const copy_st = handles.copy_array_to_user(out_values, count); copy_st != Status::Ok) {
+        for (u32 r = 0; r < count; ++r) {
+            if (installed_caps[r].alive()) {
+                if (auto const rem = space->caps.remove(installed_caps[r]); rem.has_value()) {
+                    release_extracted_cap(*rem);
+                }
+            }
+        }
+        dispose_session_envelopes(dequeued);
+        return copy_st;
+    }
+
+    for (u32 i = 0; i < count; ++i) {
+        if (dequeued->items[i].handle) {
+            auto _ = htable.add(ustl::move(dequeued->items[i].handle));
+        }
+    }
+    delete dequeued;
+    return Status::Ok;
+}
+
+auto KernelRingEngine::call_session_user(object::ProcessDispatcher &caller,
+                                         ours::Uandle const session,
+                                         SessionCallOptions const options, Instant const deadline,
+                                         SessionCallArgs const &args, u32 *const actual_bytes,
+                                         u32 *const actual_handles) -> Status {
+    if (options != SessionCallOptions::None) {
+        auto cached_tok = caller.sandbox_token();
+        if (auto const st = validate_session_cap(caller.koid(), session,
+                                                 CapRights::Send | CapRights::Receive, &cached_tok);
+            st != Status::Ok) {
+            return st;
+        }
+        return Status::InvArgs;
+    }
+    // Verify Receive permission up front before consuming outgoing handles.
+    {
+        auto const before_tok = caller.sandbox_token();
+        auto cached_tok = before_tok;
+        if (auto const st = validate_session_cap(caller.koid(), session,
+                                                 CapRights::Send | CapRights::Receive, &cached_tok);
+            st != Status::Ok) {
+            if (!ours::is_cap_uandle(session) && session != ours::Uandle::Invalid) {
+                ustl::Arc<object::Dispatcher> disp;
+                Rights h_rights = Rights::None;
+                if (caller.handle_table().get_untyped(session, &disp, &h_rights) == Status::Ok) {
+                    return Status::BadType;
+                }
+            }
+            return st;
+        }
+        if (cached_tok != 0 && cached_tok != before_tok) {
+            caller.set_sandbox_token(cached_tok);
+        }
+    }
+
+    user_copy::UserInPtr<u8 const> const wr_bytes{
+        ours::VirtAddr{reinterpret_cast<usize>(args.wr_bytes)}};
+    user_copy::UserInPtr<ours::Uandle const> const wr_handles{
+        ours::VirtAddr{reinterpret_cast<usize>(args.wr_handles)}};
+    auto const written = write_session_user(caller, session, SessionWriteOptions::None, wr_bytes,
+                                            args.wr_num_bytes, wr_handles, args.wr_num_handles);
+    // If the peer closed after queuing an epitaph (e.g. init rejecting a route with AccessDenied /
+    // NotFound), `write_session_user` answers `PeerClosed`: still proceed to `read_session_user` so
+    // the caller reads the queued epitaph or receives `PeerClosed` if empty.
+    if (written != Status::Ok && written != Status::PeerClosed) {
+        return written;
+    }
+
+    user_copy::UserOutPtr<u8> const rd_bytes{
+        ours::VirtAddr{reinterpret_cast<usize>(args.rd_bytes)}};
+    user_copy::UserOutPtr<ours::Uandle> const rd_handles{
+        ours::VirtAddr{reinterpret_cast<usize>(args.rd_handles)}};
+    return read_session_user(caller, session, SessionReadOptions::Wait, deadline, rd_bytes,
+                             rd_handles, args.rd_num_bytes, args.rd_num_handles, actual_bytes,
+                             actual_handles);
+}
+
+auto KernelRingEngine::wait_session_one(KoId const domain_koid, CapToken const session_cap,
+                                        Signals const signals, Instant const deadline,
+                                        Signals *const observed_out, u64 *const token_io)
+    -> Status {
+    auto *const space = resolve_domain_fast(domain_koid, token_io);
+    if (space == nullptr) {
+        return Status::BadHandle;
+    }
+    auto const resolved =
+        space->caps.resolve(::event_ring::slot_from_token(session_cap), ecs_cap::Rights::None);
+    if (!resolved.has_value()) {
+        return to_status(resolved.error());
+    }
+    if (!m_quotas.is_active(resolved->quota)) {
+        return Status::BadHandle;
+    }
+    if (resolved->kind != ecs_cap::PrimitiveKind::Session) {
+        return Status::BadType;
+    }
+    if (!ecs_cap::has_all(resolved->rights, ecs_cap::Rights::Receive)) {
+        return Status::AccessDenied;
+    }
+
+    auto const pair_idx = session_pair_index(resolved->entity_index);
+    auto const side = session_side_index(resolved->entity_index);
+    if (pair_idx >= MAX_SESSIONS) {
+        return Status::BadHandle;
+    }
+    auto &pair = m_sessions[pair_idx];
+    auto const wait_deadline = to_kernel_deadline(deadline);
+
+    for (;;) {
+        {
+            Guard<sync::SpinLock, IrqSave> const guard{pair.lock};
+            if (pair.live_generation != resolved->entity_generation || !pair.halves[side].open) {
+                if (observed_out != nullptr) {
+                    *observed_out = Signals::HandleClosed;
+                }
+                return Status::Cancelled;
+            }
+            auto &self = pair.halves[side];
+            auto const &peer = pair.halves[side ^ 1u];
+            auto const now = compute_session_signals(self.queued_count, peer.open);
+            if (observed_out != nullptr) {
+                *observed_out = now;
+            }
+            if ((now & signals) != Signals::None) {
+                return Status::Ok;
+            }
+            if (deadline <= 0) {
+                return Status::TimeOut;
+            }
+            ++self.sync_waiters;
+            self.read_wake_event.unsignal();
+        }
+
+        auto const st = pair.halves[side].read_wake_event.wait(wait_deadline);
+        {
+            Guard<sync::SpinLock, IrqSave> const guard{pair.lock};
+            if (pair.halves[side].sync_waiters > 0u) {
+                --pair.halves[side].sync_waiters;
+            }
+            if (observed_out != nullptr && pair.live_generation == resolved->entity_generation &&
+                pair.halves[side].open) {
+                *observed_out = compute_session_signals(pair.halves[side].queued_count,
+                                                        pair.halves[side ^ 1u].open);
+            }
+        }
+        if (st != Status::Ok) {
+            return st;
+        }
+    }
+}
+
+auto KernelRingEngine::route_session_op(DomainCapSpace &sender_space,
+                                        ecs_cap::Capability const &sess_cap,
+                                        ::event_ring::SubmissionEntry const &sqe) noexcept -> bool {
+    if (sqe.op != ::event_ring::SubmissionOp::OneWay ||
+        !ecs_cap::has_all(sess_cap.rights, ecs_cap::Rights::Receive) ||
+        !m_quotas.is_active(sess_cap.quota)) {
+        return false;
+    }
+    auto const pair_idx = session_pair_index(sess_cap.entity_index);
+    auto const side = session_side_index(sess_cap.entity_index);
+    if (pair_idx >= MAX_SESSIONS) {
+        return false;
+    }
+    auto &pair = m_sessions[pair_idx];
+    auto const op = static_cast<::event_ring::SessionOp>(sqe.ordinal);
+
+    if (op == ::event_ring::SessionOp::Unbind) {
+        RingId old_ring{};
+        bool had_credit = false;
+        {
+            Guard<sync::SpinLock, IrqSave> const guard{pair.lock};
+            if (pair.live_generation != sess_cap.entity_generation || !pair.halves[side].open) {
+                return false;
+            }
+            auto &self = pair.halves[side];
+            old_ring = self.bound_ring;
+            had_credit = self.credit_reserved;
+            self.bound_ring = {};
+            self.session_badge = 0;
+            self.watched_signals = Signals::None;
+            self.credit_reserved = false;
+            self.armed = false;
+        }
+        if (had_credit && old_ring.alive()) {
+            release_async_slot(old_ring);
+        }
+        return true;
+    }
+
+    if (op == ::event_ring::SessionOp::Bind || op == ::event_ring::SessionOp::Rearm) {
+        auto const bind_req = sqe.read_inline<::event_ring::SessionBindPayload>();
+        if (!bind_req.has_value() || bind_req->reserved != 0u || bind_req->trigger_signals == 0u) {
+            return false;
+        }
+        auto const target_ring_cap =
+            sender_space.caps.resolve(sqe.aux_slot, ecs_cap::Rights::Receive);
+        if (!target_ring_cap.has_value() ||
+            target_ring_cap->kind != ecs_cap::PrimitiveKind::EventRing ||
+            !m_quotas.is_active(target_ring_cap->quota)) {
+            return false;
+        }
+        RingId const target_ring{
+            .index = target_ring_cap->entity_index,
+            .generation = target_ring_cap->entity_generation,
+        };
+        if (target_ring.index >= MAX_RINGS ||
+            m_ring_runtimes[target_ring.index].fast_generation.load(std::memory_order_acquire) !=
+                target_ring.generation) {
+            return false;
+        }
+        auto const watched = static_cast<Signals>(bind_req->trigger_signals);
+
+        if (op == ::event_ring::SessionOp::Rearm) {
+            ::event_ring::CompletionEntry cqe{};
+            bool post_now = false;
+            {
+                Guard<sync::SpinLock, IrqSaveAndPreemptDisable> const guard{pair.lock};
+                if (pair.live_generation != sess_cap.entity_generation || !pair.halves[side].open) {
+                    return false;
+                }
+                auto &self = pair.halves[side];
+                auto const &peer = pair.halves[side ^ 1u];
+                if (!self.credit_reserved || self.bound_ring != target_ring) {
+                    return false;
+                }
+                self.session_badge = bind_req->session_badge;
+                self.watched_signals = watched;
+                auto const now = compute_session_signals(self.queued_count, peer.open);
+                if ((now & watched) != Signals::None) {
+                    self.armed = false;
+                    cqe = make_session_cqe(self.session_badge, now, self.queued_count);
+                    post_now = true;
+                } else {
+                    self.armed = true;
+                }
+            }
+            if (post_now) {
+                return push_cqe_to_ring(target_ring, cqe, /*use_reserved_async=*/true,
+                                        /*consume_reserved_async=*/false) == Status::Ok;
+            }
+            return true;
+        }
+
+        // SessionOp::Bind: release any prior binding credit first, then reserve a fresh credit on
+        // `target_ring`.
+        RingId old_ring{};
+        bool had_old_credit = false;
+        {
+            Guard<sync::SpinLock, IrqSave> const guard{pair.lock};
+            if (pair.live_generation != sess_cap.entity_generation || !pair.halves[side].open) {
+                return false;
+            }
+            auto &self = pair.halves[side];
+            old_ring = self.bound_ring;
+            had_old_credit = self.credit_reserved;
+            self.bound_ring = {};
+            self.credit_reserved = false;
+            self.armed = false;
+        }
+        if (had_old_credit && old_ring.alive()) {
+            release_async_slot(old_ring);
+        }
+        if (!reserve_async_slot(target_ring)) {
+            return false;
+        }
+
+        ::event_ring::CompletionEntry cqe{};
+        bool post_now = false;
+        bool release_new = false;
+        {
+            Guard<sync::SpinLock, IrqSaveAndPreemptDisable> const guard{pair.lock};
+            if (pair.live_generation != sess_cap.entity_generation || !pair.halves[side].open) {
+                release_new = true;
+            } else {
+                auto &self = pair.halves[side];
+                auto const &peer = pair.halves[side ^ 1u];
+                self.bound_ring = target_ring;
+                self.session_badge = bind_req->session_badge;
+                self.watched_signals = watched;
+                self.credit_reserved = true;
+                auto const now = compute_session_signals(self.queued_count, peer.open);
+                if ((now & watched) != Signals::None) {
+                    self.armed = false;
+                    cqe = make_session_cqe(self.session_badge, now, self.queued_count);
+                    post_now = true;
+                } else {
+                    self.armed = true;
+                }
+            }
+        }
+        if (release_new) {
+            release_async_slot(target_ring);
+            return false;
+        }
+        if (post_now) {
+            return push_cqe_to_ring(target_ring, cqe, /*use_reserved_async=*/true,
+                                    /*consume_reserved_async=*/false) == Status::Ok;
+        }
+        return true;
+    }
+    return false;
+}
+
+auto KernelRingEngine::prepare_handle_transfer(DomainId const sender_domain,
+                                               DomainId const dst_domain,
+                                               ::event_ring::SubmissionEntry const &sqe,
+                                               ::event_ring::CompletionEntry &cqe,
+                                               DelegatedCapCleanup &cleanup) noexcept -> bool {
+    auto const xfer = sqe.read_handle_transfer();
+    if (!xfer.has_value() || xfer->reserved != 0u || xfer->count == 0u ||
+        xfer->count > ::event_ring::HANDLE_XFER_MAX) {
+        return false;
+    }
+    if (xfer->op != ::event_ring::HandleTransferOp::Move &&
+        xfer->op != ::event_ring::HandleTransferOp::Duplicate) {
+        return false;
+    }
+
+    ustl::Arc<object::HandleTable> src_table{};
+    ustl::Arc<object::HandleTable> dst_table{};
+    {
+        Guard guard{m_lock};
+        auto const src_meta = m_domains.column<DomainMeta>(sender_domain);
+        auto const dst_meta = m_domains.column<DomainMeta>(dst_domain);
+        if (!src_meta.has_value() || !dst_meta.has_value()) {
+            return false;
+        }
+        src_table = (*src_meta)->handle_table;
+        dst_table = (*dst_meta)->handle_table;
+    }
+    if (!src_table) {
+        if (auto *const cur = object::ProcessDispatcher::current(); cur != nullptr) {
+            src_table = cur->handle_table_arc();
+        }
+    }
+    if (!src_table || !dst_table) {
+        return false;
+    }
+
+    bool const is_move = (xfer->op == ::event_ring::HandleTransferOp::Move);
+    auto const req_rights = static_cast<Rights>(xfer->rights_mask);
+    std::array<ustl::Box<object::Handle>, ::event_ring::HANDLE_XFER_MAX> staged{};
+
+    for (u8 i = 0; i < xfer->count; ++i) {
+        auto const src_h = static_cast<ours::Uandle>(xfer->handles[i]);
+        if (src_h == ours::Uandle::Invalid || ours::is_cap_uandle(src_h)) {
+            for (u8 r = 0; r < i; ++r) {
+                if (is_move && staged[r]) {
+                    auto _ = src_table->add(ustl::move(staged[r]));
+                }
+            }
+            return false;
+        }
+
+        ustl::Arc<object::Dispatcher> disp{};
+        Rights held_rights = Rights::None;
+        if (src_table->get_untyped(src_h, &disp, &held_rights) != Status::Ok ||
+            is_legacy_ipc_object_type(disp->type())) {
+            for (u8 r = 0; r < i; ++r) {
+                if (is_move && staged[r]) {
+                    auto _ = src_table->add(ustl::move(staged[r]));
+                }
+            }
+            return false;
+        }
+
+        if (is_move) {
+            if (!(held_rights & Rights::Transfer) ||
+                (req_rights != Rights::SameRights &&
+                 (std::to_underlying(req_rights) & ~std::to_underlying(held_rights)) != 0u)) {
+                for (u8 r = 0; r < i; ++r) {
+                    if (staged[r]) {
+                        auto _ = src_table->add(ustl::move(staged[r]));
+                    }
+                }
+                return false;
+            }
+            auto removed = src_table->remove(src_h);
+            if (!removed) {
+                for (u8 r = 0; r < i; ++r) {
+                    if (staged[r]) {
+                        auto _ = src_table->add(ustl::move(staged[r]));
+                    }
+                }
+                return false;
+            }
+            staged[i] = ustl::move(removed);
+        } else {
+            ustl::Box<object::Handle> dup{};
+            if (src_table->duplicate(src_h, req_rights, &dup) != Status::Ok) {
+                return false;
+            }
+            staged[i] = ustl::move(dup);
+        }
+    }
+
+    ::event_ring::HandleTransferDesc delivered = *xfer;
+    cleanup.src_table = src_table;
+    cleanup.dst_table = dst_table;
+    cleanup.handle_count = xfer->count;
+    cleanup.was_move = is_move;
+    for (u8 i = 0; i < xfer->count; ++i) {
+        auto const new_h = dst_table->add(ustl::move(staged[i]));
+        cleanup.dst_handles[i] = new_h;
+        delivered.handles[i] = std::to_underlying(new_h);
+    }
+    std::memcpy(cqe.payload.data(), &delivered, sizeof(delivered));
+    return true;
+}
+
+auto KernelRingEngine::rollback_handle_transfer(DelegatedCapCleanup const &cleanup) noexcept
+    -> void {
+    if (cleanup.handle_count == 0u || !cleanup.dst_table) {
+        return;
+    }
+    auto dst_table = cleanup.dst_table;
+    auto src_table = cleanup.src_table;
+    for (u8 i = 0; i < cleanup.handle_count; ++i) {
+        auto removed = dst_table->remove(cleanup.dst_handles[i]);
+        if (cleanup.was_move && removed && src_table) {
+            auto _ = src_table->add(ustl::move(removed));
+        }
+    }
 }
 } // namespace ours::event_ring_k

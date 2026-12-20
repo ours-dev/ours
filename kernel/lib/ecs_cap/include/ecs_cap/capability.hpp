@@ -28,6 +28,7 @@ enum class PrimitiveKind : u8 {
     Endpoint = 9,
     TimerToken = 10,
     SignalToken = 11,
+    Session = 12,
 };
 
 /// Fine-grained authority bits carried on a capability value.
@@ -163,7 +164,7 @@ class CapTable final {
                     auto const gen = m_generations[i].load(std::memory_order_relaxed);
                     store_slot_words(i, cap);
                     m_live_count.fetch_add(1u, std::memory_order_relaxed);
-                    auto const live_gen = gen + 1u;
+                    auto const live_gen = (gen + 1u) & GENERATION_MASK;
                     m_generations[i].store(live_gen, std::memory_order_release);
                     return CapSlotId{.index = i, .generation = live_gen};
                 }
@@ -213,8 +214,9 @@ class CapTable final {
             return std::unexpected(Err::InvalidCap);
         }
         auto expected = slot.generation;
+        auto const next_even = (expected + 1u) & GENERATION_MASK;
         if (!m_generations[slot.index].compare_exchange_strong(
-                expected, expected + 1u, std::memory_order_acq_rel, std::memory_order_relaxed)) {
+                expected, next_even, std::memory_order_acq_rel, std::memory_order_relaxed)) {
             return std::unexpected(Err::InvalidCap);
         }
         auto const removed = load_slot_words(slot.index);
@@ -257,6 +259,34 @@ class CapTable final {
         return swept;
     }
 
+    /// Atomically removes every remaining live slot in the table and invokes `fn(cap)` on each
+    /// removed capability (used during domain exit reclamation).
+    template <typename Fn>
+    auto drain_all(Fn &&fn) noexcept -> usize {
+        if (m_live_count.load(std::memory_order_relaxed) == 0u) {
+            return 0u;
+        }
+        usize drained = 0;
+        for (usize w = 0; w < WORDS; ++w) {
+            u64 bits = m_live_mask[w].load(std::memory_order_acquire);
+            while (bits != 0u) {
+                auto const bit = static_cast<u32>(std::countr_zero(bits));
+                bits &= (bits - 1u);
+                auto const i = static_cast<u32>(w * 64u) + bit;
+                auto const gen = m_generations[i].load(std::memory_order_acquire);
+                if ((gen & 1u) == 0u) {
+                    continue;
+                }
+                if (auto const removed = remove(CapSlotId{.index = i, .generation = gen});
+                    removed.has_value()) {
+                    fn(*removed);
+                    ++drained;
+                }
+            }
+        }
+        return drained;
+    }
+
     [[nodiscard]]
     auto live_count() const noexcept -> usize {
         return m_live_count.load(std::memory_order_relaxed);
@@ -264,6 +294,9 @@ class CapTable final {
 
   private:
     static constexpr usize WORDS = (Capacity + 63u) / 64u;
+    /// 19-bit generation mask (`0..524287`, live slots strictly odd) so `(index, generation)`
+    /// packs losslessly into a 32-bit `0b01`-tagged `ours::Uandle` across unlimited slot reuses.
+    static constexpr u32 GENERATION_MASK = 0x7'FFFFu;
 
     struct RawWords {
         std::array<u64, 4> w{};
