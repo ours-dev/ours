@@ -26,6 +26,7 @@ user_executable("pc-ps2") {
     "pc_ps2.cpp",
   ]
   deps = [
+    "//system/lib/event_ring:headers",
     "//system/lib/fsio",
     "//system/lib/protocols:client",
     "//system/lib/wire",

@@ -2,7 +2,8 @@
 /// Copyright (c) 2026 ours Developers
 ///
 /// pc-ps2: the PS/2 keyboard driver, a component of dev's root. It reads the keyboard from user
-/// space: the kernel only hands it the interrupt line and the I/O ports, and knows nothing of keys.
+/// space over a shared-memory EventRing and an exclusive HwToken capability: the kernel only hands
+/// it the interrupt line and the I/O ports, and knows nothing of keys.
 ///
 /// The objects:
 ///   - the roots of the interrupt lines and of the I/O ports, which the root hands out
@@ -14,48 +15,52 @@
 ///     is given that GSI and never the ISA number;
 ///   - the i8042's two ports, 0x60 and 0x64, opened to this process with
 ///     ioports_request (i8042.hpp);
-///   - an interrupt object on the keyboard's line, whose number interrupt_map gives
-///     for that GSI, made in the default mode, which keeps the line as the platform
-///     programmed it: edge-triggered, as an ISA line is unless the firmware's tables
-///     say otherwise. On an edge line the kernel does not mask it from a packet to its
-///     ack, and interrupts in between only fold into the next packet; on a level line
-///     it masks it until the ack, which the loop handles too (it drains the
-///     controller, then acks);
-///   - a port the interrupt is bound to, on which the one thread waits;
+///   - a physical HwToken capability on the keyboard's line, whose number interrupt_map
+///     gives for that GSI, imported in the default mode via cap_import so the line is
+///     claimed exclusively while masked, unmasked on HwTokenOp::Bind, and coalesced
+///     losslessly under reserved-credit Oneshot flow control;
+///   - a shared-memory EventRing the HwToken is bound to, on which the one thread
+///     batches HwTokenOp::Ack and waits in a single ring_enter call;
 ///   - the decoder, which turns the bytes into keys (keymap.hpp).
 ///
 /// The events, for one key:
 ///   1. the keyboard sends its scancode; the controller holds it in its output
 ///      buffer and raises its line (ISA 1);
-///   2. the kernel's handler on the line queues the interrupt object's one packet
-///      on the port, and wakes this thread in port_wait;
+///   2. the kernel's Oneshot IRQ handler posts an IrqFired completion onto the
+///      EventRing's reserved slot and wakes this thread in ring_enter;
 ///   3. the driver reads the data port while the status says a byte waits, and logs
 ///      each key pressed, as `pc-ps2: key a`;
-///   4. interrupt_ack re-arms the object. A byte that came after the last read raised
-///      the line in between, so the ack sends the next packet at once, and no byte
-///      waits unread for an interrupt that already came.
+///   4. the next ring_enter submits HwTokenOp::Ack and waits in one fused trap. Any
+///      edge that arrived after the last port read was coalesced by the kernel and
+///      delivers an immediate IrqFired completion without blocking.
 ///
 /// Before it says `pc-ps2: ready` it checks what hands the line back when a driver dies: while an
-/// interrupt object holds the line, a second create answers AlreadyBound, and once the holder's
-/// handle closes, as every handle of a dying process does, a create takes the line again. A check
-/// that fails says so with FAILED in the line, which fails ours-verify's boot check.
+/// HwToken holds the line, a second cap_import answers AlreadyBound, and once the holder is
+/// revoked (as every domain capability of a dying process is), cap_import takes the line again. A
+/// check that fails says so with FAILED in the line, which fails ours-verify's boot check.
+#include <ours/event_ring.hpp>
 #include <ours/interrupt.hpp>
-#include <ours/port.hpp>
-#include <ours/signals.hpp>
+#include <ours/process_args.hpp>
 #include <ours/status.hpp>
 #include <ours/syscall.hpp>
 #include <ours/types.hpp>
 #include <ours/vdso.hpp>
+#include <ours/vma.hpp>
 
 #include <array>
 #include <span>
 #include <string_view>
+#include <utility>
 
 #include "i8042.hpp"
 #include "keymap.hpp"
+#include <event_ring/descriptor.hpp>
+#include <event_ring/mapped_ring.hpp>
+#include <event_ring/ring_buffer.hpp>
 #include <fsio/fsio.hpp>
 #include <ort/debug.hpp>
 #include <ort/main.hpp>
+#include <ort/startup.hpp>
 #include <prot/acpi.hpp>
 #include <prot/acpi_client.hpp>
 #include <prot/resource.hpp>
@@ -64,19 +69,16 @@
 #include <wire/wire.hpp>
 
 namespace {
+using ours::CapToken;
 using ours::Status;
 using ours::Uandle;
-
-/// The protocols its manifest uses, each at /svc/<name>: ours.resource.Irq,
-/// ours.resource.Ioport and ours.acpi.Route.
 
 /// The keyboard's ISA IRQ, the one number a PC's keyboard is known by. Only
 /// the route service is asked what it means on this machine; the kernel is
 /// never given it.
 constexpr auto ISA_KEYBOARD = u32{1};
 
-/// The key its interrupt's packets carry. Nothing else is bound to the
-/// port, so any value would do.
+/// The vector badge its HwToken's IrqFired completions carry.
 constexpr auto KEYBOARD_KEY = u64{1};
 
 /// Says on the debug console that |what| answered |status|.
@@ -126,9 +128,7 @@ auto open_ports(Uandle const ioport) -> Status {
 
 /// What the route service says of the keyboard's line: the GSI it arrives on,
 /// which the firmware's interrupt source overrides decide and which need not
-/// equal the ISA number, and how it signals. Logged in one line. The error is
-/// why the service could not say (see prot/acpi_client.hpp): not reached,
-/// gone, or no such line in the tables.
+/// equal the ISA number, and how it signals. Logged in one line.
 auto keyboard_route() -> ustl::Result<prot::acpi::IsaIrqReply, Status> {
     auto const route = prot::acpi::isa_irq(ISA_KEYBOARD);
     if (route.is_err()) {
@@ -142,45 +142,39 @@ auto keyboard_route() -> ustl::Result<prot::acpi::IsaIrqReply, Status> {
     return ustl::ok(route.unwrap());
 }
 
-/// An interrupt object on the keyboard's line, which is the pin |gsi| in
-/// interrupt domain |domain|, made with |irq|, the root of the interrupt
-/// lines, after the check of what hands the line back that the file's comment
-/// describes. The check's failures are FAILED lines; the line is taken all
-/// the same where it can be.
-auto take_line(Uandle const irq, u32 const domain, u32 const gsi) -> ustl::Result<Uandle, Status> {
-    // The line is named by the kernel's number for it, and the pair the route
-    // service answered -- the domain the GSI is a number of, and the GSI --
-    // is what interrupt_map resolves it from.
+/// An HwToken capability on the keyboard's physical line, which is the pin
+/// |gsi| in interrupt domain |domain|, imported with |irq|, the root of the
+/// interrupt lines, after checking exclusive line ownership and immediate
+/// release on revocation.
+auto take_line(Uandle const irq, u32 const domain, u32 const gsi)
+    -> ustl::Result<CapToken, Status> {
     auto number = u32{0};
     if (auto const status = ours::interrupt_map(irq, domain, gsi, &number); status != Status::Ok) {
         report("interrupt_map(the keyboard's GSI)", status);
         return ustl::err(status);
     }
-    // The default mode, though the route service also said how the line signals: the kernel
-    // programmed every ISA pin from the same tables' interrupt source overrides when it started, by
-    // the same rules, so the pin already signals as the route says, and a mode given here would
-    // only write the same values again.
     constexpr auto OPTIONS = ours::InterruptOptions::ModeDefault;
-    auto first = Uandle::Invalid;
-    if (auto const status = ours::interrupt_create(irq, number, OPTIONS, &first);
-        status != Status::Ok) {
+    constexpr auto RIGHTS = ours::CapRights::Receive | ours::CapRights::Manage;
+    auto const aux = ours::pack_irq_import_aux(number, std::to_underlying(OPTIONS));
+
+    auto first = CapToken::Invalid;
+    if (auto const status = ours::cap_import(irq, aux, RIGHTS, &first); status != Status::Ok) {
         return ustl::err(status);
     }
-    auto second = Uandle::Invalid;
-    if (auto const status = ours::interrupt_create(irq, number, OPTIONS, &second);
+    auto second = CapToken::Invalid;
+    if (auto const status = ours::cap_import(irq, aux, RIGHTS, &second);
         status != Status::AlreadyBound) {
-        fail("interrupt_create(ISA 1, held)", status, Status::AlreadyBound);
+        fail("cap_import(ISA 1, held)", status, Status::AlreadyBound);
         if (status == Status::Ok) {
-            auto _ = ours::handle_close(second);
+            auto _ = ours::cap_revoke(second, CapToken::Invalid);
         }
     }
-    if (auto const status = ours::handle_close(first); status != Status::Ok) {
+    if (auto const status = ours::cap_revoke(first, CapToken::Invalid); status != Status::Ok) {
         return ustl::err(status);
     }
-    auto line = Uandle::Invalid;
-    if (auto const status = ours::interrupt_create(irq, number, OPTIONS, &line);
-        status != Status::Ok) {
-        fail("interrupt_create(ISA 1, after its holder closed)", status, Status::Ok);
+    auto line = CapToken::Invalid;
+    if (auto const status = ours::cap_import(irq, aux, RIGHTS, &line); status != Status::Ok) {
+        fail("cap_import(ISA 1, after its holder closed)", status, Status::Ok);
         return ustl::err(status);
     }
     return ustl::ok(line);
@@ -196,24 +190,48 @@ auto read_keys(pc_ps2::Decoder &decoder) -> void {
     }
 }
 
-/// Waits on |port| for |interrupt|'s packets, reads the keyboard on each,
-/// then acks. Returns only when a wait or an ack fails, with why.
-auto serve(Uandle const port, Uandle const interrupt, pc_ps2::Decoder &decoder) -> Status {
+/// Waits on |ring| for |hw_slot|'s IrqFired completions, drains the keyboard
+/// controller on each, and fuses HwTokenOp::Ack into the next ring_enter wait.
+auto serve(event_ring::MappedRingEndpoint<ours::EVENT_RING_CAPACITY> &ring,
+           ecs_cap::CapSlotId const hw_slot, pc_ps2::Decoder &decoder) -> Status {
+    u32 pending_submit = 0;
     for (;;) {
-        ours::PortPacket packet{};
-        if (auto const status = ours::port_wait(port, ours::INSTANT_INFINITE, &packet);
+        u32 submitted = 0;
+        u32 ready = 0;
+        if (auto const status =
+                ours::ring_enter(ring.token(), pending_submit, ours::RingEnterOptions::Wait,
+                                 ours::INSTANT_INFINITE, &submitted, &ready);
             status != Status::Ok) {
-            report("port_wait", status);
+            report("ring_enter", status);
             return status;
         }
-        if (packet.type != ours::PacketType::Interrupt || packet.key != KEYBOARD_KEY) {
+        if (pending_submit != 0 && submitted != pending_submit) {
+            report("ring_enter(HwTokenOp::Ack)", Status::BadState);
+            return Status::BadState;
+        }
+        pending_submit = 0;
+
+        bool fired = false;
+        auto const drained =
+            ring.drain_cq(ours::EVENT_RING_CAPACITY, [&](event_ring::CompletionEntry const &cqe) {
+                if (cqe.kind == event_ring::CompletionKind::IrqFired &&
+                    cqe.sender_badge == KEYBOARD_KEY) {
+                    fired = true;
+                }
+            });
+        if (!drained.has_value()) {
+            report("drain_cq", Status::BadState);
+            return Status::BadState;
+        }
+        if (!fired) {
             continue;
         }
         read_keys(decoder);
-        if (auto const status = ours::interrupt_ack(interrupt); status != Status::Ok) {
-            report("interrupt_ack", status);
-            return status;
+        if (!ring.push_sq(event_ring::SubmissionEntry::make_hw_ack(hw_slot)).has_value()) {
+            report("push_sq(HwTokenOp::Ack)", Status::NoSpace);
+            return Status::NoSpace;
         }
+        pending_submit = 1;
     }
 }
 } // namespace
@@ -221,6 +239,11 @@ auto serve(Uandle const port, Uandle const interrupt, pc_ps2::Decoder &decoder) 
 auto main(int, char **) -> int {
     if (auto const status = fsio::install(); status != Status::Ok) {
         report("fsio::install()", status);
+        return 1;
+    }
+    auto const vma = ort::take_startup_handle(ours::HandleType::VmaRoot, 0);
+    if (vma == Uandle::Invalid) {
+        report("VmaRoot", Status::NotFound);
         return 1;
     }
 
@@ -244,8 +267,6 @@ auto main(int, char **) -> int {
         report("ioports_request", status);
         return 1;
     }
-    // The ports stay open without it. A Get's duplicate is charged to the
-    // root until it is closed, so a driver keeps none it no longer needs.
     auto _ = ours::handle_close(ioport.unwrap());
 
     if (auto const status = pc_ps2::i8042::reset(); status != Status::Ok) {
@@ -258,37 +279,55 @@ auto main(int, char **) -> int {
         report("getting the IRQ resource", irq.unwrap_err());
         return 1;
     }
-    auto const interrupt = take_line(irq.unwrap(), route->domain, route->gsi);
-    // The interrupt object holds the line for as long as it lives, without
+    auto const hw_cap = take_line(irq.unwrap(), route->domain, route->gsi);
+    // The HwToken holds the physical line for as long as it lives, without
     // the resource.
     auto _ = ours::handle_close(irq.unwrap());
-    if (interrupt.is_err()) {
-        report("taking the keyboard's line", interrupt.unwrap_err());
+    if (hw_cap.is_err()) {
+        report("taking the keyboard's line", hw_cap.unwrap_err());
         return 1;
     }
 
-    auto port = Uandle::Invalid;
-    if (auto const status = ours::port_create(ours::PortCreateOptions::BindToInterrupt, &port);
+    auto ring_cap = CapToken::Invalid;
+    auto ring_vmo = Uandle::Invalid;
+    if (auto const status = ours::ring_create(ours::RingCreateOptions::None, &ring_cap, &ring_vmo);
         status != Status::Ok) {
-        report("port_create", status);
+        report("ring_create", status);
         return 1;
     }
-    if (auto const status = ours::interrupt_bind(interrupt.unwrap(), port, KEYBOARD_KEY,
-                                                 ours::InterruptBindOptions::Bind);
-        status != Status::Ok) {
-        report("interrupt_bind", status);
+    ours::VirtAddr ring_addr{};
+    auto const map_status =
+        ours::vma_map(vma, ours::VmOptions::PermRead | ours::VmOptions::PermWrite, 0, ring_vmo, 0,
+                      ours::EVENT_RING_VMO_BYTES, &ring_addr);
+    auto _ = ours::handle_close(ring_vmo);
+    if (map_status != Status::Ok) {
+        report("vma_map(EventRing)", map_status);
+        return 1;
+    }
+    auto *const page = reinterpret_cast<event_ring::SharedRingPage<ours::EVENT_RING_CAPACITY> *>(
+        std::to_underlying(ring_addr));
+    event_ring::MappedRingEndpoint<ours::EVENT_RING_CAPACITY> ring{*page, ring_cap};
+    auto const hw_slot = event_ring::slot_from_token(hw_cap.unwrap());
+    if (!ring.push_sq(event_ring::SubmissionEntry::make_hw_bind(hw_slot, ring.slot(), KEYBOARD_KEY))
+             .has_value()) {
+        report("push_sq(HwTokenOp::Bind)", Status::NoSpace);
+        return 1;
+    }
+    u32 submitted = 0;
+    u32 ready = 0;
+    if (auto const status =
+            ours::ring_enter(ring_cap, 1, ours::RingEnterOptions::None, &submitted, &ready);
+        status != Status::Ok || submitted != 1) {
+        report("ring_enter(HwTokenOp::Bind)", status != Status::Ok ? status : Status::BadState);
         return 1;
     }
 
-    // A key pressed before the line was taken raised it while nobody held
-    // it, and the edge is gone: its bytes would wait in the controller
-    // forever, and keep any later key from raising the line. They are read
-    // now, with the line held; a byte that comes meanwhile sends a packet.
+    // Drain any scancodes buffered before the line was bound so the controller
+    // can raise a fresh edge on the next keystroke.
     pc_ps2::Decoder decoder;
     read_keys(decoder);
     auto _ = ort::debug_line("pc-ps2: ready");
 
-    // It returns only when a wait or an ack has failed, and has said so.
-    auto _ = serve(port, interrupt.unwrap(), decoder);
+    auto _ = serve(ring, hw_slot, decoder);
     return 1;
 }

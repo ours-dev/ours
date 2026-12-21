@@ -96,6 +96,7 @@
 /// boot check. All passing, it prints `routing_checks: passed` and exits 0,
 /// which the root logs as `init: routing_checks exited with 0`.
 #include <ours/acpi_tables.hpp>
+#include <ours/event_ring.hpp>
 #include <ours/interrupt.hpp>
 #include <ours/object_info.hpp>
 #include <ours/process_args.hpp>
@@ -1072,22 +1073,24 @@ auto check_interrupt_map(Uandle const irq) -> void {
         fail("interrupt_map: two pins have one number");
     }
 
-    auto interrupt = Uandle::Invalid;
-    expect("interrupt_create(the line before GSI 3's, the timer's)",
-           ours::interrupt_create(irq, timer, ours::InterruptOptions::None, &interrupt),
+    constexpr auto IRQ_CAP_RIGHTS = ours::CapRights::Receive | ours::CapRights::Manage;
+    auto hw_cap = ours::CapToken::Invalid;
+    expect("cap_import(the line before GSI 3's, the timer's)",
+           ours::cap_import(irq, ours::pack_irq_import_aux(timer), IRQ_CAP_RIGHTS, &hw_cap),
            Status::AccessDenied);
-    if (expect("interrupt_create(the number interrupt_map gave for GSI 3)",
-               ours::interrupt_create(irq, free_line, ours::InterruptOptions::None, &interrupt),
+    if (expect("cap_import(the number interrupt_map gave for GSI 3)",
+               ours::cap_import(irq, ours::pack_irq_import_aux(free_line), IRQ_CAP_RIGHTS, &hw_cap),
                Status::Ok)) {
-        expect("close(the interrupt on the number interrupt_map gave for GSI 3)",
-               ours::handle_close(interrupt), Status::Ok);
+        expect("cap_revoke(the HwToken on the number interrupt_map gave for GSI 3)",
+               ours::cap_revoke(hw_cap, ours::CapToken::Invalid), Status::Ok);
     }
-    interrupt = Uandle::Invalid;
-    if (expect("interrupt_create(the number interrupt_map gave for GSI 16, ModeLevelLow)",
-               ours::interrupt_create(irq, pci, ours::InterruptOptions::ModeLevelLow, &interrupt),
-               Status::Ok)) {
-        expect("close(the interrupt on the number interrupt_map gave for GSI 16)",
-               ours::handle_close(interrupt), Status::Ok);
+    hw_cap = ours::CapToken::Invalid;
+    auto const pci_aux =
+        ours::pack_irq_import_aux(pci, std::to_underlying(ours::InterruptOptions::ModeLevelLow));
+    if (expect("cap_import(the number interrupt_map gave for GSI 16, ModeLevelLow)",
+               ours::cap_import(irq, pci_aux, IRQ_CAP_RIGHTS, &hw_cap), Status::Ok)) {
+        expect("cap_revoke(the HwToken on the number interrupt_map gave for GSI 16)",
+               ours::cap_revoke(hw_cap, ours::CapToken::Invalid), Status::Ok);
     }
 
     auto refused = UNTOUCHED;
@@ -1132,7 +1135,7 @@ auto check_irq_resource() -> void {
     if (irq == Uandle::Invalid) {
         return;
     }
-    auto interrupt = Uandle::Invalid;
+    auto hw_cap = ours::CapToken::Invalid;
     auto line = u32{0};
     if (!expect("interrupt_map(the resource Irq.Get gave, the root domain, 3)",
                 ours::interrupt_map(irq, ours::ROOT_INTERRUPT_DOMAIN, GSI_FREE, &line),
@@ -1140,10 +1143,14 @@ auto check_irq_resource() -> void {
         auto _ = ours::handle_close(irq);
         return;
     }
-    if (expect("interrupt_create(the resource Irq.Get gave, GSI 3)",
-               ours::interrupt_create(irq, line, ours::InterruptOptions::ModeDefault, &interrupt),
+    auto const free_aux =
+        ours::pack_irq_import_aux(line, std::to_underlying(ours::InterruptOptions::ModeDefault));
+    if (expect("cap_import(the resource Irq.Get gave, GSI 3)",
+               ours::cap_import(irq, free_aux, ours::CapRights::Receive | ours::CapRights::Manage,
+                                &hw_cap),
                Status::Ok)) {
-        expect("close(the interrupt on GSI 3)", ours::handle_close(interrupt), Status::Ok);
+        expect("cap_revoke(the HwToken on GSI 3)",
+               ours::cap_revoke(hw_cap, ours::CapToken::Invalid), Status::Ok);
     }
     check_interrupt_map(irq);
     auto _ = ours::handle_close(irq);

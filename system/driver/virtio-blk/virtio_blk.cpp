@@ -47,6 +47,7 @@
 /// makes the one-at-a-time device safe to re-enter. Before the driver leaves, the device is stopped
 /// and observed stopped, so the kernel never has to quarantine what it pinned.
 #include <ours/bti.hpp>
+#include <ours/event_ring.hpp>
 #include <ours/interrupt.hpp>
 #include <ours/port.hpp>
 #include <ours/process_args.hpp>
@@ -54,15 +55,20 @@
 #include <ours/status.hpp>
 #include <ours/types.hpp>
 #include <ours/vdso.hpp>
+#include <ours/vma.hpp>
 
 #include <array>
 #include <span>
 #include <string_view>
+#include <utility>
 
 #include <cstdint>
 
 #include <block_server/block_server.hpp>
 #include <ddk/ddk.hpp>
+#include <event_ring/descriptor.hpp>
+#include <event_ring/mapped_ring.hpp>
+#include <event_ring/ring_buffer.hpp>
 #include <fsio/fsio.hpp>
 #include <ioservice/outgoing.hpp>
 #include <loop/loop.hpp>
@@ -145,6 +151,109 @@ class IoPorts final: public virtio::Ports {
 constexpr auto MAX_CLIENTS = usize{2};
 constexpr auto MAX_INFLIGHT = usize{1};
 
+constexpr auto VIRTIO_IRQ_KEY = u64{1};
+
+/// The physical interrupt ring for a claimed virtio-blk function: a
+/// shared-memory EventRing bound to the line's exclusive HwToken capability.
+/// PCI INTx is level-triggered and active low, and virtio::Device::submit
+/// reads the ISR register to clear the device's level immediately after
+/// park() returns. Therefore wait() keeps the kernel Oneshot line masked on
+/// return and fuses HwTokenOp::Ack into the subsequent ring_enter wait.
+class IrqRing final {
+  public:
+    IrqRing(event_ring::SharedRingPage<ours::EVENT_RING_CAPACITY> &page,
+            ours::CapToken const ring_cap, ecs_cap::CapSlotId const hw_slot)
+        : m_ring(page, ring_cap), m_hw_slot(hw_slot) {}
+
+    [[nodiscard]]
+    static auto bind(Uandle const vma, ours::CapToken const hw_cap)
+        -> ustl::Result<IrqRing, Status> {
+        auto ring_cap = ours::CapToken::Invalid;
+        auto ring_vmo = Uandle::Invalid;
+        if (auto const status =
+                ours::ring_create(ours::RingCreateOptions::None, &ring_cap, &ring_vmo);
+            status != Status::Ok) {
+            return ustl::err(status);
+        }
+        ours::VirtAddr ring_addr{};
+        auto const mapped =
+            ours::vma_map(vma, ours::VmOptions::PermRead | ours::VmOptions::PermWrite, 0, ring_vmo,
+                          0, ours::EVENT_RING_VMO_BYTES, &ring_addr);
+        auto _ = ours::handle_close(ring_vmo);
+        if (mapped != Status::Ok) {
+            auto _ = ours::cap_revoke(ring_cap, ours::CapToken::Invalid);
+            return ustl::err(mapped);
+        }
+        auto *const page =
+            reinterpret_cast<event_ring::SharedRingPage<ours::EVENT_RING_CAPACITY> *>(
+                std::to_underlying(ring_addr));
+        auto const hw_slot = event_ring::slot_from_token(hw_cap);
+        auto irq_ring = IrqRing{*page, ring_cap, hw_slot};
+        if (!irq_ring.m_ring
+                 .push_sq(event_ring::SubmissionEntry::make_hw_bind(hw_slot, irq_ring.m_ring.slot(),
+                                                                    VIRTIO_IRQ_KEY))
+                 .has_value()) {
+            auto _ = ours::cap_revoke(ring_cap, ours::CapToken::Invalid);
+            return ustl::err(Status::NoSpace);
+        }
+        u32 submitted = 0;
+        u32 ready = 0;
+        if (auto const status =
+                ours::ring_enter(ring_cap, 1, ours::RingEnterOptions::None, &submitted, &ready);
+            status != Status::Ok || submitted != 1) {
+            auto _ = ours::cap_revoke(ring_cap, ours::CapToken::Invalid);
+            return ustl::err(status != Status::Ok ? status : Status::BadState);
+        }
+        return ustl::ok(std::move(irq_ring));
+    }
+
+    auto wait() -> Status {
+        u32 pending_submit = 0;
+        if (m_need_ack) {
+            if (!m_ring.push_sq(event_ring::SubmissionEntry::make_hw_ack(m_hw_slot)).has_value()) {
+                return Status::NoSpace;
+            }
+            pending_submit = 1;
+            m_need_ack = false;
+        }
+        for (;;) {
+            u32 submitted = 0;
+            u32 ready = 0;
+            if (auto const status =
+                    ours::ring_enter(m_ring.token(), pending_submit, ours::RingEnterOptions::Wait,
+                                     ours::INSTANT_INFINITE, &submitted, &ready);
+                status != Status::Ok) {
+                return status;
+            }
+            if (pending_submit != 0 && submitted != pending_submit) {
+                return Status::BadState;
+            }
+            pending_submit = 0;
+
+            bool fired = false;
+            auto const drained = m_ring.drain_cq(
+                ours::EVENT_RING_CAPACITY, [&](event_ring::CompletionEntry const &cqe) {
+                    if (cqe.kind == event_ring::CompletionKind::IrqFired &&
+                        cqe.sender_badge == VIRTIO_IRQ_KEY) {
+                        fired = true;
+                    }
+                });
+            if (!drained.has_value()) {
+                return Status::BadState;
+            }
+            if (fired) {
+                m_need_ack = true;
+                return Status::Ok;
+            }
+        }
+    }
+
+  private:
+    event_ring::MappedRingEndpoint<ours::EVENT_RING_CAPACITY> m_ring;
+    ecs_cap::CapSlotId m_hw_slot;
+    bool m_need_ack = false;
+};
+
 /// The server: the block-driver library's BlockServer over the claimed
 /// device. The library owns the connections, the decode, the slot table
 /// and the reply; this class is the hardware, the two hooks the library
@@ -176,14 +285,14 @@ class VirtioBlockServer final
     /// The library's hand-off: run the parked request against the device,
     /// and complete it before returning. |data| is a Write's blocks,
     /// placed where the device reads them from -- the one copy of a Write.
-    /// The park is the interrupt wait: the thread parks on the device's
-    /// line until it answers, as the hardware path is.
+    /// The park is the EventRing IRQ wait: the thread parks on the device's
+    /// HwToken ring until it answers, as the hardware path is.
     auto start(usize const index, std::span<u8 const> const data) -> Status {
-        if (m_device == nullptr || m_interrupt == Uandle::Invalid) {
+        if (m_device == nullptr || m_irq_ring == nullptr) {
             return Status::NotFound;
         }
         auto const &parked = slot(index);
-        auto const park = [this] { return ours::interrupt_wait(m_interrupt, nullptr); };
+        auto const park = [this] { return m_irq_ring->wait(); };
         if (data.empty()) {
             // A Read: the device writes the blocks into the region's data
             // area, where the completion's encoder reads them from -- no
@@ -210,9 +319,9 @@ class VirtioBlockServer final
         return Status::Ok;
     }
 
-    /// The interrupt line the park waits on, the claim's to hand over.
-    auto set_interrupt(Uandle const interrupt) -> void {
-        m_interrupt = interrupt;
+    /// The EventRing IRQ endpoint the park waits on, the claim's to hand over.
+    auto set_irq_ring(IrqRing *irq_ring) -> void {
+        m_irq_ring = irq_ring;
     }
 
     auto set_region(ours::VirtAddr const region_map) -> void {
@@ -221,7 +330,7 @@ class VirtioBlockServer final
 
   private:
     virtio::Device *m_device = nullptr;
-    Uandle m_interrupt = Uandle::Invalid;
+    IrqRing *m_irq_ring = nullptr;
     /// The region's CPU mapping, where the device leaves the data a Read
     /// answers with.
     ours::VirtAddr m_region_map = ours::VirtAddr{0};
@@ -323,7 +432,7 @@ constinit ustl::LazyInit<VirtioBlockServer::Storage> SERVER_STORAGE;
 constinit std::array<loop::Slot, SLOTS> SLOT_STORAGE{};
 constinit ustl::LazyInit<ddk::MappedMmio> WINDOW_STORAGE;
 constinit ustl::LazyInit<IoPorts> PORTS_STORAGE;
-constinit ustl::LazyInit<Uandle> IRQ_STORAGE;
+constinit ustl::LazyInit<IrqRing> IRQ_STORAGE;
 constinit ustl::LazyInit<ddk::Bti> BTI_STORAGE;
 constinit ustl::LazyInit<ddk::DmaRegion> REGION_STORAGE;
 constinit ustl::LazyInit<virtio::Device> DEVICE_STORAGE;
@@ -427,14 +536,21 @@ class Driver final {
             auto const pin0 = pin_byte == 0 ? 0u : static_cast<u32>(pin_byte - 1);
             gsi = static_cast<u32>(20 + ((bridge_slot + slot + pin0) & 3));
         }
-        auto interrupt = ddk::irq::take(m_irq, ours::ROOT_INTERRUPT_DOMAIN, gsi,
-                                        ours::InterruptOptions::ModeLevelLow);
-        if (interrupt.is_err()) {
+        auto hw_cap = ddk::irq::take(m_irq, ours::ROOT_INTERRUPT_DOMAIN, gsi,
+                                     ours::InterruptOptions::ModeLevelLow);
+        if (hw_cap.is_err()) {
             auto _ = ort::debug_line({"virtio-blk: cannot take its interrupt line: ",
-                                      ours::to_string(interrupt.unwrap_err())});
-            return interrupt.unwrap_err();
+                                      ours::to_string(hw_cap.unwrap_err())});
+            return hw_cap.unwrap_err();
         }
-        auto &line = *IRQ_STORAGE.init(interrupt.unwrap());
+        auto irq_ring = IrqRing::bind(m_vma, hw_cap.unwrap());
+        if (irq_ring.is_err()) {
+            auto _ = ours::cap_revoke(hw_cap.unwrap(), ours::CapToken::Invalid);
+            auto _ = ort::debug_line({"virtio-blk: cannot bind its interrupt ring: ",
+                                      ours::to_string(irq_ring.unwrap_err())});
+            return irq_ring.unwrap_err();
+        }
+        auto &line = *IRQ_STORAGE.init(std::move(irq_ring).unwrap());
 
         auto bti = ddk::Bti::create(m_iommu);
         if (bti.is_err()) {
@@ -467,7 +583,7 @@ class Driver final {
 
         m_server->set_device(&device);
         m_server->set_blocks(blocks);
-        m_server->set_interrupt(line);
+        m_server->set_irq_ring(&line);
         m_server->set_region(kept_region.virt());
 
         // The block protocol appears with the disk: until a claim, an Open

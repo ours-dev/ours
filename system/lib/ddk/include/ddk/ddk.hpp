@@ -7,10 +7,12 @@
 #include <array>
 #include <span>
 #include <string_view>
+#include <utility>
 
 #include <cstring>
 
 #include <ort/startup.hpp>
+#include <ours/event_ring.hpp>
 #include <ours/interrupt.hpp>
 #include <ours/status.hpp>
 #include <ours/types.hpp>
@@ -36,9 +38,9 @@
 ///     destruction.
 ///   - `Bti` and `DmaRegion`, the DMA chain and its teardown order (unmap,
 ///     unpin, close), which a mistake turns into a kernel quarantine.
-///   - `irq::take`, the interrupt idiom: map on the root, create on the root,
-///     close the root, because the interrupt object holds the line for as long
-///     as it lives.
+///   - `irq::take`, the interrupt idiom: map on the root, import as an
+///     EventRing HwToken on the root, close the root, because the HwToken
+///     capability holds the physical line exclusively for as long as it lives.
 ///
 /// One thread, as the drivers run: nothing here locks. Every object here must outlive the work that
 /// borrows its handles, the way the drivers' `LazyInit` storages outlive their `main()`.
@@ -376,28 +378,32 @@ class DmaRegion final {
     ours::Uandle m_pmt = ours::Uandle::Invalid;
 };
 
-/// The interrupt idiom: map on the root, create on the root, close the root,
-/// because the interrupt object holds the line for as long as it lives.
+/// The interrupt idiom: map on the root, import as an EventRing HwToken on
+/// the root, close the root, because the HwToken capability holds the
+/// physical line exclusively for as long as it lives.
 namespace irq {
-    /// Takes the line |source| of |domain| names, through |irq_root|, and hands
-    /// back the interrupt object. On success the root is closed -- the caller's
-    /// ladder holds it otherwise, and its destructor owns it from there.
+    /// Claims exclusive masked ownership of the line |source| of |domain|
+    /// names through |irq_root| and hands back its HwToken capability. On
+    /// success the root is closed -- the caller's ladder holds it otherwise,
+    /// and its destructor owns it from there.
     [[nodiscard]]
     inline auto take(ours::Uandle const irq_root, u32 const domain, u32 const source,
                      ours::InterruptOptions const options)
-        -> ustl::Result<ours::Uandle, ours::Status> {
+        -> ustl::Result<ours::CapToken, ours::Status> {
         auto number = u32{0};
         if (auto const status = ours::interrupt_map(irq_root, domain, source, &number);
             status != ours::Status::Ok) {
             return ustl::err(status);
         }
-        auto interrupt = ours::Uandle::Invalid;
-        if (auto const status = ours::interrupt_create(irq_root, number, options, &interrupt);
+        auto hw_cap = ours::CapToken::Invalid;
+        auto const aux = ours::pack_irq_import_aux(number, std::to_underlying(options));
+        if (auto const status = ours::cap_import(
+                irq_root, aux, ours::CapRights::Receive | ours::CapRights::Manage, &hw_cap);
             status != ours::Status::Ok) {
             return ustl::err(status);
         }
         auto _ = ours::handle_close(irq_root);
-        return ustl::ok(interrupt);
+        return ustl::ok(hw_cap);
     }
 } // namespace irq
 } // namespace ddk
