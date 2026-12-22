@@ -140,6 +140,15 @@ Each step moves one kind of object completely, so no kind is ever reachable both
 
 A VMO and not a Channel is first (decided 2026-12-22). A channel handle carries no `Duplicate`, so a server could not both keep a handle to revoke with and give one away, and it can already cut a client off by closing its own end. Only an object whose first handle carries `Mint` can be badged; today that is a VMO.
 
+### Step 2a, as read from the code (2026-12-22, not started)
+
+- `object::EndpointDispatcher` in `kernel/object`, a new `ObjectType`, holds what `EndpointRuntime` holds: up to 8 opaque worker ids, a count and a round-robin cursor. It knows nothing of rings. `MAX_ENDPOINTS`, `EndpointMeta` and the broker's endpoint pool go.
+- A dead worker is skipped on selection, as today, and pruned on attach, so a ring's teardown need not find the endpoints it is attached to.
+- Default rights: `Basic | Read | Write | Mint | Destroy`. Attach and detach need `Read` and `Destroy`; a send needs `Write`; a minted handle needs `Transfer` to be given away.
+- A submission's target is decoded by its tag: capability, or the current process's handle table (a kernel test binds a table to its made-up domain). One lookup is kept for a run of entries to the same target.
+- A badge gets a serial number; a pending call records it. Revoking a badge scans the rings and fails the calls under its number, checked again under the server ring's `cq_lock` when a call is recorded. The `pending_calls` counter above is left out until measured.
+- An endpoint with no worker stays `Backpressured`, as today; `PeerClosed` is for step 2b.
+
 ### Counterparts
 A badge on a shared receiving end is seL4's `seL4_CNode_Mint`, and revoking it is `seL4_CNode_Revoke`. Zircon has neither: a server holds one channel per client and closes it. This is a departure from Zircon, to be recorded in the layering reference if accepted.
 
