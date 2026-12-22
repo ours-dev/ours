@@ -404,6 +404,50 @@ Rows that wait one section more, of 30:
 - The 6 rows left at `k` = 4, where the next owner weighs less than the high thread, were not caught in a trace and are not explained.
 - `hand-off` does not move: its spin is in the `Mutex`.
 
+### Fair's pick weighs the running thread
+
+`a7243523f` lets the running thread compete in Fair's pick (`docs/changes/261222/kernel-task-sched.md`). Three boots of 10 rounds of each build, booted side by side: `wait-queue-key/pick-before-fair.csv` (`e5e345ae8`, which also has the `Mutex` that no longer spins at a hand-over) and `wait-queue-key/pick-after-fair.csv`.
+
+Before:
+
+| case | metric | unit | n | min | median | p90 | p99 | max | mean | stddev |
+|---|---|---|---|---|---|---|---|---|---|---|
+| typical-k0-c100us | hand-off | us | 30 | 19.7 | 21.8 | 34.9 | 44.4 | 46.3 | 24.4 | 6.69 |
+| typical-k1-c100us | hand-off | us | 30 | 27.2 | 29.3 | 40.8 | 82.7 | 96.4 | 34.3 | 13.0 |
+| best-k0 | h after release | ms | 30 | 0.037 | 0.0575 | 0.17 | 0.25 | 0.27 | 0.0833 | 0.0598 |
+| best-k4-c100us | h after release | ms | 30 | 0.086 | 0.17 | 0.31 | 0.52 | 0.57 | 0.20 | 0.11 |
+| best-k4-c1ms | h after release | ms | 30 | 0.094 | 0.18 | 1.19 | 1.42 | 1.47 | 0.36 | 0.42 |
+| best-k4-c10ms | h after release | ms | 30 | 0.076 | 0.20 | 2.35 | 10.4 | 10.5 | 1.29 | 3.07 |
+| best-k16-c100us | h after release | ms | 30 | 0.14 | 0.20 | 0.32 | 0.42 | 0.42 | 0.23 | 0.0746 |
+| best-k16-c1ms | h after release | ms | 30 | 0.13 | 0.25 | 1.41 | 2.00 | 2.19 | 0.55 | 0.57 |
+| best-k16-c10ms | h after release | ms | 30 | 0.16 | 0.21 | 2.74 | 8.13 | 10.3 | 0.93 | 1.96 |
+
+After:
+
+| case | metric | unit | n | min | median | p90 | p99 | max | mean | stddev |
+|---|---|---|---|---|---|---|---|---|---|---|
+| typical-k0-c100us | hand-off | us | 30 | 19.9 | 21.9 | 30.1 | 43.5 | 46.4 | 24.0 | 5.94 |
+| typical-k1-c100us | hand-off | us | 30 | 28.4 | 30.6 | 42.4 | 87.2 | 102.5 | 35.6 | 13.8 |
+| best-k0 | h after release | ms | 30 | 0.032 | 0.0575 | 0.17 | 0.31 | 0.34 | 0.0886 | 0.071 |
+| best-k4-c100us | h after release | ms | 30 | 0.092 | 0.18 | 0.37 | 0.55 | 0.56 | 0.21 | 0.12 |
+| best-k4-c1ms | h after release | ms | 30 | 0.09 | 0.18 | 1.19 | 1.37 | 1.40 | 0.34 | 0.39 |
+| best-k4-c10ms | h after release | ms | 30 | 0.094 | 0.18 | 0.65 | 1.45 | 1.46 | 0.32 | 0.36 |
+| best-k16-c100us | h after release | ms | 30 | 0.14 | 0.21 | 0.30 | 0.41 | 0.45 | 0.22 | 0.0662 |
+| best-k16-c1ms | h after release | ms | 30 | 0.14 | 0.24 | 1.31 | 1.34 | 1.34 | 0.56 | 0.51 |
+| best-k16-c10ms | h after release | ms | 30 | 0.14 | 0.22 | 5.13 | 10.3 | 10.3 | 1.50 | 2.76 |
+
+Rows that wait one section more, of 30:
+
+| case | before | after |
+|---|---|---|
+| best-k4-c1ms | 5 | 4 |
+| best-k4-c10ms | 3 | 0 |
+| best-k16-c1ms | 8 | 10 |
+| best-k16-c10ms | 1 | 2 |
+
+- **Nothing moves here.** No median is outside the spread of the two builds, the `worst` cases included, and the tail is the same within what it varies between boots: 17 of 120 rows before and 16 after.
+- That is what it should be: the threads of this benchmark block at the gate rather than run out a request, so there is seldom a running thread that could win a pick it lost before.
+
 ## Conclusion
 
 In the scenario the kernel produces today the key gains nothing and costs about 0.46 us a park in this emulator, most of it the clock read. It pays off only when a boosted holder is queued behind other waiters, where it saves `k` times `c`; the kernel has not yet produced more than one such waiter except in two parks of `ktest all`. Its price in the other direction is the light waiter it passes, `k` times `c`, a change under round-robin and not under Fair.

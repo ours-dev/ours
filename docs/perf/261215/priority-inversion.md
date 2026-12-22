@@ -569,6 +569,86 @@ Fair (`stage-4-fair.csv`):
 - Over a long time nothing moved: two busy threads 5 to 1 by weight have their shares to within 1 percent in both builds, in 6 seconds.
 - Stage 3's figures near 1.2 are the same edge seen from the other side: one turn of 65 ms in 300 ms of work is 1.22, whatever the holder weighs above that. It is a part of what the conclusion lists as not explained.
 
+### Stage 5: Fair's pick weighs the running thread
+
+- **Commit**: `a7243523f` (`docs/changes/261222/kernel-task-sched.md`). The control is `e5e345ae8`, whose code is that of `35b5f4f31`: stage 4, and a `Mutex` that records its new owner's CPU when it is handed over.
+- **Decision and prediction**: on 2026-12-22 the user allowed the fix of item 2 of `docs/repairs/261216/kernel-task-sched.md` in `fair.cpp`. No prediction: the user has paused them.
+- **Samples**: Fair only, `n = 30` for each case and metric, three boots of 10 rounds of each build, the two builds booted side by side, with other programs on the host (load average 5 to 8 on 15 cores). Both images also hold a probe that runs before the benchmark and not beside it. In `priority-inversion/stage-5-before-fair.csv` and `priority-inversion/stage-5-fair.csv`. Round-robin was not measured: nothing it runs has changed.
+
+Fair (`stage-5-fair.csv`):
+
+| case | metric | unit | n | min | median | p90 | p99 | max | mean | stddev |
+|---|---|---|---|---|---|---|---|---|---|---|
+| alone | h wait | ms | 30 | 281.5 | 289.3 | 301.7 | 315.2 | 315.4 | 292.2 | 8.71 |
+| alone | l delay | ms | 30 | 281.4 | 289.2 | 301.6 | 315.1 | 315.3 | 292.0 | 8.71 |
+| alone | h handoff | ms | 30 | 0.079 | 0.11 | 0.12 | 0.15 | 0.16 | 0.11 | 0.0131 |
+| alone | chunk | ns | 30 | 832.0 | 850.0 | 881.5 | 940.7 | 941.0 | 858.3 | 26.0 |
+| 1-medium | h wait | ms | 30 | 374.7 | 385.8 | 395.6 | 404.5 | 406.5 | 386.8 | 7.35 |
+| 1-medium | l delay | ms | 30 | 374.6 | 385.7 | 395.5 | 404.3 | 406.3 | 386.7 | 7.33 |
+| 1-medium | h handoff | ms | 30 | 0.068 | 0.11 | 0.12 | 0.18 | 0.18 | 0.11 | 0.0235 |
+| 1-medium | l stretch | x | 30 | 1.24 | 1.33 | 1.36 | 1.38 | 1.39 | 1.33 | 0.0308 |
+| 2-medium | h wait | ms | 30 | 414.0 | 454.4 | 465.1 | 476.3 | 478.7 | 453.1 | 12.8 |
+| 2-medium | l delay | ms | 30 | 411.5 | 423.4 | 432.7 | 445.2 | 447.4 | 423.3 | 8.25 |
+| 2-medium | h handoff | ms | 30 | 0.096 | 30.7 | 39.1 | 41.1 | 41.4 | 29.8 | 9.34 |
+| 2-medium | l stretch | x | 30 | 1.34 | 1.45 | 1.49 | 1.55 | 1.56 | 1.45 | 0.0425 |
+| 1-medium-boosted | h wait | ms | 30 | 310.8 | 329.1 | 390.6 | 396.8 | 398.6 | 349.6 | 33.3 |
+| 1-medium-boosted | l delay | ms | 30 | 310.6 | 329.0 | 390.5 | 396.7 | 398.5 | 349.5 | 33.3 |
+| 1-medium-boosted | h handoff | ms | 30 | 0.079 | 0.11 | 0.15 | 0.16 | 0.17 | 0.12 | 0.0219 |
+| 1-medium-boosted | l stretch | x | 30 | 1.01 | 1.15 | 1.34 | 1.36 | 1.36 | 1.20 | 0.12 |
+| 2-medium-boosted | h wait | ms | 30 | 284.1 | 386.7 | 399.9 | 413.3 | 414.1 | 370.3 | 41.6 |
+| 2-medium-boosted | l delay | ms | 30 | 284.0 | 386.6 | 399.8 | 413.1 | 413.9 | 370.1 | 41.6 |
+| 2-medium-boosted | h handoff | ms | 30 | 0.07 | 0.14 | 0.16 | 0.21 | 0.22 | 0.13 | 0.0309 |
+| 2-medium-boosted | l stretch | x | 30 | 1.21 | 1.32 | 1.38 | 1.46 | 1.47 | 1.32 | 0.0526 |
+| 1-medium-boost-mid | h wait | ms | 30 | 366.7 | 388.5 | 399.5 | 405.4 | 406.4 | 388.2 | 8.92 |
+| 1-medium-boost-mid | l delay | ms | 30 | 366.6 | 388.4 | 399.4 | 405.3 | 406.3 | 388.1 | 8.91 |
+| 1-medium-boost-mid | h handoff | ms | 30 | 0.066 | 0.11 | 0.14 | 0.15 | 0.15 | 0.11 | 0.0211 |
+| 1-medium-boost-mid | l stretch | x | 30 | 1.21 | 1.33 | 1.39 | 1.42 | 1.43 | 1.33 | 0.0464 |
+| 2-medium-boost-mid | h wait | ms | 30 | 309.1 | 363.5 | 373.4 | 382.3 | 383.6 | 361.1 | 13.4 |
+| 2-medium-boost-mid | l delay | ms | 30 | 276.0 | 356.5 | 365.8 | 372.6 | 374.4 | 354.3 | 16.4 |
+| 2-medium-boost-mid | h handoff | ms | 30 | 0.14 | 5.96 | 8.66 | 26.8 | 33.1 | 6.85 | 5.49 |
+| 2-medium-boost-mid | l stretch | x | 30 | 0.96 | 1.23 | 1.27 | 1.30 | 1.31 | 1.21 | 0.0617 |
+
+**Gain over the stage before** (`perf_stats.py --compare`, against `stage-5-before-fair.csv`):
+
+| case | metric | unit | median before | median after | ratio | change |
+|---|---|---|---|---|---|---|
+| alone | h wait | ms | 290.4 | 289.3 | 1.00x (within noise) | -0.4% |
+| alone | l delay | ms | 290.3 | 289.2 | 1.00x (within noise) | -0.4% |
+| alone | h handoff | ms | 0.11 | 0.11 | 0.98x (within noise) | +1.9% |
+| alone | chunk | ns | 853.5 | 850.0 | 1.00x (within noise) | -0.4% |
+| 1-medium | h wait | ms | 384.9 | 385.8 | 1.00x (within noise) | +0.2% |
+| 1-medium | l delay | ms | 384.8 | 385.7 | 1.00x (within noise) | +0.2% |
+| 1-medium | h handoff | ms | 0.10 | 0.11 | 0.98x (within noise) | +1.9% |
+| 1-medium | l stretch | x | 1.33 | 1.33 | 1.00x (within noise) | +0.2% |
+| 2-medium | h wait | ms | 426.4 | 454.4 | 0.94x (within noise) | +6.6% |
+| 2-medium | l delay | ms | 426.3 | 423.4 | 1.01x (within noise) | -0.7% |
+| 2-medium | h handoff | ms | 0.10 | 30.7 | 0.00x | +29260.3% |
+| 2-medium | l stretch | x | 1.47 | 1.45 | 1.02x (within noise) | -1.6% |
+| 1-medium-boosted | h wait | ms | 323.4 | 329.1 | 0.98x (within noise) | +1.8% |
+| 1-medium-boosted | l delay | ms | 323.3 | 329.0 | 0.98x (within noise) | +1.8% |
+| 1-medium-boosted | h handoff | ms | 0.11 | 0.11 | 0.97x (within noise) | +2.8% |
+| 1-medium-boosted | l stretch | x | 1.12 | 1.15 | 0.97x (within noise) | +2.7% |
+| 2-medium-boosted | h wait | ms | 452.6 | 386.7 | 1.17x | -14.6% |
+| 2-medium-boosted | l delay | ms | 452.5 | 386.6 | 1.17x | -14.6% |
+| 2-medium-boosted | h handoff | ms | 0.11 | 0.14 | 0.76x | +32.1% |
+| 2-medium-boosted | l stretch | x | 1.57 | 1.32 | 1.19x | -16.1% |
+| 1-medium-boost-mid | h wait | ms | 385.5 | 388.5 | 0.99x (within noise) | +0.8% |
+| 1-medium-boost-mid | l delay | ms | 385.4 | 388.4 | 0.99x (within noise) | +0.8% |
+| 1-medium-boost-mid | h handoff | ms | 0.11 | 0.11 | 0.99x (within noise) | +0.9% |
+| 1-medium-boost-mid | l stretch | x | 1.32 | 1.33 | 0.99x (within noise) | +0.7% |
+| 2-medium-boost-mid | h wait | ms | 427.0 | 363.5 | 1.17x | -14.9% |
+| 2-medium-boost-mid | l delay | ms | 426.9 | 356.5 | 1.20x | -16.5% |
+| 2-medium-boost-mid | h handoff | ms | 0.10 | 5.96 | 0.02x | +5606.7% |
+| 2-medium-boost-mid | l stretch | x | 1.47 | 1.23 | 1.20x | -16.5% |
+
+**What it says.**
+
+- **Two medium threads and a holder raised by hand: the high thread waits 15 percent less**, 453 to 387 ms (`2-medium-boosted`) and 427 to 364 (`2-medium-boost-mid`). The holder is owed service through most of its work and has the earlier deadline. Before, any pick gave the CPU to a medium thread that was owed any, for a slice of 65 ms. In one traced round of `2-medium-boost-mid` in each build (temporary builds), the medium threads had two such turns while the high thread waited before, and one after. The turn that is gone was given at a pick where the holder was owed 5.1 ms of virtual time with its deadline 1.3 ms ahead, and the medium thread's was 57 ms ahead.
+- **The high thread runs later after the hand-off with two medium threads**: `h handoff` goes from 0.10 to 30.7 ms in `2-medium` and to 5.96 in `2-medium-boost-mid`. In `2-medium` that makes the whole wait 28 ms longer at the median, which is within the spread of the rows.
+- **That wait is not the pick's doing.** The pick shows it. When the high thread parks, the low thread inherits its weight and keeps its lag in virtual time, which at 27 times the weight is 27 times the service. The lags of a queue add up to zero by weight, so the other threads lose what it wins, and the high thread parks owing 5.1 ms of virtual time that it never used. It comes back owing them and may not run until the medium threads have had theirs. Before this stage the high thread had been kept waiting at its own start, 27 ms in the round that was traced, which `h wait` does not count because it begins at the thread's first run, and was owed more when it parked.
+- In a scratch build that scales the lag by the weights, one boot of 10 rounds, `h handoff` is 0.13 and 0.15 ms in the two cases. It is a defect of its own, `docs/repairs/261222/kernel-task-sched.md` item 1.
+- `h handoff` of `2-medium-boosted` grows by 34 us, which was not looked into. The cases with one medium thread and `alone` do not move.
+
 ## Conclusion
 
 The problem exists and is measurable, but only under Fair. There the high thread waits 5.5 to 11 times as long as the critical section needs, by the weights' own arithmetic about 5.07 times longer for each medium thread added. Under round-robin priority is not read at all, so a thread that inherits a higher one's priority changes nothing, and the `boosted` cases show it: round-robin has no inversion to fix, only the equal sharing and the handoff behind it, which inheritance does not reach.
@@ -576,6 +656,7 @@ The problem exists and is measurable, but only under Fair. There the high thread
 Stage 2 cut it. The `Mutex` lends its waiters' weight to its holder, and under Fair `l stretch` falls at the median from 5.52 and 11.1 in the baseline to 1.23 and 1.54 (the same boots' control, without the `Mutex` taking part, measured 5.72 and 11.3, so the control's was 4.65 and 7.33 times as high). What the high thread waits falls from 5.5 and 11.1 times what the critical section takes alone to 1.21 and 1.62 times. That is within the spread of what stage 1 reached by raising the holder by hand (the control's `boost-mid`, 1.19 and 1.43), and a little above what the weights give (1.19 and 1.38), as the baseline's `boosted` cases were (3 and 9 percent above their 1.20 and 1.39, against 3 and 12). It came with a wide tail under Fair, listed below, and a slice-sized handoff in the `boosted` cases, which stage 3 removed. Under round-robin nothing moved, as it must: it reads no priority, so there was no inversion to fix there, only the equal sharing and the handoff behind it.
 
 Not explained, and not done:
+- The hand-off of 31 and 6 ms with two medium threads that stage 5 brought out: the lag of a thread whose weight changes (`docs/repairs/261222/kernel-task-sched.md` item 1).
 - What sets a figure near 1.2 with one medium thread (stage 4 answers a part: one turn of the medium thread fits the window), where a second weight of the high thread's lowers it less than the weights say (`boosted`: 1.22 against 1.10 expected), and the margin above the weights (with two, 1.44 against 1.20, as the control's 1.62 against 1.39).
 - The wide tail of the after build under Fair, and the drift of its `chunk` in two of three boots.
 - A reschedule when a boosted thread outranks the running one: no discipline asks for one yet (`docs/repairs/261216/kernel-task-sched.md` item 3 for Fair). The `Mutex`'s figures do not need one, by the structure of the bench and not by measurement: every thread runs on the worker CPU, and the weight reaches the holder inside the high thread's own park, which reschedules that CPU. The by-hand `boost-mid` raise comes from another CPU, a millisecond after the park, with no reschedule under Fair, and its medians show no cost for that. With the boosted thread on another CPU, what a reschedule would change is not measured.
