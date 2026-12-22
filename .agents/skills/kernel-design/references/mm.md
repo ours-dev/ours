@@ -112,7 +112,7 @@ destructor ends only a node that never had a view. A reference therefore does
 not keep a node's pages or parent. Reference: Zircon's
 `VmCowPages::MaybeDeadTransition()`. Chosen over a best-effort merge after the
 destructor; the per-node lock design is in
-`.agents/tasks/cow-per-node-lock/DESIGN.md`.
+`.agents/tasks/archive/2612/cow-per-node-lock/DESIGN.md`.
 
 ## VMO decommit (user decision, 2026-12-15)
 
@@ -126,7 +126,7 @@ the range is BadState. Reference: Zircon `VmCowPages::DecommitRange()`. A slice
 here is a window over the same node, so a decommit through one frees the pages
 of its window, which a write of zeros through it could do too; Zircon refuses
 because its slice is a child node with a parent. Design:
-`.agents/tasks/vmo-decommit/DESIGN.md`.
+`.agents/tasks/archive/2612/vmo-decommit/DESIGN.md`.
 
 ## VMO resize (user decision, 2026-12-15)
 
@@ -139,7 +139,7 @@ and everything that acts on memory checks the range again under the lock. A
 shrink keeps the mappings that reach into the cut tail, takes their entries,
 and answers a fault there OutOfRange; growing again shows zero. Reference:
 Zircon `VmCowPages::Resize()` and `VmObjectPaged::CreateChild*` (a resizable
-VMO has no children). Design: `.agents/tasks/vmo-resize/DESIGN.md`.
+VMO has no children). Design: `.agents/tasks/archive/2612/vmo-resize/DESIGN.md`.
 
 ## Private VMM flags (user decision, 2026-11-04)
 

@@ -10,6 +10,10 @@
   Never `task::`, `mm::` or an aspace pointer directly. userboot must be created
   the way a syscall would create a process on userspace's behalf, so each
   dispatcher gets its shape from a real caller.
+- One exception, by the user's choice (2026-12-19): the kernel's counters.
+  `//kernel/lib/counter_export` builds the two counter VMOs as `mm::VmObject`s,
+  as Zircon's counters library does, and userboot wraps them with
+  `VmoDispatcher::create()`; `VmoDispatcher` itself knows nothing of counters.
 - Rights live on handles, not on objects. Anything that will one day need
   "may this caller do this" (map, start a thread, kill a process) gets its
   entry point on the dispatcher.
