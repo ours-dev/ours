@@ -43,7 +43,8 @@ class RoundRobin final {
     /// one, and put_prev_thread() sends the running thread to the back of the FIFO, so a reschedule
     /// would cut its slice short for nothing.
     [[nodiscard]]
-    auto profile_changed_preempt(RunQueue &, Thread *curr, Thread *thread) const -> bool;
+    auto profile_changed_preempt(RunQueue &, Thread *curr, Thread *thread,
+                                 EffectiveProfile const &old) const -> bool;
 
     auto on_thread_init(RunQueue &, Thread *) -> void;
     auto on_thread_tick(RunQueue &, Thread *, bool queued) -> void;

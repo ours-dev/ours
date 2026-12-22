@@ -134,15 +134,15 @@ USTL_DYN_MEMBER_OR(YieldToThread, yield_to_thread, ustl::dyn::Returns<Status::No
 USTL_DYN_MEMBER_OR(UnparkPreempt, unpark_preempt, ustl::dyn::Returns<Status::Unimplemented>{},
                    TA_REQUIRES(first.lock()));
 
-/// [Optional, false] |thread|'s effective profile has just changed, and it is
-/// back in |rq| at the new one (Scheduler::Pi::common()): should
-/// |rq|'s CPU reschedule? Yes if |thread| should now run before |curr|, the
-/// thread running there, or, when |thread| is |curr|, if a thread that waits
-/// should now run before it. Asked only when both are of this discipline and
-/// |curr| is not the CPU's idle thread. |curr| may be a thread whose own
-/// reschedule is under way -- one that is blocking, while that reschedule waits
-/// for the PI lock of the thread it picked -- and the answer then changes
-/// nothing, as that reschedule picks again.
+/// [Optional, false] |thread|'s effective profile has just changed from |old|,
+/// and it is back in |rq| at the new one, with the clock brought up to now
+/// (Scheduler::Pi::common()): should |rq|'s CPU reschedule? Yes if the change
+/// has |thread| run before |curr|, the thread running there, or, when |thread|
+/// is |curr|, if it has a thread that waits run before it. Asked only when both
+/// are of this discipline and |curr| is not the CPU's idle thread. |curr| may be
+/// a thread whose own reschedule is under way -- one that is blocking, while
+/// that reschedule waits for the PI lock of the thread it picked -- and the
+/// answer then changes nothing, as that reschedule picks again.
 ///
 /// Only the discipline knows what a weight means to its order, and what a
 /// reschedule does to the running thread, so the caller works out neither.
@@ -197,7 +197,8 @@ using Schedule = ustl::Dyn<
     ustl::Method<YieldThread, auto(RunQueue &, Thread *)->void>,
     ustl::Method<YieldToThread, auto(RunQueue &, Thread *, Thread *)->Status>,
     ustl::Method<UnparkPreempt, auto(RunQueue &, Thread *, Thread *, UnparkOptions)->Status>,
-    ustl::Method<ProfileChangedPreempt, auto(RunQueue &, Thread *, Thread *)->bool>,
+    ustl::Method<ProfileChangedPreempt,
+                 auto(RunQueue &, Thread *, Thread *, EffectiveProfile const &)->bool>,
     ustl::Method<PutPrevThread, auto(RunQueue &, Thread *)->void>,
     ustl::Method<SetNextThread, auto(RunQueue &, Thread *)->void>,
     ustl::Method<UpdateThread, auto(RunQueue &, Thread *)->void>,

@@ -260,22 +260,28 @@ namespace {
         bool leaves_the_others = true;
     };
 
-    /// Changes |thread| from |from| to the weight of |priority|, and compares what everyone is owed
+    /// Changes |thread| from the priority |from| to |to|, and compares what everyone is owed
     /// before and after.
-    auto change_weight(Thread *const thread, task::Weight const from, usize const priority)
-        -> WeightChange {
-        auto const to = task::priority_to_weight(priority);
+    ///
+    /// A change charges the running thread up to now, so what it runs between the two readings moves
+    /// the lags too, by its virtual time at most. A change to the weight the thread has already comes
+    /// before the first reading, which then holds everything run until then.
+    auto change_weight(Thread *const thread, usize const from, usize const to) -> WeightChange {
+        auto const charged_from = SteadyClock::now();
+        set_priority(thread, from);
         auto const before = read_lags();
-        set_priority(thread, priority);
+        set_priority(thread, to);
         auto const after = read_lags();
+        auto const run_between = task::to_virtual_time(
+            task::to_sched_duration(SteadyClock::now() - charged_from), LIGHT);
 
         WeightChange change;
         auto const lag = lag_in(before, thread);
-        auto const scaled = lag * from / to;
+        auto const scaled = lag * task::priority_to_weight(from) / task::priority_to_weight(to);
         auto const got = lag_in(after, thread);
         change.is_judged = before.running == after.running && before.switches == after.switches &&
-                           lag.absolute() >= ENOUGH;
-        change.scales_its_lag = (got - scaled).absolute() <= SCALED_ROUNDING;
+                           lag.absolute() >= ENOUGH && lag.absolute() >= run_between * 4;
+        change.scales_its_lag = (got - scaled).absolute() <= run_between + SCALED_ROUNDING;
         auto moved = SchedDuration{0};
         for (usize i = 0; i < before.count; ++i) {
             if (before.thread[i] != thread) {
@@ -283,7 +289,7 @@ namespace {
                 moved = std::max(moved, by);
             }
         }
-        change.leaves_the_others = moved <= SCALED_ROUNDING;
+        change.leaves_the_others = moved <= run_between + SCALED_ROUNDING;
         if (change.is_judged && !(change.scales_its_lag && change.leaves_the_others)) {
             log::info("fairlag: at a new weight a lag of {} ns became {}, not {}, and another's "
                       "moved by {}",
@@ -374,8 +380,9 @@ namespace {
             if (thread == nullptr || judged[kind] >= CHANGES) {
                 continue;
             }
-            for (auto const &change: {change_weight(thread, LIGHT, HEAVY_PRIORITY),
-                                      change_weight(thread, HEAVY, task::DEFAULT_PRIORITY)}) {
+            for (auto const &change:
+                 {change_weight(thread, task::DEFAULT_PRIORITY, HEAVY_PRIORITY),
+                  change_weight(thread, HEAVY_PRIORITY, task::DEFAULT_PRIORITY)}) {
                 if (!change.is_judged) {
                     continue;
                 }

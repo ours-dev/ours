@@ -269,6 +269,14 @@ kernel_test("override_stress") {
   deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
 }
 
+kernel_test("fair_debt") {
+  sources = [
+    "fair_debt_test.cpp",
+    "scheduler_test_access.hpp",
+  ]
+  deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
+}
+
 kernel_test("fair_lag") {
   sources = [
     "fair_lag_test.cpp",
@@ -280,6 +288,14 @@ kernel_test("fair_lag") {
 kernel_test("fair_pick") {
   sources = [
     "fair_pick_test.cpp",
+    "scheduler_test_access.hpp",
+  ]
+  deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
+}
+
+kernel_test("fair_profile") {
+  sources = [
+    "fair_profile_test.cpp",
     "scheduler_test_access.hpp",
   ]
   deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
@@ -454,8 +470,10 @@ source_set("kernel.tests") {
     ":mutex_handoff",
     ":mutex_stress",
     ":override_stress",
+    ":fair_debt",
     ":fair_lag",
     ":fair_pick",
+    ":fair_profile",
     ":fair_request",
     ":rr_place",
     ":wait_queue_key",

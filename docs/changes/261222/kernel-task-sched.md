@@ -539,3 +539,98 @@ None: the user has paused predictions.
 - Why does a thread lose its place when its deadline moves out, though what it is owed has not changed?
 - Why is what is left of a request kept as service, when the deadline itself is virtual time?
 - Why does a thread that slept start a new request, and one whose weight changed not?
+
+## Fair says whether a change of profile reschedules, and does not ask the owner of a contended lock for its debt (2026-12-22)
+
+**Files**
+- `kernel/kernel/task/fair.cpp` — `Fair::profile_changed_preempt()`; `Fair::take_owed()` and `Fair::collect_debt()`, the debt set aside; `Fair::owed_limit()`
+- `kernel/include/ours/task/scheduler_state.hpp` — `FairState::debt_aside`
+- `kernel/kernel/task/scheduler_pi.cpp` — `Scheduler::Pi::common()` brings the clock up to now first, and passes the old profile on
+- `kernel/include/ours/task/schedule.hpp`, `kernel/include/ours/task/rr.hpp`, `kernel/kernel/task/rr.cpp` — `profile_changed_preempt()` takes the old profile; round-robin still answers no
+- `kernel/tests/fair_profile_test.cpp`, `kernel/tests/fair_debt_test.cpp` — ten tests; `kernel/tests/pi_chain_test.cpp`, `kernel/tests/fair_lag_test.cpp`, `kernel/tests/fair_request_test.cpp` — expectations
+- `benches/kernel/sched/inversion_bench.cpp` — two cases where the high thread asks from another CPU, and two metrics
+- `.agents/skills/kernel-design/references/task.md` — the rules
+- `docs/repairs/261216/kernel-task-sched.md` — item 3 is gone; `docs/repairs/261222/kernel-task-sched.md` — item 2, what is left
+
+**Symptom**
+Under `sched_normal_discipline = "fair"`, a thread asks for a `Mutex` from one CPU, and the owner waits for its turn on another. The owner inherits the weight and goes on waiting: 37.7 ms at the median with one other thread on its CPU, 55.3 with two, up to 127 (`docs/perf/261215/priority-inversion.md`, stage 8).
+
+**Cause**
+Three things, each enough to keep the owner waiting:
+
+| | what happened |
+|---|---|
+| nobody asked | `Scheduler::Pi::common()` asks the discipline whether a change of profile reschedules, and Fair had no answer, which counts as no |
+| the clock stood | The change was made at the CPU's last scheduling event, up to a slice ago, as a CPU takes no tick while a thread runs. What the running thread had run since was charged later, at the weights after the change |
+| the owner owed | A thread that has had more than its share is not picked until the others have caught up. With the first two put right the owner had to pay before it ran, and the thread that waited for it, which owes nothing, waited too |
+
+**Change**
+Fair answers by the pick it would make now. It asks for the running thread when it got lighter, and for a waiting one when it got heavier:
+
+```cpp
+    auto const weight = thread->scheduler_state().weight();
+    if (thread == curr) {
+        return weight < old.weight && evaluate_next_thread(runtime, curr) != curr;
+    }
+    return weight > old.weight && evaluate_next_thread(runtime, curr) == thread;
+```
+
+The old profile is a new argument, which the repair item did not have. A running thread keeps the CPU to the end of its request though it owes by then, so a pick made in the middle can name another thread. Asked after every change, the owner of a lock would lose the CPU at the moment it is hurried on.
+
+`Scheduler::Pi::common()` calls `update_runtime()` before it takes the thread out of its queue.
+
+The debt is the user's decision of 2026-12-22, run first and pay later. While a thread inherits weight, a placement moves what it owes into `FairState::debt_aside` and places it as one that owes nothing. The first placement after the last waiter is gone asks for it again, up to two requests, 128 ms. A thread that is owed service keeps that. An owner that owes 32 ms, with a slice of 64:
+
+| | before | after |
+|---|---|---|
+| a heavier thread asks for its `Mutex` | goes on waiting, 62 ms | runs, 0.2 ms after |
+| it lets go | owes nothing | owes 31.8 ms, and the other thread has the CPU again |
+
+One case needed more. The thread that waits may be of the owner's own CPU, and the only other one there. A release takes the weight back before it wakes the waiter, so the owner is alone in its queue at that moment, and a thread alone owes nothing to anybody. The debt was lost there and the owner ran on, though it owed the very thread that woke a moment later. So a thread that is alone keeps its debt aside, and `Fair::enqueue_thread()` asks the running thread for it when another is queued (`Fair::collect_debt()`).
+
+Set aside:
+
+| option | why not |
+|---|---|
+| The owner pays first | Measured on a prototype: it still waited 40 and 47 ms at the median |
+| The debt is forgiven | As fast, but a thread that takes contended locks would have more than its share for good |
+| Yes whenever the pick is not the running thread | Ends the running thread's request at a change that puts nobody ahead |
+
+**Reference**
+Linux (`kernel/sched/`, local checkout at `62cc90241548`): `rt_mutex_setprio()` calls `update_rq_clock()` before the round trip and passes the old priority to the class. `prio_changed_fair()` reschedules a running task only if its priority fell, and asks `wakeup_preempt()` about a queued one. Linux sets no debt aside, as a boost there moves the task to a real-time class, which has none.
+
+**Verification**
+- Build: `out/rr` and `out/fair` build with no new warning. clang-tidy reports nothing on the lines changed.
+- `boot_check` with tests: round-robin 167 ktests passed, 0 failed, 40 skipped, Fair 188 passed, 0 failed, 19 skipped; both 198 host tests passed, dbg and rel booted to the end.
+- `FairProfile` and `FairDebt` under Fair, before and after:
+
+| test | before | after |
+|---|---|---|
+| a waiting thread made heavier runs at once; the running one made lighter gives way | no reschedule | pass |
+| the time before a change counts at the old weight | the debt is 0 us | 9.5 ms |
+| `AnOwnerThatOwesRunsAtOnce` | 62 to 63 ms | 0.2 to 0.3 ms |
+| `TheOwnerPaysOnceItLetsGo` | owes 0 | 31.8 ms of 32.1 |
+| `AnOwnerThatWakesOwingRunsAtOnce` | 20 to 22 ms | under 0.2 ms |
+| `TheOwnerPaysAWaiterOfItsCpu`, from the release to the waiter running | 0.07 ms | 0.05 ms, and 1.4 ms without `collect_debt()` |
+
+- Each of these faults, put in on purpose, fails a test: the running thread asked whichever way its weight went; the clock left where it stood; a waiting thread not weighed; the debt never asked for; the debt set aside at a change of profile only, and not at a wakeup; nobody asked for the debt when a thread is queued; the caller answering for the discipline.
+- `inversion.bench` under Fair: the owner runs 0.25 ms after it is asked where it took 37.7, and 0.27 where it took 55.3. Round-robin does not move.
+- `waitkey.bench`, the cost of a hand-off on one CPU: 32.7 to 35.4 us under Fair, 26.2 to 27.8 under round-robin, within the spread but the same way in every boot. Without `collect_debt()` it was 46 to 51 under Fair, by boot. `switch.bench`: 19.7 to 19.5 us a yield, 11.0 and 11.0.
+- `PiResched.OnlyADisciplineThatAsksGetsAReschedule` failed once under Fair, with clang-tidy running beside it: 7 reschedules for 32 changes where 4 were allowed. It took the changes to come within a fraction of a slice, which a busy host does not grant. It now judges the round with the fewest of four.
+- Not measured: hardware, a machine with more than one NUMA node, a long stress run.
+
+**Deliberately not done**
+- **An owner that is asked for and does not win the pick at once.** 8 of 60 rounds took 4 to 15 ms. Item 2 of `docs/repairs/261222/kernel-task-sched.md`.
+- **A debt past two requests.** It is forgiven, as every lag is past that.
+- **Round-robin.** It answers no, and an owner there waits for its turn as before.
+
+**How it was found**
+Item 3 of `docs/repairs/261216/kernel-task-sched.md` named the missing answer. The clock and the debt showed when the bench did not move with it. The debt lost at a release showed as 10 us more a hand-off in `waitkey.bench`: a build without the debt set aside did not have them.
+
+**The user's prediction**
+None: the user has paused predictions.
+
+**Three questions you should be able to answer**
+- Why must the clock be brought up to now before the weight changes, and not after?
+- Why is the running thread asked about only when it got lighter?
+- Why can a thread that is alone on its CPU owe nothing, and where is its debt until another comes?

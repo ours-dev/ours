@@ -19,3 +19,23 @@ Linux `dequeue_entity()` (`kernel/sched/fair.c`) keeps the deadline relative to 
 
 **Acceptance**
 A ktest under Fair moves a waiting thread to another CPU in the middle of a request and sees as much of it left. `steal.bench` under Fair is no slower. `python3 .agents/skills/verify/scripts/boot_check.py --out out/pi-fair` passes.
+
+## 2. Under Fair, a waiting thread that is made heavier and is not picked at once waits for the end of the running turn
+
+**Severity**
+Low: under Fair only, which is not the default discipline, and only when another thread is owed service and has the earlier deadline at that moment.
+
+**Symptom**
+In `inversion.bench csv rounds=11` under Fair, three boots, the owner of a contended `Mutex` ran 0.25 ms after it was asked in 52 of 60 rounds of the `elsewhere` cases, and 4.3 to 15.0 ms after in the other eight (`docs/perf/261215/priority-inversion.md`, stage 8).
+
+**Cause**
+From reading, not traced in a run. `Fair::profile_changed_preempt()` answers no when the pick is another thread (`kernel/kernel/task/fair.cpp`). The CPU's preemption deadline stays where `Fair::slice_left()` put it when the running thread's turn began, and the weights it was worked out from are gone. The heavier thread may win the pick well before then, and nothing makes the CPU pick again.
+
+**Change**
+Decide with the user first. After a no for a thread that got heavier, set the CPU's preemption deadline again from the queue as it is now. That needs a way for `Scheduler::Pi::common()` to do it for another CPU, whose timer only that CPU can program.
+
+**Reference**
+Linux has the same limit: `wakeup_preempt_fair()` reschedules only if the task is the pick, and otherwise the next tick looks again, within 1 to 10 ms. A CPU here takes no tick while a thread runs.
+
+**Acceptance**
+A ktest under Fair makes a waiting thread heavier while another one has the earlier deadline, and sees it run as soon as it wins the pick, not at the end of the turn. `l resume` of the `elsewhere` cases has no more rows over 1 ms than the pick explains. `python3 .agents/skills/verify/scripts/boot_check.py --out out/pi-fair` passes.

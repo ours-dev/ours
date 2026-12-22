@@ -200,6 +200,9 @@ struct FairState {
     /// negative if it owed. Not the lag, which is virtual time and stands for another amount of
     /// service at another weight, and the weight can change before the thread is placed again.
     WeightedTime owed;
+    /// What it owes and is not asked for while others wait for something it holds, in the same unit:
+    /// negative, or zero (Fair::take_owed()).
+    WeightedTime debt_aside;
     /// The service that was left of its request then, in the same unit and for the same reason. For
     /// a thread that is placed again without having slept, and goes on with the request.
     WeightedTime request_left;

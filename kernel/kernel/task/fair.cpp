@@ -10,6 +10,7 @@
 #include <ours/time/timer_queue.hpp>
 
 #include <algorithm>
+#include <utility>
 
 #include "ours/task/scheduler_profiles.hpp"
 #include <logz4/log.hpp>
@@ -148,6 +149,10 @@ class Fair final {
     auto on_thread_tick(RunQueue &, Thread *, bool queued) -> void;
     auto unpark_preempt(RunQueue &runtime, Thread *thread, Thread *curr, UnparkOptions) -> Status;
 
+    [[nodiscard]]
+    auto profile_changed_preempt(RunQueue &, Thread *curr, Thread *thread,
+                                 EffectiveProfile const &old) -> bool;
+
     /// Not the migrate_thread/select_target_cpu of the Schedule interface --
     /// Fair's versions need the per-CPU RunQueue that only this discipline's
     /// callers have on hand. Signatures differ, so the Scheduler uses the
@@ -175,6 +180,12 @@ class Fair final {
     static auto start_request(SchedulerState &object) -> void;
 
     static auto resume_request(SchedulerState &object) -> void;
+
+    static auto owed_limit(SchedulerState const &object) -> WeightedTime;
+
+    static auto take_owed(SchedulerState &object, bool is_alone) -> WeightedTime;
+
+    auto collect_debt(RunQueue &runtime) -> void;
 };
 
 /// Starts a request of |object| where its virtual time stands now: one slice of
@@ -200,6 +211,50 @@ auto Fair::resume_request(SchedulerState &object) -> void {
     object.m_fair.vdeadline = object.m_fair.vruntime + left;
 }
 
+/// How many of its own requests a thread may be owed, or owe, when it is placed.
+constexpr i64 MAX_LAG_REQUESTS = 2;
+
+/// The most service |object| may be owed, or owe, when it is placed. A request is
+/// one slice of service at every weight, and MID_WEIGHT's lag for it is the slice
+/// itself.
+FORCE_INLINE
+auto Fair::owed_limit(SchedulerState const &object) -> WeightedTime {
+    return weighted_offset(object.m_timeslice.length() * MAX_LAG_REQUESTS, MID_WEIGHT);
+}
+
+/// The service |object| is owed as it is placed, given what it left the queue
+/// with.
+///
+/// A thread that others wait for is placed as one that owes nothing. It would
+/// have to pay before it runs, and those that wait for it, whose weight it
+/// carries, would wait for a debt that is not theirs. The debt is set aside, and
+/// so is what the thread comes to owe between two placements while it carries
+/// their weight. The first placement after the last of them is gone asks for all
+/// of it, up to the limit of what a thread may owe: what it had of the CPU over
+/// its share is lent and not given.
+///
+/// Unless the thread is alone on its CPU there (|is_alone|): it is the mean, and
+/// can owe nothing. The debt stays aside until it has a thread to pay it to
+/// (collect_debt()). That is the common case, not a rare one: the thread a lock
+/// is let go for is queued only after its weight is taken back, and it may be
+/// the only other one of the CPU, and the one the debt is owed to.
+FORCE_INLINE
+auto Fair::take_owed(SchedulerState &object, bool const is_alone) -> WeightedTime {
+    auto &fair = object.m_fair;
+    auto const limit = owed_limit(object);
+    if (object.m_profile.inherited.inherited_weight == Weight{0}) {
+        if (is_alone) {
+            return fair.owed;
+        }
+        auto const aside = std::exchange(fair.debt_aside, WeightedTime{0});
+        return std::max(fair.owed + aside, -limit);
+    }
+
+    auto const debt = std::min(fair.owed, WeightedTime{0});
+    fair.debt_aside = std::max(fair.debt_aside + debt, -limit);
+    return fair.owed - debt;
+}
+
 auto Fair::adjust_vlag(RunQueue &runtime, SchedulerState &ctx, EnqueueOptions const options)
     -> void {
     auto &rq = runtime.queue<Discipline::Normal>();
@@ -207,7 +262,8 @@ auto Fair::adjust_vlag(RunQueue &runtime, SchedulerState &ctx, EnqueueOptions co
     // |ctx| is not in the mean yet and moves it once it is, so it is placed with
     // more than the lag it is to have. That lag is the service it left with at
     // the weight it has now, which need not be the one it left with.
-    auto vlag = placement_lag(ctx.m_fair.owed, ctx.weight(), rq.total_weight());
+    auto const others = rq.total_weight();
+    auto vlag = placement_lag(take_owed(ctx, others == Weight{0}), ctx.weight(), others);
 
     auto &timeslice = ctx.m_timeslice;
     if (!timeslice.is_custom_timeslice()) {
@@ -222,9 +278,6 @@ auto Fair::adjust_vlag(RunQueue &runtime, SchedulerState &ctx, EnqueueOptions co
     }
 }
 
-/// How many of its own requests a thread's lag may be, either way.
-constexpr i64 MAX_LAG_REQUESTS = 2;
-
 /// Records what |object| leaves the queue with: what it is owed, within two of
 /// its requests either way, and what is left of its request.
 ///
@@ -235,15 +288,34 @@ constexpr i64 MAX_LAG_REQUESTS = 2;
 ///
 /// Both are recorded as service and not as virtual time, so that a change of the
 /// thread's weight before then changes the lag and not what the thread is owed,
-/// which the others would pay for. A request is one slice of service at every
-/// weight, and MID_WEIGHT's lag for it is the slice itself.
+/// which the others would pay for.
 FORCE_INLINE
 auto Fair::update_vlag(RunQueue &runtime, SchedulerState &object) -> void {
-    auto const limit = weighted_offset(object.m_timeslice.length() * MAX_LAG_REQUESTS, MID_WEIGHT);
+    auto const limit = owed_limit(object);
     auto const lag = runtime.queue<Discipline::Normal>().lag_of(object);
     object.m_fair.owed = std::clamp(weighted_offset(lag, object.weight()), -limit, limit);
     object.m_fair.request_left =
         weighted_offset(object.m_fair.vdeadline - object.m_fair.vruntime, object.weight());
+}
+
+/// Asks the running thread for a debt it still has aside, now that another
+/// thread has been queued beside it: it is placed again where it stands, owing
+/// what it does. Whether it then loses the CPU is for the reschedule that
+/// follows a wakeup to say.
+auto Fair::collect_debt(RunQueue &runtime) -> void {
+    auto &ctx = runtime.current_thread()->scheduler_state();
+    if (ctx.discipline() != Discipline::Normal || !ctx.runqueue_state().is_active()) {
+        return;
+    }
+    if (ctx.m_fair.debt_aside == WeightedTime{0} ||
+        ctx.m_profile.inherited.inherited_weight != Weight{0}) {
+        return;
+    }
+
+    update_vlag(runtime, ctx);
+    ctx.runqueue_state().on_dequeue();
+    adjust_vlag(runtime, ctx, EnqueueOptions::Restore);
+    ctx.runqueue_state().on_enqueue();
 }
 
 auto Fair::update_thread(RunQueue &runtime, Thread *curr) -> void {
@@ -341,6 +413,10 @@ auto Fair::enqueue_thread(RunQueue &runtime, Thread *thread, EnqueueOptions opti
         rq.inc_queued();
     }
     ctx.runqueue_state().on_enqueue();
+
+    if (!is_current_thread) {
+        collect_debt(runtime);
+    }
 
     return Status::Ok;
 }
@@ -587,6 +663,29 @@ auto Fair::yield_to_thread(RunQueue &runtime, Thread *curr, Thread *next) -> Sta
 auto Fair::unpark_preempt(RunQueue &runtime, Thread *thread, Thread *curr, UnparkOptions)
     -> Status {
     return Status::Unimplemented;
+}
+
+/// By the pick made now, for a change that can put a waiting thread ahead: of a
+/// waiting thread that got heavier, if it is the one picked, and of the running
+/// thread when it got lighter, if another one is. A thread's deadline comes
+/// nearer when it gets heavier and moves away when it gets lighter, and what it
+/// is owed changes only as others begin or cease to wait for it (take_owed()).
+///
+/// For a change the other way the pick is not asked, as it could still name a
+/// waiting thread. A running thread goes on after it has come to owe service, to
+/// the end of its request, while others that are owed some wait for their turn
+/// (slice_left()). A pick in the middle of that ends the turn, whatever the
+/// change was, and the owner of a lock would lose the CPU by being hurried on.
+///
+/// The change moves the mean as well, which can make a third thread the pick.
+/// That one waits for the next reschedule.
+auto Fair::profile_changed_preempt(RunQueue &runtime, Thread *curr, Thread *thread,
+                                   EffectiveProfile const &old) -> bool {
+    auto const weight = thread->scheduler_state().weight();
+    if (thread == curr) {
+        return weight < old.weight && evaluate_next_thread(runtime, curr) != curr;
+    }
+    return weight > old.weight && evaluate_next_thread(runtime, curr) == thread;
 }
 
 /// Changes |thread|'s base profile.

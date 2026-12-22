@@ -236,7 +236,13 @@ namespace {
     /// Gives |thread| the priority it has again, a heavier one and the first one back, and notes in
     /// |waiting| or |running| whether what is left of its request is as much service at each. Only a
     /// thread in the middle of a request is judged, and only if the CPU did not switch meanwhile.
+    ///
+    /// A change charges the running thread up to now, so its request is used up by as much as it runs
+    /// between two readings. The first change, to the weight the thread has already, comes before the
+    /// first reading, which then holds everything run until then.
     auto change_weight(Thread *const thread, Verdicts &waiting, Verdicts &running) -> void {
+        auto const charged_from = SteadyClock::now();
+        thread->override_base_profile(task::BaseProfile(static_cast<i32>(task::DEFAULT_PRIORITY)));
         auto const before = progress_of(thread);
         if (!before.is_found || before.left < ENOUGH || WHOLE_REQUEST - before.left < ENOUGH) {
             return;
@@ -261,11 +267,13 @@ namespace {
             farthest_off = std::max(farthest_off, (after.left - as_much).absolute());
             is_judged = is_judged && after.is_found && after.switches == before.switches;
         }
-        if (!is_judged) {
+        auto const run_between = task::to_virtual_time(
+            task::to_sched_duration(SteadyClock::now() - charged_from), LIGHT);
+        if (!is_judged || run_between > ENOUGH / 4) {
             return;
         }
         verdicts->judged += 1;
-        if (farthest_off > ROUNDING) {
+        if (farthest_off > run_between + ROUNDING) {
             verdicts->wrong += 1;
             log::info("fairrequest: with {} ns left of a request, a change of weight moved its end "
                       "by {}",

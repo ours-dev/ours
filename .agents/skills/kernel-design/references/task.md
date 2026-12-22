@@ -186,10 +186,25 @@
   a lock's owner out the moment it was boosted. Fair's pick weighs the running
   thread since 2026-12-22, which keeps the CPU while it is owed service and no
   waiter that is owed any has an earlier deadline. Round-robin
-  answers never; until Fair answers, a change waits for the CPU's next
-  reschedule for another reason. As for a wakeup
+  answers never. Fair answers by the pick it would make now, for a waiting
+  thread that got heavier and for the running one when it got lighter
+  (`Fair::profile_changed_preempt()`); not for the running thread that got
+  heavier, since a pick in the middle of its request could name another and take
+  the CPU from the owner of a lock as it is hurried on. After a no the change
+  waits for the CPU's next reschedule for another reason. The clock of the run
+  queue is brought up to now before the change (`Scheduler::Pi::common()`): it
+  stands at the CPU's last scheduling event, and time run before the change is
+  charged at the old weight. As for a wakeup
   (`Scheduler::unpark_preempt()`), a CPU running its idle thread is always sent
   one, and a thread of another discipline is ranked by discipline.
+- Under Fair the owner of a contended lock runs first and pays later (the user's
+  decision of 2026-12-22). While it inherits weight, what it owes is set aside
+  and it is placed as owing nothing, as its waiters would otherwise wait for a
+  debt that is not theirs; the first placement after the last of them is gone
+  asks for it again (`Fair::take_owed()`). A thread alone on its CPU can owe
+  nothing, and a release takes the weight back before it queues the waiter, so
+  the debt stays aside until another thread is queued there
+  (`Fair::collect_debt()`).
 - A wait queue wakes its waiters in the order of a key in a unit every
   discipline shares: the time a thread parked plus a virtual period at its
   weight (`WaiterState::QueueKey`, `to_virtual_time()`), so no discipline

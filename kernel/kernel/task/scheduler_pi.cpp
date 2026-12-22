@@ -46,6 +46,11 @@ class Scheduler::Pi {
 /// through the same pair: a discipline takes the thread off its run queue for the whole time it
 /// runs, and so charges it and places it again without a queue to put it in or take it from.
 ///
+/// The pair skips the clock, so that nothing is charged between its two halves, and the clock is
+/// brought up to now before it. It stands at that CPU's last scheduling event, up to a slice ago,
+/// since a CPU takes no tick while a thread runs, and what the running thread has run since then
+/// was run at the old weights: charged after the change, it would count at the new ones.
+///
 /// The thread is taken by the CPU it names, `curr_cpu()`, under that CPU's run queue lock, which
 /// nests inside the PI lock the caller holds. It may have left by the time the lock is held, and
 /// it may be on its way: a thread that is Migrating is on no queue and still names the CPU it
@@ -66,10 +71,9 @@ class Scheduler::Pi {
 /// so that a thread boosted to let go of what a heavier one waits for need not wait for the end of
 /// the running thread's slice. The answer is not worked out here from the weights: what a weight
 /// means to the order of the queue, and what a reschedule does to the running thread, are the
-/// discipline's to say (round-robin sends the running thread to the back of its queue at each).
-/// When the hook returns none, the caller does not reschedule. profile_changed_preempt() returns
-/// none from every discipline today, so a change takes effect at the CPU's next reschedule for
-/// another reason: the end of the slice, a block or a wakeup. A thread of another discipline than
+/// discipline's to say (round-robin sends the running thread to the back of its queue at each, and
+/// always answers no). After a no the change takes effect at the CPU's next reschedule for another
+/// reason: the end of the slice, a block or a wakeup. A thread of another discipline than
 /// the running one is not asked about: it is ranked by discipline, as a woken one is
 /// (Scheduler::unpark_preempt()), so the CPU reschedules if the thread's discipline outranks the
 /// running one's -- a new base profile may have moved it to another -- and not otherwise. Nor is a
@@ -131,6 +135,8 @@ auto Scheduler::Pi::common(Upstream &upstream, Thread &thread,
 
         scheduler.assert_thread_in_scheduler(&thread);
 
+        scheduler.update_runtime();
+
         using enum DequeueOptions;
         [[maybe_unused]]
         auto const dequeued = scheduler.dequeue_thread(&thread, Save | SkipClock);
@@ -148,8 +154,9 @@ auto Scheduler::Pi::common(Upstream &upstream, Thread &thread,
         auto const theirs = curr->scheduler_state().discipline();
         if (curr->is_idle_thread() || context.discipline() > theirs) {
             resched_cpu = which_cpu;
-        } else if (context.discipline() == theirs && context.schedule()->profile_changed_preempt(
-                                                         scheduler.m_run_queue, curr, &thread)) {
+        } else if (context.discipline() == theirs &&
+                   context.schedule()->profile_changed_preempt(scheduler.m_run_queue, curr, &thread,
+                                                               old_ep)) {
             resched_cpu = which_cpu;
         }
         break;

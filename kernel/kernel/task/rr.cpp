@@ -153,7 +153,8 @@ auto RoundRobin::slice_left(RunQueue &, Thread *const next) const -> SchedDurati
     return next->scheduler_state().remaining_slice();
 }
 
-auto RoundRobin::profile_changed_preempt(RunQueue &, Thread *, Thread *) const -> bool {
+auto RoundRobin::profile_changed_preempt(RunQueue &, Thread *, Thread *,
+                                         EffectiveProfile const &) const -> bool {
     return false;
 }
 

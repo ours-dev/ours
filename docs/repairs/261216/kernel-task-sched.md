@@ -21,23 +21,3 @@ Linux `wakeup_preempt_rt()`. A woken `SCHED_RR` task preempts the running one wh
 
 **Acceptance**
 A ktest under round-robin wakes a thread onto a CPU whose running thread is mid-slice, and sees the running thread keep the CPU until its slice ends. `python3 .agents/skills/verify/scripts/boot_check.py --out out/pi` passes.
-
-## 3. Fair has no answer of its own to whether a change of profile reschedules
-
-**Severity**
-Medium: under Fair only, and a matter of latency, not of a wrong result. A ready thread made heavier, such as a lock owner boosted by priority inheritance on a CPU where another thread runs, waits until the next reschedule there: the end of the running thread's slice, a block or a wakeup.
-
-**Symptom**
-`PiResched.ADisciplineThatDoesNotAskGetsNoReschedule` logs `0 reschedules sent for 32 changes of profile` under Fair. No change of a Fair thread's profile reschedules its CPU.
-
-**Cause**
-`Scheduler::Pi::common()` asks the thread's discipline whether the change should reschedule (`profile_changed_preempt`, `kernel/include/ours/task/schedule.hpp`). A discipline without the method gets no reschedule (`docs/changes/261216/kernel-task-sched.md`). `Fair` has none, because `kernel/kernel/task/fair.cpp` is the user's to write. A reschedule under Fair weighs the running thread since 2026-12-22 (`docs/changes/261222/kernel-task-sched.md`), so the answer is worth giving now.
-
-**Change**
-Write `Fair::profile_changed_preempt(RunQueue &rq, Thread *curr, Thread *thread) -> bool` in `fair.cpp`. It is called under `rq`'s lock with `thread` already back in the queue at its new weight. Charge `curr` up to now first, then answer as the interface says (`schedule.hpp`), by the EEVDF pick made now over the queued threads and `curr`. When `thread` is not `curr`, answer true if the pick is `thread`. When `thread` is `curr`, answer true if the pick is not `curr`. A change that makes a third thread the pick, by moving the average every lag is measured from, gets no reschedule: it waits for the next one, as it does in Linux. Then give the test an expectation for Fair, keeping `sent == 0` for round-robin.
-
-**Reference**
-Linux `prio_changed_fair()`: a queued task is weighed by `wakeup_preempt()` → `wakeup_preempt_fair()`, which reschedules only when the pick (`pick_next_entity()`, `pick_eevdf()`) is that task itself. A running task whose priority fell gets `resched_curr()` without a pick. Here the running case asks the pick instead, which spares the reschedule when the running thread still wins. Zircon has no such question: `Scheduler::Pi::Common()` reschedules after every change of a runnable thread, and its pick weighs the current thread.
-
-**Acceptance**
-`SMP=4 python3 scripts/kshell_run.py --out out/pi-fair 'ktest sel=PiResched.*'` passes with its new Fair expectation, which matches what `Fair::profile_changed_preempt()` answers for the test's changes. `python3 .agents/skills/verify/scripts/boot_check.py --out out/pi-fair --no-tests` passes.
