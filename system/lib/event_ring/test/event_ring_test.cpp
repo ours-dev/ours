@@ -758,21 +758,13 @@ TEST(EventRingV2Spec, CapUandleTagSpaceDisjointRoundTripAndDescriptors) {
     auto const root = ledger.create_root(16);
     ASSERT_TRUE(root.has_value());
     auto const inserted =
-        table.insert(Capability::make(PrimitiveKind::Session, Rights::Send | Rights::Receive,
+        table.insert(Capability::make(PrimitiveKind::Endpoint, Rights::Send | Rights::Receive,
                                       /*entity_index=*/7, /*entity_generation=*/1, *root));
     ASSERT_TRUE(inserted.has_value());
     auto const tok = ours::pack_cap_token(inserted->index, inserted->generation);
     EXPECT_EQ(ours::uandle_to_cap(ours::cap_to_uandle(tok)), tok);
     EXPECT_EQ(table.drain_all([](Capability const &) {}), 1u);
     EXPECT_EQ(table.live_count(), 0u);
-
-    auto const bind_sqe = SubmissionEntry::make_session_bind(
-        {.index = 4, .generation = 3}, {.index = 1, .generation = 1}, 0x55AAull, 0x9u, 77u);
-    EXPECT_EQ(bind_sqe.ordinal, static_cast<u64>(event_ring::SessionOp::Bind));
-    auto const bind_payload = bind_sqe.read_inline<event_ring::SessionBindPayload>();
-    ASSERT_TRUE(bind_payload.has_value());
-    EXPECT_EQ(bind_payload->session_badge, 0x55AAull);
-    EXPECT_EQ(bind_payload->trigger_signals, 0x9u);
 
     event_ring::HandleTransferDesc const hxfer{
         .op = event_ring::HandleTransferOp::Duplicate,

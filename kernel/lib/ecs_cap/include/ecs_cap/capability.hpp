@@ -28,7 +28,6 @@ enum class PrimitiveKind : u8 {
     Endpoint = 9,
     TimerToken = 10,
     SignalToken = 11,
-    Session = 12,
 };
 
 /// Fine-grained authority bits carried on a capability value.

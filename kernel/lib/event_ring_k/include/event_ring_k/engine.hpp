@@ -42,25 +42,21 @@
 #include <ustl/rc.hpp>
 
 namespace ours::event_ring_k {
-/// First-principles kernel-resident ECS capability, logical Endpoint, entangled Session stream,
-/// and shared-memory EventRing routing engine.
+/// First-principles kernel-resident ECS capability, logical Endpoint and shared-memory EventRing
+/// routing engine.
 ///
 /// Architectural invariants:
 /// 1. **Lock-Free Per-Domain Capability Space**: Each active domain (`KoId`, cached in O(1) on
 ///    `ProcessDispatcher::sandbox_token()`) owns a lazily allocated, generation-recycled
 ///    `DomainCapSpace` containing a wait-free generational SeqLock `CapTable`. Hot `enter_ring`
-///    submissions and `Session` operations resolve capabilities with **zero global `m_lock`
-///    acquisitions**.
-/// 2. **Decoupled Logical Endpoints & Entangled Session Streams**: `PrimitiveKind::Endpoint`
-///    separates stable badged service routing identity from physical SPSC `EventRing` buffers
-///    (`16..256` entries, `1..8` attached worker rings), while `PrimitiveKind::Session` provides
-///    pre-bind FIFO queuing, mixed capability + non-IPC `Uandle` envelopes, epitaph retention
-///    after peer close, and zero-allocation Oneshot `EventRing` delivery (`SessionReady`).
+///    submissions resolve capabilities with **zero global `m_lock` acquisitions**.
+/// 2. **Decoupled Logical Endpoints**: `PrimitiveKind::Endpoint` separates stable badged service
+///    routing identity from physical SPSC `EventRing` buffers (`16..256` entries, `1..8` attached
+///    worker rings).
 /// 3. **Exact Reserved-Credit Lossless Flow Control**: Every armed asynchronous Oneshot kernel
-///    source (`HwToken`, `TimerToken`, `SignalToken`, `Session`) pre-reserves one completion
-///    credit on its bound `EventRing` (`unreserved_free = total_free - reserved_async_slots`),
-///    guaranteeing zero dropped hardware interrupts, timers, lifecycle signals, or session events
-///    under 100% RPC saturation.
+///    source (`HwToken`, `TimerToken`, `SignalToken`) pre-reserves one completion credit on its
+///    bound `EventRing` (`unreserved_free = total_free - reserved_async_slots`), guaranteeing
+///    zero dropped hardware interrupts, timers or lifecycle signals under 100% RPC saturation.
 /// 4. **Unified Deadlines, HandleTransfer, and Chained Transactions**: `enter_ring` enforces
 ///    monotonic `Instant` deadlines across send backpressure and completion waits, while
 ///    `SQE_FLAG_CHAIN` executes multi-capability and non-IPC `HandleTransfer` delegations as
@@ -76,8 +72,6 @@ class KernelRingEngine final {
     static constexpr usize MAX_HW_TOKENS = 64;
     static constexpr usize MAX_TIMERS = 64;
     static constexpr usize MAX_SIGNALS = 128;
-    static constexpr usize MAX_SESSIONS = 1024;
-    static constexpr u32 MAX_SESSION_MESSAGES = 128;
     static constexpr usize LOCAL_REPLIES_PER_RING = 64;
     static constexpr usize DOMAIN_CAP_SLOTS = 1024;
     static constexpr u32 DOMAIN_QUOTA_LIMIT = 1024;
@@ -151,60 +145,6 @@ class KernelRingEngine final {
                              Signals default_signals, CapRights rights, CapToken *out_cap,
                              u64 *token_io = nullptr) -> Status;
 
-    /// Allocates an entangled bidirectional `Session` stream pair inside |domain_koid| and writes
-    /// their `0b01` capability `Uandle`s to |out0| and |out1|.
-    [[nodiscard]]
-    auto create_session(KoId domain_koid, SessionCreateOptions options, ours::Uandle *out0,
-                        ours::Uandle *out1, u64 *token_io = nullptr) -> Status;
-
-    /// Creates a kernel-to-user bootstrap `Session`, queues one message carrying |bytes| and
-    /// |handles| (`handles[0..num_handles)` moved in), closes the kernel writer half, installs the
-    /// reader half into |target_koid|'s `DomainCapSpace`, and returns its `0b01` `Uandle` in
-    /// |target_session_out|.
-    [[nodiscard]]
-    auto create_kernel_bootstrap_session(KoId target_koid,
-                                         ustl::Arc<object::HandleTable> target_table,
-                                         void const *bytes, u32 num_bytes,
-                                         ustl::Box<object::Handle> *handles, u32 num_handles,
-                                         ours::Uandle *target_session_out) -> Status;
-
-    /// Validates that |session| names a live `PrimitiveKind::Session` capability in |domain_koid|
-    /// granting |required| (`BadHandle > BadType > AccessDenied`).
-    [[nodiscard]]
-    auto validate_session_cap(KoId domain_koid, ours::Uandle session, CapRights required,
-                              u64 *token_io = nullptr) -> Status;
-
-    /// Enqueues a framed user message and mixed `0b01` capability / `0b11` non-IPC handle array
-    /// onto the peer half of |session|, consuming all user handles on any post-copy error.
-    [[nodiscard]]
-    auto write_session_user(object::ProcessDispatcher &caller, ours::Uandle session,
-                            SessionWriteOptions options, user_copy::UserInPtr<u8 const> bytes,
-                            u32 num_bytes, user_copy::UserInPtr<ours::Uandle const> handles,
-                            u32 num_handles) -> Status;
-
-    /// Dequeues the front message from |session| into user memory, optionally blocking up to
-    /// |deadline| when `SessionReadOptions::Wait` is set.
-    [[nodiscard]]
-    auto read_session_user(object::ProcessDispatcher &caller, ours::Uandle session,
-                           SessionReadOptions options, Instant deadline,
-                           user_copy::UserOutPtr<u8> bytes,
-                           user_copy::UserOutPtr<ours::Uandle> handles, u32 max_bytes,
-                           u32 max_handles, u32 *actual_bytes, u32 *actual_handles) -> Status;
-
-    /// Fuses `write_session_user` + reply wait + `read_session_user` into one system call,
-    /// draining any queued reply or epitaph even if the peer already closed.
-    [[nodiscard]]
-    auto call_session_user(object::ProcessDispatcher &caller, ours::Uandle session,
-                           SessionCallOptions options, Instant deadline,
-                           SessionCallArgs const &args, u32 *actual_bytes, u32 *actual_handles)
-        -> Status;
-
-    /// Polls or blocks up to |deadline| for |signals| (`Readable`, `Writable`, `PeerClosed`) on a
-    /// `Session` capability token (`object_wait_one` integration).
-    [[nodiscard]]
-    auto wait_session_one(KoId domain_koid, CapToken session_cap, Signals signals, Instant deadline,
-                          Signals *observed_out, u64 *token_io = nullptr) -> Status;
-
     /// Atomically removes |cap_tok| from |domain_koid|'s `CapTable` for cross-process transfer
     /// (such as `process_start`), recording whether it held `CapRights::Grant` in |out_had_grant|
     /// without closing the underlying entity yet.
@@ -212,9 +152,7 @@ class KernelRingEngine final {
     auto extract_cap_for_transfer(KoId domain_koid, CapToken cap_tok, ecs_cap::Capability *out_cap,
                                   bool *out_had_grant, u64 *token_io = nullptr) -> Status;
 
-    /// Installs a previously extracted capability into |dst_domain_koid|'s `DomainCapSpace` (binding
-    /// `Session` capabilities to |dst_domain_koid|'s root quota so sender teardown cannot revoke
-    /// the recipient's live endpoint).
+    /// Installs a previously extracted capability into |dst_domain_koid|'s `DomainCapSpace`.
     [[nodiscard]]
     auto install_extracted_cap(KoId dst_domain_koid, ustl::Arc<object::HandleTable> dst_table,
                                ecs_cap::Capability const &cap, CapToken *out_cap,
@@ -290,8 +228,7 @@ class KernelRingEngine final {
     auto post_irq(KoId domain_koid, CapToken ring_cap, u64 irq_vector, u64 timestamp,
                   u64 *token_io = nullptr) -> Status;
 
-    /// Revokes a domain's root quota node and reclaims all capabilities, Sessions (propagating
-    /// `PeerClosed`), rings, endpoints, frames, HwTokens, TimerTokens, SignalTokens, and pending
+    /// Revokes a domain's root quota node and reclaims all capabilities, rings, endpoints, frames, HwTokens, TimerTokens, SignalTokens, and pending
     /// replies owned by |domain_koid|.
     auto reclaim_domain(KoId domain_koid, u64 sandbox_token = 0) -> void;
 
@@ -404,70 +341,6 @@ class KernelRingEngine final {
         RingId client_reply_ring{};
         ecs_cap::QuotaId quota{};
         u32 correlation_id = 0;
-    };
-
-    struct SessionItem {
-        bool is_cap = false;
-        std::array<u64, 4> cap_words{};
-        ustl::Box<object::Handle> handle{};
-
-        [[nodiscard]]
-        auto cap() const noexcept -> ecs_cap::Capability {
-            return std::bit_cast<ecs_cap::Capability>(cap_words);
-        }
-
-        auto set_cap(ecs_cap::Capability const &c) noexcept -> void {
-            cap_words = std::bit_cast<std::array<u64, 4>>(c);
-        }
-    };
-    static_assert(alignof(SessionItem) <= 8);
-
-    struct SessionEnvelope {
-        static constexpr usize INLINE_BYTES = 64;
-
-        SessionEnvelope *next = nullptr;
-        u32 num_bytes = 0;
-        u32 num_items = 0;
-        u8 *heap_bytes = nullptr;
-        SessionItem *items = nullptr;
-        std::array<u8, INLINE_BYTES> inline_bytes{};
-
-        SessionEnvelope() = default;
-        ~SessionEnvelope();
-
-        SessionEnvelope(SessionEnvelope const &) = delete;
-        auto operator=(SessionEnvelope const &) -> SessionEnvelope & = delete;
-
-        [[nodiscard]]
-        auto data() noexcept -> u8 * {
-            return heap_bytes != nullptr ? heap_bytes : inline_bytes.data();
-        }
-
-        [[nodiscard]]
-        auto data() const noexcept -> u8 const * {
-            return heap_bytes != nullptr ? heap_bytes : inline_bytes.data();
-        }
-    };
-
-    struct SessionHalf {
-        bool open = false;
-        bool credit_reserved = false;
-        bool armed = false;
-        u32 queued_count = 0;
-        u32 sync_waiters = 0;
-        SessionEnvelope *head = nullptr;
-        SessionEnvelope *tail = nullptr;
-        RingId bound_ring{};
-        u64 session_badge = 0;
-        Signals watched_signals = Signals::None;
-        sync::Event read_wake_event{};
-    };
-
-    struct alignas(64) SessionPair {
-        mutable lockdep::Lock<sync::SpinLock> lock{
-            lockdep::lock_class<struct EventRingSessionSpinLock>()};
-        u32 live_generation TA_GUARDED(lock) = 0;
-        std::array<SessionHalf, 2> halves{};
     };
 
     /// Per-ring synchronization, local one-shot reply bitmask, Oneshot async credit reservation,
@@ -643,22 +516,6 @@ class KernelRingEngine final {
         return (ring_index << 8u) | (slot_index & 0xFFu);
     }
 
-    [[nodiscard]]
-    static constexpr auto pack_session_entity(u32 const pair_index, u32 const side) noexcept
-        -> u32 {
-        return (pair_index << 1u) | (side & 1u);
-    }
-
-    [[nodiscard]]
-    static constexpr auto session_pair_index(u32 const entity_index) noexcept -> u32 {
-        return entity_index >> 1u;
-    }
-
-    [[nodiscard]]
-    static constexpr auto session_side_index(u32 const entity_index) noexcept -> u32 {
-        return entity_index & 1u;
-    }
-
     static auto on_hw_interrupt(VIrqNum id, void *context) -> irq::IrqReturn;
     static auto on_hw_line_revoked(VIrqNum id, void *context) -> void;
     static auto is_hw_oneshot_ready(void *context) -> bool;
@@ -669,18 +526,6 @@ class KernelRingEngine final {
     static auto deliver_hw_irq_locked(HwTokenRuntime &hw, u64 timestamp) noexcept -> void;
 
     auto deliver_signal_event(SignalRuntime &sig, Signals signals, bool canceled) noexcept -> void;
-
-    [[nodiscard]]
-    auto allocate_session_pair(u32 *pair_index_out, u32 *gen_out) noexcept -> bool;
-    auto free_session_pair(u32 pair_index) noexcept -> void;
-    auto close_session_half_collect(u32 entity_index, u32 entity_generation,
-                                    SessionEnvelope **doomed_list_io) noexcept -> void;
-    auto close_session_half(u32 entity_index, u32 entity_generation) noexcept -> void;
-    auto dispose_session_envelopes(SessionEnvelope *head) noexcept -> void;
-
-    [[nodiscard]]
-    auto enqueue_session_envelope(u32 sender_entity_index, u32 entity_generation,
-                                  SessionEnvelope *env) noexcept -> Status;
 
     [[nodiscard]]
     auto resolve_domain_fast(KoId domain_koid, u64 *token_io,
@@ -728,10 +573,6 @@ class KernelRingEngine final {
     [[nodiscard]]
     auto route_signal_op(DomainCapSpace &sender_space, ecs_cap::Capability const &sig_cap,
                          ::event_ring::SubmissionEntry const &sqe) noexcept -> bool;
-
-    [[nodiscard]]
-    auto route_session_op(DomainCapSpace &sender_space, ecs_cap::Capability const &sess_cap,
-                          ::event_ring::SubmissionEntry const &sqe) noexcept -> bool;
 
     [[nodiscard]]
     auto route_endpoint_op(DomainCapSpace &sender_space, ecs_cap::Capability const &ep_cap,
@@ -816,14 +657,6 @@ class KernelRingEngine final {
     std::array<HwTokenRuntime, MAX_HW_TOKENS> m_hw_runtimes{};
     std::array<TimerRuntime, MAX_TIMERS> m_timer_runtimes{};
     std::array<SignalRuntime, MAX_SIGNALS> m_signal_runtimes{};
-    std::array<SessionPair, MAX_SESSIONS> m_sessions{};
-
-    mutable lockdep::Lock<sync::SpinLock> m_session_pool_lock{
-        lockdep::lock_class<struct EventRingSessionPoolSpinLock>()};
-    u32 m_session_bump TA_GUARDED(m_session_pool_lock) = 0;
-    u32 m_session_free_top TA_GUARDED(m_session_pool_lock) = 0;
-    std::array<u32, MAX_SESSIONS> m_session_free_stack TA_GUARDED(m_session_pool_lock){};
-
     mutable lockdep::Lock<sync::Mutex> m_lock{lockdep::lock_class<struct KernelRingEngineLock>()};
 
     // Used exclusively inside sweep_all_locked (under m_lock) so kernel stacks remain small.

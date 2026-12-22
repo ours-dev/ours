@@ -47,7 +47,6 @@ enum class CompletionKind : u8 {
     PageFault = 5,
     TimerExpired = 6,
     SignalObserved = 7,
-    SessionReady = 8,
 };
 
 /// Flag bit on SubmissionEntry::flags linking consecutive descriptors into an atomic
@@ -192,33 +191,6 @@ struct SignalObservedPayload {
     constexpr auto operator==(SignalObservedPayload const &) const noexcept -> bool = default;
 };
 static_assert(sizeof(SignalObservedPayload) == 16);
-
-/// Operations dispatched when a SubmissionEntry targets a Capability of PrimitiveKind::Session.
-enum class SessionOp : u64 {
-    Bind = 1,
-    Rearm = 2,
-    Unbind = 3,
-};
-
-/// Inline payload for SessionOp::{Bind, Rearm} descriptors.
-struct SessionBindPayload {
-    u64 session_badge = 0;
-    u32 trigger_signals = 0;
-    u32 reserved = 0;
-
-    constexpr auto operator==(SessionBindPayload const &) const noexcept -> bool = default;
-};
-static_assert(sizeof(SessionBindPayload) == 16);
-
-/// Inline payload delivered in CompletionKind::SessionReady completion descriptors.
-struct SessionReadyPayload {
-    u32 asserted_signals = 0;
-    u32 queued_messages = 0;
-    u64 reserved = 0;
-
-    constexpr auto operator==(SessionReadyPayload const &) const noexcept -> bool = default;
-};
-static_assert(sizeof(SessionReadyPayload) == 16);
 
 inline constexpr usize INLINE_PAYLOAD_MAX = 32;
 
@@ -572,61 +544,6 @@ struct alignas(64) SubmissionEntry {
     static auto make_signal_unbind(ecs_cap::CapSlotId const signal_slot,
                                    u32 const correlation_id = 0) noexcept -> SubmissionEntry {
         return make_one_way(signal_slot, static_cast<u64>(SignalOp::Unbind), correlation_id,
-                            u64{0});
-    }
-
-    [[nodiscard]]
-    static auto make_session_bind(ecs_cap::CapSlotId const session_slot,
-                                  ecs_cap::CapSlotId const target_ring_slot,
-                                  u64 const session_badge, u32 const trigger_signals,
-                                  u32 const correlation_id = 0) noexcept -> SubmissionEntry {
-        SessionBindPayload const bind_req{
-            .session_badge = session_badge,
-            .trigger_signals = trigger_signals,
-            .reserved = 0,
-        };
-        SubmissionEntry out{
-            .op = SubmissionOp::OneWay,
-            .mode = PayloadMode::Inline,
-            .inline_size = static_cast<u8>(sizeof(SessionBindPayload)),
-            .flags = 0,
-            .correlation_id = correlation_id,
-            .target_slot = session_slot,
-            .aux_slot = target_ring_slot,
-            .ordinal = static_cast<u64>(SessionOp::Bind),
-        };
-        std::memcpy(out.payload.data(), &bind_req, sizeof(bind_req));
-        return out;
-    }
-
-    [[nodiscard]]
-    static auto make_session_rearm(ecs_cap::CapSlotId const session_slot,
-                                   ecs_cap::CapSlotId const target_ring_slot,
-                                   u64 const session_badge, u32 const trigger_signals,
-                                   u32 const correlation_id = 0) noexcept -> SubmissionEntry {
-        SessionBindPayload const bind_req{
-            .session_badge = session_badge,
-            .trigger_signals = trigger_signals,
-            .reserved = 0,
-        };
-        SubmissionEntry out{
-            .op = SubmissionOp::OneWay,
-            .mode = PayloadMode::Inline,
-            .inline_size = static_cast<u8>(sizeof(SessionBindPayload)),
-            .flags = 0,
-            .correlation_id = correlation_id,
-            .target_slot = session_slot,
-            .aux_slot = target_ring_slot,
-            .ordinal = static_cast<u64>(SessionOp::Rearm),
-        };
-        std::memcpy(out.payload.data(), &bind_req, sizeof(bind_req));
-        return out;
-    }
-
-    [[nodiscard]]
-    static auto make_session_unbind(ecs_cap::CapSlotId const session_slot,
-                                    u32 const correlation_id = 0) noexcept -> SubmissionEntry {
-        return make_one_way(session_slot, static_cast<u64>(SessionOp::Unbind), correlation_id,
                             u64{0});
     }
 

@@ -1368,11 +1368,11 @@ namespace {
         EXPECT_EQ(1122u, xfer_tags);
     }
 
-    KTEST(EventRing, PhysicalHwTokenImmediateExclusivityAndSessionOneshotLifecycle) {
+    KTEST(EventRing, PhysicalHwTokenClaimsItsLineAtCreation) {
         ScopedDomainCleanup const cleanup{CLIENT_DOMAIN, SERVER_DOMAIN};
         auto &engine = KernelRingEngine::global();
 
-        // 1. Physical HwToken claims exclusive line ownership at creation time (AlreadyBound on
+        // Physical HwToken claims exclusive line ownership at creation time (AlreadyBound on
         // concurrent claim, released upon revoke_cap).
         auto const free_line = platform::isa_irq_line(ISA_IRQ_SERIAL2);
         if (free_line != VIrqNum::Invalid && !irq::is_kernel_owned(free_line)) {
@@ -1388,77 +1388,6 @@ namespace {
                 CLIENT_DOMAIN, free_line, CapRights::Receive | CapRights::Manage, &hw2));
             ASSERT_OK(engine.revoke_cap(CLIENT_DOMAIN, hw2, CapToken::Invalid));
         }
-
-        // 2. Session creation, cross-domain transfer, Oneshot EventRing SessionReady delivery,
-        // zero-syscall Suspend/Rearm, and domain-exit PeerClosed propagation.
-        ours::Uandle s_client = ours::Uandle::Invalid;
-        ours::Uandle s_server_in_client = ours::Uandle::Invalid;
-        ASSERT_OK(engine.create_session(CLIENT_DOMAIN, SessionCreateOptions::None, &s_client,
-                                        &s_server_in_client));
-        EXPECT_TRUE(ours::is_cap_uandle(s_client));
-        EXPECT_TRUE(ours::is_cap_uandle(s_server_in_client));
-
-        ecs_cap::Capability extracted{};
-        bool had_grant = false;
-        ASSERT_OK(engine.extract_cap_for_transfer(
-            CLIENT_DOMAIN, ours::uandle_to_cap(s_server_in_client), &extracted, &had_grant));
-        EXPECT_TRUE(had_grant);
-        CapToken server_sess_tok = CapToken::Invalid;
-        ASSERT_OK(
-            engine.install_extracted_cap(SERVER_DOMAIN, {}, extracted, &server_sess_tok, nullptr));
-        auto const s_server = ours::cap_to_uandle(server_sess_tok);
-
-        CapToken ring_cap = CapToken::Invalid;
-        KernelHandle<VmoDispatcher> ring_vmo;
-        Rights ring_rights = Rights::None;
-        KernelRingEngine::SharedPage *ring_page = nullptr;
-        ASSERT_OK(engine.create_ring(SERVER_DOMAIN, RingCreateOptions::None, &ring_cap, &ring_vmo,
-                                     &ring_rights, &ring_page));
-        ::event_ring::MappedRingEndpoint server_ring{*ring_page, ring_cap};
-
-        // Bind server Session half to server_ring watching Readable | PeerClosed.
-        auto const watch_mask = std::to_underlying(Signals::Readable | Signals::PeerClosed);
-        ASSERT_TRUE(server_ring
-                        .push_sq(::event_ring::SubmissionEntry::make_session_bind(
-                            ::event_ring::slot_from_token(server_sess_tok), server_ring.slot(),
-                            0xABCDull, watch_mask))
-                        .has_value());
-        u32 submitted = 0;
-        u32 cq_ready = 0;
-        ASSERT_OK(engine.enter_ring(SERVER_DOMAIN, ring_cap, 4, RingEnterOptions::None, &submitted,
-                                    &cq_ready));
-        EXPECT_EQ(1u, submitted);
-        EXPECT_EQ(0u, cq_ready);
-
-        Signals observed = Signals::None;
-        EXPECT_EQ(Status::TimeOut,
-                  engine.wait_session_one(SERVER_DOMAIN, server_sess_tok,
-                                          Signals::Readable | Signals::PeerClosed, 0, &observed));
-        EXPECT_EQ(Signals::Writable, observed);
-
-        // Reclaiming CLIENT_DOMAIN closes s_client and delivers SessionReady(PeerClosed) to
-        // SERVER_DOMAIN's armed EventRing while keeping s_server valid in SERVER_DOMAIN!
-        engine.reclaim_domain(CLIENT_DOMAIN);
-        ASSERT_OK(engine.enter_ring(SERVER_DOMAIN, ring_cap, 0, RingEnterOptions::None, &submitted,
-                                    &cq_ready));
-        EXPECT_EQ(1u, cq_ready);
-
-        u32 seen_signals = 0;
-        ASSERT_TRUE(
-            server_ring
-                .drain_cq(4,
-                          [&](::event_ring::CompletionEntry const &cqe) {
-                              EXPECT_EQ(::event_ring::CompletionKind::SessionReady, cqe.kind);
-                              EXPECT_EQ(0xABCDull, cqe.sender_badge);
-                              auto const p = cqe.read_inline<::event_ring::SessionReadyPayload>();
-                              ASSERT_TRUE(p.has_value());
-                              seen_signals = p->asserted_signals;
-                          })
-                .has_value());
-        EXPECT_EQ(std::to_underlying(Signals::PeerClosed), seen_signals);
-        EXPECT_EQ(Status::Ok, engine.wait_session_one(SERVER_DOMAIN, ours::uandle_to_cap(s_server),
-                                                      Signals::PeerClosed, 0, &observed));
-        ASSERT_OK(engine.revoke_cap(SERVER_DOMAIN, server_sess_tok, CapToken::Invalid));
     }
 } // namespace
 } // namespace ours

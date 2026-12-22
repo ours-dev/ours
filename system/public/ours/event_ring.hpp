@@ -40,7 +40,7 @@ constexpr auto cap_token_generation(CapToken const token) noexcept -> u32 {
 /// - `0b00`: `Uandle::Invalid` (`0`)
 /// - `0b11`: Kernel `HandleTable` object handles (`Vmo`, `Vma`, `Process`, `Thread`, `Job`,
 ///           `Resource`, `Iommu`, `Bti`, `Pmt`, `Sampler`, legacy `Channel`/`Port`/`Interrupt`)
-/// - `0b01`: `DomainCapSpace` capability handles (`Session`, `EventRing`, `Endpoint`, `HwToken`,
+/// - `0b01`: `DomainCapSpace` capability handles (`EventRing`, `Endpoint`, `HwToken`,
 ///           `TimerToken`, `SignalToken`, `FrameObject`)
 inline constexpr u32 CAP_UANDLE_MASK = 0x3u;
 inline constexpr u32 CAP_UANDLE_TAG = 0x1u;
@@ -99,10 +99,6 @@ enum class CapRights : u32 {
 };
 USTL_ENABLE_ENUM_BITMASK(CapRights);
 
-/// Default authority granted on newly created entangled `Session` endpoints.
-inline constexpr CapRights SESSION_DEFAULT_RIGHTS =
-    CapRights::Send | CapRights::Receive | CapRights::Grant | CapRights::Manage;
-
 /// Options accepted by endpoint_create.
 enum class EndpointCreateOptions : u32 {
     None = 0,
@@ -135,52 +131,6 @@ enum class RingEnterOptions : u32 {
     WaitSend = 1u << 1,
 };
 USTL_ENABLE_ENUM_BITMASK(RingEnterOptions);
-
-/// Options accepted by session_create.
-enum class SessionCreateOptions : u32 {
-    None = 0,
-};
-USTL_ENABLE_ENUM_BITMASK(SessionCreateOptions);
-
-/// Options accepted by session_write.
-enum class SessionWriteOptions : u32 {
-    None = 0,
-};
-USTL_ENABLE_ENUM_BITMASK(SessionWriteOptions);
-
-/// Options accepted by session_read.
-enum class SessionReadOptions : u32 {
-    None = 0,
-    /// Blocks interruptibly up to |deadline| until a message is queued or the peer closes.
-    Wait = 1u << 0,
-    /// Drops a front message that exceeds |num_bytes| or |num_handles| while still reporting
-    /// `Status::BufferTooSmall` and its sizes.
-    Discard = 1u << 1,
-};
-USTL_ENABLE_ENUM_BITMASK(SessionReadOptions);
-
-/// Options accepted by session_call.
-enum class SessionCallOptions : u32 {
-    None = 0,
-};
-USTL_ENABLE_ENUM_BITMASK(SessionCallOptions);
-
-/// Maximum byte payload and mixed handle/capability array lengths per `Session` message.
-inline constexpr u32 SESSION_MAX_MSG_BYTES = 4096;
-inline constexpr u32 SESSION_MAX_MSG_HANDLES = 64;
-
-/// Request and reply buffers passed to 1-syscall `session_call`.
-struct SessionCallArgs {
-    void const *wr_bytes = nullptr;
-    Uandle const *wr_handles = nullptr;
-    void *rd_bytes = nullptr;
-    Uandle *rd_handles = nullptr;
-    u32 wr_num_bytes = 0;
-    u32 wr_num_handles = 0;
-    u32 rd_num_bytes = 0;
-    u32 rd_num_handles = 0;
-};
-static_assert(sizeof(SessionCallArgs) == 48);
 
 /// Default descriptor count per submission and completion ring inside a 1-page EventRing.
 inline constexpr usize EVENT_RING_CAPACITY = 16;
@@ -245,26 +195,6 @@ inline auto ring_enter(CapToken const ring_cap, u32 const max_submit,
                        RingEnterOptions const options, u32 *const submitted_out,
                        u32 *const cq_ready_out) -> Status {
     return ring_enter(ring_cap, max_submit, options, INSTANT_INFINITE, submitted_out, cq_ready_out);
-}
-
-/// Ergonomic `session_read` wrapper unpacking `actual_counts` into optional `actual_bytes` and
-/// `actual_handles` pointers.
-inline auto session_read(Uandle const session, SessionReadOptions const options, void *const bytes,
-                         Uandle *const handles, u32 const num_bytes, u32 const num_handles,
-                         u32 *const actual_bytes, u32 *const actual_handles,
-                         Instant const deadline = 0) -> Status {
-    u64 packed_counts = 0;
-    auto const st = session_read(session, options, deadline, bytes, handles, num_bytes, num_handles,
-                                 &packed_counts);
-    if (st == Status::Ok || st == Status::BufferTooSmall) {
-        if (actual_bytes != nullptr) {
-            *actual_bytes = static_cast<u32>(packed_counts & 0xFFFF'FFFFull);
-        }
-        if (actual_handles != nullptr) {
-            *actual_handles = static_cast<u32>(packed_counts >> 32u);
-        }
-    }
-    return st;
 }
 } // namespace ours
 

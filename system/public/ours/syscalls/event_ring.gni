@@ -3,10 +3,10 @@
 # found in the LICENSE file.
 
 # Capability-checked EventRing calls: logical Endpoint creation, configurable
-# shared-memory submission/completion ring creation, entangled bidirectional
-# Session streams, one-way badged capability attenuation, cascading session
-# revocation, deadline-aware batched ring submission/completion entry, and the
-# isolated coexistence bridge (`cap_import` in event_ring_bridge.cpp).
+# shared-memory submission/completion ring creation, one-way badged capability
+# attenuation, cascading session revocation, deadline-aware batched ring
+# submission/completion entry, and the isolated coexistence bridge (`cap_import`
+# in event_ring_bridge.cpp).
 ours_syscalls_event_ring = [
   {
     name = "endpoint_create"
@@ -105,7 +105,7 @@ ours_syscalls_event_ring = [
       "all derived capabilities and in-flight one-shot reply tokens, and,",
       "when |notify_ring_cap| is not CapToken::Invalid, posts a BadgeRevoked",
       "completion carrying the client's badge. For an unbadged root capability,",
-      "tears down the underlying EventRing, Endpoint, Session half, HwToken,",
+      "tears down the underlying EventRing, Endpoint, HwToken,",
       "TimerToken, or SignalToken.",
     ]
     args = [
@@ -199,176 +199,6 @@ ours_syscalls_event_ring = [
       },
     ]
     attrs = []
-    ret = "Status"
-    category = "event_ring"
-  },
-  {
-    name = "session_create"
-    brief = "Creates an entangled bidirectional EventRing Session pair as 0b01 capability Uandles."
-    doc = [
-      "Allocates a SessionPair in KernelRingEngine, installs both endpoints",
-      "into the caller's DomainCapSpace with Send|Receive|Grant|Manage rights,",
-      "and writes their 0b01-tagged Uandles to |out0| and |out1| in rollback-",
-      "safe order.",
-    ]
-    args = [
-      {
-        name = "options"
-        type = "SessionCreateOptions"
-      },
-      {
-        name = "out0"
-        type = "Uandle"
-        dir = "out"
-      },
-      {
-        name = "out1"
-        type = "Uandle"
-        dir = "out"
-      },
-    ]
-    attrs = []
-    ret = "Status"
-    category = "event_ring"
-  },
-  {
-    name = "session_write"
-    brief = "Enqueues |bytes| and mixed capability/non-IPC |handles| onto the peer Session half."
-    doc = [
-      "Transfers up to SESSION_MAX_MSG_BYTES bytes and SESSION_MAX_MSG_HANDLES",
-      "entries (both 0b01 DomainCapSpace capabilities and 0b11 non-IPC kernel",
-      "handles, rejecting legacy Channel/Port/Interrupt handles with",
-      "NotSupported). Consumes |handles| on every post-copy failure path and",
-      "immediately delivers CompletionKind::SessionReady if the peer half is",
-      "armed on an EventRing or wakes a blocked session_read/session_call.",
-    ]
-    args = [
-      {
-        name = "session"
-        type = "Uandle"
-      },
-      {
-        name = "options"
-        type = "SessionWriteOptions"
-      },
-      {
-        name = "bytes"
-        type = "void"
-        dir = "in"
-        count = "num_bytes"
-      },
-      {
-        name = "num_bytes"
-        type = "u32"
-      },
-      {
-        name = "handles"
-        type = "Uandle"
-        dir = "in"
-        count = "num_handles"
-        release = true
-      },
-      {
-        name = "num_handles"
-        type = "u32"
-      },
-    ]
-    attrs = []
-    ret = "Status"
-    category = "event_ring"
-  },
-  {
-    name = "session_read"
-    brief = "Dequeues the next message from |session|, optionally waiting up to |deadline|."
-    doc = [
-      "When SessionReadOptions::Wait is set, blocks up to |deadline| until a",
-      "message arrives or the peer closes. Installs transferred capabilities",
-      "into DomainCapSpace and non-IPC handles into HandleTable, writing",
-      "(actual_handles << 32) | actual_bytes to |actual_counts| on Ok or",
-      "BufferTooSmall.",
-    ]
-    args = [
-      {
-        name = "session"
-        type = "Uandle"
-      },
-      {
-        name = "options"
-        type = "SessionReadOptions"
-      },
-      {
-        name = "deadline"
-        type = "Instant"
-      },
-      {
-        name = "bytes"
-        type = "void"
-        dir = "out"
-        count = "num_bytes"
-      },
-      {
-        name = "handles"
-        type = "Uandle"
-        dir = "out"
-        count = "num_handles"
-      },
-      {
-        name = "num_bytes"
-        type = "u32"
-      },
-      {
-        name = "num_handles"
-        type = "u32"
-      },
-      {
-        name = "actual_counts"
-        type = "u64"
-        dir = "out"
-      },
-    ]
-    attrs = [ "blocking" ]
-    ret = "Status"
-    category = "event_ring"
-  },
-  {
-    name = "session_call"
-    brief = "Writes a request on |session| and awaits its reply in a single fused system call."
-    doc = [
-      "Enqueues the outgoing message in |args| onto the peer Session half",
-      "(waking any armed EventRing or waiter) and blocks up to |deadline| for",
-      "the reply message on |session|, delivering reply bytes and handles into",
-      "|args| and their counts into |actual_bytes| and |actual_handles|.",
-    ]
-    args = [
-      {
-        name = "session"
-        type = "Uandle"
-      },
-      {
-        name = "options"
-        type = "SessionCallOptions"
-      },
-      {
-        name = "deadline"
-        type = "Instant"
-      },
-      {
-        name = "args"
-        type = "SessionCallArgs"
-        dir = "in"
-      },
-      {
-        name = "actual_bytes"
-        type = "u32"
-        dir = "out"
-      },
-      {
-        name = "actual_handles"
-        type = "u32"
-        dir = "out"
-      },
-    ]
-    attrs = [ "blocking" ]
     ret = "Status"
     category = "event_ring"
   },
