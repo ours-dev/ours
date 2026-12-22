@@ -303,6 +303,11 @@ kernel_test("vm_address") {
   deps = _HEADER_DEPS
 }
 
+kernel_test("kernel_stack") {
+  sources = [ "kernel_stack_test.cpp" ]
+  deps = _HEADER_DEPS
+}
+
 kernel_test("vma_physical") {
   sources = [ "vma_physical_test.cpp" ]
   deps = _HEADER_DEPS + [ "//kernel/platform:headers" ]
@@ -433,6 +438,7 @@ source_set("kernel.tests") {
     ":vm_address",
     ":vma_phys",
     ":vma_physical",
+    ":kernel_stack",
     ":vma_seal",
     ":vma_undo",
     ":vma_wx",

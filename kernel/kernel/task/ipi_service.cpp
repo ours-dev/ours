@@ -169,7 +169,7 @@ auto IpiService::sync_exec(CpuMask targets, SyncTask task, void *context) -> voi
     SyncCall call{.task = task, .context = context, .outstanding = targets};
 
     // One slot per CPU, on this stack beside the request, indexed by CPU number (MAX_CPU of them:
-    // 384 bytes of a 16 KiB kernel stack at sixteen CPUs).
+    // 384 bytes of a kernel stack at sixteen CPUs).
     SyncSlot slots[MAX_CPU]{};
 
     // One mailbox lock at a time, never two, so two CPUs asking each other cannot build a cycle. A

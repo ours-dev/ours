@@ -5,16 +5,21 @@
 
 #include <ours/init.hpp>
 #include <ours/mm/types.hpp>
-#include <ours/mm/vm_mapping.hpp>
+#include <ours/mm/vm_area.hpp>
 
 #include <ustl/util/noncopyable.hpp>
 
 namespace ours::mm {
+/// A kernel stack. One made by init() keeps the page below base() unmapped and to itself, so
+/// running off the low end faults at the first write rather than writing into a neighbour. The
+/// boot stack init_first() adopts has no such page.
 class Stack final {
     using Self = Stack;
 
   public:
-    constexpr static auto DEFAULT_STACK_SIZE = 16_kb; // Four pages.
+    /// Room for the deepest thing a thread does with an interrupt taken on top of it: the kernel
+    /// tests' teardown paths alone reach 15 KiB of frames in the debug image.
+    constexpr static auto DEFAULT_STACK_SIZE = 32_kb;
 
     Stack();
 
@@ -47,7 +52,8 @@ class Stack final {
   private:
     USTL_NO_MOVEABLE_AND_COPYABLE(Stack);
 
-    ustl::Arc<VmMapping> m_stack;
+    /// The unmapped page and the mapping above it, destroyed together.
+    ustl::Arc<VmArea> m_area;
     VirtAddr m_base;
     usize m_size;
 };
