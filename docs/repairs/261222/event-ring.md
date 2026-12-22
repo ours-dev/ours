@@ -32,10 +32,10 @@ Read from the code, no test written. Any holder of a badged handle may revoke th
 `EventBroker::revoke_handle` resolves a badged target with `Rights::None`.
 
 **Change**
-Which right to require is decision D3 of `.agents/tasks/capability-merge/DESIGN.md`, the user's.
+Require `Rights::Destroy` on the handle passed to `uandle_revoke`, as decided on 2026-12-22 (D3 of `.agents/tasks/capability-merge/DESIGN.md`).
 
 **Reference**
 None, this project's own design.
 
 **Acceptance**
-As D3 decides, with a kernel test for the refused case.
+A kernel test: a revoke through a handle without `Destroy` answers `AccessDenied`.
