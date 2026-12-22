@@ -19,6 +19,13 @@
 //   which goes on running because nobody else may, and beside three, where one of the others takes
 //   the CPU meanwhile.
 //
+//   FairRequest.AChangeOfWeightKeepsTheRequest: a thread in the middle of a request, one that waits
+//   and the one that runs, is given its own weight again, one five times as heavy, and the first
+//   one back. What is left of the request is as much service as before each time.
+//
+//   FairRequest.ASleepEndsTheRequest: a thread that has used a part of its request sleeps, and
+//   wakes with a whole one.
+//
 // Why an in-kernel test: the queue is a CPU's, and the virtual times are read under its run queue
 // lock.
 #include <ours/chrono.hpp>
@@ -64,6 +71,23 @@ namespace {
     constexpr auto LATE = Duration(task::scheduling_period().raw() / 8);
     /// For a machine that stood still.
     constexpr usize LATE_TRIALS_ALLOWED = 2;
+
+    constexpr auto LIGHT = task::priority_to_weight(task::DEFAULT_PRIORITY);
+    constexpr auto WHOLE_REQUEST = task::to_virtual_time(task::scheduling_period(), LIGHT);
+    /// What has to be used of a request, and left of it, for a new one to be told from it.
+    constexpr SchedDuration ENOUGH = task::to_sched_duration(Milliseconds(2));
+    /// A deadline is in whole nanoseconds, and going back to the lighter weight scales the rounding
+    /// by the ratio of the two.
+    constexpr SchedDuration ROUNDING{16};
+    /// Threads to judge, of the waiting and of the running each, and the samples to find them in.
+    constexpr usize CHANGED = 10;
+    constexpr usize CHANGE_SAMPLES = 2000;
+    /// The CPU may charge the running thread between two readings, for an interrupt that wakes
+    /// somebody there.
+    constexpr usize SPOILT_CHANGES_ALLOWED = 1;
+
+    constexpr usize SLEEPS = 10;
+    constexpr auto USED_BEFORE_SLEEP = Milliseconds(5);
 
     struct Case {
         std::atomic<bool> stop{false};
@@ -115,6 +139,29 @@ namespace {
         return 0;
     }
 
+    /// The least that was left of a request before a sleep, and after one.
+    struct Sleeps {
+        SchedDuration before = WHOLE_REQUEST;
+        SchedDuration after = WHOLE_REQUEST;
+    };
+
+    auto request_left_here() -> SchedDuration {
+        return SchedulerTestAccess::running(WORKERS_CPU).request_left;
+    }
+
+    auto part_user_routine(void *const arg) -> i32 {
+        auto &sleeps = *static_cast<Sleeps *>(arg);
+        for (usize i = 0; i < SLEEPS; ++i) {
+            spin_for(USED_BEFORE_SLEEP);
+            // The CPU charges the thread when it picks.
+            Thread::Current::preempt();
+            sleeps.before = std::min(sleeps.before, request_left_here());
+            auto _ = Thread::Current::sleep_for(NAP, task::Interruptible::No);
+            sleeps.after = std::min(sleeps.after, request_left_here());
+        }
+        return 0;
+    }
+
     auto start_pinned(char const *const name, Thread::StartRoutine const entry, void *const arg,
                       usize const priority) -> Thread * {
         auto *const thread = Thread::spawn(name, entry, arg, priority);
@@ -149,6 +196,81 @@ namespace {
         }
         delete c;
         return true;
+    }
+
+    /// What is left of a thread's request, in its virtual time, and whether the thread is the one
+    /// that runs. |is_found| is false for a thread that neither runs nor waits.
+    struct Progress {
+        bool is_found = false;
+        bool is_running = false;
+        SchedDuration left{};
+        usize switches = 0;
+    };
+
+    auto progress_of(Thread const *const thread) -> Progress {
+        auto const waiting = SchedulerTestAccess::waiting_requests(WORKERS_CPU);
+        auto const running = SchedulerTestAccess::running(WORKERS_CPU);
+        Progress progress{.switches = running.switches};
+        if (running.thread == thread) {
+            progress.is_running = true;
+            progress.is_found = true;
+            progress.left = running.request_left;
+            return progress;
+        }
+        for (usize i = 0; i < waiting.count; ++i) {
+            if (waiting.entries[i].thread == thread) {
+                progress.is_found = true;
+                progress.left = waiting.entries[i].deadline - waiting.entries[i].vruntime;
+            }
+        }
+        return progress;
+    }
+
+    /// Threads whose weight was changed in the middle of a request, and those left with more or
+    /// less of it.
+    struct Verdicts {
+        usize judged = 0;
+        usize wrong = 0;
+    };
+
+    /// Gives |thread| the priority it has again, a heavier one and the first one back, and notes in
+    /// |waiting| or |running| whether what is left of its request is as much service at each. Only a
+    /// thread in the middle of a request is judged, and only if the CPU did not switch meanwhile.
+    auto change_weight(Thread *const thread, Verdicts &waiting, Verdicts &running) -> void {
+        auto const before = progress_of(thread);
+        if (!before.is_found || before.left < ENOUGH || WHOLE_REQUEST - before.left < ENOUGH) {
+            return;
+        }
+        auto *verdicts = &waiting;
+        if (before.is_running) {
+            verdicts = &running;
+        }
+        if (verdicts->judged == CHANGED) {
+            return;
+        }
+
+        SchedDuration farthest_off{0};
+        auto is_judged = true;
+        for (auto const priority:
+             {task::DEFAULT_PRIORITY, HEAVY_PRIORITY, task::DEFAULT_PRIORITY}) {
+            thread->override_base_profile(task::BaseProfile(static_cast<i32>(priority)));
+            auto const after = progress_of(thread);
+            auto const service = task::weighted_offset(before.left, LIGHT);
+            auto const as_much =
+                SchedDuration((service / task::priority_to_weight(priority)).ceiling());
+            farthest_off = std::max(farthest_off, (after.left - as_much).absolute());
+            is_judged = is_judged && after.is_found && after.switches == before.switches;
+        }
+        if (!is_judged) {
+            return;
+        }
+        verdicts->judged += 1;
+        if (farthest_off > ROUNDING) {
+            verdicts->wrong += 1;
+            log::info("fairrequest: with {} ns left of a request, a change of weight moved its end "
+                      "by {}",
+                      before.left.raw(), farthest_off.raw());
+        }
     }
 
     auto can_run() -> bool {
@@ -202,6 +324,66 @@ namespace {
         EXPECT_GT(cut_short, usize{0}, "a thread lost the CPU in the middle of a request");
         EXPECT_EQ(restarted, usize{0}, "a thread keeps its request when it loses the CPU");
         ASSERT_TRUE(finished, "every thread stops; leaking the case");
+    }
+
+    KTEST(FairRequest, AChangeOfWeightKeepsTheRequest) {
+        if constexpr (!SCHED_NORMAL_DISCIPLINE_FAIR) {
+            KTEST_SKIP("Fair only: round-robin has no virtual deadline");
+        }
+        if (!can_run()) {
+            KTEST_SKIP("needs a second CPU");
+        }
+
+        // The sleeper is what makes a spinner wait in the middle of a request.
+        auto *const c = new (mm::ALLOC_KERNEL) Case{};
+        ASSERT_NONNULL(c, "allocate the case");
+        Thread *const spinners[] = {start(*c, spinner_routine), start(*c, spinner_routine)};
+        auto const started =
+            spinners[0] != nullptr && spinners[1] != nullptr && start(*c, sleeper_routine);
+
+        Verdicts waiting;
+        Verdicts running;
+        for (usize sample = 0; started && sample < CHANGE_SAMPLES &&
+                               (waiting.judged < CHANGED || running.judged < CHANGED);
+             ++sample) {
+            auto _ = Thread::Current::sleep_for(BETWEEN_SAMPLES, task::Interruptible::No);
+            change_weight(spinners[sample % 2], waiting, running);
+        }
+        log::info("fairrequest: {} of {} waiting threads had another request after a change of "
+                  "weight, and {} of {} running ones",
+                  waiting.wrong, waiting.judged, running.wrong, running.judged);
+
+        auto const finished = finish(c);
+        ASSERT_TRUE(started, "every thread starts");
+        EXPECT_EQ(waiting.judged, CHANGED, "threads waited in the middle of a request");
+        EXPECT_EQ(running.judged, CHANGED, "threads ran in the middle of a request");
+        EXPECT_LE(waiting.wrong, SPOILT_CHANGES_ALLOWED, "a waiting thread keeps its request");
+        EXPECT_LE(running.wrong, SPOILT_CHANGES_ALLOWED, "the running thread keeps its request");
+        ASSERT_TRUE(finished, "every thread stops; leaking the case");
+    }
+
+    KTEST(FairRequest, ASleepEndsTheRequest) {
+        if constexpr (!SCHED_NORMAL_DISCIPLINE_FAIR) {
+            KTEST_SKIP("Fair only: round-robin has no virtual deadline");
+        }
+        if (!can_run()) {
+            KTEST_SKIP("needs a second CPU");
+        }
+
+        auto *const sleeps = new (mm::ALLOC_KERNEL) Sleeps{};
+        ASSERT_NONNULL(sleeps, "allocate what the thread notes");
+        auto *const thread =
+            start_pinned("fair-part-user", part_user_routine, sleeps, task::DEFAULT_PRIORITY);
+        ASSERT_NONNULL(thread, "the thread starts; leaking its notes");
+        ASSERT_TRUE(join(thread), "the thread ends; leaking its notes");
+        auto const least = *sleeps;
+        delete sleeps;
+
+        log::info("fairrequest: at least {} us of {} left before a sleep, and {} after",
+                  least.before.raw() / 1000, WHOLE_REQUEST.raw() / 1000, least.after.raw() / 1000);
+        EXPECT_GE((WHOLE_REQUEST - least.before).raw(), ENOUGH.raw(),
+                  "it used a part of a request");
+        EXPECT_LT((WHOLE_REQUEST - least.after).raw(), ENOUGH.raw(), "it wakes with a whole one");
     }
 
     KTEST(FairRequest, AYieldAsksForNoMoreThanOne) {

@@ -41,23 +41,3 @@ Linux `prio_changed_fair()`: a queued task is weighed by `wakeup_preempt()` → 
 
 **Acceptance**
 `SMP=4 python3 scripts/kshell_run.py --out out/pi-fair 'ktest sel=PiResched.*'` passes with its new Fair expectation, which matches what `Fair::profile_changed_preempt()` answers for the test's changes. `python3 .agents/skills/verify/scripts/boot_check.py --out out/pi-fair --no-tests` passes.
-
-## 4. Fair re-places a thread placed again with a fresh request
-
-**Severity**
-Medium: under Fair only, which is not the default discipline. A thread loses or gains standing each time its profile changes, or a pick waits for its PI lock, and priority inheritance makes the first happen on every boost and every hand-off.
-
-**Symptom**
-Under `sched_normal_discipline = "fair"`, a waiting thread that `Scheduler::Pi::common()` or `Scheduler::pick_and_lock_next_thread()` takes out of its run queue and puts back (`DequeueOptions::Save`, then `EnqueueOptions::Restore`) comes back with a new virtual deadline, a whole slice from its new virtual time. Its lag is kept (since 2026-12-22, `docs/changes/261222/kernel-task-sched.md`), as service, so a change of weight scales it. Its place in the tree can change though nothing about it should have, other than its weight.
-
-**Cause**
-`Fair::dequeue_thread()` and `Fair::enqueue_thread()` read neither `Save` nor `Restore`. The dequeue takes the thread's lag with the thread still counted in the weighted mean (`update_vlag()` before `dequeue_object()`). The enqueue places it against the mean without it (`adjust_vlag()` before `enqueue_object()`), corrected for its own weight (`placement_lag()`), and starts a fresh request (`Fair::start_request()`). That is right for a thread that slept and wakes, and not for one that never left. Round-robin had the same defect in its own terms and keeps the place now (`docs/changes/261217/kernel-task-sched.md`).
-
-**Change**
-In `fair.cpp`, which is the user's. On `Save`, keep the deadline relative to the virtual time beside the lag, which is kept already. On `Restore`, put the thread back at the same relative deadline, without a fresh request.
-
-**Reference**
-Linux `place_entity()` (`kernel/sched/fair.c`) scales the lag by the weight the entity adds to the mean. With `PLACE_REL_DEADLINE`, a dequeue that is not a sleep keeps the deadline relative to the virtual time (`dequeue_entity()`), and the enqueue restores it rather than granting a new slice.
-
-**Acceptance**
-A ktest under Fair changes the profile of a waiting thread without changing its weight and sees its virtual deadline, relative to its virtual time, and its lag unchanged. `python3 .agents/skills/verify/scripts/boot_check.py --out out/pi-fair --no-tests` passes.
