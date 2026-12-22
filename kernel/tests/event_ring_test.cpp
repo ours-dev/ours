@@ -22,7 +22,7 @@
 
 #include <event_ring/descriptor.hpp>
 #include <event_ring/mapped_ring.hpp>
-#include <event_ring_k/engine.hpp>
+#include <event_ring_k/event_broker.hpp>
 #include <ktest/ktest.hpp>
 
 namespace ours {

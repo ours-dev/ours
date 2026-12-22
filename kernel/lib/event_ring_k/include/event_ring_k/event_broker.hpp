@@ -1,7 +1,7 @@
 /// SPDX-License-Identifier: MIT
 /// Copyright (c) 2026 ours Developers
-#ifndef EVENT_RING_K_ENGINE_HPP
-#define EVENT_RING_K_ENGINE_HPP 1
+#ifndef EVENT_RING_K_EVENT_BROKER_HPP
+#define EVENT_RING_K_EVENT_BROKER_HPP 1
 
 #include <ours/event_ring.hpp>
 #include <ours/irq/registration.hpp>
@@ -744,4 +744,4 @@ class EventBroker final {
 };
 } // namespace ours::event_ring_k
 
-#endif // #ifndef EVENT_RING_K_ENGINE_HPP
+#endif // #ifndef EVENT_RING_K_EVENT_BROKER_HPP

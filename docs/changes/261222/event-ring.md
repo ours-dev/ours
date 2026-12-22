@@ -247,3 +247,36 @@ None.
 
 **Three questions you should be able to answer**
 None.
+
+## The files of `EventBroker` carry its name (2026-12-22)
+
+**Files**
+- `kernel/lib/event_ring_k/include/event_ring_k/engine.hpp` is `event_broker.hpp`, `src/engine.cpp` is `src/event_broker.cpp`
+- `kernel/lib/event_ring_k/BUILD.gn`, `kernel/lib/syscall/src`, `kernel/tests/event_ring_test.cpp`, `benches/kernel/ipc/ipc_bench.cpp` — the includes and sources follow
+
+**Symptom**
+None.
+
+**Cause**
+The class was renamed and its files kept the old word, which the previous entry left open. The user asked for the files too.
+
+**Change**
+The two files and the include guard are renamed; no behaviour changes. The directory and the namespace `event_ring_k` are unchanged. Earlier entries and reports keep the old paths.
+
+**Reference**
+None, this project's own name.
+
+**Verification**
+`boot_check.py`: dbg 50 passed, 5 skipped, 0 failed; rel 48 passed, 8 skipped, 0 failed, 7/7 required; host tests 189 passed; KTEST 157 passed, 0 failed, 17 skipped.
+
+**Deliberately not done**
+None.
+
+**How it was found**
+The user asked for it.
+
+**The user's prediction**
+None.
+
+**Three questions you should be able to answer**
+None.

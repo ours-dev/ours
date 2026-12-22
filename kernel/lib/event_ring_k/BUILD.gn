@@ -5,7 +5,7 @@ import("//build/toolchain/toolchain_environment.gni")
 # pinned shared-memory ring router backing the ring_create, uandle_mint,
 # uandle_revoke, and ring_enter system calls.
 cpp_interface("headers") {
-  public = [ "include/event_ring_k/engine.hpp" ]
+  public = [ "include/event_ring_k/event_broker.hpp" ]
   public_deps = [
     "//kernel/lib/ecs_cap:headers",
     "//kernel/mm:headers",
@@ -19,7 +19,7 @@ cpp_interface("headers") {
 
 if (toolchain_environment == "kernel") {
   source_set("event_ring_k") {
-    sources = [ "src/engine.cpp" ]
+    sources = [ "src/event_broker.cpp" ]
     public_deps = [ ":headers" ]
     deps = [
       "//kernel/lib/gktl",
