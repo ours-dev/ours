@@ -348,3 +348,194 @@ None: the user has paused predictions.
 - Why does the running thread have to stay out of the tree, and what does the pick owe it for that?
 - When does a waiting thread that is already owed service get the CPU, and who wakes the CPU up for it?
 - Why is a new request not enough to make a yield give the CPU up?
+
+## Fair keeps what a thread is owed as service, so a change of its weight costs nobody else (2026-12-22)
+
+**Files**
+- `kernel/include/ours/task/scheduler_state.hpp` — `FairState::vlag` is `FairState::owed`, a weighted time
+- `kernel/kernel/task/fair.cpp` — `Fair::update_vlag()` records it, `Fair::adjust_vlag()` places from it
+- `kernel/include/ours/task/scheduler_common.hpp` — `placement_lag()` takes the service, and its `static_assert` covers a lag taken at another weight
+- `kernel/tests/fair_lag_test.cpp` — two tests
+- `docs/repairs/261222/kernel-task-sched.md` — gone, its one item is this one; `docs/repairs/261216/kernel-task-sched.md` — item 4 no longer refers to it
+
+**Symptom**
+Under `sched_normal_discipline = "fair"`, in the `2-medium` case of `inversion.bench` the high thread ran 31 ms after the `Mutex` was handed to it, at the median, and 6 ms after it in `2-medium-boost-mid`. In a queue of three threads that never stop, making one of them five times heavier moved what the two others were owed by 54 to 119 ms of virtual time.
+
+**Cause**
+A lag is virtual time: how far the queue's mean is ahead of the thread. What it stands for is service, and that is the lag times the weight. A heavy thread's virtual time runs slowly, so 7 ms of it are much more CPU time than 7 ms of a light thread's.
+
+Fair recorded the lag when a thread left the queue and placed it with the same number when it came back. Between the two the weight may change: `Scheduler::Pi::common()` takes a thread out, changes its weight and puts it back, at every boost and at every hand-off. The number stayed and its meaning changed.
+
+The lags of a queue, each times its weight, add up to zero. That is what the mean is. So service given to one thread by a change of units is taken from the others. In the traced round of `2-medium`:
+
+| time, ms | event | low thread | high thread |
+|---|---|---|---|
+| 0.00 | the high thread asks for the `Mutex` | weight 0.197, lag +7.1 | weight 5.07, lag +0.2 |
+| 0.04 | the low one inherits its weight | weight 5.27, lag +7.1, 27 times the service | lag -5.1 |
+| 0.05 | the high thread parks | | and takes -5.1 along |
+| 433 | it is handed the `Mutex` | | owes, so it may not run |
+| 472 | it is owed service again | | runs |
+
+Now the low thread is placed with +0.27 at 0.04 ms, and the high one keeps its +0.2.
+
+**Change**
+The service is what is kept, so it is what is recorded. Before, in `Fair::update_vlag()`:
+
+```cpp
+    auto const limit =
+        to_virtual_time(object.m_timeslice.length(), object.weight()) * MAX_LAG_REQUESTS;
+    object.m_fair.vlag =
+        std::clamp(runtime.queue<Discipline::Normal>().lag_of(object), -limit, limit);
+```
+
+After:
+
+```cpp
+    auto const limit = weighted_offset(object.m_timeslice.length() * MAX_LAG_REQUESTS, MID_WEIGHT);
+    auto const lag = runtime.queue<Discipline::Normal>().lag_of(object);
+    object.m_fair.owed = std::clamp(weighted_offset(lag, object.weight()), -limit, limit);
+```
+
+The placement divides by the weight the thread has by then. `placement_lag()` also makes up for the mean moving toward the thread that joins, and with the service in hand both parts are one division each:
+
+```cpp
+    return SchedDuration((service / weight + service / present).floor());
+```
+
+At an unchanged weight that is the number it was. The type says which of the two a value is: a `WeightedTime` cannot be placed as a lag.
+
+The bound no longer depends on the weight: a request is one slice of service whatever the thread weighs.
+
+Set aside:
+
+| option | why not |
+|---|---|
+| Scale the lag by the old and the new weight in `Scheduler::Pi::common()` | A rule of one discipline in code that all share |
+| Scale it on `EnqueueOptions::Restore` in `Fair::enqueue_thread()` | Needs the old weight kept beside the lag, and misses a thread that is parked when its weight changes: that one is in no queue and is not restored |
+
+**Reference**
+Linux `reweight_entity()` and `rescale_entity()` (`kernel/sched/fair.c`, local checkout at `62cc90241548`): `se->vlag = div64_long(se->vlag * old_weight, weight)`, for an entity that is queued or not. The comment there proves that the weighted mean does not move then. Linux keeps the lag and scales it at each change; here the service is kept and there is nothing to scale. `rescale_entity()` scales the deadline too, which is not done here yet (item 4 of `docs/repairs/261216/kernel-task-sched.md`).
+
+**Verification**
+- Build: `out/rr` and `out/fair` build with no warning. clang-tidy reports nothing on the lines changed.
+- `FairLag` tests under Fair, before and after:
+
+| test | before | after |
+|---|---|---|
+| `AChangeOfWeightCostsNobodyElse`, a waiting thread | 10 of 10 changes wrong | 0 of 10 |
+| the same, the running thread | 10 of 10 | 0 of 10 |
+| `AParkedThreadIsOwedTheSameAtAnotherWeight` | owed 31 to 39 ms and the same once five times heavier, 6 of 6 wrong | owed 7.5 to 7.8 ms, within 0.02 ms of what that service is at the new weight, 0 of 6 wrong |
+
+- `boot_check` with tests: round-robin 143 ktests passed, 0 failed, 28 skipped, Fair 152 passed, 0 failed, 19 skipped; both 186 host tests passed, dbg and rel booted.
+- `inversion.bench` under Fair, three boots of each build side by side, 30 rows a case (`docs/perf/261215/priority-inversion.md`, stage 6): `h handoff` goes from 33.7 to 0.11 ms at the median in `2-medium` and from 9.17 to 0.13 in `2-medium-boost-mid`. 13 of 210 rows are still 1.1 to 2.2 ms: the high thread owes what it ran before it parked, tens of microseconds, and the alarm that ends the wait is about a millisecond late in the emulator.
+- `waitkey.bench` under Fair does not move (`docs/perf/261218/wait-queue-key.md`), nor does `switch.bench`, 15.1 us and 15.2 a yield.
+- With no change of weight a placement gives the number it gave before, but with two divisions where it had one. What that costs was not measured on its own.
+- Not measured: hardware, a machine with more than one NUMA node, a long stress run.
+- Not tested: the bound, as before. No run was checked for reaching it.
+
+**Deliberately not done**
+- **The deadline of a thread whose weight changes.** It still gets a fresh request at every change. Item 4 of `docs/repairs/261216/kernel-task-sched.md`.
+- **A reschedule after a change of weight.** Item 3 there.
+
+**How it was found**
+By the entry above: letting the running thread compete in the pick made the hand-off of one benchmark case 300 times longer, and a trace of every pick, removal and placement led to the one moment at which the high thread's lag fell without it having run. A scratch build that scaled the lag at that place removed the wait before anything was designed.
+
+**The user's prediction**
+None: the user has paused predictions.
+
+**Three questions you should be able to answer**
+- Why does a change of one thread's weight move the lags of threads that did nothing?
+- Why is a thread that is parked when its weight changes covered here, and would not be by scaling the lag where the thread is put back?
+- Why does the bound of two requests not need the weight any more?
+
+## Fair goes on with the request of a thread it places again without a sleep (2026-12-22)
+
+**Files**
+- `kernel/kernel/task/fair.cpp` — `Fair::resume_request()`, chosen by `EnqueueOptions::Restore` in `Fair::adjust_vlag()`; `Fair::update_vlag()` records what is left of the request
+- `kernel/include/ours/task/scheduler_state.hpp` — `FairState::request_left`
+- `kernel/tests/fair_request_test.cpp` — two tests
+- `docs/repairs/261216/kernel-task-sched.md` — item 4 is gone; `docs/repairs/261222/kernel-task-sched.md` — item 1, the same for a thread that changes its CPU
+
+**Symptom**
+Under `sched_normal_discipline = "fair"`, a thread given the priority it already had came back with another deadline: with 72.1 ms of virtual time left of its request before, it had 78.4 after, a whole one. The same happens at every boost and every hand-off of a `Mutex`, and when a pick has to wait for the PI lock of the thread it chose.
+
+**Cause**
+Fair picks the earliest deadline among the threads that are owed service, and a request ends at the deadline. So a later deadline is a lost place. `Scheduler::Pi::common()` and `Scheduler::pick_and_lock_next_thread()` take a thread out of its queue with `DequeueOptions::Save` and put it back with `EnqueueOptions::Restore`, which says that the thread never slept. Fair read neither, and started a request at every placement. That is right for a thread that wakes, and wrong for one that was only moved.
+
+**Change**
+What is left of the request is recorded when a thread leaves the queue, beside what it is owed and in the same unit, service (`Fair::update_vlag()`):
+
+```cpp
+    object.m_fair.request_left =
+        weighted_offset(object.m_fair.vdeadline - object.m_fair.vruntime, object.weight());
+```
+
+The placement goes on with it if the thread is restored (`Fair::adjust_vlag()`). Before:
+
+```cpp
+    ctx.m_fair.vruntime = ideal_vruntime - vlag;
+    start_request(ctx);
+```
+
+After:
+
+```cpp
+    ctx.m_fair.vruntime = ideal_vruntime - vlag;
+    if (!!(options & EnqueueOptions::Restore)) {
+        resume_request(ctx);
+    } else {
+        start_request(ctx);
+    }
+```
+
+A request with 72.0 ms of virtual time left at the default priority, 58.8 ms of CPU time:
+
+| the thread | before: left, virtual | after: left, virtual | after: left, CPU time |
+|---|---|---|---|
+| is given the same priority | 78.4 ms | 72.0 ms | 58.8 ms |
+| becomes five times heavier | 15.5 ms | 14.2 ms | 58.8 ms |
+| sleeps and wakes | 78.4 ms | 78.4 ms | 64 ms |
+
+A change of weight changes the virtual time that is left and not the CPU time.
+
+Set aside:
+
+| option | why not |
+|---|---|
+| Keep the deadline relative to the virtual time, as item 4 proposed | Virtual time stands for another amount of service at another weight. The lag had that defect until the entry above |
+| Go on with the request at every placement but a wakeup | It would cover a thread that changes its CPU too, which is a change of its own to measure. Recorded as item 1 of `docs/repairs/261222/kernel-task-sched.md` |
+
+**Reference**
+Linux (`kernel/sched/fair.c`, local checkout at `62cc90241548`): `reweight_entity()` keeps the deadline of a queued entity relative to the weighted mean, scales it by the old and the new weight (`rescale_entity()`) and adds the mean again. With the lag scaled the same way, that leaves as much of the request as here. `dequeue_entity()` marks the deadline as relative for every dequeue that is not a sleep, and `place_entity()` then restores it (`PLACE_REL_DEADLINE`).
+
+**Verification**
+- Build: `out/rr` and `out/fair` build with no warning. clang-tidy reports nothing on the lines changed.
+- `FairRequest` tests under Fair, before and after:
+
+| test | before | after |
+|---|---|---|
+| `AChangeOfWeightKeepsTheRequest`, a waiting thread | 10 of 10 had another request | 0 of 10 |
+| the same, the running thread | 10 of 10 | 0 of 10 |
+| `ASleepEndsTheRequest` | passes | passes |
+
+- The second test guards the other side: with a placement that always goes on with the request it fails, a thread waking with 15 ms left of 78.
+- `boot_check` with tests: round-robin 143 ktests passed, 0 failed, 30 skipped, Fair 154 passed, 0 failed, 19 skipped; both 186 host tests passed, dbg and rel booted to the end. The check still fails on this commit, as on the one before it: since `5e7ed52a1` it asks the rel image for `counters_checks: passed` and `syscall_contract: passed`, and the components that print them are not committed. The seven other lines it asks for came.
+- `inversion.bench` and `waitkey.bench` under Fair do not move (`docs/perf/261215/priority-inversion.md`, stage 7; `docs/perf/261218/wait-queue-key.md`): this is a correction and not a speed-up. No bench here changes a thread's weight many times within a request, which is where it would show.
+- `switch.bench` under Fair, eight boots of each build one at a time: 19.3 us a yield before and 19.8 after at the median, the new build slower in four pairs and faster in four. The machine code of the functions a yield runs is the same but for the offsets of fields.
+- Not measured: hardware, a machine with more than one NUMA node, a long stress run.
+- Not tested on its own: `Scheduler::pick_and_lock_next_thread()`, whose round trip uses the same pair and is taken only when another CPU holds the PI lock at that moment.
+
+**Deliberately not done**
+- **A thread that changes its CPU.** It still starts a request there. Item 1 of `docs/repairs/261222/kernel-task-sched.md`.
+- **A reschedule after a change of weight.** Item 3 of `docs/repairs/261216/kernel-task-sched.md`.
+
+**How it was found**
+By reading what Fair does with `Save` and `Restore` when round-robin's half was fixed (`docs/changes/261217/kernel-task-sched.md`).
+
+**The user's prediction**
+None: the user has paused predictions.
+
+**Three questions you should be able to answer**
+- Why does a thread lose its place when its deadline moves out, though what it is owed has not changed?
+- Why is what is left of a request kept as service, when the deadline itself is virtual time?
+- Why does a thread that slept start a new request, and one whose weight changed not?

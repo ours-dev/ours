@@ -166,33 +166,48 @@ class Fair final {
   private:
     auto try_to_delay_dequeue(RunQueue &, SchedulerState &, DequeueOptions) -> bool;
 
-    auto adjust_vlag(RunQueue &runtime, SchedulerState &object) -> void;
+    auto adjust_vlag(RunQueue &runtime, SchedulerState &object, EnqueueOptions) -> void;
 
     auto update_vlag(RunQueue &runtime, SchedulerState &object) -> void;
 
     auto set_next_object(RunQueue &runtime, SchedulerState &object) -> void;
 
     static auto start_request(SchedulerState &object) -> void;
+
+    static auto resume_request(SchedulerState &object) -> void;
 };
 
 /// Starts a request of |object| where its virtual time stands now: one slice of
 /// service, due when the virtual time has advanced by as much. A request starts
-/// when the thread is placed in the queue, when the last one is spent and when
-/// the thread yields. It is not started again when the thread loses the CPU or
-/// gets it: how much of it is left is what the deadline is ahead by, and is kept
-/// nowhere else.
+/// when the thread is placed in the queue, unless it was taken out only to be
+/// placed again (resume_request()), when the last one is spent and when the
+/// thread yields. It is not started again when the thread loses the CPU or gets
+/// it: while the thread is in the queue, how much of it is left is what the
+/// deadline is ahead by, and is kept nowhere else.
 FORCE_INLINE
 auto Fair::start_request(SchedulerState &object) -> void {
     object.m_fair.vdeadline =
         object.m_fair.vruntime + to_virtual_time(object.m_timeslice.length(), object.weight());
 }
 
-auto Fair::adjust_vlag(RunQueue &runtime, SchedulerState &ctx) -> void {
+/// Goes on with the request |object| had when it left the queue, from where its
+/// virtual time stands now. As much service is left of it as there was, at
+/// whatever weight, so the thread has as much CPU time left to its end. Rounded
+/// up to a nanosecond: a request that is not spent does not end by being moved.
+FORCE_INLINE
+auto Fair::resume_request(SchedulerState &object) -> void {
+    auto const left = SchedDuration((object.m_fair.request_left / object.weight()).ceiling());
+    object.m_fair.vdeadline = object.m_fair.vruntime + left;
+}
+
+auto Fair::adjust_vlag(RunQueue &runtime, SchedulerState &ctx, EnqueueOptions const options)
+    -> void {
     auto &rq = runtime.queue<Discipline::Normal>();
     auto ideal_vruntime = rq.avg_vruntime();
     // |ctx| is not in the mean yet and moves it once it is, so it is placed with
-    // more than the lag it left with to have that lag again.
-    auto vlag = placement_lag(ctx.m_fair.vlag, ctx.weight(), rq.total_weight());
+    // more than the lag it is to have. That lag is the service it left with at
+    // the weight it has now, which need not be the one it left with.
+    auto vlag = placement_lag(ctx.m_fair.owed, ctx.weight(), rq.total_weight());
 
     auto &timeslice = ctx.m_timeslice;
     if (!timeslice.is_custom_timeslice()) {
@@ -200,24 +215,35 @@ auto Fair::adjust_vlag(RunQueue &runtime, SchedulerState &ctx) -> void {
     }
 
     ctx.m_fair.vruntime = ideal_vruntime - vlag;
-    start_request(ctx);
+    if (!!(options & EnqueueOptions::Restore)) {
+        resume_request(ctx);
+    } else {
+        start_request(ctx);
+    }
 }
 
 /// How many of its own requests a thread's lag may be, either way.
 constexpr i64 MAX_LAG_REQUESTS = 2;
 
-/// Records what |object| is owed as it leaves the queue, within two of its
-/// requests either way. A thread that competes stays within about one request of
-/// the mean, but a thread that joins or leaves with a lag moves the mean for all
-/// the others. A lag is given back in full at the next placement
-/// (placement_lag()), so without the bound what such moves add up to would stay
-/// with the thread for good.
+/// Records what |object| leaves the queue with: what it is owed, within two of
+/// its requests either way, and what is left of its request.
+///
+/// A thread that competes stays within about one request of the mean, but a
+/// thread that joins or leaves with a lag moves the mean for all the others. A
+/// lag is given back in full at the next placement (placement_lag()), so without
+/// the bound what such moves add up to would stay with the thread for good.
+///
+/// Both are recorded as service and not as virtual time, so that a change of the
+/// thread's weight before then changes the lag and not what the thread is owed,
+/// which the others would pay for. A request is one slice of service at every
+/// weight, and MID_WEIGHT's lag for it is the slice itself.
 FORCE_INLINE
 auto Fair::update_vlag(RunQueue &runtime, SchedulerState &object) -> void {
-    auto const limit =
-        to_virtual_time(object.m_timeslice.length(), object.weight()) * MAX_LAG_REQUESTS;
-    object.m_fair.vlag =
-        std::clamp(runtime.queue<Discipline::Normal>().lag_of(object), -limit, limit);
+    auto const limit = weighted_offset(object.m_timeslice.length() * MAX_LAG_REQUESTS, MID_WEIGHT);
+    auto const lag = runtime.queue<Discipline::Normal>().lag_of(object);
+    object.m_fair.owed = std::clamp(weighted_offset(lag, object.weight()), -limit, limit);
+    object.m_fair.request_left =
+        weighted_offset(object.m_fair.vdeadline - object.m_fair.vruntime, object.weight());
 }
 
 auto Fair::update_thread(RunQueue &runtime, Thread *curr) -> void {
@@ -306,13 +332,13 @@ auto Fair::enqueue_thread(RunQueue &runtime, Thread *thread, EnqueueOptions opti
     // dequeueing the thread again. This mainly updates ctxme internal scheduling parameters,
     // but it has little to no effect on our vlag.
     if (is_current_thread) {
-        adjust_vlag(runtime, ctx);
+        adjust_vlag(runtime, ctx, options);
     }
 
     update_thread(runtime, current_thread);
 
     if (!is_current_thread) {
-        adjust_vlag(runtime, ctx);
+        adjust_vlag(runtime, ctx, options);
     }
 
     if (!is_current_thread) {
@@ -610,7 +636,7 @@ auto Fair::override_thread_base_profile(RunQueue &runtime, Thread *thread,
     if (queued) {
         // Re-place it: adjust_vlag() recomputes vruntime and vdeadline from the
         // weight it now has, which is the whole point of the round trip.
-        adjust_vlag(runtime, ctx);
+        adjust_vlag(runtime, ctx, EnqueueOptions::Restore);
         rq.enqueue_object(ctx);
         rq.inc_queued();
     }

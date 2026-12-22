@@ -133,6 +133,8 @@ class VmObjectPaged final: public VmObject {
     /// See VmObject::decommit().
     auto decommit(usize offset, usize size) -> Status override;
 
+    auto zero(usize offset, usize size) -> Status override;
+
     /// See VmObject::resize(). Only an object made Resizable, which has no
     /// parent, no child and no slice: create_clone() and create_slice() of one
     /// are NotSupported, so that nothing else sees its size change.

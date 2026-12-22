@@ -84,20 +84,23 @@ END_MARKER = "--- end ---"  # the last line system/app/shell/shell.cpp prints
 # after END_MARKER: the reader keeps going until the marker and every one of
 # them have appeared, or the timeout runs out. On dev (rel), init is the root
 # of the component tree and starts routing_checks, which checks the namespace
-# it was given and says so (.agents/tasks/component-framework/PLAN.md, step
-# 13), and echo, which routing_checks reaches through its sibling route and
-# asks to stop, and whose exit the root reports (step 17), and files, whose
-# service node `stop` routing_checks connects to last, and whose exit the root
-# reports too (.agents/tasks/directory-capability, step 5). The root also says
-# it holds the roots of the interrupt lines and I/O ports that userboot hands
-# on (.agents/tasks/microkernel-interrupts/PLAN.md, step 9); dbg_1 has no
-# root, and its shell checks those resources itself. And the root starts the
-# PS/2 keyboard driver, which says when it holds the keyboard's line and
+# it was given and says so
+# (.agents/tasks/archive/2610/component-framework/PLAN.md, step 13), and echo,
+# which routing_checks reaches through its sibling route and asks to stop, and
+# whose exit the root reports (step 17), and files, whose service node `stop`
+# routing_checks connects to last, and whose exit the root reports too
+# (.agents/tasks/directory-capability, step 5). The root also says it holds the
+# roots of the interrupt lines and I/O ports that userboot hands on
+# (.agents/tasks/archive/2610/microkernel-interrupts/PLAN.md, step 9); dbg_1
+# has no root, and its shell checks those resources itself. And the root starts
+# the PS/2 keyboard driver, which says when it holds the keyboard's line and
 # then logs each key KEYS types (step 12).
 REQUIRED = {
     "dbg": [],
     "rel": [
         "routing_checks: passed",
+        "counters_checks: passed",
+        "syscall_contract: passed",
         "init: echo exited with 0",
         "init: files exited with 0",
         "init: holding the IRQ and I/O port resources",

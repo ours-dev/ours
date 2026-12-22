@@ -316,8 +316,9 @@ auto VmoDispatcher::op_range(VmoOp const op, u64 const offset, u64 const size) -
     switch (op) {
         case VmoOp::Decommit:
             return m_vmo->decommit(offset, size);
-        case VmoOp::Commit:
         case VmoOp::Zero:
+            return m_vmo->zero(offset, size);
+        case VmoOp::Commit:
             return Status::NotSupported;
     }
     return Status::InvArgs;

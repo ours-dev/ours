@@ -434,6 +434,7 @@ namespace {
         auto const made = make_pager(2, PagerProxy::DEFAULT_OVERTIME, &pager);
         EXPECT_TRUE(made && pager.vmo->decommit(0, P) == Status::NotSupported,
                     "a decommit of a pager's VMO is NotSupported");
+        EXPECT_TRUE(made && pager.vmo->zero(0, P) == Status::NotSupported, "and so is zeroing it");
         pager.vmo.reset();
     }
 

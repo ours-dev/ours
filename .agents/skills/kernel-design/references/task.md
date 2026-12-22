@@ -251,17 +251,17 @@ waitable "terminated" signal on it.
 The accepted design's rule that an interrupt-context producer only queues a
 Dpc (`docs/design/260923/userspace-interface.md` 4.8, hard rule 3) has one
 exception, the user's call of 2026-10-04 (D6 (a1) in
-`.agents/tasks/microkernel-interrupts/DESIGN.md`): an interrupt object queues
-its packet on its bound port straight from the handler, as Zircon's
-`InterruptDispatcher::InterruptHandler()` does. The reason: that work is
-bounded and allocates nothing. The packet is embedded in the interrupt
-object, queued under the port's interrupt-queue spin lock (L3), and the
-waiter is woken through the port's counting `sync::Semaphore`, whose
-`post()` takes only spin locks with interrupts off. A Dpc would add a thread
-switch per interrupt and make destroy cancel it first, capping the latency
-later. The lock order on that path is L1 (line) -> L2 (interrupt object) ->
-{LI (IO-APIC), L3}; L3 is never held with the port's Mutex. Any other
-interrupt-context producer still goes through a Dpc.
+`.agents/tasks/archive/2610/microkernel-interrupts/DESIGN.md`): an interrupt
+object queues its packet on its bound port straight from the handler, as
+Zircon's `InterruptDispatcher::InterruptHandler()` does. The reason: that work
+is bounded and allocates nothing. The packet is embedded in the interrupt
+object, queued under the port's interrupt-queue spin lock (L3), and the waiter
+is woken through the port's counting `sync::Semaphore`, whose `post()` takes
+only spin locks with interrupts off. A Dpc would add a thread switch per
+interrupt and make destroy cancel it first, capping the latency later. The lock
+order on that path is L1 (line) -> L2 (interrupt object) -> {LI (IO-APIC), L3};
+L3 is never held with the port's Mutex. Any other interrupt-context producer
+still goes through a Dpc.
 
 ## Interrupt lines: owned domains and explicit controller contracts
 
@@ -404,19 +404,20 @@ decided before it is built:
   the pass before them. Linux holds off only when a timer is already late;
   that trigger does not fire for a timer that restarts ahead of now.
 - No tick drives the scheduler: Zircon's tickless model, the user's choice
-  of 2026-10-13 (decision ii in `.agents/tasks/idle-power/DESIGN.md`). A
-  slice ends at the CPU's preemption deadline, the slot in its `TimerQueue`.
+  of 2026-10-13 (decision ii in
+  `.agents/tasks/archive/2610/idle-power/DESIGN.md`). A slice ends at the CPU's
+  preemption deadline, the slot in its `TimerQueue`.
   `Scheduler::set_next_thread()` sets it at every pick, the running thread
-  picked again included, from the discipline's `slice_left()`, and empties
-  it for the idle thread, so an idle CPU is woken by its timers alone. With no
-  tick to look again on, `slice_left()` is also where a discipline says when a
+  picked again included, from the discipline's `slice_left()`, and empties it
+  for the idle thread, so an idle CPU is woken by its timers alone. With no tick
+  to look again on, `slice_left()` is also where a discipline says when a
   waiting thread should get the CPU by the passing of time alone, as Fair does
   for one that owes a little, or that waits for the running thread to owe. A
   passed deadline only asks for a reschedule
   (`Scheduler::Current::on_preemption_deadline()`, Zircon
-  `Scheduler::TimerTick()`); the reschedule charges and rotates. The
-  scheduler sets it under its run queue lock, so that lock comes before the
-  timer queue's. A periodic tick finds a passed deadline at the next tick.
+  `Scheduler::TimerTick()`); the reschedule charges and rotates. The scheduler
+  sets it under its run queue lock, so that lock comes before the timer queue's.
+  A periodic tick finds a passed deadline at the next tick.
 - A CPU enters one-shot when its own timer device is enrolled, on that CPU,
   and never leaves; it is not a switch of a running tick. The boot option
   `kernel.time.oneshot` decides, so one kernel serves both settings: the dev
@@ -425,10 +426,11 @@ decided before it is built:
 - Jiffies advance only from a periodic tick, on their one CPU: the PIT's at
   boot, which the local APIC's calibration counts, and every tick of a
   periodic build. With a one-shot device they stand still, read by nothing
-  (the user's choice of 2026-10-13, A in `.agents/tasks/idle-power/PLAN.md`).
-  They stay: removing them, with the calibration timed by the HPET and the
-  PIT's channel 2 polled where there is none, was put to the user and
-  declined (2026-10-23). Do not remove them as dead code.
+  (the user's choice of 2026-10-13, A in
+  `.agents/tasks/archive/2610/idle-power/PLAN.md`). They stay: removing them,
+  with the calibration timed by the HPET and the PIT's channel 2 polled where
+  there is none, was put to the user and declined (2026-10-23). Do not remove
+  them as dead code.
 - A CPU whose tick device refuses a deadline gives it up there and then, in
   the context that found out, and takes the best device that has not failed
   (`TickDevice::on_device_refused()`); a global device serves it through a
@@ -441,7 +443,7 @@ decided before it is built:
 ## CPU hotplug
 
 The user's call, 2026-10-12; the design is in
-`.agents/tasks/cpu-hotplug/DESIGN.md`.
+`.agents/tasks/archive/2610/cpu-hotplug/DESIGN.md`.
 
 - Zircon's sequence (`mp_unplug_cpu_mask()`), one ordered function, not
   Linux's cpuhp state machine: the control thread stops the CPU's Dpc
@@ -480,7 +482,7 @@ The user's call, 2026-10-12; the design is in
 ## Idle
 
 The user's call, 2026-10-13 (deep idle and tickless both,
-`.agents/tasks/idle-power/DESIGN.md`).
+`.agents/tasks/archive/2610/idle-power/DESIGN.md`).
 
 - An idle CPU waits in MWAIT, C1 for now, on a per-CPU monitor word alone
   on its cache line when CPUID reports MONITOR, and in HLT otherwise
@@ -509,7 +511,7 @@ The user's call, 2026-10-13 (deep idle and tickless both,
 ## Prof
 
 The user's call, 2026-10-02; the design is in
-`.agents/tasks/prof-sampler-object/DESIGN.md`.
+`.agents/tasks/archive/2610/prof-sampler-object/DESIGN.md`.
 
 - Profiling is a kernel object userspace holds, after Zircon's
   `SamplerDispatcher` and `ThreadSampler`

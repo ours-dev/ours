@@ -251,7 +251,9 @@ class VmoDispatcher final: public VmoDispatcherBase {
     /// system call.
     ///
     ///   - InvArgs for a value that is not a VmoOp, checked first.
-    ///   - NotSupported for Commit and Zero, which are not built.
+    ///   - NotSupported for Commit, which is not built.
+    ///   - Zero is the VMO's (mm::VmObject::zero()): any byte range;
+    ///     OutOfRange, NotSupported for a VMO with a page source, OutOfMem.
     ///   - Decommit is the VMO's (mm::VmObject::decommit()): OutOfRange,
     ///     InvArgs for a range off a page, BadState for a pinned page,
     ///     NotSupported for a VMO that cannot say what a hole in it reads.

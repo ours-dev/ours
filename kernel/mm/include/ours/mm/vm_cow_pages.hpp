@@ -430,6 +430,25 @@ class VmCowPages: public ustl::RefCounted<VmCowPages, ustl::sync::ThreadSafePoli
     TA_REQUIRES(m_lock)
     auto take_pages_locked(usize offset, usize len, VmPageSpliceList *pages) -> Status;
 
+    /// Makes every page of [offset, offset + len) read zero. Page aligned and
+    /// inside the node. A page of the node's own is given back, and the slot
+    /// keeps a zero marker only where a page further up would show through it;
+    /// a hole that already reads zero is left alone. A pinned page is zeroed in
+    /// its frame, and keeps the entries that map it: they may be wired.
+    ///
+    /// For a node with no page source. OutOfMem when the page list cannot grow
+    /// for a marker: the pages before that one read zero, the rest as before.
+    TA_REQUIRES(m_lock)
+    auto zero_pages_locked(usize offset, usize len) -> Status;
+
+    /// Makes [offset, offset + len), which lies inside one page, read zero and
+    /// leaves the rest of the page as it reads. A page the node only sees
+    /// through an ancestor is made its own first; a hole that reads zero stays
+    /// a hole. For a node with no page source. OutOfMem, with nothing changed,
+    /// when the copy cannot be made.
+    TA_REQUIRES(m_lock)
+    auto zero_in_page_locked(usize offset, usize len) -> Status;
+
     /// Gives back the pages of [offset, offset + len): each leaves the node and
     /// goes to the allocator, and the range reads zero, as any hole of a node
     /// with no parent does. Page aligned and inside the node; an object's
@@ -611,6 +630,11 @@ class VmCowPages: public ustl::RefCounted<VmCowPages, ustl::sync::ThreadSafePoli
 
     /// |page| now belongs to |owner|, at |index|, on the queue it is on.
     static auto set_page_owner(VmPage *page, VmCowPages *owner, PgOff index) -> void;
+
+    /// zero_pages_locked() for the one page |index|. |unmap| says that the
+    /// entries over it have not been removed yet.
+    TA_REQUIRES(m_lock)
+    auto zero_slot_locked(PgOff index, bool unmap) -> Status;
 
     /// Takes |page| off its queue and drops its backlink: it leaves the node
     /// for a list of pages taken. Before free_page() or a hand-over, since a

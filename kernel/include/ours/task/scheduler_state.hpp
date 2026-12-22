@@ -196,7 +196,13 @@ struct FairState {
     SchedTime deadline;
     SchedDuration vruntime;
     SchedDuration vdeadline;
-    SchedDuration vlag;
+    /// The service it was owed when it left the queue: its lag times the weight it had then,
+    /// negative if it owed. Not the lag, which is virtual time and stands for another amount of
+    /// service at another weight, and the weight can change before the thread is placed again.
+    WeightedTime owed;
+    /// The service that was left of its request then, in the same unit and for the same reason. For
+    /// a thread that is placed again without having slept, and goes on with the request.
+    WeightedTime request_left;
     usize generations;
     /// Woken, and not run since (Fair::slice_left()).
     bool is_awaiting_first_run;
