@@ -14,6 +14,7 @@
 #include <gktl/canary.hpp>
 #include <lockdep/lock_policy.hpp>
 #include <lockdep/lock_traits.hpp>
+#include <ustl/option.hpp>
 
 namespace ours::sync {
 class TA_CAPABILITY("Mutex") Mutex: public priv::LockNameStorage<Mutex, LOCK_TRACING_ENABLED> {
@@ -21,12 +22,25 @@ class TA_CAPABILITY("Mutex") Mutex: public priv::LockNameStorage<Mutex, LOCK_TRA
     using Self = Mutex;
 
   public:
+    /// The word every path agrees on: the holder's address, null when nobody holds the Mutex, and
+    /// three bits below it.
+    ///
+    ///     Contended  a release must take the queue's lock: threads wait in the queue, or one has
+    ///                been woken and has not settled
+    ///     Woken      one waiter has been taken off the queue and woken, and has neither taken the
+    ///                Mutex nor parked again; while it is set a release wakes nobody
+    ///     Handoff    the woken waiter found the Mutex held and claims the next release: no other
+    ///                thread takes a free Mutex that has it
+    ///
+    /// Woken and Handoff are set only with Contended. No holder and Contended means Woken: a free
+    /// Mutex that somebody waits for always has one of them coming.
     enum class State : usize {
         Available = 0,
         Contended = 0_bit,
         Handoff = 1_bit,
+        Woken = 2_bit,
 
-        Mask = Contended | Handoff,
+        Mask = Contended | Handoff | Woken,
     };
     USTL_ENABLE_INNER_ENUM_BITMASK(State);
 
@@ -75,6 +89,30 @@ class TA_CAPABILITY("Mutex") Mutex: public priv::LockNameStorage<Mutex, LOCK_TRA
     template <bool Enabled>
     auto acquire_slowpath(Duration spining_duration, task::Thread *curr,
                           TimesliceExtension<Enabled>) -> bool;
+
+    /// Where a woken waiter stood in the queue; none for a thread that has not parked.
+    using WokenFrom = ustl::Option<task::WaiterState::Place>;
+
+    /// What one look under the queue's lock came to.
+    enum class Attempt {
+        /// This thread holds the Mutex.
+        Taken,
+        /// It parked and was woken to compete for it.
+        Woken,
+        /// Spin, or look again.
+        Again,
+        /// It could not park.
+        CouldNotPark,
+    };
+
+    /// Takes the Mutex, or parks in its queue, as one transaction under |token|. |may_spin| says
+    /// that there is spinning left to go back to instead of parking.
+    auto take_or_park(task::Thread *curr, WokenFrom &woken_from, concurrent::ChainLockToken token,
+                      bool may_spin) -> Attempt;
+
+    /// Under the queue's lock, on a |state| that names no holder and that |curr| may take. False
+    /// when the state moved or a lock on the way was held, and the Mutex is not |curr|'s.
+    auto take_free_locked(task::Thread *curr, bool woken, State state) -> bool;
 
     auto try_release(task::Thread *) -> State;
 

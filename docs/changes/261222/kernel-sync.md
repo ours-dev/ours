@@ -126,3 +126,66 @@ None.
 1. A log line in this handler costs time to a thread that did not write it. Which thread, and at what point of its wake?
 2. The line is gone and rounds are still slow now and then. Why was it not the cause?
 3. Why did a release kernel never pay for the line, and what in its measurements still showed the convoy?
+
+## A release of a contended Mutex wakes the head waiter and leaves the Mutex free, so threads that take it back to back no longer fall into a convoy (2026-12-22)
+
+**Files**
+- `kernel/kernel/sync/mutex.cpp`, `kernel/include/ours/sync/mutex.hpp` — the protocol: the `Woken` bit, `Handoff` put to use, `take_or_park()` and `take_free_locked()`, a release that publishes the Mutex free
+- `kernel/kernel/task/wait_queue_base.cpp`, `kernel/include/ours/task/wait_queue_base.hpp` — `WaiterState::Place`: a waiter that parks again stands where it stood
+- `kernel/kernel/task/owned_wait_queue.cpp`, `kernel/include/ours/task/owned_wait_queue.hpp` — `assign_owner_locked()`, and the park takes a place
+- `kernel/tests/mutex_handoff_test.cpp` — three `MutexWake` tests, the two `MutexHandoff` ones set up through a claim
+- `kernel/tests/pi_chain_test.cpp`, `kernel/tests/mutex_test_access.hpp` — a `MutexPi` test for the weight a taker carries, `claimed()`
+
+**Symptom**
+Four threads on four CPUs taking one `Mutex` back to back: a round that takes 2 ms now and then took up to 0.7 s (`docs/perf/261222/mutex-convoy.md`).
+
+**Cause**
+The release gave the Mutex to the head of the queue before that thread ran. From the release until it was running, on a halted CPU that had to be woken, the Mutex was held by a thread that could not use it. The releaser asked again, found it held with a queue behind it, and parked. So the next release handed it to a sleeping thread too, and every acquire cost a park and a wake for as long as three threads kept at it. A fair lock that names its next holder is fair by stopping everybody while that holder gets up.
+
+**Change**
+The release publishes the Mutex free and wakes the head, which competes for it:
+
+```cpp
+// before: the woken thread is the owner before it runs
+publish(new_owner | Contended);
+wake(head, AssignOwner);
+// after: nobody is
+publish(Contended | Woken);
+wake(head, None);
+```
+
+That alone would let a loop pass the woken thread over for ever, so it claims: finding the Mutex held, it sets `Handoff`, and the next release reserves the Mutex for it, or hands it to the head of the queue if it has parked again. `Woken` keeps a loop that releases thousands of times during one wake from waking the whole queue. The invariant that keeps waiters alive is that a free Mutex with `Contended` has `Woken`: somebody is coming.
+
+A thread that takes a free Mutex with waiters does it under the queue's lock and becomes the queue's owner, so the queued weight reaches whoever holds it, as before (the user's choice). A waiter that lost parks at its old place. The woken waiter's claim is the one write made with no lock while a release is under way, so the release publishes with a compare-exchange it repeats, where it used to panic on a changed state.
+
+| rejected | why |
+|---|---|
+| keep the hand-off and let spinners go on | they cannot take a Mutex that is handed to a queued thread, so the wake per hand-off stays |
+| claim only after 1 ms | more throughput for a hot loop, a longer worst wait, and a clock (the user's choice) |
+| wake without `Woken` | every release with waiters wakes another |
+| the queue has no owner until the next park | cheaper by one lock round, but the queued weight reaches nobody meanwhile |
+
+**Reference**
+Linux `__mutex_unlock_slowpath()`, `__mutex_lock_common()` with `MUTEX_FLAG_HANDOFF`, and `__mutex_handoff()` with `MUTEX_FLAG_PICKUP`; Go `internal/sync.Mutex`'s `mutexWoken`. The hand-off it replaces followed Zircon's `Mutex::ReleaseContendedMutex()`.
+
+**Verification**
+- `.agents/tasks/mutex-convoy/model.py`: every interleaving of up to four threads keeps the invariants, and no thread can be kept out for ever, given that the queue's lock is eventually granted to a thread that keeps asking.
+- On the old release the five new tests fail; on this one `ktest sel=Mutex*.*` is 9 of 9.
+- `boot_check.py`: dbg and rel pass, host tests 186 of 186, ktest 147 passed, 0 failed, 26 skipped. `clang-tidy`: nothing on changed lines.
+- `handlelookup.bench`, ten boots in turns with the same tree without this change: rounds over 20 ms from some in every boot (median 7 and 10) to none in nine boots of ten, the contended p90 from about 100 us a lookup to about 2.5. Not wholly gone: other boots while the host's load rose still had some, with few parks (`docs/repairs/261222/kernel-sync.md`).
+- `waitkey.bench`: a turn of two or three threads of one CPU costs 3 to 4.5 us more at the median (21.5 to 24.5, 22 to 26.5 us); the order of the queue is unchanged.
+- All of it in stage 2 of `docs/perf/261222/mutex-convoy.md`. Nothing on hardware.
+
+**Deliberately not done**
+No queue for spinners and no adaptive spin time: with four CPUs the one cache line they retry on is not measured to matter. `CriticalMutex` and `RwLock` are as they were. The worst single wait of a thread has no benchmark yet. Nothing was run on hardware.
+
+**How it was found**
+`docs/perf/261222/mutex-convoy.md`: temporary counters showed a slow round making progress at one wake per acquire. In writing this, the model found two starvations the design text had not: a claim made only in the spin is never made by a waiter that always loses between its look and the queue's lock.
+
+**The user's prediction**
+None.
+
+**Three questions you should be able to answer**
+- Why does a release that names the next holder make the other threads slower, although nobody is doing less work?
+- What would starve without `Handoff`, and what would wake needlessly without `Woken`?
+- Why must the thread that takes a free Mutex with waiters take the queue's lock?
