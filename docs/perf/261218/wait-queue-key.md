@@ -465,6 +465,22 @@ The tail of `h after release` looked longer, 13 rows of 120 before and 26 after,
 - **The tail does not move.** Between boots of one build the count varies from 16 to 24 of 120.
 - `best-k16-c10ms` has more such rows after the change in both sets, 12 of 120 before and 26 after in all. With four cases to look at that may be chance; it was not traced.
 
+### Fair goes on with the request of a thread it places again
+
+`d90becb0e` keeps a thread's request across a change of its weight (`docs/changes/261222/kernel-task-sched.md`). Three boots of 20 rounds of each build, side by side: `wait-queue-key/restore-before-fair.csv` (the code of `16e8fdec3`) and `wait-queue-key/restore-after-fair.csv`. No median moves by more than the spread.
+
+The tail of `h after release`, from four more boots of 30 rounds of each build (`restore-tail-before-fair.csv`, `restore-tail-after-fair.csv`), does not move either. Rows that wait one section more:
+
+| case | before, of 120 | after, of 120 |
+|---|---|---|
+| best-k4-c1ms | 15 | 13 |
+| best-k4-c10ms | 3 | 4 |
+| best-k16-c1ms | 75 | 78 |
+| best-k16-c10ms | 37 | 40 |
+| all, of 480 | 130 | 135 |
+
+Both builds have more of them than the 67 of 360 of the subsection above, whose code is the control's here. The host was busier (load average 11 to 18 on 15 cores), which is the likely reason and was not tested. `best-k16-c10ms`, which had looked longer there, is level here.
+
 ## Conclusion
 
 In the scenario the kernel produces today the key gains nothing and costs about 0.46 us a park in this emulator, most of it the clock read. It pays off only when a boosted holder is queued behind other waiters, where it saves `k` times `c`; the kernel has not yet produced more than one such waiter except in two parks of `ktest all`. Its price in the other direction is the light waiter it passes, `k` times `c`, a change under round-robin and not under Fair.
