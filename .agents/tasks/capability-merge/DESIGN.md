@@ -60,7 +60,10 @@ class Handle {
 - A badge is stamped by a mint from an unbadged handle that holds `Rights::Mint`, and the result does not hold `Mint`. So a badged handle is never badged again, and revocation is one flag, not a tree. Today's quota tree cascades further only when a process dies, which closing its handles already covers.
 - Duplicating and transferring a handle keep its badge.
 - `uandle_revoke` requires `Rights::Destroy` on the handle it is given (D3), so whoever mints a badge keeps that right on its own copy and leaves it off the copy it hands out.
-- A revoked handle answers `BadHandle` to every use and can still be closed.
+- A revoked handle answers `BadHandle` to every use and can still be closed. A call that consumes handles consumes it and refuses with `BadHandle`, as it does with any handle it was given.
+- Revoking ends the waits made through the badge's handles, as closing them would (`Cancelled`; decided 2026-12-22).
+- Revocation takes back handles, not what was made through them: a mapping, a child of a VMO or a frame a ring imported stays.
+- A mint keeps the rights of the source that the mask also names; `SameRights`, alone, keeps all. A badge of zero needs `Duplicate` and keeps the source's badge.
 
 As a caller sees it:
 
@@ -68,6 +71,7 @@ As a caller sees it:
 |---|---|---|---|
 | Live, with `Destroy` | Works | `Ok` | `Ok`, becomes revoked |
 | Live, without `Destroy` | Works | `Ok` | `AccessDenied` |
+| Live, unbadged, with `Destroy` | Works | `Ok` | `InvArgs` (object handles) |
 | Revoked | `BadHandle` | `Ok` | `BadHandle` |
 | Closed | `BadHandle` | `BadHandle` | `BadHandle` |
 
@@ -125,13 +129,15 @@ A bare occupied bit is not enough: between seeing it and taking the reference, a
 | Step | What | Verified by |
 |---|---|---|
 | 0 | Measure a lookup with 1 and 4 threads: `CapTable`, `HandleTable` under its mutex, a pinned slot | Done 2026-12-22: `docs/perf/261222/handle-lookup.md` |
-| 1 | Badge on `Handle`; `uandle_mint` and `uandle_revoke` work on object handles, a Channel first | Kernel tests |
+| 1 | Badge on `Handle`; `uandle_mint` and `uandle_revoke` work on object handles, a VMO first | Done 2026-12-22: `HandleRevoke` kernel tests, shell checks |
 | 2 | Ring and endpoint become dispatchers; their capability branches go | The `EventRing` kernel tests, shell checks, `ipc.bench` |
 | 3 | `HandleTransfer` on the handle table; frame entities go | Kernel tests, `kv_vault` |
 | 4 | Sources become objects (D5) | Both images boot with their drivers |
 | 5 | Delete `CapTable`, `DomainCapSpace`, `QuotaLedger` and the sandbox hook | `verify` |
 
 Each step moves one kind of object completely, so no kind is ever reachable both ways.
+
+A VMO and not a Channel is first (decided 2026-12-22). A channel handle carries no `Duplicate`, so a server could not both keep a handle to revoke with and give one away, and it can already cut a client off by closing its own end. Only an object whose first handle carries `Mint` can be badged; today that is a VMO.
 
 ### Counterparts
 A badge on a shared receiving end is seL4's `seL4_CNode_Mint`, and revoking it is `seL4_CNode_Revoke`. Zircon has neither: a server holds one channel per client and closes it. This is a departure from Zircon, to be recorded in the layering reference if accepted.
@@ -153,7 +159,7 @@ A badge on a shared receiving end is seL4's `seL4_CNode_Mint`, and revoking it i
 | D6. Lookup of a handle | (a) the table mutex, once per run of entries; (b) a state word with a reader count in each slot; (c) deferred reclamation | (b) if step 0 shows the mutex costing; (c) needs a mechanism the kernel does not have | None | (a), 2026-12-22 |
 
 ## Testing and verification
-Kernel tests for mint and revoke on a Channel: badge kept by duplicate and transfer, `Mint` stripped, a revoked handle refused and closable, a pending call answered `Cancelled`. The existing `EventRing` tests move from made-up domain numbers to handle tables and keep their expectations, apart from the changes named above. `ipc.bench` before and after each of steps 2 to 4, on an emulator; hardware numbers cannot be had yet.
+Kernel tests for mint and revoke on a VMO: badge kept by duplicate and transfer, `Mint` stripped, a revoked handle refused and closable, a wait ended; from step 2, a pending call answered `Cancelled`. The existing `EventRing` tests move from made-up domain numbers to handle tables and keep their expectations, apart from the changes named above. `ipc.bench` before and after each of steps 2 to 4, on an emulator; hardware numbers cannot be had yet.
 
 ## Open questions
 - `system/lib/event_ring/include/event_ring/router.hpp`, the host-side simulation, is built on `ecs_cap`: rewrite it on plain containers, or keep the library for tests only.

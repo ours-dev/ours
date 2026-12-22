@@ -273,6 +273,11 @@ kernel_test("port") {
   deps = _HEADER_DEPS
 }
 
+kernel_test("handle_revoke") {
+  sources = [ "handle_revoke_test.cpp" ]
+  deps = _HEADER_DEPS
+}
+
 kernel_test("thread_join") {
   sources = [ "thread_join_test.cpp" ]
   deps = _HEADER_DEPS
@@ -410,6 +415,7 @@ source_set("kernel.tests") {
     ":pager",
     ":pm_node",
     ":port",
+    ":handle_revoke",
     ":rwlock_stress",
     ":preempt",
     ":resource",

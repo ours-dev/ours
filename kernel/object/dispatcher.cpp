@@ -71,13 +71,14 @@ auto Dispatcher::rc_recycle(Dispatcher *object) noexcept -> void {
 // (SoloDispatcher's and PeeredDispatcher's constructors pass gktl::magic<Derived>()), and the base
 // cannot name the concrete type. The dispatcher methods that call these do, with
 // m_canary.verify<Self>().
-auto Dispatcher::attach_observer(SignalObserver *observer, void const *handle, Signals signals)
-    -> Status {
+auto Dispatcher::attach_observer(SignalObserver *observer, void const *handle, Signals signals,
+                                 void const *badge) -> Status {
     DEBUG_ASSERT(observer);
 
     Guard guard{get_lock()};
 
     observer->m_handle = handle;
+    observer->m_badge = badge;
     observer->m_triggering_signals = signals;
 
     // Level-triggered: a condition that already holds is reported now, and
@@ -94,7 +95,8 @@ auto Dispatcher::attach_observer(SignalObserver *observer, void const *handle, S
 }
 
 auto Dispatcher::attach_port_observer(PortObserver *const observer, PortDispatcher &port,
-                                      void const *const handle, Signals const signals) -> Status {
+                                      void const *const handle, Signals const signals,
+                                      void const *const badge) -> Status {
     DEBUG_ASSERT(observer);
 
     Guard guard{get_lock()};
@@ -104,6 +106,7 @@ auto Dispatcher::attach_port_observer(PortObserver *const observer, PortDispatch
     }
 
     observer->m_handle = handle;
+    observer->m_badge = badge;
     observer->m_triggering_signals = signals;
 
     // Level-triggered, as attach_observer(): a condition that already holds
@@ -167,6 +170,23 @@ auto Dispatcher::cancel(void const *const handle) -> void {
     for (auto iter = m_observers.begin(), end = m_observers.end(); iter != end;) {
         auto &observer = *iter;
         if (observer.m_handle != handle) {
+            ++iter;
+            continue;
+        }
+        iter = m_observers.erase(iter);
+        observer.on_cancel(current);
+    }
+}
+
+auto Dispatcher::cancel_badged(void const *const badge) -> void {
+    DEBUG_ASSERT(badge);
+
+    Guard guard{get_lock()};
+
+    auto const current = m_signals.load(std::memory_order_relaxed);
+    for (auto iter = m_observers.begin(), end = m_observers.end(); iter != end;) {
+        auto &observer = *iter;
+        if (observer.m_badge != badge) {
             ++iter;
             continue;
         }

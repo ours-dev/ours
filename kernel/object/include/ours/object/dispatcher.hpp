@@ -74,8 +74,10 @@ class Dispatcher: public ustl::RefCounted<Dispatcher, ustl::sync::ThreadSafePoli
     /// told at once (on_match) and is never linked. Without that, a waiter
     /// that arrives after the signal went up would wait for a change that
     /// already happened. |handle| identifies the handle the observer watches
-    /// through, for cancel().
-    auto attach_observer(SignalObserver *, void const *handle, Signals) -> Status;
+    /// through, for cancel(), and |badge| that handle's badge, for
+    /// cancel_badged().
+    auto attach_observer(SignalObserver *, void const *handle, Signals, void const *badge = nullptr)
+        -> Status;
 
     /// attach_observer() for an object_wait_async observer, which is first
     /// registered with |port|, under this object's lock and before the level
@@ -86,7 +88,7 @@ class Dispatcher: public ustl::RefCounted<Dispatcher, ustl::sync::ThreadSafePoli
     /// the other. Fails as PortDispatcher::register_observer() does, and then
     /// nothing is attached and the caller still owns |observer|.
     auto attach_port_observer(PortObserver *observer, PortDispatcher &port, void const *handle,
-                              Signals signals) -> Status;
+                              Signals signals, void const *badge = nullptr) -> Status;
 
     /// Stops |observer| watching, if it still is, and reports the signals
     /// asserted now.
@@ -107,6 +109,9 @@ class Dispatcher: public ustl::RefCounted<Dispatcher, ustl::sync::ThreadSafePoli
     /// table's lock; ~Handle calls it again as the handle dies, with no lock
     /// held, and normally finds nothing left to cancel.
     auto cancel(void const *handle) -> void;
+
+    /// cancel() for every handle that carries |badge|, which has been revoked.
+    auto cancel_badged(void const *badge) -> void;
 
     /// The signals asserted right now. A snapshot: they may change the moment
     /// this returns.

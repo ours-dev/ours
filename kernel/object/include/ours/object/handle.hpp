@@ -4,6 +4,7 @@
 #define OURS_OBJECT_HANDLE_HPP 1
 
 #include <ours/handle.hpp>
+#include <ours/object/badge.hpp>
 #include <ours/object/dispatcher.hpp>
 #include <ours/object/types.hpp>
 
@@ -116,6 +117,15 @@ class Handle final {
     /// had |source| been the last handle. HandleTable::duplicate() is the caller that honours this.
     static auto clone(Self *source, Rights rights) -> ustl::Box<Self>;
 
+    /// clone() under a new badge: |source| carries none. Charged and empty as clone(), and under
+    /// the same rule for |source|.
+    static auto mint(Self *source, Rights rights, ustl::Arc<Badge> badge) -> ustl::Box<Self>;
+
+    /// The handle that takes |source|'s place, with rights the kernel chooses, which may be more
+    /// than |source| grants: the same object under the same badge. |source| is the caller's, out
+    /// of its table.
+    static auto replace(Self *source, Rights rights) -> ustl::Box<Self>;
+
     /// The live handle whose base value is |base_value|, if there is one.
     ///
     /// Two of the five checks a handle value passes (handle-lookup.md): the
@@ -155,6 +165,19 @@ class Handle final {
         return (m_rights & desired) == desired;
     }
 
+    /// Empty for a handle no badged mint made.
+    [[nodiscard]]
+    auto badge() const -> ustl::Arc<Badge> const & {
+        return m_badge;
+    }
+
+    /// Whether the handle's badge has been revoked. Such a handle answers to nothing but being
+    /// closed or consumed (HandleTable::lookup_locked()).
+    [[nodiscard]]
+    auto is_revoked() const -> bool {
+        return m_badge && m_badge->is_revoked();
+    }
+
     [[nodiscard]]
     auto base_value() const -> u32 {
         return m_base_value;
@@ -174,7 +197,10 @@ class Handle final {
 
   private:
     Handle(ustl::Arc<Dispatcher> dispatcher, Rights rights, u32 base_value,
-           ustl::Arc<HandleAccount> account);
+           ustl::Arc<HandleAccount> account, ustl::Arc<Badge> badge);
+
+    /// Another handle to |source|'s object, for clone(), mint() and replace().
+    static auto copy_of(Self *source, Rights rights, ustl::Arc<Badge> badge) -> ustl::Box<Self>;
 
     /// Claims an arena slot for a new handle; none when the arena is full.
     static auto reserve_slot() -> ustl::Option<u32>;
@@ -184,7 +210,8 @@ class Handle final {
     /// Handle exists, so that it can never be observed lower than the number
     /// of handles that name it.
     static auto emplace(u32 base_value, ustl::Arc<Dispatcher> dispatcher, Rights rights,
-                        ustl::Arc<HandleAccount> account) -> ustl::Box<Self>;
+                        ustl::Arc<HandleAccount> account, ustl::Arc<Badge> badge)
+        -> ustl::Box<Self>;
 
     std::atomic<KoId> m_table_koid;
     ustl::Arc<Dispatcher> m_dispatcher;
@@ -192,6 +219,7 @@ class Handle final {
     /// The process that created this handle, as the account it is charged
     /// to; empty for a handle the kernel made on its own behalf.
     ustl::Arc<HandleAccount> m_account;
+    ustl::Arc<Badge> m_badge;
     Rights const m_rights;
     u32 const m_base_value;
 

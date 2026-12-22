@@ -1861,6 +1861,76 @@ auto EventBroker::resolve_frame_vmo(KoId const domain_koid, ours::Uandle const f
     return Status::Ok;
 }
 
+auto EventBroker::resolve_notify_ring_locked(KoId const domain_koid, ours::Uandle const notify_ring,
+                                             u64 *const token_io, RingId *const out) -> Status {
+    if (!is_cap_uandle(notify_ring)) {
+        return Status::BadHandle;
+    }
+    auto const domain_id = find_domain_locked(domain_koid, token_io);
+    if (domain_id.is_none()) {
+        return Status::BadHandle;
+    }
+    auto *const space = m_domain_spaces[domain_id->index].load(std::memory_order_relaxed);
+    if (space == nullptr) {
+        return Status::BadHandle;
+    }
+    auto const notify = space->caps.resolve(cap_uandle_to_slot(notify_ring), ecs_cap::Rights::None);
+    if (!notify.has_value()) {
+        return to_status(notify.error());
+    }
+    if (!m_quotas.is_active(notify->quota)) {
+        return Status::BadHandle;
+    }
+    if (notify->kind != ecs_cap::PrimitiveKind::EventRing) {
+        return Status::BadType;
+    }
+    if (!ecs_cap::has_all(notify->rights, ecs_cap::Rights::Receive)) {
+        return Status::AccessDenied;
+    }
+    auto const ring_id = RingId{
+        .index = notify->entity_index,
+        .generation = notify->entity_generation,
+    };
+    if (!m_rings.column<RingMeta>(ring_id).has_value()) {
+        return Status::BadHandle;
+    }
+    *out = ring_id;
+    return Status::Ok;
+}
+
+auto EventBroker::push_badge_revoked_locked(RingId const ring_id, u64 const badge) -> Status {
+    ::event_ring::CompletionEntry const notice{
+        .kind = ::event_ring::CompletionKind::BadgeRevoked,
+        .mode = ::event_ring::PayloadMode::Inline,
+        .inline_size = 0,
+        .status = 0,
+        .correlation_id = 0,
+        .sender_badge = badge,
+        .reply = ours::Uandle::Invalid,
+        .ordinal = 0,
+    };
+    return push_cqe_to_ring(ring_id, notice);
+}
+
+auto EventBroker::check_notify_ring(KoId const domain_koid, ours::Uandle const notify_ring,
+                                    u64 *const token_io) -> Status {
+    Guard guard{m_lock};
+    RingId ignored{};
+    return resolve_notify_ring_locked(domain_koid, notify_ring, token_io, &ignored);
+}
+
+auto EventBroker::post_badge_revoked(KoId const domain_koid, ours::Uandle const notify_ring,
+                                     u64 const badge, u64 *const token_io) -> Status {
+    Guard guard{m_lock};
+    RingId ring_id{};
+    if (auto const status =
+            resolve_notify_ring_locked(domain_koid, notify_ring, token_io, &ring_id);
+        status != Status::Ok) {
+        return status;
+    }
+    return push_badge_revoked_locked(ring_id, badge);
+}
+
 auto EventBroker::revoke_handle(KoId const domain_koid, ours::Uandle const target_handle,
                                 ours::Uandle const notify_ring, u64 *const token_io) -> Status {
     if (!is_cap_uandle(target_handle)) {
@@ -1905,26 +1975,10 @@ auto EventBroker::revoke_handle(KoId const domain_koid, ours::Uandle const targe
 
         RingId notify_ring_id{};
         if (notify_ring != ours::Uandle::Invalid) {
-            auto const notify =
-                caps.resolve(cap_uandle_to_slot(notify_ring), ecs_cap::Rights::None);
-            if (!notify.has_value()) {
-                return to_status(notify.error());
-            }
-            if (!m_quotas.is_active(notify->quota)) {
-                return Status::BadHandle;
-            }
-            if (notify->kind != ecs_cap::PrimitiveKind::EventRing) {
-                return Status::BadType;
-            }
-            if (!ecs_cap::has_all(notify->rights, ecs_cap::Rights::Receive)) {
-                return Status::AccessDenied;
-            }
-            notify_ring_id = RingId{
-                .index = notify->entity_index,
-                .generation = notify->entity_generation,
-            };
-            if (!m_rings.column<RingMeta>(notify_ring_id).has_value()) {
-                return Status::BadHandle;
+            if (auto const st =
+                    resolve_notify_ring_locked(domain_koid, notify_ring, token_io, &notify_ring_id);
+                st != Status::Ok) {
+                return st;
             }
         }
 
@@ -1944,19 +1998,7 @@ auto EventBroker::revoke_handle(KoId const domain_koid, ours::Uandle const targe
             }
 
             if (notify_ring_id.alive() && m_rings.column<RingMeta>(notify_ring_id).has_value()) {
-                ::event_ring::CompletionEntry const notice{
-                    .kind = ::event_ring::CompletionKind::BadgeRevoked,
-                    .mode = ::event_ring::PayloadMode::Inline,
-                    .inline_size = 0,
-                    .status = 0,
-                    .correlation_id = 0,
-                    .sender_badge = revoked_badge,
-                    .reply = ours::Uandle::Invalid,
-                    .ordinal = 0,
-                };
-                if (auto const st = push_cqe_to_ring(notify_ring_id, notice); st != Status::Ok) {
-                    return st;
-                }
+                return push_badge_revoked_locked(notify_ring_id, revoked_badge);
             }
             return Status::Ok;
         }
@@ -3830,7 +3872,8 @@ auto EventBroker::rollback_delegated_payload(DelegatedCapCleanup &cleanup) noexc
     if (cleanup.obj_count > 0u && cleanup.dst_table) {
         for (u8 i = 0; i < cleanup.obj_count; ++i) {
             if (cleanup.dst_obj_handles[i] != ours::Uandle::Invalid) {
-                auto removed = cleanup.dst_table->remove(cleanup.dst_obj_handles[i]);
+                // close(), not remove(): a handle revoked in between still goes back.
+                auto removed = cleanup.dst_table->close(cleanup.dst_obj_handles[i]);
                 if (cleanup.was_move && cleanup.src_table) {
                     if (cleanup.moved_orig_objs[i]) {
                         auto _ = cleanup.src_table->add(ustl::move(cleanup.moved_orig_objs[i]));

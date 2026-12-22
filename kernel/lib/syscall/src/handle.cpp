@@ -55,7 +55,7 @@ auto uandle_close(ours::Uandle const handle) -> Status {
     // lock was released inside remove(). Destroying the last handle to an
     // object runs its on_zero_handles(), which may take locks of its own; the
     // table's lock must not be held around that.
-    auto closed = process->handle_table().remove(handle);
+    auto closed = process->handle_table().close(handle);
     if (!closed) {
         return Status::BadHandle;
     }

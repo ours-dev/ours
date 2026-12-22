@@ -16,6 +16,19 @@
 #include <ustl/util/noncopyable.hpp>
 
 namespace ours::object {
+/// What revoking a badge acts on, taken from a handle that may revoke it
+/// (HandleTable::get_revocable()). Apart from the handle, so that a caller can check its other
+/// arguments between the two, with no lock held.
+struct RevocationTarget {
+    ustl::Arc<Badge> badge;
+    ustl::Arc<Dispatcher> object;
+
+    /// Cuts off every handle of the badge and ends the waits made through them, as closing each
+    /// would. BadHandle when the badge is already revoked: of two revokers one does it.
+    [[nodiscard]]
+    auto revoke() -> Status;
+};
+
 /// The handles one process holds, and the only way from a handle value in a register to the object
 /// it names. The Handles themselves live in the system-wide arena (handle.hpp); a table only links
 /// the ones that are its own and answers for them. A value resolves here after five checks
@@ -72,6 +85,25 @@ class HandleTable: public ustl::RefCounted<HandleTable, ustl::sync::ThreadSafePo
     /// -- which closes it -- happens outside this table's lock.
     [[nodiscard]]
     auto remove(ours::Uandle value) -> ustl::Box<Handle>;
+
+    /// Takes the handle |value| names out, revoked or not, for the caller to destroy or to put
+    /// back: closing is the one thing a revoked handle still allows. Empty when the value names
+    /// nothing.
+    [[nodiscard]]
+    auto close(ours::Uandle value) -> ustl::Box<Handle>;
+
+    /// A copy of |value|'s handle with the rights of it that |mask| also names (SameRights, alone,
+    /// means all of them), for the caller to add. With |badge| not zero the copy is stamped with a
+    /// new badge and loses Mint; with zero it keeps the source's badge. BadHandle; AccessDenied
+    /// without Mint for a badge, without Duplicate for none; InvArgs for a mask that names no
+    /// right; NoMemory; NoResource.
+    [[nodiscard]]
+    auto mint(ours::Uandle value, Rights mask, u64 badge, ustl::Box<Handle> *out) -> Status;
+
+    /// What revoking through |value| would act on. BadHandle; AccessDenied without Destroy;
+    /// InvArgs for a handle with no badge.
+    [[nodiscard]]
+    auto get_revocable(ours::Uandle value, RevocationTarget *out) -> Status;
 
     /// Takes the |count| handles |values| names out of this table, for a
     /// message written to |channel|; see the definition. Every handle found
@@ -181,8 +213,13 @@ class HandleTable: public ustl::RefCounted<HandleTable, ustl::sync::ThreadSafePo
 
   private:
     /// The five checks. Null when any of them fails.
+    /// The handle |value| names in this table, if it can be used: a revoked one is not found.
     [[nodiscard]]
     TA_REQUIRES(m_lock) auto lookup_locked(ours::Uandle value) const -> Handle *;
+
+    /// The same, revoked or not, for the paths that only take the handle away.
+    [[nodiscard]]
+    TA_REQUIRES(m_lock) auto lookup_any_locked(ours::Uandle value) const -> Handle *;
 
     /// Takes |handle|, which is in this table, out of it; see the definition.
     TA_REQUIRES(m_lock) auto unlink_locked(Handle *handle) -> ustl::Box<Handle>;

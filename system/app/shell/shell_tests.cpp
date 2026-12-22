@@ -2086,6 +2086,86 @@ auto check_vfs(bool const component) -> void {
     }
 }
 
+/// A badge on an object handle, through the system calls: a copy of a VMO's handle is stamped, the
+/// badge revoked, and the revocation reported on a ring. The handle table's own rules are the
+/// kernel's tests (HandleRevoke).
+auto check_object_badge(ours::Uandle const vma) -> void {
+    using ours::Rights;
+    using ours::Status;
+    using ours::Uandle;
+
+    constexpr auto PAGE = ours::EVENT_RING_VMO_BYTES;
+    constexpr auto RW = ours::VmOptions::PermRead | ours::VmOptions::PermWrite;
+    constexpr u64 BADGE = 0xBAD6Eull;
+
+    auto vmo = Uandle::Invalid;
+    auto badged = Uandle::Invalid;
+    auto given = Uandle::Invalid;
+    auto refused = Uandle::Invalid;
+    auto ring = Uandle::Invalid;
+    auto ring_vmo = Uandle::Invalid;
+    ours::VirtAddr ring_addr{};
+    u64 size = 0;
+    auto ok =
+        expect("shell: vmo_create(badge) = ", ours::vmo_create(4096, ours::VmoOptions::None, &vmo),
+               Status::Ok);
+    ok &= expect("shell: ring_create(badge notices) = ",
+                 ours::ring_create(ours::RingCreateOptions::None, &ring, &ring_vmo), Status::Ok);
+    ok &= expect("shell: vma_map(badge notices) = ",
+                 ours::vma_map(vma, RW, 0, ring_vmo, 0, PAGE, &ring_addr), Status::Ok);
+
+    ok &= expect("shell: uandle_mint(vmo, badge) = ",
+                 ours::uandle_mint(vmo, Rights::SameRights, BADGE, &badged), Status::Ok);
+    ok &= expect("shell: uandle_mint(badged vmo, badge) = ",
+                 ours::uandle_mint(badged, Rights::SameRights, BADGE, &refused),
+                 Status::AccessDenied);
+    ok &= expect(
+        "shell: uandle_mint(badged vmo, no badge) = ",
+        ours::uandle_mint(badged, Rights::Transfer | Rights::Inspect | Rights::Read, 0, &given),
+        Status::Ok);
+    ok &= expect("shell: uandle_revoke(without Destroy) = ",
+                 ours::uandle_revoke(given, Uandle::Invalid), Status::AccessDenied);
+    ok &= expect("shell: uandle_revoke(unbadged vmo) = ", ours::uandle_revoke(vmo, Uandle::Invalid),
+                 Status::InvArgs);
+    ok &= expect("shell: uandle_revoke(badged vmo, notify a vmo) = ",
+                 ours::uandle_revoke(badged, vmo), Status::BadHandle);
+    ok &= expect("shell: vmo_get_size(before the revoke) = ", ours::vmo_get_size(given, &size),
+                 Status::Ok);
+
+    ok &= expect("shell: uandle_revoke(badged vmo) = ", ours::uandle_revoke(badged, ring),
+                 Status::Ok);
+    ok &= expect("shell: vmo_get_size(revoked copy) = ", ours::vmo_get_size(given, &size),
+                 Status::BadHandle);
+    ok &= expect("shell: uandle_revoke(revoked) = ", ours::uandle_revoke(badged, ring),
+                 Status::BadHandle);
+    ok &= expect("shell: vmo_get_size(the source) = ", ours::vmo_get_size(vmo, &size), Status::Ok);
+
+    u64 badge_seen = 0;
+    if (ring_addr != ours::VirtAddr{0}) {
+        using SharedPage = event_ring::SharedRingPage<ours::EVENT_RING_CAPACITY>;
+        event_ring::MappedRingEndpoint<ours::EVENT_RING_CAPACITY> endpoint{
+            *reinterpret_cast<SharedPage *>(ring_addr), ring};
+        auto const drained = endpoint.drain_cq(4, [&](event_ring::CompletionEntry const &cqe) {
+            if (cqe.kind == event_ring::CompletionKind::BadgeRevoked) {
+                badge_seen = cqe.sender_badge;
+            }
+        });
+        ok &= drained.has_value() && *drained == 1u;
+        ok &= ours::vma_unmap(vma, ring_addr, PAGE) == Status::Ok;
+    }
+    ok &= badge_seen == BADGE;
+
+    for (auto const value: {given, badged, vmo, ring, ring_vmo}) {
+        ok &= ours::uandle_close(value) == Status::Ok;
+    }
+
+    if (ok) {
+        auto _ = ort::debug_line("shell: object badge checks passed");
+    } else {
+        auto _ = ort::debug_line("shell: object badge checks FAILED");
+    }
+}
+
 /// Handles that travel in messages: out of the writer's table, into the
 /// reader's, and consumed whatever the write answers.
 ///
@@ -10141,6 +10221,7 @@ auto run(Inputs const &inputs) -> void {
     check_handle_close(inputs.job);
     check_channel_loopback();
     check_handle_transfer();
+    check_object_badge(inputs.vma);
     check_port();
     check_wait_async();
     check_port_observer_limit();

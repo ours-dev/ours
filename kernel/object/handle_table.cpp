@@ -11,6 +11,21 @@
 #include <heap/new.hpp>
 
 namespace ours::object {
+namespace {
+    /// Every right that is defined: Mint is the highest.
+    constexpr auto DEFINED_RIGHTS = (std::to_underlying(Rights::Mint) << 1) - 1;
+} // namespace
+
+auto RevocationTarget::revoke() -> Status {
+    // The flag first, then the waits: a wait attached after cancel_badged() ran finds the flag set
+    // (HandleTable::attach_observer()).
+    if (!badge->revoke()) {
+        return Status::BadHandle;
+    }
+    object->cancel_badged(badge.as_ptr());
+    return Status::Ok;
+}
+
 HandleTable::HandleTable()
     : m_koid(KoIdGenerator::generate()), m_random(0), m_handles(), m_count(0) {}
 
@@ -83,9 +98,19 @@ auto HandleTable::unlink_locked(Handle *const handle) -> ustl::Box<Handle> {
     return ustl::Box<Handle>::from_raw(handle);
 }
 
+/// Takes the handle |value| names out, to be used: a revoked one is taken too, so that whatever
+/// consumes handles consumes it, and is destroyed here, after the lock, and not handed out.
 auto HandleTable::remove(ours::Uandle const value) -> ustl::Box<Handle> {
+    auto taken = close(value);
+    if (taken && taken->is_revoked()) {
+        return ustl::Box<Handle>();
+    }
+    return taken;
+}
+
+auto HandleTable::close(ours::Uandle const value) -> ustl::Box<Handle> {
     Guard guard{m_lock};
-    auto *const handle = lookup_locked(value);
+    auto *const handle = lookup_any_locked(value);
     if (handle == nullptr) {
         return ustl::Box<Handle>();
     }
@@ -102,7 +127,8 @@ auto HandleTable::remove(ours::Uandle const value) -> ustl::Box<Handle> {
 /// removal already took -- leaves its slot empty. The first failure is the
 /// answer, in the order the values were given:
 ///
-///   BadHandle      the value names no handle here;
+///   BadHandle      the value names no handle here, or a revoked one, which is taken
+///                  like the others;
 ///   AccessDenied   the handle lacks Transfer;
 ///   NotSupported   the handle is |channel| itself -- a channel end queued on
 ///                  its own peer would keep both ends alive through their own
@@ -122,13 +148,15 @@ auto HandleTable::remove_for_transfer(ours::Uandle const *const values, u32 cons
 
     Guard guard{m_lock};
     for (u32 i = 0; i < count; ++i) {
-        auto *const handle = lookup_locked(values[i]);
+        auto *const handle = lookup_any_locked(values[i]);
         if (handle == nullptr) {
             latch(Status::BadHandle);
             continue;
         }
         out[i] = unlink_locked(handle);
-        if (!out[i]->has_rights(Rights::Transfer)) {
+        if (out[i]->is_revoked()) {
+            latch(Status::BadHandle);
+        } else if (!out[i]->has_rights(Rights::Transfer)) {
             latch(Status::AccessDenied);
         } else if (out[i]->dispatcher().as_ptr() == channel) {
             latch(Status::NotSupported);
@@ -189,6 +217,60 @@ auto HandleTable::duplicate(ours::Uandle const value, Rights rights, ustl::Box<H
     return Status::Ok;
 }
 
+auto HandleTable::mint(ours::Uandle const value, Rights const mask, u64 const badge,
+                       ustl::Box<Handle> *const out) -> Status {
+    Guard guard{m_lock};
+    auto *const source = lookup_locked(value);
+    if (source == nullptr) {
+        return Status::BadHandle;
+    }
+    auto needed = Rights::Duplicate;
+    if (badge != 0u) {
+        needed = Rights::Mint;
+    }
+    if (!source->has_rights(needed)) {
+        return Status::AccessDenied;
+    }
+    auto rights = source->rights();
+    if (mask != Rights::SameRights) {
+        if ((std::to_underlying(mask) & ~DEFINED_RIGHTS) != 0u) {
+            return Status::InvArgs;
+        }
+        rights = rights & mask;
+    }
+
+    if (badge == 0u) {
+        *out = Handle::clone(source, rights);
+    } else {
+        auto made = ustl::Arc<Badge>::adopt(new (mm::ALLOC_KERNEL) Badge(badge));
+        if (!made) {
+            return Status::NoMemory;
+        }
+        *out = Handle::mint(source, rights & ~Rights::Mint, ustl::move(made));
+    }
+    if (!*out) {
+        return Status::NoResource;
+    }
+    return Status::Ok;
+}
+
+auto HandleTable::get_revocable(ours::Uandle const value, RevocationTarget *const out) -> Status {
+    Guard guard{m_lock};
+    auto const *const handle = lookup_locked(value);
+    if (handle == nullptr) {
+        return Status::BadHandle;
+    }
+    if (!handle->has_rights(Rights::Destroy)) {
+        return Status::AccessDenied;
+    }
+    if (!handle->badge()) {
+        return Status::InvArgs;
+    }
+    out->badge = handle->badge();
+    out->object = handle->dispatcher();
+    return Status::Ok;
+}
+
 auto HandleTable::attach_observer(ours::Uandle const value, SignalObserver *const observer,
                                   Signals const signals, ustl::Arc<Dispatcher> *const object)
     -> Status {
@@ -201,7 +283,15 @@ auto HandleTable::attach_observer(ours::Uandle const value, SignalObserver *cons
         return Status::AccessDenied;
     }
     *object = handle->dispatcher();
-    return (*object)->attach_observer(observer, handle, signals);
+    auto const status =
+        (*object)->attach_observer(observer, handle, signals, handle->badge().as_ptr());
+    // A revoker does not take this table's lock. If the badge was revoked since the lookup, the
+    // revoker may have looked for waits before this one was there, so end it here. If it looked
+    // after, the object's lock made the flag visible to it and it ended the wait itself.
+    if (status == Status::Ok && handle->is_revoked()) {
+        (*object)->cancel(handle);
+    }
+    return status;
 }
 
 auto HandleTable::attach_port_observer(ours::Uandle const value, ours::Uandle const port_value,
@@ -249,14 +339,26 @@ auto HandleTable::attach_port_observer(ours::Uandle const value, ours::Uandle co
     // Registered with the port, then, level-triggered, either queued at once
     // or linked on the object, all under the object's lock. Refused (the port
     // is at PORT_MAX_OBSERVERS), it was never attached and is freed here.
-    auto const status = object->attach_port_observer(observer, port_ref, handle, signals);
+    auto const status =
+        object->attach_port_observer(observer, port_ref, handle, signals, handle->badge().as_ptr());
     if (status != Status::Ok) {
         auto refused = ustl::Box<PortObserver>::from_raw(observer);
+    } else if (handle->is_revoked()) {
+        // As in attach_observer().
+        object->cancel(handle);
     }
     return status;
 }
 
 auto HandleTable::lookup_locked(ours::Uandle const value) const -> Handle * {
+    auto *const handle = lookup_any_locked(value);
+    if (handle == nullptr || handle->is_revoked()) {
+        return nullptr;
+    }
+    return handle;
+}
+
+auto HandleTable::lookup_any_locked(ours::Uandle const value) const -> Handle * {
     // Decoding is value_of() run backwards, arithmetic on the number.
     auto const number = std::to_underlying(value);
 

@@ -118,6 +118,57 @@ auto ring_create(RingCreateOptions const options,
     return Status::Ok;
 }
 
+namespace {
+    /// uandle_mint() of a handle the object layer holds: the copy and its badge are the table's
+    /// (HandleTable::mint()), and it goes in only after its value reached the caller.
+    auto mint_object_handle(ProcessDispatcher &process, ours::Uandle const source,
+                            Rights const rights_mask, u64 const badge,
+                            user_copy::UserOutPtr<ours::Uandle> const out_handle) -> Status {
+        auto &table = process.handle_table();
+        ustl::Box<object::Handle> minted;
+        if (auto const status = table.mint(source, rights_mask, badge, &minted);
+            status != Status::Ok) {
+            return status;
+        }
+        if (auto const status = out_handle.copy_to_user(table.value_of(*minted));
+            status != Status::Ok) {
+            return status;
+        }
+        auto _ = table.add(ustl::move(minted));
+        return Status::Ok;
+    }
+
+    /// uandle_revoke() of a badge on an object handle. Both arguments are checked before anything
+    /// is revoked.
+    auto revoke_object_badge(ProcessDispatcher &process, ours::Uandle const target_handle,
+                             ours::Uandle const notify_ring) -> Status {
+        object::RevocationTarget target;
+        if (auto const status = process.handle_table().get_revocable(target_handle, &target);
+            status != Status::Ok) {
+            return status;
+        }
+
+        auto &broker = EventBroker::global();
+        auto const domain_koid = process.koid();
+        auto const before_tok = process.sandbox_token();
+        auto cached_tok = before_tok;
+        if (notify_ring != ours::Uandle::Invalid) {
+            if (auto const status = broker.check_notify_ring(domain_koid, notify_ring, &cached_tok);
+                status != Status::Ok) {
+                return status;
+            }
+        }
+
+        auto const badge = target.badge->value();
+        auto status = target.revoke();
+        if (status == Status::Ok && notify_ring != ours::Uandle::Invalid) {
+            status = broker.post_badge_revoked(domain_koid, notify_ring, badge, &cached_tok);
+        }
+        sync_sandbox_token(process, before_tok, cached_tok);
+        return status;
+    }
+} // namespace
+
 /// Derives a narrower or one-way badged `Uandle` from |src_handle| (`BadHandle > AccessDenied >
 /// InvArgs`), rolling back the minted slot if copying |out_handle| faults.
 auto uandle_mint(ours::Uandle const src_handle, Rights const rights_mask, u64 const badge,
@@ -127,14 +178,7 @@ auto uandle_mint(ours::Uandle const src_handle, Rights const rights_mask, u64 co
         return Status::BadState;
     }
     if (!event_ring_k::is_cap_uandle(src_handle)) {
-        if (src_handle != ours::Uandle::Invalid) {
-            ustl::Arc<object::Dispatcher> disp;
-            Rights held = Rights::None;
-            if (process->handle_table().get_untyped(src_handle, &disp, &held) == Status::Ok) {
-                return badge != 0u ? Status::AccessDenied : Status::BadType;
-            }
-        }
-        return Status::BadHandle;
+        return mint_object_handle(*process, src_handle, rights_mask, badge, out_handle);
     }
 
     auto const domain_koid = process->koid();
@@ -170,6 +214,9 @@ auto uandle_revoke(ours::Uandle const target_handle, ours::Uandle const notify_r
     auto *const process = ProcessDispatcher::current();
     if (process == nullptr) {
         return Status::BadState;
+    }
+    if (!event_ring_k::is_cap_uandle(target_handle)) {
+        return revoke_object_badge(*process, target_handle, notify_ring);
     }
     auto const before_tok = process->sandbox_token();
     auto cached_tok = before_tok;

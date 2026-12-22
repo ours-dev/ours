@@ -222,6 +222,18 @@ class EventBroker final {
     auto revoke_handle(KoId domain_koid, ours::Uandle target_handle, ours::Uandle notify_ring,
                        u64 *token_io = nullptr) -> Status;
 
+    /// Whether |notify_ring| can be told of a revocation: a ring of |domain_koid|'s that it
+    /// receives on. BadHandle > BadType > AccessDenied.
+    [[nodiscard]]
+    auto check_notify_ring(KoId domain_koid, ours::Uandle notify_ring, u64 *token_io = nullptr)
+        -> Status;
+
+    /// Posts a `BadgeRevoked` completion for |badge| onto |notify_ring|, checked again as
+    /// check_notify_ring() does.
+    [[nodiscard]]
+    auto post_badge_revoked(KoId domain_koid, ours::Uandle notify_ring, u64 badge,
+                            u64 *token_io = nullptr) -> Status;
+
     /// Verifies that |ring_handle| in |domain_koid| names a live `EventRing` with `Rights::Read`
     /// (`BadHandle > BadType > AccessDenied`) without acquiring the broker's global mutex.
     [[nodiscard]]
@@ -600,6 +612,15 @@ class EventBroker final {
     /// Completes every pending call made under a quota that is no longer active.
     TA_REQUIRES(m_lock)
     auto fail_revoked_replies_locked() noexcept -> void;
+
+    /// The ring |notify_ring| names in the domain of |domain_koid|, for a `BadgeRevoked` notice.
+    [[nodiscard]]
+    TA_REQUIRES(m_lock) auto resolve_notify_ring_locked(KoId domain_koid, ours::Uandle notify_ring,
+                                                        u64 *token_io, RingId *out) -> Status;
+
+    /// Queues the `BadgeRevoked` completion for |badge| on the ring |ring_id|.
+    [[nodiscard]]
+    TA_REQUIRES(m_lock) auto push_badge_revoked_locked(RingId ring_id, u64 badge) -> Status;
 
     /// Why the Send |sqe| was not delivered.
     [[nodiscard]]

@@ -179,7 +179,7 @@ auto vmo_replace_as_executable(ours::Uandle const vmo, ours::Uandle const vmex,
     }
 
     auto const rights = (original->rights() & ~Rights::Write) | Rights::Execute;
-    auto handle = object::Handle::make(original->dispatcher(), rights);
+    auto handle = object::Handle::replace(original.as_ptr_mut(), rights);
     if (!handle) {
         return Status::NoResource;
     }

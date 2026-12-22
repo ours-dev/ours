@@ -73,6 +73,9 @@ ours_syscalls_event_ring = [
       "badge; the derived handle receives |badge|, permanently strips",
       "Rights::Mint so recipients can never forge or alter sender identity, and",
       "binds to a dedicated child quota node for cascading revocation.",
+      "|source| may also be an object handle. A zero |badge| then needs",
+      "Rights::Duplicate and keeps the source's badge. Only a handle that",
+      "carries Rights::Mint can be badged; today that is a VMO's.",
     ]
     args = [
       {
@@ -106,6 +109,11 @@ ours_syscalls_event_ring = [
       "|notify_ring| is not Uandle::Invalid, posts a BadgeRevoked completion",
       "carrying the client's badge. For an unbadged root handle, tears down the",
       "underlying EventRing, Endpoint, or event source.",
+      "For an object handle, |target| must hold Rights::Destroy and carry a",
+      "badge. Every handle of the badge then answers BadHandle to everything but",
+      "close, waits made through them end as on close, and BadgeRevoked is",
+      "posted as above. What was made through those handles, such as a mapping,",
+      "stays.",
     ]
     args = [
       {

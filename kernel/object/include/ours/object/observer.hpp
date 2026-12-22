@@ -42,6 +42,8 @@ class SignalObserver {
 
     // Dispatcher state, guarded by KernelObject's lock.
     void const *m_handle;
+    /// The badge of that handle, for cancel_badged(); null for one with none.
+    void const *m_badge;
     Signals m_triggering_signals;
     ustl::collections::intrusive::ListMemberHook<> m_managed_hook;
     USTL_DECLARE_HOOK_OPTION(Self, m_managed_hook, ManagedOption);
