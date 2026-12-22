@@ -15,6 +15,7 @@ executable("ktest-test") {
     "matcher_test.cpp",
     "options_test.cpp",
     "plan_test.cpp",
+    "session_test.cpp",
     "summary_test.cpp",
   ]
   deps = [

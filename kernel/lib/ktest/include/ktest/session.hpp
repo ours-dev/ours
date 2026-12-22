@@ -25,7 +25,17 @@
 
 namespace ktest {
 
-/// |Services| provides `info`, `error`, `now` and `microseconds_since`.
+/// What makes the running context atomic, which a test has to leave as it found it: a spin lock
+/// it keeps, or interrupts it leaves off, breaks whatever runs on the CPU next.
+struct AtomicContext {
+    /// Spin locks the running CPU holds.
+    usize spin_locks_held{};
+
+    /// Whether interrupts are off.
+    bool irqs_disabled{};
+};
+
+/// |Services| provides `info`, `error`, `now`, `microseconds_since` and `atomic_context`.
 /// The thread check stays an ordinary function: assertion macros expand in
 /// every test translation unit, and a template parameter there would pull
 /// the kernel thread type into those files.
@@ -284,17 +294,33 @@ class Run {
 
         auto failures = usize{};
         auto elapsed_us = u64{};
+        auto const before = m_services.atomic_context();
         {
             internal::ActiveTest::Publish const published(internal::ACTIVE_TEST);
             auto const started = m_services.now();
             failures = record.run(reporter);
             elapsed_us = m_services.microseconds_since(started);
         }
+        auto const after = m_services.atomic_context();
         // The results outlive the publish, until the next test is published.
         auto const &test = internal::ACTIVE_TEST;
-        auto const checks = test.checks();
+        auto checks = test.checks();
         auto const skipped = test.skipped();
         auto const *const reason = test.skip_reason();
+
+        // Compared with what the test started with, so that a lock an earlier test kept is not
+        // charged to every test after it. It counts as one more failed check.
+        if (after.spin_locks_held != before.spin_locks_held ||
+            after.irqs_disabled != before.irqs_disabled) {
+            m_services.error(
+                "ktest: FAIL {} {}:{}: returned with {} spin lock(s) held and "
+                "interrupts {}, having started with {} and interrupts {}",
+                record.name, std::string_view{record.location.file_name()}, record.location.line(),
+                after.spin_locks_held, std::string_view{after.irqs_disabled ? "off" : "on"},
+                before.spin_locks_held, std::string_view{before.irqs_disabled ? "off" : "on"});
+            failures += 1;
+            checks += 1;
+        }
 
         auto const failed = failures != 0;
         if (failed) {

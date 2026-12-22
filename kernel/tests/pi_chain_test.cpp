@@ -1048,6 +1048,23 @@ namespace {
         return 0;
     }
 
+    /// Takes |queue| and then |owner| under |token|, as a walk does: |owner|'s holder may be the
+    /// older claim, and the walk then lets |queue| go and starts again under the same token. A
+    /// thread that runs takes its own PI lock whenever its CPU reschedules, so a test that asserts
+    /// the second lock is free fails on that moment, and returns still holding the first.
+    TA_NO_THREAD_SAFETY_ANALYSIS
+    auto take_pair(sync::ChainSpinLock &queue, sync::ChainSpinLock &owner, Token const token)
+        -> void {
+        while (true) {
+            queue.acquire_first_in_chain(token);
+            if (owner.acquire_in_chain(token) == Result::Ok) {
+                return;
+            }
+            queue.release();
+            arch::spin_hint();
+        }
+    }
+
     /// The end of the chain is a thread that runs, on a CPU of its own, with
     /// its place in that CPU's run queue: its weight changes under it, and the
     /// run queue's accounting has to follow.
@@ -1090,8 +1107,7 @@ namespace {
             arch::AutoInterruptDisabler const no_interrupts;
             auto &queue_lock = node_lock(*fixture, 2 * (LENGTH - 1) + 1);
             auto &owner_lock = thread->get_pi_lock().lock();
-            ASSERT_TRUE(take_first(queue_lock, token), "the last queue is free");
-            ASSERT_TRUE(take_first(owner_lock, token), "the runner's PI lock is free");
+            take_pair(queue_lock, owner_lock, token);
             auto const walk = OwnedWaitQueueTestAccess::lock_stopping_at_cycles(thread);
             EXPECT_TRUE(walk.result == Result::Ok, "a thread that waits for nobody ends the chain");
             OwnedWaitQueueTestAccess::add_edge(fixture->queue[LENGTH - 1], *thread, walk.cycle_at);
@@ -1111,8 +1127,7 @@ namespace {
             arch::AutoInterruptDisabler const no_interrupts;
             auto &queue_lock = node_lock(*fixture, 2 * (LENGTH - 1) + 1);
             auto &owner_lock = thread->get_pi_lock().lock();
-            ASSERT_TRUE(take_first(queue_lock, token), "the last queue is free again");
-            ASSERT_TRUE(take_first(owner_lock, token), "the runner's PI lock is free again");
+            take_pair(queue_lock, owner_lock, token);
             OwnedWaitQueueTestAccess::remove_edge(fixture->queue[LENGTH - 1], *thread, nullptr);
             release(owner_lock);
             release(queue_lock);

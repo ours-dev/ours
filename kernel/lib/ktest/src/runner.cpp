@@ -21,10 +21,13 @@
 #include <string_view>
 #include <utility>
 
+#include <arch/auto_interrupt_disabler.hpp>
+#include <arch/interrupt.hpp>
 #include <gktl/command.hpp>
 #include <hsien/runner.hpp>
 #include <logz4/log.hpp>
 #include <ours/status.hpp>
+#include <ours/sync/spin_lock.hpp>
 #include <ours/task/thread.hpp>
 #include <ours/time/clock.hpp>
 
@@ -54,6 +57,17 @@ struct KernelServices {
         return static_cast<u64>(
             ::ours::duration_cast<::ours::Microseconds>(::ours::time::SteadyClock::now() - started)
                 .count());
+    }
+
+    /// The count is the running CPU's, so it is read with interrupts off: a thread moved to
+    /// another CPU in the middle of the read would answer with a count not its own. A test that
+    /// keeps a lock and is moved before this reads is not caught; nothing counts locks by thread.
+    [[nodiscard]]
+    auto atomic_context() const -> AtomicContext {
+        auto const irqs_off = ::arch::irqs_disabled();
+        ::arch::AutoInterruptDisabler const no_interrupts;
+        return {.spin_locks_held = ::ours::sync::SpinLock::num_held_cpu(),
+                .irqs_disabled = irqs_off};
     }
 };
 
