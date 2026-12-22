@@ -1,7 +1,7 @@
 # mutex-convoy: a release wakes the head waiter and leaves the mutex free
 
 **Date**: 2026-12-22
-**Status**: Proposed
+**Status**: Accepted
 
 ## Problem
 
@@ -31,7 +31,9 @@ The owner pointer and three bits. `Handoff` is declared today and unused; `Woken
 | `Woken` | One waiter has been taken off the queue and woken, and has not yet taken the mutex or parked again. While it is set a release wakes nobody |
 | `Handoff` | A waiter that was woken found the mutex held and claims the next release. No other thread may take a free mutex that has it |
 
-The invariant that keeps waiters alive: **no owner and `Contended` implies `Woken`**. A free mutex with waiters always has one of them coming.
+The invariant that keeps waiters alive: **no owner and `Contended` implies `Woken`**. A free mutex with waiters always has one of them coming. `Woken` and `Handoff` each imply `Contended`, so while either is set every release goes through the queue's lock.
+
+One write is made with no lock while another thread's release is under way: the woken waiter's `Handoff`. The release therefore publishes with a compare-exchange that it repeats.
 
 ### Release with `Contended` set, under the queue's lock
 
@@ -55,8 +57,8 @@ A thread that has not been queued:
 A thread woken from the queue:
 
 - owns the mutex already, if the release handed it over: done;
-- takes it if it is free, clearing `Woken` and `Handoff`, and `Contended` too if the queue is empty;
-- if it is held, sets `Handoff` (decision D2) and spins. The next release reserves the mutex for it;
+- takes it if it is free, under the queue's lock, clearing `Woken` and `Handoff`, and `Contended` too if the queue is empty;
+- if it is held, sets `Handoff` (decision D2) and spins. The next release reserves the mutex for it. A waiter that finds it held under the queue's lock sets the bit there, whether it then parks or goes back to spin: one that only ever lost the race between its look and that lock would otherwise never claim;
 - if the spin ends first, parks again **at the place it had**, clearing `Woken` and leaving `Handoff`: the next release then hands the mutex to the head of the queue.
 
 The one addition to the wait queue: a park that keeps the arrival time of the thread's earlier park. The queue's key is the arrival time and the weight, so a waiter that lost keeps its place; today a park always arrives now.
@@ -100,11 +102,13 @@ While a woken waiter is delayed before it looks, other threads take the mutex an
 | Decision | Options | Recommendation | User's prediction | Decided |
 |---|---|---|---|---|
 | D1: who inherits while a woken waiter is on its way | (a) strict: a thread that takes a mutex with `Contended` does so under the queue's lock and becomes the queue's owner; (b) lazy: it takes it by one compare-exchange, and the queue has an owner again only when a thread next parks | (a): the queue of a held mutex always has the holder as owner, as now, for one more queue-lock round for each contended acquire | None | (a), 2026-12-22 |
-| D2: when the woken waiter claims the next release | (a) the first time it finds the mutex held; (b) only after it has waited 1 ms | (a): the wait is bounded in releases and needs no clock; (b) gives a hot loop more throughput and others a longer worst wait | None | |
+| D2: when the woken waiter claims the next release | (a) the first time it finds the mutex held; (b) only after it has waited 1 ms | (a): the wait is bounded in releases and needs no clock; (b) gives a hot loop more throughput and others a longer worst wait | None | (a), 2026-12-22 |
 
 D1 changes nothing that can be seen under the default round-robin discipline, which gives a slice whatever the weight; it matters under Fair, where the inherited weight decides the holder's share of its CPU.
 
 ## Testing and verification
+
+`model.py` explores every interleaving of the state word, the queue and up to four threads: the invariants above hold, and no thread can be kept out for ever if the queue's lock is eventually granted to a thread that keeps asking for it. Taking the claim out of the design, or the queue's owner, or clearing `Woken` without parking, each makes it fail.
 
 Kernel tests, written first:
 
