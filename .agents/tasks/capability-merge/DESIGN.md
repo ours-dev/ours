@@ -1,0 +1,143 @@
+# capability-merge: one capability system, the object layer's handle table
+
+**Date**: 2026-12-22
+**Status**: Proposed
+
+## Problem
+The kernel has two capability systems. `object::HandleTable` holds channels, VMOs, threads and the other kernel objects. `ecs_cap::CapTable`, inside `EventBroker`, holds rings, endpoints, frames and the interrupt, timer and signal tokens. They share `ours::Rights` and the `ours::Uandle` number space (low bits `0b11` and `0b01`) and nothing else. The second one was built by an experiment meant to replace the object layer's message path; on 2026-12-22 the user kept Channel, so both stay unless they are merged.
+
+What it costs, read from the code:
+
+- Each rule is written twice. `uandle_duplicate`, `uandle_close` and `process_start` branch on the tag bits (`kernel/lib/syscall/src/handle.cpp`, `process.cpp`), and `HandleTransfer` walks both tables.
+- A frame capability cannot be mapped: only the handle table is consulted by the calls that map by handle.
+- At most 64 processes can hold ring capabilities (`EventBroker::MAX_DOMAINS`). Handles have no such limit.
+- Badges and revocation exist for ring objects only; a Channel can be neither badged nor revoked.
+- `uandle_revoke` asks for no right: anyone holding a badged handle may revoke its badge.
+
+Who depends on the second system today: interrupt delivery in `pc-ps2` and `virtio-blk`, the `kv_vault` demo and the tests. No driver or service mints a badge or revokes one, so the move is cheap now and grows with every user.
+
+## Goals and non-goals
+Goals:
+
+- One table, one rights check, one revocation rule.
+- Everything a ring works with is a kernel object named by a handle.
+- A badge and its revocation work on any handle.
+- The ring's memory layout and the system calls `ring_create`, `endpoint_create`, `ring_enter`, `uandle_mint` and `uandle_revoke` keep their signatures.
+- The cost of `Send` is measured before and after.
+
+Non-goals: a ring waiting on handles (`.agents/tasks/event-ring-channel-binding/`); replacing Channel; a lock-free handle table, unless the measurement calls for it; reply handles, which are the state of one call and stay in the broker.
+
+## Design
+
+### Objects
+
+| Today | After |
+|---|---|
+| `CapTable` slot: kind, rights, entity, quota, badge | `object::Handle`: dispatcher, rights, badge |
+| `DomainCapSpace` per process, sandbox token, teardown hook | The process's `HandleTable`; closing every handle at exit is the teardown |
+| Ring entity | `EventRingDispatcher`, the receiving end |
+| Endpoint entity | `EndpointDispatcher`, the only thing a `Send` names |
+| Frame entity, `import_vmo`, `register_frame_vmo`, `resolve_frame_vmo` | The `VmoDispatcher` itself |
+| Interrupt, timer and signal tokens | Kernel objects (D5) |
+| `QuotaLedger`, which limits and revokes | Limits: `HandleAccount`, already 1024 per process. Revocation: the badge |
+| Reply handle, tag `0b10` | Unchanged |
+
+### Badge and revocation
+
+```cpp
+/// Shared by every handle that descends from one badged mint.
+struct Badge: ustl::RefCounted<Badge, ustl::sync::ThreadSafePolicy> {
+    u64 const value;
+    std::atomic<bool> revoked;
+    std::atomic<u32> pending_calls;
+};
+
+class Handle {
+    ustl::Arc<Badge> m_badge; ///< Empty for an unbadged handle.
+};
+```
+
+- A badge is stamped by a mint from an unbadged handle that holds `Rights::Mint`, and the result does not hold `Mint`. So a badged handle is never badged again, and revocation is one flag, not a tree. Today's quota tree cascades further only when a process dies, which closing its handles already covers.
+- Duplicating and transferring a handle keep its badge.
+- A revoked handle answers `BadHandle` to every use and can still be closed.
+
+As a caller sees it:
+
+| Handle is | Use | Close | Revoke |
+|---|---|---|---|
+| Live | Works | `Ok` | `Ok`, becomes revoked |
+| Revoked | `BadHandle` | `Ok` | `BadHandle` |
+| Closed | `BadHandle` | `BadHandle` | `BadHandle` |
+
+### Worked example
+
+A server S serves clients A and B on one ring.
+
+1. S calls `ring_create` and holds `R`, the receiving end.
+2. S calls `uandle_mint(R, Write, 0xA)` and gets a handle to the ring's endpoint carrying badge `0xA`. It duplicates it, keeps `ka` and gives the copy to A. Likewise for B.
+3. A sends. The broker resolves A's target in A's handle table, takes a reference, and records the pending call with the badge.
+4. S calls `uandle_revoke(ka, R)`. The badge is marked revoked, A's pending call is answered `Cancelled`, and `R` receives `BadgeRevoked`.
+5. A's next `Send` is refused with `BadHandle`. B is not affected.
+
+### Revocation against a call being recorded
+The invariant: once `uandle_revoke` returns, no call under the badge is pending and none can be recorded.
+
+- The sender, holding the server ring's `cq_lock`: add one to `pending_calls`, then read `revoked`; if set, undo and refuse; else write the pending record.
+- The revoker: set `revoked`, then read `pending_calls`; if not zero, scan the rings under their `cq_lock` and claim each call under the badge.
+
+With both pairs sequentially consistent, either the sender sees the flag or the revoker sees the count; in the second case the scan cannot pass the server's lock before the record is written. Claiming already makes each call answered once. When nothing is pending the revoker takes no ring lock, which is the case `docs/perf/261222/event-ring-call-completion.md` measured as 23% slower; the gain is to be measured.
+
+### Telling the receiver from the senders
+A handle keeps its object alive whatever its rights. If clients held handles to the ring itself, a dead server would leave the ring alive and its callers asleep. So a ring handle is the receiving end only, and minting from it, with or without a badge, yields a handle to the ring's endpoint (D2). When the last ring handle closes, `on_zero_handles` detaches the ring from its endpoints and answers its pending calls `PeerClosed`; an endpoint with no ring left answers `PeerClosed` to a `Send`. The ring holds the endpoint; the endpoint names its rings by id, so there is no reference cycle.
+
+A visible change: `uandle_duplicate` of a ring handle no longer makes a sending handle.
+
+### Handles carried by a message
+`HandleTransfer` uses what `channel_write` uses: `remove_for_transfer` from the sender's table and `add` to the receiver's, with the boxes held for the length of a chain so that a failure can put them back. The receiver's table is the one the ring's receiving handle was last added to (D4), which the ring records. Table mutexes are taken before any ring spin lock.
+
+### The path of a `Send`
+Resolving a target takes the process's `HandleTable` mutex, where today it reads a per-process table without a lock. `ring_enter` takes the mutex once for a run of entries, takes a reference per distinct target, and releases it before routing. The new costs are one mutex round trip per `ring_enter` and one reference count per target. The one that matters: threads of one process entering different rings now meet on one lock. Neither is measured.
+
+The handle arena has 4096 slots for the whole system (`HANDLE_ARENA_SLOTS`), and ring objects will now draw from it.
+
+### Order of work
+
+| Step | What | Verified by |
+|---|---|---|
+| 0 | Measure a lookup, `CapTable` against `HandleTable`, with 1 and 4 threads | A report in `docs/perf/`; settles D6 |
+| 1 | Badge on `Handle`; `uandle_mint` and `uandle_revoke` work on object handles, a Channel first | Kernel tests |
+| 2 | Ring and endpoint become dispatchers; their capability branches go | The `EventRing` kernel tests, shell checks, `ipc.bench` |
+| 3 | `HandleTransfer` on the handle table; frame entities go | Kernel tests, `kv_vault` |
+| 4 | Sources become objects (D5) | Both images boot with their drivers |
+| 5 | Delete `CapTable`, `DomainCapSpace`, `QuotaLedger` and the sandbox hook | `verify` |
+
+Each step moves one kind of object completely, so no kind is ever reachable both ways.
+
+### Counterparts
+A badge on a shared receiving end is seL4's `seL4_CNode_Mint`, and revoking it is `seL4_CNode_Revoke`. Zircon has neither: a server holds one channel per client and closes it. This is a departure from Zircon, to be recorded in the layering reference if accepted.
+
+## Alternatives considered
+- **`CapTable` as the only table.** Keeps the lock-free lookup. Every system call that takes a handle is rewritten, and waits, handle counts and `on_zero_handles`, which are built on `Handle`, have to be rebuilt.
+- **Keep both.** No work now; the costs under Problem stay and grow with each user.
+- **No badges: one ring or channel per client.** No new mechanism, but a server can no longer serve many clients on one queue and tell them apart, which is what an endpoint is for.
+
+## Decisions
+
+| Decision | Options | Recommendation | User's prediction | Decided |
+|---|---|---|---|---|
+| D1. Which table survives | (a) the object layer's `HandleTable`; (b) `CapTable`; (c) both | (a) | None | (a), 2026-12-22: the user asked for this design |
+| D2. How a ring's receiver is told from its senders | (a) senders hold the endpoint object, ring handles only receive; (b) one object that counts handles holding `Read` | (a): a sender keeping a dead receiver alive cannot be expressed | None | |
+| D3. Revocation | (a) keep, and require `Rights::Destroy` on the handle passed to `uandle_revoke`; (b) keep, no right, as today; (c) drop until a program needs it | (a) | None | |
+| D4. Where handles sent to a ring go | (a) added at send time to the table the receiving handle was last added to, as today; (b) held in the ring and added at `ring_enter` | (a) | None | |
+| D5. Interrupt, timer and signal tokens | (a) interrupt objects bind to a ring, timers become an object, the signal token goes once a ring waits on handles; (b) wrap each token in a dispatcher unchanged | (a): (b) keeps a second interrupt object | None | |
+| D6. Lookup on the `Send` path | (a) the table mutex, once per run; (b) make the table readable without a lock first | Decide on step 0's numbers | None | |
+
+## Testing and verification
+Kernel tests for mint and revoke on a Channel: badge kept by duplicate and transfer, `Mint` stripped, a revoked handle refused and closable, a pending call answered `Cancelled`. The existing `EventRing` tests move from made-up domain numbers to handle tables and keep their expectations, apart from the changes named above. `ipc.bench` before and after each of steps 2 to 4, on an emulator; hardware numbers cannot be had yet.
+
+## Open questions
+- `system/lib/event_ring/include/event_ring/router.hpp`, the host-side simulation, is built on `ecs_cap`: rewrite it on plain containers, or keep the library for tests only.
+- Whether 4096 handle slots are enough, or the arena needs its commit path first.
+- The unbuilt steps of `event-ring-channel-binding` assume a ring is not a kernel object; they are to be revised after D2.
+- Whether a ring message may carry a Channel, a Port or an interrupt handle, which `HandleTransfer` refuses today.
+- The limit of 128 capabilities per badge goes with the quota ledger: whether a per-client limit is wanted.
