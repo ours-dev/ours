@@ -640,7 +640,7 @@ From `examples/echo/echo_server.cpp:212-226`:
             }
         }
         for (auto const handle: message.handles) {
-            auto _ = ours::handle_close(handle);
+            auto _ = ours::uandle_close(handle);
         }
         return release(client);
 ```

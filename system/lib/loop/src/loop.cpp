@@ -24,11 +24,11 @@ Loop::~Loop() {
     for (auto const &slot: m_slots) {
         if (slot.m_handle != ours::Uandle::Invalid) {
             // The Loop owns the handle, so the close cannot be refused.
-            auto _ = ours::handle_close(slot.m_handle);
+            auto _ = ours::uandle_close(slot.m_handle);
         }
     }
     // As above: the port is the Loop's.
-    auto _ = ours::handle_close(m_port);
+    auto _ = ours::uandle_close(m_port);
 }
 
 auto Loop::add(ours::Uandle const handle, ours::Signals const signals, Waiter &waiter)
@@ -108,7 +108,7 @@ auto Loop::free_slot(u32 const index) -> Waiter & {
     // The Loop owns the handle, so the close cannot be refused, unless a
     // Waiter closed it itself and answered Rearm (BadHandle from arm()):
     // there is nothing to do about that either.
-    auto _ = ours::handle_close(slot.m_handle);
+    auto _ = ours::uandle_close(slot.m_handle);
     slot.m_handle = ours::Uandle::Invalid;
     slot.m_signals = ours::Signals::None;
     slot.m_waiter = nullptr;

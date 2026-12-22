@@ -144,7 +144,7 @@ auto keyboard_route() -> ustl::Result<prot::acpi::IsaIrqReply, Status> {
 /// An interrupt source handle on the keyboard's physical line, which is the pin
 /// |gsi| in interrupt domain |domain|, created with |irq|, the root of the
 /// interrupt lines, after checking exclusive line ownership and immediate
-/// release on handle_close.
+/// release on uandle_close.
 auto take_line(Uandle const irq, u32 const domain, u32 const gsi) -> ustl::Result<Uandle, Status> {
     auto number = u32{0};
     if (auto const status = ours::interrupt_map(irq, domain, gsi, &number); status != Status::Ok) {
@@ -165,10 +165,10 @@ auto take_line(Uandle const irq, u32 const domain, u32 const gsi) -> ustl::Resul
         status != Status::AlreadyBound) {
         fail("event_source_create(ISA 1, held)", status, Status::AlreadyBound);
         if (status == Status::Ok) {
-            auto _ = ours::handle_close(second);
+            auto _ = ours::uandle_close(second);
         }
     }
-    if (auto const status = ours::handle_close(first); status != Status::Ok) {
+    if (auto const status = ours::uandle_close(first); status != Status::Ok) {
         return ustl::err(status);
     }
     auto line = Uandle::Invalid;
@@ -267,7 +267,7 @@ auto main(int, char **) -> int {
         report("ioports_request", status);
         return 1;
     }
-    auto _ = ours::handle_close(ioport.unwrap());
+    auto _ = ours::uandle_close(ioport.unwrap());
 
     if (auto const status = pc_ps2::i8042::reset(); status != Status::Ok) {
         report("resetting the keyboard controller", status);
@@ -282,7 +282,7 @@ auto main(int, char **) -> int {
     auto const irq_source = take_line(irq.unwrap(), route->domain, route->gsi);
     // The interrupt source handle holds the physical line for as long as it lives,
     // without the resource.
-    auto _ = ours::handle_close(irq.unwrap());
+    auto _ = ours::uandle_close(irq.unwrap());
     if (irq_source.is_err()) {
         report("taking the keyboard's line", irq_source.unwrap_err());
         return 1;
@@ -300,7 +300,7 @@ auto main(int, char **) -> int {
     auto const map_status =
         ours::vma_map(vma, ours::VmOptions::PermRead | ours::VmOptions::PermWrite, 0, ring_vmo, 0,
                       ours::EVENT_RING_VMO_BYTES, &ring_addr);
-    auto _ = ours::handle_close(ring_vmo);
+    auto _ = ours::uandle_close(ring_vmo);
     if (map_status != Status::Ok) {
         report("vma_map(EventRing)", map_status);
         return 1;

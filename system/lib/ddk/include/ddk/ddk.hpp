@@ -73,7 +73,7 @@ class Resources final {
     ~Resources() {
         // Newest first; a handle already dropped is no longer recorded, so nothing is closed twice.
         for (auto index = m_held; index > 0; --index) {
-            auto _ = ours::handle_close(m_handles[index - 1]);
+            auto _ = ours::uandle_close(m_handles[index - 1]);
         }
     }
 
@@ -107,7 +107,7 @@ class Resources final {
                     m_handles[rest] = m_handles[rest + 1];
                 }
                 m_held -= 1;
-                auto _ = ours::handle_close(handle);
+                auto _ = ours::uandle_close(handle);
                 return;
             }
         }
@@ -191,7 +191,7 @@ class MappedMmio final {
                                       0, window, 0, size, &mapped.m_addr);
         // The mapping holds no reference to the VMO once made, so the window
         // handle goes either way.
-        auto _ = ours::handle_close(window);
+        auto _ = ours::uandle_close(window);
         if (at != ours::Status::Ok) {
             return ustl::err(at);
         }
@@ -249,7 +249,7 @@ class Bti final {
         bti.m_iommu = iommu;
         if (auto const status = ours::bti_create(iommu, 0, 0, &bti.m_bti);
             status != ours::Status::Ok) {
-            auto _ = ours::handle_close(iommu);
+            auto _ = ours::uandle_close(iommu);
             return ustl::err(status);
         }
         return ustl::ok(std::move(bti));
@@ -272,11 +272,11 @@ class Bti final {
   private:
     auto release() -> void {
         if (m_bti != ours::Uandle::Invalid) {
-            auto _ = ours::handle_close(m_bti);
+            auto _ = ours::uandle_close(m_bti);
             m_bti = ours::Uandle::Invalid;
         }
         if (m_iommu != ours::Uandle::Invalid) {
-            auto _ = ours::handle_close(m_iommu);
+            auto _ = ours::uandle_close(m_iommu);
             m_iommu = ours::Uandle::Invalid;
         }
     }
@@ -315,7 +315,7 @@ class DmaRegion final {
             // The region was never mapped: m_vma must go back to Invalid, or
             // the destructor unmaps an address that is not ours.
             region.m_vma = ours::Uandle::Invalid;
-            auto _ = ours::handle_close(vmo);
+            auto _ = ours::uandle_close(vmo);
             return ustl::err(pinned);
         }
         auto const mapped =
@@ -323,7 +323,7 @@ class DmaRegion final {
                           bytes, &region.m_virt);
         // The mapping holds the pages; the VMO handle's job is done either
         // way.
-        auto _ = ours::handle_close(vmo);
+        auto _ = ours::uandle_close(vmo);
         if (mapped != ours::Status::Ok) {
             auto _ = ours::pmt_unpin(region.m_pmt);
             region.m_pmt = ours::Uandle::Invalid;
@@ -403,7 +403,7 @@ namespace irq {
             status != ours::Status::Ok) {
             return ustl::err(status);
         }
-        auto _ = ours::handle_close(irq_root);
+        auto _ = ours::uandle_close(irq_root);
         return ustl::ok(irq_source);
     }
 } // namespace irq

@@ -172,17 +172,17 @@ class KernelRingEngine final {
     auto duplicate_cap(KoId domain_koid, ours::Uandle src_handle, Rights rights, ours::Uandle *out,
                        u64 *token_io = nullptr) -> Status;
 
-    /// Closes a `0b01` capability-backed `Uandle` inside |domain_koid| (`handle_close` path).
+    /// Closes a `0b01` capability-backed `Uandle` inside |domain_koid| (`uandle_close` path).
     [[nodiscard]]
     auto close_cap_handle(KoId domain_koid, ours::Uandle target_handle, u64 *token_io = nullptr)
         -> Status;
 
-    /// Cancels a `0b10` one-shot `Reply` `Uandle` owned by |domain_koid| (`handle_close` path).
+    /// Cancels a `0b10` one-shot `Reply` `Uandle` owned by |domain_koid| (`uandle_close` path).
     [[nodiscard]]
     auto cancel_reply_handle(KoId domain_koid, ours::Uandle reply_handle, u64 *token_io = nullptr)
         -> Status;
 
-    /// Checks whether |src_handle| in |domain_koid| exists and permits derivation via `handle_mint`
+    /// Checks whether |src_handle| in |domain_koid| exists and permits derivation via `uandle_mint`
     /// with |rights_mask| and |badge| (`BadHandle > AccessDenied > InvArgs`).
     [[nodiscard]]
     auto precheck_mint(KoId domain_koid, ours::Uandle src_handle, Rights rights_mask, u64 badge,

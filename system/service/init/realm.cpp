@@ -243,7 +243,7 @@ namespace {
             for (auto index = usize{0}; index < m_count; ++index) {
                 // Each is this process's own; a close that fails has no one
                 // to tell.
-                auto _ = ours::handle_close(m_handles[index]);
+                auto _ = ours::uandle_close(m_handles[index]);
             }
         }
 
@@ -253,7 +253,7 @@ namespace {
         [[nodiscard]]
         auto add(Uandle const handle, u32 const info) -> Status {
             if (m_count == m_handles.size()) {
-                auto _ = ours::handle_close(handle);
+                auto _ = ours::uandle_close(handle);
                 return Status::NoResource;
             }
             m_handles[m_count] = handle;
@@ -311,7 +311,7 @@ namespace {
                 ours::channel_write(channel, ours::ChannelWriteOptions::None, message.bytes.data(),
                                     static_cast<u32>(message.bytes.size()), nullptr, 0);
         }
-        auto _ = ours::handle_close(channel);
+        auto _ = ours::uandle_close(channel);
     }
 } // namespace
 
@@ -405,8 +405,8 @@ auto Realm::resolve(Instance &instance) -> Status {
         auto const added = m_loop->add(outgoing, Signals::Readable | Signals::PeerClosed,
                                        instance.m_outgoing_waiter);
         if (added.is_err()) {
-            auto _ = ours::handle_close(outgoing);
-            auto _ = ours::handle_close(request);
+            auto _ = ours::uandle_close(outgoing);
+            auto _ = ours::uandle_close(request);
             return added.unwrap_err();
         }
         instance.m_outgoing = outgoing;
@@ -446,7 +446,7 @@ auto Realm::start(Instance &instance) -> void {
             // OutgoingWaiter answers Close.
             instance.m_state = InstanceState::Exited;
             if (instance.m_directory_request != Uandle::Invalid) {
-                auto _ = ours::handle_close(instance.m_directory_request);
+                auto _ = ours::uandle_close(instance.m_directory_request);
                 instance.m_directory_request = Uandle::Invalid;
             }
             return;
@@ -503,11 +503,11 @@ auto Realm::run(Instance &instance) -> Status {
     Handed handed;
     auto job = Uandle::Invalid;
     if (auto const status =
-            ours::handle_duplicate(m_environment.job, ours::Rights::SameRights, &job);
+            ours::uandle_duplicate(m_environment.job, ours::Rights::SameRights, &job);
         status != Status::Ok) {
         return status;
     }
-    if (auto const status = handed.add(job, ours::handle_info(HandleType::JobDefault, 0));
+    if (auto const status = handed.add(job, ours::uandle_info(HandleType::JobDefault, 0));
         status != Status::Ok) {
         return status;
     }
@@ -569,7 +569,7 @@ auto Realm::run(Instance &instance) -> Status {
         }
         names[num_names] = use.target_path;
         if (auto const status = handed.add(
-                client, ours::handle_info(HandleType::NsDir, static_cast<u16>(num_names)));
+                client, ours::uandle_info(HandleType::NsDir, static_cast<u16>(num_names)));
             status != Status::Ok) {
             return status;
         }
@@ -596,7 +596,7 @@ auto Realm::run(Instance &instance) -> Status {
         }
         names[num_names] = SVC_PATH;
         if (auto const status = handed.add(
-                client, ours::handle_info(HandleType::NsDir, static_cast<u16>(num_names)));
+                client, ours::uandle_info(HandleType::NsDir, static_cast<u16>(num_names)));
             status != Status::Ok) {
             return status;
         }
@@ -607,30 +607,30 @@ auto Realm::run(Instance &instance) -> Status {
     if (instance.m_directory_request != Uandle::Invalid) {
         auto const request = std::exchange(instance.m_directory_request, Uandle::Invalid);
         if (auto const status =
-                handed.add(request, ours::handle_info(HandleType::DirectoryRequest, 0));
+                handed.add(request, ours::uandle_info(HandleType::DirectoryRequest, 0));
             status != Status::Ok) {
             return status;
         }
     }
     auto vdso = Uandle::Invalid;
     if (auto const status =
-            ours::handle_duplicate(m_environment.vdso, ours::Rights::SameRights, &vdso);
+            ours::uandle_duplicate(m_environment.vdso, ours::Rights::SameRights, &vdso);
         status != Status::Ok) {
         return status;
     }
-    if (auto const status = handed.add(vdso, ours::handle_info(HandleType::VmoVdso, 0));
+    if (auto const status = handed.add(vdso, ours::uandle_info(HandleType::VmoVdso, 0));
         status != Status::Ok) {
         return status;
     }
     if (m_environment.clock_page != Uandle::Invalid) {
         auto clock_page = Uandle::Invalid;
-        if (auto const status = ours::handle_duplicate(m_environment.clock_page,
+        if (auto const status = ours::uandle_duplicate(m_environment.clock_page,
                                                        ours::Rights::SameRights, &clock_page);
             status != Status::Ok) {
             return status;
         }
         if (auto const status =
-                handed.add(clock_page, ours::handle_info(HandleType::VmoClockPage, 0));
+                handed.add(clock_page, ours::uandle_info(HandleType::VmoClockPage, 0));
             status != Status::Ok) {
             return status;
         }
@@ -646,8 +646,8 @@ auto Realm::run(Instance &instance) -> Status {
         return Status::NoResource;
     }
     std::ranges::copy(listed, infos.begin());
-    infos[listed.size()] = ours::handle_info(HandleType::VmaRoot, 0);
-    infos[listed.size() + 1] = ours::handle_info(HandleType::ProcSelf, 0);
+    infos[listed.size()] = ours::uandle_info(HandleType::VmaRoot, 0);
+    infos[listed.size() + 1] = ours::uandle_info(HandleType::ProcSelf, 0);
     std::array<u8, ours::CHANNEL_MAX_MSG_BYTES> message{};
     auto length = u32{0};
     if (auto const status = ours::encode_process_args(
@@ -675,34 +675,34 @@ auto Realm::run(Instance &instance) -> Status {
         .diagnostics = {.report = print_launch_error, .context = nullptr},
     });
     if (started.is_err()) {
-        auto _ = ours::handle_close(here);
+        auto _ = ours::uandle_close(here);
         return started.unwrap_err();
     }
     if (auto const status =
-            handed.add(started->root_vma, ours::handle_info(HandleType::VmaRoot, 0));
+            handed.add(started->root_vma, ours::uandle_info(HandleType::VmaRoot, 0));
         status != Status::Ok) {
         // Cannot happen: room for it was checked above. The process waits
         // for a processargs that will not come, and ends when |here| closes.
-        auto _ = ours::handle_close(here);
-        auto _ = ours::handle_close(started->process);
+        auto _ = ours::uandle_close(here);
+        auto _ = ours::uandle_close(started->process);
         return status;
     }
     // Its handle to itself: a duplicate, with every right, of the one the
     // instance keeps to supervise it.
     auto self = Uandle::Invalid;
     if (auto const status =
-            ours::handle_duplicate(started->process, ours::Rights::SameRights, &self);
+            ours::uandle_duplicate(started->process, ours::Rights::SameRights, &self);
         status != Status::Ok) {
         // Ends as above: |here| closes with nothing written on it.
-        auto _ = ours::handle_close(here);
-        auto _ = ours::handle_close(started->process);
+        auto _ = ours::uandle_close(here);
+        auto _ = ours::uandle_close(started->process);
         return status;
     }
-    if (auto const status = handed.add(self, ours::handle_info(HandleType::ProcSelf, 0));
+    if (auto const status = handed.add(self, ours::uandle_info(HandleType::ProcSelf, 0));
         status != Status::Ok) {
         // Cannot happen, as for the root region; add() closed |self|.
-        auto _ = ours::handle_close(here);
-        auto _ = ours::handle_close(started->process);
+        auto _ = ours::uandle_close(here);
+        auto _ = ours::uandle_close(started->process);
         return status;
     }
     auto const handles = handed.handles();
@@ -710,11 +710,11 @@ auto Realm::run(Instance &instance) -> Status {
         ours::channel_write(here, ours::ChannelWriteOptions::None, message.data(), length,
                             handles.data(), static_cast<u32>(handles.size()));
     handed.handed_over();
-    auto _ = ours::handle_close(here);
+    auto _ = ours::uandle_close(here);
     if (written != Status::Ok) {
         // The runtime finds the bootstrap channel closed with nothing on it
         // and exits; the process is not this instance's any more.
-        auto _ = ours::handle_close(started->process);
+        auto _ = ours::uandle_close(started->process);
         return written;
     }
 
@@ -727,7 +727,7 @@ auto Realm::run(Instance &instance) -> Status {
         added.is_err()) {
         auto _ = ort::debug_line(
             {"init: cannot watch ", moniker.view(), ": ", ours::to_string(added.unwrap_err())});
-        auto _ = ours::handle_close(started->process);
+        auto _ = ours::uandle_close(started->process);
         instance.m_process = Uandle::Invalid;
     }
     auto _ = ort::debug_line({"init: started ", moniker.view()});

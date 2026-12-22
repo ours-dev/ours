@@ -89,7 +89,7 @@
 /// directory capability, at or below its declared path, is one of the
 /// consumer's, who reads the epitaph: it is not said, so that a consumer
 /// cannot fill the provider's console. The line is written with the vDSO's
-/// debug_write, as handles are closed with the vDSO's handle_close, so a
+/// debug_write, as handles are closed with the vDSO's uandle_close, so a
 /// program has nothing to set up and the library needs no print helper of
 /// its own.
 ///

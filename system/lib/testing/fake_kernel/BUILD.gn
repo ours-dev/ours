@@ -4,7 +4,7 @@
 
 # The fake kernel the servers-on-a-Loop test suites share: a model of ports
 # and channels, small enough to read in one sitting, that answers the system
-# calls a Loop and the servers on it make (channel_*, port_*, handle_close,
+# calls a Loop and the servers on it make (channel_*, port_*, uandle_close,
 # object_wait_async, debug_write) under the vDSO's own symbol names, so a
 # library's source is compiled unchanged and links against the model instead
 # of the vDSO. See fake_kernel.hpp for the rules the model keeps and the

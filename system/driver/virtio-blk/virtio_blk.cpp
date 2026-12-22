@@ -178,9 +178,9 @@ class IrqRing final {
         auto const mapped =
             ours::vma_map(vma, ours::VmOptions::PermRead | ours::VmOptions::PermWrite, 0, ring_vmo,
                           0, ours::EVENT_RING_VMO_BYTES, &ring_addr);
-        auto _ = ours::handle_close(ring_vmo);
+        auto _ = ours::uandle_close(ring_vmo);
         if (mapped != Status::Ok) {
-            auto _ = ours::handle_close(ring_handle);
+            auto _ = ours::uandle_close(ring_handle);
             return ustl::err(mapped);
         }
         auto *const page =
@@ -191,7 +191,7 @@ class IrqRing final {
                  .push_sq(event_ring::SubmissionEntry::make_hw_bind(
                      irq_source, irq_ring.m_ring.handle(), VIRTIO_IRQ_KEY))
                  .has_value()) {
-            auto _ = ours::handle_close(ring_handle);
+            auto _ = ours::uandle_close(ring_handle);
             return ustl::err(Status::NoSpace);
         }
         u32 submitted = 0;
@@ -199,7 +199,7 @@ class IrqRing final {
         if (auto const status =
                 ours::ring_enter(ring_handle, 1, ours::RingEnterOptions::None, &submitted, &ready);
             status != Status::Ok || submitted != 1) {
-            auto _ = ours::handle_close(ring_handle);
+            auto _ = ours::uandle_close(ring_handle);
             return ustl::err(status != Status::Ok ? status : Status::BadState);
         }
         return ustl::ok(std::move(irq_ring));
@@ -363,7 +363,7 @@ class ControlConnection final: public loop::Waiter {
         auto added = m_loop->add(channel, ours::Signals::Readable | ours::Signals::PeerClosed,
                                  *static_cast<loop::Waiter *>(this));
         if (added.is_err()) {
-            auto _ = ours::handle_close(channel);
+            auto _ = ours::uandle_close(channel);
             return added.unwrap_err();
         }
         m_channel = channel;
@@ -410,7 +410,7 @@ class Control final: public ioservice::Handler {
             }
             return;
         }
-        auto _ = ours::handle_close(channel);
+        auto _ = ours::uandle_close(channel);
     }
 
   private:
@@ -544,7 +544,7 @@ class Driver final {
         }
         auto irq_ring = IrqRing::bind(m_vma, irq_source.unwrap());
         if (irq_ring.is_err()) {
-            auto _ = ours::handle_close(irq_source.unwrap());
+            auto _ = ours::uandle_close(irq_source.unwrap());
             auto _ = ort::debug_line({"virtio-blk: cannot bind its interrupt ring: ",
                                       ours::to_string(irq_ring.unwrap_err())});
             return irq_ring.unwrap_err();
@@ -629,10 +629,10 @@ class Driver final {
                                                    &registry_client, &registry_server);
             made != Status::Ok) {
             {
-                auto _ = ours::handle_close(mount_server);
+                auto _ = ours::uandle_close(mount_server);
             }
             {
-                auto _ = ours::handle_close(mount);
+                auto _ = ours::uandle_close(mount);
             }
             return made;
         }
@@ -695,7 +695,7 @@ auto ControlConnection::on_signals(ours::Signals const observed) -> loop::Action
         m_channel, ours::ChannelReadOptions::None, bytes.data(), handles.data(),
         static_cast<u32>(bytes.size()), static_cast<u32>(handles.size()), &num_bytes, &num_handles);
     for (auto index = u32{0}; index < num_handles; ++index) {
-        auto _ = ours::handle_close(handles[index]);
+        auto _ = ours::uandle_close(handles[index]);
     }
     if (read != Status::Ok) {
         return close();

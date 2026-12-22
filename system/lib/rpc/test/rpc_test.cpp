@@ -173,12 +173,12 @@ class RpcTest: public testing::Test {
                                               epitaph->bytes.data(),
                                               static_cast<u32>(epitaph->bytes.size()), nullptr, 0),
                           Status::Ok);
-                EXPECT_EQ(ours::handle_close(ends_[1]), Status::Ok);
+                EXPECT_EQ(ours::uandle_close(ends_[1]), Status::Ok);
                 return;
             }
             case Mode::Silent:
                 // No answer: just the peer's death.
-                EXPECT_EQ(ours::handle_close(ends_[1]), Status::Ok);
+                EXPECT_EQ(ours::uandle_close(ends_[1]), Status::Ok);
                 return;
             case Mode::TooBigReply: {
                 // A reply larger than the read takes: the read refuses.
@@ -329,7 +329,7 @@ TEST_F(RpcTest, GarbageReplyReadsBadState) {
 TEST_F(RpcTest, DeadChannelWriteIsTheFailure) {
     // The peer is alive; the channel itself is what died.
     auto const ends = channel();
-    EXPECT_EQ(ours::handle_close(ends[0]), Status::Ok);
+    EXPECT_EQ(ours::uandle_close(ends[0]), Status::Ok);
     auto client = rpc::Channel{ends[0]};
     auto bytes = std::array<u8, wire::STATUS_FORM_SIZE>{};
     wire::store(bytes, 0,

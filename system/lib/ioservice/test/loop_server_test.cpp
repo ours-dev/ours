@@ -410,7 +410,7 @@ class LoopServerTest: public testing::Test {
     }
 
     static auto syscalls() -> ioservice::Syscalls {
-        return {.handle_duplicate = ours::handle_duplicate};
+        return {.uandle_duplicate = ours::uandle_duplicate};
     }
 
     auto memory() -> ioservice::LoopServer::Memory {
@@ -899,7 +899,7 @@ TEST_F(LoopServerTest, ReplyThatCannotBeWrittenIsReportedAndEndsTheConnection) {
     write(directory, encoded.unwrap());
     // The client goes away with its request still queued: the server reads
     // it, and its answer has nowhere to go.
-    EXPECT_EQ(ours::handle_close(directory), Status::Ok);
+    EXPECT_EQ(ours::uandle_close(directory), Status::Ok);
     run();
 
     EXPECT_EQ(calls().write_failures, std::vector<Status>{Status::PeerClosed});
@@ -911,7 +911,7 @@ TEST_F(LoopServerTest, ClientGoneReleasesTheConnection) {
     // one kept its connection, the last serve() would find none free.
     for (auto round = usize{0}; round <= CONNECTIONS; ++round) {
         auto const [client, server_end] = serve_root();
-        EXPECT_EQ(ours::handle_close(client), Status::Ok);
+        EXPECT_EQ(ours::uandle_close(client), Status::Ok);
         run();
         EXPECT_FALSE(fake::kernel().is_open(server_end));
     }
@@ -1026,7 +1026,7 @@ TEST_F(LoopServerTest, ForwardToADeadRemoteConsumesTheOpen) {
     auto const link = channel();
     ASSERT_TRUE(tree().add_remote(m_root, "boot", link[0]).is_ok());
     // The server behind the mount is gone.
-    auto _ = ours::handle_close(link[1]);
+    auto _ = ours::uandle_close(link[1]);
 
     auto const ends = serve_root();
     auto const object = channel();
@@ -1204,7 +1204,7 @@ TEST_F(PendingTest, AClientThatClosesWhilePendingGetsNoReplyAndIsReleasedByItsOw
     run();
     ASSERT_EQ(fs().reads.size(), 1u);
     auto const ticket = fs().reads[0].ticket;
-    EXPECT_EQ(ours::handle_close(file.client), Status::Ok);
+    EXPECT_EQ(ours::uandle_close(file.client), Status::Ok);
     run();
 
     // Nobody sees the client go: the slot is suspended, with no wait armed.
@@ -1241,7 +1241,7 @@ TEST_F(PendingTest, AClientThatClosesWithAnotherRequestQueuedIsReleasedOnceAfter
     request_read(file.client, 1, 4);
     request_read(file.client, 2, 3);
     run();
-    EXPECT_EQ(ours::handle_close(file.client), Status::Ok);
+    EXPECT_EQ(ours::uandle_close(file.client), Status::Ok);
 
     EXPECT_EQ(server().complete(fs().reads[0].ticket, read_of("0123")), Status::Ok);
     // The closed peer and the second request are both there when the slot is
@@ -1447,7 +1447,7 @@ TEST_F(PendingTest, ClientThatClosedBeforeItsOpenCompletedIsReleasedOnceAtItsFir
     auto const [file_client, file_server] = channel();
     open(m_dir_client, "file", Flags::ProtocolFile | Flags::PermReadBytes, file_server);
     run();
-    EXPECT_EQ(ours::handle_close(file_client), Status::Ok);
+    EXPECT_EQ(ours::uandle_close(file_client), Status::Ok);
 
     EXPECT_EQ(
         server().complete(fs().opens[1].ticket, Fs::open_result(ustl::some(FS_DIRECTORY), "file")),
@@ -1491,7 +1491,7 @@ TEST_F(PendingTest, ConnectionReleasedWhileItsOpenIsPendingClosesTheServerEndThe
     run();
     ASSERT_EQ(fs().opens.size(), 2u);
 
-    EXPECT_EQ(ours::handle_close(m_dir_client), Status::Ok);
+    EXPECT_EQ(ours::uandle_close(m_dir_client), Status::Ok);
     EXPECT_EQ(event_loop().resume(loop::Key{DIRECTORY_SLOT, 0}), Status::Ok);
     run();
 

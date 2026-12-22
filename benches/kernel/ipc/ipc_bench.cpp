@@ -699,7 +699,7 @@ namespace {
                             digest = fold_words_4k(server_read_words.data());
                         }
                     }
-                    ++transitions; // handle_close releasing temporary read-only FrameObject slot
+                    ++transitions; // uandle_close releasing temporary read-only FrameObject slot
                     auto _ = engine.revoke_handle(BENCH_SERVER_DOMAIN, ro_cap,
                                                   ours::Uandle::Invalid, &server_sandbox_tok);
                     auto const idx = static_cast<usize>(badge - 1u);
@@ -1191,7 +1191,7 @@ namespace {
                 }
             }
             for (usize i = 0; i < FAN_IN_CLIENTS; ++i) {
-                ++fx.transitions; // client sys_handle_close
+                ++fx.transitions; // client sys_uandle_close
                 {
                     auto removed = fx.client_table->remove(fx.client_chs[i]);
                 }
@@ -1200,7 +1200,7 @@ namespace {
             PortPacket pkt{};
             while (fx.syscall_port_wait(&pkt) == Status::Ok) {
                 auto const idx = static_cast<usize>(pkt.key);
-                ++fx.transitions; // server sys_handle_close on PeerClosed
+                ++fx.transitions; // server sys_uandle_close on PeerClosed
                 {
                     auto removed = fx.server_table->remove(fx.server_chs[idx]);
                 }
@@ -1238,7 +1238,7 @@ namespace {
         auto const start = time::SteadyClock::now();
         for (usize cycle = 0; cycle < LIFECYCLE_CYCLES_PER_ROUND; ++cycle) {
             for (usize i = 0; i < FAN_IN_CLIENTS; ++i) {
-                ++fx.transitions; // handle_mint + grant
+                ++fx.transitions; // uandle_mint + grant
                 auto const badge = static_cast<u64>(i + 1u);
                 if (auto const st = engine.mint_handle(
                         BENCH_SERVER_DOMAIN, fx.server_cap,
@@ -1256,7 +1256,7 @@ namespace {
                 }
             }
             for (usize i = 0; i < FAN_IN_CLIENTS; ++i) {
-                ++fx.transitions; // sys_handle_revoke cascading sweep + BadgeRevoked notice
+                ++fx.transitions; // sys_uandle_revoke cascading sweep + BadgeRevoked notice
                 if (auto const st =
                         engine.revoke_handle(BENCH_SERVER_DOMAIN, fx.server_session_caps[i],
                                              fx.server_cap, &fx.server_sandbox_tok);

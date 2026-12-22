@@ -21,7 +21,7 @@
 /// fake_kernel.cpp defines them under the vDSO's own symbol names
 /// (<ours/vdso.hpp>), so the library's source is compiled unchanged and links
 /// against these instead: channel_create, channel_read, channel_write,
-/// handle_close, handle_duplicate, object_wait_async, port_create,
+/// uandle_close, uandle_duplicate, object_wait_async, port_create,
 /// port_wait and debug_write. A call the library is not meant to make has no definition
 /// here, and the test fails to link.
 ///
@@ -71,7 +71,7 @@ class Kernel final {
     [[nodiscard]]
     auto queued_messages(ours::Uandle handle) const -> usize;
 
-    /// Every handle_close call's handle, oldest first.
+    /// Every uandle_close call's handle, oldest first.
     [[nodiscard]]
     auto closed() const -> std::vector<ours::Uandle> const &;
 
@@ -84,7 +84,7 @@ class Kernel final {
                        ours::Uandle const *handles, u32 num_handles) -> ours::Status;
     auto channel_read(ours::Uandle channel, void *bytes, ours::Uandle *handles, u32 num_bytes,
                       u32 num_handles, u32 *actual_bytes, u32 *actual_handles) -> ours::Status;
-    auto handle_close(ours::Uandle handle) -> ours::Status;
+    auto uandle_close(ours::Uandle handle) -> ours::Status;
     auto port_create(ours::Uandle *out) -> ours::Status;
     auto port_wait(ours::Uandle port, ours::Instant deadline, ours::PortPacket *packet)
         -> ours::Status;

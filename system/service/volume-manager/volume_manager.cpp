@@ -166,7 +166,7 @@ auto scan() -> Scan {
         }
         if (auto const connected = fsio::connect(route, server_end); connected != Status::Ok) {
             // The route leads nowhere: that device is absent.
-            auto _ = ours::handle_close(client_end);
+            auto _ = ours::uandle_close(client_end);
             continue;
         }
         // The probing client is the kept one: constructed in place, it
@@ -289,14 +289,14 @@ auto main(int, char **) -> int {
     if (!has_group) {
         if (found.plain == nullptr) {
             auto _ = ort::debug_line("volume-manager: no complete group, no plain disk; resident");
-            auto _ = ours::handle_close(directory_request.unwrap());
+            auto _ = ours::uandle_close(directory_request.unwrap());
             return 0;
         }
         auto const probed = disk_geometry(*found.plain);
         if (probed.is_err()) {
             auto _ = ort::debug_line({"volume-manager: the plain disk cannot be served: ",
                                       ours::to_string(probed.unwrap_err())});
-            auto _ = ours::handle_close(directory_request.unwrap());
+            auto _ = ours::uandle_close(directory_request.unwrap());
             return 0;
         }
         geometry = probed.unwrap();

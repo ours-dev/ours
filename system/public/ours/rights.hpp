@@ -42,10 +42,10 @@ enum class Rights : u32 {
     AttachVmo = 23_bit,
     ManageVmo = 24_bit,
     /// Permits stamping an unforgeable one-way sender badge onto an EventRing or Endpoint handle
-    /// via `handle_mint` or `HandleTransferDesc`; stripped permanently once a badge is stamped.
+    /// via `uandle_mint` or `HandleTransferDesc`; stripped permanently once a badge is stamped.
     Mint = 25_bit,
 
-    /// Not a right. Passed to handle_duplicate, handle_mint, or HandleTransferDesc as the whole
+    /// Not a right. Passed to uandle_duplicate, uandle_mint, or HandleTransferDesc as the whole
     /// word to mean "the rights the source handle already has"; beside any other bit it is just
     /// bit 31, which no handle has (InvArgs).
     SameRights = 31_bit,

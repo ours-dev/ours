@@ -328,7 +328,7 @@ TEST_F(BlockServerTest, ADeadClientLeaveOthersConnectionsAlone) {
     run();
     ASSERT_EQ(m_device->in_flight(), usize{1});
 
-    auto _ = ours::handle_close(gone);
+    auto _ = ours::uandle_close(gone);
     run();
     m_device->finish(0, Status::Ok, std::array<u8, BLOCK_SIZE>{});
     EXPECT_EQ(m_device->in_flight(), usize{0});
@@ -363,7 +363,7 @@ TEST_F(BlockServerTest, AClientGoneWhileParkedDropsItsReply) {
 
     // The client goes away while the disk works: the pump frees the entry,
     // and the Loop closes the connected channel.
-    auto _ = ours::handle_close(client);
+    auto _ = ours::uandle_close(client);
     run();
     EXPECT_EQ(m_device->in_flight(), usize{1});
 
@@ -396,7 +396,7 @@ TEST_F(BlockServerTest, ACompletionBeforeAReconnectedEntryIsDropped) {
     // generation has moved on. The fake kernel never reissues a handle
     // value, so this pins the generation half of the check: the parked
     // (channel, generation) pair no longer names any client entry.
-    auto _ = ours::handle_close(client);
+    auto _ = ours::uandle_close(client);
     run();
     auto const successor = connect_block();
 

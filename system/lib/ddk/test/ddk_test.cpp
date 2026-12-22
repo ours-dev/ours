@@ -2,7 +2,7 @@
 /// Copyright (c) 2026 ours Developers
 //
 // ddk::Resources on the fake kernel: the ladder. A fake getter hands
-// out real fake-kernel handles (so every handle_close is recorded and can be
+// out real fake-kernel handles (so every uandle_close is recorded and can be
 // sequenced) and fails on the take a test names. What the cases pin: the
 // destructor closing newest first, a mid-ladder failure leaving the prefix
 // to the destructor, drop() releasing one root early without disturbing the

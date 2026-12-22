@@ -91,9 +91,9 @@ class ProcessArgs {
     ///   - the message holds at least the header;
     ///   - protocol and version are exactly PROCARGS_PROTOCOL and
     ///     PROCARGS_VERSION;
-    ///   - the handle_info array starts after the header, on a 4-byte
+    ///   - the uandle_info array starts after the header, on a 4-byte
     ///     boundary, and holds |num_handles| entries before the end;
-    ///   - no handle_info sets the reserved bits 8-15;
+    ///   - no uandle_info sets the reserved bits 8-15;
     ///   - each string section that has any strings starts after the header
     ///     and before the end, and has room for that many (each at least its
     ///     NUL);
@@ -106,17 +106,17 @@ class ProcessArgs {
     static auto parse(std::span<u8 const> message, u32 num_handles, ProcessArgs *out)
         -> ours::Status;
 
-    /// How many handles the message carried, and so how many handle_info
+    /// How many handles the message carried, and so how many uandle_info
     /// entries it has.
     [[nodiscard]]
     auto num_handles() const -> u32 {
         return m_num_handles;
     }
 
-    /// The handle_info of the message's |index|-th handle; |index| must be
+    /// The uandle_info of the message's |index|-th handle; |index| must be
     /// below num_handles().
     [[nodiscard]]
-    auto handle_info(u32 index) const -> u32;
+    auto uandle_info(u32 index) const -> u32;
 
     [[nodiscard]]
     auto args() const -> Strings {

@@ -64,7 +64,7 @@ ours_syscalls_event_ring = [
     category = "event_ring"
   },
   {
-    name = "handle_mint"
+    name = "uandle_mint"
     brief = "Derives a narrower EventRing/Endpoint/source handle from |source| with an optional |badge|."
     doc = [
       "Monotonically intersects |source|'s rights with |rights_mask| (or keeps",
@@ -98,7 +98,7 @@ ours_syscalls_event_ring = [
     category = "event_ring"
   },
   {
-    name = "handle_revoke"
+    name = "uandle_revoke"
     brief = "Revokes |target| and optionally posts a BadgeRevoked event onto |notify_ring|."
     doc = [
       "For a badged client handle, revokes its session quota node, sweeps all",

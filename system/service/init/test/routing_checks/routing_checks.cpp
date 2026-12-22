@@ -421,7 +421,7 @@ auto check_backing_memory(Uandle const vma) -> void {
         if (expect("get_backing_memory(READ)", status_of(vmo), Status::Ok)) {
             expect("map(R) of a READ VMO", try_map(vma, vmo.unwrap(), R), Status::Ok);
             expect("map(RX) of a READ VMO", try_map(vma, vmo.unwrap(), RX), Status::AccessDenied);
-            auto _ = ours::handle_close(vmo.unwrap());
+            auto _ = ours::uandle_close(vmo.unwrap());
         }
         // The connection holds no EXECUTE, so it cannot hand one out.
         expect("get_backing_memory(READ|EXECUTE) without EXECUTE",
@@ -437,7 +437,7 @@ auto check_backing_memory(Uandle const vma) -> void {
                                                             VmoFlags::PrivateClone);
         if (expect("get_backing_memory(READ|EXECUTE|PRIVATE_CLONE)", status_of(vmo), Status::Ok)) {
             expect("map(RX) of an EXECUTE VMO", try_map(vma, vmo.unwrap(), RX), Status::Ok);
-            auto _ = ours::handle_close(vmo.unwrap());
+            auto _ = ours::uandle_close(vmo.unwrap());
         }
         expect("close", fsio::close(file), Status::Ok);
     }
@@ -452,7 +452,7 @@ auto refused(std::string_view const path, Flags const flags) -> Status {
     }
     std::array<u8, 1> byte{};
     auto const status = status_of(fsio::read(opened.unwrap(), byte));
-    auto _ = ours::handle_close(opened.unwrap());
+    auto _ = ours::uandle_close(opened.unwrap());
     return status;
 }
 
@@ -558,7 +558,7 @@ auto check_files_vmo() -> void {
             })) {
             fail("get_backing_memory: the VMO of a file files serves does not hold its bytes");
         }
-        auto _ = ours::handle_close(vmo.unwrap());
+        auto _ = ours::uandle_close(vmo.unwrap());
     }
     expect("get_backing_memory(READ|WRITE) of a file files serves",
            status_of(fsio::get_backing_memory(file, VmoFlags::Read | VmoFlags::Write)),
@@ -670,7 +670,7 @@ class Incoming final {
     ~Incoming() {
         for (auto index = u32{0}; index < m_num_handles; ++index) {
             if (m_handles[index] != Uandle::Invalid) {
-                auto _ = ours::handle_close(m_handles[index]);
+                auto _ = ours::uandle_close(m_handles[index]);
             }
         }
     }
@@ -752,7 +752,7 @@ auto connect_or_fail(std::string_view const path) -> Uandle {
         return Uandle::Invalid;
     }
     if (!expect(path, fsio::connect(path, server), Status::Ok)) {
-        auto _ = ours::handle_close(client);
+        auto _ = ours::uandle_close(client);
         return Uandle::Invalid;
     }
     return client;
@@ -847,7 +847,7 @@ auto check_slow_read() -> void {
     }
     auto const txid = next_txid();
     if (!expect("write of a Read of the slow file", write_read(file, txid, 100), Status::Ok)) {
-        auto _ = ours::handle_close(file);
+        auto _ = ours::uandle_close(file);
         return;
     }
     // Answered meanwhile: a file of the provider's other tree, and the slow
@@ -880,7 +880,7 @@ auto check_slow_back_to_back() -> void {
     if (!expect("write of the first of two Reads", write_read(file, first, SLOW_FIRST),
                 Status::Ok) ||
         !expect("write of the second of two Reads", write_read(file, second, 100), Status::Ok)) {
-        auto _ = ours::handle_close(file);
+        auto _ = ours::uandle_close(file);
         return;
     }
     std::array<u8, 64> bytes{};
@@ -920,7 +920,7 @@ auto check_slow_abandoned() -> void {
         // Open is one-way, so a refusal of it would come back as an epitaph
         // on a channel nobody reads, and the normal Read below says it.
         auto _ = write_read(file, next_txid(), 100);
-        auto _ = ours::handle_close(file);
+        auto _ = ours::uandle_close(file);
     }
     check_contents(SLOW_FILE, SLOW_TEXT);
 }
@@ -977,7 +977,7 @@ auto check_debug_resource() -> void {
     auto actual = usize{0};
     expect("debug_read(the resource Debug.Get gave, 0 bytes)",
            ours::debug_read(debug, nullptr, 0, &actual), Status::Ok);
-    auto _ = ours::handle_close(debug);
+    auto _ = ours::uandle_close(debug);
 }
 
 /// Sampling.Get answers with the Sampling resource, which sampler_create
@@ -1001,7 +1001,7 @@ auto check_sampling_resource() -> void {
     auto session = Uandle::Invalid;
     expect("sampler_create(the resource Sampling.Get gave, reserved = 1)",
            ours::sampler_create(sampling, 0, &refused, &session), Status::InvArgs);
-    auto _ = ours::handle_close(sampling);
+    auto _ = ours::uandle_close(sampling);
 }
 
 /// interrupt_map resolves the number interrupt_create takes for a pin the
@@ -1083,8 +1083,8 @@ auto check_interrupt_map(Uandle const irq) -> void {
                ours::event_source_create(irq, ours::pack_irq_source_aux(free_line),
                                          IRQ_SOURCE_RIGHTS, &irq_source),
                Status::Ok)) {
-        expect("handle_close(the interrupt source on the number interrupt_map gave for GSI 3)",
-               ours::handle_close(irq_source), Status::Ok);
+        expect("uandle_close(the interrupt source on the number interrupt_map gave for GSI 3)",
+               ours::uandle_close(irq_source), Status::Ok);
     }
     irq_source = Uandle::Invalid;
     auto const pci_aux =
@@ -1092,8 +1092,8 @@ auto check_interrupt_map(Uandle const irq) -> void {
     if (expect("event_source_create(the number interrupt_map gave for GSI 16, ModeLevelLow)",
                ours::event_source_create(irq, pci_aux, IRQ_SOURCE_RIGHTS, &irq_source),
                Status::Ok)) {
-        expect("handle_close(the interrupt source on the number interrupt_map gave for GSI 16)",
-               ours::handle_close(irq_source), Status::Ok);
+        expect("uandle_close(the interrupt source on the number interrupt_map gave for GSI 16)",
+               ours::uandle_close(irq_source), Status::Ok);
     }
 
     auto refused = UNTOUCHED;
@@ -1143,7 +1143,7 @@ auto check_irq_resource() -> void {
     if (!expect("interrupt_map(the resource Irq.Get gave, the root domain, 3)",
                 ours::interrupt_map(irq, ours::ROOT_INTERRUPT_DOMAIN, GSI_FREE, &line),
                 Status::Ok)) {
-        auto _ = ours::handle_close(irq);
+        auto _ = ours::uandle_close(irq);
         return;
     }
     auto const free_aux =
@@ -1152,11 +1152,11 @@ auto check_irq_resource() -> void {
                ours::event_source_create(irq, free_aux, ours::EVENT_SOURCE_DEFAULT_RIGHTS,
                                          &irq_source),
                Status::Ok)) {
-        expect("handle_close(the interrupt source on GSI 3)", ours::handle_close(irq_source),
+        expect("uandle_close(the interrupt source on GSI 3)", ours::uandle_close(irq_source),
                Status::Ok);
     }
     check_interrupt_map(irq);
-    auto _ = ours::handle_close(irq);
+    auto _ = ours::uandle_close(irq);
 }
 
 /// Ioport.Get answers with the root of the I/O ports, which ioports_request
@@ -1180,7 +1180,7 @@ auto check_ioport_resource() -> void {
     expect("interrupt_map(the resource Ioport.Get gave)",
            ours::interrupt_map(ioport, ours::ROOT_INTERRUPT_DOMAIN, GSI_FREE, &line),
            Status::BadType);
-    auto _ = ours::handle_close(ioport);
+    auto _ = ours::uandle_close(ioport);
 }
 
 /// The physical address of the PCI Express configuration window (ECAM) on
@@ -1231,7 +1231,7 @@ auto check_physical_vmo(Uandle const vma, Uandle const mmio) -> void {
     if (auto const irq = get_resource(prot::resource::IRQ_PROTOCOL); irq != Uandle::Invalid) {
         expect("vmo_create_physical(the Irq root)",
                ours::vmo_create_physical(irq, ECAM_BASE, PAGE, &none), Status::BadType);
-        auto _ = ours::handle_close(irq);
+        auto _ = ours::uandle_close(irq);
     }
 
     auto window = Uandle::Invalid;
@@ -1269,7 +1269,7 @@ auto check_physical_vmo(Uandle const vma, Uandle const mmio) -> void {
     expect("vmo_create_child(a slice of the window)",
            ours::vmo_create_child(window, ours::VmoChildOptions::Slice, 0, PAGE, &slice),
            Status::NotSupported);
-    auto _ = ours::handle_close(window);
+    auto _ = ours::uandle_close(window);
 }
 
 /// The calls that put memory within a device's reach, refused as far as they
@@ -1316,7 +1316,7 @@ auto check_device_dma_refusals(Uandle const mmio) -> void {
     expect("pmt_unpin(a VMO)", ours::pmt_unpin(vmo), Status::BadType);
     auto size = u64{0};
     expect("vmo_get_size(the VMO pmt_unpin was given)", ours::vmo_get_size(vmo, &size), Status::Ok);
-    auto _ = ours::handle_close(vmo);
+    auto _ = ours::uandle_close(vmo);
 }
 
 /// Mmio.Get answers with the root of the physical address space: an MmIo
@@ -1346,7 +1346,7 @@ auto check_mmio_resource(Uandle const vma) -> void {
         check_physical_vmo(vma, mmio);
     }
     check_device_dma_refusals(mmio);
-    auto _ = ours::handle_close(mmio);
+    auto _ = ours::uandle_close(mmio);
 }
 
 /// The pages the DMA checks pin, and what a physical address of one looks like.
@@ -1355,7 +1355,7 @@ constexpr auto DMA_PAGES = usize{4};
 /// A second handle to |handle| with |rights|, or Invalid after saying why not.
 auto narrowed(Uandle const handle, ours::Rights const rights) -> Uandle {
     auto copy = Uandle::Invalid;
-    if (!expect("handle_duplicate(narrowed)", ours::handle_duplicate(handle, rights, &copy),
+    if (!expect("uandle_duplicate(narrowed)", ours::uandle_duplicate(handle, rights, &copy),
                 Status::Ok)) {
         return Uandle::Invalid;
     }
@@ -1369,7 +1369,7 @@ auto is_pinned(Uandle const vmo) -> bool {
     auto const status =
         ours::vmo_create_child(vmo, ours::VmoChildOptions::SnapshotOnWrite, 0, PAGE, &child);
     if (status == Status::Ok) {
-        auto _ = ours::handle_close(child);
+        auto _ = ours::uandle_close(child);
         return false;
     }
     if (status != Status::BadState) {
@@ -1423,7 +1423,7 @@ auto check_pin_refusals(Uandle const bti, Uandle const vmo) -> void {
                ask(RW | ours::BtiPinOptions::Contiguous, huge, 0,
                    (ours::BTI_PIN_MAX_PAGES + 1) * PAGE, 1),
                Status::InvArgs);
-        auto _ = ours::handle_close(huge);
+        auto _ = ours::uandle_close(huge);
     }
 
     // Rights: what the device may do is limited by what this program may.
@@ -1435,11 +1435,11 @@ auto check_pin_refusals(Uandle const bti, Uandle const vmo) -> void {
                ask(RW, read_only, 0, PAGE, 1), Status::AccessDenied);
         expect("bti_pin(PermWrite alone over a VMO that cannot be written)",
                ask(ours::BtiPinOptions::PermWrite, read_only, 0, PAGE, 1), Status::AccessDenied);
-        auto _ = ours::handle_close(read_only);
+        auto _ = ours::uandle_close(read_only);
     }
     if (no_map != Uandle::Invalid) {
         expect("bti_pin(a VMO without Map)", ask(RW, no_map, 0, PAGE, 1), Status::AccessDenied);
-        auto _ = ours::handle_close(no_map);
+        auto _ = ours::uandle_close(no_map);
     }
     if (bti_no_map != Uandle::Invalid) {
         expect("bti_pin(a BTI without Map)",
@@ -1450,7 +1450,7 @@ auto check_pin_refusals(Uandle const bti, Uandle const vmo) -> void {
         expect("bti_pin(a BTI without Map, and no VMO)",
                ours::bti_pin(bti_no_map, RW, Uandle::Invalid, 0, PAGE, addresses.data(), 1, &none),
                Status::AccessDenied);
-        auto _ = ours::handle_close(bti_no_map);
+        auto _ = ours::uandle_close(bti_no_map);
     }
     expect("bti_pin(no VMO)", ask(RW, Uandle::Invalid, 0, PAGE, 1), Status::BadHandle);
     expect("bti_pin(a BTI where the VMO is wanted)", ask(RW, bti, 0, PAGE, 1), Status::BadType);
@@ -1567,7 +1567,7 @@ auto check_quarantine(Uandle const bti) -> void {
     auto refused = Uandle::Invalid;
     if (expect("bti_pin(a page, to lose)",
                ours::bti_pin(bti, RW, vmo, 0, PAGE, address.data(), 1, &lost), Status::Ok)) {
-        expect("handle_close(a pin, with no unpin)", ours::handle_close(lost), Status::Ok);
+        expect("uandle_close(a pin, with no unpin)", ours::uandle_close(lost), Status::Ok);
     }
     if (!is_pinned(vmo)) {
         fail("a pin whose last handle was closed let its page go");
@@ -1579,7 +1579,7 @@ auto check_quarantine(Uandle const bti) -> void {
     if (bti_no_write != Uandle::Invalid) {
         expect("bti_release_quarantine(a BTI without Write)",
                ours::bti_release_quarantine(bti_no_write), Status::AccessDenied);
-        auto _ = ours::handle_close(bti_no_write);
+        auto _ = ours::uandle_close(bti_no_write);
     }
     if (!is_pinned(vmo)) {
         fail("a refused bti_release_quarantine let the page go");
@@ -1595,7 +1595,7 @@ auto check_quarantine(Uandle const bti) -> void {
     if (is_pinned(vmo)) {
         fail("the quarantine was released and the page is still pinned");
     }
-    auto _ = ours::handle_close(vmo);
+    auto _ = ours::uandle_close(vmo);
 }
 
 /// vmo_create_contiguous with what it refuses, then a VMO of three pages and
@@ -1616,12 +1616,12 @@ auto check_contiguous_vmo(Uandle const bti) -> void {
                Status::Ok)) {
         expect("vmo_create_contiguous(a VMO as the BTI)",
                ours::vmo_create_contiguous(plain, PAGE, 0, &none), Status::BadType);
-        auto _ = ours::handle_close(plain);
+        auto _ = ours::uandle_close(plain);
     }
     if (auto const bti_no_map = narrowed(bti, ours::Rights::Write); bti_no_map != Uandle::Invalid) {
         expect("vmo_create_contiguous(a BTI without Map)",
                ours::vmo_create_contiguous(bti_no_map, PAGE, 0, &none), Status::AccessDenied);
-        auto _ = ours::handle_close(bti_no_map);
+        auto _ = ours::uandle_close(bti_no_map);
     }
     expect("vmo_create_contiguous(a size of 0)", ours::vmo_create_contiguous(bti, 0, 0, &none),
            Status::InvArgs);
@@ -1689,7 +1689,7 @@ auto check_contiguous_vmo(Uandle const bti) -> void {
             }
             expect("pmt_unpin(Contiguous)", ours::pmt_unpin(whole), Status::Ok);
         }
-        auto _ = ours::handle_close(vmo);
+        auto _ = ours::uandle_close(vmo);
     }
 
     constexpr auto SIXTY_FOUR_KIB = usize{1} << 16;
@@ -1707,7 +1707,7 @@ auto check_contiguous_vmo(Uandle const bti) -> void {
             }
             expect("pmt_unpin(the aligned VMO)", ours::pmt_unpin(pin), Status::Ok);
         }
-        auto _ = ours::handle_close(aligned);
+        auto _ = ours::uandle_close(aligned);
     }
 }
 
@@ -1731,7 +1731,7 @@ auto check_iommu_and_bti(Uandle const resource) -> void {
         expect("iommu_create(the System resource of another slot)",
                ours::iommu_create(debug, ours::IommuType::Stub, nullptr, 0, &none),
                Status::OutOfRange);
-        auto _ = ours::handle_close(debug);
+        auto _ = ours::uandle_close(debug);
     }
     if (none != Uandle::Invalid) {
         fail("a refused iommu_create wrote a handle");
@@ -1752,13 +1752,13 @@ auto check_iommu_and_bti(Uandle const resource) -> void {
                    ours::vmo_create(DMA_PAGES * PAGE, ours::VmoOptions::None, &vmo), Status::Ok)) {
             check_pin_refusals(bti, vmo);
             check_pin_addresses(bti, vmo);
-            auto _ = ours::handle_close(vmo);
+            auto _ = ours::uandle_close(vmo);
         }
         check_quarantine(bti);
         check_contiguous_vmo(bti);
-        auto _ = ours::handle_close(bti);
+        auto _ = ours::uandle_close(bti);
     }
-    auto _ = ours::handle_close(iommu);
+    auto _ = ours::uandle_close(iommu);
 }
 
 /// Iommu.Get answers with the System resource of the IOMMU slot: a resource of
@@ -1783,7 +1783,7 @@ auto check_iommu_resource() -> void {
         }
     }
     check_iommu_and_bti(resource);
-    auto _ = ours::handle_close(resource);
+    auto _ = ours::uandle_close(resource);
 }
 
 /// A protocol use that nobody offers: the connection arrives, since Open is
@@ -1802,7 +1802,7 @@ auto check_unoffered() -> void {
             expect("an unoffered protocol", *epitaph, Status::NotFound);
         }
     }
-    auto _ = ours::handle_close(connection);
+    auto _ = ours::uandle_close(connection);
 }
 
 /// A VMO of this program without Execute, or Invalid after saying why not.
@@ -1812,7 +1812,7 @@ auto readable_self() -> Uandle {
         return Uandle::Invalid;
     }
     auto const vmo = fsio::get_backing_memory(file, VmoFlags::Read);
-    auto _ = ours::handle_close(file);
+    auto _ = ours::uandle_close(file);
     if (!expect("get_backing_memory(READ)", status_of(vmo), Status::Ok)) {
         return Uandle::Invalid;
     }
@@ -1825,9 +1825,9 @@ auto readable_self() -> Uandle {
 /// anyway is closed, and says so with a FAILED line.
 auto launch_status(Uandle const launcher, Uandle const executable, Uandle const job) -> Status {
     auto launch_job = Uandle::Invalid;
-    if (auto const status = ours::handle_duplicate(job, ours::Rights::SameRights, &launch_job);
+    if (auto const status = ours::uandle_duplicate(job, ours::Rights::SameRights, &launch_job);
         status != Status::Ok) {
-        auto _ = ours::handle_close(executable);
+        auto _ = ours::uandle_close(executable);
         return status;
     }
     auto const txid = next_txid();
@@ -1837,8 +1837,8 @@ auto launch_status(Uandle const launcher, Uandle const executable, Uandle const 
         bytes, handles,
         {.txid = txid, .info = {.executable = executable, .job = launch_job, .name = "refused"}});
     if (request.is_err()) {
-        auto _ = ours::handle_close(executable);
-        auto _ = ours::handle_close(launch_job);
+        auto _ = ours::uandle_close(executable);
+        auto _ = ours::uandle_close(launch_job);
         return request.unwrap_err();
     }
     if (auto const status = write(launcher, request.unwrap());
@@ -1869,12 +1869,12 @@ auto add_handles(Uandle const launcher, Uandle const job, usize const count,
     std::array<prot::process::HandleInfo, wire::MAX_MESSAGE_HANDLES> infos{};
     auto const close_made = [&infos](usize const made) {
         for (auto index = usize{0}; index < made; ++index) {
-            auto _ = ours::handle_close(infos[index].handle);
+            auto _ = ours::uandle_close(infos[index].handle);
         }
     };
     for (auto made = usize{0}; made < count; ++made) {
         auto handle = Uandle::Invalid;
-        if (auto const status = ours::handle_duplicate(job, ours::Rights::SameRights, &handle);
+        if (auto const status = ours::uandle_duplicate(job, ours::Rights::SameRights, &handle);
             status != Status::Ok) {
             close_made(made);
             return status;
@@ -1883,7 +1883,7 @@ auto add_handles(Uandle const launcher, Uandle const job, usize const count,
         if (made == 0) {
             type = first_type;
         }
-        infos[made] = {.handle = handle, .id = ours::handle_info(type, static_cast<u16>(made))};
+        infos[made] = {.handle = handle, .id = ours::uandle_info(type, static_cast<u16>(made))};
     }
     std::array<u8, wire::MAX_MESSAGE_BYTES> bytes{};
     std::array<Uandle, wire::MAX_MESSAGE_HANDLES> handles{};
@@ -1906,7 +1906,7 @@ auto check_launcher_refusals(Uandle const job) -> void {
             expect("Launch of a VMO without Execute", launch_status(launcher, vmo, job),
                    Status::AccessDenied);
         }
-        auto _ = ours::handle_close(launcher);
+        auto _ = ours::uandle_close(launcher);
     }
 
     // A missing executable: spawn() finds nothing to open, and launches
@@ -1926,7 +1926,7 @@ auto check_launcher_refusals(Uandle const job) -> void {
             expect("Launch after a reserved handle type", launch_status(launcher, vmo, job),
                    Status::InvArgs);
         }
-        auto _ = ours::handle_close(launcher);
+        auto _ = ours::uandle_close(launcher);
     }
 
     // Too many handles: 63, where a processargs has room for 62 besides the
@@ -1937,7 +1937,7 @@ auto check_launcher_refusals(Uandle const job) -> void {
         if (auto const vmo = readable_self(); vmo != Uandle::Invalid) {
             expect("Launch after 63 handles", launch_status(launcher, vmo, job), Status::InvArgs);
         }
-        auto _ = ours::handle_close(launcher);
+        auto _ = ours::uandle_close(launcher);
     }
 
     // A malformed message, here eight bytes where a header takes sixteen:
@@ -1949,7 +1949,7 @@ auto check_launcher_refusals(Uandle const job) -> void {
         Incoming closed;
         expect("the Launcher's answer to a malformed message", closed.receive(launcher),
                Status::PeerClosed);
-        auto _ = ours::handle_close(launcher);
+        auto _ = ours::uandle_close(launcher);
     }
 }
 
@@ -1979,7 +1979,7 @@ auto check_spawn(Uandle const job) -> void {
                                   ort::signed_decimal(info.return_code, code)});
         fail("spawn of routing_checks child: a non-zero exit");
     }
-    auto _ = ours::handle_close(process);
+    auto _ = ours::uandle_close(process);
 }
 
 /// EchoString on |connection|: echo answers with what it was sent, through
@@ -2047,7 +2047,7 @@ auto connect_status(std::string_view const path) -> Status {
             status = *epitaph;
         }
     }
-    auto _ = ours::handle_close(connection);
+    auto _ = ours::uandle_close(connection);
     return status;
 }
 
@@ -2264,7 +2264,7 @@ auto check_dev_tree() -> u32 {
         // answer.
         if (!expect("a leaf's open", fsio::connect(std::string_view{path.data(), at}, leaf_server),
                     Status::Ok)) {
-            auto _ = ours::handle_close(leaf);
+            auto _ = ours::uandle_close(leaf);
             continue;
         }
         auto const txid = next_txid();
@@ -2671,7 +2671,7 @@ auto check_disk() -> void {
         // here is the skip case, as /disk is simply not there.
         auto _ = ort::debug_line({"routing_checks: no disk to mount (",
                                   ours::to_string(status_of(disk_dir)), "), skipped"});
-        auto _ = ours::handle_close(admin);
+        auto _ = ours::uandle_close(admin);
         return;
     }
     // The typed client's mount: the directory handle goes with the
@@ -2684,11 +2684,11 @@ auto check_disk() -> void {
         auto const mounted = fshost.mount(disk_dir.unwrap(), NAME);
         if (mounted != Status::Ok && mounted != Status::AlreadyExists) {
             expect("Admin.Mount", mounted, Status::Ok);
-            auto _ = ours::handle_close(disk_dir.unwrap());
+            auto _ = ours::uandle_close(disk_dir.unwrap());
             return;
         }
     }
-    auto _ = ours::handle_close(admin);
+    auto _ = ours::uandle_close(admin);
 
     // Files through the mounted path: create, write, and read back through
     // a fresh open -- and the same bytes through the disk's own name, one
@@ -2697,7 +2697,7 @@ auto check_disk() -> void {
         fsio::open("/vfs-all/extra/mounted-check.txt",
                    Flags::PermReadBytes | Flags::PermWriteBytes | Flags::FlagMaybeCreate);
     if (!expect("mounted file", status_of(mounted_file), Status::Ok)) {
-        auto _ = ours::handle_close(admin);
+        auto _ = ours::uandle_close(admin);
         return;
     }
     auto mount_mark = std::array<u8, 32>{};
@@ -2706,7 +2706,7 @@ auto check_disk() -> void {
     if (!expect("mounted write", status_of(fsio::write(mounted_file.unwrap(), mount_mark)),
                 Status::Ok)) {
         auto _ = fsio::close(mounted_file.unwrap());
-        auto _ = ours::handle_close(admin);
+        auto _ = ours::uandle_close(admin);
         return;
     }
     expect("mounted close", fsio::close(mounted_file.unwrap()), Status::Ok);
@@ -2738,7 +2738,7 @@ auto check_disk() -> void {
     auto mount_listing = std::array<u8, 512>{};
     auto const mount_listed = fsio::list("/vfs-all/extra", mount_listing);
     if (!expect("mounted list", status_of(mount_listed), Status::Ok)) {
-        auto _ = ours::handle_close(admin);
+        auto _ = ours::uandle_close(admin);
         return;
     }
     auto listed_named = false;
@@ -2770,12 +2770,12 @@ auto check_disk() -> void {
     auto const cwd_file = fsio::open("cwd-check.txt", Flags::PermReadBytes | Flags::PermWriteBytes |
                                                           Flags::FlagMaybeCreate);
     if (!expect("cwd create", status_of(cwd_file), Status::Ok)) {
-        auto _ = ours::handle_close(admin);
+        auto _ = ours::uandle_close(admin);
         return;
     }
     if (!expect("cwd write", status_of(fsio::write(cwd_file.unwrap(), mount_mark)), Status::Ok)) {
         auto _ = fsio::close(cwd_file.unwrap());
-        auto _ = ours::handle_close(admin);
+        auto _ = ours::uandle_close(admin);
         return;
     }
     expect("cwd close", fsio::close(cwd_file.unwrap()), Status::Ok);
@@ -2790,7 +2790,7 @@ auto check_disk() -> void {
         auto _ = fsio::close(cwd_reopen.unwrap());
     }
     expect("cwd unlink", fsio::unlink("/vfs-all/extra/cwd-check.txt"), Status::Ok);
-    auto _ = ours::handle_close(admin);
+    auto _ = ours::uandle_close(admin);
 
     // The isolation half: the read-only view does not carry the mount. An
     // open's refusal surfaces at the handle's first use, so the probe
@@ -2802,7 +2802,7 @@ auto check_disk() -> void {
                Status::NotFound);
         auto _ = fsio::close(leaked.unwrap());
     }
-    auto _ = ours::handle_close(admin);
+    auto _ = ours::uandle_close(admin);
 
     // Truncate the flat file: a fresh open with the flag reads zero bytes.
     auto const truncated =
@@ -2960,7 +2960,7 @@ auto check_echo() -> void {
     }
     check_echo_string(connection);
     auto const stopped = stop_echo(connection);
-    auto _ = ours::handle_close(connection);
+    auto _ = ours::uandle_close(connection);
     if (!stopped) {
         return;
     }
@@ -3043,7 +3043,7 @@ auto check_files_stop() -> void {
     std::array<u8, 1> byte{};
     if (!expect("read of a connection held before files stopped", status_of(fsio::read(held, byte)),
                 Status::Ok)) {
-        auto _ = ours::handle_close(held);
+        auto _ = ours::uandle_close(held);
         return;
     }
 
@@ -3054,7 +3054,7 @@ auto check_files_stop() -> void {
                 Status::PeerClosed)) {
         // files may be running still, and a wait for the held connection would
         // never end.
-        auto _ = ours::handle_close(held);
+        auto _ = ours::uandle_close(held);
         return;
     }
 
@@ -3063,7 +3063,7 @@ auto check_files_stop() -> void {
     Incoming closed;
     expect("files' end of a connection held before it stopped", closed.receive(held),
            Status::PeerClosed);
-    auto _ = ours::handle_close(held);
+    auto _ = ours::uandle_close(held);
 
     // The entry: its server end was closed with the process, with no
     // epitaph, so the write of the Open is refused and open() answers
@@ -3086,7 +3086,7 @@ auto check_files_stop() -> void {
         // Consumes |server| whatever the answer.
         expect("connect() to the stop node of a provider that exited",
                fsio::connect(FILES_STOP, server), Status::PeerClosed);
-        auto _ = ours::handle_close(client);
+        auto _ = ours::uandle_close(client);
     }
 }
 
@@ -3192,7 +3192,7 @@ auto check_acpi_tables() -> void {
 
     auto size = u64{0};
     if (!expect("vmo_get_size(the ACPI tables)", ours::vmo_get_size(vmo, &size), Status::Ok)) {
-        auto _ = ours::handle_close(vmo);
+        auto _ = ours::uandle_close(vmo);
         return;
     }
     ours::AcpiDirectory directory{};
@@ -3200,13 +3200,13 @@ auto check_acpi_tables() -> void {
         !expect("vmo_read(the ACPI directory)",
                 ours::vmo_read(vmo, &directory, 0, sizeof(directory)), Status::Ok)) {
         fail("the ACPI tables' VMO is not a whole number of pages, or cannot be read");
-        auto _ = ours::handle_close(vmo);
+        auto _ = ours::uandle_close(vmo);
         return;
     }
     if (directory.magic != ours::ACPI_DIRECTORY_MAGIC ||
         directory.version != ours::ACPI_DIRECTORY_VERSION) {
         fail("the ACPI directory has the wrong magic or version");
-        auto _ = ours::handle_close(vmo);
+        auto _ = ours::uandle_close(vmo);
         return;
     }
     auto const entries_end =
@@ -3214,7 +3214,7 @@ auto check_acpi_tables() -> void {
     if (directory.count == 0 || directory.count > ACPI_MAX_ENTRIES || directory.size > size ||
         entries_end > directory.size) {
         fail("the ACPI directory's count or size is out of range");
-        auto _ = ours::handle_close(vmo);
+        auto _ = ours::uandle_close(vmo);
         return;
     }
 
@@ -3223,7 +3223,7 @@ auto check_acpi_tables() -> void {
                 ours::vmo_read(vmo, entries.data(), sizeof(directory),
                                usize{directory.count} * sizeof(ours::AcpiDirectoryEntry)),
                 Status::Ok)) {
-        auto _ = ours::handle_close(vmo);
+        auto _ = ours::uandle_close(vmo);
         return;
     }
 
@@ -3267,7 +3267,7 @@ auto check_acpi_tables() -> void {
     if (!found_fadt || !found_madt) {
         fail("the ACPI directory has no FADT or no MADT");
     }
-    auto _ = ours::handle_close(vmo);
+    auto _ = ours::uandle_close(vmo);
 }
 
 /// Route.IsaIrq and Route.EcamBase answer from the firmware's tables in user
@@ -3372,7 +3372,7 @@ auto check_acpi_route() -> void {
     auto const none = prot::acpi::ecam_base(1);
     expect("Route.EcamBase(1), a segment the MCFG does not list",
            none.is_ok() ? Status::Ok : none.unwrap_err(), Status::NotFound);
-    auto _ = ours::handle_close(irq);
+    auto _ = ours::uandle_close(irq);
 }
 } // namespace
 

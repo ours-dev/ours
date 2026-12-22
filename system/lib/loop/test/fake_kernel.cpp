@@ -184,7 +184,7 @@ auto Kernel::object_wait_async(ours::Uandle const handle, ours::Uandle const por
     return answer(ours::Status::Ok);
 }
 
-auto Kernel::handle_close(ours::Uandle const handle) -> ours::Status {
+auto Kernel::uandle_close(ours::Uandle const handle) -> ours::Status {
     auto const answer = [&](ours::Status const status) -> ours::Status {
         m_closes.push_back(Close{handle, status});
         return status;
@@ -220,6 +220,6 @@ auto ours::object_wait_async(Uandle const handle, Uandle const port, u64 const k
     return fake::kernel().object_wait_async(handle, port, key, signals, options);
 }
 
-auto ours::handle_close(Uandle const handle) -> Status {
-    return fake::kernel().handle_close(handle);
+auto ours::uandle_close(Uandle const handle) -> Status {
+    return fake::kernel().uandle_close(handle);
 }

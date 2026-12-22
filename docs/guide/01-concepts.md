@@ -22,7 +22,7 @@ In C++ a handle is an `ours::Uandle`, a scoped enum over a 32-bit integer, so th
 
 Each handle carries *rights*: what its holder may do through it. Rights belong to the handle, not to the object, so two handles to one channel can allow different things, and every system call checks the handle it was given. (These are *handle rights*. The guide uses the word for two more things, which belong to directories; [Routes](#routes) tells the three apart.)
 
-A *system call* is a call into the kernel, such as `ours::handle_close`, which gives a handle up. It answers with a *status*, a code of the type `ours::Status`: `Ok`, or what went wrong, such as `BadHandle` or `NoResource`.
+A *system call* is a call into the kernel, such as `ours::uandle_close`, which gives a handle up. It answers with a *status*, a code of the type `ours::Status`: `Ok`, or what went wrong, such as `BadHandle` or `NoResource`.
 
 A *channel* is what servers and clients talk over: a two-ended pipe for messages. `channel_create` makes one and gives you a handle to each end. Each end has a queue of the messages the other end wrote.
 
@@ -411,7 +411,7 @@ auto connect_or_fail(std::string_view const path) -> Uandle {
         return Uandle::Invalid;
     }
     if (!expect(path, fsio::connect(path, server), Status::Ok)) {
-        auto _ = ours::handle_close(client);
+        auto _ = ours::uandle_close(client);
         return Uandle::Invalid;
     }
     return client;
@@ -466,7 +466,7 @@ class Handler {
     }
     if (auto const status = outgoing.serve(directory_request); status != Status::Ok) {
         report("cannot serve its outgoing directory", status);
-        auto _ = ours::handle_close(directory_request);
+        auto _ = ours::uandle_close(directory_request);
         return 1;
     }
 ```
@@ -503,7 +503,7 @@ auto close_with_epitaph(Uandle const channel, Status const status) -> void {
         // The client may be gone already; the channel closes either way.
         auto _ = write(channel, epitaph.unwrap());
     }
-    auto _ = ours::handle_close(channel);
+    auto _ = ours::uandle_close(channel);
 }
 ```
 

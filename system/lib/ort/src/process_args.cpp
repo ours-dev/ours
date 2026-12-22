@@ -63,7 +63,7 @@ auto ProcessArgs::parse(std::span<u8 const> const message, u32 const num_handles
     // into entries. Subtracting the offset in words from the size in bytes
     // instead would accept, say, a 40-byte message that claims five
     // handle_infos at offset 36.
-    auto const info_off = header.handle_info_off;
+    auto const info_off = header.uandle_info_off;
     if (info_off < sizeof(ours::ProcArgs) || info_off % sizeof(u32) != 0 || info_off > bytes ||
         (bytes - info_off) / sizeof(u32) < num_handles) {
         return Status::InvArgs;
@@ -74,7 +74,7 @@ auto ProcessArgs::parse(std::span<u8 const> const message, u32 const num_handles
     view.m_num_handles = num_handles;
     view.m_handle_info_off = info_off;
     for (u32 i = 0; i < num_handles; ++i) {
-        if ((view.handle_info(i) & ours::HANDLE_INFO_RESERVED) != 0) {
+        if ((view.uandle_info(i) & ours::HANDLE_INFO_RESERVED) != 0) {
             return Status::InvArgs;
         }
     }
@@ -113,7 +113,7 @@ auto ProcessArgs::option(std::string_view const name) const -> std::string_view 
     return value;
 }
 
-auto ProcessArgs::handle_info(u32 const index) const -> u32 {
+auto ProcessArgs::uandle_info(u32 const index) const -> u32 {
     u32 info;
     std::memcpy(&info, m_message + m_handle_info_off + usize{index} * sizeof(u32), sizeof(info));
     return info;

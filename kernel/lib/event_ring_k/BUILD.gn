@@ -2,8 +2,8 @@ import("//build/cpp/cpp_interface.gni")
 import("//build/toolchain/toolchain_environment.gni")
 
 # Kernel-resident EventRing capability table, hierarchical quota ledger, and
-# pinned shared-memory ring router backing the ring_create, handle_mint,
-# handle_revoke, and ring_enter system calls.
+# pinned shared-memory ring router backing the ring_create, uandle_mint,
+# uandle_revoke, and ring_enter system calls.
 cpp_interface("headers") {
   public = [ "include/event_ring_k/engine.hpp" ]
   public_deps = [

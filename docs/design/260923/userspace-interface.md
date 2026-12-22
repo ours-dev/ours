@@ -55,9 +55,9 @@ P0 期间有三条不变量：
 
 | 签名 | 语义 | rights | 优先级 | ou 入口 |
 |---|---|---|---|---|
-| `Status ours_handle_close(HandleValue handle)` | `HANDLE_INVALID` 回 Ok。持表锁摘除，放锁后销毁；句柄数归零时调 `on_zero_handles`。经这个句柄挂着的等待以 Cancelled 结束 | 无 | P0 | `ou::handle_close` |
+| `Status ours_handle_close(HandleValue handle)` | `HANDLE_INVALID` 回 Ok。持表锁摘除，放锁后销毁；句柄数归零时调 `on_zero_handles`。经这个句柄挂着的等待以 Cancelled 结束 | 无 | P0 | `ou::uandle_close` |
 | `Status ours_object_wait_one(HandleValue handle, Signals signals, Instant deadline, Signals *observed)` | 电平触发，条件已满足就立即回 Ok。否则可中断地睡眠，满足回 Ok，超时回 TimeOut，句柄被关回 Cancelled（observed 带 HANDLE_CLOSED）。P0 的 deadline 只接受 0 和 `INFINITE_TIME`，其余回 NotSupported，因为用户态还读不到时钟 **Revised 2026-10-02:** the constant is `INSTANT_INFINITE` (`<ours/syscall.hpp>`). Cancelled ends the wait whenever the handle leaves the caller's table, closed or consumed (channel_write, process_start, process_spawn_boot, vmo_replace_as_executable); TimeOut comes only from a poll. | Wait | P0 | `ou::object_wait_one` |
-| `Status ours_handle_duplicate(HandleValue handle, Rights rights, HandleValue *out)` | rights 必须是 `SameRights` 或源权限的子集，否则 InvArgs。顺序是预留槽 → 写出 → 发布；arena 满回 NoResource。**Revised 2026-10-02:** NoResource also when `HANDLE_MAX_PER_PROCESS` handles the calling process created are still live, wherever they now are; the quota is checked before the arena (`Handle::clone()`). | Duplicate | P1 | `ou::handle_duplicate` |
+| `Status ours_handle_duplicate(HandleValue handle, Rights rights, HandleValue *out)` | rights 必须是 `SameRights` 或源权限的子集，否则 InvArgs。顺序是预留槽 → 写出 → 发布；arena 满回 NoResource。**Revised 2026-10-02:** NoResource also when `HANDLE_MAX_PER_PROCESS` handles the calling process created are still live, wherever they now are; the quota is checked before the arena (`Handle::clone()`). | Duplicate | P1 | `ou::uandle_duplicate` |
 | `Status ours_handle_replace(HandleValue handle, Rights rights, HandleValue *out)` | 原子地换权。除了 BadHandle，其余情况源句柄一律失效；rights 越权时也关掉源句柄并回 InvArgs | 无 | P1 | `ou::handle_replace` |
 | `Status ours_object_get_info(HandleValue handle, InfoTopic topic, void *buffer, usize buffer_size, usize *actual, usize *avail)` | topic 高 4 位是版本号。单记录 topic 缓冲不够回 BufferTooSmall；数组类 topic 写回 actual/avail。topic 列表见 4.4 | HandleValid/HandleBasic 不要求；其余要 Inspect；枚举类另要 Enumerate | P1 | `ou::object_get_info` |
 | `Status ours_object_get_property(HandleValue handle, Property property, void *value, usize value_size)` | Name（`MAX_NAME_SIZE` 32 字节，含 NUL）；ProcessVdsoBaseAddress（只读，launcher 绑定导入时要用） | GetProperty | P1 | `ou::object_get_property` |
@@ -277,9 +277,9 @@ Exception、SuspendToken、Profile、JobPolicy 都是 missing（`faults.cpp:66-1
 - **P0（临时）**：rdi 是一个句柄，含义由启动方与被启动方约定（init 拿到根 job，shell 拿到 channel 端）；rsi 是 vDSO 基址。
 - **P1 起统一为**：rdi 是 bootstrap channel，rsi 是 vDSO 基址；channel 上的第一条消息是 processargs。**arg2 永远不放句柄值。** 全系统只有这一种格式、一个解析器，内核发给 userboot 的消息也用它。
 - **格式**，定义在 `system/public/ours/process_args.hpp`：
-  - 头部：`struct ProcArgs { u32 protocol, version, handle_info_off, args_off, args_num, environ_off, environ_num, names_off, names_num; }`，字段顺序与 `zx_proc_args` 相同；`PROCARGS_PROTOCOL` 用 ours 自己的 magic，避免让人误以为与 Zircon 线上兼容。
-  - 每个句柄对应一个 u32：`handle_info(HandleType type, u16 arg) = u32(type) | u32(arg) << 16`，位布局同 `PA_HND`。
-  - 字节布局：`[ProcArgs][u32 handle_info × nh][argv][environ][names]`，所有字符串以 NUL 结尾、首尾相接。消息里的句柄数组与 handle_info 按下标一一对应。上限就是 channel 的上限。
+  - 头部：`struct ProcArgs { u32 protocol, version, uandle_info_off, args_off, args_num, environ_off, environ_num, names_off, names_num; }`，字段顺序与 `zx_proc_args` 相同；`PROCARGS_PROTOCOL` 用 ours 自己的 magic，避免让人误以为与 Zircon 线上兼容。
+  - 每个句柄对应一个 u32：`uandle_info(HandleType type, u16 arg) = u32(type) | u32(arg) << 16`，位布局同 `PA_HND`。
+  - 字节布局：`[ProcArgs][u32 uandle_info × nh][argv][environ][names]`，所有字符串以 NUL 结尾、首尾相接。消息里的句柄数组与 uandle_info 按下标一一对应。上限就是 channel 的上限。
 - **`enum class HandleType : u8`** 沿用 Zircon 的数值：ProcSelf 0x01、ThreadSelf 0x02、JobDefault 0x03、VmaRoot 0x04、VmaLoaded 0x05、VmoVdso 0x11、VmoStack 0x13、VmoExecutable 0x14、VmoBootdata 0x1A、VmoBootfs 0x1B、NsDir 0x20、Fd 0x30、DirectoryRequest 0x3B、LogSink 0x3D、Resource 0x3F、MmioResource 0x50、IrqResource 0x51、IoportResource 0x52、SystemResource 0x54、User0..2 0xF0..0xF2。ours 自有的类型（如 Debuglog）放在 0xE0–0xEF。VmoVdso 0x11 保留不用，因为 vDSO VMO 不外发。
 
 ### 3.4 进程初始环境
@@ -461,7 +461,7 @@ Exception、SuspendToken、Profile、JobPolicy 都是 missing（`faults.cpp:66-1
 | 4b | 定义 `Handle::make/dup`；全局 arena（2^12 槽）；HandleTable（Mutex、五道关、random=0）；`ProcessDispatcher::handle_table()/current()`、`ThreadDispatcher::current()`；`table.cpp` 改经 `current()` 取当前进程 | 启动日志不变 |
 | 4c | 给 `ProcessDispatcher` 加 `name()` 访问器；`syscall::debug_write` 加“<进程名>: ”前缀 | shell 输出的每一行变成 `shell: …` |
 | 5a | userabi 把根 job 句柄装进首个进程的表，rdi 放句柄值，rsi 放 vDSO 基址 | 内核日志出现 `userabi: root job -> shell as handle 0x…`；默认的 userboot 程序和 shell 都照旧运行 |
-| 5b | `ours_handle_close` 全套（处理函数、桩、`vdso.hpp` 声明、`ou::handle_close`）；shell 的 `_start` 接收 bootstrap 参数，bootstrap 不是 channel 时做两次 close | dev.dbg_1 日志出现 `shell: close(bootstrap) = Ok` 和 `shell: close again = BadHandle` |
+| 5b | `ours_handle_close` 全套（处理函数、桩、`vdso.hpp` 声明、`ou::uandle_close`）；shell 的 `_start` 接收 bootstrap 参数，bootstrap 不是 channel 时做两次 close | dev.dbg_1 日志出现 `shell: close(bootstrap) = Ok` 和 `shell: close again = BadHandle` |
 | 6a | `sync::Event` 构造函数；`Dispatcher::update_state`、电平检查、detach、`cancel(handle)`；`object::wait_one` | 构建并启动（功能在第 7 步由用户态验证，不为此加内核自测代码） |
 | 6b | PeerHolder、`PeeredDispatcher` 构造函数、`ChannelDispatcher`（只传字节）、MessagePacket（两次 kmalloc，每端 ≤ 64 条）；`on_zero_handles` 给对端置 PEER_CLOSED 并清 WRITABLE | 同上 |
 | 7 | `ours_channel_create/write/read`、`ours_object_wait_one` 的处理函数、桩（r10 以及 r12/r13）、声明和 ou 入口 | dev.dbg_1 里 shell 做自环测试，日志依次出现：`loopback ping ok`、`read on empty = ShouldWait`、`wait_one(READABLE) immediate ok`、`close peer -> PEER_CLOSED ok` |
@@ -497,7 +497,7 @@ init: shell says "pong"
 |---|---|---|---|
 | P1-A 边界 | 系统调用生成器；UserPtr 的 `data_fault_resume`；fault-kill（`on_user_exception`；Kill 分支先开中断再 `Thread::Current::exit`；sysret 前检查挂起信号）；非 vDSO 陷入改为杀进程；KoId 改 u64；句柄查找的常数时间选择（Spectre V1）。arena 惰性提交推迟到 P1-C，每表随机数推迟到 P1-E 的 CPRNG（2026-09-24 定） | 无（随机数暂取 0） | 把坏指针交给系统调用得到 `InvArgs`；自己解引用坏指针、#GP、ud2、从 vDSO 外陷入的程序被杀掉；两种情况内核都继续运行。计划见 `.agents/tasks/syscall-boundary/PLAN.md` |
 | P1-B 生命周期 | 进程状态机、`process_exit`、线程 `on_exit` 摘表并清 `m_kernel_thread`、`VmAspace::destroy`、TERMINATED、get_info(HandleValid/HandleBasic/Process)、`task_kill`、job 子表与 `job_create`、内核内部的 init critical | P1-A | init 读到 shell 的退出码；循环起停 100 次，内存不增长 |
-| P1-C 加载器专线 | D2、D3 定案；Vma 命名；process_create/thread_create/process_start；vmo_create/get_size；vma_map；handle_duplicate/replace；句柄随消息转移与每进程记账；processargs；独立的 userboot；runtime/crt0；用户侧 libc；Binder 和 bootfs::View 移到 system/lib；BootFS VMO；**删除 spawn_boot** **Revised 2026-10-02:** not in P1-C: process_spawn_boot still starts init's shell and the faulting probes, and goes at K25 (`docs/design/260924/userspace-filesystem.md`). | P1-B；mm 的 `size()`、边界检查、偏移透传、`write()` | init 在用户态从 BootFS 装载 shell；lib/syscall 不再依赖 userabi |
+| P1-C 加载器专线 | D2、D3 定案；Vma 命名；process_create/thread_create/process_start；vmo_create/get_size；vma_map；uandle_duplicate/replace；句柄随消息转移与每进程记账；processargs；独立的 userboot；runtime/crt0；用户侧 libc；Binder 和 bootfs::View 移到 system/lib；BootFS VMO；**删除 spawn_boot** **Revised 2026-10-02:** not in P1-C: process_spawn_boot still starts init's shell and the faulting probes, and goes at K25 (`docs/design/260924/userspace-filesystem.md`). | P1-B；mm 的 `size()`、边界检查、偏移透传、`write()` | init 在用户态从 BootFS 装载 shell；lib/syscall 不再依赖 userabi |
 | P1-D 多路与同步 | **Revised 2026-10-04:** port and object_wait_async moved to P1-C, as M1's multiplexer (K26 to K28); wait_many is P2. wait_many、event、eventpair、object_signal/signal_peer、port、get/set_property；thread_start/exit；futex；内核版 channel_call；消息上限升到 64 KiB | TLB shootdown、缺页路径的 VMO 锁、OwnedWaitQueue 退避协议、Semaphore | 一个多线程服务用 port 同时服务两个客户端 |
 | P1-E 时间与诊断 | clock/deadline/nanosleep、timer、debuglog、cprng、系统信息、ResourceDispatcher 重写与 ranged root 交付、debug_write 收口 | P1-C 的 processargs | shell 用 Log 句柄输出；带 deadline 的 wait_one 按时回 TimeOut |
 | P1-F 内存补全 | vmo_read/write、op_range、vma_unmap/allocate/protect/destroy（protect 与 per-mapping 上限同一提交）、修 OOM 死循环（heap.md #3） | P1-C | malloc 能 Decommit 回收内存；对只读 BootFS 映射 protect 成可写会被拒绝 |
@@ -580,7 +580,7 @@ P1 的前置：
 | 全局 thread_lock；虚函数 `get_type()`/`get_lock()` | Zircon | 否决 | 违反主人的规则；不新增虚函数 |
 | P0 的用户态加载器、Vmo/Vma、processargs、独立 userboot | memory、startup | 推迟到 P1-C | 压着四处下层阻塞，P0 的成本被低估了 |
 | P0 的 process_create/start/exit 与 fault-kill | task | 推迟到 P1-A/B | P0 的程序都是受信的，交换完消息后自旋即可；bring-up 期 panic 更响亮 |
-| P0 的生成器、sysret 白名单、KoId u64、get_info、handle_duplicate | object_model | 推迟到 P1 | 手写 6 个桩可控；生成器是 P1 第一件事 |
+| P0 的生成器、sysret 白名单、KoId u64、get_info、uandle_duplicate | object_model | 推迟到 P1 | 手写 6 个桩可控；生成器是 P1 第一件事 |
 | P0 的 UserPtr 故障恢复 | object_model、评审 2 | 推迟到 P1-A（与 fault-kill 同批） | P0 只跑受信程序；stac/clac 已经消除 SMAP 活锁，缺页 panic 能让违规暴露出来 |
 | P0 的消息带句柄、Peered 锁指针重构、txid 强制 | ipc | 推迟到 P1 | 切片只传字节 |
 | 64 KiB 消息 | ipc | 推迟到 P1-D | 要等 BufferChain；vmalloc 有区间数限制，vfree 没有 shootdown |

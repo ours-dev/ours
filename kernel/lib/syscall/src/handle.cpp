@@ -20,7 +20,7 @@ namespace {
     }
 } // namespace
 
-auto handle_close(ours::Uandle const handle) -> Status {
+auto uandle_close(ours::Uandle const handle) -> Status {
     // Invalid is accepted as a no-op: it lets a program close a slot it may
     // or may not have filled without asking first, which is what every
     // cleanup path wants.
@@ -74,7 +74,7 @@ auto handle_close(ours::Uandle const handle) -> Status {
 ///
 /// A capability handle takes the other order: the engine installs the copy first, and the handler
 /// closes it again when the write faults.
-auto handle_duplicate(ours::Uandle const handle, Rights const rights,
+auto uandle_duplicate(ours::Uandle const handle, Rights const rights,
                       user_copy::UserOutPtr<ours::Uandle> const out) -> Status {
     auto *const process = object::ProcessDispatcher::current();
 

@@ -101,8 +101,8 @@ A test can also look inside the model: whether a handle is still open, how many 
 
 There are two fakes, one per test directory, and they differ in how much they model.
 
-- `system/lib/loop/test/fake_kernel.*` models only the three calls the Loop makes, `port_wait`, `object_wait_async` and `handle_close`. Because its tests have no real client, it gives them ways to make things happen: queue messages on an object, take one off, close the peer, queue a packet by hand, and make the next wait fail (`system/lib/loop/test/fake_kernel.hpp:57-76`). That last one produces a failure the real kernel does not produce on demand. It also answers `BadState` to a wait with no deadline on an empty port, which no real `port_wait` does, so that a test that would block for ever fails instead (`system/lib/loop/test/fake_kernel.hpp:97-100`).
-- `system/lib/ioservice/test/fake_kernel.*` models the channel and port calls, `handle_close` and `debug_write`; its `handle_duplicate` only answers `NotSupported` (`system/lib/ioservice/test/fake_kernel.cpp:254-258`). Its tests need no helpers to move state, because they act as a client through the same calls the server uses: `ours::channel_create`, `ours::channel_write` and `ours::channel_read`, which land in the fake.
+- `system/lib/loop/test/fake_kernel.*` models only the three calls the Loop makes, `port_wait`, `object_wait_async` and `uandle_close`. Because its tests have no real client, it gives them ways to make things happen: queue messages on an object, take one off, close the peer, queue a packet by hand, and make the next wait fail (`system/lib/loop/test/fake_kernel.hpp:57-76`). That last one produces a failure the real kernel does not produce on demand. It also answers `BadState` to a wait with no deadline on an empty port, which no real `port_wait` does, so that a test that would block for ever fails instead (`system/lib/loop/test/fake_kernel.hpp:97-100`).
+- `system/lib/ioservice/test/fake_kernel.*` models the channel and port calls, `uandle_close` and `debug_write`; its `uandle_duplicate` only answers `NotSupported` (`system/lib/ioservice/test/fake_kernel.cpp:254-258`). Its tests need no helpers to move state, because they act as a client through the same calls the server uses: `ours::channel_create`, `ours::channel_write` and `ours::channel_read`, which land in the fake.
 
 A test of a server on a Loop, such as `system/lib/ioservice/test/loop_server_test.cpp`, goes in five steps:
 
@@ -305,7 +305,7 @@ Second, the program connects and reads what comes back, and expects the failure.
             expect("an unoffered protocol", *epitaph, Status::NotFound);
         }
     }
-    auto _ = ours::handle_close(connection);
+    auto _ = ours::uandle_close(connection);
 ```
 
 Notice that the check is exact on both counts. It requires an epitaph, not a bare close, and it requires `NotFound`, not any error.

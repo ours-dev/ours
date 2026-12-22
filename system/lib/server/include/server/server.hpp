@@ -131,13 +131,13 @@ class ProtocolServer: public ioservice::Handler {
         if (auto const epitaph = wire::encode_epitaph(bytes, status); epitaph.is_ok()) {
             auto _ = reply(channel, epitaph.unwrap());
         }
-        auto _ = ours::handle_close(channel);
+        auto _ = ours::uandle_close(channel);
     }
 
     /// Closes every handle a refused message carried, which nothing took.
     static auto close_handles(wire::Message const &message) -> void {
         for (auto const handle: message.handles) {
-            auto _ = ours::handle_close(handle);
+            auto _ = ours::uandle_close(handle);
         }
     }
 

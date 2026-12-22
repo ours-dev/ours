@@ -60,7 +60,7 @@ test/           host-side tests, built with googletest, and the fake kernel
 
 ## Building and testing
 
-The library is `//system/lib/loop`; its headers alone are `//system/lib/loop:headers`. It calls the vDSO's `port_wait`, `object_wait_async` and `handle_close` and nothing else. On the target the vDSO binds those calls; on the host, `test/fake_kernel.cpp` defines the same three symbols, so the test runs the library's own source.
+The library is `//system/lib/loop`; its headers alone are `//system/lib/loop:headers`. It calls the vDSO's `port_wait`, `object_wait_async` and `uandle_close` and nothing else. On the target the vDSO binds those calls; on the host, `test/fake_kernel.cpp` defines the same three symbols, so the test runs the library's own source.
 
 ```text
 prebuilt/ninja/ninja -C out/bringup.x86 phony/system/lib/loop/tests

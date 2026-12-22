@@ -394,7 +394,7 @@ class FlatVdsoKernel final {
         return ours::Status::Ok;
     }
 
-    auto handle_close(ours::Uandle const h) noexcept -> ours::Status {
+    auto uandle_close(ours::Uandle const h) noexcept -> ours::Status {
         ++m_transitions;
         return close_raw(h);
     }
@@ -544,11 +544,11 @@ auto ours::channel_read(Uandle const channel, ChannelReadOptions, void *const by
                                       actual_handles);
 }
 
-auto ours::handle_close(Uandle const handle) -> Status {
-    return host_kernel().handle_close(handle);
+auto ours::uandle_close(Uandle const handle) -> Status {
+    return host_kernel().uandle_close(handle);
 }
 
-auto ours::handle_duplicate(Uandle, Rights, Uandle *) -> Status {
+auto ours::uandle_duplicate(Uandle, Rights, Uandle *) -> Status {
     return Status::NotSupported;
 }
 
@@ -1055,7 +1055,7 @@ struct EventRingRealFixture {
     }
 
     auto revoke_borrowed_frame(ours::Uandle const frame_handle) -> void {
-        ++transitions; // handle_close releasing temporary read-only FrameObject slot
+        ++transitions; // uandle_close releasing temporary read-only FrameObject slot
         auto _ = server_caps.remove(event_ring::RingRouter<>::uandle_to_slot(frame_handle));
     }
 
@@ -1510,7 +1510,7 @@ auto run_legacy_lifecycle(LegacyRealFixture &fx) -> RunResult {
         }
         // All 32 clients disconnect; Loop processes PeerClosed and retires all 32 slots & handles.
         for (usize i = 0; i < FAN_IN_CLIENTS; ++i) {
-            auto _ = ours::handle_close(fx.client_channels[i]);
+            auto _ = ours::uandle_close(fx.client_channels[i]);
             fx.client_channels[i] = ours::Uandle::Invalid;
             ++closed_sessions;
         }
@@ -1547,7 +1547,7 @@ auto run_ring_lifecycle(EventRingRealFixture &fx) -> RunResult {
     auto const from = Clock::now();
     for (usize cycle = 0; cycle < LIFECYCLE_CYCLES_PER_ROUND; ++cycle) {
         for (usize i = 0; i < FAN_IN_CLIENTS; ++i) {
-            ++fx.transitions; // handle_mint + grant
+            ++fx.transitions; // uandle_mint + grant
             auto const badge = static_cast<u64>(i + 1u);
             auto const session_q = *fx.quotas.derive(fx.server_root_quota, 32);
             auto session_cap =
@@ -1560,7 +1560,7 @@ auto run_ring_lifecycle(EventRingRealFixture &fx) -> RunResult {
                 *fx.client_caps.insert_reclaiming(client_send, fx.quotas));
         }
         for (usize i = 0; i < FAN_IN_CLIENTS; ++i) {
-            ++fx.transitions; // handle_revoke
+            ++fx.transitions; // uandle_revoke
             auto const slot =
                 event_ring::RingRouter<>::uandle_to_slot(fx.server_session_handles[i]);
             auto const target = *fx.server_caps.resolve(slot, ecs_cap::Rights::None);

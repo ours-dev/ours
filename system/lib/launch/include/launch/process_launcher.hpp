@@ -17,16 +17,16 @@
 #include <wire/wire.hpp>
 
 namespace launch {
-/// The handle_info of the handles a launcher adds to every processargs it
+/// The uandle_info of the handles a launcher adds to every processargs it
 /// writes, after the client's and in this order: the new process's root
 /// region, the vDSO's VMO (component-framework design D19), and the
 /// process's handle to itself, with every right, which the runtime keeps
 /// (ort::process_self()). ThreadSelf and StackVmo are not added: start()
 /// closes them or never passes them (launch.hpp).
 inline constexpr auto LAUNCHER_HANDLE_INFO = std::array{
-    ours::handle_info(ours::HandleType::VmaRoot, 0),
-    ours::handle_info(ours::HandleType::VmoVdso, 0),
-    ours::handle_info(ours::HandleType::ProcSelf, 0),
+    ours::uandle_info(ours::HandleType::VmaRoot, 0),
+    ours::uandle_info(ours::HandleType::VmoVdso, 0),
+    ours::uandle_info(ours::HandleType::ProcSelf, 0),
 };
 
 /// A program that a Launch asked for and that the state has judged: what
@@ -45,12 +45,12 @@ struct Startup {
 
     /// The processargs the program is to get, encoded by
     /// ours::encode_process_args(): the arguments, no environment, the
-    /// namespace paths, and a handle_info for each of |handles| followed by
+    /// namespace paths, and a uandle_info for each of |handles| followed by
     /// LAUNCHER_HANDLE_INFO.
     std::span<u8 const> process_args;
 
     /// What the Add* calls gave, in the order of the processargs'
-    /// handle_info. Consumed: start() owns them from the call on.
+    /// uandle_info. Consumed: start() owns them from the call on.
     std::span<ours::Uandle const> handles;
 };
 
@@ -91,7 +91,7 @@ class LauncherOps {
 ///
 /// The root has no heap (user programs have none, system/lib/ort), so the
 /// state is fixed: a string arena, MAX_ARGS arguments, and MAX_HANDLES
-/// handles with their handle_info (design D13). An Add* that does not fit is
+/// handles with their uandle_info (design D13). An Add* that does not fit is
 /// not refused on the spot: the Add* calls are one-way and have no reply to
 /// carry a refusal, so it sets a mark, and the Launch after it answers
 /// InvArgs, as it does for a processargs too large to send. The client
@@ -121,7 +121,7 @@ class ProcessLauncherState final {
     /// The most bytes of strings -- the arguments and the namespace paths,
     /// each with its NUL -- the Add* calls may give: what a processargs
     /// message has room for after its header and the launcher's own
-    /// handle_info. Each handle a client adds takes four more bytes from the
+    /// uandle_info. Each handle a client adds takes four more bytes from the
     /// same message, which only Launch can count; it answers InvArgs when the
     /// whole does not fit.
     static constexpr auto MAX_STRING_BYTES = usize{ours::CHANNEL_MAX_MSG_BYTES} -
@@ -212,7 +212,7 @@ class ProcessLauncherState final {
         /// this state holds.
         Overflow = 1 << 0,
         /// An Add* call named a handle type the launcher adds itself or that
-        /// AddNames alone may give, or set a handle_info's reserved bits.
+        /// AddNames alone may give, or set a uandle_info's reserved bits.
         Refused = 1 << 1,
     };
     USTL_ENABLE_INNER_ENUM_BITMASK(Marks);
@@ -258,13 +258,13 @@ class ProcessLauncherState final {
     usize m_num_args = 0;
 
     /// One path per AddNames entry; name |i| is the one whose NsDir
-    /// handle_info has the argument |i|. Every name brings a handle, so
+    /// uandle_info has the argument |i|. Every name brings a handle, so
     /// there are never more names than handles.
     std::array<Piece, MAX_HANDLES> m_names{};
     usize m_num_names = 0;
 
     /// The handles, from AddHandles and AddNames in the order they came,
-    /// each with its handle_info at the same index.
+    /// each with its uandle_info at the same index.
     std::array<ours::Uandle, MAX_HANDLES> m_handles{};
     std::array<u32, MAX_HANDLES> m_handle_info{};
     usize m_num_handles = 0;

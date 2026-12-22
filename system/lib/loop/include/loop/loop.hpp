@@ -302,7 +302,7 @@ class Loop final {
     ///     stale and the slot's state gone when it returns.
     ///
     /// Like add(), resume() makes object_wait_async and, on that failure,
-    /// handle_close, and nothing else. It is called on the thread that runs
+    /// uandle_close, and nothing else. It is called on the thread that runs
     /// run(): from a Waiter's on_signals() or on_rearm_failed() -- another
     /// slot's, never its own, whose slot is not suspended yet -- or between
     /// calls to run().
@@ -360,7 +360,7 @@ class Loop final {
     ///
     /// Invariants it keeps (the design's "Concurrency" section):
     ///   - I1: it blocks only in port_wait, and makes no system call but
-    ///     port_wait, object_wait_async (through arm()) and handle_close;
+    ///     port_wait, object_wait_async (through arm()) and uandle_close;
     ///     on_rearm_failed() adds none of its own. The host test links a fake
     ///     of exactly those three. resume() makes the same two and no more.
     ///   - I3: a slot's handle is closed only in step 4, for that slot's own

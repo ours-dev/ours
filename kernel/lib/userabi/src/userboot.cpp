@@ -406,7 +406,7 @@ namespace {
     ///               next program can map it for a trap-free monotonic read;
     ///   SystemResource
     ///               one per System slot minted here, the slot in the
-    ///               handle_info's argument: VMEX, SAMPLING and IOMMU always, DEBUG
+    ///               uandle_info's argument: VMEX, SAMPLING and IOMMU always, DEBUG
     ///               when the boot options ask for debug input;
     ///   IrqResource, IoportResource, MmioResource
     ///               the roots of the three ranged kinds a driver needs, every
@@ -442,11 +442,11 @@ namespace {
         u32 infos[15] = {};
         u32 count = 0;
         handles[count] = ustl::move(root_vma);
-        infos[count++] = handle_info(HandleType::VmaRoot, 0);
+        infos[count++] = uandle_info(HandleType::VmaRoot, 0);
         // Its handle to itself, which every starter hands over and the
         // runtime keeps (ort::process_self()).
         handles[count] = ustl::move(process);
-        infos[count++] = handle_info(HandleType::ProcSelf, 0);
+        infos[count++] = uandle_info(HandleType::ProcSelf, 0);
         handles[count] =
             object::Handle::make(ustl::Arc<object::Dispatcher>(object::JobDispatcher::root_job()),
                                  object::JobDispatcher::default_right());
@@ -454,18 +454,18 @@ namespace {
             log::error("userabi: could not make a handle to the root job");
             return Status::NoResource;
         }
-        infos[count++] = handle_info(HandleType::JobDefault, 0);
+        infos[count++] = uandle_info(HandleType::JobDefault, 0);
 
         // vmex: the one capability that turns a VMO executable (design D3,
         // K18). Minted here and nowhere else, so the first process is the only
         // one that ever holds it, and it decides who gets it next. The
-        // handle_info's argument is the slot: the receiver asks for
+        // uandle_info's argument is the slot: the receiver asks for
         // SystemResource with the slot it wants.
         handles[count] = make_system_resource_handle(RSRC_SYSTEM_VMEX_BASE, "vmex");
         if (!handles[count]) {
             return Status::NoResource;
         }
-        infos[count++] = handle_info(HandleType::SystemResource, u16(RSRC_SYSTEM_VMEX_BASE));
+        infos[count++] = uandle_info(HandleType::SystemResource, u16(RSRC_SYSTEM_VMEX_BASE));
 
         // The vDSO's VMO, for the launcher the first process is to become (K23): it maps the vDSO
         // into each process it starts, and the kernel takes the mapping as the registration of that
@@ -479,7 +479,7 @@ namespace {
             log::error("userabi: could not make a handle to the vDSO's VMO");
             return Status::NoResource;
         }
-        infos[count++] = handle_info(HandleType::VmoVdso, 0);
+        infos[count++] = uandle_info(HandleType::VmoVdso, 0);
 
         if (CLOCK_PAGE_VMO.dispatcher()) {
             handles[count] = object::Handle::make(
@@ -488,7 +488,7 @@ namespace {
                 log::error("userabi: could not make a handle to the clock page");
                 return Status::NoResource;
             }
-            infos[count++] = handle_info(HandleType::VmoClockPage, 0);
+            infos[count++] = uandle_info(HandleType::VmoClockPage, 0);
         }
 
         if (boot::options().debug_read()) {
@@ -496,7 +496,7 @@ namespace {
             if (!handles[count]) {
                 return Status::NoResource;
             }
-            infos[count++] = handle_info(HandleType::SystemResource, u16(RSRC_SYSTEM_DEBUG_BASE));
+            infos[count++] = uandle_info(HandleType::SystemResource, u16(RSRC_SYSTEM_DEBUG_BASE));
         }
 
         // sampling: the capability to run the sampling profiler, minted here
@@ -506,7 +506,7 @@ namespace {
         if (!handles[count]) {
             return Status::NoResource;
         }
-        infos[count++] = handle_info(HandleType::SystemResource, u16(RSRC_SYSTEM_SAMPLING_BASE));
+        infos[count++] = uandle_info(HandleType::SystemResource, u16(RSRC_SYSTEM_SAMPLING_BASE));
 
         // iommu: the capability to make an IOMMU, and with it BTIs and pins of
         // memory for a device to reach (iommu_create). Minted here only, as
@@ -517,7 +517,7 @@ namespace {
         if (!handles[count]) {
             return Status::NoResource;
         }
-        infos[count++] = handle_info(HandleType::SystemResource, u16(RSRC_SYSTEM_IOMMU_BASE));
+        infos[count++] = uandle_info(HandleType::SystemResource, u16(RSRC_SYSTEM_IOMMU_BASE));
 
         // The roots of the interrupt lines and of the I/O ports, minted here
         // only, as the System slots are: whoever holds them decides which
@@ -530,12 +530,12 @@ namespace {
         if (!handles[count]) {
             return Status::NoResource;
         }
-        infos[count++] = handle_info(HandleType::IrqResource, 0);
+        infos[count++] = uandle_info(HandleType::IrqResource, 0);
         handles[count] = make_root_resource_handle(RsrcKind::IoPort, "ioport");
         if (!handles[count]) {
             return Status::NoResource;
         }
-        infos[count++] = handle_info(HandleType::IoportResource, 0);
+        infos[count++] = uandle_info(HandleType::IoportResource, 0);
         // The root of the physical address space, minted here only, like the
         // two above. It reaches neither the kernel's own memory nor the
         // devices the kernel drives: validate_ranged_resource() refuses both,
@@ -544,14 +544,14 @@ namespace {
         if (!handles[count]) {
             return Status::NoResource;
         }
-        infos[count++] = handle_info(HandleType::MmioResource, 0);
+        infos[count++] = uandle_info(HandleType::MmioResource, 0);
 
         // The machine's ACPI tables, when the platform read them: a copy, so
         // there is nothing in it to unmap or to keep from a process, and
         // without Write.
         if (auto acpi_tables = make_acpi_tables_handle()) {
             handles[count] = ustl::move(acpi_tables);
-            infos[count++] = handle_info(HandleType::VmoAcpi, 0);
+            infos[count++] = uandle_info(HandleType::VmoAcpi, 0);
         }
 
         // The previous boot's crash record, when there was one; taken out of
@@ -564,15 +564,15 @@ namespace {
                 log::error("userabi: could not make a handle to the crash record");
                 return Status::NoResource;
             }
-            infos[count++] = handle_info(HandleType::VmoCrashlog, 0);
+            infos[count++] = uandle_info(HandleType::VmoCrashlog, 0);
         }
 
-        // The boot image's slot, filled last: its handle_info goes into the
+        // The boot image's slot, filled last: its uandle_info goes into the
         // message now, the handle only once the message is encoded, because
         // making the handle takes the image away from the kernel, and the
         // environment below is a set of views into the image's command line.
         auto const image_slot = count;
-        infos[count++] = handle_info(HandleType::VmoBootdata, 0);
+        infos[count++] = uandle_info(HandleType::VmoBootdata, 0);
 
         // Sized to hold the most this can ever write, so that encoding cannot
         // fail for want of room: the header, as many handle_infos as |infos|

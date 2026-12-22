@@ -176,7 +176,7 @@ Where this is stated: the sizes are `system/lib/ioservice/include/ioservice/outg
 A `LoopServer` takes the tree, the Loop, a `Syscalls`, the storage as a `Memory`, and a delegate. This is how `Outgoing` builds one over its `Storage` (`system/lib/ioservice/src/outgoing.cpp:52`):
 
 ```cpp
-    , m_server(m_tree, loop, Syscalls{.handle_duplicate = ours::handle_duplicate},
+    , m_server(m_tree, loop, Syscalls{.uandle_duplicate = ours::uandle_duplicate},
                LoopServer::Memory{
                    .connections = storage.connections,
                    .bindings = storage.bindings,
@@ -187,7 +187,7 @@ A `LoopServer` takes the tree, the Loop, a `Syscalls`, the storage as a `Memory`
                this)
 ```
 
-`Syscalls` holds the one system call the core makes: the handle duplicate that GetBackingMemory hands out. Your program passes `ours::handle_duplicate`, and a host test passes a function of its own. The fields of `Memory` are the ones of the `Storage` above. The last argument is the delegate, the object that an Open of a service node reaches (see "Service nodes"); it may be null while the object that will serve as delegate has not been built, and `set_delegate()` sets it later. All of it must outlive the `LoopServer`.
+`Syscalls` holds the one system call the core makes: the handle duplicate that GetBackingMemory hands out. Your program passes `ours::uandle_duplicate`, and a host test passes a function of its own. The fields of `Memory` are the ones of the `Storage` above. The last argument is the delegate, the object that an Open of a service node reaches (see "Service nodes"); it may be null while the object that will serve as delegate has not been built, and `set_delegate()` sets it later. All of it must outlive the `LoopServer`.
 
 Then `serve(channel, directory, rights)` binds a directory to a channel and waits on it; `rights` are the ours.io rights of that first connection (see "Answering an Open"), and every connection opened through it holds a subset. On success the channel is the Loop's. On failure nothing changed and the channel is still yours. The refusals are `InvArgs`, `NotDir`, and `NoResource` when every connection is used, a connection has no `Binding`, or the Loop is full.
 
@@ -476,7 +476,7 @@ The `Server` touches no channel and makes one system call through a function you
     std::array<ioservice::Node, 16> m_nodes{};
     ioservice::Tree m_tree{m_nodes};
     std::array<ioservice::Connection, 4> m_connections{};
-    ioservice::Server m_server{m_tree, m_connections, {.handle_duplicate = fake_duplicate}};
+    ioservice::Server m_server{m_tree, m_connections, {.uandle_duplicate = fake_duplicate}};
     ioservice::ReplyBuffer m_out{};
 ```
 

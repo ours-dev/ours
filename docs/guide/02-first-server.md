@@ -210,7 +210,7 @@ It registers the protocol under its name, serves the directory, and runs the Loo
     }
     if (auto const status = outgoing.serve(directory_request); status != Status::Ok) {
         report("cannot serve its outgoing directory", status);
-        auto _ = ours::handle_close(directory_request);
+        auto _ = ours::uandle_close(directory_request);
         return 1;
     }
 
@@ -446,7 +446,7 @@ auto check_hello() -> void {
     if (FAILURES == failures_before) {
         auto _ = ort::debug_line("routing_checks: hello checked");
     }
-    auto _ = ours::handle_close(connection);
+    auto _ = ours::uandle_close(connection);
 }
 ```
 
@@ -489,7 +489,7 @@ This level makes the server answer what it cannot do. A server has no heap, so e
 
 ```cpp
         for (auto const handle: message.handles) {
-            auto _ = ours::handle_close(handle);
+            auto _ = ours::uandle_close(handle);
         }
         return release(client);
 ```
@@ -552,7 +552,7 @@ auto check_hello_first_client() -> void {
     check_hello_greet(connection);
     expect("a second client of hello", connect_status(HELLO), Status::NoResource);
     check_hello_unknown(connection);
-    auto _ = ours::handle_close(connection);
+    auto _ = ours::uandle_close(connection);
 }
 ```
 
@@ -565,7 +565,7 @@ auto check_hello_second_client() -> void {
         return;
     }
     stop_hello(connection);
-    auto _ = ours::handle_close(connection);
+    auto _ = ours::uandle_close(connection);
 }
 ```
 

@@ -42,7 +42,7 @@ cpp_interface("headers") {
 # from each connection's channel, hands it to the core and carries out what it
 # says. It is a target of its own so that the core keeps making no system
 # call. This one calls the vDSO's channel_read, channel_write and
-# handle_close besides the Loop's own three, so it builds wherever
+# uandle_close besides the Loop's own three, so it builds wherever
 # <ours/vdso.hpp> does: in a user toolchain, where the vDSO binds those calls,
 # and in the host one, where its test links a fake kernel that defines the
 # same symbols (test/fake_kernel.cpp).
@@ -67,8 +67,8 @@ cpp_interface("loop_server.headers") {
 
 # The provider side of a component: its outgoing directory, an ioservice::Tree
 # served by a LoopServer, with one entry under svc/ per protocol
-# (<ioservice/outgoing.hpp>). It calls the vDSO's handle_close,
-# handle_duplicate and debug_write itself (the last to say a refused Open on
+# (<ioservice/outgoing.hpp>). It calls the vDSO's uandle_close,
+# uandle_duplicate and debug_write itself (the last to say a refused Open on
 # the debug console), so it builds wherever <ours/vdso.hpp> does, as
 # :loop_server does, and needs no print helper of the runtime.
 source_set("outgoing") {

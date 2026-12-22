@@ -36,7 +36,7 @@ auto get(Uandle const connection, Protocol const &protocol) -> ustl::Result<Uand
     }
     auto const close_handles = [&message] {
         for (auto const handle: message->handles) {
-            auto _ = ours::handle_close(handle);
+            auto _ = ours::uandle_close(handle);
         }
     };
     auto const header = wire::decode_header(message->bytes, wire::Direction::ToClient);
@@ -83,11 +83,11 @@ auto get(Protocol const &protocol) -> ustl::Result<Uandle, Status> {
         return ustl::err(status);
     }
     if (auto const status = fsio::connect(path, server); status != Status::Ok) {
-        auto _ = ours::handle_close(client);
+        auto _ = ours::uandle_close(client);
         return ustl::err(status);
     }
     auto const resource = get(client, protocol);
-    auto _ = ours::handle_close(client);
+    auto _ = ours::uandle_close(client);
     return resource;
 }
 } // namespace prot::resource

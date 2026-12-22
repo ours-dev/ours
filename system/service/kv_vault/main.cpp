@@ -55,8 +55,8 @@ extern "C" auto main(int /*argc*/, char ** /*argv*/) -> int {
     }
 
     // Bootstrap VMO handles are no longer needed once mapped and imported into the CapTable.
-    auto _ = ours::handle_close(ring_vmo);
-    auto _ = ours::handle_close(vault_vmo);
+    auto _ = ours::uandle_close(ring_vmo);
+    auto _ = ours::uandle_close(vault_vmo);
 
     auto *const ring_page =
         reinterpret_cast<event_ring::SharedRingPage<ours::EVENT_RING_CAPACITY> *>(

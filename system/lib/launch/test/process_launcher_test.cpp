@@ -141,7 +141,7 @@ struct Client {
 };
 
 auto user0(u16 const arg = 0) -> u32 {
-    return ours::handle_info(HandleType::User0, arg);
+    return ours::uandle_info(HandleType::User0, arg);
 }
 
 /// The processargs of |call|, read back as the program would: with the
@@ -178,7 +178,7 @@ auto expect_reply(Received const &received, Status const status) -> void {
 TEST(ProcessLauncherState, LaunchHandsEverythingToStart) {
     Client client;
     EXPECT_EQ(client.add_args({"routing_checks", "child"}).outcome, Outcome::Continue);
-    EXPECT_EQ(client.add_handles({ours::handle_info(HandleType::JobDefault, 0), user0(7)}).outcome,
+    EXPECT_EQ(client.add_handles({ours::uandle_info(HandleType::JobDefault, 0), user0(7)}).outcome,
               Outcome::Continue);
     EXPECT_EQ(client.add_names({"/boot", "/svc"}).outcome, Outcome::Continue);
     // Calling an Add* again appends to what the last call gave.
@@ -199,15 +199,15 @@ TEST(ProcessLauncherState, LaunchHandsEverythingToStart) {
     EXPECT_EQ(parsed.environ().size(), 0u);
     EXPECT_EQ(strings(parsed.names()), (std::vector<std::string>{"/boot", "/svc"}));
     ASSERT_EQ(parsed.num_handles(), 7u);
-    EXPECT_EQ(parsed.handle_info(0), ours::handle_info(HandleType::JobDefault, 0));
-    EXPECT_EQ(parsed.handle_info(1), user0(7));
+    EXPECT_EQ(parsed.uandle_info(0), ours::uandle_info(HandleType::JobDefault, 0));
+    EXPECT_EQ(parsed.uandle_info(1), user0(7));
     // Each NsDir's argument is its path's index among the names.
-    EXPECT_EQ(parsed.handle_info(2), ours::handle_info(HandleType::NsDir, 0));
-    EXPECT_EQ(parsed.handle_info(3), ours::handle_info(HandleType::NsDir, 1));
+    EXPECT_EQ(parsed.uandle_info(2), ours::uandle_info(HandleType::NsDir, 0));
+    EXPECT_EQ(parsed.uandle_info(3), ours::uandle_info(HandleType::NsDir, 1));
     // The launcher's own, after the client's.
-    EXPECT_EQ(parsed.handle_info(4), ours::handle_info(HandleType::VmaRoot, 0));
-    EXPECT_EQ(parsed.handle_info(5), ours::handle_info(HandleType::VmoVdso, 0));
-    EXPECT_EQ(parsed.handle_info(6), ours::handle_info(HandleType::ProcSelf, 0));
+    EXPECT_EQ(parsed.uandle_info(4), ours::uandle_info(HandleType::VmaRoot, 0));
+    EXPECT_EQ(parsed.uandle_info(5), ours::uandle_info(HandleType::VmoVdso, 0));
+    EXPECT_EQ(parsed.uandle_info(6), ours::uandle_info(HandleType::ProcSelf, 0));
 
     // The job and the program are the state's to close; the rest went to
     // start().
@@ -232,7 +232,7 @@ TEST(ProcessLauncherState, ResetsAfterLaunch) {
     EXPECT_EQ(parsed.names().size(), 0u);
     // Only the launcher's own.
     ASSERT_EQ(parsed.num_handles(), 3u);
-    EXPECT_EQ(parsed.handle_info(0), ours::handle_info(HandleType::VmaRoot, 0));
+    EXPECT_EQ(parsed.uandle_info(0), ours::uandle_info(HandleType::VmaRoot, 0));
     client.expect_accounted();
 }
 
@@ -298,7 +298,7 @@ TEST(ProcessLauncherState, SixtyOneHandlesFitAndSixtyTwoDoNot) {
 TEST(ProcessLauncherState, StringBytesFitTheProcessargs) {
     // With no handle of the client's, the strings may take all a
     // processargs leaves after its header and the launcher's three
-    // handle_info: the message comes out at exactly the channel's limit.
+    // uandle_info: the message comes out at exactly the channel's limit.
     static_assert(ProcessLauncherState::MAX_STRING_BYTES == 4096 - 36 - 12);
     auto const most = std::string(ProcessLauncherState::MAX_STRING_BYTES - 1, 'a');
     {
@@ -349,7 +349,7 @@ TEST(ProcessLauncherState, StringBytesFitTheProcessargs) {
 TEST(ProcessLauncherState, HandlesAndBytesShareTheMessage) {
     // Each handle a client adds takes four bytes of the same processargs,
     // which only Launch can count: the strings fit the state, but not
-    // beside the handle_info.
+    // beside the uandle_info.
     constexpr auto HANDLES = usize{10};
     auto const fits = std::string(ProcessLauncherState::MAX_STRING_BYTES - (4 * HANDLES) - 1, 'a');
     {
@@ -398,10 +398,10 @@ TEST(ProcessLauncherState, ReservedHandleTypesAreRefused) {
     // What the launcher adds itself, or what describes its own work, and
     // NsDir, which needs a path.
     auto const refused = std::array{
-        ours::handle_info(HandleType::ProcSelf, 0), ours::handle_info(HandleType::ThreadSelf, 0),
-        ours::handle_info(HandleType::VmaRoot, 0),  ours::handle_info(HandleType::VmaLoaded, 0),
-        ours::handle_info(HandleType::VmoStack, 0), ours::handle_info(HandleType::VmoExecutable, 0),
-        ours::handle_info(HandleType::NsDir, 0),    user0() | 0x0100,
+        ours::uandle_info(HandleType::ProcSelf, 0), ours::uandle_info(HandleType::ThreadSelf, 0),
+        ours::uandle_info(HandleType::VmaRoot, 0),  ours::uandle_info(HandleType::VmaLoaded, 0),
+        ours::uandle_info(HandleType::VmoStack, 0), ours::uandle_info(HandleType::VmoExecutable, 0),
+        ours::uandle_info(HandleType::NsDir, 0),    user0() | 0x0100,
     };
     for (auto const id: refused) {
         Client client;
@@ -418,9 +418,9 @@ TEST(ProcessLauncherState, ReservedHandleTypesAreRefused) {
 TEST(ProcessLauncherState, OtherHandleTypesPass) {
     Client client;
     ASSERT_EQ(client
-                  .add_handles({ours::handle_info(HandleType::JobDefault, 0),
-                                ours::handle_info(HandleType::DirectoryRequest, 0),
-                                ours::handle_info(HandleType::Resource, 0), user0(3)})
+                  .add_handles({ours::uandle_info(HandleType::JobDefault, 0),
+                                ours::uandle_info(HandleType::DirectoryRequest, 0),
+                                ours::uandle_info(HandleType::Resource, 0), user0(3)})
                   .outcome,
               Outcome::Continue);
     expect_reply(client.launch(), Status::Ok);

@@ -144,7 +144,7 @@ class HandleTable: public ustl::RefCounted<HandleTable, ustl::sync::ThreadSafePo
     auto get_untyped(ours::Uandle value, ustl::Arc<Dispatcher> *out, Rights *rights) -> Status;
 
     /// A second handle to the object |value| names, with |rights|, into
-    /// |out|, for handle_duplicate; see the definition. The duplicate is in
+    /// |out|, for uandle_duplicate; see the definition. The duplicate is in
     /// no table yet: the caller works out its value (value_of()), copies it
     /// to the program, and only then add()s it.
     [[nodiscard]]

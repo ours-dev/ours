@@ -76,7 +76,7 @@ constexpr auto README = std::string_view{"hello, world"};
 constexpr auto X_CONTENTS = std::string_view{"\x7f"
                                              "ELF"};
 
-/// What the stand-in for handle_duplicate was asked, and what it answers.
+/// What the stand-in for uandle_duplicate was asked, and what it answers.
 struct Duplicates {
     u32 calls = 0;
     Uandle handle = Uandle::Invalid;
@@ -697,7 +697,7 @@ class IoserviceServer: public testing::Test {
     ioservice::Tree m_tree{m_nodes};
     std::vector<ioservice::Connection> m_connections;
     FakeFs m_fs{};
-    ioservice::Server m_server{m_tree, m_connections, {.handle_duplicate = fake_duplicate}, &m_fs};
+    ioservice::Server m_server{m_tree, m_connections, {.uandle_duplicate = fake_duplicate}, &m_fs};
     ioservice::ReplyBuffer m_out{};
 
     /// Where requests are encoded, starting dirty so that a byte an encoder
@@ -2118,7 +2118,7 @@ TEST_F(IoserviceServerHandlerNode, ASynchronousHandlerNeverMakesAnOpenWait) {
 }
 
 TEST_F(IoserviceServerHandlerNode, WithoutAHandlerAnOpenOfAHandlerNodeIsNotSupported) {
-    auto server = ioservice::Server(m_tree, m_connections, {.handle_duplicate = fake_duplicate});
+    auto server = ioservice::Server(m_tree, m_connections, {.uandle_duplicate = fake_duplicate});
     auto const root = server.bind(CHANNEL, m_root, prot::io::R_STAR_DIR).unwrap();
     auto const encoded = prot::io::encode_open(
         m_bytes, m_handles,

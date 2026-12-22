@@ -25,7 +25,7 @@
 ///
 /// There are no file descriptors: a file or a directory is the client end of
 /// its connection, an ours::Uandle the caller owns and closes, with close()
-/// or ours::handle_close().
+/// or ours::uandle_close().
 namespace fsio {
 /// The namespace the process was started with, once install() has run.
 /// open() and connect() resolve paths in it.

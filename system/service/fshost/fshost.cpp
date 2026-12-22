@@ -155,13 +155,13 @@ AdminBinding ADMIN_BINDING;
 /// Arms the admin |channel| on its binding.
 auto arm_admin(Uandle const channel) -> void {
     if (ADMIN_CHANNEL != Uandle::Invalid) {
-        auto _ = ours::handle_close(channel);
+        auto _ = ours::uandle_close(channel);
         return;
     }
     auto const armed = ADMIN_LOOP->add(channel, ours::Signals::Readable | ours::Signals::PeerClosed,
                                        ADMIN_BINDING);
     if (armed.is_err()) {
-        auto _ = ours::handle_close(channel);
+        auto _ = ours::uandle_close(channel);
         return;
     }
     ADMIN_CHANNEL = channel;
@@ -174,7 +174,7 @@ class Report final: public ioservice::LoopServer::Delegate {
             arm_admin(channel);
             return;
         }
-        auto _ = ours::handle_close(channel);
+        auto _ = ours::uandle_close(channel);
     }
 
     auto write_failed(Status const status) -> void override {
@@ -282,7 +282,7 @@ auto take_mounts(Uandle *boot, Uandle *tmp, Uandle *disk) -> void {
         } else if (name == DISK_PATH) {
             *disk = directory;
         } else {
-            auto _ = ours::handle_close(directory);
+            auto _ = ours::uandle_close(directory);
         }
     }
 }
@@ -300,9 +300,9 @@ auto main(int, char **) -> int {
     take_mounts(&boot, &tmp, &disk);
     if (boot == Uandle::Invalid || tmp == Uandle::Invalid) {
         auto _ = ort::debug_line("fshost: started without the boot or the tmp directory");
-        auto _ = ours::handle_close(boot);
-        auto _ = ours::handle_close(tmp);
-        auto _ = ours::handle_close(directory_request);
+        auto _ = ours::uandle_close(boot);
+        auto _ = ours::uandle_close(tmp);
+        auto _ = ours::uandle_close(directory_request);
         return 1;
     }
 
@@ -317,7 +317,7 @@ auto main(int, char **) -> int {
     if (admin_node.is_err()) {
         auto _ = ort::debug_line(
             {"fshost: cannot add the admin node: ", ours::to_string(admin_node.unwrap_err())});
-        auto _ = ours::handle_close(directory_request);
+        auto _ = ours::uandle_close(directory_request);
         return 1;
     }
 
@@ -345,10 +345,10 @@ auto main(int, char **) -> int {
     if (mounted.is_err()) {
         auto _ = ort::debug_line(
             {"fshost: a mount point was refused: ", ours::to_string(mounted.unwrap_err())});
-        auto _ = ours::handle_close(boot);
-        auto _ = ours::handle_close(tmp);
-        auto _ = ours::handle_close(disk);
-        auto _ = ours::handle_close(directory_request);
+        auto _ = ours::uandle_close(boot);
+        auto _ = ours::uandle_close(tmp);
+        auto _ = ours::uandle_close(disk);
+        auto _ = ours::uandle_close(directory_request);
         return 1;
     }
 
@@ -356,16 +356,16 @@ auto main(int, char **) -> int {
     if (auto const status = ours::port_create(ours::PortCreateOptions::None, &port);
         status != Status::Ok) {
         auto _ = ort::debug_line({"fshost: cannot make its port: ", ours::to_string(status)});
-        auto _ = ours::handle_close(boot);
-        auto _ = ours::handle_close(tmp);
-        auto _ = ours::handle_close(directory_request);
+        auto _ = ours::uandle_close(boot);
+        auto _ = ours::uandle_close(tmp);
+        auto _ = ours::uandle_close(directory_request);
         return 1;
     }
     loop::Loop loop(port, SLOT_STORAGE);
     ADMIN_LOOP = &loop;
     ADMIN_TREE = &tree;
     ALL_NODE_FOR_ADMIN = all;
-    ioservice::LoopServer server(tree, loop, {.handle_duplicate = ours::handle_duplicate},
+    ioservice::LoopServer server(tree, loop, {.uandle_duplicate = ours::uandle_duplicate},
                                  {.connections = storage.connections,
                                   .bindings = storage.bindings,
                                   .request_bytes = storage.request_bytes,
@@ -375,9 +375,9 @@ auto main(int, char **) -> int {
     if (auto const served = server.serve(directory_request, root, SERVED_RIGHTS);
         served != Status::Ok) {
         auto _ = ort::debug_line({"fshost: cannot serve its tree: ", ours::to_string(served)});
-        auto _ = ours::handle_close(boot);
-        auto _ = ours::handle_close(tmp);
-        auto _ = ours::handle_close(directory_request);
+        auto _ = ours::uandle_close(boot);
+        auto _ = ours::uandle_close(tmp);
+        auto _ = ours::uandle_close(directory_request);
         return 1;
     }
 

@@ -64,12 +64,12 @@ auto fsio::connect(std::string_view const path, ours::Uandle const server) -> ou
     // consumes it; a refusal before the write is the caller's to close.
     fsio::PathBuffer clean;
     if (auto const status = fsio::clean_path(path, clean); status != ours::Status::Ok) {
-        auto _ = ours::handle_close(server);
+        auto _ = ours::uandle_close(server);
         return status;
     }
     auto const resolved = installed().resolve(clean);
     if (resolved.is_err()) {
-        auto _ = ours::handle_close(server);
+        auto _ = ours::uandle_close(server);
         return resolved.unwrap_err();
     }
     std::array<u8, wire::MAX_MESSAGE_BYTES> bytes{};
@@ -247,7 +247,7 @@ class ResourceClient: public testing::Test {
         }
         auto const unbound = fsio::installed_namespace().unbind(SVC_PATH);
         ASSERT_TRUE(unbound.is_ok());
-        auto _ = ours::handle_close(*unbound);
+        auto _ = ours::uandle_close(*unbound);
         SVC_BOUND = false;
     }
 
@@ -344,7 +344,7 @@ class ResourceClient: public testing::Test {
                                               epitaph->bytes.data(),
                                               static_cast<u32>(epitaph->bytes.size()), nullptr, 0),
                           Status::Ok);
-                EXPECT_EQ(ours::handle_close(ends_[1]), Status::Ok);
+                EXPECT_EQ(ours::uandle_close(ends_[1]), Status::Ok);
                 return;
             }
             case Mode::OkEpitaph: {
@@ -354,7 +354,7 @@ class ResourceClient: public testing::Test {
                                               epitaph->bytes.data(),
                                               static_cast<u32>(epitaph->bytes.size()), nullptr, 0),
                           Status::Ok);
-                EXPECT_EQ(ours::handle_close(ends_[1]), Status::Ok);
+                EXPECT_EQ(ours::uandle_close(ends_[1]), Status::Ok);
                 return;
             }
             case Mode::GarbageEpitaph: {
@@ -368,12 +368,12 @@ class ResourceClient: public testing::Test {
                                               epitaph->bytes.data(),
                                               static_cast<u32>(epitaph->bytes.size()), nullptr, 0),
                           Status::Ok);
-                EXPECT_EQ(ours::handle_close(ends_[1]), Status::Ok);
+                EXPECT_EQ(ours::uandle_close(ends_[1]), Status::Ok);
                 return;
             }
             case Mode::Silent:
                 // No answer: just the peer's death.
-                EXPECT_EQ(ours::handle_close(ends_[1]), Status::Ok);
+                EXPECT_EQ(ours::uandle_close(ends_[1]), Status::Ok);
                 return;
         }
     }
@@ -397,7 +397,7 @@ class ResourceClient: public testing::Test {
 
     /// The system calls the fake /svc's server makes, the host's own.
     static auto syscalls() -> ioservice::Syscalls {
-        return {.handle_duplicate = ours::handle_duplicate};
+        return {.uandle_duplicate = ours::uandle_duplicate};
     }
 
     /// What the fake /svc's server reads its messages into.
@@ -514,7 +514,7 @@ TEST_F(ResourceClient, NamespacedGetWalksTheFakeSvc) {
     ASSERT_TRUE(gotten.is_ok());
     EXPECT_EQ(gotten.unwrap(), resource_);
     EXPECT_TRUE(fake::kernel().is_open(gotten.unwrap()));
-    EXPECT_EQ(ours::handle_close(gotten.unwrap()), Status::Ok);
+    EXPECT_EQ(ours::uandle_close(gotten.unwrap()), Status::Ok);
 }
 
 /// The /svc overload on a name the bound /svc does not hold: the walk

@@ -172,8 +172,8 @@ auto start_autorun(init::BootServer const &boot, init::Environment const &enviro
     // The processargs first, so that one that cannot be encoded starts
     // nothing. Its two handles, the root region and the process, come from
     // start().
-    u32 const infos[] = {ours::handle_info(ours::HandleType::VmaRoot, 0),
-                         ours::handle_info(ours::HandleType::ProcSelf, 0)};
+    u32 const infos[] = {ours::uandle_info(ours::HandleType::VmaRoot, 0),
+                         ours::uandle_info(ours::HandleType::ProcSelf, 0)};
     std::array<u8, ours::CHANNEL_MAX_MSG_BYTES> message{};
     u32 length = 0;
     if (auto const status =
@@ -199,7 +199,7 @@ auto start_autorun(init::BootServer const &boot, init::Environment const &enviro
         .diagnostics = {.report = print_launch_error, .context = nullptr},
     });
     if (started.is_err()) {
-        auto _ = ours::handle_close(here);
+        auto _ = ours::uandle_close(here);
         return started.unwrap_err();
     }
     // The process handle goes to the program itself, as its ProcSelf with
@@ -210,7 +210,7 @@ auto start_autorun(init::BootServer const &boot, init::Environment const &enviro
                             handles.data(), static_cast<u32>(handles.size()));
     // The write took both, whatever it answered; a program whose processargs
     // never came finds its bootstrap channel closed and exits.
-    auto _ = ours::handle_close(here);
+    auto _ = ours::uandle_close(here);
     return written;
 }
 } // namespace

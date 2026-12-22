@@ -120,7 +120,7 @@ auto ring_create(RingCreateOptions const options,
 
 /// Derives a narrower or one-way badged `Uandle` from |src_handle| (`BadHandle > AccessDenied >
 /// InvArgs`), rolling back the minted slot if copying |out_handle| faults.
-auto handle_mint(ours::Uandle const src_handle, Rights const rights_mask, u64 const badge,
+auto uandle_mint(ours::Uandle const src_handle, Rights const rights_mask, u64 const badge,
                  user_copy::UserOutPtr<ours::Uandle> const out_handle) -> Status {
     auto *const process = ProcessDispatcher::current();
     if (process == nullptr) {
@@ -166,7 +166,7 @@ auto handle_mint(ours::Uandle const src_handle, Rights const rights_mask, u64 co
 }
 
 /// Revokes |target_handle| and optionally posts a `BadgeRevoked` completion onto |notify_ring|.
-auto handle_revoke(ours::Uandle const target_handle, ours::Uandle const notify_ring) -> Status {
+auto uandle_revoke(ours::Uandle const target_handle, ours::Uandle const notify_ring) -> Status {
     auto *const process = ProcessDispatcher::current();
     if (process == nullptr) {
         return Status::BadState;

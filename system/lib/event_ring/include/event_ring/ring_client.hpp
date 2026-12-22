@@ -252,9 +252,9 @@ class OwnedRingClient final {
         auto const map_st =
             ours::vma_map(vma_root, ours::VmOptions::PermRead | ours::VmOptions::PermWrite, 0,
                           ring_vmo, 0, map_bytes, &addr);
-        auto _ = ours::handle_close(ring_vmo);
+        auto _ = ours::uandle_close(ring_vmo);
         if (map_st != ours::Status::Ok) {
-            auto _ = ours::handle_close(ring);
+            auto _ = ours::uandle_close(ring);
             return std::unexpected(map_st);
         }
 
@@ -295,7 +295,7 @@ class OwnedRingClient final {
             auto _ = ours::vma_unmap(m_vma_root, m_mapped_addr, m_mapped_bytes);
         }
         if (ring != ours::Uandle::Invalid) {
-            auto _ = ours::handle_close(ring);
+            auto _ = ours::uandle_close(ring);
         }
         m_vma_root = ours::Uandle::Invalid;
         m_mapped_addr = ours::VirtAddr{};
