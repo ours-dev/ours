@@ -98,11 +98,13 @@ A visible change: `uandle_duplicate` of a ring handle no longer makes a sending 
 `HandleTransfer` uses what `channel_write` uses: `remove_for_transfer` from the sender's table and `add` to the receiver's, with the boxes held for the length of a chain so that a failure can put them back. The receiver's table is the one the ring's receiving handle was last added to (D4), which the ring records. Table mutexes are taken before any ring spin lock.
 
 ### The path of a `Send`
-Resolving a target takes the process's `HandleTable` mutex, where today it reads a per-process table without a lock. `ring_enter` takes the mutex once for a run of entries, takes a reference per distinct target, and releases it before routing. Under the mutex (D6), the new costs are one mutex round trip per `ring_enter` and one reference count per target. The one that matters: threads of one process entering different rings now meet on one lock. Neither is measured.
+Resolving a target takes the process's `HandleTable` mutex, where today it reads a per-process table without a lock. `ring_enter` takes the mutex once for a run of entries, takes a reference per distinct target, and releases it before routing. Under the mutex (D6), the new costs are one mutex round trip per `ring_enter` and one reference count per target. The one that matters: threads of one process entering different rings now meet on one lock. The lookup is measured (`docs/perf/261222/handle-lookup.md`): a thread alone pays little for the mutex, threads that look up at the same time pay much.
 
 The handle arena has 4096 slots for the whole system (`HANDLE_ARENA_SLOTS`), and ring objects will now draw from it.
 
 ### Looking a handle up without the table mutex
+Not chosen (D6): kept for if the mutex is ever seen to cost in a program.
+
 Proposed by the user on 2026-12-22. Each arena slot gets a state word: its generation, its state (`Free`, `Live` or `Closing`) and the number of readers in it. The arena is backed up front and never given back, so the word is always safe to read.
 
 | State | Event | Next |
@@ -122,7 +124,7 @@ A bare occupied bit is not enough: between seeing it and taking the reference, a
 
 | Step | What | Verified by |
 |---|---|---|
-| 0 | Measure a lookup with 1 and 4 threads: `CapTable`, `HandleTable` under its mutex, a pinned slot | A report in `docs/perf/`; settles D6 |
+| 0 | Measure a lookup with 1 and 4 threads: `CapTable`, `HandleTable` under its mutex, a pinned slot | Done 2026-12-22: `docs/perf/261222/handle-lookup.md` |
 | 1 | Badge on `Handle`; `uandle_mint` and `uandle_revoke` work on object handles, a Channel first | Kernel tests |
 | 2 | Ring and endpoint become dispatchers; their capability branches go | The `EventRing` kernel tests, shell checks, `ipc.bench` |
 | 3 | `HandleTransfer` on the handle table; frame entities go | Kernel tests, `kv_vault` |
@@ -148,7 +150,7 @@ A badge on a shared receiving end is seL4's `seL4_CNode_Mint`, and revoking it i
 | D3. Revocation | (a) keep, and require `Rights::Destroy` on the handle passed to `uandle_revoke`; (b) keep, no right, as today; (c) drop until a program needs it | (a) | None | (a), 2026-12-22 |
 | D4. Where handles sent to a ring go | (a) added at send time to the table the receiving handle was last added to, as today; (b) held in the ring and added at `ring_enter` | (a) | None | (a), 2026-12-22 |
 | D5. Interrupt, timer and signal tokens | (a) interrupt objects bind to a ring, timers become an object, the signal token goes once a ring waits on handles; (b) wrap each token in a dispatcher unchanged | (a): (b) keeps a second interrupt object | None | (a), 2026-12-22 |
-| D6. Lookup of a handle | (a) the table mutex, once per run of entries; (b) a state word with a reader count in each slot; (c) deferred reclamation | (b) if step 0 shows the mutex costing; (c) needs a mechanism the kernel does not have | None | |
+| D6. Lookup of a handle | (a) the table mutex, once per run of entries; (b) a state word with a reader count in each slot; (c) deferred reclamation | (b) if step 0 shows the mutex costing; (c) needs a mechanism the kernel does not have | None | (a), 2026-12-22 |
 
 ## Testing and verification
 Kernel tests for mint and revoke on a Channel: badge kept by duplicate and transfer, `Mint` stripped, a revoked handle refused and closable, a pending call answered `Cancelled`. The existing `EventRing` tests move from made-up domain numbers to handle tables and keep their expectations, apart from the changes named above. `ipc.bench` before and after each of steps 2 to 4, on an emulator; hardware numbers cannot be had yet.
