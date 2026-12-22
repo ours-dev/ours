@@ -140,7 +140,7 @@ Each step moves one kind of object completely, so no kind is ever reachable both
 
 A VMO and not a Channel is first (decided 2026-12-22). A channel handle carries no `Duplicate`, so a server could not both keep a handle to revoke with and give one away, and it can already cut a client off by closing its own end. Only an object whose first handle carries `Mint` can be badged; today that is a VMO.
 
-### Step 2a, as read from the code (2026-12-22, not started)
+### Step 2a, as built (2026-12-22, `a6fa91103`)
 
 - `object::EndpointDispatcher` in `kernel/object`, a new `ObjectType`, holds what `EndpointRuntime` holds: up to 8 opaque worker ids, a count and a round-robin cursor. It knows nothing of rings. `MAX_ENDPOINTS`, `EndpointMeta` and the broker's endpoint pool go.
 - A dead worker is skipped on selection, as today, and pruned on attach, so a ring's teardown need not find the endpoints it is attached to.

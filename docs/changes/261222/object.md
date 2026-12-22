@@ -87,7 +87,7 @@ Rejected: a count of pending calls per badge, to skip the pass when there are no
 Linux has no counterpart. The model is seL4's endpoint object with a badged capability; Zircon has no endpoint apart from a channel's two ends.
 
 **Verification**
-The kernel tests were written first and did not compile. `ktest sel=EventRing.*:HandleRevoke.*`: 22 ran, 22 passed. `boot_check.py`: dbg 51 passed, 5 skipped, 0 failed; rel 49 passed, 8 skipped, 0 failed, 7/7 required; host tests 189 passed; KTEST 163 passed, 0 failed, 17 skipped. clang-tidy reports nothing on the changed lines. `ipc.bench` before and after is in the step's measurement below the design's order of work.
+The kernel tests were written first and did not compile. `ktest sel=EventRing.*:HandleRevoke.*`: 22 ran, 22 passed. `boot_check.py`: dbg 51 passed, 5 skipped, 0 failed; rel 49 passed, 8 skipped, 0 failed, 7/7 required; host tests 189 passed; KTEST 163 passed, 0 failed, 17 skipped. clang-tidy reports nothing on the changed lines. `ipc.bench`: the two cases that send through an endpoint cost 11% and 35% more, the six others are within noise (`docs/perf/261222/endpoint-object.md`).
 
 **Deliberately not done**
 - The ring is still a capability (step 2b), so a send to a ring handle, and the badges minted from one, work as before and their revocation does not reach pending calls by badge.
