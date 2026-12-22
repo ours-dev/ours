@@ -326,6 +326,8 @@ Fair:
 
 In the scenario the kernel produces today the key gains nothing and costs about 0.46 us a park in this emulator, most of it the clock read. It pays off only when a boosted holder is queued behind other waiters, where it saves `k` times `c`; the kernel has not yet produced more than one such waiter except in two parks of `ktest all`. Its price in the other direction is the light waiter it passes, `k` times `c`, a change under round-robin and not under Fair.
 
+**Decision** (2026-12-22): the user keeps the key, on these numbers.
+
 Not measured, and what the numbers do not say:
 - Hardware. The clock read, most of the cost, is an emulated one.
 - The cost of the re-key itself (98 requeues in 77,220 parks).
