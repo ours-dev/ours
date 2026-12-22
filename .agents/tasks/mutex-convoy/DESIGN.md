@@ -99,8 +99,10 @@ While a woken waiter is delayed before it looks, other threads take the mutex an
 
 | Decision | Options | Recommendation | User's prediction | Decided |
 |---|---|---|---|---|
-| D1: who inherits while a woken waiter is on its way | (a) strict: a thread that takes a mutex with `Contended` does so under the queue's lock and becomes the queue's owner; (b) lazy: it takes it by one compare-exchange, and the queue has an owner again only when a thread next parks | (a): the queue of a held mutex always has the holder as owner, as now, for one more queue-lock round for each contended acquire | None | |
+| D1: who inherits while a woken waiter is on its way | (a) strict: a thread that takes a mutex with `Contended` does so under the queue's lock and becomes the queue's owner; (b) lazy: it takes it by one compare-exchange, and the queue has an owner again only when a thread next parks | (a): the queue of a held mutex always has the holder as owner, as now, for one more queue-lock round for each contended acquire | None | (a), 2026-12-22 |
 | D2: when the woken waiter claims the next release | (a) the first time it finds the mutex held; (b) only after it has waited 1 ms | (a): the wait is bounded in releases and needs no clock; (b) gives a hot loop more throughput and others a longer worst wait | None | |
+
+D1 changes nothing that can be seen under the default round-robin discipline, which gives a slice whatever the weight; it matters under Fair, where the inherited weight decides the holder's share of its CPU.
 
 ## Testing and verification
 
