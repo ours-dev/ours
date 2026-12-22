@@ -191,8 +191,9 @@ auto Fair::adjust_vlag(RunQueue &runtime, SchedulerState &ctx) -> void {
     auto &rq = runtime.queue<Discipline::Normal>();
     auto ideal_vruntime = rq.avg_vruntime();
     // |ctx| is not in the mean yet and moves it once it is, so it is placed with
-    // more than the lag it left with to have that lag again.
-    auto vlag = placement_lag(ctx.m_fair.vlag, ctx.weight(), rq.total_weight());
+    // more than the lag it is to have. That lag is the service it left with at
+    // the weight it has now, which need not be the one it left with.
+    auto vlag = placement_lag(ctx.m_fair.owed, ctx.weight(), rq.total_weight());
 
     auto &timeslice = ctx.m_timeslice;
     if (!timeslice.is_custom_timeslice()) {
@@ -212,12 +213,16 @@ constexpr i64 MAX_LAG_REQUESTS = 2;
 /// the others. A lag is given back in full at the next placement
 /// (placement_lag()), so without the bound what such moves add up to would stay
 /// with the thread for good.
+///
+/// It is recorded as service and not as the lag, so that a change of the
+/// thread's weight before then changes the lag and not what the thread is owed,
+/// which the others would pay for. A request is one slice of service at every
+/// weight, and MID_WEIGHT's lag for it is the slice itself.
 FORCE_INLINE
 auto Fair::update_vlag(RunQueue &runtime, SchedulerState &object) -> void {
-    auto const limit =
-        to_virtual_time(object.m_timeslice.length(), object.weight()) * MAX_LAG_REQUESTS;
-    object.m_fair.vlag =
-        std::clamp(runtime.queue<Discipline::Normal>().lag_of(object), -limit, limit);
+    auto const limit = weighted_offset(object.m_timeslice.length() * MAX_LAG_REQUESTS, MID_WEIGHT);
+    auto const lag = runtime.queue<Discipline::Normal>().lag_of(object);
+    object.m_fair.owed = std::clamp(weighted_offset(lag, object.weight()), -limit, limit);
 }
 
 auto Fair::update_thread(RunQueue &runtime, Thread *curr) -> void {

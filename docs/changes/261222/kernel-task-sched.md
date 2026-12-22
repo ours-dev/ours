@@ -348,3 +348,102 @@ None: the user has paused predictions.
 - Why does the running thread have to stay out of the tree, and what does the pick owe it for that?
 - When does a waiting thread that is already owed service get the CPU, and who wakes the CPU up for it?
 - Why is a new request not enough to make a yield give the CPU up?
+
+## Fair keeps what a thread is owed as service, so a change of its weight costs nobody else (2026-12-22)
+
+**Files**
+- `kernel/include/ours/task/scheduler_state.hpp` — `FairState::vlag` is `FairState::owed`, a weighted time
+- `kernel/kernel/task/fair.cpp` — `Fair::update_vlag()` records it, `Fair::adjust_vlag()` places from it
+- `kernel/include/ours/task/scheduler_common.hpp` — `placement_lag()` takes the service, and its `static_assert` covers a lag taken at another weight
+- `kernel/tests/fair_lag_test.cpp` — two tests
+- `docs/repairs/261222/kernel-task-sched.md` — gone, its one item is this one; `docs/repairs/261216/kernel-task-sched.md` — item 4 no longer refers to it
+
+**Symptom**
+Under `sched_normal_discipline = "fair"`, in the `2-medium` case of `inversion.bench` the high thread ran 31 ms after the `Mutex` was handed to it, at the median, and 6 ms after it in `2-medium-boost-mid`. In a queue of three threads that never stop, making one of them five times heavier moved what the two others were owed by 54 to 119 ms of virtual time.
+
+**Cause**
+A lag is virtual time: how far the queue's mean is ahead of the thread. What it stands for is service, and that is the lag times the weight. A heavy thread's virtual time runs slowly, so 7 ms of it are much more CPU time than 7 ms of a light thread's.
+
+Fair recorded the lag when a thread left the queue and placed it with the same number when it came back. Between the two the weight may change: `Scheduler::Pi::common()` takes a thread out, changes its weight and puts it back, at every boost and at every hand-off. The number stayed and its meaning changed.
+
+The lags of a queue, each times its weight, add up to zero. That is what the mean is. So service given to one thread by a change of units is taken from the others. In the traced round of `2-medium`:
+
+| time, ms | event | low thread | high thread |
+|---|---|---|---|
+| 0.00 | the high thread asks for the `Mutex` | weight 0.197, lag +7.1 | weight 5.07, lag +0.2 |
+| 0.04 | the low one inherits its weight | weight 5.27, lag +7.1, 27 times the service | lag -5.1 |
+| 0.05 | the high thread parks | | and takes -5.1 along |
+| 433 | it is handed the `Mutex` | | owes, so it may not run |
+| 472 | it is owed service again | | runs |
+
+Now the low thread is placed with +0.27 at 0.04 ms, and the high one keeps its +0.2.
+
+**Change**
+The service is what is kept, so it is what is recorded. Before, in `Fair::update_vlag()`:
+
+```cpp
+    auto const limit =
+        to_virtual_time(object.m_timeslice.length(), object.weight()) * MAX_LAG_REQUESTS;
+    object.m_fair.vlag =
+        std::clamp(runtime.queue<Discipline::Normal>().lag_of(object), -limit, limit);
+```
+
+After:
+
+```cpp
+    auto const limit = weighted_offset(object.m_timeslice.length() * MAX_LAG_REQUESTS, MID_WEIGHT);
+    auto const lag = runtime.queue<Discipline::Normal>().lag_of(object);
+    object.m_fair.owed = std::clamp(weighted_offset(lag, object.weight()), -limit, limit);
+```
+
+The placement divides by the weight the thread has by then. `placement_lag()` also makes up for the mean moving toward the thread that joins, and with the service in hand both parts are one division each:
+
+```cpp
+    return SchedDuration((service / weight + service / present).floor());
+```
+
+At an unchanged weight that is the number it was. The type says which of the two a value is: a `WeightedTime` cannot be placed as a lag.
+
+The bound no longer depends on the weight: a request is one slice of service whatever the thread weighs.
+
+Set aside:
+
+| option | why not |
+|---|---|
+| Scale the lag by the old and the new weight in `Scheduler::Pi::common()` | A rule of one discipline in code that all share |
+| Scale it on `EnqueueOptions::Restore` in `Fair::enqueue_thread()` | Needs the old weight kept beside the lag, and misses a thread that is parked when its weight changes: that one is in no queue and is not restored |
+
+**Reference**
+Linux `reweight_entity()` and `rescale_entity()` (`kernel/sched/fair.c`, local checkout at `62cc90241548`): `se->vlag = div64_long(se->vlag * old_weight, weight)`, for an entity that is queued or not. The comment there proves that the weighted mean does not move then. Linux keeps the lag and scales it at each change; here the service is kept and there is nothing to scale. `rescale_entity()` scales the deadline too, which is not done here yet (item 4 of `docs/repairs/261216/kernel-task-sched.md`).
+
+**Verification**
+- Build: `out/rr` and `out/fair` build with no warning. clang-tidy reports nothing on the lines changed.
+- `FairLag` tests under Fair, before and after:
+
+| test | before | after |
+|---|---|---|
+| `AChangeOfWeightCostsNobodyElse`, a waiting thread | 10 of 10 changes wrong | 0 of 10 |
+| the same, the running thread | 10 of 10 | 0 of 10 |
+| `AParkedThreadIsOwedTheSameAtAnotherWeight` | owed 31 to 39 ms and the same once five times heavier, 6 of 6 wrong | owed 7.5 to 7.8 ms, within 0.02 ms of what that service is at the new weight, 0 of 6 wrong |
+
+- `boot_check` with tests: round-robin 143 ktests passed, 0 failed, 28 skipped, Fair 152 passed, 0 failed, 19 skipped; both 186 host tests passed, dbg and rel booted.
+- `inversion.bench` under Fair, three boots of each build side by side, 30 rows a case (`docs/perf/261215/priority-inversion.md`, stage 6): `h handoff` goes from 33.7 to 0.11 ms at the median in `2-medium` and from 9.17 to 0.13 in `2-medium-boost-mid`. 13 of 210 rows are still 1.1 to 2.2 ms: the high thread owes what it ran before it parked, tens of microseconds, and the alarm that ends the wait is about a millisecond late in the emulator.
+- `waitkey.bench` under Fair does not move (`docs/perf/261218/wait-queue-key.md`), nor does `switch.bench`, 15.1 us and 15.2 a yield.
+- With no change of weight a placement gives the number it gave before, but with two divisions where it had one. What that costs was not measured on its own.
+- Not measured: hardware, a machine with more than one NUMA node, a long stress run.
+- Not tested: the bound, as before. No run was checked for reaching it.
+
+**Deliberately not done**
+- **The deadline of a thread whose weight changes.** It still gets a fresh request at every change. Item 4 of `docs/repairs/261216/kernel-task-sched.md`.
+- **A reschedule after a change of weight.** Item 3 there.
+
+**How it was found**
+By the entry above: letting the running thread compete in the pick made the hand-off of one benchmark case 300 times longer, and a trace of every pick, removal and placement led to the one moment at which the high thread's lag fell without it having run. A scratch build that scaled the lag at that place removed the wait before anything was designed.
+
+**The user's prediction**
+None: the user has paused predictions.
+
+**Three questions you should be able to answer**
+- Why does a change of one thread's weight move the lags of threads that did nothing?
+- Why is a thread that is parked when its weight changes covered here, and would not be by scaling the lag where the thread is put back?
+- Why does the bound of two requests not need the weight any more?
