@@ -57,3 +57,72 @@ None: the user has paused predictions.
 - Why was a hand-off between two threads slower than one among three?
 - Which two threads can write the CPU at the same time, and why does the compare-exchange always leave the right one?
 - Why does the new owner writing its own CPU not fix the case where the releaser asks again at once?
+
+## The reschedule IPI's handler logs nothing, so a wake on a debug kernel no longer waits for the serial port (2026-12-22)
+
+**Files**
+- `kernel/arch/x86/kernel/mp.cpp` — `x86_handle_ipi_resched()` no longer writes a trace line, and a comment says why none may go there
+
+**Symptom**
+A debug kernel was slow to run a thread it woke on another CPU. Four threads taking one `Mutex` back to back showed it: a hand-off of the mutex took about 130 us (median), and one boot that ran `handlelookup.bench` wrote 157389 serial lines, 143111 of them this one. Every result was right.
+
+**Cause**
+A log line is not queued for later. `SerialLogger::write()` turns interrupts off, takes one lock for the whole machine and then writes the line to COM1 byte by byte, waiting for the port before each byte, and only then returns.
+
+In this handler that wait sits in the middle of a wake. The woken thread's CPU is halted in its idle thread; the reschedule IPI ends the halt, the handler runs, and only after it returns does the idle thread see the pending preemption and switch. So the line's whole write is added to the time before the woken thread runs. The lock makes it worse than one CPU's cost: two CPUs woken at about the same time write one after the other, and behind anyone else who is logging.
+
+A `Mutex` convoy turns every acquire into such a wake (`docs/repairs/261222/kernel-sync.md`), so the line was paid once or twice for each acquire. Only a debug kernel paid: `log::trace` is compiled out where `KERNEL_DEBUG_LEVEL` is 0.
+
+**Change**
+Before:
+
+```cpp
+auto x86_handle_ipi_resched() -> void {
+    auto const this_cpu = Cpu::id();
+    log::trace("IPI-Resched on CPU[{}]", this_cpu);
+
+    task::Thread::Current::preemption_state().add_pending();
+}
+```
+
+After:
+
+```cpp
+auto x86_handle_ipi_resched() -> void {
+    task::Thread::Current::preemption_state().add_pending();
+}
+```
+
+Rejected: raising the debug kernel's log level to info, which silences every trace line, the many that are on no hot path included. A count of reschedule IPIs, if wanted again, belongs in a counter read on demand and not in a line per interrupt.
+
+**Reference**
+Neither handler prints anything: Zircon `mp_mbx_reschedule_irq()` counts the interrupt and marks preemption pending, and Linux `sysvec_reschedule_ipi()` counts it and passes a tracepoint that costs nothing until it is turned on. Both from memory, not re-read.
+
+**Verification**
+`boot_check.py`: dbg 51 passed, 5 skipped, 0 failed; rel 49 passed, 8 skipped, 0 failed, 7/7 required; host tests 189 passed; KTEST 161 passed, 0 failed, 17 skipped. `format_cpp.py --check` is quiet and `clang-tidy` reports nothing on the changed lines.
+
+12 alternated boots of each image for the rounds, and 8 of each with temporary counters for the hand-offs, on the emulator (`docs/perf/261222/mutex-convoy.md`):
+
+| `handlelookup.bench` | before, `table-4t-own` / `table-4t-same` | after |
+|---|---|---|
+| us per hand-off, median | 127.3 / 137.6 | 49.5 / 54.3 |
+| us per hand-off, p90 | 245.0 / 233.3 | 102.7 / 90.0 |
+| ns per lookup, p90 | 326981 / 339443 | 86559 / 64806 |
+| slow rounds per boot, median | 6.5 / 2.5 | 6 / 5 |
+
+No boot of the new image wrote an `IPI-Resched` line; one boot of the old wrote from 6854 to 330661 of them. Not run on hardware.
+
+**Deliberately not done**
+- The convoy itself. Each acquire still parks a thread and wakes a CPU; only the price of the wake fell. The two ways left, a release that does not hand the mutex over, or keeping the hand-off and accepting its cost, are in the repair item for the user to choose.
+- The other trace lines. None of them was on the path measured.
+
+**How it was found**
+While looking for why rounds of `handlelookup.bench` took up to 784 ms. A timeline of one hand-off showed the new owner's CPU running the IPI handler 12 us after the release and the halt returning at 22 us; booting again with `log verb=level level=info` brought one hand-off from 114 us to 32 us, so most of its cost was logging. Counting lines in the serial log then named the line.
+
+**The user's prediction**
+None.
+
+**Three questions you should be able to answer**
+1. A log line in this handler costs time to a thread that did not write it. Which thread, and at what point of its wake?
+2. The line is gone and rounds are still slow now and then. Why was it not the cause?
+3. Why did a release kernel never pay for the line, and what in its measurements still showed the convoy?
