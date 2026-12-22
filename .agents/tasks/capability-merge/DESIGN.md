@@ -107,7 +107,7 @@ Resolving a target takes the process's `HandleTable` mutex, where today it reads
 The handle arena has 4096 slots for the whole system (`HANDLE_ARENA_SLOTS`), and ring objects will now draw from it.
 
 ### Looking a handle up without the table mutex
-Not chosen (D6): kept for if the mutex is ever seen to cost in a program.
+Not chosen (D6): kept for if the mutex is ever seen to cost in a program. A later proposal, which removes the references too, is `.agents/tasks/handle-lockfree-lookup/DESIGN.md`.
 
 Proposed by the user on 2026-12-22. Each arena slot gets a state word: its generation, its state (`Free`, `Live` or `Closing`) and the number of readers in it. The arena is backed up front and never given back, so the word is always safe to read.
 
