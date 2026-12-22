@@ -21,6 +21,8 @@ enum class RingErr : u8 {
     InvalidSandbox = 3,
     InvalidRing = 4,
     CapError = 5,
+    /// The call did not get an answer; CompletionEntry::status says why.
+    CallFailed = 6,
 };
 
 enum class SubmissionOp : u8 {
@@ -551,6 +553,8 @@ struct alignas(64) CompletionEntry {
     CompletionKind kind = CompletionKind::RpcRequest;
     PayloadMode mode = PayloadMode::Inline;
     u8 inline_size = 0;
+    /// An ours::Status. Not Ok only on an RpcResponse that stands in for an answer which will
+    /// never come; such an entry has no payload.
     u8 status = 0;
     u32 correlation_id = 0;
     u64 sender_badge = 0;
@@ -562,6 +566,9 @@ struct alignas(64) CompletionEntry {
     template <InlinePayload T>
     [[nodiscard]]
     auto read_inline() const noexcept -> std::expected<T, RingErr> {
+        if (status != 0u) {
+            return std::unexpected(RingErr::CallFailed);
+        }
         if (mode != PayloadMode::Inline || inline_size != sizeof(T)) {
             return std::unexpected(RingErr::PayloadMismatch);
         }
@@ -572,6 +579,9 @@ struct alignas(64) CompletionEntry {
 
     [[nodiscard]]
     auto read_frame_slice() const noexcept -> std::expected<FrameSliceDesc, RingErr> {
+        if (status != 0u) {
+            return std::unexpected(RingErr::CallFailed);
+        }
         if (mode != PayloadMode::FrameSlice || inline_size != sizeof(FrameSliceDesc)) {
             return std::unexpected(RingErr::PayloadMismatch);
         }
@@ -582,6 +592,9 @@ struct alignas(64) CompletionEntry {
 
     [[nodiscard]]
     auto read_handle_transfer() const noexcept -> std::expected<HandleTransferDesc, RingErr> {
+        if (status != 0u) {
+            return std::unexpected(RingErr::CallFailed);
+        }
         if (mode != PayloadMode::HandleTransfer || inline_size != sizeof(HandleTransferDesc)) {
             return std::unexpected(RingErr::PayloadMismatch);
         }

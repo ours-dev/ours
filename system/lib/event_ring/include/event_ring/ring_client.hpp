@@ -137,6 +137,7 @@ class RingClient final {
             }
 
             bool matched = false;
+            auto failure = ours::Status::Ok;
             std::expected<typename Method::Response, RingErr> decoded =
                 std::unexpected(RingErr::PayloadMismatch);
             auto const drained =
@@ -144,6 +145,7 @@ class RingClient final {
                     if (!matched && cqe.kind == CompletionKind::RpcResponse &&
                         cqe.correlation_id == corr) {
                         matched = true;
+                        failure = static_cast<ours::Status>(cqe.status);
                         decoded = detail::decode_typed_cqe<typename Method::Response>(cqe);
                     }
                 });
@@ -151,6 +153,9 @@ class RingClient final {
                 return std::unexpected(ours::Status::BadState);
             }
             if (matched) {
+                if (failure != ours::Status::Ok) {
+                    return std::unexpected(failure);
+                }
                 if (!decoded.has_value()) {
                     return std::unexpected(ours::Status::BadState);
                 }

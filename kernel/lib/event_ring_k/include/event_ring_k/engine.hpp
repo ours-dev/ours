@@ -59,9 +59,11 @@ namespace ours::event_ring_k {
 ///    routing identity from physical SPSC `EventRing` buffers (`16..256` entries, `1..8` attached
 ///    worker rings).
 /// 4. **Exact Reserved-Credit Lossless Flow Control**: Every armed asynchronous Oneshot kernel
-///    source (`HwToken`, `TimerToken`, `SignalToken`) pre-reserves one completion credit on its
-///    bound `EventRing` (`unreserved_free = total_free - reserved_async_slots`), guaranteeing
-///    zero dropped hardware interrupts, timers or lifecycle signals under 100% RPC saturation.
+///    source (`HwToken`, `TimerToken`, `SignalToken`) and every call awaiting its answer keeps one
+///    completion slot set aside on its `EventRing`
+///    (`unreserved_free = total_free - reserved_async_slots`), so no interrupt, timer, signal or
+///    answer is dropped under 100% RPC saturation. A Send the kernel consumes ends in exactly one
+///    `RpcResponse` on its reply ring: the server's, or one whose `status` says why there is none.
 /// 5. **Unified Deadlines, HandleTransfer, and Chained Transactions**: `enter_ring` enforces
 ///    monotonic `Instant` deadlines across send backpressure and completion waits, while
 ///    `SQE_FLAG_CHAIN` executes mixed capability + non-IPC object `HandleTransfer` delegations as
@@ -387,6 +389,8 @@ class KernelRingEngine final {
         u32 live_generation TA_GUARDED(cq_lock) = 0;
         ::event_ring::DynamicRingView view TA_GUARDED(cq_lock){};
         u32 kernel_cq_tail TA_GUARDED(cq_lock) = 0;
+        /// Slots set aside for completions that come later: one for each armed HwToken,
+        /// TimerToken or SignalToken bound here, and one for each call awaiting its answer here.
         u32 reserved_async_slots TA_GUARDED(cq_lock) = 0;
         u32 cq_waiters TA_GUARDED(cq_lock) = 0;
         u64 reply_used_mask TA_GUARDED(cq_lock) = 0;
@@ -503,6 +507,9 @@ class KernelRingEngine final {
         Delivered = 0,
         Rejected = 1,
         Backpressured = 2,
+        /// A Send found no completion slot free on its reply ring. Only that ring's owner makes
+        /// one, by draining it, so the sender is not parked for it.
+        NoReplyCredit = 3,
     };
 
     [[nodiscard]]
@@ -573,7 +580,38 @@ class KernelRingEngine final {
 
     [[nodiscard]]
     auto reserve_async_slot(RingId ring_id) noexcept -> bool;
-    auto release_async_slot(RingId ring_id) noexcept -> void;
+
+    /// Sets aside up to |want| completion slots of |ring_id| for completions that come later,
+    /// and returns how many. One slot of a ring is never set aside.
+    [[nodiscard]]
+    auto reserve_async_slots(RingId ring_id, u32 want) noexcept -> u32;
+    auto release_async_slots(RingId ring_id, u32 count = 1u) noexcept -> void;
+
+    /// Completes a call the kernel accepted and nobody will answer, in the slot its Send set
+    /// aside. Call with no cq_lock held, and only for a reply slot whose used bit the caller
+    /// cleared: whoever clears that bit owes the call its single completion.
+    auto fail_call(LocalReplyEntry const &call, Status why) noexcept -> void;
+
+    /// Clears reply slot |slot| of |server| if it is still the one |gen| names.
+    [[nodiscard]]
+    auto claim_reply(RingId server, u32 slot, u32 gen, LocalReplyEntry *call_out) noexcept -> bool;
+
+    /// Completes every pending call made under a quota that is no longer active.
+    TA_REQUIRES(m_lock)
+    auto fail_revoked_replies_locked() noexcept -> void;
+
+    /// Why the Send |sqe| was not delivered.
+    [[nodiscard]]
+    auto refusal_of(DomainCapSpace &sender_space, ::event_ring::SubmissionEntry const &sqe,
+                    bool chained) noexcept -> Status;
+
+    /// Answers with a failure every Send among |refused|, entries the kernel consumes without
+    /// delivering them; |answered| has a bit for each that already has its completion. False,
+    /// with nothing posted, when a reply ring has no slot: the entries must stay queued.
+    [[nodiscard]]
+    auto fail_refused_sends(DomainCapSpace &sender_space, RingId source_ring,
+                            std::span<::event_ring::SubmissionEntry const> refused, u32 answered,
+                            RingId *blocked_ring_out) noexcept -> bool;
 
     [[nodiscard]]
     auto push_cqe_to_ring(RingId ring_id, ::event_ring::CompletionEntry const &cqe,
@@ -618,7 +656,8 @@ class KernelRingEngine final {
     auto commit_chain_transaction(DomainId sender_domain, DomainCapSpace &sender_space,
                                   ecs_cap::QuotaId sender_quota, RingId source_ring,
                                   std::span<::event_ring::SubmissionEntry const> chain,
-                                  RingId *blocked_ring_out) noexcept -> RouteOutcome;
+                                  RingId *blocked_ring_out, u32 *answered_out) noexcept
+        -> RouteOutcome;
 
     [[nodiscard]]
     auto prepare_delegated_payload(DomainId sender_domain, DomainCapSpace &sender_space,

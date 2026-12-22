@@ -270,27 +270,38 @@ auto KernelRingEngine::resolve_domain_by_id_fast(DomainId const id) const noexce
 }
 
 auto KernelRingEngine::reserve_async_slot(RingId const ring_id) noexcept -> bool {
+    return reserve_async_slots(ring_id, 1u) == 1u;
+}
+
+auto KernelRingEngine::reserve_async_slots(RingId const ring_id, u32 const want) noexcept -> u32 {
     if (!ring_id.alive() || ring_id.index >= MAX_RINGS) {
-        return false;
+        return 0u;
     }
     auto &rt = m_ring_runtimes[ring_id.index];
     Guard<sync::SpinLock, IrqSave> const guard{rt.cq_lock};
     if (rt.live_generation != ring_id.generation || !rt.view.valid()) {
-        return false;
+        return 0u;
     }
     auto const cap = rt.view.capacity();
     auto const user_head = rt.view.cq_ctrl().head.load(std::memory_order_acquire);
     auto const used = rt.kernel_cq_tail - user_head;
     if (used > cap || rt.reserved_async_slots + 1u >= cap ||
         (cap - used) <= rt.reserved_async_slots) {
-        return false;
+        return 0u;
     }
-    ++rt.reserved_async_slots;
-    return true;
+    u32 granted = want;
+    if (auto const spare = cap - used - rt.reserved_async_slots; granted > spare) {
+        granted = spare;
+    }
+    if (auto const below_limit = cap - 1u - rt.reserved_async_slots; granted > below_limit) {
+        granted = below_limit;
+    }
+    rt.reserved_async_slots += granted;
+    return granted;
 }
 
-auto KernelRingEngine::release_async_slot(RingId const ring_id) noexcept -> void {
-    if (!ring_id.alive() || ring_id.index >= MAX_RINGS) {
+auto KernelRingEngine::release_async_slots(RingId const ring_id, u32 const count) noexcept -> void {
+    if (!ring_id.alive() || ring_id.index >= MAX_RINGS || count == 0u) {
         return;
     }
     auto &rt = m_ring_runtimes[ring_id.index];
@@ -298,13 +309,179 @@ auto KernelRingEngine::release_async_slot(RingId const ring_id) noexcept -> void
     {
         Guard<sync::SpinLock, IrqSave> const guard{rt.cq_lock};
         if (rt.live_generation == ring_id.generation && rt.reserved_async_slots > 0u) {
-            --rt.reserved_async_slots;
+            if (count < rt.reserved_async_slots) {
+                rt.reserved_async_slots -= count;
+            } else {
+                rt.reserved_async_slots = 0u;
+            }
             wake_senders = rt.space_waiters.load(std::memory_order_acquire) > 0u;
         }
     }
     if (wake_senders) {
         rt.space_wake_event.signal();
     }
+}
+
+auto KernelRingEngine::fail_call(LocalReplyEntry const &call, Status const why) noexcept -> void {
+    ::event_ring::CompletionEntry const failure{
+        .kind = ::event_ring::CompletionKind::RpcResponse,
+        .mode = ::event_ring::PayloadMode::Inline,
+        .inline_size = 0,
+        .status = static_cast<u8>(why),
+        .correlation_id = call.correlation_id,
+        .sender_badge = 0,
+        .reply = ours::Uandle::Invalid,
+        .ordinal = 0,
+    };
+    // Fails only when the caller's ring is gone or its queue words are corrupt; either way there
+    // is nobody left to tell.
+    if (push_cqe_to_ring(call.client_reply_ring, failure, /*use_reserved_async=*/true,
+                         /*consume_reserved_async=*/true) != Status::Ok) {
+        release_async_slots(call.client_reply_ring);
+    }
+}
+
+auto KernelRingEngine::claim_reply(RingId const server, u32 const slot, u32 const gen,
+                                   LocalReplyEntry *const call_out) noexcept -> bool {
+    if (!server.alive() || server.index >= MAX_RINGS) {
+        return false;
+    }
+    auto &rt = m_ring_runtimes[server.index];
+    Guard<sync::SpinLock, IrqSave> const guard{rt.cq_lock};
+    auto const bit = u64{1} << slot;
+    if (rt.live_generation != server.generation || (rt.reply_used_mask & bit) == 0u ||
+        rt.reply_gens[slot] != gen) {
+        return false;
+    }
+    rt.reply_used_mask &= ~bit;
+    rt.reply_gens[slot] = (gen + 1u) & CAP_GENERATION_MASK;
+    if (call_out != nullptr) {
+        *call_out = rt.reply_entries[slot];
+    }
+    return true;
+}
+
+auto KernelRingEngine::fail_revoked_replies_locked() noexcept -> void {
+    for (u32 r = 0; r < MAX_RINGS; ++r) {
+        auto &rt = m_ring_runtimes[r];
+        if (rt.fast_generation.load(std::memory_order_acquire) == 0u) {
+            continue;
+        }
+        // One call at a time: its completion goes to another ring, so this lock is let go first.
+        for (;;) {
+            LocalReplyEntry call{};
+            bool found = false;
+            {
+                Guard<sync::SpinLock, IrqSave> const guard{rt.cq_lock};
+                for (u64 bits = rt.reply_used_mask; bits != 0u && !found; bits &= (bits - 1u)) {
+                    auto const s = static_cast<u32>(std::countr_zero(bits));
+                    if (!m_quotas.is_active(rt.reply_entries[s].quota)) {
+                        call = rt.reply_entries[s];
+                        rt.reply_used_mask &= ~(u64{1} << s);
+                        rt.reply_gens[s] = (rt.reply_gens[s] + 1u) & CAP_GENERATION_MASK;
+                        found = true;
+                    }
+                }
+            }
+            if (!found) {
+                break;
+            }
+            fail_call(call, Status::Cancelled);
+        }
+    }
+}
+
+auto KernelRingEngine::refusal_of(DomainCapSpace &sender_space,
+                                  ::event_ring::SubmissionEntry const &sqe,
+                                  bool const chained) noexcept -> Status {
+    auto const target =
+        sender_space.caps.resolve(cap_uandle_to_slot(sqe.target), ecs_cap::Rights::None);
+    if (!target.has_value()) {
+        return to_status(target.error());
+    }
+    if (!m_quotas.is_active(target->quota)) {
+        return Status::Cancelled;
+    }
+    if (!ecs_cap::has_all(target->rights, ecs_cap::Rights::Send)) {
+        return Status::AccessDenied;
+    }
+    if (target->kind == ecs_cap::PrimitiveKind::EventRing) {
+        if (target->entity_index >= MAX_RINGS ||
+            m_ring_runtimes[target->entity_index].fast_generation.load(std::memory_order_acquire) !=
+                target->entity_generation) {
+            return Status::PeerClosed;
+        }
+    } else if (target->kind == ecs_cap::PrimitiveKind::Endpoint) {
+        RingId wait_ring{};
+        auto const chosen = select_endpoint_worker_fast(
+            EndpointId{.index = target->entity_index, .generation = target->entity_generation},
+            target->badge, &wait_ring);
+        if (!chosen.has_value() && chosen.error() == RouteOutcome::Rejected) {
+            return Status::PeerClosed;
+        }
+    } else {
+        return Status::BadType;
+    }
+    auto const reply =
+        sender_space.caps.resolve(cap_uandle_to_slot(sqe.aux), ecs_cap::Rights::Receive);
+    if (!reply.has_value() || reply->kind != ecs_cap::PrimitiveKind::EventRing ||
+        !m_quotas.is_active(reply->quota)) {
+        return Status::BadHandle;
+    }
+    // Nothing wrong with this one: another entry of its chain refused it.
+    if (chained) {
+        return Status::Cancelled;
+    }
+    return Status::InvArgs;
+}
+
+auto KernelRingEngine::fail_refused_sends(
+    DomainCapSpace &sender_space, RingId const source_ring,
+    std::span<::event_ring::SubmissionEntry const> const refused, u32 const answered,
+    RingId *const blocked_ring_out) noexcept -> bool {
+    std::array<LocalReplyEntry, ::event_ring::MAX_CHAIN_LENGTH> calls{};
+    std::array<Status, ::event_ring::MAX_CHAIN_LENGTH> why{};
+    usize count = 0;
+    bool const chained = refused.size() > 1u;
+    // A malformed chain can be longer than any chain; only as many calls as one may hold are
+    // answered, so that the slots asked for always fit on a ring.
+    for (usize i = 0; i < refused.size() && i < ::event_ring::MAX_CHAIN_LENGTH; ++i) {
+        auto const &sqe = refused[i];
+        if (sqe.op != ::event_ring::SubmissionOp::Send || (answered & (1u << i)) != 0u) {
+            continue;
+        }
+        // The ring the call asked to be answered on, if its sender may name it; else the one it
+        // was submitted on, so that the caller still learns.
+        RingId reply_ring = source_ring;
+        auto const reply =
+            sender_space.caps.resolve(cap_uandle_to_slot(sqe.aux), ecs_cap::Rights::Receive);
+        if (reply.has_value() && reply->kind == ecs_cap::PrimitiveKind::EventRing &&
+            m_quotas.is_active(reply->quota) && reply->entity_index < MAX_RINGS &&
+            m_ring_runtimes[reply->entity_index].fast_generation.load(std::memory_order_acquire) ==
+                reply->entity_generation) {
+            reply_ring =
+                RingId{.index = reply->entity_index, .generation = reply->entity_generation};
+        }
+        if (!reserve_async_slot(reply_ring)) {
+            for (usize r = 0; r < count; ++r) {
+                release_async_slots(calls[r].client_reply_ring);
+            }
+            if (blocked_ring_out != nullptr) {
+                *blocked_ring_out = reply_ring;
+            }
+            return false;
+        }
+        calls[count] = LocalReplyEntry{
+            .client_reply_ring = reply_ring,
+            .correlation_id = sqe.correlation_id,
+        };
+        why[count] = refusal_of(sender_space, sqe, chained);
+        ++count;
+    }
+    for (usize i = 0; i < count; ++i) {
+        fail_call(calls[i], why[i]);
+    }
+    return true;
 }
 
 auto KernelRingEngine::ring_unreserved_free(RingId const ring_id) const noexcept -> u32 {
@@ -428,7 +605,7 @@ auto KernelRingEngine::on_hw_line_revoked(VIrqNum const /*id*/, void *const cont
         hw.pending_coalesced = false;
     }
     if (had_credit && eng != nullptr && old_ring.alive()) {
-        eng->release_async_slot(old_ring);
+        eng->release_async_slots(old_ring);
     }
 }
 
@@ -461,7 +638,7 @@ auto KernelRingEngine::on_timer_expired(TimerRuntime *const rt, time::Timer *con
         rt->engine->push_cqe_to_ring(target_ring, make_timer_cqe(badge, now),
                                      /*use_reserved_async=*/true, /*consume_reserved_async=*/true);
     if (st != Status::Ok) {
-        rt->engine->release_async_slot(target_ring);
+        rt->engine->release_async_slots(target_ring);
     }
     return time::Timer::HandlerResult::Handled;
 }
@@ -497,7 +674,7 @@ auto KernelRingEngine::deliver_signal_event(SignalRuntime &sig, Signals const si
     auto const st = push_cqe_to_ring(target_ring, cqe, /*use_reserved_async=*/true,
                                      /*consume_reserved_async=*/true);
     if (st != Status::Ok) {
-        release_async_slot(target_ring);
+        release_async_slots(target_ring);
     }
 }
 
@@ -541,12 +718,14 @@ auto KernelRingEngine::teardown_ring_runtime(u32 const ring_index) noexcept -> v
     }
     auto &rt = m_ring_runtimes[ring_index];
     rt.fast_generation.store(0u, std::memory_order_release);
+    u64 orphaned = 0;
     {
         Guard<sync::SpinLock, IrqSaveAndPreemptDisable> const guard{rt.cq_lock};
         rt.live_generation = 0;
         rt.view = ::event_ring::DynamicRingView{};
         rt.kernel_cq_tail = 0;
         rt.reserved_async_slots = 0;
+        orphaned = rt.reply_used_mask;
         rt.reply_used_mask = 0;
         for (auto &g: rt.reply_gens) {
             if ((g & 1u) != 0u) {
@@ -556,6 +735,18 @@ auto KernelRingEngine::teardown_ring_runtime(u32 const ring_index) noexcept -> v
         rt.wake_event.signal();
     }
     rt.space_wake_event.signal();
+
+    // The calls this ring was still to answer. Nothing records a new one on a ring whose
+    // live_generation is 0, and m_lock, held here, keeps the index from being activated again, so
+    // each entry is as it was left.
+    for (; orphaned != 0u; orphaned &= (orphaned - 1u)) {
+        LocalReplyEntry call{};
+        {
+            Guard<sync::SpinLock, IrqSave> const guard{rt.cq_lock};
+            call = rt.reply_entries[static_cast<u32>(std::countr_zero(orphaned))];
+        }
+        fail_call(call, Status::PeerClosed);
+    }
 }
 
 auto KernelRingEngine::teardown_endpoint_runtime(u32 const ep_index) noexcept -> void {
@@ -596,7 +787,7 @@ auto KernelRingEngine::teardown_hw_token_runtime(u32 const hw_index) noexcept ->
         auto _ = irq::detach(hw.registration);
     }
     if (had_credit && old_ring.alive()) {
-        release_async_slot(old_ring);
+        release_async_slots(old_ring);
     }
 }
 
@@ -620,7 +811,7 @@ auto KernelRingEngine::teardown_timer_runtime(u32 const timer_index) noexcept ->
         tm.credit_reserved = false;
     }
     if (had_credit && old_ring.alive()) {
-        release_async_slot(old_ring);
+        release_async_slots(old_ring);
     }
 }
 
@@ -648,7 +839,7 @@ auto KernelRingEngine::teardown_signal_runtime(u32 const signal_index,
         sig.credit_reserved = false;
     }
     if (had_credit && old_ring.alive()) {
-        release_async_slot(old_ring);
+        release_async_slots(old_ring);
     }
     if (sig.watched) {
         doomed.push_disp(ustl::move(sig.watched));
@@ -1412,14 +1603,19 @@ auto KernelRingEngine::cancel_reply_handle(KoId const domain_koid, ours::Uandle 
         domain_id) {
         return Status::BadHandle;
     }
-    Guard<sync::SpinLock, IrqSave> const guard{rt.cq_lock};
-    auto const bit = u64{1} << slot_idx;
-    if (rt.live_generation == 0u || (rt.reply_used_mask & bit) == 0u ||
-        rt.reply_gens[slot_idx] != expected_gen) {
-        return Status::BadHandle;
+    LocalReplyEntry call{};
+    {
+        Guard<sync::SpinLock, IrqSave> const guard{rt.cq_lock};
+        auto const bit = u64{1} << slot_idx;
+        if (rt.live_generation == 0u || (rt.reply_used_mask & bit) == 0u ||
+            rt.reply_gens[slot_idx] != expected_gen) {
+            return Status::BadHandle;
+        }
+        call = rt.reply_entries[slot_idx];
+        rt.reply_used_mask &= ~bit;
+        rt.reply_gens[slot_idx] = (expected_gen + 1u) & CAP_GENERATION_MASK;
     }
-    rt.reply_used_mask &= ~bit;
-    rt.reply_gens[slot_idx] = (expected_gen + 1u) & CAP_GENERATION_MASK;
+    fail_call(call, Status::Cancelled);
     return Status::Ok;
 }
 
@@ -1753,6 +1949,8 @@ auto KernelRingEngine::revoke_handle(KoId const domain_koid, ours::Uandle const 
             auto _ = caps.remove(target_slot);
             if (!m_quotas.has_children(session_quota) && m_quotas.used(session_quota) == 0u) {
                 auto _ = m_quotas.try_reclaim_leaf(session_quota);
+                // Nothing else to sweep, but calls made under the badge may still be waiting.
+                fail_revoked_replies_locked();
             } else {
                 sweep_all_locked(doomed);
             }
@@ -1885,19 +2083,18 @@ auto KernelRingEngine::commit_fast_inline_run(
     }
     auto const &first = sqes[0];
 
-    // Fast Sub-Path A: Coalesced run of Inline `Reply` descriptors from `source_ring`.
+    // Fast Sub-Path A: Coalesced run of Inline `Reply` descriptors from `source_ring`. A call is
+    // claimed as it is read -- from then on this run owes it its completion -- and the answers go
+    // into the slots their Sends set aside, so a reply is never held back.
     if (first.op == ::event_ring::SubmissionOp::Reply) {
-        struct PendingReply {
-            u32 local_slot = 0;
-            u32 expected_gen = 0;
-            RingId dst_ring{};
-            ::event_ring::CompletionEntry cqe{};
-        };
         static constexpr usize MAX_REPLY_RUN = 16;
-        alignas(PendingReply) std::byte raw_run[MAX_REPLY_RUN * sizeof(PendingReply)];
-        auto *const run = reinterpret_cast<PendingReply *>(raw_run);
+        alignas(::event_ring::CompletionEntry)
+            std::byte raw_run[MAX_REPLY_RUN * sizeof(::event_ring::CompletionEntry)];
+        auto *const run = reinterpret_cast<::event_ring::CompletionEntry *>(raw_run);
         usize run_len = 0;
         RingId common_dst{};
+        LocalReplyEntry revoked{};
+        bool has_revoked = false;
         auto &src_rt = m_ring_runtimes[source_ring.index];
 
         {
@@ -1905,7 +2102,6 @@ auto KernelRingEngine::commit_fast_inline_run(
             if (src_rt.live_generation != source_ring.generation) {
                 return RouteOutcome::Rejected;
             }
-            u64 claimed_in_run = 0;
             auto const max_scan = sqes.size() < MAX_REPLY_RUN ? sqes.size() : MAX_REPLY_RUN;
             for (usize i = 0; i < max_scan; ++i) {
                 auto const &sqe = sqes[i];
@@ -1919,122 +2115,84 @@ auto KernelRingEngine::commit_fast_inline_run(
                 u32 expected_reply_gen = 0;
                 if (!unpack_reply_uandle(sqe.target, &ring_idx, &slot_idx, &expected_reply_gen) ||
                     ring_idx != source_ring.index || slot_idx >= LOCAL_REPLIES_PER_RING) {
-                    if (run_len == 0u) {
-                        return RouteOutcome::Rejected;
-                    }
                     break;
                 }
                 auto const bit = u64{1} << slot_idx;
-                if ((src_rt.reply_used_mask & bit) == 0u || (claimed_in_run & bit) != 0u ||
+                if ((src_rt.reply_used_mask & bit) == 0u ||
                     src_rt.reply_gens[slot_idx] != expected_reply_gen) {
-                    if (run_len == 0u) {
-                        return RouteOutcome::Rejected;
-                    }
                     break;
                 }
                 auto const entry = src_rt.reply_entries[slot_idx];
-                if (!m_quotas.is_active(entry.quota)) {
-                    src_rt.reply_used_mask &= ~bit;
-                    src_rt.reply_gens[slot_idx] =
-                        (src_rt.reply_gens[slot_idx] + 1u) & CAP_GENERATION_MASK;
-                    if (run_len == 0u) {
-                        return RouteOutcome::Rejected;
-                    }
+                bool const is_revoked = !m_quotas.is_active(entry.quota);
+                if (run_len != 0u && (is_revoked || entry.client_reply_ring != common_dst)) {
                     break;
                 }
-                if (!entry.client_reply_ring.alive() ||
-                    entry.client_reply_ring.index >= MAX_RINGS ||
-                    m_ring_runtimes[entry.client_reply_ring.index].fast_generation.load(
-                        std::memory_order_acquire) != entry.client_reply_ring.generation) {
-                    src_rt.reply_used_mask &= ~bit;
-                    src_rt.reply_gens[slot_idx] =
-                        (src_rt.reply_gens[slot_idx] + 1u) & CAP_GENERATION_MASK;
-                    if (run_len == 0u) {
-                        return RouteOutcome::Rejected;
-                    }
+                src_rt.reply_used_mask &= ~bit;
+                src_rt.reply_gens[slot_idx] =
+                    (src_rt.reply_gens[slot_idx] + 1u) & CAP_GENERATION_MASK;
+                if (is_revoked) {
+                    revoked = entry;
+                    has_revoked = true;
                     break;
                 }
-                if (run_len == 0u) {
-                    common_dst = entry.client_reply_ring;
-                } else if (entry.client_reply_ring != common_dst) {
-                    break;
-                }
-                claimed_in_run |= bit;
-                run[run_len++] = PendingReply{
-                    .local_slot = slot_idx,
-                    .expected_gen = expected_reply_gen,
-                    .dst_ring = common_dst,
-                    .cqe =
-                        ::event_ring::CompletionEntry{
-                            .kind = ::event_ring::CompletionKind::RpcResponse,
-                            .mode = ::event_ring::PayloadMode::Inline,
-                            .inline_size = sqe.inline_size,
-                            .status = 0,
-                            .correlation_id = entry.correlation_id,
-                            .sender_badge = 0,
-                            .reply = ours::Uandle::Invalid,
-                            .ordinal = sqe.ordinal,
-                            .payload = sqe.payload,
-                        },
+                common_dst = entry.client_reply_ring;
+                run[run_len++] = ::event_ring::CompletionEntry{
+                    .kind = ::event_ring::CompletionKind::RpcResponse,
+                    .mode = ::event_ring::PayloadMode::Inline,
+                    .inline_size = sqe.inline_size,
+                    .status = 0,
+                    .correlation_id = entry.correlation_id,
+                    .sender_badge = 0,
+                    .reply = ours::Uandle::Invalid,
+                    .ordinal = sqe.ordinal,
+                    .payload = sqe.payload,
                 };
             }
         }
 
-        usize pushed = 0;
-        {
-            auto &dst_rt = m_ring_runtimes[common_dst.index];
-            Guard<sync::SpinLock, IrqSaveAndPreemptDisable> const dst_guard{dst_rt.cq_lock};
-            if (dst_rt.live_generation != common_dst.generation || !dst_rt.view.valid()) {
-                pushed = 0;
-            } else {
-                auto const cap = dst_rt.view.capacity();
-                auto &cq_ctrl = dst_rt.view.cq_ctrl();
-                auto const user_head = cq_ctrl.head.load(std::memory_order_acquire);
-                auto const tail = dst_rt.kernel_cq_tail;
-                auto const used = tail - user_head;
-                if (cq_ctrl.capacity != cap ||
-                    cq_ctrl.tail.load(std::memory_order_relaxed) != tail || used > cap) {
-                    return RouteOutcome::Rejected;
-                }
-                auto const total_free = cap - used;
-                auto const avail = total_free > dst_rt.reserved_async_slots
-                                       ? (total_free - dst_rt.reserved_async_slots)
-                                       : 0u;
-                if (avail == 0u) {
-                    if (blocked_ring_out != nullptr) {
-                        *blocked_ring_out = common_dst;
-                    }
-                    return RouteOutcome::Backpressured;
-                }
-                pushed = run_len < avail ? run_len : static_cast<usize>(avail);
-                auto const entries = dst_rt.view.cq_entries();
-                for (usize i = 0; i < pushed; ++i) {
-                    entries[(tail + static_cast<u32>(i)) & (cap - 1u)] = run[i].cqe;
-                }
-                dst_rt.kernel_cq_tail = tail + static_cast<u32>(pushed);
-                cq_ctrl.tail.store(tail + static_cast<u32>(pushed), std::memory_order_release);
-                if (dst_rt.cq_waiters > 0u) {
-                    dst_rt.wake_event.signal();
-                }
-            }
-        }
-
-        if (pushed == 0u) {
+        if (has_revoked) {
+            fail_call(revoked, Status::Cancelled);
             return RouteOutcome::Rejected;
         }
-        {
-            Guard<sync::SpinLock, IrqSave> const src_guard{src_rt.cq_lock};
-            if (src_rt.live_generation == source_ring.generation) {
-                for (usize i = 0; i < pushed; ++i) {
-                    auto const s = run[i].local_slot;
-                    if (src_rt.reply_gens[s] == run[i].expected_gen) {
-                        src_rt.reply_used_mask &= ~(u64{1} << s);
-                        src_rt.reply_gens[s] = (src_rt.reply_gens[s] + 1u) & CAP_GENERATION_MASK;
-                    }
-                }
-            }
+        if (run_len == 0u) {
+            return RouteOutcome::Rejected;
         }
-        *committed_out = static_cast<u32>(pushed);
+        // The calls are claimed, so these entries are used up whatever becomes of the caller.
+        *committed_out = static_cast<u32>(run_len);
+
+        auto &dst_rt = m_ring_runtimes[common_dst.index];
+        Guard<sync::SpinLock, IrqSaveAndPreemptDisable> const dst_guard{dst_rt.cq_lock};
+        if (dst_rt.live_generation != common_dst.generation || !dst_rt.view.valid()) {
+            return RouteOutcome::Rejected;
+        }
+        auto const cap = dst_rt.view.capacity();
+        auto &cq_ctrl = dst_rt.view.cq_ctrl();
+        auto const user_head = cq_ctrl.head.load(std::memory_order_acquire);
+        auto const tail = dst_rt.kernel_cq_tail;
+        auto const used = tail - user_head;
+        if (cq_ctrl.capacity != cap || cq_ctrl.tail.load(std::memory_order_relaxed) != tail ||
+            used > cap) {
+            return RouteOutcome::Rejected;
+        }
+        // Short only if the caller moved its head backwards; what does not fit is then lost.
+        auto pushed = static_cast<u32>(run_len);
+        if (pushed > cap - used) {
+            pushed = cap - used;
+        }
+        auto const entries = dst_rt.view.cq_entries();
+        for (u32 i = 0; i < pushed; ++i) {
+            entries[(tail + i) & (cap - 1u)] = run[i];
+        }
+        dst_rt.kernel_cq_tail = tail + pushed;
+        cq_ctrl.tail.store(tail + pushed, std::memory_order_release);
+        if (dst_rt.reserved_async_slots > run_len) {
+            dst_rt.reserved_async_slots -= static_cast<u32>(run_len);
+        } else {
+            dst_rt.reserved_async_slots = 0u;
+        }
+        if (dst_rt.cq_waiters > 0u) {
+            dst_rt.wake_event.signal();
+        }
         return RouteOutcome::Delivered;
     }
 
@@ -2051,6 +2209,9 @@ auto KernelRingEngine::commit_fast_inline_run(
     auto *const sends = reinterpret_cast<PendingSend *>(raw_sends);
     usize send_len = 0;
     RingId common_dst{};
+    // The calls of a run are answered on one ring, so their slots are set aside in one go.
+    u32 calls = 0;
+    RingId common_reply{};
 
     // Cache last resolved reply ring across the batch (clients reuse their own reply ring on all
     // 16 entries in a pipelined batch, avoiding 15 redundant CapTable lookups!).
@@ -2199,6 +2360,11 @@ auto KernelRingEngine::commit_fast_inline_run(
                 cached_reply_ring = reply_ring;
             }
             reply_quota = (target_any->badge != 0u) ? target_any->quota : sender_quota;
+            if (calls != 0u && reply_ring != common_reply) {
+                break;
+            }
+            common_reply = reply_ring;
+            ++calls;
         }
 
         sends[send_len++] = PendingSend{
@@ -2225,69 +2391,113 @@ auto KernelRingEngine::commit_fast_inline_run(
         return RouteOutcome::Rejected;
     }
 
-    // Single coalesced lock hold on `common_dst`: mints all local reply handles + commits all CQEs!
-    auto &dst_rt = m_ring_runtimes[common_dst.index];
-    Guard<sync::SpinLock, IrqSaveAndPreemptDisable> const dst_guard{dst_rt.cq_lock};
-    if (dst_rt.live_generation != common_dst.generation || !dst_rt.view.valid()) {
-        return RouteOutcome::Rejected;
+    // Every call sets aside the slot its answer will take before the server can see the request;
+    // the run ends at the first call that gets none.
+    u32 granted = 0;
+    if (calls != 0u) {
+        granted = reserve_async_slots(common_reply, calls);
     }
-    auto const cap = dst_rt.view.capacity();
-    auto &cq_ctrl = dst_rt.view.cq_ctrl();
-    auto const user_head = cq_ctrl.head.load(std::memory_order_acquire);
-    auto const tail = dst_rt.kernel_cq_tail;
-    auto const used = tail - user_head;
-    if (cq_ctrl.capacity != cap || cq_ctrl.tail.load(std::memory_order_relaxed) != tail ||
-        used > cap) {
-        return RouteOutcome::Rejected;
-    }
-    auto const total_free = cap - used;
-    auto const avail_cq =
-        total_free > dst_rt.reserved_async_slots ? (total_free - dst_rt.reserved_async_slots) : 0u;
-    if (avail_cq == 0u) {
-        if (blocked_ring_out != nullptr) {
-            *blocked_ring_out = common_dst;
-        }
-        return RouteOutcome::Backpressured;
-    }
-
-    auto const max_take = send_len < avail_cq ? send_len : static_cast<usize>(avail_cq);
-    auto const entries = dst_rt.view.cq_entries();
-    usize committed = 0;
-    for (usize i = 0; i < max_take; ++i) {
-        auto item = sends[i];
-        if (item.needs_reply) {
-            u64 const free_replies = ~dst_rt.reply_used_mask;
-            if (free_replies == 0u) {
-                if (committed == 0u) {
-                    if (blocked_ring_out != nullptr) {
-                        *blocked_ring_out = common_dst;
-                    }
-                    return RouteOutcome::Backpressured;
+    if (granted < calls) {
+        u32 kept_calls = 0;
+        usize keep = 0;
+        for (; keep < send_len; ++keep) {
+            if (sends[keep].needs_reply) {
+                if (kept_calls == granted) {
+                    break;
                 }
-                break;
+                ++kept_calls;
             }
-            auto const r_slot = static_cast<u32>(std::countr_zero(free_replies));
-            dst_rt.reply_used_mask |= (u64{1} << r_slot);
-            auto const odd_gen = (dst_rt.reply_gens[r_slot] + 1u) & CAP_GENERATION_MASK;
-            dst_rt.reply_gens[r_slot] = odd_gen;
-            dst_rt.reply_entries[r_slot] = LocalReplyEntry{
-                .client_reply_ring = item.reply_ring,
-                .quota = item.reply_quota,
-                .correlation_id = item.cqe.correlation_id,
-            };
-            item.cqe.reply = pack_reply_uandle(common_dst.index, r_slot, odd_gen);
         }
-        entries[(tail + static_cast<u32>(committed)) & (cap - 1u)] = item.cqe;
-        ++committed;
+        send_len = keep;
+        if (send_len == 0u) {
+            if (blocked_ring_out != nullptr) {
+                *blocked_ring_out = common_reply;
+            }
+            return RouteOutcome::NoReplyCredit;
+        }
     }
 
-    dst_rt.kernel_cq_tail = tail + static_cast<u32>(committed);
-    cq_ctrl.tail.store(tail + static_cast<u32>(committed), std::memory_order_release);
-    if (dst_rt.cq_waiters > 0u) {
-        dst_rt.wake_event.signal();
+    // Calls whose request reached the server, each now holding one of those slots.
+    u32 placed = 0;
+    auto const outcome = [&]() noexcept -> RouteOutcome {
+        // Single coalesced lock hold on `common_dst`: mints all local reply handles + commits all CQEs!
+        auto &dst_rt = m_ring_runtimes[common_dst.index];
+        Guard<sync::SpinLock, IrqSaveAndPreemptDisable> const dst_guard{dst_rt.cq_lock};
+        if (dst_rt.live_generation != common_dst.generation || !dst_rt.view.valid()) {
+            return RouteOutcome::Rejected;
+        }
+        auto const cap = dst_rt.view.capacity();
+        auto &cq_ctrl = dst_rt.view.cq_ctrl();
+        auto const user_head = cq_ctrl.head.load(std::memory_order_acquire);
+        auto const tail = dst_rt.kernel_cq_tail;
+        auto const used = tail - user_head;
+        if (cq_ctrl.capacity != cap || cq_ctrl.tail.load(std::memory_order_relaxed) != tail ||
+            used > cap) {
+            return RouteOutcome::Rejected;
+        }
+        auto const total_free = cap - used;
+        auto const avail_cq = total_free > dst_rt.reserved_async_slots
+                                  ? (total_free - dst_rt.reserved_async_slots)
+                                  : 0u;
+        if (avail_cq == 0u) {
+            if (blocked_ring_out != nullptr) {
+                *blocked_ring_out = common_dst;
+            }
+            return RouteOutcome::Backpressured;
+        }
+
+        auto const max_take = send_len < avail_cq ? send_len : static_cast<usize>(avail_cq);
+        auto const entries = dst_rt.view.cq_entries();
+        usize committed = 0;
+        for (usize i = 0; i < max_take; ++i) {
+            auto item = sends[i];
+            if (item.needs_reply) {
+                u64 const free_replies = ~dst_rt.reply_used_mask;
+                if (free_replies == 0u) {
+                    if (committed == 0u) {
+                        if (blocked_ring_out != nullptr) {
+                            *blocked_ring_out = common_dst;
+                        }
+                        return RouteOutcome::Backpressured;
+                    }
+                    break;
+                }
+                auto const r_slot = static_cast<u32>(std::countr_zero(free_replies));
+                dst_rt.reply_used_mask |= (u64{1} << r_slot);
+                auto const odd_gen = (dst_rt.reply_gens[r_slot] + 1u) & CAP_GENERATION_MASK;
+                dst_rt.reply_gens[r_slot] = odd_gen;
+                dst_rt.reply_entries[r_slot] = LocalReplyEntry{
+                    .client_reply_ring = item.reply_ring,
+                    .quota = item.reply_quota,
+                    .correlation_id = item.cqe.correlation_id,
+                };
+                item.cqe.reply = pack_reply_uandle(common_dst.index, r_slot, odd_gen);
+                ++placed;
+            }
+            entries[(tail + static_cast<u32>(committed)) & (cap - 1u)] = item.cqe;
+            ++committed;
+        }
+
+        dst_rt.kernel_cq_tail = tail + static_cast<u32>(committed);
+        cq_ctrl.tail.store(tail + static_cast<u32>(committed), std::memory_order_release);
+        if (dst_rt.cq_waiters > 0u) {
+            dst_rt.wake_event.signal();
+        }
+        *committed_out = static_cast<u32>(committed);
+        return RouteOutcome::Delivered;
+    }();
+    if (granted > placed) {
+        release_async_slots(common_reply, granted - placed);
     }
-    *committed_out = static_cast<u32>(committed);
-    return RouteOutcome::Delivered;
+    if (outcome == RouteOutcome::Backpressured && calls != 0u && common_reply == common_dst) {
+        // A ring calling itself: the slot set aside may be what left no room, and only the caller
+        // drains that ring.
+        if (blocked_ring_out != nullptr) {
+            *blocked_ring_out = common_reply;
+        }
+        return RouteOutcome::NoReplyCredit;
+    }
+    return outcome;
 }
 
 // =============================================================================
@@ -2435,7 +2645,7 @@ auto KernelRingEngine::route_hw_token_op(DomainCapSpace &sender_space,
                 }
             }
             if (virq == VIrqNum::Invalid) {
-                release_async_slot(target_ring);
+                release_async_slots(target_ring);
                 return false;
             }
 
@@ -2453,7 +2663,7 @@ auto KernelRingEngine::route_hw_token_op(DomainCapSpace &sender_space,
                         hw.credit_reserved = false;
                     }
                     if (release) {
-                        release_async_slot(target_ring);
+                        release_async_slots(target_ring);
                     }
                     return false;
                 }
@@ -2468,7 +2678,7 @@ auto KernelRingEngine::route_hw_token_op(DomainCapSpace &sender_space,
                     hw.credit_reserved = false;
                 }
                 if (release) {
-                    release_async_slot(target_ring);
+                    release_async_slots(target_ring);
                 }
                 return false;
             }
@@ -2538,7 +2748,7 @@ auto KernelRingEngine::route_hw_token_op(DomainCapSpace &sender_space,
                 auto _ = irq::mask(mask_virq);
             }
             if (had_credit && old_ring.alive()) {
-                release_async_slot(old_ring);
+                release_async_slots(old_ring);
             }
             return true;
         }
@@ -2594,7 +2804,7 @@ auto KernelRingEngine::route_timer_op(DomainCapSpace &sender_space,
             tm.credit_reserved = false;
         }
         if (had_credit && old_ring.alive()) {
-            release_async_slot(old_ring);
+            release_async_slots(old_ring);
         }
         return true;
     }
@@ -2633,7 +2843,7 @@ auto KernelRingEngine::route_timer_op(DomainCapSpace &sender_space,
             tm.credit_reserved = false;
         }
         if (had_credit && old_ring.alive()) {
-            release_async_slot(old_ring);
+            release_async_slots(old_ring);
         }
 
         if (!reserve_async_slot(target_ring)) {
@@ -2642,7 +2852,7 @@ auto KernelRingEngine::route_timer_op(DomainCapSpace &sender_space,
         {
             Guard<sync::SpinLock, IrqSave> const guard{tm.state_lock};
             if (tm.live_generation != timer_cap.entity_generation) {
-                release_async_slot(target_ring);
+                release_async_slots(target_ring);
                 return false;
             }
             tm.bound_ring = target_ring;
@@ -2692,7 +2902,7 @@ auto KernelRingEngine::route_signal_op(DomainCapSpace &sender_space,
             sig.credit_reserved = false;
         }
         if (had_credit && old_ring.alive()) {
-            release_async_slot(old_ring);
+            release_async_slots(old_ring);
         }
         return true;
     }
@@ -2740,7 +2950,7 @@ auto KernelRingEngine::route_signal_op(DomainCapSpace &sender_space,
             sig.credit_reserved = false;
         }
         if (had_credit && old_ring.alive()) {
-            release_async_slot(old_ring);
+            release_async_slots(old_ring);
         }
 
         if (!reserve_async_slot(target_ring)) {
@@ -2749,7 +2959,7 @@ auto KernelRingEngine::route_signal_op(DomainCapSpace &sender_space,
         {
             Guard<sync::SpinLock, IrqSave> const guard{sig.state_lock};
             if (sig.live_generation != sig_cap.entity_generation) {
-                release_async_slot(target_ring);
+                release_async_slots(target_ring);
                 return false;
             }
             sig.bound_ring = target_ring;
@@ -2765,7 +2975,7 @@ auto KernelRingEngine::route_signal_op(DomainCapSpace &sender_space,
                 sig.credit_reserved = false;
             }
             if (release) {
-                release_async_slot(target_ring);
+                release_async_slots(target_ring);
             }
             return false;
         }
@@ -2782,7 +2992,8 @@ auto KernelRingEngine::route_signal_op(DomainCapSpace &sender_space,
 auto KernelRingEngine::commit_chain_transaction(
     DomainId const sender_domain, DomainCapSpace &sender_space, ecs_cap::QuotaId const sender_quota,
     RingId const source_ring, std::span<::event_ring::SubmissionEntry const> const chain,
-    RingId *const blocked_ring_out) noexcept -> RouteOutcome {
+    RingId *const blocked_ring_out, u32 *const answered_out) noexcept -> RouteOutcome {
+    *answered_out = 0u;
     struct PreparedStep {
         bool is_send = false;
         bool is_reply = false;
@@ -2794,29 +3005,49 @@ auto KernelRingEngine::commit_chain_transaction(
         u32 minted_local_slot = 0;
         u32 minted_gen = 0;
         bool has_minted_reply = false;
+        bool has_credit = false;
         ::event_ring::CompletionEntry cqe{};
         DelegatedCapCleanup cleanup{};
     };
     std::array<PreparedStep, ::event_ring::MAX_CHAIN_LENGTH> steps{};
     usize prepared = 0;
 
-    // Takes the cq_lock of every ring a step minted on -- which may be the source ring or the ring
-    // the failing step was looking at -- so it is called with no cq_lock held.
+    // Takes the cq_lock of the ring a step minted on -- which may be the source ring or the ring
+    // the failing step was looking at -- and of its reply ring, so it is called with no cq_lock
+    // held. False when someone else has already answered the step's call.
+    auto unwind_step = [&](PreparedStep &st) noexcept -> bool {
+        bool unanswered = true;
+        if (st.has_minted_reply) {
+            unanswered = claim_reply(st.dst_ring, st.minted_local_slot, st.minted_gen, nullptr);
+        }
+        if (st.has_credit && unanswered) {
+            release_async_slots(st.reply_ring);
+        }
+        rollback_delegated_payload(st.cleanup);
+        return unanswered;
+    };
     auto rollback_steps = [&](usize const count) noexcept {
         for (usize rev = count; rev > 0; --rev) {
-            auto &st = steps[rev - 1u];
-            if (st.has_minted_reply && st.dst_ring.alive() && st.dst_ring.index < MAX_RINGS) {
-                auto &rt = m_ring_runtimes[st.dst_ring.index];
-                Guard<sync::SpinLock, IrqSave> const guard{rt.cq_lock};
-                if (rt.live_generation == st.dst_ring.generation &&
-                    rt.reply_gens[st.minted_local_slot] == st.minted_gen) {
-                    rt.reply_used_mask &= ~(u64{1} << st.minted_local_slot);
-                    rt.reply_gens[st.minted_local_slot] =
-                        (st.minted_gen + 1u) & CAP_GENERATION_MASK;
-                }
+            if (!unwind_step(steps[rev - 1u])) {
+                *answered_out |= 1u << (rev - 1u);
             }
-            rollback_delegated_payload(st.cleanup);
         }
+    };
+    // Where to report no room on |blocked|. A slot this chain set aside there may be what left
+    // none, and only the caller drains its reply ring.
+    auto backpressure = [&](RingId const blocked, PreparedStep const &current,
+                            usize const count) noexcept -> RouteOutcome {
+        if (blocked_ring_out != nullptr) {
+            *blocked_ring_out = blocked;
+        }
+        bool own_reply_ring = current.is_send && current.reply_ring == blocked;
+        for (usize p = 0; p < count; ++p) {
+            own_reply_ring = own_reply_ring || (steps[p].is_send && steps[p].reply_ring == blocked);
+        }
+        if (own_reply_ring) {
+            return RouteOutcome::NoReplyCredit;
+        }
+        return RouteOutcome::Backpressured;
     };
 
     for (usize i = 0; i < chain.size(); ++i) {
@@ -2850,7 +3081,14 @@ auto KernelRingEngine::commit_chain_transaction(
                     pending = true;
                 }
             }
-            if (!pending || !m_quotas.is_active(entry.quota) || !entry.client_reply_ring.alive() ||
+            if (pending && !m_quotas.is_active(entry.quota)) {
+                rollback_steps(prepared);
+                if (claim_reply(source_ring, slot_idx, expected_gen, nullptr)) {
+                    fail_call(entry, Status::Cancelled);
+                }
+                return RouteOutcome::Rejected;
+            }
+            if (!pending || !entry.client_reply_ring.alive() ||
                 entry.client_reply_ring.index >= MAX_RINGS ||
                 m_ring_runtimes[entry.client_reply_ring.index].fast_generation.load(
                     std::memory_order_acquire) != entry.client_reply_ring.generation) {
@@ -2940,6 +3178,14 @@ auto KernelRingEngine::commit_chain_transaction(
                 }
                 step.is_send = true;
                 step.reply_quota = (target_cap->badge != 0u) ? target_cap->quota : sender_quota;
+                if (!reserve_async_slot(step.reply_ring)) {
+                    rollback_steps(prepared);
+                    if (blocked_ring_out != nullptr) {
+                        *blocked_ring_out = step.reply_ring;
+                    }
+                    return RouteOutcome::NoReplyCredit;
+                }
+                step.has_credit = true;
             }
 
             step.cqe = ::event_ring::CompletionEntry{
@@ -2960,18 +3206,19 @@ auto KernelRingEngine::commit_chain_transaction(
         }
 
         // Check destination CQ capacity across all steps targeting `step.dst_ring` in this chain.
-        u32 prior_to_dst = 0;
-        for (usize p = 0; p < prepared; ++p) {
-            if (steps[p].dst_ring == step.dst_ring) {
-                ++prior_to_dst;
+        // A reply takes the slot its call set aside, so it needs no room of its own.
+        if (!step.is_reply) {
+            u32 prior_to_dst = 0;
+            for (usize p = 0; p < prepared; ++p) {
+                if (!steps[p].is_reply && steps[p].dst_ring == step.dst_ring) {
+                    ++prior_to_dst;
+                }
             }
-        }
-        if (ring_unreserved_free(step.dst_ring) <= prior_to_dst) {
-            rollback_steps(prepared);
-            if (blocked_ring_out != nullptr) {
-                *blocked_ring_out = step.dst_ring;
+            if (ring_unreserved_free(step.dst_ring) <= prior_to_dst) {
+                auto const _ = unwind_step(step);
+                rollback_steps(prepared);
+                return backpressure(step.dst_ring, step, prepared);
             }
-            return RouteOutcome::Backpressured;
         }
 
         // Mint a local reply handle on `step.dst_ring` if needed.
@@ -3002,9 +3249,10 @@ auto KernelRingEngine::commit_chain_transaction(
                 }
             }
             if (refused != RouteOutcome::Delivered) {
+                auto const _ = unwind_step(step);
                 rollback_steps(prepared);
-                if (refused == RouteOutcome::Backpressured && blocked_ring_out != nullptr) {
-                    *blocked_ring_out = step.dst_ring;
+                if (refused == RouteOutcome::Backpressured) {
+                    return backpressure(step.dst_ring, step, prepared);
                 }
                 return refused;
             }
@@ -3029,14 +3277,8 @@ auto KernelRingEngine::commit_chain_transaction(
                                                       step.cqe, step.cleanup);
             }
             if (!domain_ok) {
-                if (step.has_minted_reply) {
-                    auto &rt = m_ring_runtimes[step.dst_ring.index];
-                    Guard<sync::SpinLock, IrqSave> const rq_guard{rt.cq_lock};
-                    if (rt.reply_gens[step.minted_local_slot] == step.minted_gen) {
-                        rt.reply_used_mask &= ~(u64{1} << step.minted_local_slot);
-                        rt.reply_gens[step.minted_local_slot] =
-                            (step.minted_gen + 1u) & CAP_GENERATION_MASK;
-                    }
+                if (!unwind_step(step)) {
+                    *answered_out |= 1u << prepared;
                 }
                 rollback_steps(prepared);
                 return RouteOutcome::Rejected;
@@ -3049,39 +3291,41 @@ auto KernelRingEngine::commit_chain_transaction(
     // Commit phase: push every prepared CQE; if a concurrent sender filled a destination CQ in the
     // narrow window since the check above, roll back any uncommitted steps cleanly if i == 0.
     for (usize i = 0; i < prepared; ++i) {
-        auto const st = push_cqe_to_ring(steps[i].dst_ring, steps[i].cqe);
-        if (st != Status::Ok) {
-            if (i == 0u) {
-                rollback_steps(prepared);
-                if (blocked_ring_out != nullptr) {
-                    *blocked_ring_out = steps[0].dst_ring;
+        auto &step = steps[i];
+        if (step.is_reply) {
+            if (!claim_reply(source_ring, step.consumed_local_slot, step.consumed_gen, nullptr)) {
+                // Closed or swept since it was checked, and answered by whoever did that.
+                if (i == 0u) {
+                    rollback_steps(prepared);
+                    return RouteOutcome::Rejected;
                 }
-                return st == Status::ShouldWait ? RouteOutcome::Backpressured
-                                                : RouteOutcome::Rejected;
+                continue;
             }
-            // For steps >= 1 under contention, retire unused reply/delegated cap on failure.
-            if (steps[i].has_minted_reply) {
-                auto &rt = m_ring_runtimes[steps[i].dst_ring.index];
-                Guard<sync::SpinLock, IrqSave> const guard{rt.cq_lock};
-                if (rt.reply_gens[steps[i].minted_local_slot] == steps[i].minted_gen) {
-                    rt.reply_used_mask &= ~(u64{1} << steps[i].minted_local_slot);
-                    rt.reply_gens[steps[i].minted_local_slot] =
-                        (steps[i].minted_gen + 1u) & CAP_GENERATION_MASK;
-                }
+            if (push_cqe_to_ring(step.dst_ring, step.cqe, /*use_reserved_async=*/true,
+                                 /*consume_reserved_async=*/true) != Status::Ok) {
+                release_async_slots(step.dst_ring);
+                rollback_delegated_payload(step.cleanup);
             }
-            rollback_delegated_payload(steps[i].cleanup);
             continue;
         }
-        if (steps[i].is_reply) {
-            auto &src_rt = m_ring_runtimes[source_ring.index];
-            Guard<sync::SpinLock, IrqSave> const guard{src_rt.cq_lock};
-            if (src_rt.live_generation == source_ring.generation &&
-                src_rt.reply_gens[steps[i].consumed_local_slot] == steps[i].consumed_gen) {
-                src_rt.reply_used_mask &= ~(u64{1} << steps[i].consumed_local_slot);
-                src_rt.reply_gens[steps[i].consumed_local_slot] =
-                    (steps[i].consumed_gen + 1u) & CAP_GENERATION_MASK;
-            }
+        auto const st = push_cqe_to_ring(step.dst_ring, step.cqe);
+        if (st == Status::Ok) {
+            continue;
         }
+        if (i == 0u) {
+            rollback_steps(prepared);
+            if (st == Status::ShouldWait) {
+                return backpressure(step.dst_ring, step, prepared);
+            }
+            return RouteOutcome::Rejected;
+        }
+        // Earlier steps are already delivered, so this one is dropped; a call's sender is told.
+        LocalReplyEntry call{};
+        if (step.has_minted_reply &&
+            claim_reply(step.dst_ring, step.minted_local_slot, step.minted_gen, &call)) {
+            fail_call(call, st);
+        }
+        rollback_delegated_payload(step.cleanup);
     }
     return RouteOutcome::Delivered;
 }
@@ -3147,9 +3391,11 @@ auto KernelRingEngine::enter_ring(KoId const domain_koid, ours::Uandle const rin
 
     u32 total_delivered = 0;
     u32 remaining_budget = max_submit;
+    bool out_of_reply_slots = false;
 
+    RingId blocked_dst{};
     for (;;) {
-        RingId blocked_dst{};
+        blocked_dst = RingId{};
         bool hit_backpressure = false;
         {
             Guard sq_guard{rt.sq_lock};
@@ -3201,8 +3447,19 @@ auto KernelRingEngine::enter_ring(KoId const domain_koid, ours::Uandle const rin
                             hit_backpressure = true;
                             break;
                         }
+                        if (outcome == RouteOutcome::NoReplyCredit) {
+                            out_of_reply_slots = true;
+                            break;
+                        }
                         if (outcome == RouteOutcome::Rejected) {
-                            cursor += (committed > 0u ? committed : 1u);
+                            auto const skipped = committed > 0u ? committed : 1u;
+                            if (!fail_refused_sends(*sender_space, ring_id,
+                                                    {snapshot + cursor, skipped}, 0u,
+                                                    &blocked_dst)) {
+                                out_of_reply_slots = true;
+                                break;
+                            }
+                            cursor += skipped;
                             continue;
                         }
                         cursor += committed;
@@ -3233,25 +3490,41 @@ auto KernelRingEngine::enter_ring(KoId const domain_koid, ours::Uandle const rin
                         break;
                     }
                     if (malformed) {
-                        while (cursor < peek_count) {
-                            auto const &skipped = snapshot[cursor++];
+                        u32 end = cursor;
+                        while (end < peek_count) {
+                            auto const &skipped = snapshot[end++];
                             if ((skipped.flags & ::event_ring::SQE_FLAG_CHAIN) == 0u) {
                                 break;
                             }
                         }
+                        if (!fail_refused_sends(*sender_space, ring_id,
+                                                {snapshot + cursor, end - cursor}, 0u,
+                                                &blocked_dst)) {
+                            out_of_reply_slots = true;
+                            break;
+                        }
+                        cursor = end;
                         continue;
                     }
                     if (cursor + static_cast<u32>(chain_len) > limit && cursor > 0u) {
                         break;
                     }
 
+                    u32 answered = 0;
                     auto const outcome =
                         commit_chain_transaction(domain_id, *sender_space, sender_quota, ring_id,
                                                  std::span<::event_ring::SubmissionEntry const>{
                                                      snapshot + cursor, chain_len},
-                                                 &blocked_dst);
+                                                 &blocked_dst, &answered);
                     if (outcome == RouteOutcome::Backpressured) {
                         hit_backpressure = true;
+                        break;
+                    }
+                    if (outcome == RouteOutcome::NoReplyCredit ||
+                        (outcome == RouteOutcome::Rejected &&
+                         !fail_refused_sends(*sender_space, ring_id, {snapshot + cursor, chain_len},
+                                             answered, &blocked_dst))) {
+                        out_of_reply_slots = true;
                         break;
                     }
                     cursor += static_cast<u32>(chain_len);
@@ -3266,7 +3539,7 @@ auto KernelRingEngine::enter_ring(KoId const domain_koid, ours::Uandle const rin
                 } else {
                     remaining_budget = 0u;
                 }
-                if (hit_backpressure || cursor == 0u) {
+                if (hit_backpressure || out_of_reply_slots || cursor == 0u) {
                     break;
                 }
             }
@@ -3317,6 +3590,10 @@ auto KernelRingEngine::enter_ring(KoId const domain_koid, ours::Uandle const rin
         }
     }
 
+    // A caller held back for want of a slot on another ring would wait here for a completion that
+    // does not free one, so it is not made to wait.
+    bool const wait_cq =
+        !!(options & RingEnterOptions::Wait) && (!out_of_reply_slots || blocked_dst == ring_id);
     for (;;) {
         {
             Guard<sync::SpinLock, IrqSave> const cq_guard{rt.cq_lock};
@@ -3334,7 +3611,7 @@ auto KernelRingEngine::enter_ring(KoId const domain_koid, ours::Uandle const rin
             if (shared_tail != rt.kernel_cq_tail || ready > cap) {
                 return Status::BadState;
             }
-            if (ready > 0u || !(options & RingEnterOptions::Wait)) {
+            if (ready > 0u || !wait_cq) {
                 *submitted_out = total_delivered;
                 *cq_ready_out = ready;
                 return Status::Ok;
@@ -3386,8 +3663,8 @@ auto KernelRingEngine::post_irq(KoId const domain_koid, ours::Uandle const ring_
     }
     RingId const ring_id{.index = resolved->entity_index,
                          .generation = resolved->entity_generation};
-    return push_cqe_to_ring(ring_id, make_irq_cqe(irq_vector, timestamp),
-                            /*use_reserved_async=*/true, /*consume_reserved_async=*/false);
+    // No slot was set aside for this one, so it takes none of the slots set aside for others.
+    return push_cqe_to_ring(ring_id, make_irq_cqe(irq_vector, timestamp));
 }
 
 // =============================================================================
@@ -4066,22 +4343,7 @@ auto KernelRingEngine::sweep_all_locked(DoomedObjects &doomed) noexcept -> void 
         }
     }
 
-    for (u32 r = 0; r < MAX_RINGS; ++r) {
-        auto &rt = m_ring_runtimes[r];
-        if (rt.fast_generation.load(std::memory_order_acquire) == 0u) {
-            continue;
-        }
-        Guard<sync::SpinLock, IrqSave> const guard{rt.cq_lock};
-        u64 bits = rt.reply_used_mask;
-        while (bits != 0u) {
-            auto const s = static_cast<u32>(std::countr_zero(bits));
-            bits &= (bits - 1u);
-            if (!m_quotas.is_active(rt.reply_entries[s].quota)) {
-                rt.reply_used_mask &= ~(u64{1} << s);
-                rt.reply_gens[s] = (rt.reply_gens[s] + 1u) & CAP_GENERATION_MASK;
-            }
-        }
-    }
+    fail_revoked_replies_locked();
 
     auto &scratch = m_sweep_scratch;
 

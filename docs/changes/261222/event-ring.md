@@ -147,3 +147,69 @@ None.
 1. Why did the deadlock need an earlier step of the same chain?
 2. What does a rule that no two ring locks are ever held together buy, beyond this bug?
 3. Why is a lambda that takes locks harder to call safely than it looks at the call site?
+
+## Every Send the kernel takes is answered (2026-12-22)
+
+**Files**
+- `kernel/lib/event_ring_k/src/engine.cpp` — a Send sets aside a completion slot on its reply ring; every path that dropped a pending reply now completes the call; refused Sends are answered
+- `kernel/lib/event_ring_k/include/event_ring_k/engine.hpp` — `RouteOutcome::NoReplyCredit` and the helpers that answer a call
+- `system/lib/event_ring/include/event_ring/descriptor.hpp` — `CompletionEntry::status` defined; the `read_*` accessors return `RingErr::CallFailed`
+- `system/lib/event_ring/include/event_ring/ring_client.hpp` — `call` returns the completion's status
+- `kernel/tests/event_ring_test.cpp`, `system/lib/event_ring/test/event_ring_test.cpp` — four new kernel tests, three changed, one host test extended
+
+**Symptom**
+A caller asleep for good. It sends, the server's ring is destroyed (or its reply handle closed, or its badge revoked), and nothing is ever written to the caller's completion queue. A refused Send did the same: the entry was consumed and that was all.
+
+**Cause**
+A call was a record on the server's ring and nothing on the caller's. Five places cleared that record (`teardown_ring_runtime`, `cancel_reply_handle`, `sweep_all_locked`, the revoked-quota branch of the reply path, and every refusal before the record existed), and none of them could tell the caller: its completion queue might be full, and the kernel cannot wait for room from inside a teardown. So the drop was not an oversight at five sites but one missing reservation: a promise to answer needs its space set aside when the promise is made, not when it is kept. The engine already did exactly this for interrupts, timers and signals (`reserved_async_slots`), and calls were left out of it.
+
+**Change**
+A Send takes one reserved slot on its reply ring before the server can see the request, and gives it up to exactly one `RpcResponse`. The rule for "exactly one": whoever clears a reply slot's used bit owes the call its completion.
+
+```cpp
+if ((src_rt.reply_used_mask & bit) != 0u && ...) { entry = ...; }   // before: look, push, clear later
+push(...);                                                          // could find the queue full
+src_rt.reply_used_mask &= ~bit;
+```
+
+```cpp
+src_rt.reply_used_mask &= ~bit;   // now: claim first, under the server's lock
+...                               // then push into the reserved slot, under the caller's
+```
+
+Consequences a user of a ring can see:
+
+- A ring has at most capacity − 1 calls in flight (15 on the default ring), fewer while timers or interrupts are armed on it. A further Send stays queued; `ring_enter` returns with a short `submitted` instead of sleeping, because only the caller's own draining frees a slot.
+- A reply is never backpressured.
+- A refused Send is answered on its reply ring (on the submitting ring if the reply ring is unusable): `BadHandle`, `AccessDenied`, `PeerClosed`, `BadType`, `InvArgs`, or `Cancelled` for a sound entry of a refused chain.
+- Revoking a badge answers its pending calls with `Cancelled` at once.
+
+`post_irq`, which sets no slot aside, no longer pushes into slots set aside by others.
+
+Rejected: dropping the completion when the queue is full (a hang stays possible, only rarer), and a per-ring failure list delivered at the next `ring_enter` (no limit on calls in flight, but kernel memory per failed call and a second delivery path to keep in order).
+
+**Reference**
+Zircon `ChannelDispatcher::CancelMessageWaitersLocked(ZX_ERR_PEER_CLOSED)`, which wakes `zx_channel_call` waiters when the peer goes; Linux binder `binder_send_failed_reply()`, which gives a caller `BR_DEAD_REPLY`. Neither needs a reservation, because each has a waiting thread to write into; a completion queue has only its slots.
+
+**Verification**
+The four new tests and the two changed expectations failed against the unchanged engine (6 of 16 `EventRing.*`). `boot_check.py`: dbg 50 passed, 5 skipped, 0 failed; rel 48 passed, 8 skipped, 0 failed, 7/7 required; host tests 189 passed; KTEST 157 passed, 0 failed, 17 skipped. `clang-tidy` reports nothing on the changed lines. Cost, on an emulator: five benchmark cases within noise, `32-session-lifecycle` 23.4% slower (`docs/perf/261222/event-ring-call-completion.md`). One full run of a build without the revocation scan also stopped in `PageSource.FaultsWaitForAProvider` with a double fault, not reproduced since (`docs/repairs/261222/kernel-mm.md`).
+
+**Deliberately not done**
+- A server that receives a request and neither replies nor closes the handle still leaves the caller waiting until its ring dies. `CoroServiceHost` does this when it has no handler for an ordinal, cannot decode the request, runs out of coroutine slots, or destroys a coroutine.
+- Revocation looks for pending calls by taking each live ring's lock, which makes the session benchmark 23% slower (`docs/perf/261222/event-ring-call-completion.md`). Passing over rings with no pending reply without locking them is the candidate, left for a decision.
+- A refused `Reply` or `OneWay` stays silent; after a refused Reply the call is still pending and can be replied to again.
+- In a malformed chain longer than `MAX_CHAIN_LENGTH`, Sends past that length are consumed unanswered.
+- An interrupt acknowledged before its previous completion was drained can put a second completion into a slot set aside for a call, on a ring that is both an interrupt's and a reply ring and is otherwise full; the answer is then lost. Refusing the second push instead would leave the interrupt undelivered.
+- `router.hpp`, the host-side simulation, reserves no slot per call and answers no refused Send.
+- The `WaitSend` spin when the server's 64 reply slots are exhausted (previous entry) is unchanged.
+
+**How it was found**
+Read from the code while assessing the engine; the four new tests failed against the unchanged engine (no completion at all, and 16 of 16 Sends accepted on a 16-slot ring).
+
+**The user's prediction**
+None.
+
+**Three questions you should be able to answer**
+1. Why must the slot be set aside when the call is sent and not when it fails?
+2. Why can a caller out of slots not be put to sleep the way a sender into a full queue is?
+3. What would go wrong if a reply path pushed first and cleared the pending record afterwards?

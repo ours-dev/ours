@@ -16,6 +16,7 @@
 #include <ours/types.hpp>
 #include <ours/vmo.hpp>
 
+#include <array>
 #include <atomic>
 #include <utility>
 
@@ -62,6 +63,97 @@ namespace {
         KoId m_first;
         KoId m_second;
     };
+
+    /// What a ring found on its completion queue.
+    struct Answers {
+        usize count = 0;
+        std::array<::event_ring::CompletionEntry, EVENT_RING_CAPACITY> at{};
+    };
+
+    template <typename Endpoint>
+    auto take_answers(Endpoint &ep) -> Answers {
+        Answers got{};
+        auto _ = ep.drain_cq(EVENT_RING_CAPACITY, [&](::event_ring::CompletionEntry const &cqe) {
+            got.at[got.count++] = cqe;
+        });
+        return got;
+    }
+
+    /// A server ring, and a client ring holding a badged send capability to it: what every test
+    /// of how a call ends starts from.
+    struct CallPair {
+        static constexpr u64 BADGE = 0xCA11'BAD6Eull;
+
+        ours::Uandle server_cap = ours::Uandle::Invalid;
+        ours::Uandle client_cap = ours::Uandle::Invalid;
+        ours::Uandle send = ours::Uandle::Invalid;
+        KernelHandle<VmoDispatcher> server_vmo;
+        KernelHandle<VmoDispatcher> client_vmo;
+        KernelRingEngine::SharedPage *server_page = nullptr;
+        KernelRingEngine::SharedPage *client_page = nullptr;
+
+        auto open() -> Status {
+            auto &engine = KernelRingEngine::global();
+            Rights rights = Rights::None;
+            if (auto const st = engine.create_ring(SERVER_DOMAIN, RingCreateOptions::None,
+                                                   &server_cap, &server_vmo, &rights, &server_page);
+                st != Status::Ok) {
+                return st;
+            }
+            if (auto const st = engine.create_ring(CLIENT_DOMAIN, RingCreateOptions::None,
+                                                   &client_cap, &client_vmo, &rights, &client_page);
+                st != Status::Ok) {
+                return st;
+            }
+            return engine.grant_cap(SERVER_DOMAIN, server_cap, ours::Rights::Write, BADGE,
+                                    CLIENT_DOMAIN, &send);
+        }
+
+        [[nodiscard]]
+        auto server() const {
+            return ::event_ring::MappedRingEndpoint{*server_page, server_cap};
+        }
+
+        [[nodiscard]]
+        auto client() const {
+            return ::event_ring::MappedRingEndpoint{*client_page, client_cap};
+        }
+
+        /// Queues a call to |target|, answered on the client ring.
+        [[nodiscard]]
+        auto call(ours::Uandle const target, u32 const corr) const -> bool {
+            return client()
+                .push_sq(::event_ring::SubmissionEntry::make_send(
+                    target, client_cap, /*ordinal=*/1, corr, EchoReq{.lhs = 1, .rhs = 2}))
+                .has_value();
+        }
+
+        /// Returns how many queued entries the kernel took.
+        static auto enter(KoId const domain, ours::Uandle const ring) -> u32 {
+            u32 submitted = 0;
+            u32 cq_ready = 0;
+            auto _ = KernelRingEngine::global().enter_ring(
+                domain, ring, EVENT_RING_CAPACITY, RingEnterOptions::None, &submitted, &cq_ready);
+            return submitted;
+        }
+
+        [[nodiscard]]
+        auto enter_server() const -> u32 {
+            return enter(SERVER_DOMAIN, server_cap);
+        }
+
+        [[nodiscard]]
+        auto enter_client() const -> u32 {
+            return enter(CLIENT_DOMAIN, client_cap);
+        }
+    };
+
+    auto is_failure(::event_ring::CompletionEntry const &cqe, u32 const corr, Status const status)
+        -> bool {
+        return cqe.kind == ::event_ring::CompletionKind::RpcResponse &&
+               cqe.correlation_id == corr && cqe.status == static_cast<u8>(status) &&
+               cqe.inline_size == 0 && cqe.reply == ours::Uandle::Invalid;
+    }
 
     KTEST(EventRing, PinnedSharedVmoAndCrossDomainBadgedRpc) {
         ScopedDomainCleanup const cleanup{CLIENT_DOMAIN, SERVER_DOMAIN};
@@ -280,6 +372,18 @@ namespace {
         EXPECT_EQ(1u, *notice_drained);
         EXPECT_EQ(BOB_BADGE, revoked_notice_badge);
 
+        // The call the revoked badge still had pending ends here, not when the server replies.
+        u32 cancelled = 0;
+        ASSERT_TRUE(client_ep
+                        .drain_cq(16,
+                                  [&](::event_ring::CompletionEntry const &cqe) {
+                                      if (is_failure(cqe, 501, Status::Cancelled)) {
+                                          ++cancelled;
+                                      }
+                                  })
+                        .has_value());
+        EXPECT_EQ(1u, cancelled);
+
         // Attempting to reply to the swept reply handle now drops cleanly without delivery.
         ASSERT_TRUE(server_ep
                         .push_sq(::event_ring::SubmissionEntry::make_reply(
@@ -437,24 +541,27 @@ namespace {
         constexpr u64 UPDATED = 0x99AA'BBCC'DDEE'FF00ull;
         ASSERT_OK(resolved_vmo->write(&UPDATED, 0, sizeof(UPDATED)));
 
-        // Fill client_ep's CQ to capacity so the broker's CapTransfer reply triggers atomic
-        // rollback without burning reply_tok!
-        for (usize i = 0; i < EVENT_RING_CAPACITY; ++i) {
+        // Fill client_ep's CQ as far as anything but the pending call's answer can: the slot kept
+        // for that answer stays free.
+        for (usize i = 0; i + 1u < EVENT_RING_CAPACITY; ++i) {
             ASSERT_OK(engine.post_irq(CLIENT_DOMAIN, client_cap, 100u + i, 5000ull + i));
         }
-        auto const session_reply_desc = ::event_ring::HandleTransferDesc::mint_badged(
-            session_ring_cap, ours::Rights::Write, 0x5E55ull, static_cast<u8>(0x84u));
+        EXPECT_EQ(Status::ShouldWait, engine.post_irq(CLIENT_DOMAIN, client_cap, 200u, 5200ull));
+
+        // A reply that cannot be delivered -- it transfers a handle that names nothing -- leaves
+        // reply_tok as it was.
+        auto const nothing_desc = ::event_ring::HandleTransferDesc::mint_badged(
+            ours::Uandle::Invalid, ours::Rights::Write, 0x5E55ull, static_cast<u8>(0x84u));
         ASSERT_TRUE(broker_ep
                         .push_sq(::event_ring::SubmissionEntry::make_handle_transfer_reply(
-                            reply_tok, session_reply_desc, /*ordinal=*/300, /*correlation_id=*/77))
+                            reply_tok, nothing_desc, /*ordinal=*/300, /*correlation_id=*/77))
                         .has_value());
         ASSERT_OK(engine.enter_ring(SERVER_DOMAIN, broker_cap, 16, RingEnterOptions::None,
                                     &submitted, &cq_ready));
         EXPECT_EQ(0u, submitted);
 
-        // Drain 1 IRQ from client_ep's CQ and retry the reply: must succeed on the preserved token!
-        ASSERT_TRUE(
-            client_ep.drain_cq(1, [](::event_ring::CompletionEntry const &) {}).has_value());
+        auto const session_reply_desc = ::event_ring::HandleTransferDesc::mint_badged(
+            session_ring_cap, ours::Rights::Write, 0x5E55ull, static_cast<u8>(0x84u));
         ASSERT_TRUE(broker_ep
                         .push_sq(::event_ring::SubmissionEntry::make_handle_transfer_reply(
                             reply_tok, session_reply_desc, /*ordinal=*/300, /*correlation_id=*/77))
@@ -1366,6 +1473,111 @@ namespace {
     // A chain that fails after one of its sends has minted a reply handle rolls that handle back.
     // Both sites here find the failure while looking at the reply slots of the ring the first send
     // minted on, so the rollback must not run with that ring's lock held.
+    KTEST(EventRing, ClosingTheServerRingAnswersItsPendingCallsWithPeerClosed) {
+        ScopedDomainCleanup const cleanup{CLIENT_DOMAIN, SERVER_DOMAIN};
+        CallPair pair;
+        ASSERT_OK(pair.open());
+        ASSERT_TRUE(pair.call(pair.send, 1));
+        ASSERT_TRUE(pair.call(pair.send, 2));
+        ASSERT_EQ(2u, pair.enter_client());
+
+        ASSERT_OK(KernelRingEngine::global().close_cap_handle(SERVER_DOMAIN, pair.server_cap));
+
+        auto client = pair.client();
+        auto const got = take_answers(client);
+        ASSERT_EQ(2u, got.count);
+        EXPECT_TRUE(is_failure(got.at[0], 1, Status::PeerClosed));
+        EXPECT_TRUE(is_failure(got.at[1], 2, Status::PeerClosed));
+    }
+
+    KTEST(EventRing, ClosingAReplyHandleAnswersTheCallWithCancelled) {
+        ScopedDomainCleanup const cleanup{CLIENT_DOMAIN, SERVER_DOMAIN};
+        CallPair pair;
+        ASSERT_OK(pair.open());
+        ASSERT_TRUE(pair.call(pair.send, 7));
+        ASSERT_EQ(1u, pair.enter_client());
+        auto server = pair.server();
+        auto const request = take_answers(server);
+        ASSERT_EQ(1u, request.count);
+
+        ASSERT_OK(
+            KernelRingEngine::global().cancel_reply_handle(SERVER_DOMAIN, request.at[0].reply));
+
+        auto client = pair.client();
+        auto const got = take_answers(client);
+        ASSERT_EQ(1u, got.count);
+        EXPECT_TRUE(is_failure(got.at[0], 7, Status::Cancelled));
+    }
+
+    KTEST(EventRing, ARefusedSendStillAnswersTheCaller) {
+        ScopedDomainCleanup const cleanup{CLIENT_DOMAIN, SERVER_DOMAIN};
+        CallPair pair;
+        ASSERT_OK(pair.open());
+        auto server = pair.server();
+        auto client = pair.client();
+        auto const nothing = ours::Uandle::Invalid;
+
+        ASSERT_TRUE(pair.call(nothing, 1));
+        EXPECT_EQ(0u, pair.enter_client());
+        auto const unknown = take_answers(client);
+        ASSERT_EQ(1u, unknown.count);
+        EXPECT_TRUE(is_failure(unknown.at[0], 1, Status::BadHandle));
+
+        // A refused chain answers each of its calls, and delivers none of them.
+        ASSERT_TRUE(client
+                        .push_sq(::event_ring::SubmissionEntry::make_send(
+                                     pair.send, pair.client_cap, 1, 2, EchoReq{})
+                                     .with_chain())
+                        .has_value());
+        ASSERT_TRUE(pair.call(nothing, 3));
+        EXPECT_EQ(0u, pair.enter_client());
+        auto const chain = take_answers(client);
+        ASSERT_EQ(2u, chain.count);
+        EXPECT_TRUE(is_failure(chain.at[0], 2, Status::Cancelled));
+        EXPECT_TRUE(is_failure(chain.at[1], 3, Status::BadHandle));
+        EXPECT_EQ(0u, take_answers(server).count);
+
+        ASSERT_OK(KernelRingEngine::global().close_cap_handle(SERVER_DOMAIN, pair.server_cap));
+        ASSERT_TRUE(pair.call(pair.send, 4));
+        EXPECT_EQ(0u, pair.enter_client());
+        auto const closed = take_answers(client);
+        ASSERT_EQ(1u, closed.count);
+        EXPECT_TRUE(is_failure(closed.at[0], 4, Status::PeerClosed));
+    }
+
+    KTEST(EventRing, CallsBeyondTheReplyRingsRoomStayQueued) {
+        ScopedDomainCleanup const cleanup{CLIENT_DOMAIN, SERVER_DOMAIN};
+        auto &engine = KernelRingEngine::global();
+        CallPair pair;
+        ASSERT_OK(pair.open());
+        auto server = pair.server();
+        auto client = pair.client();
+
+        // Each call keeps one slot of the client's completion queue for its answer, and one slot
+        // is never given to calls, so the last of these has to wait.
+        for (u32 i = 0; i < EVENT_RING_CAPACITY; ++i) {
+            ASSERT_TRUE(pair.call(pair.send, i + 1u));
+        }
+        ASSERT_EQ(EVENT_RING_CAPACITY - 1u, pair.enter_client());
+        auto const requests = take_answers(server);
+        ASSERT_EQ(EVENT_RING_CAPACITY - 1u, requests.count);
+
+        // Nothing else can take the kept slots, so an answer is never held back.
+        ASSERT_OK(engine.post_irq(CLIENT_DOMAIN, pair.client_cap, 1, 1));
+        EXPECT_EQ(Status::ShouldWait, engine.post_irq(CLIENT_DOMAIN, pair.client_cap, 2, 2));
+        for (usize i = 0; i < requests.count; ++i) {
+            ASSERT_TRUE(server
+                            .push_sq(::event_ring::SubmissionEntry::make_reply(requests.at[i].reply,
+                                                                               1, 0, EchoResp{}))
+                            .has_value());
+        }
+        EXPECT_EQ(EVENT_RING_CAPACITY - 1u, pair.enter_server());
+        EXPECT_EQ(EVENT_RING_CAPACITY, take_answers(client).count);
+
+        EXPECT_EQ(1u, pair.enter_client());
+        EXPECT_EQ(1u, take_answers(server).count);
+    }
+
     KTEST(EventRing, FailedChainRollsBackItsReplyHandlesWithoutDeadlock) {
         ScopedDomainCleanup const cleanup{CLIENT_DOMAIN, SERVER_DOMAIN};
         auto &engine = KernelRingEngine::global();
@@ -1380,13 +1592,14 @@ namespace {
         KernelHandle<VmoDispatcher> client_vmo;
         Rights client_vmo_rights = Rights::None;
         KernelRingEngine::SharedPage *client_page = nullptr;
-        ASSERT_OK(engine.create_ring(CLIENT_DOMAIN, RingCreateOptions::None, &client_cap,
+        // Large enough to keep an answer's slot for every call the server can hold.
+        ASSERT_OK(engine.create_ring(CLIENT_DOMAIN, RingCreateOptions::Cap128, &client_cap,
                                      &client_vmo, &client_vmo_rights, &client_page));
         ours::Uandle client_send = ours::Uandle::Invalid;
         ASSERT_OK(engine.grant_cap(SERVER_DOMAIN, server_cap, ours::Rights::Write, 0xC4A1ull,
                                    CLIENT_DOMAIN, &client_send));
         ::event_ring::MappedRingEndpoint server_ep{*server_page, server_cap};
-        ::event_ring::MappedRingEndpoint client_ep{*client_page, client_cap};
+        ::event_ring::DynamicMappedRing client_ep{client_page, 128, client_cap};
 
         u32 submitted = 0;
         u32 cq_ready = 0;
@@ -1423,7 +1636,10 @@ namespace {
         ASSERT_OK(engine.enter_ring(SERVER_DOMAIN, server_cap, 8, RingEnterOptions::None,
                                     &submitted, &cq_ready));
         EXPECT_EQ(0u, submitted);
-        EXPECT_EQ(0u, cq_ready);
+        // Only the refused chain's call comes back.
+        auto const refused = take_answers(server_ep);
+        ASSERT_EQ(1u, refused.count);
+        EXPECT_TRUE(is_failure(refused.at[0], 2, Status::Cancelled));
 
         // The minting check: the server holds every reply slot but one, and a chain asks for two.
         constexpr u32 SLOTS = KernelRingEngine::LOCAL_REPLIES_PER_RING;

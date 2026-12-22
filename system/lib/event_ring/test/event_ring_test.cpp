@@ -677,6 +677,7 @@ TEST(EventRingV2Spec, DynamicRingViewAndRingClientFilterStaleResponsesAndEnforce
     event_ring::DynamicMappedRing mapped{raw_storage.data(), CAP, ring_tok};
 
     bool simulate_timeout = false;
+    bool simulate_refusal = false;
     auto fake_enter = [&](ours::Uandle const /*ring*/, u32 const max_submit,
                           ours::RingEnterOptions const /*opts*/, ours::Instant const deadline,
                           u32 *const sub_out, u32 *const cq_out) noexcept -> ours::Status {
@@ -688,6 +689,16 @@ TEST(EventRingV2Spec, DynamicRingViewAndRingClientFilterStaleResponsesAndEnforce
         u32 sub = 0;
         auto _ = dyn_view.sq_view().drain(max_submit, [&](SubmissionEntry const &sqe) {
             ++sub;
+            if (simulate_refusal) {
+                CompletionEntry const failed{
+                    .kind = CompletionKind::RpcResponse,
+                    .mode = PayloadMode::Inline,
+                    .status = static_cast<u8>(ours::Status::PeerClosed),
+                    .correlation_id = sqe.correlation_id,
+                };
+                auto _ = dyn_view.cq_view().try_push(failed);
+                return;
+            }
             // Push a stale completion with wrong correlation_id first, then the matching reply!
             CompletionEntry stale{
                 .kind = CompletionKind::RpcResponse,
@@ -720,6 +731,17 @@ TEST(EventRingV2Spec, DynamicRingViewAndRingClientFilterStaleResponsesAndEnforce
     auto const ok_resp = client.call<EchoMethod>(target_tok, 14ull);
     ASSERT_TRUE(ok_resp.has_value());
     EXPECT_EQ(*ok_resp, 42ull);
+
+    // A completion that carries a failure comes back as that failure, not as a bad payload.
+    simulate_refusal = true;
+    auto const refused = client.call<EchoMethod>(target_tok, 3ull);
+    ASSERT_FALSE(refused.has_value());
+    EXPECT_EQ(refused.error(), ours::Status::PeerClosed);
+    simulate_refusal = false;
+
+    CompletionEntry const failed{.kind = CompletionKind::RpcResponse,
+                                 .status = static_cast<u8>(ours::Status::Cancelled)};
+    EXPECT_EQ(failed.read_inline<u64>().error(), event_ring::RingErr::CallFailed);
 
     simulate_timeout = true;
     auto const timed_out = client.call<EchoMethod>(target_tok, 7ull, /*deadline=*/5000);
