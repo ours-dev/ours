@@ -147,7 +147,7 @@ A badge on a shared receiving end is seL4's `seL4_CNode_Mint`, and revoking it i
 | D2. How a ring's receiver is told from its senders | (a) senders hold the endpoint object, ring handles only receive; (b) one object that counts handles holding `Read` | (a): a sender keeping a dead receiver alive cannot be expressed | None | (a), 2026-12-22 |
 | D3. Revocation | (a) keep, and require `Rights::Destroy` on the handle passed to `uandle_revoke`; (b) keep, no right, as today; (c) drop until a program needs it | (a) | None | (a), 2026-12-22 |
 | D4. Where handles sent to a ring go | (a) added at send time to the table the receiving handle was last added to, as today; (b) held in the ring and added at `ring_enter` | (a) | None | (a), 2026-12-22 |
-| D5. Interrupt, timer and signal tokens | (a) interrupt objects bind to a ring, timers become an object, the signal token goes once a ring waits on handles; (b) wrap each token in a dispatcher unchanged | (a): (b) keeps a second interrupt object | None | |
+| D5. Interrupt, timer and signal tokens | (a) interrupt objects bind to a ring, timers become an object, the signal token goes once a ring waits on handles; (b) wrap each token in a dispatcher unchanged | (a): (b) keeps a second interrupt object | None | (a), 2026-12-22 |
 | D6. Lookup of a handle | (a) the table mutex, once per run of entries; (b) a state word with a reader count in each slot; (c) deferred reclamation | (b) if step 0 shows the mutex costing; (c) needs a mechanism the kernel does not have | None | |
 
 ## Testing and verification
