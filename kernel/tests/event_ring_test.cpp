@@ -3,7 +3,11 @@
 #include <ours/event_ring.hpp>
 #include <ours/interrupt.hpp>
 #include <ours/irq/mod.hpp>
+#include <ours/mm/alloc_flags.hpp>
 #include <ours/object/channel_dispatcher.hpp>
+#include <ours/object/endpoint_dispatcher.hpp>
+#include <ours/object/handle.hpp>
+#include <ours/object/handle_table.hpp>
 #include <ours/object/vmo_dispatcher.hpp>
 #include <ours/platform/isa.hpp>
 #include <ours/rights.hpp>
@@ -23,11 +27,15 @@
 #include <event_ring/descriptor.hpp>
 #include <event_ring/mapped_ring.hpp>
 #include <event_ring_k/event_broker.hpp>
+#include <heap/new.hpp>
 #include <ktest/ktest.hpp>
 
 namespace ours {
 namespace {
     using event_ring_k::EventBroker;
+    using object::EndpointDispatcher;
+    using object::Handle;
+    using object::HandleTable;
     using object::KernelHandle;
     using object::VmoDispatcher;
     using task::Thread;
@@ -145,6 +153,58 @@ namespace {
         [[nodiscard]]
         auto enter_client() const -> u32 {
             return enter(CLIENT_DOMAIN, client_cap);
+        }
+    };
+
+    /// A handle table for each of the two made-up domains, which a submission naming an object
+    /// needs, and an endpoint in the server's.
+    struct EndpointHandles {
+        ustl::Arc<HandleTable> server;
+        ustl::Arc<HandleTable> client;
+        ours::Uandle endpoint = ours::Uandle::Invalid;
+
+        auto open() -> Status {
+            server = ustl::Arc<HandleTable>::adopt(new (mm::ALLOC_KERNEL) HandleTable());
+            client = ustl::Arc<HandleTable>::adopt(new (mm::ALLOC_KERNEL) HandleTable());
+            if (!server || !client) {
+                return Status::NoMemory;
+            }
+            auto &broker = EventBroker::global();
+            if (auto const st = broker.bind_handle_table(SERVER_DOMAIN, server); st != Status::Ok) {
+                return st;
+            }
+            if (auto const st = broker.bind_handle_table(CLIENT_DOMAIN, client); st != Status::Ok) {
+                return st;
+            }
+            KernelHandle<EndpointDispatcher> made;
+            Rights rights = Rights::None;
+            if (auto const st = EndpointDispatcher::create(&made, &rights); st != Status::Ok) {
+                return st;
+            }
+            auto handle = Handle::make_uncharged(made.release(), rights);
+            if (!handle) {
+                return Status::NoResource;
+            }
+            endpoint = server->add(ustl::move(handle));
+            return Status::Ok;
+        }
+
+        /// A handle to the endpoint under |badge|, in the client's table. The server keeps its
+        /// own under the same badge, in |kept|, to revoke it with.
+        auto give(u64 const badge, ours::Uandle *const kept = nullptr) -> ours::Uandle {
+            ustl::Box<Handle> minted;
+            if (server->mint(endpoint, Rights::SameRights, badge, &minted) != Status::Ok) {
+                return ours::Uandle::Invalid;
+            }
+            auto const own = server->add(ustl::move(minted));
+            if (kept != nullptr) {
+                *kept = own;
+            }
+            ustl::Box<Handle> given;
+            if (server->duplicate(own, Rights::Write | Rights::Transfer, &given) != Status::Ok) {
+                return ours::Uandle::Invalid;
+            }
+            return client->add(ustl::move(given));
         }
     };
 
@@ -974,9 +1034,8 @@ namespace {
         ScopedDomainCleanup const cleanup{CLIENT_DOMAIN, SERVER_DOMAIN};
         auto &broker = EventBroker::global();
 
-        ours::Uandle ep_cap = ours::Uandle::Invalid;
-        ASSERT_OK(broker.create_endpoint(SERVER_DOMAIN, EndpointCreateOptions::None, &ep_cap));
-        ASSERT_NE(ours::Uandle::Invalid, ep_cap);
+        EndpointHandles handles;
+        ASSERT_OK(handles.open());
 
         // Allocate two 64-entry (3-page contiguous 12 KiB VMO) worker rings + one control ring.
         ours::Uandle w0_cap = ours::Uandle::Invalid;
@@ -1006,7 +1065,7 @@ namespace {
         ::event_ring::DynamicMappedRing client_ring{client_base, 64, client_cap};
 
         // Attach both worker rings to the logical Endpoint via SQEs.
-        auto const ep_slot = ep_cap;
+        auto const ep_slot = handles.endpoint;
         ASSERT_TRUE(w0_ring
                         .push_sq(::event_ring::SubmissionEntry::make_endpoint_attach(
                             ep_slot, w0_ring.handle()))
@@ -1022,12 +1081,10 @@ namespace {
         EXPECT_EQ(2u, submitted);
 
         // Grant two badged client capabilities whose low bits hash to worker 0 and worker 1.
-        ours::Uandle c_even = ours::Uandle::Invalid;
-        ours::Uandle c_odd = ours::Uandle::Invalid;
-        ASSERT_OK(broker.grant_cap(SERVER_DOMAIN, ep_cap, ours::Rights::Write, /*badge=*/0x200ull,
-                                   CLIENT_DOMAIN, &c_even));
-        ASSERT_OK(broker.grant_cap(SERVER_DOMAIN, ep_cap, ours::Rights::Write, /*badge=*/0x201ull,
-                                   CLIENT_DOMAIN, &c_odd));
+        auto const c_even = handles.give(0x200ull);
+        auto const c_odd = handles.give(0x201ull);
+        ASSERT_NE(ours::Uandle::Invalid, c_even);
+        ASSERT_NE(ours::Uandle::Invalid, c_odd);
 
         // Push 20 pipelined requests (> 16 default capacity, exercising Cap64!) across both badges.
         for (u32 i = 0; i < 20; ++i) {
@@ -1123,6 +1180,92 @@ namespace {
                                   })
                         .has_value());
         EXPECT_EQ(0x201ull, hot_rebound_badge);
+    }
+
+    KTEST(EventRing, RevokingAnEndpointBadgeCancelsItsPendingCalls) {
+        ScopedDomainCleanup const cleanup{CLIENT_DOMAIN, SERVER_DOMAIN};
+        auto &broker = EventBroker::global();
+        EndpointHandles handles;
+        ASSERT_OK(handles.open());
+        CallPair pair;
+        ASSERT_OK(pair.open());
+        auto server = pair.server();
+        auto client = pair.client();
+        ASSERT_TRUE(server
+                        .push_sq(::event_ring::SubmissionEntry::make_endpoint_attach(
+                            handles.endpoint, pair.server_cap))
+                        .has_value());
+        ASSERT_EQ(1u, pair.enter_server());
+
+        auto kept_seven = ours::Uandle::Invalid;
+        auto const seven = handles.give(7, &kept_seven);
+        auto const eight = handles.give(8);
+        ASSERT_TRUE(pair.call(seven, 1));
+        ASSERT_TRUE(pair.call(eight, 2));
+        ASSERT_EQ(2u, pair.enter_client());
+        auto const requests = take_answers(server);
+        ASSERT_EQ(2u, requests.count);
+        EXPECT_EQ(7u, requests.at[0].sender_badge);
+        EXPECT_EQ(8u, requests.at[1].sender_badge);
+
+        object::RevocationTarget target;
+        ASSERT_OK(handles.server->get_revocable(kept_seven, &target));
+        ASSERT_OK(broker.revoke_badge(target));
+
+        auto const cancelled = take_answers(client);
+        ASSERT_EQ(1u, cancelled.count);
+        EXPECT_TRUE(is_failure(cancelled.at[0], 1, Status::Cancelled));
+
+        // The other badge's call is still pending, and is answered.
+        for (auto const &request: {requests.at[0], requests.at[1]}) {
+            ASSERT_TRUE(server
+                            .push_sq(::event_ring::SubmissionEntry::make_reply(
+                                request.reply, request.ordinal, request.correlation_id, u64{0}))
+                            .has_value());
+        }
+        auto _ = pair.enter_server();
+        auto const answered = take_answers(client);
+        ASSERT_EQ(1u, answered.count);
+        EXPECT_EQ(2u, answered.at[0].correlation_id);
+        EXPECT_EQ(static_cast<u8>(Status::Ok), answered.at[0].status);
+
+        ASSERT_TRUE(pair.call(seven, 3));
+        EXPECT_EQ(0u, pair.enter_client());
+        auto const refused = take_answers(client);
+        ASSERT_EQ(1u, refused.count);
+        EXPECT_TRUE(is_failure(refused.at[0], 3, Status::BadHandle));
+        EXPECT_EQ(0u, take_answers(server).count);
+    }
+
+    KTEST(EventRing, ASendThroughAHandleNeedsAnEndpointAndWrite) {
+        ScopedDomainCleanup const cleanup{CLIENT_DOMAIN, SERVER_DOMAIN};
+        EndpointHandles handles;
+        ASSERT_OK(handles.open());
+        CallPair pair;
+        ASSERT_OK(pair.open());
+        auto client = pair.client();
+
+        ustl::Box<Handle> reading;
+        ASSERT_OK(
+            handles.server->duplicate(handles.endpoint, Rights::Read | Rights::Transfer, &reading));
+        auto const no_write = handles.client->add(ustl::move(reading));
+        ASSERT_TRUE(pair.call(no_write, 1));
+        EXPECT_EQ(0u, pair.enter_client());
+        auto const denied = take_answers(client);
+        ASSERT_EQ(1u, denied.count);
+        EXPECT_TRUE(is_failure(denied.at[0], 1, Status::AccessDenied));
+
+        KernelHandle<VmoDispatcher> vmo;
+        Rights vmo_rights = Rights::None;
+        ASSERT_OK(VmoDispatcher::create_paged(PAGE_SIZE, vmo, vmo_rights));
+        auto memory = Handle::make_uncharged(vmo.release(), vmo_rights);
+        ASSERT_TRUE(static_cast<bool>(memory));
+        auto const not_an_endpoint = handles.client->add(ustl::move(memory));
+        ASSERT_TRUE(pair.call(not_an_endpoint, 2));
+        EXPECT_EQ(0u, pair.enter_client());
+        auto const wrong = take_answers(client);
+        ASSERT_EQ(1u, wrong.count);
+        EXPECT_TRUE(is_failure(wrong.at[0], 2, Status::BadType));
     }
 
     struct WaitSendArgs {

@@ -5,6 +5,7 @@
 #include <event_ring_k/cap_uandle.hpp>
 #include <event_ring_k/event_broker.hpp>
 #include <ours/event_ring.hpp>
+#include <ours/object/endpoint_dispatcher.hpp>
 #include <ours/object/handle.hpp>
 #include <ours/object/handle_table.hpp>
 #include <ours/object/process_dispatcher.hpp>
@@ -36,7 +37,7 @@ namespace {
     }
 } // namespace
 
-/// Allocates a logical service Endpoint decoupling badged client routing identity from attached
+/// Makes an endpoint object, and a handle to it, decoupling badged client routing identity from attached
 /// physical SPSC worker EventRings.
 auto endpoint_create(EndpointCreateOptions const options,
                      user_copy::UserOutPtr<ours::Uandle> const out) -> Status {
@@ -48,22 +49,22 @@ auto endpoint_create(EndpointCreateOptions const options,
     if (process == nullptr) {
         return Status::BadState;
     }
-    auto const domain_koid = process->koid();
-    auto const before_tok = process->sandbox_token();
-    auto cached_tok = before_tok;
-    auto &broker = EventBroker::global();
-
-    ours::Uandle minted = ours::Uandle::Invalid;
-    if (auto const st = broker.create_endpoint(domain_koid, options, &minted, &cached_tok);
-        st != Status::Ok) {
-        return st;
+    KernelHandle<object::EndpointDispatcher> endpoint;
+    Rights rights = Rights::None;
+    if (auto const status = object::EndpointDispatcher::create(&endpoint, &rights);
+        status != Status::Ok) {
+        return status;
     }
-    sync_sandbox_token(*process, before_tok, cached_tok);
-
-    if (auto const st = out.copy_to_user(minted); st != Status::Ok) {
-        auto _ = broker.close_cap_handle(domain_koid, minted, &cached_tok);
-        return st;
+    auto handle =
+        object::Handle::make(KernelHandle<object::Dispatcher>(ustl::move(endpoint)), rights);
+    if (!handle) {
+        return Status::NoResource;
     }
+    auto &table = process->handle_table();
+    if (auto const status = out.copy_to_user(table.value_of(*handle)); status != Status::Ok) {
+        return status;
+    }
+    auto _ = table.add(ustl::move(handle));
     return Status::Ok;
 }
 
@@ -160,7 +161,7 @@ namespace {
         }
 
         auto const badge = target.badge->value();
-        auto status = target.revoke();
+        auto status = broker.revoke_badge(target);
         if (status == Status::Ok && notify_ring != ours::Uandle::Invalid) {
             status = broker.post_badge_revoked(domain_koid, notify_ring, badge, &cached_tok);
         }

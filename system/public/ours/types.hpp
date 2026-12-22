@@ -168,6 +168,8 @@ enum class ObjectType : u32 {
     Pager = 28,
     Exception = 29,
     Sampler = 36,
+    /// Numbered apart from the others, which leave gaps for objects not made yet.
+    Endpoint = 64,
 };
 
 /// The return code a task ends with when the kernel, not the task, ended it.

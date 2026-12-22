@@ -61,3 +61,46 @@ None.
 1. Why does refusing a revoked handle in the lookup need no lock on the holder's table?
 2. An attach and a revoke race on two CPUs. Which of the two ends the wait in each order, and which lock makes that true?
 3. Why would `Handle::make` on the same object have undone a revocation?
+
+## An endpoint is a kernel object, and revoking its badge cancels the calls (2026-12-22)
+
+**Files**
+- `kernel/object/endpoint_dispatcher.{hpp,cpp}` (new), `system/public/ours/types.hpp` (`ObjectType::Endpoint`)
+- `kernel/object/include/ours/object/badge.hpp` (serial), `handle_table.{hpp,cpp}` (`get_untyped` gives the badge)
+- `kernel/lib/event_ring_k` — a submission's object handle, `revoke_badge`, `bind_handle_table`; the endpoint pool and `create_endpoint` removed
+- `kernel/lib/syscall/src/event_ring.cpp`, `benches/kernel/ipc/ipc_bench.cpp`, `kernel/tests/event_ring_test.cpp`, the layering reference
+
+**Symptom**
+An endpoint was a capability in the broker's own table, so the handle rules did not apply to it: it could not be passed to a new process or sent in a channel message, and revoking a badge on a send right did not cancel the calls waiting under it.
+
+**Cause**
+Two tables held rights. The endpoint lived only in the broker's.
+
+**Change**
+`endpoint_create` makes an object and a handle. A submission's target is decoded by its tag: a capability as before, or a handle in the submitter's table, looked up once for a run of entries through it. A send needs `Write`; attaching and detaching need `Read` and `Destroy`. The object holds the worker ids and nothing about rings: a dead worker is skipped on selection and pruned by the next attach, so a ring's teardown no longer walks every endpoint.
+
+A call records the serial of its badge. `uandle_revoke` sets the flag and then passes every ring, answering the recorded calls `Cancelled`; recording a call, or delivering a one-way message, checks the flag under the same `cq_lock` first. So once it returns no call under the badge is pending and none can be recorded.
+
+Rejected: a count of pending calls per badge, to skip the pass when there are none. It costs an atomic on every call for the rare operation, and nothing has been measured that asks for it. Rejected: removing a dead worker from the endpoints at teardown, which needs a list of endpoints in the broker again.
+
+**Reference**
+Linux has no counterpart. The model is seL4's endpoint object with a badged capability; Zircon has no endpoint apart from a channel's two ends.
+
+**Verification**
+The kernel tests were written first and did not compile. `ktest sel=EventRing.*:HandleRevoke.*`: 22 ran, 22 passed. `boot_check.py`: dbg 51 passed, 5 skipped, 0 failed; rel 49 passed, 8 skipped, 0 failed, 7/7 required; host tests 189 passed; KTEST 163 passed, 0 failed, 17 skipped. clang-tidy reports nothing on the changed lines. `ipc.bench` before and after is in the step's measurement below the design's order of work.
+
+**Deliberately not done**
+- The ring is still a capability (step 2b), so a send to a ring handle, and the badges minted from one, work as before and their revocation does not reach pending calls by badge.
+- A one-way message inside a chain checks its badge when the handle is looked up, not again where it is delivered.
+- Entries of one run through two different handles are no longer delivered together: the run ends at the second.
+
+**How it was found**
+None.
+
+**The user's prediction**
+None.
+
+**Three questions you should be able to answer**
+1. A revoke and a call race on two CPUs. In each order, what answers the caller?
+2. Why does the call record the badge's serial and not a pointer to the badge?
+3. What holds the `EndpointDispatcher` alive while a run of sends is being delivered, if its last handle is closed meanwhile?

@@ -184,7 +184,7 @@ auto HandleTable::remove_for_transfer(ours::Uandle const *const values, u32 cons
 /// in between (Handle::clone()). The clone takes the arena's lock inside this
 /// one -- table, then arena -- and the arena's lock takes nothing further.
 auto HandleTable::get_untyped(ours::Uandle const value, ustl::Arc<Dispatcher> *const out,
-                              Rights *const rights) -> Status {
+                              Rights *const rights, ustl::Arc<Badge> *const badge) -> Status {
     Guard guard{m_lock};
     auto const *const handle = lookup_locked(value);
     if (handle == nullptr) {
@@ -192,6 +192,9 @@ auto HandleTable::get_untyped(ours::Uandle const value, ustl::Arc<Dispatcher> *c
     }
     *out = handle->dispatcher();
     *rights = handle->rights();
+    if (badge != nullptr) {
+        *badge = handle->badge();
+    }
     return Status::Ok;
 }
 

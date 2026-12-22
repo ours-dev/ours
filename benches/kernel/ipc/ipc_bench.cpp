@@ -26,6 +26,7 @@
 #include <ours/mm/vm_object_paged.hpp>
 #include <ours/object/channel_dispatcher.hpp>
 #include <ours/object/dispatcher.hpp>
+#include <ours/object/endpoint_dispatcher.hpp>
 #include <ours/object/handle.hpp>
 #include <ours/object/handle_table.hpp>
 #include <ours/object/interrupt_dispatcher.hpp>
@@ -1397,6 +1398,57 @@ namespace {
         return Status::Ok;
     }
 
+    /// The endpoint the ring benchmarks call through, and a handle table for each of the two
+    /// made-up domains, which a submission naming a handle is decoded in.
+    struct BenchEndpoint {
+        ustl::Arc<object::HandleTable> server;
+        ustl::Arc<object::HandleTable> client;
+        ours::Uandle endpoint = ours::Uandle::Invalid;
+
+        auto open() -> Status {
+            server =
+                ustl::Arc<object::HandleTable>::adopt(new (mm::ALLOC_KERNEL) object::HandleTable());
+            client =
+                ustl::Arc<object::HandleTable>::adopt(new (mm::ALLOC_KERNEL) object::HandleTable());
+            if (!server || !client) {
+                return Status::NoMemory;
+            }
+            auto &broker = EventBroker::global();
+            if (auto const st = broker.bind_handle_table(BENCH_SERVER_DOMAIN, server);
+                st != Status::Ok) {
+                return st;
+            }
+            if (auto const st = broker.bind_handle_table(BENCH_CLIENT_DOMAIN, client);
+                st != Status::Ok) {
+                return st;
+            }
+            KernelHandle<object::EndpointDispatcher> made;
+            Rights rights = Rights::None;
+            if (auto const st = object::EndpointDispatcher::create(&made, &rights);
+                st != Status::Ok) {
+                return st;
+            }
+            auto handle = object::Handle::make_uncharged(made.release(), rights);
+            if (!handle) {
+                return Status::NoResource;
+            }
+            endpoint = server->add(ustl::move(handle));
+            return Status::Ok;
+        }
+
+        /// A handle to the endpoint under |badge| in the client's table.
+        auto give(u64 const badge, ours::Uandle *const out) -> Status {
+            ustl::Box<object::Handle> minted;
+            if (auto const st =
+                    server->mint(endpoint, Rights::Write | Rights::Transfer, badge, &minted);
+                st != Status::Ok) {
+                return st;
+            }
+            *out = client->add(ustl::move(minted));
+            return Status::Ok;
+        }
+    };
+
     auto run_ring_endpoint_call(KernelEventRingFixture &fx, ScopedBenchAspace &aspace,
                                 SampleMetrics *const out) -> Status {
         if (auto const st = fx.setup(aspace, /*clients=*/0, /*with_frame=*/false,
@@ -1405,16 +1457,14 @@ namespace {
             return st;
         }
         auto &broker = EventBroker::global();
-        ours::Uandle ep_cap = ours::Uandle::Invalid;
-        if (auto const st = broker.create_endpoint(BENCH_SERVER_DOMAIN, EndpointCreateOptions::None,
-                                                   &ep_cap, &fx.server_sandbox_tok);
-            st != Status::Ok) {
+        BenchEndpoint endpoint;
+        if (auto const st = endpoint.open(); st != Status::Ok) {
             return st;
         }
         auto &server_page = *reinterpret_cast<EventBroker::SharedPage *>(fx.server_ring_va);
         ::event_ring::MappedRingEndpoint server_ep{server_page, fx.server_cap};
-        auto _ = server_ep.push_sq(
-            ::event_ring::SubmissionEntry::make_endpoint_attach(ep_cap, server_ep.handle()));
+        auto _ = server_ep.push_sq(::event_ring::SubmissionEntry::make_endpoint_attach(
+            endpoint.endpoint, server_ep.handle()));
         u32 sub = 0;
         u32 rdy = 0;
         if (auto const st =
@@ -1423,19 +1473,8 @@ namespace {
             st != Status::Ok) {
             return st;
         }
-        ours::Uandle ep_session = ours::Uandle::Invalid;
         ours::Uandle client_ep_send = ours::Uandle::Invalid;
-        if (auto const st = broker.mint_handle(
-                BENCH_SERVER_DOMAIN, ep_cap,
-                ours::Rights::Write | (ours::Rights::Transfer | ours::Rights::Duplicate),
-                /*badge=*/1u, &ep_session, &fx.server_sandbox_tok);
-            st != Status::Ok) {
-            return st;
-        }
-        if (auto const st = broker.grant_cap(BENCH_SERVER_DOMAIN, ep_session, ours::Rights::Write,
-                                             /*badge=*/0u, BENCH_CLIENT_DOMAIN, &client_ep_send,
-                                             &fx.server_sandbox_tok, &fx.client_sandbox_tok);
-            st != Status::Ok) {
+        if (auto const st = endpoint.give(/*badge=*/1u, &client_ep_send); st != Status::Ok) {
             return st;
         }
 
@@ -1576,10 +1615,8 @@ namespace {
             return st;
         }
         auto &broker = EventBroker::global();
-        ours::Uandle ep_cap = ours::Uandle::Invalid;
-        if (auto const st = broker.create_endpoint(BENCH_SERVER_DOMAIN, EndpointCreateOptions::None,
-                                                   &ep_cap, &fx.server_sandbox_tok);
-            st != Status::Ok) {
+        BenchEndpoint endpoint;
+        if (auto const st = endpoint.open(); st != Status::Ok) {
             return st;
         }
         ours::Uandle worker2_cap = ours::Uandle::Invalid;
@@ -1603,7 +1640,7 @@ namespace {
         auto &w1_page = *reinterpret_cast<EventBroker::SharedPage *>(worker2_va);
         ::event_ring::MappedRingEndpoint w0_ep{w0_page, fx.server_cap};
         ::event_ring::MappedRingEndpoint w1_ep{w1_page, worker2_cap};
-        auto const ep_slot = ep_cap;
+        auto const ep_slot = endpoint.endpoint;
         auto _ = w0_ep.push_sq(
             ::event_ring::SubmissionEntry::make_endpoint_attach(ep_slot, w0_ep.handle()));
         auto _ = w0_ep.push_sq(
@@ -1620,19 +1657,7 @@ namespace {
 
         for (usize i = 0; i < FAN_IN_CLIENTS; ++i) {
             auto const badge = static_cast<u64>(i + 1u);
-            if (auto const st = broker.mint_handle(
-                    BENCH_SERVER_DOMAIN, ep_cap,
-                    ours::Rights::Write | (ours::Rights::Transfer | ours::Rights::Duplicate), badge,
-                    &fx.server_session_caps[i], &fx.server_sandbox_tok);
-                st != Status::Ok) {
-                aspace.unmap_range(worker2_va, EVENT_RING_VMO_BYTES);
-                return st;
-            }
-            if (auto const st = broker.grant_cap(BENCH_SERVER_DOMAIN, fx.server_session_caps[i],
-                                                 ours::Rights::Write, /*badge=*/0,
-                                                 BENCH_CLIENT_DOMAIN, &fx.client_send_caps[i],
-                                                 &fx.server_sandbox_tok, &fx.client_sandbox_tok);
-                st != Status::Ok) {
+            if (auto const st = endpoint.give(badge, &fx.client_send_caps[i]); st != Status::Ok) {
                 aspace.unmap_range(worker2_va, EVENT_RING_VMO_BYTES);
                 return st;
             }

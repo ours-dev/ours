@@ -172,8 +172,10 @@ class HandleTable: public ustl::RefCounted<HandleTable, ustl::sync::ThreadSafePo
     /// The object |value| names, of whatever type, and the handle's rights
     /// into |rights|: for object_get_info(HandleBasic), which asks for no
     /// type and no right, since it only says what the caller's own handle is.
+    /// |badge|, when asked for, is the handle's, empty for one with none.
     [[nodiscard]]
-    auto get_untyped(ours::Uandle value, ustl::Arc<Dispatcher> *out, Rights *rights) -> Status;
+    auto get_untyped(ours::Uandle value, ustl::Arc<Dispatcher> *out, Rights *rights,
+                     ustl::Arc<Badge> *badge = nullptr) -> Status;
 
     /// A second handle to the object |value| names, with |rights|, into
     /// |out|, for uandle_duplicate; see the definition. The duplicate is in

@@ -9,6 +9,7 @@
 #include <ours/lockdep.hpp>
 #include <ours/mm/vm_object.hpp>
 #include <ours/object/dispatcher.hpp>
+#include <ours/object/endpoint_dispatcher.hpp>
 #include <ours/object/handle.hpp>
 #include <ours/object/handle_table.hpp>
 #include <ours/object/observer.hpp>
@@ -56,9 +57,10 @@ namespace ours::event_ring_k {
 ///    `ProcessDispatcher::sandbox_token()`) owns a lazily allocated, generation-recycled
 ///    `DomainCapSpace` containing a wait-free generational SeqLock `CapTable`. Hot `enter_ring`
 ///    submissions resolve capabilities with **zero global `m_lock` acquisitions**.
-/// 3. **Decoupled Logical Endpoints**: `PrimitiveKind::Endpoint` separates stable badged service
-///    routing identity from physical SPSC `EventRing` buffers (`16..256` entries, `1..8` attached
-///    worker rings).
+/// 3. **Decoupled Logical Endpoints**: `object::EndpointDispatcher`, reached through the
+///    submitter's handle table, separates a service's identity from the physical SPSC `EventRing`
+///    buffers (`16..256` entries) that serve it. Its handles carry the badges callers are told
+///    apart by; a call records the badge it was made under, so that revoke_badge() can find it.
 /// 4. **Exact Reserved-Credit Lossless Flow Control**: Every armed asynchronous Oneshot kernel
 ///    source (`HwToken`, `TimerToken`, `SignalToken`) and every call awaiting its answer keeps one
 ///    completion slot set aside on its `EventRing`
@@ -74,8 +76,6 @@ class EventBroker final {
     static constexpr usize MAX_DOMAINS = 64;
     static constexpr usize MAX_QUOTAS = 1024;
     static constexpr usize MAX_RINGS = 64;
-    static constexpr usize MAX_ENDPOINTS = 128;
-    static constexpr usize MAX_ENDPOINT_WORKERS = 8;
     static constexpr usize MAX_FRAMES = 128;
     static constexpr usize MAX_HW_TOKENS = 64;
     static constexpr usize MAX_TIMERS = 64;
@@ -97,11 +97,15 @@ class EventBroker final {
     [[nodiscard]]
     static auto global() noexcept -> EventBroker &;
 
-    /// Allocates a logical `Endpoint` entity under |domain_koid|'s quota and mints its root
-    /// `RING_DEFAULT_RIGHTS` `Uandle`.
+    /// The table a submission's handles are decoded in, for a domain that is no process: a
+    /// kernel test's. A process's domain takes its table when it is made.
     [[nodiscard]]
-    auto create_endpoint(KoId domain_koid, EndpointCreateOptions options, ours::Uandle *out,
-                         u64 *token_io = nullptr) -> Status;
+    auto bind_handle_table(KoId domain_koid, ustl::Arc<object::HandleTable> table) -> Status;
+
+    /// Revokes the badge of |target| and answers every call still pending under it with
+    /// Cancelled. BadHandle when it is revoked already.
+    [[nodiscard]]
+    auto revoke_badge(object::RevocationTarget &target) -> Status;
 
     /// Allocates a pinned physically contiguous shared VMO (`16..256` entries selected by
     /// |options|), initializes its SQ/CQ headers and per-ring runtime state, registers an
@@ -271,7 +275,6 @@ class EventBroker final {
   private:
     struct DomainTag {};
     struct RingTag {};
-    struct EndpointTag {};
     struct FrameTag {};
     struct HwTokenTag {};
     struct TimerTag {};
@@ -279,7 +282,6 @@ class EventBroker final {
 
     using DomainId = ecs_cap::EntityId<DomainTag>;
     using RingId = ecs_cap::EntityId<RingTag>;
-    using EndpointId = ecs_cap::EntityId<EndpointTag>;
     using FrameId = ecs_cap::EntityId<FrameTag>;
     using HwTokenId = ecs_cap::EntityId<HwTokenTag>;
     using TimerId = ecs_cap::EntityId<TimerTag>;
@@ -353,11 +355,6 @@ class EventBroker final {
         u32 manage_refs = 1;
     };
 
-    struct EndpointMeta {
-        DomainId owner{};
-        u32 manage_refs = 1;
-    };
-
     struct FrameMeta {
         DomainId owner{};
         u64 size_bytes = 0;
@@ -383,6 +380,32 @@ class EventBroker final {
         RingId client_reply_ring{};
         ecs_cap::QuotaId quota{};
         u32 correlation_id = 0;
+        /// The badge the call was made under, by Badge::serial(); zero for none.
+        u64 badge_serial = 0;
+    };
+
+    /// What a submission's object handle named: an endpoint, the rights the handle holds and
+    /// its badge. Empty until resolve_endpoint() fills it.
+    struct EndpointTarget {
+        ours::Uandle handle = ours::Uandle::Invalid;
+        ustl::Arc<object::EndpointDispatcher> endpoint{};
+        ustl::Arc<object::Badge> badge{};
+        Rights rights = Rights::None;
+
+        [[nodiscard]]
+        auto has(Rights const needed) const -> bool {
+            return (rights & needed) == needed;
+        }
+
+        [[nodiscard]]
+        auto badge_value() const -> u64 {
+            return badge ? badge->value() : 0u;
+        }
+
+        [[nodiscard]]
+        auto badge_serial() const -> u64 {
+            return badge ? badge->serial() : 0u;
+        }
     };
 
     /// Per-ring synchronization, local one-shot reply bitmask, Oneshot async credit reservation,
@@ -412,14 +435,6 @@ class EventBroker final {
 
         sync::Event wake_event{};
         sync::Event space_wake_event{};
-    };
-
-    /// Lock-free logical Endpoint routing state supporting 1..8 attached worker EventRings.
-    struct alignas(64) EndpointRuntime {
-        std::atomic<u32> live_generation{0};
-        std::atomic<u32> worker_count{0};
-        std::atomic<u32> rr_cursor{0};
-        std::array<std::atomic<u64>, MAX_ENDPOINT_WORKERS> packed_workers{};
     };
 
     /// Address-stable interrupt actor state (`L2` in `m_lock -> L1 -> L2 -> L3`).
@@ -586,7 +601,6 @@ class EventBroker final {
     auto activate_ring_runtime(RingId ring_id, DomainId owner, void *base, u32 capacity) noexcept
         -> void;
     auto teardown_ring_runtime(u32 ring_index) noexcept -> void;
-    auto teardown_endpoint_runtime(u32 ep_index) noexcept -> void;
     auto teardown_hw_token_runtime(u32 hw_index) noexcept -> void;
     auto teardown_timer_runtime(u32 timer_index) noexcept -> void;
     auto teardown_signal_runtime(u32 signal_index, DoomedObjects &doomed) noexcept -> void;
@@ -609,9 +623,24 @@ class EventBroker final {
     [[nodiscard]]
     auto claim_reply(RingId server, u32 slot, u32 gen, LocalReplyEntry *call_out) noexcept -> bool;
 
-    /// Completes every pending call made under a quota that is no longer active.
+    /// Completes every pending call made under a quota that is no longer active, or under the
+    /// badge whose serial is |revoked_badge|.
     TA_REQUIRES(m_lock)
-    auto fail_revoked_replies_locked() noexcept -> void;
+    auto fail_revoked_replies_locked(u64 revoked_badge = 0) noexcept -> void;
+
+    /// The handle table of the domain that submits through |sender_space|.
+    [[nodiscard]]
+    auto submitter_table(DomainCapSpace const &sender_space) noexcept
+        -> ustl::Arc<object::HandleTable>;
+
+    /// The endpoint |handle| names in the submitter's table: BadHandle for no handle or a revoked
+    /// one, BadType for another object.
+    [[nodiscard]]
+    auto resolve_endpoint(DomainCapSpace const &sender_space, ours::Uandle handle,
+                          EndpointTarget *out) noexcept -> Status;
+
+    [[nodiscard]]
+    auto ring_is_live(RingId ring_id) const noexcept -> bool;
 
     /// The ring |notify_ring| names in the domain of |domain_koid|, for a `BadgeRevoked` notice.
     [[nodiscard]]
@@ -644,7 +673,8 @@ class EventBroker final {
     auto ring_unreserved_free(RingId ring_id) const noexcept -> u32;
 
     [[nodiscard]]
-    auto select_endpoint_worker_fast(EndpointId ep_id, u64 badge, RingId *wait_ring_out) noexcept
+    auto select_endpoint_worker_fast(object::EndpointDispatcher &endpoint, u64 badge,
+                                     RingId *wait_ring_out) noexcept
         -> std::expected<RingId, RouteOutcome>;
 
     [[nodiscard]]
@@ -664,7 +694,7 @@ class EventBroker final {
                          ::event_ring::SubmissionEntry const &sqe) noexcept -> bool;
 
     [[nodiscard]]
-    auto route_endpoint_op(DomainCapSpace &sender_space, ecs_cap::Capability const &ep_cap,
+    auto route_endpoint_op(DomainCapSpace &sender_space, object::EndpointDispatcher &endpoint,
                            ::event_ring::SubmissionEntry const &sqe) noexcept -> bool;
 
     [[nodiscard]]
@@ -698,9 +728,6 @@ class EventBroker final {
                                    DoomedObjects &doomed) noexcept -> void;
 
     TA_REQUIRES(m_lock)
-    auto detach_ring_from_endpoints_locked(RingId dead_ring) noexcept -> void;
-
-    TA_REQUIRES(m_lock)
     auto unbind_actors_for_ring_locked(RingId dead_ring) noexcept -> void;
 
     TA_REQUIRES(m_lock)
@@ -732,7 +759,6 @@ class EventBroker final {
         std::array<u32, MAX_HW_TOKENS> hw{};
         std::array<u32, MAX_TIMERS> tm{};
         std::array<u32, MAX_SIGNALS> sig{};
-        std::array<u32, MAX_ENDPOINTS> ep{};
         std::array<u32, MAX_RINGS> rings{};
         std::array<u32, MAX_FRAMES> frames{};
         std::array<DomainId, MAX_DOMAINS> doms{};
@@ -741,7 +767,6 @@ class EventBroker final {
     std::atomic<u32> m_live_domains{0};
     std::array<std::atomic<DomainCapSpace *>, MAX_DOMAINS> m_domain_spaces{};
     std::array<RingRuntime, MAX_RINGS> m_ring_runtimes{};
-    std::array<EndpointRuntime, MAX_ENDPOINTS> m_endpoint_runtimes{};
     std::array<HwTokenRuntime, MAX_HW_TOKENS> m_hw_runtimes{};
     std::array<TimerRuntime, MAX_TIMERS> m_timer_runtimes{};
     std::array<SignalRuntime, MAX_SIGNALS> m_signal_runtimes{};
@@ -755,8 +780,6 @@ class EventBroker final {
     ecs_cap::SoaObjectPool<DomainTag, MAX_DOMAINS, DomainMeta> m_domains TA_GUARDED(m_lock){};
     ecs_cap::SoaObjectPool<RingTag, MAX_RINGS, RingMeta> m_rings TA_GUARDED(m_lock){};
     std::array<ustl::Arc<mm::VmObject>, MAX_RINGS> m_ring_vmos TA_GUARDED(m_lock){};
-    ecs_cap::SoaObjectPool<EndpointTag, MAX_ENDPOINTS, EndpointMeta>
-        m_endpoints TA_GUARDED(m_lock){};
     ecs_cap::SoaObjectPool<FrameTag, MAX_FRAMES, FrameMeta> m_frames TA_GUARDED(m_lock){};
     std::array<ustl::Arc<mm::VmObject>, MAX_FRAMES> m_frame_vmos TA_GUARDED(m_lock){};
     ecs_cap::SoaObjectPool<HwTokenTag, MAX_HW_TOKENS, HwTokenMeta> m_hw_tokens TA_GUARDED(m_lock){};

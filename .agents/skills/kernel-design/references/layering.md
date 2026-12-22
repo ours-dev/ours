@@ -31,6 +31,11 @@ the server's end of its channel (user decision, 2026-12-22,
 - Code that makes a handle from another one must carry the badge
   (`Handle::clone`, `Handle::replace`), never `Handle::make` on its object:
   that would hand a revoked holder a fresh handle.
+- An endpoint is a dispatcher that holds numbers its attachers chose and knows
+  nothing of rings; a dead worker is skipped on selection and pruned on attach.
+- Whatever outlives the lookup keeps the badge's serial, and records it under
+  the lock the revoker's pass takes, after checking the flag there
+  (`EventBroker::revoke_badge`).
 
 ## Syscalls only through the vDSO
 

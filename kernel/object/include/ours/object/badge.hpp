@@ -16,12 +16,20 @@ namespace ours::object {
 /// again.
 class Badge: public ustl::RefCounted<Badge, ustl::sync::ThreadSafePolicy> {
   public:
-    explicit Badge(u64 const value) : m_value(value) {}
+    explicit Badge(u64 const value) : m_value(value), m_serial(next_serial()) {}
 
     /// The number the minter chose.
     [[nodiscard]]
     auto value() const -> u64 {
         return m_value;
+    }
+
+    /// Names this badge among all there have been, never zero. What is recorded about a badge
+    /// after its handles may be gone keeps this and not a pointer, which another badge could
+    /// come to have.
+    [[nodiscard]]
+    auto serial() const -> u64 {
+        return m_serial;
     }
 
     [[nodiscard]]
@@ -36,7 +44,13 @@ class Badge: public ustl::RefCounted<Badge, ustl::sync::ThreadSafePolicy> {
     }
 
   private:
+    static auto next_serial() -> u64 {
+        static std::atomic<u64> NEXT{1};
+        return NEXT.fetch_add(1u, std::memory_order_relaxed);
+    }
+
     u64 const m_value;
+    u64 const m_serial;
     std::atomic<bool> m_revoked{false};
 };
 } // namespace ours::object

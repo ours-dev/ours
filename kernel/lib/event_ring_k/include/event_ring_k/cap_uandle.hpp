@@ -38,6 +38,11 @@ constexpr auto is_reply_uandle(ours::Uandle const h) noexcept -> bool {
 }
 
 [[nodiscard]]
+constexpr auto is_object_uandle(ours::Uandle const h) noexcept -> bool {
+    return (std::to_underlying(h) & UANDLE_TAG_MASK) == UANDLE_TAG_OBJECT;
+}
+
+[[nodiscard]]
 constexpr auto slot_to_cap_uandle(ecs_cap::CapSlotId const slot) noexcept -> ours::Uandle {
     if (!slot.alive() || slot.index >= CAP_SLOT_INDEX_LIMIT) {
         return ours::Uandle::Invalid;

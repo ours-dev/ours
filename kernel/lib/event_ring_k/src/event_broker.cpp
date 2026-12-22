@@ -359,7 +359,7 @@ auto EventBroker::claim_reply(RingId const server, u32 const slot, u32 const gen
     return true;
 }
 
-auto EventBroker::fail_revoked_replies_locked() noexcept -> void {
+auto EventBroker::fail_revoked_replies_locked(u64 const revoked_badge) noexcept -> void {
     for (u32 r = 0; r < MAX_RINGS; ++r) {
         auto &rt = m_ring_runtimes[r];
         if (rt.fast_generation.load(std::memory_order_acquire) == 0u) {
@@ -373,7 +373,10 @@ auto EventBroker::fail_revoked_replies_locked() noexcept -> void {
                 Guard<sync::SpinLock, IrqSave> const guard{rt.cq_lock};
                 for (u64 bits = rt.reply_used_mask; bits != 0u && !found; bits &= (bits - 1u)) {
                     auto const s = static_cast<u32>(std::countr_zero(bits));
-                    if (!m_quotas.is_active(rt.reply_entries[s].quota)) {
+                    auto const &entry = rt.reply_entries[s];
+                    bool const under_badge =
+                        revoked_badge != 0u && entry.badge_serial == revoked_badge;
+                    if (under_badge || !m_quotas.is_active(entry.quota)) {
                         call = rt.reply_entries[s];
                         rt.reply_used_mask &= ~(u64{1} << s);
                         rt.reply_gens[s] = (rt.reply_gens[s] + 1u) & CAP_GENERATION_MASK;
@@ -391,33 +394,34 @@ auto EventBroker::fail_revoked_replies_locked() noexcept -> void {
 
 auto EventBroker::refusal_of(DomainCapSpace &sender_space, ::event_ring::SubmissionEntry const &sqe,
                              bool const chained) noexcept -> Status {
-    auto const target =
-        sender_space.caps.resolve(cap_uandle_to_slot(sqe.target), ecs_cap::Rights::None);
-    if (!target.has_value()) {
-        return to_status(target.error());
-    }
-    if (!m_quotas.is_active(target->quota)) {
-        return Status::Cancelled;
-    }
-    if (!ecs_cap::has_all(target->rights, ecs_cap::Rights::Send)) {
-        return Status::AccessDenied;
-    }
-    if (target->kind == ecs_cap::PrimitiveKind::EventRing) {
-        if (target->entity_index >= MAX_RINGS ||
-            m_ring_runtimes[target->entity_index].fast_generation.load(std::memory_order_acquire) !=
-                target->entity_generation) {
-            return Status::PeerClosed;
+    if (is_object_uandle(sqe.target)) {
+        EndpointTarget target;
+        if (auto const status = resolve_endpoint(sender_space, sqe.target, &target);
+            status != Status::Ok) {
+            return status;
         }
-    } else if (target->kind == ecs_cap::PrimitiveKind::Endpoint) {
-        RingId wait_ring{};
-        auto const chosen = select_endpoint_worker_fast(
-            EndpointId{.index = target->entity_index, .generation = target->entity_generation},
-            target->badge, &wait_ring);
-        if (!chosen.has_value() && chosen.error() == RouteOutcome::Rejected) {
-            return Status::PeerClosed;
+        if (!target.has(Rights::Write)) {
+            return Status::AccessDenied;
         }
     } else {
-        return Status::BadType;
+        auto const target =
+            sender_space.caps.resolve(cap_uandle_to_slot(sqe.target), ecs_cap::Rights::None);
+        if (!target.has_value()) {
+            return to_status(target.error());
+        }
+        if (!m_quotas.is_active(target->quota)) {
+            return Status::Cancelled;
+        }
+        if (!ecs_cap::has_all(target->rights, ecs_cap::Rights::Send)) {
+            return Status::AccessDenied;
+        }
+        if (target->kind != ecs_cap::PrimitiveKind::EventRing) {
+            return Status::BadType;
+        }
+        if (!ring_is_live(
+                RingId{.index = target->entity_index, .generation = target->entity_generation})) {
+            return Status::PeerClosed;
+        }
     }
     auto const reply =
         sender_space.caps.resolve(cap_uandle_to_slot(sqe.aux), ecs_cap::Rights::Receive);
@@ -742,18 +746,6 @@ auto EventBroker::teardown_ring_runtime(u32 const ring_index) noexcept -> void {
     }
 }
 
-auto EventBroker::teardown_endpoint_runtime(u32 const ep_index) noexcept -> void {
-    if (ep_index >= MAX_ENDPOINTS) {
-        return;
-    }
-    auto &ep = m_endpoint_runtimes[ep_index];
-    ep.live_generation.store(0u, std::memory_order_release);
-    ep.worker_count.store(0u, std::memory_order_release);
-    for (auto &w: ep.packed_workers) {
-        w.store(0u, std::memory_order_relaxed);
-    }
-}
-
 auto EventBroker::teardown_hw_token_runtime(u32 const hw_index) noexcept -> void {
     if (hw_index >= MAX_HW_TOKENS) {
         return;
@@ -843,48 +835,78 @@ auto EventBroker::teardown_signal_runtime(u32 const signal_index, DoomedObjects 
 // Primitive Creation & Coexistence Bridge Imports
 // =============================================================================
 
-auto EventBroker::create_endpoint(KoId const domain_koid, EndpointCreateOptions const options,
-                                  ours::Uandle *const out, u64 *const token_io) -> Status {
-    if (options != EndpointCreateOptions::None || domain_koid == 0 || out == nullptr) {
+auto EventBroker::bind_handle_table(KoId const domain_koid, ustl::Arc<object::HandleTable> table)
+    -> Status {
+    if (domain_koid == 0 || !table) {
         return Status::InvArgs;
     }
-
     Guard guard{m_lock};
-    auto const domain_id = ensure_domain_locked(domain_koid, token_io);
+    auto const domain_id = ensure_domain_locked(domain_koid, nullptr, ustl::move(table));
     if (!domain_id.has_value()) {
         return domain_id.error();
     }
-    auto *const space = m_domain_spaces[domain_id->index].load(std::memory_order_relaxed);
-    auto const domain_meta = m_domains.column<DomainMeta>(*domain_id);
-    if (space == nullptr || !domain_meta.has_value()) {
-        return Status::InternalError;
-    }
-    auto const quota = (*domain_meta)->root_quota;
-
-    auto const ep_id =
-        m_endpoints.allocate(m_quotas, quota, EndpointMeta{.owner = *domain_id, .manage_refs = 1});
-    if (!ep_id.has_value()) {
-        return to_status(ep_id.error());
-    }
-    auto &ep_rt = m_endpoint_runtimes[ep_id->index];
-    ep_rt.worker_count.store(0u, std::memory_order_relaxed);
-    ep_rt.rr_cursor.store(0u, std::memory_order_relaxed);
-    for (auto &w: ep_rt.packed_workers) {
-        w.store(0u, std::memory_order_relaxed);
-    }
-    ep_rt.live_generation.store(ep_id->generation, std::memory_order_release);
-
-    auto const cap =
-        ecs_cap::Capability::make(ecs_cap::PrimitiveKind::Endpoint, ROOT_RING_ECS_RIGHTS,
-                                  ep_id->index, ep_id->generation, quota, /*badge=*/0);
-    auto const slot = space->caps.insert_reclaiming(cap, m_quotas);
-    if (!slot.has_value()) {
-        teardown_endpoint_runtime(ep_id->index);
-        auto _ = m_endpoints.destroy(m_quotas, *ep_id);
-        return to_status(slot.error());
-    }
-    *out = slot_to_cap_uandle(*slot);
     return Status::Ok;
+}
+
+auto EventBroker::revoke_badge(object::RevocationTarget &target) -> Status {
+    // The flag first. A call is recorded, after the flag is checked, under a ring's cq_lock, which
+    // the pass below takes later: each ring either shows the call to this pass or refused it.
+    if (auto const status = target.revoke(); status != Status::Ok) {
+        return status;
+    }
+    Guard guard{m_lock};
+    fail_revoked_replies_locked(target.badge->serial());
+    return Status::Ok;
+}
+
+auto EventBroker::submitter_table(DomainCapSpace const &sender_space) noexcept
+    -> ustl::Arc<object::HandleTable> {
+    // A process submitting on its own ring, without the broker's lock.
+    if (auto *const cur = object::ProcessDispatcher::current();
+        cur != nullptr && cur->koid() == sender_space.koid.load(std::memory_order_acquire)) {
+        return cur->handle_table_arc();
+    }
+    Guard guard{m_lock};
+    auto const meta = m_domains.column<DomainMeta>(DomainId{
+        .index = sender_space.slot_index,
+        .generation = sender_space.live_generation.load(std::memory_order_acquire),
+    });
+    if (!meta.has_value()) {
+        return {};
+    }
+    return (*meta)->handle_table;
+}
+
+auto EventBroker::resolve_endpoint(DomainCapSpace const &sender_space, ours::Uandle const handle,
+                                   EndpointTarget *const out) noexcept -> Status {
+    auto table = submitter_table(sender_space);
+    if (!table) {
+        return Status::BadHandle;
+    }
+    ustl::Arc<object::Dispatcher> named;
+    Rights rights = Rights::None;
+    ustl::Arc<object::Badge> badge;
+    if (auto const status = table->get_untyped(handle, &named, &rights, &badge);
+        status != Status::Ok) {
+        return status;
+    }
+    auto endpoint = named.downcast<object::EndpointDispatcher>();
+    if (!endpoint) {
+        return Status::BadType;
+    }
+    *out = EndpointTarget{
+        .handle = handle,
+        .endpoint = ustl::move(endpoint),
+        .badge = ustl::move(badge),
+        .rights = rights,
+    };
+    return Status::Ok;
+}
+
+auto EventBroker::ring_is_live(RingId const ring_id) const noexcept -> bool {
+    return ring_id.alive() && ring_id.index < MAX_RINGS &&
+           m_ring_runtimes[ring_id.index].fast_generation.load(std::memory_order_acquire) ==
+               ring_id.generation;
 }
 
 auto EventBroker::create_ring(KoId const domain_koid, RingCreateOptions const options,
@@ -1363,15 +1385,6 @@ auto EventBroker::retain_manage_ref_locked(ecs_cap::Capability const &cap) noexc
             ++(*meta)->manage_refs;
             return true;
         }
-        case ecs_cap::PrimitiveKind::Endpoint: {
-            auto const meta = m_endpoints.column<EndpointMeta>(
-                EndpointId{.index = cap.entity_index, .generation = cap.entity_generation});
-            if (!meta.has_value()) {
-                return false;
-            }
-            ++(*meta)->manage_refs;
-            return true;
-        }
         case ecs_cap::PrimitiveKind::FrameObject: {
             auto const meta = m_frames.column<FrameMeta>(
                 FrameId{.index = cap.entity_index, .generation = cap.entity_generation});
@@ -1426,27 +1439,12 @@ auto EventBroker::release_manage_ref_locked(ecs_cap::Capability const &cap,
                 }
                 (*meta)->manage_refs = 0u;
                 if (m_rings.destroy(m_quotas, ring_id).has_value()) {
-                    detach_ring_from_endpoints_locked(ring_id);
                     teardown_ring_runtime(ring_id.index);
                     unbind_actors_for_ring_locked(ring_id);
                     drop_replies_for_ring_locked(ring_id);
                     if (m_ring_vmos[ring_id.index]) {
                         doomed.push_vmo(std::move(m_ring_vmos[ring_id.index]));
                     }
-                }
-            }
-            break;
-        }
-        case ecs_cap::PrimitiveKind::Endpoint: {
-            EndpointId const ep_id{.index = cap.entity_index, .generation = cap.entity_generation};
-            if (auto const meta = m_endpoints.column<EndpointMeta>(ep_id); meta.has_value()) {
-                if (!force_destroy && (*meta)->manage_refs > 1u) {
-                    --(*meta)->manage_refs;
-                    return;
-                }
-                (*meta)->manage_refs = 0u;
-                if (m_endpoints.destroy(m_quotas, ep_id).has_value()) {
-                    teardown_endpoint_runtime(ep_id.index);
                 }
             }
             break;
@@ -2049,45 +2047,33 @@ auto EventBroker::validate_enter_cap(KoId const domain_koid, ours::Uandle const 
     return Status::Ok;
 }
 
-auto EventBroker::select_endpoint_worker_fast(EndpointId const ep_id, u64 const badge,
+auto EventBroker::select_endpoint_worker_fast(object::EndpointDispatcher &endpoint, u64 const badge,
                                               RingId *const wait_ring_out) noexcept
     -> std::expected<RingId, RouteOutcome> {
-    if (!ep_id.alive() || ep_id.index >= MAX_ENDPOINTS) {
-        return std::unexpected(RouteOutcome::Rejected);
-    }
-    auto &ep = m_endpoint_runtimes[ep_id.index];
-    if (ep.live_generation.load(std::memory_order_acquire) != ep_id.generation) {
-        return std::unexpected(RouteOutcome::Rejected);
-    }
-    auto const count = ep.worker_count.load(std::memory_order_acquire);
-    if (count == 0u || count > MAX_ENDPOINT_WORKERS) {
+    auto const none = [&]() noexcept -> std::expected<RingId, RouteOutcome> {
         if (wait_ring_out != nullptr) {
             *wait_ring_out = {};
         }
         return std::unexpected(RouteOutcome::Backpressured);
+    };
+    auto const count = endpoint.worker_count();
+    if (count == 0u || count > object::EndpointDispatcher::MAX_WORKERS) {
+        return none();
     }
     if (count == 1u) {
-        auto const worker = unpack_ring_id(ep.packed_workers[0].load(std::memory_order_acquire));
-        if (!worker.alive() || worker.index >= MAX_RINGS ||
-            m_ring_runtimes[worker.index].fast_generation.load(std::memory_order_acquire) !=
-                worker.generation) {
-            if (wait_ring_out != nullptr) {
-                *wait_ring_out = {};
-            }
-            return std::unexpected(RouteOutcome::Backpressured);
+        auto const worker = unpack_ring_id(endpoint.worker(0));
+        if (!ring_is_live(worker)) {
+            return none();
         }
         return worker;
     }
 
     u32 const start = badge != 0u ? static_cast<u32>((badge ^ (badge >> 32u)) % count)
-                                  : (ep.rr_cursor.fetch_add(1u, std::memory_order_relaxed) % count);
+                                  : (endpoint.take_turn() % count);
     RingId first_live{};
     for (u32 off = 0; off < count; ++off) {
-        auto const candidate = unpack_ring_id(
-            ep.packed_workers[(start + off) % count].load(std::memory_order_acquire));
-        if (!candidate.alive() || candidate.index >= MAX_RINGS ||
-            m_ring_runtimes[candidate.index].fast_generation.load(std::memory_order_acquire) !=
-                candidate.generation) {
+        auto const candidate = unpack_ring_id(endpoint.worker((start + off) % count));
+        if (!ring_is_live(candidate)) {
             continue;
         }
         if (!first_live.alive()) {
@@ -2234,6 +2220,9 @@ auto EventBroker::commit_fast_inline_run(DomainCapSpace &sender_space,
         bool needs_reply = false;
         RingId reply_ring{};
         ecs_cap::QuotaId reply_quota{};
+        u64 badge_serial = 0;
+        /// The badge of the handle it was sent through, kept alive by the run's EndpointTarget.
+        object::Badge const *badge = nullptr;
         ::event_ring::CompletionEntry cqe{};
     };
     static constexpr usize MAX_SEND_RUN = 16;
@@ -2250,6 +2239,10 @@ auto EventBroker::commit_fast_inline_run(DomainCapSpace &sender_space,
     ours::Uandle cached_reply_handle = ours::Uandle::Invalid;
     RingId cached_reply_ring{};
 
+    // The endpoint a handle names, looked up once: the entries of a run that go through a handle
+    // all go through this one.
+    EndpointTarget endpoint{};
+
     auto const max_scan = sqes.size() < MAX_SEND_RUN ? sqes.size() : MAX_SEND_RUN;
     for (usize i = 0; i < max_scan; ++i) {
         auto const &sqe = sqes[i];
@@ -2259,83 +2252,46 @@ auto EventBroker::commit_fast_inline_run(DomainCapSpace &sender_space,
              sqe.op != ::event_ring::SubmissionOp::OneWay)) {
             break;
         }
-        auto const target_any =
-            sender_space.caps.resolve(cap_uandle_to_slot(sqe.target), ecs_cap::Rights::None);
-        if (!target_any.has_value() || !m_quotas.is_active(target_any->quota)) {
-            if (send_len == 0u) {
-                return RouteOutcome::Rejected;
-            }
-            break;
-        }
-
-        // Dispatch local actor commands (HwToken, TimerToken, SignalToken, Endpoint control).
-        if (target_any->kind == ecs_cap::PrimitiveKind::HwToken) {
-            if (send_len > 0u) {
-                break;
-            }
-            *committed_out = 1u;
-            return route_hw_token_op(sender_space, *target_any, sqe) ? RouteOutcome::Delivered
-                                                                     : RouteOutcome::Rejected;
-        }
-        if (target_any->kind == ecs_cap::PrimitiveKind::TimerToken) {
-            if (send_len > 0u) {
-                break;
-            }
-            *committed_out = 1u;
-            return route_timer_op(sender_space, *target_any, sqe) ? RouteOutcome::Delivered
-                                                                  : RouteOutcome::Rejected;
-        }
-        if (target_any->kind == ecs_cap::PrimitiveKind::SignalToken) {
-            if (send_len > 0u) {
-                break;
-            }
-            *committed_out = 1u;
-            return route_signal_op(sender_space, *target_any, sqe) ? RouteOutcome::Delivered
-                                                                   : RouteOutcome::Rejected;
-        }
-        if (target_any->kind == ecs_cap::PrimitiveKind::Endpoint &&
-            sqe.op == ::event_ring::SubmissionOp::OneWay &&
-            (sqe.ordinal == static_cast<u64>(::event_ring::EndpointOp::AttachRing) ||
-             sqe.ordinal == static_cast<u64>(::event_ring::EndpointOp::DetachRing)) &&
-            ecs_cap::has_all(target_any->rights,
-                             ecs_cap::Rights::Manage | ecs_cap::Rights::Receive)) {
-            if (send_len > 0u) {
-                break;
-            }
-            *committed_out = 1u;
-            return route_endpoint_op(sender_space, *target_any, sqe) ? RouteOutcome::Delivered
-                                                                     : RouteOutcome::Rejected;
-        }
-
-        if (!ecs_cap::has_all(target_any->rights, ecs_cap::Rights::Send)) {
-            if (send_len == 0u) {
-                return RouteOutcome::Rejected;
-            }
-            break;
-        }
-
         RingId dst_ring{};
-        if (target_any->kind == ecs_cap::PrimitiveKind::EventRing) {
-            dst_ring = RingId{
-                .index = target_any->entity_index,
-                .generation = target_any->entity_generation,
-            };
-            if (dst_ring.index >= MAX_RINGS ||
-                m_ring_runtimes[dst_ring.index].fast_generation.load(std::memory_order_acquire) !=
-                    dst_ring.generation) {
+        u64 sender_badge = 0;
+        object::Badge const *badge = nullptr;
+        u64 badge_serial = 0;
+        // A badged capability's calls are counted against its session, others against the sender.
+        auto call_quota = sender_quota;
+
+        if (is_object_uandle(sqe.target)) {
+            if (sqe.target != endpoint.handle) {
+                if (send_len > 0u) {
+                    break;
+                }
+                if (resolve_endpoint(sender_space, sqe.target, &endpoint) != Status::Ok) {
+                    return RouteOutcome::Rejected;
+                }
+            }
+            if (sqe.op == ::event_ring::SubmissionOp::OneWay &&
+                (sqe.ordinal == static_cast<u64>(::event_ring::EndpointOp::AttachRing) ||
+                 sqe.ordinal == static_cast<u64>(::event_ring::EndpointOp::DetachRing)) &&
+                endpoint.has(Rights::Read | Rights::Destroy)) {
+                if (send_len > 0u) {
+                    break;
+                }
+                *committed_out = 1u;
+                return route_endpoint_op(sender_space, *endpoint.endpoint, sqe)
+                           ? RouteOutcome::Delivered
+                           : RouteOutcome::Rejected;
+            }
+            if (!endpoint.has(Rights::Write)) {
                 if (send_len == 0u) {
                     return RouteOutcome::Rejected;
                 }
                 break;
             }
-        } else if (target_any->kind == ecs_cap::PrimitiveKind::Endpoint) {
+            sender_badge = endpoint.badge_value();
+            badge = endpoint.badge.as_ptr();
+            badge_serial = endpoint.badge_serial();
             RingId wait_ring{};
-            auto const chosen = select_endpoint_worker_fast(
-                EndpointId{
-                    .index = target_any->entity_index,
-                    .generation = target_any->entity_generation,
-                },
-                target_any->badge, &wait_ring);
+            auto const chosen =
+                select_endpoint_worker_fast(*endpoint.endpoint, sender_badge, &wait_ring);
             if (!chosen.has_value()) {
                 if (send_len > 0u) {
                     break;
@@ -2347,10 +2303,55 @@ auto EventBroker::commit_fast_inline_run(DomainCapSpace &sender_space,
             }
             dst_ring = *chosen;
         } else {
-            if (send_len == 0u) {
-                return RouteOutcome::Rejected;
+            auto const target_any =
+                sender_space.caps.resolve(cap_uandle_to_slot(sqe.target), ecs_cap::Rights::None);
+            if (!target_any.has_value() || !m_quotas.is_active(target_any->quota)) {
+                if (send_len == 0u) {
+                    return RouteOutcome::Rejected;
+                }
+                break;
             }
-            break;
+
+            // Dispatch local actor commands (HwToken, TimerToken, SignalToken).
+            if (target_any->kind == ecs_cap::PrimitiveKind::HwToken) {
+                if (send_len > 0u) {
+                    break;
+                }
+                *committed_out = 1u;
+                return route_hw_token_op(sender_space, *target_any, sqe) ? RouteOutcome::Delivered
+                                                                         : RouteOutcome::Rejected;
+            }
+            if (target_any->kind == ecs_cap::PrimitiveKind::TimerToken) {
+                if (send_len > 0u) {
+                    break;
+                }
+                *committed_out = 1u;
+                return route_timer_op(sender_space, *target_any, sqe) ? RouteOutcome::Delivered
+                                                                      : RouteOutcome::Rejected;
+            }
+            if (target_any->kind == ecs_cap::PrimitiveKind::SignalToken) {
+                if (send_len > 0u) {
+                    break;
+                }
+                *committed_out = 1u;
+                return route_signal_op(sender_space, *target_any, sqe) ? RouteOutcome::Delivered
+                                                                       : RouteOutcome::Rejected;
+            }
+            dst_ring = RingId{
+                .index = target_any->entity_index,
+                .generation = target_any->entity_generation,
+            };
+            if (!ecs_cap::has_all(target_any->rights, ecs_cap::Rights::Send) ||
+                target_any->kind != ecs_cap::PrimitiveKind::EventRing || !ring_is_live(dst_ring)) {
+                if (send_len == 0u) {
+                    return RouteOutcome::Rejected;
+                }
+                break;
+            }
+            sender_badge = target_any->badge;
+            if (sender_badge != 0u) {
+                call_quota = target_any->quota;
+            }
         }
 
         if (send_len == 0u) {
@@ -2391,7 +2392,7 @@ auto EventBroker::commit_fast_inline_run(DomainCapSpace &sender_space,
                 cached_reply_handle = sqe.aux;
                 cached_reply_ring = reply_ring;
             }
-            reply_quota = (target_any->badge != 0u) ? target_any->quota : sender_quota;
+            reply_quota = call_quota;
             if (calls != 0u && reply_ring != common_reply) {
                 break;
             }
@@ -2403,6 +2404,8 @@ auto EventBroker::commit_fast_inline_run(DomainCapSpace &sender_space,
             .needs_reply = is_send,
             .reply_ring = reply_ring,
             .reply_quota = reply_quota,
+            .badge_serial = badge_serial,
+            .badge = badge,
             .cqe =
                 ::event_ring::CompletionEntry{
                     .kind = is_send ? ::event_ring::CompletionKind::RpcRequest
@@ -2411,7 +2414,7 @@ auto EventBroker::commit_fast_inline_run(DomainCapSpace &sender_space,
                     .inline_size = sqe.inline_size,
                     .status = 0,
                     .correlation_id = sqe.correlation_id,
-                    .sender_badge = target_any->badge,
+                    .sender_badge = sender_badge,
                     .reply = ours::Uandle::Invalid,
                     .ordinal = sqe.ordinal,
                     .payload = sqe.payload,
@@ -2483,6 +2486,14 @@ auto EventBroker::commit_fast_inline_run(DomainCapSpace &sender_space,
         usize committed = 0;
         for (usize i = 0; i < max_take; ++i) {
             auto item = sends[i];
+            // Checked under this lock, so that a revocation either sees what is recorded here or
+            // is seen here.
+            if (item.badge != nullptr && item.badge->is_revoked()) {
+                if (committed == 0u) {
+                    return RouteOutcome::Rejected;
+                }
+                break;
+            }
             if (item.needs_reply) {
                 u64 const free_replies = ~dst_rt.reply_used_mask;
                 if (free_replies == 0u) {
@@ -2502,6 +2513,7 @@ auto EventBroker::commit_fast_inline_run(DomainCapSpace &sender_space,
                     .client_reply_ring = item.reply_ring,
                     .quota = item.reply_quota,
                     .correlation_id = item.cqe.correlation_id,
+                    .badge_serial = item.badge_serial,
                 };
                 item.cqe.reply = pack_reply_uandle(common_dst.index, r_slot, odd_gen);
                 ++placed;
@@ -2536,61 +2548,27 @@ auto EventBroker::commit_fast_inline_run(DomainCapSpace &sender_space,
 // Actor Operations (EndpointOp, HwTokenOp, TimerOp, SignalOp)
 // =============================================================================
 
-auto EventBroker::route_endpoint_op(DomainCapSpace &sender_space, ecs_cap::Capability const &ep_cap,
+auto EventBroker::route_endpoint_op(DomainCapSpace &sender_space,
+                                    object::EndpointDispatcher &endpoint,
                                     ::event_ring::SubmissionEntry const &sqe) noexcept -> bool {
-    if (sqe.op != ::event_ring::SubmissionOp::OneWay ||
-        !ecs_cap::has_all(ep_cap.rights, ecs_cap::Rights::Manage | ecs_cap::Rights::Receive) ||
-        !m_quotas.is_active(ep_cap.quota)) {
-        return false;
-    }
     auto const ring_cap =
         sender_space.caps.resolve(cap_uandle_to_slot(sqe.aux), ecs_cap::Rights::Receive);
     if (!ring_cap.has_value() || ring_cap->kind != ecs_cap::PrimitiveKind::EventRing ||
         !m_quotas.is_active(ring_cap->quota)) {
         return false;
     }
-    EndpointId const ep_id{.index = ep_cap.entity_index, .generation = ep_cap.entity_generation};
     RingId const worker_id{.index = ring_cap->entity_index,
                            .generation = ring_cap->entity_generation};
+    if (!ring_is_live(worker_id)) {
+        return false;
+    }
     auto const packed = pack_ring_id(worker_id);
-
-    Guard guard{m_lock};
-    if (!m_endpoints.column<EndpointMeta>(ep_id).has_value() ||
-        !m_rings.column<RingMeta>(worker_id).has_value()) {
-        return false;
-    }
-    auto &ep = m_endpoint_runtimes[ep_id.index];
-    auto const count = ep.worker_count.load(std::memory_order_relaxed);
-
     if (sqe.ordinal == static_cast<u64>(::event_ring::EndpointOp::AttachRing)) {
-        for (u32 i = 0; i < count; ++i) {
-            if (ep.packed_workers[i].load(std::memory_order_relaxed) == packed) {
-                return true;
-            }
-        }
-        if (count >= MAX_ENDPOINT_WORKERS) {
-            return false;
-        }
-        ep.packed_workers[count].store(packed, std::memory_order_release);
-        ep.worker_count.store(count + 1u, std::memory_order_release);
-        return true;
+        return endpoint.attach(packed, [this](u64 const raw) noexcept -> bool {
+            return ring_is_live(unpack_ring_id(raw));
+        });
     }
-    if (sqe.ordinal == static_cast<u64>(::event_ring::EndpointOp::DetachRing)) {
-        for (u32 i = 0; i < count; ++i) {
-            if (ep.packed_workers[i].load(std::memory_order_relaxed) == packed) {
-                for (u32 j = i + 1u; j < count; ++j) {
-                    ep.packed_workers[j - 1u].store(
-                        ep.packed_workers[j].load(std::memory_order_relaxed),
-                        std::memory_order_release);
-                }
-                ep.packed_workers[count - 1u].store(0u, std::memory_order_release);
-                ep.worker_count.store(count - 1u, std::memory_order_release);
-                return true;
-            }
-        }
-        return false;
-    }
-    return false;
+    return endpoint.detach(packed);
 }
 
 auto EventBroker::route_hw_token_op(DomainCapSpace &sender_space, ecs_cap::Capability const &hw_cap,
@@ -3079,6 +3057,8 @@ auto EventBroker::commit_chain_transaction(
     for (usize i = 0; i < chain.size(); ++i) {
         auto const &sqe = chain[i];
         PreparedStep step{};
+        EndpointTarget endpoint{};
+        u64 sender_badge = 0;
 
         if (sqe.op == ::event_ring::SubmissionOp::Reply) {
             u32 ring_idx = 0;
@@ -3145,25 +3125,17 @@ auto EventBroker::commit_chain_transaction(
                 return commit_fast_inline_run(sender_space, sender_quota, source_ring, chain, &one,
                                               blocked_ring_out);
             }
-            auto const target_cap =
-                sender_space.caps.resolve(cap_uandle_to_slot(sqe.target), ecs_cap::Rights::Send);
-            if (!target_cap.has_value() || !m_quotas.is_active(target_cap->quota)) {
-                rollback_steps(prepared);
-                return RouteOutcome::Rejected;
-            }
-            if (target_cap->kind == ecs_cap::PrimitiveKind::EventRing) {
-                step.dst_ring = RingId{
-                    .index = target_cap->entity_index,
-                    .generation = target_cap->entity_generation,
-                };
-            } else if (target_cap->kind == ecs_cap::PrimitiveKind::Endpoint) {
+            auto call_quota = sender_quota;
+            if (is_object_uandle(sqe.target)) {
+                if (resolve_endpoint(sender_space, sqe.target, &endpoint) != Status::Ok ||
+                    !endpoint.has(Rights::Write)) {
+                    rollback_steps(prepared);
+                    return RouteOutcome::Rejected;
+                }
+                sender_badge = endpoint.badge_value();
                 RingId wait_ring{};
-                auto const chosen = select_endpoint_worker_fast(
-                    EndpointId{
-                        .index = target_cap->entity_index,
-                        .generation = target_cap->entity_generation,
-                    },
-                    target_cap->badge, &wait_ring);
+                auto const chosen =
+                    select_endpoint_worker_fast(*endpoint.endpoint, sender_badge, &wait_ring);
                 if (!chosen.has_value()) {
                     rollback_steps(prepared);
                     if (blocked_ring_out != nullptr) {
@@ -3173,8 +3145,21 @@ auto EventBroker::commit_chain_transaction(
                 }
                 step.dst_ring = *chosen;
             } else {
-                rollback_steps(prepared);
-                return RouteOutcome::Rejected;
+                auto const target_cap = sender_space.caps.resolve(cap_uandle_to_slot(sqe.target),
+                                                                  ecs_cap::Rights::Send);
+                if (!target_cap.has_value() || !m_quotas.is_active(target_cap->quota) ||
+                    target_cap->kind != ecs_cap::PrimitiveKind::EventRing) {
+                    rollback_steps(prepared);
+                    return RouteOutcome::Rejected;
+                }
+                step.dst_ring = RingId{
+                    .index = target_cap->entity_index,
+                    .generation = target_cap->entity_generation,
+                };
+                sender_badge = target_cap->badge;
+                if (sender_badge != 0u) {
+                    call_quota = target_cap->quota;
+                }
             }
             if (step.dst_ring.index >= MAX_RINGS ||
                 m_ring_runtimes[step.dst_ring.index].fast_generation.load(
@@ -3203,7 +3188,7 @@ auto EventBroker::commit_chain_transaction(
                     return RouteOutcome::Rejected;
                 }
                 step.is_send = true;
-                step.reply_quota = (target_cap->badge != 0u) ? target_cap->quota : sender_quota;
+                step.reply_quota = call_quota;
                 if (!reserve_async_slot(step.reply_ring)) {
                     rollback_steps(prepared);
                     if (blocked_ring_out != nullptr) {
@@ -3221,7 +3206,7 @@ auto EventBroker::commit_chain_transaction(
                 .inline_size = sqe.inline_size,
                 .status = 0,
                 .correlation_id = sqe.correlation_id,
-                .sender_badge = target_cap->badge,
+                .sender_badge = sender_badge,
                 .reply = ours::Uandle::Invalid,
                 .ordinal = sqe.ordinal,
                 .payload = sqe.payload,
@@ -3254,7 +3239,8 @@ auto EventBroker::commit_chain_transaction(
                 auto &dst_rt = m_ring_runtimes[step.dst_ring.index];
                 Guard<sync::SpinLock, IrqSave> const guard{dst_rt.cq_lock};
                 u64 const free_replies = ~dst_rt.reply_used_mask;
-                if (dst_rt.live_generation != step.dst_ring.generation) {
+                if (dst_rt.live_generation != step.dst_ring.generation ||
+                    (endpoint.badge && endpoint.badge->is_revoked())) {
                     refused = RouteOutcome::Rejected;
                 } else if (free_replies == 0u) {
                     refused = RouteOutcome::Backpressured;
@@ -3267,6 +3253,7 @@ auto EventBroker::commit_chain_transaction(
                         .client_reply_ring = step.reply_ring,
                         .quota = step.reply_quota,
                         .correlation_id = step.cqe.correlation_id,
+                        .badge_serial = endpoint.badge_serial(),
                     };
                     step.has_minted_reply = true;
                     step.minted_local_slot = r_slot;
@@ -3838,11 +3825,6 @@ auto EventBroker::is_live_entity_locked(ecs_cap::Capability const &cap) const no
                 .column<RingMeta>(
                     RingId{.index = cap.entity_index, .generation = cap.entity_generation})
                 .has_value();
-        case ecs_cap::PrimitiveKind::Endpoint:
-            return m_endpoints
-                .column<EndpointMeta>(
-                    EndpointId{.index = cap.entity_index, .generation = cap.entity_generation})
-                .has_value();
         case ecs_cap::PrimitiveKind::FrameObject:
             return m_frames
                 .column<FrameMeta>(
@@ -4253,31 +4235,6 @@ auto EventBroker::prepare_delegated_payload(DomainId const sender_domain,
     return true;
 }
 
-auto EventBroker::detach_ring_from_endpoints_locked(RingId const dead_ring) noexcept -> void {
-    auto const dead_packed = pack_ring_id(dead_ring);
-    for (u32 e = 0; e < MAX_ENDPOINTS; ++e) {
-        auto &ep = m_endpoint_runtimes[e];
-        if (ep.live_generation.load(std::memory_order_relaxed) == 0u) {
-            continue;
-        }
-        u32 count = ep.worker_count.load(std::memory_order_relaxed);
-        for (u32 i = 0; i < count;) {
-            if (ep.packed_workers[i].load(std::memory_order_relaxed) == dead_packed) {
-                for (u32 j = i + 1u; j < count; ++j) {
-                    ep.packed_workers[j - 1u].store(
-                        ep.packed_workers[j].load(std::memory_order_relaxed),
-                        std::memory_order_release);
-                }
-                ep.packed_workers[count - 1u].store(0u, std::memory_order_release);
-                --count;
-                ep.worker_count.store(count, std::memory_order_release);
-            } else {
-                ++i;
-            }
-        }
-    }
-}
-
 auto EventBroker::unbind_actors_for_ring_locked(RingId const dead_ring) noexcept -> void {
     for (u32 i = 0; i < MAX_HW_TOKENS; ++i) {
         auto &hw = m_hw_runtimes[i];
@@ -4389,36 +4346,11 @@ auto EventBroker::sweep_all_locked(DoomedObjects &doomed) noexcept -> void {
         teardown_signal_runtime(scratch.sig[i], doomed);
     }
 
-    usize nr_ep = 0;
-    auto _ = m_endpoints.sweep_revoked(m_quotas, [&](u32 const idx) { scratch.ep[nr_ep++] = idx; });
-    for (usize i = 0; i < nr_ep; ++i) {
-        teardown_endpoint_runtime(scratch.ep[i]);
-    }
-
     usize nr_rings = 0;
     auto _ =
         m_rings.sweep_revoked(m_quotas, [&](u32 const idx) { scratch.rings[nr_rings++] = idx; });
     for (usize i = 0; i < nr_rings; ++i) {
         auto const idx = scratch.rings[i];
-        for (u32 e = 0; e < MAX_ENDPOINTS; ++e) {
-            auto &ep = m_endpoint_runtimes[e];
-            u32 count = ep.worker_count.load(std::memory_order_relaxed);
-            for (u32 w = 0; w < count;) {
-                if (unpack_ring_id(ep.packed_workers[w].load(std::memory_order_relaxed)).index ==
-                    idx) {
-                    for (u32 j = w + 1u; j < count; ++j) {
-                        ep.packed_workers[j - 1u].store(
-                            ep.packed_workers[j].load(std::memory_order_relaxed),
-                            std::memory_order_release);
-                    }
-                    ep.packed_workers[count - 1u].store(0u, std::memory_order_release);
-                    --count;
-                    ep.worker_count.store(count, std::memory_order_release);
-                } else {
-                    ++w;
-                }
-            }
-        }
         teardown_ring_runtime(idx);
         for (u32 h = 0; h < MAX_HW_TOKENS; ++h) {
             auto &hw = m_hw_runtimes[h];
