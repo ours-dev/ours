@@ -3,8 +3,9 @@
 # //kernel/top links. Each target is defined only in its own.
 if (is_kernel) {
   # `handlelookup.bench`: a handle looked up in the handle table under its
-  # mutex, in a prototype slot with a state word, and in a ring's capability
-  # table, with one CPU and four. Linked through //benches/kernel:commands.
+  # mutex, in a prototype slot with a state word, under IrqRcu with no lock, and
+  # in a ring's capability table, with one CPU and four. Linked through
+  # //benches/kernel:commands.
   source_set("handle-lookup-bench") {
     sources = [
       "handle_lookup_bench.cpp",

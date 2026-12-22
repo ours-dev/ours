@@ -51,3 +51,38 @@ None
 1. Why can `CapTable` read an entry first and check afterwards, and a handle slot cannot?
 2. Why is the state word slower than a mutex when four CPUs look up the same handle?
 3. Why did two slots 64 bytes apart measure nine times slower than two 128 bytes apart on the host?
+
+## `handlelookup.bench` measures a reader that takes no lock (2026-12-22)
+
+**Files**
+- `benches/kernel/object/handle_lookup_bench.cpp`, `benches/kernel/object/BUILD.gn`
+- `docs/perf/261222/handle-lookup.md` and its `stage-1-*.csv`
+
+**Symptom**
+A send through a handle costs about 250 instructions to look the handle up (`docs/perf/261222/endpoint-object.md`).
+
+**Cause**
+The lookup takes the table's mutex, which keeps readers off each other though they do not conflict, and references, which make an owner of a sender that only borrows the object for a few microseconds. All that has to be ruled out is a release while the reader is looking.
+
+**Change**
+Three cases: `rcu`, the checks on the live `Handle` under an `IrqRcuReadGuard`; `bare`, the same checks with no guard; `grace`, one `irq_rcu_synchronize()`. The kernel is unchanged.
+
+**Reference**
+Linux, `fdget` and `files_lookup_fd_raw`: a file table read under RCU with no lock. `IrqRcu` here is this project's grace period for the interrupt controllers' directory.
+
+**Verification**
+`handlelookup.bench all csv samples=30` in the release kernel, three boots and one with `-icount shift=0`; clang-tidy reports nothing on the changed lines.
+
+**Deliberately not done**
+The other side: nothing defers a slot's reuse or an object's release, so no kernel path may read this way yet.
+
+**How it was found**
+None.
+
+**The user's prediction**
+None.
+
+**Three questions you should be able to answer**
+1. Why may a reader inside the guard use a raw pointer to the object, and what must the closer do for that to hold?
+2. Which of the checks would be wrong if the closer reused the slot at once?
+3. Why can one guard cover a whole run of sends but not an attach?

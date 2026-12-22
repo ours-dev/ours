@@ -6,6 +6,10 @@
 //
 //   table    HandleTable::get_dispatcher: the table's mutex, the checks, a reference taken
 //   pinned   the same answer from a slot with a state word and no table lock (pinned_slot.hpp)
+//   rcu      the table's checks on the live Handle inside an IrqRcuReadGuard: no lock, no
+//            reference, nothing written that another CPU reads. A prototype of the reader only
+//   bare     the same checks with no guard: what each lookup costs where one guard already
+//            covers many, as a run of sends would
 //   cap      CapTable::resolve and the quota check, what a ring does today; takes no reference
 //   private  no lookup, only atomics on a line of the thread's own: how far four threads slow each
 //            other down when they share nothing, which is all of it if the CPUs take turns
@@ -14,6 +18,9 @@
 // four on one handle (`4t-same`). A sample is one round: the threads meet, each does `LOOKUPS`
 // lookups, and the round's time, from the first to start to the last to finish, over `LOOKUPS` is
 // the time one thread's lookup took.
+//
+// `grace` is the other side of `rcu`: what one irq_rcu_synchronize() costs, which is what
+// releasing a closed handle would wait for.
 //
 //   handlelookup.bench [all] [csv] [samples=N]
 //
@@ -25,6 +32,7 @@
 #include <ours/object/handle_table.hpp>
 #include <ours/object/vmo_dispatcher.hpp>
 #include <ours/task/auto_preempt_disabler.hpp>
+#include <ours/task/irq_rcu.hpp>
 #include <ours/task/thread.hpp>
 #include <ours/time/clock.hpp>
 
@@ -56,11 +64,12 @@ namespace {
     constexpr usize MAX_SAMPLES = 1000;
     constexpr u64 PINNED_TABLE = 1;
     constexpr u64 SLOW_ROUND_NS = 20'000'000;
+    constexpr usize GRACES = 100;
 
     constexpr auto POLL_INTERVAL = Milliseconds(10);
     constexpr auto GIVE_UP_AFTER = Seconds(300);
 
-    enum class Scheme : u8 { Table, Pinned, Cap, Private };
+    enum class Scheme : u8 { Table, Pinned, Rcu, Bare, Cap, Private };
 
     struct alignas(64) Line {
         std::atomic<u64> value{0};
@@ -70,6 +79,9 @@ namespace {
     struct Fixture {
         ustl::Arc<HandleTable> table;
         Uandle values[THREADS];
+        /// The arena slot each value decodes to, so that `rcu` starts where the decoding ends.
+        u32 base_values[THREADS];
+        KoId table_koid;
         bench::object::PinnedSlot<ustl::Arc<Dispatcher>> slots[THREADS];
         ecs_cap::QuotaLedger<16> quotas;
         ecs_cap::CapTable<64> caps;
@@ -95,6 +107,19 @@ namespace {
         usize index;
     };
 
+    /// What HandleTable::lookup_locked checks, with no lock and no reference taken. Sound only
+    /// where the slot's reuse and the object's release wait for the reader, which nothing does
+    /// yet; here nothing is ever closed.
+    [[nodiscard]]
+    auto read_unlocked(Fixture const &fixture, usize const which) -> bool {
+        auto *const handle = Handle::from_base_value(fixture.base_values[which]);
+        if (handle == nullptr || handle->table_koid() != fixture.table_koid ||
+            handle->is_revoked() || !handle->has_rights(Rights::Read)) {
+            return false;
+        }
+        return handle->dispatcher()->rc_type_tag() == VmoDispatcher::TYPE_TAG;
+    }
+
     template <Scheme S>
     [[nodiscard]]
     auto look_up(Fixture &fixture, usize const which, usize const self) -> bool {
@@ -116,6 +141,11 @@ namespace {
             }
             slot.unpin();
             return static_cast<bool>(found);
+        } else if constexpr (S == Scheme::Rcu) {
+            task::IrqRcuReadGuard const guard;
+            return read_unlocked(fixture, which);
+        } else if constexpr (S == Scheme::Bare) {
+            return read_unlocked(fixture, which);
         } else if constexpr (S == Scheme::Cap) {
             auto const cap = fixture.caps.resolve(fixture.cap_slots[which], ecs_cap::Rights::Send);
             return cap.has_value() && fixture.quotas.is_active(cap->quota);
@@ -178,7 +208,9 @@ namespace {
             if (!handle) {
                 return false;
             }
+            fixture.base_values[i] = handle->base_value();
             fixture.values[i] = fixture.table->add(ustl::move(handle));
+            fixture.table_koid = Handle::from_base_value(fixture.base_values[i])->table_koid();
             fixture.slots[i].install(dispatcher, PINNED_TABLE, static_cast<u32>(rights), 1);
             auto const cap = fixture.caps.insert(
                 ecs_cap::Capability::make(ecs_cap::PrimitiveKind::EventRing, ecs_cap::Rights::Send,
@@ -281,6 +313,20 @@ namespace {
                run_case<S>(fixture, same, THREADS, true, samples, csv);
     }
 
+    /// One sample is GRACES grace periods in a row, from this thread.
+    auto run_grace(usize const samples, bool const csv) -> void {
+        for (usize r = 0; r < WARM_UP + samples; ++r) {
+            auto const begin = SteadyClock::now();
+            for (usize i = 0; i < GRACES; ++i) {
+                task::irq_rcu_synchronize();
+            }
+            auto const spent = static_cast<u64>((SteadyClock::now() - begin).count()) / u64{GRACES};
+            if (csv && r >= WARM_UP) {
+                log::info("handlelookup.bench: csv: grace,ns/grace,ns,{}", spent);
+            }
+        }
+    }
+
     auto handle_lookup_bench(gktl::Invocation const &invocation) -> int {
         auto options = gktl::Options{"handlelookup.bench"};
         options.add<bool>("all").help("run the hardware-only metrics on an emulator too");
@@ -322,10 +368,15 @@ namespace {
                         run_scheme<Scheme::Table>(*fixture, "table-1t", "table-4t-own",
                                                   "table-4t-same", samples, csv) &&
                         run_scheme<Scheme::Pinned>(*fixture, "pinned-1t", "pinned-4t-own",
-                                                   "pinned-4t-same", samples, csv);
+                                                   "pinned-4t-same", samples, csv) &&
+                        run_scheme<Scheme::Rcu>(*fixture, "rcu-1t", "rcu-4t-own", "rcu-4t-same",
+                                                samples, csv) &&
+                        run_scheme<Scheme::Bare>(*fixture, "bare-1t", "bare-4t-own", "bare-4t-same",
+                                                 samples, csv);
         if (!ok) {
             return 1;
         }
+        run_grace(samples, csv);
         auto _ = fixture->table->clean();
         delete fixture;
         return run.finish();

@@ -111,7 +111,71 @@ For scale, in the same emulator one message there and back through a ring takes 
 
 ## Stages
 
-None.
+### Stage 1: a prototype of a reader that writes nothing
+
+Nothing in the kernel changed; `handlelookup.bench` gained two cases, so this is a measurement of a candidate, not a gain.
+
+- Commit: the one that adds this section.
+- The user's decision and prediction: the user asked for the cost to be attacked at its root rather than cached over (2026-12-22), then for a prototype; no prediction was asked for.
+
+`rcu` makes the table's checks on the live `Handle` (the arena slot, the table, revocation, the right, the object's type) inside an `IrqRcuReadGuard`, with no lock and no reference. `bare` makes the same checks with no guard: what each lookup costs when one guard covers many, as a run of sends would. `grace` is one `irq_rcu_synchronize()`, what releasing a closed handle would have to wait for. The reader is not safe by itself: nothing yet holds a slot's reuse or an object's release back for it.
+
+In guest instructions (`-icount shift=0`, one boot, one thread; the guard and the checks do the same work in every round):
+
+| case | metric | unit | n | min | median | p90 | p99 | max | mean | stddev |
+|---|---|---|---|---|---|---|---|---|---|---|
+| private-1t | ns/lookup | ns | 30 | 2.33 | 2.33 | 2.33 | 2.33 | 2.33 | 2.33 | 0.00249 |
+| private-4t-own | ns/lookup | ns | 30 | 9.60 | 9.60 | 9.60 | 15.6 | 18.1 | 9.88 | 1.55 |
+| private-4t-same | ns/lookup | ns | 30 | 9.60 | 9.60 | 9.60 | 15.6 | 18.1 | 9.88 | 1.55 |
+| cap-1t | ns/lookup | ns | 30 | 50.1 | 50.1 | 50.1 | 50.1 | 50.1 | 50.1 | 0 |
+| cap-4t-own | ns/lookup | ns | 30 | 200.6 | 200.6 | 200.8 | 207.7 | 209.4 | 201.0 | 1.68 |
+| cap-4t-same | ns/lookup | ns | 30 | 200.6 | 200.6 | 200.6 | 207.5 | 209.1 | 201.0 | 1.62 |
+| table-1t | ns/lookup | ns | 30 | 158.1 | 158.1 | 158.1 | 158.1 | 158.1 | 158.1 | 0.00203 |
+| table-4t-own | ns/lookup | ns | 30 | 632.6 | 632.6 | 680.6 | 20523 | 24600 | 1774 | 4674 |
+| table-4t-same | ns/lookup | ns | 30 | 632.6 | 632.6 | 15546 | 22540 | 24302 | 3135 | 6317 |
+| pinned-1t | ns/lookup | ns | 30 | 95.1 | 95.1 | 95.1 | 95.1 | 95.1 | 95.1 | 0.00249 |
+| pinned-4t-own | ns/lookup | ns | 30 | 380.6 | 380.6 | 381.8 | 387.7 | 389.4 | 381.1 | 1.69 |
+| pinned-4t-same | ns/lookup | ns | 30 | 380.6 | 380.6 | 380.9 | 387.5 | 389.1 | 381.1 | 1.67 |
+| rcu-1t | ns/lookup | ns | 30 | 104.1 | 104.1 | 104.1 | 104.1 | 104.1 | 104.1 | 0.00203 |
+| rcu-4t-own | ns/lookup | ns | 30 | 416.6 | 416.6 | 417.9 | 423.5 | 425.1 | 417.1 | 1.64 |
+| rcu-4t-same | ns/lookup | ns | 30 | 416.6 | 416.6 | 417.1 | 423.8 | 425.4 | 417.1 | 1.75 |
+| bare-1t | ns/lookup | ns | 30 | 41.1 | 41.1 | 41.1 | 41.1 | 41.1 | 41.1 | 0.00203 |
+| bare-4t-own | ns/lookup | ns | 30 | 164.6 | 164.6 | 164.9 | 171.3 | 173.3 | 165.0 | 1.61 |
+| bare-4t-same | ns/lookup | ns | 30 | 164.6 | 164.6 | 164.6 | 171.6 | 173.3 | 165.0 | 1.64 |
+| grace | ns/grace | ns | 30 | 5178 | 5178 | 5178 | 22925 | 30174 | 6011 | 4564 |
+
+The multi-thread rows of that file mean nothing, one CPU running at a time.
+
+On the emulator's clock (three boots), with the machine loaded by other sessions' emulators (load average 14 to 18):
+
+| case | metric | unit | n | min | median | p90 | p99 | max | mean | stddev |
+|---|---|---|---|---|---|---|---|---|---|---|
+| private-1t | ns/lookup | ns | 90 | 7.50 | 8.00 | 8.50 | 11.7 | 17.0 | 8.30 | 1.01 |
+| private-4t-own | ns/lookup | ns | 90 | 11.5 | 35.5 | 45.1 | 61.6 | 62.5 | 34.7 | 9.93 |
+| private-4t-same | ns/lookup | ns | 90 | 11.0 | 34.5 | 48.1 | 56.6 | 57.0 | 30.1 | 15.4 |
+| cap-1t | ns/lookup | ns | 90 | 26.5 | 27.2 | 38.1 | 47.6 | 48.5 | 30.0 | 5.19 |
+| cap-4t-own | ns/lookup | ns | 90 | 27.5 | 41.5 | 67.7 | 96.5 | 101.0 | 46.5 | 16.4 |
+| cap-4t-same | ns/lookup | ns | 90 | 27.5 | 32.8 | 59.6 | 73.0 | 81.0 | 37.1 | 12.4 |
+| table-1t | ns/lookup | ns | 90 | 180.0 | 209.8 | 251.8 | 280.3 | 290.5 | 211.1 | 26.8 |
+| table-4t-own | ns/lookup | ns | 90 | 847.0 | 6272 | 111443 | 132911 | 132928 | 41903 | 47623 |
+| table-4t-same | ns/lookup | ns | 90 | 831.0 | 35975 | 120040 | 137274 | 140046 | 44943 | 48612 |
+| pinned-1t | ns/lookup | ns | 90 | 90.0 | 107.5 | 136.0 | 160.5 | 192.5 | 110.9 | 19.2 |
+| pinned-4t-own | ns/lookup | ns | 90 | 118.5 | 185.8 | 211.1 | 230.6 | 231.5 | 178.6 | 31.3 |
+| pinned-4t-same | ns/lookup | ns | 90 | 368.0 | 777.2 | 849.6 | 907.5 | 1016 | 766.0 | 84.6 |
+| rcu-1t | ns/lookup | ns | 90 | 121.0 | 125.0 | 155.1 | 178.6 | 195.5 | 132.4 | 15.6 |
+| rcu-4t-own | ns/lookup | ns | 90 | 125.0 | 165.5 | 218.0 | 474.3 | 1650 | 189.3 | 160.5 |
+| rcu-4t-same | ns/lookup | ns | 90 | 149.0 | 172.2 | 204.2 | 234.1 | 247.0 | 177.5 | 20.2 |
+| bare-1t | ns/lookup | ns | 90 | 38.5 | 45.0 | 63.6 | 85.2 | 107.0 | 49.7 | 12.3 |
+| bare-4t-own | ns/lookup | ns | 90 | 43.0 | 58.8 | 80.8 | 120.0 | 128.5 | 63.9 | 16.3 |
+| bare-4t-same | ns/lookup | ns | 90 | 39.0 | 50.0 | 79.2 | 137.8 | 156.5 | 56.7 | 20.3 |
+| grace | ns/grace | ns | 90 | 43730 | 50625 | 56809 | 63006 | 64030 | 51512 | 4170 |
+
+The controls moved as much as the cases under study: `private`, which looks nothing up, takes three times as long with four threads as with one, and `table-4t` reached tens of microseconds against 826 and 847 ns in the baseline. So the four-thread rows of this stage say only that `rcu` and `bare` stay near their one-thread time, as `cap` does, and nothing about their size. `pinned-4t-same` and `table-4t` are read from the baseline.
+
+- **The guard is most of `rcu`'s cost**: 104 instructions against 41 for the checks alone. One guard per lookup saves a third of the mutex's lookup (158); one guard for a run of lookups saves three quarters, and is then below `CapTable` (50).
+- **The mutex's lookup here takes one reference.** The send path takes three, and was measured at about 250 instructions (`endpoint-object.md`).
+- **A grace period is about 5200 instructions**, an interrupt to each CPU and the wait for it: closes have to share one, not each wait for its own.
+
 
 ## Conclusion
 
