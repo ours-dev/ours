@@ -9,7 +9,7 @@ What a send through an endpoint costs now that the endpoint is a kernel object l
 ## Method
 The release kernel under QEMU TCG on an Apple M5 Pro, four CPUs; none of these is a hardware number. The image was built into `out/bench.x86` with three lines of `kernel/products/image/dev/BUILD.gn` changed for the run and put back (`userboot.next=bin/shell`, `kernel.shell=true`, `kernel.debug_read=false`). `ipc.bench all mode=event-ring suite=standard csv samples=30`, then the same with `suite=extended`, one boot each, before and after `a6fa91103`. Only the last two cases send through an endpoint; the other six use ring capabilities and serve as the control. Raw samples: `docs/perf/261222/endpoint-object/`.
 
-The benchmark's two domains are made up: their handle table is found under the broker's `m_lock`. A process submitting on its own ring does not take that lock, so the endpoint cases cost more here than they would in a process. How much of the difference is that lock has not been measured.
+The benchmark's two domains are made up: their handle table is found under the broker's `m_lock`. A process submitting on its own ring does not take that lock, so the endpoint cases cost more here than they would in a process. That lock is separated out below.
 
 ## Baseline
 | case | metric | unit | n | min | median | p90 | p99 | max | mean | stddev |
@@ -55,6 +55,48 @@ Against the baseline:
 | 2-worker-mpmc-fan-in | ns/op | ns | 1484 | 2004 | 0.74x | +35.0% |
 
 The six control cases are within noise. A call through an endpoint costs about 0.32 us (11%) more, and the two-worker fan-in, where 32 clients each send through their own handle, about 0.52 us (35%) more per call. A lookup now takes the table's mutex and two reference counts (plus `m_lock` here), once for each run of entries through one handle, and a run ends where the handle changes.
+
+#### Where the cost goes
+
+Wall-clock numbers moved by hundreds of nanoseconds between runs while other sessions used the machine, so the cost was taken apart with guest time counted in instructions (`-icount shift=0`, one CPU). The two rounds gave identical medians. `scripts/qemu_boot.py` was changed for the run and put back, as were the temporary variants of the broker. Samples: `breakdown-*.csv`.
+
+From before the change to the commit:
+
+| case | metric | unit | median before | median after | ratio | change |
+|---|---|---|---|---|---|---|
+| 1-msg-channel-call | ns/op | ns | 2575 | 2837 | 0.91x | +10.2% |
+| 2-worker-mpmc-fan-in | ns/op | ns | 1399 | 1775 | 0.79x | +26.8% |
+
+Without the broker's lock, which only the benchmark's made-up domains take:
+
+| case | metric | unit | median before | median after | ratio | change |
+|---|---|---|---|---|---|---|
+| 1-msg-channel-call | ns/op | ns | 2837 | 2788 | 1.02x | -1.7% |
+| 2-worker-mpmc-fan-in | ns/op | ns | 1775 | 1727 | 1.03x | -2.7% |
+
+With the target from a cache instead of the table:
+
+| case | metric | unit | median before | median after | ratio | change |
+|---|---|---|---|---|---|---|
+| 1-msg-channel-call | ns/op | ns | 2788 | 2535 | 1.10x | -9.1% |
+| 2-worker-mpmc-fan-in | ns/op | ns | 1727 | 1514 | 1.14x | -12.3% |
+
+With a run no longer ended where the handle changes:
+
+| case | metric | unit | median before | median after | ratio | change |
+|---|---|---|---|---|---|---|
+| 1-msg-channel-call | ns/op | ns | 2535 | 2535 | 1.00x (within noise) | +0.0% |
+| 2-worker-mpmc-fan-in | ns/op | ns | 1514 | 1379 | 1.10x | -8.9% |
+
+| Part, instructions per call | 1-msg-channel-call | 2-worker-mpmc-fan-in |
+|---|---|---|
+| all of it (A - base) | +262 | +376 |
+| the broker's lock, benchmark only (A - B) | 49 | 48 |
+| the lookup: table mutex and reference counts (B - C) | 253 | 213 |
+| runs ended at a new handle (C - D) | 0 | 135 |
+| the rest of the change (D - base) | -40 | -20 |
+
+A process would pay B - base: about 210 and 330 instructions. These count instructions only: the cost of an atomic on real cores and of two threads meeting on one table's mutex are not in them.
 
 ## Conclusion
 This is a cost added, not a gain. Nothing has been optimised; the candidates are in `docs/repairs/261222/event-ring.md` and wait for the user's decision.
