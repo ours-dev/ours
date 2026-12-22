@@ -36,6 +36,8 @@ class RoundRobin final {
     auto put_prev_thread(RunQueue &rq, Thread *) -> void;
     TA_REQUIRES(rq.lock())
     auto set_next_thread(RunQueue &rq, Thread *) -> void;
+    [[nodiscard]]
+    TA_REQUIRES(rq.lock()) auto slice_left(RunQueue &rq, Thread *) const -> SchedDuration;
 
     /// Never: no weight is read here, so a change of profile moves no thread ahead of the running
     /// one, and put_prev_thread() sends the running thread to the back of the FIFO, so a reschedule

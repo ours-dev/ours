@@ -138,6 +138,7 @@ class Fair final {
     auto evaluate_next_thread(RunQueue &, Thread *) -> Thread *;
     auto put_prev_thread(RunQueue &, Thread *) -> void;
     auto set_next_thread(RunQueue &, Thread *) -> void;
+    auto slice_left(RunQueue &, Thread *) -> SchedDuration;
 
     auto update_thread(RunQueue &, Thread *curr) -> void;
 
@@ -170,7 +171,21 @@ class Fair final {
     auto update_vlag(RunQueue &runtime, SchedulerState &object) -> void;
 
     auto set_next_object(RunQueue &runtime, SchedulerState &object) -> void;
+
+    static auto start_request(SchedulerState &object) -> void;
 };
+
+/// Starts a request of |object| where its virtual time stands now: one slice of
+/// service, due when the virtual time has advanced by as much. A request starts
+/// when the thread is placed in the queue, when the last one is spent and when
+/// the thread yields. It is not started again when the thread loses the CPU or
+/// gets it: how much of it is left is what the deadline is ahead by, and is kept
+/// nowhere else.
+FORCE_INLINE
+auto Fair::start_request(SchedulerState &object) -> void {
+    object.m_fair.vdeadline =
+        object.m_fair.vruntime + to_virtual_time(object.m_timeslice.length(), object.weight());
+}
 
 auto Fair::adjust_vlag(RunQueue &runtime, SchedulerState &ctx) -> void {
     auto &rq = runtime.queue<Discipline::Normal>();
@@ -184,9 +199,8 @@ auto Fair::adjust_vlag(RunQueue &runtime, SchedulerState &ctx) -> void {
         timeslice.m_base = static_cast<u32>(scheduling_period().raw());
     }
 
-    auto &params = ctx.m_fair;
-    params.vruntime = ideal_vruntime - vlag;
-    params.vdeadline = params.vruntime + to_virtual_time(timeslice.length(), ctx.weight());
+    ctx.m_fair.vruntime = ideal_vruntime - vlag;
+    start_request(ctx);
 }
 
 /// How many of its own requests a thread's lag may be, either way.
@@ -230,8 +244,7 @@ auto Fair::update_thread(RunQueue &runtime, Thread *curr) -> void {
         // Note it has completely consumed it's request, ctx there is an occassion to preempt.
         runtime.mark_preempt_pending();
 
-        ctx.m_fair.vdeadline =
-            ctx.m_fair.vruntime + to_virtual_time(ctx.m_timeslice.length(), ctx.weight());
+        start_request(ctx);
 
         // A thread that is only ever re-picked reaches no placement or lag, and its
         // offset from the zero would grow with its clock until it saturates.
@@ -343,6 +356,7 @@ auto Fair::on_thread_unpark(RunQueue &runtime, Thread *thread) -> void {
     // future select_target_cpu() needs to keep a woken thread near the cpu
     // that woke it rather than scattering it across the machine.
     thread->scheduler_state().m_wake_cpu = runtime.which_cpu();
+    thread->scheduler_state().m_fair.is_awaiting_first_run = true;
 }
 
 /// In order to provide latency guarantees for different request sizes
@@ -409,15 +423,12 @@ auto Fair::set_next_object(RunQueue &runtime, SchedulerState &ctx) -> void {
         rq.dequeue_object(ctx);
     }
     rq.set_current(ctx);
-
-    ctx.m_prev_exec_runtime = ctx.m_exec_runtime;
-    ctx.m_fair.vdeadline =
-        ctx.m_fair.vruntime + to_virtual_time(ctx.m_timeslice.length(), ctx.weight());
+    ctx.m_fair.is_awaiting_first_run = false;
 }
 
 /// The preemption deadline that ends the slice is set by the scheduler after
-/// this, from remaining_slice() (Scheduler::set_next_thread()), so Fair arms no
-/// timer of its own.
+/// this, from slice_left() (Scheduler::set_next_thread()), so Fair arms no timer
+/// of its own.
 auto Fair::set_next_thread(RunQueue &runtime, Thread *next) -> void {
     runtime.queue<Discipline::Normal>().verify();
 
@@ -425,13 +436,61 @@ auto Fair::set_next_thread(RunQueue &runtime, Thread *next) -> void {
     set_next_object(runtime, ctx);
 }
 
+/// Until the request of |next| is spent, or sooner, until a waiting thread that
+/// this pick passed over because it owes service is owed it again. It gets there
+/// by the running thread's clock alone: no wakeup and no block tells the CPU, so
+/// unless it picks again then, the thread waits for the rest of the request.
+///
+/// Which of them count depends on how |next| came to run:
+///
+///  - It had the CPU already, and goes on because every waiting thread owes. The
+///    first of them that no longer does is to have it.
+///  - It came from the queue. Then a thread that woke and has not run since
+///    counts, if its deadline comes before those of all who are owed service, so
+///    that it would be the next pick. Had it owed nothing it would have had the
+///    CPU at its wakeup, and that is only put off. A thread that had the CPU
+///    since does not count: it waits for its turn, and would otherwise cut the
+///    slice short the moment it is level with |next|, and |next| its own in
+///    turn, over and over.
+///
+/// The walk ends at the first thread that is owed service, as the pick's does.
+auto Fair::slice_left(RunQueue &runtime, Thread *next) -> SchedDuration {
+    auto &rq = runtime.queue<Discipline::Normal>();
+    rq.verify();
+
+    auto &ctx = next->scheduler_state();
+    // The thread switched to becomes the current one after this.
+    auto const had_the_cpu = next == runtime.current_thread();
+
+    SchedulerState const *first = nullptr;
+    for (auto &waiting: rq) {
+        if (rq.is_eligible(waiting)) {
+            break;
+        }
+        auto const counts = had_the_cpu || waiting.m_fair.is_awaiting_first_run;
+        if (counts && (first == nullptr || waiting.vruntime() < first->vruntime())) {
+            first = &waiting;
+        }
+    }
+
+    auto const left = to_real_time(ctx.m_fair.vdeadline - ctx.m_fair.vruntime, ctx.weight());
+    if (first == nullptr) {
+        return left;
+    }
+    return std::min(left,
+                    time_until_eligible(rq.total_vruntime(), rq.total_weight(),
+                                        first->vruntime() - rq.zero_vruntime(), ctx.weight()));
+}
+
 /// |curr| voluntarily gives up the cpu.
 ///
 /// Under EEVDF the pick is "the eligible object with the earliest virtual
 /// deadline", so yielding is not a requeue -- it is giving up that earliest
-/// deadline. Pushing the deadline out by one whole request is what lets some
-/// other runnable thread win the next pick, while leaving eligibility (and
-/// therefore long-run fairness) untouched.
+/// deadline. What is left of the request is given up and another one started,
+/// which puts the deadline one whole request out: that is what lets some other
+/// runnable thread win the next pick, while leaving eligibility (and therefore
+/// long-run fairness) untouched. A whole request is as far as it goes, however
+/// often the thread yields.
 auto Fair::yield_thread(RunQueue &runtime, Thread *curr) -> void {
     auto &rq = runtime.queue<Discipline::Normal>();
     rq.verify();
@@ -446,8 +505,7 @@ auto Fair::yield_thread(RunQueue &runtime, Thread *curr) -> void {
     // up-to-date vruntime rather than a stale one.
     update_thread(runtime, curr);
 
-    auto &ctx = curr->scheduler_state();
-    ctx.m_fair.vdeadline += to_virtual_time(ctx.m_timeslice.length(), ctx.weight());
+    start_request(curr->scheduler_state());
 
     runtime.mark_preempt_pending();
 }

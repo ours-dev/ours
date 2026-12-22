@@ -198,6 +198,8 @@ struct FairState {
     SchedDuration vdeadline;
     SchedDuration vlag;
     usize generations;
+    /// Woken, and not run since (Fair::slice_left()).
+    bool is_awaiting_first_run;
 };
 
 /// The round-robin discipline's per-thread state: where the thread stands in
@@ -355,8 +357,9 @@ class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
 
     /// What is left of the slice that started when this thread was last
     /// picked: the slice's length less the time charged since, never below
-    /// zero. When it ends is this CPU's preemption deadline
-    /// (Scheduler::set_next_thread()).
+    /// zero. For a discipline that starts a slice at every pick by moving
+    /// m_prev_exec_runtime, as round-robin does; Fair's slice is a request, kept
+    /// across picks in its virtual deadline (Fair::slice_left()).
     [[nodiscard]]
     FORCE_INLINE
     auto remaining_slice() const -> SchedDuration {
@@ -433,9 +436,10 @@ class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
     CpuNum m_wake_cpu;
 
     /// The framework's own accounting: how long this thread has run, and where
-    /// the current slice started counting from. Every discipline charges time
-    /// the same way -- `RunQueue::charge_current()` hands back the interval --
-    /// so these belong to the framework rather than to any one discipline.
+    /// the current slice started counting from (remaining_slice()). Every
+    /// discipline charges time the same way -- `RunQueue::charge_current()` hands
+    /// back the interval -- so these belong to the framework rather than to any
+    /// one discipline.
     SchedDuration m_exec_runtime;
     SchedDuration m_prev_exec_runtime;
 

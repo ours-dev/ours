@@ -557,14 +557,14 @@ auto Scheduler::set_next_thread(Thread *next) -> void {
 
     ctx.schedule()->set_next_thread(m_run_queue, next);
 
-    // The slice the discipline has just started ends at this CPU's preemption
-    // deadline, so it is set on every pick, the running thread picked again
-    // included, and nothing ticks to see whether the slice is over. The idle
+    // The discipline says how long |next| may run, and that ends at this CPU's
+    // preemption deadline, so it is set on every pick, the running thread picked
+    // again included, and nothing ticks to see whether the time is up. The idle
     // thread has no slice: an idle CPU is woken by its timers alone.
     if (next == m_idle_thread) {
         m_run_queue.clear_preemption_deadline();
     } else {
-        m_run_queue.set_preemption_deadline(ctx.remaining_slice());
+        m_run_queue.set_preemption_deadline(ctx.schedule()->slice_left(m_run_queue, next));
     }
 }
 

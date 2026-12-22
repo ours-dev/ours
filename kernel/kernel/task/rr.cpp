@@ -147,6 +147,12 @@ auto RoundRobin::set_next_thread(RunQueue &rq, Thread *next) -> void {
     rq.restart_current_slice();
 }
 
+/// The whole slice that set_next_thread() has just started: whoever waits has its turn when it is
+/// over, and not before.
+auto RoundRobin::slice_left(RunQueue &, Thread *const next) const -> SchedDuration {
+    return next->scheduler_state().remaining_slice();
+}
+
 auto RoundRobin::profile_changed_preempt(RunQueue &, Thread *, Thread *) const -> bool {
     return false;
 }

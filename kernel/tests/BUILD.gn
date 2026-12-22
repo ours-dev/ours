@@ -261,6 +261,14 @@ kernel_test("fair_lag") {
   deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
 }
 
+kernel_test("fair_request") {
+  sources = [
+    "fair_request_test.cpp",
+    "scheduler_test_access.hpp",
+  ]
+  deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
+}
+
 kernel_test("rr_place") {
   sources = [
     "rr_place_test.cpp",
@@ -409,6 +417,7 @@ source_set("kernel.tests") {
     ":mutex_stress",
     ":override_stress",
     ":fair_lag",
+    ":fair_request",
     ":rr_place",
     ":wait_queue_key",
     ":page_reclaim",

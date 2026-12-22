@@ -36,6 +36,37 @@ struct SchedulerTestAccess {
         usize count = 0;
     };
 
+    /// Where each thread that waits in a CPU's queue stands: its virtual time, and the virtual time
+    /// its request ends at. A waiting thread is charged nothing, so both are what it left the CPU,
+    /// or was placed, with. All zero under a discipline that keeps no virtual time.
+    struct Requests {
+        struct Entry {
+            Thread *thread = nullptr;
+            SchedDuration vruntime{};
+            SchedTime deadline{};
+        };
+        Entry entries[CAPACITY]{};
+        usize count = 0;
+    };
+
+    static auto waiting_requests(CpuNum const cpu) -> Requests {
+        auto &scheduler = Scheduler::Current::get(cpu);
+        Requests requests;
+        Guard<sync::SpinLock, IrqSave> guard{scheduler.get_lock()};
+        scheduler.m_run_queue.queue<Discipline::Normal>().for_each(
+            [&requests](SchedulerState &ctx) -> bool {
+                if (requests.count == CAPACITY) {
+                    return false;
+                }
+                requests.entries[requests.count] = {.thread = Scheduler::thread_of(ctx),
+                                                    .vruntime = ctx.vruntime(),
+                                                    .deadline = ctx.virtual_deadline()};
+                requests.count += 1;
+                return true;
+            });
+        return requests;
+    }
+
     static auto snapshot(CpuNum const cpu) -> Snapshot {
         auto &scheduler = Scheduler::Current::get(cpu);
         Snapshot shot;

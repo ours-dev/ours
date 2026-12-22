@@ -7,9 +7,8 @@
 // quiet machine:
 //
 //   - two threads spinning on the highest online CPU take turns, and every
-//     turn ends within a little of at most MAX_SLICES_IN_A_ROW slices: none
-//     runs on, which no tick would stop now, and most are a whole number of
-//     slices long;
+//     turn ends within a little of one slice: none runs on, which no tick
+//     would stop now, and most are a whole slice long;
 //   - a timer due on that CPU before the running slice ends fires on time:
 //     the device is armed for the earlier of the two;
 //   - no other CPU passes a preemption deadline: an idle thread has no slice,
@@ -63,15 +62,12 @@ namespace {
     /// How much shorter than its slices a turn may be and still count as a
     /// whole one.
     constexpr auto EARLY = Milliseconds(1);
-    /// How many slices one spinner may run in a row. Round-robin hands the CPU
-    /// over at every slice end: one. By the model of the queue (not instrumented),
-    /// Fair keeps a weighted lag, and a waiter that
-    /// is ahead of the mean by a sliver (the difference between two timer
-    /// latencies) is not eligible, so the running thread is picked again for a
-    /// new slice; the test starts the spinners back to back and so sits on that
-    /// near-tie. The waiter's lead is at most a slice and a latency, so the test
-    /// does not allow a third.
-    constexpr usize MAX_SLICES_IN_A_ROW = 1 + static_cast<usize>(SCHED_NORMAL_DISCIPLINE_FAIR);
+    /// How many slices one spinner may run in a row: the CPU is handed over at
+    /// every slice's end. Under Fair the spinner that waits may owe a sliver of
+    /// service then, the difference between two timer latencies, and the one
+    /// running goes on until it no longer does (Fair::slice_left()), which the
+    /// lateness allowed below covers.
+    constexpr usize MAX_SLICES_IN_A_ROW = 1;
     /// How far ahead the probe timer is due: well inside a slice. How late it
     /// may fire with a one-shot device: timer.test's bound, a fifth of a tick.
     /// A device armed for the slice's end instead would make it late by the

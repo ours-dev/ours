@@ -99,8 +99,8 @@ class TimerQueue: public mm::CpuLocal::Current<TimerQueue> {
     [[nodiscard]]
     static auto num_refused_programs() -> usize;
 
-    /// How many times |cpu|'s preemption deadline has passed since boot: the slices that ran to
-    /// their end there. Zero on a CPU that stayed idle (preempt.test).
+    /// How many times |cpu|'s preemption deadline has passed since boot: how often the running
+    /// thread's time was up there. Zero on a CPU that stayed idle (preempt.test).
     [[nodiscard]]
     static auto num_preemption_deadlines_passed(CpuNum cpu) -> u64;
 

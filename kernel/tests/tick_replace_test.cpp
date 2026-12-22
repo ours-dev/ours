@@ -43,7 +43,7 @@
 //     lock, and the CPU arms no timer that would visit the queue later, so
 //     the queue sends itself a timer IPI. The CPU must end on its own device;
 //     without the IPI it stayed on the refusing one, with no tick. A timer
-//     due before the new slice ends keeps the pick from writing the device
+//     due before the slice ends keeps the pick from writing the device
 //     at all; the case then tries again. Its device is made once and kept,
 //     as the fifth case's is.
 //
@@ -588,7 +588,7 @@ namespace {
 
         // The sixth: the first deadline refused is a preemption deadline. The
         // yield picks this thread again, as the one runnable here, and the
-        // pick sets a deadline a new slice away, which the device refuses.
+        // pick sets the deadline at the end of its slice, which the device refuses.
         // Nothing after it visits the queue: this thread arms no timer while
         // it spins.
         //
