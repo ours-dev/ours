@@ -309,7 +309,7 @@ Fair:
 
 - `threads before` falls from `k` to 0 in all 30 rows of all six cases, under both disciplines (the column shows round-robin's; Fair's is the same).
 - The fall in `h after release` divided by `k` is `c` plus 0.08 to 0.2 ms, the cost of one hand-off on the way.
-- **Under Fair at `k` = 16 one section is often still waited for**, and the key is not why: `threads before` is 0, so the holder had the gate first. `h after release` is about one `c` over the floor in 9 of the 30 rows at `c` = 10 ms and in 14 at 1 ms (p90 10.3 and 1.26 ms). Every other thread is parked or done at that point, so one more section can only be the next owner of the gate, woken by the holder's release, running before the heavy thread does. This matches item 5 of `docs/repairs/261216/kernel-task-sched.md`; the choice between the two runnable threads is Fair's and is not examined here. No round-robin row has it.
+- **Under Fair at `k` = 16 one section is often still waited for**, and the key is not why: `threads before` is 0, so the holder had the gate first. `h after release` is about one `c` over the floor in 9 of the 30 rows at `c` = 10 ms and in 14 at 1 ms (p90 10.3 and 1.26 ms). Every other thread is parked or done at that point, so one more section can only be the next owner of the gate, woken by the holder's release, running before the heavy thread does. The choice between the two runnable threads is Fair's: see "Under Fair after 2026-12-22". No round-robin row has it.
 
 **Worst: the light waiter pays `k` times `c`, under round-robin only.**
 
@@ -322,6 +322,41 @@ Fair:
 - Under Fair the key changes nothing here: the heavy threads passed the light one before it too.
 - The loss is bounded: a heavier thread that parks long enough after the light one does not pass it (`WaitKey.AHeavierWaiterDoesNotPassOneThatArrivedLongBefore`, tested, not measured here).
 
+## Under Fair after 2026-12-22
+
+`dff81ab8e` changed where Fair places a thread that comes back to its run queue (`docs/changes/261222/kernel-task-sched.md`). The key is not touched, and two figures of this report moved. Three boots of 10 rounds of each build, booted side by side: `wait-queue-key/lag-before-fair.csv` (`17675c56e`) and `wait-queue-key/lag-after-fair.csv`. The rows that moved:
+
+Before:
+
+| case | metric | unit | n | min | median | p90 | p99 | max | mean | stddev |
+|---|---|---|---|---|---|---|---|---|---|---|
+| typical-k0-c100us | hand-off | us | 30 | 172.1 | 173.0 | 173.7 | 174.9 | 175.4 | 173.1 | 0.75 |
+| typical-k1-c100us | hand-off | us | 30 | 22.7 | 23.6 | 24.4 | 26.3 | 26.5 | 23.8 | 0.77 |
+| best-k0 | h after release | ms | 30 | 0.043 | 0.065 | 0.0963 | 0.13 | 0.13 | 0.0696 | 0.0212 |
+| best-k4-c100us | h after release | ms | 30 | 0.094 | 0.12 | 0.17 | 0.26 | 0.29 | 0.13 | 0.0375 |
+| best-k4-c1ms | h after release | ms | 30 | 0.088 | 0.11 | 0.14 | 0.14 | 0.15 | 0.11 | 0.0148 |
+| best-k4-c10ms | h after release | ms | 30 | 0.055 | 0.11 | 0.16 | 0.17 | 0.18 | 0.12 | 0.0248 |
+| best-k16-c100us | h after release | ms | 30 | 0.10 | 0.12 | 0.16 | 0.25 | 0.28 | 0.13 | 0.0324 |
+| best-k16-c1ms | h after release | ms | 30 | 0.11 | 0.12 | 0.16 | 0.29 | 0.31 | 0.14 | 0.0414 |
+| best-k16-c10ms | h after release | ms | 30 | 0.11 | 0.13 | 0.15 | 0.22 | 0.23 | 0.13 | 0.0238 |
+
+After:
+
+| case | metric | unit | n | min | median | p90 | p99 | max | mean | stddev |
+|---|---|---|---|---|---|---|---|---|---|---|
+| typical-k0-c100us | hand-off | us | 30 | 102.6 | 113.2 | 116.3 | 119.1 | 119.7 | 112.4 | 3.77 |
+| typical-k1-c100us | hand-off | us | 30 | 80.2 | 84.4 | 86.9 | 89.3 | 89.8 | 84.4 | 2.37 |
+| best-k0 | h after release | ms | 30 | 0.029 | 0.048 | 0.0961 | 0.11 | 0.11 | 0.0558 | 0.0211 |
+| best-k4-c100us | h after release | ms | 30 | 0.096 | 0.13 | 0.29 | 0.41 | 0.45 | 0.18 | 0.0935 |
+| best-k4-c1ms | h after release | ms | 30 | 0.079 | 0.13 | 1.13 | 1.16 | 1.17 | 0.28 | 0.35 |
+| best-k4-c10ms | h after release | ms | 30 | 0.086 | 0.13 | 10.2 | 10.2 | 10.3 | 1.47 | 3.48 |
+| best-k16-c100us | h after release | ms | 30 | 0.10 | 0.13 | 0.24 | 0.25 | 0.25 | 0.15 | 0.0482 |
+| best-k16-c1ms | h after release | ms | 30 | 0.11 | 0.17 | 1.16 | 2.19 | 2.19 | 0.49 | 0.61 |
+| best-k16-c10ms | h after release | ms | 30 | 0.12 | 0.16 | 10.2 | 24.6 | 30.4 | 2.85 | 6.46 |
+
+- **`hand-off` moves because of a spin in the `Mutex`.** A contender on the same CPU as a new owner spins 150 us for nothing, when the `Mutex` was handed over and nobody else is queued (`docs/repairs/261222/kernel-sync.md` item 1). In a scratch build where the releaser records the owner's CPU, one boot of 10 rounds of each, the medians are 24.4 and 24.4 us before the change to Fair and 18.1 and 24.0 after it, for `k` = 0 and 1. The change to Fair only moved how often two equal threads meet in the order that spins. It is also why `k` = 0 cost eight times as much as `k` = 1.
+- **`h after release` has a tail of one section, rarely two or three, and Fair's pick is why.** With `c` of 1 and 10 ms, 22 of 120 rows after the change and none of 120 before. The same code as "before" had 23 of 60 at `k` = 16 in the run of this report's stage 1, so how often it comes depends on more than the change. The heavy thread owes a little service when it wakes, is not eligible for that long, and nothing looks at it again until the running thread's section ends. In a scratch build that looks again after 1 ms the longest of 20 rows at 10 ms is 1.5 ms. Item 9 of `docs/repairs/261103/kernel-task-sched.md`.
+
 ## Conclusion
 
 In the scenario the kernel produces today the key gains nothing and costs about 0.46 us a park in this emulator, most of it the clock read. It pays off only when a boosted holder is queued behind other waiters, where it saves `k` times `c`; the kernel has not yet produced more than one such waiter except in two parks of `ktest all`. Its price in the other direction is the light waiter it passes, `k` times `c`, a change under round-robin and not under Fair.
@@ -333,4 +368,3 @@ Not measured, and what the numbers do not say:
 - The cost of the re-key itself (98 requeues in 77,220 parks).
 - A continuous stream of heavy arrivals, and an arrival gap past the window, which would show whether the scheduling period is a good `P`.
 - A chain of more than one queue, where each queue adds its own `k` times `c`.
-- Why `hand-off` at `k` = 0 is eight times that at `k` = 1.
