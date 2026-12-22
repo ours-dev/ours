@@ -2,6 +2,7 @@
 /// Copyright (c) 2026 ours Developers
 #include <syscall/handlers.hpp>
 
+#include <event_ring_k/cap_uandle.hpp>
 #include <event_ring_k/engine.hpp>
 #include <ours/event_ring.hpp>
 #include <ours/object/handle.hpp>
@@ -38,9 +39,9 @@ namespace {
 /// Allocates a logical service Endpoint decoupling badged client routing identity from attached
 /// physical SPSC worker EventRings.
 auto endpoint_create(EndpointCreateOptions const options,
-                     user_copy::UserOutPtr<CapToken> const cap_out) -> Status {
+                     user_copy::UserOutPtr<ours::Uandle> const out) -> Status {
     if (options != EndpointCreateOptions::None ||
-        !user_copy::is_user_range(cap_out.address(), sizeof(CapToken))) {
+        !user_copy::is_user_range(out.address(), sizeof(ours::Uandle))) {
         return Status::InvArgs;
     }
     auto *const process = ProcessDispatcher::current();
@@ -52,26 +53,27 @@ auto endpoint_create(EndpointCreateOptions const options,
     auto cached_tok = before_tok;
     auto &engine = KernelRingEngine::global();
 
-    CapToken minted = CapToken::Invalid;
+    ours::Uandle minted = ours::Uandle::Invalid;
     if (auto const st = engine.create_endpoint(domain_koid, options, &minted, &cached_tok);
         st != Status::Ok) {
         return st;
     }
     sync_sandbox_token(*process, before_tok, cached_tok);
 
-    if (auto const st = cap_out.copy_to_user(minted); st != Status::Ok) {
-        auto _ = engine.revoke_cap(domain_koid, minted, CapToken::Invalid, &cached_tok);
+    if (auto const st = out.copy_to_user(minted); st != Status::Ok) {
+        auto _ = engine.close_cap_handle(domain_koid, minted, &cached_tok);
         return st;
     }
     return Status::Ok;
 }
 
 /// Allocates a pinned physically contiguous shared-memory EventRing (`16..256` entries) and
-/// publishes both its capability token and its mappable VMO handle in rollback-safe order.
-auto ring_create(RingCreateOptions const options, user_copy::UserOutPtr<CapToken> const cap_out,
+/// publishes both its ring `Uandle` and its mappable VMO `Uandle` in rollback-safe order.
+auto ring_create(RingCreateOptions const options,
+                 user_copy::UserOutPtr<ours::Uandle> const ring_out,
                  user_copy::UserOutPtr<ours::Uandle> const vmo_out) -> Status {
     if (ring_capacity_from_options(options) == 0u ||
-        !user_copy::is_user_range(cap_out.address(), sizeof(CapToken)) ||
+        !user_copy::is_user_range(ring_out.address(), sizeof(ours::Uandle)) ||
         !user_copy::is_user_range(vmo_out.address(), sizeof(ours::Uandle))) {
         return Status::InvArgs;
     }
@@ -85,7 +87,7 @@ auto ring_create(RingCreateOptions const options, user_copy::UserOutPtr<CapToken
     auto cached_tok = before_tok;
     auto &engine = KernelRingEngine::global();
 
-    CapToken minted = CapToken::Invalid;
+    ours::Uandle minted = ours::Uandle::Invalid;
     KernelHandle<VmoDispatcher> vmo;
     Rights vmo_rights = Rights::None;
     if (auto const st = engine.create_ring(domain_koid, options, &minted, &vmo, &vmo_rights,
@@ -98,17 +100,17 @@ auto ring_create(RingCreateOptions const options, user_copy::UserOutPtr<CapToken
     auto handle =
         object::Handle::make(KernelHandle<object::Dispatcher>(ustl::move(vmo)), vmo_rights);
     if (!handle) {
-        auto _ = engine.revoke_cap(domain_koid, minted, CapToken::Invalid, &cached_tok);
+        auto _ = engine.close_cap_handle(domain_koid, minted, &cached_tok);
         return Status::NoResource;
     }
 
     auto &table = process->handle_table();
-    if (auto const st = cap_out.copy_to_user(minted); st != Status::Ok) {
-        auto _ = engine.revoke_cap(domain_koid, minted, CapToken::Invalid, &cached_tok);
+    if (auto const st = ring_out.copy_to_user(minted); st != Status::Ok) {
+        auto _ = engine.close_cap_handle(domain_koid, minted, &cached_tok);
         return st;
     }
     if (auto const st = vmo_out.copy_to_user(table.value_of(*handle)); st != Status::Ok) {
-        auto _ = engine.revoke_cap(domain_koid, minted, CapToken::Invalid, &cached_tok);
+        auto _ = engine.close_cap_handle(domain_koid, minted, &cached_tok);
         return st;
     }
 
@@ -116,60 +118,71 @@ auto ring_create(RingCreateOptions const options, user_copy::UserOutPtr<CapToken
     return Status::Ok;
 }
 
-/// Derives a narrower or one-way badged capability from |src_cap| (`BadHandle > AccessDenied >
-/// InvArgs`, design 4.5), rolling back the minted slot if copying |out_cap| faults.
-auto cap_attenuate(CapToken const src_cap, CapRights const rights_mask, u64 const badge,
-                   user_copy::UserOutPtr<CapToken> const out_cap) -> Status {
+/// Derives a narrower or one-way badged `Uandle` from |src_handle| (`BadHandle > AccessDenied >
+/// InvArgs`), rolling back the minted slot if copying |out_handle| faults.
+auto handle_mint(ours::Uandle const src_handle, Rights const rights_mask, u64 const badge,
+                 user_copy::UserOutPtr<ours::Uandle> const out_handle) -> Status {
     auto *const process = ProcessDispatcher::current();
     if (process == nullptr) {
         return Status::BadState;
     }
+    if (!event_ring_k::is_cap_uandle(src_handle)) {
+        if (src_handle != ours::Uandle::Invalid) {
+            ustl::Arc<object::Dispatcher> disp;
+            Rights held = Rights::None;
+            if (process->handle_table().get_untyped(src_handle, &disp, &held) == Status::Ok) {
+                return badge != 0u ? Status::AccessDenied : Status::BadType;
+            }
+        }
+        return Status::BadHandle;
+    }
+
     auto const domain_koid = process->koid();
     auto const before_tok = process->sandbox_token();
     auto cached_tok = before_tok;
     auto &engine = KernelRingEngine::global();
 
     if (auto const st =
-            engine.precheck_attenuate(domain_koid, src_cap, rights_mask, badge, &cached_tok);
+            engine.precheck_mint(domain_koid, src_handle, rights_mask, badge, &cached_tok);
         st != Status::Ok) {
         return st;
     }
     sync_sandbox_token(*process, before_tok, cached_tok);
-    if (!user_copy::is_user_range(out_cap.address(), sizeof(CapToken))) {
+    if (!user_copy::is_user_range(out_handle.address(), sizeof(ours::Uandle))) {
         return Status::InvArgs;
     }
 
-    CapToken derived = CapToken::Invalid;
+    ours::Uandle derived = ours::Uandle::Invalid;
     if (auto const st =
-            engine.attenuate_cap(domain_koid, src_cap, rights_mask, badge, &derived, &cached_tok);
+            engine.mint_handle(domain_koid, src_handle, rights_mask, badge, &derived, &cached_tok);
         st != Status::Ok) {
         return st;
     }
-    if (auto const st = out_cap.copy_to_user(derived); st != Status::Ok) {
-        auto _ = engine.revoke_cap(domain_koid, derived, CapToken::Invalid, &cached_tok);
+    if (auto const st = out_handle.copy_to_user(derived); st != Status::Ok) {
+        auto _ = engine.revoke_handle(domain_koid, derived, ours::Uandle::Invalid, &cached_tok);
         return st;
     }
     return Status::Ok;
 }
 
-/// Revokes |target_cap| and optionally posts a `BadgeRevoked` completion onto |notify_ring_cap|.
-auto cap_revoke(CapToken const target_cap, CapToken const notify_ring_cap) -> Status {
+/// Revokes |target_handle| and optionally posts a `BadgeRevoked` completion onto |notify_ring|.
+auto handle_revoke(ours::Uandle const target_handle, ours::Uandle const notify_ring) -> Status {
     auto *const process = ProcessDispatcher::current();
     if (process == nullptr) {
         return Status::BadState;
     }
     auto const before_tok = process->sandbox_token();
     auto cached_tok = before_tok;
-    auto const st = KernelRingEngine::global().revoke_cap(process->koid(), target_cap,
-                                                          notify_ring_cap, &cached_tok);
+    auto const st = KernelRingEngine::global().revoke_handle(process->koid(), target_handle,
+                                                             notify_ring, &cached_tok);
     sync_sandbox_token(*process, before_tok, cached_tok);
     return st;
 }
 
-/// Commits up to |max_submit| SQ descriptors from |ring_cap| and reports committed submissions and
-/// ready CQ completions, optionally blocking up to |deadline| on send backpressure (`WaitSend`)
-/// and/or completion arrival (`Wait`). Resolves |ring_cap| ahead of option and pointer checks.
-auto ring_enter(CapToken const ring_cap, u32 const max_submit, RingEnterOptions const options,
+/// Enters |ring| to flush up to |max_submit| SQ descriptors and optionally block for send credits
+/// (`RingEnterOptions::WaitSend`) or ready CQ completions (`RingEnterOptions::Wait`) up to
+/// |deadline|.
+auto ring_enter(ours::Uandle const ring, u32 const max_submit, RingEnterOptions const options,
                 Instant const deadline, user_copy::UserOutPtr<u32> const submitted_out,
                 user_copy::UserOutPtr<u32> const cq_ready_out) -> Status {
     auto *const process = ProcessDispatcher::current();
@@ -181,29 +194,47 @@ auto ring_enter(CapToken const ring_cap, u32 const max_submit, RingEnterOptions 
     auto cached_tok = before_tok;
     auto &engine = KernelRingEngine::global();
 
-    if (auto const st = engine.validate_enter_cap(domain_koid, ring_cap, &cached_tok);
+    if (auto const st = engine.validate_enter_cap(domain_koid, ring, &cached_tok);
         st != Status::Ok) {
+        if (!event_ring_k::is_cap_uandle(ring) && ring != ours::Uandle::Invalid) {
+            ustl::Arc<object::Dispatcher> disp;
+            Rights held = Rights::None;
+            if (process->handle_table().get_untyped(ring, &disp, &held) == Status::Ok) {
+                return Status::BadType;
+            }
+        }
         return st;
     }
     sync_sandbox_token(*process, before_tok, cached_tok);
-    if (has_unknown_enter_options(options) ||
-        !user_copy::is_user_range(submitted_out.address(), sizeof(u32)) ||
-        !user_copy::is_user_range(cq_ready_out.address(), sizeof(u32))) {
+
+    if (has_unknown_enter_options(options)) {
+        return Status::InvArgs;
+    }
+    if (!submitted_out.is_null() &&
+        !user_copy::is_user_range(submitted_out.address(), sizeof(u32))) {
+        return Status::InvArgs;
+    }
+    if (!cq_ready_out.is_null() && !user_copy::is_user_range(cq_ready_out.address(), sizeof(u32))) {
         return Status::InvArgs;
     }
 
     u32 submitted = 0;
     u32 cq_ready = 0;
-    auto const st = engine.enter_ring(domain_koid, ring_cap, max_submit, options, deadline,
-                                      &submitted, &cq_ready, &cached_tok);
+    auto const st = engine.enter_ring(domain_koid, ring, max_submit, options, deadline, &submitted,
+                                      &cq_ready, &cached_tok);
     if (st != Status::Ok && st != Status::TimeOut && st != Status::ShouldWait) {
         return st;
     }
-    if (auto const copy_st = submitted_out.copy_to_user(submitted); copy_st != Status::Ok) {
-        return copy_st;
+
+    if (!submitted_out.is_null()) {
+        if (auto const copy_st = submitted_out.copy_to_user(submitted); copy_st != Status::Ok) {
+            return copy_st;
+        }
     }
-    if (auto const copy_st = cq_ready_out.copy_to_user(cq_ready); copy_st != Status::Ok) {
-        return copy_st;
+    if (!cq_ready_out.is_null()) {
+        if (auto const copy_st = cq_ready_out.copy_to_user(cq_ready); copy_st != Status::Ok) {
+            return copy_st;
+        }
     }
     return st;
 }

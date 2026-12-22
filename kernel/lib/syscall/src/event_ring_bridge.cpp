@@ -2,6 +2,7 @@
 /// Copyright (c) 2026 ours Developers
 #include <syscall/handlers.hpp>
 
+#include <event_ring_k/cap_uandle.hpp>
 #include <event_ring_k/engine.hpp>
 #include <ours/event_ring.hpp>
 #include <ours/irq/mod.hpp>
@@ -23,28 +24,30 @@ namespace {
     using object::ResourceDispatcher;
     using object::VmoDispatcher;
 
-    constexpr u32 VALID_CAP_RIGHTS_MASK =
-        std::to_underlying(CapRights::Read) | std::to_underlying(CapRights::Write) |
-        std::to_underlying(CapRights::Execute) | std::to_underlying(CapRights::Send) |
-        std::to_underlying(CapRights::Receive) | std::to_underlying(CapRights::Grant) |
-        std::to_underlying(CapRights::Mint) | std::to_underlying(CapRights::Manage);
-
-    constexpr u32 HW_TOKEN_MAX_RIGHTS =
-        std::to_underlying(CapRights::Receive) | std::to_underlying(CapRights::Send) |
-        std::to_underlying(CapRights::Grant) | std::to_underlying(CapRights::Manage);
-
-    constexpr u32 ASYNC_TOKEN_MAX_RIGHTS = std::to_underlying(CapRights::Receive) |
-                                           std::to_underlying(CapRights::Grant) |
-                                           std::to_underlying(CapRights::Manage);
-
-    [[nodiscard]]
-    constexpr auto has_unknown_rights_bits(CapRights const rights) noexcept -> bool {
-        return (std::to_underlying(rights) & ~VALID_CAP_RIGHTS_MASK) != 0u;
-    }
+    constexpr Rights VIRTUAL_IRQ_MAX_RIGHTS = EVENT_SOURCE_DEFAULT_RIGHTS | Rights::Write;
+    constexpr Rights ASYNC_SOURCE_MAX_RIGHTS = EVENT_SOURCE_DEFAULT_RIGHTS;
 
     [[nodiscard]]
     constexpr auto is_signal_importable_type(ObjectType const type) noexcept -> bool {
         return type == ObjectType::Process || type == ObjectType::Thread || type == ObjectType::Job;
+    }
+
+    [[nodiscard]]
+    constexpr auto check_source_rights(Rights const requested, Rights const max_allowed,
+                                       Rights *const effective_out) noexcept -> Status {
+        if (requested == Rights::SameRights) {
+            *effective_out = max_allowed;
+            return Status::Ok;
+        }
+        auto const known = requested & event_ring_k::VALID_CAP_USER_RIGHTS;
+        if ((std::to_underlying(known) & ~std::to_underlying(max_allowed)) != 0u) {
+            return Status::AccessDenied;
+        }
+        if (event_ring_k::has_unknown_cap_user_rights(requested)) {
+            return Status::InvArgs;
+        }
+        *effective_out = requested;
+        return Status::Ok;
     }
 
     FORCE_INLINE
@@ -56,11 +59,11 @@ namespace {
     }
 } // namespace
 
-/// Isolated coexistence bridge converting a bootstrap VMO, IRQ resource, synthetic interrupt/timer
-/// selector (`HW_TOKEN_VIRTUAL`, `EVENT_SOURCE_TIMER`), or task handle (`Process`, `Thread`, `Job`)
-/// into an ECS `CapToken` inside the caller's capability table.
-auto cap_import(ours::Uandle const handle, u64 const aux, CapRights const rights_mask,
-                user_copy::UserOutPtr<CapToken> const out_cap) -> Status {
+/// Mints an EventRing-bindable `ours::Uandle` from an IRQ resource (`pack_irq_source_aux`), a
+/// synthetic interrupt or monotonic timer selector (`EVENT_SOURCE_VIRTUAL_IRQ`,
+/// `EVENT_SOURCE_TIMER`), a bootstrap VMO, or a task handle (`Process`, `Thread`, `Job`).
+auto event_source_create(ours::Uandle const source, u64 const aux, Rights const rights_mask,
+                         user_copy::UserOutPtr<ours::Uandle> const out) -> Status {
     auto *const process = ProcessDispatcher::current();
     if (process == nullptr) {
         return Status::BadState;
@@ -69,32 +72,32 @@ auto cap_import(ours::Uandle const handle, u64 const aux, CapRights const rights
     auto const before_tok = process->sandbox_token();
     auto cached_tok = before_tok;
     auto &engine = KernelRingEngine::global();
-    auto const known_rights = std::to_underlying(rights_mask) & VALID_CAP_RIGHTS_MASK;
 
-    if (handle == ours::Uandle::Invalid) {
-        if (aux != HW_TOKEN_VIRTUAL && aux != EVENT_SOURCE_TIMER) {
+    if (source == ours::Uandle::Invalid) {
+        if (aux != EVENT_SOURCE_VIRTUAL_IRQ && aux != EVENT_SOURCE_TIMER) {
             return Status::BadHandle;
         }
-        auto const allowed =
-            (aux == HW_TOKEN_VIRTUAL) ? HW_TOKEN_MAX_RIGHTS : ASYNC_TOKEN_MAX_RIGHTS;
-        if ((known_rights & ~allowed) != 0u) {
-            return Status::AccessDenied;
+        auto const max_allowed =
+            (aux == EVENT_SOURCE_VIRTUAL_IRQ) ? VIRTUAL_IRQ_MAX_RIGHTS : ASYNC_SOURCE_MAX_RIGHTS;
+        Rights effective = Rights::None;
+        if (auto const st = check_source_rights(rights_mask, max_allowed, &effective);
+            st != Status::Ok) {
+            return st;
         }
-        if (has_unknown_rights_bits(rights_mask) ||
-            !user_copy::is_user_range(out_cap.address(), sizeof(CapToken))) {
+        if (!user_copy::is_user_range(out.address(), sizeof(ours::Uandle))) {
             return Status::InvArgs;
         }
-        CapToken minted = CapToken::Invalid;
+        ours::Uandle minted = ours::Uandle::Invalid;
         auto const st =
-            aux == HW_TOKEN_VIRTUAL
-                ? engine.create_virtual_hw_token(domain_koid, rights_mask, &minted, &cached_tok)
-                : engine.create_timer_token(domain_koid, rights_mask, &minted, &cached_tok);
+            aux == EVENT_SOURCE_VIRTUAL_IRQ
+                ? engine.create_virtual_hw_token(domain_koid, effective, &minted, &cached_tok)
+                : engine.create_timer_token(domain_koid, effective, &minted, &cached_tok);
         if (st != Status::Ok) {
             return st;
         }
         sync_sandbox_token(*process, before_tok, cached_tok);
-        if (auto const copy_st = out_cap.copy_to_user(minted); copy_st != Status::Ok) {
-            auto _ = engine.revoke_cap(domain_koid, minted, CapToken::Invalid, &cached_tok);
+        if (auto const copy_st = out.copy_to_user(minted); copy_st != Status::Ok) {
+            auto _ = engine.close_cap_handle(domain_koid, minted, &cached_tok);
             return copy_st;
         }
         return Status::Ok;
@@ -102,7 +105,7 @@ auto cap_import(ours::Uandle const handle, u64 const aux, CapRights const rights
 
     ustl::Arc<Dispatcher> untyped;
     Rights handle_rights = Rights::None;
-    if (auto const st = process->handle_table().get_untyped(handle, &untyped, &handle_rights);
+    if (auto const st = process->handle_table().get_untyped(source, &untyped, &handle_rights);
         st != Status::Ok) {
         return st;
     }
@@ -112,19 +115,19 @@ auto cap_import(ours::Uandle const handle, u64 const aux, CapRights const rights
             st != Status::Ok) {
             return st;
         }
-        if (aux != 0u || has_unknown_rights_bits(rights_mask) ||
-            !user_copy::is_user_range(out_cap.address(), sizeof(CapToken))) {
+        if (aux != 0u || event_ring_k::has_unknown_cap_user_rights(rights_mask) ||
+            !user_copy::is_user_range(out.address(), sizeof(ours::Uandle))) {
             return Status::InvArgs;
         }
-        CapToken minted = CapToken::Invalid;
+        ours::Uandle minted = ours::Uandle::Invalid;
         if (auto const st = engine.import_vmo(domain_koid, vmo_disp->vmo(), handle_rights,
                                               rights_mask, &minted, &cached_tok);
             st != Status::Ok) {
             return st;
         }
         sync_sandbox_token(*process, before_tok, cached_tok);
-        if (auto const st = out_cap.copy_to_user(minted); st != Status::Ok) {
-            auto _ = engine.revoke_cap(domain_koid, minted, CapToken::Invalid, &cached_tok);
+        if (auto const st = out.copy_to_user(minted); st != Status::Ok) {
+            auto _ = engine.close_cap_handle(domain_koid, minted, &cached_tok);
             return st;
         }
         return Status::Ok;
@@ -147,51 +150,65 @@ auto cap_import(ours::Uandle const handle, u64 const aux, CapRights const rights
             return st;
         }
         auto const virq = static_cast<VIrqNum>(virq_raw);
-        if (irq::is_kernel_owned(virq) || (known_rights & ~ASYNC_TOKEN_MAX_RIGHTS) != 0u) {
+        if (irq::is_kernel_owned(virq)) {
             return Status::AccessDenied;
+        }
+        Rights effective = Rights::None;
+        if (auto const st = check_source_rights(rights_mask, ASYNC_SOURCE_MAX_RIGHTS, &effective);
+            st != Status::Ok) {
+            if (st == Status::AccessDenied) {
+                return st;
+            }
+            if (irq::source_for_irq(virq) == HIrqNum::Invalid) {
+                return Status::NoResource;
+            }
+            return st;
         }
         if (irq::source_for_irq(virq) == HIrqNum::Invalid) {
             return Status::NoResource;
         }
-        if (has_unknown_rights_bits(rights_mask) ||
-            !user_copy::is_user_range(out_cap.address(), sizeof(CapToken))) {
+        if (!user_copy::is_user_range(out.address(), sizeof(ours::Uandle))) {
             return Status::InvArgs;
         }
-        CapToken minted = CapToken::Invalid;
-        if (auto const st = engine.create_physical_hw_token(domain_koid, virq, rights_mask, &minted,
+        ours::Uandle minted = ours::Uandle::Invalid;
+        if (auto const st = engine.create_physical_hw_token(domain_koid, virq, effective, &minted,
                                                             &cached_tok, mode_raw);
             st != Status::Ok) {
             return st;
         }
         sync_sandbox_token(*process, before_tok, cached_tok);
-        if (auto const st = out_cap.copy_to_user(minted); st != Status::Ok) {
-            auto _ = engine.revoke_cap(domain_koid, minted, CapToken::Invalid, &cached_tok);
+        if (auto const st = out.copy_to_user(minted); st != Status::Ok) {
+            auto _ = engine.close_cap_handle(domain_koid, minted, &cached_tok);
             return st;
         }
         return Status::Ok;
     }
 
-    // Task lifecycle observation (`Process`, `Thread`, `Job`) imported as a oneshot SignalToken.
+    // Task lifecycle observation (`Process`, `Thread`, `Job`) imported as a oneshot signal source.
     if (!is_signal_importable_type(untyped->type())) {
         return Status::BadType;
     }
-    if (!(handle_rights & Rights::Wait) || (known_rights & ~ASYNC_TOKEN_MAX_RIGHTS) != 0u) {
+    if (!(handle_rights & Rights::Wait)) {
         return Status::AccessDenied;
     }
-    if ((aux >> 32u) != 0u || has_unknown_rights_bits(rights_mask) ||
-        !user_copy::is_user_range(out_cap.address(), sizeof(CapToken))) {
+    Rights effective = Rights::None;
+    if (auto const st = check_source_rights(rights_mask, ASYNC_SOURCE_MAX_RIGHTS, &effective);
+        st != Status::Ok) {
+        return st;
+    }
+    if ((aux >> 32u) != 0u || !user_copy::is_user_range(out.address(), sizeof(ours::Uandle))) {
         return Status::InvArgs;
     }
-    CapToken minted = CapToken::Invalid;
+    ours::Uandle minted = ours::Uandle::Invalid;
     if (auto const st = engine.create_signal_token(domain_koid, ustl::move(untyped),
                                                    static_cast<Signals>(static_cast<u32>(aux)),
-                                                   rights_mask, &minted, &cached_tok);
+                                                   effective, &minted, &cached_tok);
         st != Status::Ok) {
         return st;
     }
     sync_sandbox_token(*process, before_tok, cached_tok);
-    if (auto const st = out_cap.copy_to_user(minted); st != Status::Ok) {
-        auto _ = engine.revoke_cap(domain_koid, minted, CapToken::Invalid, &cached_tok);
+    if (auto const st = out.copy_to_user(minted); st != Status::Ok) {
+        auto _ = engine.close_cap_handle(domain_koid, minted, &cached_tok);
         return st;
     }
     return Status::Ok;

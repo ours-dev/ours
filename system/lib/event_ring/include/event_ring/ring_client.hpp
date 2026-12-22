@@ -29,14 +29,15 @@ concept TypedRpcMethod = requires {
 namespace detail {
     template <InlinePayload T>
     [[nodiscard]]
-    inline auto make_typed_send(ecs_cap::CapSlotId const target,
-                                ecs_cap::CapSlotId const reply_ring, u64 const ordinal,
-                                u32 const corr, T const &req) noexcept -> SubmissionEntry {
-        if constexpr (std::is_same_v<T, CapTransferDesc>) {
-            return SubmissionEntry::make_cap_transfer_send(target, reply_ring, req, ordinal, corr);
+    inline auto make_typed_send(ours::Uandle const target, ours::Uandle const reply_ring,
+                                u64 const ordinal, u32 const corr, T const &req) noexcept
+        -> SubmissionEntry {
+        if constexpr (std::is_same_v<T, HandleTransferDesc>) {
+            return SubmissionEntry::make_handle_transfer_send(target, reply_ring, req, ordinal,
+                                                              corr);
         } else if constexpr (std::is_same_v<T, FrameSliceDesc>) {
-            return SubmissionEntry::make_frame_slice_send(target, reply_ring, req.frame_slot,
-                                                          req.offset, req.length, ordinal, corr);
+            return SubmissionEntry::make_frame_slice_send(target, reply_ring, req.frame, req.offset,
+                                                          req.length, ordinal, corr);
         } else {
             return SubmissionEntry::make_send(target, reply_ring, ordinal, corr, req);
         }
@@ -44,10 +45,10 @@ namespace detail {
 
     template <InlinePayload T>
     [[nodiscard]]
-    inline auto make_typed_one_way(ecs_cap::CapSlotId const target, u64 const ordinal,
-                                   u32 const corr, T const &req) noexcept -> SubmissionEntry {
-        if constexpr (std::is_same_v<T, CapTransferDesc>) {
-            return SubmissionEntry::make_cap_transfer_one_way(target, req, ordinal, corr);
+    inline auto make_typed_one_way(ours::Uandle const target, u64 const ordinal, u32 const corr,
+                                   T const &req) noexcept -> SubmissionEntry {
+        if constexpr (std::is_same_v<T, HandleTransferDesc>) {
+            return SubmissionEntry::make_handle_transfer_one_way(target, req, ordinal, corr);
         } else {
             return SubmissionEntry::make_one_way(target, ordinal, corr, req);
         }
@@ -56,8 +57,8 @@ namespace detail {
     template <InlinePayload T>
     [[nodiscard]]
     inline auto decode_typed_cqe(CompletionEntry const &cqe) noexcept -> std::expected<T, RingErr> {
-        if constexpr (std::is_same_v<T, CapTransferDesc>) {
-            return cqe.read_cap_transfer();
+        if constexpr (std::is_same_v<T, HandleTransferDesc>) {
+            return cqe.read_handle_transfer();
         } else if constexpr (std::is_same_v<T, FrameSliceDesc>) {
             return cqe.read_frame_slice();
         } else {
@@ -67,11 +68,11 @@ namespace detail {
 
     struct VdsoRingEnter {
         [[nodiscard]]
-        auto operator()(ours::CapToken const ring_cap, u32 const max_submit,
+        auto operator()(ours::Uandle const ring, u32 const max_submit,
                         ours::RingEnterOptions const options, ours::Instant const deadline,
                         u32 *const submitted_out, u32 *const cq_ready_out) const noexcept
             -> ours::Status {
-            return ours::ring_enter(ring_cap, max_submit, options, deadline, submitted_out,
+            return ours::ring_enter(ring, max_submit, options, deadline, submitted_out,
                                     cq_ready_out);
         }
     };
@@ -99,25 +100,20 @@ class RingClient final {
     }
 
     [[nodiscard]]
-    constexpr auto token() const noexcept -> ours::CapToken {
-        return m_ring.token();
+    constexpr auto handle() const noexcept -> ours::Uandle {
+        return m_ring.handle();
     }
 
-    [[nodiscard]]
-    constexpr auto slot() const noexcept -> ecs_cap::CapSlotId {
-        return m_ring.slot();
-    }
-
-    /// Executes a typed two-way RPC on |target_cap| with optional absolute |deadline| in a single
+    /// Executes a typed two-way RPC on |target| with optional absolute |deadline| in a single
     /// `WaitSend | Wait` system call, filtering out stale completions from prior timed-out calls.
     template <TypedRpcMethod Method>
     [[nodiscard]]
-    auto call(ours::CapToken const target_cap, typename Method::Request const &req,
+    auto call(ours::Uandle const target, typename Method::Request const &req,
               ours::Instant const deadline = ours::INSTANT_INFINITE) noexcept
         -> std::expected<typename Method::Response, ours::Status> {
         auto const corr = next_correlation();
         auto const sqe = detail::make_typed_send<typename Method::Request>(
-            slot_from_token(target_cap), m_ring.slot(), Method::ORDINAL, corr, req);
+            target, m_ring.handle(), Method::ORDINAL, corr, req);
         if (!m_ring.push_sq(sqe).has_value()) {
             return std::unexpected(ours::Status::ShouldWait);
         }
@@ -130,7 +126,7 @@ class RingClient final {
                 to_submit > 0u ? (ours::RingEnterOptions::WaitSend | ours::RingEnterOptions::Wait)
                                : ours::RingEnterOptions::Wait;
             auto const st =
-                m_enter(m_ring.token(), to_submit, opts, deadline, &submitted, &cq_ready);
+                m_enter(m_ring.handle(), to_submit, opts, deadline, &submitted, &cq_ready);
             if (submitted >= to_submit) {
                 to_submit = 0u;
             } else {
@@ -163,21 +159,21 @@ class RingClient final {
         }
     }
 
-    /// Submits a typed one-way message to |target_cap|, blocking on backpressure up to |deadline|.
+    /// Submits a typed one-way message to |target|, blocking on backpressure up to |deadline|.
     template <TypedRpcMethod Method>
     [[nodiscard]]
-    auto send_one_way(ours::CapToken const target_cap, typename Method::Request const &req,
+    auto send_one_way(ours::Uandle const target, typename Method::Request const &req,
                       ours::Instant const deadline = ours::INSTANT_INFINITE) noexcept
         -> ours::Status {
         auto const corr = next_correlation();
         auto const sqe = detail::make_typed_one_way<typename Method::Request>(
-            slot_from_token(target_cap), Method::ORDINAL, corr, req);
+            target, Method::ORDINAL, corr, req);
         if (!m_ring.push_sq(sqe).has_value()) {
             return ours::Status::ShouldWait;
         }
         u32 submitted = 0;
         u32 cq_ready = 0;
-        auto const st = m_enter(m_ring.token(), 1u, ours::RingEnterOptions::WaitSend, deadline,
+        auto const st = m_enter(m_ring.handle(), 1u, ours::RingEnterOptions::WaitSend, deadline,
                                 &submitted, &cq_ready);
         if (st != ours::Status::Ok) {
             return st;
@@ -205,7 +201,7 @@ class RingClient final {
 ///
 /// ```cpp
 /// auto client = event_ring::OwnedRingClient::create(vma_root).value();
-/// auto resp = client.call<MyMethod>(service_endpoint_cap, req);
+/// auto resp = client.call<MyMethod>(service_endpoint, req);
 /// ```
 class OwnedRingClient final {
   public:
@@ -245,9 +241,9 @@ class OwnedRingClient final {
             return std::unexpected(ours::Status::InvArgs);
         }
         auto const map_bytes = ours::ring_vmo_bytes_for_capacity(cap_count);
-        ours::CapToken ring_cap = ours::CapToken::Invalid;
+        ours::Uandle ring = ours::Uandle::Invalid;
         ours::Uandle ring_vmo = ours::Uandle::Invalid;
-        auto const st = ours::ring_create(options, &ring_cap, &ring_vmo);
+        auto const st = ours::ring_create(options, &ring, &ring_vmo);
         if (st != ours::Status::Ok) {
             return std::unexpected(st);
         }
@@ -258,23 +254,18 @@ class OwnedRingClient final {
                           ring_vmo, 0, map_bytes, &addr);
         auto _ = ours::handle_close(ring_vmo);
         if (map_st != ours::Status::Ok) {
-            auto _ = ours::cap_revoke(ring_cap, ours::CapToken::Invalid);
+            auto _ = ours::handle_close(ring);
             return std::unexpected(map_st);
         }
 
         DynamicMappedRing mapped{reinterpret_cast<void *>(std::to_underlying(addr)),
-                                 static_cast<u32>(cap_count), ring_cap};
+                                 static_cast<u32>(cap_count), ring};
         return OwnedRingClient{vma_root, addr, map_bytes, RingClient<DynamicMappedRing>{mapped}};
     }
 
     [[nodiscard]]
-    constexpr auto token() const noexcept -> ours::CapToken {
-        return m_client.token();
-    }
-
-    [[nodiscard]]
-    constexpr auto slot() const noexcept -> ecs_cap::CapSlotId {
-        return m_client.slot();
+    constexpr auto handle() const noexcept -> ours::Uandle {
+        return m_client.handle();
     }
 
     [[nodiscard]]
@@ -284,27 +275,27 @@ class OwnedRingClient final {
 
     template <TypedRpcMethod Method>
     [[nodiscard]]
-    auto call(ours::CapToken const target_cap, typename Method::Request const &req,
+    auto call(ours::Uandle const target, typename Method::Request const &req,
               ours::Instant const deadline = ours::INSTANT_INFINITE) noexcept
         -> std::expected<typename Method::Response, ours::Status> {
-        return m_client.call<Method>(target_cap, req, deadline);
+        return m_client.call<Method>(target, req, deadline);
     }
 
     template <TypedRpcMethod Method>
     [[nodiscard]]
-    auto send_one_way(ours::CapToken const target_cap, typename Method::Request const &req,
+    auto send_one_way(ours::Uandle const target, typename Method::Request const &req,
                       ours::Instant const deadline = ours::INSTANT_INFINITE) noexcept
         -> ours::Status {
-        return m_client.send_one_way<Method>(target_cap, req, deadline);
+        return m_client.send_one_way<Method>(target, req, deadline);
     }
 
     auto reset() noexcept -> void {
-        auto const tok = m_client.token();
+        auto const ring = m_client.handle();
         if (m_vma_root != ours::Uandle::Invalid && m_mapped_bytes != 0u) {
             auto _ = ours::vma_unmap(m_vma_root, m_mapped_addr, m_mapped_bytes);
         }
-        if (tok != ours::CapToken::Invalid) {
-            auto _ = ours::cap_revoke(tok, ours::CapToken::Invalid);
+        if (ring != ours::Uandle::Invalid) {
+            auto _ = ours::handle_close(ring);
         }
         m_vma_root = ours::Uandle::Invalid;
         m_mapped_addr = ours::VirtAddr{};

@@ -36,6 +36,7 @@
 #include <event_ring/descriptor.hpp>
 #include <event_ring/mapped_ring.hpp>
 #include <event_ring/ring_buffer.hpp>
+#include <event_ring_k/cap_uandle.hpp>
 #include <user_copy/user_copy.hpp>
 #include <ustl/box.hpp>
 #include <ustl/option.hpp>
@@ -43,23 +44,27 @@
 
 namespace ours::event_ring_k {
 /// First-principles kernel-resident ECS capability, logical Endpoint and shared-memory EventRing
-/// routing engine.
+/// routing engine behind a unified `ours::Uandle` + `ours::Rights` ABI.
 ///
 /// Architectural invariants:
-/// 1. **Lock-Free Per-Domain Capability Space**: Each active domain (`KoId`, cached in O(1) on
+/// 1. **Kernel-Private `Uandle` Tag Space & Unified Rights**: Userspace holds only `ours::Uandle`
+///    and `ours::Rights`. Inside the kernel, low two bits partition `0b00` (`Invalid`), `0b01`
+///    (lock-free `DomainCapSpace` capabilities), `0b10` (per-ring 12-bit one-shot `Reply` handles),
+///    and `0b11` (`HandleTable` kernel objects).
+/// 2. **Lock-Free Per-Domain Capability Space**: Each active domain (`KoId`, cached in O(1) on
 ///    `ProcessDispatcher::sandbox_token()`) owns a lazily allocated, generation-recycled
 ///    `DomainCapSpace` containing a wait-free generational SeqLock `CapTable`. Hot `enter_ring`
 ///    submissions resolve capabilities with **zero global `m_lock` acquisitions**.
-/// 2. **Decoupled Logical Endpoints**: `PrimitiveKind::Endpoint` separates stable badged service
+/// 3. **Decoupled Logical Endpoints**: `PrimitiveKind::Endpoint` separates stable badged service
 ///    routing identity from physical SPSC `EventRing` buffers (`16..256` entries, `1..8` attached
 ///    worker rings).
-/// 3. **Exact Reserved-Credit Lossless Flow Control**: Every armed asynchronous Oneshot kernel
+/// 4. **Exact Reserved-Credit Lossless Flow Control**: Every armed asynchronous Oneshot kernel
 ///    source (`HwToken`, `TimerToken`, `SignalToken`) pre-reserves one completion credit on its
 ///    bound `EventRing` (`unreserved_free = total_free - reserved_async_slots`), guaranteeing
 ///    zero dropped hardware interrupts, timers or lifecycle signals under 100% RPC saturation.
-/// 4. **Unified Deadlines, HandleTransfer, and Chained Transactions**: `enter_ring` enforces
+/// 5. **Unified Deadlines, HandleTransfer, and Chained Transactions**: `enter_ring` enforces
 ///    monotonic `Instant` deadlines across send backpressure and completion waits, while
-///    `SQE_FLAG_CHAIN` executes multi-capability and non-IPC `HandleTransfer` delegations as
+///    `SQE_FLAG_CHAIN` executes mixed capability + non-IPC object `HandleTransfer` delegations as
 ///    all-or-nothing transactions.
 class KernelRingEngine final {
   public:
@@ -90,142 +95,158 @@ class KernelRingEngine final {
     static auto global() noexcept -> KernelRingEngine &;
 
     /// Allocates a logical `Endpoint` entity under |domain_koid|'s quota and mints its root
-    /// `Send|Receive|Mint|Grant|Manage` capability token.
+    /// `RING_DEFAULT_RIGHTS` `Uandle`.
     [[nodiscard]]
-    auto create_endpoint(KoId domain_koid, EndpointCreateOptions options, CapToken *cap_out,
+    auto create_endpoint(KoId domain_koid, EndpointCreateOptions options, ours::Uandle *out,
                          u64 *token_io = nullptr) -> Status;
 
     /// Allocates a pinned physically contiguous shared VMO (`16..256` entries selected by
     /// |options|), initializes its SQ/CQ headers and per-ring runtime state, registers an
-    /// `EventRing` entity under |domain_koid|'s quota, and mints its root capability token.
+    /// `EventRing` entity under |domain_koid|'s quota, and mints its root `Uandle`.
     [[nodiscard]]
-    auto create_ring(KoId domain_koid, RingCreateOptions options, CapToken *cap_out,
+    auto create_ring(KoId domain_koid, RingCreateOptions options, ours::Uandle *out,
                      object::KernelHandle<object::VmoDispatcher> *vmo_out, Rights *vmo_rights_out,
                      SharedPage **page_out = nullptr, u64 *token_io = nullptr) -> Status;
 
-    /// Checks whether |vmo| with |handle_rights| may be imported with |rights_mask| (`AccessDenied`
-    /// ahead of `InvArgs`).
+    /// Checks whether |vmo| with |handle_rights| may be imported via `event_source_create` with
+    /// |rights_mask| (`AccessDenied` ahead of `InvArgs`).
     [[nodiscard]]
     auto precheck_import_vmo(ustl::Arc<mm::VmObject> const &vmo, Rights handle_rights,
-                             CapRights rights_mask) -> Status;
+                             Rights rights_mask) -> Status;
 
-    /// Imports |vmo| into |domain_koid| either as an `EventRing` capability (when |vmo| backs a
-    /// live pinned EventRing, capped to `Receive|Send|Mint|Grant`) or as a `FrameObject`
-    /// capability bounded by |handle_rights|.
+    /// Imports |vmo| into |domain_koid| either as an `EventRing` handle (when |vmo| backs a live
+    /// pinned EventRing, capped to `RING_DEFAULT_RIGHTS & ~Rights::Destroy`) or as a `FrameObject`
+    /// handle bounded by |handle_rights|.
     [[nodiscard]]
     auto import_vmo(KoId domain_koid, ustl::Arc<mm::VmObject> vmo, Rights handle_rights,
-                    CapRights rights_mask, CapToken *out_cap, u64 *token_io = nullptr) -> Status;
+                    Rights rights_mask, ours::Uandle *out, u64 *token_io = nullptr) -> Status;
 
-    /// Allocates a virtual `HwToken` actor in |domain_koid| controlled via SQEs (`Bind`, `Ack`,
-    /// `Unbind`, `Trigger`).
+    /// Allocates a virtual `HwToken` source handle in |domain_koid| controlled via SQEs (`Bind`,
+    /// `Ack`, `Unbind`, `Trigger`).
     [[nodiscard]]
-    auto create_virtual_hw_token(KoId domain_koid, CapRights rights, CapToken *out_cap,
+    auto create_virtual_hw_token(KoId domain_koid, Rights rights, ours::Uandle *out,
                                  u64 *token_io = nullptr) -> Status;
 
-    /// Allocates a physical `HwToken` actor over |virq| in |domain_koid|, claiming exclusive
-    /// masked ownership of |virq| immediately via `ours::irq::attach` (`Status::AlreadyBound` on
-    /// conflict), unmasking on `HwTokenOp::Bind`, re-arming on `HwTokenOp::Ack`, and detaching on
-    /// capability revocation or domain teardown.
+    /// Allocates a physical `HwToken` source handle over |virq| in |domain_koid|, claiming
+    /// exclusive masked ownership of |virq| immediately via `ours::irq::attach`
+    /// (`Status::AlreadyBound` on conflict), unmasking on `HwTokenOp::Bind`, re-arming on
+    /// `HwTokenOp::Ack`, and detaching on handle destruction or domain teardown.
     [[nodiscard]]
-    auto create_physical_hw_token(KoId domain_koid, VIrqNum virq, CapRights rights,
-                                  CapToken *out_cap, u64 *token_io = nullptr, u32 mode_options = 0)
-        -> Status;
+    auto create_physical_hw_token(KoId domain_koid, VIrqNum virq, Rights rights, ours::Uandle *out,
+                                  u64 *token_io = nullptr, u32 mode_options = 0) -> Status;
 
-    /// Allocates a monotonic `TimerToken` actor in |domain_koid| armed and cancelled via
+    /// Allocates a monotonic `TimerToken` source handle in |domain_koid| armed and cancelled via
     /// `TimerOp::{ArmAbsolute, Cancel}` SQEs.
     [[nodiscard]]
-    auto create_timer_token(KoId domain_koid, CapRights rights, CapToken *out_cap,
+    auto create_timer_token(KoId domain_koid, Rights rights, ours::Uandle *out,
                             u64 *token_io = nullptr) -> Status;
 
-    /// Allocates a oneshot `SignalToken` actor watching |watched| (such as a child
+    /// Allocates a oneshot `SignalToken` source handle watching |watched| (such as a child
     /// `ProcessDispatcher` for `Signals::Terminated`) via `object::SignalObserver` upon
     /// `SignalOp::Bind`.
     [[nodiscard]]
     auto create_signal_token(KoId domain_koid, ustl::Arc<object::Dispatcher> watched,
-                             Signals default_signals, CapRights rights, CapToken *out_cap,
+                             Signals default_signals, Rights rights, ours::Uandle *out,
                              u64 *token_io = nullptr) -> Status;
 
-    /// Atomically removes |cap_tok| from |domain_koid|'s `CapTable` for cross-process transfer
-    /// (such as `process_start`), recording whether it held `CapRights::Grant` in |out_had_grant|
+    /// Atomically removes |handle| from |domain_koid|'s `CapTable` for cross-process transfer
+    /// (such as `process_start`), recording whether it held `Rights::Transfer` in |out_had_grant|
     /// without closing the underlying entity yet.
     [[nodiscard]]
-    auto extract_cap_for_transfer(KoId domain_koid, CapToken cap_tok, ecs_cap::Capability *out_cap,
-                                  bool *out_had_grant, u64 *token_io = nullptr) -> Status;
+    auto extract_cap_for_transfer(KoId domain_koid, ours::Uandle handle,
+                                  ecs_cap::Capability *out_cap, bool *out_had_grant,
+                                  u64 *token_io = nullptr) -> Status;
 
     /// Installs a previously extracted capability into |dst_domain_koid|'s `DomainCapSpace`.
     [[nodiscard]]
     auto install_extracted_cap(KoId dst_domain_koid, ustl::Arc<object::HandleTable> dst_table,
-                               ecs_cap::Capability const &cap, CapToken *out_cap,
+                               ecs_cap::Capability const &cap, ours::Uandle *out,
                                u64 *dst_token_io = nullptr) -> Status;
 
     /// Releases an extracted capability whose transfer failed prior to installation.
     auto release_extracted_cap(ecs_cap::Capability const &cap) noexcept -> void;
 
-    /// Checks whether |src_cap| in |domain_koid| exists and permits derivation with |rights_mask|
-    /// and |badge|, enforcing `BadHandle > AccessDenied > InvArgs` precedence before argument
-    /// pointer validation.
+    /// Duplicates a `0b01` capability-backed `Uandle` inside |domain_koid| following
+    /// `HandleTable::duplicate` precedence (`BadHandle > AccessDenied > InvArgs > NoResource`).
     [[nodiscard]]
-    auto precheck_attenuate(KoId domain_koid, CapToken src_cap, CapRights rights_mask, u64 badge,
-                            u64 *token_io = nullptr) -> Status;
+    auto duplicate_cap(KoId domain_koid, ours::Uandle src_handle, Rights rights, ours::Uandle *out,
+                       u64 *token_io = nullptr) -> Status;
 
-    /// Derives a narrower capability from |src_cap| inside |domain_koid|, binding a dedicated
-    /// child quota node whenever a non-zero sender |badge| is stamped.
+    /// Closes a `0b01` capability-backed `Uandle` inside |domain_koid| (`handle_close` path).
     [[nodiscard]]
-    auto attenuate_cap(KoId domain_koid, CapToken src_cap, CapRights rights_mask, u64 badge,
-                       CapToken *out_cap, u64 *token_io = nullptr) -> Status;
+    auto close_cap_handle(KoId domain_koid, ours::Uandle target_handle, u64 *token_io = nullptr)
+        -> Status;
 
-    /// Attenuates |src_cap| from |src_domain_koid| (requiring `CapRights::Grant` across distinct
-    /// domains) and installs the derived capability into |dst_domain_koid|'s capability table.
+    /// Cancels a `0b10` one-shot `Reply` `Uandle` owned by |domain_koid| (`handle_close` path).
     [[nodiscard]]
-    auto grant_cap(KoId src_domain_koid, CapToken src_cap, CapRights rights_mask, u64 badge,
-                   KoId dst_domain_koid, CapToken *out_dst_cap, u64 *src_token_io = nullptr,
+    auto cancel_reply_handle(KoId domain_koid, ours::Uandle reply_handle, u64 *token_io = nullptr)
+        -> Status;
+
+    /// Checks whether |src_handle| in |domain_koid| exists and permits derivation via `handle_mint`
+    /// with |rights_mask| and |badge| (`BadHandle > AccessDenied > InvArgs`).
+    [[nodiscard]]
+    auto precheck_mint(KoId domain_koid, ours::Uandle src_handle, Rights rights_mask, u64 badge,
+                       u64 *token_io = nullptr) -> Status;
+
+    /// Derives a narrower or badged handle from |src_handle| inside |domain_koid|, binding a
+    /// dedicated child quota node whenever a non-zero sender |badge| is stamped.
+    [[nodiscard]]
+    auto mint_handle(KoId domain_koid, ours::Uandle src_handle, Rights rights_mask, u64 badge,
+                     ours::Uandle *out, u64 *token_io = nullptr) -> Status;
+
+    /// Attenuates |src_handle| from |src_domain_koid| (requiring `Rights::Transfer` across distinct
+    /// domains) and installs the derived handle into |dst_domain_koid|'s capability table.
+    [[nodiscard]]
+    auto grant_cap(KoId src_domain_koid, ours::Uandle src_handle, Rights rights_mask, u64 badge,
+                   KoId dst_domain_koid, ours::Uandle *out_dst, u64 *src_token_io = nullptr,
                    u64 *dst_token_io = nullptr) -> Status;
 
-    /// Wraps an existing `VmObject` as an ECS `FrameObject` capability in |domain_koid|.
+    /// Wraps an existing `VmObject` as a `FrameObject` handle in |domain_koid|.
     [[nodiscard]]
-    auto register_frame_vmo(KoId domain_koid, ustl::Arc<mm::VmObject> vmo, CapRights rights,
-                            CapToken *out_cap, u64 *token_io = nullptr) -> Status;
+    auto register_frame_vmo(KoId domain_koid, ustl::Arc<mm::VmObject> vmo, Rights rights,
+                            ours::Uandle *out, u64 *token_io = nullptr) -> Status;
 
-    /// Resolves a `FrameObject` capability in |domain_koid| requiring |required| rights and returns
-    /// its backing `VmObject` reference and attenuated rights mask.
+    /// Resolves a `FrameObject` handle in |domain_koid| requiring |required| rights and returns its
+    /// backing `VmObject` reference and attenuated `Rights` mask.
     [[nodiscard]]
-    auto resolve_frame_vmo(KoId domain_koid, CapToken frame_cap, CapRights required,
-                           ustl::Arc<mm::VmObject> *vmo_out, CapRights *rights_out = nullptr,
+    auto resolve_frame_vmo(KoId domain_koid, ours::Uandle frame_handle, Rights required,
+                           ustl::Arc<mm::VmObject> *vmo_out, Rights *rights_out = nullptr,
                            u64 *token_io = nullptr) -> Status;
 
-    /// Revokes |target_cap| in |domain_koid|, sweeping derived session capabilities and one-shot
-    /// reply tokens and optionally posting a `BadgeRevoked` completion onto |notify_ring_cap|.
+    /// Revokes |target_handle| in |domain_koid|, sweeping derived session handles and one-shot
+    /// reply slots and optionally posting a `BadgeRevoked` completion onto |notify_ring|.
     [[nodiscard]]
-    auto revoke_cap(KoId domain_koid, CapToken target_cap, CapToken notify_ring_cap,
-                    u64 *token_io = nullptr) -> Status;
+    auto revoke_handle(KoId domain_koid, ours::Uandle target_handle, ours::Uandle notify_ring,
+                       u64 *token_io = nullptr) -> Status;
 
-    /// Verifies that |ring_cap| in |domain_koid| names a live `EventRing` with `CapRights::Receive`
+    /// Verifies that |ring_handle| in |domain_koid| names a live `EventRing` with `Rights::Read`
     /// (`BadHandle > BadType > AccessDenied`) without acquiring the global engine mutex.
     [[nodiscard]]
-    auto validate_enter_cap(KoId domain_koid, CapToken ring_cap, u64 *token_io = nullptr) -> Status;
+    auto validate_enter_cap(KoId domain_koid, ours::Uandle ring_handle, u64 *token_io = nullptr)
+        -> Status;
 
-    /// Commits up to |max_submit| SQ entries from |ring_cap| without acquiring the global engine
+    /// Commits up to |max_submit| SQ entries from |ring_handle| without acquiring the global engine
     /// mutex on hot paths, honoring in-place backpressure (`RingEnterOptions::WaitSend`), atomic
     /// `SQE_FLAG_CHAIN` transactions, and monotonic `deadline` timeouts (`RingEnterOptions::Wait`).
     [[nodiscard]]
-    auto enter_ring(KoId domain_koid, CapToken ring_cap, u32 max_submit, RingEnterOptions options,
-                    Instant deadline, u32 *submitted_out, u32 *cq_ready_out,
-                    u64 *token_io = nullptr) -> Status;
+    auto enter_ring(KoId domain_koid, ours::Uandle ring_handle, u32 max_submit,
+                    RingEnterOptions options, Instant deadline, u32 *submitted_out,
+                    u32 *cq_ready_out, u64 *token_io = nullptr) -> Status;
 
     /// Convenience overload waiting without a deadline (`INSTANT_INFINITE`).
     [[nodiscard]]
     FORCE_INLINE
-    auto enter_ring(KoId const domain_koid, CapToken const ring_cap, u32 const max_submit,
+    auto enter_ring(KoId const domain_koid, ours::Uandle const ring_handle, u32 const max_submit,
                     RingEnterOptions const options, u32 *const submitted_out,
                     u32 *const cq_ready_out, u64 *const token_io = nullptr) -> Status {
-        return enter_ring(domain_koid, ring_cap, max_submit, options, INSTANT_INFINITE,
+        return enter_ring(domain_koid, ring_handle, max_submit, options, INSTANT_INFINITE,
                           submitted_out, cq_ready_out, token_io);
     }
 
-    /// Delivers a hardware or synthetic IRQ completion directly onto |ring_cap| in |domain_koid|
+    /// Delivers a hardware or synthetic IRQ completion directly onto |ring_handle| in |domain_koid|
     /// and wakes any thread sleeping in `enter_ring(..., RingEnterOptions::Wait)`.
     [[nodiscard]]
-    auto post_irq(KoId domain_koid, CapToken ring_cap, u64 irq_vector, u64 timestamp,
+    auto post_irq(KoId domain_koid, ours::Uandle ring_handle, u64 irq_vector, u64 timestamp,
                   u64 *token_io = nullptr) -> Status;
 
     /// Revokes a domain's root quota node and reclaims all capabilities, rings, endpoints, frames, HwTokens, TimerTokens, SignalTokens, and pending
@@ -314,27 +335,33 @@ class KernelRingEngine final {
         DomainId owner{};
         void *base = nullptr;
         u32 capacity = 0;
+        u32 manage_refs = 1;
     };
 
     struct EndpointMeta {
         DomainId owner{};
+        u32 manage_refs = 1;
     };
 
     struct FrameMeta {
         DomainId owner{};
         u64 size_bytes = 0;
+        u32 manage_refs = 1;
     };
 
     struct HwTokenMeta {
         DomainId owner{};
+        u32 manage_refs = 1;
     };
 
     struct TimerMeta {
         DomainId owner{};
+        u32 manage_refs = 1;
     };
 
     struct SignalMeta {
         DomainId owner{};
+        u32 manage_refs = 1;
     };
 
     struct LocalReplyEntry {
@@ -455,14 +482,21 @@ class KernelRingEngine final {
     };
 
     struct DelegatedCapCleanup {
+        DomainId src_domain{};
         DomainId dst_domain{};
-        ecs_cap::CapSlotId installed_slot{};
+        u8 cap_count = 0;
+        bool was_move = false;
+        std::array<ecs_cap::CapSlotId, ::event_ring::HANDLE_XFER_MAX> installed_slots{};
+        std::array<ecs_cap::Capability, ::event_ring::HANDLE_XFER_MAX> moved_caps{};
+        std::array<ecs_cap::Capability, ::event_ring::HANDLE_XFER_MAX> retained_manage_caps{};
+        std::array<bool, ::event_ring::HANDLE_XFER_MAX> has_retained_manage{};
         ecs_cap::QuotaId minted_quota{};
+
         ustl::Arc<object::HandleTable> src_table{};
         ustl::Arc<object::HandleTable> dst_table{};
-        u8 handle_count = 0;
-        bool was_move = false;
-        std::array<ours::Uandle, ::event_ring::HANDLE_XFER_MAX> dst_handles{};
+        u8 obj_count = 0;
+        std::array<ours::Uandle, ::event_ring::HANDLE_XFER_MAX> dst_obj_handles{};
+        std::array<ustl::Box<object::Handle>, ::event_ring::HANDLE_XFER_MAX> moved_orig_objs{};
     };
 
     enum class RouteOutcome : u8 {
@@ -511,11 +545,6 @@ class KernelRingEngine final {
     }
 
     [[nodiscard]]
-    static constexpr auto pack_reply_index(u32 const ring_index, u32 const slot_index) noexcept
-        -> u32 {
-        return (ring_index << 8u) | (slot_index & 0xFFu);
-    }
-
     static auto on_hw_interrupt(VIrqNum id, void *context) -> irq::IrqReturn;
     static auto on_hw_line_revoked(VIrqNum id, void *context) -> void;
     static auto is_hw_oneshot_ready(void *context) -> bool;
@@ -559,8 +588,8 @@ class KernelRingEngine final {
         -> std::expected<RingId, RouteOutcome>;
 
     [[nodiscard]]
-    auto create_hw_token_impl(KoId domain_koid, bool is_virtual, VIrqNum virq, CapRights rights,
-                              CapToken *out_cap, u64 *token_io, u32 mode_options = 0) -> Status;
+    auto create_hw_token_impl(KoId domain_koid, bool is_virtual, VIrqNum virq, Rights rights,
+                              ours::Uandle *out, u64 *token_io, u32 mode_options = 0) -> Status;
 
     [[nodiscard]]
     auto route_hw_token_op(DomainCapSpace &sender_space, ecs_cap::Capability const &hw_cap,
@@ -592,12 +621,20 @@ class KernelRingEngine final {
                                   RingId *blocked_ring_out) noexcept -> RouteOutcome;
 
     [[nodiscard]]
-    auto prepare_handle_transfer(DomainId sender_domain, DomainId dst_domain,
-                                 ::event_ring::SubmissionEntry const &sqe,
-                                 ::event_ring::CompletionEntry &cqe,
-                                 DelegatedCapCleanup &cleanup) noexcept -> bool;
+    auto prepare_delegated_payload(DomainId sender_domain, DomainCapSpace &sender_space,
+                                   DomainId dst_domain, ::event_ring::SubmissionEntry const &sqe,
+                                   ::event_ring::CompletionEntry &cqe,
+                                   DelegatedCapCleanup &cleanup) noexcept -> bool;
 
-    static auto rollback_handle_transfer(DelegatedCapCleanup const &cleanup) noexcept -> void;
+    auto rollback_delegated_payload(DelegatedCapCleanup &cleanup) noexcept -> void;
+
+    TA_REQUIRES(m_lock)
+    [[nodiscard]]
+    auto retain_manage_ref_locked(ecs_cap::Capability const &cap) noexcept -> bool;
+
+    TA_REQUIRES(m_lock)
+    auto release_manage_ref_locked(ecs_cap::Capability const &cap, bool force_destroy,
+                                   DoomedObjects &doomed) noexcept -> void;
 
     TA_REQUIRES(m_lock)
     auto detach_ring_from_endpoints_locked(RingId dead_ring) noexcept -> void;
@@ -626,16 +663,6 @@ class KernelRingEngine final {
 
     TA_REQUIRES(m_lock)
     auto is_live_entity_locked(ecs_cap::Capability const &cap) const noexcept -> bool;
-
-    TA_REQUIRES(m_lock)
-    auto prepare_delegated_payload_locked(DomainId sender_domain, DomainCapSpace &sender_space,
-                                          DomainId dst_domain,
-                                          ::event_ring::SubmissionEntry const &sqe,
-                                          ::event_ring::CompletionEntry &cqe,
-                                          DelegatedCapCleanup &cleanup) noexcept -> bool;
-
-    TA_REQUIRES(m_lock)
-    auto rollback_delegated_cap_locked(DelegatedCapCleanup const &cleanup) noexcept -> void;
 
     TA_REQUIRES(m_lock)
     auto sweep_all_locked(DoomedObjects &doomed) noexcept -> void;

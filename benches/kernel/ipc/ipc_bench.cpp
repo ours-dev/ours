@@ -495,10 +495,10 @@ namespace {
 
     struct KernelEventRingFixture {
         ScopedDomainCleanup domain_guard{};
-        CapToken server_cap = CapToken::Invalid;
-        CapToken client_cap = CapToken::Invalid;
-        CapToken client_frame_cap = CapToken::Invalid;
-        CapToken server_hw_cap = CapToken::Invalid;
+        ours::Uandle server_cap = ours::Uandle::Invalid;
+        ours::Uandle client_cap = ours::Uandle::Invalid;
+        ours::Uandle client_frame_cap = ours::Uandle::Invalid;
+        ours::Uandle server_hw_cap = ours::Uandle::Invalid;
         KernelHandle<VmoDispatcher> server_vmo{};
         KernelHandle<VmoDispatcher> client_vmo{};
         KernelHandle<VmoDispatcher> frame_vmo{};
@@ -509,8 +509,8 @@ namespace {
         u64 server_sandbox_tok = 0;
         u64 client_sandbox_tok = 0;
 
-        std::array<CapToken, FAN_IN_CLIENTS> server_session_caps{};
-        std::array<CapToken, FAN_IN_CLIENTS> client_send_caps{};
+        std::array<ours::Uandle, FAN_IN_CLIENTS> server_session_caps{};
+        std::array<ours::Uandle, FAN_IN_CLIENTS> client_send_caps{};
         std::array<u64, FAN_IN_CLIENTS> totals{};
         std::array<u64, PAYLOAD_4K_WORDS> server_read_words{};
 
@@ -542,8 +542,8 @@ namespace {
             unmap_all(aspace);
             server_sandbox_tok = 0;
             client_sandbox_tok = 0;
-            server_session_caps.fill(CapToken::Invalid);
-            client_send_caps.fill(CapToken::Invalid);
+            server_session_caps.fill(ours::Uandle::Invalid);
+            client_send_caps.fill(ours::Uandle::Invalid);
             totals.fill(0);
 
             auto &engine = KernelRingEngine::global();
@@ -576,14 +576,15 @@ namespace {
 
             for (usize i = 0; i < clients; ++i) {
                 auto const badge = static_cast<u64>(i + 1u);
-                if (auto const st = engine.attenuate_cap(
-                        BENCH_SERVER_DOMAIN, server_cap, CapRights::Send | CapRights::Grant, badge,
-                        &server_session_caps[i], &server_sandbox_tok);
+                if (auto const st = engine.mint_handle(
+                        BENCH_SERVER_DOMAIN, server_cap,
+                        ours::Rights::Write | (ours::Rights::Transfer | ours::Rights::Duplicate),
+                        badge, &server_session_caps[i], &server_sandbox_tok);
                     st != Status::Ok) {
                     return st;
                 }
                 if (auto const st = engine.grant_cap(BENCH_SERVER_DOMAIN, server_session_caps[i],
-                                                     CapRights::Send, /*badge=*/0,
+                                                     ours::Rights::Write, /*badge=*/0,
                                                      BENCH_CLIENT_DOMAIN, &client_send_caps[i],
                                                      &server_sandbox_tok, &client_sandbox_tok);
                     st != Status::Ok) {
@@ -611,7 +612,9 @@ namespace {
                 }
                 if (auto const st = engine.register_frame_vmo(
                         BENCH_CLIENT_DOMAIN, frame_vmo.dispatcher()->vmo(),
-                        CapRights::Read | CapRights::Write | CapRights::Grant | CapRights::Manage,
+                        ours::Rights::Read | ours::Rights::Write |
+                            (ours::Rights::Transfer | ours::Rights::Duplicate) |
+                            ours::Rights::Destroy,
                         &client_frame_cap, &client_sandbox_tok);
                     st != Status::Ok) {
                     return st;
@@ -621,8 +624,8 @@ namespace {
             if (with_irq) {
                 if (auto const st = engine.create_virtual_hw_token(
                         BENCH_SERVER_DOMAIN,
-                        CapRights::Receive | CapRights::Send | CapRights::Manage, &server_hw_cap,
-                        &server_sandbox_tok);
+                        ours::Rights::Read | ours::Rights::Write | ours::Rights::Destroy,
+                        &server_hw_cap, &server_sandbox_tok);
                     st != Status::Ok) {
                     return st;
                 }
@@ -630,7 +633,7 @@ namespace {
                     *reinterpret_cast<KernelRingEngine::SharedPage *>(server_ring_va);
                 ::event_ring::MappedRingEndpoint server_ep{server_page, server_cap};
                 auto _ = server_ep.push_sq(::event_ring::SubmissionEntry::make_hw_bind(
-                    ::event_ring::slot_from_token(server_hw_cap), server_ep.slot(), BENCH_IRQ_KEY));
+                    server_hw_cap, server_ep.handle(), BENCH_IRQ_KEY));
                 u32 sub = 0;
                 u32 rdy = 0;
                 if (auto const st =
@@ -667,7 +670,7 @@ namespace {
         auto pump_coroutines() -> void {
             auto &server_page = *reinterpret_cast<KernelRingEngine::SharedPage *>(server_ring_va);
             ::event_ring::MappedRingEndpoint server_ep{server_page, server_cap};
-            auto const hw_slot = ::event_ring::slot_from_token(server_hw_cap);
+            auto const hw_slot = server_hw_cap;
 
             auto handlers = svc_coro::Overloaded{
                 [this](svc_coro::MethodTag<BenchAccumulate>, svc_coro::HandlerContext & /*ctx*/,
@@ -680,10 +683,10 @@ namespace {
                        u64 const badge,
                        ::event_ring::FrameSliceDesc const slice) -> svc_coro::SlabTask<BenchResp> {
                     auto &engine = KernelRingEngine::global();
-                    auto const ro_cap = ::event_ring::token_from_slot(slice.frame_slot);
+                    auto const ro_cap = slice.frame;
                     ustl::Arc<mm::VmObject> borrowed_vmo;
                     u64 digest = 0;
-                    if (engine.resolve_frame_vmo(BENCH_SERVER_DOMAIN, ro_cap, CapRights::Read,
+                    if (engine.resolve_frame_vmo(BENCH_SERVER_DOMAIN, ro_cap, ours::Rights::Read,
                                                  &borrowed_vmo, nullptr,
                                                  &server_sandbox_tok) == Status::Ok) {
                         PhysAddr phys{};
@@ -696,9 +699,9 @@ namespace {
                             digest = fold_words_4k(server_read_words.data());
                         }
                     }
-                    ++transitions; // cap_revoke releasing temporary read-only FrameObject slot
-                    auto _ = engine.revoke_cap(BENCH_SERVER_DOMAIN, ro_cap, CapToken::Invalid,
-                                               &server_sandbox_tok);
+                    ++transitions; // handle_close releasing temporary read-only FrameObject slot
+                    auto _ = engine.revoke_handle(BENCH_SERVER_DOMAIN, ro_cap,
+                                                  ours::Uandle::Invalid, &server_sandbox_tok);
                     auto const idx = static_cast<usize>(badge - 1u);
                     totals[idx] ^= digest;
                     co_return BenchResp{.result = digest, .echoed_badge = badge};
@@ -714,8 +717,7 @@ namespace {
                     co_return BenchResp{.result = totals[idx], .echoed_badge = badge};
                 },
             };
-            coro_host.pump_protocol<BenchProtocol>(server_ep, ::event_ring::SandboxId{},
-                                                   server_ep.handle(), handlers, [](u64) {});
+            coro_host.pump_protocol<BenchProtocol>(server_ep, handlers, [](u64) {});
         }
 
         [[nodiscard]]
@@ -844,9 +846,8 @@ namespace {
                     clients == 1 ? usize{0}
                                  : static_cast<usize>(order[(base + j) & (ORDER_LENGTH - 1u)]);
                 auto _ = client_ep.push_sq(::event_ring::SubmissionEntry::make_send(
-                    ::event_ring::slot_from_token(fx.client_send_caps[c_idx]), client_ep.slot(),
-                    BenchAccumulate::ORDINAL, corr++,
-                    BenchReq{.value = static_cast<u64>((j & 7u) + 1u)}));
+                    fx.client_send_caps[c_idx], client_ep.handle(), BenchAccumulate::ORDINAL,
+                    corr++, BenchReq{.value = static_cast<u64>((j & 7u) + 1u)}));
             }
             if (auto const st = fx.enter_client(static_cast<u32>(batch)); st != Status::Ok) {
                 return st;
@@ -974,9 +975,8 @@ namespace {
         for (usize i = 0; i < BULK_RPCS_PER_ROUND; ++i) {
             frame_words[i % PAYLOAD_4K_WORDS] ^= static_cast<u64>(i + 1u);
             auto _ = client_ep.push_sq(::event_ring::SubmissionEntry::make_frame_slice_send(
-                ::event_ring::slot_from_token(fx.client_send_caps[0]), client_ep.slot(),
-                ::event_ring::slot_from_token(fx.client_frame_cap), /*offset=*/0, PAYLOAD_4K_BYTES,
-                BenchBulkDigest::ORDINAL, static_cast<u32>(i + 1u)));
+                fx.client_send_caps[0], client_ep.handle(), fx.client_frame_cap, /*offset=*/0,
+                PAYLOAD_4K_BYTES, BenchBulkDigest::ORDINAL, static_cast<u32>(i + 1u)));
             if (auto const st = fx.enter_client(4); st != Status::Ok) {
                 return st;
             }
@@ -1124,9 +1124,8 @@ namespace {
         auto const start = time::SteadyClock::now();
         for (usize i = 0; i < IRQ_RPCS_PER_ROUND; ++i) {
             auto _ = client_ep.push_sq(::event_ring::SubmissionEntry::make_send(
-                ::event_ring::slot_from_token(fx.client_send_caps[0]), client_ep.slot(),
-                BenchAsyncIo::ORDINAL, static_cast<u32>(i + 1u),
-                BenchReq{.value = static_cast<u64>(i + 1u)}));
+                fx.client_send_caps[0], client_ep.handle(), BenchAsyncIo::ORDINAL,
+                static_cast<u32>(i + 1u), BenchReq{.value = static_cast<u64>(i + 1u)}));
             if (auto const st = fx.enter_client(4); st != Status::Ok) {
                 return st;
             }
@@ -1239,16 +1238,17 @@ namespace {
         auto const start = time::SteadyClock::now();
         for (usize cycle = 0; cycle < LIFECYCLE_CYCLES_PER_ROUND; ++cycle) {
             for (usize i = 0; i < FAN_IN_CLIENTS; ++i) {
-                ++fx.transitions; // cap_attenuate + grant
+                ++fx.transitions; // handle_mint + grant
                 auto const badge = static_cast<u64>(i + 1u);
-                if (auto const st = engine.attenuate_cap(
-                        BENCH_SERVER_DOMAIN, fx.server_cap, CapRights::Send | CapRights::Grant,
+                if (auto const st = engine.mint_handle(
+                        BENCH_SERVER_DOMAIN, fx.server_cap,
+                        ours::Rights::Write | (ours::Rights::Transfer | ours::Rights::Duplicate),
                         badge, &fx.server_session_caps[i], &fx.server_sandbox_tok);
                     st != Status::Ok) {
                     return st;
                 }
                 if (auto const st = engine.grant_cap(
-                        BENCH_SERVER_DOMAIN, fx.server_session_caps[i], CapRights::Send,
+                        BENCH_SERVER_DOMAIN, fx.server_session_caps[i], ours::Rights::Write,
                         /*badge=*/0, BENCH_CLIENT_DOMAIN, &fx.client_send_caps[i],
                         &fx.server_sandbox_tok, &fx.client_sandbox_tok);
                     st != Status::Ok) {
@@ -1256,10 +1256,10 @@ namespace {
                 }
             }
             for (usize i = 0; i < FAN_IN_CLIENTS; ++i) {
-                ++fx.transitions; // sys_cap_revoke cascading sweep + BadgeRevoked notice
+                ++fx.transitions; // sys_handle_revoke cascading sweep + BadgeRevoked notice
                 if (auto const st =
-                        engine.revoke_cap(BENCH_SERVER_DOMAIN, fx.server_session_caps[i],
-                                          fx.server_cap, &fx.server_sandbox_tok);
+                        engine.revoke_handle(BENCH_SERVER_DOMAIN, fx.server_session_caps[i],
+                                             fx.server_cap, &fx.server_sandbox_tok);
                     st != Status::Ok) {
                     return st;
                 }
@@ -1406,7 +1406,7 @@ namespace {
             return st;
         }
         auto &engine = KernelRingEngine::global();
-        CapToken ep_cap = CapToken::Invalid;
+        ours::Uandle ep_cap = ours::Uandle::Invalid;
         if (auto const st = engine.create_endpoint(BENCH_SERVER_DOMAIN, EndpointCreateOptions::None,
                                                    &ep_cap, &fx.server_sandbox_tok);
             st != Status::Ok) {
@@ -1414,8 +1414,8 @@ namespace {
         }
         auto &server_page = *reinterpret_cast<KernelRingEngine::SharedPage *>(fx.server_ring_va);
         ::event_ring::MappedRingEndpoint server_ep{server_page, fx.server_cap};
-        auto _ = server_ep.push_sq(::event_ring::SubmissionEntry::make_endpoint_attach(
-            ::event_ring::slot_from_token(ep_cap), server_ep.slot()));
+        auto _ = server_ep.push_sq(
+            ::event_ring::SubmissionEntry::make_endpoint_attach(ep_cap, server_ep.handle()));
         u32 sub = 0;
         u32 rdy = 0;
         if (auto const st =
@@ -1424,15 +1424,16 @@ namespace {
             st != Status::Ok) {
             return st;
         }
-        CapToken ep_session = CapToken::Invalid;
-        CapToken client_ep_send = CapToken::Invalid;
-        if (auto const st = engine.attenuate_cap(BENCH_SERVER_DOMAIN, ep_cap,
-                                                 CapRights::Send | CapRights::Grant, /*badge=*/1u,
-                                                 &ep_session, &fx.server_sandbox_tok);
+        ours::Uandle ep_session = ours::Uandle::Invalid;
+        ours::Uandle client_ep_send = ours::Uandle::Invalid;
+        if (auto const st = engine.mint_handle(
+                BENCH_SERVER_DOMAIN, ep_cap,
+                ours::Rights::Write | (ours::Rights::Transfer | ours::Rights::Duplicate),
+                /*badge=*/1u, &ep_session, &fx.server_sandbox_tok);
             st != Status::Ok) {
             return st;
         }
-        if (auto const st = engine.grant_cap(BENCH_SERVER_DOMAIN, ep_session, CapRights::Send,
+        if (auto const st = engine.grant_cap(BENCH_SERVER_DOMAIN, ep_session, ours::Rights::Write,
                                              /*badge=*/0u, BENCH_CLIENT_DOMAIN, &client_ep_send,
                                              &fx.server_sandbox_tok, &fx.client_sandbox_tok);
             st != Status::Ok) {
@@ -1449,8 +1450,8 @@ namespace {
         auto const start = time::SteadyClock::now();
         for (usize i = 0; i < INLINE_RPCS_PER_ROUND; ++i) {
             auto _ = client_ep.push_sq(::event_ring::SubmissionEntry::make_send(
-                ::event_ring::slot_from_token(client_ep_send), client_ep.slot(),
-                BenchAccumulate::ORDINAL, corr++, BenchReq{.value = 1u}));
+                client_ep_send, client_ep.handle(), BenchAccumulate::ORDINAL, corr++,
+                BenchReq{.value = 1u}));
             if (auto const st = fx.enter_client(1); st != Status::Ok) {
                 return st;
             }
@@ -1576,13 +1577,13 @@ namespace {
             return st;
         }
         auto &engine = KernelRingEngine::global();
-        CapToken ep_cap = CapToken::Invalid;
+        ours::Uandle ep_cap = ours::Uandle::Invalid;
         if (auto const st = engine.create_endpoint(BENCH_SERVER_DOMAIN, EndpointCreateOptions::None,
                                                    &ep_cap, &fx.server_sandbox_tok);
             st != Status::Ok) {
             return st;
         }
-        CapToken worker2_cap = CapToken::Invalid;
+        ours::Uandle worker2_cap = ours::Uandle::Invalid;
         KernelHandle<VmoDispatcher> worker2_vmo{};
         Rights w2_rights = Rights::None;
         if (auto const st =
@@ -1603,11 +1604,11 @@ namespace {
         auto &w1_page = *reinterpret_cast<KernelRingEngine::SharedPage *>(worker2_va);
         ::event_ring::MappedRingEndpoint w0_ep{w0_page, fx.server_cap};
         ::event_ring::MappedRingEndpoint w1_ep{w1_page, worker2_cap};
-        auto const ep_slot = ::event_ring::slot_from_token(ep_cap);
+        auto const ep_slot = ep_cap;
         auto _ = w0_ep.push_sq(
-            ::event_ring::SubmissionEntry::make_endpoint_attach(ep_slot, w0_ep.slot()));
+            ::event_ring::SubmissionEntry::make_endpoint_attach(ep_slot, w0_ep.handle()));
         auto _ = w0_ep.push_sq(
-            ::event_ring::SubmissionEntry::make_endpoint_attach(ep_slot, w1_ep.slot()));
+            ::event_ring::SubmissionEntry::make_endpoint_attach(ep_slot, w1_ep.handle()));
         u32 sub = 0;
         u32 rdy = 0;
         if (auto const st =
@@ -1620,17 +1621,18 @@ namespace {
 
         for (usize i = 0; i < FAN_IN_CLIENTS; ++i) {
             auto const badge = static_cast<u64>(i + 1u);
-            if (auto const st = engine.attenuate_cap(
-                    BENCH_SERVER_DOMAIN, ep_cap, CapRights::Send | CapRights::Grant, badge,
+            if (auto const st = engine.mint_handle(
+                    BENCH_SERVER_DOMAIN, ep_cap,
+                    ours::Rights::Write | (ours::Rights::Transfer | ours::Rights::Duplicate), badge,
                     &fx.server_session_caps[i], &fx.server_sandbox_tok);
                 st != Status::Ok) {
                 aspace.unmap_range(worker2_va, EVENT_RING_VMO_BYTES);
                 return st;
             }
             if (auto const st = engine.grant_cap(BENCH_SERVER_DOMAIN, fx.server_session_caps[i],
-                                                 CapRights::Send, /*badge=*/0, BENCH_CLIENT_DOMAIN,
-                                                 &fx.client_send_caps[i], &fx.server_sandbox_tok,
-                                                 &fx.client_sandbox_tok);
+                                                 ours::Rights::Write, /*badge=*/0,
+                                                 BENCH_CLIENT_DOMAIN, &fx.client_send_caps[i],
+                                                 &fx.server_sandbox_tok, &fx.client_sandbox_tok);
                 st != Status::Ok) {
                 aspace.unmap_range(worker2_va, EVENT_RING_VMO_BYTES);
                 return st;
@@ -1674,9 +1676,8 @@ namespace {
             for (usize j = 0; j < BATCH_SIZE; ++j) {
                 auto const c_idx = static_cast<usize>(order[(base + j) & (ORDER_LENGTH - 1u)]);
                 auto _ = client_ep.push_sq(::event_ring::SubmissionEntry::make_send(
-                    ::event_ring::slot_from_token(fx.client_send_caps[c_idx]), client_ep.slot(),
-                    BenchAccumulate::ORDINAL, corr++,
-                    BenchReq{.value = static_cast<u64>((j & 7u) + 1u)}));
+                    fx.client_send_caps[c_idx], client_ep.handle(), BenchAccumulate::ORDINAL,
+                    corr++, BenchReq{.value = static_cast<u64>((j & 7u) + 1u)}));
             }
             if (auto const st = fx.enter_client(static_cast<u32>(BATCH_SIZE)); st != Status::Ok) {
                 aspace.unmap_range(worker2_va, EVENT_RING_VMO_BYTES);
@@ -1686,8 +1687,7 @@ namespace {
             // Service worker 0 and worker 1 independent lock-free SPSC rings.
             if (w0_page.cq_ctrl.tail.load(std::memory_order_acquire) !=
                 w0_page.cq_ctrl.head.load(std::memory_order_relaxed)) {
-                fx.coro_host.pump_protocol<BenchProtocol>(
-                    w0_ep, ::event_ring::SandboxId{}, w0_ep.handle(), accum_handler, [](u64) {});
+                fx.coro_host.pump_protocol<BenchProtocol>(w0_ep, accum_handler, [](u64) {});
                 if (auto const st = fx.enter_server(static_cast<u32>(BATCH_SIZE));
                     st != Status::Ok) {
                     aspace.unmap_range(worker2_va, EVENT_RING_VMO_BYTES);
@@ -1696,8 +1696,7 @@ namespace {
             }
             if (w1_page.cq_ctrl.tail.load(std::memory_order_acquire) !=
                 w1_page.cq_ctrl.head.load(std::memory_order_relaxed)) {
-                worker2_host->pump_protocol<BenchProtocol>(
-                    w1_ep, ::event_ring::SandboxId{}, w1_ep.handle(), accum_handler, [](u64) {});
+                worker2_host->pump_protocol<BenchProtocol>(w1_ep, accum_handler, [](u64) {});
                 ++fx.transitions;
                 if (auto const st = engine.enter_ring(
                         BENCH_SERVER_DOMAIN, worker2_cap, static_cast<u32>(BATCH_SIZE),

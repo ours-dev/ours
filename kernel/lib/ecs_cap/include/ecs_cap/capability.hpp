@@ -43,6 +43,7 @@ enum class Rights : u16 {
     /// stripped once a badge is stamped so recipients can never alter or forge sender identity.
     Mint = 1u << 6,
     Manage = 1u << 7,
+    Duplicate = 1u << 8,
 };
 
 [[nodiscard]]

@@ -67,13 +67,13 @@ namespace {
         ScopedDomainCleanup const cleanup{CLIENT_DOMAIN, SERVER_DOMAIN};
         auto &engine = KernelRingEngine::global();
 
-        CapToken server_cap = CapToken::Invalid;
+        ours::Uandle server_cap = ours::Uandle::Invalid;
         KernelHandle<VmoDispatcher> server_vmo;
         Rights server_vmo_rights = Rights::None;
         KernelRingEngine::SharedPage *server_page = nullptr;
         ASSERT_OK(engine.create_ring(SERVER_DOMAIN, RingCreateOptions::None, &server_cap,
                                      &server_vmo, &server_vmo_rights, &server_page));
-        ASSERT_NE(CapToken::Invalid, server_cap);
+        ASSERT_NE(ours::Uandle::Invalid, server_cap);
         ASSERT_NONNULL(server_page);
         EXPECT_EQ(EVENT_RING_VMO_BYTES, server_vmo.dispatcher()->size());
 
@@ -83,7 +83,7 @@ namespace {
         EXPECT_EQ(Status::NotSupported,
                   server_vmo.dispatcher()->set_size(2 * EVENT_RING_VMO_BYTES));
 
-        CapToken client_cap = CapToken::Invalid;
+        ours::Uandle client_cap = ours::Uandle::Invalid;
         KernelHandle<VmoDispatcher> client_vmo;
         Rights client_vmo_rights = Rights::None;
         KernelRingEngine::SharedPage *client_page = nullptr;
@@ -93,14 +93,15 @@ namespace {
 
         // Server grants a one-way badged Send capability to the isolated client domain.
         constexpr u64 ALICE_BADGE = 0xA11CEull;
-        CapToken client_send_cap = CapToken::Invalid;
-        ASSERT_OK(engine.grant_cap(SERVER_DOMAIN, server_cap, CapRights::Send, ALICE_BADGE,
+        ours::Uandle client_send_cap = ours::Uandle::Invalid;
+        ASSERT_OK(engine.grant_cap(SERVER_DOMAIN, server_cap, ours::Rights::Write, ALICE_BADGE,
                                    CLIENT_DOMAIN, &client_send_cap));
 
         // Client cannot forge or alter its kernel-stamped sender badge because Mint was stripped.
-        CapToken forged = CapToken::Invalid;
-        EXPECT_EQ(Status::AccessDenied, engine.attenuate_cap(CLIENT_DOMAIN, client_send_cap,
-                                                             CapRights::Send, 0xFA4Eull, &forged));
+        ours::Uandle forged = ours::Uandle::Invalid;
+        EXPECT_EQ(Status::AccessDenied,
+                  engine.mint_handle(CLIENT_DOMAIN, client_send_cap, ours::Rights::Write, 0xFA4Eull,
+                                     &forged));
         EXPECT_EQ(Status::AccessDenied, engine.validate_enter_cap(CLIENT_DOMAIN, client_send_cap));
 
         ::event_ring::MappedRingEndpoint client_ep{*client_page, client_cap};
@@ -108,7 +109,7 @@ namespace {
 
         ASSERT_TRUE(client_ep
                         .push_sq(::event_ring::SubmissionEntry::make_send(
-                            ::event_ring::slot_from_token(client_send_cap), client_ep.slot(),
+                            client_send_cap, client_ep.handle(),
                             /*ordinal=*/7, /*correlation_id=*/99, EchoReq{.lhs = 19, .rhs = 23}))
                         .has_value());
 
@@ -124,14 +125,14 @@ namespace {
         EXPECT_EQ(0u, submitted);
         EXPECT_EQ(1u, cq_ready);
 
-        ::event_ring::ReplyToken captured_reply{};
+        ours::Uandle captured_reply = ours::Uandle::Invalid;
         auto const server_drained =
             server_ep.drain_cq(16, [&](::event_ring::CompletionEntry const &cqe) {
                 EXPECT_EQ(::event_ring::CompletionKind::RpcRequest, cqe.kind);
                 EXPECT_EQ(ALICE_BADGE, cqe.sender_badge);
                 EXPECT_EQ(7ull, cqe.ordinal);
                 EXPECT_EQ(99u, cqe.correlation_id);
-                captured_reply = cqe.reply_token;
+                captured_reply = cqe.reply;
                 auto const req = cqe.read_inline<EchoReq>();
                 ASSERT_TRUE(req.has_value());
                 EchoResp const resp{
@@ -140,13 +141,13 @@ namespace {
                 };
                 EXPECT_TRUE(server_ep
                                 .push_sq(::event_ring::SubmissionEntry::make_reply(
-                                    cqe.reply_token, cqe.ordinal, cqe.correlation_id, resp))
+                                    cqe.reply, cqe.ordinal, cqe.correlation_id, resp))
                                 .has_value());
             });
         ASSERT_TRUE(server_drained.has_value());
         EXPECT_EQ(1u, *server_drained);
 
-        // Push a duplicate replay of the same one-shot ReplyToken; only the first may route.
+        // Push a duplicate replay of the same one-shot reply handle; only the first may route.
         ASSERT_TRUE(server_ep
                         .push_sq(::event_ring::SubmissionEntry::make_reply(
                             captured_reply, /*ordinal=*/7, /*correlation_id=*/99,
@@ -176,14 +177,14 @@ namespace {
         ScopedDomainCleanup const cleanup{CLIENT_DOMAIN, SERVER_DOMAIN};
         auto &engine = KernelRingEngine::global();
 
-        CapToken server_cap = CapToken::Invalid;
+        ours::Uandle server_cap = ours::Uandle::Invalid;
         KernelHandle<VmoDispatcher> server_vmo;
         Rights server_rights = Rights::None;
         KernelRingEngine::SharedPage *server_page = nullptr;
         ASSERT_OK(engine.create_ring(SERVER_DOMAIN, RingCreateOptions::None, &server_cap,
                                      &server_vmo, &server_rights, &server_page));
 
-        CapToken client_cap = CapToken::Invalid;
+        ours::Uandle client_cap = ours::Uandle::Invalid;
         KernelHandle<VmoDispatcher> client_vmo;
         Rights client_rights = Rights::None;
         KernelRingEngine::SharedPage *client_page = nullptr;
@@ -192,13 +193,14 @@ namespace {
 
         // Mint a badged session capability in SERVER_DOMAIN and grant a copy to CLIENT_DOMAIN.
         constexpr u64 BOB_BADGE = 0xB0Bull;
-        CapToken server_session_cap = CapToken::Invalid;
-        ASSERT_OK(engine.attenuate_cap(SERVER_DOMAIN, server_cap,
-                                       CapRights::Send | CapRights::Grant, BOB_BADGE,
-                                       &server_session_cap));
-        CapToken client_send_cap = CapToken::Invalid;
-        ASSERT_OK(engine.grant_cap(SERVER_DOMAIN, server_session_cap, CapRights::Send, /*badge=*/0,
-                                   CLIENT_DOMAIN, &client_send_cap));
+        ours::Uandle server_session_cap = ours::Uandle::Invalid;
+        ASSERT_OK(engine.mint_handle(SERVER_DOMAIN, server_cap,
+                                     ours::Rights::Write |
+                                         (ours::Rights::Transfer | ours::Rights::Duplicate),
+                                     BOB_BADGE, &server_session_cap));
+        ours::Uandle client_send_cap = ours::Uandle::Invalid;
+        ASSERT_OK(engine.grant_cap(SERVER_DOMAIN, server_session_cap, ours::Rights::Write,
+                                   /*badge=*/0, CLIENT_DOMAIN, &client_send_cap));
 
         // Allocate a bulk payload VMO in CLIENT_DOMAIN and register it as an ECS FrameObject.
         KernelHandle<VmoDispatcher> bulk_vmo_disp;
@@ -209,10 +211,11 @@ namespace {
         ASSERT_OK(
             bulk_vmo_disp.dispatcher()->write(&MAGIC_PAYLOAD, SLICE_OFFSET, sizeof(MAGIC_PAYLOAD)));
 
-        CapToken client_frame_cap = CapToken::Invalid;
+        ours::Uandle client_frame_cap = ours::Uandle::Invalid;
         ASSERT_OK(engine.register_frame_vmo(CLIENT_DOMAIN, bulk_vmo_disp.dispatcher()->vmo(),
-                                            CapRights::Read | CapRights::Write | CapRights::Grant |
-                                                CapRights::Manage,
+                                            ours::Rights::Read | ours::Rights::Write |
+                                                (ours::Rights::Transfer | ours::Rights::Duplicate) |
+                                                ours::Rights::Destroy,
                                             &client_frame_cap));
 
         ::event_ring::MappedRingEndpoint client_ep{*client_page, client_cap};
@@ -220,8 +223,7 @@ namespace {
 
         ASSERT_TRUE(client_ep
                         .push_sq(::event_ring::SubmissionEntry::make_frame_slice_send(
-                            ::event_ring::slot_from_token(client_send_cap), client_ep.slot(),
-                            ::event_ring::slot_from_token(client_frame_cap), SLICE_OFFSET,
+                            client_send_cap, client_ep.handle(), client_frame_cap, SLICE_OFFSET,
                             sizeof(MAGIC_PAYLOAD), /*ordinal=*/11, /*correlation_id=*/501))
                         .has_value());
 
@@ -231,39 +233,42 @@ namespace {
                                     &submitted, &cq_ready));
         EXPECT_EQ(1u, submitted);
 
-        CapToken borrowed_ro_cap = CapToken::Invalid;
-        ::event_ring::ReplyToken pending_reply{};
+        ours::Uandle borrowed_ro_cap = ours::Uandle::Invalid;
+        ours::Uandle pending_reply = ours::Uandle::Invalid;
         auto const drained = server_ep.drain_cq(16, [&](::event_ring::CompletionEntry const &cqe) {
             EXPECT_EQ(::event_ring::CompletionKind::RpcRequest, cqe.kind);
             EXPECT_EQ(::event_ring::PayloadMode::FrameSlice, cqe.mode);
             EXPECT_EQ(BOB_BADGE, cqe.sender_badge);
-            pending_reply = cqe.reply_token;
+            pending_reply = cqe.reply;
             auto const slice = cqe.read_frame_slice();
             ASSERT_TRUE(slice.has_value());
             EXPECT_EQ(SLICE_OFFSET, slice->offset);
             EXPECT_EQ(sizeof(MAGIC_PAYLOAD), slice->length);
-            borrowed_ro_cap = ::event_ring::token_from_slot(slice->frame_slot);
+            borrowed_ro_cap = slice->frame;
         });
         ASSERT_TRUE(drained.has_value());
         EXPECT_EQ(1u, *drained);
 
         // Server reads the exact physical VMO bytes zero-copy, but Write and Grant are denied.
         ustl::Arc<mm::VmObject> borrowed_vmo;
-        CapRights granted_rights = CapRights::None;
-        ASSERT_OK(engine.resolve_frame_vmo(SERVER_DOMAIN, borrowed_ro_cap, CapRights::Read,
+        ours::Rights granted_rights = ours::Rights::None;
+        ASSERT_OK(engine.resolve_frame_vmo(SERVER_DOMAIN, borrowed_ro_cap, ours::Rights::Read,
                                            &borrowed_vmo, &granted_rights));
-        EXPECT_EQ(CapRights::Read, granted_rights);
+        EXPECT_EQ(ours::Rights::Read, granted_rights);
         u64 observed_payload = 0;
         ASSERT_OK(borrowed_vmo->read(&observed_payload, SLICE_OFFSET, sizeof(observed_payload)));
         EXPECT_EQ(MAGIC_PAYLOAD, observed_payload);
-        EXPECT_EQ(Status::AccessDenied, engine.resolve_frame_vmo(SERVER_DOMAIN, borrowed_ro_cap,
-                                                                 CapRights::Write, &borrowed_vmo));
-        EXPECT_EQ(Status::AccessDenied, engine.resolve_frame_vmo(SERVER_DOMAIN, borrowed_ro_cap,
-                                                                 CapRights::Grant, &borrowed_vmo));
+        EXPECT_EQ(Status::AccessDenied,
+                  engine.resolve_frame_vmo(SERVER_DOMAIN, borrowed_ro_cap, ours::Rights::Write,
+                                           &borrowed_vmo));
+        EXPECT_EQ(Status::AccessDenied,
+                  engine.resolve_frame_vmo(SERVER_DOMAIN, borrowed_ro_cap,
+                                           (ours::Rights::Transfer | ours::Rights::Duplicate),
+                                           &borrowed_vmo));
 
         // Revoking the badged session capability sweeps client_send_cap, invalidates the pending
-        // one-shot ReplyToken, and posts BadgeRevoked onto server_ring.
-        ASSERT_OK(engine.revoke_cap(SERVER_DOMAIN, server_session_cap, server_cap));
+        // one-shot reply handle, and posts BadgeRevoked onto server_ring.
+        ASSERT_OK(engine.revoke_handle(SERVER_DOMAIN, server_session_cap, server_cap));
 
         u64 revoked_notice_badge = 0;
         auto const notice_drained =
@@ -275,7 +280,7 @@ namespace {
         EXPECT_EQ(1u, *notice_drained);
         EXPECT_EQ(BOB_BADGE, revoked_notice_badge);
 
-        // Attempting to reply to the swept ReplyToken now drops cleanly without delivery.
+        // Attempting to reply to the swept reply handle now drops cleanly without delivery.
         ASSERT_TRUE(server_ep
                         .push_sq(::event_ring::SubmissionEntry::make_reply(
                             pending_reply, /*ordinal=*/11, /*correlation_id=*/501, u64{1}))
@@ -289,14 +294,14 @@ namespace {
         borrowed_vmo.reset();
         engine.reclaim_domain(CLIENT_DOMAIN);
         EXPECT_EQ(Status::BadHandle, engine.resolve_frame_vmo(SERVER_DOMAIN, borrowed_ro_cap,
-                                                              CapRights::Read, &borrowed_vmo));
+                                                              ours::Rights::Read, &borrowed_vmo));
     }
 
     KTEST(EventRing, UnifiedIrqDeliveryAndCorruptedRingDefense) {
         ScopedDomainCleanup const cleanup{CLIENT_DOMAIN, SERVER_DOMAIN};
         auto &engine = KernelRingEngine::global();
 
-        CapToken ring_cap = CapToken::Invalid;
+        ours::Uandle ring_cap = ours::Uandle::Invalid;
         KernelHandle<VmoDispatcher> ring_vmo;
         Rights vmo_rights = Rights::None;
         KernelRingEngine::SharedPage *ring_page = nullptr;
@@ -353,29 +358,29 @@ namespace {
         ScopedDomainCleanup const cleanup{CLIENT_DOMAIN, SERVER_DOMAIN};
         auto &engine = KernelRingEngine::global();
 
-        CapToken broker_cap = CapToken::Invalid;
+        ours::Uandle broker_cap = ours::Uandle::Invalid;
         KernelHandle<VmoDispatcher> broker_vmo;
         Rights broker_rights = Rights::None;
         KernelRingEngine::SharedPage *broker_page = nullptr;
         ASSERT_OK(engine.create_ring(SERVER_DOMAIN, RingCreateOptions::None, &broker_cap,
                                      &broker_vmo, &broker_rights, &broker_page));
 
-        CapToken session_ring_cap = CapToken::Invalid;
+        ours::Uandle session_ring_cap = ours::Uandle::Invalid;
         KernelHandle<VmoDispatcher> session_vmo;
         Rights session_rights = Rights::None;
         KernelRingEngine::SharedPage *session_page = nullptr;
         ASSERT_OK(engine.create_ring(SERVER_DOMAIN, RingCreateOptions::None, &session_ring_cap,
                                      &session_vmo, &session_rights, &session_page));
 
-        CapToken client_cap = CapToken::Invalid;
+        ours::Uandle client_cap = ours::Uandle::Invalid;
         KernelHandle<VmoDispatcher> client_vmo;
         Rights client_rights = Rights::None;
         KernelRingEngine::SharedPage *client_page = nullptr;
         ASSERT_OK(engine.create_ring(CLIENT_DOMAIN, RingCreateOptions::None, &client_cap,
                                      &client_vmo, &client_rights, &client_page));
 
-        CapToken client_to_broker = CapToken::Invalid;
-        ASSERT_OK(engine.grant_cap(SERVER_DOMAIN, broker_cap, CapRights::Send, 0xCA11ull,
+        ours::Uandle client_to_broker = ours::Uandle::Invalid;
+        ASSERT_OK(engine.grant_cap(SERVER_DOMAIN, broker_cap, ours::Rights::Write, 0xCA11ull,
                                    CLIENT_DOMAIN, &client_to_broker));
 
         // Client registers a FrameObject and transfers Read+Write authority in-band to SERVER_DOMAIN.
@@ -385,9 +390,10 @@ namespace {
         constexpr u64 SEED = 0x1122'3344'5566'7788ull;
         ASSERT_OK(payload_vmo.dispatcher()->write(&SEED, 0, sizeof(SEED)));
 
-        CapToken client_frame_cap = CapToken::Invalid;
+        ours::Uandle client_frame_cap = ours::Uandle::Invalid;
         ASSERT_OK(engine.register_frame_vmo(CLIENT_DOMAIN, payload_vmo.dispatcher()->vmo(),
-                                            CapRights::Read | CapRights::Write | CapRights::Grant,
+                                            ours::Rights::Read | ours::Rights::Write |
+                                                (ours::Rights::Transfer | ours::Rights::Duplicate),
                                             &client_frame_cap));
 
         ::event_ring::MappedRingEndpoint client_ep{*client_page, client_cap};
@@ -395,14 +401,11 @@ namespace {
         ::event_ring::MappedRingEndpoint session_ep{*session_page, session_ring_cap};
 
         ASSERT_TRUE(client_ep
-                        .push_sq(::event_ring::SubmissionEntry::make_cap_transfer_send(
-                            ::event_ring::slot_from_token(client_to_broker), client_ep.slot(),
-                            ::event_ring::CapTransferDesc{
-                                .cap_slot = ::event_ring::slot_from_token(client_frame_cap),
-                                .rights_mask = ecs_cap::Rights::Read | ecs_cap::Rights::Write,
-                                .expected_kind = ecs_cap::PrimitiveKind::FrameObject,
-                                .tag = 0x42u,
-                            },
+                        .push_sq(::event_ring::SubmissionEntry::make_handle_transfer_send(
+                            client_to_broker, client_ep.handle(),
+                            ::event_ring::HandleTransferDesc::single(
+                                client_frame_cap, ::event_ring::HandleTransferOp::Duplicate,
+                                ours::Rights::Read | ours::Rights::Write, static_cast<u8>(0x42u)),
                             /*ordinal=*/300, /*correlation_id=*/77))
                         .has_value());
 
@@ -412,16 +415,16 @@ namespace {
                                     &submitted, &cq_ready));
         EXPECT_EQ(1u, submitted);
 
-        ::event_ring::ReplyToken reply_tok{};
-        CapToken server_rw_frame = CapToken::Invalid;
+        ours::Uandle reply_tok = ours::Uandle::Invalid;
+        ours::Uandle server_rw_frame = ours::Uandle::Invalid;
         auto const req_drained =
             broker_ep.drain_cq(16, [&](::event_ring::CompletionEntry const &cqe) {
-                EXPECT_EQ(::event_ring::PayloadMode::CapTransfer, cqe.mode);
-                reply_tok = cqe.reply_token;
-                auto const xfer = cqe.read_cap_transfer();
+                EXPECT_EQ(::event_ring::PayloadMode::HandleTransfer, cqe.mode);
+                reply_tok = cqe.reply;
+                auto const xfer = cqe.read_handle_transfer();
                 ASSERT_TRUE(xfer.has_value());
-                EXPECT_EQ(0x42u, xfer->tag);
-                server_rw_frame = ::event_ring::token_from_slot(xfer->cap_slot);
+                EXPECT_EQ(0x42u, xfer->user_tag);
+                server_rw_frame = xfer->handles[0];
             });
         ASSERT_TRUE(req_drained.has_value());
         EXPECT_EQ(1u, *req_drained);
@@ -429,7 +432,8 @@ namespace {
         // Server resolves the transferred Read+Write FrameObject and mutates it in place.
         ustl::Arc<mm::VmObject> resolved_vmo;
         ASSERT_OK(engine.resolve_frame_vmo(SERVER_DOMAIN, server_rw_frame,
-                                           CapRights::Read | CapRights::Write, &resolved_vmo));
+                                           ours::Rights::Read | ours::Rights::Write,
+                                           &resolved_vmo));
         constexpr u64 UPDATED = 0x99AA'BBCC'DDEE'FF00ull;
         ASSERT_OK(resolved_vmo->write(&UPDATED, 0, sizeof(UPDATED)));
 
@@ -438,15 +442,10 @@ namespace {
         for (usize i = 0; i < EVENT_RING_CAPACITY; ++i) {
             ASSERT_OK(engine.post_irq(CLIENT_DOMAIN, client_cap, 100u + i, 5000ull + i));
         }
-        auto const session_reply_desc = ::event_ring::CapTransferDesc{
-            .cap_slot = ::event_ring::slot_from_token(session_ring_cap),
-            .rights_mask = ecs_cap::Rights::Send,
-            .expected_kind = ecs_cap::PrimitiveKind::EventRing,
-            .tag = 0x84u,
-            .badge_or_offset = 0x5E55ull,
-        };
+        auto const session_reply_desc = ::event_ring::HandleTransferDesc::mint_badged(
+            session_ring_cap, ours::Rights::Write, 0x5E55ull, static_cast<u8>(0x84u));
         ASSERT_TRUE(broker_ep
-                        .push_sq(::event_ring::SubmissionEntry::make_cap_transfer_reply(
+                        .push_sq(::event_ring::SubmissionEntry::make_handle_transfer_reply(
                             reply_tok, session_reply_desc, /*ordinal=*/300, /*correlation_id=*/77))
                         .has_value());
         ASSERT_OK(engine.enter_ring(SERVER_DOMAIN, broker_cap, 16, RingEnterOptions::None,
@@ -457,27 +456,26 @@ namespace {
         ASSERT_TRUE(
             client_ep.drain_cq(1, [](::event_ring::CompletionEntry const &) {}).has_value());
         ASSERT_TRUE(broker_ep
-                        .push_sq(::event_ring::SubmissionEntry::make_cap_transfer_reply(
+                        .push_sq(::event_ring::SubmissionEntry::make_handle_transfer_reply(
                             reply_tok, session_reply_desc, /*ordinal=*/300, /*correlation_id=*/77))
                         .has_value());
         ASSERT_OK(engine.enter_ring(SERVER_DOMAIN, broker_cap, 16, RingEnterOptions::None,
                                     &submitted, &cq_ready));
         EXPECT_EQ(1u, submitted);
 
-        CapToken client_session_send = CapToken::Invalid;
+        ours::Uandle client_session_send = ours::Uandle::Invalid;
         ASSERT_TRUE(client_ep
                         .drain_cq(EVENT_RING_CAPACITY,
                                   [&](::event_ring::CompletionEntry const &cqe) {
                                       if (cqe.kind == ::event_ring::CompletionKind::RpcResponse) {
-                                          auto const xfer = cqe.read_cap_transfer();
+                                          auto const xfer = cqe.read_handle_transfer();
                                           ASSERT_TRUE(xfer.has_value());
-                                          EXPECT_EQ(0x84u, xfer->tag);
-                                          client_session_send =
-                                              ::event_ring::token_from_slot(xfer->cap_slot);
+                                          EXPECT_EQ(0x84u, xfer->user_tag);
+                                          client_session_send = xfer->handles[0];
                                       }
                                   })
                         .has_value());
-        ASSERT_NE(CapToken::Invalid, client_session_send);
+        ASSERT_NE(ours::Uandle::Invalid, client_session_send);
 
         u64 observed_vmo_word = 0;
         ASSERT_OK(payload_vmo.dispatcher()->read(&observed_vmo_word, 0, sizeof(observed_vmo_word)));
@@ -486,7 +484,7 @@ namespace {
         // Send a one-way message over the in-band delegated session capability!
         ASSERT_TRUE(client_ep
                         .push_sq(::event_ring::SubmissionEntry::make_one_way(
-                            ::event_ring::slot_from_token(client_session_send), /*ordinal=*/301,
+                            client_session_send, /*ordinal=*/301,
                             /*correlation_id=*/1, u64{777ull}))
                         .has_value());
         ASSERT_OK(engine.enter_ring(CLIENT_DOMAIN, client_cap, 16, RingEnterOptions::None,
@@ -505,7 +503,7 @@ namespace {
 
     struct WaiterArgs {
         KoId domain = 0;
-        CapToken ring_cap = CapToken::Invalid;
+        ours::Uandle ring_cap = ours::Uandle::Invalid;
         sync::Event about_to_enter{};
         std::atomic<u32> cq_ready{0};
         std::atomic<Status> status{Status::InternalError};
@@ -527,22 +525,22 @@ namespace {
         ScopedDomainCleanup const cleanup{CLIENT_DOMAIN, SERVER_DOMAIN};
         auto &engine = KernelRingEngine::global();
 
-        CapToken server_cap = CapToken::Invalid;
+        ours::Uandle server_cap = ours::Uandle::Invalid;
         KernelHandle<VmoDispatcher> server_vmo;
         Rights server_rights = Rights::None;
         KernelRingEngine::SharedPage *server_page = nullptr;
         ASSERT_OK(engine.create_ring(SERVER_DOMAIN, RingCreateOptions::None, &server_cap,
                                      &server_vmo, &server_rights, &server_page));
 
-        CapToken client_cap = CapToken::Invalid;
+        ours::Uandle client_cap = ours::Uandle::Invalid;
         KernelHandle<VmoDispatcher> client_vmo;
         Rights client_rights = Rights::None;
         KernelRingEngine::SharedPage *client_page = nullptr;
         ASSERT_OK(engine.create_ring(CLIENT_DOMAIN, RingCreateOptions::None, &client_cap,
                                      &client_vmo, &client_rights, &client_page));
 
-        CapToken client_send = CapToken::Invalid;
-        ASSERT_OK(engine.grant_cap(SERVER_DOMAIN, server_cap, CapRights::Send, 0xABCDull,
+        ours::Uandle client_send = ours::Uandle::Invalid;
+        ASSERT_OK(engine.grant_cap(SERVER_DOMAIN, server_cap, ours::Rights::Write, 0xABCDull,
                                    CLIENT_DOMAIN, &client_send));
 
         // 1. Spawn a server thread blocking in enter_ring(RingEnterOptions::Wait) on an empty CQ.
@@ -559,7 +557,7 @@ namespace {
         ::event_ring::MappedRingEndpoint server_ep{*server_page, server_cap};
         ASSERT_TRUE(client_ep
                         .push_sq(::event_ring::SubmissionEntry::make_one_way(
-                            ::event_ring::slot_from_token(client_send), /*ordinal=*/9,
+                            client_send, /*ordinal=*/9,
                             /*correlation_id=*/1, u64{1234ull}))
                         .has_value());
         u32 submitted = 0;
@@ -585,7 +583,7 @@ namespace {
         ASSERT_OK(cancel_case.about_to_enter.wait());
         auto _ = Thread::Current::sleep_for(Milliseconds(5), task::Interruptible::No);
 
-        ASSERT_OK(engine.revoke_cap(SERVER_DOMAIN, server_cap, CapToken::Invalid));
+        ASSERT_OK(engine.revoke_handle(SERVER_DOMAIN, server_cap, ours::Uandle::Invalid));
         ASSERT_OK(t2->join(&retcode, time::Deadline::at(time::SteadyClock::now() + Seconds(3))));
         EXPECT_EQ(Status::Cancelled, cancel_case.status.load(std::memory_order_acquire));
     }
@@ -594,7 +592,7 @@ namespace {
         ScopedDomainCleanup const cleanup{CLIENT_DOMAIN, SERVER_DOMAIN};
         auto &engine = KernelRingEngine::global();
 
-        CapToken server_cap = CapToken::Invalid;
+        ours::Uandle server_cap = ours::Uandle::Invalid;
         KernelHandle<VmoDispatcher> server_vmo;
         Rights server_rights = Rights::None;
         KernelRingEngine::SharedPage *server_page = nullptr;
@@ -602,18 +600,19 @@ namespace {
                                      &server_vmo, &server_rights, &server_page));
 
         auto const ring_vmo_arc = server_vmo.dispatcher()->vmo();
-        constexpr auto FULL_IMPORT_RIGHTS =
-            CapRights::Receive | CapRights::Send | CapRights::Mint | CapRights::Grant;
+        constexpr auto FULL_IMPORT_RIGHTS = ours::Rights::Read | ours::Rights::Write |
+                                            ours::Rights::Mint |
+                                            (ours::Rights::Transfer | ours::Rights::Duplicate);
 
         // Manage authority over an EventRing cannot be escalated via VMO handle import, and
         // importing an EventRing VMO requires Read|Write|Map on the bootstrap handle.
         EXPECT_EQ(Status::AccessDenied,
-                  engine.precheck_import_vmo(ring_vmo_arc, server_rights, CapRights::Manage));
+                  engine.precheck_import_vmo(ring_vmo_arc, server_rights, ours::Rights::Destroy));
         EXPECT_EQ(Status::AccessDenied,
                   engine.precheck_import_vmo(ring_vmo_arc, Rights::Read | Rights::Map,
-                                             CapRights::Receive));
+                                             ours::Rights::Read));
 
-        CapToken worker_ring_cap = CapToken::Invalid;
+        ours::Uandle worker_ring_cap = ours::Uandle::Invalid;
         ASSERT_OK(engine.import_vmo(CLIENT_DOMAIN, ring_vmo_arc, server_rights, FULL_IMPORT_RIGHTS,
                                     &worker_ring_cap));
         ASSERT_OK(engine.validate_enter_cap(CLIENT_DOMAIN, worker_ring_cap));
@@ -624,46 +623,49 @@ namespace {
         ASSERT_OK(VmoDispatcher::create_paged(EVENT_RING_VMO_BYTES, vault_vmo, vault_rights));
         EXPECT_EQ(Status::AccessDenied,
                   engine.precheck_import_vmo(vault_vmo.dispatcher()->vmo(), Rights::Read,
-                                             CapRights::Read | CapRights::Write));
+                                             ours::Rights::Read | ours::Rights::Write));
 
-        CapToken imported_frame = CapToken::Invalid;
-        ASSERT_OK(engine.import_vmo(
-            CLIENT_DOMAIN, vault_vmo.dispatcher()->vmo(), Rights::Read | Rights::Write,
-            CapRights::Read | CapRights::Write | CapRights::Grant, &imported_frame));
+        ours::Uandle imported_frame = ours::Uandle::Invalid;
+        ASSERT_OK(engine.import_vmo(CLIENT_DOMAIN, vault_vmo.dispatcher()->vmo(),
+                                    Rights::Read | Rights::Write,
+                                    ours::Rights::Read | ours::Rights::Write |
+                                        (ours::Rights::Transfer | ours::Rights::Duplicate),
+                                    &imported_frame));
         ustl::Arc<mm::VmObject> resolved;
-        CapRights resolved_rights = CapRights::None;
+        ours::Rights resolved_rights = ours::Rights::None;
         ASSERT_OK(engine.resolve_frame_vmo(CLIENT_DOMAIN, imported_frame,
-                                           CapRights::Read | CapRights::Write, &resolved,
+                                           ours::Rights::Read | ours::Rights::Write, &resolved,
                                            &resolved_rights));
-        EXPECT_EQ(CapRights::Read | CapRights::Write | CapRights::Grant, resolved_rights);
+        EXPECT_EQ(ours::Rights::Read | ours::Rights::Write |
+                      (ours::Rights::Transfer | ours::Rights::Duplicate),
+                  resolved_rights);
 
         // Once CLIENT_DOMAIN imports Receive authority on server_vmo, in-band CapTransfer sent by
         // SERVER_DOMAIN lands in CLIENT_DOMAIN's capability table (and requires Grant).
-        CapToken sup_ring_cap = CapToken::Invalid;
+        ours::Uandle sup_ring_cap = ours::Uandle::Invalid;
         KernelHandle<VmoDispatcher> sup_ring_vmo;
         Rights sup_ring_rights = Rights::None;
         KernelRingEngine::SharedPage *sup_ring_page = nullptr;
         ASSERT_OK(engine.create_ring(SERVER_DOMAIN, RingCreateOptions::None, &sup_ring_cap,
                                      &sup_ring_vmo, &sup_ring_rights, &sup_ring_page));
 
-        CapToken no_grant_hw = CapToken::Invalid;
-        ASSERT_OK(engine.create_virtual_hw_token(SERVER_DOMAIN, CapRights::Receive, &no_grant_hw));
-        CapToken grantable_hw = CapToken::Invalid;
+        ours::Uandle no_grant_hw = ours::Uandle::Invalid;
+        ASSERT_OK(engine.create_virtual_hw_token(SERVER_DOMAIN, ours::Rights::Read, &no_grant_hw));
+        ours::Uandle grantable_hw = ours::Uandle::Invalid;
         ASSERT_OK(engine.create_virtual_hw_token(
-            SERVER_DOMAIN, CapRights::Receive | CapRights::Grant, &grantable_hw));
+            SERVER_DOMAIN, ours::Rights::Read | (ours::Rights::Transfer | ours::Rights::Duplicate),
+            &grantable_hw));
 
         ::event_ring::MappedRingEndpoint sup_ep{*sup_ring_page, sup_ring_cap};
         ::event_ring::MappedRingEndpoint worker_ep{*server_page, worker_ring_cap};
 
         // Without Grant, delegating to a ring whose active receiver is CLIENT_DOMAIN is refused.
         ASSERT_TRUE(sup_ep
-                        .push_sq(::event_ring::SubmissionEntry::make_cap_transfer_one_way(
-                            ::event_ring::slot_from_token(server_cap),
-                            ::event_ring::CapTransferDesc{
-                                .cap_slot = ::event_ring::slot_from_token(no_grant_hw),
-                                .rights_mask = ecs_cap::Rights::Receive,
-                                .expected_kind = ecs_cap::PrimitiveKind::HwToken,
-                            },
+                        .push_sq(::event_ring::SubmissionEntry::make_handle_transfer_one_way(
+                            server_cap,
+                            ::event_ring::HandleTransferDesc::single(
+                                no_grant_hw, ::event_ring::HandleTransferOp::Duplicate,
+                                ours::Rights::Read, static_cast<u8>(0u)),
                             /*ordinal=*/55, /*correlation_id=*/1))
                         .has_value());
         u32 submitted = 0;
@@ -674,32 +676,30 @@ namespace {
 
         // With Grant, the delegated HwToken is installed in CLIENT_DOMAIN and binds cleanly!
         ASSERT_TRUE(sup_ep
-                        .push_sq(::event_ring::SubmissionEntry::make_cap_transfer_one_way(
-                            ::event_ring::slot_from_token(server_cap),
-                            ::event_ring::CapTransferDesc{
-                                .cap_slot = ::event_ring::slot_from_token(grantable_hw),
-                                .rights_mask = ecs_cap::Rights::Receive,
-                                .expected_kind = ecs_cap::PrimitiveKind::HwToken,
-                            },
+                        .push_sq(::event_ring::SubmissionEntry::make_handle_transfer_one_way(
+                            server_cap,
+                            ::event_ring::HandleTransferDesc::single(
+                                grantable_hw, ::event_ring::HandleTransferOp::Duplicate,
+                                ours::Rights::Read, static_cast<u8>(0u)),
                             /*ordinal=*/56, /*correlation_id=*/2))
                         .has_value());
         ASSERT_OK(engine.enter_ring(SERVER_DOMAIN, sup_ring_cap, 16, RingEnterOptions::None,
                                     &submitted, &cq_ready));
         EXPECT_EQ(1u, submitted);
 
-        ecs_cap::CapSlotId worker_hw_slot{};
+        ours::Uandle worker_hw_slot = ours::Uandle::Invalid;
         ASSERT_TRUE(worker_ep
                         .drain_cq(16,
                                   [&](::event_ring::CompletionEntry const &cqe) {
-                                      auto const xfer = cqe.read_cap_transfer();
+                                      auto const xfer = cqe.read_handle_transfer();
                                       ASSERT_TRUE(xfer.has_value());
-                                      worker_hw_slot = xfer->cap_slot;
+                                      worker_hw_slot = xfer->handles[0];
                                   })
                         .has_value());
-        ASSERT_TRUE(worker_hw_slot.alive());
+        ASSERT_TRUE((worker_hw_slot != ours::Uandle::Invalid));
         ASSERT_TRUE(worker_ep
                         .push_sq(::event_ring::SubmissionEntry::make_hw_bind(
-                            worker_hw_slot, worker_ep.slot(), 0x99ull))
+                            worker_hw_slot, worker_ep.handle(), 0x99ull))
                         .has_value());
         ASSERT_OK(engine.enter_ring(CLIENT_DOMAIN, worker_ring_cap, 16, RingEnterOptions::None,
                                     &submitted, &cq_ready));
@@ -710,7 +710,7 @@ namespace {
         ScopedDomainCleanup const cleanup{CLIENT_DOMAIN, SERVER_DOMAIN};
         auto &engine = KernelRingEngine::global();
 
-        CapToken ring_cap = CapToken::Invalid;
+        ours::Uandle ring_cap = ours::Uandle::Invalid;
         KernelHandle<VmoDispatcher> ring_vmo;
         Rights ring_rights = Rights::None;
         KernelRingEngine::SharedPage *ring_page = nullptr;
@@ -719,16 +719,18 @@ namespace {
         ::event_ring::MappedRingEndpoint ep{*ring_page, ring_cap};
 
         // 1. Virtual HwToken: pre-bind coalescing, Bind flush, in-flight coalescing, and Ack.
-        CapToken virt_hw = CapToken::Invalid;
+        ours::Uandle virt_hw = ours::Uandle::Invalid;
         ASSERT_OK(engine.create_virtual_hw_token(
             SERVER_DOMAIN,
-            CapRights::Receive | CapRights::Send | CapRights::Grant | CapRights::Manage, &virt_hw));
-        auto const virt_slot = ::event_ring::slot_from_token(virt_hw);
+            ours::Rights::Read | ours::Rights::Write |
+                (ours::Rights::Transfer | ours::Rights::Duplicate) | ours::Rights::Destroy,
+            &virt_hw));
+        auto const virt_slot = virt_hw;
 
         ASSERT_TRUE(ep.push_sq(::event_ring::SubmissionEntry::make_hw_trigger(virt_slot, 1111ull))
                         .has_value());
         ASSERT_TRUE(
-            ep.push_sq(::event_ring::SubmissionEntry::make_hw_bind(virt_slot, ep.slot(), 0x77ull))
+            ep.push_sq(::event_ring::SubmissionEntry::make_hw_bind(virt_slot, ep.handle(), 0x77ull))
                 .has_value());
         u32 submitted = 0;
         u32 cq_ready = 0;
@@ -778,21 +780,21 @@ namespace {
         // unmasking via finalize_oneshot, and restoration to platform default Edge+Masked.
         auto const timer_line = platform::isa_irq_line(ISA_IRQ_PIT);
         auto const free_line = platform::isa_irq_line(ISA_IRQ_SERIAL2);
-        CapToken bad_hw = CapToken::Invalid;
+        ours::Uandle bad_hw = ours::Uandle::Invalid;
         EXPECT_EQ(Status::AccessDenied,
-                  engine.create_physical_hw_token(SERVER_DOMAIN, timer_line, CapRights::Receive,
+                  engine.create_physical_hw_token(SERVER_DOMAIN, timer_line, ours::Rights::Read,
                                                   &bad_hw));
         EXPECT_EQ(Status::AccessDenied,
-                  engine.create_physical_hw_token(SERVER_DOMAIN, free_line,
-                                                  CapRights::Receive | CapRights::Send, &bad_hw));
+                  engine.create_physical_hw_token(
+                      SERVER_DOMAIN, free_line, ours::Rights::Read | ours::Rights::Write, &bad_hw));
 
-        CapToken phys_hw = CapToken::Invalid;
+        ours::Uandle phys_hw = ours::Uandle::Invalid;
         ASSERT_OK(engine.create_physical_hw_token(
-            SERVER_DOMAIN, free_line, CapRights::Receive | CapRights::Manage, &phys_hw));
-        auto const phys_slot = ::event_ring::slot_from_token(phys_hw);
+            SERVER_DOMAIN, free_line, ours::Rights::Read | ours::Rights::Destroy, &phys_hw));
+        auto const phys_slot = phys_hw;
 
         ASSERT_TRUE(ep.push_sq(::event_ring::SubmissionEntry::make_hw_bind(
-                                   phys_slot, ep.slot(), 0x33ull,
+                                   phys_slot, ep.handle(), 0x33ull,
                                    std::to_underlying(InterruptOptions::ModeLevelHigh)))
                         .has_value());
         ASSERT_OK(engine.enter_ring(SERVER_DOMAIN, ring_cap, 16, RingEnterOptions::None, &submitted,
@@ -845,7 +847,7 @@ namespace {
         ASSERT_TRUE(
             ep.push_sq(::event_ring::SubmissionEntry::make_hw_unbind(phys_slot)).has_value());
         ASSERT_TRUE(ep.push_sq(::event_ring::SubmissionEntry::make_hw_bind(
-                                   phys_slot, ep.slot(), 0x33ull,
+                                   phys_slot, ep.handle(), 0x33ull,
                                    std::to_underlying(InterruptOptions::ModeEdgeHigh)))
                         .has_value());
         ASSERT_TRUE(
@@ -853,7 +855,7 @@ namespace {
         ASSERT_OK(engine.enter_ring(SERVER_DOMAIN, ring_cap, 16, RingEnterOptions::None, &submitted,
                                     &cq_ready));
         EXPECT_EQ(3u, submitted);
-        ASSERT_OK(engine.revoke_cap(SERVER_DOMAIN, phys_hw, CapToken::Invalid));
+        ASSERT_OK(engine.revoke_handle(SERVER_DOMAIN, phys_hw, ours::Uandle::Invalid));
 
         auto const restored_mode = irq::trigger_mode(free_line);
         mask_state = irq::is_masked_for_test(free_line);
@@ -865,12 +867,12 @@ namespace {
         ScopedDomainCleanup const cleanup{CLIENT_DOMAIN, SERVER_DOMAIN};
         auto &engine = KernelRingEngine::global();
 
-        CapToken ep_cap = CapToken::Invalid;
+        ours::Uandle ep_cap = ours::Uandle::Invalid;
         ASSERT_OK(engine.create_endpoint(SERVER_DOMAIN, EndpointCreateOptions::None, &ep_cap));
-        ASSERT_NE(CapToken::Invalid, ep_cap);
+        ASSERT_NE(ours::Uandle::Invalid, ep_cap);
 
         // Allocate two 64-entry (3-page contiguous 12 KiB VMO) worker rings + one control ring.
-        CapToken w0_cap = CapToken::Invalid;
+        ours::Uandle w0_cap = ours::Uandle::Invalid;
         KernelHandle<VmoDispatcher> w0_vmo;
         Rights w0_rights = Rights::None;
         KernelRingEngine::SharedPage *w0_base = nullptr;
@@ -878,14 +880,14 @@ namespace {
                                      &w0_rights, &w0_base));
         EXPECT_EQ(ring_vmo_bytes_for_capacity(64), w0_vmo.dispatcher()->size());
 
-        CapToken w1_cap = CapToken::Invalid;
+        ours::Uandle w1_cap = ours::Uandle::Invalid;
         KernelHandle<VmoDispatcher> w1_vmo;
         Rights w1_rights = Rights::None;
         KernelRingEngine::SharedPage *w1_base = nullptr;
         ASSERT_OK(engine.create_ring(SERVER_DOMAIN, RingCreateOptions::Cap64, &w1_cap, &w1_vmo,
                                      &w1_rights, &w1_base));
 
-        CapToken client_cap = CapToken::Invalid;
+        ours::Uandle client_cap = ours::Uandle::Invalid;
         KernelHandle<VmoDispatcher> client_vmo;
         Rights client_rights = Rights::None;
         KernelRingEngine::SharedPage *client_base = nullptr;
@@ -897,14 +899,14 @@ namespace {
         ::event_ring::DynamicMappedRing client_ring{client_base, 64, client_cap};
 
         // Attach both worker rings to the logical Endpoint via SQEs.
-        auto const ep_slot = ::event_ring::slot_from_token(ep_cap);
+        auto const ep_slot = ep_cap;
         ASSERT_TRUE(w0_ring
                         .push_sq(::event_ring::SubmissionEntry::make_endpoint_attach(
-                            ep_slot, w0_ring.slot()))
+                            ep_slot, w0_ring.handle()))
                         .has_value());
         ASSERT_TRUE(w0_ring
                         .push_sq(::event_ring::SubmissionEntry::make_endpoint_attach(
-                            ep_slot, w1_ring.slot()))
+                            ep_slot, w1_ring.handle()))
                         .has_value());
         u32 submitted = 0;
         u32 cq_ready = 0;
@@ -913,11 +915,11 @@ namespace {
         EXPECT_EQ(2u, submitted);
 
         // Grant two badged client capabilities whose low bits hash to worker 0 and worker 1.
-        CapToken c_even = CapToken::Invalid;
-        CapToken c_odd = CapToken::Invalid;
-        ASSERT_OK(engine.grant_cap(SERVER_DOMAIN, ep_cap, CapRights::Send, /*badge=*/0x200ull,
+        ours::Uandle c_even = ours::Uandle::Invalid;
+        ours::Uandle c_odd = ours::Uandle::Invalid;
+        ASSERT_OK(engine.grant_cap(SERVER_DOMAIN, ep_cap, ours::Rights::Write, /*badge=*/0x200ull,
                                    CLIENT_DOMAIN, &c_even));
-        ASSERT_OK(engine.grant_cap(SERVER_DOMAIN, ep_cap, CapRights::Send, /*badge=*/0x201ull,
+        ASSERT_OK(engine.grant_cap(SERVER_DOMAIN, ep_cap, ours::Rights::Write, /*badge=*/0x201ull,
                                    CLIENT_DOMAIN, &c_odd));
 
         // Push 20 pipelined requests (> 16 default capacity, exercising Cap64!) across both badges.
@@ -926,7 +928,7 @@ namespace {
             ASSERT_TRUE(
                 client_ring
                     .push_sq(::event_ring::SubmissionEntry::make_send(
-                        ::event_ring::slot_from_token(dst_tok), client_ring.slot(),
+                        dst_tok, client_ring.handle(),
                         /*ordinal=*/400, /*correlation_id=*/i + 1u, EchoReq{.lhs = i, .rhs = 100}))
                     .has_value());
         }
@@ -936,7 +938,7 @@ namespace {
 
         u32 w0_count = 0;
         u32 w1_count = 0;
-        auto service_worker = [&](::event_ring::DynamicMappedRing &w_ring, CapToken const w_cap,
+        auto service_worker = [&](::event_ring::DynamicMappedRing &w_ring, ours::Uandle const w_cap,
                                   u32 &counter) {
             auto const drained = w_ring.drain_cq(32, [&](::event_ring::CompletionEntry const &cqe) {
                 ++counter;
@@ -944,7 +946,7 @@ namespace {
                 EXPECT_TRUE(
                     w_ring
                         .push_sq(::event_ring::SubmissionEntry::make_reply(
-                            cqe.reply_token, cqe.ordinal, cqe.correlation_id,
+                            cqe.reply, cqe.ordinal, cqe.correlation_id,
                             EchoResp{.sum = req.lhs + req.rhs, .echoed_badge = cqe.sender_badge}))
                         .has_value());
             });
@@ -975,32 +977,32 @@ namespace {
         // verify existing client capabilities route seamlessly to w2 without re-granting!
         ASSERT_TRUE(w0_ring
                         .push_sq(::event_ring::SubmissionEntry::make_endpoint_detach(
-                            ep_slot, w1_ring.slot()))
+                            ep_slot, w1_ring.handle()))
                         .has_value());
         ASSERT_OK(engine.enter_ring(SERVER_DOMAIN, w0_cap, 4, RingEnterOptions::None, &submitted,
                                     &cq_ready));
         EXPECT_EQ(1u, submitted);
-        ASSERT_OK(engine.revoke_cap(SERVER_DOMAIN, w0_cap, CapToken::Invalid));
+        ASSERT_OK(engine.revoke_handle(SERVER_DOMAIN, w0_cap, ours::Uandle::Invalid));
 
-        CapToken w2_cap = CapToken::Invalid;
+        ours::Uandle w2_cap = ours::Uandle::Invalid;
         KernelHandle<VmoDispatcher> w2_vmo;
         Rights w2_rights = Rights::None;
         KernelRingEngine::SharedPage *w2_base = nullptr;
         ASSERT_OK(engine.create_ring(SERVER_DOMAIN, RingCreateOptions::None, &w2_cap, &w2_vmo,
                                      &w2_rights, &w2_base));
         ::event_ring::MappedRingEndpoint w2_ep{*w2_base, w2_cap};
-        ASSERT_TRUE(
-            w2_ep
-                .push_sq(::event_ring::SubmissionEntry::make_endpoint_attach(ep_slot, w2_ep.slot()))
-                .has_value());
+        ASSERT_TRUE(w2_ep
+                        .push_sq(::event_ring::SubmissionEntry::make_endpoint_attach(
+                            ep_slot, w2_ep.handle()))
+                        .has_value());
         ASSERT_OK(engine.enter_ring(SERVER_DOMAIN, w2_cap, 4, RingEnterOptions::None, &submitted,
                                     &cq_ready));
         EXPECT_EQ(1u, submitted);
 
         ASSERT_TRUE(client_ring
-                        .push_sq(::event_ring::SubmissionEntry::make_one_way(
-                            ::event_ring::slot_from_token(c_odd), /*ordinal=*/401,
-                            /*correlation_id=*/99, u64{0xCAFEull}))
+                        .push_sq(::event_ring::SubmissionEntry::make_one_way(c_odd, /*ordinal=*/401,
+                                                                             /*correlation_id=*/99,
+                                                                             u64{0xCAFEull}))
                         .has_value());
         ASSERT_OK(engine.enter_ring(CLIENT_DOMAIN, client_cap, 4, RingEnterOptions::None,
                                     &submitted, &cq_ready));
@@ -1018,7 +1020,7 @@ namespace {
 
     struct WaitSendArgs {
         KoId domain = 0;
-        CapToken ring_cap = CapToken::Invalid;
+        ours::Uandle ring_cap = ours::Uandle::Invalid;
         sync::Event started{};
         std::atomic<u32> submitted{0};
         std::atomic<Status> status{Status::InternalError};
@@ -1041,37 +1043,38 @@ namespace {
         ScopedDomainCleanup const cleanup{CLIENT_DOMAIN, SERVER_DOMAIN};
         auto &engine = KernelRingEngine::global();
 
-        CapToken server_cap = CapToken::Invalid;
+        ours::Uandle server_cap = ours::Uandle::Invalid;
         KernelHandle<VmoDispatcher> server_vmo;
         Rights server_rights = Rights::None;
         KernelRingEngine::SharedPage *server_page = nullptr;
         ASSERT_OK(engine.create_ring(SERVER_DOMAIN, RingCreateOptions::None, &server_cap,
                                      &server_vmo, &server_rights, &server_page));
 
-        CapToken client_cap = CapToken::Invalid;
+        ours::Uandle client_cap = ours::Uandle::Invalid;
         KernelHandle<VmoDispatcher> client_vmo;
         Rights client_rights = Rights::None;
         KernelRingEngine::SharedPage *client_page = nullptr;
         ASSERT_OK(engine.create_ring(CLIENT_DOMAIN, RingCreateOptions::None, &client_cap,
                                      &client_vmo, &client_rights, &client_page));
 
-        CapToken client_send = CapToken::Invalid;
-        ASSERT_OK(engine.grant_cap(SERVER_DOMAIN, server_cap, CapRights::Send, 0x700ull,
+        ours::Uandle client_send = ours::Uandle::Invalid;
+        ASSERT_OK(engine.grant_cap(SERVER_DOMAIN, server_cap, ours::Rights::Write, 0x700ull,
                                    CLIENT_DOMAIN, &client_send));
 
-        CapToken virt_hw = CapToken::Invalid;
+        ours::Uandle virt_hw = ours::Uandle::Invalid;
         ASSERT_OK(engine.create_virtual_hw_token(
-            SERVER_DOMAIN, CapRights::Receive | CapRights::Send | CapRights::Manage, &virt_hw));
+            SERVER_DOMAIN, ours::Rights::Read | ours::Rights::Write | ours::Rights::Destroy,
+            &virt_hw));
 
         ::event_ring::MappedRingEndpoint server_ep{*server_page, server_cap};
         ::event_ring::MappedRingEndpoint client_ep{*client_page, client_cap};
 
         // Bind 1 Oneshot HwToken onto the 16-slot server ring -> 1 reserved async slot, leaving
         // exactly 15 unreserved user RPC slots.
-        auto const hw_slot = ::event_ring::slot_from_token(virt_hw);
+        auto const hw_slot = virt_hw;
         ASSERT_TRUE(server_ep
                         .push_sq(::event_ring::SubmissionEntry::make_hw_bind(
-                            hw_slot, server_ep.slot(), 0x88ull))
+                            hw_slot, server_ep.handle(), 0x88ull))
                         .has_value());
         u32 submitted = 0;
         u32 cq_ready = 0;
@@ -1090,7 +1093,7 @@ namespace {
         for (u32 i = 0; i < EVENT_RING_CAPACITY; ++i) {
             ASSERT_TRUE(client_ep
                             .push_sq(::event_ring::SubmissionEntry::make_one_way(
-                                ::event_ring::slot_from_token(client_send), /*ordinal=*/500,
+                                client_send, /*ordinal=*/500,
                                 /*correlation_id=*/i + 1u, static_cast<u64>(i + 10u)))
                             .has_value());
         }
@@ -1170,14 +1173,14 @@ namespace {
         ScopedDomainCleanup const cleanup{CLIENT_DOMAIN, SERVER_DOMAIN};
         auto &engine = KernelRingEngine::global();
 
-        CapToken server_cap = CapToken::Invalid;
+        ours::Uandle server_cap = ours::Uandle::Invalid;
         KernelHandle<VmoDispatcher> server_vmo;
         Rights server_rights = Rights::None;
         KernelRingEngine::SharedPage *server_page = nullptr;
         ASSERT_OK(engine.create_ring(SERVER_DOMAIN, RingCreateOptions::None, &server_cap,
                                      &server_vmo, &server_rights, &server_page));
 
-        CapToken client_cap = CapToken::Invalid;
+        ours::Uandle client_cap = ours::Uandle::Invalid;
         KernelHandle<VmoDispatcher> client_vmo;
         Rights client_rights = Rights::None;
         KernelRingEngine::SharedPage *client_page = nullptr;
@@ -1188,10 +1191,10 @@ namespace {
         ::event_ring::MappedRingEndpoint client_ep{*client_page, client_cap};
 
         // 1. TimerToken: ArmAbsolute fires CompletionKind::TimerExpired; Arm + Cancel disarms.
-        CapToken timer_cap = CapToken::Invalid;
-        ASSERT_OK(engine.create_timer_token(SERVER_DOMAIN, CapRights::Receive | CapRights::Manage,
-                                            &timer_cap));
-        auto const timer_slot = ::event_ring::slot_from_token(timer_cap);
+        ours::Uandle timer_cap = ours::Uandle::Invalid;
+        ASSERT_OK(engine.create_timer_token(
+            SERVER_DOMAIN, ours::Rights::Read | ours::Rights::Destroy, &timer_cap));
+        auto const timer_slot = timer_cap;
         auto const fire_at = static_cast<Instant>(
             (time::SteadyClock::now() + Milliseconds(4)).time_since_epoch().count());
         auto const wait_limit = static_cast<Instant>(
@@ -1199,7 +1202,7 @@ namespace {
 
         ASSERT_TRUE(server_ep
                         .push_sq(::event_ring::SubmissionEntry::make_timer_arm(
-                            timer_slot, server_ep.slot(), /*timer_badge=*/0x5150ull, fire_at))
+                            timer_slot, server_ep.handle(), /*timer_badge=*/0x5150ull, fire_at))
                         .has_value());
         u32 submitted = 0;
         u32 cq_ready = 0;
@@ -1226,7 +1229,7 @@ namespace {
             (time::SteadyClock::now() + Seconds(30)).time_since_epoch().count());
         ASSERT_TRUE(server_ep
                         .push_sq(::event_ring::SubmissionEntry::make_timer_arm(
-                            timer_slot, server_ep.slot(), 0x5151ull, far_future))
+                            timer_slot, server_ep.handle(), 0x5151ull, far_future))
                         .has_value());
         ASSERT_TRUE(server_ep.push_sq(::event_ring::SubmissionEntry::make_timer_cancel(timer_slot))
                         .has_value());
@@ -1242,13 +1245,13 @@ namespace {
         ASSERT_OK(object::ChannelDispatcher::create(&ch_a, &ch_b, &ch_rights));
         auto const watched_koid = ch_b.dispatcher()->koid();
 
-        CapToken sig_cap = CapToken::Invalid;
+        ours::Uandle sig_cap = ours::Uandle::Invalid;
         ASSERT_OK(engine.create_signal_token(SERVER_DOMAIN, ch_b.dispatcher(), Signals::PeerClosed,
-                                             CapRights::Receive | CapRights::Manage, &sig_cap));
-        auto const sig_slot = ::event_ring::slot_from_token(sig_cap);
+                                             ours::Rights::Read | ours::Rights::Destroy, &sig_cap));
+        auto const sig_slot = sig_cap;
         ASSERT_TRUE(server_ep
                         .push_sq(::event_ring::SubmissionEntry::make_signal_bind(
-                            sig_slot, server_ep.slot(), /*signal_badge=*/0xDEAD'0001ull))
+                            sig_slot, server_ep.handle(), /*signal_badge=*/0xDEAD'0001ull))
                         .has_value());
         ASSERT_OK(engine.enter_ring(SERVER_DOMAIN, server_cap, 4, RingEnterOptions::None,
                                     &submitted, &cq_ready));
@@ -1278,8 +1281,8 @@ namespace {
         EXPECT_EQ(static_cast<i64>(watched_koid), sig_payload.aux_code);
 
         // 3. SQE_FLAG_CHAIN: all-or-nothing multi-capability transaction.
-        CapToken client_to_server = CapToken::Invalid;
-        ASSERT_OK(engine.grant_cap(SERVER_DOMAIN, server_cap, CapRights::Send, 0xCA77ull,
+        ours::Uandle client_to_server = ours::Uandle::Invalid;
+        ASSERT_OK(engine.grant_cap(SERVER_DOMAIN, server_cap, ours::Rights::Write, 0xCA77ull,
                                    CLIENT_DOMAIN, &client_to_server));
 
         KernelHandle<VmoDispatcher> vmo1;
@@ -1288,37 +1291,35 @@ namespace {
         Rights r2 = Rights::None;
         ASSERT_OK(VmoDispatcher::create_paged(EVENT_RING_VMO_BYTES, vmo1, r1));
         ASSERT_OK(VmoDispatcher::create_paged(EVENT_RING_VMO_BYTES, vmo2, r2));
-        CapToken f1 = CapToken::Invalid;
-        CapToken f2 = CapToken::Invalid;
+        ours::Uandle f1 = ours::Uandle::Invalid;
+        ours::Uandle f2 = ours::Uandle::Invalid;
         ASSERT_OK(engine.register_frame_vmo(CLIENT_DOMAIN, vmo1.dispatcher()->vmo(),
-                                            CapRights::Read | CapRights::Write | CapRights::Grant,
+                                            ours::Rights::Read | ours::Rights::Write |
+                                                (ours::Rights::Transfer | ours::Rights::Duplicate),
                                             &f1));
         ASSERT_OK(engine.register_frame_vmo(CLIENT_DOMAIN, vmo2.dispatcher()->vmo(),
-                                            CapRights::Read | CapRights::Write | CapRights::Grant,
+                                            ours::Rights::Read | ours::Rights::Write |
+                                                (ours::Rights::Transfer | ours::Rights::Duplicate),
                                             &f2));
 
         // Chain [good f1 (CHAIN), bogus slot]: entire transaction MUST roll back (0 CQEs!).
         ASSERT_TRUE(client_ep
-                        .push_sq(::event_ring::SubmissionEntry::make_cap_transfer_one_way(
-                                     ::event_ring::slot_from_token(client_to_server),
-                                     ::event_ring::CapTransferDesc{
-                                         .cap_slot = ::event_ring::slot_from_token(f1),
-                                         .rights_mask = ecs_cap::Rights::Read,
-                                         .expected_kind = ecs_cap::PrimitiveKind::FrameObject,
-                                         .tag = 1u,
-                                     },
+                        .push_sq(::event_ring::SubmissionEntry::make_handle_transfer_one_way(
+                                     client_to_server,
+                                     ::event_ring::HandleTransferDesc::single(
+                                         f1, ::event_ring::HandleTransferOp::Duplicate,
+                                         ours::Rights::Read, static_cast<u8>(1u)),
                                      /*ordinal=*/600, /*correlation_id=*/1)
                                      .with_chain())
                         .has_value());
         ASSERT_TRUE(client_ep
-                        .push_sq(::event_ring::SubmissionEntry::make_cap_transfer_one_way(
-                            ::event_ring::slot_from_token(client_to_server),
-                            ::event_ring::CapTransferDesc{
-                                .cap_slot = ecs_cap::CapSlotId{.index = 99, .generation = 99},
-                                .rights_mask = ecs_cap::Rights::Read,
-                                .expected_kind = ecs_cap::PrimitiveKind::FrameObject,
-                                .tag = 2u,
-                            },
+                        .push_sq(::event_ring::SubmissionEntry::make_handle_transfer_one_way(
+                            client_to_server,
+                            ::event_ring::HandleTransferDesc::single(
+                                ::ours::event_ring_k::slot_to_cap_uandle(
+                                    ecs_cap::CapSlotId{.index = 99, .generation = 99}),
+                                ::event_ring::HandleTransferOp::Duplicate, ours::Rights::Read,
+                                /*tag=*/2),
                             /*ordinal=*/600, /*correlation_id=*/2))
                         .has_value());
         ASSERT_OK(engine.enter_ring(CLIENT_DOMAIN, client_cap, 8, RingEnterOptions::None,
@@ -1330,26 +1331,20 @@ namespace {
 
         // Chain [good f1 (CHAIN), good f2]: both commit atomically in order!
         ASSERT_TRUE(client_ep
-                        .push_sq(::event_ring::SubmissionEntry::make_cap_transfer_one_way(
-                                     ::event_ring::slot_from_token(client_to_server),
-                                     ::event_ring::CapTransferDesc{
-                                         .cap_slot = ::event_ring::slot_from_token(f1),
-                                         .rights_mask = ecs_cap::Rights::Read,
-                                         .expected_kind = ecs_cap::PrimitiveKind::FrameObject,
-                                         .tag = 11u,
-                                     },
+                        .push_sq(::event_ring::SubmissionEntry::make_handle_transfer_one_way(
+                                     client_to_server,
+                                     ::event_ring::HandleTransferDesc::single(
+                                         f1, ::event_ring::HandleTransferOp::Duplicate,
+                                         ours::Rights::Read, static_cast<u8>(11u)),
                                      /*ordinal=*/601, /*correlation_id=*/11)
                                      .with_chain())
                         .has_value());
         ASSERT_TRUE(client_ep
-                        .push_sq(::event_ring::SubmissionEntry::make_cap_transfer_one_way(
-                            ::event_ring::slot_from_token(client_to_server),
-                            ::event_ring::CapTransferDesc{
-                                .cap_slot = ::event_ring::slot_from_token(f2),
-                                .rights_mask = ecs_cap::Rights::Read | ecs_cap::Rights::Write,
-                                .expected_kind = ecs_cap::PrimitiveKind::FrameObject,
-                                .tag = 22u,
-                            },
+                        .push_sq(::event_ring::SubmissionEntry::make_handle_transfer_one_way(
+                            client_to_server,
+                            ::event_ring::HandleTransferDesc::single(
+                                f2, ::event_ring::HandleTransferOp::Duplicate,
+                                ours::Rights::Read | ours::Rights::Write, static_cast<u8>(22u)),
                             /*ordinal=*/601, /*correlation_id=*/22))
                         .has_value());
         ASSERT_OK(engine.enter_ring(CLIENT_DOMAIN, client_cap, 8, RingEnterOptions::None,
@@ -1360,9 +1355,9 @@ namespace {
         ASSERT_TRUE(server_ep
                         .drain_cq(8,
                                   [&](::event_ring::CompletionEntry const &cqe) {
-                                      auto const xfer = cqe.read_cap_transfer();
+                                      auto const xfer = cqe.read_handle_transfer();
                                       ASSERT_TRUE(xfer.has_value());
-                                      xfer_tags = xfer_tags * 100u + xfer->tag;
+                                      xfer_tags = xfer_tags * 100u + xfer->user_tag;
                                   })
                         .has_value());
         EXPECT_EQ(1122u, xfer_tags);
@@ -1376,17 +1371,17 @@ namespace {
         // concurrent claim, released upon revoke_cap).
         auto const free_line = platform::isa_irq_line(ISA_IRQ_SERIAL2);
         if (free_line != VIrqNum::Invalid && !irq::is_kernel_owned(free_line)) {
-            CapToken hw1 = CapToken::Invalid;
-            CapToken hw2 = CapToken::Invalid;
+            ours::Uandle hw1 = ours::Uandle::Invalid;
+            ours::Uandle hw2 = ours::Uandle::Invalid;
             ASSERT_OK(engine.create_physical_hw_token(
-                SERVER_DOMAIN, free_line, CapRights::Receive | CapRights::Manage, &hw1));
-            EXPECT_EQ(Status::AlreadyBound,
-                      engine.create_physical_hw_token(
-                          CLIENT_DOMAIN, free_line, CapRights::Receive | CapRights::Manage, &hw2));
-            ASSERT_OK(engine.revoke_cap(SERVER_DOMAIN, hw1, CapToken::Invalid));
+                SERVER_DOMAIN, free_line, ours::Rights::Read | ours::Rights::Destroy, &hw1));
+            EXPECT_EQ(Status::AlreadyBound, engine.create_physical_hw_token(
+                                                CLIENT_DOMAIN, free_line,
+                                                ours::Rights::Read | ours::Rights::Destroy, &hw2));
+            ASSERT_OK(engine.revoke_handle(SERVER_DOMAIN, hw1, ours::Uandle::Invalid));
             ASSERT_OK(engine.create_physical_hw_token(
-                CLIENT_DOMAIN, free_line, CapRights::Receive | CapRights::Manage, &hw2));
-            ASSERT_OK(engine.revoke_cap(CLIENT_DOMAIN, hw2, CapToken::Invalid));
+                CLIENT_DOMAIN, free_line, ours::Rights::Read | ours::Rights::Destroy, &hw2));
+            ASSERT_OK(engine.revoke_handle(CLIENT_DOMAIN, hw2, ours::Uandle::Invalid));
         }
     }
 } // namespace

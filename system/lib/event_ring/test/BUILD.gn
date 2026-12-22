@@ -4,6 +4,7 @@ executable("event_ring") {
   sources = [ "event_ring_test.cpp" ]
   deps = [
     "//system/lib/event_ring:headers",
+    "//system/lib/event_ring:router",
     "//vendor/googletest:gtest",
     "//vendor/googletest:gtest_main",
   ]

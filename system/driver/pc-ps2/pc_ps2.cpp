@@ -2,7 +2,7 @@
 /// Copyright (c) 2026 ours Developers
 ///
 /// pc-ps2: the PS/2 keyboard driver, a component of dev's root. It reads the keyboard from user
-/// space over a shared-memory EventRing and an exclusive HwToken capability: the kernel only hands
+/// space over a shared-memory EventRing and an exclusive interrupt source handle: the kernel only hands
 /// it the interrupt line and the I/O ports, and knows nothing of keys.
 ///
 /// The objects:
@@ -15,11 +15,11 @@
 ///     is given that GSI and never the ISA number;
 ///   - the i8042's two ports, 0x60 and 0x64, opened to this process with
 ///     ioports_request (i8042.hpp);
-///   - a physical HwToken capability on the keyboard's line, whose number interrupt_map
-///     gives for that GSI, imported in the default mode via cap_import so the line is
+///   - a physical interrupt source handle on the keyboard's line, whose number interrupt_map
+///     gives for that GSI, created in the default mode via event_source_create so the line is
 ///     claimed exclusively while masked, unmasked on HwTokenOp::Bind, and coalesced
 ///     losslessly under reserved-credit Oneshot flow control;
-///   - a shared-memory EventRing the HwToken is bound to, on which the one thread
+///   - a shared-memory EventRing the interrupt source is bound to, on which the one thread
 ///     batches HwTokenOp::Ack and waits in a single ring_enter call;
 ///   - the decoder, which turns the bytes into keys (keymap.hpp).
 ///
@@ -35,8 +35,8 @@
 ///      delivers an immediate IrqFired completion without blocking.
 ///
 /// Before it says `pc-ps2: ready` it checks what hands the line back when a driver dies: while an
-/// HwToken holds the line, a second cap_import answers AlreadyBound, and once the holder is
-/// revoked (as every domain capability of a dying process is), cap_import takes the line again. A
+/// interrupt source handle holds the line, a second event_source_create answers AlreadyBound, and once the holder is
+/// closed (as every handle of a dying process is), event_source_create takes the line again. A
 /// check that fails says so with FAILED in the line, which fails ours-verify's boot check.
 #include <ours/event_ring.hpp>
 #include <ours/interrupt.hpp>
@@ -69,7 +69,6 @@
 #include <wire/wire.hpp>
 
 namespace {
-using ours::CapToken;
 using ours::Status;
 using ours::Uandle;
 
@@ -142,39 +141,40 @@ auto keyboard_route() -> ustl::Result<prot::acpi::IsaIrqReply, Status> {
     return ustl::ok(route.unwrap());
 }
 
-/// An HwToken capability on the keyboard's physical line, which is the pin
-/// |gsi| in interrupt domain |domain|, imported with |irq|, the root of the
+/// An interrupt source handle on the keyboard's physical line, which is the pin
+/// |gsi| in interrupt domain |domain|, created with |irq|, the root of the
 /// interrupt lines, after checking exclusive line ownership and immediate
-/// release on revocation.
-auto take_line(Uandle const irq, u32 const domain, u32 const gsi)
-    -> ustl::Result<CapToken, Status> {
+/// release on handle_close.
+auto take_line(Uandle const irq, u32 const domain, u32 const gsi) -> ustl::Result<Uandle, Status> {
     auto number = u32{0};
     if (auto const status = ours::interrupt_map(irq, domain, gsi, &number); status != Status::Ok) {
         report("interrupt_map(the keyboard's GSI)", status);
         return ustl::err(status);
     }
     constexpr auto OPTIONS = ours::InterruptOptions::ModeDefault;
-    constexpr auto RIGHTS = ours::CapRights::Receive | ours::CapRights::Manage;
-    auto const aux = ours::pack_irq_import_aux(number, std::to_underlying(OPTIONS));
+    constexpr auto RIGHTS = ours::EVENT_SOURCE_DEFAULT_RIGHTS;
+    auto const aux = ours::pack_irq_source_aux(number, std::to_underlying(OPTIONS));
 
-    auto first = CapToken::Invalid;
-    if (auto const status = ours::cap_import(irq, aux, RIGHTS, &first); status != Status::Ok) {
+    auto first = Uandle::Invalid;
+    if (auto const status = ours::event_source_create(irq, aux, RIGHTS, &first);
+        status != Status::Ok) {
         return ustl::err(status);
     }
-    auto second = CapToken::Invalid;
-    if (auto const status = ours::cap_import(irq, aux, RIGHTS, &second);
+    auto second = Uandle::Invalid;
+    if (auto const status = ours::event_source_create(irq, aux, RIGHTS, &second);
         status != Status::AlreadyBound) {
-        fail("cap_import(ISA 1, held)", status, Status::AlreadyBound);
+        fail("event_source_create(ISA 1, held)", status, Status::AlreadyBound);
         if (status == Status::Ok) {
-            auto _ = ours::cap_revoke(second, CapToken::Invalid);
+            auto _ = ours::handle_close(second);
         }
     }
-    if (auto const status = ours::cap_revoke(first, CapToken::Invalid); status != Status::Ok) {
+    if (auto const status = ours::handle_close(first); status != Status::Ok) {
         return ustl::err(status);
     }
-    auto line = CapToken::Invalid;
-    if (auto const status = ours::cap_import(irq, aux, RIGHTS, &line); status != Status::Ok) {
-        fail("cap_import(ISA 1, after its holder closed)", status, Status::Ok);
+    auto line = Uandle::Invalid;
+    if (auto const status = ours::event_source_create(irq, aux, RIGHTS, &line);
+        status != Status::Ok) {
+        fail("event_source_create(ISA 1, after its holder closed)", status, Status::Ok);
         return ustl::err(status);
     }
     return ustl::ok(line);
@@ -190,16 +190,16 @@ auto read_keys(pc_ps2::Decoder &decoder) -> void {
     }
 }
 
-/// Waits on |ring| for |hw_slot|'s IrqFired completions, drains the keyboard
+/// Waits on |ring| for |irq_source|'s IrqFired completions, drains the keyboard
 /// controller on each, and fuses HwTokenOp::Ack into the next ring_enter wait.
-auto serve(event_ring::MappedRingEndpoint<ours::EVENT_RING_CAPACITY> &ring,
-           ecs_cap::CapSlotId const hw_slot, pc_ps2::Decoder &decoder) -> Status {
+auto serve(event_ring::MappedRingEndpoint<ours::EVENT_RING_CAPACITY> &ring, Uandle const irq_source,
+           pc_ps2::Decoder &decoder) -> Status {
     u32 pending_submit = 0;
     for (;;) {
         u32 submitted = 0;
         u32 ready = 0;
         if (auto const status =
-                ours::ring_enter(ring.token(), pending_submit, ours::RingEnterOptions::Wait,
+                ours::ring_enter(ring.handle(), pending_submit, ours::RingEnterOptions::Wait,
                                  ours::INSTANT_INFINITE, &submitted, &ready);
             status != Status::Ok) {
             report("ring_enter", status);
@@ -227,7 +227,7 @@ auto serve(event_ring::MappedRingEndpoint<ours::EVENT_RING_CAPACITY> &ring,
             continue;
         }
         read_keys(decoder);
-        if (!ring.push_sq(event_ring::SubmissionEntry::make_hw_ack(hw_slot)).has_value()) {
+        if (!ring.push_sq(event_ring::SubmissionEntry::make_hw_ack(irq_source)).has_value()) {
             report("push_sq(HwTokenOp::Ack)", Status::NoSpace);
             return Status::NoSpace;
         }
@@ -279,18 +279,19 @@ auto main(int, char **) -> int {
         report("getting the IRQ resource", irq.unwrap_err());
         return 1;
     }
-    auto const hw_cap = take_line(irq.unwrap(), route->domain, route->gsi);
-    // The HwToken holds the physical line for as long as it lives, without
-    // the resource.
+    auto const irq_source = take_line(irq.unwrap(), route->domain, route->gsi);
+    // The interrupt source handle holds the physical line for as long as it lives,
+    // without the resource.
     auto _ = ours::handle_close(irq.unwrap());
-    if (hw_cap.is_err()) {
-        report("taking the keyboard's line", hw_cap.unwrap_err());
+    if (irq_source.is_err()) {
+        report("taking the keyboard's line", irq_source.unwrap_err());
         return 1;
     }
 
-    auto ring_cap = CapToken::Invalid;
+    auto ring_handle = Uandle::Invalid;
     auto ring_vmo = Uandle::Invalid;
-    if (auto const status = ours::ring_create(ours::RingCreateOptions::None, &ring_cap, &ring_vmo);
+    if (auto const status =
+            ours::ring_create(ours::RingCreateOptions::None, &ring_handle, &ring_vmo);
         status != Status::Ok) {
         report("ring_create", status);
         return 1;
@@ -306,9 +307,9 @@ auto main(int, char **) -> int {
     }
     auto *const page = reinterpret_cast<event_ring::SharedRingPage<ours::EVENT_RING_CAPACITY> *>(
         std::to_underlying(ring_addr));
-    event_ring::MappedRingEndpoint<ours::EVENT_RING_CAPACITY> ring{*page, ring_cap};
-    auto const hw_slot = event_ring::slot_from_token(hw_cap.unwrap());
-    if (!ring.push_sq(event_ring::SubmissionEntry::make_hw_bind(hw_slot, ring.slot(), KEYBOARD_KEY))
+    event_ring::MappedRingEndpoint<ours::EVENT_RING_CAPACITY> ring{*page, ring_handle};
+    if (!ring.push_sq(event_ring::SubmissionEntry::make_hw_bind(irq_source.unwrap(), ring.handle(),
+                                                                KEYBOARD_KEY))
              .has_value()) {
         report("push_sq(HwTokenOp::Bind)", Status::NoSpace);
         return 1;
@@ -316,7 +317,7 @@ auto main(int, char **) -> int {
     u32 submitted = 0;
     u32 ready = 0;
     if (auto const status =
-            ours::ring_enter(ring_cap, 1, ours::RingEnterOptions::None, &submitted, &ready);
+            ours::ring_enter(ring_handle, 1, ours::RingEnterOptions::None, &submitted, &ready);
         status != Status::Ok || submitted != 1) {
         report("ring_enter(HwTokenOp::Bind)", status != Status::Ok ? status : Status::BadState);
         return 1;
@@ -328,6 +329,6 @@ auto main(int, char **) -> int {
     read_keys(decoder);
     auto _ = ort::debug_line("pc-ps2: ready");
 
-    auto _ = serve(ring, hw_slot, decoder);
+    auto _ = serve(ring, irq_source.unwrap(), decoder);
     return 1;
 }

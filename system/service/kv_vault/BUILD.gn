@@ -18,7 +18,7 @@ cpp_interface("headers") {
 
 if (toolchain_environment == "user") {
   # Standalone Ring-3 capability-actor service multiplexing variadic Protocol
-  # RPCs, in-band CapTransfer capabilities, SQE-driven HwToken interrupt
+  # RPCs, in-band HandleTransfer capabilities, SQE-driven interrupt source
   # suspension, and pointer-free crash-recoverable StateVault storage over a
   # single shared-memory EventRing.
   user_executable("kv_vault") {

@@ -13,91 +13,14 @@
 #include <ustl/util/enum_bits.hpp>
 
 namespace ours {
-/// Generational capability token naming an entry in the calling domain's capability table.
-///
-/// Encodes the 32-bit slot index in the low half and the 32-bit odd liveness generation in the
-/// high half. Zero never names a live capability because active slot generations are always odd.
-enum class CapToken : u64 {
-    Invalid = 0,
-};
+/// Default rights granted on newly created `EventRing` and logical `Endpoint` handles.
+inline constexpr Rights RING_DEFAULT_RIGHTS = Rights::Read | Rights::Write | Rights::Transfer |
+                                              Rights::Duplicate | Rights::Mint | Rights::Destroy;
 
-[[nodiscard]]
-constexpr auto pack_cap_token(u32 const index, u32 const generation) noexcept -> CapToken {
-    return static_cast<CapToken>((static_cast<u64>(generation) << 32) | static_cast<u64>(index));
-}
-
-[[nodiscard]]
-constexpr auto cap_token_index(CapToken const token) noexcept -> u32 {
-    return static_cast<u32>(std::to_underlying(token) & 0xFFFF'FFFFull);
-}
-
-[[nodiscard]]
-constexpr auto cap_token_generation(CapToken const token) noexcept -> u32 {
-    return static_cast<u32>(std::to_underlying(token) >> 32);
-}
-
-/// Low two-bit tag space partitioning 32-bit `Uandle` values without ambiguity:
-/// - `0b00`: `Uandle::Invalid` (`0`)
-/// - `0b11`: Kernel `HandleTable` object handles (`Vmo`, `Vma`, `Process`, `Thread`, `Job`,
-///           `Resource`, `Iommu`, `Bti`, `Pmt`, `Sampler`, legacy `Channel`/`Port`/`Interrupt`)
-/// - `0b01`: `DomainCapSpace` capability handles (`EventRing`, `Endpoint`, `HwToken`,
-///           `TimerToken`, `SignalToken`, `FrameObject`)
-inline constexpr u32 CAP_UANDLE_MASK = 0x3u;
-inline constexpr u32 CAP_UANDLE_TAG = 0x1u;
-inline constexpr u32 CAP_UANDLE_SLOT_SHIFT = 2u;
-inline constexpr u32 CAP_UANDLE_SLOT_MASK = 0xFFFu;
-inline constexpr u32 CAP_UANDLE_GEN_SHIFT = 14u;
-inline constexpr u32 CAP_UANDLE_GEN_HALF_MASK = 0x3'FFFFu;
-
-/// True when |handle| carries the disjoint `0b01` capability-table tag.
-[[nodiscard]]
-constexpr auto is_cap_uandle(Uandle const handle) noexcept -> bool {
-    return (std::to_underlying(handle) & CAP_UANDLE_MASK) == CAP_UANDLE_TAG;
-}
-
-/// Packs a live 64-bit `CapToken` (`index < 4096`, odd 19-bit `generation`) losslessly into a
-/// 32-bit `0b01`-tagged `Uandle` suitable for `wire::Message::handles` and `process_start`.
-[[nodiscard]]
-constexpr auto cap_to_uandle(CapToken const token) noexcept -> Uandle {
-    if (token == CapToken::Invalid) {
-        return Uandle::Invalid;
-    }
-    auto const index = cap_token_index(token);
-    auto const gen = cap_token_generation(token);
-    if (index > CAP_UANDLE_SLOT_MASK || (gen & 1u) == 0u) {
-        return Uandle::Invalid;
-    }
-    auto const raw = (((gen >> 1u) & CAP_UANDLE_GEN_HALF_MASK) << CAP_UANDLE_GEN_SHIFT) |
-                     ((index & CAP_UANDLE_SLOT_MASK) << CAP_UANDLE_SLOT_SHIFT) | CAP_UANDLE_TAG;
-    return static_cast<Uandle>(raw);
-}
-
-/// Unpacks a `0b01`-tagged `Uandle` back into its lossless 64-bit `CapToken`, or returns
-/// `CapToken::Invalid` if |handle| does not carry `CAP_UANDLE_TAG`.
-[[nodiscard]]
-constexpr auto uandle_to_cap(Uandle const handle) noexcept -> CapToken {
-    if (!is_cap_uandle(handle)) {
-        return CapToken::Invalid;
-    }
-    auto const raw = std::to_underlying(handle);
-    auto const index = (raw >> CAP_UANDLE_SLOT_SHIFT) & CAP_UANDLE_SLOT_MASK;
-    auto const gen = (((raw >> CAP_UANDLE_GEN_SHIFT) & CAP_UANDLE_GEN_HALF_MASK) << 1u) | 1u;
-    return pack_cap_token(index, gen);
-}
-
-/// Authority mask carried on an ECS capability value across the system-call ABI.
-enum class CapRights : u32 {
-    None = 0,
-    Read = 1u << 0,
-    Write = 1u << 1,
-    Execute = 1u << 2,
-    Send = 1u << 3,
-    Receive = 1u << 4,
-    Grant = 1u << 5,
-    Mint = 1u << 6,
-    Manage = 1u << 7,
-};
-USTL_ENABLE_ENUM_BITMASK(CapRights);
+/// Default rights granted on physical IRQ, timer, and signal observer handles minted via
+/// `event_source_create`.
+inline constexpr Rights EVENT_SOURCE_DEFAULT_RIGHTS =
+    Rights::Read | Rights::Transfer | Rights::Duplicate | Rights::Destroy;
 
 /// Options accepted by endpoint_create.
 enum class EndpointCreateOptions : u32 {
@@ -173,28 +96,28 @@ constexpr auto ring_vmo_bytes_for_capacity(usize const capacity) noexcept -> usi
 }
 
 /// Packs a physical interrupt line `virq` (from `interrupt_map`) and optional trigger/polarity
-/// `mode_options` (`InterruptOptions::Mode*`) into the `aux` word of `cap_import(irq_rsrc, ...)`.
+/// `mode_options` (`InterruptOptions::Mode*`) into the `aux` word of
+/// `event_source_create(irq_rsrc, ...)`.
 [[nodiscard]]
-constexpr auto pack_irq_import_aux(u32 const virq, u32 const mode_options = 0u) noexcept -> u64 {
+constexpr auto pack_irq_source_aux(u32 const virq, u32 const mode_options = 0u) noexcept -> u64 {
     return (static_cast<u64>(mode_options) << 32u) | static_cast<u64>(virq);
 }
 
-/// Auxiliary selector passed to `cap_import(Uandle::Invalid, HW_TOKEN_VIRTUAL, ...)` to mint an
-/// `HwToken` capability backed by a virtual interrupt source triggered via SQEs.
-inline constexpr u64 HW_TOKEN_VIRTUAL = 0xFFFF'FFFF'FFFF'FFFFull;
+/// Auxiliary selector passed to `event_source_create(Uandle::Invalid, EVENT_SOURCE_VIRTUAL_IRQ,
+/// ...)` to mint an interrupt source handle triggered via SQEs.
+inline constexpr u64 EVENT_SOURCE_VIRTUAL_IRQ = 0xFFFF'FFFF'FFFF'FFFFull;
 
-/// Auxiliary selector passed to `cap_import(Uandle::Invalid, EVENT_SOURCE_TIMER, ...)` to mint a
-/// monotonic `TimerToken` capability armed and cancelled via SQEs.
+/// Auxiliary selector passed to `event_source_create(Uandle::Invalid, EVENT_SOURCE_TIMER, ...)` to
+/// mint a monotonic timer source handle armed and cancelled via SQEs.
 inline constexpr u64 EVENT_SOURCE_TIMER = 0xFFFF'FFFF'FFFF'FFFEull;
 
 // Generated vDSO entry declarations from //system/public/ours/syscalls/event_ring.gni.
 #include <ours/vdso_decls/event_ring.inc>
 
 /// Convenience overload for `ring_enter` waiting without a timeout (`INSTANT_INFINITE`).
-inline auto ring_enter(CapToken const ring_cap, u32 const max_submit,
-                       RingEnterOptions const options, u32 *const submitted_out,
-                       u32 *const cq_ready_out) -> Status {
-    return ring_enter(ring_cap, max_submit, options, INSTANT_INFINITE, submitted_out, cq_ready_out);
+inline auto ring_enter(Uandle const ring, u32 const max_submit, RingEnterOptions const options,
+                       u32 *const submitted_out, u32 *const cq_ready_out) -> Status {
+    return ring_enter(ring, max_submit, options, INSTANT_INFINITE, submitted_out, cq_ready_out);
 }
 } // namespace ours
 

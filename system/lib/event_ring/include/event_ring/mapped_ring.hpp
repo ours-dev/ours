@@ -9,25 +9,10 @@
 #include <expected>
 #include <utility>
 
-#include <ecs_cap/capability.hpp>
 #include <event_ring/descriptor.hpp>
 #include <event_ring/ring_buffer.hpp>
-#include <event_ring/router.hpp>
 
 namespace event_ring {
-[[nodiscard]]
-constexpr auto slot_from_token(ours::CapToken const token) noexcept -> ecs_cap::CapSlotId {
-    return ecs_cap::CapSlotId{
-        .index = ours::cap_token_index(token),
-        .generation = ours::cap_token_generation(token),
-    };
-}
-
-[[nodiscard]]
-constexpr auto token_from_slot(ecs_cap::CapSlotId const slot) noexcept -> ours::CapToken {
-    return ours::pack_cap_token(slot.index, slot.generation);
-}
-
 /// Compile-time-sized direct-mapped view of an EventRing backed by a shared VmObject buffer.
 ///
 /// Conforms directly to CoroServiceHost::pump's `submit` and `drain_completions` contract so
@@ -37,17 +22,12 @@ template <usize Capacity = ours::EVENT_RING_CAPACITY>
 class MappedRingEndpoint final {
   public:
     constexpr MappedRingEndpoint(SharedRingPage<Capacity> &page,
-                                 ours::CapToken const token) noexcept
-        : m_page(&page), m_token(token), m_slot(slot_from_token(token)) {}
+                                 ours::Uandle const ring_handle) noexcept
+        : m_page(&page), m_handle(ring_handle) {}
 
     [[nodiscard]]
-    constexpr auto token() const noexcept -> ours::CapToken {
-        return m_token;
-    }
-
-    [[nodiscard]]
-    constexpr auto slot() const noexcept -> ecs_cap::CapSlotId {
-        return m_slot;
+    constexpr auto handle() const noexcept -> ours::Uandle {
+        return m_handle;
     }
 
     [[nodiscard]]
@@ -56,19 +36,15 @@ class MappedRingEndpoint final {
     }
 
     [[nodiscard]]
-    constexpr auto handle() const noexcept -> RingEndpointHandle {
-        return RingEndpointHandle{.ring_id = {}, .cap_slot = m_slot};
-    }
-
-    [[nodiscard]]
     auto push_sq(SubmissionEntry const &sqe) noexcept -> std::expected<void, RingErr> {
         SpscRingView<SubmissionEntry> sq{m_page->sq_ctrl, m_page->sq_entries};
         return sq.try_push(sqe);
     }
 
+    template <typename Sb, typename Ep>
     [[nodiscard]]
-    auto submit(SandboxId const /*unused*/, RingEndpointHandle const /*unused*/,
-                SubmissionEntry const &sqe) noexcept -> std::expected<void, RingErr> {
+    auto submit(Sb const /*unused*/, Ep const /*unused*/, SubmissionEntry const &sqe) noexcept
+        -> std::expected<void, RingErr> {
         return push_sq(sqe);
     }
 
@@ -79,17 +55,16 @@ class MappedRingEndpoint final {
         return cq.drain(budget, std::forward<Fn>(consume));
     }
 
-    template <typename Fn>
+    template <typename Ep, typename Fn>
     [[nodiscard]]
-    auto drain_completions(RingEndpointHandle const /*unused*/, usize const budget,
-                           Fn &&consume) noexcept -> std::expected<usize, RingErr> {
+    auto drain_completions(Ep const /*unused*/, usize const budget, Fn &&consume) noexcept
+        -> std::expected<usize, RingErr> {
         return drain_cq(budget, std::forward<Fn>(consume));
     }
 
   private:
-    SharedRingPage<Capacity> *m_page;
-    ours::CapToken m_token;
-    ecs_cap::CapSlotId m_slot;
+    SharedRingPage<Capacity> *m_page = nullptr;
+    ours::Uandle m_handle = ours::Uandle::Invalid;
 };
 
 /// Runtime-capacity direct-mapped view of an EventRing (`16..256` entries) backed by a contiguous
@@ -98,22 +73,17 @@ class DynamicMappedRing final {
   public:
     DynamicMappedRing() = default;
 
-    DynamicMappedRing(void *const base, u32 const capacity, ours::CapToken const token) noexcept
-        : m_view(base, capacity), m_token(token), m_slot(slot_from_token(token)) {}
+    DynamicMappedRing(void *const base, u32 const capacity, ours::Uandle const ring_handle) noexcept
+        : m_view(base, capacity), m_handle(ring_handle) {}
 
     [[nodiscard]]
     constexpr auto valid() const noexcept -> bool {
-        return m_view.valid() && m_slot.alive();
+        return m_view.valid() && m_handle != ours::Uandle::Invalid;
     }
 
     [[nodiscard]]
-    constexpr auto token() const noexcept -> ours::CapToken {
-        return m_token;
-    }
-
-    [[nodiscard]]
-    constexpr auto slot() const noexcept -> ecs_cap::CapSlotId {
-        return m_slot;
+    constexpr auto handle() const noexcept -> ours::Uandle {
+        return m_handle;
     }
 
     [[nodiscard]]
@@ -127,18 +97,14 @@ class DynamicMappedRing final {
     }
 
     [[nodiscard]]
-    constexpr auto handle() const noexcept -> RingEndpointHandle {
-        return RingEndpointHandle{.ring_id = {}, .cap_slot = m_slot};
-    }
-
-    [[nodiscard]]
     auto push_sq(SubmissionEntry const &sqe) noexcept -> std::expected<void, RingErr> {
         return m_view.sq_view().try_push(sqe);
     }
 
+    template <typename Sb, typename Ep>
     [[nodiscard]]
-    auto submit(SandboxId const /*unused*/, RingEndpointHandle const /*unused*/,
-                SubmissionEntry const &sqe) noexcept -> std::expected<void, RingErr> {
+    auto submit(Sb const /*unused*/, Ep const /*unused*/, SubmissionEntry const &sqe) noexcept
+        -> std::expected<void, RingErr> {
         return push_sq(sqe);
     }
 
@@ -148,17 +114,16 @@ class DynamicMappedRing final {
         return m_view.cq_view().drain(budget, std::forward<Fn>(consume));
     }
 
-    template <typename Fn>
+    template <typename Ep, typename Fn>
     [[nodiscard]]
-    auto drain_completions(RingEndpointHandle const /*unused*/, usize const budget,
-                           Fn &&consume) noexcept -> std::expected<usize, RingErr> {
+    auto drain_completions(Ep const /*unused*/, usize const budget, Fn &&consume) noexcept
+        -> std::expected<usize, RingErr> {
         return drain_cq(budget, std::forward<Fn>(consume));
     }
 
   private:
     DynamicRingView m_view{};
-    ours::CapToken m_token = ours::CapToken::Invalid;
-    ecs_cap::CapSlotId m_slot{};
+    ours::Uandle m_handle = ours::Uandle::Invalid;
 };
 } // namespace event_ring
 

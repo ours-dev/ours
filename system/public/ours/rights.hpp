@@ -9,7 +9,7 @@
 #include <ustl/util/enum_bits.hpp>
 
 namespace ours {
-/// What a handle permits. Rights live on the handle, not on the object: two handles to one channel
+/// What a handle permits. Rights live on the handle, not on the object: two handles to one object
 /// may carry different rights, and a system call checks the handle it was given.
 ///
 /// The bit values are ABI and never change. All of them are named, including the ones no object
@@ -41,10 +41,13 @@ enum class Rights : u32 {
     Resize = 22_bit,
     AttachVmo = 23_bit,
     ManageVmo = 24_bit,
+    /// Permits stamping an unforgeable one-way sender badge onto an EventRing or Endpoint handle
+    /// via `handle_mint` or `HandleTransferDesc`; stripped permanently once a badge is stamped.
+    Mint = 25_bit,
 
-    /// Not a right. Passed to handle_duplicate, as the whole word, to mean
-    /// "the rights the source handle already has"; beside any other bit it is
-    /// just bit 31, which no handle has (InvArgs).
+    /// Not a right. Passed to handle_duplicate, handle_mint, or HandleTransferDesc as the whole
+    /// word to mean "the rights the source handle already has"; beside any other bit it is just
+    /// bit 31, which no handle has (InvArgs).
     SameRights = 31_bit,
 
     /// The groups the per-object default rights are composed from.

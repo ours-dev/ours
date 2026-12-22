@@ -11,7 +11,7 @@
 #include <svc_coro/state_vault.hpp>
 
 namespace {
-using event_ring::CapTransferDesc;
+using event_ring::HandleTransferDesc;
 using event_ring::RingRouter;
 using event_ring::SubmissionEntry;
 using svc_coro::CoroServiceHost;
@@ -40,7 +40,7 @@ struct IoReadResp {
 
 using IoReadMethod = RpcMethod<"blk.IoRead", IoReadReq, IoReadResp>;
 using LeaseAcquireMethod = RpcMethod<"dev.Acquire", u32, u32>;
-using OpenSessionMethod = RpcMethod<"dev.OpenSession", u64, CapTransferDesc>;
+using OpenSessionMethod = RpcMethod<"dev.OpenSession", u64, HandleTransferDesc>;
 using BackendValidateMethod = RpcMethod<"auth.Validate", u64, u64>;
 using FrontendProtocol = Protocol<IoReadMethod, OpenSessionMethod>;
 
@@ -117,9 +117,9 @@ TEST(SvcCoroHostSpec, SuspendsOnIrqCancelsRevokedClientFrameAndDeliversTypedRepl
     auto const client_b_ring = router.create_ring(*client_b_sb);
 
     auto const cap_a =
-        router.grant_badged_send(*server_sb, server_ring->cap_slot, *client_a_sb, 0xA1ull);
+        router.grant_badged_send(*server_sb, server_ring->handle, *client_a_sb, 0xA1ull);
     auto const cap_b =
-        router.grant_badged_send(*server_sb, server_ring->cap_slot, *client_b_sb, 0xB2ull);
+        router.grant_badged_send(*server_sb, server_ring->handle, *client_b_sb, 0xB2ull);
     ASSERT_TRUE(cap_a.has_value());
     ASSERT_TRUE(cap_b.has_value());
 
@@ -135,20 +135,20 @@ TEST(SvcCoroHostSpec, SuspendsOnIrqCancelsRevokedClientFrameAndDeliversTypedRepl
     };
 
     // Both Client A and Client B issue IoReadMethod requests that will suspend on IRQ 33.
-    ASSERT_TRUE(router
-                    .submit(*client_a_sb, *client_a_ring,
-                            SubmissionEntry::make_send(*cap_a, client_a_ring->cap_slot,
-                                                       IoReadMethod::ORDINAL,
-                                                       /*correlation_id=*/101,
-                                                       IoReadReq{.device_id = 7, .irq_vector = 33}))
-                    .has_value());
-    ASSERT_TRUE(router
-                    .submit(*client_b_sb, *client_b_ring,
-                            SubmissionEntry::make_send(*cap_b, client_b_ring->cap_slot,
-                                                       IoReadMethod::ORDINAL,
-                                                       /*correlation_id=*/202,
-                                                       IoReadReq{.device_id = 8, .irq_vector = 33}))
-                    .has_value());
+    ASSERT_TRUE(
+        router
+            .submit(*client_a_sb, *client_a_ring,
+                    SubmissionEntry::make_send(*cap_a, client_a_ring->handle, IoReadMethod::ORDINAL,
+                                               /*correlation_id=*/101,
+                                               IoReadReq{.device_id = 7, .irq_vector = 33}))
+            .has_value());
+    ASSERT_TRUE(
+        router
+            .submit(*client_b_sb, *client_b_ring,
+                    SubmissionEntry::make_send(*cap_b, client_b_ring->handle, IoReadMethod::ORDINAL,
+                                               /*correlation_id=*/202,
+                                               IoReadReq{.device_id = 8, .irq_vector = 33}))
+            .has_value());
     EXPECT_EQ(*router.flush_submissions(*client_a_sb, *client_a_ring), 1u);
     EXPECT_EQ(*router.flush_submissions(*client_b_sb, *client_b_ring), 1u);
 
@@ -216,9 +216,9 @@ TEST(SvcCoroProtocolSpec, DispatchesMultiMethodProtocolWithNestedSubRpcAndCapTra
     auto const client_ring = router.create_ring(*client_sb);
 
     auto const client_to_frontend =
-        router.grant_badged_send(*frontend_sb, frontend_ring->cap_slot, *client_sb, 0xC11Eull);
+        router.grant_badged_send(*frontend_sb, frontend_ring->handle, *client_sb, 0xC11Eull);
     auto const frontend_to_backend =
-        router.grant_badged_send(*backend_sb, backend_ring->cap_slot, *frontend_sb, 0xF20Eull);
+        router.grant_badged_send(*backend_sb, backend_ring->handle, *frontend_sb, 0xF20Eull);
     ASSERT_TRUE(client_to_frontend.has_value());
     ASSERT_TRUE(frontend_to_backend.has_value());
 
@@ -236,17 +236,12 @@ TEST(SvcCoroProtocolSpec, DispatchesMultiMethodProtocolWithNestedSubRpcAndCapTra
             };
         },
         [&](MethodTag<OpenSessionMethod>, HandlerContext &ctx, u64 const badge,
-            u64 const secret_nonce) -> SlabTask<CapTransferDesc> {
+            u64 const secret_nonce) -> SlabTask<HandleTransferDesc> {
             // Suspend mid-handler on a nested sub-RPC to backend_ring over the exact same CQ!
             auto const derived_badge = co_await ctx.call<BackendValidateMethod>(
                 *frontend_to_backend, badge ^ secret_nonce);
-            co_return CapTransferDesc{
-                .cap_slot = session_ring->cap_slot,
-                .rights_mask = ecs_cap::Rights::Send,
-                .expected_kind = ecs_cap::PrimitiveKind::EventRing,
-                .tag = 0x77u,
-                .badge_or_offset = derived_badge.value_or(0u),
-            };
+            co_return HandleTransferDesc::mint_badged(session_ring->handle, ours::Rights::Write,
+                                                      derived_badge.value_or(0u), 0x77u);
         },
     };
 
@@ -257,16 +252,16 @@ TEST(SvcCoroProtocolSpec, DispatchesMultiMethodProtocolWithNestedSubRpcAndCapTra
 
     // Client submits BOTH methods concurrently onto frontend_ring:
     //   1) IoReadMethod (suspends on IRQ 44, returns IoReadResp)
-    //   2) OpenSessionMethod (suspends on nested sub-RPC to backend_ring, returns CapTransferDesc)
+    //   2) OpenSessionMethod (suspends on nested sub-RPC to backend_ring, returns HandleTransferDesc)
     ASSERT_TRUE(router
                     .submit(*client_sb, *client_ring,
-                            SubmissionEntry::make_send(*client_to_frontend, client_ring->cap_slot,
+                            SubmissionEntry::make_send(*client_to_frontend, client_ring->handle,
                                                        IoReadMethod::ORDINAL, /*correlation_id=*/11,
                                                        IoReadReq{.device_id = 3, .irq_vector = 44}))
                     .has_value());
     ASSERT_TRUE(router
                     .submit(*client_sb, *client_ring,
-                            SubmissionEntry::make_send(*client_to_frontend, client_ring->cap_slot,
+                            SubmissionEntry::make_send(*client_to_frontend, client_ring->handle,
                                                        OpenSessionMethod::ORDINAL,
                                                        /*correlation_id=*/22, u64{0x00AAull}))
                     .has_value());
@@ -298,16 +293,17 @@ TEST(SvcCoroProtocolSpec, DispatchesMultiMethodProtocolWithNestedSubRpcAndCapTra
     EXPECT_EQ(frontend_host.in_flight_count(), 0u);
     EXPECT_EQ(*router.flush_submissions(*frontend_sb, *frontend_ring), 1u);
 
-    ecs_cap::CapSlotId received_session_cap{};
+    ours::Uandle received_session_cap = ours::Uandle::Invalid;
     IoReadResp received_io{};
     ASSERT_TRUE(router
                     .drain_completions(*client_ring, 4,
                                        [&](event_ring::CompletionEntry const &cqe) {
                                            if (cqe.correlation_id == 22u) {
-                                               auto const xfer = cqe.read_cap_transfer();
+                                               auto const xfer = cqe.read_handle_transfer();
                                                ASSERT_TRUE(xfer.has_value());
-                                               EXPECT_EQ(xfer->tag, 0x77u);
-                                               received_session_cap = xfer->cap_slot;
+                                               EXPECT_EQ(xfer->user_tag, 0x77u);
+                                               ASSERT_EQ(xfer->count, 1u);
+                                               received_session_cap = xfer->handles[0];
                                            } else if (cqe.correlation_id == 11u) {
                                                auto const io = cqe.read_inline<IoReadResp>();
                                                ASSERT_TRUE(io.has_value());
@@ -317,10 +313,10 @@ TEST(SvcCoroProtocolSpec, DispatchesMultiMethodProtocolWithNestedSubRpcAndCapTra
                     .has_value());
     EXPECT_EQ(received_io,
               (IoReadResp{.irq_timestamp = 999111ull, .lease_epoch = 3, .status_code = 0}));
-    ASSERT_TRUE(received_session_cap.alive());
+    ASSERT_NE(received_session_cap, ours::Uandle::Invalid);
 
     auto const resolved =
-        router.cap_table(*client_sb)->resolve(received_session_cap, ecs_cap::Rights::Send);
+        router.resolve_cap(*client_sb, received_session_cap, ecs_cap::Rights::Send);
     ASSERT_TRUE(resolved.has_value());
     EXPECT_EQ(resolved->badge, ((0xC11Eull ^ 0x00AAull) << 4u) | 0xFull);
 }
@@ -348,9 +344,9 @@ TEST(StateVaultSpec, HotRecoversPointerFreeServiceStateAcrossCrashWithoutClientR
     auto const client_b_ring = router.create_ring(*client_b_sb);
 
     auto const cap_a =
-        router.grant_badged_send(*server_sb, server_ring->cap_slot, *client_a_sb, 0xA1ull);
+        router.grant_badged_send(*server_sb, server_ring->handle, *client_a_sb, 0xA1ull);
     auto const cap_b =
-        router.grant_badged_send(*server_sb, server_ring->cap_slot, *client_b_sb, 0xB2ull);
+        router.grant_badged_send(*server_sb, server_ring->handle, *client_b_sb, 0xB2ull);
 
     // --- Service Process Generation 1 ---
     {
@@ -372,7 +368,7 @@ TEST(StateVaultSpec, HotRecoversPointerFreeServiceStateAcrossCrashWithoutClientR
         // Client A acquires device #3.
         ASSERT_TRUE(router
                         .submit(*client_a_sb, *client_a_ring,
-                                SubmissionEntry::make_send(*cap_a, client_a_ring->cap_slot,
+                                SubmissionEntry::make_send(*cap_a, client_a_ring->handle,
                                                            LeaseAcquireMethod::ORDINAL, 1, u32{3}))
                         .has_value());
         EXPECT_EQ(*router.flush_submissions(*client_a_sb, *client_a_ring), 1u);
@@ -410,13 +406,13 @@ TEST(StateVaultSpec, HotRecoversPointerFreeServiceStateAcrossCrashWithoutClientR
         // Client B tries to steal device #3 -> DENIED (0), because Vault preserved Client A's lease!
         ASSERT_TRUE(router
                         .submit(*client_b_sb, *client_b_ring,
-                                SubmissionEntry::make_send(*cap_b, client_b_ring->cap_slot,
+                                SubmissionEntry::make_send(*cap_b, client_b_ring->handle,
                                                            LeaseAcquireMethod::ORDINAL, 2, u32{3}))
                         .has_value());
         // Client A renews device #3 using its original badged capability -> SUCCEEDS (renewal = 2)!
         ASSERT_TRUE(router
                         .submit(*client_a_sb, *client_a_ring,
-                                SubmissionEntry::make_send(*cap_a, client_a_ring->cap_slot,
+                                SubmissionEntry::make_send(*cap_a, client_a_ring->handle,
                                                            LeaseAcquireMethod::ORDINAL, 3, u32{3}))
                         .has_value());
         EXPECT_EQ(*router.flush_submissions(*client_b_sb, *client_b_ring), 1u);
@@ -453,7 +449,7 @@ TEST(SvcCoroV2Spec, SuspendsOnTimerExpiredAndSignalObservedCompletions) {
     auto const cli_sb = router.create_sandbox(*cli_q);
     auto const sup_ring = router.create_ring(*sup_sb);
     auto const cli_ring = router.create_ring(*cli_sb);
-    auto const send_cap = router.grant_badged_send(*sup_sb, sup_ring->cap_slot, *cli_sb, 0x55AAull);
+    auto const send_cap = router.grant_badged_send(*sup_sb, sup_ring->handle, *cli_sb, 0x55AAull);
 
     CoroServiceHost<4, 512> host;
     auto handler = [&](HandlerContext &ctx, u64 const /*badge*/,
@@ -465,7 +461,7 @@ TEST(SvcCoroV2Spec, SuspendsOnTimerExpiredAndSignalObservedCompletions) {
 
     ASSERT_TRUE(router
                     .submit(*cli_sb, *cli_ring,
-                            SubmissionEntry::make_send(*send_cap, cli_ring->cap_slot,
+                            SubmissionEntry::make_send(*send_cap, cli_ring->handle,
                                                        WatchChildMethod::ORDINAL, /*corr=*/7,
                                                        u64{0x9000ull}))
                     .has_value());

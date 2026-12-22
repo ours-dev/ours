@@ -2,22 +2,21 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-# Capability-checked EventRing calls: logical Endpoint creation, configurable
-# shared-memory submission/completion ring creation, one-way badged capability
-# attenuation, cascading session revocation, deadline-aware batched ring
-# submission/completion entry, and the isolated coexistence bridge (`cap_import`
-# in event_ring_bridge.cpp).
+# Unified Uandle-only EventRing system calls: logical Endpoint creation,
+# configurable shared-memory submission/completion ring creation, one-way badged
+# handle minting, cascading session revocation, deadline-aware batched ring
+# submission/completion entry, and event-source handle creation
+# (`event_source_create`).
 ours_syscalls_event_ring = [
   {
     name = "endpoint_create"
-    brief = "Creates a logical service Endpoint capability decoupling routing identity from worker rings."
+    brief = "Creates a logical service Endpoint handle decoupling routing identity from worker rings."
     doc = [
       "Allocates an Endpoint entity charged to the caller's domain quota and",
-      "installs full Send|Receive|Mint|Grant|Manage authority into |cap_out|.",
-      "Worker EventRings attach to and detach from the Endpoint via batched",
-      "EndpointOp::{AttachRing, DetachRing} submission descriptors, enabling",
-      "multi-worker MPMC service pools and crash hot-rebind without invalidating",
-      "client-held badged Send capabilities.",
+      "writes a handle carrying Read|Write|Transfer|Duplicate|Mint|Destroy",
+      "rights into |out|. Worker EventRings attach to and detach from the",
+      "Endpoint via batched EndpointOp::{AttachRing, DetachRing} submission",
+      "descriptors.",
     ]
     args = [
       {
@@ -25,8 +24,8 @@ ours_syscalls_event_ring = [
         type = "EndpointCreateOptions"
       },
       {
-        name = "cap_out"
-        type = "CapToken"
+        name = "out"
+        type = "Uandle"
         dir = "out"
       },
     ]
@@ -36,13 +35,13 @@ ours_syscalls_event_ring = [
   },
   {
     name = "ring_create"
-    brief = "Creates an EventRing and writes its capability token and shared VMO handle."
+    brief =
+        "Creates an EventRing and writes its ring handle and shared VMO handle."
     doc = [
       "Allocates a pinned physically contiguous shared-memory VMO holding the",
       "submission and completion rings (16..256 entries selected by |options|),",
-      "installs full Send|Receive|Mint|Grant|Manage authority into the caller's",
-      "capability table as |cap_out|, and returns a mappable VMO handle in",
-      "|vmo_out|.",
+      "writes the EventRing handle (carrying Read|Write|Transfer|Duplicate|Mint|Destroy)",
+      "into |ring_out|, and writes a mappable VMO handle into |vmo_out|.",
     ]
     args = [
       {
@@ -50,8 +49,8 @@ ours_syscalls_event_ring = [
         type = "RingCreateOptions"
       },
       {
-        name = "cap_out"
-        type = "CapToken"
+        name = "ring_out"
+        type = "Uandle"
         dir = "out"
       },
       {
@@ -65,31 +64,32 @@ ours_syscalls_event_ring = [
     category = "event_ring"
   },
   {
-    name = "cap_attenuate"
-    brief = "Derives a narrower capability from |src_cap| with an optional kernel-stamped |badge|."
+    name = "handle_mint"
+    brief = "Derives a narrower EventRing/Endpoint/source handle from |source| with an optional |badge|."
     doc = [
-      "Monotonically intersects |src_cap|'s rights with |rights_mask|. When",
-      "|badge| is non-zero, |src_cap| must hold CapRights::Mint and carry no",
-      "prior badge; the derived capability receives |badge|, strips Mint so",
-      "recipients can never forge or alter sender identity, and binds to a",
-      "dedicated child quota node for cascading session revocation.",
+      "Monotonically intersects |source|'s rights with |rights_mask| (or keeps",
+      "all of |source|'s rights when |rights_mask| is Rights::SameRights). When",
+      "|badge| is non-zero, |source| must hold Rights::Mint and carry no prior",
+      "badge; the derived handle receives |badge|, permanently strips",
+      "Rights::Mint so recipients can never forge or alter sender identity, and",
+      "binds to a dedicated child quota node for cascading revocation.",
     ]
     args = [
       {
-        name = "src_cap"
-        type = "CapToken"
+        name = "source"
+        type = "Uandle"
       },
       {
         name = "rights_mask"
-        type = "CapRights"
+        type = "Rights"
       },
       {
         name = "badge"
         type = "u64"
       },
       {
-        name = "out_cap"
-        type = "CapToken"
+        name = "out"
+        type = "Uandle"
         dir = "out"
       },
     ]
@@ -98,24 +98,24 @@ ours_syscalls_event_ring = [
     category = "event_ring"
   },
   {
-    name = "cap_revoke"
-    brief = "Revokes |target_cap| and optionally posts a BadgeRevoked event onto |notify_ring_cap|."
+    name = "handle_revoke"
+    brief = "Revokes |target| and optionally posts a BadgeRevoked event onto |notify_ring|."
     doc = [
-      "For a badged client capability, revokes its session quota node, sweeps",
-      "all derived capabilities and in-flight one-shot reply tokens, and,",
-      "when |notify_ring_cap| is not CapToken::Invalid, posts a BadgeRevoked",
-      "completion carrying the client's badge. For an unbadged root capability,",
-      "tears down the underlying EventRing, Endpoint, HwToken,",
-      "TimerToken, or SignalToken.",
+      "For a badged client handle, revokes its session quota node, sweeps all",
+      "derived handles and in-flight one-shot reply handles, and, when",
+      "|notify_ring| is not Uandle::Invalid, posts a BadgeRevoked completion",
+      "carrying the client's badge. For an unbadged root handle, tears down the",
+      "underlying EventRing, Endpoint, or event source.",
     ]
     args = [
       {
-        name = "target_cap"
-        type = "CapToken"
+        name = "target"
+        type = "Uandle"
+        release = true
       },
       {
-        name = "notify_ring_cap"
-        type = "CapToken"
+        name = "notify_ring"
+        type = "Uandle"
       },
     ]
     attrs = []
@@ -124,21 +124,21 @@ ours_syscalls_event_ring = [
   },
   {
     name = "ring_enter"
-    brief = "Commits up to |max_submit| SQ descriptors from |ring_cap| and awaits ready CQ entries."
+    brief = "Commits up to |max_submit| SQ descriptors from |ring| and awaits ready CQ entries."
     doc = [
-      "|ring_cap| must name a live EventRing with CapRights::Receive. Copies",
-      "each submission descriptor onto the kernel stack once before validating",
-      "target capabilities, chained transactions, and reserved CQ credits.",
-      "Unaccepted descriptors remain intact at the submission head on",
-      "backpressure (or wait up to |deadline| when RingEnterOptions::WaitSend",
-      "is set). Writes committed submissions to |submitted_out| and ready",
-      "completions to |cq_ready_out|, waiting up to |deadline| when",
-      "RingEnterOptions::Wait is set and no completions are ready.",
+      "|ring| must name a live EventRing with Rights::Read. Copies each",
+      "submission descriptor onto the kernel stack once before validating target",
+      "handles, chained transactions, and reserved CQ credits. Unaccepted",
+      "descriptors remain intact at the submission head on backpressure (or wait",
+      "up to |deadline| when RingEnterOptions::WaitSend is set). Writes",
+      "committed submissions to |submitted_out| and ready completions to",
+      "|cq_ready_out|, waiting up to |deadline| when RingEnterOptions::Wait is",
+      "set and no completions are ready.",
     ]
     args = [
       {
-        name = "ring_cap"
-        type = "CapToken"
+        name = "ring"
+        type = "Uandle"
       },
       {
         name = "max_submit"
@@ -168,20 +168,20 @@ ours_syscalls_event_ring = [
     category = "event_ring"
   },
   {
-    name = "cap_import"
-    brief = "Imports a bootstrap VMO, interrupt/timer source, or waitable object into the CapTable."
+    name = "event_source_create"
+    brief = "Creates an EventRing-bindable source or frame handle from |source| and |aux|."
     doc = [
-      "Coexistence bridge for bootstrapping capability-actor services from",
-      "startup handles. Imports pinned EventRing VMOs as EventRing capabilities,",
-      "regular VMOs as FrameObject capabilities, RsrcKind::Irq resources (or",
-      "Uandle::Invalid + HW_TOKEN_VIRTUAL) as HwToken capabilities,",
-      "Uandle::Invalid + EVENT_SOURCE_TIMER as monotonic TimerToken",
-      "capabilities, and waitable Dispatcher handles carrying Rights::Wait",
-      "(with default signal mask |aux|) as oneshot SignalToken capabilities.",
+      "Mints an EventRing-compatible Uandle from a bootstrap VMO (importing",
+      "pinned EventRing VMOs as worker EventRing handles and regular VMOs as",
+      "zero-copy frame handles), an RsrcKind::Irq resource (or Uandle::Invalid",
+      "+ EVENT_SOURCE_VIRTUAL_IRQ) as an interrupt source handle,",
+      "Uandle::Invalid + EVENT_SOURCE_TIMER as a monotonic timer source handle,",
+      "or a waitable task handle carrying Rights::Wait (with default signal",
+      "mask |aux|) as a oneshot signal observer handle.",
     ]
     args = [
       {
-        name = "handle"
+        name = "source"
         type = "Uandle"
       },
       {
@@ -190,11 +190,11 @@ ours_syscalls_event_ring = [
       },
       {
         name = "rights_mask"
-        type = "CapRights"
+        type = "Rights"
       },
       {
-        name = "out_cap"
-        type = "CapToken"
+        name = "out"
+        type = "Uandle"
         dir = "out"
       },
     ]

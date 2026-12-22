@@ -161,17 +161,16 @@ constexpr auto VIRTIO_IRQ_KEY = u64{1};
 /// return and fuses HwTokenOp::Ack into the subsequent ring_enter wait.
 class IrqRing final {
   public:
-    IrqRing(event_ring::SharedRingPage<ours::EVENT_RING_CAPACITY> &page,
-            ours::CapToken const ring_cap, ecs_cap::CapSlotId const hw_slot)
-        : m_ring(page, ring_cap), m_hw_slot(hw_slot) {}
+    IrqRing(event_ring::SharedRingPage<ours::EVENT_RING_CAPACITY> &page, Uandle const ring_handle,
+            Uandle const irq_source)
+        : m_ring(page, ring_handle), m_irq_source(irq_source) {}
 
     [[nodiscard]]
-    static auto bind(Uandle const vma, ours::CapToken const hw_cap)
-        -> ustl::Result<IrqRing, Status> {
-        auto ring_cap = ours::CapToken::Invalid;
+    static auto bind(Uandle const vma, Uandle const irq_source) -> ustl::Result<IrqRing, Status> {
+        auto ring_handle = Uandle::Invalid;
         auto ring_vmo = Uandle::Invalid;
         if (auto const status =
-                ours::ring_create(ours::RingCreateOptions::None, &ring_cap, &ring_vmo);
+                ours::ring_create(ours::RingCreateOptions::None, &ring_handle, &ring_vmo);
             status != Status::Ok) {
             return ustl::err(status);
         }
@@ -181,27 +180,26 @@ class IrqRing final {
                           0, ours::EVENT_RING_VMO_BYTES, &ring_addr);
         auto _ = ours::handle_close(ring_vmo);
         if (mapped != Status::Ok) {
-            auto _ = ours::cap_revoke(ring_cap, ours::CapToken::Invalid);
+            auto _ = ours::handle_close(ring_handle);
             return ustl::err(mapped);
         }
         auto *const page =
             reinterpret_cast<event_ring::SharedRingPage<ours::EVENT_RING_CAPACITY> *>(
                 std::to_underlying(ring_addr));
-        auto const hw_slot = event_ring::slot_from_token(hw_cap);
-        auto irq_ring = IrqRing{*page, ring_cap, hw_slot};
+        auto irq_ring = IrqRing{*page, ring_handle, irq_source};
         if (!irq_ring.m_ring
-                 .push_sq(event_ring::SubmissionEntry::make_hw_bind(hw_slot, irq_ring.m_ring.slot(),
-                                                                    VIRTIO_IRQ_KEY))
+                 .push_sq(event_ring::SubmissionEntry::make_hw_bind(
+                     irq_source, irq_ring.m_ring.handle(), VIRTIO_IRQ_KEY))
                  .has_value()) {
-            auto _ = ours::cap_revoke(ring_cap, ours::CapToken::Invalid);
+            auto _ = ours::handle_close(ring_handle);
             return ustl::err(Status::NoSpace);
         }
         u32 submitted = 0;
         u32 ready = 0;
         if (auto const status =
-                ours::ring_enter(ring_cap, 1, ours::RingEnterOptions::None, &submitted, &ready);
+                ours::ring_enter(ring_handle, 1, ours::RingEnterOptions::None, &submitted, &ready);
             status != Status::Ok || submitted != 1) {
-            auto _ = ours::cap_revoke(ring_cap, ours::CapToken::Invalid);
+            auto _ = ours::handle_close(ring_handle);
             return ustl::err(status != Status::Ok ? status : Status::BadState);
         }
         return ustl::ok(std::move(irq_ring));
@@ -210,7 +208,8 @@ class IrqRing final {
     auto wait() -> Status {
         u32 pending_submit = 0;
         if (m_need_ack) {
-            if (!m_ring.push_sq(event_ring::SubmissionEntry::make_hw_ack(m_hw_slot)).has_value()) {
+            if (!m_ring.push_sq(event_ring::SubmissionEntry::make_hw_ack(m_irq_source))
+                     .has_value()) {
                 return Status::NoSpace;
             }
             pending_submit = 1;
@@ -220,7 +219,7 @@ class IrqRing final {
             u32 submitted = 0;
             u32 ready = 0;
             if (auto const status =
-                    ours::ring_enter(m_ring.token(), pending_submit, ours::RingEnterOptions::Wait,
+                    ours::ring_enter(m_ring.handle(), pending_submit, ours::RingEnterOptions::Wait,
                                      ours::INSTANT_INFINITE, &submitted, &ready);
                 status != Status::Ok) {
                 return status;
@@ -250,7 +249,7 @@ class IrqRing final {
 
   private:
     event_ring::MappedRingEndpoint<ours::EVENT_RING_CAPACITY> m_ring;
-    ecs_cap::CapSlotId m_hw_slot;
+    Uandle m_irq_source = Uandle::Invalid;
     bool m_need_ack = false;
 };
 
@@ -536,16 +535,16 @@ class Driver final {
             auto const pin0 = pin_byte == 0 ? 0u : static_cast<u32>(pin_byte - 1);
             gsi = static_cast<u32>(20 + ((bridge_slot + slot + pin0) & 3));
         }
-        auto hw_cap = ddk::irq::take(m_irq, ours::ROOT_INTERRUPT_DOMAIN, gsi,
-                                     ours::InterruptOptions::ModeLevelLow);
-        if (hw_cap.is_err()) {
+        auto irq_source = ddk::irq::take(m_irq, ours::ROOT_INTERRUPT_DOMAIN, gsi,
+                                         ours::InterruptOptions::ModeLevelLow);
+        if (irq_source.is_err()) {
             auto _ = ort::debug_line({"virtio-blk: cannot take its interrupt line: ",
-                                      ours::to_string(hw_cap.unwrap_err())});
-            return hw_cap.unwrap_err();
+                                      ours::to_string(irq_source.unwrap_err())});
+            return irq_source.unwrap_err();
         }
-        auto irq_ring = IrqRing::bind(m_vma, hw_cap.unwrap());
+        auto irq_ring = IrqRing::bind(m_vma, irq_source.unwrap());
         if (irq_ring.is_err()) {
-            auto _ = ours::cap_revoke(hw_cap.unwrap(), ours::CapToken::Invalid);
+            auto _ = ours::handle_close(irq_source.unwrap());
             auto _ = ort::debug_line({"virtio-blk: cannot bind its interrupt ring: ",
                                       ours::to_string(irq_ring.unwrap_err())});
             return irq_ring.unwrap_err();

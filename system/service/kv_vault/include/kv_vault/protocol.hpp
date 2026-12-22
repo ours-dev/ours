@@ -96,10 +96,10 @@ struct IrqWaitResp {
 
 using KvAccumulate = svc_coro::RpcMethod<"ours.kv_vault.Accumulate", AccumReq, AccumResp>;
 using KvSnapshot = svc_coro::RpcMethod<"ours.kv_vault.Snapshot", u32, SnapshotResp>;
-using KvBindIrq = svc_coro::RpcMethod<"ours.kv_vault.BindIrq", event_ring::CapTransferDesc, u32>;
+using KvBindIrq = svc_coro::RpcMethod<"ours.kv_vault.BindIrq", event_ring::HandleTransferDesc, u32>;
 using KvAwaitIrq = svc_coro::RpcMethod<"ours.kv_vault.AwaitIrq", u64, IrqWaitResp>;
 using KvMintSubSession =
-    svc_coro::RpcMethod<"ours.kv_vault.MintSubSession", u32, event_ring::CapTransferDesc>;
+    svc_coro::RpcMethod<"ours.kv_vault.MintSubSession", u32, event_ring::HandleTransferDesc>;
 
 using KvServiceProtocol =
     svc_coro::Protocol<KvAccumulate, KvSnapshot, KvBindIrq, KvAwaitIrq, KvMintSubSession>;

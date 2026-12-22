@@ -9,6 +9,7 @@ executable("event-ring-ipc-bench") {
   deps = [
     "//kernel/lib/ecs_cap:headers",
     "//system/lib/event_ring:headers",
+    "//system/lib/event_ring:router",
     "//system/lib/loop",
     "//system/lib/server",
     "//system/lib/svc_coro:headers",

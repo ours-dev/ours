@@ -9,7 +9,6 @@
 #include <expected>
 #include <type_traits>
 
-#include <ecs_cap/capability.hpp>
 #include <event_ring/descriptor.hpp>
 
 namespace svc_coro {
@@ -39,8 +38,8 @@ struct Symbol {
 
 /// Compile-time typed two-way RPC contract transported over EventRing descriptors.
 ///
-/// Request and Response may be any 32-byte InlinePayload struct, event_ring::CapTransferDesc
-/// (selecting PayloadMode::CapTransfer automatically), or event_ring::FrameSliceDesc.
+/// Request and Response may be any 32-byte InlinePayload struct, event_ring::HandleTransferDesc
+/// (selecting PayloadMode::HandleTransfer automatically), or event_ring::FrameSliceDesc.
 template <Symbol Name, event_ring::InlinePayload Req, event_ring::InlinePayload Resp>
 struct RpcMethod {
     static constexpr u64 ORDINAL = Name.fnv1a_64();
@@ -89,8 +88,8 @@ namespace detail {
     [[nodiscard]]
     inline auto decode_cqe_payload(event_ring::CompletionEntry const &cqe) noexcept
         -> std::expected<T, event_ring::RingErr> {
-        if constexpr (std::is_same_v<T, event_ring::CapTransferDesc>) {
-            return cqe.read_cap_transfer();
+        if constexpr (std::is_same_v<T, event_ring::HandleTransferDesc>) {
+            return cqe.read_handle_transfer();
         } else if constexpr (std::is_same_v<T, event_ring::FrameSliceDesc>) {
             return cqe.read_frame_slice();
         } else {
@@ -100,17 +99,15 @@ namespace detail {
 
     template <event_ring::InlinePayload T>
     [[nodiscard]]
-    inline auto encode_method_send(ecs_cap::CapSlotId const target,
-                                   ecs_cap::CapSlotId const reply_ring, u64 const ordinal,
-                                   u32 const correlation_id, T const &req) noexcept
-        -> event_ring::SubmissionEntry {
-        if constexpr (std::is_same_v<T, event_ring::CapTransferDesc>) {
-            return event_ring::SubmissionEntry::make_cap_transfer_send(target, reply_ring, req,
-                                                                       ordinal, correlation_id);
+    inline auto encode_method_send(ours::Uandle const target, ours::Uandle const reply_ring,
+                                   u64 const ordinal, u32 const correlation_id,
+                                   T const &req) noexcept -> event_ring::SubmissionEntry {
+        if constexpr (std::is_same_v<T, event_ring::HandleTransferDesc>) {
+            return event_ring::SubmissionEntry::make_handle_transfer_send(target, reply_ring, req,
+                                                                          ordinal, correlation_id);
         } else if constexpr (std::is_same_v<T, event_ring::FrameSliceDesc>) {
             return event_ring::SubmissionEntry::make_frame_slice_send(
-                target, reply_ring, req.frame_slot, req.offset, req.length, ordinal,
-                correlation_id);
+                target, reply_ring, req.frame, req.offset, req.length, ordinal, correlation_id);
         } else {
             return event_ring::SubmissionEntry::make_send(target, reply_ring, ordinal,
                                                           correlation_id, req);
@@ -119,14 +116,15 @@ namespace detail {
 
     template <event_ring::InlinePayload T>
     [[nodiscard]]
-    inline auto encode_method_reply(event_ring::ReplyToken const token, u64 const ordinal,
+    inline auto encode_method_reply(ours::Uandle const reply_handle, u64 const ordinal,
                                     u32 const correlation_id, T const &resp) noexcept
         -> event_ring::SubmissionEntry {
-        if constexpr (std::is_same_v<T, event_ring::CapTransferDesc>) {
-            return event_ring::SubmissionEntry::make_cap_transfer_reply(token, resp, ordinal,
-                                                                        correlation_id);
+        if constexpr (std::is_same_v<T, event_ring::HandleTransferDesc>) {
+            return event_ring::SubmissionEntry::make_handle_transfer_reply(reply_handle, resp,
+                                                                           ordinal, correlation_id);
         } else {
-            return event_ring::SubmissionEntry::make_reply(token, ordinal, correlation_id, resp);
+            return event_ring::SubmissionEntry::make_reply(reply_handle, ordinal, correlation_id,
+                                                           resp);
         }
     }
 } // namespace detail
