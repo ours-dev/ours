@@ -2800,6 +2800,8 @@ auto KernelRingEngine::commit_chain_transaction(
     std::array<PreparedStep, ::event_ring::MAX_CHAIN_LENGTH> steps{};
     usize prepared = 0;
 
+    // Takes the cq_lock of every ring a step minted on -- which may be the source ring or the ring
+    // the failing step was looking at -- so it is called with no cq_lock held.
     auto rollback_steps = [&](usize const count) noexcept {
         for (usize rev = count; rev > 0; --rev) {
             auto &st = steps[rev - 1u];
@@ -2837,18 +2839,18 @@ auto KernelRingEngine::commit_chain_transaction(
                 }
             }
             LocalReplyEntry entry{};
+            bool pending = false;
             {
                 auto &src_rt = m_ring_runtimes[source_ring.index];
                 Guard<sync::SpinLock, IrqSave> const guard{src_rt.cq_lock};
-                if (src_rt.live_generation != source_ring.generation ||
-                    (src_rt.reply_used_mask & (u64{1} << slot_idx)) == 0u ||
-                    src_rt.reply_gens[slot_idx] != expected_gen) {
-                    rollback_steps(prepared);
-                    return RouteOutcome::Rejected;
+                if (src_rt.live_generation == source_ring.generation &&
+                    (src_rt.reply_used_mask & (u64{1} << slot_idx)) != 0u &&
+                    src_rt.reply_gens[slot_idx] == expected_gen) {
+                    entry = src_rt.reply_entries[slot_idx];
+                    pending = true;
                 }
-                entry = src_rt.reply_entries[slot_idx];
             }
-            if (!m_quotas.is_active(entry.quota) || !entry.client_reply_ring.alive() ||
+            if (!pending || !m_quotas.is_active(entry.quota) || !entry.client_reply_ring.alive() ||
                 entry.client_reply_ring.index >= MAX_RINGS ||
                 m_ring_runtimes[entry.client_reply_ring.index].fast_generation.load(
                     std::memory_order_acquire) != entry.client_reply_ring.generation) {
@@ -2974,33 +2976,38 @@ auto KernelRingEngine::commit_chain_transaction(
 
         // Mint a local reply handle on `step.dst_ring` if needed.
         if (step.is_send) {
-            auto &dst_rt = m_ring_runtimes[step.dst_ring.index];
-            Guard<sync::SpinLock, IrqSave> const guard{dst_rt.cq_lock};
-            if (dst_rt.live_generation != step.dst_ring.generation) {
-                rollback_steps(prepared);
-                return RouteOutcome::Rejected;
+            auto refused = RouteOutcome::Delivered;
+            {
+                auto &dst_rt = m_ring_runtimes[step.dst_ring.index];
+                Guard<sync::SpinLock, IrqSave> const guard{dst_rt.cq_lock};
+                u64 const free_replies = ~dst_rt.reply_used_mask;
+                if (dst_rt.live_generation != step.dst_ring.generation) {
+                    refused = RouteOutcome::Rejected;
+                } else if (free_replies == 0u) {
+                    refused = RouteOutcome::Backpressured;
+                } else {
+                    auto const r_slot = static_cast<u32>(std::countr_zero(free_replies));
+                    dst_rt.reply_used_mask |= (u64{1} << r_slot);
+                    auto const odd_gen = (dst_rt.reply_gens[r_slot] + 1u) & CAP_GENERATION_MASK;
+                    dst_rt.reply_gens[r_slot] = odd_gen;
+                    dst_rt.reply_entries[r_slot] = LocalReplyEntry{
+                        .client_reply_ring = step.reply_ring,
+                        .quota = step.reply_quota,
+                        .correlation_id = step.cqe.correlation_id,
+                    };
+                    step.has_minted_reply = true;
+                    step.minted_local_slot = r_slot;
+                    step.minted_gen = odd_gen;
+                    step.cqe.reply = pack_reply_uandle(step.dst_ring.index, r_slot, odd_gen);
+                }
             }
-            u64 const free_replies = ~dst_rt.reply_used_mask;
-            if (free_replies == 0u) {
+            if (refused != RouteOutcome::Delivered) {
                 rollback_steps(prepared);
-                if (blocked_ring_out != nullptr) {
+                if (refused == RouteOutcome::Backpressured && blocked_ring_out != nullptr) {
                     *blocked_ring_out = step.dst_ring;
                 }
-                return RouteOutcome::Backpressured;
+                return refused;
             }
-            auto const r_slot = static_cast<u32>(std::countr_zero(free_replies));
-            dst_rt.reply_used_mask |= (u64{1} << r_slot);
-            auto const odd_gen = (dst_rt.reply_gens[r_slot] + 1u) & CAP_GENERATION_MASK;
-            dst_rt.reply_gens[r_slot] = odd_gen;
-            dst_rt.reply_entries[r_slot] = LocalReplyEntry{
-                .client_reply_ring = step.reply_ring,
-                .quota = step.reply_quota,
-                .correlation_id = step.cqe.correlation_id,
-            };
-            step.has_minted_reply = true;
-            step.minted_local_slot = r_slot;
-            step.minted_gen = odd_gen;
-            step.cqe.reply = pack_reply_uandle(step.dst_ring.index, r_slot, odd_gen);
         }
 
         // Prepare the delegated payload (`FrameSlice` or `HandleTransfer`) if non-inline.

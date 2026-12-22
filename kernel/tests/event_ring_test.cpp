@@ -1363,6 +1363,99 @@ namespace {
         EXPECT_EQ(1122u, xfer_tags);
     }
 
+    // A chain that fails after one of its sends has minted a reply handle rolls that handle back.
+    // Both sites here find the failure while looking at the reply slots of the ring the first send
+    // minted on, so the rollback must not run with that ring's lock held.
+    KTEST(EventRing, FailedChainRollsBackItsReplyHandlesWithoutDeadlock) {
+        ScopedDomainCleanup const cleanup{CLIENT_DOMAIN, SERVER_DOMAIN};
+        auto &engine = KernelRingEngine::global();
+
+        ours::Uandle server_cap = ours::Uandle::Invalid;
+        KernelHandle<VmoDispatcher> server_vmo;
+        Rights server_vmo_rights = Rights::None;
+        KernelRingEngine::SharedPage *server_page = nullptr;
+        ASSERT_OK(engine.create_ring(SERVER_DOMAIN, RingCreateOptions::None, &server_cap,
+                                     &server_vmo, &server_vmo_rights, &server_page));
+        ours::Uandle client_cap = ours::Uandle::Invalid;
+        KernelHandle<VmoDispatcher> client_vmo;
+        Rights client_vmo_rights = Rights::None;
+        KernelRingEngine::SharedPage *client_page = nullptr;
+        ASSERT_OK(engine.create_ring(CLIENT_DOMAIN, RingCreateOptions::None, &client_cap,
+                                     &client_vmo, &client_vmo_rights, &client_page));
+        ours::Uandle client_send = ours::Uandle::Invalid;
+        ASSERT_OK(engine.grant_cap(SERVER_DOMAIN, server_cap, ours::Rights::Write, 0xC4A1ull,
+                                   CLIENT_DOMAIN, &client_send));
+        ::event_ring::MappedRingEndpoint server_ep{*server_page, server_cap};
+        ::event_ring::MappedRingEndpoint client_ep{*client_page, client_cap};
+
+        u32 submitted = 0;
+        u32 cq_ready = 0;
+        auto const request = [](ours::Uandle const target, ours::Uandle const reply_ring,
+                                u32 const corr) {
+            return ::event_ring::SubmissionEntry::make_send(target, reply_ring, /*ordinal=*/1, corr,
+                                                            EchoReq{.lhs = 1, .rhs = 2});
+        };
+        auto const response = [](ours::Uandle const reply) {
+            return ::event_ring::SubmissionEntry::make_reply(reply, /*ordinal=*/1,
+                                                             /*correlation_id=*/0,
+                                                             EchoResp{.sum = 3, .echoed_badge = 0});
+        };
+
+        // The reply check: a ring sends to itself and then replies with a handle already used up.
+        ASSERT_TRUE(server_ep.push_sq(request(server_cap, server_cap, 1)).has_value());
+        ASSERT_OK(engine.enter_ring(SERVER_DOMAIN, server_cap, 8, RingEnterOptions::None,
+                                    &submitted, &cq_ready));
+        ASSERT_EQ(1u, submitted);
+        ours::Uandle spent = ours::Uandle::Invalid;
+        ASSERT_TRUE(
+            server_ep
+                .drain_cq(8, [&](::event_ring::CompletionEntry const &cqe) { spent = cqe.reply; })
+                .has_value());
+        ASSERT_TRUE(server_ep.push_sq(response(spent)).has_value());
+        ASSERT_OK(engine.enter_ring(SERVER_DOMAIN, server_cap, 8, RingEnterOptions::None,
+                                    &submitted, &cq_ready));
+        ASSERT_EQ(1u, submitted);
+        ASSERT_TRUE(
+            server_ep.drain_cq(8, [](::event_ring::CompletionEntry const &) {}).has_value());
+
+        ASSERT_TRUE(server_ep.push_sq(request(server_cap, server_cap, 2).with_chain()).has_value());
+        ASSERT_TRUE(server_ep.push_sq(response(spent)).has_value());
+        ASSERT_OK(engine.enter_ring(SERVER_DOMAIN, server_cap, 8, RingEnterOptions::None,
+                                    &submitted, &cq_ready));
+        EXPECT_EQ(0u, submitted);
+        EXPECT_EQ(0u, cq_ready);
+
+        // The minting check: the server holds every reply slot but one, and a chain asks for two.
+        constexpr u32 SLOTS = KernelRingEngine::LOCAL_REPLIES_PER_RING;
+        ours::Uandle held = ours::Uandle::Invalid;
+        for (u32 sent = 0; sent < SLOTS - 1; ++sent) {
+            ASSERT_TRUE(client_ep.push_sq(request(client_send, client_cap, sent)).has_value());
+            ASSERT_OK(engine.enter_ring(CLIENT_DOMAIN, client_cap, 1, RingEnterOptions::None,
+                                        &submitted, &cq_ready));
+            ASSERT_EQ(1u, submitted);
+            ASSERT_TRUE(
+                server_ep
+                    .drain_cq(8,
+                              [&](::event_ring::CompletionEntry const &cqe) { held = cqe.reply; })
+                    .has_value());
+        }
+        ASSERT_TRUE(
+            client_ep.push_sq(request(client_send, client_cap, 100).with_chain()).has_value());
+        ASSERT_TRUE(client_ep.push_sq(request(client_send, client_cap, 101)).has_value());
+        ASSERT_OK(engine.enter_ring(CLIENT_DOMAIN, client_cap, 8, RingEnterOptions::None,
+                                    &submitted, &cq_ready));
+        EXPECT_EQ(0u, submitted);
+
+        // One reply frees a second slot: the chain, still queued, now goes through whole.
+        ASSERT_TRUE(server_ep.push_sq(response(held)).has_value());
+        ASSERT_OK(engine.enter_ring(SERVER_DOMAIN, server_cap, 8, RingEnterOptions::None,
+                                    &submitted, &cq_ready));
+        ASSERT_EQ(1u, submitted);
+        ASSERT_OK(engine.enter_ring(CLIENT_DOMAIN, client_cap, 8, RingEnterOptions::None,
+                                    &submitted, &cq_ready));
+        EXPECT_EQ(2u, submitted);
+    }
+
     KTEST(EventRing, PhysicalHwTokenClaimsItsLineAtCreation) {
         ScopedDomainCleanup const cleanup{CLIENT_DOMAIN, SERVER_DOMAIN};
         auto &engine = KernelRingEngine::global();

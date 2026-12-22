@@ -101,3 +101,49 @@ None.
 1. What did userspace have to know about the capability table while `CapToken` was public?
 2. Why can the kernel tell a capability handle from an object handle without asking either table?
 3. Why does the order "install, then copy out" matter for a handle other threads could guess?
+
+## A failed chain no longer rolls back with a ring lock held (2026-12-22)
+
+**Files**
+- `kernel/lib/event_ring_k/src/engine.cpp` — `commit_chain_transaction` decides under `cq_lock` and rolls back after releasing it
+- `kernel/tests/event_ring_test.cpp` — `FailedChainRollsBackItsReplyHandlesWithoutDeadlock` drives both sites
+
+**Symptom**
+`Assertion failed on !is_held()` and a panic, from two submissions any program with a ring could make. Without the assertion the CPU spins on its own lock with interrupts off.
+
+**Cause**
+`rollback_steps` returns each minted reply slot under the `cq_lock` of the ring it was minted on. It was called from inside two guarded blocks: the check of the reply slot a `Reply` consumes (the source ring's lock) and the minting of a slot for a `Send` (the destination's). When an earlier step of the chain had minted on that same ring, the rollback took the lock its caller held: a ring that sends to itself and then replies with a spent handle, or two sends to a server with one reply slot left. With two different rings it took one ring's lock inside another's, which two chains going opposite ways could deadlock on.
+
+**Change**
+No `cq_lock` is held when `rollback_steps` runs; the guarded block records what it found:
+
+```cpp
+if (/* the slot is stale */) { rollback_steps(prepared); return ...; }   // inside the Guard
+```
+
+```cpp
+{ Guard guard{src_rt.cq_lock}; if (/* the slot is live */) { entry = ...; pending = true; } }
+if (!pending || ...) { rollback_steps(prepared); return RouteOutcome::Rejected; }
+```
+
+So no path holds two ring locks at once.
+
+**Reference**
+None, this project's own engine.
+
+**Verification**
+The new test panicked before the change and passes after it. `boot_check.py`: dbg 50 passed, 5 skipped, 0 failed; rel 48 passed, 8 skipped, 0 failed, 7/7 required; host tests 189 passed; KTEST 153 passed, 0 failed, 17 skipped. `clang-tidy` reports nothing on the changed lines.
+
+**Deliberately not done**
+- A chain that fails for want of a reply slot reports the destination ring as blocking, and `WaitSend` sleeps on that ring's CQ space, which is not what ran out: with room in the CQ it submits again at once and spins until a slot frees or the deadline passes. Read, not run.
+
+**How it was found**
+Read from the code while assessing the engine, then reproduced by the new test through `kshell_run.py`, whose log showed the assertion.
+
+**The user's prediction**
+None.
+
+**Three questions you should be able to answer**
+1. Why did the deadlock need an earlier step of the same chain?
+2. What does a rule that no two ring locks are ever held together buy, beyond this bug?
+3. Why is a lambda that takes locks harder to call safely than it looks at the call site?
