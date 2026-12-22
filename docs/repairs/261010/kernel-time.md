@@ -43,23 +43,3 @@ None to follow. Linux has no way back either: a CPU in one-shot mode refuses a p
 
 **Acceptance**
 `tickreplace.test` with every real device failed ends with the CPU ticking at HZ and its 1 ms timers firing at tick granularity.
-
-## 8. `timer.test`'s hold-off check fails in about one run in four
-
-**Severity**
-Low: a test that is wrong about when it can be right; the hold-off itself is not shown to be wrong.
-
-**Symptom**
-`timer.test` ends `FAILED -- 1 of 12 checks`, the line `and it came no sooner than about the pass's own length after the pass`, with `the next interrupt came 20 us later at the soonest` (or 1527 µs, where the bound is 1800 µs). Measured 2026-10-23 on the dbg image, one-shot: 1 run of 6 on the untouched baseline, 4 of 10 on the build of `docs/changes/261023/kernel-time.md`; the samples are too small to say the two rates differ. The other checks of the command and its other cases pass in those runs.
-
-**Cause**
-Not established. The likely one: the check wants every trial's B to run only after the hold-off, but the preemption deadline is deliberately not held off (`TimerQueue::earliest_deadline_locked()` applies the hold-off to the timers and `std::min`s the preemption deadline after it). If the command's thread has its slice end in the gap between A's pass and B's deadline (a trial spans about 4 ms; the slice length was not checked), that interrupt's pass also runs B, 20 µs after A's pass. A gap of about 20 µs in both runs, on both builds, fits an interrupt that was already due. Not verified: no run counted whether the pass that ran B was a slice end.
-
-**Change**
-First find out whether it is the slice end: count, per trial, whether `TimerQueue`'s preemption path ran in the pass that ran B (`TIMER_QUEUE_PREEMPTS` before and after is enough). If it is, the check should discard such a trial, as it discards a trial where B ran in A's pass, instead of failing; and the check on `counted != 0` stays, so that a build with no valid trial still fails. Ruled out: loosening the bound, which would let a missing hold-off through.
-
-**Reference**
-None, this project's own test.
-
-**Acceptance**
-`timer.test` passes 20 runs in a row on the dbg image, one-shot, and still fails when the hold-off is taken out of `earliest_deadline_locked()` (a mutation run).

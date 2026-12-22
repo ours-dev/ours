@@ -320,6 +320,14 @@ auto TimerQueue::activate_timer(Timer &timer, Deadline deadline, Timer::Handler 
 }
 
 auto TimerQueue::pop_expired_locked(TimePoint<> now) -> Timer * {
+    // The device is armed for no timer before the hold-off ends, but a pass can come for another
+    // reason meanwhile -- the end of a slice, an IPI, a periodic tick -- and must run none either:
+    // one whose deadline fell due during a slow callback would run right after it, and the thread
+    // would get none of the time the hold-off is there to give it.
+    if (now < m_hold_off_until) {
+        return nullptr;
+    }
+
     for (auto &base: m_bases) {
         auto &active = base.active;
         if (active.empty()) {

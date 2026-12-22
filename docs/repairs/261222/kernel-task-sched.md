@@ -39,3 +39,23 @@ Linux has the same limit: `wakeup_preempt_fair()` reschedules only if the task i
 
 **Acceptance**
 A ktest under Fair makes a waiting thread heavier while another one has the earlier deadline, and sees it run as soon as it wins the pick, not at the end of the turn. `l resume` of the `elsewhere` cases has no more rows over 1 ms than the pick explains. `python3 .agents/skills/verify/scripts/boot_check.py --out out/pi-fair` passes.
+
+## 3. `Steal.IdleCpuTakesQueuedThreadsByNodeAndAffinity` fails on a periodic-tick build
+
+**Severity**
+Low: a test that is wrong for `time_oneshot=false`, which is not the default build.
+
+**Symptom**
+`ktest sel=Steal.IdleCpuTakesQueuedThreadsByNodeAndAffinity` on a `time_oneshot=false` build failed 8 of 10 runs, and 9 of 10 with the hold-off change of `docs/changes/261222/kernel-time.md` taken out: `and the thief that was halted runs them at once`, the thread first seen 6.6 to 11.9 ms after the call where the bound is 8 ms (`REMOTE_WAKE`, `kernel/tests/steal_test.cpp`).
+
+**Cause**
+Not established. The figures sit around the 10 ms tick, so the likely one is that the thief in that mode runs what it took only at its next tick. Whether the call should have woken it sooner there is not known.
+
+**Change**
+First find out what runs the thread on the thief: the reschedule request's IPI or the tick. If the IPI should and does not, that is a kernel fault; if a periodic CPU cannot, the check skips on a periodic device.
+
+**Reference**
+None, this project's own test.
+
+**Acceptance**
+The test passes 20 runs in a row on a `time_oneshot=false` build.

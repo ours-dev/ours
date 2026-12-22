@@ -26,17 +26,19 @@
 // figures include the host's scheduling, so the bound is loose.
 //
 // What a slow pass does to the next one. A pass that ran a callback holds the
-// device off for as long as it took (TimerQueue::m_hold_off_until), so that
+// timers off for as long as it took (TimerQueue::m_hold_off_until), so that
 // the thread it interrupted is left as much time as the callbacks took. Timer
-// A's callback takes two milliseconds; timer B is due one and a half
-// milliseconds after A, so it falls due during A's pass and is not part of it.
-// The interrupt that runs B must then come no sooner than about the length of
-// that pass after the pass ended; without the hold-off it comes when the
-// device can deliver it, a fraction of a millisecond. This is also what the
-// hold-off costs every other timer on the CPU, said as a number. A trial in
-// which the interrupt that began the pass came so late that B was due by then
-// ran B in the same pass and says nothing, and is not counted (the CPU's count
-// of passes tells: one pass for both); at least one trial must count.
+// A's callback takes two milliseconds, and arms timer B from inside, due one
+// and a half milliseconds in: B falls due during A's pass and cannot be part
+// of it, however late A's own interrupt came. B must then run no sooner than
+// about the length of that pass after the pass ended. This is also what the
+// hold-off costs every other timer on the CPU, said as a number.
+//
+// The hold-off is on the timers and not on the interrupt: the end of a slice
+// still interrupts, and that pass must leave B alone. In half of the trials the
+// running thread's slice ends with A's pass, so that its interrupt comes at
+// once. And the device must be armed for the end of the hold-off, not for B: a
+// few passes from A to B, not one interrupt after another until B may run.
 //
 // It needs kernel.time.oneshot; with the device periodic it is skipped.
 //
@@ -92,14 +94,18 @@ namespace {
     /// a fifth of a tick. Periodic puts it near half a tick.
     constexpr auto ONESHOT_MEDIAN_LIMIT = Milliseconds(2);
 
-    /// How long A's callback runs, and when B is due after A.
+    /// How long A's callback runs, and when in it B is due.
     constexpr auto SLOW_PASS = Milliseconds(2);
     constexpr auto B_AFTER_A = Microseconds(1500);
     /// B must come at least this long after A's pass ended: nine tenths of the
     /// pass, for the clock reads at either end of it.
     constexpr auto HELD_AT_LEAST = Microseconds(1800);
+    /// Of each kind, with the slice ending and without.
     constexpr usize HOLD_OFF_TRIALS = 6;
     constexpr auto TRIAL_GIVE_UP = Milliseconds(200);
+    /// The most passes from A's to B's, those for a slice end aside: B's own,
+    /// and a few for a device that fires a little before what it was armed for.
+    constexpr u64 PASSES_TO_B = 4;
 
     /// A's period, and how long A is watched after it was cancelled: three
     /// ticks of a periodic device, so that a timer left queued runs again.
@@ -219,104 +225,116 @@ namespace {
     }
 
     /// Written by the two callbacks, in the timer interrupt, and read by the
-    /// test once the flags say so.
+    /// test once |b_done| says so.
     struct SlowPass {
+        Timer *b = nullptr;
+        /// Whether A's callback ends the running thread's slice with its pass.
+        bool end_slice = false;
         TimePoint<> a_ended;
         TimePoint<> b_began;
-        /// How many times this CPU ran its timers from the arming to the end.
-        u64 passes = 0;
-        std::atomic<bool> a_done{false};
+        /// This CPU's counts of passes and of slice ends, read in A's callback
+        /// and again in B's.
+        CpuNum cpu = 0;
+        u64 pass_of_a = 0;
+        u64 pass_of_b = 0;
+        u64 slice_ends_at_a = 0;
+        u64 slice_ends_at_b = 0;
         std::atomic<bool> b_done{false};
     };
 
-    /// One trial: arms A and B, waits for both. False if one did not come.
+    /// Spins until |done| is set, or |give_up| passes. Whether it was set.
+    auto wait_for(std::atomic<bool> const &done, TimePoint<> const give_up) -> bool {
+        while (!done.load(std::memory_order_acquire)) {
+            if (SteadyClock::now() >= give_up) {
+                return false;
+            }
+            arch::spin_hint();
+        }
+        return true;
+    }
+
+    /// One trial: arms A, which arms B, and waits for B. False if it did not
+    /// come.
     auto run_slow_pass(SlowPass &trial) -> bool {
         auto *const pt = &trial;
         Timer a;
         Timer b;
-        CpuNum cpu = 0;
-        u64 passes_before = 0;
-        {
-            // Both on this CPU's queue: the thread must not move between them.
-            arch::AutoInterruptDisabler const no_interrupts;
-            cpu = Cpu::id();
-            passes_before = TimerQueue::num_runs(cpu);
-            auto const a_due = SteadyClock::now() + Milliseconds(1);
-            a.activate(Deadline::at(a_due), [pt](Timer *) {
-                auto const until = SteadyClock::now() + SLOW_PASS;
-                while (SteadyClock::now() < until) {
-                    arch::spin_hint();
-                }
-                pt->a_ended = SteadyClock::now();
-                pt->a_done.store(true, std::memory_order_release);
-                return Timer::HandlerResult::Handled;
-            });
-            b.activate(Deadline::at(a_due + B_AFTER_A), [pt](Timer *) {
+        trial.b = &b;
+        a.activate(Deadline::at(SteadyClock::now() + Milliseconds(1)), [pt](Timer *) {
+            auto const began = SteadyClock::now();
+            pt->cpu = Cpu::id();
+            pt->pass_of_a = TimerQueue::num_runs(pt->cpu);
+            pt->slice_ends_at_a = TimerQueue::num_preemption_deadlines_passed(pt->cpu);
+            pt->b->activate(Deadline::at(began + B_AFTER_A), [pt](Timer *) {
                 pt->b_began = SteadyClock::now();
+                pt->pass_of_b = TimerQueue::num_runs(pt->cpu);
+                pt->slice_ends_at_b = TimerQueue::num_preemption_deadlines_passed(pt->cpu);
                 pt->b_done.store(true, std::memory_order_release);
                 return Timer::HandlerResult::Handled;
             });
-        }
-
-        auto const give_up = SteadyClock::now() + TRIAL_GIVE_UP;
-        auto const arrived = [&] {
-            while (!trial.a_done.load(std::memory_order_acquire) ||
-                   !trial.b_done.load(std::memory_order_acquire)) {
-                if (SteadyClock::now() >= give_up) {
-                    return false;
-                }
+            while (SteadyClock::now() < began + SLOW_PASS) {
                 arch::spin_hint();
             }
-            return true;
-        }();
+            pt->a_ended = SteadyClock::now();
+            if (pt->end_slice) {
+                // The interrupt's exit reschedules, which sets the next one.
+                TimerQueue::get().set_preemption_deadline(pt->a_ended);
+            }
+            return Timer::HandlerResult::Handled;
+        });
 
-        // Either way: waits out a handler still running.
+        auto const arrived = wait_for(trial.b_done, SteadyClock::now() + TRIAL_GIVE_UP);
+
+        // Either way: waits out a handler still running. A first: it arms B.
         auto _ = a.cancel();
         auto _ = b.cancel();
-        trial.passes = TimerQueue::num_runs(cpu) - passes_before;
         return arrived;
     }
 
     auto check_hold_off() -> void {
-        // In Periodic mode the device is not armed for a timer's deadline: A
-        // and B wait for the same tick and run in one pass.
+        // In Periodic mode the device is not armed for a timer's deadline, so
+        // nothing comes before the next tick, hold-off or not.
         if (!TickDevice::Current::is_mode_oneshot()) {
             KTEST_SKIP("the hold-off check needs kernel.time.oneshot");
         }
 
         usize ran = 0;
-        usize counted = 0;
         usize held = 0;
+        usize slice_ended = 0;
+        u64 most_passes = 0;
         Duration shortest = Duration::max();
-        for (usize i = 0; i < HOLD_OFF_TRIALS; ++i) {
+        for (usize i = 0; i < 2 * HOLD_OFF_TRIALS; ++i) {
             SlowPass trial;
+            trial.end_slice = i % 2 != 0;
             if (!run_slow_pass(trial)) {
                 break;
             }
             ran += 1;
 
-            // One pass for both: B was due when A's pass began.
-            if (trial.passes < 2) {
-                continue;
-            }
             auto const gap = trial.b_began - trial.a_ended;
-            counted += 1;
+            auto const slice_ends = trial.slice_ends_at_b - trial.slice_ends_at_a;
+            auto const passes = trial.pass_of_b - trial.pass_of_a;
             shortest = std::min(shortest, gap);
+            most_passes = std::max(most_passes, passes - std::min(passes, slice_ends));
             if (gap >= HELD_AT_LEAST) {
                 held += 1;
             }
+            if (trial.end_slice && slice_ends != 0) {
+                slice_ended += 1;
+            }
         }
-        EXPECT_EQ(ran, HOLD_OFF_TRIALS, "both timers of every trial fired");
-        EXPECT_GT(counted, usize{0},
-                  "B fell due during A's pass and ran in an interrupt of its own, in some trial");
-        if (counted != 0) {
-            log::info("timer:   after a {} us pass, the next interrupt came {} us later at "
-                      "the soonest ({} of {} trials counted)",
-                      duration_cast<Microseconds>(SLOW_PASS).count(),
-                      duration_cast<Microseconds>(shortest).count(), counted, ran);
+        EXPECT_EQ(ran, 2 * HOLD_OFF_TRIALS, "both timers of every trial fired");
+        if (ran == 0) {
+            return;
         }
-        EXPECT_TRUE(counted != 0 && held == counted,
-                    "and it came no sooner than about the pass's own length after the pass");
+        log::info("timer:   after a {} us pass, the next timer ran {} us later at the soonest "
+                  "({} trials, {} passes to it at the most)",
+                  duration_cast<Microseconds>(SLOW_PASS).count(),
+                  duration_cast<Microseconds>(shortest).count(), ran, most_passes);
+        EXPECT_EQ(held, ran, "no timer ran sooner than about the pass's own length after it");
+        EXPECT_EQ(slice_ended, HOLD_OFF_TRIALS,
+                  "the slice ended between the pass and the timer it held, where asked to");
+        EXPECT_LE(most_passes, PASSES_TO_B, "the device was armed for the end of the hold-off");
     }
 
     /// Written by the callbacks, in the timer interrupt, and read by the test
@@ -335,17 +353,6 @@ namespace {
         std::atomic<bool> b_done{false};
         std::atomic<bool> c_done{false};
     };
-
-    /// Spins until |done| is set, or |give_up| passes. Whether it was set.
-    auto wait_for(std::atomic<bool> const &done, TimePoint<> const give_up) -> bool {
-        while (!done.load(std::memory_order_acquire)) {
-            if (SteadyClock::now() >= give_up) {
-                return false;
-            }
-            arch::spin_hint();
-        }
-        return true;
-    }
 
     auto check_restart_cancel() -> void {
         RestartCancel trial;

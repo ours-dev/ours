@@ -409,9 +409,10 @@ decided before it is built:
   `TimerQueue::PreemptReset()`), never a second writer. An idle CPU is woken
   by its own timers alone. A periodic tick serves early boot only, and the
   builds that turn one-shot off.
-- After a pass that ran a callback the device is held off for the pass's own
-  length, at most 100 ms (`TimerQueue::m_hold_off_until`): a timer's deadline
-  is armed no sooner than that, the preemption deadline is not. Without it a
+- After a pass that ran a callback the timers are held off for the pass's own
+  length, at most 100 ms (`TimerQueue::m_hold_off_until`): the device is armed
+  for no timer sooner than that and a pass that comes meanwhile runs none; the
+  preemption deadline is not held off. Without it a
   periodic timer whose callback is slower than its period is due again within
   one period of the pass, and the thread it interrupts keeps only the gap
   between two callbacks. The whole device is held, not the slow timer (the
