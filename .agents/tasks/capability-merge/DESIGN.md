@@ -130,7 +130,8 @@ A bare occupied bit is not enough: between seeing it and taking the reference, a
 |---|---|---|
 | 0 | Measure a lookup with 1 and 4 threads: `CapTable`, `HandleTable` under its mutex, a pinned slot | Done 2026-12-22: `docs/perf/261222/handle-lookup.md` |
 | 1 | Badge on `Handle`; `uandle_mint` and `uandle_revoke` work on object handles, a VMO first | Done 2026-12-22: `HandleRevoke` kernel tests, shell checks |
-| 2 | Ring and endpoint become dispatchers; their capability branches go | The `EventRing` kernel tests, shell checks, `ipc.bench` |
+| 2a | The endpoint becomes a dispatcher; its capability branches go | The `EventRing` kernel tests, shell checks, `ipc.bench` |
+| 2b | The ring becomes a dispatcher (D2, D7, D8); its capability branches go | The same |
 | 3 | `HandleTransfer` on the handle table; frame entities go | Kernel tests, `kv_vault` |
 | 4 | Sources become objects (D5) | Both images boot with their drivers |
 | 5 | Delete `CapTable`, `DomainCapSpace`, `QuotaLedger` and the sandbox hook | `verify` |
@@ -157,8 +158,13 @@ A badge on a shared receiving end is seL4's `seL4_CNode_Mint`, and revoking it i
 | D4. Where handles sent to a ring go | (a) added at send time to the table the receiving handle was last added to, as today; (b) held in the ring and added at `ring_enter` | (a) | None | (a), 2026-12-22 |
 | D5. Interrupt, timer and signal tokens | (a) interrupt objects bind to a ring, timers become an object, the signal token goes once a ring waits on handles; (b) wrap each token in a dispatcher unchanged | (a): (b) keeps a second interrupt object | None | (a), 2026-12-22 |
 | D6. Lookup of a handle | (a) the table mutex, once per run of entries; (b) a state word with a reader count in each slot; (c) deferred reclamation | (b) if step 0 shows the mutex costing; (c) needs a mechanism the kernel does not have | None | (a), 2026-12-22 |
+| D7. `uandle_revoke` on an unbadged ring or endpoint handle | (a) `InvArgs`, as for every object; the object goes when its last handle does; (b) destroy it at once, as today | (a): one rule; a ring handle that was passed on cannot be torn down by force | None | (a), 2026-12-22 |
+| D8. How another process becomes a ring's receiver | (a) it is given the ring handle; importing a ring from its memory goes; (b) keep the import, returning a handle to the same ring | (a): mapping a ring's memory is then not receiving on it | None | (a), 2026-12-22 |
 
-## Testing and verification
+Read from the code while preparing step 2 (2026-12-22):
+
+- D4 says handles go to the table the receiving handle was last added to, "as today". Today it is the process that last entered the ring, or was last given a receiving capability; the last `ring_enter` is what is kept.
+- `kv_vault` is given its ring as a memory handle and exchanges it with `event_source_create`. That is the import D8 removes.
 Kernel tests for mint and revoke on a VMO: badge kept by duplicate and transfer, `Mint` stripped, a revoked handle refused and closable, a wait ended; from step 2, a pending call answered `Cancelled`. The existing `EventRing` tests move from made-up domain numbers to handle tables and keep their expectations, apart from the changes named above. `ipc.bench` before and after each of steps 2 to 4, on an emulator; hardware numbers cannot be had yet.
 
 ## Open questions
