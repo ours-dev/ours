@@ -278,6 +278,11 @@ kernel_test("handle_revoke") {
   deps = _HEADER_DEPS
 }
 
+kernel_test("handle_borrow") {
+  sources = [ "handle_borrow_test.cpp" ]
+  deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
+}
+
 kernel_test("thread_join") {
   sources = [ "thread_join_test.cpp" ]
   deps = _HEADER_DEPS
@@ -421,6 +426,7 @@ source_set("kernel.tests") {
     ":pm_node",
     ":port",
     ":handle_revoke",
+    ":handle_borrow",
     ":rwlock_stress",
     ":preempt",
     ":resource",

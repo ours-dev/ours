@@ -104,3 +104,64 @@ None.
 1. A revoke and a call race on two CPUs. In each order, what answers the caller?
 2. Why does the call record the badge's serial and not a pointer to the badge?
 3. What holds the `EndpointDispatcher` alive while a run of sends is being delivered, if its last handle is closed meanwhile?
+
+## A send borrows its endpoint from a table only one thread removes from (2026-12-22)
+
+**Files**
+- `kernel/object/include/ours/object/handle_table.hpp`, `kernel/object/handle_table.cpp` — `is_shared()`, `share()`, `may_borrow()`, `borrow()`
+- `kernel/object/process_dispatcher.cpp` — a later thread, and a failed start that removes its argument, share the table first
+- `kernel/include/ours/task/irq_rcu.hpp` — a read guard that is opened later, and can be closed
+- `kernel/lib/arch/include/arch/auto_interrupt_disabler.hpp` — `disable()`
+- `kernel/lib/event_ring_k/include/event_ring_k/event_broker.hpp`, `kernel/lib/event_ring_k/src/event_broker.cpp` — `borrow_or_resolve_endpoint()` on the send run
+- `kernel/tests/handle_borrow_test.cpp`, `kernel/tests/BUILD.gn` — four tests
+
+**Symptom**
+A send through a handle takes the table's mutex and two references, about 250 instructions (`docs/perf/261222/endpoint-object.md`).
+
+**Cause**
+The lock and the references guard against a handle being taken out while it is being read. In a process of one thread, that thread is the only one that takes handles out of its table, and it cannot do so while it is inside a send. There is nothing to guard against, and nothing says so to the lookup.
+
+**Change**
+Before, every run looked its target up under the lock:
+
+```cpp
+if (resolve_endpoint(sender_space, sqe.target, &endpoint) != Status::Ok) {
+```
+
+After, the run borrows where it may and takes the lock otherwise:
+
+```cpp
+if (borrow_or_resolve_endpoint(sender_space, sqe.target, &endpoint) != Status::Ok) {
+```
+
+The table carries a mark. `share()` sets it and then calls `irq_rcu_synchronize()`, so that a borrow begun before has ended when it returns. It is called wherever a second remover can appear: `attach_thread` for a thread that is not the first, before the thread can run, and `ProcessDispatcher::start`'s failure path, where the loser of two concurrent starts removes its argument from a process that is now running.
+
+Two rules on the sender's side:
+
+- Only the caller's own table is borrowed from. A kernel thread, which has no process, borrows from the table bound to its made-up domain.
+- Once a run has borrowed, its later lookups borrow too, without reading the mark again: they may not take a lock with interrupts off, and `share()` cannot return while the guard is open.
+
+Rejected: a deferred release after a grace period, which covers every table and needs a reclaimer (`.agents/tasks/handle-lockfree-lookup/DESIGN.md`); a cache of targets in each ring.
+
+**Reference**
+Linux `fdget()`, which borrows a file with no reference where the file table has one user (`files->count == 1`).
+
+**Verification**
+`boot_check.py`: dbg 51 passed, rel 49 passed and 7/7 required, 189 host tests, and `ktest all` 185 run, 168 passed, 17 skipped. One earlier run of it ended in a panic in `ktest all` that did not repeat in three more runs (`docs/repairs/261222/kernel-mm.md`, item 2). clang-tidy: nothing new on the changed lines.
+
+No program at boot takes the borrow: the one that sends to an endpoint, the shell, has started threads. The path through a process's own table was run once with the mark ignored in a build that was not committed: the shell's two endpoint sends borrowed and its ring checks passed. The kernel tests cover the path through a bound table. The gain is not measured.
+
+**Deliberately not done**
+Processes of several threads still lock. A chain that carries handles still locks: it allocates. Other system calls are unchanged.
+
+**How it was found**
+None.
+
+**The user's prediction**
+None.
+
+**Three questions you should be able to answer**
+1. Why may a single-threaded process's sender use a handle with no reference, when the object's last handle can be closed by nobody else?
+2. Why does `share()` wait for a grace period after setting the mark, and why must a second caller not skip that wait?
+3. Why does a run that has borrowed keep borrowing after the mark is set?
+

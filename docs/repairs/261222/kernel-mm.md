@@ -19,3 +19,24 @@ None, this project's own design.
 
 **Acceptance**
 A write below either stack faults.
+
+## 2. `ktest all` panicked once on a page fault resolved under a spin lock
+
+**Severity**
+High: a kernel panic, seen once and not reproduced.
+
+**Symptom**
+2026-12-22, `exp/refactor.channel-only` with the handle borrow not yet committed, a loaded host: `ktest all` stopped in `LargePage.LeavesSplitWithSetAsideTables` with `page fault at 0x8205000 resolved with 1 spin lock(s) held on this CPU`. The same run failed `PiPropagate.TheOwnerRunningOnAnotherCpuIsPlacedAgain` and `Idle.CountersMakeSenseOnAQuietMachine`, both of which count on timing. The test alone and three more runs of `ktest all` passed.
+
+**Cause**
+Not known. The report has no backtrace, so the lock and the faulting code are not identified, and it is not established whether the change then uncommitted had a part.
+
+**Change**
+Run `ktest all` in a loop until it repeats, and stop at the assertion in `kernel/mm/vm_aspace.cpp` under the debugger for the backtrace.
+
+**Reference**
+None, this project's own design.
+
+**Acceptance**
+The faulting site is known and fixed, and twenty runs of `ktest all` in a row pass.
+

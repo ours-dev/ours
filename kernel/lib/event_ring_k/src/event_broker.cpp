@@ -894,12 +894,56 @@ auto EventBroker::resolve_endpoint(DomainCapSpace const &sender_space, ours::Uan
     if (!endpoint) {
         return Status::BadType;
     }
-    *out = EndpointTarget{
-        .handle = handle,
-        .endpoint = ustl::move(endpoint),
-        .badge = ustl::move(badge),
-        .rights = rights,
-    };
+    out->handle = handle;
+    out->endpoint = endpoint.as_ptr_mut();
+    out->badge = badge.as_ptr();
+    out->rights = rights;
+    out->endpoint_ref = ustl::move(endpoint);
+    out->badge_ref = ustl::move(badge);
+    return Status::Ok;
+}
+
+auto EventBroker::borrow_or_resolve_endpoint(DomainCapSpace const &sender_space,
+                                             ours::Uandle const handle,
+                                             EndpointTarget *const out) noexcept -> Status {
+    // Once one lookup has borrowed, those after it may not take a lock, and need not: share()
+    // cannot return while the guard is open, whatever it has marked since.
+    if (out->borrowed_from == nullptr) {
+        // Only the caller's own table may be borrowed from. A process's is borrowed without a
+        // reference to it; a kernel thread submits for a made-up domain, whose table was bound to
+        // it and is found under the broker's lock. Another process's table is that process's.
+        auto *const cur = object::ProcessDispatcher::current();
+        object::HandleTable const *table = nullptr;
+        if (cur == nullptr) {
+            out->table_ref = submitter_table(sender_space);
+            table = out->table_ref.as_ptr();
+        } else if (cur->koid() == sender_space.koid.load(std::memory_order_acquire)) {
+            table = &cur->handle_table();
+        }
+        if (table == nullptr || table->is_shared()) {
+            return resolve_endpoint(sender_space, handle, out);
+        }
+        out->borrow.open();
+        // Asked again inside the guard: only that answer is one share() waits for.
+        if (!table->may_borrow(out->borrow)) {
+            out->borrow.close();
+            return resolve_endpoint(sender_space, handle, out);
+        }
+        out->borrowed_from = table;
+    }
+
+    auto *const found = out->borrowed_from->borrow(out->borrow, handle);
+    if (found == nullptr) {
+        return Status::BadHandle;
+    }
+    auto *const object = found->dispatcher().as_ptr_mut();
+    if (object->rc_type_tag() != object::EndpointDispatcher::TYPE_TAG) {
+        return Status::BadType;
+    }
+    out->handle = handle;
+    out->endpoint = static_cast<object::EndpointDispatcher *>(object);
+    out->badge = found->badge().as_ptr();
+    out->rights = found->rights();
     return Status::Ok;
 }
 
@@ -2264,7 +2308,7 @@ auto EventBroker::commit_fast_inline_run(DomainCapSpace &sender_space,
                 if (send_len > 0u) {
                     break;
                 }
-                if (resolve_endpoint(sender_space, sqe.target, &endpoint) != Status::Ok) {
+                if (borrow_or_resolve_endpoint(sender_space, sqe.target, &endpoint) != Status::Ok) {
                     return RouteOutcome::Rejected;
                 }
             }
@@ -2287,7 +2331,7 @@ auto EventBroker::commit_fast_inline_run(DomainCapSpace &sender_space,
                 break;
             }
             sender_badge = endpoint.badge_value();
-            badge = endpoint.badge.as_ptr();
+            badge = endpoint.badge;
             badge_serial = endpoint.badge_serial();
             RingId wait_ring{};
             auto const chosen =

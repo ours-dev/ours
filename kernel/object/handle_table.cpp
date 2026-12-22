@@ -361,7 +361,30 @@ auto HandleTable::lookup_locked(ours::Uandle const value) const -> Handle * {
     return handle;
 }
 
+auto HandleTable::share() -> void {
+    if (m_share_done.load(std::memory_order_acquire)) {
+        return;
+    }
+    m_shared.store(true, std::memory_order_release);
+    task::irq_rcu_synchronize();
+    m_share_done.store(true, std::memory_order_release);
+}
+
+auto HandleTable::borrow(task::IrqRcuReadGuard const &, ours::Uandle const value) const
+    -> Handle * {
+    DEBUG_ASSERT(arch::irqs_disabled());
+    auto *const handle = find(value);
+    if (handle == nullptr || handle->is_revoked()) {
+        return nullptr;
+    }
+    return handle;
+}
+
 auto HandleTable::lookup_any_locked(ours::Uandle const value) const -> Handle * {
+    return find(value);
+}
+
+auto HandleTable::find(ours::Uandle const value) const -> Handle * {
     // Decoding is value_of() run backwards, arithmetic on the number.
     auto const number = std::to_underlying(value);
 

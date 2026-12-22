@@ -25,6 +25,24 @@ Non-goals:
 
 ## Design
 
+### First step: borrowing from a table only one thread removes from
+
+Decided and built, ahead of the rest. It delays no release and needs no reclaimer, and it covers only processes that have never started a second thread.
+
+| Object | What it is |
+|---|---|
+| Sole remover | The one thread of a process. Only it takes handles out of the process's table; others may add |
+| Shared mark | A flag in the table that ends borrowing. Never goes back |
+| Borrow | A handle read inside an `IrqRcuReadGuard`, with no lock and no reference |
+
+1. The sender opens the guard, reads the mark, and if it is clear borrows. A run of entries borrows under one guard, to the delivery.
+2. Whoever is about to become a second remover calls `share()` first: `attach_thread` for a later thread, and a failed `process_start` that takes its argument handle back.
+3. `share()` sets the mark and waits one grace period, so every borrow begun before has ended when it returns.
+
+The invariant: while a borrow is open, no thread but the borrower can take a handle out of that table. A run that has borrowed goes on borrowing even if the mark is set meanwhile, since `share()` cannot have returned.
+
+The rest of this document is for tables of several threads, and is not decided.
+
 ### Objects
 
 | Object | What it is |
@@ -115,6 +133,7 @@ Linux reads the file table under RCU with no lock (`files_lookup_fd_raw()`) and 
 
 | Decision | Options | Recommendation | User's prediction | Decided |
 |---|---|---|---|---|
+| E0. What comes first | (a) borrow where one thread removes, delaying no release; (b) the deferred release for every table | (a) | Not asked | (a), 2026-12-22 |
 | E1. How a release waits for readers | (a) an `IrqRcu` grace period and a deferred release; (b) type-stable pools with a generation; (c) a reader count per CPU | (a): one rule for any object, and the grace period exists | Not asked | |
 | E2. What is delayed | (a) every handle's references; (b) only those of types read without a lock | (a) | Not asked | |
 | E3. Who releases | (a) a reclaimer after 1 ms, and the retiring thread when 256 wait; (b) each `close` waits its own grace period | (a): (b) adds an interrupt round to every `close` | Not asked | |

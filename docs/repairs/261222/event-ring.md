@@ -1,6 +1,26 @@
 # event-ring outstanding repairs
 
-## 1. `uandle_mint` copies a handle that lacks `Rights::Duplicate`
+## 1. A send run reads a badge it no longer holds a reference to
+
+**Severity**
+High: a read of freed memory that a program can reach, though it takes two threads and the last handle of a badge.
+
+**Symptom**
+Latent, not seen. A process with several threads sends two entries through two handles in one `ring_enter` while another thread closes the first: the first message may be dropped or kept by what the freed badge's memory holds.
+
+**Cause**
+`EndpointTarget` holds one reference to a badge. `commit_fast_inline_run` stores a raw pointer to it in each entry it collects (`sends[].badge`) and reads it at delivery (`item.badge->is_revoked()`). Looking up the next target replaces the reference. Only the locked lookup has this: a borrowed run is covered by its `IrqRcuReadGuard`, since nothing can take a handle out meanwhile.
+
+**Change**
+Not decided. Candidates: end a locked run where the target changes, which costs nothing per entry and loses batching across targets; keep a reference in each entry, which adds two atomic operations to each.
+
+**Reference**
+None, this project's own design.
+
+**Acceptance**
+A kernel test whose table is shared, with two targets in one run, shows the first badge still referenced at delivery.
+
+## 2. `uandle_mint` copies a handle that lacks `Rights::Duplicate`
 
 **Severity**
 Low: the copy gains no right and keeps the badge, so it is revoked with its source.
@@ -20,7 +40,7 @@ None, this project's own design.
 **Acceptance**
 A kernel test: a mint from a handle without `Duplicate` answers `AccessDenied`.
 
-## 2. `uandle_revoke` asks for no right
+## 3. `uandle_revoke` asks for no right
 
 **Severity**
 Low: the holder of a badged handle can end its own badge's session, including the copy the server kept.
@@ -40,7 +60,7 @@ None, this project's own design.
 **Acceptance**
 A kernel test: a revoke through a handle without `Destroy` answers `AccessDenied`.
 
-## 3. A send through a handle looks it up again for every change of handle
+## 4. A send through a handle looks it up again for every change of handle
 
 **Severity**
 Medium: about 11% on a call through an endpoint and 35% on the two-worker fan-in, emulated; step 2b puts every ring send on the same path.
