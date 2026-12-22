@@ -132,19 +132,19 @@ auto process_start(ours::Uandle const process, ours::Uandle const thread, VirtAd
     auto const thread_status = table.get_dispatcher(thread, Rights::Write, &first);
 
     if (event_ring_k::is_cap_uandle(arg1)) {
-        auto &engine = event_ring_k::KernelRingEngine::global();
+        auto &broker = event_ring_k::EventBroker::global();
         auto const before_tok = caller->sandbox_token();
         auto caller_tok = before_tok;
         ecs_cap::Capability extracted{};
         bool had_grant = false;
-        auto const took = engine.extract_cap_for_transfer(caller->koid(), arg1, &extracted,
+        auto const took = broker.extract_cap_for_transfer(caller->koid(), arg1, &extracted,
                                                           &had_grant, &caller_tok);
         if (caller_tok != 0 && caller_tok != before_tok) {
             caller->set_sandbox_token(caller_tok);
         }
         auto discard_extracted = [&]() noexcept {
             if (took == Status::Ok) {
-                engine.release_extracted_cap(extracted);
+                broker.release_extracted_cap(extracted);
             }
         };
 
@@ -174,7 +174,7 @@ auto process_start(ours::Uandle const process, ours::Uandle const thread, VirtAd
 
         auto target_tok = target->sandbox_token();
         ours::Uandle installed = ours::Uandle::Invalid;
-        if (auto const st = engine.install_extracted_cap(target->koid(), target->handle_table_arc(),
+        if (auto const st = broker.install_extracted_cap(target->koid(), target->handle_table_arc(),
                                                          extracted, &installed, &target_tok);
             st != Status::Ok) {
             discard_extracted();
@@ -186,7 +186,7 @@ auto process_start(ours::Uandle const process, ours::Uandle const thread, VirtAd
         auto const target_arg1 = installed;
         auto const started = target->start_with_raw_arg1(*first, entry, stack, target_arg1, arg2);
         if (started != Status::Ok) {
-            auto _ = engine.close_cap_handle(target->koid(), installed, &target_tok);
+            auto _ = broker.close_cap_handle(target->koid(), installed, &target_tok);
         }
         return started;
     }

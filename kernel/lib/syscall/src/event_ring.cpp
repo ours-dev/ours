@@ -13,7 +13,7 @@
 #include <ours/types.hpp>
 
 namespace ours::syscall {
-using event_ring_k::KernelRingEngine;
+using event_ring_k::EventBroker;
 using object::KernelHandle;
 using object::ProcessDispatcher;
 using object::VmoDispatcher;
@@ -51,17 +51,17 @@ auto endpoint_create(EndpointCreateOptions const options,
     auto const domain_koid = process->koid();
     auto const before_tok = process->sandbox_token();
     auto cached_tok = before_tok;
-    auto &engine = KernelRingEngine::global();
+    auto &broker = EventBroker::global();
 
     ours::Uandle minted = ours::Uandle::Invalid;
-    if (auto const st = engine.create_endpoint(domain_koid, options, &minted, &cached_tok);
+    if (auto const st = broker.create_endpoint(domain_koid, options, &minted, &cached_tok);
         st != Status::Ok) {
         return st;
     }
     sync_sandbox_token(*process, before_tok, cached_tok);
 
     if (auto const st = out.copy_to_user(minted); st != Status::Ok) {
-        auto _ = engine.close_cap_handle(domain_koid, minted, &cached_tok);
+        auto _ = broker.close_cap_handle(domain_koid, minted, &cached_tok);
         return st;
     }
     return Status::Ok;
@@ -85,12 +85,12 @@ auto ring_create(RingCreateOptions const options,
     auto const domain_koid = process->koid();
     auto const before_tok = process->sandbox_token();
     auto cached_tok = before_tok;
-    auto &engine = KernelRingEngine::global();
+    auto &broker = EventBroker::global();
 
     ours::Uandle minted = ours::Uandle::Invalid;
     KernelHandle<VmoDispatcher> vmo;
     Rights vmo_rights = Rights::None;
-    if (auto const st = engine.create_ring(domain_koid, options, &minted, &vmo, &vmo_rights,
+    if (auto const st = broker.create_ring(domain_koid, options, &minted, &vmo, &vmo_rights,
                                            nullptr, &cached_tok);
         st != Status::Ok) {
         return st;
@@ -100,17 +100,17 @@ auto ring_create(RingCreateOptions const options,
     auto handle =
         object::Handle::make(KernelHandle<object::Dispatcher>(ustl::move(vmo)), vmo_rights);
     if (!handle) {
-        auto _ = engine.close_cap_handle(domain_koid, minted, &cached_tok);
+        auto _ = broker.close_cap_handle(domain_koid, minted, &cached_tok);
         return Status::NoResource;
     }
 
     auto &table = process->handle_table();
     if (auto const st = ring_out.copy_to_user(minted); st != Status::Ok) {
-        auto _ = engine.close_cap_handle(domain_koid, minted, &cached_tok);
+        auto _ = broker.close_cap_handle(domain_koid, minted, &cached_tok);
         return st;
     }
     if (auto const st = vmo_out.copy_to_user(table.value_of(*handle)); st != Status::Ok) {
-        auto _ = engine.close_cap_handle(domain_koid, minted, &cached_tok);
+        auto _ = broker.close_cap_handle(domain_koid, minted, &cached_tok);
         return st;
     }
 
@@ -140,10 +140,10 @@ auto uandle_mint(ours::Uandle const src_handle, Rights const rights_mask, u64 co
     auto const domain_koid = process->koid();
     auto const before_tok = process->sandbox_token();
     auto cached_tok = before_tok;
-    auto &engine = KernelRingEngine::global();
+    auto &broker = EventBroker::global();
 
     if (auto const st =
-            engine.precheck_mint(domain_koid, src_handle, rights_mask, badge, &cached_tok);
+            broker.precheck_mint(domain_koid, src_handle, rights_mask, badge, &cached_tok);
         st != Status::Ok) {
         return st;
     }
@@ -154,12 +154,12 @@ auto uandle_mint(ours::Uandle const src_handle, Rights const rights_mask, u64 co
 
     ours::Uandle derived = ours::Uandle::Invalid;
     if (auto const st =
-            engine.mint_handle(domain_koid, src_handle, rights_mask, badge, &derived, &cached_tok);
+            broker.mint_handle(domain_koid, src_handle, rights_mask, badge, &derived, &cached_tok);
         st != Status::Ok) {
         return st;
     }
     if (auto const st = out_handle.copy_to_user(derived); st != Status::Ok) {
-        auto _ = engine.revoke_handle(domain_koid, derived, ours::Uandle::Invalid, &cached_tok);
+        auto _ = broker.revoke_handle(domain_koid, derived, ours::Uandle::Invalid, &cached_tok);
         return st;
     }
     return Status::Ok;
@@ -173,8 +173,8 @@ auto uandle_revoke(ours::Uandle const target_handle, ours::Uandle const notify_r
     }
     auto const before_tok = process->sandbox_token();
     auto cached_tok = before_tok;
-    auto const st = KernelRingEngine::global().revoke_handle(process->koid(), target_handle,
-                                                             notify_ring, &cached_tok);
+    auto const st = EventBroker::global().revoke_handle(process->koid(), target_handle, notify_ring,
+                                                        &cached_tok);
     sync_sandbox_token(*process, before_tok, cached_tok);
     return st;
 }
@@ -192,9 +192,9 @@ auto ring_enter(ours::Uandle const ring, u32 const max_submit, RingEnterOptions 
     auto const domain_koid = process->koid();
     auto const before_tok = process->sandbox_token();
     auto cached_tok = before_tok;
-    auto &engine = KernelRingEngine::global();
+    auto &broker = EventBroker::global();
 
-    if (auto const st = engine.validate_enter_cap(domain_koid, ring, &cached_tok);
+    if (auto const st = broker.validate_enter_cap(domain_koid, ring, &cached_tok);
         st != Status::Ok) {
         if (!event_ring_k::is_cap_uandle(ring) && ring != ours::Uandle::Invalid) {
             ustl::Arc<object::Dispatcher> disp;
@@ -220,7 +220,7 @@ auto ring_enter(ours::Uandle const ring, u32 const max_submit, RingEnterOptions 
 
     u32 submitted = 0;
     u32 cq_ready = 0;
-    auto const st = engine.enter_ring(domain_koid, ring, max_submit, options, deadline, &submitted,
+    auto const st = broker.enter_ring(domain_koid, ring, max_submit, options, deadline, &submitted,
                                       &cq_ready, &cached_tok);
     if (st != Status::Ok && st != Status::TimeOut && st != Status::ShouldWait) {
         return st;

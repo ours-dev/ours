@@ -185,32 +185,31 @@ namespace {
         return cqe;
     }
 
-    ustl::LazyInit<KernelRingEngine> GLOBAL_ENGINE;
+    ustl::LazyInit<EventBroker> GLOBAL_BROKER;
 
     auto on_process_dead_teardown(KoId const process_koid, u64 const sandbox_token) noexcept
         -> void {
-        GLOBAL_ENGINE->reclaim_domain(process_koid, sandbox_token);
+        GLOBAL_BROKER->reclaim_domain(process_koid, sandbox_token);
     }
 
-    auto init_event_ring_engine() -> void {
-        GLOBAL_ENGINE.init();
+    auto init_event_broker() -> void {
+        GLOBAL_BROKER.init();
         object::ProcessDispatcher::set_sandbox_teardown_hook(&on_process_dead_teardown);
     }
 } // namespace
 
-GKTL_INIT_HOOK(EVENT_RING_ENGINE, init_event_ring_engine, gktl::InitLevel::Threading);
+GKTL_INIT_HOOK(EVENT_BROKER, init_event_broker, gktl::InitLevel::Threading);
 
-auto KernelRingEngine::global() noexcept -> KernelRingEngine & {
-    return *GLOBAL_ENGINE;
+auto EventBroker::global() noexcept -> EventBroker & {
+    return *GLOBAL_BROKER;
 }
 
 // =============================================================================
 // Lock-Free Domain Lookup & Async Credit Conservation
 // =============================================================================
 
-auto KernelRingEngine::resolve_domain_fast(KoId const domain_koid, u64 *const token_io,
-                                           DomainId *const id_out) const noexcept
-    -> DomainCapSpace * {
+auto EventBroker::resolve_domain_fast(KoId const domain_koid, u64 *const token_io,
+                                      DomainId *const id_out) const noexcept -> DomainCapSpace * {
     if (domain_koid == 0) {
         return nullptr;
     }
@@ -256,8 +255,7 @@ auto KernelRingEngine::resolve_domain_fast(KoId const domain_koid, u64 *const to
     return nullptr;
 }
 
-auto KernelRingEngine::resolve_domain_by_id_fast(DomainId const id) const noexcept
-    -> DomainCapSpace * {
+auto EventBroker::resolve_domain_by_id_fast(DomainId const id) const noexcept -> DomainCapSpace * {
     if (!id.alive() || id.index >= MAX_DOMAINS) {
         return nullptr;
     }
@@ -269,11 +267,11 @@ auto KernelRingEngine::resolve_domain_by_id_fast(DomainId const id) const noexce
     return space;
 }
 
-auto KernelRingEngine::reserve_async_slot(RingId const ring_id) noexcept -> bool {
+auto EventBroker::reserve_async_slot(RingId const ring_id) noexcept -> bool {
     return reserve_async_slots(ring_id, 1u) == 1u;
 }
 
-auto KernelRingEngine::reserve_async_slots(RingId const ring_id, u32 const want) noexcept -> u32 {
+auto EventBroker::reserve_async_slots(RingId const ring_id, u32 const want) noexcept -> u32 {
     if (!ring_id.alive() || ring_id.index >= MAX_RINGS) {
         return 0u;
     }
@@ -300,7 +298,7 @@ auto KernelRingEngine::reserve_async_slots(RingId const ring_id, u32 const want)
     return granted;
 }
 
-auto KernelRingEngine::release_async_slots(RingId const ring_id, u32 const count) noexcept -> void {
+auto EventBroker::release_async_slots(RingId const ring_id, u32 const count) noexcept -> void {
     if (!ring_id.alive() || ring_id.index >= MAX_RINGS || count == 0u) {
         return;
     }
@@ -322,7 +320,7 @@ auto KernelRingEngine::release_async_slots(RingId const ring_id, u32 const count
     }
 }
 
-auto KernelRingEngine::fail_call(LocalReplyEntry const &call, Status const why) noexcept -> void {
+auto EventBroker::fail_call(LocalReplyEntry const &call, Status const why) noexcept -> void {
     ::event_ring::CompletionEntry const failure{
         .kind = ::event_ring::CompletionKind::RpcResponse,
         .mode = ::event_ring::PayloadMode::Inline,
@@ -341,8 +339,8 @@ auto KernelRingEngine::fail_call(LocalReplyEntry const &call, Status const why) 
     }
 }
 
-auto KernelRingEngine::claim_reply(RingId const server, u32 const slot, u32 const gen,
-                                   LocalReplyEntry *const call_out) noexcept -> bool {
+auto EventBroker::claim_reply(RingId const server, u32 const slot, u32 const gen,
+                              LocalReplyEntry *const call_out) noexcept -> bool {
     if (!server.alive() || server.index >= MAX_RINGS) {
         return false;
     }
@@ -361,7 +359,7 @@ auto KernelRingEngine::claim_reply(RingId const server, u32 const slot, u32 cons
     return true;
 }
 
-auto KernelRingEngine::fail_revoked_replies_locked() noexcept -> void {
+auto EventBroker::fail_revoked_replies_locked() noexcept -> void {
     for (u32 r = 0; r < MAX_RINGS; ++r) {
         auto &rt = m_ring_runtimes[r];
         if (rt.fast_generation.load(std::memory_order_acquire) == 0u) {
@@ -391,9 +389,8 @@ auto KernelRingEngine::fail_revoked_replies_locked() noexcept -> void {
     }
 }
 
-auto KernelRingEngine::refusal_of(DomainCapSpace &sender_space,
-                                  ::event_ring::SubmissionEntry const &sqe,
-                                  bool const chained) noexcept -> Status {
+auto EventBroker::refusal_of(DomainCapSpace &sender_space, ::event_ring::SubmissionEntry const &sqe,
+                             bool const chained) noexcept -> Status {
     auto const target =
         sender_space.caps.resolve(cap_uandle_to_slot(sqe.target), ecs_cap::Rights::None);
     if (!target.has_value()) {
@@ -435,10 +432,10 @@ auto KernelRingEngine::refusal_of(DomainCapSpace &sender_space,
     return Status::InvArgs;
 }
 
-auto KernelRingEngine::fail_refused_sends(
-    DomainCapSpace &sender_space, RingId const source_ring,
-    std::span<::event_ring::SubmissionEntry const> const refused, u32 const answered,
-    RingId *const blocked_ring_out) noexcept -> bool {
+auto EventBroker::fail_refused_sends(DomainCapSpace &sender_space, RingId const source_ring,
+                                     std::span<::event_ring::SubmissionEntry const> const refused,
+                                     u32 const answered, RingId *const blocked_ring_out) noexcept
+    -> bool {
     std::array<LocalReplyEntry, ::event_ring::MAX_CHAIN_LENGTH> calls{};
     std::array<Status, ::event_ring::MAX_CHAIN_LENGTH> why{};
     usize count = 0;
@@ -484,7 +481,7 @@ auto KernelRingEngine::fail_refused_sends(
     return true;
 }
 
-auto KernelRingEngine::ring_unreserved_free(RingId const ring_id) const noexcept -> u32 {
+auto EventBroker::ring_unreserved_free(RingId const ring_id) const noexcept -> u32 {
     if (!ring_id.alive() || ring_id.index >= MAX_RINGS) {
         return 0u;
     }
@@ -503,10 +500,9 @@ auto KernelRingEngine::ring_unreserved_free(RingId const ring_id) const noexcept
     return total_free > rt.reserved_async_slots ? (total_free - rt.reserved_async_slots) : 0u;
 }
 
-auto KernelRingEngine::push_cqe_to_ring(RingId const ring_id,
-                                        ::event_ring::CompletionEntry const &cqe,
-                                        bool const use_reserved_async,
-                                        bool const consume_reserved_async) noexcept -> Status {
+auto EventBroker::push_cqe_to_ring(RingId const ring_id, ::event_ring::CompletionEntry const &cqe,
+                                   bool const use_reserved_async,
+                                   bool const consume_reserved_async) noexcept -> Status {
     if (!ring_id.alive() || ring_id.index >= MAX_RINGS) {
         return Status::BadHandle;
     }
@@ -552,8 +548,7 @@ auto KernelRingEngine::push_cqe_to_ring(RingId const ring_id,
 // Asynchronous Actor Callbacks (HwToken, TimerToken, SignalToken)
 // =============================================================================
 
-auto KernelRingEngine::deliver_hw_irq_locked(HwTokenRuntime &hw, u64 const timestamp) noexcept
-    -> void {
+auto EventBroker::deliver_hw_irq_locked(HwTokenRuntime &hw, u64 const timestamp) noexcept -> void {
     if (!hw.bound_ring.alive() || hw.in_flight) {
         if (!hw.pending_coalesced) {
             hw.pending_coalesced = true;
@@ -563,8 +558,8 @@ auto KernelRingEngine::deliver_hw_irq_locked(HwTokenRuntime &hw, u64 const times
     }
 
     auto const cqe = make_irq_cqe(hw.vector_badge, timestamp);
-    if (hw.engine != nullptr &&
-        hw.engine->push_cqe_to_ring(hw.bound_ring, cqe, /*use_reserved_async=*/true,
+    if (hw.broker != nullptr &&
+        hw.broker->push_cqe_to_ring(hw.bound_ring, cqe, /*use_reserved_async=*/true,
                                     /*consume_reserved_async=*/false) == Status::Ok) {
         hw.in_flight = true;
     } else {
@@ -576,8 +571,7 @@ auto KernelRingEngine::deliver_hw_irq_locked(HwTokenRuntime &hw, u64 const times
     }
 }
 
-auto KernelRingEngine::on_hw_interrupt(VIrqNum const /*id*/, void *const context)
-    -> irq::IrqReturn {
+auto EventBroker::on_hw_interrupt(VIrqNum const /*id*/, void *const context) -> irq::IrqReturn {
     auto &hw = *static_cast<HwTokenRuntime *>(context);
     Guard<sync::SpinLock, IrqSaveAndPreemptDisable> const guard{hw.lock};
     if (hw.live_generation == 0 || hw.line_revoked || !hw.bound_ring.alive()) {
@@ -588,37 +582,37 @@ auto KernelRingEngine::on_hw_interrupt(VIrqNum const /*id*/, void *const context
     return irq::IrqReturn::WakeThread;
 }
 
-auto KernelRingEngine::on_hw_line_revoked(VIrqNum const /*id*/, void *const context) -> void {
+auto EventBroker::on_hw_line_revoked(VIrqNum const /*id*/, void *const context) -> void {
     auto &hw = *static_cast<HwTokenRuntime *>(context);
     RingId old_ring{};
     bool had_credit = false;
-    KernelRingEngine *eng = nullptr;
+    EventBroker *broker = nullptr;
     {
         Guard<sync::SpinLock, IrqSaveAndPreemptDisable> const guard{hw.lock};
         old_ring = hw.bound_ring;
         had_credit = hw.credit_reserved;
-        eng = hw.engine;
+        broker = hw.broker;
         hw.line_revoked = true;
         hw.bound_ring = {};
         hw.credit_reserved = false;
         hw.in_flight = false;
         hw.pending_coalesced = false;
     }
-    if (had_credit && eng != nullptr && old_ring.alive()) {
-        eng->release_async_slots(old_ring);
+    if (had_credit && broker != nullptr && old_ring.alive()) {
+        broker->release_async_slots(old_ring);
     }
 }
 
-auto KernelRingEngine::is_hw_oneshot_ready(void *const context) -> bool {
+auto EventBroker::is_hw_oneshot_ready(void *const context) -> bool {
     auto &hw = *static_cast<HwTokenRuntime *>(context);
     Guard<sync::SpinLock, IrqSave> const guard{hw.lock};
     return hw.live_generation != 0 && !hw.line_revoked && hw.bound_ring.alive() && !hw.in_flight &&
            !hw.pending_coalesced;
 }
 
-auto KernelRingEngine::on_timer_expired(TimerRuntime *const rt, time::Timer *const /*timer*/)
+auto EventBroker::on_timer_expired(TimerRuntime *const rt, time::Timer *const /*timer*/)
     -> time::Timer::HandlerResult {
-    if (rt == nullptr || rt->engine == nullptr) {
+    if (rt == nullptr || rt->broker == nullptr) {
         return time::Timer::HandlerResult::Handled;
     }
     RingId target_ring{};
@@ -635,28 +629,28 @@ auto KernelRingEngine::on_timer_expired(TimerRuntime *const rt, time::Timer *con
     }
     auto const now = static_cast<u64>(time::SteadyClock::now().time_since_epoch().count());
     auto const st =
-        rt->engine->push_cqe_to_ring(target_ring, make_timer_cqe(badge, now),
+        rt->broker->push_cqe_to_ring(target_ring, make_timer_cqe(badge, now),
                                      /*use_reserved_async=*/true, /*consume_reserved_async=*/true);
     if (st != Status::Ok) {
-        rt->engine->release_async_slots(target_ring);
+        rt->broker->release_async_slots(target_ring);
     }
     return time::Timer::HandlerResult::Handled;
 }
 
-auto KernelRingEngine::SignalRuntime::on_match(Signals const signals) -> void {
-    if (engine != nullptr) {
-        engine->deliver_signal_event(*this, signals, /*canceled=*/false);
+auto EventBroker::SignalRuntime::on_match(Signals const signals) -> void {
+    if (broker != nullptr) {
+        broker->deliver_signal_event(*this, signals, /*canceled=*/false);
     }
 }
 
-auto KernelRingEngine::SignalRuntime::on_cancel(Signals const signals) -> void {
-    if (engine != nullptr) {
-        engine->deliver_signal_event(*this, signals, /*canceled=*/true);
+auto EventBroker::SignalRuntime::on_cancel(Signals const signals) -> void {
+    if (broker != nullptr) {
+        broker->deliver_signal_event(*this, signals, /*canceled=*/true);
     }
 }
 
-auto KernelRingEngine::deliver_signal_event(SignalRuntime &sig, Signals const signals,
-                                            bool const canceled) noexcept -> void {
+auto EventBroker::deliver_signal_event(SignalRuntime &sig, Signals const signals,
+                                       bool const canceled) noexcept -> void {
     RingId target_ring{};
     u64 badge = 0;
     KoId koid = sig.watched_koid;
@@ -682,9 +676,8 @@ auto KernelRingEngine::deliver_signal_event(SignalRuntime &sig, Signals const si
 // Runtime Lifecycle Activation & Teardown
 // =============================================================================
 
-auto KernelRingEngine::activate_ring_runtime(RingId const ring_id, DomainId const owner,
-                                             void *const base, u32 const capacity) noexcept
-    -> void {
+auto EventBroker::activate_ring_runtime(RingId const ring_id, DomainId const owner,
+                                        void *const base, u32 const capacity) noexcept -> void {
     auto &rt = m_ring_runtimes[ring_id.index];
     {
         Guard sq_guard{rt.sq_lock};
@@ -712,7 +705,7 @@ auto KernelRingEngine::activate_ring_runtime(RingId const ring_id, DomainId cons
     rt.fast_generation.store(ring_id.generation, std::memory_order_release);
 }
 
-auto KernelRingEngine::teardown_ring_runtime(u32 const ring_index) noexcept -> void {
+auto EventBroker::teardown_ring_runtime(u32 const ring_index) noexcept -> void {
     if (ring_index >= MAX_RINGS) {
         return;
     }
@@ -749,7 +742,7 @@ auto KernelRingEngine::teardown_ring_runtime(u32 const ring_index) noexcept -> v
     }
 }
 
-auto KernelRingEngine::teardown_endpoint_runtime(u32 const ep_index) noexcept -> void {
+auto EventBroker::teardown_endpoint_runtime(u32 const ep_index) noexcept -> void {
     if (ep_index >= MAX_ENDPOINTS) {
         return;
     }
@@ -761,7 +754,7 @@ auto KernelRingEngine::teardown_endpoint_runtime(u32 const ep_index) noexcept ->
     }
 }
 
-auto KernelRingEngine::teardown_hw_token_runtime(u32 const hw_index) noexcept -> void {
+auto EventBroker::teardown_hw_token_runtime(u32 const hw_index) noexcept -> void {
     if (hw_index >= MAX_HW_TOKENS) {
         return;
     }
@@ -791,7 +784,7 @@ auto KernelRingEngine::teardown_hw_token_runtime(u32 const hw_index) noexcept ->
     }
 }
 
-auto KernelRingEngine::teardown_timer_runtime(u32 const timer_index) noexcept -> void {
+auto EventBroker::teardown_timer_runtime(u32 const timer_index) noexcept -> void {
     if (timer_index >= MAX_TIMERS) {
         return;
     }
@@ -815,8 +808,8 @@ auto KernelRingEngine::teardown_timer_runtime(u32 const timer_index) noexcept ->
     }
 }
 
-auto KernelRingEngine::teardown_signal_runtime(u32 const signal_index,
-                                               DoomedObjects &doomed) noexcept -> void {
+auto EventBroker::teardown_signal_runtime(u32 const signal_index, DoomedObjects &doomed) noexcept
+    -> void {
     if (signal_index >= MAX_SIGNALS) {
         return;
     }
@@ -850,8 +843,8 @@ auto KernelRingEngine::teardown_signal_runtime(u32 const signal_index,
 // Primitive Creation & Coexistence Bridge Imports
 // =============================================================================
 
-auto KernelRingEngine::create_endpoint(KoId const domain_koid, EndpointCreateOptions const options,
-                                       ours::Uandle *const out, u64 *const token_io) -> Status {
+auto EventBroker::create_endpoint(KoId const domain_koid, EndpointCreateOptions const options,
+                                  ours::Uandle *const out, u64 *const token_io) -> Status {
     if (options != EndpointCreateOptions::None || domain_koid == 0 || out == nullptr) {
         return Status::InvArgs;
     }
@@ -894,11 +887,11 @@ auto KernelRingEngine::create_endpoint(KoId const domain_koid, EndpointCreateOpt
     return Status::Ok;
 }
 
-auto KernelRingEngine::create_ring(KoId const domain_koid, RingCreateOptions const options,
-                                   ours::Uandle *const out,
-                                   object::KernelHandle<object::VmoDispatcher> *const vmo_out,
-                                   Rights *const vmo_rights_out, SharedPage **const page_out,
-                                   u64 *const token_io) -> Status {
+auto EventBroker::create_ring(KoId const domain_koid, RingCreateOptions const options,
+                              ours::Uandle *const out,
+                              object::KernelHandle<object::VmoDispatcher> *const vmo_out,
+                              Rights *const vmo_rights_out, SharedPage **const page_out,
+                              u64 *const token_io) -> Status {
     auto const capacity = ring_capacity_from_options(options);
     if (capacity == 0u || domain_koid == 0 || out == nullptr || vmo_out == nullptr ||
         vmo_rights_out == nullptr) {
@@ -980,7 +973,7 @@ auto KernelRingEngine::create_ring(KoId const domain_koid, RingCreateOptions con
     return Status::Ok;
 }
 
-auto KernelRingEngine::find_ring_by_vmo_locked(mm::VmObject const *const vmo) const noexcept
+auto EventBroker::find_ring_by_vmo_locked(mm::VmObject const *const vmo) const noexcept
     -> ustl::Option<RingId> {
     if (vmo == nullptr) {
         return ustl::none();
@@ -997,8 +990,8 @@ auto KernelRingEngine::find_ring_by_vmo_locked(mm::VmObject const *const vmo) co
     return ustl::none();
 }
 
-auto KernelRingEngine::precheck_import_vmo(ustl::Arc<mm::VmObject> const &vmo,
-                                           Rights const handle_rights, Rights const rights_mask)
+auto EventBroker::precheck_import_vmo(ustl::Arc<mm::VmObject> const &vmo,
+                                      Rights const handle_rights, Rights const rights_mask)
     -> Status {
     if (!vmo) {
         return Status::BadHandle;
@@ -1031,9 +1024,9 @@ auto KernelRingEngine::precheck_import_vmo(ustl::Arc<mm::VmObject> const &vmo,
     return Status::Ok;
 }
 
-auto KernelRingEngine::import_vmo(KoId const domain_koid, ustl::Arc<mm::VmObject> vmo,
-                                  Rights const handle_rights, Rights const rights_mask,
-                                  ours::Uandle *const out, u64 *const token_io) -> Status {
+auto EventBroker::import_vmo(KoId const domain_koid, ustl::Arc<mm::VmObject> vmo,
+                             Rights const handle_rights, Rights const rights_mask,
+                             ours::Uandle *const out, u64 *const token_io) -> Status {
     if (domain_koid == 0 || !vmo || has_unknown_cap_user_rights(rights_mask) || out == nullptr) {
         return Status::InvArgs;
     }
@@ -1128,17 +1121,15 @@ auto KernelRingEngine::import_vmo(KoId const domain_koid, ustl::Arc<mm::VmObject
     return Status::Ok;
 }
 
-auto KernelRingEngine::create_virtual_hw_token(KoId const domain_koid, Rights const rights,
-                                               ours::Uandle *const out, u64 *const token_io)
-    -> Status {
+auto EventBroker::create_virtual_hw_token(KoId const domain_koid, Rights const rights,
+                                          ours::Uandle *const out, u64 *const token_io) -> Status {
     return create_hw_token_impl(domain_koid, /*is_virtual=*/true, VIrqNum::Invalid, rights, out,
                                 token_io, 0u);
 }
 
-auto KernelRingEngine::create_physical_hw_token(KoId const domain_koid, VIrqNum const virq,
-                                                Rights const rights, ours::Uandle *const out,
-                                                u64 *const token_io, u32 const mode_options)
-    -> Status {
+auto EventBroker::create_physical_hw_token(KoId const domain_koid, VIrqNum const virq,
+                                           Rights const rights, ours::Uandle *const out,
+                                           u64 *const token_io, u32 const mode_options) -> Status {
     if (virq == VIrqNum::Invalid) {
         return Status::InvArgs;
     }
@@ -1161,10 +1152,10 @@ auto KernelRingEngine::create_physical_hw_token(KoId const domain_koid, VIrqNum 
                                 mode_options);
 }
 
-auto KernelRingEngine::create_hw_token_impl(KoId const domain_koid, bool const is_virtual,
-                                            VIrqNum const virq, Rights const rights,
-                                            ours::Uandle *const out, u64 *const token_io,
-                                            u32 const mode_options) -> Status {
+auto EventBroker::create_hw_token_impl(KoId const domain_koid, bool const is_virtual,
+                                       VIrqNum const virq, Rights const rights,
+                                       ours::Uandle *const out, u64 *const token_io,
+                                       u32 const mode_options) -> Status {
     if (domain_koid == 0 || out == nullptr) {
         return Status::InvArgs;
     }
@@ -1200,7 +1191,7 @@ auto KernelRingEngine::create_hw_token_impl(KoId const domain_koid, bool const i
     auto &hw = m_hw_runtimes[hw_id->index];
     {
         Guard<sync::SpinLock, IrqSave> const hw_guard{hw.lock};
-        hw.engine = this;
+        hw.broker = this;
         hw.live_generation = hw_id->generation;
         hw.is_virtual = is_virtual;
         hw.attached_physical = false;
@@ -1240,8 +1231,8 @@ auto KernelRingEngine::create_hw_token_impl(KoId const domain_koid, bool const i
     return Status::Ok;
 }
 
-auto KernelRingEngine::create_timer_token(KoId const domain_koid, Rights const rights,
-                                          ours::Uandle *const out, u64 *const token_io) -> Status {
+auto EventBroker::create_timer_token(KoId const domain_koid, Rights const rights,
+                                     ours::Uandle *const out, u64 *const token_io) -> Status {
     if (domain_koid == 0 || out == nullptr) {
         return Status::InvArgs;
     }
@@ -1271,7 +1262,7 @@ auto KernelRingEngine::create_timer_token(KoId const domain_koid, Rights const r
     {
         auto &tm = m_timer_runtimes[tm_id->index];
         Guard<sync::SpinLock, IrqSave> const st_guard{tm.state_lock};
-        tm.engine = this;
+        tm.broker = this;
         tm.live_generation = tm_id->generation;
         tm.bound_ring = {};
         tm.timer_badge = 0;
@@ -1293,10 +1284,9 @@ auto KernelRingEngine::create_timer_token(KoId const domain_koid, Rights const r
     return Status::Ok;
 }
 
-auto KernelRingEngine::create_signal_token(KoId const domain_koid,
-                                           ustl::Arc<object::Dispatcher> watched,
-                                           Signals const default_signals, Rights const rights,
-                                           ours::Uandle *const out, u64 *const token_io) -> Status {
+auto EventBroker::create_signal_token(KoId const domain_koid, ustl::Arc<object::Dispatcher> watched,
+                                      Signals const default_signals, Rights const rights,
+                                      ours::Uandle *const out, u64 *const token_io) -> Status {
     if (domain_koid == 0 || !watched || out == nullptr) {
         return Status::InvArgs;
     }
@@ -1328,7 +1318,7 @@ auto KernelRingEngine::create_signal_token(KoId const domain_koid,
         {
             auto &sig = m_signal_runtimes[sig_id->index];
             Guard op_guard{sig.op_lock};
-            sig.engine = this;
+            sig.broker = this;
             sig.watched_koid = watched->koid();
             sig.default_signals = default_signals;
             sig.watched = ustl::move(watched);
@@ -1362,7 +1352,7 @@ auto KernelRingEngine::create_signal_token(KoId const domain_koid,
 // Capability Duplication, Minting, Grant, Frame VMO, Closing, and Revocation
 // =============================================================================
 
-auto KernelRingEngine::retain_manage_ref_locked(ecs_cap::Capability const &cap) noexcept -> bool {
+auto EventBroker::retain_manage_ref_locked(ecs_cap::Capability const &cap) noexcept -> bool {
     switch (cap.kind) {
         case ecs_cap::PrimitiveKind::EventRing: {
             auto const meta = m_rings.column<RingMeta>(
@@ -1423,9 +1413,9 @@ auto KernelRingEngine::retain_manage_ref_locked(ecs_cap::Capability const &cap) 
     }
 }
 
-auto KernelRingEngine::release_manage_ref_locked(ecs_cap::Capability const &cap,
-                                                 bool const force_destroy,
-                                                 DoomedObjects &doomed) noexcept -> void {
+auto EventBroker::release_manage_ref_locked(ecs_cap::Capability const &cap,
+                                            bool const force_destroy,
+                                            DoomedObjects &doomed) noexcept -> void {
     switch (cap.kind) {
         case ecs_cap::PrimitiveKind::EventRing: {
             RingId const ring_id{.index = cap.entity_index, .generation = cap.entity_generation};
@@ -1523,9 +1513,9 @@ auto KernelRingEngine::release_manage_ref_locked(ecs_cap::Capability const &cap,
     }
 }
 
-auto KernelRingEngine::duplicate_cap(KoId const domain_koid, ours::Uandle const src_handle,
-                                     Rights const rights, ours::Uandle *const out,
-                                     u64 *const token_io) -> Status {
+auto EventBroker::duplicate_cap(KoId const domain_koid, ours::Uandle const src_handle,
+                                Rights const rights, ours::Uandle *const out, u64 *const token_io)
+    -> Status {
     if (!is_cap_uandle(src_handle) || out == nullptr) {
         return Status::BadHandle;
     }
@@ -1585,8 +1575,8 @@ auto KernelRingEngine::duplicate_cap(KoId const domain_koid, ours::Uandle const 
     return Status::Ok;
 }
 
-auto KernelRingEngine::cancel_reply_handle(KoId const domain_koid, ours::Uandle const reply_handle,
-                                           u64 *const token_io) -> Status {
+auto EventBroker::cancel_reply_handle(KoId const domain_koid, ours::Uandle const reply_handle,
+                                      u64 *const token_io) -> Status {
     u32 ring_idx = 0;
     u32 slot_idx = 0;
     u32 expected_gen = 0;
@@ -1619,8 +1609,8 @@ auto KernelRingEngine::cancel_reply_handle(KoId const domain_koid, ours::Uandle 
     return Status::Ok;
 }
 
-auto KernelRingEngine::close_cap_handle(KoId const domain_koid, ours::Uandle const target_handle,
-                                        u64 *const token_io) -> Status {
+auto EventBroker::close_cap_handle(KoId const domain_koid, ours::Uandle const target_handle,
+                                   u64 *const token_io) -> Status {
     if (!is_cap_uandle(target_handle)) {
         return Status::BadHandle;
     }
@@ -1658,8 +1648,8 @@ auto KernelRingEngine::close_cap_handle(KoId const domain_koid, ours::Uandle con
     return Status::Ok;
 }
 
-auto KernelRingEngine::precheck_mint(KoId const domain_koid, ours::Uandle const src_handle,
-                                     Rights const rights_mask, u64 const badge, u64 *const token_io)
+auto EventBroker::precheck_mint(KoId const domain_koid, ours::Uandle const src_handle,
+                                Rights const rights_mask, u64 const badge, u64 *const token_io)
     -> Status {
     if (!is_cap_uandle(src_handle)) {
         return Status::BadHandle;
@@ -1692,17 +1682,17 @@ auto KernelRingEngine::precheck_mint(KoId const domain_koid, ours::Uandle const 
     return Status::Ok;
 }
 
-auto KernelRingEngine::mint_handle(KoId const domain_koid, ours::Uandle const src_handle,
-                                   Rights const rights_mask, u64 const badge,
-                                   ours::Uandle *const out, u64 *const token_io) -> Status {
+auto EventBroker::mint_handle(KoId const domain_koid, ours::Uandle const src_handle,
+                              Rights const rights_mask, u64 const badge, ours::Uandle *const out,
+                              u64 *const token_io) -> Status {
     return grant_cap(domain_koid, src_handle, rights_mask, badge, domain_koid, out, token_io,
                      token_io);
 }
 
-auto KernelRingEngine::grant_cap(KoId const src_domain_koid, ours::Uandle const src_handle,
-                                 Rights const rights_mask, u64 const badge,
-                                 KoId const dst_domain_koid, ours::Uandle *const out_dst,
-                                 u64 *const src_token_io, u64 *const dst_token_io) -> Status {
+auto EventBroker::grant_cap(KoId const src_domain_koid, ours::Uandle const src_handle,
+                            Rights const rights_mask, u64 const badge, KoId const dst_domain_koid,
+                            ours::Uandle *const out_dst, u64 *const src_token_io,
+                            u64 *const dst_token_io) -> Status {
     if (!is_cap_uandle(src_handle)) {
         return Status::BadHandle;
     }
@@ -1783,9 +1773,9 @@ auto KernelRingEngine::grant_cap(KoId const src_domain_koid, ours::Uandle const 
     return Status::Ok;
 }
 
-auto KernelRingEngine::register_frame_vmo(KoId const domain_koid, ustl::Arc<mm::VmObject> vmo,
-                                          Rights const rights, ours::Uandle *const out,
-                                          u64 *const token_io) -> Status {
+auto EventBroker::register_frame_vmo(KoId const domain_koid, ustl::Arc<mm::VmObject> vmo,
+                                     Rights const rights, ours::Uandle *const out,
+                                     u64 *const token_io) -> Status {
     if (domain_koid == 0 || !vmo || has_unknown_cap_user_rights(rights) || out == nullptr) {
         return Status::InvArgs;
     }
@@ -1828,10 +1818,9 @@ auto KernelRingEngine::register_frame_vmo(KoId const domain_koid, ustl::Arc<mm::
     return Status::Ok;
 }
 
-auto KernelRingEngine::resolve_frame_vmo(KoId const domain_koid, ours::Uandle const frame_handle,
-                                         Rights const required,
-                                         ustl::Arc<mm::VmObject> *const vmo_out,
-                                         Rights *const rights_out, u64 *const token_io) -> Status {
+auto EventBroker::resolve_frame_vmo(KoId const domain_koid, ours::Uandle const frame_handle,
+                                    Rights const required, ustl::Arc<mm::VmObject> *const vmo_out,
+                                    Rights *const rights_out, u64 *const token_io) -> Status {
     if (has_unknown_cap_user_rights(required) || vmo_out == nullptr) {
         return Status::InvArgs;
     }
@@ -1872,9 +1861,8 @@ auto KernelRingEngine::resolve_frame_vmo(KoId const domain_koid, ours::Uandle co
     return Status::Ok;
 }
 
-auto KernelRingEngine::revoke_handle(KoId const domain_koid, ours::Uandle const target_handle,
-                                     ours::Uandle const notify_ring, u64 *const token_io)
-    -> Status {
+auto EventBroker::revoke_handle(KoId const domain_koid, ours::Uandle const target_handle,
+                                ours::Uandle const notify_ring, u64 *const token_io) -> Status {
     if (!is_cap_uandle(target_handle)) {
         return Status::BadHandle;
     }
@@ -1882,7 +1870,7 @@ auto KernelRingEngine::revoke_handle(KoId const domain_koid, ours::Uandle const 
         return Status::BadHandle;
     }
     // Fast lock-free path for releasing a temporary unmanaged borrowed handle without
-    // touching the global engine mutex.
+    // touching the broker's global mutex.
     if (notify_ring == ours::Uandle::Invalid) {
         if (auto *const fast_space = resolve_domain_fast(domain_koid, token_io);
             fast_space != nullptr) {
@@ -1988,8 +1976,8 @@ auto KernelRingEngine::revoke_handle(KoId const domain_koid, ours::Uandle const 
 // Lock-Free Hot Path: validate_enter_cap, Endpoint Selection, Coalesced Routing
 // =============================================================================
 
-auto KernelRingEngine::validate_enter_cap(KoId const domain_koid, ours::Uandle const ring_handle,
-                                          u64 *const token_io) -> Status {
+auto EventBroker::validate_enter_cap(KoId const domain_koid, ours::Uandle const ring_handle,
+                                     u64 *const token_io) -> Status {
     if (!is_cap_uandle(ring_handle)) {
         return Status::BadHandle;
     }
@@ -2019,8 +2007,8 @@ auto KernelRingEngine::validate_enter_cap(KoId const domain_koid, ours::Uandle c
     return Status::Ok;
 }
 
-auto KernelRingEngine::select_endpoint_worker_fast(EndpointId const ep_id, u64 const badge,
-                                                   RingId *const wait_ring_out) noexcept
+auto EventBroker::select_endpoint_worker_fast(EndpointId const ep_id, u64 const badge,
+                                              RingId *const wait_ring_out) noexcept
     -> std::expected<RingId, RouteOutcome> {
     if (!ep_id.alive() || ep_id.index >= MAX_ENDPOINTS) {
         return std::unexpected(RouteOutcome::Rejected);
@@ -2073,10 +2061,12 @@ auto KernelRingEngine::select_endpoint_worker_fast(EndpointId const ep_id, u64 c
     return std::unexpected(RouteOutcome::Backpressured);
 }
 
-auto KernelRingEngine::commit_fast_inline_run(
-    DomainCapSpace &sender_space, ecs_cap::QuotaId const sender_quota, RingId const source_ring,
-    std::span<::event_ring::SubmissionEntry const> const sqes, u32 *const committed_out,
-    RingId *const blocked_ring_out) noexcept -> RouteOutcome {
+auto EventBroker::commit_fast_inline_run(DomainCapSpace &sender_space,
+                                         ecs_cap::QuotaId const sender_quota,
+                                         RingId const source_ring,
+                                         std::span<::event_ring::SubmissionEntry const> const sqes,
+                                         u32 *const committed_out,
+                                         RingId *const blocked_ring_out) noexcept -> RouteOutcome {
     *committed_out = 0u;
     if (sqes.empty()) {
         return RouteOutcome::Delivered;
@@ -2504,10 +2494,8 @@ auto KernelRingEngine::commit_fast_inline_run(
 // Actor Operations (EndpointOp, HwTokenOp, TimerOp, SignalOp)
 // =============================================================================
 
-auto KernelRingEngine::route_endpoint_op(DomainCapSpace &sender_space,
-                                         ecs_cap::Capability const &ep_cap,
-                                         ::event_ring::SubmissionEntry const &sqe) noexcept
-    -> bool {
+auto EventBroker::route_endpoint_op(DomainCapSpace &sender_space, ecs_cap::Capability const &ep_cap,
+                                    ::event_ring::SubmissionEntry const &sqe) noexcept -> bool {
     if (sqe.op != ::event_ring::SubmissionOp::OneWay ||
         !ecs_cap::has_all(ep_cap.rights, ecs_cap::Rights::Manage | ecs_cap::Rights::Receive) ||
         !m_quotas.is_active(ep_cap.quota)) {
@@ -2563,10 +2551,8 @@ auto KernelRingEngine::route_endpoint_op(DomainCapSpace &sender_space,
     return false;
 }
 
-auto KernelRingEngine::route_hw_token_op(DomainCapSpace &sender_space,
-                                         ecs_cap::Capability const &hw_cap,
-                                         ::event_ring::SubmissionEntry const &sqe) noexcept
-    -> bool {
+auto EventBroker::route_hw_token_op(DomainCapSpace &sender_space, ecs_cap::Capability const &hw_cap,
+                                    ::event_ring::SubmissionEntry const &sqe) noexcept -> bool {
     if (sqe.op != ::event_ring::SubmissionOp::OneWay || !m_quotas.is_active(hw_cap.quota) ||
         hw_cap.entity_index >= MAX_HW_TOKENS) {
         return false;
@@ -2772,9 +2758,8 @@ auto KernelRingEngine::route_hw_token_op(DomainCapSpace &sender_space,
     return false;
 }
 
-auto KernelRingEngine::route_timer_op(DomainCapSpace &sender_space,
-                                      ecs_cap::Capability const &timer_cap,
-                                      ::event_ring::SubmissionEntry const &sqe) noexcept -> bool {
+auto EventBroker::route_timer_op(DomainCapSpace &sender_space, ecs_cap::Capability const &timer_cap,
+                                 ::event_ring::SubmissionEntry const &sqe) noexcept -> bool {
     if (sqe.op != ::event_ring::SubmissionOp::OneWay ||
         !ecs_cap::has_all(timer_cap.rights, ecs_cap::Rights::Receive) ||
         !m_quotas.is_active(timer_cap.quota) || timer_cap.entity_index >= MAX_TIMERS) {
@@ -2859,16 +2844,15 @@ auto KernelRingEngine::route_timer_op(DomainCapSpace &sender_space,
             tm.timer_badge = arm_req->timer_badge;
             tm.credit_reserved = true;
         }
-        tm.timer.activate(to_kernel_deadline(arm_req->deadline),
-                          &KernelRingEngine::on_timer_expired, &tm);
+        tm.timer.activate(to_kernel_deadline(arm_req->deadline), &EventBroker::on_timer_expired,
+                          &tm);
         return true;
     }
     return false;
 }
 
-auto KernelRingEngine::route_signal_op(DomainCapSpace &sender_space,
-                                       ecs_cap::Capability const &sig_cap,
-                                       ::event_ring::SubmissionEntry const &sqe) noexcept -> bool {
+auto EventBroker::route_signal_op(DomainCapSpace &sender_space, ecs_cap::Capability const &sig_cap,
+                                  ::event_ring::SubmissionEntry const &sqe) noexcept -> bool {
     if (sqe.op != ::event_ring::SubmissionOp::OneWay ||
         !ecs_cap::has_all(sig_cap.rights, ecs_cap::Rights::Receive) ||
         !m_quotas.is_active(sig_cap.quota) || sig_cap.entity_index >= MAX_SIGNALS) {
@@ -2989,7 +2973,7 @@ auto KernelRingEngine::route_signal_op(DomainCapSpace &sender_space,
 // Chained & Delegated-Capability Transactions (`FrameSlice`, `HandleTransfer`, `SQE_FLAG_CHAIN`)
 // =============================================================================
 
-auto KernelRingEngine::commit_chain_transaction(
+auto EventBroker::commit_chain_transaction(
     DomainId const sender_domain, DomainCapSpace &sender_space, ecs_cap::QuotaId const sender_quota,
     RingId const source_ring, std::span<::event_ring::SubmissionEntry const> const chain,
     RingId *const blocked_ring_out, u32 *const answered_out) noexcept -> RouteOutcome {
@@ -3334,10 +3318,10 @@ auto KernelRingEngine::commit_chain_transaction(
 // Main `enter_ring` Entry Point (Lock-Free Hot Path + In-Place Backpressure + Deadlines)
 // =============================================================================
 
-auto KernelRingEngine::enter_ring(KoId const domain_koid, ours::Uandle const ring_handle,
-                                  u32 const max_submit, RingEnterOptions const options,
-                                  Instant const deadline, u32 *const submitted_out,
-                                  u32 *const cq_ready_out, u64 *const token_io) -> Status {
+auto EventBroker::enter_ring(KoId const domain_koid, ours::Uandle const ring_handle,
+                             u32 const max_submit, RingEnterOptions const options,
+                             Instant const deadline, u32 *const submitted_out,
+                             u32 *const cq_ready_out, u64 *const token_io) -> Status {
     if (!is_cap_uandle(ring_handle)) {
         return Status::BadHandle;
     }
@@ -3640,8 +3624,8 @@ auto KernelRingEngine::enter_ring(KoId const domain_koid, ours::Uandle const rin
     }
 }
 
-auto KernelRingEngine::post_irq(KoId const domain_koid, ours::Uandle const ring_handle,
-                                u64 const irq_vector, u64 const timestamp, u64 *const token_io)
+auto EventBroker::post_irq(KoId const domain_koid, ours::Uandle const ring_handle,
+                           u64 const irq_vector, u64 const timestamp, u64 *const token_io)
     -> Status {
     if (!is_cap_uandle(ring_handle)) {
         return Status::BadHandle;
@@ -3671,7 +3655,7 @@ auto KernelRingEngine::post_irq(KoId const domain_koid, ours::Uandle const ring_
 // Cold-Path Domain Management, Payload Delegation, and Cascading Sweeps
 // =============================================================================
 
-auto KernelRingEngine::reclaim_domain(KoId const domain_koid, u64 sandbox_token) -> void {
+auto EventBroker::reclaim_domain(KoId const domain_koid, u64 sandbox_token) -> void {
     if (domain_koid == 0 || m_live_domains.load(std::memory_order_acquire) == 0u) {
         return;
     }
@@ -3702,8 +3686,7 @@ auto KernelRingEngine::reclaim_domain(KoId const domain_koid, u64 sandbox_token)
     }
 }
 
-auto KernelRingEngine::find_domain_locked(KoId const domain_koid,
-                                          u64 *const token_io) const noexcept
+auto EventBroker::find_domain_locked(KoId const domain_koid, u64 *const token_io) const noexcept
     -> ustl::Option<DomainId> {
     if (domain_koid == 0) {
         return ustl::none();
@@ -3731,8 +3714,8 @@ auto KernelRingEngine::find_domain_locked(KoId const domain_koid,
     return ustl::none();
 }
 
-auto KernelRingEngine::ensure_domain_locked(KoId const domain_koid, u64 *const token_io,
-                                            ustl::Arc<object::HandleTable> explicit_table) noexcept
+auto EventBroker::ensure_domain_locked(KoId const domain_koid, u64 *const token_io,
+                                       ustl::Arc<object::HandleTable> explicit_table) noexcept
     -> std::expected<DomainId, Status> {
     if (!explicit_table) {
         if (auto *const cur = object::ProcessDispatcher::current();
@@ -3793,7 +3776,7 @@ auto KernelRingEngine::ensure_domain_locked(KoId const domain_koid, u64 *const t
     return *allocated;
 }
 
-auto KernelRingEngine::derive_session_quota_locked(ecs_cap::QuotaId const parent) noexcept
+auto EventBroker::derive_session_quota_locked(ecs_cap::QuotaId const parent) noexcept
     -> std::expected<ecs_cap::QuotaId, Status> {
     auto derived = m_quotas.derive(parent, SESSION_QUOTA_LIMIT);
     if (!derived.has_value() && derived.error() == ecs_cap::Err::PoolFull) {
@@ -3806,8 +3789,7 @@ auto KernelRingEngine::derive_session_quota_locked(ecs_cap::QuotaId const parent
     return *derived;
 }
 
-auto KernelRingEngine::is_live_entity_locked(ecs_cap::Capability const &cap) const noexcept
-    -> bool {
+auto EventBroker::is_live_entity_locked(ecs_cap::Capability const &cap) const noexcept -> bool {
     switch (cap.kind) {
         case ecs_cap::PrimitiveKind::EventRing:
             return m_rings
@@ -3844,7 +3826,7 @@ auto KernelRingEngine::is_live_entity_locked(ecs_cap::Capability const &cap) con
     }
 }
 
-auto KernelRingEngine::rollback_delegated_payload(DelegatedCapCleanup &cleanup) noexcept -> void {
+auto EventBroker::rollback_delegated_payload(DelegatedCapCleanup &cleanup) noexcept -> void {
     if (cleanup.obj_count > 0u && cleanup.dst_table) {
         for (u8 i = 0; i < cleanup.obj_count; ++i) {
             if (cleanup.dst_obj_handles[i] != ours::Uandle::Invalid) {
@@ -3902,12 +3884,11 @@ auto KernelRingEngine::rollback_delegated_payload(DelegatedCapCleanup &cleanup) 
     cleanup.minted_quota = {};
 }
 
-auto KernelRingEngine::prepare_delegated_payload(DomainId const sender_domain,
-                                                 DomainCapSpace &sender_space,
-                                                 DomainId const dst_domain,
-                                                 ::event_ring::SubmissionEntry const &sqe,
-                                                 ::event_ring::CompletionEntry &cqe,
-                                                 DelegatedCapCleanup &cleanup) noexcept -> bool {
+auto EventBroker::prepare_delegated_payload(DomainId const sender_domain,
+                                            DomainCapSpace &sender_space, DomainId const dst_domain,
+                                            ::event_ring::SubmissionEntry const &sqe,
+                                            ::event_ring::CompletionEntry &cqe,
+                                            DelegatedCapCleanup &cleanup) noexcept -> bool {
     if (sqe.mode == ::event_ring::PayloadMode::Inline) {
         return true;
     }
@@ -4229,7 +4210,7 @@ auto KernelRingEngine::prepare_delegated_payload(DomainId const sender_domain,
     return true;
 }
 
-auto KernelRingEngine::detach_ring_from_endpoints_locked(RingId const dead_ring) noexcept -> void {
+auto EventBroker::detach_ring_from_endpoints_locked(RingId const dead_ring) noexcept -> void {
     auto const dead_packed = pack_ring_id(dead_ring);
     for (u32 e = 0; e < MAX_ENDPOINTS; ++e) {
         auto &ep = m_endpoint_runtimes[e];
@@ -4254,7 +4235,7 @@ auto KernelRingEngine::detach_ring_from_endpoints_locked(RingId const dead_ring)
     }
 }
 
-auto KernelRingEngine::unbind_actors_for_ring_locked(RingId const dead_ring) noexcept -> void {
+auto EventBroker::unbind_actors_for_ring_locked(RingId const dead_ring) noexcept -> void {
     for (u32 i = 0; i < MAX_HW_TOKENS; ++i) {
         auto &hw = m_hw_runtimes[i];
         VIrqNum mask_virq = VIrqNum::Invalid;
@@ -4316,7 +4297,7 @@ auto KernelRingEngine::unbind_actors_for_ring_locked(RingId const dead_ring) noe
     }
 }
 
-auto KernelRingEngine::drop_replies_for_ring_locked(RingId const dead_ring) noexcept -> void {
+auto EventBroker::drop_replies_for_ring_locked(RingId const dead_ring) noexcept -> void {
     for (u32 r = 0; r < MAX_RINGS; ++r) {
         auto &rt = m_ring_runtimes[r];
         if (rt.fast_generation.load(std::memory_order_acquire) == 0u) {
@@ -4335,7 +4316,7 @@ auto KernelRingEngine::drop_replies_for_ring_locked(RingId const dead_ring) noex
     }
 }
 
-auto KernelRingEngine::sweep_all_locked(DoomedObjects &doomed) noexcept -> void {
+auto EventBroker::sweep_all_locked(DoomedObjects &doomed) noexcept -> void {
     for (u32 d = 0; d < MAX_DOMAINS; ++d) {
         if (auto *const space = m_domain_spaces[d].load(std::memory_order_relaxed);
             space != nullptr) {
@@ -4463,9 +4444,9 @@ auto KernelRingEngine::sweep_all_locked(DoomedObjects &doomed) noexcept -> void 
 // Capability Transfer and HandleTransfer
 // =============================================================================
 
-auto KernelRingEngine::extract_cap_for_transfer(KoId const domain_koid, ours::Uandle const handle,
-                                                ecs_cap::Capability *const out_cap,
-                                                bool *const out_had_grant, u64 *const token_io)
+auto EventBroker::extract_cap_for_transfer(KoId const domain_koid, ours::Uandle const handle,
+                                           ecs_cap::Capability *const out_cap,
+                                           bool *const out_had_grant, u64 *const token_io)
     -> Status {
     if (!is_cap_uandle(handle)) {
         return Status::BadHandle;
@@ -4486,11 +4467,10 @@ auto KernelRingEngine::extract_cap_for_transfer(KoId const domain_koid, ours::Ua
     return Status::Ok;
 }
 
-auto KernelRingEngine::install_extracted_cap(KoId const dst_domain_koid,
-                                             ustl::Arc<object::HandleTable> dst_table,
-                                             ecs_cap::Capability const &cap,
-                                             ours::Uandle *const out, u64 *const dst_token_io)
-    -> Status {
+auto EventBroker::install_extracted_cap(KoId const dst_domain_koid,
+                                        ustl::Arc<object::HandleTable> dst_table,
+                                        ecs_cap::Capability const &cap, ours::Uandle *const out,
+                                        u64 *const dst_token_io) -> Status {
     auto *dst_space = resolve_domain_fast(dst_domain_koid, dst_token_io);
     if (dst_space == nullptr) {
         Guard guard{m_lock};
@@ -4512,7 +4492,7 @@ auto KernelRingEngine::install_extracted_cap(KoId const dst_domain_koid,
     return Status::Ok;
 }
 
-auto KernelRingEngine::release_extracted_cap(ecs_cap::Capability const &cap) noexcept -> void {
+auto EventBroker::release_extracted_cap(ecs_cap::Capability const &cap) noexcept -> void {
     if (cap.badge != 0u || !ecs_cap::has_all(cap.rights, ecs_cap::Rights::Manage)) {
         return;
     }

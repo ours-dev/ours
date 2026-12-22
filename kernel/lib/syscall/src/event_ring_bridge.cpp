@@ -18,7 +18,7 @@
 
 namespace ours::syscall {
 namespace {
-    using event_ring_k::KernelRingEngine;
+    using event_ring_k::EventBroker;
     using object::Dispatcher;
     using object::ProcessDispatcher;
     using object::ResourceDispatcher;
@@ -71,7 +71,7 @@ auto event_source_create(ours::Uandle const source, u64 const aux, Rights const 
     auto const domain_koid = process->koid();
     auto const before_tok = process->sandbox_token();
     auto cached_tok = before_tok;
-    auto &engine = KernelRingEngine::global();
+    auto &broker = EventBroker::global();
 
     if (source == ours::Uandle::Invalid) {
         if (aux != EVENT_SOURCE_VIRTUAL_IRQ && aux != EVENT_SOURCE_TIMER) {
@@ -90,14 +90,14 @@ auto event_source_create(ours::Uandle const source, u64 const aux, Rights const 
         ours::Uandle minted = ours::Uandle::Invalid;
         auto const st =
             aux == EVENT_SOURCE_VIRTUAL_IRQ
-                ? engine.create_virtual_hw_token(domain_koid, effective, &minted, &cached_tok)
-                : engine.create_timer_token(domain_koid, effective, &minted, &cached_tok);
+                ? broker.create_virtual_hw_token(domain_koid, effective, &minted, &cached_tok)
+                : broker.create_timer_token(domain_koid, effective, &minted, &cached_tok);
         if (st != Status::Ok) {
             return st;
         }
         sync_sandbox_token(*process, before_tok, cached_tok);
         if (auto const copy_st = out.copy_to_user(minted); copy_st != Status::Ok) {
-            auto _ = engine.close_cap_handle(domain_koid, minted, &cached_tok);
+            auto _ = broker.close_cap_handle(domain_koid, minted, &cached_tok);
             return copy_st;
         }
         return Status::Ok;
@@ -111,7 +111,7 @@ auto event_source_create(ours::Uandle const source, u64 const aux, Rights const 
     }
 
     if (auto const vmo_disp = untyped.downcast<VmoDispatcher>(); vmo_disp) {
-        if (auto const st = engine.precheck_import_vmo(vmo_disp->vmo(), handle_rights, rights_mask);
+        if (auto const st = broker.precheck_import_vmo(vmo_disp->vmo(), handle_rights, rights_mask);
             st != Status::Ok) {
             return st;
         }
@@ -120,14 +120,14 @@ auto event_source_create(ours::Uandle const source, u64 const aux, Rights const 
             return Status::InvArgs;
         }
         ours::Uandle minted = ours::Uandle::Invalid;
-        if (auto const st = engine.import_vmo(domain_koid, vmo_disp->vmo(), handle_rights,
+        if (auto const st = broker.import_vmo(domain_koid, vmo_disp->vmo(), handle_rights,
                                               rights_mask, &minted, &cached_tok);
             st != Status::Ok) {
             return st;
         }
         sync_sandbox_token(*process, before_tok, cached_tok);
         if (auto const st = out.copy_to_user(minted); st != Status::Ok) {
-            auto _ = engine.close_cap_handle(domain_koid, minted, &cached_tok);
+            auto _ = broker.close_cap_handle(domain_koid, minted, &cached_tok);
             return st;
         }
         return Status::Ok;
@@ -171,14 +171,14 @@ auto event_source_create(ours::Uandle const source, u64 const aux, Rights const 
             return Status::InvArgs;
         }
         ours::Uandle minted = ours::Uandle::Invalid;
-        if (auto const st = engine.create_physical_hw_token(domain_koid, virq, effective, &minted,
+        if (auto const st = broker.create_physical_hw_token(domain_koid, virq, effective, &minted,
                                                             &cached_tok, mode_raw);
             st != Status::Ok) {
             return st;
         }
         sync_sandbox_token(*process, before_tok, cached_tok);
         if (auto const st = out.copy_to_user(minted); st != Status::Ok) {
-            auto _ = engine.close_cap_handle(domain_koid, minted, &cached_tok);
+            auto _ = broker.close_cap_handle(domain_koid, minted, &cached_tok);
             return st;
         }
         return Status::Ok;
@@ -200,7 +200,7 @@ auto event_source_create(ours::Uandle const source, u64 const aux, Rights const 
         return Status::InvArgs;
     }
     ours::Uandle minted = ours::Uandle::Invalid;
-    if (auto const st = engine.create_signal_token(domain_koid, ustl::move(untyped),
+    if (auto const st = broker.create_signal_token(domain_koid, ustl::move(untyped),
                                                    static_cast<Signals>(static_cast<u32>(aux)),
                                                    effective, &minted, &cached_tok);
         st != Status::Ok) {
@@ -208,7 +208,7 @@ auto event_source_create(ours::Uandle const source, u64 const aux, Rights const 
     }
     sync_sandbox_token(*process, before_tok, cached_tok);
     if (auto const st = out.copy_to_user(minted); st != Status::Ok) {
-        auto _ = engine.close_cap_handle(domain_koid, minted, &cached_tok);
+        auto _ = broker.close_cap_handle(domain_koid, minted, &cached_tok);
         return st;
     }
     return Status::Ok;

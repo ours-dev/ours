@@ -4,7 +4,7 @@
 // `ipc.bench`: in-kernel multi-scenario benchmark comparing the real traditional
 // 3-component IPC/driver stack (HandleTable + ChannelDispatcher/MessagePacket +
 // PortDispatcher/PortObserver + VirtualInterruptDispatcher, including real user_copy
-// across an attached user VmAspace) against the unified KernelRingEngine + badged
+// across an attached user VmAspace) against the unified EventBroker + badged
 // ECS capabilities + zero-copy FrameSlice + HwToken + CoroServiceHost stack.
 //
 // Scenarios:
@@ -66,7 +66,7 @@
 
 namespace ours {
 namespace {
-    using event_ring_k::KernelRingEngine;
+    using event_ring_k::EventBroker;
     using object::ChannelDispatcher;
     using object::Dispatcher;
     using object::Handle;
@@ -284,9 +284,9 @@ namespace {
         }
 
         auto reset() -> void {
-            auto &engine = KernelRingEngine::global();
-            engine.reclaim_domain(BENCH_CLIENT_DOMAIN);
-            engine.reclaim_domain(BENCH_SERVER_DOMAIN);
+            auto &broker = EventBroker::global();
+            broker.reclaim_domain(BENCH_CLIENT_DOMAIN);
+            broker.reclaim_domain(BENCH_SERVER_DOMAIN);
         }
     };
 
@@ -489,7 +489,7 @@ namespace {
     };
 
     // =========================================================================
-    // EventRing Kernel Stack: KernelRingEngine + MappedRingEndpoint +
+    // EventRing Kernel Stack: EventBroker + MappedRingEndpoint +
     // FrameSlice + HwToken + CoroServiceHost
     // =========================================================================
 
@@ -546,17 +546,17 @@ namespace {
             client_send_caps.fill(ours::Uandle::Invalid);
             totals.fill(0);
 
-            auto &engine = KernelRingEngine::global();
+            auto &broker = EventBroker::global();
             Rights s_rights = Rights::None;
             Rights c_rights = Rights::None;
             if (auto const st =
-                    engine.create_ring(BENCH_SERVER_DOMAIN, RingCreateOptions::None, &server_cap,
+                    broker.create_ring(BENCH_SERVER_DOMAIN, RingCreateOptions::None, &server_cap,
                                        &server_vmo, &s_rights, nullptr, &server_sandbox_tok);
                 st != Status::Ok) {
                 return st;
             }
             if (auto const st =
-                    engine.create_ring(BENCH_CLIENT_DOMAIN, RingCreateOptions::None, &client_cap,
+                    broker.create_ring(BENCH_CLIENT_DOMAIN, RingCreateOptions::None, &client_cap,
                                        &client_vmo, &c_rights, nullptr, &client_sandbox_tok);
                 st != Status::Ok) {
                 return st;
@@ -576,14 +576,14 @@ namespace {
 
             for (usize i = 0; i < clients; ++i) {
                 auto const badge = static_cast<u64>(i + 1u);
-                if (auto const st = engine.mint_handle(
+                if (auto const st = broker.mint_handle(
                         BENCH_SERVER_DOMAIN, server_cap,
                         ours::Rights::Write | (ours::Rights::Transfer | ours::Rights::Duplicate),
                         badge, &server_session_caps[i], &server_sandbox_tok);
                     st != Status::Ok) {
                     return st;
                 }
-                if (auto const st = engine.grant_cap(BENCH_SERVER_DOMAIN, server_session_caps[i],
+                if (auto const st = broker.grant_cap(BENCH_SERVER_DOMAIN, server_session_caps[i],
                                                      ours::Rights::Write, /*badge=*/0,
                                                      BENCH_CLIENT_DOMAIN, &client_send_caps[i],
                                                      &server_sandbox_tok, &client_sandbox_tok);
@@ -610,7 +610,7 @@ namespace {
                     st != Status::Ok) {
                     return st;
                 }
-                if (auto const st = engine.register_frame_vmo(
+                if (auto const st = broker.register_frame_vmo(
                         BENCH_CLIENT_DOMAIN, frame_vmo.dispatcher()->vmo(),
                         ours::Rights::Read | ours::Rights::Write |
                             (ours::Rights::Transfer | ours::Rights::Duplicate) |
@@ -622,22 +622,21 @@ namespace {
             }
 
             if (with_irq) {
-                if (auto const st = engine.create_virtual_hw_token(
+                if (auto const st = broker.create_virtual_hw_token(
                         BENCH_SERVER_DOMAIN,
                         ours::Rights::Read | ours::Rights::Write | ours::Rights::Destroy,
                         &server_hw_cap, &server_sandbox_tok);
                     st != Status::Ok) {
                     return st;
                 }
-                auto &server_page =
-                    *reinterpret_cast<KernelRingEngine::SharedPage *>(server_ring_va);
+                auto &server_page = *reinterpret_cast<EventBroker::SharedPage *>(server_ring_va);
                 ::event_ring::MappedRingEndpoint server_ep{server_page, server_cap};
                 auto _ = server_ep.push_sq(::event_ring::SubmissionEntry::make_hw_bind(
                     server_hw_cap, server_ep.handle(), BENCH_IRQ_KEY));
                 u32 sub = 0;
                 u32 rdy = 0;
                 if (auto const st =
-                        engine.enter_ring(BENCH_SERVER_DOMAIN, server_cap, 4,
+                        broker.enter_ring(BENCH_SERVER_DOMAIN, server_cap, 4,
                                           RingEnterOptions::None, &sub, &rdy, &server_sandbox_tok);
                     st != Status::Ok) {
                     return st;
@@ -653,22 +652,22 @@ namespace {
             ++transitions;
             u32 sub = 0;
             u32 rdy = 0;
-            return KernelRingEngine::global().enter_ring(BENCH_CLIENT_DOMAIN, client_cap,
-                                                         max_submit, RingEnterOptions::None, &sub,
-                                                         &rdy, &client_sandbox_tok);
+            return EventBroker::global().enter_ring(BENCH_CLIENT_DOMAIN, client_cap, max_submit,
+                                                    RingEnterOptions::None, &sub, &rdy,
+                                                    &client_sandbox_tok);
         }
 
         auto enter_server(u32 const max_submit) -> Status {
             ++transitions;
             u32 sub = 0;
             u32 rdy = 0;
-            return KernelRingEngine::global().enter_ring(BENCH_SERVER_DOMAIN, server_cap,
-                                                         max_submit, RingEnterOptions::None, &sub,
-                                                         &rdy, &server_sandbox_tok);
+            return EventBroker::global().enter_ring(BENCH_SERVER_DOMAIN, server_cap, max_submit,
+                                                    RingEnterOptions::None, &sub, &rdy,
+                                                    &server_sandbox_tok);
         }
 
         auto pump_coroutines() -> void {
-            auto &server_page = *reinterpret_cast<KernelRingEngine::SharedPage *>(server_ring_va);
+            auto &server_page = *reinterpret_cast<EventBroker::SharedPage *>(server_ring_va);
             ::event_ring::MappedRingEndpoint server_ep{server_page, server_cap};
             auto const hw_slot = server_hw_cap;
 
@@ -682,11 +681,11 @@ namespace {
                 [this](svc_coro::MethodTag<BenchBulkDigest>, svc_coro::HandlerContext & /*ctx*/,
                        u64 const badge,
                        ::event_ring::FrameSliceDesc const slice) -> svc_coro::SlabTask<BenchResp> {
-                    auto &engine = KernelRingEngine::global();
+                    auto &broker = EventBroker::global();
                     auto const ro_cap = slice.frame;
                     ustl::Arc<mm::VmObject> borrowed_vmo;
                     u64 digest = 0;
-                    if (engine.resolve_frame_vmo(BENCH_SERVER_DOMAIN, ro_cap, ours::Rights::Read,
+                    if (broker.resolve_frame_vmo(BENCH_SERVER_DOMAIN, ro_cap, ours::Rights::Read,
                                                  &borrowed_vmo, nullptr,
                                                  &server_sandbox_tok) == Status::Ok) {
                         PhysAddr phys{};
@@ -700,7 +699,7 @@ namespace {
                         }
                     }
                     ++transitions; // uandle_close releasing temporary read-only FrameObject slot
-                    auto _ = engine.revoke_handle(BENCH_SERVER_DOMAIN, ro_cap,
+                    auto _ = broker.revoke_handle(BENCH_SERVER_DOMAIN, ro_cap,
                                                   ours::Uandle::Invalid, &server_sandbox_tok);
                     auto const idx = static_cast<usize>(badge - 1u);
                     totals[idx] ^= digest;
@@ -831,7 +830,7 @@ namespace {
             st != Status::Ok) {
             return st;
         }
-        auto &client_page = *reinterpret_cast<KernelRingEngine::SharedPage *>(fx.client_ring_va);
+        auto &client_page = *reinterpret_cast<EventBroker::SharedPage *>(fx.client_ring_va);
         ::event_ring::MappedRingEndpoint client_ep{client_page, fx.client_cap};
 
         auto const batches = INLINE_RPCS_PER_ROUND / batch;
@@ -967,7 +966,7 @@ namespace {
         for (usize w = 0; w < PAYLOAD_4K_WORDS; ++w) {
             frame_words[w] = 0xA5A5'0000'0000'0000ull ^ (w * 1315423911ull);
         }
-        auto &client_page = *reinterpret_cast<KernelRingEngine::SharedPage *>(fx.client_ring_va);
+        auto &client_page = *reinterpret_cast<EventBroker::SharedPage *>(fx.client_ring_va);
         ::event_ring::MappedRingEndpoint client_ep{client_page, fx.client_cap};
         u64 checksum = 0;
 
@@ -1117,7 +1116,7 @@ namespace {
             st != Status::Ok) {
             return st;
         }
-        auto &client_page = *reinterpret_cast<KernelRingEngine::SharedPage *>(fx.client_ring_va);
+        auto &client_page = *reinterpret_cast<EventBroker::SharedPage *>(fx.client_ring_va);
         ::event_ring::MappedRingEndpoint client_ep{client_page, fx.client_cap};
         u64 checksum = 0;
 
@@ -1229,8 +1228,8 @@ namespace {
             st != Status::Ok) {
             return st;
         }
-        auto &engine = KernelRingEngine::global();
-        auto &server_page = *reinterpret_cast<KernelRingEngine::SharedPage *>(fx.server_ring_va);
+        auto &broker = EventBroker::global();
+        auto &server_page = *reinterpret_cast<EventBroker::SharedPage *>(fx.server_ring_va);
         ::event_ring::MappedRingEndpoint server_ep{server_page, fx.server_cap};
         constexpr usize TOTAL_SESSIONS = LIFECYCLE_CYCLES_PER_ROUND * FAN_IN_CLIENTS;
         u64 revoked_sessions = 0;
@@ -1240,14 +1239,14 @@ namespace {
             for (usize i = 0; i < FAN_IN_CLIENTS; ++i) {
                 ++fx.transitions; // uandle_mint + grant
                 auto const badge = static_cast<u64>(i + 1u);
-                if (auto const st = engine.mint_handle(
+                if (auto const st = broker.mint_handle(
                         BENCH_SERVER_DOMAIN, fx.server_cap,
                         ours::Rights::Write | (ours::Rights::Transfer | ours::Rights::Duplicate),
                         badge, &fx.server_session_caps[i], &fx.server_sandbox_tok);
                     st != Status::Ok) {
                     return st;
                 }
-                if (auto const st = engine.grant_cap(
+                if (auto const st = broker.grant_cap(
                         BENCH_SERVER_DOMAIN, fx.server_session_caps[i], ours::Rights::Write,
                         /*badge=*/0, BENCH_CLIENT_DOMAIN, &fx.client_send_caps[i],
                         &fx.server_sandbox_tok, &fx.client_sandbox_tok);
@@ -1258,7 +1257,7 @@ namespace {
             for (usize i = 0; i < FAN_IN_CLIENTS; ++i) {
                 ++fx.transitions; // sys_uandle_revoke cascading sweep + BadgeRevoked notice
                 if (auto const st =
-                        engine.revoke_handle(BENCH_SERVER_DOMAIN, fx.server_session_caps[i],
+                        broker.revoke_handle(BENCH_SERVER_DOMAIN, fx.server_session_caps[i],
                                              fx.server_cap, &fx.server_sandbox_tok);
                     st != Status::Ok) {
                     return st;
@@ -1405,42 +1404,42 @@ namespace {
             st != Status::Ok) {
             return st;
         }
-        auto &engine = KernelRingEngine::global();
+        auto &broker = EventBroker::global();
         ours::Uandle ep_cap = ours::Uandle::Invalid;
-        if (auto const st = engine.create_endpoint(BENCH_SERVER_DOMAIN, EndpointCreateOptions::None,
+        if (auto const st = broker.create_endpoint(BENCH_SERVER_DOMAIN, EndpointCreateOptions::None,
                                                    &ep_cap, &fx.server_sandbox_tok);
             st != Status::Ok) {
             return st;
         }
-        auto &server_page = *reinterpret_cast<KernelRingEngine::SharedPage *>(fx.server_ring_va);
+        auto &server_page = *reinterpret_cast<EventBroker::SharedPage *>(fx.server_ring_va);
         ::event_ring::MappedRingEndpoint server_ep{server_page, fx.server_cap};
         auto _ = server_ep.push_sq(
             ::event_ring::SubmissionEntry::make_endpoint_attach(ep_cap, server_ep.handle()));
         u32 sub = 0;
         u32 rdy = 0;
         if (auto const st =
-                engine.enter_ring(BENCH_SERVER_DOMAIN, fx.server_cap, 4, RingEnterOptions::None,
+                broker.enter_ring(BENCH_SERVER_DOMAIN, fx.server_cap, 4, RingEnterOptions::None,
                                   &sub, &rdy, &fx.server_sandbox_tok);
             st != Status::Ok) {
             return st;
         }
         ours::Uandle ep_session = ours::Uandle::Invalid;
         ours::Uandle client_ep_send = ours::Uandle::Invalid;
-        if (auto const st = engine.mint_handle(
+        if (auto const st = broker.mint_handle(
                 BENCH_SERVER_DOMAIN, ep_cap,
                 ours::Rights::Write | (ours::Rights::Transfer | ours::Rights::Duplicate),
                 /*badge=*/1u, &ep_session, &fx.server_sandbox_tok);
             st != Status::Ok) {
             return st;
         }
-        if (auto const st = engine.grant_cap(BENCH_SERVER_DOMAIN, ep_session, ours::Rights::Write,
+        if (auto const st = broker.grant_cap(BENCH_SERVER_DOMAIN, ep_session, ours::Rights::Write,
                                              /*badge=*/0u, BENCH_CLIENT_DOMAIN, &client_ep_send,
                                              &fx.server_sandbox_tok, &fx.client_sandbox_tok);
             st != Status::Ok) {
             return st;
         }
 
-        auto &client_page = *reinterpret_cast<KernelRingEngine::SharedPage *>(fx.client_ring_va);
+        auto &client_page = *reinterpret_cast<EventBroker::SharedPage *>(fx.client_ring_va);
         ::event_ring::MappedRingEndpoint client_ep{client_page, fx.client_cap};
         fx.transitions = 0;
         fx.heap_allocs = 0;
@@ -1576,9 +1575,9 @@ namespace {
             st != Status::Ok) {
             return st;
         }
-        auto &engine = KernelRingEngine::global();
+        auto &broker = EventBroker::global();
         ours::Uandle ep_cap = ours::Uandle::Invalid;
-        if (auto const st = engine.create_endpoint(BENCH_SERVER_DOMAIN, EndpointCreateOptions::None,
+        if (auto const st = broker.create_endpoint(BENCH_SERVER_DOMAIN, EndpointCreateOptions::None,
                                                    &ep_cap, &fx.server_sandbox_tok);
             st != Status::Ok) {
             return st;
@@ -1587,7 +1586,7 @@ namespace {
         KernelHandle<VmoDispatcher> worker2_vmo{};
         Rights w2_rights = Rights::None;
         if (auto const st =
-                engine.create_ring(BENCH_SERVER_DOMAIN, RingCreateOptions::None, &worker2_cap,
+                broker.create_ring(BENCH_SERVER_DOMAIN, RingCreateOptions::None, &worker2_cap,
                                    &worker2_vmo, &w2_rights, nullptr, &fx.server_sandbox_tok);
             st != Status::Ok) {
             return st;
@@ -1600,8 +1599,8 @@ namespace {
             return st;
         }
 
-        auto &w0_page = *reinterpret_cast<KernelRingEngine::SharedPage *>(fx.server_ring_va);
-        auto &w1_page = *reinterpret_cast<KernelRingEngine::SharedPage *>(worker2_va);
+        auto &w0_page = *reinterpret_cast<EventBroker::SharedPage *>(fx.server_ring_va);
+        auto &w1_page = *reinterpret_cast<EventBroker::SharedPage *>(worker2_va);
         ::event_ring::MappedRingEndpoint w0_ep{w0_page, fx.server_cap};
         ::event_ring::MappedRingEndpoint w1_ep{w1_page, worker2_cap};
         auto const ep_slot = ep_cap;
@@ -1612,7 +1611,7 @@ namespace {
         u32 sub = 0;
         u32 rdy = 0;
         if (auto const st =
-                engine.enter_ring(BENCH_SERVER_DOMAIN, fx.server_cap, 4, RingEnterOptions::None,
+                broker.enter_ring(BENCH_SERVER_DOMAIN, fx.server_cap, 4, RingEnterOptions::None,
                                   &sub, &rdy, &fx.server_sandbox_tok);
             st != Status::Ok) {
             aspace.unmap_range(worker2_va, EVENT_RING_VMO_BYTES);
@@ -1621,7 +1620,7 @@ namespace {
 
         for (usize i = 0; i < FAN_IN_CLIENTS; ++i) {
             auto const badge = static_cast<u64>(i + 1u);
-            if (auto const st = engine.mint_handle(
+            if (auto const st = broker.mint_handle(
                     BENCH_SERVER_DOMAIN, ep_cap,
                     ours::Rights::Write | (ours::Rights::Transfer | ours::Rights::Duplicate), badge,
                     &fx.server_session_caps[i], &fx.server_sandbox_tok);
@@ -1629,7 +1628,7 @@ namespace {
                 aspace.unmap_range(worker2_va, EVENT_RING_VMO_BYTES);
                 return st;
             }
-            if (auto const st = engine.grant_cap(BENCH_SERVER_DOMAIN, fx.server_session_caps[i],
+            if (auto const st = broker.grant_cap(BENCH_SERVER_DOMAIN, fx.server_session_caps[i],
                                                  ours::Rights::Write, /*badge=*/0,
                                                  BENCH_CLIENT_DOMAIN, &fx.client_send_caps[i],
                                                  &fx.server_sandbox_tok, &fx.client_sandbox_tok);
@@ -1646,7 +1645,7 @@ namespace {
             return Status::NoMemory;
         }
 
-        auto &client_page = *reinterpret_cast<KernelRingEngine::SharedPage *>(fx.client_ring_va);
+        auto &client_page = *reinterpret_cast<EventBroker::SharedPage *>(fx.client_ring_va);
         ::event_ring::MappedRingEndpoint client_ep{client_page, fx.client_cap};
         fx.transitions = 0;
         fx.heap_allocs = 0;
@@ -1698,7 +1697,7 @@ namespace {
                 w1_page.cq_ctrl.head.load(std::memory_order_relaxed)) {
                 worker2_host->pump_protocol<BenchProtocol>(w1_ep, accum_handler, [](u64) {});
                 ++fx.transitions;
-                if (auto const st = engine.enter_ring(
+                if (auto const st = broker.enter_ring(
                         BENCH_SERVER_DOMAIN, worker2_cap, static_cast<u32>(BATCH_SIZE),
                         RingEnterOptions::None, &sub, &rdy, &fx.server_sandbox_tok);
                     st != Status::Ok) {

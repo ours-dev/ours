@@ -213,3 +213,37 @@ None.
 1. Why must the slot be set aside when the call is sent and not when it fails?
 2. Why can a caller out of slots not be put to sleep the way a sender into a full queue is?
 3. What would go wrong if a reply path pushed first and cleared the pending record afterwards?
+
+## The ring engine is named `EventBroker` (2026-12-22)
+
+**Files**
+- `kernel/lib/event_ring_k/include/event_ring_k/engine.hpp`, `src/engine.cpp` — `KernelRingEngine` is `EventBroker`; `GLOBAL_ENGINE`, the init hook and the `engine` members follow
+- `kernel/lib/syscall/src/event_ring.cpp`, `event_ring_bridge.cpp`, `handle.cpp`, `process.cpp`, `benches/kernel/ipc`, `kernel/tests/event_ring_test.cpp` — the same
+
+**Symptom**
+None.
+
+**Cause**
+The old name said that it ran something, not what it was for. It is the party that both keeps the capabilities and delivers between their holders, and there is one of it. The user chose the name on 2026-12-22.
+
+**Change**
+A rename; no behaviour changes. `Dispatcher` was not used: here it means a kernel object that a handle names. A test scenario whose own service ring was called `broker` calls it `listener`. The directory, the file names and the namespace `event_ring_k` are unchanged.
+
+**Reference**
+None, this project's own name.
+
+**Verification**
+`boot_check.py`: dbg 50 passed, 5 skipped, 0 failed; rel 48 passed, 8 skipped, 0 failed, 7/7 required; host tests 189 passed; KTEST 157 passed, 0 failed, 17 skipped. `clang-tidy` reports nothing on the changed lines.
+
+**Deliberately not done**
+- `engine.hpp` and `engine.cpp` keep their names.
+- Earlier records, performance reports and task notes keep the old name.
+
+**How it was found**
+The user asked for another name.
+
+**The user's prediction**
+None.
+
+**Three questions you should be able to answer**
+None.

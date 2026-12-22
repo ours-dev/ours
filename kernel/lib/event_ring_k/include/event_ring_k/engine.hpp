@@ -43,8 +43,9 @@
 #include <ustl/rc.hpp>
 
 namespace ours::event_ring_k {
-/// First-principles kernel-resident ECS capability, logical Endpoint and shared-memory EventRing
-/// routing engine behind a unified `ours::Uandle` + `ours::Rights` ABI.
+/// The broker of event-ring IPC: it holds who may reach whom, and carries what they send to each
+/// other. Capabilities, logical endpoints and shared-memory EventRings stand behind one
+/// `ours::Uandle` + `ours::Rights` ABI.
 ///
 /// Architectural invariants:
 /// 1. **Kernel-Private `Uandle` Tag Space & Unified Rights**: Userspace holds only `ours::Uandle`
@@ -68,7 +69,7 @@ namespace ours::event_ring_k {
 ///    monotonic `Instant` deadlines across send backpressure and completion waits, while
 ///    `SQE_FLAG_CHAIN` executes mixed capability + non-IPC object `HandleTransfer` delegations as
 ///    all-or-nothing transactions.
-class KernelRingEngine final {
+class EventBroker final {
   public:
     static constexpr usize MAX_DOMAINS = 64;
     static constexpr usize MAX_QUOTAS = 1024;
@@ -87,14 +88,14 @@ class KernelRingEngine final {
 
     using SharedPage = ::event_ring::SharedRingPage<RING_CAPACITY>;
 
-    KernelRingEngine() = default;
+    EventBroker() = default;
 
-    KernelRingEngine(KernelRingEngine const &) = delete;
-    auto operator=(KernelRingEngine const &) -> KernelRingEngine & = delete;
+    EventBroker(EventBroker const &) = delete;
+    auto operator=(EventBroker const &) -> EventBroker & = delete;
 
-    /// Returns the boot-initialized singleton engine.
+    /// Returns the boot-initialized singleton broker.
     [[nodiscard]]
-    static auto global() noexcept -> KernelRingEngine &;
+    static auto global() noexcept -> EventBroker &;
 
     /// Allocates a logical `Endpoint` entity under |domain_koid|'s quota and mints its root
     /// `RING_DEFAULT_RIGHTS` `Uandle`.
@@ -222,12 +223,12 @@ class KernelRingEngine final {
                        u64 *token_io = nullptr) -> Status;
 
     /// Verifies that |ring_handle| in |domain_koid| names a live `EventRing` with `Rights::Read`
-    /// (`BadHandle > BadType > AccessDenied`) without acquiring the global engine mutex.
+    /// (`BadHandle > BadType > AccessDenied`) without acquiring the broker's global mutex.
     [[nodiscard]]
     auto validate_enter_cap(KoId domain_koid, ours::Uandle ring_handle, u64 *token_io = nullptr)
         -> Status;
 
-    /// Commits up to |max_submit| SQ entries from |ring_handle| without acquiring the global engine
+    /// Commits up to |max_submit| SQ entries from |ring_handle| without acquiring the global broker
     /// mutex on hot paths, honoring in-place backpressure (`RingEnterOptions::WaitSend`), atomic
     /// `SQE_FLAG_CHAIN` transactions, and monotonic `deadline` timeouts (`RingEnterOptions::Wait`).
     [[nodiscard]]
@@ -414,9 +415,9 @@ class KernelRingEngine final {
         HwTokenRuntime() noexcept
             : registration(
                   irq::Registration::Callbacks{
-                      .handle = &KernelRingEngine::on_hw_interrupt,
-                      .revoke = &KernelRingEngine::on_hw_line_revoked,
-                      .ready = &KernelRingEngine::is_hw_oneshot_ready,
+                      .handle = &EventBroker::on_hw_interrupt,
+                      .revoke = &EventBroker::on_hw_line_revoked,
+                      .ready = &EventBroker::is_hw_oneshot_ready,
                   },
                   this, irq::RegistrationOptions::Oneshot) {}
 
@@ -425,7 +426,7 @@ class KernelRingEngine final {
 
         mutable lockdep::Lock<sync::SpinLock> lock{
             lockdep::lock_class<struct EventRingHwTokenSpinLock>()};
-        KernelRingEngine *engine = nullptr;
+        EventBroker *broker = nullptr;
         u32 live_generation TA_GUARDED(lock) = 0;
         bool is_virtual TA_GUARDED(lock) = true;
         bool attached_physical TA_GUARDED(lock) = false;
@@ -451,7 +452,7 @@ class KernelRingEngine final {
             lockdep::lock_class<struct EventRingTimerOpMutex>()};
         mutable lockdep::Lock<sync::SpinLock> state_lock{
             lockdep::lock_class<struct EventRingTimerSpinLock>()};
-        KernelRingEngine *engine = nullptr;
+        EventBroker *broker = nullptr;
         std::atomic<u32> fast_generation{0};
         u32 live_generation TA_GUARDED(state_lock) = 0;
         RingId bound_ring TA_GUARDED(state_lock){};
@@ -473,7 +474,7 @@ class KernelRingEngine final {
             lockdep::lock_class<struct EventRingSignalOpMutex>()};
         mutable lockdep::Lock<sync::SpinLock> state_lock{
             lockdep::lock_class<struct EventRingSignalSpinLock>()};
-        KernelRingEngine *engine = nullptr;
+        EventBroker *broker = nullptr;
         std::atomic<u32> fast_generation{0};
         u32 live_generation TA_GUARDED(state_lock) = 0;
         KoId watched_koid = 0;
@@ -723,7 +724,7 @@ class KernelRingEngine final {
     std::array<HwTokenRuntime, MAX_HW_TOKENS> m_hw_runtimes{};
     std::array<TimerRuntime, MAX_TIMERS> m_timer_runtimes{};
     std::array<SignalRuntime, MAX_SIGNALS> m_signal_runtimes{};
-    mutable lockdep::Lock<sync::Mutex> m_lock{lockdep::lock_class<struct KernelRingEngineLock>()};
+    mutable lockdep::Lock<sync::Mutex> m_lock{lockdep::lock_class<struct EventBrokerLock>()};
 
     // Used exclusively inside sweep_all_locked (under m_lock) so kernel stacks remain small.
     SweepScratch m_sweep_scratch{};

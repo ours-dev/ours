@@ -1,7 +1,7 @@
 if (is_kernel) {
   # `ipc.bench`: head-to-head multi-scenario benchmark comparing the traditional
   # ChannelDispatcher + PortDispatcher (PortObserver) +
-  # VirtualInterruptDispatcher kernel stack against KernelRingEngine + badged
+  # VirtualInterruptDispatcher kernel stack against EventBroker + badged
   # ECS capabilities + FrameSlice + HwToken + CoroServiceHost. Linked through
   # //benches/kernel:commands.
   source_set("ipc-bench") {
