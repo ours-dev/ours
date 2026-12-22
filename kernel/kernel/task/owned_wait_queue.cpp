@@ -176,7 +176,7 @@ template <typename UnparkThreads>
 TA_NO_THREAD_SAFETY_ANALYSIS auto OwnedWaitQueue::wake_threads_locked(UnparkThreads threads,
                                                                       INotifyRequeueHook &hook,
                                                                       WakeOption const option)
-    -> void {
+    -> CpuNum {
     verify_owned();
     DEBUG_ASSERT(node_lock(*this).is_held(), "a wake writes under the queue's lock");
     // The first thread woken would own the queue, and the second's edge,
@@ -190,6 +190,7 @@ TA_NO_THREAD_SAFETY_ANALYSIS auto OwnedWaitQueue::wake_threads_locked(UnparkThre
         unlock_chain_from(*old_owner, nullptr);
     }
 
+    auto woken_onto = INVALID_CPU_NUM;
     while (!threads.empty()) {
         auto *const thread = &*threads.front();
         threads.pop_front();
@@ -207,9 +208,10 @@ TA_NO_THREAD_SAFETY_ANALYSIS auto OwnedWaitQueue::wake_threads_locked(UnparkThre
             Self::begin_propagate(*this, *thread, ADD_SINGLE_EDGE_OP);
         }
 
-        thread->waiter_state().unsleep(thread, Status::Ok);
+        woken_onto = thread->waiter_state().unsleep(thread, Status::Ok);
         node_lock(*thread).release();
     }
+    return woken_onto;
 }
 
 /// Interrupts and preemption are off for the whole of it, as for
@@ -237,7 +239,7 @@ auto OwnedWaitQueue::wake_threads(usize const max_wake, INotifyRequeueHook &hook
         }
 
         auto const woken = threads->size();
-        wake_threads_locked(ustl::move(*threads), hook, option);
+        auto _ = wake_threads_locked(ustl::move(*threads), hook, option);
         queue_lock.release();
         return woken;
     }
@@ -247,7 +249,7 @@ template auto
 OwnedWaitQueue::lock_for_wake_operation_locked<Thread::UnparkList>(usize, INotifyRequeueHook &)
     -> ustl::Option<Thread::UnparkList>;
 template auto OwnedWaitQueue::wake_threads_locked(Thread::UnparkList, INotifyRequeueHook &,
-                                                  WakeOption) -> void;
+                                                  WakeOption) -> CpuNum;
 
 /// Both halves of an ownership edge run under the owner thread's PI lock:
 /// the list they splice into is that thread's outgoing edge set in the

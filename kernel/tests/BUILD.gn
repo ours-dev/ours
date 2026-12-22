@@ -238,13 +238,24 @@ kernel_test("mutex_stress") {
   deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
 }
 
+kernel_test("mutex_handoff") {
+  sources = [
+    "mutex_handoff_test.cpp",
+    "mutex_test_access.hpp",
+  ]
+  deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
+}
+
 kernel_test("chain_spin_lock") {
   sources = [ "chain_spin_lock_test.cpp" ]
   deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
 }
 
 kernel_test("pi_chain") {
-  sources = [ "pi_chain_test.cpp" ]
+  sources = [
+    "mutex_test_access.hpp",
+    "pi_chain_test.cpp",
+  ]
   deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
 }
 
@@ -414,6 +425,7 @@ source_set("kernel.tests") {
     ":ioport",
     ":large_page",
     ":memory_pressure",
+    ":mutex_handoff",
     ":mutex_stress",
     ":override_stress",
     ":fair_lag",

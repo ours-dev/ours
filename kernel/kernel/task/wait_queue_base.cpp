@@ -43,11 +43,11 @@ auto WaiterState::sleep(Thread *thread, Interruptible interruptible, Status stat
     Scheduler::Current::park_thread(thread);
 }
 
-auto WaiterState::unsleep(Thread *thread, Status status) -> void {
+auto WaiterState::unsleep(Thread *thread, Status status) -> CpuNum {
     thread->get_pi_lock().assert_held();
     m_blocked_status = status;
     m_interruptible = Interruptible::No;
-    Scheduler::unpark_thread(thread);
+    return Scheduler::unpark_thread(thread);
 }
 
 WaitQueueBase::WaitQueueBase(Type const type)

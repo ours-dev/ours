@@ -186,9 +186,12 @@ class OwnedWaitQueue final: public WaitQueueBase {
     /// stays the caller's, and letting go of it is the last thing the caller
     /// may do to the queue: a thread woken here may own what the queue
     /// guards, and free it (see Mutex::~Mutex()).
+    ///
+    /// Answers the CPU the last of them was put on, INVALID_CPU_NUM if none was
+    /// woken. The caller cannot ask the thread: it may have ended by now.
     template <typename UnparkThreads>
     TA_REQUIRES(get_lock())
-    auto wake_threads_locked(UnparkThreads threads, INotifyRequeueHook &, WakeOption) -> void;
+    auto wake_threads_locked(UnparkThreads threads, INotifyRequeueHook &, WakeOption) -> CpuNum;
 
     /// The whole wake, for a caller with nothing to do between the halves.
     /// Answers how many threads it woke.

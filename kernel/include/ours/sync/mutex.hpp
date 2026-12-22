@@ -83,7 +83,12 @@ class TA_CAPABILITY("Mutex") Mutex: public priv::LockNameStorage<Mutex, LOCK_TRA
     gktl::Canary m_canary{this};
 
   private:
+    /// By a thread that took a free mutex: it is the owner, and runs here.
     auto record_initial_assigned_cpu() -> void;
+
+    /// By a release that handed the mutex over: the new owner was put on |cpu|. Under the queue's
+    /// lock, and after the new owner may have run; see the definition.
+    auto record_handed_over_cpu(CpuNum cpu) -> void;
 
     auto reset_initial_assigned_cpu() -> void;
 
@@ -95,6 +100,9 @@ class TA_CAPABILITY("Mutex") Mutex: public priv::LockNameStorage<Mutex, LOCK_TRA
     friend struct MutexTestAccess;
 
     std::atomic<State> m_state;
+    /// The CPU the owner was on, or was woken onto, when it became the owner: a guess, as it may
+    /// have moved since. INVALID_CPU_NUM from a release until the next owner is known. A contender
+    /// that runs on this CPU does not spin, since the owner cannot run there while it does.
     std::atomic<CpuNum> m_cpunum;
     task::OwnedWaitQueue m_waiters;
 };

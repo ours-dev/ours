@@ -295,7 +295,7 @@ auto Scheduler::on_thread_dead(Thread *thread) -> void {
 /// then the Scheduler::unpark_preempt will call PreemptionState::add_pending()
 /// to set preemption flags reschedule() gets called on the nearest possible
 /// occasion.
-auto Scheduler::unpark_thread(Thread *thread, UnparkOptions options) -> void {
+auto Scheduler::unpark_thread(Thread *thread, UnparkOptions options) -> CpuNum {
     DEBUG_ASSERT(thread != Thread::Current::get());
 
     /// Assign CPU for passed |thread|
@@ -312,6 +312,7 @@ auto Scheduler::unpark_thread(Thread *thread, UnparkOptions options) -> void {
     self.do_unpark_thread(thread, options);
 
     reschedule_mask(CpuMask::of(target_cpu));
+    return target_cpu;
 }
 
 auto Scheduler::unpark_thread(Thread::UnparkList threads, UnparkOptions options) -> void {

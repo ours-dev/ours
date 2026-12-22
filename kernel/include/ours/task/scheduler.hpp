@@ -85,8 +85,11 @@ class Scheduler {
     /// Thread::suspend_or_kill() took that literally -- they unguard()ed their
     /// Guard first, on the theory that this call would release the lock for
     /// them, and so leaked it.
+    ///
+    /// Answers the CPU |thread| was put on. A guess at where it will run: a
+    /// CPU with nothing to do may take it from that queue at once.
     TA_REQUIRES(thread->get_pi_lock())
-    static auto unpark_thread(Thread *thread, UnparkOptions = UnparkOptions::None) -> void;
+    static auto unpark_thread(Thread *thread, UnparkOptions = UnparkOptions::None) -> CpuNum;
 
     static auto unpark_thread(Thread::UnparkList, UnparkOptions = UnparkOptions::None) -> void;
 

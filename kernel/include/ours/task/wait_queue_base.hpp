@@ -24,7 +24,8 @@ class WaiterState {
   public:
     auto sleep(Thread *, Interruptible, Status) -> void;
 
-    auto unsleep(Thread *, Status status) -> void;
+    /// Answers the CPU the thread was put on (Scheduler::unpark_thread()).
+    auto unsleep(Thread *, Status status) -> CpuNum;
 
     auto wait_queue() -> WaitQueueBase * {
         return m_waitqueue;

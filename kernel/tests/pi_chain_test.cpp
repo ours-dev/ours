@@ -47,6 +47,7 @@
 
 #include <atomic>
 
+#include "mutex_test_access.hpp"
 #include <arch/auto_interrupt_disabler.hpp>
 #include <arch/spin_hint.hpp>
 #include <concurrent/chain_lock.hpp>
@@ -127,19 +128,6 @@ struct OwnedWaitQueueTestAccess {
     }
 };
 } // namespace ours::task
-
-namespace ours::sync {
-/// Names what Mutex keeps private, for the tests in this file.
-struct MutexTestAccess {
-    static auto give_ways() -> u64 {
-        return Mutex::give_ways();
-    }
-
-    static auto queue(Mutex &mutex) -> task::OwnedWaitQueue & {
-        return mutex.m_waiters;
-    }
-};
-} // namespace ours::sync
 
 namespace ours {
 namespace {

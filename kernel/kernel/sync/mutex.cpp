@@ -56,6 +56,17 @@ auto Mutex::record_initial_assigned_cpu() -> void {
     m_cpunum.store(Cpu::id(), std::memory_order_relaxed);
 }
 
+/// The new owner may have run already, let go again and left the mutex to a thread that found it
+/// free, all by the fast paths, which the queue's lock does not hold back. So the CPU is written
+/// only where nothing has been since release() reset it: whoever took the mutex free says where it
+/// is itself, and what it says stands, whichever of the two comes first. A second hand-off cannot
+/// come between, because it needs the queue's lock.
+FORCE_INLINE
+auto Mutex::record_handed_over_cpu(CpuNum const cpu) -> void {
+    auto unknown = INVALID_CPU_NUM;
+    auto _ = m_cpunum.compare_exchange_strong(unknown, cpu, std::memory_order_relaxed);
+}
+
 FORCE_INLINE
 auto Mutex::reset_initial_assigned_cpu() -> void {
     m_cpunum.store(INVALID_CPU_NUM, std::memory_order_relaxed);
@@ -393,8 +404,12 @@ auto Mutex::release_slowpath(Thread *current_thread, State old_mutex_state) -> v
             publish(State::Available);
         }
 
-        m_waiters.wake_threads_locked(ustl::move(*threads), default_hook,
-                                      task::OwnedWaitQueue::WakeOption::AssignOwner);
+        // Known only from the wake, which picks the CPU. A contender on that CPU would otherwise
+        // spin, preemption off, in the way of the owner it waits for; and the releaser itself may
+        // be that contender, before the new owner has run at all.
+        auto const woken_onto = m_waiters.wake_threads_locked(
+            ustl::move(*threads), default_hook, task::OwnedWaitQueue::WakeOption::AssignOwner);
+        record_handed_over_cpu(woken_onto);
         queue_lock.release();
         return;
     }
