@@ -79,3 +79,24 @@ None, this project's own design.
 
 **Acceptance**
 `ipc.bench` before and after on the two endpoint cases, and no change on the six others.
+
+## 5. A send from a table of several threads costs more since the borrow
+
+**Severity**
+Medium: 2% to 9% on the endpoint sends of every process of several threads, and 13 to 72 instructions on ring sends that use no endpoint.
+
+**Symptom**
+`endpoint-bench` after `b7330284e`: with two threads, a call takes 3783 instructions against 3696, and sixteen messages taking two endpoints in turn 16883 against 15539 (`docs/perf/261222/handle-lookup.md`, stage 3).
+
+**Cause**
+`borrow_or_resolve_endpoint()` finds the process and compares the domain before asking `resolve_endpoint()`, which does both again: about 55 instructions a lookup. About 29 more remain with it bypassed, and ring sends with no lookup at all pay too; `EndpointTarget` now holding a read guard is the suspect, not isolated.
+
+**Change**
+Not decided. Candidates: decide once a run whether it may borrow and call `resolve_endpoint()` straight when not; keep the guard outside `EndpointTarget`, open only on the borrowing path; or take the borrow out.
+
+**Reference**
+None, this project's own design.
+
+**Acceptance**
+`endpoint-bench` with two threads and `ipc.bench`'s ring cases within 10 instructions an operation of `5ad3dbc90`, and the one-thread gain kept.
+

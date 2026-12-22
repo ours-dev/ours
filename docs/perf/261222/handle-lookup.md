@@ -224,7 +224,115 @@ On the emulator's clock (four CPUs, one boot a side), where every case is within
 - **A call through an endpoint saves about 25 instructions**, 1%. The estimate from stage 1 for one lookup was over 100.
 - **The six control cases cost 0 to 72 instructions more.** They send through ring capabilities and take no borrow. The send run's function grew by 355 bytes and its target structure gained a read guard, a pointer and a reference; which of these costs what was not taken apart. Allowing for that, the borrow itself saves about 40 to 60 instructions.
 - **The guard eats most of what the lock cost.** Stage 1 had already shown it: 104 instructions with a guard against 41 for the checks alone. An uncontended mutex and two references cost little more than interrupts off and preemption off.
-- **There is no contention to remove.** A table that may be borrowed from belongs to a process of one thread, whose lookups never meet.
+- **Contention was not measured here.** Lookups of a process of one thread never meet each other, but another process passing it handles takes the same lock (stage 3).
+
+### Stage 3: the same change, case by case
+
+- Commit: `b7330284e`, against its parent `5ad3dbc90`; the benchmarks are those of `09366c1db`.
+- The user's decision and prediction: stage 2 measured too few cases to judge the change by, so the user asked for them to be sorted into common and extreme ones and each measured (2026-12-22); no prediction was asked for.
+
+`endpoint-bench` (`benches/system/endpoint/endpoint_bench.cpp`) is a program that is client and server itself, so the table looked up is a real process's. It times a call with its answer (`call`), sixteen one-way messages to one endpoint in one `ring_enter` (`batch-one-target`, one lookup) and sixteen taking two endpoints in turn (`batch-two-targets`, sixteen lookups), first with one thread (`1t`), when it borrows, then after it has started a second (`2t`), when it locks. `ipc.bench` gained `1-msg-call-busy-table`, a call while another thread looks the sender's table up without pause. Raw samples: `handle-lookup/stage-3-*.csv`.
+
+The cases, sorted as the user asked. How common each is, is a judgment and not a measurement:
+
+| Case | How common | Measured by | Before to after |
+|---|---|---|---|
+| One thread, a call and its answer | common | `call-1t` | 3696 to 3618 instructions |
+| One thread, sixteen messages to one endpoint | common | `batch-one-target-1t` | 6572 to 6611 instructions |
+| One thread, another endpoint each message | rarer | `batch-two-targets-1t` | 15539 to 14243 instructions |
+| Several threads, the same three | common for servers | `*-2t` | 2% to 9% more instructions |
+| Another thread takes the table's lock during the send | extreme | `1-msg-call-busy-table` | median 4240 to 3758 ns, p99 7392 to 4871 ns |
+| Interrupts off over sixteen messages | extreme, a cost | a temporary probe | 1000 to 3260 instructions |
+| `share()`, when the second thread starts | once a process | `second-thread-start` | no difference on one CPU; on four, 221 to 400 us (three samples) |
+
+A send's entry holds a fixed 32 bytes of payload, copied whole, so a batch of larger inline messages costs these paths the same; the program's messages carry 8. A lookup without pause stands in for a process passing handles in, which adds to the table.
+
+Guest instructions for one operation: a call, or one `ring_enter` of sixteen (`-icount shift=0`, one CPU, two boots a side). Apart from `second-thread-start`, with its two samples, each case's p99 is within 1% of its median:
+
+| case | metric | unit | median before | median after | ratio | change |
+|---|---|---|---|---|---|---|
+| call-1t | ns/op | ns | 3696 | 3618 | 1.02x | -2.1% |
+| batch-one-target-1t | ns/op | ns | 6572 | 6611 | 0.99x | +0.6% |
+| batch-two-targets-1t | ns/op | ns | 15539 | 14243 | 1.09x | -8.3% |
+| call-2t | ns/op | ns | 3696 | 3783 | 0.98x | +2.4% |
+| batch-one-target-2t | ns/op | ns | 6572 | 6776 | 0.97x | +3.1% |
+| batch-two-targets-2t | ns/op | ns | 15539 | 16883 | 0.92x | +8.6% |
+| second-thread-start | ns/op | ns | 61180 | 60115 | 1.02x | -1.7% |
+
+With the send run calling `resolve_endpoint()` itself, in place of the function this change put in front of it (`stage-3-without-wrapper-icount.csv`): `call` 3728, `batch-one-target` 6721, `batch-two-targets` 16003, the same with one thread or two.
+
+Guest instructions with interrupts off (`stage-3-irqs-off.csv`). Before the change the send run turned them off to deliver under the receiver's `cq_lock` (`delivery-lock`); with the borrow they are off from the lookup to the end of the run (`guard`), which contains that:
+
+| case | metric | unit | n | min | median | p90 | p99 | max | mean | stddev |
+|---|---|---|---|---|---|---|---|---|---|---|
+| guard-1-msg | avg of 64 | ns | 510 | 601.0 | 602.0 | 602.0 | 854.0 | 854.0 | 616.7 | 59.2 |
+| guard-1-msg | max of 64 | ns | 510 | 610.0 | 610.0 | 610.0 | 860.0 | 3250 | 629.9 | 130.3 |
+| guard-16-msg | avg of 64 | ns | 30 | 3220 | 3257 | 3258 | 3258 | 3258 | 3256 | 6.83 |
+| guard-16-msg | max of 64 | ns | 30 | 3260 | 3260 | 3260 | 3260 | 3260 | 3260 | 0 |
+| delivery-lock-1-msg | avg of 64 | ns | 1080 | 275.0 | 277.0 | 277.0 | 278.0 | 491.0 | 277.0 | 9.90 |
+| delivery-lock-1-msg | max of 64 | ns | 1080 | 280.0 | 280.0 | 320.0 | 320.0 | 1430 | 286.8 | 48.1 |
+| delivery-lock-16-msg | avg of 64 | ns | 60 | 781.0 | 996.0 | 997.0 | 997.0 | 997.0 | 989.3 | 38.9 |
+| delivery-lock-16-msg | max of 64 | ns | 60 | 1000 | 1000 | 1000 | 1000 | 1000 | 1000 | 0 |
+
+On the emulator's clock (four CPUs, three boots a side, host load about 10), the table that is busy:
+
+| case | metric | unit | median before | median after | ratio | change |
+|---|---|---|---|---|---|---|
+| 1-msg-channel-call | ns/op | ns | 3281 | 3578 | 0.92x (within noise) | +9.0% |
+| 1-msg-call-busy-table | ns/op | ns | 4240 | 3758 | 1.13x (within noise) | -11.4% |
+| 2-worker-mpmc-fan-in | ns/op | ns | 2039 | 2125 | 0.96x (within noise) | +4.2% |
+
+| case | metric | unit | n | min | median | p90 | p99 | max | mean | stddev |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 1-msg-channel-call | ns/op | ns | 90 | 3027 | 3281 | 3445 | 3594 | 3598 | 3245 | 157.8 |
+| 1-msg-call-busy-table | ns/op | ns | 90 | 3914 | 4240 | 6486 | 7392 | 7500 | 4871 | 1059 |
+| 2-worker-mpmc-fan-in | ns/op | ns | 90 | 1879 | 2039 | 2197 | 2447 | 2652 | 2048 | 133.4 |
+
+| case | metric | unit | n | min | median | p90 | p99 | max | mean | stddev |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 1-msg-channel-call | ns/op | ns | 90 | 3254 | 3578 | 3921 | 4215 | 4215 | 3569 | 250.5 |
+| 1-msg-call-busy-table | ns/op | ns | 90 | 3434 | 3758 | 4439 | 4871 | 4969 | 3913 | 408.0 |
+| 2-worker-mpmc-fan-in | ns/op | ns | 90 | 1941 | 2125 | 2400 | 2814 | 2855 | 2159 | 202.9 |
+
+And the program's cases on the same clock:
+
+| case | metric | unit | n | min | median | p90 | p99 | max | mean | stddev |
+|---|---|---|---|---|---|---|---|---|---|---|
+| call-1t | ns/op | ns | 90 | 4625 | 4734 | 5423 | 12473 | 14406 | 5236 | 1503 |
+| batch-one-target-1t | ns/op | ns | 90 | 7000 | 7140 | 7646 | 11948 | 12171 | 7504 | 919.6 |
+| batch-two-targets-1t | ns/op | ns | 90 | 24031 | 24562 | 27567 | 29312 | 30453 | 25356 | 1372 |
+| call-2t | ns/op | ns | 90 | 4703 | 4875 | 5314 | 7076 | 9843 | 5038 | 619.4 |
+| batch-one-target-2t | ns/op | ns | 90 | 7125 | 7375 | 7593 | 8739 | 9031 | 7436 | 311.0 |
+| batch-two-targets-2t | ns/op | ns | 90 | 24281 | 25593 | 28109 | 30279 | 32921 | 26096 | 1385 |
+| second-thread-start | ns/op | ns | 3 | 209000 | 221000 | 265800 | 275880 | 277000 | 235667 | 36295 |
+
+| case | metric | unit | n | min | median | p90 | p99 | max | mean | stddev |
+|---|---|---|---|---|---|---|---|---|---|---|
+| call-1t | ns/op | ns | 90 | 4281 | 4398 | 4878 | 12641 | 14546 | 4761 | 1401 |
+| batch-one-target-1t | ns/op | ns | 90 | 6875 | 7046 | 7527 | 11250 | 11375 | 7316 | 782.4 |
+| batch-two-targets-1t | ns/op | ns | 90 | 15734 | 16624 | 17120 | 18165 | 19000 | 16587 | 620.0 |
+| call-2t | ns/op | ns | 90 | 4500 | 5070 | 5351 | 8876 | 9140 | 5155 | 798.5 |
+| batch-one-target-2t | ns/op | ns | 90 | 7109 | 7570 | 8020 | 9972 | 11015 | 7609 | 575.8 |
+| batch-two-targets-2t | ns/op | ns | 90 | 18671 | 20125 | 21029 | 24497 | 24734 | 19974 | 1102 |
+| second-thread-start | ns/op | ns | 3 | 267000 | 400000 | 562400 | 598940 | 603000 | 423333 | 169211 |
+
+| case | metric | unit | median before | median after | ratio | change |
+|---|---|---|---|---|---|---|
+| call-1t | ns/op | ns | 4734 | 4398 | 1.08x (within noise) | -7.1% |
+| batch-one-target-1t | ns/op | ns | 7140 | 7046 | 1.01x (within noise) | -1.3% |
+| batch-two-targets-1t | ns/op | ns | 24562 | 16624 | 1.48x | -32.3% |
+| call-2t | ns/op | ns | 4875 | 5070 | 0.96x (within noise) | +4.0% |
+| batch-one-target-2t | ns/op | ns | 7375 | 7570 | 0.97x (within noise) | +2.6% |
+| batch-two-targets-2t | ns/op | ns | 25593 | 20125 | 1.27x | -21.4% |
+| second-thread-start | ns/op | ns | 221000 | 400000 | 0.55x | +81.0% |
+
+- **One thread: about 80 instructions saved a lookup.** It shows where lookups are many: 8% on alternating targets, 2% on a call. Sixteen messages to one endpoint have one lookup between them and come out 39 instructions behind: the code around the lookup costs about 7 more a message, which one lookup saved does not cover.
+- **Several threads: the change is a loss, 2% to 9%.** About 80 instructions more a lookup, though such a table is looked up as before. About 55 of them are `borrow_or_resolve_endpoint()`, which asks what `resolve_endpoint()` then asks again. The rest, about 29 a lookup, remains with that function bypassed; the guard now held in `EndpointTarget` is the suspect and was not isolated.
+- **Interrupts stay off two to three times as long**: about 600 instructions against 277 for one message, 3260 against 1000 for sixteen.
+- **A busy table is where the borrow is worth most.** Before, a busy table takes the median call from 3281 to 4240 ns and the worst sample is 7500; after, from 3578 to 3758 ns and 4969. The other thread never pauses, so this is the worst case rather than a usual one, and the branch's `Mutex` is the one without the baseline's later wake-up change (`4e85ceac5`).
+- **Starting the second thread may cost more once.** With one CPU it does not. With four, the median `thread_start` went from 221 to 400 us, which `share()` waiting for the other CPUs would explain; three samples on a clock that misleads below do not give a size.
+- **The emulator's clock cannot compare these two builds.** It shows the locked path 21% faster after, where the instructions it runs are 9% more, and nothing here explains that. It is not the host's load: after's p99 (24497 ns) is below before's median (25593 ns). So its 32% for the borrow is not claimed either. The busy table is read for its direction, each build against its own quiet case.
+- **Instruction counts leave out much of what borrowing is for.** A locked instruction counts as one. The locked lookup takes the table's lock and a count on the object and on its badge, and a count on the table of a process; the borrow does none of these. What that is worth in time is not measured: there is no x86 machine here.
 
 ## Conclusion
 
@@ -232,4 +340,4 @@ The numbers do not show the mutex costing anything that matters to a thread alon
 
 Not measured: the closer's side of the state word, which the prototype does not have; a lookup between other work, where the four threads would seldom meet; more than four CPUs; x86 hardware; what 128 bytes a slot costs the arena.
 
-Stage 2 built the borrow for processes of one thread and measured it end to end: about 1% on a call through an endpoint, and a little lost on the paths that do not use one. Whether to keep it is the user's to decide.
+Stages 2 and 3 built the borrow for processes of one thread and measured it end to end. As written it gains where such a process looks up often or finds its table busy, and loses for every process of several threads and on ring sends that use no endpoint. That both losses come from how the send run was written, and not from borrowing itself, is likely and not verified. Whether to repair, keep or remove it is the user's to decide.
