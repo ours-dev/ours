@@ -38,12 +38,14 @@ struct SchedulerTestAccess {
 
     /// Where each thread that waits in a CPU's queue stands: its virtual time, and the virtual time
     /// its request ends at. A waiting thread is charged nothing, so both are what it left the CPU,
-    /// or was placed, with. All zero under a discipline that keeps no virtual time.
+    /// or was placed, with. What it is owed moves with the thread that runs, and is as of the last
+    /// time that one was charged. All zero under a discipline that keeps no virtual time.
     struct Requests {
         struct Entry {
             Thread *thread = nullptr;
             SchedDuration vruntime{};
             SchedTime deadline{};
+            SchedDuration lag{};
         };
         Entry entries[CAPACITY]{};
         usize count = 0;
@@ -53,18 +55,39 @@ struct SchedulerTestAccess {
         auto &scheduler = Scheduler::Current::get(cpu);
         Requests requests;
         Guard<sync::SpinLock, IrqSave> guard{scheduler.get_lock()};
-        scheduler.m_run_queue.queue<Discipline::Normal>().for_each(
-            [&requests](SchedulerState &ctx) -> bool {
-                if (requests.count == CAPACITY) {
-                    return false;
-                }
-                requests.entries[requests.count] = {.thread = Scheduler::thread_of(ctx),
-                                                    .vruntime = ctx.vruntime(),
-                                                    .deadline = ctx.virtual_deadline()};
-                requests.count += 1;
-                return true;
-            });
+        auto &queue = scheduler.m_run_queue.queue<Discipline::Normal>();
+        queue.for_each([&queue, &requests](SchedulerState &ctx) -> bool {
+            if (requests.count == CAPACITY) {
+                return false;
+            }
+            requests.entries[requests.count] = {.thread = Scheduler::thread_of(ctx),
+                                                .vruntime = ctx.vruntime(),
+                                                .deadline = ctx.virtual_deadline(),
+                                                .lag = lag_or_zero(queue, ctx)};
+            requests.count += 1;
+            return true;
+        });
         return requests;
+    }
+
+    /// The thread running on a CPU as Fair's pick sees it: what it is owed, how much of its request
+    /// is left, both in its own virtual time and as of the last time it was charged, and the weights
+    /// of everything that wants to run there. |thread| is null if the CPU runs no thread that
+    /// competes, or under a discipline that keeps no lag.
+    struct Running {
+        Thread *thread = nullptr;
+        SchedDuration lag{};
+        SchedDuration request_left{};
+        SchedTime deadline{};
+        Weight weight{};
+        Weight total_weight{};
+        usize switches = 0;
+    };
+
+    static auto running(CpuNum const cpu) -> Running {
+        auto &scheduler = Scheduler::Current::get(cpu);
+        Guard<sync::SpinLock, IrqSave> guard{scheduler.get_lock()};
+        return running_locked(scheduler, scheduler.m_run_queue.queue<Discipline::Normal>());
     }
 
     static auto snapshot(CpuNum const cpu) -> Snapshot {
@@ -99,6 +122,35 @@ struct SchedulerTestAccess {
     }
 
   private:
+    template <typename Queue>
+    static auto lag_or_zero(Queue &queue, SchedulerState &ctx) -> SchedDuration {
+        if constexpr (requires { queue.lag_of(ctx); }) {
+            return queue.lag_of(ctx);
+        } else {
+            return SchedDuration{0};
+        }
+    }
+
+    template <typename Queue>
+    TA_REQUIRES(scheduler.get_lock())
+    static auto running_locked(Scheduler &scheduler, Queue &queue) -> Running {
+        Running running;
+        if constexpr (requires(SchedulerState &ctx) { queue.lag_of(ctx); }) {
+            auto *const thread = scheduler.m_run_queue.current_thread();
+            auto &ctx = Scheduler::state_of(*thread);
+            if (ctx.discipline() == Discipline::Normal && ctx.runqueue_state().is_active()) {
+                running = {.thread = thread,
+                           .lag = queue.lag_of(ctx),
+                           .request_left = ctx.virtual_deadline() - ctx.vruntime(),
+                           .deadline = ctx.virtual_deadline(),
+                           .weight = ctx.weight(),
+                           .total_weight = queue.total_weight(),
+                           .switches = scheduler.m_num_switches};
+            }
+        }
+        return running;
+    }
+
     template <typename Queue>
     TA_REQUIRES(scheduler.get_lock())
     static auto place_again_locked(Scheduler &scheduler, Queue &queue) -> Placements {

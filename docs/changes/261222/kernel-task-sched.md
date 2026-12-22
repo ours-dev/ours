@@ -215,3 +215,136 @@ None: the user has paused predictions.
 - Why does a thread that owes 100 us of virtual time wait for more than 100 us, and what decides how much more?
 - Why must a thread that already had the CPU not end the slice of one picked from the queue?
 - Why did the number of late wakes beside four busy threads not fall, and which sum shows that nothing was lost?
+
+## Fair weighs the running thread in its pick, so a wakeup takes the CPU only when the woken thread wins (2026-12-22)
+
+**Files**
+- `kernel/kernel/task/fair.cpp` — `Fair::evaluate_next_thread()` keeps the running thread when it wins; `Fair::slice_left()` ends its slice when it no longer would; `Fair::yield_thread()` keeps it out of the pick it asks for
+- `kernel/include/ours/task/scheduler_common.hpp` — `time_until_ineligible()`, with a `static_assert`
+- `kernel/include/ours/task/scheduler_state.hpp` — `FairState::has_yielded`
+- `kernel/tests/fair_pick_test.cpp`, `kernel/tests/BUILD.gn` — four tests
+- `kernel/tests/scheduler_test_access.hpp`, `kernel/include/ours/task/scheduler.hpp` — the reading of the running thread they need
+- `docs/repairs/261216/kernel-task-sched.md` — item 2 is gone; `docs/repairs/261222/kernel-task-sched.md` — item 1, what the measurement uncovered
+- `.agents/skills/kernel-design/references/task.md` — what a reschedule does under Fair
+
+**Symptom**
+Under `sched_normal_discipline = "fair"`, every reschedule that found a waiting thread owed service took the CPU from the running one, whatever their deadlines. A new thread woken beside a running one that was owed 46 ms of CPU time more, with an earlier deadline, had the CPU within 60 us, 6 times of 6.
+
+**Cause**
+EEVDF picks among all the threads that are owed service the one with the earliest virtual deadline. The running thread is one of them. Fair keeps the running thread out of the tree the pick walks, because its virtual time moves while it runs and a tree must not hold a moving key. `Fair::evaluate_next_thread()` then walked the tree and returned the first thread that was owed service, and never looked at the running one. So the pick answered "who of the others is next", and the scheduler read it as "who is next".
+
+A reschedule only asks for a comparison. With the running thread missing from it, asking was already losing. That is also why nothing could ask for a reschedule after a change of weight without switching out the thread it had just boosted.
+
+**Change**
+1. The pick weighs the running thread. One example, two threads of equal weight and a request of 64 ms:
+
+| time | event | before | now |
+|---|---|---|---|
+| 0 | A starts its turn, owed about half a request | A runs | A runs |
+| 1 ms | C is woken: owed nothing and owing nothing, its deadline later than A's | C runs, A waits | A runs on |
+| 47 ms | A has had what it was owed | | C runs |
+| 61 ms | A's request would end | | |
+
+Before, at the end of `Fair::evaluate_next_thread()`:
+
+```cpp
+    if (iter == rq.end()) {
+        return 0;
+    }
+
+    return Thread::of(&*iter);
+```
+
+After:
+
+```cpp
+    if (iter == rq.end()) {
+        if (wants_to_run_on) {
+            return curr;
+        }
+        return nullptr;
+    }
+
+    if (wants_to_run_on && !curr_entity.m_fair.has_yielded && rq.is_eligible(curr_entity) &&
+        curr_entity.virtual_deadline() <= iter->virtual_deadline()) {
+        return curr;
+    }
+    return Thread::of(&*iter);
+```
+
+`wants_to_run_on` is a Fair thread that is still on this run queue: not one that blocks, exits or moves away. At an equal deadline the running thread stays, which saves a switch.
+
+2. The slice ends when the running thread stops winning. A thread that is kept has beaten a waiting thread that is owed service. That one wins once the running thread owes, at 47 ms above, and nothing happens on the CPU then: no wakeup, no block. `Fair::slice_left()` took a thread that goes on running to mean that nobody else was owed, and has to tell two kinds of waiting threads apart now:
+
+| waiting thread's deadline | it wins | the CPU picks again |
+|---|---|---|
+| earlier than the running thread's | once it is owed service | then, as before |
+| later or equal | once it is owed service and the running thread is not | at the later of the two moments |
+
+The second moment is `time_until_ineligible()`: the running thread's lag times `W / (W - w)`, because the mean follows it at its share `w / W` of the weights.
+
+3. A yield is not a comparison. `Fair::yield_thread()` starts a new request, which moves the deadline a whole request away, and the thread could still win: when it is owed much, or when its weight makes its requests short. A thread that yields until another one has done something would then hold the CPU against it, for up to what it is owed. So a yield also sets `has_yielded`, and the thread stays out of the picks until it is next picked. When nobody else is owed service it runs on all the same.
+
+Set aside:
+
+| option | why not |
+|---|---|
+| Put the running thread back in the tree before the pick | The scheduler picks first and puts it back after (`Scheduler::evaluate_next_thread()`), for every discipline |
+| Pick again as soon as the waiting thread is owed service, whatever its deadline | It is owed service already, so the CPU would pick over and over until the running thread owes: 1,200 to 2,100 picks in the 46 ms, measured |
+| Make a yielding thread give up what it is owed, as Linux does | It would pay for a yield with its share of the CPU. `Fair::yield_thread()` was written not to |
+| Keep the running thread for a minimum time or until it owes | Not asked for by the repair item, and a policy of its own |
+
+**Reference**
+- Linux `pick_eevdf()` (`kernel/sched/fair.c`, local checkout at `62cc90241548`) drops `curr` only when it is off the run queue or not eligible, and returns it when its deadline is the earliest. Two of its cases are not copied: `RUN_TO_PARITY`, which protects a slice from an earlier deadline, and the queue with one entity.
+- Linux `yield_task_fair()` moves an eligible thread's virtual time to its deadline, so it is not eligible in the next pick. Zircon `Scheduler::Yield()` ends the thread's slice.
+- Zircon `Scheduler::EvaluateNextThread()` keeps a current fair thread unless `DequeueEarlierFairThread()` finds an eligible one with an earlier finish time.
+
+**Verification**
+- Build: `out/rr` and `out/fair` build with no warning. clang-tidy reports nothing on the lines changed.
+- `FairPick` tests under Fair, six trials each, before and after:
+
+| test | before | after |
+|---|---|---|
+| `TheRunningThreadKeepsTheCpuFromALaterDeadline` | kept 0 of 6 | 6 of 6 |
+| `AThreadThatWaitsRunsOnceTheRunningOneOwes` | fails: it does not wait, it runs within 60 us | runs after 46 to 50 ms, 1 to 3 ms after the running thread owes and 12 to 17 ms before its request ends |
+| `AnEarlierDeadlineTakesTheCpu` | passes, within 100 us | passes, within 100 us |
+| `AYieldGivesTheCpuUp` | fails: the thread it is to give the CPU to has run already | within 60 us of the yield |
+
+- Each part of the change was taken out in turn, and one test fails for each: the yield that competes, the slice that does not end when the running thread owes, the CPU that picks over and over, and the running thread that wins whatever the deadlines.
+- `boot_check` with tests: round-robin 143 ktests passed, 0 failed, 26 skipped, Fair 150 passed, 0 failed, 19 skipped; both 186 host tests passed, dbg and rel booted.
+- What it moves, by a probe that is not in the tree (threads pinned to one CPU for 6 s, a sleeper sleeps 5 ms and works 200 us; three boots of each version, the two side by side; QEMU `tcg`, 4 CPUs; medians of the boots, and all boots together for the wakes):
+
+| threads | switches a second | picks a second | wakes over 8 ms late |
+|---|---|---|---|
+| 2 busy | 15 → 15 | 18 → 19 | |
+| 4 busy | 15 → 15 | 15 → 15 | |
+| 2 busy, 5 to 1 by weight | 4 → 4 | 17 → 17 | |
+| 4 busy, four weights | 12 → 12 | 18 → 21 | |
+| 1 busy, 1 sleeper | 306 → 303 | 336 → 338 | 0 → 0 of 2,890 |
+| 2 busy, 1 sleeper | 305 → 307 | 308 → 309 | 15 → 12 of 2,790 |
+| 4 busy, 1 sleeper | 289 → 288 | 289 → 288 | 26 → 37 of 2,540 |
+| 4 busy, 1 sleeper 5 times their weight | 319 → 318 | 319 → 318 | 29 → 29 of 2,910 |
+
+  The shares by weight do not move beyond the spread of the boots. The median lateness of a wake is 1.1 to 1.3 ms in every row, before and after. In a first set of three boots the row that goes from 26 to 37 went from 48 to 50, so no difference is claimed there.
+- **Why the switches do not fall**: busy threads of equal weight already switched only at the end of a request, when the one that ran owes and loses anyway. A thread that sleeps most of the time uses less than its share and is owed service when it wakes. Beside one busy thread that one owes then, as the lags add up to zero, and loses as before. Beside several this was not traced. What the change moves is a new thread, and a heavier thread that picks again while it is still owed service.
+- **What it costs is the wait of a woken thread with a later deadline**: until the running thread has had what it was owed. Beside two busy threads, that is the 46 to 50 ms of the second test, where it was 60 us. The bound is what the running thread is owed: a heavier one, whose requests are short in virtual time, keeps the CPU over several of them.
+- `inversion.bench` and `waitkey.bench` under Fair: `docs/perf/261215/priority-inversion.md`, stage 5, and `docs/perf/261218/wait-queue-key.md`. In short: with two medium threads and a holder raised by hand the high thread waits 15 percent less, because a holder that is owed service is no longer switched out at the end of each request. With two medium threads the high thread also runs 31 ms after the `Mutex` was handed to it instead of 0.1, for a reason of its own ("How it was found"). `waitkey.bench` does not move.
+- One of the runs of `FairRequest.AThreadThatOwesALittleWaitsThatLongOnly` during this work failed, with 5 of 20 wakes late, while other programs kept the host busy. The two versions were then run side by side: 3 of 12 runs failed before the change and 2 of 6 after it, and 0 of 6 after it on a quieter host. So the test is sensitive to the host's load, and was before.
+- Not measured: hardware, a machine with more than one NUMA node, a long stress run, the time a pick takes.
+
+**Deliberately not done**
+- **The lag of a thread whose weight changes.** It is a defect of its own, older than this change, and what delays the hand-off above. Item 1 of `docs/repairs/261222/kernel-task-sched.md`.
+- **A reschedule after a change of weight.** It is a comparison under Fair now, so `Fair::profile_changed_preempt()` can be written. Item 3 of `docs/repairs/261216/kernel-task-sched.md`.
+- **The wakeup under round-robin**, which still sends the running thread to the back. Item 1 there.
+- **The slice of 64 ms**, and **Fair as the default.** With this change the slice decides how long a woken thread with a later deadline may have to wait, so its length matters more than it did.
+
+**How it was found**
+The item was found on 2026-12-16 by reading the pick beside Linux's. This change's own surprise was `inversion.bench`: the high thread ran 0.1 ms after the `Mutex` was handed to it before, and 31 ms after it now at the median, in every boot. A trace of the picks showed it owing 5 ms of virtual time when it woke, though it had run for 0.05 ms in all. A second trace, of every removal and placement, showed where that came from: the holder had inherited its weight with an unchanged lag, and the high thread's fell from +0.2 to -5.1 in that moment. A scratch build that scales the lag by the weights has the hand-off at 0.1 ms again.
+
+**The user's prediction**
+None: the user has paused predictions.
+
+**Three questions you should be able to answer**
+- Why does the running thread have to stay out of the tree, and what does the pick owe it for that?
+- When does a waiting thread that is already owed service get the CPU, and who wakes the CPU up for it?
+- Why is a new request not enough to make a yield give the CPU up?

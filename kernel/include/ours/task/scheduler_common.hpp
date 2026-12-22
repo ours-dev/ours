@@ -240,6 +240,23 @@ constexpr auto time_until_eligible(WeightedTime const sum, Weight const weight_s
     return to_real_time(SchedDuration(lacking.floor() + 1), running);
 }
 
+/// The CPU time the running thread, of |running| weight and at |offset|, has to be charged before it
+/// is not owed service any more. |sum| and |weight_sum| are as in time_until_eligible(). The mean
+/// follows the thread at its share of the weights, so the thread catches up with it at the share of
+/// the others, and there has to be another. Zero if the thread owes service already.
+[[nodiscard]]
+FORCE_INLINE
+constexpr auto time_until_ineligible(WeightedTime const sum, Weight const weight_sum,
+                                     SchedDuration const offset, Weight const running)
+    -> SchedDuration {
+    DEBUG_ASSERT(weight_sum > running);
+    if (!offset_is_eligible(sum, weight_sum, offset)) {
+        return SchedDuration{0};
+    }
+    auto const owed = (sum - weighted_offset(offset, weight_sum)) / (weight_sum - running);
+    return to_real_time(SchedDuration(owed.floor() + 1), running);
+}
+
 /// MID_WEIGHT's clock reads real time.
 static_assert(to_virtual_time(SchedDuration{1'000'000}, MID_WEIGHT) == SchedDuration{1'000'000});
 
@@ -406,6 +423,31 @@ static_assert(
         return true;
     }(),
     "a waiting thread is not owed service when it is said to be");
+
+/// After the time `time_until_ineligible()` answers the running thread owes service, over the same
+/// weights; a microsecond before, it does not. It starts 50 us of virtual time behind the other.
+static_assert(
+    [] {
+        constexpr Weight WEIGHTS[] = {MIN_WEIGHT, priority_to_weight(DEFAULT_PRIORITY), MID_WEIGHT,
+                                      MAX_WEIGHT};
+        constexpr auto BEHIND = SchedDuration{-50'000};
+        for (auto const running: WEIGHTS) {
+            for (auto const waiting: WEIGHTS) {
+                auto const weights = running + waiting;
+                auto const is_owed_after = [&](SchedDuration const ran) {
+                    auto const offset = BEHIND + to_virtual_time(ran, running);
+                    return offset_is_eligible(weighted_offset(offset, running), weights, offset);
+                };
+                auto const wait = time_until_ineligible(weighted_offset(BEHIND, running), weights,
+                                                        BEHIND, running);
+                if (is_owed_after(wait) || !is_owed_after(wait - SchedDuration{1'000})) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }(),
+    "a running thread does not owe service when it is said to");
 
 /// A thread placed with its placement_lag() is left with the lag it had, to two nanoseconds: at the
 /// ends and the middle of the weight table, beside threads of the same weights and beside many, for

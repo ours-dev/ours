@@ -182,9 +182,10 @@
   caller does not work the answer out from the weights, because what a weight
   means to the order of a queue and what a reschedule does to the running thread
   are the discipline's to know. A reschedule is not a free comparison here:
-  round-robin rotates the running thread at each, and Fair's pick leaves the
-  running thread out and switches to the first eligible waiter, so one by
-  default would switch a lock's owner out the moment it was boosted. Round-robin
+  round-robin rotates the running thread at each, so one by default would switch
+  a lock's owner out the moment it was boosted. Fair's pick weighs the running
+  thread since 2026-12-22, which keeps the CPU while it is owed service and no
+  waiter that is owed any has an earlier deadline. Round-robin
   answers never; until Fair answers, a change waits for the CPU's next
   reschedule for another reason. As for a wakeup
   (`Scheduler::unpark_preempt()`), a CPU running its idle thread is always sent
@@ -410,7 +411,7 @@ decided before it is built:
   it for the idle thread, so an idle CPU is woken by its timers alone. With no
   tick to look again on, `slice_left()` is also where a discipline says when a
   waiting thread should get the CPU by the passing of time alone, as Fair does
-  for one that owes a little. A
+  for one that owes a little, or that waits for the running thread to owe. A
   passed deadline only asks for a reschedule
   (`Scheduler::Current::on_preemption_deadline()`, Zircon
   `Scheduler::TimerTick()`); the reschedule charges and rotates. The

@@ -233,10 +233,13 @@ class Scheduler {
     /// run queue lock (kernel/tests/scheduler_test_access.hpp).
     friend struct SchedulerTestAccess;
 
-    /// The thread a run queue entry belongs to, for SchedulerTestAccess,
-    /// which is a friend of this class and not of Thread.
+    /// The thread a run queue entry belongs to, and a thread's entry, for
+    /// SchedulerTestAccess, which is a friend of this class and not of Thread.
     static auto thread_of(SchedulerState &ctx) -> Thread * {
         return Thread::of(&ctx);
+    }
+    static auto state_of(Thread &thread) -> SchedulerState & {
+        return thread.scheduler_state();
     }
 
     auto assert_thread_in_scheduler(Thread *thread) -> void;

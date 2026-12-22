@@ -365,6 +365,10 @@ auto Fair::on_thread_unpark(RunQueue &runtime, Thread *thread) -> void {
 ///
 ///  (2) from those tasks that meet (1), we select the one
 ///      with the earliest virtual deadline.
+///
+/// The running thread is one of them, though it is off the tree, unless it has
+/// just given the CPU up. It keeps the CPU at an equal deadline, and when no
+/// other thread is owed service.
 auto Fair::evaluate_next_thread(RunQueue &runtime, Thread *curr) -> Thread * {
     auto &rq = runtime.queue<Discipline::Normal>();
     rq.verify();
@@ -375,8 +379,9 @@ auto Fair::evaluate_next_thread(RunQueue &runtime, Thread *curr) -> Thread * {
     // waiter is then ahead of the mean, ineligible, and the running thread is
     // picked again for another whole slice.
     auto &curr_entity = curr->scheduler_state();
-    if (curr_entity.discipline() == Discipline::Normal &&
-        curr_entity.runqueue_state().is_active()) {
+    auto const wants_to_run_on =
+        curr_entity.discipline() == Discipline::Normal && curr_entity.runqueue_state().is_active();
+    if (wants_to_run_on) {
         update_thread(runtime, curr);
     }
 
@@ -388,9 +393,16 @@ auto Fair::evaluate_next_thread(RunQueue &runtime, Thread *curr) -> Thread * {
     }
 
     if (iter == rq.end()) {
-        return 0;
+        if (wants_to_run_on) {
+            return curr;
+        }
+        return nullptr;
     }
 
+    if (wants_to_run_on && !curr_entity.m_fair.has_yielded && rq.is_eligible(curr_entity) &&
+        curr_entity.virtual_deadline() <= iter->virtual_deadline()) {
+        return curr;
+    }
     return Thread::of(&*iter);
 }
 
@@ -424,6 +436,7 @@ auto Fair::set_next_object(RunQueue &runtime, SchedulerState &ctx) -> void {
     }
     rq.set_current(ctx);
     ctx.m_fair.is_awaiting_first_run = false;
+    ctx.m_fair.has_yielded = false;
 }
 
 /// The preemption deadline that ends the slice is set by the scheduler after
@@ -436,24 +449,26 @@ auto Fair::set_next_thread(RunQueue &runtime, Thread *next) -> void {
     set_next_object(runtime, ctx);
 }
 
-/// Until the request of |next| is spent, or sooner, until a waiting thread that
-/// this pick passed over because it owes service is owed it again. It gets there
-/// by the running thread's clock alone: no wakeup and no block tells the CPU, so
-/// unless it picks again then, the thread waits for the rest of the request.
+/// Until the request of |next| is spent, or sooner, until a waiting thread would
+/// win the pick from it. That happens by the running thread's clock alone: no
+/// wakeup and no block tells the CPU, so unless it picks again then, the thread
+/// waits for the rest of the request. A waiting thread wins once it is owed
+/// service itself and |next|, while that still is, has no earlier deadline.
 ///
 /// Which of them count depends on how |next| came to run:
 ///
-///  - It had the CPU already, and goes on because every waiting thread owes. The
-///    first of them that no longer does is to have it.
+///  - It had the CPU already and won the pick against them. They all count, so
+///    it goes on for as long as it would win.
 ///  - It came from the queue. Then a thread that woke and has not run since
 ///    counts, if its deadline comes before those of all who are owed service, so
-///    that it would be the next pick. Had it owed nothing it would have had the
-///    CPU at its wakeup, and that is only put off. A thread that had the CPU
-///    since does not count: it waits for its turn, and would otherwise cut the
-///    slice short the moment it is level with |next|, and |next| its own in
-///    turn, over and over.
+///    that it would be the next pick. Had it owed nothing it would have had its
+///    chance at the CPU at its wakeup, and that is only put off. A thread that
+///    had the CPU since does not count: it waits for its turn, and would
+///    otherwise cut the slice short the moment it is level with |next|, and
+///    |next| its own in turn, over and over.
 ///
-/// The walk ends at the first thread that is owed service, as the pick's does.
+/// The walk ends at the first thread that is owed service, as the pick's does:
+/// it is next once |next| owes, and nobody behind it is before that.
 auto Fair::slice_left(RunQueue &runtime, Thread *next) -> SchedDuration {
     auto &rq = runtime.queue<Discipline::Normal>();
     rq.verify();
@@ -462,24 +477,46 @@ auto Fair::slice_left(RunQueue &runtime, Thread *next) -> SchedDuration {
     // The thread switched to becomes the current one after this.
     auto const had_the_cpu = next == runtime.current_thread();
 
-    SchedulerState const *first = nullptr;
-    for (auto &waiting: rq) {
-        if (rq.is_eligible(waiting)) {
-            break;
+    // Of those that count, the first to be owed service: among the ones that win as
+    // soon as they are, and among the ones that also have to wait for |next| to owe.
+    SchedulerState const *earlier = nullptr;
+    SchedulerState const *later = nullptr;
+    auto const first_of = [](SchedulerState const *const first, SchedulerState const &waiting) {
+        if (first == nullptr || waiting.vruntime() < first->vruntime()) {
+            return &waiting;
         }
-        auto const counts = had_the_cpu || waiting.m_fair.is_awaiting_first_run;
-        if (counts && (first == nullptr || waiting.vruntime() < first->vruntime())) {
-            first = &waiting;
+        return first;
+    };
+    for (auto const &waiting: rq) {
+        auto const is_owed = rq.is_eligible(waiting);
+        if (had_the_cpu || (waiting.m_fair.is_awaiting_first_run && !is_owed)) {
+            if (waiting.virtual_deadline() < ctx.virtual_deadline()) {
+                earlier = first_of(earlier, waiting);
+            } else {
+                later = first_of(later, waiting);
+            }
+        }
+        if (is_owed) {
+            break;
         }
     }
 
-    auto const left = to_real_time(ctx.m_fair.vdeadline - ctx.m_fair.vruntime, ctx.weight());
-    if (first == nullptr) {
-        return left;
+    auto const sum = rq.total_vruntime();
+    auto const weights = rq.total_weight();
+    auto const until_owed = [&](SchedulerState const &waiting) {
+        return time_until_eligible(sum, weights, waiting.vruntime() - rq.zero_vruntime(),
+                                   ctx.weight());
+    };
+    auto left = to_real_time(ctx.m_fair.vdeadline - ctx.m_fair.vruntime, ctx.weight());
+    if (earlier != nullptr) {
+        left = std::min(left, until_owed(*earlier));
     }
-    return std::min(left,
-                    time_until_eligible(rq.total_vruntime(), rq.total_weight(),
-                                        first->vruntime() - rq.zero_vruntime(), ctx.weight()));
+    if (later != nullptr) {
+        auto const until_next_owes =
+            time_until_ineligible(sum, weights, ctx.vruntime() - rq.zero_vruntime(), ctx.weight());
+        left = std::min(left, std::max(until_owed(*later), until_next_owes));
+    }
+    return left;
 }
 
 /// |curr| voluntarily gives up the cpu.
@@ -487,10 +524,14 @@ auto Fair::slice_left(RunQueue &runtime, Thread *next) -> SchedDuration {
 /// Under EEVDF the pick is "the eligible object with the earliest virtual
 /// deadline", so yielding is not a requeue -- it is giving up that earliest
 /// deadline. What is left of the request is given up and another one started,
-/// which puts the deadline one whole request out: that is what lets some other
-/// runnable thread win the next pick, while leaving eligibility (and therefore
-/// long-run fairness) untouched. A whole request is as far as it goes, however
-/// often the thread yields.
+/// which puts the deadline one whole request out, while leaving eligibility (and
+/// therefore long-run fairness) untouched. A whole request is as far as it goes,
+/// however often the thread yields.
+///
+/// That deadline can still be the earliest, for a thread that is owed much or
+/// whose requests are short, and a thread that yields until another one has done
+/// something would then hold the CPU against it. So the thread also stays out of
+/// the pick it asks for here: any other that is owed service comes before it.
 auto Fair::yield_thread(RunQueue &runtime, Thread *curr) -> void {
     auto &rq = runtime.queue<Discipline::Normal>();
     rq.verify();
@@ -505,7 +546,9 @@ auto Fair::yield_thread(RunQueue &runtime, Thread *curr) -> void {
     // up-to-date vruntime rather than a stale one.
     update_thread(runtime, curr);
 
-    start_request(curr->scheduler_state());
+    auto &ctx = curr->scheduler_state();
+    start_request(ctx);
+    ctx.m_fair.has_yielded = true;
 
     runtime.mark_preempt_pending();
 }

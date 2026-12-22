@@ -200,6 +200,8 @@ struct FairState {
     usize generations;
     /// Woken, and not run since (Fair::slice_left()).
     bool is_awaiting_first_run;
+    /// Gave the CPU up (Fair::yield_thread()), and has not been picked since.
+    bool has_yielded;
 };
 
 /// The round-robin discipline's per-thread state: where the thread stands in
