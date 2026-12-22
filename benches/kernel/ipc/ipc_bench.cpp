@@ -1294,13 +1294,75 @@ namespace {
     //   2-worker-mpmc-fan-in 32-client 2-worker shared Port vs 2-worker Endpoint MPMC
     // =========================================================================
 
+    /// Another thread that takes a table's lock over and over, as a process passing handles to the
+    /// table's owner does, but never stopping: the worst a lookup can meet. It only looks up, since
+    /// a table that is borrowed from has one remover. Does nothing until start().
+    class BusyTable {
+      public:
+        BusyTable() = default;
+        USTL_NO_MOVEABLE_AND_COPYABLE(BusyTable);
+
+        ~BusyTable() {
+            if (!m_started) {
+                return;
+            }
+            m_stop.store(true, std::memory_order_release);
+            while (!m_done.load(std::memory_order_acquire)) {
+                auto _ = task::Thread::Current::sleep_for(Milliseconds{1}, task::Interruptible::No);
+            }
+        }
+
+        /// Starts looking |value| up in |table|, both of which outlive this.
+        [[nodiscard]]
+        auto start(HandleTable &table, ours::Uandle const value) -> Status {
+            m_table = &table;
+            m_value = value;
+            auto *const thread =
+                task::Thread::spawn("ipc-bench-busy-table", &run, this, task::DEFAULT_PRIORITY);
+            if (thread == nullptr) {
+                return Status::NoMemory;
+            }
+            auto const other = mm::CpuLocal::current_cpu() == 0 ? CpuNum{1} : CpuNum{0};
+            thread->set_cpu_affinity_hard(CpuMask::of(other));
+            auto _ = thread->detach();
+            auto _ = thread->resume();
+            m_started = true;
+            return Status::Ok;
+        }
+
+      private:
+        static auto run(void *const arg) -> i32 {
+            auto &self = *static_cast<BusyTable *>(arg);
+            while (!self.m_stop.load(std::memory_order_acquire)) {
+                ustl::Arc<object::Dispatcher> found;
+                Rights held = Rights::None;
+                auto _ = self.m_table->get_untyped(self.m_value, &found, &held);
+            }
+            self.m_done.store(true, std::memory_order_release);
+            return 0;
+        }
+
+        HandleTable *m_table = nullptr;
+        ours::Uandle m_value = ours::Uandle::Invalid;
+        std::atomic<bool> m_stop{false};
+        std::atomic<bool> m_done{false};
+        bool m_started = false;
+    };
+
     auto run_legacy_channel_call(KernelLegacyFixture &fx, ScopedBenchAspace &aspace,
-                                 SampleMetrics *const out) -> Status {
+                                 bool const busy_table, SampleMetrics *const out) -> Status {
         if (auto const st = fx.setup(/*clients=*/1, /*with_irq=*/false); st != Status::Ok) {
             return st;
         }
         u64 checksum = 0;
         u32 txid = 1;
+
+        BusyTable busy;
+        if (busy_table) {
+            if (auto const st = busy.start(*fx.client_table, fx.client_chs[0]); st != Status::Ok) {
+                return st;
+            }
+        }
 
         auto const start = time::SteadyClock::now();
         for (usize i = 0; i < INLINE_RPCS_PER_ROUND; ++i) {
@@ -1450,7 +1512,7 @@ namespace {
     };
 
     auto run_ring_endpoint_call(KernelEventRingFixture &fx, ScopedBenchAspace &aspace,
-                                SampleMetrics *const out) -> Status {
+                                bool const busy_table, SampleMetrics *const out) -> Status {
         if (auto const st = fx.setup(aspace, /*clients=*/0, /*with_frame=*/false,
                                      /*with_irq=*/false);
             st != Status::Ok) {
@@ -1484,6 +1546,13 @@ namespace {
         fx.heap_allocs = 0;
         u64 checksum = 0;
         u32 corr = 1;
+
+        BusyTable busy;
+        if (busy_table) {
+            if (auto const st = busy.start(*endpoint.client, client_ep_send); st != Status::Ok) {
+                return st;
+            }
+        }
 
         auto const start = time::SteadyClock::now();
         for (usize i = 0; i < INLINE_RPCS_PER_ROUND; ++i) {
@@ -1772,6 +1841,7 @@ namespace {
         IrqAsync,
         Lifecycle32,
         ChannelCall1,
+        ChannelCall1BusyTable,
         Worker2Mpmc,
     };
 
@@ -1790,8 +1860,9 @@ namespace {
         {"32-session-lifecycle", ScenarioId::Lifecycle32, 1},
     }};
 
-    constexpr std::array<ScenarioDef, 2> EXTENDED_SCENARIOS{{
+    constexpr std::array<ScenarioDef, 3> EXTENDED_SCENARIOS{{
         {"1-msg-channel-call", ScenarioId::ChannelCall1, 1},
+        {"1-msg-call-busy-table", ScenarioId::ChannelCall1BusyTable, 1},
         {"2-worker-mpmc-fan-in", ScenarioId::Worker2Mpmc, FAN_IN_CLIENTS},
     }};
 
@@ -1841,7 +1912,9 @@ namespace {
             case ScenarioId::Lifecycle32:
                 return run_legacy_lifecycle(fx, out);
             case ScenarioId::ChannelCall1:
-                return run_legacy_channel_call(fx, aspace, out);
+                return run_legacy_channel_call(fx, aspace, /*busy_table=*/false, out);
+            case ScenarioId::ChannelCall1BusyTable:
+                return run_legacy_channel_call(fx, aspace, /*busy_table=*/true, out);
             case ScenarioId::Worker2Mpmc:
                 return run_legacy_2worker_mpmc(fx, aspace, order, out);
         }
@@ -1865,7 +1938,9 @@ namespace {
             case ScenarioId::Lifecycle32:
                 return run_ring_lifecycle(fx, aspace, out);
             case ScenarioId::ChannelCall1:
-                return run_ring_endpoint_call(fx, aspace, out);
+                return run_ring_endpoint_call(fx, aspace, /*busy_table=*/false, out);
+            case ScenarioId::ChannelCall1BusyTable:
+                return run_ring_endpoint_call(fx, aspace, /*busy_table=*/true, out);
             case ScenarioId::Worker2Mpmc:
                 return run_ring_2worker_mpmc(fx, aspace, order, out);
         }
