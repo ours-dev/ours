@@ -236,10 +236,13 @@ namespace {
                 return;
             }
             auto const page = random(PAGES);
-            switch (random(10)) {
+            switch (random(11)) {
                 case 0:
                 case 1:
                     write(*object, page);
+                    break;
+                case 10:
+                    zero(*object, page);
                     break;
                 case 2:
                     write_mapped(*object, page);
@@ -320,6 +323,21 @@ namespace {
                 return;
             }
             object.pages[page] = tag;
+            check_mapped(object);
+        }
+
+        /// A run of pages from |page|, read zero in this object and as before in
+        /// every other.
+        auto zero(Object &object, usize const page) -> void {
+            auto const length = 1 + random(PAGES - page);
+            if (object.vmo->zero(page * PAGE_SIZE, length * PAGE_SIZE) != Status::Ok) {
+                fail("zero", page, 0, 0);
+                return;
+            }
+            for (usize at = page; at < page + length; ++at) {
+                object.pages[at] = 0;
+                check_read(object, at);
+            }
             check_mapped(object);
         }
 

@@ -73,6 +73,18 @@ class VmObject: public ustl::RefCounted<VmObject, ustl::sync::ThreadSafePolicy> 
         return Status::NotSupported;
     }
 
+    /// Makes [offset, offset + size) read zero, as writing zeros would, without
+    /// committing a page to hold them. Any byte range. A clone made before
+    /// keeps reading what it read, and a pinned page keeps its frame.
+    ///
+    /// OutOfRange for a range not inside the object; Ok for an empty one.
+    /// NotSupported for an object with a page source, and for one that has no
+    /// pages of its own (the default). OutOfMem may leave a prefix zeroed;
+    /// calling again is safe.
+    virtual auto zero(usize offset, usize size) -> Status {
+        return Status::NotSupported;
+    }
+
     /// Makes the object |size| bytes long, which must be a whole number of
     /// pages. Growing gives it a tail that reads zero; shrinking gives back the
     /// pages of the tail, takes every entry that maps it, and leaves a mapping

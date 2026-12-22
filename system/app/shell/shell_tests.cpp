@@ -4351,8 +4351,6 @@ auto check_vmo_op_range(ours::Uandle const vma, ours::Uandle const bootfs) -> vo
     // The operation.
     ok &= expect("shell: vmo_op_range(Commit) = ", ours::vmo_op_range(vmo, VmoOp::Commit, 0, PAGE),
                  Status::NotSupported);
-    ok &= expect("shell: vmo_op_range(Zero) = ", ours::vmo_op_range(vmo, VmoOp::Zero, 0, PAGE),
-                 Status::NotSupported);
     ok &= expect("shell: vmo_op_range(op 0) = ",
                  ours::vmo_op_range(vmo, static_cast<VmoOp>(0), 0, PAGE), Status::InvArgs);
     ok &= expect("shell: vmo_op_range(op 99) = ",
@@ -4402,6 +4400,19 @@ auto check_vmo_op_range(ours::Uandle const vma, ours::Uandle const bootfs) -> vo
         if (!again) {
             auto _ = ort::debug_line("shell: a decommitted range DID NOT take a new write");
         }
+    }
+
+    ok &= expect("shell: vmo_op_range(Zero, part of page 0) = ",
+                 ours::vmo_op_range(vmo, VmoOp::Zero, 0, 1), Status::Ok);
+    ok &= expect("shell: vmo_op_range(Zero, past the end) = ",
+                 ours::vmo_op_range(vmo, VmoOp::Zero, 4 * PAGE, 1), Status::OutOfRange);
+    if (at != ours::VirtAddr{0}) {
+        auto const zeroed = reads(0, 0) && reads(1, 0x99) && reads(3, 0x43);
+        ok &= zeroed;
+        if (!zeroed) {
+            auto _ = ort::debug_line("shell: a zeroed byte DOES NOT read zero");
+        }
+        bytes[0] = 0x40;
     }
 
     // The range.

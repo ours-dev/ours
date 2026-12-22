@@ -121,12 +121,21 @@ and only for a node that has no parent and no page source: a hole of any other
 node reads what is above it or what the source supplies, not zero. A clone puts
 a hidden node above the origin, so a cloned VMO refuses until its clone is gone
 and the hidden node is merged away; what zeroes a range of such a VMO is the
-`Zero` operation, which needs zero markers and is not built. A pinned page in
+`Zero` operation (`mm::VmObject::zero()`). A pinned page in
 the range is BadState. Reference: Zircon `VmCowPages::DecommitRange()`. A slice
 here is a window over the same node, so a decommit through one frees the pages
 of its window, which a write of zeros through it could do too; Zircon refuses
 because its slice is a child node with a parent. Design:
 `.agents/tasks/archive/2612/vmo-decommit/DESIGN.md`.
+
+## VMO zero (user decision, 2026-12-21)
+
+`VmoOp::Zero` is a write of zeros made cheaper, so it takes what a write
+takes. It zeroes a pinned page in place rather than answer BadState as
+decommit does, and it takes any byte range rather than whole pages. A
+source-backed VMO is NotSupported: with no write-back there is nothing to say
+what a zero marker means to the pager. Design:
+`.agents/tasks/vmo-zero/DESIGN.md`.
 
 ## VMO resize (user decision, 2026-12-15)
 

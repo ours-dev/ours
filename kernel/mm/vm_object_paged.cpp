@@ -404,6 +404,48 @@ auto VmObjectPaged::create_clone(usize const offset, usize const size,
     return Status::Ok;
 }
 
+auto VmObjectPaged::zero(usize const offset, usize const size) -> Status {
+    m_canary.verify<Self>();
+
+    Guard guard{m_lock, lock_order()};
+    if (size > m_size || offset > m_size - size) {
+        return Status::OutOfRange;
+    }
+    if (size == 0) {
+        return Status::Ok;
+    }
+    if (m_cow_pages->has_page_source()) {
+        return Status::NotSupported;
+    }
+    assert_cow_pages_locked();
+
+    // In the pages' bytes: the part of a page at each end, then the whole
+    // pages between them. The ends go first, since they may need a copy.
+    auto const begin = m_cow_offset + offset;
+    auto const end = begin + size;
+    auto const whole_begin = ustl::round_up(begin, PAGE_SIZE);
+    auto const whole_end = ustl::round_down(end, PAGE_SIZE);
+    if (whole_begin > whole_end) {
+        return m_cow_pages->zero_in_page_locked(begin, size);
+    }
+    if (begin < whole_begin) {
+        if (auto const status = m_cow_pages->zero_in_page_locked(begin, whole_begin - begin);
+            status != Status::Ok) {
+            return status;
+        }
+    }
+    if (whole_end < end) {
+        if (auto const status = m_cow_pages->zero_in_page_locked(whole_end, end - whole_end);
+            status != Status::Ok) {
+            return status;
+        }
+    }
+    if (whole_begin == whole_end) {
+        return Status::Ok;
+    }
+    return m_cow_pages->zero_pages_locked(whole_begin, whole_end - whole_begin);
+}
+
 auto VmObjectPaged::resize(usize const size) -> Status {
     m_canary.verify<Self>();
 

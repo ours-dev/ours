@@ -223,6 +223,11 @@ kernel_test("vmo_decommit") {
   deps = _HEADER_DEPS
 }
 
+kernel_test("vmo_zero") {
+  sources = [ "vmo_zero_test.cpp" ]
+  deps = _HEADER_DEPS
+}
+
 kernel_test("vmo_cow_stress") {
   sources = [ "vmo_cow_stress_test.cpp" ]
   deps = _HEADER_DEPS
@@ -470,6 +475,7 @@ source_set("kernel.tests") {
     ":vmo_snapshot",
     ":vmo_cow_stress",
     ":vmo_decommit",
+    ":vmo_zero",
     ":vmo_resize",
     ":vmo_pin",
     ":wait_queue",
