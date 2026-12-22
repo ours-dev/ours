@@ -18,7 +18,7 @@ Not measured yet; this is the hypothesis to test first. The joinable path of `Th
 The reverted early signal did not wait for the worker: the thread woke its joiner itself, and the Dpc only freed the descriptor later.
 
 **Change**
-Measure before choosing, and take the options to the user (see "Working with the user" in CLAUDE.md).
+Measure before choosing, and take the options to the user.
 
 The measurements to take first:
 - For each round, the time from the target's `set_state_dead()` to the joiner's wake-up.

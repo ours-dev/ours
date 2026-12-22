@@ -3,7 +3,7 @@
 //
 // Preempt.SlicesEndAtTheDeadline: a slice ends at its CPU's preemption
 // deadline, a slot in the CPU's timer queue, and nothing else ends it (step 3
-// of .agents/tasks/idle-power/PLAN.md). What it checks, over one second on a
+// of .agents/tasks/archive/2610/idle-power/PLAN.md). What it checks, over one second on a
 // quiet machine:
 //
 //   - two threads spinning on the highest online CPU take turns, and every

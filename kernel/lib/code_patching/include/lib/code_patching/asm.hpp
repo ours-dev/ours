@@ -25,7 +25,6 @@ _.code_patch_reset
 ///       the linked binary.
 ///
 .macro .code_patch_start name
-    // Reject nested or overlapping patches.
     _.code_patch_assert
 
     // Mark "inside a patch" so the next .code_patch_start before a

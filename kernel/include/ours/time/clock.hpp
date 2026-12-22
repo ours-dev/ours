@@ -100,8 +100,14 @@ class SteadyClock {
   public:
     using TimePoint = TimePoint<Self>;
 
+    /// Reads zero, and does not advance, until the first source enrolls (the HPET, at
+    /// InitLevel::Irq + 2). A zero read before then is a usable timestamp but not a base for a
+    /// deadline: zero plus any duration is never reached. So code that waits on this clock must
+    /// run after that level.
     static auto now() -> TimePoint;
 
+    /// The raw counter of the current source. Not for deadlines: there is no duration-to-ticks
+    /// conversion, and a count means nothing across a source switch.
     static auto ticks() -> Ticks;
 
     [[nodiscard]]

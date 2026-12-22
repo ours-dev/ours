@@ -147,23 +147,12 @@ Mutex::acquire_slowpath(Duration spining_duration, task::Thread *current_thread,
         return false;
     };
 
-    // The deadline is on the steady clock's time rather than in raw ticks:
-    // there is no duration-to-ticks conversion to build it with, and a tick
-    // count means nothing across a clock-source switch. Before the first clock
-    // source enrolls, the steady clock reads zero and stays there
-    // (Clock::time_of), so a deadline on it would never arrive: one look then,
-    // and the queue's lock.
-    auto const deadline = [spining_duration] {
-        auto until = time::SteadyClock::now();
-        if (until.time_since_epoch() != Duration::zero()) {
-            until += spining_duration;
-        }
-        return until;
-    };
-
     WokenFrom woken_from;
     auto const token = concurrent::ChainLockTokenGenerator::next();
-    auto spin_until = deadline();
+    auto const spin_start = time::SteadyClock::now();
+    DEBUG_ASSERT(spin_start.time_since_epoch() != Duration::zero(),
+                 "a mutex is contended before the steady clock runs");
+    auto spin_until = spin_start + spining_duration;
     while (true) {
         // The adaptive spin: keep looking on the bet that the holder is running
         // on another CPU and about to let go, which is far cheaper than parking
@@ -203,7 +192,6 @@ Mutex::acquire_slowpath(Duration spining_duration, task::Thread *current_thread,
             if constexpr (TimesliceExtensionEnabled) {
                 if (current_thread->preemption_state().has_preempt_request()) {
                     preempt_disabler.enable();
-                    // Give current CPU a chance to reschedule.
                     preempt_disabler.disable();
                 }
             }
@@ -216,7 +204,7 @@ Mutex::acquire_slowpath(Duration spining_duration, task::Thread *current_thread,
             case Attempt::Taken:
                 return acquired();
             case Attempt::Woken:
-                spin_until = deadline();
+                spin_until = time::SteadyClock::now() + spining_duration;
                 break;
             case Attempt::Again:
                 break;
@@ -338,7 +326,6 @@ auto Mutex::take_or_park(task::Thread *current_thread, WokenFrom &woken_from,
 
     auto const status = m_waiters.park_and_assign_owner_locked(
         current_thread, time::Deadline::infinite(), *locked, task::Interruptible::No, kept);
-    // Held again on the way back from the park.
     pi_lock.release();
     if (status != Status::Ok) {
         return Attempt::CouldNotPark;

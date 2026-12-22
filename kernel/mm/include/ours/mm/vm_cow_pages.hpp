@@ -368,7 +368,7 @@ class VmCowPages: public ustl::RefCounted<VmCowPages, ustl::sync::ThreadSafePoli
     /// outstanding is completed, its waiter retries and fails, and a fault on
     /// a page that is not here fails at once instead of asking. The pages
     /// supplied before stay, and keep being read and mapped (decision D5 of
-    /// .agents/tasks/user-pager). Nothing for a node with no source.
+    /// .agents/tasks/archive/2610/user-pager). Nothing for a node with no source.
     TA_REQUIRES(m_lock)
     auto detach_source_locked() -> void;
 

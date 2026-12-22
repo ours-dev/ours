@@ -116,7 +116,6 @@ auto TickBroadcast::leave(CpuNum cpu) -> void {
         return;
     }
 
-    // The leaver may have been the earliest.
     // Counted if the device refused; a leaver has no use for the answer.
     auto _ = rearm_locked();
 }
@@ -178,7 +177,6 @@ auto TickBroadcast::on_device_event() -> void {
         Guard<sync::SpinLock, IrqSave> guard(m_lock);
         auto const now = SteadyClock::now();
 
-        // It fired, so nothing is armed any more.
         m_armed = INFINITE_TIME;
         for (CpuNum cpu = 0; cpu < MAX_CPU; ++cpu) {
             if (m_members.test(cpu) && m_deadlines[cpu] <= now) {

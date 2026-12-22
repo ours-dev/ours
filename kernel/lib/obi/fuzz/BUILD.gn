@@ -1,0 +1,15 @@
+# Copyright 2026 The Ours Authors. All rights reserved.
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+import("//build/testing/fuzzer.gni")
+
+ours_fuzzer("container_fuzzer") {
+  sources = [ "container_fuzzer.cpp" ]
+  deps = [
+    "//kernel/lib/lz4",
+    "//kernel/lib/obi",
+  ]
+  corpus_dir = "corpus"
+  visibility = [ "*" ]
+}

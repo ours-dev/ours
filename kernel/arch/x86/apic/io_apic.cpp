@@ -25,7 +25,7 @@ namespace {
     ustl::views::Span<arch::IoApic> IOAPICS;
 
     /// LI, the IO-APIC register lock of
-    /// `.agents/tasks/microkernel-interrupts/DESIGN.md`. Every access to an
+    /// `.agents/tasks/archive/2610/microkernel-interrupts/DESIGN.md`. Every access to an
     /// IO-APIC's registers in this file happens under it: each IOREGSEL and
     /// IOWIN pair, each read-modify-write of a redirection entry, the EOI
     /// register.
@@ -228,10 +228,8 @@ auto init_io_apic(ustl::views::Span<arch::IoApic> const &ioapics,
     }
 
     for (auto i = usize{0}; i < nr_ioapics; ++i) {
-        // Inplacement new to re-construct IO-APIC descriptor.
         IOAPICS[i] = ioapics[i];
 
-        // Then need we create MMIO for per IoApic
         VirtAddr mmio_virt = VirtAddr::Invalid;
         for (auto j = usize{0}; j < i; ++j) {
             if (IOAPICS[i].phys_base() == IOAPICS[j].phys_base()) {

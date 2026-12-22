@@ -1,0 +1,86 @@
+# Copyright 2026 The Ours Authors. All rights reserved.
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+# Declares a host fuzz target implementing `LLVMFuzzerTestOneInput`.
+#
+# In a build configured with the host `fuzzer` variant (`"fuzzer"` in
+# `toolchain_variant.tags`), the target links `-fsanitize=fuzzer` so libFuzzer
+# provides `main()` and drives coverage-guided mutation.
+#
+# In every other host build (default `bringup.x86`, `asan-ubsan`, `coverage`),
+# the target links `//system/lib/testing/fuzz:smoke_main` instead: a small
+# deterministic driver that replays the checked-in seed corpus plus fixed edge
+# inputs and exits 0. This keeps every fuzz target compiling and smoke-tested
+# on every regular verification run with zero extra runtime downloads.
+#
+# Parameters:
+#   sources (required): C++ files defining `LLVMFuzzerTestOneInput`.
+#   deps (optional): Libraries exercised by the fuzzer.
+#   corpus_dir (optional): Directory of checked-in seed files.
+#   dict (optional): Optional libFuzzer dictionary file.
+#   visibility (optional): Target visibility.
+template("ours_fuzzer") {
+  assert(defined(invoker.sources), "ours_fuzzer($target_name) requires sources")
+
+  _is_live_fuzzer = toolchain_variant.tags + [ "fuzzer" ] - [ "fuzzer" ] !=
+                    toolchain_variant.tags
+
+  _config_name = "${target_name}.fuzzer_config"
+  config(_config_name) {
+    if (_is_live_fuzzer) {
+      ldflags = [ "-fsanitize=fuzzer" ]
+    } else if (defined(invoker.corpus_dir)) {
+      _rebased_corpus = rebase_path(invoker.corpus_dir, root_build_dir)
+      defines = [ "OURS_FUZZ_CORPUS_DIR=\"$_rebased_corpus\"" ]
+    }
+  }
+
+  _corpus_meta = ""
+  if (defined(invoker.corpus_dir)) {
+    _corpus_meta = rebase_path(invoker.corpus_dir, "//")
+  }
+  _dict_meta = ""
+  if (defined(invoker.dict)) {
+    _dict_meta = rebase_path(invoker.dict, "//")
+  }
+
+  executable(target_name) {
+    testonly = true
+    forward_variables_from(invoker,
+                           [
+                             "configs",
+                             "data_deps",
+                             "defines",
+                             "deps",
+                             "include_dirs",
+                             "sources",
+                             "visibility",
+                           ])
+    if (!defined(deps)) {
+      deps = []
+    }
+    if (!defined(configs)) {
+      configs = []
+    }
+    configs += [ ":$_config_name" ]
+    if (!_is_live_fuzzer) {
+      deps += [ "//system/lib/testing/fuzz:smoke_main" ]
+    }
+
+    _full_label = get_label_info(":$target_name", "label_with_toolchain")
+    _output_rel = rebase_path("$target_out_dir/$target_name", root_build_dir)
+    metadata = {
+      ours_fuzzers = [
+        {
+          label = _full_label
+          name = target_name
+          output = _output_rel
+          corpus_dir = _corpus_meta
+          dict = _dict_meta
+          live = _is_live_fuzzer
+        },
+      ]
+    }
+  }
+}

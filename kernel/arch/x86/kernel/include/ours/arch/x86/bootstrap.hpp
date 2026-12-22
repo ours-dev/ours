@@ -36,7 +36,6 @@ struct BootstrapData {
     u32 long_mode_phys_entry;
     u32 lond_mode_cs;
 
-    // High half address space.
     VirtAddr long_mode_virt_entry;
 
     /// What the CPU being started needs before it can run C: the stack to run

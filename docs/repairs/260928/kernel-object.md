@@ -1,6 +1,6 @@
 # kernel-object outstanding repairs
 
-Performance items, per "Working with the user" in CLAUDE.md: to be done after the features settle, and discussed with the user one at a time, with numbers.
+Performance items: to be done after the features settle, and discussed with the user one at a time, with numbers.
 
 ## 1. Everything a thread start does runs inside the process lock; measure how long that is held
 

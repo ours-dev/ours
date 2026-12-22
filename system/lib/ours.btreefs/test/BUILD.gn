@@ -11,3 +11,15 @@ executable("ours.btreefs") {
   ]
   visibility = [ "*" ]
 }
+
+executable("btreefs_pbt") {
+  testonly = true
+  sources = [ "ours_btreefs_pbt.cpp" ]
+  deps = [
+    "//system/lib/ours.btreefs",
+    "//system/lib/testing/pbt",
+    "//vendor/googletest:gtest",
+    "//vendor/googletest:gtest_main",
+  ]
+  visibility = [ "*" ]
+}

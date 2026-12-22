@@ -3,7 +3,7 @@
 //
 // PageReclaim.GivesPagesBackOldestFirstAndAsksAgain: the pages a page source
 // supplied are given back, the oldest first, and asked of the source again
-// when they are needed (.agents/tasks/page-reclaim, step 4).
+// when they are needed (.agents/tasks/archive/2610/page-reclaim, step 4).
 //
 //   - PageQueues::reclaim() evicts the oldest reclaimable pages first, and no
 //     more than it was asked for;
@@ -41,6 +41,7 @@
 // Why an in-kernel test: the queues are the real nodes', filled by the real
 // VMO paths, and the stress needs threads.
 #include <ours/arch/aspace_layout.hpp>
+#include <ours/cpu.hpp>
 #include <ours/mm/alloc_flags.hpp>
 #include <ours/mm/memmap.hpp>
 #include <ours/mm/memory_reclaimer.hpp>
@@ -163,7 +164,6 @@ namespace {
         auto &node = const_cast<ustl::Arc<mm::VmCowPages> &>(vmo.cow_pages());
         Guard guard{node->lock(), node->lock_order()};
         auto cursor = node->lookup_cursor_locked(index * P, P);
-        // Looking is not using.
         cursor.disable_mark_accessed();
         auto const found = cursor.maybe_page();
         if (found.is_none()) {
@@ -510,6 +510,10 @@ namespace {
     }
 
     auto check_zero_race() -> void {
+        if (Cpu::num_online_cpus() < 2) {
+            log::info("pagereclaim:   zero-page dedup race needs two online CPUs, skipped");
+            return;
+        }
         auto vmo = make_anonymous(RACE_PAGES);
         ustl::Arc<mm::VmAspace> aspace;
         if (!vmo ||

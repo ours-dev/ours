@@ -208,7 +208,6 @@ auto Thread::resume() -> Status {
     Guard<sync::ChainSpinLock, lockdep::IrqSaveAndPreemptDisable> guard{get_pi_lock()};
     auto const state = this->state();
 
-    // Do nothing to a dead thread.
     if (state == State::Dead) {
         return Status::Ok;
     }
@@ -275,14 +274,13 @@ auto Thread::try_suspend_or_kill(SuspendOrKillOp op) -> bool {
     Guard<sync::ChainSpinLock, lockdep::IrqSaveAndPreemptDisable> thread_guard{get_pi_lock()};
     auto const curr_state = state();
 
-    // Attempt to kill a thread in dead state, so do nothing. Just get out of here.
     if (curr_state == State::Dead) {
         set_signals.cancel();
         return true;
     }
 
-    // Invoke it before to handle the following cases since in the code bottom thread
-    // switching may happens.
+    // Write Kill/Suspend before any branch below unparks or switches: the target
+    // must see the bits on its next run (process_pending_signals()).
     set_signals.invoke();
 
     switch (curr_state) {
@@ -324,10 +322,6 @@ auto Thread::try_suspend_or_kill(SuspendOrKillOp op) -> bool {
             break;
         }
         case State::Parked: {
-            // The thread is in general **Waiting** state(usually means parked or sleeping).
-
-            // And it is not interruptible so just set the corresponding signal, which will
-            // be handle after the thread woken.
             if (!m_waiter_state.is_interruptible()) {
                 return true;
             }
@@ -624,7 +618,6 @@ auto Thread::Current::become_idle() -> void {
     // equivalent one and gave the convention two spellings to keep in sync.
     Scheduler::Current::set_idling(true);
 
-    // Mark this thread preemptible and wait other one's preemption request.
     current_thread->preemption_state().add_pending();
 
     arch::local_irq_enable();
@@ -719,7 +712,6 @@ auto Thread::Current::do_suspend() -> void {
     current_thread->m_canary.verify<Self>();
 
     if (current_thread->m_user_thread) {
-        // ThreadDispatcher::on_suspend() answers only Ok.
         auto _ = current_thread->m_user_thread->on_suspend();
     }
 
@@ -739,12 +731,9 @@ auto Thread::Current::do_suspend() -> void {
         if (current_thread->check_kill_signal()) {
             need_exit = true;
         } else if (!!(current_thread->signals() & ThreadSignals::Suspend)) {
-            // Clear the signal suspending.
             ktl::write_once(current_thread->m_signals,
                             current_thread->m_signals & ~ThreadSignals::Suspend);
 
-            // Mark this thread suspend so rescheduling not to place it
-            // onto runqueue again.
             current_thread->set_state_suspend();
 
             Scheduler::Current::reschedule(current_thread);
@@ -760,7 +749,6 @@ auto Thread::Current::do_suspend() -> void {
     }
 
     if (current_thread->m_user_thread) {
-        // ThreadDispatcher::on_resume() answers only Ok.
         auto _ = current_thread->m_user_thread->on_resume();
     }
 }
@@ -874,7 +862,6 @@ auto Thread::Current::kill() -> void {
     // condition said the opposite, which demanded the idle thread and
     // refused every other one.
     DEBUG_ASSERT(!current_thread->is_idle_thread(), "Try to kill the idle thread");
-    // suspend_or_kill() answers only Ok.
     auto _ = current_thread->kill();
 }
 
@@ -898,8 +885,6 @@ auto Thread::Current::exit(i32 retcode) -> void {
     log::trace("Thread |{}| is preparing exiting", current_thread->name());
 
     if (current_thread->m_user_thread) {
-        // ThreadDispatcher::on_exit() answers ProcessDispatcher::detach_thread()'s
-        // Ok, the only answer it has.
         auto _ = current_thread->m_user_thread->on_exit();
     }
 

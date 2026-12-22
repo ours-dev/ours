@@ -48,8 +48,8 @@ using InterruptDispatcherBase = SoloDispatcher<InterruptDispatcher, RIGHTS_DEFAU
 ///     by m_spinlock; the packet's fields are split between m_spinlock and the port's
 ///     interrupt lock, as PortInterruptPacket says.
 ///   - m_spinlock, L2 in the design's lock order (L1 -> L2 -> {LI, L3},
-///     .agents/tasks/microkernel-interrupts/DESIGN.md). A spin lock, held with interrupts
-///     off, because a physical line's handler takes it in interrupt context, under the
+///     .agents/tasks/archive/2610/microkernel-interrupts/DESIGN.md). A spin lock, held with
+///     interrupts off, because a physical line's handler takes it in interrupt context, under the
 ///     line's lock, L1. The port's interrupt lock, L3, is taken under it to queue or take
 ///     back the packet. It is never held across unmask_interrupt(), which on a physical
 ///     line takes L1 (L2 -> L1 against the handler's L1 -> L2).

@@ -404,7 +404,7 @@ auto start(Request const &request) -> ustl::Result<Started, Status> {
     if (request.clock_page != Uandle::Invalid) {
         constexpr auto OPTIONS =
             VmOptions::PermRead | VmOptions::Specific | VmOptions::Sealed | VmOptions::MapRange;
-        auto const offset = usize(ours::CLOCK_PAGE_BASE - ours::PROCESS_ASPACE_BASE);
+        auto const offset = ours::clock_page_offset();
         VirtAddr at{};
         if (auto const status = ours::vma_map(root.get(), OPTIONS, offset, request.clock_page, 0,
                                               usize(PAGE_SIZE), &at);

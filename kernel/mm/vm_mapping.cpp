@@ -20,7 +20,7 @@ static ObjectCache<VmMapping> VM_MAPPING_CACHE;
 
 namespace {
     /// The one large leaf a user mapping maps a block of its object's pages
-    /// with (.agents/tasks/large-pages): a block's size, 2 MiB, never 1 GiB
+    /// with (.agents/tasks/archive/2610/large-pages): a block's size, 2 MiB, never 1 GiB
     /// (decision D3).
     constexpr usize LARGE_LEAF = VmCowPages::BLOCK_SIZE;
 } // namespace
@@ -370,7 +370,6 @@ auto VmMapping::map_paged(VmObjectPaged *vmo, VirtAddr base, usize size, MapOpti
                 return status;
             }
         }
-        // Commit those uncovered units in for loop above.
         if (auto const status = coalescer.commit(); Status::Ok != status) {
             return status;
         }
@@ -384,14 +383,19 @@ auto VmMapping::map_physical(VmObjectPhysical *vmo, VirtAddr base, usize size) -
     m_canary.verify<Self>();
 
     DEBUG_ASSERT(vmo);
-    PhysAddr phys_base;
     // In the object's bytes, as map_paged() converts: the mapping may start
     // anywhere in the object, and |base| is an address. This passed
     // `base - m_base` alone, so a mapping at any object offset but 0 mapped
     // the object's first bytes instead.
-    auto status = vmo->lookup_contiguous(m_vmo_ofs + (base - m_base), size, &phys_base);
-    if (Status::Ok != status) {
-        return status;
+    auto const first_offset = m_vmo_ofs + (base - m_base);
+
+    // The whole range is checked before any page is installed, so a mapping
+    // that does not fit the object fails whole instead of part way.
+    if (size == 0) {
+        return Status::InvArgs;
+    }
+    if (first_offset > vmo->size() || size > vmo->size() - first_offset) {
+        return Status::OutOfRange;
     }
 
     constexpr static auto MAX_BATCH_PAGES = 32;
@@ -401,14 +405,18 @@ auto VmMapping::map_physical(VmObjectPhysical *vmo, VirtAddr base, usize size) -
         if (!(mmuf & MmuFlags::PermMask)) {
             continue;
         }
-        // The coalescer counts addresses from |region_base|, so the frames are
-        // counted from the same place: |phys_base| is |base|'s frame, and
-        // every region after the first starts further on.
-        auto const region_phys = phys_base + (region_base - base);
+        // Each page asks the object where it is, since the pages of a
+        // window of several runs are not one stretch of memory. The
+        // coalescer counts addresses from |region_base|, so the offsets are
+        // counted from the same place: every region after the first starts
+        // further on.
+        auto const region_offset = first_offset + (region_base - base);
         MappingCoalescer<MAX_BATCH_PAGES> coalescer(this, region_base, mmuf);
         for (usize offset = 0; offset < region_size; offset += PAGE_SIZE) {
-            if (auto const appended = coalescer.append(region_phys + offset);
-                Status::Ok != appended) {
+            auto const where = vmo->locate(region_offset + offset);
+            DEBUG_ASSERT(where, "page at offset {} of a physical VMO is outside it",
+                         region_offset + offset);
+            if (auto const appended = coalescer.append(where->phys); Status::Ok != appended) {
                 return appended;
             }
         }

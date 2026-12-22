@@ -35,7 +35,8 @@
 /// does), and the module loader's BootFS materialization is the deepest
 /// consumer; 16K overflowed into the objects below (EARLY_IDT first), which
 /// surfaced as corrupted globals and silent triple faults mid-boot.
-.object EARLY_STACK, type=bss, scope=global, align=8
+// x86-64 SysV ABI requires 16-byte stack alignment at every call boundary.
+.object EARLY_STACK, type=bss, scope=global, align=16
     .skip (PAGE_SIZE << 6) // 256K
 .label EARLY_STACK_END, global
 .end_object

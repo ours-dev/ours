@@ -16,6 +16,7 @@ Used by the `ours-verify` skill's boot_check.py and by scripts/cov_host.py.
 """
 from __future__ import annotations
 
+import json
 import subprocess
 from pathlib import Path
 
@@ -26,6 +27,19 @@ NOT_TESTS = ("//benches/",)
 
 class HostTestsError(RuntimeError):
     """GN could not say which the host tests are."""
+
+
+def live_fuzzer_labels(out: Path) -> set[str]:
+    """Labels of fuzz targets built with live libFuzzer (never exit on their own).
+    In normal and asan-ubsan builds `live` is false so fuzzers run as smoke tests."""
+    manifest = out / "fuzzers.json"
+    if not manifest.is_file():
+        return set()
+    try:
+        entries = json.loads(manifest.read_text())
+    except (OSError, ValueError):
+        return set()
+    return {entry["label"] for entry in entries if entry.get("live")}
 
 
 def gn(root: Path, *args: str) -> list[str]:
@@ -41,8 +55,11 @@ def find(root: Path, out: Path) -> list[tuple[str, str]]:
     if //:default builds none. `out` is a GN build directory that has been
     generated."""
     suffix = f"({HOST_TOOLCHAIN})"
+    skip_live = live_fuzzer_labels(out)
     tests = {label for label in gn(root, "ls", str(out), "--testonly=true", "--type=executable")
-             if label.endswith(suffix) and not label.startswith(NOT_TESTS)}
+             if label.endswith(suffix)
+             and not label.startswith(NOT_TESTS)
+             and label not in skip_live}
     built = set(gn(root, "desc", str(out), "//:default", "deps", "--all"))
     labels = sorted(tests & built)
     if not labels:

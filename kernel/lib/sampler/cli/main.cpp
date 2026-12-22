@@ -310,7 +310,6 @@ auto base64_decode(std::string_view text, u8 *out, usize capacity) -> usize {
         usize bytes = 3;
         for (usize j = 0; j < 4; ++j) {
             auto const c = text[i + j];
-            // Padding only at the end of the last group.
             if (c == '=' && i + 4 == text.size() && j >= 2) {
                 bytes = std::min(bytes, j - 1);
                 group <<= 6;

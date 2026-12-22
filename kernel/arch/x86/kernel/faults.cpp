@@ -34,30 +34,30 @@ namespace {
                    frame.r15);
     }
 
-    /// Reports a CPU exception the kernel cannot recover from, and stops. An exception taken in
-    /// kernel mode has no other witness (no debugger attached, no core to inspect afterwards, and
-    /// the halt below means nothing further is printed), so the register dump goes out on the
-    /// serial line here: the instruction it happened on, the error code the CPU pushed, and the
-    /// register that most likely holds the bad value. `rip` is printed as an image-relative offset
-    /// as well as an absolute address: the kernel is a static PIE relocated at load time, so the
-    /// absolute address differs from run to run, while the offset can be looked up directly in
-    /// `llvm-objdump -d vmours`.
+    /// Reports a CPU exception the kernel cannot recover from, and panics. An exception taken in
+    /// kernel mode has no other witness, so the registers go out on the serial line first: the
+    /// instruction it happened on, the error code the CPU pushed, and the register that most likely
+    /// holds the bad value. The panic then stops every CPU at once; halting only this one would
+    /// leave whatever it holds locked, and the machine would be reported seconds later as a lockup.
+    /// Its message repeats the vector and `rip`, so a report's first line names the fault. `rip` is
+    /// printed as an image-relative offset as well as an absolute address: the kernel is a static
+    /// PIE relocated at load time, so the absolute address differs from run to run, while the offset
+    /// can be looked up directly in `llvm-objdump -d vmours`.
     [[noreturn]]
     static auto panic_exception(arch::IrqFrame *frame, char const *msg) -> void {
         log::error("{}: vector={}, error_code={:#x}", msg, u32(frame->vector), frame->error_code);
 
         // The faulting address. CR2 is meaningful only for a page fault, and only until the next
-        // one, which cannot happen here (nothing below faults and the function ends in a halt
-        // loop). For an instruction-fetch fault it equals rip; for every data fault it is the
-        // address the instruction was reaching for.
+        // one, which cannot happen here (nothing below faults and the function ends in a panic).
+        // For an instruction-fetch fault it equals rip; for every data fault it is the address the
+        // instruction was reaching for.
         if (frame->vector == arch::IrqVec::PageFault) {
             log::error("  cr2={:#x}", arch::Cr2::read().get<arch::Cr2::Address>());
         }
         log_registers(*frame);
 
-        while (1) {
-            arch::halt();
-        }
+        panic("{}: vector={}, rip=+{:#x}", msg, u32(frame->vector),
+              frame->rip - reinterpret_cast<usize>(mm::IMAGE_START));
     }
 
     FORCE_INLINE

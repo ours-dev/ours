@@ -32,8 +32,8 @@ class SuspendTokenDispatcher final: public SuspendTokenDispatcherBase {
 
     /// Suspends |thread| and makes the token that holds it, into |out|.
     ///
-    /// NotSupported for the calling thread itself, as Zircon refuses it: it
-    /// would stop on its way out of the very call that made the token.
+    /// NotSupported when |thread| is the caller: suspending on the way out of
+    /// this call would deadlock the syscall.
     /// Otherwise whatever ThreadDispatcher::suspend() answers -- BadState for
     /// a thread that is dying or dead. OutOfMem when the token cannot be made,
     /// which is checked before anything is suspended.

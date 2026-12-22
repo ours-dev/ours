@@ -256,7 +256,6 @@ auto acpi_init_numa() -> Status {
         return status;
     }
 
-    // For debug
     print_numa_info(*srat);
 
     mm::EarlyMem::dump();

@@ -205,7 +205,6 @@ auto ThreadDispatcher::trampoline(Self *self) -> i32 {
     // after it was started but before it first ran would otherwise begin its
     // program at the entry point, and die only at its first interrupt or
     // system call, having run user code in a process that is already dying.
-    // A Kill exits the thread here.
     task::Thread::Current::process_pending_signals();
     arch_enter_uspace(&frame);
 }
@@ -301,7 +300,7 @@ auto ThreadDispatcher::on_exit() -> Status {
 
 /// The handlers are the thread's exception channel and then its process's.
 /// A debugger's channel, ahead of both, and the job chain's, after them, come
-/// later (.agents/tasks/exception-channels/).
+/// later (.agents/tasks/archive/2610/exception-channels/).
 ///
 /// What dies when nothing handles it is the process, not the thread: a thread
 /// that faulted has left its process in a state nothing else in it can be

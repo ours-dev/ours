@@ -790,8 +790,8 @@ auto open_below_dir(Connection &connection, prot::io::OpenRequest const &open) -
             // Truncating destroys bytes, and costs the right that names
             // writing them, in the open's own ask: the flag is not one of
             // Operations, so an ask of r* | FileTruncate requests no Write
-            // right at all, and this gate refuses it the way Zircon's
-            // flag-to-right table does. (The connection's ceiling is the
+            // right at all, and this gate refuses it: truncate needs WriteBytes.
+            // (The connection's ceiling is the
             // wrong place: an rw* view holds WriteBytes whatever the client
             // meant.)
             if (!holds(requested, Operations::WriteBytes)) {

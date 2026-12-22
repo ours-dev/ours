@@ -315,7 +315,6 @@ using InitFiniTagToIndexMap = ustl::TypeMap<
     ustl::TypeMapEntry<DynTagMatcher<DynTag::FiniArray>, ustl::traits::IntConstant<0>>,
     ustl::TypeMapEntry<DynTagMatcher<DynTag::FiniArraySz>, ustl::traits::IntConstant<1>>>;
 
-// This is just a shorthand to avoid repeating the long list of parameters.
 template <typename Traits, DynTag Array, DynTag ArraySz, DynTag Legacy>
 using DynInitFiniObserverBase =
     DynInfoObserver<DynInitFiniObserver<Traits, Array, ArraySz, Legacy>, InitFiniInfo<Traits>,

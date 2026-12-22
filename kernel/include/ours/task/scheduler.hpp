@@ -276,10 +276,9 @@ class Scheduler {
     TA_EXCLUDES(get_lock())
     auto reschedule_common(Thread *curr, Mode mode) -> void;
 
-    /// Declared, not yet defined. Whatever it ends up doing, the runqueue
-    /// lock is this class's to take internally, never the caller's to hand in
-    /// or receive back -- so no lock annotation until there is a body to
-    /// describe.
+    /// No definition in-tree yet; lock annotations wait on the body. The
+    /// runqueue lock is always taken inside this class, never passed in or out
+    /// by callers.
     auto unpark_common(Thread *curr, Mode mode) -> void;
 
     TA_REQUIRES(get_lock())

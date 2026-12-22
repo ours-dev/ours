@@ -347,7 +347,7 @@ Option<T &>
 
 /// Wraps a value into an owning `Option`, copying from an lvalue and moving
 /// from an rvalue — the argument's value category never changes what you
-/// get back, matching `std::make_optional` and Rust's `Some`.
+/// get back, matching `std::make_optional`.
 ///
 /// Aliasing is deliberately not reachable from here: an `Option<T &>` must
 /// be spelled `some_ref`, so a non-owning result is always visible at the

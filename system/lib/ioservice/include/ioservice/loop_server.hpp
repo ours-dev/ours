@@ -205,7 +205,7 @@ class LoopServer final {
     /// A server for |tree|, whose connections wait on |loop|. |tree|, |loop|,
     /// |delegate|, |handler| and everything |memory| refers to must outlive it;
     /// the tree may still grow while it is served. |syscalls| is the Server's.
-    /// |delegate| may be null for now: see set_delegate(). |handler| answers
+    /// |delegate| may be null until set_delegate() installs one. |handler| answers
     /// the tree's Handler nodes (NodeKind::Handler) and is the Server's, as its
     /// constructor says; without one, an Open that walks to a Handler node is
     /// refused with NotSupported, and nothing is ever pending.

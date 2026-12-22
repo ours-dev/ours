@@ -476,7 +476,12 @@ namespace {
     /// machine; the victim is not among the CPUs it may take from; the thief is
     /// running something, and so must take no more than the mean leaves it.
     auto remote_rounds(Pair const pair) -> void {
-        CallerHome const home{third_cpu(pair)};
+        auto const caller_cpu = third_cpu(pair);
+        if (caller_cpu == INVALID_CPU_NUM) {
+            log::info("steal: no third CPU in the thief's view, remote rounds are not run");
+            return;
+        }
+        CallerHome const home{caller_cpu};
         log::info("steal: remote rounds, called from CPU {} (thief {}, victim {})", home.cpu(),
                   pair.thief, pair.victim);
         auto kind = sched_domain::TierKind::OtherNode;

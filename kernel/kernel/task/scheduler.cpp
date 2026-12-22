@@ -467,18 +467,7 @@ auto Scheduler::set_cpu_affinity(Thread *thread, CpuMask const &affinity, CpuAff
     }
 }
 
-auto Scheduler::migrate_thread(Thread *thread) -> void {
-    [[maybe_unused]]
-    auto &ctx = thread->scheduler_state();
-
-    if (thread->is_state_ready()) {
-        // Dequeue from the scheduler which it is on and Enqueue
-        // onto the selected scheudler's runqueue.
-    } else if (thread->is_state_running()) {
-        // Trigger the IPI for rescheduling
-    } else {
-    }
-}
+auto Scheduler::migrate_thread(Thread *) -> void {}
 
 auto Scheduler::process_migrating_threads(SchedTime now) -> void {
     Thread::MigratingList migrating_threads;
@@ -492,7 +481,6 @@ auto Scheduler::process_migrating_threads(SchedTime now) -> void {
         auto const to_migrate = &migrating_threads.front().value();
         migrating_threads.pop_front();
 
-        // To insert
         auto const target_cpu = with_target_scheduler<select_target_cpu>(
             to_migrate, [](Thread *thread, Scheduler *self) { self->finish_transition(thread); });
 
@@ -505,10 +493,6 @@ auto Scheduler::process_migrating_threads(SchedTime now) -> void {
 auto Scheduler::finish_transition(Thread *thread) -> void {
     auto &rqs = thread->scheduler_state().runqueue_state();
     DEBUG_ASSERT(rqs.is_transient_state_migrating());
-
-    using TransientState = RunQueueState::TransientState;
-    if (rqs.m_transient_state == TransientState::Migrating) {
-    }
 }
 
 FORCE_INLINE
@@ -731,7 +715,6 @@ auto Scheduler::pick_next_thread(Thread *curr) -> Thread * {
         return curr;
     }
 
-    // No any thread active, so return the idle thread.
     return m_idle_thread;
 }
 
@@ -764,7 +747,6 @@ auto Scheduler::switch_context(Thread *curr, Thread *next) -> void {
     // assert_held().
     next->get_pi_lock().lock().assert_held();
 
-    // Before to switch context, drop current scheduler's lock
     get_lock().lock().release();
     Thread::switch_thread(curr, next);
 
@@ -802,7 +784,6 @@ auto Scheduler::reschedule_common(Thread *curr, Mode mode) -> void {
 
     rqs.set_transient_state_rescheduling();
 
-    // Grabs this scheduler's runqueue lock.
     //
     // IrqSave over interrupts the entry assertion has already seen off, so it
     // saves and later restores "off". The saver belongs to this frame, not to
@@ -910,11 +891,17 @@ auto Scheduler::dequeue_thread(Thread *thread, DequeueOptions options) -> Status
     }
 
     auto &so = thread->scheduler_state();
+    DEBUG_ASSERT(so.runqueue_state().is_active(),
+                 "Dequeueing thread {} that is not active on CPU[{}]", thread->name(),
+                 m_run_queue.m_which_cpu);
     auto const status = so.schedule()->dequeue_thread(m_run_queue, thread, options);
     if (Status::Ok != status) {
         return status;
     }
 
+    DEBUG_ASSERT(m_run_queue.m_num_queued_threads > 0,
+                 "Dequeueing thread {} from empty runqueue on CPU[{}]", thread->name(),
+                 m_run_queue.m_which_cpu);
     m_run_queue.m_num_queued_threads -= 1;
     m_run_queue.m_total_weight -= so.weight();
     return Status::Ok;
@@ -999,7 +986,6 @@ auto Scheduler::do_unpark_thread(Thread *thread, UnparkOptions options) -> void 
     activate_thread(thread, enqueue_control);
 
     if constexpr (SCHED_UNPARK_PREEMPT) {
-        // Check if |thread| is able to preempt current thread.
         unpark_preempt(thread, options);
     }
 

@@ -294,7 +294,6 @@ namespace {
                         (fallback.size() == 0 || first == fallback[0]),
                     "for_each_zone walks the fallback order and stops at the first answer");
 
-        // Remote zones nearest node first.
         auto distance_ok = true;
         auto last_distance = usize(0);
         for (usize i = local_count; i < fallback.size(); ++i) {

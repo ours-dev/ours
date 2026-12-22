@@ -742,7 +742,13 @@ def judge_crash(command: str, lines: list[str], after: str) -> bool:
     # line whose tag it broke no longer reads as noise.
     own = re.compile(r"\[(?:\d+ )?" + re.escape(found.group(1)) + r" (?:info|warn|error)\]")
     early = [l for l in lines[:banner] if own.search(l)]
-    if early:
+    if "how=exception" in command.split():
+        # An exception's registers are logged before the panic, as the lockup
+        # detector's report is, so what must hold is that the panic names it.
+        if "#UD Invalid opcode" not in message:
+            print(f"{command}: FAIL, the panic's message does not name the exception")
+            return False
+    elif early:
         print(f"{command}: FAIL, {found.group(1)} printed {len(early)} line(s) before its panic banner")
         return False
     return judge_one_panic(command, lines, after)

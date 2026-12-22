@@ -315,8 +315,6 @@ auto OwnedWaitQueue::disown_all_queues(Thread *thread) -> void {
 auto OwnedWaitQueue::override_thread_base_profile(Thread *thread, BaseProfile const &profile)
     -> void {
     while (true) {
-        // Acquires |thread|'s lock before to get the wait queue it owned.
-        //
         // Preemption off as well as interrupts. A new base profile can make
         // |thread| -- or whatever it now boosts through the queue it waits in
         // -- outrank the running thread. The scheduler hook below recomputes
@@ -476,7 +474,6 @@ auto OwnedWaitQueue::lock_for_owner_replacement(Thread *const new_owner,
         replacement.new_owner = nullptr;
     }
 
-    // The owner stays.
     if (replacement.new_owner == old_owner) {
         if (old_owner == nullptr) {
             return ustl::ok(replacement);
@@ -504,7 +501,6 @@ auto OwnedWaitQueue::lock_for_owner_replacement(Thread *const new_owner,
         replacement.new_owner = nullptr;
     }
 
-    // A new owner.
     if (replacement.new_owner != nullptr) {
         auto &head = *replacement.new_owner;
         auto const head_result = node_lock(head).acquire_in_chain(token);
@@ -575,7 +571,6 @@ auto OwnedWaitQueue::lock_for_owner_replacement(Thread *const new_owner,
         }
     }
 
-    // No owner: the old one, if any, goes.
     if (old_owner == nullptr) {
         return ustl::ok(replacement);
     }
@@ -727,7 +722,6 @@ auto OwnedWaitQueue::cancel_park_and_assign_owner_locked(Thread *const curr,
         unlock_chain_from(*old_owner, locked.stop_point);
     }
 
-    // The new owner's chain, which is the old one's too when it stays.
     if (locked.new_owner != nullptr) {
         unlock_chain_from(*locked.new_owner, nullptr);
     }
@@ -814,7 +808,6 @@ auto OwnedWaitQueue::park_and_assign_owner(Thread *const curr, time::Deadline co
     if (status == Status::Ok) {
         status = park_thread_postamble(curr, deadline);
     }
-    // Held again on the way back from the park.
     pi_lock.release();
     return status;
 }
@@ -944,7 +937,6 @@ auto OwnedWaitQueue::complete_propagate(Upstream &upstream, Downstream &downstre
             DEBUG_ASSERT(cycle_at != nullptr || owq.ipv_is_the_waiters_sum(),
                          "a queue's weight is its waiters' weights");
 
-            // On to the owner, if there is one.
             thread = owq.m_owner;
             continue;
         }
@@ -994,11 +986,10 @@ auto OwnedWaitQueue::next_in_pi_chain(Thread &thread) -> WaitQueueBase * {
 
 auto OwnedWaitQueue::next_in_pi_chain(WaitQueueBase &queue) -> Thread * {
     // A queue that is not an OwnedWaitQueue has no owner: the chain ends in it.
-    auto *const owq = as_owned(&queue);
-    if (owq == nullptr) {
-        return nullptr;
+    if (auto *const owq = as_owned(&queue); owq != nullptr) {
+        return owq->m_owner;
     }
-    return owq->m_owner;
+    return nullptr;
 }
 
 template <OwnedWaitQueue::LockingBehavior Behavior, typename Applicant>

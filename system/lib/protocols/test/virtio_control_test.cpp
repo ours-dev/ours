@@ -109,7 +109,6 @@ TEST(OursVirtioRescan, Refusals) {
 TEST(OursVirtioRescanReply, RoundTrip) {
     Buffer buffer;
     // Ok names a function claimed; NotFound names an unchanged machine.
-    // Both ride the bare status form.
     for (auto const status: {Status::Ok, Status::NotFound}) {
         auto const message =
             owned(prot::virtio::encode_rescan_reply(buffer.bytes, 9, {.status = status}));

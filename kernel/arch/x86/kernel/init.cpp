@@ -21,7 +21,6 @@ CPU_INIT_CODE
 static auto x86_enable_syscall() -> void {
     using namespace arch;
 
-    // Enable system call. It is required by Intel.
     X86Efer::read().set<X86Efer::Sce>(true).write();
 
     /// On syscall,
@@ -34,7 +33,6 @@ static auto x86_enable_syscall() -> void {
                                    (usize(X86_GDT_USER_CODE32) << 48));
     MsrIo::write(MsrRegAddr::IA32Star, CS_AND_SS);
 
-    // Set system call entry point to x86_syscall
     MsrIo::write(MsrRegAddr::IA32Lstar, reinterpret_cast<usize>(&x86_syscall));
 
     // SYSCALL also saves RFLAGS into R11 and then masks RFLAGS using the

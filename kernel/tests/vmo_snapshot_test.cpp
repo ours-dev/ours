@@ -1104,7 +1104,6 @@ namespace {
                         peek(longer, 4) == 0x4400'0004 && peek(parent, 2) == 0,
                     "it reads zero past the object's end, and a write there is its own");
 
-        // A clone of a clone.
         ustl::Arc<mm::VmObjectPaged> grand;
         EXPECT_TRUE(child->create_clone(0, 3 * PAGE_SIZE, &grand) == Status::Ok &&
                         peek(grand, 0) == 0xc000'0001 && peek(grand, 1) == 0x1200'0002,
@@ -1953,7 +1952,6 @@ namespace {
         EXPECT_TRUE(reads_lenders_page(clamped, 0, p1) && reads_zero_page(clamped, 7),
                     "and reads as if the limit had been clamped");
 
-        // A misaligned argument is refused.
         Node refused;
         EXPECT_TRUE(VmCowPages::create_child(parent, 1, PAGE_SIZE, PAGE_SIZE,
                                              VmCowPages::Flags::None, &refused) == Status::InvArgs,
@@ -1980,7 +1978,6 @@ namespace {
         EXPECT_TRUE(reads_lenders_page(sibling, 0, p0) && reads_lenders_page(child, 0, p0),
                     "two children of one parent read the same page");
 
-        // A hidden node.
         Node hidden;
         EXPECT_TRUE(make_child(parent, 0, 3, 3, true, hidden) && hidden->is_hidden(),
                     "a hidden child is made");

@@ -110,7 +110,6 @@ TEST(OursNvmeRescan, Refusals) {
 TEST(OursNvmeRescanReply, RoundTrip) {
     Buffer buffer;
     // Ok names a function claimed; NotFound names an unchanged machine.
-    // Both ride the bare status form.
     for (auto const status: {Status::Ok, Status::NotFound}) {
         auto const message =
             owned(prot::nvme::encode_rescan_reply(buffer.bytes, 9, {.status = status}));

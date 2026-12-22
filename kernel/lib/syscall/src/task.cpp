@@ -67,11 +67,10 @@ auto thread_create(ours::Uandle const process, user_copy::UserInPtr<char const> 
 /// Starts |thread|, a later thread of a running process, at |entry| with
 /// |stack|, and |arg1| and |arg2| in its first two argument registers.
 ///
-/// The thread with ManageThread, as Zircon's thread_start asks; then what
-/// ThreadDispatcher::start() finds: InvArgs for an entry that is not a user
-/// address, BadState unless the thread is Initial and its process Running.
-/// The thread need not be the caller's own: a program may start a thread of a
-/// process it holds the thread of, as Zircon allows. The first thread of a
+/// Needs ManageThread on |thread|; ThreadDispatcher::start() then checks
+/// InvArgs for a non-user entry, BadState unless the thread is Initial and its
+/// process Running. The target need not belong to the caller: any handle with
+/// ManageThread on that thread suffices. The first thread of a
 /// process is process_start's, which hands it the process's first handle and
 /// moves the process out of Initial.
 auto thread_start(ours::Uandle const thread, VirtAddr const entry, VirtAddr const stack,
@@ -94,7 +93,7 @@ auto thread_exit() -> void {
 /// Suspends the thread |task| names, and hands back the token that keeps it
 /// suspended.
 ///
-/// The thread with Write, as Zircon's task_suspend asks. A process is a task
+/// Needs Write on |task|. A process is a task
 /// too, and one this call does not suspend yet: with Write it answers
 /// NotSupported, which says more than the BadType any other object gets.
 /// Then what SuspendTokenDispatcher::create() finds: NotSupported for the
@@ -140,7 +139,7 @@ auto task_suspend(ours::Uandle const task, user_copy::UserOutPtr<ours::Uandle> c
 /// The type first, then Destroy, as the order of errors asks (BadHandle >
 /// BadType > AccessDenied, design 4.5): a process, a thread and a job are
 /// tasks, anything else BadType. Only a process is killed. A thread answers
-/// NotSupported, as in Zircon: one killed from outside dies wherever it is,
+/// NotSupported: killing a thread from outside would stop it wherever it is,
 /// holding a lock of its program's, say, and its process goes on with that
 /// lock held for good; a thread ends by its own thread_exit or with its
 /// process. A job answers NotSupported too, until jobs have a life cycle to

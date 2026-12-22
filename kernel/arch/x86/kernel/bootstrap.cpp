@@ -114,7 +114,6 @@ auto make_bootstrap_area(BootstrapData **data) -> PhysAddr {
 
     // At here, the trampoline code has been copied fully.
 
-    // Let the 2nd page store data.
     auto bootstrap_data = reinterpret_cast<BootstrapData *>(bootstrap_area_start + PAGE_SIZE);
     memset(bootstrap_data, 0, sizeof(*bootstrap_data));
 
@@ -173,7 +172,6 @@ auto make_bootstrap_area(BootstrapData **data) -> PhysAddr {
 INIT_CODE
 static auto init_bootstrap16_buffer() -> void {
     if (BOOTSTRAP16_BUFFER_BASE != PhysAddr{}) {
-        // Avoid confliction.
         return;
     }
 

@@ -1,0 +1,35 @@
+# Copyright 2026 The Ours Authors. All rights reserved.
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+import("//build/cpp/cpp_interface.gni")
+
+cpp_interface("headers") {
+  testonly = true
+  public = [ "include/pbt/pbt.hpp" ]
+  public_deps = [ "//system/public" ]
+  visibility = [ "*" ]
+}
+
+source_set("pbt") {
+  testonly = true
+  sources = [ "src/pbt.cpp" ]
+  public_deps = [ ":headers" ]
+  visibility = [ "*" ]
+}
+
+executable("pbt_test") {
+  testonly = true
+  sources = [ "test/pbt_test.cpp" ]
+  deps = [
+    ":pbt",
+    "//vendor/googletest:gtest",
+    "//vendor/googletest:gtest_main",
+  ]
+  visibility = [ "*" ]
+}
+
+group("tests") {
+  testonly = true
+  public_deps = [ ":pbt_test($host_toolchain)" ]
+}

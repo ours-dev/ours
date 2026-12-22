@@ -187,7 +187,6 @@ auto VmArea::unlink_child_locked(VmAreaOrMapping &child) -> void {
 auto VmArea::resolve_range_locked(VirtAddr where, usize size, ustl::Option<usize> const block_phase)
     -> ktl::Result<ustl::Pair<VirtAddr, usize>> {
     if (!is_active()) {
-        // Operate an illegal VMA.
         return ktl::err(Status::BadState);
     }
 
@@ -851,7 +850,6 @@ auto VmArea::destroy() -> Status {
             break;
         }
 
-        // Traverse up.
         curr = parent ? ustl::adopt<Self, ustl::sync::ThreadSafePolicy>(parent) : ustl::Arc<Self>();
     }
 

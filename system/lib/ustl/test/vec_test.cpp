@@ -31,7 +31,6 @@ auto main() -> int {
     assert(values.capacity() == 3U);
     assert(values[0] == 0 && values[2] == 0);
 
-    // Growing keeps what is there.
     values[1] = 7;
     assert(values.resize(5).is_ok());
     assert(values.size() == 5U && values[1] == 7 && values[4] == 0);
@@ -44,7 +43,6 @@ auto main() -> int {
     assert(values.resize(5).is_ok());
     assert(values[1] == 7 && values[3] == 0);
 
-    // Zero elements need no buffer.
     ustl::collections::Vec<int, HeapAllocator<int>> empty;
     assert(empty.resize(0).is_ok());
     assert(empty.data() == nullptr);

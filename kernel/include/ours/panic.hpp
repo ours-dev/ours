@@ -9,9 +9,7 @@
 // PanicSink -- lives in <ours/assert.hpp>, which is on the user side too;
 // this file is not. It used to be the other way round: both lived in
 // system/public/ours/panic.hpp, where the public surface does not hold
-// kernel-only facilities. Zircon keeps panic out of zircon/system/public the
-// same way: its public zircon/assert.h declares the failure hook, and each
-// environment defines it.
+// kernel-only facilities.
 //
 // Every environment defines the hook both files end in: the kernel and phys
 // in kernel/top/panic.cpp and kernel/phys/panic.cpp, a host test in its own

@@ -118,6 +118,15 @@ enum class HandleType : u8 {
     /// process can map it and the vDSO can load the main counter without a
     /// trap. Present only when the HPET initialised.
     VmoClockPage = 0xe2,
+
+    /// The kernel's measurement counters, as a read-only VMO of the counts of every CPU, in the
+    /// layout of <ours/counters.hpp>. A handle to it is the right to read them. The root serves it
+    /// on once the manifests route it.
+    VmoCounters = 0xe3,
+
+    /// What names the counts of VmoCounters: a read-only VMO of a table of descriptors, in the
+    /// layout of <ours/counters.hpp>. Always handed with VmoCounters.
+    VmoCounterNames = 0xe4,
     User0 = 0xf0,
     User1 = 0xf1,
     User2 = 0xf2,

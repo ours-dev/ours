@@ -150,9 +150,9 @@ class Fair final {
 
     /// Not the migrate_thread/select_target_cpu of the Schedule interface --
     /// Fair's versions need the per-CPU RunQueue that only this discipline's
-    /// callers have on hand. Their signatures differ from the interface's, so
-    /// the Scheduler does not call them and the interface's defaults answer
-    /// instead; the two APIs are deliberately left unreconciled for now.
+    /// callers have on hand. Signatures differ, so the Scheduler uses the
+    /// interface defaults; Fair's migrate/select_target are for in-discipline
+    /// callers only.
     auto migrate_thread(RunQueue &, Thread *, CpuNum) -> Status;
     auto select_target_cpu(RunQueue &, Thread *) -> CpuNum;
 
@@ -267,7 +267,6 @@ auto Fair::update_thread(RunQueue &runtime, Thread *curr) -> void {
     // exec_runtime() is the other clock, which does not start where vruntime does
     // and is not scaled by the weight.
     if (ctx.m_fair.vruntime >= ctx.virtual_deadline()) {
-        // Note it has completely consumed it's request, ctx there is an occassion to preempt.
         runtime.mark_preempt_pending();
 
         start_request(ctx);
@@ -281,7 +280,6 @@ auto Fair::update_thread(RunQueue &runtime, Thread *curr) -> void {
 auto Fair::try_to_delay_dequeue(RunQueue &runtime, SchedulerState &ctx, DequeueOptions options)
     -> bool {
     if (!!(DequeueOptions::Delayed & options)) {
-        // Check the |ctx| is a delayed scheduling object.
         return false;
     }
 
@@ -328,9 +326,6 @@ auto Fair::enqueue_thread(RunQueue &runtime, Thread *thread, EnqueueOptions opti
 
     auto &ctx = thread->scheduler_state();
 
-    // Re-enqueueing |current| typeically refers to dequeueing and then immediately
-    // dequeueing the thread again. This mainly updates ctxme internal scheduling parameters,
-    // but it has little to no effect on our vlag.
     if (is_current_thread) {
         adjust_vlag(runtime, ctx, options);
     }
@@ -438,9 +433,8 @@ auto Fair::put_prev_thread(RunQueue &runtime, Thread *prev) -> void {
 
     auto &ctx = prev->scheduler_state();
 
-    // The thread |prev| was not been deactivated via Scheduler::deactivate_thread().
-    // Therefore now it is still on our runqueue. It is charged while it is still
-    // the running thread, so the mean the charge may recenter on counts it.
+    // |prev| is still active on this queue: deactivate_thread() did not remove it,
+    // so charge it as the running thread before it is enqueued again.
     auto const active = ctx.runqueue_state().is_active();
     if (active) {
         update_thread(runtime, prev);
@@ -455,8 +449,7 @@ auto Fair::set_next_object(RunQueue &runtime, SchedulerState &ctx) -> void {
     auto &rq = runtime.queue<Discipline::Normal>();
     rq.verify();
 
-    // The next object may not be on queue, ctx it demands us to check as the following to
-    // prevent double dequeue operations.
+    // Dequeue only when still marked active so set_next_object() cannot dequeue twice.
     if (ctx.runqueue_state().is_active()) {
         rq.dequeue_object(ctx);
     }
@@ -563,7 +556,7 @@ auto Fair::yield_thread(RunQueue &runtime, Thread *curr) -> void {
     rq.verify();
 
     // Nothing else to yield to; charging time and moving the deadline would
-    // only penalise |curr| for no one's benefit.
+    // only penalise |curr| when no other thread could take the CPU.
     if (!rq.num_queued()) {
         return;
     }
@@ -583,7 +576,6 @@ auto Fair::yield_to_thread(RunQueue &runtime, Thread *curr, Thread *next) -> Sta
     runtime.queue<Discipline::Normal>().verify();
 
     if (!next->scheduler_state().runqueue_state().is_active()) {
-        // Received a inactive thread.
         return Status::BadState;
     }
 
@@ -604,12 +596,11 @@ auto Fair::unpark_preempt(RunQueue &runtime, Thread *thread, Thread *curr, Unpar
 /// and it goes back on. That is the same dance Scheduler::Pi::common() does
 /// around a priority-inheritance change, for the same reason.
 ///
-/// TODO(SmallHuaZi): folding the new base into the effective profile is left
-/// to EffectiveProfile::notify_base_profile_overrided(), which is still empty
-/// -- so today this reorders the thread without actually changing its weight.
-/// Deliberately not calling Profile::recompute_effective_profile() instead:
-/// that one is declared but has no definition anywhere in the tree, so calling
-/// it would trade a working build for a link error.
+/// TODO(SmallHuaZi): fold the new base into the effective profile through
+/// EffectiveProfile::notify_base_profile_overrided(), which is still empty, so
+/// this path reorders the thread before the weight changes. Profile::
+/// recompute_effective_profile() is declared without a definition; wire that
+/// before switching this call site to it.
 auto Fair::override_thread_base_profile(RunQueue &runtime, Thread *thread,
                                         BaseProfile const &profile) -> Status {
     if (profile.discipline != Discipline::Normal) {

@@ -12,7 +12,7 @@ Not measured. Each `launch::start()` now makes one `vmo_get_size`, one `vma_map`
 D14 (b) checks that a file nobody can write is the only kind parsed by asking `vma_map` for Execute, then reads the file through that mapping (`MappedFile` in `system/lib/launch/src/launch.cpp`). The mapping covers the whole file, while what is read is the ELF header, the program headers, the dynamic section and the tables it points to, and the bytes of each partial page. The map, the faults and the unmap are paid on every launch, also for a program launched many times from the same VMO.
 
 **Change**
-Measure first, with the user (CLAUDE.md, performance work): the latency of one launch of fault_probe and of the shell, split into the map, the parse and bind, and the unmap, on one CPU and on four. Candidates:
+Measure first, with the user: the latency of one launch of fault_probe and of the shell, split into the map, the parse and bind, and the unmap, on one CPU and on four. Candidates:
 - Keep it, if the numbers are small next to the snapshots and the relocation writes (items 3 and 4 of `docs/repairs/261002/launch.md`).
 - Map with MapRange: no faults, but every page of the file is mapped, read or not.
 - D14 (c): `vmo_read` the headers and tables into the launcher's own buffers, as Fuchsia's process_builder does. No mapping and no shootdown, but elfload's Binder needs a range reader instead of the whole file as a span (`system/lib/elfload/include/elfload/binder.hpp:66`). The design names this as the way to go once anything but the BootFS can be executable.

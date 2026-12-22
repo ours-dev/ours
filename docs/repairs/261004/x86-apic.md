@@ -11,7 +11,7 @@ Latent, cannot be triggered today. If the MADT carries an interrupt source overr
 **Cause**
 `init_io_apic()` validates only half of an override. Since `fix(x86-apic): resolve the last pin of an IO-APIC to it` (`docs/changes/261004/x86-apic.md`) it refuses, with a warning, an override whose ISA number is 16 or more, following Linux and the plan's "refuses". It still stores an override whose ISA number is fine but whose GSI is unowned, so the bad value reaches `apic_configure_irq()`, whose ASSERT is meant for a kernel caller's bug, not for firmware input. The two firmware checks therefore disagree: one bad field is refused and the boot goes on, the other bad field stops the boot.
 
-This matches Zircon, which panics in `resolve_global_irq()` when its `platform_init_apic()` programs the same ISA lines, so it is not wrong against the default spec; it is inconsistent with the Linux behaviour step 1 chose for the other field. The step-1 change record defers the decision to step 7 of `.agents/tasks/microkernel-interrupts/PLAN.md`, which rewrites the loop that programs the ISA lines, but that step does not list it; this item is what carries it there.
+This matches Zircon, which panics in `resolve_global_irq()` when its `platform_init_apic()` programs the same ISA lines, so it is not wrong against the default spec; it is inconsistent with the Linux behaviour step 1 chose for the other field. The step-1 change record defers the decision to step 7 of `.agents/tasks/archive/2610/microkernel-interrupts/PLAN.md`, which rewrites the loop that programs the ISA lines, but that step does not list it; this item is what carries it there.
 
 **Change**
 A decision for the user, since one option departs from Zircon:

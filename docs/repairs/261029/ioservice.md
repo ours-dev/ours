@@ -26,16 +26,16 @@ Section 2.4 carries the note, and `python3 scripts/lint_docs.py --changed docs/d
 Low: naming and style.
 
 **Symptom**
-`system/lib/ioservice/README.md` names Fuchsia and "the Rust vfs", with paths into that system's source tree, in its first paragraph (line 3), in the `Server` bullet (line 8) and in the `Outgoing` bullet (line 10). CLAUDE.md says code comments do not name Zircon, Fuchsia or Linux, and that where a design follows another system it says so in the change record's Reference and in the design documents, never in the code.
+`system/lib/ioservice/README.md` names Fuchsia and "the Rust vfs", with paths into that system's source tree, in its first paragraph (line 3), in the `Server` bullet (line 8) and in the `Outgoing` bullet (line 10). The repository's rule is that code comments do not name Zircon, Fuchsia or Linux, and that where a design follows another system it says so in the change record's Reference and in the design documents, never in the code.
 
 **Cause**
 The README was written when the library was `vfs`. The renames of 2026-10-08 and 2026-10-28 kept its sentences (`docs/changes/261008/ioservice.md` says the places that name the other system's library keep their wording, since those are names in another system), and nobody asked whether a library's README counts as code for the rule.
 
 **Change**
-Not decided, and it is the user's to decide: (a) cut the three clauses from the README, since the design document and the change records already carry the reference; (b) leave them, and say in CLAUDE.md that a README may cite the system a library follows.
+Not decided, and it is the user's to decide: (a) cut the three clauses from the README, since the design document and the change records already carry the reference; (b) leave them, and say in the comment rule of the `modern-cpp-development` skill that a README may cite the system a library follows.
 
 **Reference**
 None, this project's own rule.
 
 **Acceptance**
-For (a), `grep -n "Fuchsia\|Rust vfs" system/lib/ioservice/README.md` finds nothing; for (b), CLAUDE.md and AGENTS.md say so.
+For (a), `grep -n "Fuchsia\|Rust vfs" system/lib/ioservice/README.md` finds nothing; for (b), that comment rule says so.

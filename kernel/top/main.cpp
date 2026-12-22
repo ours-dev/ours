@@ -61,8 +61,6 @@ namespace {
         // the condition -- see the note on its definition.
         mm::EarlyMem::reclaim_init_area();
 
-        // The 2nd stage has finished. Bring up userboot.
-        //
         // Here and not earlier: it reads the kernel package out of the
         // handoff and allocates whole frames for the decompressed copy, so
         // it needs the frame allocator, and it will shortly need to create
@@ -75,9 +73,7 @@ namespace {
     }
 } // namespace
 
-/// Called from arch-code.
-/// Note: Invoke it after finishing the collection to early architecture
-/// specific information passed from `PhysBoot`.
+/// Called from arch code once `PhysBoot` is in the handoff and early memory is up.
 ///
 /// Assumptions:
 ///     1). The early memory allocator has been initialized.
@@ -96,11 +92,9 @@ auto start_kernel(PhysAddr handoff) -> void {
     boot::setup_options();
     arch::boot_marker('H');
 
-    // The dynamic CPU-Local allocator for BP will be installed.
     mm::CpuLocal::init_early();
     arch::boot_marker('U');
 
-    // Make Thread::Current work.
     task::init_early();
     arch::boot_marker('T');
 
@@ -108,7 +102,6 @@ auto start_kernel(PhysAddr handoff) -> void {
     arch::boot_marker('X');
     set_init_level(InitLevel::ArchEarly);
 
-    // Brings the page allocator up on its way through (platform_init_pmm).
     init_platform_early();
     set_init_level(InitLevel::PlatformEarly);
 
@@ -155,7 +148,6 @@ auto start_kernel(PhysAddr handoff) -> void {
     DEBUG_ASSERT(Status::Ok == detached);
     auto _ = laborer->resume();
 
-    // Let the main thread become an idle thread.
     Thread::Current::become_idle();
 }
 

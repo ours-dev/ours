@@ -1,6 +1,6 @@
 # Who says what to whom in an interrupt
 
-Four parties take part in every device interrupt, and each "acknowledgement" goes between a different pair of them. Mixing them up is the usual source of confusion: neither EOI nor ack quiets a device. Only the driver, by servicing the device, does. The design behind this is in [microkernel-interrupts](../../../.agents/tasks/microkernel-interrupts/DESIGN.md) and [irq-genirq](../../../.agents/tasks/irq-genirq/DESIGN.md).
+Four parties take part in every device interrupt, and each "acknowledgement" goes between a different pair of them. Mixing them up is the usual source of confusion: neither EOI nor ack quiets a device. Only the driver, by servicing the device, does. The design behind this is in [microkernel-interrupts](../../../.agents/tasks/archive/2610/microkernel-interrupts/DESIGN.md) and [irq-genirq](../../../.agents/tasks/archive/2610/irq-genirq/DESIGN.md).
 
 ## The parties
 

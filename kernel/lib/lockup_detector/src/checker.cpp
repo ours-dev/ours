@@ -11,7 +11,7 @@
 ///
 /// The heartbeat is a timer of its own on each CPU, once a second, not the
 /// tick: a CPU with nothing to do is to be left alone between deadlines
-/// (.agents/tasks/idle-power), and one beat a second is all the check needs.
+/// (.agents/tasks/archive/2610/idle-power), and one beat a second is all the check needs.
 ///
 /// Objects:
 ///  - HEARTBEAT: per CPU, the beats it has had. Written by its own CPU in

@@ -584,7 +584,6 @@ TEST_F(OutgoingTest, ServeRefusesPastItsConnections) {
     }
     auto const [client, server] = channel();
     EXPECT_EQ(outgoing().serve(server), Status::NoResource);
-    // Refused, so still the caller's.
     EXPECT_TRUE(fake::kernel().is_open(server));
 }
 // --- a directory capability at its declared path ----------------------------------

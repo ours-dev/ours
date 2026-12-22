@@ -318,7 +318,6 @@ constexpr auto STARTUP_TIMEOUT = Milliseconds(1000);
 INIT_CODE
 auto x86_bring_aps(CpuMask targets) -> void {
     using task::Thread;
-    // Prevent error operation.
     targets.set(0, false);
 
     targets.for_each([](CpuNum cpu) {

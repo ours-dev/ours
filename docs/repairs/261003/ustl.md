@@ -20,7 +20,7 @@ The Itanium C++ ABI passes and returns indirectly any type that is "non-trivial 
 The cpp-style change of 2026-10-03 met the same fact from the other side. Its check for discarded values whose destruction `auto _` delays flagged five `Result<..., Error>` sites, though nothing in them has anything to destroy.
 
 **Change**
-Measure first, as CLAUDE.md asks of performance work, and bring the numbers to the user:
+Measure first, as for any performance work, and bring the numbers to the user:
 - which hot paths return a `Result` or an `Option` (system-call handlers, the handle table, mm);
 - a benchmark in `benches/`: a non-inlined function returning `Result<u32, Error>`, against the same function returning a plain two-field struct;
 - the `.text` size of both kernel images.

@@ -262,13 +262,6 @@ class Timeslice {
     u32 m_extension;
 };
 
-class SchedulingState {
-    using Self = SchedulingState;
-
-  public:
-  private:
-};
-
 class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
     using Self = SchedulerState;
 

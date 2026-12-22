@@ -12,8 +12,10 @@
 
 #include "boot_server.hpp"
 #include "environment.hpp"
+#include "pools.hpp"
 #include <component/decl.hpp>
 #include <component/route.hpp>
+#include <init/directory_uses.hpp>
 #include <loop/loop.hpp>
 #include <ustl/option.hpp>
 
@@ -44,6 +46,7 @@ enum class InstanceState : u8 {
 
 class Realm;
 class LauncherServer;
+class CountersServer;
 class ResourceServer;
 
 /// One component instance: the root's record of it. It satisfies component::Instance, so route()
@@ -205,6 +208,9 @@ struct BuiltinServers {
     ResourceServer *sampling_resource;
     /// ours.boot.Acpi, which hands out the ACPI tables' VMO.
     ResourceServer *acpi;
+    /// ours.boot.Counters, which hands out the kernel's counters: the counts and the descriptors
+    /// that name them.
+    CountersServer *counters;
     /// ours.kernel.RootJob, which hands out the root job.
     ResourceServer *root_job;
 };
@@ -347,6 +353,9 @@ class Realm final: private ioservice::LoopServer::Delegate {
     std::span<Instance> m_pool;
     /// The first m_used instances of the pool are in use, the root first.
     usize m_used = 0;
+    /// The directory uses every component's namespace has been given, which the handle budget
+    /// (pools.hpp) bounds for all of them together.
+    DirectoryUses m_directory_uses{MAX_DIRECTORY_USES_TOTAL};
     BootServer *m_boot;
     loop::Loop *m_loop;
     Environment m_environment;

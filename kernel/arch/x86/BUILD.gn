@@ -116,7 +116,6 @@ cpp_interface("headers") {
 
   # Architecture-neutral arch/* headers (asm macros, generic paging
   # abstractions, MmuFlags, ...) that this x86-specific set doesn't
-  # override.
   public_deps = [ "//kernel/lib/arch:headers" ]
 }
 

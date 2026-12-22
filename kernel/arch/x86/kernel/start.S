@@ -63,7 +63,8 @@ idle:
     jmp idle
 .end_function
 
-.object KERNEL_STACK, type=bss, scope=global, align=8
+// x86-64 SysV ABI requires RSP to be 16-byte aligned before `call start_kernel`.
+.object KERNEL_STACK, type=bss, scope=global, align=16
     .skip (PAGE_SIZE << 2) // 16K
 .label KERNEL_STACK_END, global
 .end_object

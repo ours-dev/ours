@@ -2,7 +2,7 @@
 
 One report per performance topic, in `docs/perf/<YYMMDD>/<topic>.md`, where `<YYMMDD>` is the day the measurement started and `<topic>` names what is being made faster or smaller (`page-walk`, `tlb-shootdown`). It starts with the baseline, before anything changes, and gains one section per optimisation stage as each lands. Its raw samples sit beside it, in `docs/perf/<YYMMDD>/<topic>/`, one CSV file per stage: `baseline.csv`, `stage-1.csv`, and so on.
 
-The report is for the user, who decides each stage (CLAUDE.md, "Working with the user"). It exists so that every number in a decision can be traced to the samples it came from, and so that each stage's gain is shown against the stage before, not only against the start.
+The report is for the user, who decides each stage. It exists so that every number in a decision can be traced to the samples it came from, and so that each stage's gain is shown against the stage before, not only against the start.
 
 Rules:
 

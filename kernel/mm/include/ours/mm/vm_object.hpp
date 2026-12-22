@@ -48,9 +48,15 @@ class VmObject: public ustl::RefCounted<VmObject, ustl::sync::ThreadSafePolicy> 
         Resizable = 2_bit,
 
         /// A paged VMO whose holes are filled a 2 MiB block at a time where one fits, so its
-        /// mappings can use 2 MiB leaves (decision D2 of .agents/tasks/large-pages:
+        /// mappings can use 2 MiB leaves (decision D2 of .agents/tasks/archive/2610/large-pages:
         /// kernel-internal, not offered to programs). See VmCowPages::Flags::LargeBlocks.
         LargePages = 3_bit,
+
+        /// A physical VMO whose mappings are cached. Without it the memory is a device's and maps
+        /// uncached. The creator says which, because only it knows what the memory is: the object
+        /// does not look, and a window that is cached while another view of the same frame is not
+        /// is a conflict the CPU does not define.
+        Cached = 4_bit,
     };
     USTL_ENABLE_INNER_ENUM_BITMASK(Flags);
 
@@ -253,13 +259,20 @@ class VmObject: public ustl::RefCounted<VmObject, ustl::sync::ThreadSafePolicy> 
         return m_type;
     }
 
-    /// Object-level view flags (currently only Resizable). Storage residency
+    /// Object-level view flags (Resizable, Cached). Storage residency
     /// and block-granularity properties live on the backing VmCowPages and are
     /// queried through is_pinned() and uses_large_pages().
     [[nodiscard]]
     FORCE_INLINE
     auto flags() const -> Flags {
         return m_flags;
+    }
+
+    /// Whether a mapping of this object is cached. Only a physical VMO is ever asked: the pages of a
+    /// paged one are the kernel's own and always cached.
+    [[nodiscard]]
+    auto is_cached() const -> bool {
+        return !!(m_flags & Flags::Cached);
     }
 
     /// Whether backing allocations attempt 2 MiB contiguous blocks.

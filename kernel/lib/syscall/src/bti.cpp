@@ -5,13 +5,13 @@
 #include <algorithm>
 #include <span>
 
+#include "resource.hpp"
 #include <ours/object/bti_dispatcher.hpp>
 #include <ours/object/handle.hpp>
 #include <ours/object/handle_table.hpp>
 #include <ours/object/iommu_dispatcher.hpp>
 #include <ours/object/pmt_dispatcher.hpp>
 #include <ours/object/process_dispatcher.hpp>
-#include <ours/object/resource_dispatcher.hpp>
 #include <ours/object/vmo_dispatcher.hpp>
 #include <ours/status.hpp>
 #include <ours/types.hpp>
@@ -56,7 +56,7 @@ auto iommu_create(ours::Uandle const resource, IommuType const type,
                   user_copy::UserInPtr<u8 const> const desc, usize const desc_size,
                   user_copy::UserOutPtr<ours::Uandle> const out) -> Status {
     if (auto const status =
-            object::validate_ranged_resource(resource, RsrcKind::System, RSRC_SYSTEM_IOMMU_BASE, 1);
+            check_resource_range(resource, RsrcKind::System, RSRC_SYSTEM_IOMMU_BASE, 1);
         status != Status::Ok) {
         return status;
     }

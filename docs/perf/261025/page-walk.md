@@ -33,7 +33,7 @@ The user expected a large room for optimisation there, asked for the data first,
   - The pages beside them are made from them (`scripts/flamegraph.py render`).
   - The engine is inlined into each wrapper, so a wrapper's own share is its walk, and only out-of-line functions (`split_at`, `unmap`'s recursion) show as frames of their own.
   - About 3 % of samples lack their caller's frame: they caught a wrapper before its frame was set up.
-- **Code size, from stage 2 on:** the bytes of code each operation of the kernel's x86 page table may run through, measured in the rel image's ELF (`kernel_x86.dbg.0/.../vmours.with-tests`, -O2) by `scripts/code_size.py`. Added for the CRTP rewrite (`.agents/tasks/x86-page-table-crtp`), whose main claim is less code.
+- **Code size, from stage 2 on:** the bytes of code each operation of the kernel's x86 page table may run through, measured in the rel image's ELF (`kernel_x86.dbg.0/.../vmours.with-tests`, -O2) by `scripts/code_size.py`. Added for the CRTP rewrite (`.agents/tasks/archive/2610/x86-page-table-crtp`), whose main claim is less code.
   - An operation is sized by its closure: its `ArchVmAspace` entry and every function that can be reached from it by a direct call, a jump to another function or a function's address it takes, each counted once. A single function's size would not do: the compiler inlines the engine into `PageTable::unmap_pages()` and leaves `map_range()` out of line, so the same walk sits in one function or in five.
   - The closure stays inside the page-table code (`PageTable`, `ArchVmAspace`, `PageTableDeposits`, the engine and `phys_to_virt()`); table allocation and freeing, the lock and the shootdown are outside and are reported as external callees.
   - It is code that may run, error paths and both kinds of table included, not code one call runs: that is the instruction count. Whether less code means fewer instruction-cache misses needs a hardware PMU, and is not measured.
@@ -460,7 +460,7 @@ What it says:
 
 ### Stage 3: x86 walks its own tables through a CRTP base
 
-- **Commits:** `f4dc7e20`, `46c4ddf1`, `588d02df`, `172cad3f` move query, unmap and protect, map and map_frames, and the rest into `page_tables::X86PageTableImpl<Derived>` (`kernel/arch/x86/lib/page_tables`), whose walks take the level as an argument and ask the derived class at run time whether a table splits its large leaves (`.agents/tasks/x86-page-table-crtp`). `09c6a5d6` moves the bench onto it.
+- **Commits:** `f4dc7e20`, `46c4ddf1`, `588d02df`, `172cad3f` move query, unmap and protect, map and map_frames, and the rest into `page_tables::X86PageTableImpl<Derived>` (`kernel/arch/x86/lib/page_tables`), whose walks take the level as an argument and ask the derived class at run time whether a table splits its large leaves (`.agents/tasks/archive/2610/x86-page-table-crtp`). `09c6a5d6` moves the bench onto it.
 - **Decision:** the user's, 2026-10-25 and 26: x86 walks its own tables through a CRTP base, as the first page table did (D1, option A), in a library of its own (D2, (b)), with one cursor for both maps (D3, (a)).
 - **Predictions:**
   - The user's reasons: the engine is hard to control, and it generates code twice for nothing, which does not help the cache.
@@ -1236,7 +1236,7 @@ What it says:
 ### Stage 6: the level a template parameter in the range walks
 
 - **Commit:** `4e564dd9`. `walk_range` and `map_range` take the level as a template parameter, `walk_range<lower(Level)>` for the recursion and an `if constexpr` for the last level; the walks that visit one entry a level (`query`, `second_level_empty`, `free_tables`) keep it as an argument.
-- **Decision:** the user's, 2026-10-27 ("1"), among three prototypes: a loop with an explicit stack (rejected: 249 to 222 instructions), the level a template parameter in `walk_range` only (map unchanged), and in both (chosen). Decision D4 of `.agents/tasks/x86-page-table-crtp/DESIGN.md`.
+- **Decision:** the user's, 2026-10-27 ("1"), among three prototypes: a loop with an explicit stack (rejected: 249 to 222 instructions), the level a template parameter in `walk_range` only (map unchanged), and in both (chosen). Decision D4 of `.agents/tasks/archive/2610/x86-page-table-crtp/DESIGN.md`.
 - **Predictions:** the user's: none, homework is paused. Mine, from the prototypes: one-page calls about half the instructions and time, ranges unchanged, the code of map, unmap and protect up by a fifth to a third.
 - **Samples:** `page-walk/stage-6.csv`, three runs; `page-walk/stage-2-beside-6.csv` and `stage-6-beside-2.csv`, four runs of each taking turns; `page-walk/stage-6-code-size.csv`.
 

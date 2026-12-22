@@ -248,7 +248,6 @@ namespace {
             auto _ = task::Thread::Current::sleep_for(POLL_INTERVAL, task::Interruptible::No);
         }
 
-        // Last touch of |c|.
         c.done.store(true, std::memory_order_release);
         return 0;
     }
@@ -295,7 +294,6 @@ namespace {
             }
         }
 
-        // Last touch of |c|, by this thread.
         c.walk_done.store(true, std::memory_order_release);
         return 0;
     }
@@ -367,15 +365,9 @@ namespace {
 
         c->give_ways_before = task::WaitQueueBase::unpark_give_ways();
 
-        // The walk first, so that it is older than the wake and has the queue
-        // by the time the wake looks for it.
-        auto *const walk = spawn_on("give-way-walk", older_walk, c, WALK_CPU);
-        if (walk == nullptr) {
-            log::error("WaitQueue:   no thread for the walk; leaking the waiter's state");
-            return outcome;
-        }
-        auto _ = walk->resume();
-
+        // Start the suspender before the walk: suspender spins on walk_began,
+        // whereas older_walk runs on WALK_CPU (CPU 0) with interrupts disabled
+        // and would starve this test thread on CPU 0 if resumed first.
         if (!timed) {
             auto *const site = spawn_on("give-way-suspend", suspender, c, WAKE_CPU);
             if (site == nullptr) {
@@ -384,6 +376,14 @@ namespace {
             }
             auto _ = site->resume();
         }
+
+        // The walk takes the queue before the wake can, drawing an older token.
+        auto *const walk = spawn_on("give-way-walk", older_walk, c, WALK_CPU);
+        if (walk == nullptr) {
+            log::error("WaitQueue:   no thread for the walk; leaking the waiter's state");
+            return outcome;
+        }
+        auto _ = walk->resume();
 
         auto const finished = poll_until([c, timed] {
             return c->walk_done.load(std::memory_order_acquire) &&

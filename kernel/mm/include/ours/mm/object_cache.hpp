@@ -44,9 +44,9 @@ class MemCache final: public ustl::RefCounted<MemCache, ustl::sync::ThreadSafePo
 
         /// Back this cache's slabs with folios (compound pages).
         ///
-        /// TODO(SmallHuaZi): accepted and stored, but nothing acts on it yet --
-        /// SlabHandle::create() still allocates the same way regardless. The
-        /// flag exists because every ObjectCache call site asks for it by name.
+        /// TODO(SmallHuaZi): SlabHandle::create() ignores this bit today and
+        /// allocates as before; wire folio backing there. Call sites already
+        /// pass the flag so the option is part of the public shape.
         Folio = 13_bit,
     };
     USTL_ENABLE_INNER_ENUM_BITMASK(Options);

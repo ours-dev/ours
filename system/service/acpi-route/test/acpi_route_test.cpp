@@ -201,7 +201,6 @@ auto test_a_bad_directory_is_refused() -> void {
     auto const good = directory_bytes(machine);
     require(read(good).is_ok());
 
-    // The header.
     expect_rejected(good, [](auto &b) { b.resize(8); });
     expect_rejected(good, [](auto &b) { put32(b, 0, 0); });
     expect_rejected(good, [](auto &b) { put32(b, 4, 2); });
@@ -210,7 +209,6 @@ auto test_a_bad_directory_is_refused() -> void {
     expect_rejected(good, [](auto &b) { put32(b, 12, u32(b.size()) + 1); });
     expect_rejected(good, [](auto &b) { b.pop_back(); }); // fewer bytes than the size says
 
-    // An entry.
     expect_rejected(good, [](auto &b) { put32(b, entry_field(0, 3), 1); });
     expect_rejected(good,
                     [](auto &b) { put32(b, entry_field(0, 1), get32(b, entry_field(0, 1)) + 1); });
@@ -397,11 +395,9 @@ auto test_overrides_name_the_gsi_and_the_signalling() -> void {
     Machine machine;
     qemu_like_machine(machine);
     auto const bytes = directory_bytes(machine);
-    // The timer is on GSI 2 and conforms to the bus.
     expect_route(bytes, 0, 2, Trigger::Edge, Polarity::ActiveHigh);
     // A line the firmware wired level triggered and active low.
     expect_route(bytes, 9, 9, Trigger::Level, Polarity::ActiveLow);
-    // The keyboard has none: it is GSI 1.
     expect_route(bytes, 1, 1, Trigger::Edge, Polarity::ActiveHigh);
 }
 

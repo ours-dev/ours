@@ -145,10 +145,11 @@ USTL_DYN_MEMBER_OR(UnparkPreempt, unpark_preempt, ustl::dyn::Returns<Status::Uni
 /// nothing, as that reschedule picks again.
 ///
 /// Only the discipline knows what a weight means to its order, and what a
-/// reschedule does to the running thread, so the caller works out neither. A
-/// discipline with no answer of its own gets none: the change takes effect at
-/// the CPU's next reschedule for another reason (the end of the slice, a block,
-/// a wakeup). A reschedule asked for by default could do worse than nothing: a
+/// reschedule does to the running thread, so the caller works out neither.
+/// When profile_changed_preempt returns none, the change takes effect at the
+/// CPU's next reschedule for another reason (the end of the slice, a block, a
+/// wakeup). A reschedule asked for by default could switch the running thread
+/// out at the wrong moment: a
 /// discipline whose reschedule hands the CPU to any thread that waits would
 /// switch a lock's owner out the moment it was boosted to let go of the lock.
 USTL_DYN_MEMBER_OR(ProfileChangedPreempt, profile_changed_preempt, ustl::dyn::Returns<false>{},

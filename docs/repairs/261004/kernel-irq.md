@@ -23,7 +23,7 @@ Linux `mp_config_acpi_legacy_irqs()` (`arch/x86/kernel/acpi/boot.c:1113-1177`), 
 ## 2. The line lock L1 and the IO-APIC register lock LI have no lockdep class of their own: lockdep files them with every other spin lock
 
 **Severity**
-Low: nothing is wrong at run time, and lockdep cannot be switched on yet (`docs/repairs/260917/kernel-task-sched.md` item 6). Once it can, the lock order the interrupt path depends on, L1 → L2 → {LI, L3} (`.agents/tasks/microkernel-interrupts/DESIGN.md`, Lock order), cannot be checked.
+Low: nothing is wrong at run time, and lockdep cannot be switched on yet (`docs/repairs/260917/kernel-task-sched.md` item 6). Once it can, the lock order the interrupt path depends on, L1 → L2 → {LI, L3} (`.agents/tasks/archive/2610/microkernel-interrupts/DESIGN.md`, Lock order), cannot be checked.
 
 **Symptom**
 Latent, cannot be triggered today. With lockdep linked in, the first dispatch of a line whose handler takes another spin lock, such as an interrupt object's L2 from PLAN step 11, which the PS/2 driver's line takes on every key since step 12, would be reported as the same class acquired twice; so would the first `irq::configure()`, which takes LI inside L1 (PLAN step 8), and the first `irq::mask()` or `irq::unmask()`, which take LI inside L1 since irq-genirq step 8. An inverted order between L1 and any other spin lock would read the same way, so a real inversion could not be told from the false report.

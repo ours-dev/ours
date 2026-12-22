@@ -86,6 +86,10 @@ class BaseTest(Repo):
         # Unexcluded, baseline/2 is HEAD and the push would be judged on nothing.
         self.assertEqual(self.first_push(pushed="baseline/2"), (self.first, self.first))
 
+    def test_manual_dispatch_on_only_candidate_branch_falls_back_to_parent(self):
+        self.commit({"c.cpp": "int c;\n"})
+        self.assertEqual(self.first_push(pushed="main"), (self.first, self.first))
+
     def test_an_unknown_base_is_an_error(self):
         with self.assertRaises(ci.CiError):
             ci.merge_base("no-such-branch", cwd=self.repo)
@@ -119,7 +123,37 @@ class CheckTest(Repo):
         self.assertEqual(by_name["format-gn"][0][-1], "y.gni")
         self.assertEqual(by_name["lint-docs"][0][-2:], ["--changed", "z.md"])
         self.assertEqual(by_name["format-cpp"][1], self.first)
+        self.assertEqual(by_name["verify-comments"][0][-1], "scripts/verify_production_comments.py")
         self.assertIn("script-tests", by_name)
+
+    def test_verify_comments_is_skipped_when_no_cpp_changed(self):
+        paths = ["z.md"]
+        calls = []
+
+        def run_step(name, command, env=None):
+            calls.append(name)
+            return True
+
+        with mock.patch.object(ci, "ROOT", self.repo), \
+                mock.patch.object(ci, "merge_base", lambda base: self.first), \
+                mock.patch.object(ci, "changed_paths", lambda base: paths), \
+                mock.patch.object(ci, "check_skill_links", lambda: []), \
+                mock.patch.object(ci, "run_step", run_step), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertTrue(ci.check(self.first))
+        self.assertNotIn("verify-comments", calls)
+
+    def test_skill_links_detects_missing_and_broken_symlinks(self):
+        skill = self.repo / ".agents/skills/demo"
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text("---\nname: demo\ndescription: demo\n---\n")
+        claude_skills = self.repo / ".claude/skills"
+        claude_skills.mkdir(parents=True)
+        self.assertTrue(any("missing symlink" in p for p in ci.check_skill_links(cwd=self.repo)))
+        (claude_skills / "demo").symlink_to("../../.agents/skills/demo")
+        self.assertEqual(ci.check_skill_links(cwd=self.repo), [])
+        (claude_skills / "stale").symlink_to("../../.agents/skills/does-not-exist")
+        self.assertTrue(any("broken symlink" in p for p in ci.check_skill_links(cwd=self.repo)))
 
 
 class ArtifactsTest(unittest.TestCase):

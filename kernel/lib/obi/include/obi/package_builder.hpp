@@ -52,7 +52,6 @@ class PackageBuilder final {
         if (source.alignment == 0 || (source.alignment & (source.alignment - 1)) != 0) {
             return ustl::err(ours::Status::InvArgs);
         }
-        // Reject duplicate names.
         for (auto const &existing: sources_) {
             if (existing.name == source.name) {
                 return ustl::err(ours::Status::AlreadyExists);

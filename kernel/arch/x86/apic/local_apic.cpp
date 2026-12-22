@@ -319,7 +319,6 @@ auto ApicTimerEvent::set_next_event_tick_deadline(Ticks delta) -> Status {
 
 auto ApicTimerEvent::shutdown_deadline() -> void {
     m_canary.verify<Self>();
-    // Disable the TSC deadline timer.
     XAPIC_STORAGE.disable_tsc(arch::IrqVec::ApicTimer);
     XAPIC_STORAGE.write_reg(arch::XApicRegType::TimerInitCount, 0);
 }
@@ -717,7 +716,6 @@ INIT_CODE
 static auto init_apic_timer() -> void {
     using namespace arch;
 
-    // By default to let timer work on periodic mode.
     XAPIC_STORAGE.enable_tsc(IrqVec::ApicTimer, XApic::TscMode::Periodic);
     XAPIC_STORAGE.mask(XApicRegType::LvtTimer);
 
@@ -829,7 +827,6 @@ static auto setup_local_apic_percpu() -> u64 {
         apic_base |= arch::IA32_APIC_BASE_X2_APIC_ENABLE;
     }
 
-    // Enable X[2]-APIC
     MsrIo::write<usize>(MsrRegAddr::IA32ApicBase, apic_base);
 
     // Enabling the APIC through IA32_APIC_BASE above is only half of it: that
@@ -844,7 +841,6 @@ static auto setup_local_apic_percpu() -> u64 {
     // with the one this kernel actually has a handler for.
     XAPIC_STORAGE.enable(IrqVec::ApicSpurious);
 
-    // Save ID of this local APIC
     CpuLocal::write(APIC_ID, XAPIC_STORAGE.id());
 
     init_apic_error();
@@ -894,7 +890,6 @@ auto init_local_apic() -> void {
 
 static auto init_bsp_apic_timer() -> void {
     DEBUG_ASSERT(!arch::irqs_disabled());
-    // On BSP, we need to calibrate the APIC clock.
     if (!apic_calibrate_clock()) {
         return;
     }

@@ -30,6 +30,29 @@ ours_known_variants = [
     ]
   },
   {
+    name = "asan-ubsan"
+    configs = [ "//build/config/variants:asan-ubsan" ]
+    tags = [
+      "asan",
+      "instrumentation-runtime",
+      "instrumented",
+      "kernel-excluded",
+      "ubsan",
+    ]
+  },
+  {
+    name = "fuzzer"
+    configs = [ "//build/config/variants:fuzzer" ]
+    tags = [
+      "asan",
+      "fuzzer",
+      "instrumentation-runtime",
+      "instrumented",
+      "kernel-excluded",
+      "ubsan",
+    ]
+  },
+  {
     name = "coverage"
     configs = [ "//build/config/variants:coverage" ]
     tags = [

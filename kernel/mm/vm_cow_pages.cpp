@@ -1208,8 +1208,6 @@ auto VmCowPages::create_clone_locked(u64 const offset, usize const size, u64 con
             return Status::OutOfMem;
         }
 
-        // Nothing fails from here.
-        //
         // First, Write comes off every mapping of the pages that are about to be
         // shared, of every object over this node: a writable entry left over a
         // page that another node is about to see would write to all of them.

@@ -32,7 +32,7 @@ Low: a performance observation on the dbg image, not measured on its cause.
 Not known. Candidates: the serial console's cost for the trace lines of every reschedule IPI, the latency of waking an idle CPU, or QEMU's TCG. None was measured.
 
 **Change**
-Measure first, as CLAUDE.md asks for performance work: the time from `trigger()` to the woken thread running, with and without trace-level logging, on the dbg and the rel kernel, and its distribution over a thousand rounds. Then decide with the user whether there is anything to fix.
+Measure first, as for any performance work: the time from `trigger()` to the woken thread running, with and without trace-level logging, on the dbg and the rel kernel, and its distribution over a thousand rounds. Then decide with the user whether there is anything to fix.
 
 **Reference**
 None, a measurement.

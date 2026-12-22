@@ -20,7 +20,7 @@ namespace ort {
 ///
 /// Holds no storage of its own: two parallel arrays the caller provides and
 /// keeps alive, one of handle values and one of their handle_infos. No lock
-/// either: a process has one thread for now (the P0 single-thread rule,
+/// either: at P0 a process has one thread (single-thread rule,
 /// docs/design/260923/userspace-interface.md 4.8), and a second thread
 /// calling take() alongside the first would need one.
 class StartupHandles {

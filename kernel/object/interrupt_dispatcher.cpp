@@ -290,7 +290,7 @@ auto InterruptDispatcher::send_packet_locked() -> bool {
 /// does nothing. A physical line's handler is called under its line's lock (L1), which letting go
 /// of the line takes to wait for a handler in flight; holding L2 across that would be L2 -> L1
 /// against the handler's L1 -> L2. For a virtual interrupt the three calls do nothing. The design's
-/// open questions on this order are in .agents/tasks/microkernel-interrupts/DESIGN.md.
+/// open questions on this order are in .agents/tasks/archive/2610/microkernel-interrupts/DESIGN.md.
 auto InterruptDispatcher::destroy() -> Status {
     m_canary.verify<Self>();
 

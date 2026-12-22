@@ -88,6 +88,14 @@ group("default") {
     # purpose, from bytes alone.
     "//system/lib/protocols:tests($host_toolchain)",
 
+    # The counters library: the trie of the kernel's counter names, the fold of
+    # the per-CPU counts into a value, and the text of a value and a group.
+    "//system/lib/counters:tests($host_toolchain)",
+
+    # The counters directory's content: the walk of a path to a group or a
+    # counter, the text of a read, the listing of a directory.
+    "//system/service/counters:tests($host_toolchain)",
+
     # The device registry's core: the grant rule, the mount pool, the
     # refusals, and the leaf forward, on the fake kernel.
     "//system/service/device-registry:tests($host_toolchain)",
@@ -211,9 +219,9 @@ group("default") {
     # image placement) and the Multiboot2 parse it reads.  Neither needs a
     # machine, and until they were wired in here neither group was built by
     # anything at all.
+    "//kernel/phys/lib/bootmem:tests",
     "//kernel/phys/lib/bootshim:tests",
     "//kernel/phys/lib/multiboot:tests",
-    "//kernel/phys/lib/bootmem:tests",
 
     # The C library's byte loops -- mem* and strlen, shared by the kernel and
     # user programs -- called by their ours::libc names, so that the host's
@@ -298,6 +306,10 @@ group("default") {
     # a user toolchain, which the default one is not and the host one is.
     "//system/service/init/test:autorun($host_toolchain)",
 
+    # The pool of directory uses the root's components share: how many it
+    # gives out, and that it refuses the one past its limit.
+    "//system/service/init/test:directory_uses($host_toolchain)",
+
     # A user program on the runtime's start-up code, built to be linked and
     # inspected rather than run; nothing packages it. The toolchain is named
     # because the program exists only in the user one.
@@ -324,5 +336,36 @@ group("default") {
     # is most of what running it proves.
     "//system/lib/ffl:tests",
     "//system/lib/time:tests",
+
+    # Zero-dependency host property-based and model-based testing library.
+    "//system/lib/testing/pbt:tests",
+
+    # Shared Fake Kernel <-> Real Kernel syscall contract suite (host half;
+    # the real vDSO half runs as the syscall_contract component in dev rel).
+    "//system/lib/testing/contract:tests($host_toolchain)",
+
+    # Coverage-guided host fuzz targets. In non-fuzzer builds they link
+    # //system/lib/testing/fuzz:smoke_main and run as fast seed-corpus smoke
+    # tests; in the host `fuzzer` variant they link libFuzzer directly and are
+    # driven by scripts/fuzz_host.py via fuzzers.json.
+    ":fuzzers",
+    ":fuzzers_manifest",
   ]
+}
+
+group("fuzzers") {
+  testonly = true
+  deps = [
+    "//kernel/lib/obi/fuzz:container_fuzzer($host_toolchain)",
+    "//system/lib/component/fuzz:manifest_fuzzer($host_toolchain)",
+    "//system/lib/wire/fuzz:wire_fuzzer($host_toolchain)",
+  ]
+}
+
+generated_file("fuzzers_manifest") {
+  testonly = true
+  outputs = [ "$root_build_dir/fuzzers.json" ]
+  data_keys = [ "ours_fuzzers" ]
+  output_conversion = "json"
+  deps = [ ":fuzzers" ]
 }

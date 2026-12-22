@@ -726,13 +726,9 @@ class Weak final {
     T *m_pointer = nullptr;
 };
 
-/// Thread-safe reference-counted pointer (Rust's `Arc`): atomic counting,
-/// safe to share across CPUs. The default `Rc<T>` is the single-threaded
-/// counterpart (Rust's `Rc`); pick `Arc` explicitly when the object is shared
-/// between threads.
-template <typename T>
-using Arc = Rc<T, sync::ThreadSafePolicy>;
-
+/// Thread-safe reference-counted pointer (`Arc`): atomic counting, safe to
+/// share across CPUs. The default `Rc<T>` uses single-threaded policy; pick
+/// `Arc` when the object is shared between threads.
 template <typename T>
 using Arc = Rc<T, sync::ThreadSafePolicy>;
 

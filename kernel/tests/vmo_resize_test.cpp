@@ -319,8 +319,6 @@ namespace {
                     "a VMO cannot be both permanently pinned and resizable");
     }
 
-    // The threads of the concurrent test.
-
     constexpr usize MAX_PAGES = 64;
     constexpr usize MIN_PAGES = 4;
     constexpr usize MAX_WORKERS = 8;

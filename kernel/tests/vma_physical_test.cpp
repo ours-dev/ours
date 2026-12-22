@@ -154,13 +154,13 @@ namespace {
         object::KernelHandle<object::VmoDispatcher> window;
         object::KernelHandle<object::VmoDispatcher> paged;
         auto vmo_rights = Rights::None;
-        auto const made =
-            phys != PhysAddr{0} &&
-            object::VmaDispatcher::create(aspace->root_vma(), region, region_rights) ==
-                Status::Ok &&
-            object::VmoDispatcher::create_physical(phys, PAGES * PAGE_SIZE, window, vmo_rights) ==
-                Status::Ok &&
-            object::VmoDispatcher::create_paged(PAGES * PAGE_SIZE, paged, vmo_rights) == Status::Ok;
+        auto const made = phys != PhysAddr{0} &&
+                          object::VmaDispatcher::create(aspace->root_vma(), region,
+                                                        region_rights) == Status::Ok &&
+                          object::VmoDispatcher::create_physical(phys, PAGES * PAGE_SIZE, window,
+                                                                 vmo_rights) == Status::Ok &&
+                          object::VmoDispatcher::create_resident(PAGES * PAGE_SIZE, paged,
+                                                                 vmo_rights) == Status::Ok;
         EXPECT_TRUE(made, "a region, a physical VMO and a paged VMO are made");
 
         if (made) {

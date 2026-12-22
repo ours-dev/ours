@@ -22,6 +22,18 @@ cpp_interface("autorun") {
   ]
 }
 
+# The pool of directory uses the components share
+# (include/init/directory_uses.hpp). A target of its own for the same reason as
+# :autorun.
+cpp_interface("directory_uses") {
+  public = [ "include/init/directory_uses.hpp" ]
+  public_deps = [ "//system/public" ]
+  visibility = [
+    ":*",
+    "test:*",
+  ]
+}
+
 # init: the first system service, the program userboot starts (userboot.next)
 # with the root job and the BootFS, and the root of the component tree
 # (docs/design/261004/component-framework.md): it serves /boot from the
@@ -89,6 +101,8 @@ if (!is_host_toolchain) {
     sources = [
       "boot_server.cpp",
       "boot_server.hpp",
+      "counters_server.cpp",
+      "counters_server.hpp",
       "environment.hpp",
       "init.cpp",
       "launcher_server.cpp",
@@ -102,6 +116,7 @@ if (!is_host_toolchain) {
     deps = [
       ":autorun",
       ":builtins",
+      ":directory_uses",
       ":programs",
       "//system/lib/bootfs:headers",
       "//system/lib/component",

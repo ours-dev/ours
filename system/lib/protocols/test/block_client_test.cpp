@@ -249,12 +249,10 @@ class OursBlockClient: public testing::Test {
                 return;
             }
             case Mode::Silent:
-                // No answer: just the peer's death.
                 EXPECT_EQ(ours::handle_close(m_ends[1]), Status::Ok);
                 return;
             case Mode::GetInfoSilent:
             case Mode::WriteSilent:
-                // No answer: the connection just dies.
                 EXPECT_EQ(ours::handle_close(m_ends[1]), Status::Ok);
                 return;
             case Mode::WriteGarbage: {

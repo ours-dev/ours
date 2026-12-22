@@ -339,8 +339,6 @@ namespace {
         EXPECT_TRUE(reads(vmo, 0, 0) && reads(vmo, 1, tag_of(0, 1, 1)), "and it frees its page");
     }
 
-    // The threads of the concurrent test.
-
     constexpr usize REGION = 8;
     constexpr usize MAX_WORKERS = 8;
     constexpr usize OPS = 600;

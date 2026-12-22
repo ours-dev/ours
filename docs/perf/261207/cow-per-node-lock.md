@@ -5,7 +5,7 @@
 
 ## Question
 
-Every `VmCowPages` node of a COW clone tree takes one mutex, `HierarchyState::m_lock`, so four CPUs faulting on four different clones of one origin queue for the same lock (`.agents/tasks/cow-per-node-lock/PLAN.md`, driven by the review comment on `vm_cow_pages.hpp:426-427`). The user approved option B on 2026-12-07: a per-node `lockdep::Lock<sync::Mutex>` with a lock order. Step 3 of the plan is a large change, so on 2026-12-13 the user asked for the best a per-node lock could reach to be measured first. How much faster could `smp-clone-shared-fault-64` get, at most?
+Every `VmCowPages` node of a COW clone tree takes one mutex, `HierarchyState::m_lock`, so four CPUs faulting on four different clones of one origin queue for the same lock (`.agents/tasks/archive/2612/cow-per-node-lock/PLAN.md`, driven by the review comment on `vm_cow_pages.hpp:426-427`). The user approved option B on 2026-12-07: a per-node `lockdep::Lock<sync::Mutex>` with a lock order. Step 3 of the plan is a large change, so on 2026-12-13 the user asked for the best a per-node lock could reach to be measured first. How much faster could `smp-clone-shared-fault-64` get, at most?
 
 ## Method
 

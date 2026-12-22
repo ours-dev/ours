@@ -71,7 +71,7 @@ None. A, B and C are the candidates, not stages: they ran together so that they 
 - **What was left to decide** was not the cost but the shape: B (`Loop::Waiter`) has an abstract class, and `Realm`'s two registrations on one `Instance` need two small waiter members each; C (`ustl::FunctionRef`) keeps `Realm` as it is and needs a new type, since libc++ here does not enable `std::function_ref`. The report did not choose between them; the user did, below.
 
 ### Decision
-The user chose B on 2026-10-29: a slot holds a `loop::Waiter`, an abstract class, and the function pointer and its `void *` context are gone from the Loop (`.agents/tasks/loop-waiter/PLAN.md`, six steps; the change records are the `loop-waiter` sections of `docs/changes/261029/loop.md`, `ioservice.md`, `init.md` and `echo.md`).
+The user chose B on 2026-10-29: a slot holds a `loop::Waiter`, an abstract class, and the function pointer and its `void *` context are gone from the Loop (`.agents/tasks/archive/2610/loop-waiter/PLAN.md`, six steps; the change records are the `loop-waiter` sections of `docs/changes/261029/loop.md`, `ioservice.md`, `init.md` and `echo.md`).
 
 The recommendation put to the user with this report had been C, the function reference (the Decisions table of that plan: it removes the six trampolines and the casts, keeps a slot at 8 bytes and leaves `Realm` as it is). The report itself, above, left the choice open, since its numbers separated B from C only by B's 0.76 ns on a mispredicted target. The user chose B instead.
 

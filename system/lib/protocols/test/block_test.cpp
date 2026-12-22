@@ -103,7 +103,6 @@ TEST(OursBlockRead, Refusals) {
         prot::block::encode_read(buffer.bytes, {.txid = 1, .lba = 0, .count = MAX_READ_BLOCKS + 1})
             .unwrap_err(),
         Status::InvArgs);
-    // A txid nobody may use.
     EXPECT_EQ(
         prot::block::encode_read(buffer.bytes, {.txid = 0, .lba = 0, .count = 1}).unwrap_err(),
         Status::InvArgs);

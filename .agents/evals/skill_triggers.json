@@ -9,7 +9,11 @@
  {"id": "debug-root-cause",     "expect": ["systematic-debugging"], "query": "这个 VMO COW 测试偶发失败，我已经试了两个补丁都不行，帮我查出真正根因"},
  {"id": "debug-regression",     "expect": ["systematic-debugging"], "query": "Recent refactor broke page reclaim watermark checks in host tests; find why before touching any code."},
 
+ {"id": "tdd-new-behavior",     "expect": ["test-driven-development"], "query": "给 TimerQueue 加一个取消后重新入队的边界处理，按测试先行的方式做"},
+ {"id": "tdd-bugfix-repro",     "expect": ["test-driven-development", "systematic-debugging"], "query": "有个 bug：空 VMO resize 到 0 会返回错误码，先写复现测试再修"},
 
+ {"id": "doubt-concurrency",    "expect": ["doubt-driven-development"], "query": "我写完了无锁读写队列的并发方案，帮我换个干净视角专门挑刺和找反例"},
+ {"id": "doubt-stress-plan",    "expect": ["doubt-driven-development"], "query": "Stress-test our lockdep cutover plan for hidden failure modes before we commit to it."},
 
  {"id": "formal-lock-protocol", "expect": ["formal-verify"], "query": "OwnedWaitQueue 的优先级继承加锁状态机交错太复杂，用 TLA+ 模型检验检查有没有漏掉的状态或死锁"},
  {"id": "formal-invariant",     "expect": ["formal-verify", "kernel-design"], "query": "这个页表并发 remap 的不变量靠单测不放心，帮我形式化建模验证所有状态转换"},

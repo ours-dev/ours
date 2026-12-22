@@ -1,6 +1,6 @@
 # lockup_detector
 
-When a CPU has stopped taking timer interrupts, or the machine has stopped, every CPU's registers and backtrace, printed once by one CPU, then a panic. The design and its decisions are in `.agents/tasks/lockup-watchdog/DESIGN.md`.
+When a CPU has stopped taking timer interrupts, or the machine has stopped, every CPU's registers and backtrace, printed once by one CPU, then a panic. The design and its decisions are in `.agents/tasks/archive/2610/lockup-watchdog/DESIGN.md`.
 
 What it does today (steps 1 to 4 of that design's Staging):
 

@@ -4,7 +4,7 @@
 // Hotplug.TakesACpuOfflineAndBringsItBackTwice: the highest online CPU taken
 // offline, halted, and brought back through the AP trampoline, twice
 // (task::take_cpu_offline(), task::bring_cpu_online(); steps 2 and 3 of
-// .agents/tasks/cpu-hotplug/PLAN.md). Without CPU hotplug built in, only that
+// .agents/tasks/archive/2610/cpu-hotplug/PLAN.md). Without CPU hotplug built in, only that
 // both answer NotSupported. What it checks, in order:
 //
 //   - the refusals: a CPU that is not possible (InvArgs), the boot CPU
@@ -247,7 +247,6 @@ namespace {
         auto const target = state.target;
         log::info("hotplug: round {}: CPU {}", round, target);
 
-        // The sleeper, asleep on the target.
         state.asleep_there.store(false, std::memory_order_relaxed);
         state.woke.store(false, std::memory_order_relaxed);
         auto *const sleeper =

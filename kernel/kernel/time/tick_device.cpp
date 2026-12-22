@@ -196,8 +196,6 @@ auto TickDevice::rebind_device(ClockEventDevice *new_clkdev) -> Status {
         auto handler = m_clkdev->take_event_handler();
         auto _ = m_clkdev->switch_mode(ClockEventDevice::Mode::Detached);
     } else {
-        // The first device this CPU ever gets.
-        //
         // The first CPU to get a tick device becomes the one that advances
         // jiffies. It has to be claimed here and not fixed at CPU 0, because
         // whichever CPU has a running device is the only one guaranteed to
@@ -411,9 +409,9 @@ auto TickDevice::replace_with(ClockEventDevice &dev, TickBroadcast *group) -> St
         // for ever.
         dev.mark_failed();
 
-        // A device that has failed is not worth going back to: it is what the
-        // caller is moving the tick away from. The CPU stays without one, and
-        // the caller goes on to the next.
+        // A failed device stays out of the replacement loop: the caller already
+        // moved the tick away from it. The CPU stays without one while the
+        // caller tries the next candidate.
         if (left.is_failed()) {
             log::warn("CPU[{}] could not move its tick to {} ({}), and {} has failed", cpu,
                       dev.name(), to_string(status), left.name());

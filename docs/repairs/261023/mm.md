@@ -12,7 +12,7 @@ Latent, cannot be measured yet. Once a user pager exists, a `vmo_read` of N unsu
 `copy_page_by_page()` and the fault path both call `require_page(..., 1, ...)`, so `Cursor::create_read_request()` caps every request at one page. Zircon's `VmObjectPaged::ReadWriteInternal()` asks for the rest of the range on a read (up to 256 pages on a write). Asking for more here is not a one-line change: a request completes only when all of it is supplied (`PageSource::resolve_requests_locked()`), so a large request without early wake would make a reader wait for the whole range.
 
 **Change**
-Performance work, so measured first and decided with the user item by item (CLAUDE.md): count round trips and time for a sequential read through a user pager, then weigh a larger request against early wake, which Zircon pairs it with.
+Performance work, so measured first and decided with the user item by item: count round trips and time for a sequential read through a user pager, then weigh a larger request against early wake, which Zircon pairs it with.
 
 **Reference**
 Zircon `VmObjectPaged::ReadWriteInternal()` (`max_waitable_pages`), `PageSource::EarlyWakeRequestLocked()`.
@@ -32,7 +32,7 @@ A read fault or a `vmo_read` of a page nobody wrote, in an anonymous VMO with no
 `VmCowPages::Cursor::require_read_page()` answers a hole with the shared zero page only for a node with a parent or a hidden one; a node with no relatives falls through to `require_owned_page()`. Its comment gives the reason as "the only answer that is safe until the fault path maps by |writable|", but every caller now does: `map_paged()` and the fault path take Write off a page that is not writable, and the copy paths only read it. Noticed while adding zero markers, 2026-10-23, whose read of a marker already answers the zero page in such a node.
 
 **Change**
-Answer the shared zero page, read-only, for a hole of a node with no relatives and no page source, as for a node with a parent. A footprint change, so measured first and decided with the user (CLAUDE.md): count the pages a sparse read commits before and after, and check that `vmosnapshot.test`'s "a read of its hole commits a zeroed page of its own, writable" case is updated deliberately, not just made to pass.
+Answer the shared zero page, read-only, for a hole of a node with no relatives and no page source, as for a node with a parent. A footprint change, so measured first and decided with the user: count the pages a sparse read commits before and after, and check that `vmosnapshot.test`'s "a read of its hole commits a zeroed page of its own, writable" case is updated deliberately, not just made to pass.
 
 **Reference**
 Zircon `VmCowPages::LookupCursor::RequireReadPage()`, which answers zero content with `vm_get_zero_page()` whatever the node's place in the tree (`CursorIsContentZero()`).

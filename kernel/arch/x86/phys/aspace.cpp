@@ -7,17 +7,13 @@
 #include <arch/x86/system.hpp>
 namespace ours::phys {
 auto Aspace::arch_install() const -> void {
-    // Create a shadow of CR4
     auto cr4 = arch::Cr4::read();
 
-    // Disable global paging.
     cr4.set<cr4.Pge>(0);
     arch::Cr4::write(cr4);
 
-    // Reload CR3 and flush all TLB.
     arch::Cr3::from_value(std::to_underlying(m_lower_pgd)).write();
 
-    // Enable global paging.
     cr4.set<cr4.Pge>(1);
     arch::Cr4::write(cr4);
 }

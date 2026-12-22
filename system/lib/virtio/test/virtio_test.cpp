@@ -374,7 +374,6 @@ TEST(VirtioDevice, BringsUp) {
     EXPECT_EQ(find_store(virtio::REG_QUEUE_NUM), virtio::LEGACY_QUEUE_NUM);
     EXPECT_EQ(find_store(virtio::REG_QUEUE_PFN),
               std::to_underlying(FakeDevice::REGION_PHYS) / PAGE);
-    // GetInfo's answer.
     EXPECT_EQ(device.blocks(), 64u);
 }
 
@@ -404,7 +403,6 @@ TEST(VirtioDevice, ReadsBlocks) {
     ASSERT_EQ(device.read_blocks(2048, 2, park), Status::Ok);
 
     auto const bytes = std::span<u8 const>{device_hw.region()};
-    // The header: a read (type 0) of two blocks from lba 2048.
     u32 const type{0};
     u64 const lba{2048};
     EXPECT_EQ(std::memcmp(bytes.data() + virtio::REQUEST_OFFSET, &type, sizeof(type)), 0);
@@ -412,7 +410,6 @@ TEST(VirtioDevice, ReadsBlocks) {
     // desc[1]'s WRITE flag is on: the data flows toward the driver.
     u16 const desc1_flags = bytes[1 * 16 + 12] | static_cast<u16>(bytes[1 * 16 + 13] << 8);
     EXPECT_EQ(desc1_flags, static_cast<u16>(virtio::DESC_NEXT | virtio::DESC_WRITE));
-    // The data the device wrote, exactly where the reply reads it.
     for (auto i = usize{0}; i < 2 * virtio::SECTOR; ++i) {
         ASSERT_EQ(bytes[virtio::DATA_OFFSET + i], static_cast<u8>(i % 251 + 1)) << i;
     }
@@ -504,7 +501,6 @@ TEST(VirtioDevice, CursorsFreeRun) {
     ASSERT_EQ(device.read_blocks(0, 1, park), Status::Ok);
     ASSERT_EQ(device.read_blocks(1, 1, park), Status::Ok);
 
-    // Two notifications, two completions taken.
     auto notifies = usize{0};
     for (auto const &store: device_hw.stores()) {
         if (store.offset == virtio::REG_QUEUE_NOTIFY) {

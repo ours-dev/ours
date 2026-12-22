@@ -1,0 +1,32 @@
+# Copyright 2026 The Ours Authors. All rights reserved.
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+import("//build/cpp/cpp_interface.gni")
+
+# metricsd core registry logic: syscall-free SoA producer table for
+# ours.metrics.Registry and ours.metrics.Query.
+cpp_interface("headers") {
+  public = [ "include/metricsd/registry.hpp" ]
+  public_deps = [
+    "//system/lib/protocols:headers",
+    "//system/lib/ustl:headers",
+    "//system/public",
+  ]
+  visibility = [ "*" ]
+}
+
+executable("registry_test") {
+  testonly = true
+  sources = [ "test/registry_test.cpp" ]
+  deps = [
+    ":headers",
+    "//vendor/googletest:gtest",
+    "//vendor/googletest:gtest_main",
+  ]
+}
+
+group("tests") {
+  testonly = true
+  public_deps = [ ":registry_test($host_toolchain)" ]
+}

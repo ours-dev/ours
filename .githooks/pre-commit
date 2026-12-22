@@ -12,6 +12,8 @@ Three checks, each on what this commit changes and nothing older:
     touches it, and lists are never required to be sorted.
   - Markdown: the changed lines and new entries of documents must follow the
     layout standard (scripts/lint_docs.py --changed).
+  - C, C++, GN: no known eyesight comments on touched files
+    (scripts/lint_eyesight_comments.py --changed).
 
 Claude Code already formats and checks on every edit, so this is the gate for
 everything else: another agent, an editor, or an edit made through a shell. It
@@ -110,6 +112,39 @@ def check_gn(root: Path, paths: list[str]) -> int:
     return 1
 
 
+def check_eyesight_comments(root: Path, paths: list[str]) -> int:
+    touched = [p for p in paths if p.endswith(SOURCE_SUFFIXES + GN_SUFFIXES)]
+    if not touched:
+        return 0
+    if not (root / "scripts/lint_eyesight_comments.py").is_file():
+        print(
+            "pre-commit: eyesight comment check skipped: "
+            "this worktree has no scripts/lint_eyesight_comments.py",
+            file=sys.stderr,
+        )
+        return 0
+    result = run_tool(root, "lint_eyesight_comments.py", "--changed", "--staged")
+    if result.returncode == 0:
+        return 0
+    if not result.stdout.strip():
+        print(
+            f"pre-commit: eyesight comment check skipped: {last_line(result.stderr)}",
+            file=sys.stderr,
+        )
+        return 0
+    print(
+        "pre-commit: these files have known eyesight comments on changed lines:",
+        file=sys.stderr,
+    )
+    print(result.stdout.rstrip(), file=sys.stderr)
+    print(
+        "Remove them or say why in a real comment, then commit again:\n"
+        "  python3 scripts/lint_eyesight_comments.py --changed --fix",
+        file=sys.stderr,
+    )
+    return 1
+
+
 def check_docs(root: Path, paths: list[str]) -> int:
     docs = [p for p in paths if p.endswith(".md")]
     if not docs:
@@ -123,7 +158,7 @@ def check_docs(root: Path, paths: list[str]) -> int:
     if not result.stdout.strip():  # violations are printed on stdout; a crash leaves it empty
         print(f"pre-commit: document check skipped: {last_line(result.stderr)}", file=sys.stderr)
         return 0
-    print("pre-commit: these documents break the layout standard (the Formatting section of CLAUDE.md):", file=sys.stderr)
+    print("pre-commit: these documents break the layout standard (see the TEMPLATE.md of each document kind):", file=sys.stderr)
     print(result.stdout.rstrip() or result.stderr.rstrip(), file=sys.stderr)
     return 1
 
@@ -133,7 +168,12 @@ def main() -> int:
     os.chdir(root)
     paths = staged_paths()
     # All run, so one failure does not hide another.
-    failed = [check_format(root, paths), check_gn(root, paths), check_docs(root, paths)]
+    failed = [
+        check_format(root, paths),
+        check_gn(root, paths),
+        check_eyesight_comments(root, paths),
+        check_docs(root, paths),
+    ]
     return 1 if any(failed) else 0
 
 

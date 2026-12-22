@@ -58,8 +58,6 @@ enum class VmoOp : u32 {
 enum class VmoChildOptions : u32 {
     None = 0,
 
-    // The kind of child.
-
     /// A copy-on-write copy of everything as it was at the clone: neither the
     /// child nor the parent ever sees the other's later writes. Built:
     /// mm::VmObjectPaged::create_clone().
@@ -86,8 +84,6 @@ enum class VmoChildOptions : u32 {
     /// The whole parent again as another VMO: the same pages and the same size,
     /// so offset and size must both be 0. NotSupported.
     Reference = 4_bit,
-
-    // What may be added to it.
 
     /// The child can be resized later. NotSupported: a child is made at its
     /// final size.

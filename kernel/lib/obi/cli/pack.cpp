@@ -87,7 +87,6 @@ namespace {
             }
             arena.push_back(std::move(*file_data));
             auto const &owned = arena.back();
-            // Apply prefix to the path inside the BootFS.
             std::string path = prefix.empty() ? dest : prefix + "/" + dest;
             acc.builder.add_file(path, {owned.data(), owned.size()});
         }
@@ -156,7 +155,6 @@ namespace {
             // Not yet an OBI container — embed as a raw executable item
             // (the physload case: raw binary, not yet wrapped).
             auto fname = fs::path(path).filename().string();
-            // Strip extension for the item name.
             auto dot = fname.find('.');
             auto name = (dot != std::string::npos) ? fname.substr(0, dot) : fname;
 
@@ -174,7 +172,6 @@ namespace {
             }
             return 0;
         }
-        // Pre-built OBI container: copy each item.
         auto const &c = container.unwrap();
         for (usize i = 0; i < c.item_count(); ++i) {
             auto item = c.item(i);
@@ -367,7 +364,6 @@ namespace {
                 }
                 CMDLINE_ENTRIES.push_back(entry);
 
-                // Check if next arg is also --entry; if not, flush.
                 bool more_entries = (i + 1 < args.size() && args[i + 1].starts_with("--entry="));
                 if (!more_entries) {
                     std::string joined;

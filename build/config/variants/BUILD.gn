@@ -43,12 +43,38 @@ config("coverage-kernel") {
 }
 
 # Undefined-behavior instrumentation that traps in place and requires no
-# freestanding sanitizer runtime.
+# freestanding sanitizer runtime. Trap mode emits inline trap instructions at
+# compile time and needs no linker flags (the kernel links with ld.lld directly,
+# which rejects driver-only -fsanitize=* arguments).
 config("ubsan-trap") {
   cflags = [
     "-fsanitize=undefined",
     "-fsanitize-trap=undefined",
     "-fno-sanitize-recover=all",
   ]
-  ldflags = cflags
+}
+
+# Host AddressSanitizer + UndefinedBehaviorSanitizer with full diagnostics.
+# Host only: links the compiler-rt dynamic/static runtimes provided by
+# scripts/fetch_llvm_runtimes.py.
+config("asan-ubsan") {
+  cflags = [
+    "-fsanitize=address,undefined",
+    "-fno-sanitize-recover=all",
+    "-fno-omit-frame-pointer",
+  ]
+  ldflags = [ "-fsanitize=address,undefined" ]
+}
+
+# Host coverage-guided fuzzing instrumentation for libraries + ASan/UBSan.
+# Uses fuzzer-no-link globally so host build tools and GTest binaries keep
+# their own main(); ours_fuzzer() targets append -fsanitize=fuzzer at link
+# time when the "fuzzer" toolchain tag is active.
+config("fuzzer") {
+  cflags = [
+    "-fsanitize=fuzzer-no-link,address,undefined",
+    "-fno-sanitize-recover=all",
+    "-fno-omit-frame-pointer",
+  ]
+  ldflags = [ "-fsanitize=address,undefined" ]
 }

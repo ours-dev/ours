@@ -113,7 +113,6 @@ namespace {
         init_local_apic();
         init_io_apic(ustl::views::Span(io_apics), ustl::views::Span(io_apic_isa_overrides));
 
-        // Build the map between CpuNum and APIC
         [[maybe_unused]]
         u32 num_local_apics = 0;
         for (auto const &entry: acpi::entries<acpi::madt::LocalApicEntry>(*madt)) {

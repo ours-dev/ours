@@ -9,6 +9,7 @@
 #include <limits>
 #include <type_traits>
 
+#include <cstddef>
 #include <cstring>
 
 #include <ustl/option.hpp>
@@ -24,7 +25,10 @@ class TableView final {
 
     class Iterator final {
       public:
+        using difference_type = std::ptrdiff_t;
         using value_type = Entry;
+
+        constexpr Iterator() noexcept = default;
 
         [[nodiscard]]
         auto operator*() const noexcept -> Entry {
@@ -34,6 +38,12 @@ class TableView final {
         auto operator++() noexcept -> Iterator & {
             ++m_index;
             return *this;
+        }
+
+        auto operator++(int) noexcept -> Iterator {
+            auto const copy = *this;
+            ++(*this);
+            return copy;
         }
 
         [[nodiscard]]

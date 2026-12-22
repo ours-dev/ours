@@ -295,6 +295,15 @@ SECTIONS {
         PROVIDE_HIDDEN(__gktl_counter_start = .);
         KEEP(*(.init.data.cpu_local.gktl.counter.storage))
         PROVIDE_HIDDEN(__gktl_counter_end = .);
+        /*
+         * The counters fill whole pages and nothing else is on them: a
+         * program is given these pages of every CPU's unit as a VMO, and a
+         * VMO is made of pages, so a word of other per-CPU data on the last
+         * one would be shown to it too. __gktl_counter_start is page
+         * aligned, since it follows __cpu_local_start.
+         */
+        . = ALIGN(CONSTANT(COMMONPAGESIZE));
+        PROVIDE_HIDDEN(__gktl_counter_pages_end = .);
         /* gktl::Counter end */
 
         *(SORT_BY_ALIGNMENT(.init.data.cpu_local*))

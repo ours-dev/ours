@@ -172,7 +172,6 @@ TEST(WireRequest, TxidRules) {
         EXPECT_TRUE(wire::decode_request_header(as_message(broken), TWO_WAY).is_err())
             << "txid " << txid;
     }
-    // A one-way request with a txid.
     auto one_way = bytes_of(Message{
         .bytes = wire::start_request(buffer, 24, ONE_WAY, 0).unwrap(),
         .handles = {},
@@ -235,7 +234,6 @@ TEST(WireReply, DecodeRefusals) {
     request[4] = std::to_underlying(Direction::ToServer);
     EXPECT_TRUE(wire::decode_reply_status(as_message(request), TWO_WAY, 42).is_err());
 
-    // No status at all.
     EXPECT_TRUE(
         wire::decode_reply_status(as_message({good.begin(), good.begin() + 19}), TWO_WAY, 42)
             .is_err());
@@ -686,7 +684,6 @@ constexpr auto CLASHING = Method{
 static_assert(wire::all_distinct());
 static_assert(wire::all_distinct(FIRST));
 static_assert(wire::all_distinct(FIRST, SECOND, THIRD));
-// The same method declared twice.
 static_assert(!wire::all_distinct(FIRST, SECOND, FIRST));
 // Two names, one ordinal; the pair need not be neighbours.
 static_assert(!wire::all_distinct(FIRST, CLASHING));

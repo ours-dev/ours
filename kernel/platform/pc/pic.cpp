@@ -38,29 +38,23 @@ auto Pic::disable() -> void {
 /// `pic1` is vector offset for master PIC
 /// `pic2` same for slave PIC
 auto Pic::remap(u8 pic1, u8 pic2) -> void {
-    // Initialize PIC
     outb(PIC1_CMD, ICW1_INIT | ICW1_ICW4);
     wait_io();
     outb(PIC2_CMD, ICW1_INIT | ICW1_ICW4);
     wait_io();
 
-    // send ICW2
     // ICW2: Master PIC vector offset
     outb(PIC1_DATA, pic1);
     wait_io();
-    // ICW2: Slave PIC vector offset
     outb(PIC2_DATA, pic2);
     wait_io();
 
-    // send ICW3
     // ICW3: tell Master PIC that there is a slave PIC at IRQ2 (0000 0100)
     outb(PIC1_DATA, 4);
     wait_io();
-    // ICW3: tell Slave PIC its cascade identity (0000 0010)
     outb(PIC2_DATA, 2);
     wait_io();
 
-    // send ICW4
     // ICW4: have the PICs use 8086 mode (and not 8080 mode)
     outb(PIC1_DATA, ICW4_8086);
     wait_io();

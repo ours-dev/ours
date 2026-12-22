@@ -114,7 +114,7 @@ Low: a cost read off the code and the generated assembly, not measured, and Fair
 It was written in the plainest form with the library's operators and nothing was optimised, on purpose.
 
 **Change**
-Performance work goes through the author, in depth (CLAUDE.md). Measure first: cycles per call of `to_virtual_time()` in a bench under `benches/`; the function is header-only, so it needs no Fair lane. Then weigh the candidates. A table of rates per priority, computed at compile time like the weight table, saves the multiplies and keeps the `__divti3`. Only a reciprocal removes it, and a reciprocal table is the `wmult` table that `kernel-design` excludes and that this project built and removed (3e0f49ce), so it is a departure for the author to decide. Not decided.
+Performance work goes through the author, in depth. Measure first: cycles per call of `to_virtual_time()` in a bench under `benches/`; the function is header-only, so it needs no Fair lane. Then weigh the candidates. A table of rates per priority, computed at compile time like the weight table, saves the multiplies and keeps the `__divti3`. Only a reciprocal removes it, and a reciprocal table is the `wmult` table that `kernel-design` excludes and that this project built and removed (3e0f49ce), so it is a departure for the author to decide. Not decided.
 
 **Reference**
 Linux `calc_delta_fair()` and `__calc_delta()` replace the division with a multiply by a precomputed reciprocal (from memory, not checked).
@@ -216,7 +216,7 @@ The knobs `min-runnable-same-node` (default 2) and `min-runnable-other-node` (de
 No estimate of queued time exists in the scheduler, and no real NUMA machine has run this kernel.
 
 **Change**
-Per CLAUDE.md, before changing anything: take the measurement first and put each candidate to the user, with its mechanism and cost. The knobs exist since 2026-11-05, so a sweep is a loop of `kshell_run.py --out <dir> "steal.policy <name> <value>" <workload>` (or an image command line with `kernel.sched.steal.<name>=<value>`) and needs no rebuild. The measurement is the time to the first run of a stolen thread and the throughput of a memory-bound workload split over two nodes, for thresholds of 2, 3 and 4, batches of 1, 2, 4 and 8, the weight sum against a sampled load, and a queued-time gate; the report goes in `docs/perf/<YYMMDD>/sched-steal-threshold.md` with its raw samples (`scripts/perf_stats.py`).
+Before changing anything: take the measurement first and put each candidate to the user, with its mechanism and cost. The knobs exist since 2026-11-05, so a sweep is a loop of `kshell_run.py --out <dir> "steal.policy <name> <value>" <workload>` (or an image command line with `kernel.sched.steal.<name>=<value>`) and needs no rebuild. The measurement is the time to the first run of a stolen thread and the throughput of a memory-bound workload split over two nodes, for thresholds of 2, 3 and 4, batches of 1, 2, 4 and 8, the weight sum against a sampled load, and a queued-time gate; the report goes in `docs/perf/<YYMMDD>/sched-steal-threshold.md` with its raw samples (`scripts/perf_stats.py`).
 
 **Reference**
 Zircon `Scheduler::StealWork()` and its search set ordered by cache distance (`scheduler.cc`); Linux `sched_balance_newidle()`, which gives up when `this_rq->avg_idle < sd->max_newidle_lb_cost` (`kernel/sched/fair.c`, local checkout, read on 2026-11-05).

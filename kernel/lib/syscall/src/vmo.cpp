@@ -2,10 +2,10 @@
 /// Copyright (c) 2026 ours Developers
 #include <syscall/handlers.hpp>
 
+#include "resource.hpp"
 #include <ours/object/handle.hpp>
 #include <ours/object/handle_table.hpp>
 #include <ours/object/process_dispatcher.hpp>
-#include <ours/object/resource_dispatcher.hpp>
 #include <ours/object/vmo_dispatcher.hpp>
 #include <ours/status.hpp>
 #include <ours/types.hpp>
@@ -53,8 +53,8 @@ auto vmo_create(u64 const size, VmoOptions const options,
 /// all is the object's to say (VmoDispatcher::create_physical()).
 auto vmo_create_physical(ours::Uandle const resource, PhysAddr const paddr, usize const size,
                          user_copy::UserOutPtr<ours::Uandle> const out) -> Status {
-    if (auto const status = object::validate_ranged_resource(resource, RsrcKind::MmIo,
-                                                             std::to_underlying(paddr), size);
+    if (auto const status =
+            check_resource_range(resource, RsrcKind::MmIo, std::to_underlying(paddr), size);
         status != Status::Ok) {
         return status;
     }
@@ -161,8 +161,7 @@ auto vmo_replace_as_executable(ours::Uandle const vmo, ours::Uandle const vmex,
                                user_copy::UserOutPtr<ours::Uandle> const out) -> Status {
     auto vmex_status = Status::AccessDenied;
     if (vmex != ours::Uandle::Invalid) {
-        vmex_status =
-            object::validate_ranged_resource(vmex, RsrcKind::System, RSRC_SYSTEM_VMEX_BASE, 1);
+        vmex_status = check_resource_range(vmex, RsrcKind::System, RSRC_SYSTEM_VMEX_BASE, 1);
     }
 
     auto &table = ProcessDispatcher::current()->handle_table();

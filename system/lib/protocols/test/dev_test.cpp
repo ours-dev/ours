@@ -122,7 +122,6 @@ TEST(OursDevPublish, Refusals) {
                                           .directory = DIRECTORY})
                    .unwrap_err()),
               Status::InvArgs);
-    // The bounds, each by one over.
     auto long_class = std::string(prot::dev::MAX_CLASS_NAME + 1, 'x');
     EXPECT_EQ((prot::dev::encode_publish(buffer.bytes, handles,
                                          {.txid = TXID,
@@ -141,7 +140,6 @@ TEST(OursDevPublish, Refusals) {
                                           .directory = DIRECTORY})
                    .unwrap_err()),
               Status::InvArgs);
-    // No handle, no publish.
     EXPECT_EQ((prot::dev::encode_publish(buffer.bytes, handles,
                                          {.txid = TXID,
                                           .kind = "block",
@@ -309,7 +307,6 @@ TEST(OursDevUnpublish, Refusals) {
                    bytes, {.txid = TXID, .kind = "block", .name = std::string_view{"0\000", 3}})
                    .unwrap_err()),
               Status::InvArgs);
-    // An empty field names nothing.
     EXPECT_EQ((prot::dev::encode_unpublish(bytes, {.txid = TXID, .kind = "", .name = "000"})
                    .unwrap_err()),
               Status::InvArgs);

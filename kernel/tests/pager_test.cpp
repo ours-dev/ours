@@ -2,7 +2,7 @@
 /// Copyright (c) 2026 ours Developers
 //
 // Pager.RequestsAsPortPacketsAndProxyLifetime: a pager VMO's requests as
-// packets on a port, through its PagerProxy (.agents/tasks/user-pager, step
+// packets on a port, through its PagerProxy (.agents/tasks/archive/2610/user-pager, step
 // 9).
 //
 // The test plays the pager: it reads the port and answers with

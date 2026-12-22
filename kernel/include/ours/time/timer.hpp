@@ -65,9 +65,9 @@ class TimeSlack {
 /// while every caller that wrote it meant "no deadline". Both are now spelled
 /// out: at() takes an instant, infinite() is the default.
 ///
-/// There is no after(Duration) yet. Every caller so far has just read the
-/// clock for its own purposes and can pass the instant; when one turns up
-/// that has not, its home is here, next to at().
+/// Deadline has at() and infinite() only; a relative after(Duration) factory
+/// belongs here next to at() when a caller needs a clock-relative deadline
+/// without reading now() itself.
 class Deadline {
     using Self = Deadline;
 

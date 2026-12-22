@@ -5,6 +5,8 @@
 
 #include <ours/types.hpp>
 
+#include <algorithm>
+
 #include <ustl/views/span.hpp>
 
 namespace ours::platform {
@@ -23,6 +25,17 @@ struct IoPortRange {
 /// do not overlap. A platform without I/O ports answers an empty list.
 [[nodiscard]]
 auto kernel_ioports() -> ustl::views::Span<IoPortRange const>;
+
+/// Whether [base, base + size) shares a port with one of kernel_ioports().
+/// The caller has checked that base + size does not overflow.
+[[nodiscard]]
+inline auto touches_kernel_ioports(u64 const base, u64 const size) -> bool {
+    auto const end = base + size;
+    return std::ranges::any_of(kernel_ioports(), [base, end](IoPortRange const &range) {
+        auto const range_end = u64{range.base} + range.count;
+        return base < range_end && u64{range.base} < end;
+    });
+}
 } // namespace ours::platform
 
 #endif // #ifndef OURS_PLATFORM_IOPORT_HPP

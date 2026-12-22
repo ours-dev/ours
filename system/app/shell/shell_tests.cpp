@@ -145,7 +145,7 @@ struct ProbeRun {
 /// the process answers object_get_info(Process), the thread is a live handle
 /// that does not. The koids are not compared with ExceptionInfo's yet:
 /// object_get_info(HandleBasic) now answers them, and the comparison is
-/// slice 2, step 1, of .agents/tasks/exception-channels/.
+/// slice 2, step 1, of .agents/tasks/archive/2610/exception-channels/.
 auto check_exception_tasks(ours::Uandle const exception) -> bool {
     using ours::Status;
 
@@ -196,7 +196,7 @@ struct ThreadChannel {
 /// anyone bound to its process. A second channel is refused. The thread and
 /// the channel go to |out|; a value a refused call wrote is not kept, since
 /// it names nothing. Slice 2, step 2a, of
-/// .agents/tasks/exception-channels/PLAN.md.
+/// .agents/tasks/archive/2610/exception-channels/PLAN.md.
 auto bind_thread_channel(ours::Uandle const exception, ThreadChannel *const out) -> bool {
     using ours::Status;
 
@@ -283,7 +283,7 @@ auto check_thread_channel_closed(ThreadChannel const &thread) -> bool {
 /// before anything is sent on it: a second channel is refused while this one
 /// is bound, and the end handed back reads but does not write. The channel
 /// goes to |out|; false, with the reason reported, when anything differed.
-/// Step 4 of .agents/tasks/exception-channels/PLAN.md.
+/// Step 4 of .agents/tasks/archive/2610/exception-channels/PLAN.md.
 auto bind_exception_channel(ours::Uandle const process, ours::Uandle *const out) -> bool {
     using ours::Status;
 
@@ -322,7 +322,7 @@ auto bind_exception_channel(ours::Uandle const process, ours::Uandle *const out)
 /// With |handle|, each exception is marked Handled before its handle is
 /// closed, and the probe resumes instead of dying. False, with the reason
 /// reported, when the channel misbehaved. Steps 5 and 6 of
-/// .agents/tasks/exception-channels/PLAN.md.
+/// .agents/tasks/archive/2610/exception-channels/PLAN.md.
 ///
 /// The first exception also binds a channel to the faulting thread, into
 /// |thread| (bind_thread_channel()).
@@ -624,7 +624,6 @@ auto run_probe(ours::Uandle const job, std::string_view const probe, bool const 
         run.exception_channel_ok &= pass_on_exceptions(exceptions, handle, &run, &thread);
         auto _ = ours::handle_close(exceptions);
     }
-    // Only a probe that faulted has one.
     if (thread.channel != ours::Uandle::Invalid) {
         run.exception_channel_ok &= check_thread_channel_closed(thread);
     }
@@ -1240,7 +1239,6 @@ auto check_port() -> void {
     ok &= expect("shell: port_wait(deadline 5) = ", ours::port_wait(port, 5, &got),
                  Status::NotSupported);
 
-    // Full, then one more.
     auto queued = u32{0};
     for (; queued < ours::PORT_MAX_USER_PACKETS; ++queued) {
         sent.key = queued;
@@ -1483,7 +1481,6 @@ auto check_port_observer_limit() -> void {
         }
     };
 
-    // Armed, then cancelled.
     Uandle port = Uandle::Invalid;
     Uandle a = Uandle::Invalid;
     Uandle b = Uandle::Invalid;
@@ -1504,7 +1501,6 @@ auto check_port_observer_limit() -> void {
                  Status::Ok);
     ok &= ours::handle_close(a) == Status::Ok && ours::handle_close(port) == Status::Ok;
 
-    // Queued at once.
     if (!expect("shell: limit port_create again = ",
                 ours::port_create(ours::PortCreateOptions::None, &port), Status::Ok) ||
         !expect("shell: limit channel_create again = ",
@@ -2419,7 +2415,6 @@ auto check_interrupt_lines(ours::Uandle const irq, ours::Uandle const ioport) ->
     }
     // GSI 2 is refused, so its line is found from its neighbour's: the kernel
     // numbers lines consecutively in the order of their pins, and GSI 2 and
-    // GSI 3 are both pins on this machine.
     auto const timer_line = free_line - 1;
     auto first = Uandle::Invalid;
     auto second = Uandle::Invalid;
@@ -2655,7 +2650,6 @@ auto check_interrupt(ours::Uandle const irq, ours::Uandle const ioport, bool con
     ok &= expect("shell: interrupt_wait(no time asked for) = ",
                  ours::interrupt_wait(interrupt, nullptr), Status::Ok);
 
-    // Handles without the right each call asks for.
     constexpr auto WITHOUT_SIGNAL = ours::Rights::Basic | ours::Rights::Io;
     constexpr auto WITHOUT_WAIT =
         (ours::Rights::Basic & ~ours::Rights::Wait) | ours::Rights::Io | ours::Rights::Signal;
@@ -2679,7 +2673,6 @@ auto check_interrupt(ours::Uandle const irq, ours::Uandle const ioport, bool con
         ok = false;
     }
 
-    // Something that is not an interrupt.
     Uandle a = Uandle::Invalid;
     Uandle b = Uandle::Invalid;
     if (expect("shell: interrupt channel_create = ",
@@ -3137,7 +3130,6 @@ auto check_interrupt_port() -> void {
     ok &= expect("shell: interrupt_bind(other, pending) = ", bind(other, OTHER_KEY), Status::Ok);
     ok &= reads("shell: port_wait(sent by the bind) = ", OTHER_KEY, 6001);
 
-    // A destroy takes back a packet still queued.
     ok &= expect("shell: interrupt_trigger(other, 7001) = ", trigger(other, 7001), Status::Ok);
     ok &= expect("shell: interrupt_ack(other) = ", ours::interrupt_ack(other), Status::Ok);
     ok &=
@@ -3222,7 +3214,6 @@ auto check_libc(u8 const seed) -> void {
     auto const *const returned = std::memcpy(copy, source, length);
     ok &= returned == copy && same_bytes(copy, source, length) && copy[length] == 0;
 
-    // Overlap in both directions.
     char moving[16] = {'0', '1', '2', '3', '4', '5', '6', '7', '8', '9'};
     std::memmove(moving + 2, moving, 8);
     ok &= spells(moving, 10, "0101234567");
@@ -3497,7 +3488,6 @@ auto check_vmo_create() -> void {
         expect("shell: vmo_write(from the kernel half) = ",
                ours::vmo_write(vmo, reinterpret_cast<void const *>(KERNEL), 0, 8), Status::InvArgs);
 
-    // A copy that may read but not write.
     ours::Uandle readonly = ours::Uandle::Invalid;
     if (expect("shell: handle_duplicate(vmo, without Write) = ",
                ours::handle_duplicate(vmo, Rights::Basic | Rights::Read | Rights::Map, &readonly),
@@ -3699,7 +3689,6 @@ auto check_handle_duplicate(ours::Uandle const bootfs) -> void {
     if (bootfs == ours::Uandle::Invalid) {
         auto _ = ort::debug_line("shell: handle_duplicate on a VMO skipped (no BootFS)");
     } else {
-        // Same rights: both read the same header.
         ok &= expect("shell: handle_duplicate(bootfs, SameRights) = ",
                      ours::handle_duplicate(bootfs, Rights::SameRights, &copy), Status::Ok);
         bootfs::Header original{};
@@ -3791,7 +3780,6 @@ auto check_vmo_create_child(ours::Uandle const bootfs) -> void {
         return;
     }
 
-    // Parent to slice.
     u8 const down[4] = {0xd0, 0xd1, 0xd2, 0xd3};
     u8 got[4] = {};
     ok &= expect("shell: vmo_write(parent, page 2) = ",
@@ -3835,7 +3823,6 @@ auto check_vmo_create_child(ours::Uandle const bootfs) -> void {
     ok &= expect("shell: close(nested) = ", ours::handle_close(nested), Status::Ok);
     ok &= expect("shell: close(wide) = ", ours::handle_close(wide), Status::Ok);
 
-    // The arguments.
     ours::Uandle refused = ours::Uandle::Invalid;
     ok &= expect("shell: vmo_create_child(unaligned offset) = ",
                  ours::vmo_create_child(parent, VmoChildOptions::Slice, 8, PAGE, &refused),
@@ -3879,7 +3866,6 @@ auto check_vmo_create_child(ours::Uandle const bootfs) -> void {
         ours::vmo_create_child(parent, static_cast<VmoChildOptions>(1U << 9), 0, PAGE, &refused),
         Status::InvArgs);
 
-    // The handle.
     ours::Uandle a = ours::Uandle::Invalid;
     ours::Uandle b = ours::Uandle::Invalid;
     if (expect("shell: channel_create = ",
@@ -3940,7 +3926,6 @@ auto check_vmo_create_child(ours::Uandle const bootfs) -> void {
         expect("shell: vmo_read(snapshot, page 1) = ", ours::vmo_read(full, got, PAGE, sizeof(got)),
                Status::Ok);
     ok &= same_bytes(zero, got, sizeof(got));
-    // Past the source's end.
     ok &= expect("shell: vmo_read(snapshot, page 2) = ",
                  ours::vmo_read(full, got, 2 * PAGE, sizeof(got)), Status::Ok);
     ok &= same_bytes(zero, got, sizeof(got));
@@ -4131,7 +4116,6 @@ auto check_vmo_get_size(ours::Uandle const bootfs) -> void {
     auto ok = true;
     u64 size = 0;
 
-    // The handle.
     ok &= expect("shell: vmo_get_size(Uandle::Invalid) = ",
                  ours::vmo_get_size(ours::Uandle::Invalid, &size), Status::BadHandle);
     ours::Uandle a = ours::Uandle::Invalid;
@@ -4150,7 +4134,6 @@ auto check_vmo_get_size(ours::Uandle const bootfs) -> void {
         ok = false;
     }
 
-    // Created VMOs: rounded up to a page.
     ours::Uandle empty = ours::Uandle::Invalid;
     if (expect("shell: vmo_create(0 bytes) = ", ours::vmo_create(0, VmoOptions::None, &empty),
                Status::Ok)) {
@@ -4167,7 +4150,6 @@ auto check_vmo_get_size(ours::Uandle const bootfs) -> void {
     }
     ok &= has_size("3 pages + 1 byte", vmo, 4 * PAGE);
 
-    // No right needed, though reading still needs Read.
     ours::Uandle bare = ours::Uandle::Invalid;
     if (expect("shell: handle_duplicate(vmo, no rights) = ",
                ours::handle_duplicate(vmo, Rights::None, &bare), Status::Ok)) {
@@ -4181,7 +4163,6 @@ auto check_vmo_get_size(ours::Uandle const bootfs) -> void {
         ok = false;
     }
 
-    // The size is where vmo_read stops.
     u8 byte = 0;
     ok &= expect("shell: vmo_read(the byte before the size) = ",
                  ours::vmo_read(vmo, &byte, 4 * PAGE - 1, 1), Status::Ok);
@@ -4209,7 +4190,6 @@ auto check_vmo_get_size(ours::Uandle const bootfs) -> void {
         ok = false;
     }
 
-    // Destinations the kernel cannot write.
     ok &= expect("shell: vmo_get_size(into the kernel half) = ",
                  ours::vmo_get_size(vmo, reinterpret_cast<u64 *>(KERNEL)), Status::InvArgs);
     ok &= expect("shell: vmo_get_size(into unmapped) = ",
@@ -4307,7 +4287,6 @@ auto check_vmo_op_range(ours::Uandle const vma, ours::Uandle const bootfs) -> vo
 
     auto ok = true;
 
-    // The handle first, whatever the operation and the range.
     ok &=
         expect("shell: vmo_op_range(Uandle::Invalid) = ",
                ours::vmo_op_range(ours::Uandle::Invalid, VmoOp::Decommit, 1, 1), Status::BadHandle);
@@ -4348,7 +4327,6 @@ auto check_vmo_op_range(ours::Uandle const vma, ours::Uandle const bootfs) -> vo
         ok = false;
     }
 
-    // The operation.
     ok &= expect("shell: vmo_op_range(Commit) = ", ours::vmo_op_range(vmo, VmoOp::Commit, 0, PAGE),
                  Status::NotSupported);
     ok &= expect("shell: vmo_op_range(op 0) = ",
@@ -4415,7 +4393,6 @@ auto check_vmo_op_range(ours::Uandle const vma, ours::Uandle const bootfs) -> vo
         bytes[0] = 0x40;
     }
 
-    // The range.
     ok &= expect("shell: vmo_op_range(Decommit, past the end) = ",
                  ours::vmo_op_range(vmo, VmoOp::Decommit, 3 * PAGE, 2 * PAGE), Status::OutOfRange);
     ok &= expect("shell: vmo_op_range(Decommit, far offset) = ",
@@ -4520,7 +4497,6 @@ auto check_vmo_set_size(ours::Uandle const vma, ours::Uandle const bootfs) -> vo
 
     auto ok = true;
 
-    // The handle first, whatever the size.
     ok &= expect("shell: vmo_set_size(Uandle::Invalid) = ",
                  ours::vmo_set_size(ours::Uandle::Invalid, ~u64{0}), Status::BadHandle);
     ours::Uandle a = ours::Uandle::Invalid;
@@ -4539,7 +4515,6 @@ auto check_vmo_set_size(ours::Uandle const vma, ours::Uandle const bootfs) -> vo
                      Status::AccessDenied);
     }
 
-    // A VMO that was not made Resizable.
     ours::Uandle fixed = ours::Uandle::Invalid;
     if (expect("shell: vmo_create(2 pages) = ",
                ours::vmo_create(2 * PAGE, VmoOptions::None, &fixed), Status::Ok)) {
@@ -4572,7 +4547,6 @@ auto check_vmo_set_size(ours::Uandle const vma, ours::Uandle const bootfs) -> vo
         ok = false;
     }
 
-    // No child, no slice.
     ours::Uandle child = ours::Uandle::Invalid;
     ok &= expect("shell: vmo_create_child(Slice of a resizable VMO) = ",
                  ours::vmo_create_child(vmo, VmoChildOptions::Slice, 0, PAGE, &child),
@@ -4581,7 +4555,6 @@ auto check_vmo_set_size(ours::Uandle const vma, ours::Uandle const bootfs) -> vo
                  ours::vmo_create_child(vmo, VmoChildOptions::SnapshotFull, 0, PAGE, &child),
                  Status::NotSupported);
 
-    // The size it has, asked for and checked.
     auto const has_size = [&](std::string_view const what, u64 const want) -> bool {
         u64 size = ~u64{0};
         auto const status = ours::vmo_get_size(vmo, &size);
@@ -4607,7 +4580,6 @@ auto check_vmo_set_size(ours::Uandle const vma, ours::Uandle const bootfs) -> vo
         ok &= bytes[0] == tag && bytes[PAGE] == tag;
     }
 
-    // Grown: the tail reads zero and takes a write.
     ok &= expect("shell: vmo_set_size(4 pages) = ", ours::vmo_set_size(vmo, 4 * PAGE), Status::Ok);
     ok &= has_size("after growing", 4 * PAGE);
     ok &= reads_byte(2 * PAGE, 0) && reads_byte(4 * PAGE - 1, 0);
@@ -4615,7 +4587,6 @@ auto check_vmo_set_size(ours::Uandle const vma, ours::Uandle const bootfs) -> vo
         expect("shell: vmo_write(page 3) = ", ours::vmo_write(vmo, &tag, 3 * PAGE, 1), Status::Ok);
     ok &= reads_byte(3 * PAGE, tag);
 
-    // Rounded, and a size no VMO could have.
     ok &=
         expect("shell: vmo_set_size(3 pages and a byte) = ", ours::vmo_set_size(vmo, 3 * PAGE + 1),
                Status::Ok);
@@ -4718,7 +4689,6 @@ auto check_vmo_replace_as_executable(ours::Uandle const bootfs, ours::Uandle con
     ok &= refused("shell: vmo_replace_as_executable(vmex = a closed handle) = ", stale,
                   Status::BadHandle);
 
-    // Not a VMO: refused, and consumed all the same.
     ok &= expect("shell: vmo_replace_as_executable(vmo = a channel) = ",
                  ours::vmo_replace_as_executable(a, vmex, &exec), Status::BadHandle);
     ok &= expect("shell: close(the consumed channel) = ", ours::handle_close(a), Status::BadHandle);
@@ -4875,7 +4845,7 @@ auto rtc_read(u8 const reg) -> u8 {
     return value;
 }
 
-/// ioports_request and ioports_release (.agents/tasks/microkernel-interrupts/
+/// ioports_request and ioports_release (.agents/tasks/archive/2610/microkernel-interrupts/
 /// PLAN.md, step 10), with the I/O port root userboot hands this shell on
 /// dev.dbg_1:
 ///   - the refusals, before anything is open: no handle is BadHandle, a range
@@ -5080,7 +5050,6 @@ auto check_vma_map(ours::Uandle const vma, ours::Uandle const bootfs, ours::Uand
                  ours::vma_map(vma, R, 0, slice, 0, 2 * PAGE, &sliced), Status::OutOfRange);
     ok &= expect("shell: close(slice) = ", ours::handle_close(slice), Status::Ok);
 
-    // The protection.
     ours::VirtAddr refused{};
     ok &= expect("shell: vma_map(W without R) = ",
                  ours::vma_map(vma, VmOptions::PermWrite, 0, vmo, 0, PAGE, &refused),
@@ -5095,7 +5064,6 @@ auto check_vma_map(ours::Uandle const vma, ours::Uandle const bootfs, ours::Uand
                  ours::vma_map(vma, R | VmOptions::CanMapWrite, 0, vmo, 0, PAGE, &refused),
                  Status::InvArgs);
 
-    // The rights.
     ok &= expect("shell: vma_map(RX, a VMO without Execute) = ",
                  ours::vma_map(vma, RX, 0, vmo, 0, PAGE, &refused), Status::AccessDenied);
     ours::Uandle unmappable = ours::Uandle::Invalid;
@@ -5107,7 +5075,6 @@ auto check_vma_map(ours::Uandle const vma, ours::Uandle const bootfs, ours::Uand
     ok &=
         expect("shell: close(the copy without Map) = ", ours::handle_close(unmappable), Status::Ok);
 
-    // The arguments.
     ok &= expect("shell: vma_map(length 0) = ", ours::vma_map(vma, R, 0, vmo, 0, 0, &refused),
                  Status::InvArgs);
     ok &= expect("shell: vma_map(unaligned vmo_offset) = ",
@@ -5132,7 +5099,6 @@ auto check_vma_map(ours::Uandle const vma, ours::Uandle const bootfs, ours::Uand
                  ours::vma_map(vma, R | VmOptions::Specific, SPOT, vmo, 0, PAGE, &refused),
                  Status::Ok);
 
-    // Handles of the wrong kind.
     ok &= expect("shell: vma_map(vma = a VMO) = ", ours::vma_map(vmo, R, 0, vmo, 0, PAGE, &refused),
                  Status::BadType);
     ok &= expect("shell: close(vmo) = ", ours::handle_close(vmo), Status::Ok);
@@ -5293,7 +5259,6 @@ auto check_vma_allocate(ours::Uandle const vma) -> void {
         expect("shell: vma_map(Specific, over the guard, handle closed) = ",
                ours::vma_map(vma, SPECIFIC_R, SPOT, vmo, 0, PAGE, &mapped), Status::AlreadyExists);
 
-    // The same guard, placed by the kernel.
     ours::VirtAddr guard_at{};
     ok &= expect("shell: vma_allocate(no CanMap bit, anywhere, 1 page) = ",
                  ours::vma_allocate(vma, VmOptions::None, 0, PAGE, &guard, &guard_at), Status::Ok);
@@ -5449,7 +5414,6 @@ auto check_vma_allocate(ours::Uandle const vma) -> void {
     ok &= expect("shell: close(the copy without Execute) = ", ours::handle_close(no_execute),
                  Status::Ok);
 
-    // The options and the arguments.
     constexpr auto ELSEWHERE = SPOT + 16 * PAGE;
     constexpr auto UNWRITTEN = SPOT + 24 * PAGE;
     constexpr auto UNHANDLED = SPOT + 28 * PAGE;
@@ -5618,7 +5582,6 @@ auto check_process_create(ours::Uandle const job) -> void {
                                     static_cast<ours::ProcessCreateOptions>(1), &process, &region),
                Status::InvArgs);
 
-    // Two handles, and the safety net.
     if (expect("shell: process_create = ",
                ours::process_create(job, NAME.data(), NAME.size(), ours::ProcessCreateOptions::None,
                                     &process, &region),
@@ -5753,7 +5716,6 @@ auto check_thread_create(ours::Uandle const job) -> void {
                  Status::InvArgs);
     ok &= expect("shell: close(region) = ", ours::handle_close(region), Status::Ok);
 
-    // A thread made and closed, more than once.
     for (u32 i = 0; i < 4; ++i) {
         if (expect("shell: thread_create = ",
                    ours::thread_create(process, NAME.data(), NAME.size(),
@@ -5882,7 +5844,6 @@ auto check_process_start(ours::Uandle const job) -> void {
                      Status::TimeOut);
     }
 
-    // The handles named.
     auto const H = ours::Uandle::Invalid;
     ok &= expect("shell: process_start(Uandle::Invalid) = ",
                  ours::process_start(H, thread, ENTRY, STACK, H, 0), Status::BadHandle);
@@ -5900,7 +5861,6 @@ auto check_process_start(ours::Uandle const job) -> void {
                  ours::process_start(process, other_thread, ENTRY, STACK, H, 0),
                  Status::AccessDenied);
 
-    // The handle moved.
     ours::Uandle a = ours::Uandle::Invalid;
     ours::Uandle b = ours::Uandle::Invalid;
     if (!expect("shell: channel_create = ",
@@ -5953,7 +5913,6 @@ auto check_process_start(ours::Uandle const job) -> void {
         ok &= expect("shell: close(d) = ", ours::handle_close(d), Status::Ok);
     }
 
-    // The thread's own handle as the handle argument.
     ok &= expect("shell: process_start(arg1 = the thread's own handle) = ",
                  ours::process_start(process, thread, ENTRY, STACK, thread, 0), Status::BadState);
     ok &=
@@ -5984,7 +5943,7 @@ auto second_thread(usize const channel, usize const value) -> void {
     ours::thread_exit();
 }
 
-/// thread_start and thread_exit (step 6 of .agents/tasks/task-control/): a
+/// thread_start and thread_exit (step 6 of .agents/tasks/archive/2610/task-control/): a
 /// second thread of this very process, on a stack mapped here, that reports
 /// back on a channel and ends.
 ///
@@ -6046,7 +6005,6 @@ auto check_thread_start(ours::Uandle const vma) -> void {
     }
 
     auto ok = true;
-    // The mapping holds the VMO.
     ok &= expect("shell: close(the stack's VMO) = ", ours::handle_close(stack), Status::Ok);
 
     auto const entry = ours::VirtAddr{reinterpret_cast<usize>(&second_thread)};
@@ -6055,7 +6013,6 @@ auto check_thread_start(ours::Uandle const vma) -> void {
     auto const sp = ours::VirtAddr{std::to_underlying(stack_at + STACK_SIZE) & ~15_usize} - 8;
     auto const channel = static_cast<usize>(static_cast<u32>(there));
 
-    // The handle, and the entry.
     ok &= expect("shell: thread_start(Uandle::Invalid) = ",
                  ours::thread_start(ours::Uandle::Invalid, entry, sp, channel, VALUE),
                  Status::BadHandle);
@@ -6073,13 +6030,11 @@ auto check_thread_start(ours::Uandle const vma) -> void {
     ok &= expect("shell: thread_start(an entry outside user space) = ",
                  ours::thread_start(thread, NOT_USER, sp, channel, VALUE), Status::InvArgs);
 
-    // The start, and a second one at once.
     ok &= expect("shell: thread_start = ", ours::thread_start(thread, entry, sp, channel, VALUE),
                  Status::Ok);
     ok &= expect("shell: thread_start(again, at once) = ",
                  ours::thread_start(thread, entry, sp, channel, VALUE), Status::BadState);
 
-    // What the thread reports.
     auto seen = Signals::None;
     ok &= expect("shell: wait_one(the second thread's channel, Readable) = ",
                  ours::object_wait_one(here, Signals::Readable, ours::INSTANT_INFINITE, &seen),
@@ -6095,7 +6050,6 @@ auto check_thread_start(ours::Uandle const vma) -> void {
         ok = false;
     }
 
-    // Its end.
     seen = Signals::None;
     ok &= expect("shell: wait_one(the second thread, Terminated) = ",
                  ours::object_wait_one(thread, Signals::Terminated, ours::INSTANT_INFINITE, &seen),
@@ -6151,7 +6105,6 @@ auto make_second_thread(ours::Uandle const vma, SecondThread *const out) -> bool
                ours::vma_map(vma, ours::VmOptions::PermRead | ours::VmOptions::PermWrite, 0, stack,
                              0, SECOND_STACK_SIZE, &out->stack_at),
                Status::Ok);
-    // The mapping holds the VMO.
     auto _ = ours::handle_close(stack);
     if (!mapped) {
         auto _ = ours::handle_close(out->thread);
@@ -6277,7 +6230,7 @@ auto read_report(ours::Uandle const channel, u64 *const words, u32 const count) 
     return read && bytes == size;
 }
 
-/// task_suspend and its token (step 7 of .agents/tasks/task-control/), on
+/// task_suspend and its token (step 7 of .agents/tasks/archive/2610/task-control/), on
 /// second threads of this process:
 ///
 ///   - the refusals: no handle is BadHandle, a VMA BadType, a process
@@ -6356,7 +6309,6 @@ auto check_task_suspend(ours::Uandle const vma) -> void {
         ok = false;
     }
 
-    // Let go of it: it counts.
     ok &= expect("shell: close(the token) = ", ours::handle_close(first), Status::Ok);
     ok &= expect("shell: wait_one(a released thread, ThreadRunning) = ",
                  ours::object_wait_one(counter.thread, Signals::ThreadRunning,
@@ -6436,7 +6388,6 @@ auto check_task_suspend(ours::Uandle const vma) -> void {
                  Status::Ok);
     u64 ready = 0;
     ok &= read_report(report, &ready, 1) && ready == 1;
-    // Into its wait, most likely.
     spin(SPIN_ROUNDS);
     auto waiting = ours::Uandle::Invalid;
     ok &= expect("shell: task_suspend(a thread in port_wait) = ",
@@ -6468,7 +6419,6 @@ auto check_task_suspend(ours::Uandle const vma) -> void {
         Status::Ok);
     ok &= drop_second_thread(vma, waiter);
 
-    // A thread asking to suspend itself.
     SecondThread asker;
     if (make_second_thread(vma, &asker)) {
         ok &= expect("shell: thread_start(a thread that suspends itself) = ",
@@ -6525,7 +6475,7 @@ auto killed_by_task_kill(ours::Uandle const process) -> bool {
     return true;
 }
 
-/// task_kill (step 8 of .agents/tasks/task-control/), on both images, with
+/// task_kill (step 8 of .agents/tasks/archive/2610/task-control/), on both images, with
 /// nothing started:
 ///
 ///   - the refusals: no handle is BadHandle, a VMA BadType, a thread
@@ -6621,7 +6571,7 @@ auto pager_reader(usize const channel, usize const at) -> void {
     ours::thread_exit();
 }
 
-/// The pager calls (step 10 of .agents/tasks/user-pager/), on both images: a
+/// The pager calls (step 10 of .agents/tasks/archive/2610/user-pager/), on both images: a
 /// second thread faults on a mapped pager VMO, and this one serves the fault
 /// as a pager would.
 ///
@@ -6691,7 +6641,6 @@ auto check_pager(ours::Uandle const vma) -> void {
         return;
     }
 
-    // Making a pager VMO: the handles, then the arguments.
     ok &= expect("shell: pager_create_vmo(Uandle::Invalid) = ",
                  ours::pager_create_vmo(ours::Uandle::Invalid, ours::VmoOptions::None, port, KEY,
                                         VMO_SIZE, &vmo),
@@ -6743,7 +6692,6 @@ auto check_pager(ours::Uandle const vma) -> void {
         return;
     }
 
-    // The fault, and the pager's answer to it.
     auto const channel = static_cast<usize>(static_cast<u32>(there));
     ok &= expect("shell: thread_start(a reader of the pager VMO) = ",
                  start_second_thread(second, &pager_reader, channel, std::to_underlying(at)),
@@ -6789,7 +6737,6 @@ auto check_pager(ours::Uandle const vma) -> void {
     ok &= expect("shell: pager_supply_pages = ",
                  ours::pager_supply_pages(pager, vmo, 0, PAGE, aux, 0), Status::Ok);
 
-    // What the thread read.
     auto seen = Signals::None;
     ok &= expect("shell: wait_one(the reader's channel, Readable) = ",
                  ours::object_wait_one(here, Signals::Readable, ours::INSTANT_INFINITE, &seen),
@@ -6834,7 +6781,6 @@ auto check_pager(ours::Uandle const vma) -> void {
     ok &= expect("shell: pager_supply_pages(from a pager VMO) = ",
                  ours::pager_supply_pages(pager, vmo, PAGE, PAGE, vmo, 0), Status::NotSupported);
 
-    // The detach.
     ok &= expect("shell: pager_detach_vmo(a VMO not the pager's) = ",
                  ours::pager_detach_vmo(pager, aux), Status::InvArgs);
     ok &= expect("shell: pager_detach_vmo = ", ours::pager_detach_vmo(pager, vmo), Status::Ok);
@@ -7975,7 +7921,6 @@ auto check_loop() -> void {
         return;
     }
     // A duplicate that can only queue: what forges the packets of step 4. The
-    // Loop never hands its own port out.
     auto forger = Uandle::Invalid;
     ok &= expect("shell: loop handle_duplicate(port, Write) = ",
                  ours::handle_duplicate(port, ours::Rights::Write, &forger), Status::Ok);
@@ -8489,7 +8434,6 @@ auto check_sampler(ours::Uandle const sampling, ours::Uandle const vmex) -> void
         ok &= expect("shell: close(the copy without Read and Write) = ", ours::handle_close(blind),
                      Status::Ok);
 
-        // Start, stop and read in their states.
         usize actual = 0;
         ok &= expect("shell: sampler_stop(before start) = ", ours::sampler_stop(handle),
                      Status::BadState);
@@ -8565,7 +8509,6 @@ auto check_sampler(ours::Uandle const sampling, ours::Uandle const vmex) -> void
         // this loop match no target, record nothing, and are counted.
         ok &= check_unmatched_ticks(sampling);
 
-        // Many short runs, each ended under the writers.
         ok &= check_sampler_stress(sampling);
     }
 

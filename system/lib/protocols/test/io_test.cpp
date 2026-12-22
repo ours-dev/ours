@@ -174,7 +174,6 @@ TEST(OursIoOpen, DecodeRefusals) {
         broken.set_u32(28, path_size);
         EXPECT_TRUE(refused(broken)) << "path_size " << path_size;
     }
-    // Cut inside the fixed part.
     auto cut = good;
     cut.bytes.resize(31);
     EXPECT_TRUE(refused(cut));
@@ -193,7 +192,6 @@ TEST(OursIoOpen, DecodeRefusals) {
     absent.set_u32(24, 0);
     EXPECT_TRUE(refused(absent));
 
-    // Open is one-way: no txid.
     auto with_txid = good;
     with_txid.set_u32(0, 1);
     EXPECT_TRUE(refused(with_txid));
@@ -424,7 +422,6 @@ TEST(OursIoRead, Refusals) {
     // A request is not a reply, nor the reply to another request.
     EXPECT_TRUE(refused(request));
     EXPECT_TRUE(prot::io::decode_read_reply(reply.view(), 8).is_err());
-    // A failure that carries data anyway.
     auto failed_with_data = reply;
     failed_with_data.set_u32(16, std::to_underlying(Status::AccessDenied));
     EXPECT_TRUE(refused(failed_with_data));

@@ -346,6 +346,19 @@ kernel_test("vma_physical") {
   deps = _HEADER_DEPS + [ "//kernel/platform:headers" ]
 }
 
+kernel_test("counter_vmo") {
+  sources = [ "counter_vmo_test.cpp" ]
+  deps = _HEADER_DEPS + [
+           "//kernel/lib/counter_export:headers",
+           "//kernel/lib/gktl:headers",
+         ]
+}
+
+kernel_test("vmo_runs") {
+  sources = [ "vmo_runs_test.cpp" ]
+  deps = _HEADER_DEPS + [ "//kernel/platform:headers" ]
+}
+
 kernel_test("vma_seal") {
   sources = [ "vma_seal_test.cpp" ]
   deps = _HEADER_DEPS
@@ -472,6 +485,8 @@ source_set("kernel.tests") {
     ":vma_undo",
     ":vma_wx",
     ":vmo_contiguous",
+    ":counter_vmo",
+    ":vmo_runs",
     ":vmo_snapshot",
     ":vmo_cow_stress",
     ":vmo_decommit",

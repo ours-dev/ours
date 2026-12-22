@@ -1,12 +1,13 @@
 /// SPDX-License-Identifier: MIT
 /// Copyright (c) 2026 ours Developers
 //
-// `crash how=<panic|panic-locked|panic-smp>`: takes the machine down on purpose to exercise the
+// `crash how=<panic|panic-locked|panic-smp|exception>`: takes the machine down on purpose to exercise the
 // panic path.
 //
 //   crash how=panic          call ours::panic() with a fixed message
 //   crash how=panic-locked   the same, holding the serial logger's lock
 //   crash how=panic-smp      every online CPU panics at the same moment
+//   crash how=exception      raise an invalid opcode in the kernel
 //
 // scripts/kshell_run.py knows a `crash` command ends the machine, and checks the report that
 // follows.
@@ -26,7 +27,7 @@
 
 namespace {
 /// The take-downs `crash how=` names, kept static so the choices check can read it.
-constexpr std::string_view HOW_CHOICES[] = {"panic", "panic-locked", "panic-smp"};
+constexpr std::string_view HOW_CHOICES[] = {"panic", "panic-locked", "panic-smp", "exception"};
 
 /// The message `crash how=panic` panics with; fixed so checks can find it in the serial log.
 constexpr auto PANIC_MESSAGE = std::string_view("crash: deliberate panic from the kernel shell");
@@ -55,7 +56,7 @@ auto crash_command(gktl::Invocation const &invocation) -> int {
     options.add<std::string_view>("how")
         .required()
         .choices(HOW_CHOICES)
-        .help("what to take down: panic, panic-locked or panic-smp");
+        .help("what to take down: panic, panic-locked, panic-smp or exception");
 
     auto const parsed = options.parse(invocation);
     if (parsed.is_err()) {
@@ -65,6 +66,10 @@ auto crash_command(gktl::Invocation const &invocation) -> int {
     auto const how = parsed.unwrap().get<std::string_view>("how");
     if (how == "panic") {
         ours::panic(PANIC_MESSAGE);
+    }
+    if (how == "exception") {
+        // A trap instruction: #UD on x86, taken in kernel mode.
+        __builtin_trap();
     }
     if (how == "panic-locked") {
         ours::hold_console_lock_forever();
@@ -87,5 +92,5 @@ auto crash_command(gktl::Invocation const &invocation) -> int {
 } // namespace
 
 GKTL_COMMAND(Crash, "crash", crash_command,
-             "crash how=<panic|panic-locked|panic-smp>: panic on purpose, to test the panic "
-             "path")
+             "crash how=<panic|panic-locked|panic-smp|exception>: take the machine down on "
+             "purpose, to test the panic path")

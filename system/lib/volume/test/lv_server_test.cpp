@@ -578,7 +578,6 @@ TEST_F(PassthroughServerTest, WriteLandsWhereItWasAimed) {
     ASSERT_EQ(control.write(7, data), Status::Ok);
     EXPECT_EQ(m_disk->held(7), data[0]);
     EXPECT_EQ(m_disk->held(8), data[SECTOR]);
-    // The neighbours are untouched.
     EXPECT_EQ(m_disk->held(6), pv_byte(0, 6));
     EXPECT_EQ(m_disk->held(9), pv_byte(0, 9));
 }
@@ -606,7 +605,6 @@ TEST_F(PassthroughServerTest, FailingDiskFailsTheRequest) {
     EXPECT_EQ(control.read(10, 2, data), Status::BadState);
     m_disk->fail_next_ = Status::BadState;
     EXPECT_EQ(control.write(10, data), Status::BadState);
-    // The disk answering again: the next request goes through.
     EXPECT_EQ(control.read(10, 2, data), Status::Ok);
 }
 } // namespace

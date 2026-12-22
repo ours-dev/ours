@@ -647,7 +647,6 @@ namespace {
         }
         auto const base = mapping.unwrap()->base();
 
-        // One reader, page 0.
         {
             Access reader{.va = base};
             auto *const thread = start(&aspace, &reader);
@@ -906,7 +905,6 @@ namespace {
         auto const asked = poll_until([&] { return source.nr_raised() == 1; });
         EXPECT_TRUE(asked && is(provider.take(), 2 * P, P), "a read of its page 2 waits");
 
-        // The hand-over.
         mm::VmPageSpliceList pages(4);
         auto const taken = aux->take_pages(0, 4 * P, &pages) == Status::Ok;
         PhysAddr unused{};
@@ -943,7 +941,6 @@ namespace {
                         present_at(dst_base, &frame0_now) && frame0_now == frame0,
                     "page 0 is the very frame the anonymous object had: moved, not copied");
 
-        // What take_pages() refuses.
         mm::VmPageSpliceList from_source(1);
         EXPECT_TRUE(dst->take_pages(0, P, &from_source) == Status::NotSupported,
                     "nothing is taken from an object with a source");
@@ -1093,7 +1090,6 @@ namespace {
         ASSERT_OK(make_rig(&take_rig), "make a page source for the hand-over");
         check_take_and_supply(*aspace, take_rig);
 
-        // And one to detach.
         Rig detach_rig;
         ASSERT_OK(make_rig(&detach_rig), "make a page source for the detach checks");
         check_detach(*aspace, detach_rig);

@@ -255,7 +255,6 @@ auto test_downcast() {
     auto via_rvalue = ustl::downcast<Car>(ustl::Rc<Vehicle>(v));
     assert(via_rvalue);
 
-    // Compile-time safe upcast helper.
     ustl::Rc<Car> car2 = ustl::Rc<Car>::adopt(new Car());
     ustl::Rc<Vehicle> up = ustl::upcast<Vehicle>(std::move(car2));
     assert(up);

@@ -202,9 +202,8 @@ class ChainLockTransaction {
     };
     USTL_ENABLE_INNER_ENUM_BITMASK(Flags);
 
-    /// Kept unconditionally rather than under #if so that the class layout
-    /// does not change with the debug level -- one byte is not worth two
-    /// ABIs.
+    /// Kept unconditionally rather than under #if so the class layout stays the
+    /// same at every debug level instead of forking the ABI for one flags byte.
     Flags m_flags;
 
     /// The previous active transaction, restored on destruction.

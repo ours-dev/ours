@@ -343,7 +343,6 @@ TEST(DeclDeathTest, IndexPastTheEndTraps) {
     auto const decl = decode(fixtures::REALM);
     EXPECT_DEATH(
         {
-            // Read for the trap alone.
             auto _ = decl.children()[3];
         },
         "");

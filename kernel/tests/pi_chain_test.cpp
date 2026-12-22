@@ -176,7 +176,6 @@ namespace {
         auto _ = fixture.queue[slot.index].park_and_assign_owner(
             Thread::Current::get(), time::Deadline::infinite(), task::Interruptible::No);
 
-        // The last thing this thread does with the fixture.
         fixture.woken.fetch_add(1, std::memory_order_release);
         return 0;
     }
@@ -626,7 +625,6 @@ namespace {
             }
         }
 
-        // The last thing this thread does with the fixture.
         worker.fixture->finished.fetch_add(1, std::memory_order_release);
         return 0;
     }
@@ -1031,7 +1029,6 @@ namespace {
         while (!runner.stop.load(std::memory_order_acquire)) {
             arch::spin_hint();
         }
-        // The last thing this thread does with |runner|.
         runner.finished.store(true, std::memory_order_release);
         return 0;
     }
@@ -1174,7 +1171,6 @@ namespace {
                                             task::ThreadSignals::None, task::Interruptible::No);
         }
 
-        // The last thing this thread does with |race|.
         race.parked_back.store(true, std::memory_order_release);
         return 0;
     }
@@ -1342,7 +1338,6 @@ namespace {
             auto _ = Thread::Current::sleep_for(POLL_INTERVAL, task::Interruptible::No);
         }
 
-        // The last thing this thread does with |parker|.
         parker.done.store(true, std::memory_order_release);
         return 0;
     }
@@ -2215,7 +2210,6 @@ namespace {
         }
         contender.mutex->release();
 
-        // The last thing this thread does with |contender|.
         contender.done.store(true, std::memory_order_release);
         return 0;
     }

@@ -52,7 +52,6 @@ auto RwLock::acquire() -> void {
 auto RwLock::acquire_exclusive_slowpath() -> void {
     auto *const curr = Thread::Current::get();
     while (true) {
-        // Retry fast path after waking up.
         u64 fast = 0;
         if (m_state.compare_exchange_strong(fast, WRITER_ACTIVE, std::memory_order_acquire,
                                             std::memory_order_relaxed)) {

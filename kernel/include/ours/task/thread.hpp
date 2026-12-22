@@ -120,6 +120,7 @@ namespace task {
             Sleeping = 7_bit,
 
             Special = Parked | Sleeping | Suspend,
+            Runnable = Ready | Running,
         };
         USTL_ENABLE_INNER_ENUM_BITMASK(State);
 
@@ -339,7 +340,12 @@ namespace task {
 
         FORCE_INLINE
         auto is_state_special() const -> bool {
-            return m_state == State::Special;
+            return !!(m_state & State::Special);
+        }
+
+        FORCE_INLINE
+        auto is_state_runnable() const -> bool {
+            return !!(m_state & State::Runnable);
         }
 
         /// Reads m_flags without its lock, on purpose: Idle is set once, before the thread is

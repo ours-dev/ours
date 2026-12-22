@@ -87,6 +87,8 @@ struct HandedHandles {
     ours::Uandle ioport;
     ours::Uandle mmio;
     ours::Uandle acpi;
+    ours::Uandle counters;
+    ours::Uandle counter_names;
 };
 
 /// Prints "<what><status name>".
@@ -304,8 +306,8 @@ auto start_next(launch::BootfsLauncher const &launcher, HandedHandles const &han
     // The child's root VMA and its handle to itself first, filled in once the launcher has made the
     // child and handed both back; their handle_info is known already, so the message can be encoded
     // before. Room for them and every handle |handed| holds.
-    ours::Uandle handles[14] = {ours::Uandle::Invalid, ours::Uandle::Invalid, handed.job};
-    u32 infos[14] = {ours::handle_info(ours::HandleType::VmaRoot, 0),
+    ours::Uandle handles[16] = {ours::Uandle::Invalid, ours::Uandle::Invalid, handed.job};
+    u32 infos[16] = {ours::handle_info(ours::HandleType::VmaRoot, 0),
                      ours::handle_info(ours::HandleType::ProcSelf, 0),
                      ours::handle_info(ours::HandleType::JobDefault, 0)};
     u32 count = 3;
@@ -341,6 +343,10 @@ auto start_next(launch::BootfsLauncher const &launcher, HandedHandles const &han
     // The ACPI tables, read only, which this program has no use for: the next
     // serves them on as ours.boot.Acpi. Absent on a platform that read none.
     add(handed.acpi, ours::handle_info(ours::HandleType::VmoAcpi, 0));
+    // The kernel's counters and what names them, read only, which this program has no use for:
+    // the next holds them and serves them on once the manifests route them.
+    add(handed.counters, ours::handle_info(ours::HandleType::VmoCounters, 0));
+    add(handed.counter_names, ours::handle_info(ours::HandleType::VmoCounterNames, 0));
 
     // The header, as many handle_infos as |infos| holds, a name of at most
     // 63 bytes and its NUL -- the kernel keeps program names in 64 -- and the
@@ -451,6 +457,8 @@ auto main(int, char **) -> int {
     auto const ioport = ort::take_startup_handle(ours::HandleType::IoportResource, 0);
     auto const mmio = ort::take_startup_handle(ours::HandleType::MmioResource, 0);
     auto const acpi = ort::take_startup_handle(ours::HandleType::VmoAcpi, 0);
+    auto const counters = ort::take_startup_handle(ours::HandleType::VmoCounters, 0);
+    auto const counter_names = ort::take_startup_handle(ours::HandleType::VmoCounterNames, 0);
     auto const vdso = ort::take_startup_handle(ours::HandleType::VmoVdso, 0);
     auto const clock_page = ort::take_startup_handle(ours::HandleType::VmoClockPage, 0);
     auto const vma = ort::take_startup_handle(ours::HandleType::VmaRoot, 0);
@@ -518,6 +526,8 @@ auto main(int, char **) -> int {
         .ioport = ioport,
         .mmio = mmio,
         .acpi = acpi,
+        .counters = counters,
+        .counter_names = counter_names,
     };
     auto const status = start_next(launcher, handed, next, handed_on);
     // The executable copy was only for the launch; the next program makes

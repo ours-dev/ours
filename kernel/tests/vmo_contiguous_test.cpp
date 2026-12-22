@@ -60,7 +60,6 @@ namespace {
         auto &node = const_cast<ustl::Arc<mm::VmCowPages> &>(vmo.cow_pages());
         Guard guard{node->lock(), node->lock_order()};
         auto cursor = node->lookup_cursor_locked(index * P, P);
-        // Looking is not using.
         cursor.disable_mark_accessed();
         auto const found = cursor.maybe_page();
         if (found.is_none()) {

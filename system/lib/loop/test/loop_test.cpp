@@ -271,7 +271,6 @@ TEST_F(LoopTest, AddArmsOneWaitUnderTheSlotsKey) {
     EXPECT_EQ(waits[0].signals, MESSAGES);
     EXPECT_EQ(waits[0].status, Status::Ok);
     EXPECT_EQ(fake::kernel().armed_on(a.handle), 1U);
-    // Adding is not calling.
     EXPECT_TRUE(m_log.empty());
 }
 
@@ -330,7 +329,6 @@ TEST_F(LoopTest, AddDoesNotTellTheWaiterWhenItFails) {
     ASSERT_TRUE(m_loop.add(handle, MESSAGES, refused).is_err());
     ASSERT_TRUE(m_loop.add(Uandle::Invalid, MESSAGES, refused).is_err());
 
-    // The table full: NoResource.
     std::array<Client, SLOTS> clients;
     for (auto &client: clients) {
         add(client, 'x');
@@ -901,7 +899,6 @@ TEST_F(LoopTest, ResumeAnswersBadStateForASlotThatIsArmed) {
     EXPECT_EQ(fake::kernel().armed_on(a.handle), 1U);
     EXPECT_EQ(fake::kernel().waits().size(), 1U);
 
-    // Its packet queued, not yet taken.
     fake::kernel().write(a.handle, 1);
     EXPECT_EQ(fake::kernel().armed_on(a.handle), 0U);
     EXPECT_EQ(fake::kernel().queued_on(m_port), 1U);

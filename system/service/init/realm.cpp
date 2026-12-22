@@ -14,11 +14,13 @@
 
 #include <cstring>
 
+#include "counters_server.hpp"
 #include "launcher_server.hpp"
 #include "resource_server.hpp"
 #include <elfload/diagnostics.hpp>
 #include <launch/launch.hpp>
 #include <ort/debug.hpp>
+#include <prot/counters.hpp>
 #include <prot/process.hpp>
 #include <prot/resource.hpp>
 
@@ -46,8 +48,9 @@ namespace {
     /// ours.resource.Debug, ours.resource.Sampling, ours.resource.Irq, ours.resource.Ioport,
     /// ours.resource.Mmio and ours.resource.Iommu (resource_server.hpp), which hand out the Debug,
     /// Sampling and IOMMU resources and the roots of the interrupt lines, the I/O ports and the
-    /// physical address space; ours.boot.Acpi, which hands out the ACPI tables' VMO; and
-    /// ours.kernel.RootJob, which hands out the root job.
+    /// physical address space; ours.boot.Acpi, which hands out the ACPI tables' VMO;
+    /// ours.boot.Counters (counters_server.hpp), which hands out the kernel's counters as two VMOs;
+    /// and ours.kernel.RootJob, which hands out the root job.
     ///
     /// The list is not written here: builtins.json is the one list of them, which the manifest
     /// compiler also reads, to check at build time that a route to a built-in ends at the protocol
@@ -78,6 +81,7 @@ namespace {
     static_assert(has_protocol_builtin(prot::resource::MMIO_PROTOCOL.name));
     static_assert(has_protocol_builtin(prot::resource::IOMMU_PROTOCOL.name));
     static_assert(has_protocol_builtin(prot::resource::ACPI_PROTOCOL.name));
+    static_assert(has_protocol_builtin(prot::counters::NAME));
     static_assert(has_protocol_builtin(prot::resource::ROOT_JOB_PROTOCOL.name));
 
     /// Where every protocol use lives in the namespace (D3): a component's
@@ -532,6 +536,13 @@ auto Realm::run(Instance &instance) -> Status {
         if (num_names == MAX_DIRECTORY_USES) {
             return Status::NoResource;
         }
+        // Taken before the pair is made: a use the budget has no room for is refused as one past
+        // the component's own is, and not served short.
+        if (auto const status = m_directory_uses.take(); status != Status::Ok) {
+            auto _ = ort::debug_line({"init: ", moniker.view(), "'s use of \"", use.source_name,
+                                      "\" is past the directory uses all components may have"});
+            return status;
+        }
         auto client = Uandle::Invalid;
         auto server = Uandle::Invalid;
         if (auto const status =
@@ -853,6 +864,8 @@ auto Realm::connect(u64 const service, Uandle const channel) -> void {
         status = m_builtins.iommu_resource->bind(channel);
     } else if (routed->name == prot::resource::ACPI_PROTOCOL.name) {
         status = m_builtins.acpi->bind(channel);
+    } else if (routed->name == prot::counters::NAME) {
+        status = m_builtins.counters->bind(channel);
     } else if (routed->name == prot::resource::ROOT_JOB_PROTOCOL.name) {
         status = m_builtins.root_job->bind(channel);
     }

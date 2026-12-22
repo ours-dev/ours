@@ -14,6 +14,7 @@
 
 #include <atomic>
 #include <limits>
+#include <span>
 
 #include <ours/mm/cpu_local.hpp>
 
@@ -26,11 +27,24 @@ class Counter {
         Max,
     };
 
+    enum class Unit : u8 {
+        Count = 0,
+        Nanoseconds = 1,
+        Bytes = 2,
+    };
+
+    enum class Flags : u8 {
+        None = 0,
+        Monotonic = 1 << 0,
+    };
+
     struct Descriptor {
         using Self = Descriptor;
 
-        char name[63];
+        char name[61];
         Type type;
+        Unit unit;
+        Flags flags;
 
         static Self const GLOBAL_DESC_START[] LINK_NAME("__gktl_counter_desc_start");
         static Self const GLOBAL_DESC_END[] LINK_NAME("__gktl_counter_desc_end");
@@ -76,6 +90,49 @@ class Counter {
         return slot_ref.load(std::memory_order_relaxed);
     }
 
+    /// Where this counter's slot is from the start of each CPU's counter storage, in bytes: the
+    /// number a reader of the pages that storage_base() names needs, with the CPU's index times
+    /// storage_bytes().
+    [[nodiscard]]
+    auto offset() const -> usize {
+        return index() * sizeof(isize);
+    }
+
+    /// How many counters there are, and how many slots of storage: one slot to a descriptor, in the
+    /// same order, is what lets a counter's index name its slot. Anyone who exports the two
+    /// together first checks they are equal.
+    [[nodiscard]]
+    static auto count() -> usize {
+        return usize(Descriptor::GLOBAL_DESC_END - Descriptor::GLOBAL_DESC_START);
+    }
+
+    [[nodiscard]]
+    static auto slot_count() -> usize {
+        return usize(COUNTERS_END - COUNTERS_START);
+    }
+
+    /// Every counter's descriptor, in index order.
+    [[nodiscard]]
+    static auto descriptors() -> std::span<Descriptor const> {
+        return {Descriptor::GLOBAL_DESC_START, count()};
+    }
+
+    /// How many bytes of every CPU's unit the counters take, rounded up to whole pages: kernel.ld
+    /// pads the counter section to a page boundary so that nothing but counters is on those
+    /// pages. Every CPU's counters are this long, and begin at its unit's first byte.
+    [[nodiscard]]
+    static auto storage_bytes() -> usize {
+        return usize(COUNTERS_PAGES_END - COUNTERS_START) * sizeof(isize);
+    }
+
+    /// Where |cpu|'s counters begin. Valid for every CPU below MAX_CPU, online or not: a CPU keeps
+    /// its unit for life.
+    [[nodiscard]]
+    static auto storage_base(ours::CpuNum const cpu) -> ours::VirtAddr {
+        return ours::mm::CpuLocal::resolve(ours::VirtAddr{reinterpret_cast<usize>(COUNTERS_START)},
+                                           cpu);
+    }
+
     auto add(isize delta) const -> void {
         ours::mm::CpuLocal::with_current(slot(), [delta](ours::CpuNum, isize &slot) {
             std::atomic_ref slot_ref{slot};
@@ -92,9 +149,7 @@ class Counter {
     }
 
     /// Raises |cpu|'s count to |value| if it is lower, from any CPU, by a
-    /// compare-and-swap. Not to be mixed with the one-argument max() on the
-    /// same counter: that one reads and writes in two steps, and can put back
-    /// a lower value over one that this raised in between.
+    /// compare-and-swap.
     auto max(ours::CpuNum const cpu, isize const value) const -> void {
         std::atomic_ref slot_ref{ours::mm::CpuLocal::access(slot(), cpu)};
         auto seen = slot_ref.load(std::memory_order_relaxed);
@@ -103,29 +158,39 @@ class Counter {
         }
     }
 
+    /// Lowers |cpu|'s count to |value| if it is higher, from any CPU, by a
+    /// compare-and-swap.
+    auto min(ours::CpuNum const cpu, isize const value) const -> void {
+        std::atomic_ref slot_ref{ours::mm::CpuLocal::access(slot(), cpu)};
+        auto seen = slot_ref.load(std::memory_order_relaxed);
+        while (seen > value &&
+               !slot_ref.compare_exchange_weak(seen, value, std::memory_order_relaxed)) {
+        }
+    }
+
     auto max(isize value) const -> isize {
         return ours::mm::CpuLocal::with_current(slot(), [value](ours::CpuNum, isize &slot) {
             std::atomic_ref slot_ref{slot};
-            auto const curr_value = slot_ref.load(std::memory_order_relaxed);
-            if (value > curr_value) {
-                slot_ref.store(value, std::memory_order_relaxed);
-                return value;
+            auto seen = slot_ref.load(std::memory_order_relaxed);
+            while (seen < value) {
+                if (slot_ref.compare_exchange_weak(seen, value, std::memory_order_relaxed)) {
+                    return value;
+                }
             }
-
-            return curr_value;
+            return seen;
         });
     }
 
     auto min(isize value) const -> isize {
         return ours::mm::CpuLocal::with_current(slot(), [value](ours::CpuNum, isize &slot) {
             std::atomic_ref slot_ref{slot};
-            auto const curr_value = slot_ref.load(std::memory_order_relaxed);
-            if (value < curr_value) {
-                slot_ref.store(value, std::memory_order_relaxed);
-                return value;
+            auto seen = slot_ref.load(std::memory_order_relaxed);
+            while (seen > value) {
+                if (slot_ref.compare_exchange_weak(seen, value, std::memory_order_relaxed)) {
+                    return value;
+                }
             }
-
-            return curr_value;
+            return seen;
         });
     }
 
@@ -149,6 +214,7 @@ class Counter {
     Descriptor const *m_descriptor;
     static isize COUNTERS_START[] LINK_NAME("__gktl_counter_start");
     static isize COUNTERS_END[] LINK_NAME("__gktl_counter_end");
+    static isize COUNTERS_PAGES_END[] LINK_NAME("__gktl_counter_pages_end");
 };
 
 } // namespace gktl
@@ -156,10 +222,15 @@ class Counter {
 /// @param VAR
 /// @param NAME
 /// @param TYPE Sum, Min or Max.
-#define GKTL_COUNTER_DEFINE(VAR, NAME, TYPE)                                                       \
+/// @param UNIT Count, Nanoseconds or Bytes.
+/// @param FLAGS None or Monotonic.
+#define GKTL_COUNTER_DEFINE_EX(VAR, NAME, TYPE, UNIT, FLAGS)                                       \
     LINK_SECTION(".gktl.counter.descs")                                                            \
     USED constinit static gktl::Counter::Descriptor const COUNTER_DESCRIPTOR_##VAR = {             \
-        .name = NAME, .type = gktl::Counter::Type::TYPE};                                          \
+        .name = NAME,                                                                              \
+        .type = gktl::Counter::Type::TYPE,                                                         \
+        .unit = gktl::Counter::Unit::UNIT,                                                         \
+        .flags = gktl::Counter::Flags::FLAGS};                                                     \
                                                                                                    \
     CPU_LOCAL_SPECIAL(".gktl.counter.storage")                                                     \
     constinit static isize COUNTER_STORAGE_##VAR;                                                  \
@@ -167,7 +238,9 @@ class Counter {
     [[maybe_unused]]                                                                               \
     static gktl::Counter VAR{&COUNTER_DESCRIPTOR_##VAR};
 
-#define GKTL_COUNTER(VAR, NAME) GKTL_COUNTER_DEFINE(VAR, NAME, Sum)
+#define GKTL_COUNTER_DEFINE(VAR, NAME, TYPE) GKTL_COUNTER_DEFINE_EX(VAR, NAME, TYPE, Count, None)
+
+#define GKTL_COUNTER(VAR, NAME) GKTL_COUNTER_DEFINE_EX(VAR, NAME, Sum, Count, Monotonic)
 #include <algorithm>
 #include <functional>
 

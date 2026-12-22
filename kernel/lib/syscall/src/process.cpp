@@ -151,7 +151,7 @@ auto process_start(ours::Uandle const process, ours::Uandle const thread, VirtAd
     return target->start(*first, entry, stack, ustl::move(handed), arg2);
 }
 
-/// The arguments are checked before the handle, as Zircon checks them; the
+/// InvArgs are checked before the process handle; the
 /// count goes out only on success.
 auto process_read_memory(ours::Uandle const process, VirtAddr const vaddr,
                          user_copy::UserOutPtr<u8> const buffer, usize const buffer_size,

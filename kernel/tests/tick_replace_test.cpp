@@ -487,7 +487,6 @@ namespace {
                 }
             }
 
-            // Back to its own, whatever happened.
             {
                 arch::AutoInterruptDisabler const no_interrupts;
                 auto &tick = TickDevice::Current::get();
@@ -515,7 +514,6 @@ namespace {
                 }
             }
 
-            // Back to its own, whatever happened.
             {
                 arch::AutoInterruptDisabler const no_interrupts;
                 auto &tick = TickDevice::Current::get();
@@ -574,7 +572,6 @@ namespace {
                 }
             }
 
-            // Back to its own, whatever happened.
             {
                 arch::AutoInterruptDisabler const no_interrupts;
                 auto &tick = TickDevice::Current::get();
@@ -644,7 +641,6 @@ namespace {
 
         result.refusals = TimerQueue::num_refused_programs() - refusals_before;
 
-        // Last touch of |result| by this thread.
         result.done.store(true, std::memory_order_release);
         return 0;
     }

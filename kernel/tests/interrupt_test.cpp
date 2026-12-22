@@ -3,7 +3,7 @@
 //
 // Interrupt.WaitAndPortDeliveryAgainstTriggerAndDestroy: the parts of an
 // interrupt object's synchronous wait, and of its delivery through a port,
-// that take a second thread (.agents/tasks/microkernel-interrupts/, steps 2
+// that take a second thread (.agents/tasks/archive/2610/microkernel-interrupts/, steps 2
 // and 4). dbg image only: it is the one with a kernel shell, and with the
 // assertions this relies on.
 //

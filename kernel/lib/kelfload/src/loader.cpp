@@ -125,10 +125,10 @@ auto Loader::load(Bytes const bytes, char const *const name, ImageVmo &out) -> S
     // lets the same memory be mapped twice, and makes "hand a program some memory" a different
     // operation from "put it in that program's address space". The pages are ordinary anonymous
     // pages the VMO owns and frees with itself. Pinned, and so committed here, for the reason
-    // create_paged() gives: nothing services a fault on it.
+    // create_resident() gives: nothing services a fault on it.
     auto &vmo = out.vmo;
     Rights vmo_rights;
-    if (auto const status = object::VmoDispatcher::create_paged(out.span, vmo, vmo_rights);
+    if (auto const status = object::VmoDispatcher::create_resident(out.span, vmo, vmo_rights);
         Status::Ok != status) {
         log::error("elfload: could not create the {} VMO: {}", name, to_string(status));
         return status;

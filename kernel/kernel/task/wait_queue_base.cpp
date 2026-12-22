@@ -150,7 +150,6 @@ auto WaitQueueBase::park_thread_postamble(Thread *thread, time::Deadline deadlin
     thread->get_pi_lock().assert_held();
     Scheduler::Current::park_thread(thread);
 
-    // If we reach at here before timeout, cancel the timer to prevent error.
     if (use_timer) {
         timer.cancel();
     }

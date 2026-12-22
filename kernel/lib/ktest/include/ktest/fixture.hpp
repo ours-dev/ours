@@ -38,7 +38,6 @@ namespace ktest {
 /// fixture's members through `this` and may shadow SetUp and TearDown to
 /// build and undo that state around each test. The fixture must be default
 /// constructible; its members the bodies touch are `protected:` or public,
-/// exactly as in GoogleTest.
 ///
 /// The base is CRTP, not polymorphic: the stages resolve statically to the
 /// derived class's SetUp/TearDown, and the test's instance is one static
@@ -324,7 +323,6 @@ namespace internal {
 /// the static instance is never deleted through the base.
 ///
 /// The class and its body are file-scope with external linkage, as in
-/// GoogleTest: two `KTEST_F`s that share a full name meet as a duplicate
 /// symbol at link time, where two plain `KTEST`s reach the runner's duplicate
 /// check. Both are an authoring bug; the name is the test's identity.
 #define KTEST_F(fixture_class, name_token)                                                         \

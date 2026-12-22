@@ -268,8 +268,6 @@ auto x86_handle_page_fault(arch::IrqFrame *frame, VirtAddr const addr) -> Status
         return Status::BadState;
     }
 
-    // Call the top level page fault handling routine, with interrupts on.
-    //
     // Resolving a fault is not a short piece of work -- it walks the address
     // space, it allocates, and it takes sleepable locks -- and running all of it
     // with interrupts masked delays every timer tick and IPI on this CPU for as
