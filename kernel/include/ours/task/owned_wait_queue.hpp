@@ -76,6 +76,13 @@ class OwnedWaitQueue final: public WaitQueueBase {
     /// ever.
     auto assign_owner(Thread *new_owner) -> Status;
 
+    /// Makes |new_owner|, the running thread, the owner of this queue, which has none, for a caller
+    /// that holds the queue's lock under a token and writes something else under it too (a mutex
+    /// its state word). False, with nothing changed, when an older walk holds a lock on the way:
+    /// the caller lets go of the queue's lock and begins again under the same token.
+    [[nodiscard]]
+    TA_REQUIRES(get_lock()) auto assign_owner_locked(Thread *new_owner) -> bool;
+
     /// Parks |curr|, the running thread, on this queue and makes |new_owner| the queue's owner as
     /// one step: the edge from |curr| to the queue and the one from the queue to its owner are
     /// written with every lock they change held, and the weight they add travels down the chain
@@ -140,8 +147,11 @@ class OwnedWaitQueue final: public WaitQueueBase {
     /// If the thread cannot park (its deadline has passed, or a signal is
     /// pending on an interruptible wait), the owner is assigned all the same
     /// and the status says why it did not park.
+    ///
+    /// |place| is where |curr| stood when it was woken from this queue, to stand there again.
     auto park_and_assign_owner_locked(Thread *const curr, time::Deadline const &,
-                                      ParkAndAssignOwner const &, Interruptible) -> Status;
+                                      ParkAndAssignOwner const &, Interruptible,
+                                      WaiterState::Place const *place = nullptr) -> Status;
 
     /// Lets go of the chains the locking half took, and writes nothing: for a
     /// caller that found, under the queue's lock, that it need not park.

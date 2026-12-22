@@ -421,6 +421,23 @@ auto OwnedWaitQueue::assign_owner(Thread *new_owner) -> Status {
     }
 }
 
+TA_NO_THREAD_SAFETY_ANALYSIS
+auto OwnedWaitQueue::assign_owner_locked(Thread *const new_owner) -> bool {
+    verify_owned();
+    DEBUG_ASSERT(node_lock(*this).is_held(), "an owner is assigned under the queue's lock");
+    DEBUG_ASSERT(m_owner == nullptr && new_owner == Thread::Current::get(),
+                 "the running thread takes a queue that has no owner");
+
+    // The running thread waits on nothing, so its chain cannot come back here.
+    auto locked = lock_for_owner_replacement(new_owner, nullptr, LoopingOwner::Refuse);
+    if (locked.is_err()) {
+        DEBUG_ASSERT(locked.unwrap_err() == sync::ChainSpinLock::Result::Backoff);
+        return false;
+    }
+    take_new_owner_locked(locked.unwrap(), true);
+    return true;
+}
+
 /// Three cases, by what happens to the owner, each taking its locks in the
 /// direction a walk does:
 ///
@@ -671,7 +688,8 @@ TA_NO_THREAD_SAFETY_ANALYSIS
 auto OwnedWaitQueue::park_and_assign_owner_locked(Thread *const curr,
                                                   time::Deadline const &deadline,
                                                   ParkAndAssignOwner const &locked,
-                                                  Interruptible const interruptible) -> Status {
+                                                  Interruptible const interruptible,
+                                                  WaiterState::Place const *const place) -> Status {
     verify_owned();
     auto &queue_lock = node_lock(*this);
     DEBUG_ASSERT(queue_lock.is_held() && node_lock(*curr).is_held());
@@ -680,7 +698,7 @@ auto OwnedWaitQueue::park_and_assign_owner_locked(Thread *const curr,
     drop_old_owner_locked(locked, curr);
 
     auto const status =
-        park_thread_preamble_locked(curr, deadline, ThreadSignals::None, interruptible);
+        park_thread_preamble_locked(curr, deadline, ThreadSignals::None, interruptible, place);
     if (status == Status::Ok) {
         Self::begin_propagate(*curr, *this, ADD_SINGLE_EDGE_OP);
     }

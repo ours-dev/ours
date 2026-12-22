@@ -2271,9 +2271,9 @@ namespace {
     }
 
     /// The test's thread holds a mutex two heavier threads wait for: it
-    /// carries their weight until it lets go, and the one it hands the mutex
-    /// to carries the other's.
-    KTEST(MutexPi, TheOwnerCarriesItsWaitersWeightUntilItHandsOff) {
+    /// carries their weight until it lets go, and the one that takes the mutex
+    /// next carries the other's.
+    KTEST(MutexPi, TheOwnerCarriesItsWaitersWeightUntilItLetsGo) {
         auto *const c = new (mm::ALLOC_KERNEL) MutexCase{};
         ASSERT_NONNULL(c, "allocate the case");
         auto &queue = MutexTestAccess::queue(c->mutex);
@@ -2308,14 +2308,14 @@ namespace {
             }
         }
         if (first == nullptr) {
-            FAIL("a contender is handed the mutex; leaking the case");
+            FAIL("a contender takes the mutex; leaking the case");
         }
         auto *second = &a;
         if (first == &a) {
             second = &b;
         }
 
-        EXPECT_TRUE(c->mutex.holder() == first->thread, "the mutex was handed off");
+        EXPECT_TRUE(c->mutex.holder() == first->thread, "the woken contender took the mutex");
         EXPECT_TRUE(OwnedWaitQueueTestAccess::owner(queue) == first->thread,
                     "with the queue it guards");
         EXPECT_TRUE(inherited_of(*first->thread) == weight_of(*second->thread),
@@ -2323,9 +2323,9 @@ namespace {
 
         first->let_go.store(true, std::memory_order_release);
         if (!until(second->holds)) {
-            FAIL("the other contender is handed the mutex; leaking the case");
+            FAIL("the other contender takes the mutex; leaking the case");
         }
-        EXPECT_TRUE(c->mutex.holder() == second->thread, "the mutex was handed off again");
+        EXPECT_TRUE(c->mutex.holder() == second->thread, "then the other");
         EXPECT_TRUE(OwnedWaitQueueTestAccess::owner(queue) == nullptr,
                     "and the queue has no owner, with nobody waiting");
         EXPECT_TRUE(OwnedWaitQueueTestAccess::ipv(queue) == Weight{}, "nor any weight");
@@ -2334,6 +2334,88 @@ namespace {
         if (!until(a.done) || !until(b.done)) {
             FAIL("the contenders let go; leaking the case");
         }
+        delete c;
+    }
+
+    /// What a releaser saw of the weight it carries around a mutex it took back.
+    struct TakeBackCase {
+        MutexCase mutex_case;
+        bool all_back = true;
+        bool took_it_back = false;
+        bool owns_the_queue = false;
+        bool carries_the_queued = false;
+        bool gave_it_back = false;
+        std::atomic<bool> done{false};
+    };
+
+    /// Holds the mutex with two contenders of its own CPU queued, lets go and takes it again before
+    /// the woken one can run.
+    auto take_back_routine(void *arg) -> i32 {
+        auto &c = *static_cast<TakeBackCase *>(arg);
+        auto &mutex = c.mutex_case.mutex;
+        auto &queue = MutexTestAccess::queue(mutex);
+        auto *const me = Thread::Current::get();
+        auto &a = c.mutex_case.contender[0];
+        auto &b = c.mutex_case.contender[1];
+
+        mutex.acquire();
+        if (!contend(a) || !contend(b)) {
+            c.all_back = false;
+            mutex.release();
+            c.done.store(true, std::memory_order_release);
+            return 0;
+        }
+        {
+            task::AutoPreemptDisabler const no_preempt;
+            mutex.release();
+            // Held by the woken one, it could not be asked for: that would park with preemption
+            // off.
+            if (mutex.holder() == nullptr) {
+                mutex.acquire();
+                c.took_it_back = mutex.holder() == me;
+                c.owns_the_queue = OwnedWaitQueueTestAccess::owner(queue) == me;
+                c.carries_the_queued = inherited_of(*me) == weight_of(*b.thread);
+                mutex.release();
+                c.gave_it_back = inherited_of(*me) == Weight{};
+            }
+        }
+        a.let_go.store(true, std::memory_order_release);
+        b.let_go.store(true, std::memory_order_release);
+        c.all_back = until(a.done) && until(b.done);
+        c.done.store(true, std::memory_order_release);
+        return 0;
+    }
+
+    /// A thread that takes a free mutex somebody waits for carries that weight, as if the waiter
+    /// had parked behind it.
+    KTEST(MutexPi, AThreadThatTakesAFreeMutexCarriesItsWaitersWeight) {
+        constexpr CpuNum THEIR_CPU = 1;
+        if (!Cpu::is_online(THEIR_CPU)) {
+            KTEST_SKIP("needs a second CPU");
+        }
+
+        auto *const c = new (mm::ALLOC_KERNEL) TakeBackCase{};
+        ASSERT_NONNULL(c, "allocate the case");
+        auto &a = c->mutex_case.contender[0];
+        auto &b = c->mutex_case.contender[1];
+        ASSERT_TRUE(spawn_contender(a, c->mutex_case.mutex, task::DEFAULT_PRIORITY + 6, THEIR_CPU),
+                    "spawn a contender");
+        ASSERT_TRUE(spawn_contender(b, c->mutex_case.mutex, task::DEFAULT_PRIORITY + 2, THEIR_CPU),
+                    "spawn the other contender");
+        auto *const releaser =
+            Thread::spawn("mutex-pi-releaser", take_back_routine, c, task::DEFAULT_PRIORITY);
+        ASSERT_NONNULL(releaser, "spawn the releaser");
+        releaser->set_cpu_affinity_hard(CpuMask::of(THEIR_CPU));
+        auto _ = releaser->detach();
+        auto _ = releaser->resume();
+        if (!until(c->done) || !c->all_back) {
+            FAIL("the releaser and the contenders end; leaking the case");
+        }
+
+        EXPECT_TRUE(c->took_it_back, "the mutex was free while the woken thread was on its way");
+        EXPECT_TRUE(c->owns_the_queue, "who takes it owns its queue");
+        EXPECT_TRUE(c->carries_the_queued, "and carries the weight still waiting in it");
+        EXPECT_TRUE(c->gave_it_back, "until it lets go");
         delete c;
     }
 

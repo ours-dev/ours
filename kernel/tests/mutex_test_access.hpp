@@ -23,6 +23,11 @@ struct MutexTestAccess {
     static auto holder_cpu(Mutex const &mutex) -> CpuNum {
         return mutex.m_cpunum.load(std::memory_order_relaxed);
     }
+
+    /// Whether a woken waiter has claimed the next release.
+    static auto claimed(Mutex const &mutex) -> bool {
+        return !!(mutex.m_state.load(std::memory_order_acquire) & Mutex::State::Handoff);
+    }
 };
 } // namespace ours::sync
 

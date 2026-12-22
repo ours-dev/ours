@@ -22,6 +22,20 @@ class WaiterState {
     using Self = WaiterState;
 
   public:
+    /// Where a waiter stood in its queue: what orders it among the others, less its weight.
+    struct Place {
+        SchedTime arrived;
+        u64 seq;
+    };
+
+    /// The place of the last park. A thread woken from a queue that parks in it again, to wait for
+    /// the same thing, gives this back and stands where it stood.
+    [[nodiscard]]
+    FORCE_INLINE
+    auto place() const -> Place {
+        return Place{m_arrived, m_queue_key.seq};
+    }
+
     auto sleep(Thread *, Interruptible, Status) -> void;
 
     /// Answers the CPU the thread was put on (Scheduler::unpark_thread()).
@@ -193,9 +207,11 @@ class WaitQueueBase {
     ///
     /// A notify after the unlock finds the waiter queued, and the wake it issues waits on the
     /// waiter's PI lock, which the waiter holds until it has actually parked.
+    ///
+    /// |place| puts the waiter where an earlier park in this queue had it, not at the back.
     TA_REQUIRES(get_lock())
-    auto park_thread_preamble_locked(Thread *, time::Deadline, ThreadSignals, Interruptible)
-        -> Status;
+    auto park_thread_preamble_locked(Thread *, time::Deadline, ThreadSignals, Interruptible,
+                                     WaiterState::Place const *place = nullptr) -> Status;
 
     auto park_thread_postamble(Thread *, time::Deadline) -> Status;
 
@@ -228,7 +244,8 @@ class WaitQueueBase {
 
     /// enqueue_waiter() for a caller already holding the queue lock.
     TA_REQUIRES(get_lock())
-    auto enqueue_waiter_locked(WaiterState &waiter) -> void;
+    auto enqueue_waiter_locked(WaiterState &waiter, WaiterState::Place const *place = nullptr)
+        -> void;
 
     /// Takes |waiter| off this queue and records |status| as what it was woken with. Returns false
     /// if the waiter was already off this queue, the normal outcome when a timeout and a notify

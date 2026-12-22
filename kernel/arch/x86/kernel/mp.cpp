@@ -127,10 +127,11 @@ auto x86_handle_ipi_interrupt() -> void {}
 /// in service, not "this one", so a second EOI from here would retire the
 /// interrupt this IPI nested in -- letting its source fire again while its
 /// handler is still running.
+///
+/// Nothing is logged here. A log line is written to the serial port before the handler returns,
+/// so before the thread this interrupt woke can run, and would cost more than the rest of the
+/// wake put together.
 auto x86_handle_ipi_resched() -> void {
-    auto const this_cpu = Cpu::id();
-    log::trace("IPI-Resched on CPU[{}]", this_cpu);
-
     task::Thread::Current::preemption_state().add_pending();
 }
 
