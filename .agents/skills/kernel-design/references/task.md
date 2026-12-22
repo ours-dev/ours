@@ -29,8 +29,9 @@
   `find_schedule(Discipline)` switches over the closed enum and returns an
   empty reference for an unimplemented discipline (Deadline today).
   `schedule_of()` requires an implemented discipline and asserts in debug
-  builds. Five methods are required (`enqueue_thread`, `dequeue_thread`,
-  `evaluate_next_thread`, `on_thread_tick`, `num_queued`); the others are
+  builds. Six methods are required (`enqueue_thread`, `dequeue_thread`,
+  `evaluate_next_thread`, `slice_left`, `on_thread_tick`, `num_queued`); the
+  others are
   optional and their defaults sit beside them in `schedule.hpp`. The named
   accessor (the user's call of 2026-11-07) carries the call-site lock
   requirement. `TA_REQUIRES(first.lock())` in the declaration names the
@@ -405,8 +406,11 @@ decided before it is built:
   of 2026-10-13 (decision ii in `.agents/tasks/idle-power/DESIGN.md`). A
   slice ends at the CPU's preemption deadline, the slot in its `TimerQueue`.
   `Scheduler::set_next_thread()` sets it at every pick, the running thread
-  picked again included, from `SchedulerState::remaining_slice()`, and empties
-  it for the idle thread, so an idle CPU is woken by its timers alone. A
+  picked again included, from the discipline's `slice_left()`, and empties
+  it for the idle thread, so an idle CPU is woken by its timers alone. With no
+  tick to look again on, `slice_left()` is also where a discipline says when a
+  waiting thread should get the CPU by the passing of time alone, as Fair does
+  for one that owes a little. A
   passed deadline only asks for a reschedule
   (`Scheduler::Current::on_preemption_deadline()`, Zircon
   `Scheduler::TimerTick()`); the reschedule charges and rotates. The

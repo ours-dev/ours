@@ -355,7 +355,54 @@ After:
 | best-k16-c10ms | h after release | ms | 30 | 0.12 | 0.16 | 10.2 | 24.6 | 30.4 | 2.85 | 6.46 |
 
 - **`hand-off` moves because of a spin in the `Mutex`.** A contender on the same CPU as a new owner spins 150 us for nothing, when the `Mutex` was handed over and nobody else is queued (`docs/repairs/261222/kernel-sync.md` item 1). In a scratch build where the releaser records the owner's CPU, one boot of 10 rounds of each, the medians are 24.4 and 24.4 us before the change to Fair and 18.1 and 24.0 after it, for `k` = 0 and 1. The change to Fair only moved how often two equal threads meet in the order that spins. It is also why `k` = 0 cost eight times as much as `k` = 1.
-- **`h after release` has a tail of one section, rarely two or three, and Fair's pick is why.** With `c` of 1 and 10 ms, 22 of 120 rows after the change and none of 120 before. The same code as "before" had 23 of 60 at `k` = 16 in the run of this report's stage 1, so how often it comes depends on more than the change. The heavy thread owes a little service when it wakes, is not eligible for that long, and nothing looks at it again until the running thread's section ends. In a scratch build that looks again after 1 ms the longest of 20 rows at 10 ms is 1.5 ms. Item 9 of `docs/repairs/261103/kernel-task-sched.md`.
+- **`h after release` has a tail of one section, rarely two or three, and Fair's pick is why.** With `c` of 1 and 10 ms, 22 of 120 rows after the change and none of 120 before. The same code as "before" had 23 of 60 at `k` = 16 in the run of this report's stage 1, so how often it comes depends on more than the change. The heavy thread owes a little service when it wakes, is not eligible for that long, and nothing looks at it again until the running thread's section ends. In a scratch build that looks again after 1 ms the longest of 20 rows at 10 ms is 1.5 ms. Fixed the same day, and only a part of the cause: see below.
+
+### Fair keeps a request across picks
+
+`8927d2dc2` made Fair look again when a woken thread that owes a little is owed service (`docs/changes/261222/kernel-task-sched.md`), which the last point above took for the cause of the tail. Three boots of 10 rounds of each build, booted side by side: `wait-queue-key/request-before-fair.csv` (`dff81ab8e`) and `wait-queue-key/request-after-fair.csv`.
+
+Before:
+
+| case | metric | unit | n | min | median | p90 | p99 | max | mean | stddev |
+|---|---|---|---|---|---|---|---|---|---|---|
+| typical-k0-c100us | hand-off | us | 30 | 103.4 | 110.4 | 119.8 | 122.9 | 123.8 | 111.4 | 4.93 |
+| typical-k1-c100us | hand-off | us | 30 | 80.0 | 84.3 | 87.1 | 91.6 | 93.0 | 84.4 | 2.68 |
+| best-k0 | h after release | ms | 30 | 0.028 | 0.061 | 0.10 | 0.12 | 0.12 | 0.0668 | 0.0262 |
+| best-k4-c100us | h after release | ms | 30 | 0.062 | 0.12 | 0.25 | 0.32 | 0.34 | 0.14 | 0.068 |
+| best-k4-c1ms | h after release | ms | 30 | 0.048 | 0.10 | 1.12 | 1.15 | 1.15 | 0.30 | 0.42 |
+| best-k4-c10ms | h after release | ms | 30 | 0.057 | 0.11 | 10.1 | 10.2 | 10.2 | 2.11 | 4.09 |
+| best-k16-c100us | h after release | ms | 30 | 0.10 | 0.13 | 0.25 | 0.49 | 0.58 | 0.17 | 0.0947 |
+| best-k16-c1ms | h after release | ms | 30 | 0.10 | 0.14 | 1.15 | 1.23 | 1.25 | 0.44 | 0.48 |
+| best-k16-c10ms | h after release | ms | 30 | 0.083 | 0.15 | 10.2 | 17.4 | 20.3 | 3.81 | 5.58 |
+
+After:
+
+| case | metric | unit | n | min | median | p90 | p99 | max | mean | stddev |
+|---|---|---|---|---|---|---|---|---|---|---|
+| typical-k0-c100us | hand-off | us | 30 | 97.6 | 107.6 | 114.4 | 117.7 | 117.9 | 107.7 | 5.64 |
+| typical-k1-c100us | hand-off | us | 30 | 77.8 | 83.5 | 87.6 | 92.6 | 92.8 | 84.2 | 3.60 |
+| best-k0 | h after release | ms | 30 | 0.03 | 0.043 | 0.12 | 0.13 | 0.13 | 0.0631 | 0.0365 |
+| best-k4-c100us | h after release | ms | 30 | 0.068 | 0.13 | 0.20 | 0.26 | 0.27 | 0.14 | 0.0532 |
+| best-k4-c1ms | h after release | ms | 30 | 0.073 | 0.14 | 1.17 | 1.27 | 1.31 | 0.28 | 0.37 |
+| best-k4-c10ms | h after release | ms | 30 | 0.064 | 0.13 | 0.47 | 10.3 | 10.3 | 0.86 | 2.56 |
+| best-k16-c100us | h after release | ms | 30 | 0.13 | 0.17 | 0.27 | 0.30 | 0.31 | 0.19 | 0.0555 |
+| best-k16-c1ms | h after release | ms | 30 | 0.13 | 0.21 | 1.19 | 2.05 | 2.20 | 0.66 | 0.60 |
+| best-k16-c10ms | h after release | ms | 30 | 0.13 | 0.19 | 4.79 | 10.2 | 10.2 | 1.60 | 3.03 |
+
+Rows that wait one section more, of 30:
+
+| case | before | after |
+|---|---|---|
+| best-k4-c1ms | 6 | 4 |
+| best-k4-c10ms | 6 | 2 |
+| best-k16-c1ms | 9 | 13 |
+| best-k16-c10ms | 10 | 3 |
+
+- **The tail is shorter and still there, so the last point above was right for a part of it only.** In all, 31 of 120 rows before and 22 after.
+- **What is left at `k` = 16 is the lock's own priority inheritance.** Every pick on the workers' CPU was traced in a temporary build. In all 11 slow rounds caught (`c` = 10 ms, `k` = 16), the high thread was owed service when the next owner of the gate was picked instead. That owner carries the weight of the 15 threads that wait for the gate, 16 with its own against the high thread's 5.07, so its request is the shorter in virtual time and its deadline the earlier: 4.9 ms ahead against 15.5. In the rows without the wait that owner must have owed a sliver at that moment, since it had the earlier deadline; those rounds were not traced.
+- The scratch build that looked again after 1 ms had no tail because it overruled that pick. It was not a fix.
+- The 6 rows left at `k` = 4, where the next owner weighs less than the high thread, were not caught in a trace and are not explained.
+- `hand-off` does not move: its spin is in the `Mutex`.
 
 ## Conclusion
 
