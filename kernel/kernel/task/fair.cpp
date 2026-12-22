@@ -9,6 +9,8 @@
 #include <ours/time/tick_device.hpp>
 #include <ours/time/timer_queue.hpp>
 
+#include <algorithm>
+
 #include "ours/task/scheduler_profiles.hpp"
 #include <logz4/log.hpp>
 #include <mtl/ratio.hpp>
@@ -171,8 +173,11 @@ class Fair final {
 };
 
 auto Fair::adjust_vlag(RunQueue &runtime, SchedulerState &ctx) -> void {
-    auto ideal_vruntime = runtime.queue<Discipline::Normal>().avg_vruntime();
-    auto vlag = ctx.m_fair.vlag;
+    auto &rq = runtime.queue<Discipline::Normal>();
+    auto ideal_vruntime = rq.avg_vruntime();
+    // |ctx| is not in the mean yet and moves it once it is, so it is placed with
+    // more than the lag it left with to have that lag again.
+    auto vlag = placement_lag(ctx.m_fair.vlag, ctx.weight(), rq.total_weight());
 
     auto &timeslice = ctx.m_timeslice;
     if (!timeslice.is_custom_timeslice()) {
@@ -180,18 +185,25 @@ auto Fair::adjust_vlag(RunQueue &runtime, SchedulerState &ctx) -> void {
     }
 
     auto &params = ctx.m_fair;
-    if (vlag != SchedDuration{0}) {
-        // Adjust the vlag.
-    }
-
-    // Compensates the |object|
     params.vruntime = ideal_vruntime - vlag;
     params.vdeadline = params.vruntime + to_virtual_time(timeslice.length(), ctx.weight());
 }
 
+/// How many of its own requests a thread's lag may be, either way.
+constexpr i64 MAX_LAG_REQUESTS = 2;
+
+/// Records what |object| is owed as it leaves the queue, within two of its
+/// requests either way. A thread that competes stays within about one request of
+/// the mean, but a thread that joins or leaves with a lag moves the mean for all
+/// the others. A lag is given back in full at the next placement
+/// (placement_lag()), so without the bound what such moves add up to would stay
+/// with the thread for good.
 FORCE_INLINE
 auto Fair::update_vlag(RunQueue &runtime, SchedulerState &object) -> void {
-    object.m_fair.vlag = runtime.queue<Discipline::Normal>().lag_of(object);
+    auto const limit =
+        to_virtual_time(object.m_timeslice.length(), object.weight()) * MAX_LAG_REQUESTS;
+    object.m_fair.vlag =
+        std::clamp(runtime.queue<Discipline::Normal>().lag_of(object), -limit, limit);
 }
 
 auto Fair::update_thread(RunQueue &runtime, Thread *curr) -> void {

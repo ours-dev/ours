@@ -1,0 +1,116 @@
+/// SPDX-License-Identifier: MIT
+/// Copyright (c) 2026 ours Developers
+#ifndef OURS_KERNEL_TESTS_SCHEDULER_TEST_ACCESS_HPP
+#define OURS_KERNEL_TESTS_SCHEDULER_TEST_ACCESS_HPP 1
+
+#include <ours/assert.hpp>
+#include <ours/cpu.hpp>
+#include <ours/cpu_mask.hpp>
+#include <ours/lockdep.hpp>
+#include <ours/sync/spin_lock.hpp>
+#include <ours/task/schedule.hpp>
+#include <ours/task/scheduler.hpp>
+#include <ours/task/thread.hpp>
+
+namespace ours::task {
+/// What the tests read of a CPU's scheduler and ask of it, each in one hold of its run queue lock.
+/// The scheduler's one friend among the tests, so it is defined once, here.
+struct SchedulerTestAccess {
+    static constexpr usize CAPACITY = 16;
+
+    /// The threads waiting in the CPU's queue, from the head, the thread running there, and how
+    /// many times it has switched threads.
+    struct Snapshot {
+        static constexpr usize CAPACITY = SchedulerTestAccess::CAPACITY;
+        Thread *queued[CAPACITY]{};
+        usize num_queued = 0;
+        Thread *current = nullptr;
+        usize switches = 0;
+    };
+
+    /// What each thread that waited in a CPU's queue was owed just before it was taken out of the
+    /// queue and placed in it again, and just after.
+    struct Placements {
+        SchedDuration before[CAPACITY]{};
+        SchedDuration after[CAPACITY]{};
+        usize count = 0;
+    };
+
+    static auto snapshot(CpuNum const cpu) -> Snapshot {
+        auto &scheduler = Scheduler::Current::get(cpu);
+        Snapshot shot;
+        Guard<sync::SpinLock, IrqSave> guard{scheduler.get_lock()};
+        shot.switches = scheduler.m_num_switches;
+        shot.current = scheduler.m_run_queue.current_thread();
+        scheduler.m_run_queue.queue<Discipline::Normal>().for_each(
+            [&shot](SchedulerState &ctx) -> bool {
+                if (shot.num_queued == Snapshot::CAPACITY) {
+                    return false;
+                }
+                shot.queued[shot.num_queued] = Scheduler::thread_of(ctx);
+                shot.num_queued += 1;
+                return true;
+            });
+        return shot;
+    }
+
+    static auto reschedule(CpuNum const cpu) -> void {
+        Scheduler::reschedule_mask(CpuMask::of(cpu));
+    }
+
+    /// Takes each waiting thread of |cpu| out of the queue and places it again, one after another.
+    /// Nothing runs and nothing is charged in between, so a thread is owed the same before and
+    /// after. Empty under a discipline that keeps no lag.
+    static auto place_waiting_again(CpuNum const cpu) -> Placements {
+        auto &scheduler = Scheduler::Current::get(cpu);
+        Guard<sync::SpinLock, IrqSave> guard{scheduler.get_lock()};
+        return place_again_locked(scheduler, scheduler.m_run_queue.queue<Discipline::Normal>());
+    }
+
+  private:
+    template <typename Queue>
+    TA_REQUIRES(scheduler.get_lock())
+    static auto place_again_locked(Scheduler &scheduler, Queue &queue) -> Placements {
+        Placements placements;
+        if constexpr (requires(SchedulerState &ctx) { queue.lag_of(ctx); }) {
+            SchedulerState *waiting[CAPACITY]{};
+            usize num_waiting = 0;
+            queue.for_each([&waiting, &num_waiting](SchedulerState &ctx) -> bool {
+                if (num_waiting == CAPACITY) {
+                    return false;
+                }
+                waiting[num_waiting] = &ctx;
+                num_waiting += 1;
+                return true;
+            });
+
+            // The first trip reads the clock and charges the running thread up to it, which moves
+            // what everyone is owed. The ones after it skip the clock and charge nothing.
+            if (num_waiting > 0) {
+                round_trip(scheduler, *waiting[0], DequeueOptions::None);
+            }
+            for (usize i = 0; i < num_waiting; ++i) {
+                placements.before[i] = queue.lag_of(*waiting[i]);
+                round_trip(scheduler, *waiting[i], DequeueOptions::SkipClock);
+                placements.after[i] = queue.lag_of(*waiting[i]);
+            }
+            placements.count = num_waiting;
+        }
+        return placements;
+    }
+
+    TA_REQUIRES(scheduler.get_lock())
+    static auto round_trip(Scheduler &scheduler, SchedulerState &ctx, DequeueOptions const options)
+        -> void {
+        auto *const thread = Scheduler::thread_of(ctx);
+        [[maybe_unused]]
+        auto const dequeued = scheduler.dequeue_thread(thread, options);
+        DEBUG_ASSERT(Status::Ok == dequeued);
+        [[maybe_unused]]
+        auto const enqueued = scheduler.enqueue_thread(thread, EnqueueOptions::SkipClock);
+        DEBUG_ASSERT(Status::Ok == enqueued);
+    }
+};
+} // namespace ours::task
+
+#endif // #ifndef OURS_KERNEL_TESTS_SCHEDULER_TEST_ACCESS_HPP

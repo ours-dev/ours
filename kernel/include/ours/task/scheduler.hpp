@@ -226,8 +226,8 @@ class Scheduler {
 
   private:
     class Migrator;
-    /// A test's reading of a CPU's queue order and switch count, under its
-    /// run queue lock (kernel/tests/rr_place_test.cpp).
+    /// The tests' reading of a CPU's queue and placing of its threads, under its
+    /// run queue lock (kernel/tests/scheduler_test_access.hpp).
     friend struct SchedulerTestAccess;
 
     /// The thread a run queue entry belongs to, for SchedulerTestAccess,

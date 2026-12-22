@@ -253,8 +253,19 @@ kernel_test("override_stress") {
   deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
 }
 
+kernel_test("fair_lag") {
+  sources = [
+    "fair_lag_test.cpp",
+    "scheduler_test_access.hpp",
+  ]
+  deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
+}
+
 kernel_test("rr_place") {
-  sources = [ "rr_place_test.cpp" ]
+  sources = [
+    "rr_place_test.cpp",
+    "scheduler_test_access.hpp",
+  ]
   deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
 }
 
@@ -397,6 +408,7 @@ source_set("kernel.tests") {
     ":memory_pressure",
     ":mutex_stress",
     ":override_stress",
+    ":fair_lag",
     ":rr_place",
     ":wait_queue_key",
     ":page_reclaim",

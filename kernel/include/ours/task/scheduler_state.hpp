@@ -336,10 +336,9 @@ class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
 
     /// This thread's virtual clock, the one Fair's run queue measures its average, lag and
     /// eligibility on: the real time it has been charged, scaled by its weight
-    /// (`to_virtual_time()`), from the queue's average less the lag it carried when it was last
-    /// placed (`avg_vruntime() - vlag`, `Fair::adjust_vlag()`). An accessor because `FairRunQueue`
-    /// is not a friend. Not comparable with `exec_runtime()`: that starts at zero and is not scaled
-    /// by the weight.
+    /// (`to_virtual_time()`), from the queue's average less its `placement_lag()` when it was
+    /// last placed (`Fair::adjust_vlag()`). An accessor because `FairRunQueue` is not a friend. Not
+    /// comparable with `exec_runtime()`: that starts at zero and is not scaled by the weight.
     [[nodiscard]]
     FORCE_INLINE
     auto vruntime() const -> SchedDuration {

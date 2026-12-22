@@ -176,6 +176,26 @@ constexpr auto weighted_mean_offset(WeightedTime const sum, Weight const weight_
     return SchedDuration((sum / weight_sum).floor());
 }
 
+/// The lag to place a thread of |weight| with, among threads whose weights add up to |present|, for
+/// its lag to be |lag| once it is one of them. A thread's lag is how far the mean is ahead of its
+/// virtual time, and a thread that joins moves the mean toward itself: placed with a lag of `x`, it
+/// is left with `x * present / (present + weight)`. That is half of it beside one thread of its own
+/// weight, and what is lost is lost again at every placement.
+///
+/// The product is exact and the quotient is rounded down to a nanosecond. The result is never
+/// smaller than |lag| in magnitude and has its sign, so a thread owed service is eligible once
+/// placed and one that owes service is not. A thread that joins nobody is the mean itself, and has
+/// no lag whatever it is placed with.
+[[nodiscard]]
+FORCE_INLINE
+constexpr auto placement_lag(SchedDuration const lag, Weight const weight, Weight const present)
+    -> SchedDuration {
+    if (present == Weight{0}) {
+        return SchedDuration{0};
+    }
+    return SchedDuration((weighted_offset(lag, present + weight) / present).floor());
+}
+
 /// Whether a thread at |offset| is owed service: it stands at or behind the weighted mean, `sum /
 /// weight_sum`, compared without the division. |sum| and |weight_sum| have to be taken over the
 /// same threads.
@@ -307,6 +327,34 @@ static_assert(
                !offset_is_eligible(weighted_offset(WAITING, LIGHT), WEIGHT_SUM, WAITING);
     }(),
     "the running thread is not part of the weighted mean");
+
+/// A thread placed with its placement_lag() is left with the lag it had, to two nanoseconds: at the
+/// ends and the middle of the weight table, beside threads of the same weights and beside many, for
+/// a lag of either sign, with the mean taken as the queue takes it.
+static_assert(
+    [] {
+        constexpr Weight WEIGHTS[] = {MIN_WEIGHT, priority_to_weight(DEFAULT_PRIORITY), MID_WEIGHT,
+                                      MAX_WEIGHT};
+        constexpr SchedDuration LAGS[] = {SchedDuration{0}, SchedDuration{1}, SchedDuration{-1},
+                                          SchedDuration{64'000'000}, SchedDuration{-90'000}};
+        for (auto const weight: WEIGHTS) {
+            for (auto const other: WEIGHTS) {
+                for (auto const present: {other, other * i64{31}}) {
+                    for (auto const lag: LAGS) {
+                        // The others stand at zero, so the mean before the thread joins is zero.
+                        auto const offset = -placement_lag(lag, weight, present);
+                        auto const mean =
+                            weighted_mean_offset(weighted_offset(offset, weight), present + weight);
+                        if ((mean - offset - lag).absolute() > SchedDuration{2}) {
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+        return true;
+    }(),
+    "a thread placed with its placement lag is not left with the lag it had");
 
 } // namespace ours::task
 

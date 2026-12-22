@@ -68,36 +68,16 @@ Linux `prio_changed_fair()`: a queued task is weighed by `wakeup_preempt()` → 
 Medium: under Fair only, which is not the default discipline. A thread loses or gains standing each time its profile changes, or a pick waits for its PI lock, and priority inheritance makes the first happen on every boost and every hand-off.
 
 **Symptom**
-Under `sched_normal_discipline = "fair"`, a waiting thread that `Scheduler::Pi::common()` or `Scheduler::pick_and_lock_next_thread()` takes out of its run queue and puts back (`DequeueOptions::Save`, then `EnqueueOptions::Restore`) comes back with a new virtual deadline, a whole slice from its new virtual time. Its virtual time is set from a lag that was measured against a different mean. Its place in the tree can change though nothing about it should have, other than its weight.
+Under `sched_normal_discipline = "fair"`, a waiting thread that `Scheduler::Pi::common()` or `Scheduler::pick_and_lock_next_thread()` takes out of its run queue and puts back (`DequeueOptions::Save`, then `EnqueueOptions::Restore`) comes back with a new virtual deadline, a whole slice from its new virtual time. Its lag is kept (since 2026-12-22, `docs/changes/261222/kernel-task-sched.md`). Its place in the tree can change though nothing about it should have, other than its weight.
 
 **Cause**
-`Fair::dequeue_thread()` and `Fair::enqueue_thread()` read neither `Save` nor `Restore`. The dequeue takes the thread's lag with the thread still counted in the weighted mean (`update_vlag()` before `dequeue_object()`). The enqueue places it against the mean without it (`adjust_vlag()` before `enqueue_object()`), with no correction for its own weight, and gives it `vdeadline = vruntime + to_virtual_time(timeslice.length(), weight)`, a fresh request. That is right for a thread that slept and wakes, and not for one that never left. Round-robin had the same defect in its own terms and keeps the place now (`docs/changes/261217/kernel-task-sched.md`).
+`Fair::dequeue_thread()` and `Fair::enqueue_thread()` read neither `Save` nor `Restore`. The dequeue takes the thread's lag with the thread still counted in the weighted mean (`update_vlag()` before `dequeue_object()`). The enqueue places it against the mean without it (`adjust_vlag()` before `enqueue_object()`), corrected for its own weight (`placement_lag()`), and gives it `vdeadline = vruntime + to_virtual_time(timeslice.length(), weight)`, a fresh request. That is right for a thread that slept and wakes, and not for one that never left. Round-robin had the same defect in its own terms and keeps the place now (`docs/changes/261217/kernel-task-sched.md`).
 
 **Change**
-In `fair.cpp`, which is the user's. On `Save`, keep what `Restore` needs: the lag, and the deadline relative to the virtual time. On `Restore`, put the thread back at the same lag, scaled for its weight being back in the mean, and at the same relative deadline, without a fresh request.
+In `fair.cpp`, which is the user's. On `Save`, keep the deadline relative to the virtual time beside the lag, which is kept already. On `Restore`, put the thread back at the same relative deadline, without a fresh request.
 
 **Reference**
 Linux `place_entity()` (`kernel/sched/fair.c`) scales the lag by the weight the entity adds to the mean. With `PLACE_REL_DEADLINE`, a dequeue that is not a sleep keeps the deadline relative to the virtual time (`dequeue_entity()`), and the enqueue restores it rather than granting a new slice.
 
 **Acceptance**
 A ktest under Fair changes the profile of a waiting thread without changing its weight and sees its virtual deadline, relative to its virtual time, and its lag unchanged. `python3 .agents/skills/verify/scripts/boot_check.py --out out/pi-fair --no-tests` passes.
-
-## 5. Under Fair, the thread a holder hands a Mutex to sometimes waits a slice to run
-
-**Severity**
-Medium: under Fair only, which is not the default discipline, and a latency of one slice (about 65 ms), not a wrong result. It cost `inversion.bench` a slice in two thirds of the samples of its `boosted` cases once the `Mutex` began to inherit.
-
-**Symptom**
-`inversion.bench` under Fair (`docs/perf/261215/priority-inversion.md`, stage 2): in `1-medium-boosted` and `2-medium-boosted`, 21 of 30 and 20 of 30 `h handoff` are over 10 ms, about 65 ms, the size of a slice, spread over all three boots. `1-medium` and `1-medium-boost-mid` have two of 30 each. The build before the `Mutex` took part has none in any case, and stage 1's samples, the same without inheritance, have one each in `2-medium-boosted` and `2-medium-boost-mid` of 210 rows. `h handoff` is the time from the holder releasing to the high thread holding the `Mutex`.
-
-**Cause**
-Not established. The release hands the `Mutex` to the thread it wakes, under the queue's and the owner's locks (`docs/changes/261216/kernel-sync.md`), and `Scheduler::unpark_thread()` reschedules after every wakeup (items 1 and 2). The samples record only the release-to-hold time, so they do not say which thread ran in between. Candidates, none of them shown: Fair's pick (`Fair::evaluate_next_thread()`, item 2) takes the first eligible thread, and the woken high thread may not be eligible at that moment, so a medium thread gets a slice; or the release's demotion of the holder, which moves what Fair measures lag against between the woken thread's dequeue and its enqueue (`Fair::adjust_vlag()`), leaves it ineligible. If it is the second, item 4 is the fix or a prerequisite (the same pair of calls re-places a thread with a fresh request), and this item is to be measured again after it. The second does not separate the cases by itself: a `boost-mid` holder carries the same two weights at the release as a `boosted` one and shows 2 of 30, not 21.
-
-**Change**
-Measure first (CLAUDE.md, performance work): at the release, whether the woken high thread is eligible when the holder exits, which thread the next pick returns and why, and what separates `boosted` from `boost-mid`. The fix depends on that. If it is Fair's placement or pick it is in `fair.cpp`, which is the user's.
-
-**Reference**
-Linux `place_entity()` and `pick_eevdf()` (`kernel/sched/fair.c`) answer the same two questions there, whether a woken entity is eligible and which entity is picked.
-
-**Acceptance**
-`inversion.bench csv rounds=11` under Fair, three boots, has no more `h handoff` over 10 ms in any case than stage 1's samples did (at most 1 of 30), and `python3 .agents/skills/verify/scripts/boot_check.py --out out/pi-fair --no-tests` passes.
