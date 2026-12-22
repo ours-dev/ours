@@ -142,7 +142,7 @@ A badge on a shared receiving end is seL4's `seL4_CNode_Mint`, and revoking it i
 | Decision | Options | Recommendation | User's prediction | Decided |
 |---|---|---|---|---|
 | D1. Which table survives | (a) the object layer's `HandleTable`; (b) `CapTable`; (c) both | (a) | None | (a), 2026-12-22: the user asked for this design |
-| D2. How a ring's receiver is told from its senders | (a) senders hold the endpoint object, ring handles only receive; (b) one object that counts handles holding `Read` | (a): a sender keeping a dead receiver alive cannot be expressed | None | |
+| D2. How a ring's receiver is told from its senders | (a) senders hold the endpoint object, ring handles only receive; (b) one object that counts handles holding `Read` | (a): a sender keeping a dead receiver alive cannot be expressed | None | (a), 2026-12-22 |
 | D3. Revocation | (a) keep, and require `Rights::Destroy` on the handle passed to `uandle_revoke`; (b) keep, no right, as today; (c) drop until a program needs it | (a) | None | |
 | D4. Where handles sent to a ring go | (a) added at send time to the table the receiving handle was last added to, as today; (b) held in the ring and added at `ring_enter` | (a) | None | |
 | D5. Interrupt, timer and signal tokens | (a) interrupt objects bind to a ring, timers become an object, the signal token goes once a ring waits on handles; (b) wrap each token in a dispatcher unchanged | (a): (b) keeps a second interrupt object | None | |
