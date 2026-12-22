@@ -1,0 +1,1595 @@
+case,metric,unit,value
+# the control: the kernel of 64615f816 with the tests and the bench of d3a9dda2b; sched_normal_discipline=fair; QEMU tcg, SMP=4, dbg image; rounds=11, then switch.bench csv (the case named after the discipline); the four builds booted side by side, three times
+# boot 1
+key-cost,clock read,ns,424.400
+key-cost,key,ns,474.100
+typical-k0-c100us,hand-off,us,38.797
+typical-k1-c100us,hand-off,us,33.076
+best-k0,h wait,ms,1.721
+best-k0,h after release,ms,0.245
+best-k0,threads before,threads,0.000
+best-k4-c100us,h wait,ms,2.429
+best-k4-c100us,h after release,ms,0.174
+best-k4-c100us,threads before,threads,0.000
+best-k4-c1ms,h wait,ms,1.695
+best-k4-c1ms,h after release,ms,0.291
+best-k4-c1ms,threads before,threads,0.000
+best-k4-c10ms,h wait,ms,1.743
+best-k4-c10ms,h after release,ms,0.380
+best-k4-c10ms,threads before,threads,0.000
+best-k16-c100us,h wait,ms,1.859
+best-k16-c100us,h after release,ms,0.496
+best-k16-c100us,threads before,threads,0.000
+best-k16-c1ms,h wait,ms,1.819
+best-k16-c1ms,h after release,ms,0.530
+best-k16-c1ms,threads before,threads,0.000
+best-k16-c10ms,h wait,ms,1.726
+best-k16-c10ms,h after release,ms,0.310
+best-k16-c10ms,threads before,threads,0.000
+worst-k16-c100us,light wait,ms,36.318
+worst-k16-c100us,light after release,ms,4.711
+worst-k16-c100us,threads before,threads,16.000
+worst-k16-c100us,window,ms,30.283
+worst-k16-c10ms,light wait,ms,195.644
+worst-k16-c10ms,light after release,ms,163.273
+worst-k16-c10ms,threads before,threads,16.000
+worst-k16-c10ms,window,ms,31.146
+key-cost,clock read,ns,439.650
+key-cost,key,ns,483.700
+typical-k0-c100us,hand-off,us,32.605
+typical-k1-c100us,hand-off,us,38.912
+best-k0,h wait,ms,1.467
+best-k0,h after release,ms,0.166
+best-k0,threads before,threads,0.000
+best-k4-c100us,h wait,ms,2.219
+best-k4-c100us,h after release,ms,0.131
+best-k4-c100us,threads before,threads,0.000
+best-k4-c1ms,h wait,ms,1.754
+best-k4-c1ms,h after release,ms,0.379
+best-k4-c1ms,threads before,threads,0.000
+best-k4-c10ms,h wait,ms,1.563
+best-k4-c10ms,h after release,ms,0.316
+best-k4-c10ms,threads before,threads,0.000
+best-k16-c100us,h wait,ms,1.648
+best-k16-c100us,h after release,ms,0.345
+best-k16-c100us,threads before,threads,0.000
+best-k16-c1ms,h wait,ms,1.872
+best-k16-c1ms,h after release,ms,0.521
+best-k16-c1ms,threads before,threads,0.000
+best-k16-c10ms,h wait,ms,2.349
+best-k16-c10ms,h after release,ms,0.291
+best-k16-c10ms,threads before,threads,0.000
+worst-k16-c100us,light wait,ms,35.480
+worst-k16-c100us,light after release,ms,5.291
+worst-k16-c100us,threads before,threads,16.000
+worst-k16-c100us,window,ms,28.842
+worst-k16-c10ms,light wait,ms,195.214
+worst-k16-c10ms,light after release,ms,164.586
+worst-k16-c10ms,threads before,threads,16.000
+worst-k16-c10ms,window,ms,29.323
+key-cost,clock read,ns,480.300
+key-cost,key,ns,480.450
+typical-k0-c100us,hand-off,us,40.540
+typical-k1-c100us,hand-off,us,43.346
+best-k0,h wait,ms,1.621
+best-k0,h after release,ms,0.181
+best-k0,threads before,threads,0.000
+best-k4-c100us,h wait,ms,1.545
+best-k4-c100us,h after release,ms,0.236
+best-k4-c100us,threads before,threads,0.000
+best-k4-c1ms,h wait,ms,1.494
+best-k4-c1ms,h after release,ms,0.251
+best-k4-c1ms,threads before,threads,0.000
+best-k4-c10ms,h wait,ms,1.438
+best-k4-c10ms,h after release,ms,0.216
+best-k4-c10ms,threads before,threads,0.000
+best-k16-c100us,h wait,ms,1.642
+best-k16-c100us,h after release,ms,0.325
+best-k16-c100us,threads before,threads,0.000
+best-k16-c1ms,h wait,ms,1.597
+best-k16-c1ms,h after release,ms,0.359
+best-k16-c1ms,threads before,threads,0.000
+best-k16-c10ms,h wait,ms,3.005
+best-k16-c10ms,h after release,ms,1.700
+best-k16-c10ms,threads before,threads,0.000
+worst-k16-c100us,light wait,ms,34.509
+worst-k16-c100us,light after release,ms,4.765
+worst-k16-c100us,threads before,threads,16.000
+worst-k16-c100us,window,ms,27.482
+worst-k16-c10ms,light wait,ms,195.414
+worst-k16-c10ms,light after release,ms,163.315
+worst-k16-c10ms,threads before,threads,16.000
+worst-k16-c10ms,window,ms,30.802
+key-cost,clock read,ns,446.300
+key-cost,key,ns,477.050
+typical-k0-c100us,hand-off,us,40.679
+typical-k1-c100us,hand-off,us,43.163
+best-k0,h wait,ms,1.540
+best-k0,h after release,ms,0.208
+best-k0,threads before,threads,0.000
+best-k4-c100us,h wait,ms,1.618
+best-k4-c100us,h after release,ms,0.174
+best-k4-c100us,threads before,threads,0.000
+best-k4-c1ms,h wait,ms,1.727
+best-k4-c1ms,h after release,ms,0.338
+best-k4-c1ms,threads before,threads,0.000
+best-k4-c10ms,h wait,ms,1.511
+best-k4-c10ms,h after release,ms,0.277
+best-k4-c10ms,threads before,threads,0.000
+best-k16-c100us,h wait,ms,1.530
+best-k16-c100us,h after release,ms,0.255
+best-k16-c100us,threads before,threads,0.000
+best-k16-c1ms,h wait,ms,1.602
+best-k16-c1ms,h after release,ms,0.308
+best-k16-c1ms,threads before,threads,0.000
+best-k16-c10ms,h wait,ms,1.638
+best-k16-c10ms,h after release,ms,0.313
+best-k16-c10ms,threads before,threads,0.000
+worst-k16-c100us,light wait,ms,35.385
+worst-k16-c100us,light after release,ms,4.038
+worst-k16-c100us,threads before,threads,16.000
+worst-k16-c100us,window,ms,30.048
+worst-k16-c10ms,light wait,ms,193.902
+worst-k16-c10ms,light after release,ms,163.236
+worst-k16-c10ms,threads before,threads,16.000
+worst-k16-c10ms,window,ms,29.323
+key-cost,clock read,ns,482.550
+key-cost,key,ns,470.150
+typical-k0-c100us,hand-off,us,32.178
+typical-k1-c100us,hand-off,us,53.068
+best-k0,h wait,ms,2.668
+best-k0,h after release,ms,0.368
+best-k0,threads before,threads,0.000
+best-k4-c100us,h wait,ms,1.757
+best-k4-c100us,h after release,ms,0.394
+best-k4-c100us,threads before,threads,0.000
+best-k4-c1ms,h wait,ms,1.745
+best-k4-c1ms,h after release,ms,0.381
+best-k4-c1ms,threads before,threads,0.000
+best-k4-c10ms,h wait,ms,1.670
+best-k4-c10ms,h after release,ms,0.282
+best-k4-c10ms,threads before,threads,0.000
+best-k16-c100us,h wait,ms,1.755
+best-k16-c100us,h after release,ms,0.439
+best-k16-c100us,threads before,threads,0.000
+best-k16-c1ms,h wait,ms,2.584
+best-k16-c1ms,h after release,ms,0.379
+best-k16-c1ms,threads before,threads,0.000
+best-k16-c10ms,h wait,ms,2.473
+best-k16-c10ms,h after release,ms,1.146
+best-k16-c10ms,threads before,threads,0.000
+worst-k16-c100us,light wait,ms,36.464
+worst-k16-c100us,light after release,ms,4.684
+worst-k16-c100us,threads before,threads,16.000
+worst-k16-c100us,window,ms,30.178
+worst-k16-c10ms,light wait,ms,199.282
+worst-k16-c10ms,light after release,ms,165.121
+worst-k16-c10ms,threads before,threads,16.000
+worst-k16-c10ms,window,ms,32.794
+key-cost,clock read,ns,446.900
+key-cost,key,ns,509.550
+typical-k0-c100us,hand-off,us,41.802
+typical-k1-c100us,hand-off,us,47.814
+best-k0,h wait,ms,1.432
+best-k0,h after release,ms,0.183
+best-k0,threads before,threads,0.000
+best-k4-c100us,h wait,ms,1.947
+best-k4-c100us,h after release,ms,0.508
+best-k4-c100us,threads before,threads,0.000
+best-k4-c1ms,h wait,ms,1.661
+best-k4-c1ms,h after release,ms,0.344
+best-k4-c1ms,threads before,threads,0.000
+best-k4-c10ms,h wait,ms,1.781
+best-k4-c10ms,h after release,ms,0.465
+best-k4-c10ms,threads before,threads,0.000
+best-k16-c100us,h wait,ms,1.786
+best-k16-c100us,h after release,ms,0.388
+best-k16-c100us,threads before,threads,0.000
+best-k16-c1ms,h wait,ms,1.796
+best-k16-c1ms,h after release,ms,0.441
+best-k16-c1ms,threads before,threads,0.000
+best-k16-c10ms,h wait,ms,1.781
+best-k16-c10ms,h after release,ms,0.426
+best-k16-c10ms,threads before,threads,0.000
+worst-k16-c100us,light wait,ms,36.854
+worst-k16-c100us,light after release,ms,4.618
+worst-k16-c100us,threads before,threads,16.000
+worst-k16-c100us,window,ms,30.940
+worst-k16-c10ms,light wait,ms,194.767
+worst-k16-c10ms,light after release,ms,163.658
+worst-k16-c10ms,threads before,threads,16.000
+worst-k16-c10ms,window,ms,29.803
+key-cost,clock read,ns,428.350
+key-cost,key,ns,467.650
+typical-k0-c100us,hand-off,us,33.274
+typical-k1-c100us,hand-off,us,53.099
+best-k0,h wait,ms,1.862
+best-k0,h after release,ms,0.305
+best-k0,threads before,threads,0.000
+best-k4-c100us,h wait,ms,1.887
+best-k4-c100us,h after release,ms,0.525
+best-k4-c100us,threads before,threads,0.000
+best-k4-c1ms,h wait,ms,1.662
+best-k4-c1ms,h after release,ms,0.264
+best-k4-c1ms,threads before,threads,0.000
+best-k4-c10ms,h wait,ms,1.826
+best-k4-c10ms,h after release,ms,0.444
+best-k4-c10ms,threads before,threads,0.000
+best-k16-c100us,h wait,ms,1.419
+best-k16-c100us,h after release,ms,0.182
+best-k16-c100us,threads before,threads,0.000
+best-k16-c1ms,h wait,ms,1.768
+best-k16-c1ms,h after release,ms,0.415
+best-k16-c1ms,threads before,threads,0.000
+best-k16-c10ms,h wait,ms,1.572
+best-k16-c10ms,h after release,ms,0.239
+best-k16-c10ms,threads before,threads,0.000
+worst-k16-c100us,light wait,ms,31.814
+worst-k16-c100us,light after release,ms,4.080
+worst-k16-c100us,threads before,threads,16.000
+worst-k16-c100us,window,ms,26.443
+worst-k16-c10ms,light wait,ms,194.439
+worst-k16-c10ms,light after release,ms,164.016
+worst-k16-c10ms,threads before,threads,16.000
+worst-k16-c10ms,window,ms,29.364
+key-cost,clock read,ns,497.850
+key-cost,key,ns,484.000
+typical-k0-c100us,hand-off,us,37.716
+typical-k1-c100us,hand-off,us,48.512
+best-k0,h wait,ms,1.391
+best-k0,h after release,ms,0.079
+best-k0,threads before,threads,0.000
+best-k4-c100us,h wait,ms,1.401
+best-k4-c100us,h after release,ms,0.106
+best-k4-c100us,threads before,threads,0.000
+best-k4-c1ms,h wait,ms,2.380
+best-k4-c1ms,h after release,ms,0.300
+best-k4-c1ms,threads before,threads,0.000
+best-k4-c10ms,h wait,ms,2.124
+best-k4-c10ms,h after release,ms,0.234
+best-k4-c10ms,threads before,threads,0.000
+best-k16-c100us,h wait,ms,1.718
+best-k16-c100us,h after release,ms,0.354
+best-k16-c100us,threads before,threads,0.000
+best-k16-c1ms,h wait,ms,1.600
+best-k16-c1ms,h after release,ms,0.216
+best-k16-c1ms,threads before,threads,0.000
+best-k16-c10ms,h wait,ms,1.605
+best-k16-c10ms,h after release,ms,0.284
+best-k16-c10ms,threads before,threads,0.000
+worst-k16-c100us,light wait,ms,35.833
+worst-k16-c100us,light after release,ms,4.408
+worst-k16-c100us,threads before,threads,16.000
+worst-k16-c100us,window,ms,30.125
+worst-k16-c10ms,light wait,ms,195.211
+worst-k16-c10ms,light after release,ms,164.045
+worst-k16-c10ms,threads before,threads,16.000
+worst-k16-c10ms,window,ms,29.841
+key-cost,clock read,ns,463.200
+key-cost,key,ns,470.750
+typical-k0-c100us,hand-off,us,35.643
+typical-k1-c100us,hand-off,us,39.320
+best-k0,h wait,ms,1.441
+best-k0,h after release,ms,0.118
+best-k0,threads before,threads,0.000
+best-k4-c100us,h wait,ms,1.534
+best-k4-c100us,h after release,ms,0.182
+best-k4-c100us,threads before,threads,0.000
+best-k4-c1ms,h wait,ms,2.853
+best-k4-c1ms,h after release,ms,1.410
+best-k4-c1ms,threads before,threads,0.000
+best-k4-c10ms,h wait,ms,1.584
+best-k4-c10ms,h after release,ms,0.328
+best-k4-c10ms,threads before,threads,0.000
+best-k16-c100us,h wait,ms,1.726
+best-k16-c100us,h after release,ms,0.373
+best-k16-c100us,threads before,threads,0.000
+best-k16-c1ms,h wait,ms,1.910
+best-k16-c1ms,h after release,ms,0.522
+best-k16-c1ms,threads before,threads,0.000
+best-k16-c10ms,h wait,ms,1.942
+best-k16-c10ms,h after release,ms,0.516
+best-k16-c10ms,threads before,threads,0.000
+worst-k16-c100us,light wait,ms,35.305
+worst-k16-c100us,light after release,ms,4.520
+worst-k16-c100us,threads before,threads,16.000
+worst-k16-c100us,window,ms,29.449
+worst-k16-c10ms,light wait,ms,193.448
+worst-k16-c10ms,light after release,ms,163.125
+worst-k16-c10ms,threads before,threads,16.000
+worst-k16-c10ms,window,ms,28.987
+key-cost,clock read,ns,442.350
+key-cost,key,ns,494.000
+typical-k0-c100us,hand-off,us,32.877
+typical-k1-c100us,hand-off,us,40.822
+best-k0,h wait,ms,1.507
+best-k0,h after release,ms,0.181
+best-k0,threads before,threads,0.000
+best-k4-c100us,h wait,ms,2.433
+best-k4-c100us,h after release,ms,0.240
+best-k4-c100us,threads before,threads,0.000
+best-k4-c1ms,h wait,ms,1.578
+best-k4-c1ms,h after release,ms,0.257
+best-k4-c1ms,threads before,threads,0.000
+best-k4-c10ms,h wait,ms,1.767
+best-k4-c10ms,h after release,ms,0.421
+best-k4-c10ms,threads before,threads,0.000
+best-k16-c100us,h wait,ms,2.551
+best-k16-c100us,h after release,ms,0.351
+best-k16-c100us,threads before,threads,0.000
+best-k16-c1ms,h wait,ms,1.526
+best-k16-c1ms,h after release,ms,0.247
+best-k16-c1ms,threads before,threads,0.000
+best-k16-c10ms,h wait,ms,1.579
+best-k16-c10ms,h after release,ms,0.278
+best-k16-c10ms,threads before,threads,0.000
+worst-k16-c100us,light wait,ms,34.198
+worst-k16-c100us,light after release,ms,3.814
+worst-k16-c100us,threads before,threads,16.000
+worst-k16-c100us,window,ms,29.084
+worst-k16-c10ms,light wait,ms,195.417
+worst-k16-c10ms,light after release,ms,163.939
+worst-k16-c10ms,threads before,threads,16.000
+worst-k16-c10ms,window,ms,30.107
+fair,yield,ns,22955.500
+fair,yield,ns,20559.000
+fair,yield,ns,21576.000
+fair,yield,ns,24135.000
+fair,yield,ns,22595.000
+fair,yield,ns,22450.000
+fair,yield,ns,22257.500
+fair,yield,ns,22549.000
+fair,yield,ns,19837.000
+fair,yield,ns,21701.500
+fair,yield,ns,22676.500
+fair,yield,ns,22505.500
+fair,yield,ns,22792.000
+fair,yield,ns,22130.500
+fair,yield,ns,22658.000
+fair,yield,ns,22088.500
+fair,yield,ns,22763.000
+fair,yield,ns,23743.500
+fair,yield,ns,22838.000
+fair,yield,ns,22929.000
+fair,yield,ns,24267.500
+fair,yield,ns,22968.500
+fair,yield,ns,23869.000
+fair,yield,ns,23411.500
+fair,yield,ns,23913.000
+fair,yield,ns,22581.500
+fair,yield,ns,23849.000
+fair,yield,ns,21532.000
+fair,yield,ns,22143.000
+fair,yield,ns,22213.000
+fair,yield,ns,19912.000
+fair,yield,ns,22952.000
+fair,yield,ns,21619.000
+fair,yield,ns,22033.500
+fair,yield,ns,22119.500
+fair,yield,ns,20674.500
+fair,yield,ns,21973.500
+fair,yield,ns,22642.500
+fair,yield,ns,22435.000
+fair,yield,ns,20018.000
+fair,yield,ns,23475.000
+fair,yield,ns,23746.500
+fair,yield,ns,22407.500
+fair,yield,ns,23070.500
+fair,yield,ns,21575.500
+fair,yield,ns,23458.000
+fair,yield,ns,20956.500
+fair,yield,ns,23595.000
+fair,yield,ns,21976.000
+fair,yield,ns,21992.000
+fair,yield,ns,23871.500
+fair,yield,ns,23092.500
+fair,yield,ns,20866.500
+fair,yield,ns,20749.500
+fair,yield,ns,23251.000
+fair,yield,ns,21651.000
+fair,yield,ns,22640.000
+fair,yield,ns,22700.500
+fair,yield,ns,22854.000
+fair,yield,ns,22229.000
+fair,yield,ns,21479.500
+fair,yield,ns,24432.500
+fair,yield,ns,22439.500
+fair,yield,ns,22844.000
+fair,yield,ns,22472.000
+fair,yield,ns,22722.500
+fair,yield,ns,21407.000
+fair,yield,ns,23436.500
+fair,yield,ns,23674.500
+fair,yield,ns,22933.000
+fair,yield,ns,23190.500
+fair,yield,ns,22557.500
+fair,yield,ns,22862.000
+fair,yield,ns,20365.000
+fair,yield,ns,20078.500
+fair,yield,ns,18823.000
+fair,yield,ns,20166.000
+fair,yield,ns,21692.500
+fair,yield,ns,19740.500
+fair,yield,ns,20348.500
+fair,yield,ns,19998.000
+fair,yield,ns,20330.000
+fair,yield,ns,21059.000
+fair,yield,ns,20135.500
+fair,yield,ns,19972.000
+fair,yield,ns,19830.500
+fair,yield,ns,19921.500
+fair,yield,ns,19753.000
+fair,yield,ns,20101.500
+fair,yield,ns,18894.000
+fair,yield,ns,20095.000
+fair,yield,ns,19490.500
+fair,yield,ns,20255.000
+fair,yield,ns,18689.000
+fair,yield,ns,19428.500
+fair,yield,ns,19752.500
+fair,yield,ns,18112.000
+fair,yield,ns,19537.500
+fair,yield,ns,18172.500
+fair,yield,ns,18376.500
+fair,yield,ns,18809.000
+fair,yield,ns,18347.000
+fair,yield,ns,18662.000
+fair,yield,ns,19066.000
+fair,yield,ns,18501.000
+fair,yield,ns,19543.500
+fair,yield,ns,18402.500
+fair,yield,ns,17769.000
+fair,yield,ns,18896.500
+fair,yield,ns,17694.500
+fair,yield,ns,18394.000
+fair,yield,ns,18692.500
+fair,yield,ns,18556.500
+fair,yield,ns,18089.000
+fair,yield,ns,18704.000
+fair,yield,ns,18266.000
+fair,yield,ns,18239.500
+fair,yield,ns,18432.000
+fair,yield,ns,18627.000
+fair,yield,ns,18707.000
+fair,yield,ns,18256.500
+fair,yield,ns,18144.500
+fair,yield,ns,19351.000
+fair,yield,ns,19463.000
+fair,yield,ns,20268.000
+fair,yield,ns,19185.000
+fair,yield,ns,16414.000
+fair,yield,ns,15778.500
+fair,yield,ns,16286.000
+fair,yield,ns,19257.000
+fair,yield,ns,18566.500
+fair,yield,ns,19112.500
+fair,yield,ns,19906.500
+fair,yield,ns,18762.500
+fair,yield,ns,18810.500
+fair,yield,ns,18324.500
+fair,yield,ns,18538.000
+fair,yield,ns,18579.500
+fair,yield,ns,19838.500
+fair,yield,ns,18715.000
+fair,yield,ns,19516.000
+fair,yield,ns,18006.000
+fair,yield,ns,18179.000
+fair,yield,ns,19624.500
+fair,yield,ns,17768.000
+fair,yield,ns,18517.500
+fair,yield,ns,18774.000
+fair,yield,ns,18062.000
+fair,yield,ns,19310.500
+fair,yield,ns,18282.000
+fair,yield,ns,18423.000
+fair,yield,ns,18894.500
+fair,yield,ns,18377.000
+fair,yield,ns,17402.500
+fair,yield,ns,17448.000
+fair,yield,ns,18204.000
+fair,yield,ns,18275.500
+fair,yield,ns,19168.000
+fair,yield,ns,18909.000
+fair,yield,ns,19732.500
+fair,yield,ns,19538.000
+fair,yield,ns,22433.500
+fair,yield,ns,22079.000
+fair,yield,ns,18799.500
+fair,yield,ns,17886.500
+fair,yield,ns,18652.000
+fair,yield,ns,18361.500
+fair,yield,ns,17896.000
+fair,yield,ns,18894.500
+fair,yield,ns,18788.000
+fair,yield,ns,19353.000
+fair,yield,ns,18562.000
+fair,yield,ns,18116.500
+fair,yield,ns,18666.500
+fair,yield,ns,17935.500
+fair,yield,ns,17992.000
+fair,yield,ns,18703.000
+fair,yield,ns,19107.500
+fair,yield,ns,20894.000
+fair,yield,ns,22671.000
+fair,yield,ns,18224.000
+fair,yield,ns,17782.000
+fair,yield,ns,19709.000
+fair,yield,ns,18878.500
+fair,yield,ns,19601.500
+fair,yield,ns,18885.000
+fair,yield,ns,18813.000
+fair,yield,ns,19697.000
+fair,yield,ns,19163.000
+fair,yield,ns,18989.500
+fair,yield,ns,19324.500
+fair,yield,ns,18197.500
+fair,yield,ns,17667.500
+fair,yield,ns,18632.000
+fair,yield,ns,19737.000
+fair,yield,ns,18564.500
+fair,yield,ns,18384.000
+fair,yield,ns,18925.500
+fair,yield,ns,18914.500
+fair,yield,ns,17786.500
+# boot 2
+key-cost,clock read,ns,442.750
+key-cost,key,ns,495.300
+typical-k0-c100us,hand-off,us,30.934
+typical-k1-c100us,hand-off,us,33.159
+best-k0,h wait,ms,1.499
+best-k0,h after release,ms,0.195
+best-k0,threads before,threads,0.000
+best-k4-c100us,h wait,ms,1.590
+best-k4-c100us,h after release,ms,0.182
+best-k4-c100us,threads before,threads,0.000
+best-k4-c1ms,h wait,ms,1.510
+best-k4-c1ms,h after release,ms,0.134
+best-k4-c1ms,threads before,threads,0.000
+best-k4-c10ms,h wait,ms,1.518
+best-k4-c10ms,h after release,ms,0.176
+best-k4-c10ms,threads before,threads,0.000
+best-k16-c100us,h wait,ms,1.568
+best-k16-c100us,h after release,ms,0.497
+best-k16-c100us,threads before,threads,0.000
+best-k16-c1ms,h wait,ms,1.819
+best-k16-c1ms,h after release,ms,0.384
+best-k16-c1ms,threads before,threads,0.000
+best-k16-c10ms,h wait,ms,1.771
+best-k16-c10ms,h after release,ms,0.365
+best-k16-c10ms,threads before,threads,0.000
+worst-k16-c100us,light wait,ms,36.166
+worst-k16-c100us,light after release,ms,4.325
+worst-k16-c100us,threads before,threads,16.000
+worst-k16-c100us,window,ms,30.372
+worst-k16-c10ms,light wait,ms,192.088
+worst-k16-c10ms,light after release,ms,163.468
+worst-k16-c10ms,threads before,threads,16.000
+worst-k16-c10ms,window,ms,27.332
+key-cost,clock read,ns,455.100
+key-cost,key,ns,485.750
+typical-k0-c100us,hand-off,us,30.935
+typical-k1-c100us,hand-off,us,33.673
+best-k0,h wait,ms,1.593
+best-k0,h after release,ms,0.156
+best-k0,threads before,threads,0.000
+best-k4-c100us,h wait,ms,1.909
+best-k4-c100us,h after release,ms,0.520
+best-k4-c100us,threads before,threads,0.000
+best-k4-c1ms,h wait,ms,1.329
+best-k4-c1ms,h after release,ms,0.120
+best-k4-c1ms,threads before,threads,0.000
+best-k4-c10ms,h wait,ms,1.484
+best-k4-c10ms,h after release,ms,0.364
+best-k4-c10ms,threads before,threads,0.000
+best-k16-c100us,h wait,ms,1.565
+best-k16-c100us,h after release,ms,0.243
+best-k16-c100us,threads before,threads,0.000
+best-k16-c1ms,h wait,ms,1.711
+best-k16-c1ms,h after release,ms,0.316
+best-k16-c1ms,threads before,threads,0.000
+best-k16-c10ms,h wait,ms,1.621
+best-k16-c10ms,h after release,ms,0.246
+best-k16-c10ms,threads before,threads,0.000
+worst-k16-c100us,light wait,ms,34.466
+worst-k16-c100us,light after release,ms,4.460
+worst-k16-c100us,threads before,threads,16.000
+worst-k16-c100us,window,ms,28.690
+worst-k16-c10ms,light wait,ms,194.007
+worst-k16-c10ms,light after release,ms,162.759
+worst-k16-c10ms,threads before,threads,16.000
+worst-k16-c10ms,window,ms,30.071
+key-cost,clock read,ns,442.650
+key-cost,key,ns,487.150
+typical-k0-c100us,hand-off,us,29.727
+typical-k1-c100us,hand-off,us,33.200
+best-k0,h wait,ms,1.377
+best-k0,h after release,ms,0.070
+best-k0,threads before,threads,0.000
+best-k4-c100us,h wait,ms,1.556
+best-k4-c100us,h after release,ms,0.133
+best-k4-c100us,threads before,threads,0.000
+best-k4-c1ms,h wait,ms,1.628
+best-k4-c1ms,h after release,ms,0.477
+best-k4-c1ms,threads before,threads,0.000
+best-k4-c10ms,h wait,ms,2.503
+best-k4-c10ms,h after release,ms,0.335
+best-k4-c10ms,threads before,threads,0.000
+best-k16-c100us,h wait,ms,1.754
+best-k16-c100us,h after release,ms,0.382
+best-k16-c100us,threads before,threads,0.000
+best-k16-c1ms,h wait,ms,1.701
+best-k16-c1ms,h after release,ms,0.349
+best-k16-c1ms,threads before,threads,0.000
+best-k16-c10ms,h wait,ms,1.627
+best-k16-c10ms,h after release,ms,0.302
+best-k16-c10ms,threads before,threads,0.000
+worst-k16-c100us,light wait,ms,33.804
+worst-k16-c100us,light after release,ms,3.958
+worst-k16-c100us,threads before,threads,16.000
+worst-k16-c100us,window,ms,28.590
+worst-k16-c10ms,light wait,ms,188.923
+worst-k16-c10ms,light after release,ms,162.822
+worst-k16-c10ms,threads before,threads,16.000
+worst-k16-c10ms,window,ms,24.786
+key-cost,clock read,ns,421.400
+key-cost,key,ns,465.300
+typical-k0-c100us,hand-off,us,28.499
+typical-k1-c100us,hand-off,us,32.143
+best-k0,h wait,ms,1.322
+best-k0,h after release,ms,0.048
+best-k0,threads before,threads,0.000
+best-k4-c100us,h wait,ms,1.508
+best-k4-c100us,h after release,ms,0.270
+best-k4-c100us,threads before,threads,0.000
+best-k4-c1ms,h wait,ms,1.429
+best-k4-c1ms,h after release,ms,0.167
+best-k4-c1ms,threads before,threads,0.000
+best-k4-c10ms,h wait,ms,1.819
+best-k4-c10ms,h after release,ms,0.352
+best-k4-c10ms,threads before,threads,0.000
+best-k16-c100us,h wait,ms,1.680
+best-k16-c100us,h after release,ms,0.347
+best-k16-c100us,threads before,threads,0.000
+best-k16-c1ms,h wait,ms,1.792
+best-k16-c1ms,h after release,ms,0.232
+best-k16-c1ms,threads before,threads,0.000
+best-k16-c10ms,h wait,ms,1.887
+best-k16-c10ms,h after release,ms,0.528
+best-k16-c10ms,threads before,threads,0.000
+worst-k16-c100us,light wait,ms,35.494
+worst-k16-c100us,light after release,ms,4.239
+worst-k16-c100us,threads before,threads,16.000
+worst-k16-c100us,window,ms,29.959
+worst-k16-c10ms,light wait,ms,191.821
+worst-k16-c10ms,light after release,ms,163.774
+worst-k16-c10ms,threads before,threads,16.000
+worst-k16-c10ms,window,ms,26.807
+key-cost,clock read,ns,445.050
+key-cost,key,ns,482.000
+typical-k0-c100us,hand-off,us,36.348
+typical-k1-c100us,hand-off,us,37.942
+best-k0,h wait,ms,1.749
+best-k0,h after release,ms,0.371
+best-k0,threads before,threads,0.000
+best-k4-c100us,h wait,ms,1.389
+best-k4-c100us,h after release,ms,0.208
+best-k4-c100us,threads before,threads,0.000
+best-k4-c1ms,h wait,ms,1.847
+best-k4-c1ms,h after release,ms,0.375
+best-k4-c1ms,threads before,threads,0.000
+best-k4-c10ms,h wait,ms,1.768
+best-k4-c10ms,h after release,ms,0.409
+best-k4-c10ms,threads before,threads,0.000
+best-k16-c100us,h wait,ms,2.402
+best-k16-c100us,h after release,ms,0.284
+best-k16-c100us,threads before,threads,0.000
+best-k16-c1ms,h wait,ms,1.615
+best-k16-c1ms,h after release,ms,0.256
+best-k16-c1ms,threads before,threads,0.000
+best-k16-c10ms,h wait,ms,1.611
+best-k16-c10ms,h after release,ms,0.356
+best-k16-c10ms,threads before,threads,0.000
+worst-k16-c100us,light wait,ms,33.224
+worst-k16-c100us,light after release,ms,4.346
+worst-k16-c100us,threads before,threads,16.000
+worst-k16-c100us,window,ms,27.609
+worst-k16-c10ms,light wait,ms,192.968
+worst-k16-c10ms,light after release,ms,163.650
+worst-k16-c10ms,threads before,threads,16.000
+worst-k16-c10ms,window,ms,28.030
+key-cost,clock read,ns,435.850
+key-cost,key,ns,479.150
+typical-k0-c100us,hand-off,us,32.394
+typical-k1-c100us,hand-off,us,37.434
+best-k0,h wait,ms,1.595
+best-k0,h after release,ms,0.265
+best-k0,threads before,threads,0.000
+best-k4-c100us,h wait,ms,1.703
+best-k4-c100us,h after release,ms,0.342
+best-k4-c100us,threads before,threads,0.000
+best-k4-c1ms,h wait,ms,1.521
+best-k4-c1ms,h after release,ms,0.215
+best-k4-c1ms,threads before,threads,0.000
+best-k4-c10ms,h wait,ms,1.657
+best-k4-c10ms,h after release,ms,0.558
+best-k4-c10ms,threads before,threads,0.000
+best-k16-c100us,h wait,ms,1.720
+best-k16-c100us,h after release,ms,0.353
+best-k16-c100us,threads before,threads,0.000
+best-k16-c1ms,h wait,ms,1.549
+best-k16-c1ms,h after release,ms,0.159
+best-k16-c1ms,threads before,threads,0.000
+best-k16-c10ms,h wait,ms,1.704
+best-k16-c10ms,h after release,ms,0.386
+best-k16-c10ms,threads before,threads,0.000
+worst-k16-c100us,light wait,ms,33.872
+worst-k16-c100us,light after release,ms,4.087
+worst-k16-c100us,threads before,threads,16.000
+worst-k16-c100us,window,ms,28.503
+worst-k16-c10ms,light wait,ms,194.180
+worst-k16-c10ms,light after release,ms,164.075
+worst-k16-c10ms,threads before,threads,16.000
+worst-k16-c10ms,window,ms,28.796
+key-cost,clock read,ns,452.200
+key-cost,key,ns,513.000
+typical-k0-c100us,hand-off,us,35.815
+typical-k1-c100us,hand-off,us,41.301
+best-k0,h wait,ms,1.747
+best-k0,h after release,ms,0.313
+best-k0,threads before,threads,0.000
+best-k4-c100us,h wait,ms,1.854
+best-k4-c100us,h after release,ms,0.517
+best-k4-c100us,threads before,threads,0.000
+best-k4-c1ms,h wait,ms,1.635
+best-k4-c1ms,h after release,ms,0.356
+best-k4-c1ms,threads before,threads,0.000
+best-k4-c10ms,h wait,ms,1.991
+best-k4-c10ms,h after release,ms,0.581
+best-k4-c10ms,threads before,threads,0.000
+best-k16-c100us,h wait,ms,1.635
+best-k16-c100us,h after release,ms,0.392
+best-k16-c100us,threads before,threads,0.000
+best-k16-c1ms,h wait,ms,1.749
+best-k16-c1ms,h after release,ms,0.413
+best-k16-c1ms,threads before,threads,0.000
+best-k16-c10ms,h wait,ms,2.872
+best-k16-c10ms,h after release,ms,0.505
+best-k16-c10ms,threads before,threads,0.000
+worst-k16-c100us,light wait,ms,33.440
+worst-k16-c100us,light after release,ms,4.270
+worst-k16-c100us,threads before,threads,16.000
+worst-k16-c100us,window,ms,27.870
+worst-k16-c10ms,light wait,ms,194.253
+worst-k16-c10ms,light after release,ms,163.266
+worst-k16-c10ms,threads before,threads,16.000
+worst-k16-c10ms,window,ms,29.574
+key-cost,clock read,ns,491.400
+key-cost,key,ns,483.250
+typical-k0-c100us,hand-off,us,35.255
+typical-k1-c100us,hand-off,us,44.772
+best-k0,h wait,ms,2.397
+best-k0,h after release,ms,0.272
+best-k0,threads before,threads,0.000
+best-k4-c100us,h wait,ms,1.543
+best-k4-c100us,h after release,ms,0.414
+best-k4-c100us,threads before,threads,0.000
+best-k4-c1ms,h wait,ms,7.027
+best-k4-c1ms,h after release,ms,0.413
+best-k4-c1ms,threads before,threads,0.000
+best-k4-c10ms,h wait,ms,3.093
+best-k4-c10ms,h after release,ms,1.778
+best-k4-c10ms,threads before,threads,0.000
+best-k16-c100us,h wait,ms,2.736
+best-k16-c100us,h after release,ms,0.437
+best-k16-c100us,threads before,threads,0.000
+best-k16-c1ms,h wait,ms,1.672
+best-k16-c1ms,h after release,ms,0.312
+best-k16-c1ms,threads before,threads,0.000
+best-k16-c10ms,h wait,ms,1.648
+best-k16-c10ms,h after release,ms,0.349
+best-k16-c10ms,threads before,threads,0.000
+worst-k16-c100us,light wait,ms,36.160
+worst-k16-c100us,light after release,ms,4.825
+worst-k16-c100us,threads before,threads,16.000
+worst-k16-c100us,window,ms,29.996
+worst-k16-c10ms,light wait,ms,191.849
+worst-k16-c10ms,light after release,ms,163.621
+worst-k16-c10ms,threads before,threads,16.000
+worst-k16-c10ms,window,ms,26.895
+key-cost,clock read,ns,449.300
+key-cost,key,ns,487.400
+typical-k0-c100us,hand-off,us,33.210
+typical-k1-c100us,hand-off,us,38.970
+best-k0,h wait,ms,1.386
+best-k0,h after release,ms,0.064
+best-k0,threads before,threads,0.000
+best-k4-c100us,h wait,ms,1.525
+best-k4-c100us,h after release,ms,0.227
+best-k4-c100us,threads before,threads,0.000
+best-k4-c1ms,h wait,ms,2.195
+best-k4-c1ms,h after release,ms,0.144
+best-k4-c1ms,threads before,threads,0.000
+best-k4-c10ms,h wait,ms,1.457
+best-k4-c10ms,h after release,ms,0.186
+best-k4-c10ms,threads before,threads,0.000
+best-k16-c100us,h wait,ms,1.772
+best-k16-c100us,h after release,ms,0.441
+best-k16-c100us,threads before,threads,0.000
+best-k16-c1ms,h wait,ms,1.555
+best-k16-c1ms,h after release,ms,0.245
+best-k16-c1ms,threads before,threads,0.000
+best-k16-c10ms,h wait,ms,1.664
+best-k16-c10ms,h after release,ms,0.374
+best-k16-c10ms,threads before,threads,0.000
+worst-k16-c100us,light wait,ms,34.849
+worst-k16-c100us,light after release,ms,4.301
+worst-k16-c100us,threads before,threads,16.000
+worst-k16-c100us,window,ms,29.265
+worst-k16-c10ms,light wait,ms,193.894
+worst-k16-c10ms,light after release,ms,163.577
+worst-k16-c10ms,threads before,threads,16.000
+worst-k16-c10ms,window,ms,28.822
+key-cost,clock read,ns,444.650
+key-cost,key,ns,481.950
+typical-k0-c100us,hand-off,us,30.918
+typical-k1-c100us,hand-off,us,35.314
+best-k0,h wait,ms,1.398
+best-k0,h after release,ms,0.125
+best-k0,threads before,threads,0.000
+best-k4-c100us,h wait,ms,1.759
+best-k4-c100us,h after release,ms,0.383
+best-k4-c100us,threads before,threads,0.000
+best-k4-c1ms,h wait,ms,1.571
+best-k4-c1ms,h after release,ms,0.236
+best-k4-c1ms,threads before,threads,0.000
+best-k4-c10ms,h wait,ms,1.671
+best-k4-c10ms,h after release,ms,0.324
+best-k4-c10ms,threads before,threads,0.000
+best-k16-c100us,h wait,ms,1.534
+best-k16-c100us,h after release,ms,0.188
+best-k16-c100us,threads before,threads,0.000
+best-k16-c1ms,h wait,ms,1.750
+best-k16-c1ms,h after release,ms,0.409
+best-k16-c1ms,threads before,threads,0.000
+best-k16-c10ms,h wait,ms,1.943
+best-k16-c10ms,h after release,ms,0.626
+best-k16-c10ms,threads before,threads,0.000
+worst-k16-c100us,light wait,ms,28.960
+worst-k16-c100us,light after release,ms,3.724
+worst-k16-c100us,threads before,threads,16.000
+worst-k16-c100us,window,ms,23.987
+worst-k16-c10ms,light wait,ms,189.179
+worst-k16-c10ms,light after release,ms,162.772
+worst-k16-c10ms,threads before,threads,16.000
+worst-k16-c10ms,window,ms,25.137
+fair,yield,ns,19269.500
+fair,yield,ns,19416.000
+fair,yield,ns,20062.000
+fair,yield,ns,19676.000
+fair,yield,ns,20023.500
+fair,yield,ns,19237.500
+fair,yield,ns,19817.000
+fair,yield,ns,20461.000
+fair,yield,ns,19267.000
+fair,yield,ns,20001.000
+fair,yield,ns,19941.000
+fair,yield,ns,19701.500
+fair,yield,ns,19104.000
+fair,yield,ns,19483.000
+fair,yield,ns,20530.000
+fair,yield,ns,21048.500
+fair,yield,ns,19629.500
+fair,yield,ns,18611.000
+fair,yield,ns,18966.000
+fair,yield,ns,19775.000
+fair,yield,ns,21154.500
+fair,yield,ns,20307.000
+fair,yield,ns,19023.500
+fair,yield,ns,20908.500
+fair,yield,ns,20791.500
+fair,yield,ns,19968.000
+fair,yield,ns,20327.000
+fair,yield,ns,21201.000
+fair,yield,ns,20712.500
+fair,yield,ns,21469.500
+fair,yield,ns,19832.000
+fair,yield,ns,20833.500
+fair,yield,ns,20006.000
+fair,yield,ns,20027.000
+fair,yield,ns,19932.500
+fair,yield,ns,20587.500
+fair,yield,ns,19368.500
+fair,yield,ns,21174.500
+fair,yield,ns,18481.500
+fair,yield,ns,19768.000
+fair,yield,ns,21320.500
+fair,yield,ns,19362.500
+fair,yield,ns,18432.000
+fair,yield,ns,19152.000
+fair,yield,ns,19937.000
+fair,yield,ns,20074.500
+fair,yield,ns,20134.500
+fair,yield,ns,19755.500
+fair,yield,ns,20617.500
+fair,yield,ns,20716.000
+fair,yield,ns,19767.500
+fair,yield,ns,20478.000
+fair,yield,ns,19761.500
+fair,yield,ns,22865.500
+fair,yield,ns,20454.000
+fair,yield,ns,21040.000
+fair,yield,ns,19511.500
+fair,yield,ns,23405.500
+fair,yield,ns,22760.500
+fair,yield,ns,22374.500
+fair,yield,ns,23435.500
+fair,yield,ns,21419.000
+fair,yield,ns,20357.500
+fair,yield,ns,20139.000
+fair,yield,ns,19942.500
+fair,yield,ns,19636.000
+fair,yield,ns,18026.000
+fair,yield,ns,19624.500
+fair,yield,ns,20301.500
+fair,yield,ns,19632.000
+fair,yield,ns,20928.000
+fair,yield,ns,20823.000
+fair,yield,ns,20144.000
+fair,yield,ns,20819.500
+fair,yield,ns,19485.000
+fair,yield,ns,20175.500
+fair,yield,ns,20505.000
+fair,yield,ns,19816.500
+fair,yield,ns,20142.500
+fair,yield,ns,19980.000
+fair,yield,ns,19457.000
+fair,yield,ns,20334.500
+fair,yield,ns,20049.000
+fair,yield,ns,20595.000
+fair,yield,ns,21728.000
+fair,yield,ns,20070.000
+fair,yield,ns,19843.000
+fair,yield,ns,21781.500
+fair,yield,ns,21001.000
+fair,yield,ns,20379.000
+fair,yield,ns,19741.500
+fair,yield,ns,17579.500
+fair,yield,ns,20753.000
+fair,yield,ns,20109.000
+fair,yield,ns,21032.500
+fair,yield,ns,20370.500
+fair,yield,ns,19758.500
+fair,yield,ns,18967.000
+fair,yield,ns,19290.500
+fair,yield,ns,19725.000
+fair,yield,ns,19048.000
+fair,yield,ns,19646.000
+fair,yield,ns,19303.500
+fair,yield,ns,18317.000
+fair,yield,ns,19678.500
+fair,yield,ns,18852.500
+fair,yield,ns,18779.500
+fair,yield,ns,18464.000
+fair,yield,ns,20039.500
+fair,yield,ns,19257.000
+fair,yield,ns,18470.000
+fair,yield,ns,19196.500
+fair,yield,ns,18902.500
+fair,yield,ns,18352.500
+fair,yield,ns,18584.500
+fair,yield,ns,18295.500
+fair,yield,ns,17627.000
+fair,yield,ns,17022.500
+fair,yield,ns,17631.500
+fair,yield,ns,18685.000
+fair,yield,ns,18824.500
+fair,yield,ns,19390.500
+fair,yield,ns,17706.000
+fair,yield,ns,18549.000
+fair,yield,ns,18901.000
+fair,yield,ns,17925.500
+fair,yield,ns,18526.000
+fair,yield,ns,18335.000
+fair,yield,ns,18433.000
+fair,yield,ns,18826.000
+fair,yield,ns,18875.500
+fair,yield,ns,18427.500
+fair,yield,ns,19316.000
+fair,yield,ns,18473.500
+fair,yield,ns,18498.500
+fair,yield,ns,19569.000
+fair,yield,ns,19008.500
+fair,yield,ns,18378.000
+fair,yield,ns,19512.000
+fair,yield,ns,18493.000
+fair,yield,ns,17749.500
+fair,yield,ns,18618.500
+fair,yield,ns,17865.500
+fair,yield,ns,17735.500
+fair,yield,ns,17628.000
+fair,yield,ns,17363.500
+fair,yield,ns,19181.000
+fair,yield,ns,18842.000
+fair,yield,ns,18350.000
+fair,yield,ns,18833.500
+fair,yield,ns,18164.000
+fair,yield,ns,19019.000
+fair,yield,ns,18873.000
+fair,yield,ns,19129.000
+fair,yield,ns,18513.000
+fair,yield,ns,19480.500
+fair,yield,ns,18694.500
+fair,yield,ns,19238.000
+fair,yield,ns,19638.500
+fair,yield,ns,18312.500
+fair,yield,ns,18499.000
+fair,yield,ns,18800.000
+fair,yield,ns,18611.000
+fair,yield,ns,19081.000
+fair,yield,ns,18641.500
+fair,yield,ns,17978.000
+fair,yield,ns,18287.000
+fair,yield,ns,18080.000
+fair,yield,ns,18127.000
+fair,yield,ns,18899.500
+fair,yield,ns,16834.000
+fair,yield,ns,16360.000
+fair,yield,ns,18640.500
+fair,yield,ns,18389.000
+fair,yield,ns,18350.000
+fair,yield,ns,18586.000
+fair,yield,ns,17949.500
+fair,yield,ns,18544.500
+fair,yield,ns,18930.500
+fair,yield,ns,17934.500
+fair,yield,ns,19263.000
+fair,yield,ns,19675.000
+fair,yield,ns,18383.500
+fair,yield,ns,18528.000
+fair,yield,ns,18588.000
+fair,yield,ns,17254.000
+fair,yield,ns,18033.000
+fair,yield,ns,18471.500
+fair,yield,ns,19206.500
+fair,yield,ns,19368.000
+fair,yield,ns,19124.500
+fair,yield,ns,17547.500
+fair,yield,ns,18377.000
+fair,yield,ns,17501.000
+fair,yield,ns,18001.500
+fair,yield,ns,18017.500
+fair,yield,ns,17704.500
+fair,yield,ns,16760.500
+fair,yield,ns,16704.500
+fair,yield,ns,17394.500
+# boot 3
+key-cost,clock read,ns,441.800
+key-cost,key,ns,474.800
+typical-k0-c100us,hand-off,us,28.970
+typical-k1-c100us,hand-off,us,35.274
+best-k0,h wait,ms,2.135
+best-k0,h after release,ms,0.133
+best-k0,threads before,threads,0.000
+best-k4-c100us,h wait,ms,1.742
+best-k4-c100us,h after release,ms,0.448
+best-k4-c100us,threads before,threads,0.000
+best-k4-c1ms,h wait,ms,1.392
+best-k4-c1ms,h after release,ms,0.233
+best-k4-c1ms,threads before,threads,0.000
+best-k4-c10ms,h wait,ms,1.558
+best-k4-c10ms,h after release,ms,0.279
+best-k4-c10ms,threads before,threads,0.000
+best-k16-c100us,h wait,ms,1.488
+best-k16-c100us,h after release,ms,0.214
+best-k16-c100us,threads before,threads,0.000
+best-k16-c1ms,h wait,ms,1.617
+best-k16-c1ms,h after release,ms,0.235
+best-k16-c1ms,threads before,threads,0.000
+best-k16-c10ms,h wait,ms,1.579
+best-k16-c10ms,h after release,ms,0.309
+best-k16-c10ms,threads before,threads,0.000
+worst-k16-c100us,light wait,ms,35.647
+worst-k16-c100us,light after release,ms,4.240
+worst-k16-c100us,threads before,threads,16.000
+worst-k16-c100us,window,ms,30.042
+worst-k16-c10ms,light wait,ms,194.434
+worst-k16-c10ms,light after release,ms,163.507
+worst-k16-c10ms,threads before,threads,16.000
+worst-k16-c10ms,window,ms,29.691
+key-cost,clock read,ns,429.200
+key-cost,key,ns,477.650
+typical-k0-c100us,hand-off,us,28.306
+typical-k1-c100us,hand-off,us,36.839
+best-k0,h wait,ms,1.597
+best-k0,h after release,ms,0.275
+best-k0,threads before,threads,0.000
+best-k4-c100us,h wait,ms,1.598
+best-k4-c100us,h after release,ms,0.209
+best-k4-c100us,threads before,threads,0.000
+best-k4-c1ms,h wait,ms,1.398
+best-k4-c1ms,h after release,ms,0.125
+best-k4-c1ms,threads before,threads,0.000
+best-k4-c10ms,h wait,ms,1.412
+best-k4-c10ms,h after release,ms,0.336
+best-k4-c10ms,threads before,threads,0.000
+best-k16-c100us,h wait,ms,1.600
+best-k16-c100us,h after release,ms,0.246
+best-k16-c100us,threads before,threads,0.000
+best-k16-c1ms,h wait,ms,1.925
+best-k16-c1ms,h after release,ms,0.570
+best-k16-c1ms,threads before,threads,0.000
+best-k16-c10ms,h wait,ms,2.794
+best-k16-c10ms,h after release,ms,0.519
+best-k16-c10ms,threads before,threads,0.000
+worst-k16-c100us,light wait,ms,35.121
+worst-k16-c100us,light after release,ms,4.523
+worst-k16-c100us,threads before,threads,16.000
+worst-k16-c100us,window,ms,29.219
+worst-k16-c10ms,light wait,ms,191.683
+worst-k16-c10ms,light after release,ms,162.963
+worst-k16-c10ms,threads before,threads,16.000
+worst-k16-c10ms,window,ms,27.367
+key-cost,clock read,ns,446.800
+key-cost,key,ns,512.500
+typical-k0-c100us,hand-off,us,28.824
+typical-k1-c100us,hand-off,us,35.246
+best-k0,h wait,ms,1.524
+best-k0,h after release,ms,0.222
+best-k0,threads before,threads,0.000
+best-k4-c100us,h wait,ms,1.715
+best-k4-c100us,h after release,ms,0.424
+best-k4-c100us,threads before,threads,0.000
+best-k4-c1ms,h wait,ms,1.500
+best-k4-c1ms,h after release,ms,0.219
+best-k4-c1ms,threads before,threads,0.000
+best-k4-c10ms,h wait,ms,1.701
+best-k4-c10ms,h after release,ms,0.385
+best-k4-c10ms,threads before,threads,0.000
+best-k16-c100us,h wait,ms,2.367
+best-k16-c100us,h after release,ms,0.292
+best-k16-c100us,threads before,threads,0.000
+best-k16-c1ms,h wait,ms,2.749
+best-k16-c1ms,h after release,ms,0.606
+best-k16-c1ms,threads before,threads,0.000
+best-k16-c10ms,h wait,ms,1.602
+best-k16-c10ms,h after release,ms,0.324
+best-k16-c10ms,threads before,threads,0.000
+worst-k16-c100us,light wait,ms,35.413
+worst-k16-c100us,light after release,ms,4.440
+worst-k16-c100us,threads before,threads,16.000
+worst-k16-c100us,window,ms,29.676
+worst-k16-c10ms,light wait,ms,193.722
+worst-k16-c10ms,light after release,ms,163.476
+worst-k16-c10ms,threads before,threads,16.000
+worst-k16-c10ms,window,ms,28.929
+key-cost,clock read,ns,456.500
+key-cost,key,ns,466.700
+typical-k0-c100us,hand-off,us,29.903
+typical-k1-c100us,hand-off,us,35.292
+best-k0,h wait,ms,1.792
+best-k0,h after release,ms,0.350
+best-k0,threads before,threads,0.000
+best-k4-c100us,h wait,ms,1.773
+best-k4-c100us,h after release,ms,0.465
+best-k4-c100us,threads before,threads,0.000
+best-k4-c1ms,h wait,ms,1.476
+best-k4-c1ms,h after release,ms,0.101
+best-k4-c1ms,threads before,threads,0.000
+best-k4-c10ms,h wait,ms,1.583
+best-k4-c10ms,h after release,ms,0.207
+best-k4-c10ms,threads before,threads,0.000
+best-k16-c100us,h wait,ms,2.567
+best-k16-c100us,h after release,ms,0.173
+best-k16-c100us,threads before,threads,0.000
+best-k16-c1ms,h wait,ms,1.346
+best-k16-c1ms,h after release,ms,0.312
+best-k16-c1ms,threads before,threads,0.000
+best-k16-c10ms,h wait,ms,1.811
+best-k16-c10ms,h after release,ms,0.480
+best-k16-c10ms,threads before,threads,0.000
+worst-k16-c100us,light wait,ms,34.710
+worst-k16-c100us,light after release,ms,4.526
+worst-k16-c100us,threads before,threads,16.000
+worst-k16-c100us,window,ms,28.801
+worst-k16-c10ms,light wait,ms,191.728
+worst-k16-c10ms,light after release,ms,163.069
+worst-k16-c10ms,threads before,threads,16.000
+worst-k16-c10ms,window,ms,27.414
+key-cost,clock read,ns,437.100
+key-cost,key,ns,474.750
+typical-k0-c100us,hand-off,us,29.167
+typical-k1-c100us,hand-off,us,35.852
+best-k0,h wait,ms,1.692
+best-k0,h after release,ms,0.342
+best-k0,threads before,threads,0.000
+best-k4-c100us,h wait,ms,1.748
+best-k4-c100us,h after release,ms,0.430
+best-k4-c100us,threads before,threads,0.000
+best-k4-c1ms,h wait,ms,1.588
+best-k4-c1ms,h after release,ms,0.216
+best-k4-c1ms,threads before,threads,0.000
+best-k4-c10ms,h wait,ms,2.370
+best-k4-c10ms,h after release,ms,0.176
+best-k4-c10ms,threads before,threads,0.000
+best-k16-c100us,h wait,ms,1.587
+best-k16-c100us,h after release,ms,0.265
+best-k16-c100us,threads before,threads,0.000
+best-k16-c1ms,h wait,ms,1.826
+best-k16-c1ms,h after release,ms,0.510
+best-k16-c1ms,threads before,threads,0.000
+best-k16-c10ms,h wait,ms,1.605
+best-k16-c10ms,h after release,ms,0.284
+best-k16-c10ms,threads before,threads,0.000
+worst-k16-c100us,light wait,ms,36.506
+worst-k16-c100us,light after release,ms,4.665
+worst-k16-c100us,threads before,threads,16.000
+worst-k16-c100us,window,ms,29.692
+worst-k16-c10ms,light wait,ms,190.600
+worst-k16-c10ms,light after release,ms,162.712
+worst-k16-c10ms,threads before,threads,16.000
+worst-k16-c10ms,window,ms,26.580
+key-cost,clock read,ns,438.350
+key-cost,key,ns,478.050
+typical-k0-c100us,hand-off,us,26.205
+typical-k1-c100us,hand-off,us,30.404
+best-k0,h wait,ms,1.516
+best-k0,h after release,ms,0.213
+best-k0,threads before,threads,0.000
+best-k4-c100us,h wait,ms,1.457
+best-k4-c100us,h after release,ms,0.169
+best-k4-c100us,threads before,threads,0.000
+best-k4-c1ms,h wait,ms,1.415
+best-k4-c1ms,h after release,ms,0.129
+best-k4-c1ms,threads before,threads,0.000
+best-k4-c10ms,h wait,ms,1.486
+best-k4-c10ms,h after release,ms,0.222
+best-k4-c10ms,threads before,threads,0.000
+best-k16-c100us,h wait,ms,1.354
+best-k16-c100us,h after release,ms,0.254
+best-k16-c100us,threads before,threads,0.000
+best-k16-c1ms,h wait,ms,1.489
+best-k16-c1ms,h after release,ms,0.208
+best-k16-c1ms,threads before,threads,0.000
+best-k16-c10ms,h wait,ms,1.642
+best-k16-c10ms,h after release,ms,0.310
+best-k16-c10ms,threads before,threads,0.000
+worst-k16-c100us,light wait,ms,30.026
+worst-k16-c100us,light after release,ms,3.730
+worst-k16-c100us,threads before,threads,16.000
+worst-k16-c100us,window,ms,24.981
+worst-k16-c10ms,light wait,ms,188.777
+worst-k16-c10ms,light after release,ms,162.459
+worst-k16-c10ms,threads before,threads,16.000
+worst-k16-c10ms,window,ms,24.997
+key-cost,clock read,ns,417.800
+key-cost,key,ns,456.650
+typical-k0-c100us,hand-off,us,27.630
+typical-k1-c100us,hand-off,us,30.478
+best-k0,h wait,ms,1.410
+best-k0,h after release,ms,0.111
+best-k0,threads before,threads,0.000
+best-k4-c100us,h wait,ms,1.410
+best-k4-c100us,h after release,ms,0.138
+best-k4-c100us,threads before,threads,0.000
+best-k4-c1ms,h wait,ms,1.704
+best-k4-c1ms,h after release,ms,0.404
+best-k4-c1ms,threads before,threads,0.000
+best-k4-c10ms,h wait,ms,1.525
+best-k4-c10ms,h after release,ms,0.211
+best-k4-c10ms,threads before,threads,0.000
+best-k16-c100us,h wait,ms,1.431
+best-k16-c100us,h after release,ms,0.196
+best-k16-c100us,threads before,threads,0.000
+best-k16-c1ms,h wait,ms,1.553
+best-k16-c1ms,h after release,ms,0.282
+best-k16-c1ms,threads before,threads,0.000
+best-k16-c10ms,h wait,ms,1.536
+best-k16-c10ms,h after release,ms,0.262
+best-k16-c10ms,threads before,threads,0.000
+worst-k16-c100us,light wait,ms,32.153
+worst-k16-c100us,light after release,ms,3.888
+worst-k16-c100us,threads before,threads,16.000
+worst-k16-c100us,window,ms,26.980
+worst-k16-c10ms,light wait,ms,190.964
+worst-k16-c10ms,light after release,ms,162.635
+worst-k16-c10ms,threads before,threads,16.000
+worst-k16-c10ms,window,ms,27.094
+key-cost,clock read,ns,418.000
+key-cost,key,ns,462.250
+typical-k0-c100us,hand-off,us,33.752
+typical-k1-c100us,hand-off,us,46.197
+best-k0,h wait,ms,1.668
+best-k0,h after release,ms,0.306
+best-k0,threads before,threads,0.000
+best-k4-c100us,h wait,ms,2.545
+best-k4-c100us,h after release,ms,0.409
+best-k4-c100us,threads before,threads,0.000
+best-k4-c1ms,h wait,ms,1.787
+best-k4-c1ms,h after release,ms,0.338
+best-k4-c1ms,threads before,threads,0.000
+best-k4-c10ms,h wait,ms,1.741
+best-k4-c10ms,h after release,ms,0.330
+best-k4-c10ms,threads before,threads,0.000
+best-k16-c100us,h wait,ms,3.179
+best-k16-c100us,h after release,ms,0.270
+best-k16-c100us,threads before,threads,0.000
+best-k16-c1ms,h wait,ms,2.534
+best-k16-c1ms,h after release,ms,0.766
+best-k16-c1ms,threads before,threads,0.000
+best-k16-c10ms,h wait,ms,3.087
+best-k16-c10ms,h after release,ms,1.097
+best-k16-c10ms,threads before,threads,0.000
+worst-k16-c100us,light wait,ms,82.619
+worst-k16-c100us,light after release,ms,7.256
+worst-k16-c100us,threads before,threads,14.000
+worst-k16-c100us,window,ms,73.707
+worst-k16-c10ms,light wait,ms,254.075
+worst-k16-c10ms,light after release,ms,208.703
+worst-k16-c10ms,threads before,threads,16.000
+worst-k16-c10ms,window,ms,44.089
+key-cost,clock read,ns,534.900
+key-cost,key,ns,613.100
+typical-k0-c100us,hand-off,us,235.813
+typical-k1-c100us,hand-off,us,202.010
+best-k0,h wait,ms,2.371
+best-k0,h after release,ms,0.754
+best-k0,threads before,threads,0.000
+best-k4-c100us,h wait,ms,5.150
+best-k4-c100us,h after release,ms,0.880
+best-k4-c100us,threads before,threads,0.000
+best-k4-c1ms,h wait,ms,5.279
+best-k4-c1ms,h after release,ms,3.359
+best-k4-c1ms,threads before,threads,0.000
+best-k4-c10ms,h wait,ms,2.468
+best-k4-c10ms,h after release,ms,0.298
+best-k4-c10ms,threads before,threads,0.000
+best-k16-c100us,h wait,ms,1.712
+best-k16-c100us,h after release,ms,0.533
+best-k16-c100us,threads before,threads,0.000
+best-k16-c1ms,h wait,ms,30.331
+best-k16-c1ms,h after release,ms,21.423
+best-k16-c1ms,threads before,threads,1.000
+best-k16-c10ms,h wait,ms,6.017
+best-k16-c10ms,h after release,ms,3.481
+best-k16-c10ms,threads before,threads,0.000
+worst-k16-c100us,light wait,ms,90.576
+worst-k16-c100us,light after release,ms,6.053
+worst-k16-c100us,threads before,threads,10.000
+worst-k16-c100us,window,ms,80.303
+worst-k16-c10ms,light wait,ms,187.690
+worst-k16-c10ms,light after release,ms,114.128
+worst-k16-c10ms,threads before,threads,11.000
+worst-k16-c10ms,window,ms,72.067
+key-cost,clock read,ns,558.200
+key-cost,key,ns,566.500
+typical-k0-c100us,hand-off,us,39.085
+typical-k1-c100us,hand-off,us,40.784
+best-k0,h wait,ms,1.560
+best-k0,h after release,ms,0.175
+best-k0,threads before,threads,0.000
+best-k4-c100us,h wait,ms,2.420
+best-k4-c100us,h after release,ms,0.394
+best-k4-c100us,threads before,threads,0.000
+best-k4-c1ms,h wait,ms,1.609
+best-k4-c1ms,h after release,ms,0.285
+best-k4-c1ms,threads before,threads,0.000
+best-k4-c10ms,h wait,ms,1.564
+best-k4-c10ms,h after release,ms,0.235
+best-k4-c10ms,threads before,threads,0.000
+best-k16-c100us,h wait,ms,1.789
+best-k16-c100us,h after release,ms,0.427
+best-k16-c100us,threads before,threads,0.000
+best-k16-c1ms,h wait,ms,2.056
+best-k16-c1ms,h after release,ms,0.619
+best-k16-c1ms,threads before,threads,0.000
+best-k16-c10ms,h wait,ms,1.902
+best-k16-c10ms,h after release,ms,0.463
+best-k16-c10ms,threads before,threads,0.000
+worst-k16-c100us,light wait,ms,38.447
+worst-k16-c100us,light after release,ms,5.548
+worst-k16-c100us,threads before,threads,16.000
+worst-k16-c100us,window,ms,31.413
+worst-k16-c10ms,light wait,ms,197.395
+worst-k16-c10ms,light after release,ms,165.033
+worst-k16-c10ms,threads before,threads,16.000
+worst-k16-c10ms,window,ms,30.318
+fair,yield,ns,23224.500
+fair,yield,ns,22335.500
+fair,yield,ns,23102.000
+fair,yield,ns,22742.500
+fair,yield,ns,22409.000
+fair,yield,ns,20979.500
+fair,yield,ns,21397.000
+fair,yield,ns,20790.500
+fair,yield,ns,19519.000
+fair,yield,ns,19873.500
+fair,yield,ns,21040.000
+fair,yield,ns,24545.500
+fair,yield,ns,22353.500
+fair,yield,ns,20935.500
+fair,yield,ns,19162.000
+fair,yield,ns,19491.500
+fair,yield,ns,21145.000
+fair,yield,ns,20333.500
+fair,yield,ns,20512.500
+fair,yield,ns,22406.000
+fair,yield,ns,20664.000
+fair,yield,ns,20405.500
+fair,yield,ns,20057.000
+fair,yield,ns,21570.000
+fair,yield,ns,20881.500
+fair,yield,ns,20868.500
+fair,yield,ns,19822.500
+fair,yield,ns,20644.000
+fair,yield,ns,20744.500
+fair,yield,ns,20402.500
+fair,yield,ns,20862.000
+fair,yield,ns,23703.000
+fair,yield,ns,22154.000
+fair,yield,ns,22667.500
+fair,yield,ns,23016.000
+fair,yield,ns,24084.500
+fair,yield,ns,23562.000
+fair,yield,ns,21574.000
+fair,yield,ns,21377.500
+fair,yield,ns,21711.500
+fair,yield,ns,24119.500
+fair,yield,ns,22182.500
+fair,yield,ns,21660.000
+fair,yield,ns,21105.500
+fair,yield,ns,22953.000
+fair,yield,ns,23108.500
+fair,yield,ns,21822.000
+fair,yield,ns,22202.500
+fair,yield,ns,22504.000
+fair,yield,ns,21680.000
+fair,yield,ns,21540.500
+fair,yield,ns,23513.000
+fair,yield,ns,21606.000
+fair,yield,ns,23866.000
+fair,yield,ns,22380.000
+fair,yield,ns,22285.000
+fair,yield,ns,21153.000
+fair,yield,ns,23671.500
+fair,yield,ns,21722.000
+fair,yield,ns,23513.500
+fair,yield,ns,20994.000
+fair,yield,ns,21709.000
+fair,yield,ns,23778.000
+fair,yield,ns,23916.500
+fair,yield,ns,22747.500
+fair,yield,ns,22601.000
+fair,yield,ns,22194.500
+fair,yield,ns,22486.000
+fair,yield,ns,21193.000
+fair,yield,ns,24182.000
+fair,yield,ns,22524.500
+fair,yield,ns,22358.500
+fair,yield,ns,21525.500
+fair,yield,ns,23211.500
+fair,yield,ns,21244.500
+fair,yield,ns,24275.000
+fair,yield,ns,23106.000
+fair,yield,ns,24450.000
+fair,yield,ns,22132.500
+fair,yield,ns,23580.500
+fair,yield,ns,21944.000
+fair,yield,ns,22561.500
+fair,yield,ns,20823.000
+fair,yield,ns,23294.000
+fair,yield,ns,23989.000
+fair,yield,ns,21906.000
+fair,yield,ns,22905.000
+fair,yield,ns,22568.500
+fair,yield,ns,25212.000
+fair,yield,ns,22713.000
+fair,yield,ns,20076.500
+fair,yield,ns,21645.000
+fair,yield,ns,19207.500
+fair,yield,ns,18610.000
+fair,yield,ns,19681.000
+fair,yield,ns,21259.000
+fair,yield,ns,19590.000
+fair,yield,ns,21154.500
+fair,yield,ns,19256.500
+fair,yield,ns,19134.000
+fair,yield,ns,19715.000
+fair,yield,ns,19812.000
+fair,yield,ns,19332.500
+fair,yield,ns,20060.500
+fair,yield,ns,19899.500
+fair,yield,ns,18680.000
+fair,yield,ns,16788.000
+fair,yield,ns,19347.000
+fair,yield,ns,20668.500
+fair,yield,ns,20356.000
+fair,yield,ns,18919.000
+fair,yield,ns,18463.000
+fair,yield,ns,20107.000
+fair,yield,ns,18493.000
+fair,yield,ns,20701.000
+fair,yield,ns,19406.000
+fair,yield,ns,18731.000
+fair,yield,ns,19255.500
+fair,yield,ns,19820.500
+fair,yield,ns,19697.000
+fair,yield,ns,18423.000
+fair,yield,ns,19490.500
+fair,yield,ns,20209.000
+fair,yield,ns,19302.000
+fair,yield,ns,19726.000
+fair,yield,ns,19502.000
+fair,yield,ns,19739.000
+fair,yield,ns,18166.000
+fair,yield,ns,20032.000
+fair,yield,ns,20299.500
+fair,yield,ns,18959.500
+fair,yield,ns,17893.000
+fair,yield,ns,17294.500
+fair,yield,ns,18202.500
+fair,yield,ns,19405.500
+fair,yield,ns,20161.000
+fair,yield,ns,18063.000
+fair,yield,ns,18215.000
+fair,yield,ns,19148.000
+fair,yield,ns,18012.500
+fair,yield,ns,19286.500
+fair,yield,ns,19433.500
+fair,yield,ns,18752.500
+fair,yield,ns,19292.500
+fair,yield,ns,19194.500
+fair,yield,ns,18890.000
+fair,yield,ns,18375.500
+fair,yield,ns,20205.500
+fair,yield,ns,19909.500
+fair,yield,ns,21522.000
+fair,yield,ns,18885.000
+fair,yield,ns,19822.000
+fair,yield,ns,20827.000
+fair,yield,ns,20446.000
+fair,yield,ns,19755.000
+fair,yield,ns,19968.000
+fair,yield,ns,19524.500
+fair,yield,ns,19785.000
+fair,yield,ns,20816.000
+fair,yield,ns,21840.500
+fair,yield,ns,19508.500
+fair,yield,ns,20070.000
+fair,yield,ns,19206.500
+fair,yield,ns,20406.000
+fair,yield,ns,18919.500
+fair,yield,ns,18936.000
+fair,yield,ns,18850.500
+fair,yield,ns,19625.000
+fair,yield,ns,18889.000
+fair,yield,ns,18523.500
+fair,yield,ns,20441.000
+fair,yield,ns,19888.500
+fair,yield,ns,17486.000
+fair,yield,ns,19760.000
+fair,yield,ns,18111.000
+fair,yield,ns,19296.500
+fair,yield,ns,19186.500
+fair,yield,ns,18269.500
+fair,yield,ns,18836.500
+fair,yield,ns,18736.500
+fair,yield,ns,18818.500
+fair,yield,ns,18769.000
+fair,yield,ns,18696.000
+fair,yield,ns,18436.000
+fair,yield,ns,17013.000
+fair,yield,ns,17962.500
+fair,yield,ns,17863.500
+fair,yield,ns,18695.000
+fair,yield,ns,18800.500
+fair,yield,ns,19209.000
+fair,yield,ns,18313.000
+fair,yield,ns,18217.000
+fair,yield,ns,18534.500
+fair,yield,ns,18654.000
+fair,yield,ns,18910.500
+fair,yield,ns,18836.500
+fair,yield,ns,18058.500
+fair,yield,ns,19098.000
+fair,yield,ns,18715.000
+fair,yield,ns,18223.500

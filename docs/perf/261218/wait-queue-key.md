@@ -481,6 +481,25 @@ The tail of `h after release`, from four more boots of 30 rounds of each build (
 
 Both builds have more of them than the 67 of 360 of the subsection above, whose code is the control's here. The host was busier (load average 11 to 18 on 15 cores), which is the likely reason and was not tested. `best-k16-c10ms`, which had looked longer there, is level here.
 
+### Fair runs the owner first and lets it pay later
+
+`d3a9dda2b` reschedules for an owner that inherits weight and sets what it owes aside until it lets go (`docs/changes/261222/kernel-task-sched.md`). Three boots of 10 rounds of each build under both disciplines, the four builds side by side: `wait-queue-key/debt-before-fair.csv` (the kernel of `64615f816`), `debt-after-fair.csv`, `debt-before-rr.csv` and `debt-after-rr.csv`. The medians of `hand-off`, in us:
+
+| discipline | case | before | after |
+|---|---|---|---|
+| fair | typical-k0-c100us | 32.7 | 35.4 |
+| fair | typical-k1-c100us | 38.4 | 39.8 |
+| rr | typical-k0-c100us | 26.2 | 27.8 |
+| rr | typical-k1-c100us | 28.8 | 30.7 |
+
+All four are within the spread, and all four are higher, in nearly every boot. Under round-robin the only work the change adds to a hand-off is a clock update at each change of weight. The cause was not measured apart.
+
+These cases found a fault on the way. A first version lost the debt at the release, because the owner is alone in its queue until the waiter is woken. `typical-k0-c100us` then took 46 to 51 us by boot, though it switched threads 1.5 times a hand-off where it had 2.9. The owner kept the CPU after the release, and the waiter woke only to find the `Mutex` taken again: in one round of 1000 hand-offs, 96 went to the waiter right at the release, where 737 had. The counts are from scratch builds that logged every step of the threads, whose samples are not kept.
+
+`h after release` in the `best` cases is 0.15 to 0.18 ms under Fair, where it was 0.20 to 0.37, and `h wait` falls by as much: the owner got lighter at the release and gives way. That too is within the spread case by case, and the same way in all seven. The `worst` cases and round-robin do not move.
+
+In those boots 3 of the 210 waits after the change took over 10 ms, and 1 before. Six more boots of 30 rounds of each build (`debt-tail-before-fair.csv`, `debt-tail-after-fair.csv`) do not bear that out: over the seven `best` cases, 1 of 1260 took over 1 ms after the change, 10.5 ms, and 14 before, none over 10. What those few wait for was not traced.
+
 ## Conclusion
 
 In the scenario the kernel produces today the key gains nothing and costs about 0.46 us a park in this emulator, most of it the clock read. It pays off only when a boosted holder is queued behind other waiters, where it saves `k` times `c`; the kernel has not yet produced more than one such waiter except in two parks of `ktest all`. Its price in the other direction is the light waiter it passes, `k` times `c`, a change under round-robin and not under Fair.
