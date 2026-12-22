@@ -31,6 +31,7 @@ group("commands") {
     "mm:slab-bench",
     "mm:tlb-shootdown-bench",
     "mm:vmo-io-bench",
+    "object:handle-lookup-bench",
     "sched:inversion-bench",
     "sched:steal-bench",
     "sched:switch-bench",

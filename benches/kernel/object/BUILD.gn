@@ -1,0 +1,40 @@
+# This file is read in two toolchains: the host one for
+# handle-lookup-host-bench, and the kernel's for handlelookup.bench, which
+# //kernel/top links. Each target is defined only in its own.
+if (is_kernel) {
+  # `handlelookup.bench`: a handle looked up in the handle table under its
+  # mutex, in a prototype slot with a state word, and in a ring's capability
+  # table, with one CPU and four. Linked through //benches/kernel:commands.
+  source_set("handle-lookup-bench") {
+    sources = [
+      "handle_lookup_bench.cpp",
+      "pinned_slot.hpp",
+    ]
+    deps = [
+      "//benches/kernel:bench",
+      "//kernel/lib/ecs_cap:headers",
+      "//kernel/lib/gktl",
+      "//kernel/lib/heap:headers",
+      "//kernel/mm:headers",
+      "//kernel/object:headers",
+      "//system/lib/logz4:headers",
+    ]
+    visibility = [ "//benches/kernel:*" ]
+  }
+} else {
+  # The same three schemes on the build machine's processors, which run the
+  # code themselves where the emulator does not. std::mutex stands in for the
+  # kernel's Mutex and std::shared_ptr for its Arc.
+  executable("handle-lookup-host-bench") {
+    testonly = true
+    sources = [
+      "handle_lookup_host_bench.cpp",
+      "pinned_slot.hpp",
+    ]
+    deps = [
+      "//kernel/lib/ecs_cap:headers",
+      "//system/public",
+    ]
+    visibility = [ "*" ]
+  }
+}

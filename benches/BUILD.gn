@@ -16,6 +16,7 @@ group("benches") {
     "kernel/mm:protection-ranges-bench($host_toolchain)",
     "kernel/mm:vm-page-list-bench($host_toolchain)",
     "kernel/mm:vma-walk-bench($host_toolchain)",
+    "kernel/object:handle-lookup-host-bench($host_toolchain)",
     "system/lib/event_ring:event-ring-ipc-bench($host_toolchain)",
     "system/lib/loop:loop-dispatch-bench($host_toolchain)",
   ]
