@@ -149,7 +149,7 @@ Linux `fdget()`, which borrows a file with no reference where the file table has
 **Verification**
 `boot_check.py`: dbg 51 passed, rel 49 passed and 7/7 required, 189 host tests, and `ktest all` 185 run, 168 passed, 17 skipped. One earlier run of it ended in a panic in `ktest all` that did not repeat in three more runs (`docs/repairs/261222/kernel-mm.md`, item 2). clang-tidy: nothing new on the changed lines.
 
-No program at boot takes the borrow: the one that sends to an endpoint, the shell, has started threads. The path through a process's own table was run once with the mark ignored in a build that was not committed: the shell's two endpoint sends borrowed and its ring checks passed. The kernel tests cover the path through a bound table. The gain is not measured.
+No program at boot takes the borrow: the one that sends to an endpoint, the shell, has started threads. The path through a process's own table was run once with the mark ignored in a build that was not committed: the shell's two endpoint sends borrowed and its ring checks passed. The kernel tests cover the path through a bound table. `ipc.bench`, measured after the commit: about 25 instructions saved on a call through an endpoint, and 0 to 72 added on the cases that use none (`docs/perf/261222/handle-lookup.md`, stage 2).
 
 **Deliberately not done**
 Processes of several threads still lock. A chain that carries handles still locks: it allocates. Other system calls are unchanged.

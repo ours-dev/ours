@@ -177,8 +177,59 @@ The controls moved as much as the cases under study: `private`, which looks noth
 - **A grace period is about 5200 instructions**, an interrupt to each CPU and the wait for it: closes have to share one, not each wait for its own.
 
 
+### Stage 2: a send borrows its endpoint from a table of one thread
+
+- Commit: `b7330284e`, against its parent `5ad3dbc90`.
+- The user's decision and prediction: the user chose to build this first, ahead of the deferred release (2026-12-22); no prediction was asked for.
+
+`ipc.bench` in the release kernel, built and booted as for `endpoint-object.md`. Only the last two cases send through an endpoint; the other six are the control. The benchmark's domains are made up, so their table is still found under the broker's `m_lock` before and after. Raw samples: `handle-lookup/stage-2-*.csv`.
+
+In guest instructions (`-icount shift=0`, one CPU, two boots a side, which gave identical medians). After:
+
+| case | metric | unit | n | min | median | p90 | p99 | max | mean | stddev |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 1-msg-rtt | ns/op | ns | 60 | 2596 | 2596 | 2596 | 2596 | 2596 | 2596 | 0.00879 |
+| 16-batch-rtt | ns/op | ns | 60 | 848.1 | 848.1 | 848.1 | 848.1 | 848.1 | 848.1 | 0.00879 |
+| 32-client-fan-in | ns/op | ns | 60 | 850.1 | 850.1 | 850.1 | 858.7 | 858.7 | 850.4 | 1.56 |
+| 4k-payload-rpc | ns/op | ns | 60 | 8674 | 8674 | 8674 | 8674 | 8674 | 8674 | 0 |
+| irq-wakeup-ack-rpc | ns/op | ns | 60 | 4801 | 4801 | 4801 | 4801 | 4801 | 4801 | 0 |
+| 32-session-lifecycle | ns/op | ns | 60 | 3426 | 3426 | 3426 | 3426 | 3426 | 3426 | 0.0176 |
+| 1-msg-channel-call | ns/op | ns | 60 | 2812 | 2812 | 2812 | 2812 | 2812 | 2812 | 0.0161 |
+| 2-worker-mpmc-fan-in | ns/op | ns | 60 | 1751 | 1751 | 1751 | 1751 | 1751 | 1751 | 0.0198 |
+
+| case | metric | unit | median before | median after | ratio | change |
+|---|---|---|---|---|---|---|
+| 1-msg-rtt | ns/op | ns | 2564 | 2596 | 0.99x | +1.2% |
+| 16-batch-rtt | ns/op | ns | 835.1 | 848.1 | 0.98x | +1.6% |
+| 32-client-fan-in | ns/op | ns | 837.1 | 850.1 | 0.98x | +1.5% |
+| 4k-payload-rpc | ns/op | ns | 8661 | 8674 | 1.00x | +0.1% |
+| irq-wakeup-ack-rpc | ns/op | ns | 4729 | 4801 | 0.99x | +1.5% |
+| 32-session-lifecycle | ns/op | ns | 3426 | 3426 | 1.00x (within noise) | -0.0% |
+| 1-msg-channel-call | ns/op | ns | 2837 | 2812 | 1.01x | -0.9% |
+| 2-worker-mpmc-fan-in | ns/op | ns | 1775 | 1751 | 1.01x | -1.3% |
+
+On the emulator's clock (four CPUs, one boot a side), where every case is within the machine's noise:
+
+| case | metric | unit | median before | median after | ratio | change |
+|---|---|---|---|---|---|---|
+| 1-msg-rtt | ns/op | ns | 2723 | 2893 | 0.94x (within noise) | +6.2% |
+| 16-batch-rtt | ns/op | ns | 861.3 | 918.0 | 0.94x (within noise) | +6.6% |
+| 32-client-fan-in | ns/op | ns | 865.2 | 919.9 | 0.94x (within noise) | +6.3% |
+| 4k-payload-rpc | ns/op | ns | 8836 | 8508 | 1.04x (within noise) | -3.7% |
+| irq-wakeup-ack-rpc | ns/op | ns | 5324 | 5395 | 0.99x (within noise) | +1.3% |
+| 32-session-lifecycle | ns/op | ns | 3211 | 3031 | 1.06x (within noise) | -5.6% |
+| 1-msg-channel-call | ns/op | ns | 2994 | 3158 | 0.95x (within noise) | +5.5% |
+| 2-worker-mpmc-fan-in | ns/op | ns | 1814 | 1898 | 0.96x (within noise) | +4.6% |
+
+- **A call through an endpoint saves about 25 instructions**, 1%. The estimate from stage 1 for one lookup was over 100.
+- **The six control cases cost 0 to 72 instructions more.** They send through ring capabilities and take no borrow. The send run's function grew by 355 bytes and its target structure gained a read guard, a pointer and a reference; which of these costs what was not taken apart. Allowing for that, the borrow itself saves about 40 to 60 instructions.
+- **The guard eats most of what the lock cost.** Stage 1 had already shown it: 104 instructions with a guard against 41 for the checks alone. An uncontended mutex and two references cost little more than interrupts off and preemption off.
+- **There is no contention to remove.** A table that may be borrowed from belongs to a process of one thread, whose lookups never meet.
+
 ## Conclusion
 
 The numbers do not show the mutex costing anything that matters to a thread alone, and show it costing much when threads of one process do nothing but look handles up at the same time, which no program here does. The state word wins that case when the handles differ and loses it when they are the same, as threads of a process sending to one endpoint would be. The user chose D6 (a), the table mutex, on 2026-12-22.
 
 Not measured: the closer's side of the state word, which the prototype does not have; a lookup between other work, where the four threads would seldom meet; more than four CPUs; x86 hardware; what 128 bytes a slot costs the arena.
+
+Stage 2 built the borrow for processes of one thread and measured it end to end: about 1% on a call through an endpoint, and a little lost on the paths that do not use one. Whether to keep it is the user's to decide.
