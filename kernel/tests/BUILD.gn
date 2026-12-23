@@ -146,7 +146,10 @@ kernel_test("large_page") {
 
 kernel_test("hotplug") {
   sources = [ "hotplug_test.cpp" ]
-  deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
+  deps = _HEADER_DEPS + [
+           "//kernel/lib/arch:headers",
+           "//kernel/lib/lockup_detector:headers",
+         ]
 }
 
 kernel_test("steal") {
@@ -297,6 +300,7 @@ kernel_test("fair_pick") {
   sources = [
     "fair_pick_test.cpp",
     "scheduler_test_access.hpp",
+    "timer_queue_test_access.hpp",
   ]
   deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
 }

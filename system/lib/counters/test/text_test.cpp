@@ -15,6 +15,7 @@
 #include <counters/file_text.hpp>
 #include <counters/group.hpp>
 #include <counters/path.hpp>
+#include <counters/text_table.hpp>
 #include <gtest/gtest.h>
 
 namespace {
@@ -289,3 +290,96 @@ TEST(Completion, NoNameIsLongerThanAPrefixCanBe) {
     EXPECT_TRUE(Completions::of(std::string(counters::MAX_NAME_BYTES + 1, 'x'), out).is_none());
 }
 } // namespace
+
+namespace {
+/// The common prefix of what |typed| completes to among |names|, a name ending in '.' a group.
+auto common_of(std::string_view const typed, std::vector<std::string_view> const &names,
+               usize const room = 256) -> std::string {
+    auto out = std::vector<char>(room);
+    auto completions = *Completions::of(typed, out);
+    for (auto name: names) {
+        auto const is_group = name.ends_with('.');
+        if (is_group) {
+            name.remove_suffix(1);
+        }
+        completions.offer(name, is_group);
+    }
+    return std::string{completions.common_prefix()};
+}
+} // namespace
+
+TEST(CounterCompletions, OneNameIsCompletedWhole) {
+    EXPECT_EQ(common_of("sch", {"schedule.", "sync."}), "schedule.");
+}
+
+TEST(CounterCompletions, SeveralNamesAreCompletedAsFarAsTheyAgree) {
+    EXPECT_EQ(common_of("schedule.st", {"steals", "steal_ns", "steal_looks", "yield_past"}),
+              "schedule.steal");
+}
+
+TEST(CounterCompletions, NamesThatDoNotAgreeAddNothing) {
+    EXPECT_EQ(common_of("s", {"schedule.", "sync."}), "s");
+}
+
+TEST(CounterCompletions, NoNameAddsNothing) {
+    EXPECT_EQ(common_of("zz", {"schedule."}), "zz");
+}
+
+TEST(CounterCompletions, AListCutShortAddsNothing) {
+    // Room for the first line only, so what the others share with it is not known.
+    EXPECT_EQ(common_of("a", {"abc", "axy"}, 5), "a");
+}
+
+namespace {
+/// The lines write_table() makes of |text|, the file of the group |group|.
+auto table_of(std::string_view const group, std::string_view const text) -> std::string {
+    auto const parsed = counters::GroupText::parse(text);
+    auto out = std::string{};
+    counters::write_table(group, parsed.value(), [&](std::string_view const line) {
+        out += line;
+        out += "\n";
+    });
+    return out;
+}
+} // namespace
+
+TEST(CounterTable, ARowACounterUnderItsWholeNameWithTheValuesOnTheRight) {
+    EXPECT_EQ(table_of("", "port.observer.torn_down 8\nsteals 1234567\n"),
+              "+-------------------------+---------+\n"
+              "| counter                 |   value |\n"
+              "+-------------------------+---------+\n"
+              "| port.observer.torn_down |       8 |\n"
+              "| steals                  | 1234567 |\n"
+              "+-------------------------+---------+\n");
+}
+
+TEST(CounterTable, TheNamesOfAGroupBeginWithTheGroup) {
+    EXPECT_EQ(table_of("pm.node", "local.hit 2\nlocal.miss 0\n"),
+              "+--------------------+-------+\n"
+              "| counter            | value |\n"
+              "+--------------------+-------+\n"
+              "| pm.node.local.hit  |     2 |\n"
+              "| pm.node.local.miss |     0 |\n"
+              "+--------------------+-------+\n");
+}
+
+TEST(CounterTable, AColumnIsAtLeastAsWideAsItsHeading) {
+    EXPECT_EQ(table_of("", "a -1\n"), "+---------+-------+\n"
+                                      "| counter | value |\n"
+                                      "+---------+-------+\n"
+                                      "| a       |    -1 |\n"
+                                      "+---------+-------+\n");
+}
+
+TEST(CounterTable, OneCounterIsOneRow) {
+    auto out = std::string{};
+    counters::write_counter_table("pm.node.local.hit", 10949, [&](std::string_view const line) {
+        out += line;
+        out += "\n";
+    });
+    EXPECT_EQ(out, "+-------------------+-------+\n"
+                   "| counter           | value |\n"
+                   "+-------------------+-------+\n"
+                   "| pm.node.local.hit | 10949 |\n"
+                   "+-------------------+-------+\n");
+}

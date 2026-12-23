@@ -56,6 +56,7 @@ cpp_interface("headers") {
     "include/counters/reader.hpp",
     "include/counters/registry.hpp",
     "include/counters/table.hpp",
+    "include/counters/text_table.hpp",
   ]
   public_deps = [
     ":ids",

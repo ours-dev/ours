@@ -22,6 +22,7 @@ source_set("protocols") {
     "src/counters.cpp",
     "src/dev.cpp",
     "src/fshost.cpp",
+    "src/input.cpp",
     "src/io.cpp",
     "src/nvme_control.cpp",
     "src/process.cpp",
@@ -48,6 +49,7 @@ cpp_interface("headers") {
     "include/prot/counters.hpp",
     "include/prot/dev.hpp",
     "include/prot/fshost.hpp",
+    "include/prot/input.hpp",
     "include/prot/io.hpp",
     "include/prot/metrics.hpp",
     "include/prot/nvme_control.hpp",
@@ -85,6 +87,7 @@ if (!is_host_toolchain && toolchain_environment == "user") {
     sources = [
       "src/acpi_client.cpp",
       "src/counters_client.cpp",
+      "src/input_client.cpp",
       "src/resource_client.cpp",
     ]
     public_deps = [
@@ -101,6 +104,7 @@ if (!is_host_toolchain && toolchain_environment == "user") {
       "include/prot/block_client.hpp",
       "include/prot/counters_client.hpp",
       "include/prot/dev_client.hpp",
+      "include/prot/input_client.hpp",
       "include/prot/nvme_control_client.hpp",
       "include/prot/resource_client.hpp",
       "include/prot/virtio_control_client.hpp",
@@ -131,6 +135,8 @@ group("tests") {
     "test:process($host_toolchain)",
     "test:virtio_control($host_toolchain)",
     "test:virtio_control_client($host_toolchain)",
+    "test:input($host_toolchain)",
+    "test:input_client($host_toolchain)",
     "test:resource($host_toolchain)",
     "test:resource_client($host_toolchain)",
     "test:acpi($host_toolchain)",

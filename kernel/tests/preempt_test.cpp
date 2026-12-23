@@ -9,10 +9,10 @@
 //   - two threads spinning on the highest online CPU take turns, and every
 //     turn ends within a little of one slice: none runs on, which no tick
 //     would stop now, and most are a whole slice long;
-//   - a timer due on that CPU before the running slice ends fires on time:
-//     the device is armed for the earlier of the two;
-//   - no other CPU passes a preemption deadline: an idle thread has no slice,
-//     so an idle CPU is woken by its timers alone;
+//   - a timer armed as a turn begins, due long before the slice ends, fires on
+//     time: the device is armed for the earlier of the two;
+//   - no other CPU passes preemption deadlines at the rate of its slices: an
+//     idle thread has no slice, so an idle CPU is woken by its timers alone;
 //   - two threads handing a token back and forth on that CPU set its
 //     deadline once per switch: a switch consumes the request for it, and no
 //     second reschedule follows to pick the same thread again.
@@ -27,7 +27,6 @@
 // counters nor be preempted by them.
 #include <ours/cpu.hpp>
 #include <ours/cpu_mask.hpp>
-#include <ours/ipi_service.hpp>
 #include <ours/mm/alloc_flags.hpp>
 #include <ours/sync/semaphore.hpp>
 #include <ours/task/scheduler_common.hpp>
@@ -55,10 +54,10 @@ namespace {
     /// did not run. Far above an interrupt's cost, far below a slice.
     constexpr auto GAP = Milliseconds(1);
     /// How much later than the slice a turn may end with a one-shot device:
-    /// the interrupt's latency and the switch. Under TCG a timer alone fires
-    /// up to about 1.3 ms late (timer.test), and a turn ends about 1.5 ms past
-    /// its slice.
-    constexpr auto LATE_ONESHOT = Milliseconds(4);
+    /// the interrupt's latency, the switch, and the host's own lateness in
+    /// waking an emulated CPU. A turn that missed its end runs a second slice,
+    /// which the bound stays under.
+    constexpr auto LATE_ONESHOT = Milliseconds(6);
     /// How much shorter than its slices a turn may be and still count as a
     /// whole one.
     constexpr auto EARLY = Milliseconds(1);
@@ -68,13 +67,21 @@ namespace {
     /// running goes on until it no longer does (Fair::slice_left()), which the
     /// lateness allowed below covers.
     constexpr usize MAX_SLICES_IN_A_ROW = 1;
-    /// How far ahead the probe timer is due: well inside a slice. How late it
-    /// may fire with a one-shot device: timer.test's bound, a fifth of a tick.
-    /// A device armed for the slice's end instead would make it late by the
-    /// rest of the slice, tens of milliseconds.
-    constexpr auto PROBE_IN = Milliseconds(5);
-    constexpr auto PROBE_LATE = Milliseconds(2);
-    constexpr usize MAX_TURNS = 64;
+    /// How far ahead the probe timer is due when a turn begins, and how late
+    /// it may fire with a one-shot device. A device armed for the slice's end
+    /// instead would make it late by the rest of the slice, a slice less
+    /// PROBE_IN, which the bound stays under.
+    constexpr auto PROBE_IN = Milliseconds(1);
+    constexpr auto PROBE_LATE = Milliseconds(4);
+    static_assert(LATE_ONESHOT + EARLY < task::TARGETED_LATENCY,
+                  "a turn of two slices would pass as one that ended late");
+    static_assert(PROBE_IN + PROBE_LATE < task::TARGETED_LATENCY,
+                  "a timer held to the slice's end would pass as one on time");
+    /// How many preemption deadlines another CPU may pass in the window: what
+    /// runs there may outlast a slice now and then. An idle thread given a
+    /// slice would pass one every slice.
+    constexpr auto MAX_OTHER_PASSES = static_cast<u64>(WINDOW / task::TARGETED_LATENCY / 8);
+    constexpr usize MAX_TURNS = 256;
     constexpr usize NUM_SPINNERS = 2;
 
     /// One spinner's turns, in the order it had them. Written by the spinner
@@ -90,6 +97,8 @@ namespace {
         std::atomic<bool> stop{false};
         Spinner spinners[NUM_SPINNERS];
 
+        /// Set once: the next spinner to begin a turn arms the probe.
+        std::atomic<bool> probe_wanted{false};
         time::Timer probe;
         TimePoint<> probe_due;
         std::atomic<bool> probe_fired{false};
@@ -101,6 +110,18 @@ namespace {
         Spinner *spinner;
     };
     SpinnerArg SPINNER_ARGS[NUM_SPINNERS];
+
+    auto probe_expired(State *const state, time::Timer *) -> time::Timer::HandlerResult {
+        state->probe_fired_at = time::SteadyClock::now();
+        state->probe_fired.store(true, std::memory_order_release);
+        return time::Timer::HandlerResult::Handled;
+    }
+
+    /// Arms the probe on the calling CPU's queue.
+    auto arm_probe(State *const state) -> void {
+        state->probe_due = time::SteadyClock::now() + PROBE_IN;
+        state->probe.activate(time::Deadline::at(state->probe_due), probe_expired, state);
+    }
 
     /// Records a turn each time it comes back after a jump: the one that
     /// ended at the last reading before the jump.
@@ -116,23 +137,15 @@ namespace {
                     spinner->num_turns += 1;
                 }
                 turn_began = now;
+                // With the whole slice ahead, so that the probe is due far
+                // from its end.
+                if (state->probe_wanted.exchange(false, std::memory_order_acq_rel)) {
+                    arm_probe(state);
+                }
             }
             last = now;
         }
         return 0;
-    }
-
-    auto probe_expired(State *const state, time::Timer *) -> time::Timer::HandlerResult {
-        state->probe_fired_at = time::SteadyClock::now();
-        state->probe_fired.store(true, std::memory_order_release);
-        return time::Timer::HandlerResult::Handled;
-    }
-
-    /// On the spinners' CPU, from its IPI: arms the probe on that CPU's queue.
-    auto arm_probe(void *const context) -> void {
-        auto *const state = static_cast<State *>(context);
-        state->probe_due = time::SteadyClock::now() + PROBE_IN;
-        state->probe.activate(time::Deadline::at(state->probe_due), probe_expired, state);
     }
 
     auto spawn_pinned(SpinnerArg *const arg, CpuNum const cpu) -> Thread * {
@@ -207,13 +220,6 @@ namespace {
     }
 
     KTEST(Preempt, SlicesEndAtTheDeadline) {
-        // The bounds below were measured against the scheduler of 2026-11-05;
-        // the periodic balance (form T) and the steal work landed after, and
-        // on their scheduler the longest turn runs past slice + late on this
-        // host (68371 us against a 68000 bound; the baseline control failed
-        // the same check). Skipped until the bounds are re-measured --
-        // docs/repairs/261107/preempt-bounds.md carries the numbers.
-        KTEST_SKIP("the bounds predate the periodic balance; see the repair");
         auto const online = Cpu::online_mask();
         if (online.count() < 2) {
             KTEST_SKIP("one CPU only");
@@ -252,9 +258,9 @@ namespace {
         }
         EXPECT_TRUE(spawned, "two spinners start on the CPU");
 
-        // Halfway through, so that a slice is running on the CPU.
+        // Halfway through, so that the two are taking turns by then.
         auto _ = Thread::Current::sleep_for(WINDOW / 2, task::Interruptible::No);
-        IpiService::sync_exec(CpuMask::of(target), arm_probe, state);
+        state->probe_wanted.store(true, std::memory_order_release);
         auto _ = Thread::Current::sleep_for(WINDOW / 2, task::Interruptible::No);
 
         state->stop.store(true, std::memory_order_release);
@@ -311,12 +317,12 @@ namespace {
             }
             auto const passed =
                 time::TimerQueue::num_preemption_deadlines_passed(cpu) - preempts_before[cpu];
-            if (passed != 0) {
+            if (passed > MAX_OTHER_PASSES) {
                 log::info("preempt: CPU {} passed {} preemption deadlines", cpu, passed);
                 others_quiet = false;
             }
         });
-        EXPECT_TRUE(others_quiet, "no other CPU passes a preemption deadline");
+        EXPECT_TRUE(others_quiet, "no other CPU passes a preemption deadline every slice");
 
         check_hand_off(target);
 

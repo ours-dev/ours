@@ -55,6 +55,10 @@ Environment:
             that goes away with the machine and the file is never changed, so
             the dbg and rel images boot_check starts side by side can use one
             file (two machines cannot both hold a raw file for writing)
+    GUI     1 to open a window on the machine's screen, so that the host's keyboard,
+            typed into the window, is the guest's PS/2 keyboard. The kernel draws
+            nothing: what it and the shell print stays on this terminal, which is
+            also still the serial console
     QMP     a path: serve the QEMU Machine Protocol on a Unix socket there,
             so a host script can add and query devices while the machine
             runs (scripts/qemu_device.py). Without it QEMU serves no QMP.
@@ -373,7 +377,7 @@ def main(argv: list[str]) -> int:
         "-m", str(mem), "-smp", str(smp),
         *(numa_args(mem, nodes, smp, designed, memless, slit) if numa else []),
         *([] if os.environ.get("REBOOT") == "1" else ["-no-reboot"]),
-        "-nographic",
+        *([] if os.environ.get("GUI") == "1" else ["-nographic"]),
         "-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={work}/code.fd",
         "-drive", f"if=pflash,format=raw,unit=1,file={work}/vars.fd",
         "-drive", f"format=raw,file={esp_img}",

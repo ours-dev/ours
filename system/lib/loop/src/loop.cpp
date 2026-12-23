@@ -3,6 +3,7 @@
 #include <loop/loop.hpp>
 
 #include <memory>
+#include <utility>
 
 #include <ours/port.hpp>
 #include <ours/vdso.hpp>
@@ -64,26 +65,34 @@ auto Loop::add(ours::Uandle const handle, ours::Signals const signals, Waiter &w
     return ustl::ok(Key{index, slot.m_generation});
 }
 
-auto Loop::resume(Key const key) -> ours::Status {
-    // The bound comes before the slot is touched, as in step 1 of run().
+auto Loop::find(Key const key) -> ustl::Option<Slot &> {
+    // The bound comes before the slot is touched: m_slots[size] is whatever
+    // memory follows the table.
     if (key.index() >= m_slots.size()) {
-        return ours::Status::NotFound;
+        return ustl::NONE;
     }
-    // In use in the key's life, as step 1 of run() reads it. A slot freed
-    // since the key was handed out is free or in a later life, whichever
-    // flags it has.
+    // "In use" is the handle, the one field free_slot() always clears; the
+    // generation then says whether the key was handed out in this life.
     auto &slot = m_slots[key.index()];
     if (slot.m_handle == ours::Uandle::Invalid || slot.m_generation != key.generation()) {
+        return ustl::NONE;
+    }
+    return ustl::Option<Slot &>{slot};
+}
+
+auto Loop::resume(Key const key) -> ours::Status {
+    auto const slot = find(key);
+    if (slot.is_none()) {
         return ours::Status::NotFound;
     }
     // Only a slot whose Waiter answered Suspend and returned carries the
     // flag, so this refuses the slot whose Waiter is running (run() sets the
     // flag after on_signals() returns), an armed slot, one whose packet is
     // queued, and a second resume().
-    if ((slot.m_flags & Slot::Flags::Suspended) == Slot::Flags::None) {
+    if ((slot->m_flags & Slot::Flags::Suspended) == Slot::Flags::None) {
         return ours::Status::BadState;
     }
-    slot.m_flags &= ~Slot::Flags::Suspended;
+    slot->m_flags &= ~Slot::Flags::Suspended;
     // The same arm as step 3 of run(): level-triggered, so a message or a
     // closed peer that arrived while the slot was suspended queues its packet
     // now, behind the ones already queued.
@@ -91,6 +100,27 @@ auto Loop::resume(Key const key) -> ours::Status {
         fail_arm(key.index(), status);
         return status;
     }
+    return ours::Status::Ok;
+}
+
+auto Loop::close(Key const key) -> ours::Status {
+    if (find(key).is_none()) {
+        return ours::Status::NotFound;
+    }
+    free_slot(key.index());
+    return ours::Status::Ok;
+}
+
+auto Loop::watch_interrupts(u64 const key, ustl::function::Function<void()> on_interrupt)
+    -> ours::Status {
+    if (!on_interrupt) {
+        return ours::Status::InvArgs;
+    }
+    if (m_on_interrupt) {
+        return ours::Status::BadState;
+    }
+    m_interrupt_key = key;
+    m_on_interrupt = std::move(on_interrupt);
     return ours::Status::Ok;
 }
 
@@ -134,25 +164,25 @@ auto Loop::run(ours::Instant const deadline) -> ours::Status {
             return status;
         }
 
+        // 0. Only the kernel queues an Interrupt packet.
+        if (packet.type == ours::PacketType::Interrupt) {
+            if (m_on_interrupt && packet.key == m_interrupt_key) {
+                m_on_interrupt();
+            }
+            continue;
+        }
+
         // 1. Only a SignalOne packet can be a wait's: port_queue delivers
         //    User whatever its caller wrote, so a User packet is someone
         //    else's, whatever its key says.
         if (packet.type != ours::PacketType::SignalOne) {
             continue;
         }
-        // The bound comes before the slot is touched: m_slots[size] is
-        // whatever memory follows the table.
-        auto const key = Key::from_raw(packet.key);
-        if (key.index() >= m_slots.size()) {
-            continue;
-        }
-        // "In use" is the handle, the one field step 4 always clears; the
-        // generation then says whether the packet was armed in this life.
         // A suspended slot has no wait armed, so a packet that names one is
         // no wait of this Loop's, whatever its key says.
-        auto &slot = m_slots[key.index()];
-        if (slot.m_handle == ours::Uandle::Invalid || slot.m_generation != key.generation() ||
-            (slot.m_flags & Slot::Flags::Suspended) != Slot::Flags::None) {
+        auto const key = Key::from_raw(packet.key);
+        auto const slot = find(key);
+        if (slot.is_none() || (slot->m_flags & Slot::Flags::Suspended) != Slot::Flags::None) {
             continue;
         }
 
@@ -160,7 +190,12 @@ auto Loop::run(ours::Instant const deadline) -> ours::Status {
         //    inside on_signals() takes another slot, and |slot| still names
         //    this one afterwards: the table is the caller's span and never
         //    moves.
-        auto const action = slot.m_waiter->on_signals(packet.signal.observed);
+        auto const action = slot->m_waiter->on_signals(packet.signal.observed);
+        // A close() of this slot from inside the call ended the life the answer
+        // is about, and an add() may already have started the next.
+        if (find(key).is_none()) {
+            continue;
+        }
 
         // 3. One on_signals() per packet, then the wait again (I4). A handle with
         //    more queued is level-triggered, so the new wait's packet goes to
@@ -168,7 +203,7 @@ auto Loop::run(ours::Instant const deadline) -> ours::Status {
         //    A Suspend arms nothing: the slot is marked, after on_signals()
         //    has returned, and stays as it is until resume().
         if (action == Action::Suspend) {
-            slot.m_flags |= Slot::Flags::Suspended;
+            slot->m_flags |= Slot::Flags::Suspended;
             continue;
         }
         if (action == Action::Rearm) {
