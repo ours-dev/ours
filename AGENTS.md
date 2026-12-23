@@ -32,6 +32,21 @@ not change the direction; stop and ask one focused question with your
 best guess only when an ambiguity would send the work down a materially
 different path.
 
+A question must carry its premises. Assume the user has not seen what
+you read, ran, or inferred. Before asking, say in a few concrete lines
+what the current situation is, which premises the question rests on
+(marking the unverified ones), and what each answer would change. Do not
+use a name you coined during the work without saying what it refers to.
+The question must be answerable by someone who did not follow your
+investigation. If the user cannot answer or finds it odd, suspect a
+missing or wrong premise before rephrasing.
+
+Explain an advanced concept before relying on it, in questions and in
+explanations alike: in a sentence or two, what it is and what role it
+plays in the matter at hand, with an example from this repository where
+one exists. The user may never meet it in daily work; when unsure whether
+they know it, assume they do not.
+
 The user answers with a yes, with a change to one phrase, by saying they
 do not follow, or with a no.
 
