@@ -380,6 +380,11 @@ kernel_test("vma_seal") {
   deps = _HEADER_DEPS
 }
 
+kernel_test("kernel_stack") {
+  sources = [ "kernel_stack_test.cpp" ]
+  deps = _HEADER_DEPS
+}
+
 kernel_test("vma_undo") {
   sources = [ "vma_undo_test.cpp" ]
   deps = _HEADER_DEPS
@@ -500,6 +505,7 @@ source_set("kernel.tests") {
     ":vma_phys",
     ":vma_physical",
     ":vma_seal",
+    ":kernel_stack",
     ":vma_undo",
     ":vma_wx",
     ":vmo_contiguous",

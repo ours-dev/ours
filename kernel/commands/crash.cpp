@@ -1,13 +1,14 @@
 /// SPDX-License-Identifier: MIT
 /// Copyright (c) 2026 ours Developers
 //
-// `crash how=<panic|panic-locked|panic-smp|exception>`: takes the machine down on purpose to exercise the
-// panic path.
+// `crash how=<panic|panic-locked|panic-smp|exception|stack-overflow>`: takes the machine down on
+// purpose to exercise the panic path.
 //
 //   crash how=panic          call ours::panic() with a fixed message
 //   crash how=panic-locked   the same, holding the serial logger's lock
 //   crash how=panic-smp      every online CPU panics at the same moment
 //   crash how=exception      raise an invalid opcode in the kernel
+//   crash how=stack-overflow run off the end of this thread's kernel stack
 //
 // scripts/kshell_run.py knows a `crash` command ends the machine, and checks the report that
 // follows.
@@ -27,7 +28,8 @@
 
 namespace {
 /// The take-downs `crash how=` names, kept static so the choices check can read it.
-constexpr std::string_view HOW_CHOICES[] = {"panic", "panic-locked", "panic-smp", "exception"};
+constexpr std::string_view HOW_CHOICES[] = {"panic", "panic-locked", "panic-smp", "exception",
+                                            "stack-overflow"};
 
 /// The message `crash how=panic` panics with; fixed so checks can find it in the serial log.
 constexpr auto PANIC_MESSAGE = std::string_view("crash: deliberate panic from the kernel shell");
@@ -51,12 +53,28 @@ auto panic_together(void *context) -> void {
     ours::panic(PANIC_MESSAGE);
 }
 
+/// More calls of overflow_stack() than any kernel stack has room for.
+constexpr auto OVERFLOW_CALLS = usize{1} << 20;
+
+/// Calls itself |calls| times, each call a little deeper in the stack, until the stack runs out. The
+/// read after the inner call is what keeps the compiler from turning the calls into a loop.
+[[gnu::noinline]]
+auto overflow_stack(usize const calls) -> usize {
+    volatile usize frame[32];
+    frame[0] = calls;
+    if (calls == 0) {
+        return 0;
+    }
+    auto const below = overflow_stack(calls - 1);
+    return below + frame[0];
+}
+
 auto crash_command(gktl::Invocation const &invocation) -> int {
     auto options = gktl::Options{"crash"};
     options.add<std::string_view>("how")
         .required()
         .choices(HOW_CHOICES)
-        .help("what to take down: panic, panic-locked, panic-smp or exception");
+        .help("what to take down: panic, panic-locked, panic-smp, exception or stack-overflow");
 
     auto const parsed = options.parse(invocation);
     if (parsed.is_err()) {
@@ -70,6 +88,11 @@ auto crash_command(gktl::Invocation const &invocation) -> int {
     if (how == "exception") {
         // A trap instruction: #UD on x86, taken in kernel mode.
         __builtin_trap();
+    }
+    if (how == "stack-overflow") {
+        auto const used = overflow_stack(OVERFLOW_CALLS);
+        log::error("crash: {} calls fit in the kernel stack", used);
+        return 1;
     }
     if (how == "panic-locked") {
         ours::hold_console_lock_forever();
@@ -92,5 +115,5 @@ auto crash_command(gktl::Invocation const &invocation) -> int {
 } // namespace
 
 GKTL_COMMAND(Crash, "crash", crash_command,
-             "crash how=<panic|panic-locked|panic-smp|exception>: take the machine down on "
-             "purpose, to test the panic path")
+             "crash how=<panic|panic-locked|panic-smp|exception|stack-overflow>: take the machine "
+             "down on purpose, to test the panic path")

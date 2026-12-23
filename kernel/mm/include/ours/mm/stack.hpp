@@ -5,16 +5,26 @@
 
 #include <ours/init.hpp>
 #include <ours/mm/types.hpp>
-#include <ours/mm/vm_mapping.hpp>
+#include <ours/mm/vm_area.hpp>
 
 #include <ustl/util/noncopyable.hpp>
 
 namespace ours::mm {
+/// The stack a thread runs on in the kernel. An interrupt taken there runs on it too.
+///
+/// It grows down, and nothing is ever mapped in the GUARD_SIZE bytes below it. So a thread that runs
+/// off the end takes a fault at once, instead of writing over whatever the kernel mapped there. The
+/// fault's report asks guards() whether that is what happened.
 class Stack final {
     using Self = Stack;
 
   public:
-    constexpr static auto DEFAULT_STACK_SIZE = 16_kb; // Four pages.
+    /// Set by the build, together with GUARD_SIZE and the largest frame a function may have
+    /// (//kernel/products:kernel_stack).
+    constexpr static auto DEFAULT_STACK_SIZE = usize{KERNEL_STACK_SIZE};
+    constexpr static auto GUARD_SIZE = usize{KERNEL_STACK_GUARD_SIZE};
+    static_assert(DEFAULT_STACK_SIZE % PAGE_SIZE == 0 && GUARD_SIZE % PAGE_SIZE == 0,
+                  "a stack and its guard are whole pages");
 
     Stack();
 
@@ -23,8 +33,14 @@ class Stack final {
     [[nodiscard]]
     auto init(usize size = DEFAULT_STACK_SIZE) -> Status;
 
+    /// Takes over the stack the boot code has been running on, which has no guard.
     INIT_CODE
     auto init_first() -> void;
+
+    /// Whether |addr| is in the guard below this stack: what was running there needed more stack
+    /// than there is.
+    [[nodiscard]]
+    auto guards(VirtAddr addr) const -> bool;
 
     [[nodiscard]]
     FORCE_INLINE
@@ -47,7 +63,8 @@ class Stack final {
   private:
     USTL_NO_MOVEABLE_AND_COPYABLE(Stack);
 
-    ustl::Arc<VmMapping> m_stack;
+    /// The guard and, above it, the one mapping. Both are given back with it. None for the boot stack.
+    ustl::Arc<VmArea> m_area;
     VirtAddr m_base;
     usize m_size;
 };

@@ -34,6 +34,20 @@ namespace {
                    frame.r15);
     }
 
+    /// Whether |frame| is the running thread running off the end of its kernel stack: the address the
+    /// CPU could not reach, |cr2|, is in the stack's guard.
+    ///
+    /// Most often that is a double fault. The access faults, the CPU has no stack left to push the
+    /// page fault's frame on, and the second page fault makes it a #DF, on a stack of its own. CR2 is
+    /// updated by both, even then. A page fault alone comes from code that reached below %rsp.
+    auto is_stack_overflow(arch::IrqFrame const &frame, VirtAddr const cr2) -> bool {
+        if (frame.vector != arch::IrqVec::PageFault && frame.vector != arch::IrqVec::DoubleFault) {
+            return false;
+        }
+        auto *const thread = task::Thread::Current::get();
+        return thread != nullptr && thread->kernel_stack().guards(cr2);
+    }
+
     /// Reports a CPU exception the kernel cannot recover from, and panics. An exception taken in
     /// kernel mode has no other witness, so the registers go out on the serial line first: the
     /// instruction it happened on, the error code the CPU pushed, and the register that most likely
@@ -45,17 +59,31 @@ namespace {
     /// can be looked up directly in `llvm-objdump -d vmours`.
     [[noreturn]]
     static auto panic_exception(arch::IrqFrame *frame, char const *msg) -> void {
+        // This CPU may have been inside a log line, holding the serial logger's lock, which it will
+        // now never release. Writing a line is also among the deepest things a thread does, so a
+        // stack is likely to run out there. In panic mode a write stops waiting for the lock.
+        auto const cr2 = arch::Cr2::read().get<arch::Cr2::Address>();
+        logz4::enter_panic_mode();
         log::error("{}: vector={}, error_code={:#x}", msg, u32(frame->vector), frame->error_code);
 
-        // The faulting address. CR2 is meaningful only for a page fault, and only until the next
-        // one, which cannot happen here (nothing below faults and the function ends in a panic).
-        // For an instruction-fetch fault it equals rip; for every data fault it is the address the
-        // instruction was reaching for.
-        if (frame->vector == arch::IrqVec::PageFault) {
-            log::error("  cr2={:#x}", arch::Cr2::read().get<arch::Cr2::Address>());
+        // The faulting address. CR2 is meaningful only for a page fault, or for the double fault one
+        // of them became, and only until the next one, which cannot happen here (nothing below
+        // faults and the function ends in a panic). For an instruction-fetch fault it equals rip;
+        // for every data fault it is the address the instruction was reaching for.
+        auto const overflow = is_stack_overflow(*frame, VirtAddr{cr2});
+        if (frame->vector == arch::IrqVec::PageFault || overflow) {
+            log::error("  cr2={:#x}", cr2);
         }
         log_registers(*frame);
 
+        if (overflow) {
+            auto *const thread = task::Thread::Current::get();
+            auto const &stack = thread->kernel_stack();
+            panic("Kernel stack overflow: thread {} needed more than the {} bytes at {:#x}, "
+                  "vector={}, rip=+{:#x}",
+                  thread->name(), stack.size(), std::to_underlying(stack.base()),
+                  u32(frame->vector), frame->rip - reinterpret_cast<usize>(mm::IMAGE_START));
+        }
         panic("{}: vector={}, rip=+{:#x}", msg, u32(frame->vector),
               frame->rip - reinterpret_cast<usize>(mm::IMAGE_START));
     }

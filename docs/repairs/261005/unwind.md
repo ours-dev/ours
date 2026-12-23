@@ -20,8 +20,8 @@ A kernel thread about 10 KiB deep takes a sampling tick, for example on a fault 
 
 **Cause**
 evaluate() keeps two whole-state copies and a four-deep remember stack on the stack. EvalState is 424 bytes, and there is one for initial_snapshot plus remember_stack[4]. Its frame is therefore 2200 bytes (`subq $0x898, %rsp` in vmours), and only elfload::mapping_pages and check_program are larger. Unwinder::step() adds 616 bytes and record_sample, unwind_context and on_sample_due about 460 more.
-The timer vector has no IST: idt.cpp:136-138 gives one only to #DF, NMI and #MC. So a tick from ring 0 runs all of this on the interrupted thread's own kernel stack, which is 16 KiB (stack.hpp:16) and mapped by Stack::init with no guard reserved. 1.7 KiB of the cost is the remember stack, and none of the kernel's 1475 FDEs uses DW_CFA_remember_state.
-The margin today is ample. The deepest stacks in the captured runs are about 3.7 KiB deep at the tick, plus roughly 5.6 KiB of tick path. But the sampler spends most of that tick path, in a context where an overflow silently corrupts the neighbouring mapping instead of faulting. Options for the user to decide between: a shallower or lazily filled remember stack, or a per-CPU scratch EvalState.
+The timer vector has no IST: idt.cpp:136-138 gives one only to #DF, NMI and #MC. So a tick from ring 0 runs all of this on the interrupted thread's own kernel stack, which is 16 KiB with an unmapped guard below it (2026-12-22): an overrun faults and is reported, and no longer corrupts a neighbour. 1.7 KiB of the cost is the remember stack, and none of the kernel's 1475 FDEs uses DW_CFA_remember_state.
+The margin today is ample. The deepest stacks in the captured runs are about 3.7 KiB deep at the tick, plus roughly 5.6 KiB of tick path. But the sampler spends most of that tick path. Options for the user to decide between: a shallower or lazily filled remember stack, or a per-CPU scratch EvalState.
 
 **Change**
 The options are in Cause. Where they differ in what they cost or decide, the choice is the user's.

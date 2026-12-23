@@ -284,5 +284,23 @@ class JudgeDeath(unittest.TestCase):
                                DEATH_NAME))
 
 
+class JudgeCrash(unittest.TestCase):
+    OVERFLOW = "crash how=stack-overflow"
+
+    def judge(self, command: str, message: str) -> bool:
+        lines = [error("  rip=0xffffff8800043753 (+0x43753)"), BANNER, error(message)]
+        return quiet(kshell_run.judge_crash, command, lines, replay())
+
+    def test_a_stack_overflow_is_named(self):
+        self.assertTrue(self.judge(self.OVERFLOW, "Kernel stack overflow: thread kshell"))
+
+    def test_a_double_fault_alone_does_not_name_it(self):
+        self.assertFalse(self.judge(self.OVERFLOW, "Double fault: vector=8, rip=+0x43753"))
+
+    def test_an_invalid_opcode_is_named(self):
+        self.assertTrue(self.judge("crash how=exception", "#UD Invalid opcode: vector=6"))
+        self.assertFalse(self.judge("crash how=exception", "Double fault: vector=8"))
+
+
 if __name__ == "__main__":
     unittest.main()
