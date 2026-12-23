@@ -80,7 +80,7 @@ namespace {
     constexpr SchedDuration DEBT_AT_THE_OLD_WEIGHT{Nanoseconds(INTO_THE_TURN).count() * 7 / 16};
 
     constexpr SchedDuration REQUEST = task::to_virtual_time(
-        task::scheduling_period(), task::priority_to_weight(task::DEFAULT_PRIORITY));
+        SchedulerTestAccess::LONG_SLICE, task::priority_to_weight(task::DEFAULT_PRIORITY));
 
     /// What the running thread is owed when its turn starts.
     enum class Turn : u8 {
@@ -131,6 +131,7 @@ namespace {
             if (spinner == nullptr) {
                 break;
             }
+            SchedulerTestAccess::set_slice(*spinner, SchedulerTestAccess::LONG_SLICE);
             spinner->set_cpu_affinity_hard(CpuMask::of(WORKERS_CPU));
             c->spinners[c->num_spinners] = spinner;
             c->num_spinners += 1;

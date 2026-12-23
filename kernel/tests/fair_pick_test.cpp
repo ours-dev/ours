@@ -64,7 +64,7 @@ namespace {
 
     /// What a request comes to in the virtual time of the threads that never stop.
     constexpr SchedDuration REQUEST = task::to_virtual_time(
-        task::scheduling_period(), task::priority_to_weight(task::DEFAULT_PRIORITY));
+        SchedulerTestAccess::LONG_SLICE, task::priority_to_weight(task::DEFAULT_PRIORITY));
     /// The running thread is owed half a request at the start of its turn. The least is far more
     /// than a trial's steps take, and with the most it owes well before its request is over.
     constexpr SchedDuration OWED_AT_LEAST = REQUEST / 3;
@@ -121,6 +121,7 @@ namespace {
                       usize const priority) -> Thread * {
         auto *const thread = Thread::spawn(name, entry, &c, priority);
         if (thread != nullptr) {
+            SchedulerTestAccess::set_slice(*thread, SchedulerTestAccess::LONG_SLICE);
             thread->set_cpu_affinity_hard(CpuMask::of(WORKERS_CPU));
         }
         return thread;

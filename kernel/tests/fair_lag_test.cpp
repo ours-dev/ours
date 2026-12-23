@@ -61,7 +61,7 @@ namespace {
     constexpr auto JOIN_WITHIN = Seconds(20);
 
     /// Trials until one finds a thread owed enough for the loss of a part of it to show. A slice
-    /// is 64 ms and the threads take turns, so the lags are tens of milliseconds after a few.
+    /// is 64 ms here and the threads take turns, so the lags are tens of milliseconds after a few.
     constexpr usize TRIALS = 50;
     constexpr auto BETWEEN_TRIALS = Milliseconds(20);
     constexpr SchedDuration ENOUGH = task::to_sched_duration(Milliseconds(1));
@@ -73,7 +73,7 @@ namespace {
     constexpr auto NAP = Milliseconds(5);
     constexpr auto WORK = Microseconds(200);
     /// A wake this late waited for the other thread's slice, not for a timer.
-    constexpr auto LATE = Duration(task::scheduling_period().raw() / 2);
+    constexpr auto LATE = Duration(SchedulerTestAccess::LONG_SLICE.raw() / 2);
     /// The thread starts with no lag and owes a little after its first work, so one wait is its
     /// due. A second is allowed for a machine that stood still.
     constexpr usize LATE_WAKES_ALLOWED = 2;
@@ -168,6 +168,7 @@ namespace {
                usize const priority) -> Thread * {
         auto *const thread = Thread::spawn(name, entry, &c, priority);
         if (thread != nullptr) {
+            SchedulerTestAccess::set_slice(*thread, SchedulerTestAccess::LONG_SLICE);
             thread->set_cpu_affinity_hard(CpuMask::of(WORKERS_CPU));
             auto _ = thread->resume();
         }
@@ -421,6 +422,7 @@ namespace {
         auto *const thread =
             Thread::spawn("fair-lag-park", parker_routine, parker, task::DEFAULT_PRIORITY);
         ASSERT_NONNULL(thread, "the parker starts; leaking the case");
+        SchedulerTestAccess::set_slice(*thread, SchedulerTestAccess::LONG_SLICE);
         thread->set_cpu_affinity_hard(CpuMask::of(WORKERS_CPU));
         auto _ = thread->resume();
 

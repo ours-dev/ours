@@ -52,8 +52,8 @@ namespace {
     /// the spinners' CPU, whose reschedule it waits for.
     constexpr CpuNum TEST_CPU = 0;
     constexpr usize NUM_SPINNERS = 4;
-    /// Trials until one sees the queue hold still where it should: a slice is
-    /// 64 ms and a trial well under one, so the first nearly always does.
+    /// Trials until one sees the queue hold still where it should: a trial is
+    /// well under one of the spinners' slices, so the first nearly always does.
     constexpr usize TRIALS = 20;
     constexpr usize RAISED_PRIORITY = task::DEFAULT_PRIORITY + 8;
     static_assert(RAISED_PRIORITY <= task::HIGHEST_PRIORITY);
@@ -116,6 +116,7 @@ namespace {
                 stop_spinners(c);
                 return false;
             }
+            SchedulerTestAccess::set_slice(*spinner.thread, SchedulerTestAccess::LONG_SLICE);
             spinner.thread->set_cpu_affinity_hard(CpuMask::of(SPINNERS_CPU));
             auto _ = spinner.thread->detach();
             auto _ = spinner.thread->resume();

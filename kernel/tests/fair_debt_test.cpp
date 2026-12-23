@@ -75,7 +75,7 @@ namespace {
     constexpr auto INTO_THE_TURN = Milliseconds(32);
 
     constexpr SchedDuration REQUEST = task::to_virtual_time(
-        task::scheduling_period(), task::priority_to_weight(task::DEFAULT_PRIORITY));
+        SchedulerTestAccess::LONG_SLICE, task::priority_to_weight(task::DEFAULT_PRIORITY));
 
     /// What the running thread is owed when its turn starts.
     enum class Turn : u8 {
@@ -195,6 +195,7 @@ namespace {
             if (worker.thread == nullptr) {
                 return c;
             }
+            SchedulerTestAccess::set_slice(*worker.thread, SchedulerTestAccess::LONG_SLICE);
             worker.thread->set_cpu_affinity_hard(CpuMask::of(WORKERS_CPU));
             c->num_workers += 1;
         }

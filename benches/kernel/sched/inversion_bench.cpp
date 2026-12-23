@@ -125,9 +125,9 @@ namespace {
     /// critical section is made of.
     constexpr usize CHUNK = 500;
 
-    /// What the critical section takes on a CPU alone. Several slices
-    /// (64 ms), or the holder could finish inside the one it started in and
-    /// show no inversion at all under round-robin.
+    /// What the critical section takes on a CPU alone. Many slices, or the
+    /// holder could finish inside the one it started in and show no inversion
+    /// at all under round-robin.
     constexpr usize CS_MS = 300;
     constexpr usize CALIBRATION_MS = 400;
 
@@ -139,8 +139,9 @@ namespace {
     /// long enough for it to have parked on the Mutex, short against a
     /// critical section.
     constexpr auto BOOST_DELAY = Milliseconds(1);
-    /// Many chunks, and far less than a medium thread's turn, most of which is
-    /// then still ahead when the high thread asks from another CPU.
+    /// Many chunks, and far less than the holder waits for once the medium
+    /// threads, five times its weight, have the CPU: most of that is still
+    /// ahead when the high thread asks from another CPU.
     constexpr auto STOPPED_FOR = Milliseconds(5);
     /// The low thread has to be given the CPU, behind the mediums.
     constexpr auto HOLD_WITHIN = Seconds(10);

@@ -685,3 +685,92 @@ None: the user has paused predictions.
 1. Why can a thread be in a wait queue while its PI lock is still held?
 2. Why does starting again under the same token end, where a new token might not?
 3. Why did a lock that was busy for a moment end in a panic?
+
+## A thread's time slice is 8 ms and not 64 (2026-12-22)
+
+**Files**
+- `kernel/include/ours/task/scheduler_common.hpp` — `scheduling_period()` counts in `MIN_SCHED_GRANULARITY`; `SCHED_GRANULARITY` is gone; a `static_assert` ties the period to `TARGETED_LATENCY`
+- `kernel/include/ours/task/scheduler_state.hpp`, `kernel/tests/scheduler_test_access.hpp` — a test can give a thread a slice of its own (`set_slice()`, `LONG_SLICE`)
+- `kernel/tests/fair_{profile,debt,pick,lag,request}_test.cpp`, `rr_place_test.cpp`, `pi_chain_test.cpp` — the threads whose turns are timed have `LONG_SLICE`; `FairRequest.AThreadAsksForAPeriodUnlessToldOtherwise` is new
+- `kernel/tests/wait_queue_key_test.cpp` — light waiters, and a gap between their keys worked out at compile time
+- `kernel/tests/timer_test.cpp` — no slice ends in a hold-off trial but the one it asks for
+- `benches/kernel/sched/slice_bench.cpp` — new, `slice.bench`; `inversion_bench.cpp`, `steal_bench.cpp`, `steal_test.cpp` — comments
+
+**Symptom**
+Threads that share a CPU took turns of 64 ms. With four of them the longest wait for a turn was 327 ms at the median of 15 rounds, with eight 655 ms (`slice.bench`).
+
+**Cause**
+The period is a number of granularity units: 8 ms are 8 units of 1 ms. The unit was given the value of the whole:
+
+```text
+MIN_SCHED_GRANULARITY   = 1 ms                      defined, used only to count the units
+TARGETED_LATENCY        = 8 ms
+SCHEDULING_PERIOD_GRANS = 8 ms / 1 ms = 8
+SCHED_GRANULARITY       = TARGETED_LATENCY          the mistake: 8 ms, not 1
+scheduling_period()     = 8 ms * 8    = 64 ms
+```
+
+Two constants that read alike, "the granularity" and "the latency it adds up to", have one type, so the compiler takes either. Nothing failed, because a scheduler is right at any slice; it is only slow to answer. And every number that was measured afterwards (test bounds, bench windows) was measured at 64 ms and fitted it, so each made the mistake look more like a decision.
+
+**Change**
+Before:
+
+```cpp
+constexpr SchedDuration SCHED_GRANULARITY = to_sched_duration(TARGETED_LATENCY);
+
+constexpr auto scheduling_period() -> SchedDuration {
+    return SCHED_GRANULARITY * static_cast<i64>(SCHEDULING_PERIOD_GRANS);
+}
+```
+
+After:
+
+```cpp
+constexpr auto scheduling_period() -> SchedDuration {
+    return to_sched_duration(MIN_SCHED_GRANULARITY) * static_cast<i64>(SCHEDULING_PERIOD_GRANS);
+}
+
+static_assert(scheduling_period() == to_sched_duration(TARGETED_LATENCY),
+              "a scheduling period is not the targeted latency");
+```
+
+What the period decides, and so what else is an eighth of what it was:
+
+| what | before | after |
+|---|---|---|
+| a turn, under Fair and under round-robin | 64 ms | 8 ms |
+| the most a thread can owe or be owed under Fair, two requests | 128 ms | 16 ms |
+| how far eight priority levels move a waiter forward in a wait queue | 63 ms | 7.9 ms |
+
+The tests that broke had measured the rules of a turn (who runs next, what is left of a request) against bounds that only a 64 ms turn is far enough from. The rules do not depend on the length, so those threads get a slice of 64 ms of their own, and the length has one test. Rejected: scaling the bounds to an eighth, which puts them at the few milliseconds by which a timer is late on this host.
+
+The timer test failed for a reason of its own. A trial sets the CPU's preemption deadline in timer A's callback, to have the slice end just then. If the thread's real slice ended in the same pass, the interrupt's exit rescheduled and that set a new deadline over the trial's. A slice of 8 ms ends in a 3 ms trial far more often than one of 64. The trial now moves the real end out of its way first.
+
+**Reference**
+Linux `sysctl_sched_base_slice` (`kernel/sched/fair.c`): 0.7 ms times 1 + log2 of the number of CPUs, at most 2.8 ms, and also one length for every thread, under EEVDF. Zircon `SchedDefaultFairPeriod` (`zircon/kernel/include/kernel/scheduler_state.h`), 10 ms, and `kMinimumFairCapacity` (`scheduler.h`), 1 ms.
+
+**Verification**
+- The `static_assert` with the old expression: does not compile.
+- `slice.bench` and three others, 64 ms against 8 from one tree, three boots each: `docs/perf/261222/sched-slice.md`. The longest wait of four threads 326 to 39.5 ms, the throughput within the noise.
+- Faults put in on purpose: a default slice twice as long fails `FairRequest.AThreadAsksForAPeriodUnlessToldOtherwise`; a key that ignores the weight fails two of the `WaitKey` tests.
+- The hold-off test: 30 of 30 runs at 8 ms, where 6 of 14 had failed; with the hold-off taken out of the kernel (`docs/changes/261222/kernel-time.md`) it fails 3 of 3.
+- The locks, the wait queues, priority inheritance and stealing (`MutexStress`, `RwLockStress`, `OverrideStress`, `Steal`, `Pi*`, `Mutex*`, `WaitKey`): 38 tests, six times in one boot, no failure.
+- `ktest sel=all` in shuffled orders, five boots under Fair and one under round-robin: no failure but the timer test above, before its fix, and `FairPick` in some orders, which fail at 64 ms as well (`docs/repairs/261222/kernel-task-sched.md` item 4).
+- `boot_check.py`, both images. Fair: host tests 198 passed, `ktest` 189 passed, 19 skipped. Round-robin: 198 passed, `ktest` 167 passed, 41 skipped. `clang-tidy` reports nothing on the changed lines.
+
+**Deliberately not done**
+- Round-robin was not measured. It is out of the scheduler work's scope by the user's decision of 2026-12-22; it is built and its tests pass.
+- A slice that depends on the weight or on how many threads there are. Under Fair the weight decides how often a thread has its turn, not how long it is.
+- The skip of `Preempt.SlicesEndAtTheDeadline` stays: its item asks for round-robin as well (`docs/repairs/261107/preempt-bounds.md`).
+- A length for the wait queue's key apart from the slice.
+
+**How it was found**
+By reading, on 2026-09-17, when the constants were moved into this header (item 1 of `docs/repairs/260917/kernel-task-sched.md`, now deleted). It was left for a change of its own because it alters how every thread is scheduled.
+
+**The user's prediction**
+None: the user has paused predictions.
+
+**Three questions you should be able to answer**
+1. Why does the longest wait fall by eight and the mean lateness of a thread that sleeps not?
+2. Why does the slice's length change who is served first in a `Mutex`'s queue?
+3. Why were the tests given a longer slice and not smaller bounds?

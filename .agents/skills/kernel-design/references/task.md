@@ -205,6 +205,13 @@
   nothing, and a release takes the weight back before it queues the waiter, so
   the debt stays aside until another thread is queued there
   (`Fair::collect_debt()`).
+- Every thread's time slice is `scheduling_period()`, 8 ms, whatever its weight
+  and however many share the CPU (the user's decision of 2026-12-22; it was
+  64 ms by a wrong constant until then). Three things follow it: a request and
+  the lag limit of two of them under Fair, round-robin's turn, and how far the
+  key of the next item can move a waiter. A test that times turns gives its
+  threads a longer slice (`SchedulerTestAccess::set_slice()`) and does not rest
+  on the period.
 - A wait queue wakes its waiters in the order of a key in a unit every
   discipline shares: the time a thread parked plus a virtual period at its
   weight (`WaiterState::QueueKey`, `to_virtual_time()`), so no discipline

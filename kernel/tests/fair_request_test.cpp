@@ -13,6 +13,9 @@
 //   FairRequest.AYieldAsksForNoMoreThanOne: threads that yield over and over never have a deadline
 //   more than one request ahead.
 //
+//   FairRequest.AThreadAsksForAPeriodUnlessToldOtherwise: the request of a thread nobody gave a
+//   slice is the scheduling period. The threads of the other tests have a longer one of their own.
+//
 //   FairRequest.AThreadThatOwesALittleWaitsThatLongOnly: a new thread works a little, sleeps, and
 //   wakes owing the little it had. It waits until the others have had as much, a fraction of a
 //   millisecond, and not until the thread running then has spent its slice. Beside one thread,
@@ -68,12 +71,12 @@ namespace {
 
     constexpr usize TRIALS = 20;
     /// Far more than the thread owes and a timer's latency, far less than a slice.
-    constexpr auto LATE = Duration(task::scheduling_period().raw() / 8);
+    constexpr auto LATE = Duration(SchedulerTestAccess::LONG_SLICE.raw() / 8);
     /// For a machine that stood still.
     constexpr usize LATE_TRIALS_ALLOWED = 2;
 
     constexpr auto LIGHT = task::priority_to_weight(task::DEFAULT_PRIORITY);
-    constexpr auto WHOLE_REQUEST = task::to_virtual_time(task::scheduling_period(), LIGHT);
+    constexpr auto WHOLE_REQUEST = task::to_virtual_time(SchedulerTestAccess::LONG_SLICE, LIGHT);
     /// What has to be used of a request, and left of it, for a new one to be told from it.
     constexpr SchedDuration ENOUGH = task::to_sched_duration(Milliseconds(2));
     /// A deadline is in whole nanoseconds, and going back to the lighter weight scales the rounding
@@ -166,6 +169,7 @@ namespace {
                       usize const priority) -> Thread * {
         auto *const thread = Thread::spawn(name, entry, arg, priority);
         if (thread != nullptr) {
+            SchedulerTestAccess::set_slice(*thread, SchedulerTestAccess::LONG_SLICE);
             thread->set_cpu_affinity_hard(CpuMask::of(WORKERS_CPU));
             auto _ = thread->resume();
         }
@@ -407,8 +411,6 @@ namespace {
         auto const started =
             start(*c, yielder_routine) && start(*c, yielder_routine) && start(*c, spinner_routine);
 
-        auto const request = task::to_virtual_time(
-            task::scheduling_period(), task::priority_to_weight(task::DEFAULT_PRIORITY));
         auto farthest = SchedDuration{0};
         usize seen = 0;
         for (usize sample = 0; started && sample < SAMPLES; ++sample) {
@@ -422,12 +424,50 @@ namespace {
         }
         log::info("fairrequest: {} threads seen waiting, the farthest deadline {} ns ahead, a "
                   "request is {} ns",
-                  seen, farthest.raw(), request.raw());
+                  seen, farthest.raw(), WHOLE_REQUEST.raw());
 
         auto const finished = finish(c);
         ASSERT_TRUE(started, "every thread starts");
         EXPECT_GT(seen, usize{0}, "a thread waited");
-        EXPECT_TRUE(farthest <= request, "a deadline is at most one request ahead");
+        EXPECT_TRUE(farthest <= WHOLE_REQUEST, "a deadline is at most one request ahead");
+        ASSERT_TRUE(finished, "every thread stops; leaking the case");
+    }
+
+    KTEST(FairRequest, AThreadAsksForAPeriodUnlessToldOtherwise) {
+        if constexpr (!SCHED_NORMAL_DISCIPLINE_FAIR) {
+            KTEST_SKIP("Fair only: round-robin has no virtual deadline");
+        }
+        if (!can_run()) {
+            KTEST_SKIP("needs a second CPU");
+        }
+
+        auto *const c = new (mm::ALLOC_KERNEL) Case{};
+        ASSERT_NONNULL(c, "allocate the case");
+        auto *const beside = start(*c, spinner_routine);
+        auto *const plain = Thread::spawn("fair-plain", spinner_routine, c, task::DEFAULT_PRIORITY);
+        if (plain != nullptr) {
+            plain->set_cpu_affinity_hard(CpuMask::of(WORKERS_CPU));
+            c->threads[c->num_threads] = plain;
+            c->num_threads += 1;
+            auto _ = plain->resume();
+        }
+
+        auto const started = beside != nullptr && plain != nullptr;
+        auto farthest = SchedDuration{0};
+        for (usize sample = 0; started && sample < SAMPLES; ++sample) {
+            auto _ = Thread::Current::sleep_for(BETWEEN_SAMPLES, task::Interruptible::No);
+            auto const progress = progress_of(plain);
+            if (progress.is_found && !progress.is_running) {
+                farthest = std::max(farthest, progress.left);
+            }
+        }
+        log::info("fairrequest: a thread with no slice of its own waits {} ns before its deadline",
+                  farthest.raw());
+
+        auto const finished = finish(c);
+        ASSERT_TRUE(started, "every thread starts");
+        EXPECT_EQ(farthest.raw(), task::to_virtual_time(task::scheduling_period(), LIGHT).raw(),
+                  "a whole request is the scheduling period at the thread's weight");
         ASSERT_TRUE(finished, "every thread stops; leaking the case");
     }
 

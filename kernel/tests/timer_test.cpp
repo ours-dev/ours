@@ -260,6 +260,12 @@ namespace {
         Timer a;
         Timer b;
         trial.b = &b;
+        {
+            // No slice ends in the trial but the one it asks for. One that ended in A's pass would
+            // have the interrupt's exit reschedule, and that sets a new deadline over the trial's.
+            arch::AutoInterruptDisabler const no_interrupts;
+            TimerQueue::get().set_preemption_deadline(SteadyClock::now() + 2 * TRIAL_GIVE_UP);
+        }
         a.activate(Deadline::at(SteadyClock::now() + Milliseconds(1)), [pt](Timer *) {
             auto const began = SteadyClock::now();
             pt->cpu = Cpu::id();

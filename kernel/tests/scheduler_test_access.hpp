@@ -18,6 +18,19 @@ namespace ours::task {
 struct SchedulerTestAccess {
     static constexpr usize CAPACITY = 16;
 
+    /// The slice of the threads whose turns a test times: tens of times what a wakeup, a timer or a
+    /// busy host adds, which the scheduling period is not. The rules that end a turn do not depend
+    /// on the length.
+    static constexpr SchedDuration LONG_SLICE = to_sched_duration(Milliseconds(64));
+
+    /// Gives |thread|, which has not run yet, a slice of |slice| in place of the scheduling period,
+    /// and with it a request of that length under Fair.
+    static auto set_slice(Thread &thread, SchedDuration const slice) -> void {
+        auto &timeslice = Scheduler::state_of(thread).m_timeslice;
+        timeslice.m_base = static_cast<u32>(slice.raw());
+        timeslice.m_extension |= Timeslice::TIMESLICE_CUSTOM_BIT;
+    }
+
     /// The threads waiting in the CPU's queue, from the head, the thread running there, and how
     /// many times it has switched threads.
     struct Snapshot {

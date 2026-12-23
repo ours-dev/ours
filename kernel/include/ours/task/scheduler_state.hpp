@@ -260,6 +260,7 @@ class Timeslice {
     friend class Scheduler;
     friend class Fair;
     friend class RoundRobin;
+    friend struct SchedulerTestAccess;
 
     u32 m_base;
     u32 m_extension;
@@ -419,6 +420,7 @@ class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
     friend class RoundRobin;
     friend class RrRunQueue;
     friend class task::OwnedWaitQueue;
+    friend struct SchedulerTestAccess;
 
     CpuAffinity m_affinity;
     RunQueueState m_runqueue_state;

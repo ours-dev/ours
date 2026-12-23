@@ -76,8 +76,8 @@ namespace {
     /// within microseconds; this is a margin, and the thief's count of looks
     /// is what says it did look.
     constexpr auto NOT_TAKEN_FOR = Milliseconds(300);
-    /// How long a round that takes several threads is watched: each thread the
-    /// thief took gets a turn of a slice (64 ms), and up to four share the CPU.
+    /// How long a round that takes several threads is watched: many turns of
+    /// each thread the thief took, of which up to four share the CPU.
     constexpr auto MANY_WATCH = Milliseconds(600);
     /// The most threads a round starts: 20 queue up behind the one running in the
     /// round that fills a batch.

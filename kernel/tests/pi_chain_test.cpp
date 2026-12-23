@@ -49,6 +49,7 @@
 #include <atomic>
 
 #include "mutex_test_access.hpp"
+#include "scheduler_test_access.hpp"
 #include <arch/auto_interrupt_disabler.hpp>
 #include <arch/spin_hint.hpp>
 #include <concurrent/chain_lock.hpp>
@@ -135,6 +136,7 @@ namespace {
     using sync::MutexTestAccess;
     using task::OwnedWaitQueue;
     using task::OwnedWaitQueueTestAccess;
+    using task::SchedulerTestAccess;
     using task::Thread;
     using Token = sync::ChainSpinLock::Token;
     using Result = sync::ChainSpinLock::Result;
@@ -2646,6 +2648,7 @@ namespace {
                 stop_spinners(*c);
                 FAIL("spawn a spinner; leaking the case");
             }
+            SchedulerTestAccess::set_slice(*spinner.thread, SchedulerTestAccess::LONG_SLICE);
             spinner.thread->set_cpu_affinity_hard(CpuMask::of(SPINNERS_CPU));
             auto _ = spinner.thread->detach();
             auto _ = spinner.thread->resume();

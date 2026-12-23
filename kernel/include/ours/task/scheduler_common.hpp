@@ -109,26 +109,25 @@ static_assert(MIN_WEIGHT > Weight{0});
 /// varied per CPU.
 constexpr auto MIN_SCHED_GRANULARITY = Milliseconds(1);
 
-/// The targeted latency: the window in which every runnable thread should get the CPU once, each
-/// running for a slice proportional to its weight over the total weight of everything runnable. A
-/// smaller target is better interactivity, paid for in switching cost and so in throughput.
+/// The targeted latency, which is the length of a turn (scheduling_period()). A smaller one gets
+/// every thread of a busy CPU its turn sooner, paid for in switching cost and so in throughput.
 constexpr auto TARGETED_LATENCY = Milliseconds(8);
 
 /// How many granularity units make up one scheduling period.
 constexpr usize SCHEDULING_PERIOD_GRANS = TARGETED_LATENCY / MIN_SCHED_GRANULARITY;
 
-/// The unit the scheduling period is built from. It is TARGETED_LATENCY, not MIN_SCHED_GRANULARITY,
-/// which is wrong: scheduling_period() answers 64 ms, and 64 ms is every thread's slice base today.
-/// Correcting it multiplies the context-switch rate by eight, a behaviour change that belongs in
-/// its own commit with its own measurements (docs/repairs/260917/kernel-task-sched.md).
-constexpr SchedDuration SCHED_GRANULARITY = to_sched_duration(TARGETED_LATENCY);
-
-/// The period in which every runnable thread executes once. A free function: it reads nothing
+/// The time slice of every thread, whatever its weight and however many share its CPU: beside n
+/// others of its weight it waits about n periods for its turn. A free function: it reads nothing
 /// per-CPU.
 FORCE_INLINE
 constexpr auto scheduling_period() -> SchedDuration {
-    return SCHED_GRANULARITY * static_cast<i64>(SCHEDULING_PERIOD_GRANS);
+    return to_sched_duration(MIN_SCHED_GRANULARITY) * static_cast<i64>(SCHEDULING_PERIOD_GRANS);
 }
+
+/// The period is counted in granularity units, so taking the unit for anything else multiplies every
+/// thread's slice.
+static_assert(scheduling_period() == to_sched_duration(TARGETED_LATENCY),
+              "a scheduling period is not the targeted latency");
 
 /// HIGHEST_PRIORITY is the table's last index, so the range is closed at both ends.
 FORCE_INLINE
