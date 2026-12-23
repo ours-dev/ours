@@ -168,11 +168,12 @@ namespace {
 
     using Transaction = kconcurrent::ChainLockTransaction;
 
-    /// The chain lock transaction of a thread that reschedules, if it is in one, for as long as the
-    /// reschedule lasts. Until the switch is over the transaction and the thread's PI lock are under
-    /// this CPU's reserved token, so a walk that meets the lock backs off rather than spins; on the
-    /// way out, on whatever CPU that is, they are under the thread's own token again and the
-    /// transaction is the active one. A thread in none leaves the slot empty.
+    /// The chain lock transaction of a thread that reschedules, for as long as the reschedule
+    /// lasts: every reschedule is made in one, a Guard's or an attempt's, since it carries the
+    /// thread's PI lock. Until the switch is over the transaction and that lock are under this CPU's
+    /// reserved token, so a walk that meets the lock backs off rather than spins; on the way out, on
+    /// whatever CPU that is, they are under the thread's own token again and the transaction is the
+    /// active one.
     class TransactionAcrossSwitch {
       public:
         explicit TransactionAcrossSwitch(Thread *const curr)
@@ -190,23 +191,17 @@ namespace {
 
       private:
         auto sync_pi_lock() -> void {
-            if (m_saved.transaction != nullptr) {
-                m_pi_lock.sync_token(m_saved.transaction->token());
-            }
+            m_pi_lock.sync_token(m_saved.transaction->token());
         }
 
         sync::ChainSpinLock &m_pi_lock;
         Transaction::SavedState const m_saved;
     };
 
-    /// One try at the PI lock of the thread about to be switched to, under the reschedule's token
-    /// when there is a transaction and a drawn one when there is none.
+    /// One try at the PI lock of the thread about to be switched to, under the reschedule's token.
     auto try_lock_incoming(sync::ChainSpinLock &lock) -> bool {
-        if (auto const *const transaction = Transaction::active(); transaction != nullptr) {
-            return lock.try_acquire_in_chain(transaction->token()) ==
-                   sync::ChainSpinLock::Result::Ok;
-        }
-        return lock.try_acquire();
+        return lock.try_acquire_in_chain(Transaction::active_ref().token()) ==
+               sync::ChainSpinLock::Result::Ok;
     }
 
 } // namespace

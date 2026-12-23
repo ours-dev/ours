@@ -672,23 +672,30 @@ auto Thread::Current::sleep_etc(time::Deadline const &deadline, Interruptible in
         // trylock_or_cancel() is how a timer handler may take a lock that the
         // thread cancelling the timer might be holding -- it gives up as soon
         // as cancel() has marked the timer, instead of deadlocking against a
-        // canceller that is spinning on this handler to finish. Returns
-        // false when the lock was taken (the inverse of a try_acquire()).
+        // canceller that is spinning on this handler to finish. Interrupts are
+        // off already: timer handlers run from the tick.
         timer.activate(deadline, [current_thread](Timer *timer) {
-            auto &pi_lock = current_thread->get_pi_lock();
-            if (timer->trylock_or_cancel(pi_lock.lock())) {
-                return Timer::HandlerResult::Handled;
-            }
-            // Winning the lock does not mean the thread still sleeps. A
-            // suspend or kill may have woken it early (suspend_or_kill()'s
-            // Sleeping branch); it then stays armed until the thread runs
-            // and reaches timer.cancel() below, and a thread woken onto a
-            // busy CPU can wait a whole time slice for that. Unsleeping it
-            // again would put a Ready or Running thread back on a run queue.
-            if (current_thread->is_state_sleeping()) {
-                current_thread->m_waiter_state.unsleep(current_thread, Status::Ok);
-            }
-            pi_lock.lock().release();
+            using Transaction = kconcurrent::ChainLockTransaction;
+            using ChainGuard = kconcurrent::ChainLockGuard<sync::ChainSpinLock>;
+
+            auto const attempt = [&]() TA_NO_THREAD_SAFETY_ANALYSIS -> Transaction::Result<> {
+                ChainGuard pi_guard{current_thread->get_pi_lock().lock(), ChainGuard::DEFER};
+                if (timer->trylock_or_cancel(pi_guard)) {
+                    return Transaction::Done{};
+                }
+                Transaction::finalize();
+                // Winning the lock does not mean the thread still sleeps. A
+                // suspend or kill may have woken it early (suspend_or_kill()'s
+                // Sleeping branch); it then stays armed until the thread runs
+                // and reaches timer.cancel() below, and a thread woken onto a
+                // busy CPU can wait a whole time slice for that. Unsleeping it
+                // again would put a Ready or Running thread back on a run queue.
+                if (current_thread->is_state_sleeping()) {
+                    current_thread->m_waiter_state.unsleep(current_thread, Status::Ok);
+                }
+                return Transaction::Done{};
+            };
+            Transaction::until_done(ours::sync::NoIrqSave{}, attempt);
             return Timer::HandlerResult::Handled;
         });
 

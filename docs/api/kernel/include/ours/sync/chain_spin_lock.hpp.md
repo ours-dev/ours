@@ -13,12 +13,12 @@ A spin lock whose word is a chain-lock token (`concurrent::ChainLock`): the lock
 of a node in a graph walked node by node in an order nobody knows beforehand, a
 thread's PI lock.
 
-Used alone, through acquire()/try_acquire()/release() and the Guards below,
-exactly as a SpinLock: the caller holds no other chain lock, so it draws a token
-of its own, younger than the holder's, and waits; it never backs off. Used in a
-chain, through acquire_in_chain() with a token the whole walk shares: it answers
-"back off" when its holder is older than the walk, and the walk releases
-everything and restarts under the same token.
+Held alone, through a Guard below, exactly as a SpinLock: the Guard is a chain
+lock transaction of this one lock, so the caller holds no other chain lock and
+waits for any holder; it never backs off. Held in a chain, through
+acquire_in_chain() with the token the whole walk shares: it answers "back off"
+when its holder is older than the walk, and the walk releases everything and
+restarts under the same token.
 
 As with a SpinLock, it counts as a spin lock held (`SpinLock::num_held_cpu()`)
 and its Guards keep interrupts off for as long as it is held, and preemption too
@@ -207,15 +207,30 @@ inherits a lock it cannot prove it holds.
 
 - `TA_ASSERT()`
 
+## ours::sync::ChainGuardPolicy
+
+```cpp
+template <typename Tag>
+struct ChainGuardPolicy
+```
+
+The policy of a Guard on a chain lock: a transaction of the one lock, for as
+long as the Guard holds it. |Tag| names what of the CPU's state it saves, as for
+a SpinLock. A thread that reschedules holding such a Guard takes the transaction
+with it.
+
+Such a Guard does not nest: a second lock is taken in a transaction of the
+caller's own (kconcurrent::ChainLockTransaction::until_done()).
+
 ## ours::sync::lockdep_policy
 
 ```cpp
-auto lockdep_policy(ChainSpinLock *, lockdep::IrqSave *) -> spinlock::IrqSavePolicy<ChainSpinLock>;
+auto lockdep_policy(ChainSpinLock *, lockdep::IrqSave *) -> ChainGuardPolicy<lockdep::IrqSave>;
 ```
 
 The two ways a thread's PI lock is held: with interrupts off, and with
 preemption off as well where the scope reaches reschedule_common() or wakes a
-thread; the policies a SpinLock uses.
+thread.
 
 ## ours::sync::lockdep_option_required
 

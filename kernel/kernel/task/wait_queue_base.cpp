@@ -11,7 +11,6 @@
 
 #include <atomic>
 
-#include <arch/spin_hint.hpp>
 #include <kconcurrent/chain_lock_transaction.hpp>
 
 namespace ours::task {
@@ -319,11 +318,8 @@ auto WaitQueueBase::handle_timeout(time::Timer *timer, Thread *thread) -> void {
 
     auto const attempt = [&]() TA_NO_THREAD_SAFETY_ANALYSIS -> Transaction::Result<> {
         ChainGuard pi_guard{thread->get_pi_lock().lock(), ChainGuard::DEFER};
-        while (!pi_guard.try_acquire()) {
-            if (timer->is_cancelled()) {
-                return Transaction::Done{};
-            }
-            arch::spin_hint();
+        if (timer->trylock_or_cancel(pi_guard)) {
+            return Transaction::Done{};
         }
 
         // No queue: a notify dequeued the thread and is now waiting for this

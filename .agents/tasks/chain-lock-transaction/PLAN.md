@@ -69,6 +69,8 @@ Guard starts a transaction, and the handoff lands with the first park inside one
      timer handler of `sleep_etc` moves inside one; step 5's "no transaction" case is removed and
      becomes an assertion.
    - Commit: `refactor(sync): every chain lock is held under a transaction`.
+   - Done 2026-12-23. `ChainSpinLock::acquire()` and `try_acquire()` without a token remain, called
+     by tests only; step 7 removes them.
 7. **The lock takes its token from the transaction**: `ChainLock<Transaction>`.
    - First: the test access class that writes a chosen token, and `pi_chain_test`,
      `wait_queue_test` and `chain_spin_lock_test` moved onto it.

@@ -53,8 +53,9 @@ What one attempt comes to: a value, or an Action.
 struct SavedState
 ```
 
-What a thread keeps on its stack while another has its CPU: its transaction,
-null if it has none, and the token the reserved one stands in for.
+What a thread keeps on its stack while another has its CPU: its transaction, and
+the token the reserved one stands in for. Empty is what a thread that has never
+saved one restores.
 
 ## concurrent::ChainLockTransaction::save_and_use_reserved_token
 
@@ -63,8 +64,8 @@ null if it has none, and the token the reserved one stands in for.
 static auto save_and_use_reserved_token(u64 index) -> SavedState;
 ```
 
-Before a context switch: the active transaction, if there is one, goes on under
-the reserved token number |index|, which every drawn token gives way to.
+Before a context switch: the active transaction goes on under the reserved token
+number |index|, which every drawn token gives way to.
 
 **Behavior**
 
@@ -73,11 +74,11 @@ it keeps across the switch.
 
 **Returns**
 
-- what restore() takes back, empty with no transaction active.
+- what restore() takes back.
 
 **Preconditions**
 
-- the active transaction is not saved already.
+- a transaction is active and not saved already.
 - no other CPU uses |index|.
 
 ## concurrent::ChainLockTransaction::restore

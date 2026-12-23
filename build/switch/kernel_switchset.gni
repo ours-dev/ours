@@ -94,6 +94,10 @@ template("kernel_switchset") {
         # thread's PI lock in it: the same broad reach as lockdep above.
         "//system/lib/concurrent:headers.config",
 
+        # The Guards of that lock are chain lock transactions, so its header
+        # includes <kconcurrent/chain_lock_transaction.hpp>: the same reach.
+        "//kernel/lib/kconcurrent:headers.config",
+
         # <logz4/log.hpp> is reached from unrelated corners of kernel-proper
         # (kernel/lib/ktl, kernel/kernel/task, ...) that don't otherwise
         # depend on each other, the same shape as gktl/lockdep above.

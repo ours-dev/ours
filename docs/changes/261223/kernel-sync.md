@@ -62,3 +62,59 @@ None: the user has paused predictions.
 1. Why is the reserved token older than every drawn one, and not younger?
 2. Why may two CPUs use reserved tokens at once without a cycle?
 3. What would go wrong if the incoming thread did not call `restore()` when it has no transaction?
+
+## A Guard on a chain lock is a transaction (2026-12-23)
+
+**Files**
+- `kernel/include/ours/sync/chain_spin_lock.hpp` (`ChainGuardPolicy`), `build/switch/kernel_switchset.gni`.
+- `kernel/kernel/task/thread.cpp` (`sleep_etc()`'s timer handler), `wait_queue_base.cpp`, `scheduler.cpp`.
+- `kernel/kernel/time/timer.cpp` and `timer.hpp` (`trylock_or_cancel()`).
+- `system/lib/concurrent`: `save_and_use_reserved_token()` requires an active transaction.
+
+**Symptom**
+No failure seen. A `Guard` on a PI or queue lock held it under a token of its own with no transaction, so nothing stopped a second chain lock from being waited for under it, and a reschedule could be entered with or without one.
+
+**Cause**
+The lock policy took the lock by itself; the transaction was something a caller ran beside it.
+
+**Change**
+The policy of both `Guard` options saves the CPU state and begins a transaction before the acquire, finalizes it after, and ends it after the release. A second `Guard` under one traps. The timer handler of `sleep_etc()` is an `until_done()` attempt, and `trylock_or_cancel()` takes the deferred guard of such an attempt, which `handle_timeout()` uses too. A reschedule with no transaction traps.
+
+```cpp
+// before
+auto &pi_lock = current_thread->get_pi_lock();
+if (timer->trylock_or_cancel(pi_lock.lock())) { return Timer::HandlerResult::Handled; }
+// after, inside an attempt
+ChainGuard pi_guard{current_thread->get_pi_lock().lock(), ChainGuard::DEFER};
+if (timer->trylock_or_cancel(pi_guard)) { return Transaction::Done{}; }
+```
+
+| option | why not |
+|---|---|
+| A `Guard` inside a transaction joins it | The joined lock can only be waited for, so its holder could not give way |
+| Keep the raw `trylock_or_cancel(lock)` for the handler | It would be the one chain lock taken outside any transaction |
+
+**Reference**
+`zircon/kernel/include/kernel/thread.h`, `SingleChainLockGuard`.
+
+**Verification**
+- `ChainLockTransaction.AGuardOnAChainLockIsATransaction` failed before the change (no transaction inside the `Guard`) and passes after it.
+- `./ours test`, both images: host tests 199 passed, `ktest` 180 passed, 41 skipped.
+- `ktest sel=all` with 8 CPUs: 180 passed; 2 CPUs: 175; 1 CPU: 137; none failed. Boots with 1, 2 and 8 CPUs and 8 with 4 CPUs passed. The scheduling, PI and mutex tests passed 5 times in a row. No nested `Guard` trapped in any of them.
+- `clang-tidy` reports nothing on the changed lines.
+- Not measured: hardware, and what a transaction adds to each `Guard` on a PI lock.
+
+**Deliberately not done**
+- `ChainSpinLock::acquire()` and `try_acquire()` without a token stay for the tests; step 7 removes them with the token plumbing.
+- A nested `Guard` is found only when its path runs. Reading the call sites found none.
+
+**How it was found**
+Step 6 of `.agents/tasks/chain-lock-transaction/PLAN.md`.
+
+**The user's prediction**
+None: the user has paused predictions.
+
+**Three questions you should be able to answer**
+1. Why does the policy end the transaction before it lets preemption back on?
+2. Why does a `Guard` finalize its transaction, and what would a second lock then do?
+3. Where is the transaction of a thread that is switched out while holding a `Guard`?

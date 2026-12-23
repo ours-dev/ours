@@ -165,6 +165,34 @@ namespace {
     using ChainGuard = kconcurrent::ChainLockGuard<sync::ChainSpinLock>;
     using Result = sync::ChainSpinLock::Result;
 
+    TA_NO_THREAD_SAFETY_ANALYSIS
+    auto reschedule_under_its_own_lock(Thread *curr) -> void {
+        Scheduler::Current::reschedule(curr);
+    }
+
+    KTEST(ChainLockTransaction, AGuardOnAChainLockIsATransaction) {
+        auto *const curr = Thread::Current::get();
+        auto &lock = curr->get_pi_lock();
+        EXPECT_FALSE(observe().transaction_active, "none before it");
+        {
+            Guard<sync::ChainSpinLock, IrqSaveAndPreemptDisable> const guard{lock};
+            auto *const transaction = ChainLockTransaction::active();
+            ASSERT_NONNULL(transaction, "a guard alone is a transaction");
+            auto const token = transaction->token();
+            EXPECT_TRUE(lock.lock().held_token() == token, "which holds the lock under its token");
+            EXPECT_EQ(transaction->num_locks_held(), 1u, "counted in it");
+            EXPECT_TRUE(transaction->is_finalized(), "as the whole of its set");
+
+            // Across a reschedule, whoever had the CPU in between.
+            reschedule_under_its_own_lock(curr);
+            EXPECT_TRUE(ChainLockTransaction::active() == transaction,
+                        "it is still the active one");
+            EXPECT_TRUE(transaction->token() == token, "under the same token");
+            EXPECT_TRUE(lock.lock().held_token() == token, "which the lock is back under");
+        }
+        EXPECT_FALSE(observe().transaction_active, "and none after it");
+    }
+
     constexpr auto STUCK_AFTER = Seconds(20);
     constexpr auto HELD_SWITCH_PATIENCE = Seconds(2);
     constexpr auto POLL_INTERVAL = Milliseconds(2);
