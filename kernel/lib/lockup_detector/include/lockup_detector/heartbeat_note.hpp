@@ -34,21 +34,25 @@ namespace lockup_detector {
 /// (src/checker.cpp) reads the heartbeat and hands it in.
 class HeartbeatNote final {
   public:
-    /// Takes the target's heartbeat at this check. Returns whether the
-    /// target has now gone |threshold| checks in a row without a beat; a
-    /// threshold of 0 never finds one.
+    /// Takes the target's heartbeat at this check, and tells a stuck target.
     ///
-    /// A heartbeat that has moved since the last check starts the count
-    /// over. A target that has never beaten is not counted at all: its
-    /// heartbeat has not started yet, which is not the same as one that
-    /// stopped.
+    /// Behavior: A heartbeat that has moved since the last check starts the
+    /// count over; one of 0 has not started, and is not counted. A target is
+    /// not checked while it is offline, and coming back moves its heartbeat,
+    /// so the checks of two stays online never make one run. The beats
+    /// between two checks count for fewest_beats() from the second check that
+    /// sees the target beating.
     ///
-    /// A heartbeat only grows, so the beats between two checks are the
-    /// difference of the two. They are counted from the second check that
-    /// sees the target beating: the first one sees every beat since the
-    /// target's heartbeat started, which is not one check's worth.
+    /// Returns:
+    ///   - true: the target has gone |threshold| checks in a row without a
+    ///     beat; never for a |threshold| of 0.
+    ///
+    /// Pre:
+    ///   - |heartbeat| is no smaller than at the last check.
     [[nodiscard]]
     constexpr auto check(u64 const heartbeat, u32 const threshold) -> bool {
+        // The first check of a beating target sees every beat since its
+        // heartbeat started, which is not one check's worth.
         if (m_heartbeat != 0) {
             auto const beats = heartbeat - m_heartbeat;
             if (m_fewest_beats.is_none() || beats < m_fewest_beats.value()) {

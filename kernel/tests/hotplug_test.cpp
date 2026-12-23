@@ -31,6 +31,9 @@
 //     in, halts again when it arrives, stays offline, and a second start
 //     brings it back (check_start_withdrawn()).
 //
+// Hotplug.ComingBackIsAHeartbeat: the lockup detector sees a CPU that has come
+// back as one that beats, however soon it leaves again.
+//
 // No thread pinned to the CPU is alive while it goes offline: one that woke
 // there would fail selection's assertion, as the design says it must.
 #include <ours/cpu.hpp>
@@ -55,6 +58,7 @@
 #include <arch/spin_hint.hpp>
 #include <heap/new.hpp>
 #include <ktest/ktest.hpp>
+#include <lockup_detector/lockup_detector.hpp>
 #include <logz4/log.hpp>
 #include <ustl/option.hpp>
 
@@ -550,13 +554,20 @@ namespace {
         check_runs_there(state);
     }
 
-    KTEST(Hotplug, TakesACpuOfflineAndBringsItBackTwice) {
+    /// The highest online CPU but the boot CPU, which cannot go offline;
+    /// INVALID_CPU_NUM when there is none.
+    auto pick_target() -> CpuNum {
         auto target = INVALID_CPU_NUM;
         Cpu::online_mask().for_each([&target](CpuNum const cpu) {
             if (cpu != time::ClockSource::Default::cpunum()) {
                 target = cpu;
             }
         });
+        return target;
+    }
+
+    KTEST(Hotplug, TakesACpuOfflineAndBringsItBackTwice) {
+        auto const target = pick_target();
         if (target == INVALID_CPU_NUM) {
             KTEST_SKIP("no CPU but the boot CPU, nothing to take offline");
         }
@@ -616,6 +627,32 @@ namespace {
         }
 
         delete state;
+    }
+
+    /// A CPU that is never online for a whole heartbeat period still beats
+    /// each time it comes back, so the checks that find it online do not add
+    /// up to a lockup. Read while the CPU is offline, the count stands still.
+    KTEST(Hotplug, ComingBackIsAHeartbeat) {
+        constexpr auto ROUNDS = u32{3};
+#ifndef CONFIG_CPU_HOTPLUG
+        KTEST_SKIP("CPU hotplug is not built in");
+#endif
+        auto const target = pick_target();
+        if (target == INVALID_CPU_NUM) {
+            KTEST_SKIP("no CPU but the boot CPU, nothing to take offline");
+        }
+        if (lockup_detector::heartbeat(target) == 0) {
+            KTEST_SKIP("the lockup detector is off");
+        }
+
+        for (u32 round = 0; round < ROUNDS; ++round) {
+            ASSERT_OK(task::take_cpu_offline(target, deadline_after(LOST_AFTER)),
+                      "the CPU goes offline");
+            auto const away = lockup_detector::heartbeat(target);
+            ASSERT_OK(task::bring_cpu_online(target), "the CPU comes back");
+            EXPECT_TRUE(lockup_detector::heartbeat(target) > away,
+                        "and has had a heartbeat by the time it is back");
+        }
     }
 } // namespace
 } // namespace ours

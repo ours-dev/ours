@@ -4,7 +4,7 @@ When a CPU has stopped taking timer interrupts, or the machine has stopped, ever
 
 What it does today (steps 1 to 4 of that design's Staging):
 
-- **The checker finds a stuck CPU by itself.** Every CPU has a heartbeat timer of its own, once a second; each beat moves that CPU's heartbeat and checks every other online CPU's. A CPU whose heartbeat has not moved for `kernel.lockup.threshold` checks in a row (10 by default, 0 turns the checks off) has interrupts off, and the CPU that finds it reports. The checks start at InitLevel::Platform, once every CPU is up, and stand down while a panic is under way or once a report is claimed.
+- **The checker finds a stuck CPU by itself.** Every CPU has a heartbeat timer of its own, once a second; each beat moves that CPU's heartbeat and checks every other online CPU's. Coming back online is a beat too, so a CPU that goes offline and comes back often, never online for a whole second, is not taken for a stuck one. A CPU whose heartbeat has not moved for `kernel.lockup.threshold` checks in a row (10 by default, 0 turns the checks off) has interrupts off, and the CPU that finds it reports. The checks start at InitLevel::Platform, once every CPU is up, and stand down while a panic is under way or once a report is claimed.
 - **An NMI that nothing in the kernel sent asks for a dump.** Such an NMI comes from outside the machine through the boot CPU's LINT1 (QEMU's monitor `nmi`, a front-panel button), or from `lockup nmi` in the kernel shell. It is how a machine whose every CPU has interrupts off, and so has no heartbeat left to check with, is reached. The boot scripts (`boot_check.py` of the ours-verify skill, `scripts/kshell_run.py`) send the monitor's `nmi` themselves once the console has been silent for 15 s during the boot, or during `lockup spin all`, and keep the report in the log.
 
 Either way the CPU that claims the report sends every other online CPU an NMI, each of them leaves its interrupted context in its own slot and halts inside the NMI, and the reporter prints one block per CPU in panic mode and panics. A stuck CPU's block comes last, so that the crash record's tail keeps it.
@@ -15,7 +15,7 @@ Either way the CPU that claims the report sends every other online CPU an NMI, e
 
 ```text
 include/lockup_detector/   public headers, reached as <lockup_detector/...>
-  lockup_detector.hpp      on_nmi(), log_status(), and the arch hook arch_dump_registers()
+  lockup_detector.hpp      on_nmi(), log_status(), heartbeat(), and the arch hook arch_dump_registers()
   heartbeat_note.hpp       the note a CPU keeps of another CPU's heartbeat: the pure check
 src/checker.cpp            the heartbeat, the once-a-second check, the threshold, the arming hook, `lockup status`
 src/checker.hpp            what the report asks of the checker: this CPU's heartbeat; the library's own
@@ -26,7 +26,7 @@ test/                      host tests of the check
 
 ## What the rest of the kernel supplies
 
-- Per-CPU `ours::time::Timer`s, one heartbeat a second on each CPU, and a CPU hotplug hook (`ours/cpu_hotplug_hook.hpp`, Timers level) that cancels a CPU's as it goes offline and arms it as it comes back.
+- Per-CPU `ours::time::Timer`s, one heartbeat a second on each CPU, and a CPU hotplug hook (`ours/cpu_hotplug_hook.hpp`, Timers level) that cancels a CPU's as it goes offline, and beats once and arms it as it comes back.
 - `kernel.lockup.threshold=<seconds>` is parsed with the other boot options (`ours::boot::BootOptions::lockup_threshold()`).
 - `ours::arch_mp_send_nmi()` (`ours/arch/mp.hpp`): an NMI to each CPU of a set, bounded per target.
 - A call to `lockup_detector::on_nmi()` from the NMI vector, with the per-CPU data in place (x86: `faults.cpp`).
@@ -35,7 +35,7 @@ test/                      host tests of the check
 
 ## Reading a report
 
-The first lines say what the report is about: `lockup: cpu<N> had no heartbeat for <T> s, found by cpu<M>`, followed by how many checks in a row each CPU went without a beat as cpu<M> counted them (the larger the count, the earlier that CPU went quiet), or `lockup: dump asked for by an NMI on cpu<N>`. Then one block per CPU: thread, pc, whether interrupts were on, the spin locks it held, the beats it had had (its heartbeat), its registers and its backtrace. The beats are counted from the moment the checker armed, one a second, so a CPU that went quiet early is behind the others by its seconds of silence: in a dump asked for from outside, where no CPU still beats and no checker has counts, they are what says in what order the CPUs stopped.
+The first lines say what the report is about: `lockup: cpu<N> had no heartbeat for <T> s, found by cpu<M>`, followed by how many checks in a row each CPU went without a beat as cpu<M> counted them (the larger the count, the earlier that CPU went quiet), or `lockup: dump asked for by an NMI on cpu<N>`. Then one block per CPU: thread, pc, whether interrupts were on, the spin locks it held, the beats it had had (its heartbeat), its registers and its backtrace. The beats are counted from the moment the checker armed, one a second, so a CPU that went quiet early is behind the others by its seconds of silence (one that has been offline is behind by its time away as well): in a dump asked for from outside, where no CPU still beats and no checker has counts, they are what says in what order the CPUs stopped.
 
 Addresses are offsets from the start of the kernel image, which is linked at 0: look them up in the image's unstripped ELF with `prebuilt/clang/llvm-23/bin/llvm-objdump -d` or `llvm-nm -n`. The dbg image's ELF is `kernel_x86.dbg.1/obj/kernel/products/bin/vmours.with-tests` in the build directory, the rel image's `kernel_x86.dbg.0/obj/kernel/products/bin/vmours` (the `debug` entries of `kernel.dev.dbg_1.debug.json` and `kernel.dev.debug.json`). A backtrace is a frame-pointer walk bounded to the running thread's kernel stack, so it loses a leaf function's caller and stops at a stack it cannot see.
 
