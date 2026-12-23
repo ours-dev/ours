@@ -1,25 +1,5 @@
 # event-ring outstanding repairs
 
-## 1. A send run reads a badge it no longer holds a reference to
-
-**Severity**
-High: a read of freed memory that a program can reach, though it takes two threads and the last handle of a badge.
-
-**Symptom**
-Latent, not seen. A process with several threads sends two entries through two handles in one `ring_enter` while another thread closes the first: the first message may be dropped or kept by what the freed badge's memory holds.
-
-**Cause**
-`EndpointTarget` holds one reference to a badge. `commit_fast_inline_run` stores a raw pointer to it in each entry it collects (`sends[].badge`) and reads it at delivery (`item.badge->is_revoked()`). Looking up the next target replaces the reference.
-
-**Change**
-Not decided. Candidates: end a locked run where the target changes, which costs nothing per entry and loses batching across targets; keep a reference in each entry, which adds two atomic operations to each.
-
-**Reference**
-None, this project's own design.
-
-**Acceptance**
-A kernel test with two targets in one run shows the first badge still referenced at delivery.
-
 ## 2. `uandle_mint` copies a handle that lacks `Rights::Duplicate`
 
 **Severity**

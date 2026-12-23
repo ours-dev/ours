@@ -2262,6 +2262,8 @@ auto EventBroker::commit_fast_inline_run(DomainCapSpace &sender_space,
 
         if (is_object_uandle(sqe.target)) {
             if (sqe.target != endpoint.handle) {
+                // Entries already collected point at the badge |endpoint| holds, so it is never
+                // replaced under them: a second handle starts the next run.
                 if (send_len > 0u) {
                     break;
                 }
