@@ -149,6 +149,11 @@ kernel_test("hotplug") {
   deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
 }
 
+kernel_test("wake_place") {
+  sources = [ "wake_place_test.cpp" ]
+  deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
+}
+
 kernel_test("steal") {
   sources = [ "steal_test.cpp" ]
   deps = _HEADER_DEPS + [
@@ -492,6 +497,7 @@ source_set("kernel.tests") {
     ":resource",
     ":sleep",
     ":steal",
+    ":wake_place",
     ":thread_join",
     ":tick_replace",
     ":timer",

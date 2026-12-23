@@ -244,25 +244,25 @@ Zircon `Scheduler::ChangeCpuAffinity` path (names from memory); Linux `__set_cpu
 **Acceptance**
 A test narrows the hard affinity of a queued spinner to another CPU and sees it run there and never again on the first, with `steal.test` and `hotplug.test` passing.
 
-## 26. The priority-inheritance walk does not ask whether the thread is queued where its CPU says
+## 26. No test moves a thread while the priority-inheritance walk changes it
 
 **Severity**
-Medium: not reached today, since nothing calls `Scheduler::Pi::common()`.
+Low: a missing test. The check the walk needs is in the code.
 
 **Symptom**
-Latent, cannot be triggered today: nothing calls `Scheduler::Pi::common()`. (A drift in `m_num_queued_threads` or `m_total_weight` hurts more since `steal()`: they used to be written and not read to decide anything, and now choose a victim and an amount. The window is also up to `MAX_BATCH` threads wide, and a thread waits there for the ones before it to be queued on the thief.) It reads the thread's `curr_cpu()`, takes that CPU's run queue lock and, for a Ready thread, dequeues and re-enqueues it. A thread in the Migrating window (taken off a queue by `deactivate_thread()` and not yet queued again) still names its old CPU, and is Ready, so the walk would dequeue it from a queue it is not in: `Scheduler::dequeue_thread()` decrements `m_num_queued_threads` and `m_total_weight` without a membership test, and the re-enqueue would put the thread on the old CPU's queue while it is activated on another. Read off the code, not run. The window is `deactivate()`'s and `steal()`'s.
+None observed. `Scheduler::Pi::common()` reaches the thread's run queue through `Scheduler::with_thread_rq()`, which waits out a move, but nothing exercises the walk against one.
 
 **Cause**
-`assert_thread_in_scheduler()` checks the CPU, not the queue, and the Migrating transient state is not looked at.
+`override_stress` changes profiles while two threads hand a CPU to each other; nothing runs it against `steal()` or `deactivate()` and compares the queue counts with the queues' contents.
 
 **Change**
-Look at the transient state under the lock (the thread's `RunQueueState`) and skip the dequeue and re-enqueue when it is Migrating, leaving the new priority to be read when the thread is activated.
+A stress that changes a thread's priority while another CPU moves it.
 
 **Reference**
 None, this project's own design.
 
 **Acceptance**
-A test changes the priority of a thread while another CPU moves it (a stress with `steal()` running) and ends with the queue counts equal to the queues' contents.
+The stress runs with `steal()` moving the thread and ends with the queue counts equal to the queues' contents.
 
 ## 30. `DpcRunner::enqueue()` resolves the CPU twice
 
@@ -403,23 +403,3 @@ None, this project's own test.
 
 **Acceptance**
 Either 100 runs on the four-node lane with stealing on and none hangs (and the item is closed as unreproduced, with the count), or a run hangs and the lockup report is read into this item's Cause.
-
-## 38. A thread woken as its CPU goes offline can be queued on a CPU that no longer runs it
-
-**Severity**
-Low: a window of microseconds per CPU going offline, and the thread is served again when that CPU returns or another wake-up moves it; it would matter for a thread that is the only one doing something (a balancing worker).
-
-**Symptom**
-Latent, found by reading, not run. `Scheduler::unpark_thread()` (`scheduler.cpp`) asks `select_target_cpu()` for a CPU, which reads the Active mask, and then `do_unpark_thread()` takes that CPU's lock and queues the thread with `activate_thread()`. Nothing re-checks, under that lock, that the CPU is still Active. `Scheduler::Current::deactivate()` clears Active under the same lock and then drains the queue, once. A wake that picks the CPU before `deactivate()` clears Active and takes the lock after it has drained leaves the thread Ready on a queue that nothing will serve until the CPU is brought back online; `reschedule_mask()` skips an inactive CPU, so no IPI is sent either. A comment at the end of `select_target_cpu()` says `do_unpark_thread()` "re-selects through `find_active_scheduler_for()` when the thread actually becomes runnable"; the code does not.
-
-**Cause**
-`deactivate()` and the two paths that move a thread to another CPU (`Scheduler::Current::deactivate()`'s own hand-over and `steal_work_from()`'s fallback) go through `find_active_scheduler_for()`, which takes the target's lock and tests Active under it. The wake-up path was written before that existed and was left with the comment of the plan.
-
-**Change**
-The author's, with options: place the thread through `find_active_scheduler_for()` in `unpark_thread()` and `do_unpark_thread()`, as the other two paths do (the lambda queues it and `unpark_preempt()`s it under the target's lock); or test `is_state_active()` under the lock in `do_unpark_thread()` and re-select on a miss. None is chosen.
-
-**Reference**
-Zircon `Scheduler::UnblockCommon()` (`kernel/kernel/scheduler.cc`, local checkout) loops: `FindTargetCpu()`, take that scheduler's lock, insert the thread only `if (target->IsSchedulerActiveLocked())`, otherwise count a retry (`IncFindTargetCpuRetriesKcounter()`) and choose again. That is the re-check under the lock that the wake-up path here lacks.
-
-**Acceptance**
-`hotplug.test` with a thread that wakes every few hundred microseconds on the CPU being taken offline never leaves it unserved (a counter of wakes against runs), or the item is closed by the wake-up path using `find_active_scheduler_for()`.

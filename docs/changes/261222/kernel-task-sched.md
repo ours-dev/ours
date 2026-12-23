@@ -834,3 +834,44 @@ None: the user has paused predictions.
 1. Why can 55 requests for a reschedule end in two interrupts?
 2. Why does no change of weight put the waiting thread ahead while the running one is owed service?
 3. Why did taking the best of four rounds not help?
+
+## A wake can no longer queue a thread on a CPU that stopped taking threads (2026-12-22)
+
+**Files**
+- `kernel/include/ours/task/scheduler.hpp` — `Scheduler::with_target_rq()` and `with_thread_rq()`, the two ways to a remote run queue
+- `kernel/kernel/task/scheduler.cpp` — wake-up, hand-over, steal fallback and deactivate place through `with_target_rq()`; `do_unpark_thread()` expects the lock held; `with_target_scheduler` removed
+- `kernel/kernel/task/scheduler_pi.cpp` — the priority walk uses `with_thread_rq()`
+- `kernel/tests/wake_place_test.cpp` — `WakePlace.*`
+
+**Symptom**
+A thread woken as its CPU went offline was left Ready on a queue nothing serves until the CPU came back. Reproduced by `WakePlace.AWakeLeavesACpuThatStoppedTakingThreads` before the change.
+
+**Cause**
+The CPU is selected from the Active mask without a lock, and `deactivate()` clears Active and drains its queue under the run queue lock, once. Only a test of Active made under that same lock can tell whether the insert comes before the drain. The paths that move threads made it; the wake-up path, written earlier, took the lock and inserted. The cause under that is that each caller opened its own way to a remote queue, so the check was each caller's to remember.
+
+**Change**
+One function per question a caller can have: "place this thread" (`with_target_rq()`) and "act where this thread is" (`with_thread_rq()`). Both lock, check, and retry. `with_target_rq()` takes the first candidate from the caller, so `UnparkOptions::ThisCpu` is a preference that an inactive CPU refuses.
+
+When no active CPU may run the thread (all allowed CPUs going offline, or none active yet), it is queued where it was first put. The old helper spun for ever in that case (260903 scheduler item 6).
+
+The design sketched a returned guard; a callback was kept because `Guard` cannot be returned and the existing helper already had this shape.
+
+**Reference**
+Zircon `Scheduler::UnblockCommon()` (the retry on `IsSchedulerActiveLocked()`), Linux `task_rq_lock()` (the re-check of the CPU and of a move in progress).
+
+**Verification**
+`WakePlace.*` failed 1 of 2 before and passes after. `./ours test`: dbg 48 passed / 5 skipped, rel 46 / 8, host 198, ktest 176 / 40 skipped, 0 failed. clang-tidy reports nothing in the changed files. The window itself was not raced: the test holds it open with `set_active(false)`.
+
+**Deliberately not done**
+`set_cpu_affinity()` and `migrate_thread()` (item 25) are not wired to the new functions; that is a later step of `.agents/tasks/sched-core/`. No discipline implements `select_target_cpu`; one that answered an inactive CPU every time would make `with_target_rq()` loop, as it would have looped the old helper.
+
+**How it was found**
+By reading, during a review of the scheduler (`.agents/tasks/sched-core/DESIGN.md`).
+
+**The user's prediction**
+None
+
+**Three questions you should be able to answer**
+1. Why must Active be tested under the run queue lock and not only when the CPU is selected?
+2. Why does `with_target_rq()` terminate when every allowed CPU is inactive?
+3. Why does `with_thread_rq()` release the lock before trying again when the thread is Migrating?

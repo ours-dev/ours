@@ -19,6 +19,7 @@
 #include <atomic>
 #include <utility> // std::to_underlying
 
+#include <arch/spin_hint.hpp>
 #include <gktl/canary.hpp>
 #include <ustl/chrono/duration.hpp>
 #include <ustl/dyn.hpp>
@@ -251,6 +252,26 @@ class Scheduler {
     /// Ask the discipline for a CPU, then fall back to the affinity and load checks.
     static auto select_target_cpu(Thread *thread) -> CpuNum;
 
+    /// The two ways to a run queue that need not be the running CPU's. A caller knows either the
+    /// thread it wants to place or the one it wants to change where it is, and both answers can be
+    /// out of date by the time a lock is held, so each checks under the lock and tries again.
+    ///
+    /// with_target_rq() calls |f| with the scheduler of a CPU that takes |thread|, its run queue lock
+    /// held and interrupts off, and answers that CPU: |first|, or, if that one has stopped taking
+    /// threads (deactivate() clears Active under the same lock), another selection. A thread that
+    /// no active CPU may run is taken where it was first put, and waits there.
+    ///
+    /// with_thread_rq() does the same for the CPU |thread| is on, once no move of it is under way. The
+    /// caller holds |thread|'s PI lock.
+    ///
+    /// |f| takes a Scheduler &. The analysis does not follow a lock into a lambda, so |f| starts
+    /// with m_run_queue.m_rqlock.assert_held().
+    template <typename F>
+    static auto with_target_rq(Thread *thread, CpuNum first, F f) -> CpuNum;
+
+    template <typename F>
+    static auto with_thread_rq(Thread &thread, F f) -> void;
+
     /// The core internal scheduling routine. Regardless whether IRQ and preemption was either
     /// disabled or not, it mainly do the following things about scheduling behaviour itself:
     ///     1) Acquires the lock of runqueue.
@@ -339,15 +360,10 @@ class Scheduler {
 
     /// Unpark the given |thread| with specified flags |control| on this scheduler.
     ///
-    /// The caller holds |thread|'s PI lock and keeps it -- this does not drop
-    /// it, whatever the previous comment said. The runqueue lock is taken and
-    /// released inside, in one Guard scope, which is why it is TA_EXCLUDES
-    /// and not TA_ACQUIRE: the caller must come in without it and leaves
-    /// without it. (TA_ACQUIRE would mean "held on return", the contract of
-    /// a lock() function, and the analysis duly reported the Guard's release
-    /// as "expecting lock to be held at the end of function".)
+    /// The caller holds |thread|'s PI lock and keeps it, and this scheduler's run queue lock, from
+    /// with_target_rq().
     TA_REQUIRES(thread->get_pi_lock())
-    TA_EXCLUDES(get_lock())
+    TA_REQUIRES(get_lock())
     auto do_unpark_thread(Thread *thread, UnparkOptions options) -> void;
 
     /// Evaulates the given |thread| whether be able to preempt current thread.
@@ -522,6 +538,44 @@ class Scheduler::Current: public mm::CpuLocal::Current<Scheduler> {
         self.set_state(state, on);
     }
 };
+
+template <typename F>
+auto Scheduler::with_target_rq(Thread *thread, CpuNum const first, F f) -> CpuNum {
+    for (auto cpu = first;; cpu = select_target_cpu(thread)) {
+        auto &self = Current::get(cpu);
+        self.m_canary.verify<Self>();
+
+        Guard<sync::SpinLock, IrqSave> guard{self.get_lock()};
+        // Refused only while some active CPU may run the thread, which the next selection then
+        // names, so this ends.
+        if (self.is_state_active() || thread->scheduler_state()
+                                          .cpu_affinity()
+                                          .get_available_mask(peek_active_mask())
+                                          .none()) {
+            f(self);
+            return cpu;
+        }
+    }
+}
+
+template <typename F>
+auto Scheduler::with_thread_rq(Thread &thread, F f) -> void {
+    auto &state = thread.scheduler_state();
+    for (;;) {
+        auto const cpu = state.curr_cpu();
+        auto &self = Current::get(cpu);
+        {
+            Guard<sync::SpinLock, IrqSave> guard{self.get_lock()};
+            // A thread that is Migrating is on no queue and still names the CPU it left. That
+            // window is the two locks of a move, which no thread waits for while it is in it.
+            if (state.curr_cpu() == cpu && !state.runqueue_state().is_transient_state_migrating()) {
+                f(self);
+                return;
+            }
+        }
+        arch::spin_hint();
+    }
+}
 
 } // namespace ours::task
 

@@ -2,7 +2,6 @@
 
 #include "ours/task/schedule.hpp"
 #include "ours/task/scheduler.hpp"
-#include <arch/spin_hint.hpp>
 #include <gktl/counter.hpp>
 
 namespace ours::task {
@@ -55,9 +54,7 @@ class Scheduler::Pi {
 /// nests inside the PI lock the caller holds. It may have left by the time the lock is held, and
 /// it may be on its way: a thread that is Migrating is on no queue and still names the CPU it
 /// left, so dequeuing it would take it off a queue it is not in and would leave the queue's count
-/// and weight one thread short. That window is the two locks of a move, which no thread waits for
-/// while it is in, so this waits for it to close, outside the lock, and reads where the thread is
-/// again.
+/// and weight one thread short. with_thread_rq() waits for that window to close.
 ///
 /// A thread that is on no queue and not running -- one that has not started, or is asleep -- has
 /// only its profile to recompute: its weight is read when it is enqueued, which is when it wakes.
@@ -102,16 +99,8 @@ auto Scheduler::Pi::common(Upstream &upstream, Thread &thread,
     }
 
     auto resched_cpu = INVALID_CPU_NUM;
-    for (;;) {
-        auto const which_cpu = context.curr_cpu();
-        auto &scheduler = Scheduler::Current::get(which_cpu);
-        Guard<sync::SpinLock, IrqSave> guard{scheduler.get_lock()};
-
-        if (context.curr_cpu() != which_cpu ||
-            context.runqueue_state().is_transient_state_migrating()) {
-            arch::spin_hint();
-            continue;
-        }
+    with_thread_rq(thread, [&](Scheduler &scheduler) {
+        scheduler.m_run_queue.m_rqlock.assert_held();
 
         auto const old_ep = profile.effective;
 
@@ -153,14 +142,13 @@ auto Scheduler::Pi::common(Upstream &upstream, Thread &thread,
         auto *const curr = scheduler.m_run_queue.current_thread();
         auto const theirs = curr->scheduler_state().discipline();
         if (curr->is_idle_thread() || context.discipline() > theirs) {
-            resched_cpu = which_cpu;
+            resched_cpu = scheduler.m_run_queue.which_cpu();
         } else if (context.discipline() == theirs &&
                    context.schedule()->profile_changed_preempt(scheduler.m_run_queue, curr, &thread,
                                                                old_ep)) {
-            resched_cpu = which_cpu;
+            resched_cpu = scheduler.m_run_queue.which_cpu();
         }
-        break;
-    }
+    });
 
     if (resched_cpu != INVALID_CPU_NUM) {
         SCHEDULE_PROFILE_RESCHEDULES.add(resched_cpu, 1);
