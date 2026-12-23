@@ -27,7 +27,7 @@ Non-goals:
 
 ### First step: borrowing from a table only one thread removes from
 
-Decided and built, ahead of the rest. It delays no release and needs no reclaimer, and it covers only processes that have never started a second thread.
+Built ahead of the rest, measured, and taken out again on 2026-12-22: it gained only for processes of one thread, and every ring send paid for deciding whether it applied (`docs/perf/261222/handle-lookup.md`, stages 2 to 4). What follows in this section describes what was built. It delays no release and needs no reclaimer, and it covers only processes that have never started a second thread.
 
 | Object | What it is |
 |---|---|

@@ -189,8 +189,6 @@ auto ProcessDispatcher::start(ThreadDispatcher &thread, VirtAddr const entry, Vi
         {.entry = entry, .stack = stack, .arg1 = std::to_underlying(arg1_value), .arg2 = arg2},
         true);
     if (Status::Ok != status && arg1_value != ours::Uandle::Invalid) {
-        // Another start may have won, so a thread may be running that borrows from the table.
-        m_handle_table->share();
         auto _ = m_handle_table->remove(arg1_value);
     }
     return status;
@@ -230,12 +228,6 @@ auto ProcessDispatcher::start_with_raw_arg1(ThreadDispatcher &thread, VirtAddr c
 auto ProcessDispatcher::attach_thread(ThreadDispatcher &thread, bool const first_thread,
                                       ThreadDispatcher::TaskState const &entry) -> Status {
     m_canary.verify<Self>();
-
-    // A later thread can take a handle out while another has one borrowed, so borrowing ends
-    // before it can run. Outside the lock: share() waits for every CPU.
-    if (!first_thread) {
-        m_handle_table->share();
-    }
 
     Guard guard{get_lock()};
 

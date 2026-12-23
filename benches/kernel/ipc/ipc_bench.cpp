@@ -1296,8 +1296,8 @@ namespace {
     // =========================================================================
 
     /// Another thread that takes a table's lock over and over, as a process passing handles to the
-    /// table's owner does, but never stopping: the worst a lookup can meet. It only looks up, since
-    /// a table that is borrowed from has one remover. Does nothing until start().
+    /// table's owner does, but never stopping: the worst a lookup can meet. It only looks up, so
+    /// what it costs the owner is the lock alone. Does nothing until start().
     class BusyTable {
       public:
         BusyTable() = default;

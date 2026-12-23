@@ -42,31 +42,12 @@ namespace ours::task {
 /// (a handler, or inside a spin lock), in which case it changes nothing.
 class IrqRcuReadGuard final {
   public:
-    enum class Defer {};
-
-    IrqRcuReadGuard() : IrqRcuReadGuard(Defer{}) {
-        open();
-    }
-
-    /// A guard that protects nothing until open(), for a function that reads on only some of
-    /// its paths.
-    explicit IrqRcuReadGuard(Defer)
-        : m_irqs(arch::AutoInterruptDisabler::Defer{}), m_preempt(AutoPreemptDisabler::Defer) {}
-
-    /// Begins the read, which lasts as long as the guard. Does nothing to one already open.
-    auto open() -> void {
-        m_irqs.disable();
+    IrqRcuReadGuard() : m_preempt(AutoPreemptDisabler::Defer) {
         // After interrupts are off, so the current thread cannot change under the check; before the
         // first thread there is none.
         if (Thread::Current::get() != nullptr) {
             m_preempt.disable();
         }
-    }
-
-    /// Ends the read early. Nothing found under it is used after this.
-    auto close() -> void {
-        m_preempt.enable();
-        m_irqs.reenable();
     }
 
     USTL_NO_MOVEABLE_AND_COPYABLE(IrqRcuReadGuard);

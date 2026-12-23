@@ -9,7 +9,7 @@ High: a read of freed memory that a program can reach, though it takes two threa
 Latent, not seen. A process with several threads sends two entries through two handles in one `ring_enter` while another thread closes the first: the first message may be dropped or kept by what the freed badge's memory holds.
 
 **Cause**
-`EndpointTarget` holds one reference to a badge. `commit_fast_inline_run` stores a raw pointer to it in each entry it collects (`sends[].badge`) and reads it at delivery (`item.badge->is_revoked()`). Looking up the next target replaces the reference. Only the locked lookup has this: a borrowed run is covered by its `IrqRcuReadGuard`, since nothing can take a handle out meanwhile.
+`EndpointTarget` holds one reference to a badge. `commit_fast_inline_run` stores a raw pointer to it in each entry it collects (`sends[].badge`) and reads it at delivery (`item.badge->is_revoked()`). Looking up the next target replaces the reference.
 
 **Change**
 Not decided. Candidates: end a locked run where the target changes, which costs nothing per entry and loses batching across targets; keep a reference in each entry, which adds two atomic operations to each.
@@ -18,7 +18,7 @@ Not decided. Candidates: end a locked run where the target changes, which costs 
 None, this project's own design.
 
 **Acceptance**
-A kernel test whose table is shared, with two targets in one run, shows the first badge still referenced at delivery.
+A kernel test with two targets in one run shows the first badge still referenced at delivery.
 
 ## 2. `uandle_mint` copies a handle that lacks `Rights::Duplicate`
 
@@ -79,24 +79,3 @@ None, this project's own design.
 
 **Acceptance**
 `ipc.bench` before and after on the two endpoint cases, and no change on the six others.
-
-## 5. A send from a table of several threads costs more since the borrow
-
-**Severity**
-Medium: 2% to 9% on the endpoint sends of every process of several threads, and 13 to 72 instructions on ring sends that use no endpoint.
-
-**Symptom**
-`endpoint-bench` after `b7330284e`: with two threads, a call takes 3783 instructions against 3696, and sixteen messages taking two endpoints in turn 16883 against 15539 (`docs/perf/261222/handle-lookup.md`, stage 3).
-
-**Cause**
-`borrow_or_resolve_endpoint()` finds the process and compares the domain before asking `resolve_endpoint()`, which does both again: about 55 instructions a lookup. About 29 more remain with it bypassed, and ring sends with no lookup at all pay too; `EndpointTarget` now holding a read guard is the suspect, not isolated.
-
-**Change**
-Not decided. Deciding once a run whether it may borrow was tried (`7f857dfdf`, branch `exp/handle-borrow-fix`, stage 4): with two threads 31 to 80 instructions an operation remain, and the ring cases are no better, up to 96 over `5ad3dbc90`. What is left to choose is merging that, or taking the borrow out.
-
-**Reference**
-None, this project's own design.
-
-**Acceptance**
-`endpoint-bench` with two threads and `ipc.bench`'s ring cases within 10 instructions an operation of `5ad3dbc90`, and the one-thread gain kept.
-

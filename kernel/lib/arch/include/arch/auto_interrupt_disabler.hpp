@@ -21,15 +21,6 @@ class AutoInterruptDisabler {
         reenable();
     }
 
-    /// Turns interrupts off for the rest of the scope, for one made with Defer or given back
-    /// early. Does nothing while this scope already holds them off.
-    auto disable() -> void {
-        if (!m_restore) {
-            m_state = local_irq_save_state();
-            m_restore = true;
-        }
-    }
-
     auto reenable() -> void {
         if (m_restore) {
             local_irq_restore_state(m_state);

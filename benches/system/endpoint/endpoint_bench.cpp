@@ -5,7 +5,7 @@
 /// process's, not one a kernel benchmark made up. Run from the user shell as `endpoint-bench`.
 ///
 /// The process is client and server both, on two rings. Each case is timed with one thread, then
-/// again after a second thread has been started, which ends borrowing from the table for good.
+/// again after a second thread has been started, as in a process whose table several threads use.
 /// Samples are printed once all are taken, one CSV line each.
 
 #include <ours/event_ring.hpp>

@@ -165,3 +165,46 @@ None.
 2. Why does `share()` wait for a grace period after setting the mark, and why must a second caller not skip that wait?
 3. Why does a run that has borrowed keep borrowing after the mark is set?
 
+## The send borrow is taken out again (2026-12-22)
+
+**Files**
+- `kernel/object/include/ours/object/handle_table.hpp`, `kernel/object/handle_table.cpp`, `kernel/object/process_dispatcher.cpp` — the shared mark, `share()` and `borrow()` are gone
+- `kernel/include/ours/task/irq_rcu.hpp`, `kernel/lib/arch/include/arch/auto_interrupt_disabler.hpp` — the deferred read guard and `disable()` are gone
+- `kernel/lib/event_ring_k/include/event_ring_k/event_broker.hpp`, `kernel/lib/event_ring_k/src/event_broker.cpp` — every send run takes the locked lookup again
+- `kernel/tests/BUILD.gn` — the borrow's four tests are no longer built; `kernel/tests/handle_borrow_test.cpp` itself is not deleted by this change
+- `benches/system/endpoint/endpoint_bench.cpp`, `benches/kernel/ipc/ipc_bench.cpp` — comments only
+
+**Symptom**
+Every process of several threads paid about 80 more instructions a lookup, ring sends that use no endpoint paid up to 96 more a `ring_enter`, and a run that borrowed kept interrupts off two to three times as long (`docs/perf/261222/handle-lookup.md`, stages 3 and 4).
+
+**Cause**
+Whether a run may borrow has to be decided before each send run, on the path every ring send takes. What the borrow saved went only to processes of one thread, and no program at boot is one that sends to an endpoint.
+
+**Change**
+The eight kernel files are as they were before `b7330284e`:
+
+```cpp
+if (resolve_endpoint(sender_space, sqe.target, &endpoint) != Status::Ok) {
+```
+
+Given up: about 65 instructions on a call through an endpoint and 10% on a batch that takes two endpoints in turn, both for a process of one thread; and, where another thread takes the table's lock without pause, a locked lookup whose median is about a third slower than the borrow (emulator clock, direction only). The second shape of the borrow is kept at `7f857dfdf` on `exp/handle-borrow-fix`. The benchmarks and the report stay.
+
+**Reference**
+None, this project's own design.
+
+**Verification**
+`boot_check.py`: dbg 51 passed, rel 49 passed and 7/7 required, 189 host tests, and `ktest all` 181 run, 164 passed, 17 skipped, which is the earlier count less the four borrow tests. The counts of `5ad3dbc90` in the report were not measured again on this tree.
+
+**Deliberately not done**
+The deferred release for every table (`.agents/tasks/handle-lockfree-lookup/DESIGN.md`) stays proposed.
+
+**How it was found**
+Measured case by case, after the first measurement covered too few cases to judge by.
+
+**The user's prediction**
+None.
+
+**Three questions you should be able to answer**
+1. Why did a ring send that looks up no handle pay for the borrow?
+2. Why did a run that borrowed keep interrupts off longer than a locked run?
+3. What would a program have to look like for the borrow to be worth having?

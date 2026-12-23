@@ -9,10 +9,7 @@
 #include <ours/object/handle.hpp>
 #include <ours/status.hpp>
 #include <ours/sync/mutex.hpp>
-#include <ours/task/irq_rcu.hpp>
 #include <ours/types.hpp>
-
-#include <atomic>
 
 #include <ustl/box.hpp>
 #include <ustl/rc.hpp>
@@ -53,10 +50,6 @@ struct RevocationTarget {
 /// Locking: one Mutex per table. No Handle is ever destroyed under it, because destroying the last
 /// handle to an object runs its on_zero_handles(), which may take that object's lock; remove()
 /// hands the handle back and the caller lets it go after the lock is released.
-///
-/// Borrowing: while one thread is the only one that takes handles out, that thread may read one
-/// with no lock and no reference (may_borrow(), borrow()). share() ends that for good, and has to
-/// return before any other thread takes a handle out. Adding a handle needs no share().
 class HandleTable: public ustl::RefCounted<HandleTable, ustl::sync::ThreadSafePolicy> {
     using Self = HandleTable;
 
@@ -220,34 +213,7 @@ class HandleTable: public ustl::RefCounted<HandleTable, ustl::sync::ThreadSafePo
     auto attach_port_observer(ours::Uandle value, ours::Uandle port, u64 key, Signals signals,
                               WaitAsyncOptions options) -> Status;
 
-    /// Whether borrowing from this table has ended. Never goes back.
-    [[nodiscard]]
-    auto is_shared() const -> bool {
-        return m_shared.load(std::memory_order_acquire);
-    }
-
-    /// Ends borrowing, and returns once every borrow that began before the call has ended. Has
-    /// the constraints of task::irq_rcu_synchronize(), which it calls.
-    auto share() -> void;
-
-    /// Whether the calling thread may borrow() for as long as |guard| is open. Only a thread of
-    /// the process whose table this is may ask.
-    [[nodiscard]]
-    auto may_borrow(task::IrqRcuReadGuard const &) const -> bool {
-        return !is_shared();
-    }
-
-    /// The handle |value| names, read with no lock and no reference; null when it names none
-    /// here or a revoked one. Only after may_borrow() answered true under the same guard, and
-    /// the handle and its object are used only while that guard is open.
-    [[nodiscard]]
-    auto borrow(task::IrqRcuReadGuard const &, ours::Uandle value) const -> Handle *;
-
   private:
-    /// The five checks, for a caller that keeps the handle from being taken out meanwhile.
-    [[nodiscard]]
-    auto find(ours::Uandle value) const -> Handle *;
-
     /// The five checks. Null when any of them fails.
     /// The handle |value| names in this table, if it can be used: a revoked one is not found.
     [[nodiscard]]
@@ -271,11 +237,6 @@ class HandleTable: public ustl::RefCounted<HandleTable, ustl::sync::ThreadSafePo
     /// Zero until there is a CPRNG to draw it from; the other four checks do
     /// not depend on it.
     u32 const m_random;
-
-    /// No borrow begins once this is set; m_share_done says that those begun before have ended,
-    /// which a second caller of share() must not take for granted while the first still waits.
-    std::atomic<bool> m_shared{false};
-    std::atomic<bool> m_share_done{false};
 
     mutable lockdep::Lock<sync::Mutex> m_lock{lockdep::lock_class<struct HandleTableLock>()};
     Handle::TableList m_handles TA_GUARDED(m_lock);

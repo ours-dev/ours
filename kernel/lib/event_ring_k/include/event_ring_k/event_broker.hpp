@@ -22,7 +22,6 @@
 #include <ours/sync/mutex.hpp>
 #include <ours/sync/spin_lock.hpp>
 #include <ours/syscall.hpp>
-#include <ours/task/irq_rcu.hpp>
 #include <ours/time/timer.hpp>
 #include <ours/types.hpp>
 
@@ -99,9 +98,7 @@ class EventBroker final {
     static auto global() noexcept -> EventBroker &;
 
     /// The table a submission's handles are decoded in, for a domain that is no process: a
-    /// kernel test's. A process's domain takes its table when it is made. A send borrows from
-    /// the table while it is not shared, so a caller whose other threads take handles out of it
-    /// calls HandleTable::share() first.
+    /// kernel test's. A process's domain takes its table when it is made.
     [[nodiscard]]
     auto bind_handle_table(KoId domain_koid, ustl::Arc<object::HandleTable> table) -> Status;
 
@@ -388,21 +385,12 @@ class EventBroker final {
     };
 
     /// What a submission's object handle named: an endpoint, the rights the handle holds and
-    /// its badge. Empty until resolve_endpoint() fills it. |endpoint| and |badge| are kept
-    /// either by the references beside them or, borrowed, by |borrow|.
+    /// its badge. Empty until resolve_endpoint() fills it.
     struct EndpointTarget {
         ours::Uandle handle = ours::Uandle::Invalid;
-        object::EndpointDispatcher *endpoint = nullptr;
-        object::Badge const *badge = nullptr;
+        ustl::Arc<object::EndpointDispatcher> endpoint{};
+        ustl::Arc<object::Badge> badge{};
         Rights rights = Rights::None;
-        ustl::Arc<object::EndpointDispatcher> endpoint_ref{};
-        ustl::Arc<object::Badge> badge_ref{};
-        /// The table this borrows from, once a lookup has; the lookups after it borrow too.
-        object::HandleTable const *borrowed_from = nullptr;
-        /// Keeps a table bound to a made-up domain while it is borrowed from.
-        ustl::Arc<object::HandleTable> table_ref{};
-        /// Last, so that the read ends before any reference above is let go.
-        task::IrqRcuReadGuard borrow{task::IrqRcuReadGuard::Defer{}};
 
         [[nodiscard]]
         auto has(Rights const needed) const -> bool {
@@ -650,13 +638,6 @@ class EventBroker final {
     [[nodiscard]]
     auto resolve_endpoint(DomainCapSpace const &sender_space, ours::Uandle handle,
                           EndpointTarget *out) noexcept -> Status;
-
-    /// resolve_endpoint() with no lock and no reference where the sender's table is still one
-    /// thread's: |out| then holds interrupts off until it goes, so its holder may not sleep.
-    /// Falls back to resolve_endpoint() otherwise.
-    [[nodiscard]]
-    auto borrow_or_resolve_endpoint(DomainCapSpace const &sender_space, ours::Uandle handle,
-                                    EndpointTarget *out) noexcept -> Status;
 
     [[nodiscard]]
     auto ring_is_live(RingId ring_id) const noexcept -> bool;
