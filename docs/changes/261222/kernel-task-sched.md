@@ -757,6 +757,7 @@ Linux `sysctl_sched_base_slice` (`kernel/sched/fair.c`): 0.7 ms times 1 + log2 o
 - The locks, the wait queues, priority inheritance and stealing (`MutexStress`, `RwLockStress`, `OverrideStress`, `Steal`, `Pi*`, `Mutex*`, `WaitKey`): 38 tests, six times in one boot, no failure.
 - `ktest sel=all` in shuffled orders, five boots under Fair and one under round-robin: no failure but the timer test above, before its fix, and `FairPick` in some orders, which fail at 64 ms as well (`docs/repairs/261222/kernel-task-sched.md` item 4).
 - `boot_check.py`, both images. Fair: host tests 198 passed, `ktest` 189 passed, 19 skipped. Round-robin: 198 passed, `ktest` 167 passed, 41 skipped. `clang-tidy` reports nothing on the changed lines.
+- In the main checkout after the merge, one `ktest` run of two under round-robin ended in a double fault: a kernel stack that ran out. Stacks come as near to their end at 64 ms (`docs/repairs/261222/mm.md` item 1).
 
 **Deliberately not done**
 - Round-robin was not measured. It is out of the scheduler work's scope by the user's decision of 2026-12-22; it is built and its tests pass.
