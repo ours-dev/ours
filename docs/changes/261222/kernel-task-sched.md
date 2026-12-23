@@ -634,3 +634,54 @@ None: the user has paused predictions.
 - Why must the clock be brought up to now before the weight changes, and not after?
 - Why is the running thread asked about only when it got lighter?
 - Why can a thread that is alone on its CPU owe nothing, and where is its debt until another comes?
+
+## The PI chain tests take their locks the way the kernel does, and no longer fail when another CPU holds one (2026-12-22)
+
+**Files**
+- `kernel/tests/pi_chain_test.cpp` — `build()` waits until each parked thread is off its CPU; `take_both()` and the two edge operations start again when told to back off
+
+**Symptom**
+`ktest sel=PiPropagate.*` failed in 6 of about 85 runs with a time slice of 64 ms, and in 7 of about 107 with one of 8 ms. Most said `take_first(owner_lock, token) is false: the runner's PI lock is free`. Two ended in a panic, `Assertion failed on m_owner != nullptr`, after every figure of the chain was off by the first waiter's weight.
+
+**Cause**
+The tests tried each lock once and took an answer of "back off" to mean that the kernel had left a lock held. Another CPU holds a thread's PI lock rightly, for a moment, in three cases the tests run into:
+
+1. A thread that parks is in its queue before it is off its CPU, and the thread switched to releases its PI lock. `build()` waited for the first and not the second.
+2. A CPU that switches to a thread takes the thread's PI lock. The runner had only just been resumed.
+3. A CPU that reschedules takes the lock of the thread it runs, and the weight the test itself hands the runner asks for that.
+
+`ChainSpinLock::acquire_in_chain()` answers "back off" whenever the holder's token is older. That is the ordinary answer to a contended lock and not a fault. The panic followed from the first failure: the step that names a queue's owner did nothing, the test went on, and the step that takes the owner back found none.
+
+**Change**
+`build()` takes and releases each parked thread's PI lock, which waits for the switch. The edge operations and the runner's test do what `Mutex` and `OwnedWaitQueue` do: wait for the first lock whoever holds it, and on "back off" from a later one release all and start again under the same token, which is then the older one.
+
+```cpp
+first.acquire_first_in_chain(token);
+while (second.acquire_in_chain(token) != Result::Ok) {
+    first.release();
+    first.acquire_first_in_chain(token);
+}
+```
+
+Rejected: a longer sleep before the locks are taken, which makes the window smaller and does not close it.
+
+**Reference**
+None, this project's own test. The loop is Zircon's `ChainLockTransaction` in small (`zircon/kernel/lib/kconcurrent/include/lib/kconcurrent/chainlock_transaction.h`).
+
+**Verification**
+- `ktest sel=PiPropagate.*:PiChain.*` 120 times in three boots at once: 120 passed.
+- `clang-tidy` reports nothing on the changed lines; `boot_check.py` as in the next entry, which was in the same tree.
+
+**Deliberately not done**
+The walks of the `PiChain` tests still take their first lock with one try. Their threads are parked and off their CPUs once `build()` returns, so nothing holds those locks.
+
+**How it was found**
+One of two boots of `ktest sel=all` before the commit of the slice panicked. The first line that was off said that the first waiter's weight had not reached the owner, and the step before it, which logs nothing when it cannot lock, had not named one. The rate was then taken on both slices, to see that the slice is not the cause.
+
+**The user's prediction**
+None: the user has paused predictions.
+
+**Three questions you should be able to answer**
+1. Why can a thread be in a wait queue while its PI lock is still held?
+2. Why does starting again under the same token end, where a new token might not?
+3. Why did a lock that was busy for a moment end in a panic?
