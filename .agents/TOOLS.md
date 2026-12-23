@@ -47,7 +47,8 @@ manual scans. Run any Python script with `--help` for exact flags.
   shell or `ktest` commands; `./ours ktest-icount` runs the
   same under deterministic `-icount`.
 - `./ours run qemu` / `./ours run vmware` — Boot an image
-  under QEMU or VMware.
+  under QEMU or VMware. `GUI=1` with `qemu_boot.py` opens a window, to type
+  on the PS/2 keyboard.
 - `./ours debug qemu` — Boot halted with gdbstub open for live
   debugging; `./ours debug add-disk` hot-adds a block device via QMP.
 - `scripts/lldb_mcp.py` & `scripts/lldb_ours.py` — Live LLDB MCP server
