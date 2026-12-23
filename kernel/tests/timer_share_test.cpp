@@ -262,7 +262,6 @@ namespace {
             }
         }
 
-        // Last touch of |run| by this thread.
         run.done.store(true, std::memory_order_release);
         return 0;
     }

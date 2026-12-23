@@ -344,7 +344,6 @@ class FakeFs final: public ioservice::NodeHandler {
         return ustl::err(Status::NotFound);
     }
 
-    // What a test sets.
     u8 pend = 0;
     Fault fault = Fault::None;
     /// A Read the handler fails with this status when not Ok.
@@ -359,7 +358,6 @@ class FakeFs final: public ioservice::NodeHandler {
     ioservice::Server *server = nullptr;
     ioservice::ReplyBuffer *out = nullptr;
 
-    // What a test reads back.
     Log<OpenCall> opens;
     Log<ReadCall> reads;
     Log<DirentsCall> listings;
@@ -513,7 +511,6 @@ class FakeFs final: public ioservice::NodeHandler {
             }
             ++next;
         }
-        // The first entry does not fit.
         if (next == cursor && next < children.size()) {
             return ustl::err(Status::BufferTooSmall);
         }
@@ -860,7 +857,6 @@ TEST_F(IoserviceServer, ReadDirentsListsDotFirstThenNameOrder) {
     EXPECT_EQ(listing.names, (std::vector<std::string>{".", "bin", "config"}));
     EXPECT_EQ(listing.types, (std::vector<DirentType>{DirentType::Directory, DirentType::Directory,
                                                       DirentType::Directory}));
-    // The end is an empty Ok.
     auto const end = read_dirents(root, prot::io::MAX_BUF);
     EXPECT_EQ(end.status, Status::Ok);
     EXPECT_TRUE(end.names.empty());
@@ -900,7 +896,6 @@ TEST_F(IoserviceServer, ReadDirentsAboveTheLimitIsOutOfRange) {
     auto const root = bind(m_root, prot::io::R_STAR_DIR);
     EXPECT_EQ(read_dirents(root, prot::io::MAX_BUF + 1).status, Status::OutOfRange);
     EXPECT_EQ(read_dirents(root, ~u64{0}).status, Status::OutOfRange);
-    // Nothing moved.
     EXPECT_EQ(read_dirents(root, prot::io::MAX_BUF).names.front(), ".");
 }
 
@@ -1175,7 +1170,6 @@ TEST_F(IoserviceServer, AStaleIdIsDropped) {
     m_server.release(root);
     EXPECT_EQ(read_dirents_outcome(root), Action::Drop);
     EXPECT_EQ(read_dirents_outcome(ConnectionId{.index = 99, .generation = 0}), Action::Drop);
-    // Releasing it again changes nothing.
     m_server.release(root);
     auto const next = bind(m_root, prot::io::R_STAR_DIR);
     EXPECT_EQ(next.generation, root.generation + 1);
@@ -1377,7 +1371,6 @@ TEST_F(IoserviceServerSubtree, TheConnectionsOwnChecksRunBeforeTheProgramIsAsked
     };
     constexpr auto SERVED = prot::io::PERM_READABLE;
     for (auto const &c: {
-             // 1. The path's syntax, whatever the node would have been.
              Case{"a leading slash", prot::io::R_STAR_DIR, "/mnt/fs/x", SERVED, Status::BadPath},
              Case{"a dot-dot after the node", prot::io::R_STAR_DIR, "mnt/fs/../x", SERVED,
                   Status::BadPath},
@@ -1385,22 +1378,18 @@ TEST_F(IoserviceServerSubtree, TheConnectionsOwnChecksRunBeforeTheProgramIsAsked
                   Status::BadPath},
              Case{"a trailing slash", prot::io::R_STAR_DIR, "mnt/fs/", SERVED, Status::BadPath},
              Case{"an empty path", prot::io::R_STAR_DIR, "", SERVED, Status::BadPath},
-             // 2. Going below the directory needs TRAVERSE.
              Case{"no traverse",
                   Operations::Connect | Operations::Enumerate | Operations::ReadBytes, "mnt/fs/x",
                   Flags::PermReadBytes, Status::AccessDenied},
-             // 3. Rights are a subset of the connection's.
              Case{"write on a reader", prot::io::R_STAR_DIR, "mnt/fs/x",
                   Flags::PermReadBytes | Flags::PermWriteBytes, Status::AccessDenied},
              Case{"modify on a reader", prot::io::R_STAR_DIR, "mnt/fs/x",
                   Flags::PermModifyDirectory, Status::AccessDenied},
              Case{"execute on a reader", prot::io::R_STAR_DIR, "mnt/fs", Flags::PermExecute,
                   Status::AccessDenied},
-             // 4. Connecting needs CONNECT.
              Case{"service without connect",
                   Operations::Enumerate | Operations::Traverse | Operations::ReadBytes, "mnt/fs/x",
                   Flags::ProtocolService, Status::AccessDenied},
-             // 6. Creating, and what the design cut.
              Case{"create without modify", prot::io::R_STAR_DIR, "mnt/fs/new",
                   Flags::FlagMaybeCreate | Flags::ProtocolFile, Status::AccessDenied},
              Case{"create with modify", prot::io::R_STAR_DIR | Operations::ModifyDirectory,
@@ -1410,7 +1399,6 @@ TEST_F(IoserviceServerSubtree, TheConnectionsOwnChecksRunBeforeTheProgramIsAsked
                   Status::NotSupported},
              Case{"a representation event", prot::io::R_STAR_DIR, "mnt/fs",
                   Flags::FlagSendRepresentation, Status::NotSupported},
-             // 8. The walk to the node.
              Case{"a name missing before the node", prot::io::R_STAR_DIR, "nope/fs/x", SERVED,
                   Status::NotFound},
              Case{"a name missing next to the node", prot::io::R_STAR_DIR, "mnt/nope/x", SERVED,
@@ -1609,7 +1597,6 @@ TEST_P(IoserviceServerHandler, AnOpenThatWalksToAHandlerNodeIsAskedOfTheHandler)
     EXPECT_EQ(m_fs.opens[1].path, "config/readme");
     EXPECT_EQ(held(m_server.rights(readme)), Operations::ReadBytes | Operations::GetAttributes);
 
-    // Another node is another value.
     opened(root, "other/bin", prot::io::PERM_READABLE);
     ASSERT_EQ(m_fs.opens.size(), 3u);
     EXPECT_EQ(m_fs.opens[2].value, OTHER_FS);
@@ -1651,29 +1638,24 @@ TEST_P(IoserviceServerHandler, TheConnectionsOwnChecksRunBeforeTheHandlerIsAsked
     };
     constexpr auto SERVED = prot::io::PERM_READABLE;
     for (auto const &c: {
-             // 1. The path's syntax.
              Case{"a leading slash", prot::io::R_STAR_DIR, "/fs/x", SERVED, Status::BadPath},
              Case{"a dot-dot after the node", prot::io::R_STAR_DIR, "fs/../x", SERVED,
                   Status::BadPath},
              Case{"an empty segment after the node", prot::io::R_STAR_DIR, "fs//x", SERVED,
                   Status::BadPath},
              Case{"a trailing slash", prot::io::R_STAR_DIR, "fs/x/", SERVED, Status::BadPath},
-             // 2. Going below the directory needs TRAVERSE.
              Case{"no traverse",
                   Operations::Connect | Operations::Enumerate | Operations::ReadBytes, "fs/x",
                   Flags::PermReadBytes, Status::AccessDenied},
-             // 3. Rights are a subset of the connection's.
              Case{"write on a reader", prot::io::R_STAR_DIR, "fs/x",
                   Flags::PermReadBytes | Flags::PermWriteBytes, Status::AccessDenied},
              Case{"modify on a reader", prot::io::R_STAR_DIR, "fs/x", Flags::PermModifyDirectory,
                   Status::AccessDenied},
              Case{"execute on a reader", prot::io::R_STAR_DIR, "fs", Flags::PermExecute,
                   Status::AccessDenied},
-             // 4. Connecting needs CONNECT.
              Case{"service without connect",
                   Operations::Enumerate | Operations::Traverse | Operations::ReadBytes, "fs/x",
                   Flags::ProtocolService, Status::AccessDenied},
-             // 6 and 7. Creating, and what the design cut.
              Case{"create without modify", prot::io::R_STAR_DIR, "fs/new",
                   Flags::FlagMaybeCreate | Flags::ProtocolFile, Status::AccessDenied},
              Case{"create with modify", prot::io::R_STAR_DIR | Operations::ModifyDirectory,
@@ -1683,7 +1665,6 @@ TEST_P(IoserviceServerHandler, TheConnectionsOwnChecksRunBeforeTheHandlerIsAsked
                   Status::NotSupported},
              Case{"a representation event", prot::io::R_STAR_DIR, "fs",
                   Flags::FlagSendRepresentation, Status::NotSupported},
-             // 8. The walk to the node.
              Case{"a name missing before the node", prot::io::R_STAR_DIR, "nope/fs/x", SERVED,
                   Status::NotFound},
              Case{"a file before the node", prot::io::R_STAR_DIR, "config/readme/fs/x", SERVED,
@@ -1713,7 +1694,6 @@ TEST_P(IoserviceServerHandler, TheChecksRunOnADirectoryTheHandlerOpenedBeforeItI
     EXPECT_EQ(refused(walker, "config", Flags::FlagSendRepresentation), Status::NotSupported);
     // Nothing above reached the handler.
     EXPECT_EQ(m_fs.opens.size(), 2u);
-    // And an Open the checks pass does.
     opened(walker, "config", prot::io::PERM_READABLE);
     EXPECT_EQ(m_fs.opens.size(), 3u);
 }
@@ -1725,11 +1705,9 @@ TEST_P(IoserviceServerHandler, TheKindTheHandlerReportsMeetsTheFlags) {
     // A directory for a request that accepts only files, and the reverse.
     EXPECT_EQ(refused(root, "fs/config", Flags::ProtocolFile), Status::NotFile);
     EXPECT_EQ(refused(root, "fs/config/readme", Flags::ProtocolDirectory), Status::NotDir);
-    // A protocol that is neither.
     EXPECT_EQ(refused(root, "fs/config", Flags::ProtocolSymlink), Status::BadType);
     EXPECT_EQ(refused(root, "fs/config", Flags::ProtocolService), Status::BadType);
     EXPECT_EQ(refused(root, "fs/config/readme", Flags::ProtocolSymlink), Status::BadType);
-    // Flags the kind does not take.
     EXPECT_EQ(refused(root, "fs/bin", Flags::FileAppend), Status::InvArgs);
     EXPECT_EQ(refused(root, "fs/bin", Flags::FileTruncate), Status::InvArgs);
     EXPECT_EQ(refused(root, "fs/config/readme", Flags::PermReadBytes | Flags::FileTruncate),
@@ -1806,7 +1784,6 @@ TEST_P(IoserviceServerHandler, TheRepliesAreTheOnesATreeOfTheSameContentGives) {
             EXPECT_EQ(raw_listing(handled_dir, limit), expected) << limit;
         }
     }
-    // A directory that cannot enumerate.
     auto const tree_blind_dir = opened(twin, ".", Flags::ProtocolDirectory | Flags::PermTraverse);
     auto const handled_blind_dir = handler_root(root, Flags::PermTraverse);
     EXPECT_EQ(raw_listing(handled_blind_dir, 100), raw_listing(tree_blind_dir, 100));
@@ -1953,7 +1930,6 @@ TEST_P(IoserviceServerHandler, ACloneAsksTheHandlerForANewCookieAndStartsOver) {
 TEST_P(IoserviceServerHandler, ACloneTheHandlerRefusesDoesNotKeepItsSlot) {
     auto const root = bind(m_root, prot::io::R_STAR_DIR);
     auto const readme = opened(root, "fs/config/readme", prot::io::PERM_READABLE);
-    // Every slot but one is taken.
     auto spare = ConnectionId{};
     for (auto bound = m_server.bind(CHANNEL, m_root, prot::io::R_STAR_DIR); bound.is_ok();
          bound = m_server.bind(CHANNEL, m_root, prot::io::R_STAR_DIR)) {
@@ -1995,12 +1971,10 @@ TEST_P(IoserviceServerHandler, AFullTableRefusesAnOpenAndACloneAndLeavesNoCookie
 
 TEST_P(IoserviceServerHandler, ReleaseIsCalledOnceForEveryEndOfAConnection) {
     auto const root = bind(m_root, prot::io::R_STAR_DIR);
-    // Four connections to the handler's objects.
     auto const closed = opened(root, "fs/config/readme", prot::io::PERM_READABLE);
     auto const released = opened(root, "fs/config/readme", prot::io::PERM_READABLE);
     EXPECT_EQ(m_fs.live.size(), 2u);
 
-    // Node.Close: answered, then released.
     auto const outcome = dispatch(closed, prot::io::encode_close(m_bytes, {.txid = TXID}));
     EXPECT_EQ(outcome.action, Action::ReplyAndClose);
     ASSERT_EQ(m_fs.releases.size(), 1u);
@@ -2367,7 +2341,6 @@ TEST_F(IoserviceServerPending, ARefusalOfAPendingOpenIsAnEpitaphOnTheHeldServerE
     m_fs.pend = PEND_OPEN;
     auto const root = bind(m_root, prot::io::R_STAR_DIR);
 
-    // The handler refuses.
     auto const missing = send_open(root, "fs/nope", prot::io::PERM_READABLE);
     auto const refusal = m_fs.complete(m_server, m_out, missing);
     ASSERT_TRUE(refusal.is_ok());
@@ -2528,7 +2501,6 @@ TEST_F(IoserviceServerPending, ATicketCompletesOnceAndTheSecondTimeIsRefused) {
     EXPECT_EQ(refusal_of(m_server.complete(ticket, readme_bytes("hello"), m_out)),
               Status::NotFound);
     EXPECT_TRUE(out_is_marked());
-    // The offset moved once.
     send_read(readme, 3);
     EXPECT_EQ(m_fs.reads.back().offset, 5u);
 }
@@ -2839,7 +2811,6 @@ TEST_F(IoserviceServerPending,
         expect_kept(readme);
     }
 
-    // It hands out its VMO still.
     auto const next = send_get_backing_memory(readme, VmoFlags::Read);
     auto const completed = m_fs.complete(m_server, m_out, next);
     ASSERT_TRUE(completed.is_ok());
@@ -2873,7 +2844,6 @@ TEST_F(IoserviceServerPending, AnOpenCompletedWithAnUnnamedStatusIsRefusedAndThe
         expect_kept(root);
     }
 
-    // It opens again, and reads again.
     auto const next = send_open(root, "fs/config", flags);
     auto const completed = m_fs.complete(m_server, m_out, next);
     ASSERT_TRUE(completed.is_ok());

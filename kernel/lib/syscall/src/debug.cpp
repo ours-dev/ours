@@ -2,10 +2,10 @@
 /// Copyright (c) 2026 ours Developers
 #include <syscall/handlers.hpp>
 
+#include "resource.hpp"
 #include <logz4/log.hpp>
 #include <ours/boot/options.hpp>
 #include <ours/debug.hpp>
-#include <ours/object/resource_dispatcher.hpp>
 #include <ours/platform/debug_console.hpp>
 #include <ours/resource.hpp>
 #include <ours/status.hpp>
@@ -53,7 +53,7 @@ auto debug_read(Uandle const resource, user_copy::UserOutPtr<char> const buffer,
         return Status::NotSupported;
     }
     if (auto const status =
-            object::validate_ranged_resource(resource, RsrcKind::System, RSRC_SYSTEM_DEBUG_BASE, 1);
+            check_resource_range(resource, RsrcKind::System, RSRC_SYSTEM_DEBUG_BASE, 1);
         status != Status::Ok) {
         return status;
     }

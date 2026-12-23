@@ -656,7 +656,8 @@ auto ProcessDispatcher::lookup_thread(KoId const koid) -> ustl::Arc<ThreadDispat
 /// the reference find_mapping() hands out keeps the mapping and its object
 /// alive, and the read may fault on the caller's buffer, which takes the
 /// caller's own address space lock. A mapping unmapped between the two is
-/// still read, from the object it showed: the race Zircon's read has too.
+/// still read from the mapping the lookup returned; unmap in between is the same
+/// race as any cross-lock guest read.
 auto ProcessDispatcher::read_memory(VirtAddr const va, user_copy::UserOutPtr<u8> const out,
                                     usize const size, usize *const actual) -> Status {
     m_canary.verify<Self>();

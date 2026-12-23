@@ -17,13 +17,9 @@ namespace ours::task {
 /// instance: the RunQueue is already per CPU, so a second, independent
 /// per-CPU mechanism just for this queue would be redundant.
 ///
-/// This mirrors Linux's `struct rq` embedding `struct cfs_rq cfs`
-/// directly rather than routing through a generic/type-erased slot: the
-/// set of disciplines is small and fixed at compile time (see
-/// `Discipline`), so the per-CPU container naming its disciplines' queues
-/// directly is simpler than full type erasure. The `Schedule` interface
-/// already decouples the *behavior* (Fair's algorithm) from Scheduler;
-/// this only concerns where the *data* lives.
+/// `Discipline` is fixed at compile time, so `RunQueue` holds each discipline's
+/// queue directly instead of a type-erased slot. `Schedule` already separates
+/// Fair's algorithm from `Scheduler`; this is only where the per-CPU data lives.
 class FairRunQueue {
     using Self = FairRunQueue;
 

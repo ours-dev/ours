@@ -2,7 +2,7 @@
 /// Copyright (c) 2026 ours Developers
 //
 // Semaphore.*: sync::Semaphore, the counting semaphore a port's waiters sleep
-// on (.agents/tasks/microkernel-interrupts/PLAN.md, step 3). Its one invariant
+// on (.agents/tasks/archive/2610/microkernel-interrupts/PLAN.md, step 3). Its one invariant
 // is that a thread waits only while the count is zero: a post hands its unit to
 // a waiter if there is one and banks it otherwise, and a wait takes a banked
 // unit if there is one and blocks otherwise. Each test below looks at one side

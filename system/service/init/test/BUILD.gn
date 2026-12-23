@@ -5,6 +5,16 @@
 # Host-side tests. These link googletest and run on the build machine: how
 # an `ours.autorun.boot` value splits into argv is string handling alone, so
 # it is checked here rather than by booting an image with each spelling.
+executable("directory_uses") {
+  testonly = true
+  sources = [ "directory_uses_test.cpp" ]
+  deps = [
+    "//system/service/init:directory_uses",
+    "//vendor/googletest:gtest",
+    "//vendor/googletest:gtest_main",
+  ]
+}
+
 executable("autorun") {
   testonly = true
   sources = [ "autorun_test.cpp" ]

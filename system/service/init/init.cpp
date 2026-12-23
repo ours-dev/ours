@@ -52,6 +52,7 @@
 #include <string_view>
 
 #include "boot_server.hpp"
+#include "counters_server.hpp"
 #include "launcher_server.hpp"
 #include "pools.hpp"
 #include "realm.hpp"
@@ -65,6 +66,7 @@
 #include <ort/main.hpp>
 #include <ort/spin_hint.hpp>
 #include <ort/startup.hpp>
+#include <prot/counters.hpp>
 #include <prot/resource.hpp>
 #include <ustl/lazy_init.hpp>
 
@@ -127,6 +129,7 @@ constinit ustl::LazyInit<init::ResourceServer::Storage> IOMMU_RESOURCE_STORAGE;
 constinit ustl::LazyInit<init::ResourceServer::Storage> SAMPLING_RESOURCE_STORAGE;
 constinit ustl::LazyInit<init::ResourceServer::Storage> ACPI_STORAGE;
 constinit ustl::LazyInit<init::ResourceServer::Storage> ROOT_JOB_STORAGE;
+constinit ustl::LazyInit<init::CountersServer::Storage> COUNTERS_STORAGE;
 
 /// launch::start()'s failures, for the Launcher and autorun, on the debug
 /// console. Only the errors: the shell's printer also shows every import
@@ -280,6 +283,17 @@ auto main(int, char **) -> int {
         auto _ = ort::debug_line("init: started without ACPI tables");
     }
 
+    // The kernel's counters and what names them, kept as the roots and the tables are: a
+    // component gets a duplicate only when the manifests route it one. The kernel hands both or
+    // neither.
+    auto const counters = ort::take_startup_handle(ours::HandleType::VmoCounters, 0);
+    auto const counter_names = ort::take_startup_handle(ours::HandleType::VmoCounterNames, 0);
+    if (counters != ours::Uandle::Invalid && counter_names != ours::Uandle::Invalid) {
+        auto _ = ort::debug_line("init: holding the counters");
+    } else {
+        auto _ = ort::debug_line("init: started without the counters");
+    }
+
     // The BootFS, mapped read-only for good: /boot's Read copies from it,
     // and its names and manifests are read in place.
     auto const mapped =
@@ -340,6 +354,9 @@ auto main(int, char **) -> int {
     // The ACPI tables' VMO, read only: each Get answers a duplicate of it.
     init::ResourceServer acpi_server(*ACPI_STORAGE.init(), loop, prot::resource::ACPI_PROTOCOL,
                                      acpi);
+    // The kernel's counters, the counts and the descriptors that name them, both read only: each
+    // Get answers a duplicate of each.
+    init::CountersServer counters_server(*COUNTERS_STORAGE.init(), loop, counters, counter_names);
     // The root job the root was started with, which stays the root's: each
     // Get answers a duplicate with every right of it.
     init::ResourceServer root_job_server(*ROOT_JOB_STORAGE.init(), loop,
@@ -354,6 +371,7 @@ auto main(int, char **) -> int {
                           .iommu_resource = &iommu_resource_server,
                           .sampling_resource = &sampling_resource_server,
                           .acpi = &acpi_server,
+                          .counters = &counters_server,
                           .root_job = &root_job_server,
                       });
     if (auto const status = realm.resolve_root(); status != Status::Ok) {

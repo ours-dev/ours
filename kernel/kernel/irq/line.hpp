@@ -22,14 +22,14 @@ namespace ours::irq {
 /// One interrupt line, its descriptor: its flags, its hardware data, its flow and the list of
 /// registrations, the handlers, that its interrupts are dispatched to.
 ///
-/// Its lock, L1 in `.agents/tasks/microkernel-interrupts/DESIGN.md`, is a spin lock always taken
-/// with interrupts off, because the line is walked from thread context (attach(), detach()) and
-/// from interrupt context (handle_irq(), on whichever CPU took the interrupt). handle_irq() holds
-/// L1 while the handlers run, which makes detach() a barrier: it cannot return while a handler of
-/// this line is running on another CPU, and after it no handler reaches the registration again. So
-/// a handler must not attach or detach on its own line: it would spin on the lock its own dispatch
-/// holds. Every dispatch takes L1 through a lockdep Guard, Permanent registrations included, with
-/// interrupts and preemption disabled in callbacks.
+/// Its lock, L1 in `.agents/tasks/archive/2610/microkernel-interrupts/DESIGN.md`, is a spin lock
+/// always taken with interrupts off, because the line is walked from thread context (attach(),
+/// detach()) and from interrupt context (handle_irq(), on whichever CPU took the interrupt).
+/// handle_irq() holds L1 while the handlers run, which makes detach() a barrier: it cannot return
+/// while a handler of this line is running on another CPU, and after it no handler reaches the
+/// registration again. So a handler must not attach or detach on its own line: it would spin on the
+/// lock its own dispatch holds. Every dispatch takes L1 through a lockdep Guard, Permanent
+/// registrations included, with interrupts and preemption disabled in callbacks.
 ///
 /// A Oneshot line, one whose registration said Oneshot, keeps one more fact under L1: whether it is
 /// held, masked at its controller because its registration answered WakeThread and has not yet

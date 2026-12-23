@@ -2,10 +2,10 @@
 /// Copyright (c) 2026 ours Developers
 #include <syscall/handlers.hpp>
 
+#include "resource.hpp"
 #include <ours/object/handle.hpp>
 #include <ours/object/handle_table.hpp>
 #include <ours/object/process_dispatcher.hpp>
-#include <ours/object/resource_dispatcher.hpp>
 #include <ours/object/sampler_dispatcher.hpp>
 #include <ours/resource.hpp>
 #include <ours/status.hpp>
@@ -24,8 +24,8 @@ auto sampler_create(ours::Uandle const resource, u64 const options,
     if (options != 0) {
         return Status::InvArgs;
     }
-    if (auto const status = object::validate_ranged_resource(resource, RsrcKind::System,
-                                                             RSRC_SYSTEM_SAMPLING_BASE, 1);
+    if (auto const status =
+            check_resource_range(resource, RsrcKind::System, RSRC_SYSTEM_SAMPLING_BASE, 1);
         status != Status::Ok) {
         return status;
     }

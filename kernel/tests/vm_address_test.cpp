@@ -237,7 +237,6 @@ namespace {
                             mapping_bases[2] == BASE + 10 * PAGE_SIZE,
                         "MappingEnumerator yields leaf mappings in address order across depths");
 
-            // Windowed MappingEnumerator + early break.
             usize windowed_count = 0;
             VirtAddr first_windowed{};
             for (auto &mapping: mm::VmArea::MappingEnumerator{*root, BASE + 2 * PAGE_SIZE,

@@ -27,7 +27,7 @@ What can be observed. For a latent problem write "Latent, cannot be triggered to
 Why this is a mistake, in enough depth that the fix is obvious to someone who has not read the code. Include any dependency on another item.
 
 **Change**
-The intended fix, and the options ruled out with reasons. For a performance item, the measurement to take first (see "Working with the user" in CLAUDE.md).
+The intended fix, and the options ruled out with reasons. For a performance item, the measurement to take first.
 
 **Reference**
 The counterpart in Linux or Zircon, down to the function name, or "None, this project's own design".

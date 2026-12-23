@@ -53,7 +53,7 @@ class ResourceDispatcher: public ResourceDispatcherBase {
     ///
     /// InvArgs for a range the kind does not allow and for a number that names no kind. No range is
     /// checked against the kernel's own ports, memory or devices here: holding a resource over one
-    /// grants nothing, since every use goes through validate_ranged_resource(), which refuses them.
+    /// grants nothing, since every use goes through validate_range(), which refuses them.
     /// |storage| is accepted for the overlap checks exclusive ranges will need against the ranges
     /// already minted, and is not yet used.
     static auto create(KernelHandle<Self> *out, Rights &rights, Kind kind, u64 base, u64 size,
@@ -66,7 +66,7 @@ class ResourceDispatcher: public ResourceDispatcherBase {
 
     /// The range is counted in the kind's own numbers: a physical address
     /// only for MmIo, an interrupt line, an I/O port or a System slot for the
-    /// others. So it is a plain u64, as validate_ranged_resource() and the
+    /// others. So it is a plain u64, as validate_range() and the
     /// info record take it, and not a PhysAddr.
     [[nodiscard]]
     auto base() const -> u64 {
@@ -83,6 +83,31 @@ class ResourceDispatcher: public ResourceDispatcherBase {
     [[nodiscard]]
     auto is_root() const -> bool;
 
+    /// Whether this resource is of |kind| and grants all of [base, base + size):
+    /// Ok, or why not.
+    ///
+    ///   - BadType when it is a resource of another kind;
+    ///   - OutOfRange when its range does not cover the request; a root covers
+    ///     its kind's whole space;
+    ///   - AccessDenied when the request touches a port the kernel drives itself
+    ///     (platform::touches_kernel_ioports()), or physical memory or a device
+    ///     it owns (platform::touches_kernel_physical()), which no resource
+    ///     grants, not even the root.
+    [[nodiscard]]
+    auto validate_range(Kind kind, u64 base, u64 size) const -> Status;
+
+    /// Whether this resource is of |kind| and is its root (is_root()): Ok, or
+    /// why not.
+    ///
+    ///   - BadType when it is a resource of another kind;
+    ///   - AccessDenied when it is not the root: a range, even one that covers
+    ///     the kind's whole space, or a kind that has no space to cover.
+    ///
+    /// For a call that is the root's alone, such as naming an interrupt source
+    /// by the firmware's number, and so cannot be granted by a range.
+    [[nodiscard]]
+    auto validate_root(Kind kind) const -> Status;
+
     /// What object_get_info answers for InfoTopic::Resource.
     [[nodiscard]]
     auto get_info() const -> InfoResource;
@@ -90,6 +115,13 @@ class ResourceDispatcher: public ResourceDispatcherBase {
   private:
     ResourceDispatcher(Kind kind, u64 base, u64 size, Flag flags, Name const &);
     ~ResourceDispatcher() = default;
+
+    /// How many numbers the space of a ranged kind holds: interrupt lines are
+    /// numbered by a u32 (VIrqNum), I/O ports by a u16, and physical addresses
+    /// by as many bits as the CPU can put on its bus. Zero for a kind with no
+    /// ranges here: System is numbered by slot.
+    [[nodiscard]]
+    static auto space_of(Kind kind) -> u64;
 
     Name m_name;
     Kind m_kind;
@@ -103,48 +135,6 @@ class ResourceDispatcher: public ResourceDispatcherBase {
 
     static inline Storage SYSTEM_RESOURCES;
 };
-/// Whether |resource| is of |kind| and grants all of [base, base + size): Ok,
-/// or why not.
-///
-///   - BadType when it is a resource of another kind;
-///   - OutOfRange when its range does not cover the request; a root covers
-///     its kind's whole space;
-///   - AccessDenied when the request touches a port the kernel drives itself
-///     (platform::kernel_ioports()), or physical memory or a device it owns
-///     (platform::touches_kernel_physical()), which no resource grants, not
-///     even the root.
-[[nodiscard]]
-auto validate_ranged_resource(ResourceDispatcher const &resource, RsrcKind kind, u64 base, u64 size)
-    -> Status;
-
-/// The same for the resource |handle| names in the calling process's table,
-/// with two answers more: BadHandle when |handle| names nothing, and BadType
-/// when it names something other than a resource.
-///
-/// No right is required of the handle: holding it is the capability. This is
-/// how a system call asks "may the caller do X" for the X a System slot names
-/// -- vmo_replace_as_executable asks it for VMEX.
-[[nodiscard]]
-auto validate_ranged_resource(ours::Uandle handle, RsrcKind kind, u64 base, u64 size) -> Status;
-
-/// Whether |resource| is of |kind| and is its root, the resource made with base
-/// 0 and size 0 (is_root()): Ok, or why not.
-///
-///   - BadType when it is a resource of another kind;
-///   - AccessDenied when it is not the root: a range, even one that covers
-///     the kind's whole space, or a kind that has no space to cover.
-///
-/// For a call that is the root's alone, such as naming an interrupt source by
-/// the firmware's number, and so cannot be granted by a range.
-[[nodiscard]]
-auto validate_root_resource(ResourceDispatcher const &resource, RsrcKind kind) -> Status;
-
-/// The same for the resource |handle| names in the calling process's table,
-/// with two answers more: BadHandle when |handle| names nothing, and BadType
-/// when it names something other than a resource. No right is required of the
-/// handle, as for validate_ranged_resource().
-[[nodiscard]]
-auto validate_root_resource(ours::Uandle handle, RsrcKind kind) -> Status;
 } // namespace ours::object
 
 #endif // OURS_OBJECT_RESOURCE_DISPATCHER_HPP

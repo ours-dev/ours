@@ -75,23 +75,36 @@ using ours_btreefs::ObjectKind;
 using prot::io::Flags;
 using prot::io::Operations;
 
+/// The most connections one process can hold at once, bounded twice over:
+/// each takes a handle and a port observer, and a process has
+/// HANDLE_MAX_PER_PROCESS of the one and a port PORT_MAX_OBSERVERS of the
+/// other.
+constexpr auto CONNECTION_CEILING =
+    usize{std::min(ours::HANDLE_MAX_PER_PROCESS, ours::PORT_MAX_OBSERVERS)};
+
 /// How many connections may be live at once: the outgoing directory, plus
-/// every directory and file connection clients hold.
+/// every directory and file connection clients hold. A quarter of
+/// CONNECTION_CEILING, which leaves the rest to the process's own handles (the
+/// Loop's port, the block service's channel, the namespace) and to growth. A
+/// row is about 90 bytes (a Connection, its Binding and its Slot), so the
+/// table is about 22 KiB of static storage.
 ///
-/// Seven of them are held for the whole boot by the root's users, and every
-/// operation a client runs on the volume opens one more, so the table has to
-/// leave room beyond that for a row whose client has already closed its end
+/// No size serves every Open: past it an Open is refused with a NoResource
+/// epitaph, which is the design's answer for a full pool. What the size has
+/// to cover is the rows in use for good, one more for each operation a
+/// client runs, and the rows of clients that have already closed their end
 /// and whose closing event the Loop has not reached yet: the Loop arms a
-/// slot's wait only after its callback returns, and a client that runs in
+/// slot's wait only after its callback returns, so a client that runs in
 /// between closes the channel and sends its next Open before the slot's
-/// PeerClosed packet is queued, behind that Open. On one CPU it happens, and
-/// with eight rows that Open finds none free.
-constexpr auto MAX_CONNECTIONS = usize{16};
+/// PeerClosed packet is queued, behind that Open. With eight rows, on one
+/// CPU, that Open found none free (docs/changes/261217/btreefs.md).
+constexpr auto MAX_CONNECTIONS = CONNECTION_CEILING / 4;
 
 /// The Loop's slots: one per connection, one spare.
 constexpr auto SLOTS = MAX_CONNECTIONS + 1;
 
 static_assert(SLOTS <= ours::PORT_MAX_OBSERVERS);
+static_assert(SLOTS <= ours::HANDLE_MAX_PER_PROCESS);
 
 /// The name root.cm routes by, which fshost's forwarded Open carries: an
 /// Open of it is an Open of the volume's root, as "." is a clone of it.
@@ -790,8 +803,8 @@ auto open_below_dir(Connection &connection, prot::io::OpenRequest const &open) -
             // Truncating destroys bytes, and costs the right that names
             // writing them, in the open's own ask: the flag is not one of
             // Operations, so an ask of r* | FileTruncate requests no Write
-            // right at all, and this gate refuses it the way Zircon's
-            // flag-to-right table does. (The connection's ceiling is the
+            // right at all, and this gate refuses it: truncate needs WriteBytes.
+            // (The connection's ceiling is the
             // wrong place: an rw* view holds WriteBytes whatever the client
             // meant.)
             if (!holds(requested, Operations::WriteBytes)) {

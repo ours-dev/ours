@@ -314,10 +314,10 @@ class ProcessDispatcher: public ProcessDispatcherBase {
 
     /// The job this process belongs to, held so the job outlives it.
     ///
-    /// One-directional for now: the job does not keep a list of its processes.
-    /// Such a list is what makes a job killable and enumerable as a unit, and
-    /// neither operation exists here yet -- adding the back-pointer before
-    /// either does would be a list nothing ever reads.
+    /// The job does not enumerate its processes; only the process links back
+    /// to the job through m_job_hook.
+    /// A job-side process list is what kill-as-a-unit and enumeration need;
+    /// until those APIs exist the back-pointer alone is enough for lifetime.
     ustl::Arc<JobDispatcher> m_job;
 
     /// Unique address space per each process.

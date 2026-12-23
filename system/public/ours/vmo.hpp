@@ -24,9 +24,9 @@ enum class VmoOptions : u32 {
 };
 
 /// What vmo_op_range does to a range of a VMO. An enumeration, not a bit set:
-/// one call does one operation, so the name is not *Options. Decommit is built;
-/// Commit and Zero are recognised and answered NotSupported, and any other
-/// value, 0 included, is InvArgs. The values are ABI and never change.
+/// one call does one operation, so the name is not *Options. Decommit and Zero are
+/// built; Commit is recognised and answered NotSupported, and any other value, 0
+/// included, is InvArgs. The values are ABI and never change.
 enum class VmoOp : u32 {
     /// Gives the range its pages now, rather than at the first touch.
     /// NotSupported.
@@ -36,8 +36,10 @@ enum class VmoOp : u32 {
     /// mm::VmObject::decommit().
     Decommit = 2,
 
-    /// Makes the range read zero without freeing it, which a VMO that has a
-    /// parent needs where Decommit is refused. NotSupported.
+    /// Makes any byte range read zero, as writing zeros would, without
+    /// committing a page to hold them; a VMO that has a parent needs it where
+    /// Decommit is refused. NotSupported for a VMO with a page source:
+    /// mm::VmObject::zero().
     Zero = 3,
 };
 
@@ -55,8 +57,6 @@ enum class VmoOp : u32 {
 /// use, never given to a new one.
 enum class VmoChildOptions : u32 {
     None = 0,
-
-    // The kind of child.
 
     /// A copy-on-write copy of everything as it was at the clone: neither the
     /// child nor the parent ever sees the other's later writes. Built:
@@ -84,8 +84,6 @@ enum class VmoChildOptions : u32 {
     /// The whole parent again as another VMO: the same pages and the same size,
     /// so offset and size must both be 0. NotSupported.
     Reference = 4_bit,
-
-    // What may be added to it.
 
     /// The child can be resized later. NotSupported: a child is made at its
     /// final size.

@@ -21,7 +21,6 @@ struct Dbg2Layout {
     acpi::dbg2::Table *table;
     acpi::dbg2::Device *device;
     acpi::GenericAddress *address;
-    u32 *address_size;
 };
 
 constexpr usize DEVICE_OFFSET = sizeof(acpi::dbg2::Table);
@@ -51,10 +50,10 @@ auto add_dbg2(Machine &machine) -> Dbg2Layout {
     address->register_bit_width = 32;
     address->address = 0xfedc'0000;
 
-    auto *address_size = reinterpret_cast<u32 *>(bytes + DEVICE_OFFSET + ADDRESS_SIZE_OFFSET);
-    *address_size = 0x1000;
+    constexpr auto ADDRESS_SIZE = u32{0x1000};
+    std::memcpy(bytes + DEVICE_OFFSET + ADDRESS_SIZE_OFFSET, &ADDRESS_SIZE, sizeof(ADDRESS_SIZE));
 
-    return Dbg2Layout{table, device, address, address_size};
+    return Dbg2Layout{table, device, address};
 }
 
 auto test_mmio_port() -> void {

@@ -134,6 +134,10 @@ template("distribution_manifest") {
     # sources), which is what Ninja needs to rebuild this action when any of
     # them changes.
     depfile = "$target_gen_dir/${main_target}.depfile"
+    args += [
+      "--depfile",
+      rebase_path(depfile, root_build_dir),
+    ]
 
     metadata = {
       # Add a barrier here to avoid double of inclusion of elements listed in

@@ -405,7 +405,6 @@ TEST_F(BlockServerTest, ACompletionBeforeAReconnectedEntryIsDropped) {
     EXPECT_FALSE(read_message(successor).has_value());
     EXPECT_EQ(m_device->in_flight(), usize{0});
 
-    // And the successor is served normally.
     send(successor,
          [](std::span<u8> bytes) { return prot::block::encode_get_info(bytes, {.txid = 21}); });
     run();
@@ -431,7 +430,6 @@ TEST_F(BlockServerTest, ARefusedStartAnswersTheStatusInline) {
     EXPECT_EQ(answered->status, Status::BadState);
     EXPECT_EQ(m_device->in_flight(), usize{0});
 
-    // The connection stays: the next request goes through.
     m_device->start_status = Status::Ok;
     send(client,
          [](std::span<u8> bytes) { return prot::block::encode_get_info(bytes, {.txid = 13}); });

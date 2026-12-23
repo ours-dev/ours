@@ -69,7 +69,7 @@ Low: the three copies agree today; a fix to one has to be made to all three.
 None at run time. `get_debug_resource()` in `examples/shell/shell.cpp`, `get_resource()` in `system/service/init/test/routing_checks/routing_checks.cpp` and `get()` in `system/driver/pc-ps2/pc_ps2.cpp` each connect to `/svc/<protocol>`, write Get, wait for the reply, tell an epitaph from a reply, and close a handle a malformed reply carried, each in about sixty lines.
 
 **Cause**
-`system/lib/ours.resource` is a codec of bytes and handle values, with no system call, so that its tests run on the host; the calls that send the bytes have no home, and each client wrote them. Step 13 of `.agents/tasks/microkernel-interrupts/PLAN.md` made one server class for the three protocols for the same reason this item exists: three copies of one exchange, where every later fix, to the epitaph handling say, would have to be made three times.
+`system/lib/ours.resource` is a codec of bytes and handle values, with no system call, so that its tests run on the host; the calls that send the bytes have no home, and each client wrote them. Step 13 of `.agents/tasks/archive/2610/microkernel-interrupts/PLAN.md` made one server class for the three protocols for the same reason this item exists: three copies of one exchange, where every later fix, to the epitaph handling say, would have to be made three times.
 
 **Change**
 One client, `ours_resource::get(path, protocol)` in a user-toolchain target beside the codec, as `//system/lib/fsio` keeps its system calls apart from the host-built namespace code; the shell, routing_checks and pc-ps2 call it. Ruled out: putting it in fsio, whose calls speak ours.io, not ours.resource.

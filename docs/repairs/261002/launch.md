@@ -40,7 +40,7 @@ Every file VMO `start()` is handed is a Slice of the whole BootFS, on both image
 Zircon refuses this clone outright. A clone through a slice of an anonymous VMO must be unidirectional (`zircon/kernel/vm/vm_object_paged.cc:771-776`), and one that cannot be answers ZX_ERR_NOT_SUPPORTED (`vm_cow_pages.cc:1891-1893`, `:1911-1913`). Fuchsia's userboot instead makes each program file a snapshot of the BootFS once, then makes that snapshot executable (`src/bringup/lib/userboot/rust/src/program.rs:233-243`).
 
 **Change**
-Measure first, with the user (CLAUDE.md, performance work): the time of the control probe's launch against the BootFS's size and the number of programs running from it. Candidates:
+Measure first, with the user: the time of the control probe's launch against the BootFS's size and the number of programs running from it. Candidates:
 - Fuchsia's shape: one snapshot per file, made executable with vmo_replace_as_executable and kept for later launches: on dev, by the root at ingest instead of a slice (D15 b); on dbg_1, by the shell's library. The hidden node is then made once per file. On dbg_1 this also stops the shell holding an Execute handle to the whole BootFS (the filesystem design's D3); on dev nobody holds one since step 15: the root holds Execute per file under `bin/` only, and the shell no BootFS at all.
 - Refuse a snapshot through a slice, as Zircon does. That forces the first option on every caller.
 

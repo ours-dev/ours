@@ -596,8 +596,8 @@ namespace {
 
             if (with_frame) {
                 Rights f_rights = Rights::None;
-                if (auto const st =
-                        VmoDispatcher::create_paged(PAYLOAD_FRAME_VMO_BYTES, frame_vmo, f_rights);
+                if (auto const st = VmoDispatcher::create_resident(PAYLOAD_FRAME_VMO_BYTES,
+                                                                   frame_vmo, f_rights);
                     st != Status::Ok) {
                     return st;
                 }

@@ -4,6 +4,7 @@ _libraries = [
   "acpi",
   "ccrt",
   "code_patching",
+  "counter_export",
   "eftl",
   "gktl",
   "heap",

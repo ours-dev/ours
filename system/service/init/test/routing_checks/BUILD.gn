@@ -22,6 +22,7 @@ user_executable("routing_checks") {
     "//system/lib/event_ring:headers",
     ":routing_checks.cm.names",
     "//examples/echo/protocol",
+    "//system/lib/counters",
     "//system/lib/fsio",
     "//system/lib/protocols:client",
     "//system/lib/ours.gpt",
@@ -62,11 +63,14 @@ user_executable("routing_checks") {
 # And twelve protocol uses, each at /svc/<name>:
 #   ours.process.Launcher, ours.resource.Debug, ours.resource.Sampling,
 #   ours.resource.Irq, ours.resource.Ioport, ours.resource.Mmio,
-#   ours.resource.Iommu and ours.boot.Acpi, the root's built-ins, which
+#   ours.resource.Iommu, ours.boot.Acpi and ours.boot.Counters, the root's
+#   built-ins, which
 #   root.cm offers from its parent: Irq and Ioport only to this component and
 #   to pc-ps2, the keyboard driver, which takes its line and ports with them
 #   as this one does, Mmio and Iommu to this component alone, and the ACPI
-#   tables, ours.boot.Acpi, to this component and to the route service;
+#   tables, ours.boot.Acpi, to this component and to the route service, and
+#   the kernel's counters, ours.boot.Counters, to this component and to the
+#   counters service, which serves them as a directory;
 #   ours.acpi.Route, which root.cm offers from the sibling acpi-route, the
 #   route service (//system/service/acpi-route), that this component asks
 #   about every ISA number and the ECAM window;
@@ -161,6 +165,7 @@ component_manifest("routing_checks.cm") {
           "ours.resource.Mmio",
           "ours.resource.Iommu",
           "ours.boot.Acpi",
+          "ours.boot.Counters",
           "ours.acpi.Route",
           "ours.test.Unoffered",
         ]

@@ -110,6 +110,24 @@ config("kernel_debug") {
   defines = [ "KERNEL_DEBUG_LEVEL=$kernel_debug_level" ]
 }
 
+config("kernel_stack") {
+  # A kernel stack, the boot stack included. An interrupt adds its own frames to
+  # the stack of the thread it interrupts, so this holds both.
+  _size = 16384
+
+  # The addresses below a stack that nothing is mapped at (ours::mm::Stack). A
+  # function whose frame is larger than this could step over them without
+  # touching one, so the compiler refuses any frame that comes near.
+  _guard_size = 8192
+  _frame_limit = _guard_size - 2048
+
+  defines = [
+    "KERNEL_STACK_SIZE=$_size",
+    "KERNEL_STACK_GUARD_SIZE=$_guard_size",
+  ]
+  cflags = [ "-Wframe-larger-than=$_frame_limit" ]
+}
+
 config("unit-tests-enabled") {
   if (kernel_unit_tests_enabled) {
     defines = [ "UNITTESTS_ENABLED" ]
@@ -160,6 +178,7 @@ config("kernel.config") {
     ":headers",
     ":standalone",
     ":kernel_debug",
+    ":kernel_stack",
     ":lockdep",
     ":scheduler",
     ":memory",

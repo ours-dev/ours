@@ -3,8 +3,8 @@
 # them under the vDSO's symbols, so the library's own source is what runs.
 #
 # The Run* tests pin down Loop::run(), the function P3 of
-# .agents/tasks/component-framework/PLAN.md reserves for the user to write by
-# hand; they are also the failing tests that exercise starts from.
+# .agents/tasks/archive/2610/component-framework/PLAN.md reserves for the user
+# to write by hand; they are also the failing tests that exercise starts from.
 executable("loop") {
   testonly = true
   sources = [

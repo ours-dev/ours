@@ -45,15 +45,24 @@ namespace {
     constexpr auto STUCK_AFTER = Seconds(20);
     constexpr auto POLL_INTERVAL = Milliseconds(2);
 
-    /// Eight levels above the default priority weigh about five times as much, which moves a
-    /// waiter's key earlier than a default one's by about 63 ms (`scheduling_period()` at the two
-    /// weights): a later arrival within that gap passes an earlier one.
+    /// The waiters are light, and a raised one weighs about twenty times as much, which moves its key
+    /// earlier by KEY_GAP: a later arrival within that gap passes an earlier one. A light waiter is
+    /// what makes the gap many times the few milliseconds between two arrivals.
+    constexpr usize WAITER_PRIORITY = task::DEFAULT_PRIORITY - 7;
     constexpr usize RAISED_PRIORITY = task::DEFAULT_PRIORITY + 8;
+    static_assert(WAITER_PRIORITY > task::IDLE_PRIORITY);
     static_assert(RAISED_PRIORITY <= task::HIGHEST_PRIORITY);
 
-    /// Well past the ~63 ms by which eight levels move a key, so the later arrival's key is later
-    /// still.
+    constexpr task::SchedDuration KEY_GAP =
+        task::to_virtual_time(task::scheduling_period(),
+                              task::priority_to_weight(WAITER_PRIORITY)) -
+        task::to_virtual_time(task::scheduling_period(), task::priority_to_weight(RAISED_PRIORITY));
+    static_assert(KEY_GAP >= task::to_sched_duration(Milliseconds(30)),
+                  "the later waiter may arrive too late to pass the first");
+
+    /// Well past KEY_GAP, so the later arrival's key is later still.
     constexpr auto LONG_BEFORE = Milliseconds(200);
+    static_assert(KEY_GAP < task::to_sched_duration(LONG_BEFORE / 2));
 
     struct KeyCase;
 
@@ -156,7 +165,7 @@ namespace {
         auto &waiter = key_case.waiter[index];
         waiter.owner = &key_case;
         waiter.takes_mutex = takes_mutex;
-        if (!start(waiter.thread, "wait-key", waiter_routine, &waiter, task::DEFAULT_PRIORITY)) {
+        if (!start(waiter.thread, "wait-key", waiter_routine, &waiter, WAITER_PRIORITY)) {
             return false;
         }
         return poll_until([&key_case, count] {

@@ -26,7 +26,7 @@ A shell check (dbg_1, or a test component on dev) that kills init, or a delibera
 Medium: a deliberate gap (design D6), but every component holds the root job, so isolation between components rests on their good behaviour.
 
 **Symptom**
-Latent, cannot be triggered today: routing_checks, the only component, behaves. Any component can create processes directly under the root job with the JobDefault it is given, as long as it also holds an executable VMO (every component that uses /boot with rx* can get one through GetBackingMemory). And when a component misbehaves, the root has no way to stop it: there is no `task_kill`, so `exited` is the only end a component has, and only when it chooses. **Revised 2026-10-23:** `task_kill` exists now, for a process only: the root could end a component's process with it, but not its job, which answers NotSupported (`.agents/tasks/task-control/DESIGN.md` D2), and killing the job is the stop this item needs.
+Latent, cannot be triggered today: routing_checks, the only component, behaves. Any component can create processes directly under the root job with the JobDefault it is given, as long as it also holds an executable VMO (every component that uses /boot with rx* can get one through GetBackingMemory). And when a component misbehaves, the root has no way to stop it: there is no `task_kill`, so `exited` is the only end a component has, and only when it chooses. **Revised 2026-10-23:** `task_kill` exists now, for a process only: the root could end a component's process with it, but not its job, which answers NotSupported (`.agents/tasks/archive/2610/task-control/DESIGN.md` D2), and killing the job is the stop this item needs.
 
 **Cause**
 D6 (a): each component's JobDefault is a duplicate of the root job, because there is no `job_create`, no `task_kill` and no job policy yet. Fuchsia's ELF runner makes a child job per component (`elf_runner/src/lib.rs:395-432`), applies the component's job policy to it, and stops a component by killing that job.
@@ -92,7 +92,7 @@ Not visible at today's load. Every /boot request, every component exit and, from
 D16 (a): a thread cannot be started in a running process yet (`syscalls.gni:603-611`), and one thread needs no locks: the Loop runs one callback at a time, to completion (I3, I4). Fuchsia's BootfsSvc serves /boot on a thread of its own, "to avoid reentrancy issues" (`src/sys/component_manager/src/bootfs.rs:394-395`), and component_manager's executor runs on one or two threads.
 
 **Change**
-Measure first, as CLAUDE.md asks of any performance work: the latency of a /boot Read from routing_checks while the root starts another component, against the start's own duration. If it matters, the candidates are D16 (b), /boot on a thread of its own once the kernel can start one, or splitting a start into Loop steps so that a Read can run between them. The choice goes to the user with the numbers.
+Measure first, as for any performance work: the latency of a /boot Read from routing_checks while the root starts another component, against the start's own duration. If it matters, the candidates are D16 (b), /boot on a thread of its own once the kernel can start one, or splitting a start into Loop steps so that a Read can run between them. The choice goes to the user with the numbers.
 
 **Reference**
 Fuchsia `BootfsSvc::create_and_bind_vfs()` on its own thread (`src/sys/component_manager/src/bootfs.rs:394-395`); `async_loop_run()` (`sdk/lib/async-loop/loop.c:327-337`).
@@ -156,7 +156,7 @@ Not visible at today's load: routing_checks connects to /svc a few times, and th
 D11 (a) chose to walk on every Open, as Fuchsia's `RouterEntry::open_entry_async()` asks its router on every request (`src/sys/lib/runtime_capabilities/src/fidl/router.rs:72-104`). The walk is linear in the manifests it crosses: per hop, a scan of the parent's offers or the child's exposes (`component::detail::find_offer()`, `find_expose()`), and at the root a scan of BUILTINS. While the tree is static, every walk for one (instance, use) gives the same answer, apart from D23's exited providers.
 
 **Change**
-Measure first, as CLAUDE.md asks: the time `Realm::connect()` takes per Open for a use one, two and three levels deep, against the cost of the Open's own messages; and how many Opens a spawn-heavy shell session makes. If it matters, D11 (b): cache the Route per (instance, use) while the tree is static, checking the provider's state (D23) on each use of the cache. The choice goes to the user with the numbers.
+Measure first: the time `Realm::connect()` takes per Open for a use one, two and three levels deep, against the cost of the Open's own messages; and how many Opens a spawn-heavy shell session makes. If it matters, D11 (b): cache the Route per (instance, use) while the tree is static, checking the provider's state (D23) on each use of the cache. The choice goes to the user with the numbers.
 
 **Reference**
 Fuchsia `RouterEntry::open_entry_async()` (`src/sys/lib/runtime_capabilities/src/fidl/router.rs:72-104`), which routes per request; design D11.

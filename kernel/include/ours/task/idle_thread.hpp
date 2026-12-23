@@ -43,7 +43,10 @@ class IdleThread {
 
     auto init(CpuNum cpunum) -> void;
 
-    /// Run loop executed by the CPU's idle/power thread.
+    /// Moves the CPU, just booted, to Running, and idles.
+    ///
+    /// Behavior: a CPU that has been offline goes on through come_back() instead.
+    [[noreturn]]
     auto run() -> void;
 
     /// Asks this CPU's idle thread to take the CPU to |target| and waits until it has, or until
@@ -115,6 +118,13 @@ class IdleThread {
     /// CPU's side of the race with transition()'s withdrawal, which moves it from |asked| back. One
     /// compare-and-swap decides; false if the state is no longer |asked|.
     auto claim(StateMachine asked, State on_the_way) -> bool;
+
+    /// Runs what is queued, takes up a request to go offline, and halts when there is neither.
+    ///
+    /// Pre:
+    ///   - Running was stored before this CPU could be asked to go offline, and not again since.
+    [[noreturn]]
+    auto loop() -> void;
 
     /// Takes the CPU offline and halts it, once the idle loop has claimed
     /// the transition. On this CPU, in its idle thread, interrupts off.

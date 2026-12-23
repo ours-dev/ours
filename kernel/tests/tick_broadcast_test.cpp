@@ -152,7 +152,6 @@ namespace {
             member.back_on_own = tick.group() == nullptr && tick.device() == own;
         }
 
-        // Last touch of |member| by this thread.
         member.done.store(true, std::memory_order_release);
         return 0;
     }

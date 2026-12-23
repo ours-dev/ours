@@ -211,7 +211,6 @@ TEST(VolumeGroup, LinearMap) {
     ASSERT_TRUE(seam.is_ok());
     EXPECT_EQ(seam->pv, 1u);
     EXPECT_EQ(seam->sector, 5 * u64{EXTENT_SECTORS});
-    // Past the LV's end: refused.
     EXPECT_EQ(group.map(0, 4 * u64{EXTENT_SECTORS}).unwrap_err(), Status::InvArgs);
     EXPECT_EQ(group.map(1, 0).unwrap_err(), Status::InvArgs);
 }
@@ -444,7 +443,6 @@ TEST(VolumeGroup, MapRuns) {
     EXPECT_EQ(runs[1].first_sector, 2 * u64{EXTENT_SECTORS});
     EXPECT_EQ(runs[1].count, 2u);
 
-    // Past the end, and an empty count.
     EXPECT_EQ(group.map_runs(0, 2 * u64{EXTENT_SECTORS} - 1, 2, runs, made), Status::InvArgs);
     EXPECT_EQ(group.map_runs(0, 0, 0, runs, made), Status::InvArgs);
 }
@@ -489,7 +487,6 @@ TEST(VolumeHeader, DecodeRefusals) {
         return volume::decode_header(broken).unwrap_err() == Status::InvArgs;
     };
 
-    // A wrong size.
     EXPECT_TRUE(refused(std::span<u8 const>{bytes}.first(1000)));
     // The version, the counts past the slots, an LV kind and a segment
     // role the model does not name, a segment's LV past the count, and
@@ -595,7 +592,6 @@ TEST(VolumeGroup, AssemblerLimits) {
     for (auto index = usize{1}; index < 8; ++index) {
         auto header =
             pv_header(static_cast<u32>(index), 1, lv_list, std::span<Segment const>{segments});
-        // Every PV needs its own uuid.
         header.uuid[15] = static_cast<u8>(index);
         ASSERT_EQ(group.add_pv(header), Status::Ok);
     }

@@ -85,8 +85,11 @@ class Scheduler {
     /// Thread::suspend_or_kill() took that literally -- they unguard()ed their
     /// Guard first, on the theory that this call would release the lock for
     /// them, and so leaked it.
+    ///
+    /// Answers the CPU |thread| was put on. A guess at where it will run: a
+    /// CPU with nothing to do may take it from that queue at once.
     TA_REQUIRES(thread->get_pi_lock())
-    static auto unpark_thread(Thread *thread, UnparkOptions = UnparkOptions::None) -> void;
+    static auto unpark_thread(Thread *thread, UnparkOptions = UnparkOptions::None) -> CpuNum;
 
     static auto unpark_thread(Thread::UnparkList, UnparkOptions = UnparkOptions::None) -> void;
 
@@ -226,14 +229,17 @@ class Scheduler {
 
   private:
     class Migrator;
-    /// A test's reading of a CPU's queue order and switch count, under its
-    /// run queue lock (kernel/tests/rr_place_test.cpp).
+    /// The tests' reading of a CPU's queue and placing of its threads, under its
+    /// run queue lock (kernel/tests/scheduler_test_access.hpp).
     friend struct SchedulerTestAccess;
 
-    /// The thread a run queue entry belongs to, for SchedulerTestAccess,
-    /// which is a friend of this class and not of Thread.
+    /// The thread a run queue entry belongs to, and a thread's entry, for
+    /// SchedulerTestAccess, which is a friend of this class and not of Thread.
     static auto thread_of(SchedulerState &ctx) -> Thread * {
         return Thread::of(&ctx);
+    }
+    static auto state_of(Thread &thread) -> SchedulerState & {
+        return thread.scheduler_state();
     }
 
     auto assert_thread_in_scheduler(Thread *thread) -> void;
@@ -270,10 +276,9 @@ class Scheduler {
     TA_EXCLUDES(get_lock())
     auto reschedule_common(Thread *curr, Mode mode) -> void;
 
-    /// Declared, not yet defined. Whatever it ends up doing, the runqueue
-    /// lock is this class's to take internally, never the caller's to hand in
-    /// or receive back -- so no lock annotation until there is a body to
-    /// describe.
+    /// No definition in-tree yet; lock annotations wait on the body. The
+    /// runqueue lock is always taken inside this class, never passed in or out
+    /// by callers.
     auto unpark_common(Thread *curr, Mode mode) -> void;
 
     TA_REQUIRES(get_lock())

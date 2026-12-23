@@ -76,6 +76,13 @@ class OwnedWaitQueue final: public WaitQueueBase {
     /// ever.
     auto assign_owner(Thread *new_owner) -> Status;
 
+    /// Makes |new_owner|, the running thread, the owner of this queue, which has none, for a caller
+    /// that holds the queue's lock under a token and writes something else under it too (a mutex
+    /// its state word). False, with nothing changed, when an older walk holds a lock on the way:
+    /// the caller lets go of the queue's lock and begins again under the same token.
+    [[nodiscard]]
+    TA_REQUIRES(get_lock()) auto assign_owner_locked(Thread *new_owner) -> bool;
+
     /// Parks |curr|, the running thread, on this queue and makes |new_owner| the queue's owner as
     /// one step: the edge from |curr| to the queue and the one from the queue to its owner are
     /// written with every lock they change held, and the weight they add travels down the chain
@@ -140,8 +147,11 @@ class OwnedWaitQueue final: public WaitQueueBase {
     /// If the thread cannot park (its deadline has passed, or a signal is
     /// pending on an interruptible wait), the owner is assigned all the same
     /// and the status says why it did not park.
+    ///
+    /// |place| is where |curr| stood when it was woken from this queue, to stand there again.
     auto park_and_assign_owner_locked(Thread *const curr, time::Deadline const &,
-                                      ParkAndAssignOwner const &, Interruptible) -> Status;
+                                      ParkAndAssignOwner const &, Interruptible,
+                                      WaiterState::Place const *place = nullptr) -> Status;
 
     /// Lets go of the chains the locking half took, and writes nothing: for a
     /// caller that found, under the queue's lock, that it need not park.
@@ -186,9 +196,12 @@ class OwnedWaitQueue final: public WaitQueueBase {
     /// stays the caller's, and letting go of it is the last thing the caller
     /// may do to the queue: a thread woken here may own what the queue
     /// guards, and free it (see Mutex::~Mutex()).
+    ///
+    /// Answers the CPU the last of them was put on, INVALID_CPU_NUM if none was
+    /// woken. The caller cannot ask the thread: it may have ended by now.
     template <typename UnparkThreads>
     TA_REQUIRES(get_lock())
-    auto wake_threads_locked(UnparkThreads threads, INotifyRequeueHook &, WakeOption) -> void;
+    auto wake_threads_locked(UnparkThreads threads, INotifyRequeueHook &, WakeOption) -> CpuNum;
 
     /// The whole wake, for a caller with nothing to do between the halves.
     /// Answers how many threads it woke.

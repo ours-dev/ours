@@ -44,9 +44,11 @@ class VmoDispatcher final: public VmoDispatcherBase {
     /// kernel/object and nothing below it, so the object layer owes it a way to say what it wants
     /// without naming mm's types.
 
-    /// Anonymous, zero-filled memory -- the backing for a stack, a heap, a
-    /// .bss. `size` is rounded up to a page by the VMO itself.
-    static auto create_paged(usize size, KernelHandle<Self> &handle_out, Rights &rights_out)
+    /// Anonymous, zero-filled memory that is resident from the start and never paged out (Pinned,
+    /// not lazy): the backing for a stack or an ELF image the kernel loads, which nothing could
+    /// service a fault on. A program's own memory is create_user(). `size` is rounded up to a page
+    /// by the VMO itself.
+    static auto create_resident(usize size, KernelHandle<Self> &handle_out, Rights &rights_out)
         -> Status;
 
     /// A VMO of |size| bytes (rounded up to whole pages) of physically
@@ -65,7 +67,7 @@ class VmoDispatcher final: public VmoDispatcherBase {
                                         Rights &rights_out) -> Status;
 
     /// The VMO a vmo_create call makes: |size| bytes of anonymous memory, committed lazily (a page
-    /// exists only once it is touched), unlike create_paged(), which the kernel uses for memory
+    /// exists only once it is touched), unlike create_resident(), which the kernel uses for memory
     /// that must be resident before ring 3 runs.
     ///
     ///   - InvArgs for an option bit that means nothing. Resizable makes a VMO whose size
@@ -99,7 +101,7 @@ class VmoDispatcher final: public VmoDispatcherBase {
     /// A window onto physical memory that already exists and that this object does not own, such as
     /// MMIO. Nothing here frees it. |base| and |size| are whole pages and neither is 0, or InvArgs;
     /// a window that runs past the top of the address space is OutOfRange. Whether the caller may
-    /// have this memory at all is not asked here: that is validate_ranged_resource()'s, and
+    /// have this memory at all is not asked here: that is validate_range()'s, and
     /// vmo_create_physical() asks it first.
     static auto create_physical(PhysAddr base, usize size, KernelHandle<Self> &handle_out,
                                 Rights &rights_out) -> Status;
@@ -252,7 +254,9 @@ class VmoDispatcher final: public VmoDispatcherBase {
     /// system call.
     ///
     ///   - InvArgs for a value that is not a VmoOp, checked first.
-    ///   - NotSupported for Commit and Zero, which are not built.
+    ///   - NotSupported for Commit, which is not built.
+    ///   - Zero is the VMO's (mm::VmObject::zero()): any byte range;
+    ///     OutOfRange, NotSupported for a VMO with a page source, OutOfMem.
     ///   - Decommit is the VMO's (mm::VmObject::decommit()): OutOfRange,
     ///     InvArgs for a range off a page, BadState for a pinned page,
     ///     NotSupported for a VMO that cannot say what a hole in it reads.

@@ -14,6 +14,9 @@ class PhysicalMemory final {
 
     [[nodiscard]]
     auto add_usable(Range const range, NodeId const node) -> Status {
+        if (retired_) {
+            return Status::BadState;
+        }
         if (auto const status = range_status(range); status != Status::Ok) {
             return status;
         }
@@ -84,6 +87,9 @@ class PhysicalMemory final {
     /// two subsystems each believe they own the range, which is the caller's bug.
     [[nodiscard]]
     auto reserve(Range const range, MemoryType const type) -> Status {
+        if (retired_) {
+            return Status::BadState;
+        }
         if (auto const status = range_status(range); status != Status::Ok) {
             return status;
         }
@@ -163,6 +169,9 @@ class PhysicalMemory final {
 
     [[nodiscard]]
     auto allocate(AllocationRequest const request) -> ustl::Result<Range, Status> {
+        if (retired_) {
+            return ustl::err(Status::NoMemory);
+        }
         if (auto const status = request_status(request); status != Status::Ok) {
             return ustl::err(status);
         }
@@ -180,6 +189,9 @@ class PhysicalMemory final {
 
     [[nodiscard]]
     auto assign_node(Range const range, NodeId const node) -> Status {
+        if (retired_) {
+            return Status::BadState;
+        }
         if (auto const status = range_status(range); status != Status::Ok) {
             return status;
         }
@@ -240,6 +252,9 @@ class PhysicalMemory final {
 
     [[nodiscard]]
     auto release(Range const range) -> Status {
+        if (retired_) {
+            return Status::BadState;
+        }
         if (auto const status = range_status(range); status != Status::Ok) {
             return status;
         }
@@ -294,6 +309,9 @@ class PhysicalMemory final {
 
     [[nodiscard]]
     auto trim_usable(usize const alignment) -> Status {
+        if (retired_) {
+            return Status::BadState;
+        }
         if (!is_power_of_two(alignment)) {
             return Status::InvArgs;
         }
@@ -379,6 +397,21 @@ class PhysicalMemory final {
         return ustl::ok(ustl::views::Span<MemRange const>(out.data(), count));
     }
 
+    /// Closes the allocator permanently after handoff to the runtime page
+    /// allocator. Once retired, allocate() reports NoMemory, visit(Free) yields
+    /// nothing, and further mutations return BadState; Usable and reservation
+    /// views stay intact for post-handoff readers (e.g. MMIO exclusion).
+    /// Closing by state rather than reserving every remaining free gap is O(1)
+    /// and infallible even when reservation storage is full (many NUMA nodes).
+    constexpr auto retire() -> void {
+        retired_ = true;
+    }
+
+    [[nodiscard]]
+    constexpr auto is_retired() const -> bool {
+        return retired_;
+    }
+
     /// Every reservation, in address order, with what it is for. Separate from visit() because that
     /// visitor sees a MemoryRegion, which has a node but no type. Returning false stops the walk.
     /// The visitor must not mutate this allocator: reserve() and release() reorder the list under
@@ -410,6 +443,9 @@ class PhysicalMemory final {
         }
         if (visitor == nullptr) {
             return Status::InvArgs;
+        }
+        if (query.view == MemoryView::Free && retired_) {
+            return Status::Ok;
         }
 
         for (auto usable_index = usize{0}; usable_index < usable_count_; ++usable_index) {
@@ -675,6 +711,7 @@ class PhysicalMemory final {
     PhysicalMemoryStorage storage_;
     usize usable_count_{};
     usize reservation_count_{};
+    bool retired_{false};
 };
 } // namespace bootmem
 

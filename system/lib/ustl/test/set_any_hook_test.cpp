@@ -75,7 +75,6 @@ auto main() -> int {
         return 6;
     }
 
-    // Erased: unlinked again, the others stay.
     auto _ = items.erase(items.iterator_to(two));
     if (two.m_hook.is_linked() || !one.m_hook.is_linked() || !three.m_hook.is_linked() ||
         items.size() != 2U || items.find(two)) {

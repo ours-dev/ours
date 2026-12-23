@@ -103,7 +103,6 @@ namespace {
             state.counter = before + 1;
         }
 
-        // The last thing this thread does with |state|.
         state.finished.fetch_add(1, std::memory_order_release);
         return 0;
     }

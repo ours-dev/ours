@@ -1,0 +1,86 @@
+# Repository Tools
+
+Check this catalog before writing ad-hoc scripts or falling back to
+manual scans. Run any Python script with `--help` for exact flags.
+
+## Code Intelligence & Prebuilt Toolchain
+
+- **LSP / `clangd`**: `prebuilt/clang/llvm-23/bin/clangd` (wired via
+  `.clangd`, root `compile_commands.json`, and Claude Code's
+  `clangd-lsp` plugin). Prefer LSP symbol lookup, definitions,
+  references, and call hierarchy over broad text search for C++ code.
+- **LLVM binaries**: `prebuilt/clang/llvm-23/bin/` (`clang-format`,
+  `clang-tidy`, `llvm-objdump`, `llvm-nm`).
+- **Build & emulation binaries**: `prebuilt/gn`, `prebuilt/ninja`,
+  `prebuilt/qemu`, `prebuilt/ccache`, `prebuilt/rust`.
+- **Toolchain setup**: `./ours setup prebuilt` (sync pinned
+  `prebuilt/`), `./ours setup ccache`, `./ours setup llvm-coverage`,
+  `./ours setup llvm-runtimes` (host sanitizer and libFuzzer runtimes).
+
+## Build, Workspace & CI
+
+- `./ours configure` — Configure a GN build directory (`out/<dir>`) for a
+  product and target CPU (also wires `ccache`).
+- `./ours worktree` — Create an isolated git worktree under
+  `.worktrees/`, ready to build.
+- `./ours ci` — Reproduce the full CI check locally (formatting,
+  lints, script unit tests, build, dual-image boot, and tests).
+- `./ours setup hooks` — Enable the repository's git hooks in the
+  current worktree.
+
+## Boot, Test & Debug
+
+- `./ours` — The one command line: `build`, `test` (`--all`, `--full`,
+  `--variant NAME` for one sanitizer or machine, `--list` for their names),
+  `coverage`, `package`, and the commands that run one script, listed by
+  `./ours --help`. A new script gets a command there.
+- `.agents/skills/verify/scripts/boot_check.py` — Standard verification:
+  build, host tests, dual-image QEMU boot (`dbg` + `rel`), and `ktest all`.
+- `ninja -C <out> verify` — Host tests, plain and under sanitizers, and
+  the boot matrix as build steps (`build/verify/BUILD.gn`); `verify_full` adds
+  large memory and NUMA. `ninja -C <out> coverage` reports coverage.
+- `scripts/host_tests.py` — Run host-side unit tests for a build dir.
+- `./ours fuzz` — Build and run coverage-guided libFuzzer targets
+  declared with `ours_fuzzer()` (`//build/testing/fuzzer.gni`) in
+  `out/fuzz-host`.
+- `./ours ktest` — Boot a dev image in QEMU and run kernel
+  shell or `ktest` commands; `./ours ktest-icount` runs the
+  same under deterministic `-icount`.
+- `./ours run qemu` / `./ours run vmware` — Boot an image
+  under QEMU or VMware. `GUI=1` with `qemu_boot.py` opens a window, to type
+  on the PS/2 keyboard.
+- `./ours debug qemu` — Boot halted with gdbstub open for live
+  debugging; `./ours debug add-disk` hot-adds a block device via QMP.
+- `scripts/lldb_mcp.py` & `scripts/lldb_ours.py` — Live LLDB MCP server
+  (configured in `.mcp.json`) and kernel-aware LLDB inspection commands.
+- `./ours disk gpt` / `./ours disk volume-group` — Build raw
+  GPT or volume-manager test disk images.
+
+## Performance, Coverage & Code Size
+
+- `./ours perf ab` — Collect paired A/B in-kernel benchmark samples
+  across two trees.
+- `./ours perf stats` — Compute summary statistics from benchmark
+  samples.
+- `./ours perf flamegraph` — Record, fold, and render kernel flame graphs.
+- `./ours perf code-size` — Measure executed code bytes for an operation.
+- `./ours perf step-count` — Count guest instructions between two entries
+  of a function via single-stepping.
+- `./ours coverage host` / `./ours coverage kernel` — Run host or kernel
+  tests with coverage instrumentation and report reached code.
+
+## Formatting, Docs & Comment Hygiene
+
+- `./ours fmt cpp` — Incrementally format changed C/C++ lines
+  with the repo's `clang-format` (also wired as a PostToolUse hook).
+- `./ours fmt gn` — Format GN files with the repo's `gn`.
+- `./ours check docs` — Check Markdown layout conventions for agent
+  and design documents.
+- `./ours docs` — Generate `docs/api/` from the `///` comments of
+  C++ headers, and check changed function comments against their slots.
+- `./ours check eyesight` — Flag or remove short comments
+  that restate code and go stale easily.
+- `./ours check comments` — Verify comment rules across
+  non-test C++ under `kernel/` and `system/`.
+- `./ours check external-refs` — Report single-line comments
+  referencing external OS or test frameworks.

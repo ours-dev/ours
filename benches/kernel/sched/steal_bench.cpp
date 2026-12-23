@@ -18,9 +18,8 @@
 //                workers spread one each (0) or not, four as 2/1/1 (1) or not.
 //   w1 slowest   the progress of the slowest worker over the mean progress of
 //                the eight: near 1 when each had its share of a CPU. A thread
-//                runs in slices of 64 ms, and the window holds about 31 of
-//                them, so even eight workers on one CPU read 0.8 to 1: only a
-//                difference much larger than that is a difference.
+//                runs in slices of 8 ms, and the window holds about 250 of
+//                them: even eight workers on one CPU have some 30 turns each.
 //   w2 cpus      the iterations of all eight over the iterations of one worker
 //                alone on one CPU in the same time: the number of CPUs' worth
 //                of work done. One is no stealing; three is the three CPUs

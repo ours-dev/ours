@@ -12,8 +12,10 @@
 
 #include "resource.hpp"
 #include <acpi/table_export.hpp>
+#include <counter_export/counter_export.hpp>
 #include <elfload/binder.hpp>
 #include <elfload/program.hpp>
+#include <gktl/counter.hpp>
 #include <heap/new.hpp>
 #include <kelfload/loader.hpp>
 #include <logz4/log.hpp>
@@ -257,6 +259,48 @@ namespace {
     /// that is merely large.
     constexpr usize ACPI_TABLES_MAX_BYTES = 8 * 1024 * 1024;
 
+    /// What a handle to either counter VMO gives: to read, to map, to duplicate and to pass on, and
+    /// not to write, so that no holder can change what another reads.
+    constexpr auto COUNTERS_RIGHTS = Rights::Basic | Rights::Read | Rights::Map;
+
+    /// A handle to |made|, one of the two VMOs counter_export builds, with what COUNTERS_RIGHTS
+    /// allows and no more; empty, said why, when |made| is not a VMO or no handle can be made.
+    auto counter_handle(ustl::Result<ustl::Arc<mm::VmObject>, Status> const &made,
+                        std::string_view const what) -> ustl::Box<object::Handle> {
+        if (made.is_err()) {
+            log::warn("userabi: not handing the counters over, no VMO for {}: {}", what,
+                      to_string(made.unwrap_err()));
+            return {};
+        }
+        object::KernelHandle<object::VmoDispatcher> vmo;
+        auto rights = Rights::None;
+        if (auto const status = object::VmoDispatcher::create(made.unwrap(), vmo, rights);
+            Status::Ok != status) {
+            log::warn("userabi: not handing the counters over, no dispatcher for {}: {}", what,
+                      to_string(status));
+            return {};
+        }
+        return object::Handle::make(object::KernelHandle<object::Dispatcher>(ustl::move(vmo)),
+                                    rights & COUNTERS_RIGHTS);
+    }
+
+    /// The two VMOs a program that reports the kernel's counters needs: the counts of every CPU
+    /// and the descriptors that name them (<ours/counters.hpp>). Both or neither, since a count
+    /// without its name means nothing: |counts| and |names| are left empty, said why, when either
+    /// cannot be made, and the machine still boots.
+    auto make_counter_handles(ustl::Box<object::Handle> &counts, ustl::Box<object::Handle> &names)
+        -> void {
+        auto counts_handle = counter_handle(counter_export::make_counts(), "the counts");
+        auto names_handle = counter_handle(counter_export::make_names(), "their names");
+        if (!counts_handle || !names_handle) {
+            return;
+        }
+        log::info("userabi: {} counters on {} CPUs, handed to userboot", gktl::Counter::count(),
+                  MAX_CPU);
+        counts = ustl::move(counts_handle);
+        names = ustl::move(names_handle);
+    }
+
     /// The boot image, the whole OBI container phys handed over, as a VMO for userboot
     /// (VmoBootdata). userboot finds the user BootFS in it, a StorageBootFs item, and unpacks it
     /// itself, so the kernel never reads that item. The whole image rather than the one item: it
@@ -343,7 +387,7 @@ namespace {
 
         object::KernelHandle<object::VmoDispatcher> vmo;
         Rights rights;
-        if (auto const status = object::VmoDispatcher::create_paged(
+        if (auto const status = object::VmoDispatcher::create_resident(
                 ustl::round_up(used.unwrap(), PAGE_SIZE), vmo, rights);
             Status::Ok != status) {
             log::warn("userabi: no VMO for the ACPI tables: {}", to_string(status));
@@ -419,7 +463,10 @@ namespace {
     ///               (stash_crashlog()), read only, and only when there was
     ///               one;
     ///   VmoAcpi     the ACPI tables (make_acpi_tables_handle()), read only,
-    ///               and only on a platform that read them.
+    ///               and only on a platform that read them;
+    ///   VmoCounters, VmoCounterNames
+    ///               the kernel's measurement counters and what names them
+    ///               (make_counter_handles()), read only, together.
     ///
     /// Everything is made on this kernel thread, which belongs to no process,
     /// so none of these handles is charged to anyone's quota
@@ -438,8 +485,8 @@ namespace {
         -> Status {
         // Only handles that exist go in, and each info beside its handle in the same position:
         // MessagePacket takes the kernel's word that none is empty.
-        ustl::Box<object::Handle> handles[15];
-        u32 infos[15] = {};
+        ustl::Box<object::Handle> handles[17];
+        u32 infos[17] = {};
         u32 count = 0;
         handles[count] = ustl::move(root_vma);
         infos[count++] = uandle_info(HandleType::VmaRoot, 0);
@@ -524,7 +571,7 @@ namespace {
         // driver gets which line and which port. Neither reaches what the
         // kernel keeps for itself: a line one of the kernel's own observers is
         // on refuses every other attach, since none of them shares its line,
-        // and the kernel's own ports are on the list validate_ranged_resource()
+        // and the kernel's own ports are on the list validate_range()
         // refuses.
         handles[count] = make_root_resource_handle(RsrcKind::Irq, "irq");
         if (!handles[count]) {
@@ -538,7 +585,7 @@ namespace {
         infos[count++] = uandle_info(HandleType::IoportResource, 0);
         // The root of the physical address space, minted here only, like the
         // two above. It reaches neither the kernel's own memory nor the
-        // devices the kernel drives: validate_ranged_resource() refuses both,
+        // devices the kernel drives: validate_range() refuses both,
         // the root included.
         handles[count] = make_root_resource_handle(RsrcKind::MmIo, "mmio");
         if (!handles[count]) {
@@ -552,6 +599,19 @@ namespace {
         if (auto acpi_tables = make_acpi_tables_handle()) {
             handles[count] = ustl::move(acpi_tables);
             infos[count++] = uandle_info(HandleType::VmoAcpi, 0);
+        }
+
+        // The kernel's counters, when both VMOs could be made.
+        {
+            ustl::Box<object::Handle> counts;
+            ustl::Box<object::Handle> names;
+            make_counter_handles(counts, names);
+            if (counts && names) {
+                handles[count] = ustl::move(counts);
+                infos[count++] = uandle_info(HandleType::VmoCounters, 0);
+                handles[count] = ustl::move(names);
+                infos[count++] = uandle_info(HandleType::VmoCounterNames, 0);
+            }
         }
 
         // The previous boot's crash record, when there was one; taken out of
@@ -652,7 +712,8 @@ namespace {
         // execution.
         object::KernelHandle<object::VmoDispatcher> stack_vmo;
         Rights stack_vmo_rights;
-        status = object::VmoDispatcher::create_paged(USER_STACK_SIZE, stack_vmo, stack_vmo_rights);
+        status =
+            object::VmoDispatcher::create_resident(USER_STACK_SIZE, stack_vmo, stack_vmo_rights);
         if (Status::Ok != status) {
             log::error("userboot: could not create the stack VMO: {}", to_string(status));
             return status;
@@ -713,7 +774,7 @@ namespace {
 
         constexpr auto OPTIONS = VmOptions::PermRead | VmOptions::CanMapRead | VmOptions::Specific |
                                  VmOptions::Sealed | VmOptions::MapRange;
-        auto const offset = CLOCK_PAGE_BASE - root_vma.vma()->base();
+        auto const offset = clock_page_offset();
         auto const mapped =
             root_vma.map(OPTIONS, offset, *CLOCK_PAGE_VMO.dispatcher(), 0, PAGE_SIZE, "hpet");
         if (mapped.is_err()) {
@@ -722,7 +783,7 @@ namespace {
             return mapped.unwrap_err();
         }
 
-        time::bind_counter_va(CLOCK_PAGE_BASE + CLOCK_COUNTER_OFFSET);
+        time::bind_counter_va(CLOCK_COUNTER_VA);
         log::info("userboot: clock page mapped at {:X}", CLOCK_PAGE_BASE);
         return Status::Ok;
     }
@@ -1128,7 +1189,7 @@ auto stash_crashlog(std::string_view const text) -> void {
     auto const size = ustl::round_up(text.size(), PAGE_SIZE);
     object::KernelHandle<object::VmoDispatcher> vmo;
     Rights rights;
-    if (auto const status = object::VmoDispatcher::create_paged(size, vmo, rights);
+    if (auto const status = object::VmoDispatcher::create_resident(size, vmo, rights);
         Status::Ok != status) {
         log::warn("userabi: no VMO for the crash record: {}", to_string(status));
         return;

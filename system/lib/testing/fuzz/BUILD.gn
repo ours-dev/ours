@@ -1,0 +1,14 @@
+# Copyright 2026 The Ours Authors. All rights reserved.
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+# Standalone smoke driver linked into `ours_fuzzer()` targets when the host
+# `fuzzer` variant is not active. Feeds checked-in seed corpora, deterministic
+# boundary inputs, and any CLI-specified crash files into
+# `LLVMFuzzerTestOneInput`.
+source_set("smoke_main") {
+  testonly = true
+  sources = [ "smoke_main.cpp" ]
+  deps = [ "//system/public" ]
+  visibility = [ "*" ]
+}

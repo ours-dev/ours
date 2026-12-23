@@ -113,54 +113,20 @@ static auto free_unused_memory() -> void {
               nr_frames, (nr_frames * PAGE_SIZE) >> 20);
 }
 
-/// Hands every range bootmem still calls free over to the page allocator on the books as well as in
-/// fact, so bootmem has nothing left to give. free_unused_memory() above gives the buddy every
-/// range bootmem still calls free but leaves bootmem's bitmap untouched, so both allocators think
-/// they own the same frames and a frame is handed out twice (alloc_page_table() once ran in that
-/// window and took page tables from here; see docs/changes/260925/mm.md). pmm_enabled() becomes
-/// true on the line after do_handoff(), but "nobody asks any more" is a property of the callers:
-/// this makes it a property of bootmem, since a reservation covering everything leaves find_free()
-/// nothing, and a late allocate() returns null for its caller's null check to turn into a visible
-/// failure.
-///
-/// One free range at a time, taken from the front, rather than a walk that reserves as it goes: a
-/// reservation changes what the free view has left to show, so mutating inside the walk would skip
-/// ranges. The type is MemoryType::Mmu and not a blanket reservation over [min_address,
-/// max_address): a single range covering everything would overlap the phys image, the page tables
-/// and the firmware's holes, already reserved as something else, and reserve() refuses to retype
-/// another claim. Claiming only what was released also leaves each range saying who has it.
-INIT_CODE
-static auto retire_bootmem() -> void {
-    for (;;) {
-        auto first = bootmem::Range{};
-        auto found = false;
-        [[maybe_unused]]
-        auto const status =
-            EarlyMem::visit_free(EarlyMem::min_address(), EarlyMem::max_address(),
-                                 bootmem::ANY_NODE, [&](bootmem::MemoryRegion const region) {
-                                     first = region.range;
-                                     found = true;
-                                     // The first one is enough: reserving it makes the next call
-                                     // see the one after.
-                                     return false;
-                                 });
-        DEBUG_ASSERT(status == Status::Ok, "Failed to enumerate the released memory");
-        if (!found) {
-            return;
-        }
-
-        auto const reserved = EarlyMem::reserve(first.base, first.size, bootmem::MemoryType::Mmu);
-        // A hard failure, not a log line: carrying on would leave bootmem willing to hand out
-        // memory the buddy owns, and the loop would not terminate.
-        ASSERT(Status::Ok == reserved, "Failed to retire the boot allocator: {}",
-               static_cast<u32>(reserved));
-    }
-}
-
+/// Hands every range bootmem still calls free over to the page allocator and
+/// retires bootmem so it has nothing left to give. free_unused_memory() hands
+/// the frames to the buddy, and BOOTMEM->retire() seals bootmem in O(1) without
+/// consuming reservation slots -- painting every free gap with a reservation
+/// fails with NoMemory on high-node-count topologies where reservations already
+/// fill more than half of RESERVATION_STORAGE. After retirement, a late
+/// allocate() returns null while visit_usable() remains intact until
+/// reclaim_init_area() clears BOOTMEM.
 INIT_CODE
 auto EarlyMem::do_handoff() -> void {
     free_unused_memory();
-    retire_bootmem();
+    if (BOOTMEM != nullptr) {
+        BOOTMEM->retire();
+    }
 }
 
 /// Deliberately NOT INIT_CODE, and neither is any frame still on the stack when this runs. It hands

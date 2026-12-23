@@ -96,7 +96,6 @@ namespace copy_allowed {
     /// representation and is refused. No system call copies one.
     static_assert(!CopyAllowed<float>);
 
-    // What the system calls copy today.
     static_assert(CopyAllowed<u8>);
     static_assert(CopyAllowed<char>);
     // A scoped enum over u32: every u32 is one of its values, so copying any

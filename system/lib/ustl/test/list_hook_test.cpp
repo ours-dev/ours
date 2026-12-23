@@ -21,8 +21,14 @@ auto main() -> int {
         return 1;
     }
 
+    // Declare every list header before the AutoUnlink hooks linked into them so
+    // the headers outlive ~AutoHook() on scope exit.
     typename Traits::Node header{};
+    typename Traits::Node first_header{};
+    typename Traits::Node second_header{};
     Algorithms::init_header(&header);
+    Algorithms::init_header(&first_header);
+    Algorithms::init_header(&second_header);
     AutoHook first{};
     AutoHook second{};
     Algorithms::link_before(&header, static_cast<typename Traits::Node *>(&first));
@@ -34,10 +40,6 @@ auto main() -> int {
         return 3;
     }
 
-    typename Traits::Node first_header{};
-    typename Traits::Node second_header{};
-    Algorithms::init_header(&first_header);
-    Algorithms::init_header(&second_header);
     Algorithms::link_before(&first_header, static_cast<typename Traits::Node *>(&first));
     Algorithms::link_before(&second_header, static_cast<typename Traits::Node *>(&second));
     first.swap_nodes(second);

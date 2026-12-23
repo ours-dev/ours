@@ -37,6 +37,13 @@
 //   h handoff  from the low thread releasing to the high thread holding. The
 //              Mutex is handed to it, so what is in it is the wait to run, not
 //              to lock. Ms.
+//   l resume   from the high thread asking to the end of the holder's next
+//              chunk, for the `elsewhere` cases, where the holder is waiting for
+//              the CPU when it is asked for the Mutex: how long the raise takes
+//              to get it the CPU. Ms.
+//   l stopped  for the same cases, how long the holder had been without the CPU
+//              when the high thread asked. Ms. A round in which it had the CPU
+//              back by then has an l resume of a chunk or two.
 //   chunk      what one chunk took in the round's control, the unit l stretch
 //              is in, printed for the control only and kept so that a round
 //              the host slowed down can be told. Ns.
@@ -54,6 +61,15 @@
 // whether a weight changed while a thread runs reaches its CPU's run queue, which the `boosted`
 // cases (a weight set before the thread starts) cannot. Where it inherits, every case with a medium
 // thread has a raised holder, so they cannot say; the raise adds to the inherited weight.
+//
+// In all of those the high thread asks on the holder's own CPU, which then picks again because the
+// high thread parks there, whatever the raise does. In the `elsewhere` cases it asks from the
+// controller's CPU, and only once the holder has lost the CPU to a medium thread, so nothing but the
+// raise can make the holder's CPU pick before the medium thread's turn is over. What the raise can
+// do depends on when it comes. The holder has just had a turn it was not owed, and is owed service
+// again only after the medium threads have had many. So each round asks at another point of that
+// wait, PHASE a medium thread after the last, PHASES of them in turn: from the worst for the holder
+// to the best.
 //
 // Every metric is a time the scheduler's own clock-driven decisions make and no cache or TLB
 // figure, so none needs real hardware; a slice is long against the emulator's own noise because
@@ -86,6 +102,7 @@
 #include <gktl/report.hpp>
 #include <heap/new.hpp>
 #include <logz4/log.hpp>
+#include <ustl/option.hpp>
 
 namespace ours {
 namespace {
@@ -108,9 +125,9 @@ namespace {
     /// critical section is made of.
     constexpr usize CHUNK = 500;
 
-    /// What the critical section takes on a CPU alone. Several slices
-    /// (64 ms), or the holder could finish inside the one it started in and
-    /// show no inversion at all under round-robin.
+    /// What the critical section takes on a CPU alone. Many slices, or the
+    /// holder could finish inside the one it started in and show no inversion
+    /// at all under round-robin.
     constexpr usize CS_MS = 300;
     constexpr usize CALIBRATION_MS = 400;
 
@@ -122,6 +139,10 @@ namespace {
     /// long enough for it to have parked on the Mutex, short against a
     /// critical section.
     constexpr auto BOOST_DELAY = Milliseconds(1);
+    /// Many chunks, and far less than the holder waits for once the medium
+    /// threads, five times its weight, have the CPU: most of that is still
+    /// ahead when the high thread asks from another CPU.
+    constexpr auto STOPPED_FOR = Milliseconds(5);
     /// The low thread has to be given the CPU, behind the mediums.
     constexpr auto HOLD_WITHIN = Seconds(10);
     constexpr auto JOIN_WITHIN = Seconds(60);
@@ -146,7 +167,8 @@ namespace {
     }();
 
     /// The metrics, in the order a sample prints them.
-    constexpr char const *METRICS[] = {"h wait", "l delay", "l stretch", "h handoff", "chunk"};
+    constexpr char const *METRICS[] = {"h wait",   "l delay",   "l stretch", "h handoff",
+                                       "l resume", "l stopped", "chunk"};
 
     /// One case: how many medium threads run, and the priority the holder runs
     /// at.
@@ -157,7 +179,17 @@ namespace {
         /// The priority the holder is raised to once the high thread waits for
         /// the Mutex, or zero for no raise.
         usize boost_priority = 0;
+        /// Whether the high thread runs on the controller's CPU, and asks once
+        /// the holder waits for its own.
+        bool is_high_elsewhere = false;
     };
+
+    /// Where in the holder's wait for the CPU the high thread asks from elsewhere. A holder
+    /// outweighed 5.07 times by each medium thread waits 325 ms a medium thread for its next turn.
+    /// The step goes into neither a slice nor two, so that the points fall all over the medium
+    /// threads' turns and not at the same place in each.
+    constexpr usize PHASES = 10;
+    constexpr usize PHASE_MS = 29;
 
     /// The `boosted` cases run the holder at the high thread's priority from the start. Where the
     /// Mutex inherits nothing, that is what inheritance would make of it while the high thread
@@ -178,6 +210,14 @@ namespace {
          .mediums = 2,
          .holder_priority = LOW_PRIORITY,
          .boost_priority = HIGH_PRIORITY},
+        {.name = "1-medium-elsewhere",
+         .mediums = 1,
+         .holder_priority = LOW_PRIORITY,
+         .is_high_elsewhere = true},
+        {.name = "2-medium-elsewhere",
+         .mediums = 2,
+         .holder_priority = LOW_PRIORITY,
+         .is_high_elsewhere = true},
     };
 
     /// The unit of work, one loop of register-only steps whose cost does not depend on a cache.
@@ -262,6 +302,8 @@ namespace {
         /// Each written by one thread before it is joined and read by the
         /// controller after, so none needs to be atomic.
         i64 l_released_ns = 0;
+        /// When the holder first ended a chunk with the high thread asking.
+        i64 l_resumed_ns = 0;
         i64 h_arrived_ns = 0;
         i64 h_acquired_ns = 0;
         u64 h_chunks_left = 0;
@@ -276,6 +318,9 @@ namespace {
         auto x = SEED;
         for (u64 done = 0; done < round.cs_chunks; ++done) {
             x = step(round.low, x);
+            if (round.l_resumed_ns == 0 && round.h_asking.load(std::memory_order_relaxed)) {
+                round.l_resumed_ns = round.elapsed_ns();
+            }
         }
         round.l_released_ns = round.elapsed_ns();
         return 0;
@@ -408,6 +453,8 @@ namespace {
         u64 h_wait_us = 0;
         u64 l_delay_us = 0;
         u64 h_handoff_us = 0;
+        u64 l_resume_us = 0;
+        u64 l_stopped_us = 0;
         /// Thousandths.
         u64 stretch_milli = 0;
         u64 chunks_left = 0;
@@ -428,11 +475,32 @@ namespace {
         return true;
     }
 
-    /// One round of |config|. False if the round could not be set up or a
+    /// Waits for |spinner| to have made no progress for STOPPED_FOR: it has lost its CPU to another
+    /// thread. When it made its last, or nothing if it did not stop within HOLD_WITHIN.
+    [[nodiscard]]
+    auto wait_until_stopped(Spinner const &spinner) -> ustl::Option<Round::TimePoint> {
+        auto const give_up = SteadyClock::now() + HOLD_WITHIN;
+        auto last = spinner.iterations.load(std::memory_order_relaxed);
+        auto since = SteadyClock::now();
+        while (SteadyClock::now() < give_up) {
+            sleep_for(POLL_INTERVAL);
+            auto const now = spinner.iterations.load(std::memory_order_relaxed);
+            if (now != last) {
+                last = now;
+                since = SteadyClock::now();
+            } else if (SteadyClock::now() - since >= STOPPED_FOR) {
+                return ustl::some(since);
+            }
+        }
+        return ustl::NONE;
+    }
+
+    /// One round of |config|, with the threads on |worker_cpu|, or the high one on |controller_cpu|
+    /// where the case has it so, asking in phase |phase| of the holder's wait. False if the round could not be set up or a
     /// thread did not join; |out| is then not a sample.
     [[nodiscard]]
-    auto run_round(CpuNum const worker_cpu, Config const &config, u64 const cs_chunks,
-                   u64 const unit_ns, Sample &out) -> bool {
+    auto run_round(CpuNum const controller_cpu, CpuNum const worker_cpu, Config const &config,
+                   usize const phase, u64 const cs_chunks, u64 const unit_ns, Sample &out) -> bool {
         auto *const round = new (mm::ALLOC_KERNEL) Round(cs_chunks);
         if (round == nullptr) {
             return false;
@@ -441,6 +509,7 @@ namespace {
         Thread *mediums[MAX_MEDIUM]{};
         Thread *low = nullptr;
         Thread *high = nullptr;
+        i64 stopped_ns = 0;
         auto ok = true;
 
         for (usize i = 0; i < config.mediums && ok; ++i) {
@@ -455,8 +524,24 @@ namespace {
             ok = low != nullptr && wait_for(round->l_holding);
         }
         if (ok) {
-            high = start_on(worker_cpu, "inversion.bench/high", high_routine, round, HIGH_PRIORITY);
-            ok = high != nullptr;
+            auto high_cpu = worker_cpu;
+            if (config.is_high_elsewhere) {
+                high_cpu = controller_cpu;
+                auto const stopped = wait_until_stopped(round->low);
+                ok = stopped.is_some();
+                if (ok) {
+                    stopped_ns = (*stopped - round->epoch).count();
+                    auto const ask_at = *stopped + Milliseconds(phase * PHASE_MS * config.mediums);
+                    if (auto const now = SteadyClock::now(); now < ask_at) {
+                        sleep_for(ask_at - now);
+                    }
+                }
+            }
+            if (ok) {
+                high =
+                    start_on(high_cpu, "inversion.bench/high", high_routine, round, HIGH_PRIORITY);
+                ok = high != nullptr;
+            }
         }
         if (ok && config.boost_priority != 0) {
             ok = wait_for(round->h_asking);
@@ -506,8 +591,10 @@ namespace {
         auto const l_delay_ns = round->l_released_ns - round->h_arrived_ns;
         auto const h_wait_ns = round->h_acquired_ns - round->h_arrived_ns;
         auto const h_handoff_ns = round->h_acquired_ns - round->l_released_ns;
+        auto const l_resume_ns = round->l_resumed_ns - round->h_arrived_ns;
+        auto const l_stopped_ns = round->h_arrived_ns - stopped_ns;
         delete round;
-        if (l_delay_ns < 0 || h_wait_ns < 0 || h_handoff_ns < 0) {
+        if (l_delay_ns < 0 || h_wait_ns < 0 || h_handoff_ns < 0 || l_resume_ns < 0) {
             log::error("inversion.bench: {}: the time stamps are out of order", config.name);
             return false;
         }
@@ -515,6 +602,10 @@ namespace {
         out.h_wait_us = static_cast<u64>(h_wait_ns) / 1000;
         out.l_delay_us = static_cast<u64>(l_delay_ns) / 1000;
         out.h_handoff_us = static_cast<u64>(h_handoff_ns) / 1000;
+        out.l_resume_us = static_cast<u64>(l_resume_ns) / 1000;
+        if (config.is_high_elsewhere) {
+            out.l_stopped_us = static_cast<u64>(l_stopped_ns) / 1000;
+        }
         out.chunks_left = left;
         if (config.mediums == 0) {
             // The control is the unit the others are measured in.
@@ -545,11 +636,13 @@ namespace {
     auto report(Output const &out, usize const round, Config const &config, Sample const &s)
         -> void {
         log::info("{}: round {} {}: h wait {}.{:03} ms, l delay {}.{:03} ms, l stretch {}.{:03}, "
-                  "h handoff {}.{:03} ms, {} chunks left, {} ns a chunk",
+                  "h handoff {}.{:03} ms, l resume {}.{:03} ms, l stopped {}.{:03} ms, {} chunks "
+                  "left, {} ns a chunk",
                   out.run.name(), round, config.name, s.h_wait_us / 1000, s.h_wait_us % 1000,
                   s.l_delay_us / 1000, s.l_delay_us % 1000, s.stretch_milli / 1000,
                   s.stretch_milli % 1000, s.h_handoff_us / 1000, s.h_handoff_us % 1000,
-                  s.chunks_left, s.chunk_ns);
+                  s.l_resume_us / 1000, s.l_resume_us % 1000, s.l_stopped_us / 1000,
+                  s.l_stopped_us % 1000, s.chunks_left, s.chunk_ns);
         if (round == 0) {
             return;
         }
@@ -560,6 +653,10 @@ namespace {
             out.sample(config.name, "chunk", "ns", s.chunk_ns * 1000);
         } else {
             out.sample(config.name, "l stretch", "x", s.stretch_milli);
+        }
+        if (config.is_high_elsewhere) {
+            out.sample(config.name, "l resume", "ms", s.l_resume_us);
+            out.sample(config.name, "l stopped", "ms", s.l_stopped_us);
         }
     }
 
@@ -632,7 +729,8 @@ namespace {
             u64 unit_ns = 0;
             for (auto const &config: CONFIGS) {
                 Sample sample;
-                if (!run_round(cpus[1], config, cs_chunks, unit_ns, sample)) {
+                if (!run_round(cpus[0], cpus[1], config, round % PHASES, cs_chunks, unit_ns,
+                               sample)) {
                     return 1;
                 }
                 if (config.mediums == 0) {

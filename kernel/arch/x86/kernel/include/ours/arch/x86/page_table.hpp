@@ -28,9 +28,9 @@ namespace ours::mm {
 /// what an entry's bits mean (MmuFormat), where tables come from and go to,
 /// and whether its 2 MiB leaves split (PageTableDeposits).
 ///
-/// Only 4-level (PML4) paging for now; LA57 is not wired up (see
-/// //kernel/arch/x86/mm/mmu.cpp's `#if PAGING_LEVEL == 5`, which nothing
-/// currently defines).
+/// Four-level (PML4) paging only; LA57 is not wired (see
+/// //kernel/arch/x86/mm/mmu.cpp's `#if PAGING_LEVEL == 5`, which no build
+/// defines).
 class PageTable final: public ::page_tables::X86PageTableImpl<PageTable> {
     friend class ::page_tables::X86PageTableImpl<PageTable>;
     using Self = PageTable;
@@ -49,7 +49,7 @@ class PageTable final: public ::page_tables::X86PageTableImpl<PageTable> {
         /// split into it when a change covers part of one
         /// (PageTableDeposits): a user address space's, whose mappings change
         /// in part. The kernel's are not: its large leaves are boot's, never
-        /// changed in part (decision D5 of .agents/tasks/large-pages).
+        /// changed in part (decision D5 of .agents/tasks/archive/2610/large-pages).
         SplitsLargeLeaves = 0_bit,
     };
     USTL_ENABLE_INNER_ENUM_BITMASK(Flags);

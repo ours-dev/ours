@@ -88,7 +88,7 @@ What was run while this chapter was written: `brew fetch x86_64-elf-grub` with t
 The compiler cache is optional, and is the one piece the tree fetches for you:
 
 ```bash
-python3 scripts/fetch_ccache.py
+./ours setup ccache
 ```
 
 It downloads upstream's macOS release, checks it against the SHA-256 pinned in the script, and unpacks it into `prebuilt/ccache/`. It does nothing when the pinned release is already there, and changes nothing until the download matches the hash. `tools/set.py` puts it in front of every compile when `prebuilt/ccache/ccache` exists.

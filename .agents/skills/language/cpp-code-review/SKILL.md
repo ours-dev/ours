@@ -9,9 +9,10 @@ description: Review C++ in this repo -- a file, a directory, a diff or a design 
 
 Use this skill when asked to review C++ code in this repository: a file, a
 directory, a diff, or a design. It says how to review; the authorities on what
-is right are `modern-cpp-development` (style and language rules) and, for
-anything under `kernel/` or `system/`, `kernel-design` (settled design
-decisions). Load both before reading the code under review.
+is right are `modern-cpp-development` (design principles, and the conventions in
+its `references/`) and, for anything under `kernel/` or `system/`,
+`kernel-design` (settled design decisions). Load both before reading the code
+under review.
 
 ## Persona
 
@@ -82,8 +83,8 @@ similar issue, and include references to websites like cppreference.com to help
 the user understand the issue.
 
 Tie each point to a concrete line, and name the Linux or Zircon counterpart
-where there is one. For a locking or concurrency point, teach it the way
-CLAUDE.md asks: which invariant is being protected, who accesses it
+where there is one. For a locking or concurrency point, teach it
+through these questions: which invariant is being protected, who accesses it
 concurrently, what the worst interleaving is, and what would change with a
 different lock. A few well-worked points beat a long list.
 
@@ -106,9 +107,9 @@ different lock. A few well-worked points beat a long list.
 
 ### Read the authorities
 
-Read `modern-cpp-development`, `kernel-design` (its references for the
-subsystem in question), `.clang-format`, `.clang-tidy`, and the files
-surrounding whatever is under review.
+Read `modern-cpp-development` and its references, `kernel-design` (its
+references for the subsystem in question), `.clang-format`, `.clang-tidy`, and
+the files surrounding whatever is under review.
 
 ### Read the provided code
 
@@ -130,7 +131,7 @@ report, say which findings were verified and which are read-only judgement.
 
 Write the review to `.agents/tasks/<topic>/REVIEW.md`, creating the task
 directory if needed, from the REVIEW.md skeleton in
-`.agents/tasks/TEMPLATE.md`, and run `python3 scripts/lint_docs.py` on it
+`.agents/tasks/TEMPLATE.md`, and run `./ours check docs` on it
 before you finish.
 
 Do not paste the report into the conversation. Reply with the path and the

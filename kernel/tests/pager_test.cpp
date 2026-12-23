@@ -2,7 +2,7 @@
 /// Copyright (c) 2026 ours Developers
 //
 // Pager.RequestsAsPortPacketsAndProxyLifetime: a pager VMO's requests as
-// packets on a port, through its PagerProxy (.agents/tasks/user-pager, step
+// packets on a port, through its PagerProxy (.agents/tasks/archive/2610/user-pager, step
 // 9).
 //
 // The test plays the pager: it reads the port and answers with
@@ -434,6 +434,7 @@ namespace {
         auto const made = make_pager(2, PagerProxy::DEFAULT_OVERTIME, &pager);
         EXPECT_TRUE(made && pager.vmo->decommit(0, P) == Status::NotSupported,
                     "a decommit of a pager's VMO is NotSupported");
+        EXPECT_TRUE(made && pager.vmo->zero(0, P) == Status::NotSupported, "and so is zeroing it");
         pager.vmo.reset();
     }
 

@@ -230,7 +230,6 @@ TEST(ProcessLauncherState, ResetsAfterLaunch) {
     auto const parsed = parse(second);
     EXPECT_EQ(parsed.args().size(), 0u);
     EXPECT_EQ(parsed.names().size(), 0u);
-    // Only the launcher's own.
     ASSERT_EQ(parsed.num_handles(), 3u);
     EXPECT_EQ(parsed.uandle_info(0), ours::uandle_info(HandleType::VmaRoot, 0));
     client.expect_accounted();
@@ -277,7 +276,6 @@ TEST(ProcessLauncherState, SixtyOneHandlesFitAndSixtyTwoDoNot) {
         client.expect_accounted();
     }
     {
-        // As a namespace entry.
         Client client;
         ASSERT_EQ(client.add_handles(std::vector<u32>(61, user0())).outcome, Outcome::Continue);
         ASSERT_EQ(client.add_names({"/boot"}).outcome, Outcome::Continue);
@@ -286,7 +284,6 @@ TEST(ProcessLauncherState, SixtyOneHandlesFitAndSixtyTwoDoNot) {
         client.expect_accounted();
     }
     {
-        // All 62 in one message.
         Client client;
         ASSERT_EQ(client.add_handles(std::vector<u32>(62, user0())).outcome, Outcome::Continue);
         expect_reply(client.launch(), Status::InvArgs);
@@ -471,7 +468,6 @@ TEST(ProcessLauncherState, MalformedMessagesCloseTheConnection) {
         expect_close(client, encoded.unwrap());
     }
     {
-        // An ordinal Launcher does not have.
         Client client;
         ASSERT_EQ(client.add_names({"/boot"}).outcome, Outcome::Continue);
         auto encoded = prot::process::encode_add_args(client.bytes, {});
@@ -502,7 +498,6 @@ TEST(ProcessLauncherState, MalformedMessagesCloseTheConnection) {
         expect_close(client, encoded.unwrap());
     }
     {
-        // Shorter than a header.
         Client client;
         ASSERT_EQ(client.add_args({"x"}).outcome, Outcome::Continue);
         auto const bytes = std::array<u8, 8>{};
@@ -515,7 +510,6 @@ TEST(ProcessLauncherState, ResetClosesWhatIsHeld) {
     ASSERT_EQ(client.add_handles({user0(), user0()}).outcome, Outcome::Continue);
     ASSERT_EQ(client.add_names({"/boot"}).outcome, Outcome::Continue);
     EXPECT_TRUE(client.fake.closed.empty());
-    // The connection went away.
     client.state.reset();
     client.expect_accounted();
     // Nothing is closed twice when the state goes.

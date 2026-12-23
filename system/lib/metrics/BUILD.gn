@@ -1,0 +1,36 @@
+# Copyright 2026 The Ours Authors. All rights reserved.
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+import("//build/cpp/cpp_interface.gni")
+
+# Multi-producer metrics foundation: ABI v1 shared-memory value types, pure
+# constexpr DOP sample folding algorithms, and the zero-allocation MetricArena
+# with strongly typed OOP handles. Header-only and syscall-free so it builds
+# cleanly in both host and target toolchains.
+cpp_interface("headers") {
+  public = [
+    "include/metrics/arena.hpp",
+    "include/metrics/sample_fold.hpp",
+  ]
+  public_deps = [
+    "//system/lib/ustl:headers",
+    "//system/public",
+  ]
+  visibility = [ "*" ]
+}
+
+executable("metrics_test") {
+  testonly = true
+  sources = [ "test/metrics_test.cpp" ]
+  deps = [
+    ":headers",
+    "//vendor/googletest:gtest",
+    "//vendor/googletest:gtest_main",
+  ]
+}
+
+group("tests") {
+  testonly = true
+  public_deps = [ ":metrics_test($host_toolchain)" ]
+}

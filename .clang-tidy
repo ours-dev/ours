@@ -5,9 +5,18 @@ Checks: >
   modernize-use-nodiscard,
   modernize-use-override,
   modernize-use-nullptr,
-  bugprone-use-after-move
+  bugprone-use-after-move,
+  readability-braces-around-statements,
+  readability-avoid-nested-conditional-operator,
+  modernize-use-trailing-return-type,
+  modernize-use-using,
+  cppcoreguidelines-use-enum-class,
+  portability-avoid-pragma-once
 
 CheckOptions:
+  # A lambda's return type is deduced; only functions spell it after the name.
+  - key: modernize-use-trailing-return-type.TransformLambdas
+    value: none
   # USTL collection API aliases: Element, Size, IterMut/Iter,
   # RefMut/Ref, and PtrMut/Ptr. Do not introduce legacy STL aliases.
   # ----------------------------------------------------------------------------

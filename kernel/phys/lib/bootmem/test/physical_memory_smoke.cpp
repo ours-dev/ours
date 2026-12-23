@@ -245,6 +245,43 @@ auto trim_discards_partial_pages_and_updates_bounds() -> void {
     require(collected.regions[0].range.base == PhysAddr{0x2000});
     require(collected.regions[0].range.size == 0x3000);
 }
+
+auto retire_closes_allocator_even_at_full_reservation_capacity() -> void {
+    auto usable = std::array<MemoryRegion, 2>{};
+    auto reservations = std::array<bootmem::Reservation, 1>{};
+    auto memory = PhysicalMemory({.usable = usable, .reservations = reservations});
+    require(memory.add_usable(range(PhysAddr{0x1000}, 0x8000), NodeId{0}) == Status::Ok);
+    require(memory.reserve(range(PhysAddr{0x3000}, 0x1000), MemoryType::KernelData) == Status::Ok);
+    require(!memory.is_retired());
+
+    memory.retire();
+    require(memory.is_retired());
+
+    auto const alloc = memory.allocate({
+        .size = 0x1000,
+        .alignment = 0x1000,
+        .lower = PhysAddr{0x1000},
+        .upper = PhysAddr{0x9000},
+        .node = bootmem::ANY_NODE,
+        .direction = AllocationDirection::BottomUp,
+        .type = MemoryType::KernelData,
+    });
+    require(alloc.is_err());
+    require(alloc.unwrap_err() == Status::NoMemory);
+    require(memory.reserve(range(PhysAddr{0x1000}, 0x1000), MemoryType::Mmu) == Status::BadState);
+    require(memory.release(range(PhysAddr{0x3000}, 0x1000)) == Status::BadState);
+    require(collect(memory, free_query()).count == 0);
+
+    auto const usable_view = collect(memory, {
+                                                 .lower = PhysAddr{0x0},
+                                                 .upper = PhysAddr{0x10000},
+                                                 .node = bootmem::ANY_NODE,
+                                                 .view = MemoryView::Usable,
+                                             });
+    require(usable_view.count == 1);
+    require(usable_view.regions[0].range.base == PhysAddr{0x1000});
+    require(usable_view.regions[0].range.size == 0x8000);
+}
 } // namespace
 
 auto main() -> int {
@@ -259,5 +296,6 @@ auto main() -> int {
     release_splits_only_the_requested_reservation();
     release_capacity_failure_is_transactional();
     trim_discards_partial_pages_and_updates_bounds();
+    retire_closes_allocator_even_at_full_reservation_capacity();
     return 0;
 }

@@ -43,11 +43,11 @@ auto WaiterState::sleep(Thread *thread, Interruptible interruptible, Status stat
     Scheduler::Current::park_thread(thread);
 }
 
-auto WaiterState::unsleep(Thread *thread, Status status) -> void {
+auto WaiterState::unsleep(Thread *thread, Status status) -> CpuNum {
     thread->get_pi_lock().assert_held();
     m_blocked_status = status;
     m_interruptible = Interruptible::No;
-    Scheduler::unpark_thread(thread);
+    return Scheduler::unpark_thread(thread);
 }
 
 WaitQueueBase::WaitQueueBase(Type const type)
@@ -106,8 +106,8 @@ auto WaitQueueBase::park_thread_preamble(Thread *thread, time::Deadline deadline
 }
 
 auto WaitQueueBase::park_thread_preamble_locked(Thread *thread, time::Deadline deadline,
-                                                ThreadSignals sigmask, Interruptible interruptible)
-    -> Status {
+                                                ThreadSignals sigmask, Interruptible interruptible,
+                                                WaiterState::Place const *const place) -> Status {
     using namespace time;
     DEBUG_ASSERT(Thread::Current::get() == thread);
 
@@ -128,7 +128,7 @@ auto WaitQueueBase::park_thread_preamble_locked(Thread *thread, time::Deadline d
     waiter_state.m_waitqueue = this;
     waiter_state.m_interruptible = interruptible;
 
-    enqueue_waiter_locked(waiter_state);
+    enqueue_waiter_locked(waiter_state, place);
     return Status::Ok;
 }
 
@@ -150,7 +150,6 @@ auto WaitQueueBase::park_thread_postamble(Thread *thread, time::Deadline deadlin
     thread->get_pi_lock().assert_held();
     Scheduler::Current::park_thread(thread);
 
-    // If we reach at here before timeout, cancel the timer to prevent error.
     if (use_timer) {
         timer.cancel();
     }
@@ -236,14 +235,22 @@ auto WaitQueueBase::enqueue_waiter(WaiterState &waiter) -> void {
     enqueue_waiter_locked(waiter);
 }
 
-auto WaitQueueBase::enqueue_waiter_locked(WaiterState &waiter) -> void {
+auto WaitQueueBase::enqueue_waiter_locked(WaiterState &waiter,
+                                          WaiterState::Place const *const place) -> void {
     auto const thread = Thread::of(&waiter);
 
     // Stored here rather than read on every comparison: the tree is walked under m_lock, and the
     // scheduling context is guarded by the thread's PI lock, which the caller already holds.
-    waiter.m_arrived = to_sched_time(time::SteadyClock::now());
+    // A place kept is one this queue gave the same waiter before: nobody else has its number, and
+    // it is below every number still to be given.
+    if (place == nullptr) {
+        waiter.m_arrived = to_sched_time(time::SteadyClock::now());
+        waiter.m_queue_key.seq = m_next_seq++;
+    } else {
+        waiter.m_arrived = place->arrived;
+        waiter.m_queue_key.seq = place->seq;
+    }
     waiter.m_queue_key.finish = finish_of(waiter.m_arrived, thread->scheduler_state().weight());
-    waiter.m_queue_key.seq = m_next_seq++;
     waiter.m_waitqueue = this;
     auto _ = m_waiters.insert(waiter);
 }

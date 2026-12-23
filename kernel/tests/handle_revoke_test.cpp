@@ -57,7 +57,7 @@ namespace {
             KernelHandle<VmoDispatcher> made;
             Rights rights = Rights::None;
             if (!server || !client ||
-                VmoDispatcher::create_paged(PAGE_SIZE, made, rights) != Status::Ok) {
+                VmoDispatcher::create_resident(PAGE_SIZE, made, rights) != Status::Ok) {
                 return false;
             }
             auto handle = Handle::make_uncharged(made.release(), rights);

@@ -199,8 +199,10 @@ auto test_falls_back_to_rsdt() -> void {
     require(tables->find<acpi::madt::Table>() != nullptr);
 
     // So must an XSDT whose payload is not a whole number of 64-bit pointers.
+    // Shorten inside the mapped 44-byte XSDT so resealing and checksum
+    // validation stay strictly in bounds while leaving a 7-byte ragged payload.
     machine.reseal_xsdt();
-    machine.xsdt()->header.length += 1;
+    machine.xsdt()->header.length -= 1;
     machine.reseal_xsdt();
     auto ragged = acpi::TableSet::from_rsdp(mapper, machine.rsdp_phys());
     require(bool(ragged));
@@ -390,13 +392,11 @@ auto test_revision_one_fadt_uses_the_32_bit_pointer() -> void {
 }
 
 auto test_no_usable_dsdt() -> void {
-    // No FADT.
     Machine no_fadt;
     add_madt(no_fadt);
     no_fadt.finish();
     require(dsdt_of(no_fadt) == nullptr);
 
-    // A FADT that points nowhere.
     Machine zero;
     add_fadt(zero, sizeof(acpi::Fadt), 0, 0);
     zero.finish();

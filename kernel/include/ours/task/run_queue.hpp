@@ -276,7 +276,6 @@ class RunQueue {
         lockdep::lock_class<struct MigratingThreadsLock>()};
     Thread::MigratingList m_migrating_threads;
 
-    // Physical time.
     NormalRunQueue m_normal_queue;
 
     SchedTime m_last_updated_time;

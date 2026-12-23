@@ -1,21 +1,24 @@
 # kernel-sync outstanding repairs
 
-## 1. Four CPUs contending one Mutex now and then make no progress for 80 to 445 ms
+## 1. A Mutex reserved for a woken waiter stands idle while that waiter's CPU does not run
 
 **Severity**
-Medium: every thread of the contention stands still for up to half a second; seen only under a loop that does nothing but take the lock, on the emulator.
+Low: throughput only, and seen only on the emulator while the host got busier.
 
 **Symptom**
-`handlelookup.bench` runs four threads, one pinned to each CPU, that each take the handle table's `Mutex` 2000 times back to back. A round usually takes 2 to 8 ms. In six boots on 2026-12-22 (three of the release kernel, three of the debug kernel), 6 of the 360 such rounds took 80, 105, 227, 288, 362 and 445 ms (`docs/perf/261222/handle-lookup/baseline-rel.csv`, `baseline-dbg.csv`). In a slow round all four threads start within 21 us of each other and three or four of them finish together at the end. No case of the benchmark that takes no mutex had a slow round.
+`handlelookup.bench` still has slow rounds in some boots, far fewer and shorter than before the convoy was fixed: in 3 of 21 boots, 62 rounds over 20 ms, median 61 and 55 ms.
 
 **Cause**
-Not established. That the threads finish together says none of them got on while the round stalled, as when the lock is left to a waiter that does not run. Whether the waiter is not woken, woken and not run by its CPU, or the emulator leaves that virtual CPU unrun is not known: nothing has been traced, and nothing has run on hardware.
+Most of that time is emulated CPUs that the host did not run, which no lock can help. The mutex adds to it in one way: once a woken waiter has found the mutex held it claims the next release, and until it takes it everybody else parks. In 3 of the 62 rounds those reservations were over a quarter of the round, up to 71 ms (`docs/perf/261222/mutex-convoy.md`, stage 2). On hardware a CPU does not stop for tens of milliseconds, unless it is itself a virtual one.
 
 **Change**
-Find the cause before changing anything. Record, for a slow round, the `Mutex`'s owner and when the waiter it was handed to was woken and first ran; then repeat with `kernel.time.oneshot=false` and with `SMP=2`.
+The user's to decide; none is measured.
+
+- a) Accept it: it is the price of bounding how often a waiter is passed over.
+- b) Claim later, after a waiter has been passed over for some time: fewer reservations, a longer worst wait.
 
 **Reference**
-None, this project's own design.
+The claim is Linux's `MUTEX_FLAG_HANDOFF`, which has the same price on a virtual CPU. From memory, not re-read.
 
 **Acceptance**
-`python3 scripts/kshell_run.py --out out/bringup.x86 'handlelookup.bench all samples=30'` prints no `handlelookup.bench: slow:` line in ten boots, or the cause is shown to be the emulator's.
+For (a), a measurement on hardware with no slow round. For (b), `handlelookup.bench` under a loaded host with reservations no longer a large share of any slow round.

@@ -24,7 +24,6 @@ namespace {
 using ours::HandleType;
 using ours::Status;
 
-/// Zircon's process_builder golden message (src/lib/process_builder/src/
 /// process_args.rs, the build_and_write_message test): three handles --
 /// User1 with arg 0x1234, and NsDir 0 and 1 -- three arguments, one
 /// environment variable and two names. The layout is the same byte for

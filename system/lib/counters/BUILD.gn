@@ -1,0 +1,108 @@
+# Copyright 2026 The Ours Authors. All rights reserved.
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+import("//build/cpp/cpp_interface.gni")
+import("//build/toolchain/toolchain_environment.gni")
+
+# The kernel's measurement counters as user space reads them: the names as a
+# tree of groups and counters, the fold of the per-CPU counts into a value
+# (CounterSet owns both), and the text of the files the service serves, which
+# the service writes and a client reads. It is the one place a counter's name
+# is told from another's, so the service that serves the counters as files and
+# a program that maps the two VMOs (ours.boot.Counters) itself name them the
+# same way. Bytes and arithmetic
+# only, no system call, so it builds in every toolchain and its tests run on
+# the host.
+source_set("counters") {
+  sources = [
+    "src/completions.cpp",
+    "src/counter_set.cpp",
+    "src/file_text.cpp",
+    "src/index.cpp",
+    "src/path.cpp",
+    "src/reader.cpp",
+    "src/table.cpp",
+  ]
+  public_deps = [ ":headers" ]
+  visibility = [ "*" ]
+}
+
+# The client of the directory the counters service serves (counters/client.hpp):
+# the calls that open and read, so it exists only in the user toolchains, as
+# fsio does (keyed on is_host_toolchain as well, since toolchain_environment
+# reads "user" in the host toolchain too). The text it speaks is above, and
+# is tested on the host.
+if (!is_host_toolchain && toolchain_environment == "user") {
+  source_set("client") {
+    sources = [ "src/client.cpp" ]
+    public_deps = [
+      ":counters",
+      "//system/lib/fsio",
+    ]
+    visibility = [ "*" ]
+  }
+}
+
+cpp_interface("headers") {
+  public = [
+    "include/counters/client.hpp",
+    "include/counters/completions.hpp",
+    "include/counters/counter_set.hpp",
+    "include/counters/file_text.hpp",
+    "include/counters/group.hpp",
+    "include/counters/index.hpp",
+    "include/counters/path.hpp",
+    "include/counters/reader.hpp",
+    "include/counters/registry.hpp",
+    "include/counters/table.hpp",
+    "include/counters/text_table.hpp",
+  ]
+  public_deps = [
+    ":ids",
+    "//system/lib/ustl:headers",
+    "//system/public",
+  ]
+  visibility = [ "*" ]
+}
+
+# counters/ids.hpp: an enumerator for each counter the kernel defines, written
+# from the GKTL_COUNTER lines of the kernel's sources, which are the one list
+# of them (gen_ids.py says what it refuses). kernel/tests is left out: its
+# counters belong to the tests' kernel and are not the system's. The action
+# runs again when a source under kernel/ changes, and when one is added.
+action("ids.gen") {
+  visibility = [ ":ids" ]
+  script = "gen_ids.py"
+  depfile = "$target_gen_dir/ids.d"
+  outputs = [ "$target_gen_dir/include/counters/ids.hpp" ]
+  args = [
+    "--root",
+    rebase_path("//kernel", root_build_dir),
+    "--exclude",
+    rebase_path("//kernel/tests", root_build_dir),
+    "--output",
+    rebase_path(outputs[0], root_build_dir),
+    "--depfile",
+    rebase_path(depfile, root_build_dir),
+  ]
+}
+
+config("ids.config") {
+  visibility = [ ":ids" ]
+  include_dirs = [ "$target_gen_dir/include" ]
+}
+
+# The include path and the edge that orders a compile after the generator,
+# together.
+group("ids") {
+  visibility = [ ":*" ]
+  public_deps = [ ":ids.gen" ]
+  public_configs = [ ":ids.config" ]
+}
+
+# Host unit tests; wired into //:default.
+group("tests") {
+  testonly = true
+  public_deps = [ "test:counters($host_toolchain)" ]
+}

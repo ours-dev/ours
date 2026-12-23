@@ -5,7 +5,7 @@
 
 ## Question
 
-Every node of a copy-on-write tree shares one mutex, so CPUs faulting on different clones of one origin serialize (`docs/perf/261207/cow-per-node-lock.md`). Decision 3 of `.agents/tasks/cow-per-node-lock/DESIGN.md` is what replaces it: a mutex per node, or a reader-writer lock per tree and the leaf's mutex. On 2026-12-14 the user asked for both to be built, on separate branches, and measured.
+Every node of a copy-on-write tree shares one mutex, so CPUs faulting on different clones of one origin serialize (`docs/perf/261207/cow-per-node-lock.md`). Decision 3 of `.agents/tasks/archive/2612/cow-per-node-lock/DESIGN.md` is what replaces it: a mutex per node, or a reader-writer lock per tree and the leaf's mutex. On 2026-12-14 the user asked for both to be built, on separate branches, and measured.
 
 ## Method
 

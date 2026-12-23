@@ -144,8 +144,7 @@ auto event_source_create(ours::Uandle const source, u64 const aux, Rights const 
             virq_raw >= static_cast<u32>(VIrqNum::Invalid)) {
             return Status::InvArgs;
         }
-        if (auto const st =
-                object::validate_ranged_resource(*rsrc_disp, RsrcKind::Irq, virq_raw, 1);
+        if (auto const st = rsrc_disp->validate_range(RsrcKind::Irq, virq_raw, 1);
             st != Status::Ok) {
             return st;
         }

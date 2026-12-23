@@ -21,7 +21,7 @@ namespace ours::phys {
 ///
 /// The base must be page-aligned, and the reservation covers whole pages: the
 /// kernel hands the image's own frames to userboot in a VMO
-/// (.agents/tasks/boot-image-pages), and a frame can belong to one owner only.
+/// (.agents/tasks/archive/2610/boot-image-pages), and a frame can belong to one owner only.
 /// The bytes themselves, bytes(), stay exactly the image: an OBI container view
 /// checks its size against them.
 class BootPackageInput final {

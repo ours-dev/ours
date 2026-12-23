@@ -107,7 +107,6 @@ namespace {
         // an interruptible wait would return at once on it.
         auto _ = c.release.wait();
 
-        // Last touch of |c| by this thread.
         c.sleeper_done.store(true, std::memory_order_release);
         return 0;
     }
@@ -127,7 +126,6 @@ namespace {
             }
         }
 
-        // Last touch of |c| by this thread.
         c.hog_done.store(true, std::memory_order_release);
         return 0;
     }

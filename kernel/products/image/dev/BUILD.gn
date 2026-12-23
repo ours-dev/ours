@@ -115,7 +115,12 @@ if (defined(ours.with)) {
 #     holds the machine's ACPI tables (the built-in ours.boot.Acpi, a
 #     read-only VMO) and nothing else, and provides ours.acpi.Route: which GSI
 #     an ISA interrupt arrives on, and where a PCI segment's configuration
-#     space is. routing_checks and pc-ps2 ask it.
+#     space is. routing_checks and pc-ps2 ask it;
+#   - counters, the counters service (//system/service/counters), which holds
+#     the kernel's counters (the built-in ours.boot.Counters, two read-only
+#     VMOs) and nothing else, and provides them as the directory `counters`:
+#     a file a counter, a directory a group. counters_checks and the shell are
+#     offered it, and read it through their namespaces.
 component_manifest("root.cm") {
   visibility = [ ":*" ]
 
@@ -167,6 +172,21 @@ component_manifest("root.cm") {
     {
       name = "acpi-route"
       manifest = "//system/service/acpi-route:acpi-route.cm"
+      startup = "eager"
+    },
+    {
+      name = "counters"
+      manifest = "//system/service/counters:counters.cm"
+      startup = "eager"
+    },
+    {
+      name = "counters_checks"
+      manifest = "//system/service/counters:counters_checks.cm"
+      startup = "eager"
+    },
+    {
+      name = "syscall_contract"
+      manifest = "//system/lib/testing/contract:syscall_contract.cm"
       startup = "eager"
     },
     {
@@ -434,6 +454,13 @@ component_manifest("root.cm") {
         to = [ "#shell" ]
       },
 
+      # The keys, to the shell, which takes them beside the serial console.
+      {
+        protocol = "ours.input.Keyboard"
+        from = "#pc-ps2"
+        to = [ "#shell" ]
+      },
+
       # The device tree itself, to routing_checks, which enumerates it and
       # opens the leaves it finds: r* is enumerate and read, what a tree walk
       # needs, and no more.
@@ -454,6 +481,32 @@ component_manifest("root.cm") {
           "#routing_checks",
           "#acpi-route",
         ]
+      },
+
+      # The kernel's counters, the counts and the descriptors that name them,
+      # to routing_checks, which reads both, and to the counters service, which
+      # serves them as a directory. A component that was offered this could
+      # read every measurement the kernel keeps; nothing else is.
+      {
+        protocol = [ "ours.boot.Counters" ]
+        from = "parent"
+        to = [
+          "#routing_checks",
+          "#counters",
+        ]
+      },
+
+      # The counters service's directory, to the program that checks it from
+      # a client's side and to the shell, whose `stats` shows it: r*, the
+      # whole tree.
+      {
+        directory = "counters"
+        from = "#counters"
+        to = [
+          "#counters_checks",
+          "#shell",
+        ]
+        rights = [ "r*" ]
       },
 
       # The route service's protocol, from the child that exposes it, to
@@ -642,7 +695,7 @@ kernel_cmdline("cmdline") {
     # 16 KiB at 64 MiB for the panic crash record. Phys reserves it on every
     # boot; it lies above the range OVMF unpacks its DXE volume into on each
     # boot (from 9 MiB) and far below the top of RAM, where OVMF keeps its own
-    # memory. See .agents/tasks/panic-crashlog/DESIGN.md.
+    # memory. See .agents/tasks/archive/2610/panic-crashlog/DESIGN.md.
     "kernel.crashlog=0x4000@0x4000000",
   ]
 

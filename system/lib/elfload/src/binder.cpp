@@ -2,6 +2,9 @@
 /// Copyright (c) 2026 ours Developers
 #include <elfload/binder.hpp>
 
+#include <algorithm>
+#include <ranges>
+#include <string_view>
 #include <type_traits>
 
 #include <eftl/elf/dynamic_image.hpp>
@@ -11,44 +14,59 @@ namespace elfload {
 using ours::Status;
 
 namespace {
-    /// The x86-64 relocation types this binder applies.
+    /// Strongly typed x86-64 relocation kinds supported by this binder.
     ///
-    /// Four, and no more, because of how the images are built: a program is
-    /// compiled -fno-plt and linked -z now, so an imported function reaches
-    /// the GOT the way an imported variable does (GLOB_DAT), and there is no
-    /// lazily-bound stub to service. JUMP_SLOT is accepted anyway because a
-    /// linker may still emit one for an address taken rather than called, and
-    /// under BIND_NOW it means the same thing: store the resolved address.
-    /// RELATIVE is the image's own absolute pointers; R_X86_64_64 is a
-    /// symbol's address stored whole.
-    ///
-    /// Anything else is refused rather than ignored. A relocation left
-    /// unapplied is a pointer that is quietly wrong, and the fault it causes
-    /// points at the use, never at the cause.
-    constexpr u32 R_X86_64_64 = 1;
-    constexpr u32 R_X86_64_GLOB_DAT = 6;
-    constexpr u32 R_X86_64_JUMP_SLOT = 7;
-    constexpr u32 R_X86_64_RELATIVE = 8;
+    /// Images are built `-fno-plt -z now`, so imported functions go through `GlobDat` (with
+    /// `JumpSlot` accepted as equivalent under BIND_NOW). Anything else is refused rather than
+    /// silently skipped so unapplied pointers fail loudly at load time.
+    enum class RelaType : u32 {
+        Abs64 = 1,
+        GlobDat = 6,
+        JumpSlot = 7,
+        Relative = 8,
+    };
 
-    /// SHN_UNDEF: the symbol is imported, not defined, by the image whose
-    /// table it is in.
-    constexpr u16 SHN_UNDEF = 0;
+    /// SHN_UNDEF: marks a symbol as imported rather than defined by this image.
+    constexpr auto SHN_UNDEF = u16{0};
 
-    /// Whether |dynamic| names |tag| at all, readable or not.
-    ///
-    /// Asked of the two relocation tables because eftl answers NONE both for "this image has no
-    /// such table" and for "it has one I could not read", and only the first is harmless: treating
-    /// the second as the first would leave a table unapplied without a word, the GOT keeping its
-    /// link-time values.
+    [[nodiscard]]
+    constexpr auto to_string_view(eftl::ByteRange const bytes) -> std::string_view {
+        return std::string_view{reinterpret_cast<char const *>(bytes.data()), bytes.size()};
+    }
+
+    [[nodiscard]]
+    constexpr auto parse_rela_type(u32 const raw) -> ustl::Option<RelaType> {
+        switch (static_cast<RelaType>(raw)) {
+            case RelaType::Abs64:
+            case RelaType::GlobDat:
+            case RelaType::JumpSlot:
+            case RelaType::Relative:
+                return ustl::some(static_cast<RelaType>(raw));
+        }
+        return ustl::NONE;
+    }
+
+    /// Whether |dynamic| declares |tag| at all, readable or not.
     template <typename Dynamic>
     [[nodiscard]]
     auto declares(Dynamic const &dynamic, eftl::elf::DynTag const tag) -> bool {
-        for (auto const entry: dynamic.entries()) {
-            if (static_cast<i64>(entry.d_tag) == static_cast<i64>(tag)) {
-                return true;
-            }
+        return std::ranges::any_of(dynamic.entries(), [tag](auto const &entry) {
+            return static_cast<i64>(entry.d_tag) == static_cast<i64>(tag);
+        });
+    }
+
+    /// Writes a 64-bit relocation value at link-time address |r_offset| inside |importer|,
+    /// rejecting any write that would fall outside `[image_base, image_base + span)`.
+    [[nodiscard]]
+    auto write_relocation(Image const &importer, u64 const r_offset, u64 const value) -> Status {
+        if (ours::VirtAddr{r_offset} < importer.image_base) {
+            return Status::OutOfRange;
         }
-        return false;
+        auto const at = ours::VirtAddr{r_offset} - importer.image_base;
+        if (at > importer.span || importer.span - at < sizeof(value)) {
+            return Status::OutOfRange;
+        }
+        return importer.writer.write(importer.writer.context, at, &value, sizeof(value));
     }
 } // namespace
 
@@ -77,18 +95,10 @@ auto Binder::from(Diagnostics const &diagnostics, Bytes const file, Image const 
 auto Binder::resolve(std::string_view const name) const -> ustl::Option<u64> {
     for (usize index = 0; index < m_exports.size(); ++index) {
         auto const spelling = m_exports.symbol_name(index);
-        if (spelling.is_none()) {
+        if (spelling.is_none() || to_string_view(spelling.value()) != name) {
             continue;
         }
-        auto const text =
-            std::string_view(reinterpret_cast<char const *>(spelling->data()), spelling->size());
-        if (text != name) {
-            continue;
-        }
-
         auto const symbol = m_exports.symbol_at(index);
-        // The exporter imports this name too rather than defining it, so
-        // binding to it would bind to nothing.
         if (symbol.is_none() || symbol->st_shndx == SHN_UNDEF) {
             continue;
         }
@@ -107,15 +117,12 @@ auto Binder::bind(Diagnostics const &diagnostics, Bytes const file, Image const 
 
     auto const dynamic = binary->dynamic_image();
     if (dynamic.is_none()) {
-        // A static image: nothing to bind, which is a legal shape.
         return Status::Ok;
     }
 
     auto const relas = dynamic->dynamic_rela_table();
     auto const plt_relas = dynamic->dynamic_plt_rela_table();
 
-    // A table the image declares and eftl could not produce is refused, not
-    // skipped: skipping it leaves every pointer in it at its link-time value.
     if (relas.is_none() && declares(dynamic.value(), eftl::elf::DynTag::Rela)) {
         diagnostics({.what = "the importer declares DT_RELA but it cannot be read"});
         return Status::InvArgs;
@@ -124,12 +131,6 @@ auto Binder::bind(Diagnostics const &diagnostics, Bytes const file, Image const 
         diagnostics({.what = "the importer declares DT_JMPREL but it cannot be read"});
         return Status::InvArgs;
     }
-
-    // DT_REL and DT_RELR are relocation formats this binder does not apply at all, and saying
-    // nothing about them would let a table eftl could not read be taken for a table that was not
-    // there: the GOT would keep its link-time fill. `-Wl,-z,pack-relative-relocs` is all it takes
-    // to move every RELATIVE entry into .relr.dyn, and such an image would load, bind
-    // "successfully", and run with link-time pointers. This binder refuses what it cannot apply.
     if (declares(dynamic.value(), eftl::elf::DynTag::Rel)) {
         diagnostics({.what = "the importer declares DT_REL, which this binder does not apply"});
         return Status::Unsupported;
@@ -145,29 +146,43 @@ auto Binder::bind(Diagnostics const &diagnostics, Bytes const file, Image const 
 
     auto const symbols = dynamic->dynamic_symbols();
     if (symbols.is_none()) {
-        // Relocations that name symbols, and no table to name them from.
         diagnostics({.what = "the importer has relocations but no readable .dynsym"});
         return Status::InvArgs;
     }
 
-    // Where a relocation lands. r_offset is a link-time address, and the Loader lays an image out
-    // as one run from image_base to image_base + span, so its place in the image is simply its
-    // distance from image_base. Refused, not clamped, when the 8 bytes do not lie wholly inside: a
-    // relocation aimed outside its own image is a corrupt or hostile file.
-    auto store = [&importer](u64 const r_offset, u64 const value) -> Status {
-        if (ours::VirtAddr{r_offset} < importer.image_base) {
-            return Status::OutOfRange;
-        }
-        auto const at = ours::VirtAddr{r_offset} - importer.image_base;
-        if (at > importer.span || importer.span - at < sizeof(value)) {
-            return Status::OutOfRange;
-        }
-        return importer.writer.write(importer.writer.context, at, &value, sizeof(value));
-    };
-
     auto const bias = static_cast<u64>(importer.base - importer.image_base);
 
-    auto apply = [&](auto const &table) -> Status {
+    auto const resolve_value = [&](u32 const symbol_index,
+                                   i64 const addend) -> ustl::Result<u64, Status> {
+        auto const symbol = symbols->symbol_at(static_cast<usize>(symbol_index));
+        auto const name = symbols->symbol_name(static_cast<usize>(symbol_index));
+        if (symbol.is_none() || name.is_none()) {
+            diagnostics({.what = "a relocation names a symbol that cannot be read",
+                         .value = ustl::some(static_cast<u64>(symbol_index))});
+            return ustl::err(Status::InvArgs);
+        }
+
+        auto const spelling = to_string_view(name.value());
+        if (symbol->st_shndx != SHN_UNDEF) {
+            return ustl::ok(bias + static_cast<u64>(symbol->st_value) + static_cast<u64>(addend));
+        }
+
+        auto const definition = resolve(spelling);
+        if (definition.is_none()) {
+            diagnostics(
+                {.what = "imported, but the exporter does not define it", .name = spelling});
+            return ustl::err(Status::NotFound);
+        }
+
+        auto const value = m_bias + definition.value() + static_cast<u64>(addend);
+        diagnostics({.severity = Severity::Note,
+                     .what = "bound",
+                     .name = spelling,
+                     .value = ustl::some(value)});
+        return ustl::ok(value);
+    };
+
+    auto const apply = [&](auto const &table) -> Status {
         using Table = std::remove_cvref_t<decltype(table)>;
 
         for (usize index = 0; index < table.size(); ++index) {
@@ -178,61 +193,28 @@ auto Binder::bind(Diagnostics const &diagnostics, Bytes const file, Image const 
                 return Status::InvArgs;
             }
             auto const &rela = entry.value();
-            auto const type = Table::type(rela);
-            auto const symbol_index = Table::symbol_index(rela);
-
-            u64 value = 0;
-            if (type == R_X86_64_RELATIVE) {
-                // The image's own absolute pointers: no symbol involved, just
-                // "wherever this image landed".
-                value = bias + static_cast<u64>(rela.r_addend);
-            } else if (type == R_X86_64_64 || type == R_X86_64_GLOB_DAT ||
-                       type == R_X86_64_JUMP_SLOT) {
-                auto const symbol = symbols->symbol_at(static_cast<usize>(symbol_index));
-                auto const name = symbols->symbol_name(static_cast<usize>(symbol_index));
-                if (symbol.is_none() || name.is_none()) {
-                    diagnostics({.what = "a relocation names a symbol that cannot be read",
-                                 .value = ustl::some(static_cast<u64>(symbol_index))});
-                    return Status::InvArgs;
-                }
-                auto const spelling =
-                    std::string_view(reinterpret_cast<char const *>(name->data()), name->size());
-
-                if (symbol->st_shndx != SHN_UNDEF) {
-                    // Defined in the importer itself. -Bsymbolic should have
-                    // resolved it at link time, so reaching here means the
-                    // linker left one for the loader after all.
-                    value =
-                        bias + static_cast<u64>(symbol->st_value) + static_cast<u64>(rela.r_addend);
-                } else {
-                    auto const definition = resolve(spelling);
-                    if (definition.is_none()) {
-                        diagnostics({.what = "imported, but the exporter does not define it",
-                                     .name = spelling});
-                        return Status::NotFound;
-                    }
-                    value = m_bias + definition.value() + static_cast<u64>(rela.r_addend);
-                    // Info, not debug: a ring-3 fault through an unbound or wrongly bound slot
-                    // lands far from anything that can say why, the only witness a register dump
-                    // with no symbols, and debug is below the floor in both images. What a loader
-                    // resolved is a handful of lines per program, and the first thing such a dump
-                    // needs beside it.
-                    diagnostics({.severity = Severity::Note,
-                                 .what = "bound",
-                                 .name = spelling,
-                                 .value = ustl::some(value)});
-                }
-            } else {
+            auto const raw_type = Table::type(rela);
+            auto const kind = parse_rela_type(raw_type);
+            if (kind.is_none()) {
                 diagnostics({.what = "a relocation type this binder does not apply",
-                             .value = ustl::some(static_cast<u64>(type))});
+                             .value = ustl::some(static_cast<u64>(raw_type))});
                 return Status::Unsupported;
             }
 
-            // r_offset is a link-time address, which store() turns into an
-            // offset in the image. Adding the bias here as well would
-            // double-count the load address and push the write outside it.
-            if (auto const status = store(static_cast<u64>(rela.r_offset), value);
-                Status::Ok != status) {
+            u64 value = 0;
+            if (kind.value() == RelaType::Relative) {
+                value = bias + static_cast<u64>(rela.r_addend);
+            } else {
+                auto const resolved = resolve_value(Table::symbol_index(rela), rela.r_addend);
+                if (resolved.is_err()) {
+                    return resolved.unwrap_err();
+                }
+                value = resolved.unwrap();
+            }
+
+            if (auto const status =
+                    write_relocation(importer, static_cast<u64>(rela.r_offset), value);
+                status != Status::Ok) {
                 diagnostics({.what = "a relocation could not be written",
                              .name = to_string(status),
                              .value = ustl::some(static_cast<u64>(rela.r_offset))});

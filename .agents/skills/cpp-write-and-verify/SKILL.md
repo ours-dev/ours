@@ -9,10 +9,10 @@ Two things, every time you touch a `.hpp`/`.h`/`.cpp`/`.cc`/`.cxx` file in this
 repo:
 
 1. **Write it following `.agents/skills/language/modern-cpp-development`.**
-   That skill has the actual style rules (const-first, no macros, no ternary,
-   always-braced control flow, trailing return types, `enum class` only,
-   etc.) — load it and follow it. Don't restate its rules here; this skill is
-   the *enforcement* half, not a second copy of the style guide.
+   Its body says how to decide a design, and its `references/` hold the
+   conventions and library vocabulary — load it and read what applies. Don't
+   restate its rules here; this skill is the *enforcement* half, not a second
+   copy of them.
 
 2. **Run this repo's real `clang-format`/`clang-tidy` before calling the
    change done — not a description of running them, the actual commands.**
@@ -22,14 +22,12 @@ repo:
 
 ## Why this exists as its own skill
 
-`modern-cpp-development` already lists "verify with clang-tidy" and "format
-with clang-format" as requirements (see its Requirements section, near the
-bottom). In practice those two steps were the ones getting silently skipped
-— C++ files got written and edited across a whole OBI build-system session
-without either tool ever being invoked. This skill is the concrete,
-repo-specific "how" so that doesn't happen again: exact binaries, exact
-flags, exact place they live (the repo's own `prebuilt/` LLVM tree — see
-below).
+`modern-cpp-development` ends by sending the reader here. In practice those two
+steps were the ones getting silently skipped — C++ files got written and edited
+across a whole OBI build-system session without either tool ever being invoked.
+This skill is the concrete, repo-specific "how" so that doesn't happen again:
+exact binaries, exact flags, exact place they live (the repo's own `prebuilt/`
+LLVM tree — see below).
 
 ## Where the tools live
 
@@ -63,8 +61,8 @@ further. Any other agent, or a change made through Bash, runs it by hand
 (the pre-commit hook refuses the commit otherwise):
 
 ```bash
-python3 scripts/format_cpp.py <path-to-file>          # format your changes
-python3 scripts/format_cpp.py --check <path-to-file>  # only report
+./ours fmt cpp <path-to-file>          # format your changes
+./ours fmt cpp --check <path-to-file>  # only report
 ```
 
 It formats the lines that differ from HEAD, and a new file whole, using the
@@ -78,7 +76,7 @@ change in unrelated churn.
 Prefer pointing clang-tidy at the build's `compile_commands.json` instead of
 hand-assembling include flags — this repo already generates one on every
 `gn gen` (`.gn` sets `export_compile_commands`), so the real flags for any
-given target (`-std=c++23`, the target's actual `-I`s, `-D`s) are already
+given target (`-std=c++2c`, the target's actual `-I`s, `-D`s) are already
 there and don't need to be guessed:
 
 ```bash
@@ -101,6 +99,17 @@ finding. Pre-existing diagnostics in code you didn't touch are not your
 problem to fix in the same change; new ones on lines you wrote or edited
 are.
 
+## Step 3 — comments and documents
+
+A comment follows
+`.agents/skills/language/modern-cpp-development/references/comments.md`. After
+changing a header, and when a feature is done, regenerate the documents of the
+headers it touched, and fix each comment the script reports:
+
+```bash
+./ours docs <path-to-header>...
+```
+
 ## Verification
 
 Before considering a C++ change complete, confirm:
@@ -112,5 +121,7 @@ Before considering a C++ change complete, confirm:
       that actually covers it
 - [ ] Every diagnostic clang-tidy reported on changed lines is either fixed
       or has a narrow `// NOLINT(<check>)` with a stated reason
+- [ ] `scripts/gen_api_docs.py` exited 0 on every header touched, and the
+      documents under `docs/api/` are in the change
 - [ ] Nothing was suppressed repo-wide (`.clang-tidy` itself) just to make a
       single finding go away

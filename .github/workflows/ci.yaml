@@ -14,6 +14,11 @@ on:
   pull_request:
     branches: [main, "baseline/**"]
   workflow_dispatch:
+    inputs:
+      base:
+        description: "Base revision for diff checks (defaults to HEAD~1)"
+        type: string
+        default: "HEAD~1"
   # release.yaml runs this same job for a version tag, so a release is built
   # and booted exactly the way every push is.
   workflow_call:
@@ -24,8 +29,10 @@ on:
         default: all
 
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  # Cancel superseded PR and ci/** test runs, but never cancel main,
+  # baseline/**, or release tag runs in progress.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || startsWith(github.ref, 'refs/heads/ci/') }}
 
 permissions:
   contents: read
@@ -60,36 +67,42 @@ jobs:
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
 
       # Saved as soon as it is fetched, not at the end of the job, so a red
-      # run does not download the toolchain again next time.
+      # run does not download the toolchain again next time. On a cache hit,
+      # verify pins with --check instead of re-fetching.
       - id: prebuilt
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: prebuilt
           key: prebuilt-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('build/prebuilt.json') }}
-      - run: python3 scripts/fetch_prebuilt.py
+      - if: steps.prebuilt.outputs.cache-hit == 'true'
+        run: python3 scripts/fetch_prebuilt.py --check
+      - if: steps.prebuilt.outputs.cache-hit != 'true'
+        run: python3 scripts/fetch_prebuilt.py
       - if: steps.prebuilt.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: prebuilt
           key: ${{ steps.prebuilt.outputs.cache-primary-key }}
 
-      # The compiler cache, where build/ccache.conf puts it. Each run saves
-      # its own copy; a run starts from the newest of its branch, else of the
-      # baseline.
+      # The compiler cache, where build/ccache.conf puts it. PRs restore from
+      # their target branch or baseline; only branch pushes save new entries
+      # so PR churn does not fill the 10 GB cache quota and evict prebuilt/.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: ~/Library/Caches/ours-ccache
-          key: ccache-${{ github.ref_name }}-${{ github.run_id }}
+          key: ccache-${{ github.ref_name }}-${{ github.sha }}
           restore-keys: |
+            ccache-${{ github.base_ref }}-
             ccache-${{ github.ref_name }}-
             ccache-baseline/
+            ccache-main-
 
-      # A push or a pull request has a base to check from; a tag has none,
-      # and its commit was checked when it was pushed (scripts/ci.py).
+      # A push or a pull request has a base to check from; manual dispatch
+      # defaults to HEAD~1; a tag runs release mode with no diff check.
       - name: ci
         env:
           MODE: ${{ inputs.mode || 'all' }}
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before || inputs.base || 'HEAD~1' }}
         run: |
           if [ "$MODE" = release ]; then
             python3 scripts/ci.py release
@@ -97,16 +110,16 @@ jobs:
             python3 scripts/ci.py all --base "$BASE"
           fi
 
-      - if: always()
+      - if: always() && github.event_name == 'push'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: ~/Library/Caches/ours-ccache
-          key: ccache-${{ github.ref_name }}-${{ github.run_id }}
+          key: ccache-${{ github.ref_name }}-${{ github.sha }}
 
       # Images, logs and SHA256SUMS every run (a few MB); the unstripped ELFs
       # (about 140 MB) only when the run failed and someone will debug it.
       - if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f3646cd9  # v7.0.2
         with:
           name: ours-${{ github.sha }}
           path: |
@@ -115,7 +128,7 @@ jobs:
           retention-days: 14
           if-no-files-found: warn
       - if: failure()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f3646cd9  # v7.0.2
         with:
           name: ours-${{ github.sha }}-debug
           path: out/ci-artifacts/debug

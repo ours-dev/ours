@@ -754,7 +754,6 @@ auto MemCache::init() -> Status {
     SELF_CACHE = BOOTSTRAP_SELF_CACHE.data();
     NODE_CACHE = BOOTSTRAP_NODE_CACHE.data();
 
-    // Initialize the nodemask to nodes which have normal memory.
     for_each_nid(NodeState::Memory, [](NodeId nid) { SLAB_NODES.set(nid); });
 
     if (auto const status =
@@ -832,7 +831,8 @@ auto MemCache::init_cache() -> Status {
 
 auto MemCache::alias(char const *name, usize size, usize align, Options, ustl::Arc<Self> *)
     -> Status {
-    // TODO(SmallHuaZi): unimplemented -- nothing creates an aliasing cache yet.
+    // TODO(SmallHuaZi): MemCache::alias is unimplemented; returns Unimplemented until
+    // a caller needs an aliasing slab cache.
     return Status::Unimplemented;
 }
 

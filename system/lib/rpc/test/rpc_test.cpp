@@ -177,7 +177,6 @@ class RpcTest: public testing::Test {
                 return;
             }
             case Mode::Silent:
-                // No answer: just the peer's death.
                 EXPECT_EQ(ours::uandle_close(ends_[1]), Status::Ok);
                 return;
             case Mode::TooBigReply: {

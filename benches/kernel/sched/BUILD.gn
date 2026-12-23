@@ -61,3 +61,19 @@ source_set("switch-bench") {
   ]
   visibility = [ "//benches/kernel:*" ]
 }
+
+# `slice.bench`: how long a thread of a busy CPU waits for its turn, how late a
+# sleeper of that CPU wakes, and what the turns cost. Linked through
+# //benches/kernel:commands.
+source_set("slice-bench") {
+  sources = [ "slice_bench.cpp" ]
+  deps = [
+    "//benches/kernel:bench",
+    "//kernel/lib/gktl",
+    "//kernel/lib/heap:headers",
+    "//kernel/mm:headers",
+    "//kernel/object:headers",
+    "//system/lib/logz4:headers",
+  ]
+  visibility = [ "//benches/kernel:*" ]
+}

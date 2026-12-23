@@ -9,6 +9,7 @@
     {"name": "ours.resource.Mmio", "kind": "protocol"},
     {"name": "ours.resource.Iommu", "kind": "protocol"},
     {"name": "ours.boot.Acpi", "kind": "protocol"},
+    {"name": "ours.boot.Counters", "kind": "protocol"},
     {"name": "ours.kernel.RootJob", "kind": "protocol"}
   ]
 }

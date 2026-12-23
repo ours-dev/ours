@@ -159,7 +159,7 @@ namespace {
         auto const made =
             object::VmaDispatcher::create(aspace->root_vma(), region, region_rights) ==
                 Status::Ok &&
-            object::VmoDispatcher::create_paged(PAGE_SIZE, vmo, vmo_rights) == Status::Ok;
+            object::VmoDispatcher::create_resident(PAGE_SIZE, vmo, vmo_rights) == Status::Ok;
         EXPECT_TRUE(made, "a region and a VMO are made");
 
         if (made) {

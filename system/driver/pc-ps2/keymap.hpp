@@ -6,71 +6,16 @@
 #include <string_view>
 #include <utility>
 
+#include <prot/input.hpp>
 #include <ustl/option.hpp>
 #include <ustl/util/enum_bits.hpp>
 
 /// What the keyboard's bytes mean: the keys of scancode set 1, and the
 /// decoder that turns a stream of its bytes into the keys pressed.
 namespace pc_ps2 {
-/// The keys the scancode tables name that type no character. They are
-/// numbered from 0x80, past every character the tables hold, so that a Key
-/// is one byte whichever kind it is.
-enum class NamedKey : u8 {
-    Enter = 0x80,
-    Escape,
-    Backspace,
-    Tab,
-    LeftShift,
-    RightShift,
-    LeftControl,
-    RightControl,
-    LeftAlt,
-    RightAlt,
-    LeftWindows,
-    RightWindows,
-    Menu,
-    CapsLock,
-    NumLock,
-    ScrollLock,
-    F1,
-    F2,
-    F3,
-    F4,
-    F5,
-    F6,
-    F7,
-    F8,
-    F9,
-    F10,
-    F11,
-    F12,
-    PrintScreen,
-    Insert,
-    Delete,
-    Home,
-    End,
-    PageUp,
-    PageDown,
-    Up,
-    Down,
-    Left,
-    Right,
-    KeypadEnter,
-    KeypadDivide,
-    KeypadMinus,
-    KeypadPlus,
-    KeypadPeriod,
-    Keypad0,
-    Keypad1,
-    Keypad2,
-    Keypad3,
-    Keypad4,
-    Keypad5,
-    Keypad6,
-    Keypad7,
-    Keypad8,
-    Keypad9,
-};
+/// The named keys and the held modifiers are the protocol's: the driver says them to its reader.
+using prot::input::Modifiers;
+using prot::input::NamedKey;
 
 /// One key, as a scancode table names it: no key, a key that types a
 /// printable character, or a named key.
@@ -97,6 +42,12 @@ class Key final {
     [[nodiscard]]
     auto name() const -> std::string_view;
 
+    /// The code the protocol sends: the character typed, or a NamedKey; 0 for no key.
+    [[nodiscard]]
+    constexpr auto code() const -> u8 {
+        return m_code;
+    }
+
     friend constexpr auto operator==(Key, Key) -> bool = default;
 
   private:
@@ -122,6 +73,10 @@ class Decoder final {
     [[nodiscard]]
     auto feed(u8 code) -> ustl::Option<Key>;
 
+    /// What is held down now: either shift, either control.
+    [[nodiscard]]
+    auto modifiers() const -> Modifiers;
+
   private:
     /// What the decoder carries from one byte to the next.
     enum class State : u8 {
@@ -130,6 +85,8 @@ class Decoder final {
         RightShift = 1_bit,
         /// The last byte was 0xE0: the next is an extended key's.
         Extended = 2_bit,
+        LeftControl = 3_bit,
+        RightControl = 4_bit,
     };
     USTL_ENABLE_INNER_ENUM_BITMASK(State);
 

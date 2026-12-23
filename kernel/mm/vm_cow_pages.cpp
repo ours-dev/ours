@@ -1208,8 +1208,6 @@ auto VmCowPages::create_clone_locked(u64 const offset, usize const size, u64 con
             return Status::OutOfMem;
         }
 
-        // Nothing fails from here.
-        //
         // First, Write comes off every mapping of the pages that are about to be
         // shared, of every object over this node: a writable entry left over a
         // page that another node is about to see would write to all of them.
@@ -1724,6 +1722,96 @@ auto VmCowPages::decommit_locked(usize const offset, usize const len) -> Status 
     // page again until this returns, since every fault takes this lock.
     range_change_locked(offset, len, RangeOp::Unmap);
     free_pages_locked(first, last);
+    return Status::Ok;
+}
+
+auto VmCowPages::zero_slot_locked(PgOff const index, bool const unmap) -> Status {
+    auto const offset = usize(index) << PAGE_SHIFT;
+    auto *const slot = m_pages.lookup(index);
+    if (slot && slot->is_zero()) {
+        return Status::Ok;
+    }
+    auto const shown = m_parent && shows_ancestor_page_locked(offset);
+    if (!slot) {
+        if (!shown) {
+            return Status::Ok;
+        }
+        if (unmap) {
+            range_change_locked(offset, PAGE_SIZE, RangeOp::Unmap);
+        }
+        return add_zero_marker_locked(index);
+    }
+
+    auto *const page = slot->page();
+    if (!!(m_flags & Flags::Pinned) || page->pin_count() != 0) {
+        std::memset(PhysMap::phys_to_virt<u8>(frame_to_phys(page)), 0, PAGE_SIZE);
+        return Status::Ok;
+    }
+    if (unmap) {
+        range_change_locked(offset, PAGE_SIZE, RangeOp::Unmap);
+    }
+    // The marker takes the page's place, so it asks the list for nothing.
+    auto *const taken =
+        shown ? m_pages.replace_page_with_zero_marker(index) : m_pages.remove_page(index);
+    DEBUG_ASSERT(taken == page, "the page at {} left the list under the lock", index);
+    free_page(page);
+    return Status::Ok;
+}
+
+auto VmCowPages::zero_pages_locked(usize const offset, usize const len) -> Status {
+    DEBUG_ASSERT(ustl::is_aligned(offset, PAGE_SIZE) && ustl::is_aligned(len, PAGE_SIZE));
+    DEBUG_ASSERT(offset <= m_size && len <= m_size - offset, "the range is past the node's end");
+    DEBUG_ASSERT(!is_hidden() && !m_page_source);
+
+    auto const first = PgOff(offset >> PAGE_SHIFT);
+    auto const last = PgOff((offset + len) >> PAGE_SHIFT);
+    // With no frame staying, the entries of the whole range go in one flush.
+    // Otherwise only the pages that change lose theirs, one by one.
+    auto const some_stay = !!(m_flags & Flags::Pinned) || has_pinned_page_locked(first, last);
+    if (!some_stay) {
+        range_change_locked(offset, len, RangeOp::Unmap);
+    }
+
+    // A slot has to be looked at one by one where it may keep its page or need
+    // a marker. Past what the parent supplies a hole reads zero, so what is
+    // there is only freed.
+    auto walked = first;
+    if (some_stay) {
+        walked = last;
+    } else if (m_parent) {
+        walked = std::clamp(PgOff((m_parent_limit + PAGE_SIZE - 1) >> PAGE_SHIFT), first, last);
+    }
+    for (auto index = first; index < walked; ++index) {
+        if (auto const status = zero_slot_locked(index, some_stay); status != Status::Ok) {
+            return status;
+        }
+    }
+    if (walked < last) {
+        free_pages_locked(walked, last);
+    }
+    return Status::Ok;
+}
+
+auto VmCowPages::zero_in_page_locked(usize const offset, usize const len) -> Status {
+    auto const page_offset = ustl::round_down(offset, PAGE_SIZE);
+    DEBUG_ASSERT(len != 0 && offset + len <= page_offset + PAGE_SIZE, "more than one page");
+    DEBUG_ASSERT(offset + len <= m_size, "the range is past the node's end");
+    DEBUG_ASSERT(!is_hidden() && !m_page_source);
+
+    auto found = find_content(page_offset);
+    if (!found.page) {
+        return Status::Ok;
+    }
+    auto *page = found.page;
+    if (found.owner != this) {
+        // No request: the node's lock is held throughout, so this cannot wait.
+        auto owned = cow_page(page_offset, ustl::move(found), nullptr, CowUnmap::Required);
+        if (!owned) {
+            return owned.unwrap_err();
+        }
+        page = *owned;
+    }
+    std::memset(PhysMap::phys_to_virt<u8>(frame_to_phys(page)) + (offset - page_offset), 0, len);
     return Status::Ok;
 }
 

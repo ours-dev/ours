@@ -55,8 +55,8 @@
 /// Its manifest also uses eleven protocols, which live in its /svc: the root's
 /// built-ins ours.process.Launcher, ours.resource.Debug,
 /// ours.resource.Sampling, ours.resource.Irq, ours.resource.Ioport,
-/// ours.resource.Mmio, ours.resource.Iommu and ours.boot.Acpi, which root.cm
-/// offers, and ours.acpi.Route and ours.test.Echo, which root.cm offers from
+/// ours.resource.Mmio, ours.resource.Iommu, ours.boot.Acpi and ours.boot.Counters,
+/// which root.cm offers, and ours.acpi.Route and ours.test.Echo, which root.cm offers from
 /// its siblings, and ours.test.Unoffered, which nobody offers. It checks that
 /// each ours.resource Get hands out a
 /// resource that does what it is for -- debug_read takes the Debug resource,
@@ -75,6 +75,11 @@
 /// as a read-only VMO. It checks that the handle cannot write, that the
 /// directory in the VMO is well formed, and that every table in it has the
 /// signature and length of its own header and adds up to zero.
+///
+/// ours.boot.Counters hands out the kernel's counters as two VMOs, the counts and the descriptors
+/// that name them. It checks that neither handle can write, that the table in the descriptors
+/// agrees with the size of the counts, and that the counts, mapped read only, hold what the
+/// kernel counted: the VMOs created by the time this component runs.
 ///
 /// ours.acpi.Route, which root.cm offers from the sibling acpi-route, answers
 /// from the firmware's tables which GSI an ISA interrupt arrives on and where
@@ -96,6 +101,7 @@
 /// boot check. All passing, it prints `routing_checks: passed` and exits 0,
 /// which the root logs as `init: routing_checks exited with 0`.
 #include <ours/acpi_tables.hpp>
+#include <ours/counters.hpp>
 #include <ours/event_ring.hpp>
 #include <ours/interrupt.hpp>
 #include <ours/object_info.hpp>
@@ -116,6 +122,8 @@
 #include <cstring>
 
 #include <component/names/routing_checks.hpp>
+#include <counters/ids.hpp>
+#include <counters/index.hpp>
 #include <fsio/fsio.hpp>
 #include <ort/debug.hpp>
 #include <ort/main.hpp>
@@ -125,6 +133,7 @@
 #include <prot/acpi_client.hpp>
 #include <prot/block.hpp>
 #include <prot/block_client.hpp>
+#include <prot/counters_client.hpp>
 #include <prot/fshost.hpp>
 #include <prot/fshost_client.hpp>
 #include <prot/io.hpp>
@@ -1198,7 +1207,9 @@ constexpr auto INTEL_VENDOR_ID = u16{0x8086};
 /// A page inside the RAM of any machine this image boots (the smallest has
 /// 512 MiB), and the local APIC's registers, which the kernel drives itself.
 /// No MmIo resource grants either.
-constexpr auto SOME_RAM = ours::PhysAddr{0x1000'0000};
+// 32 MiB lies inside usable RAM even on low-memory (128 MiB) boots while
+// staying well clear of the 1 MiB low-memory area.
+constexpr auto SOME_RAM = ours::PhysAddr{0x0200'0000};
 constexpr auto LOCAL_APIC = ours::PhysAddr{0xFEE0'0000};
 
 /// vmo_create_physical with the resource Mmio.Get gave, the window it makes
@@ -3270,6 +3281,182 @@ auto check_acpi_tables() -> void {
     auto _ = ours::uandle_close(vmo);
 }
 
+/// The rights of |vmo| and whether it can be written: a counter VMO is read and mapped and never
+/// written, so that no holder changes what another reads.
+auto check_counter_rights(std::string_view const what, Uandle const vmo) -> void {
+    ours::InfoHandleBasic basic{};
+    auto actual = usize{0};
+    auto available = usize{0};
+    if (expect(what,
+               ours::object_get_info(vmo, ours::InfoTopic::HandleBasic, &basic, sizeof(basic),
+                                     &actual, &available),
+               Status::Ok)) {
+        if ((basic.rights & ours::Rights::Read) == ours::Rights::None ||
+            (basic.rights & ours::Rights::Map) == ours::Rights::None) {
+            fail("a counter VMO Counters.Get gave cannot be read or mapped");
+        }
+        if ((basic.rights & ours::Rights::Write) != ours::Rights::None) {
+            fail("a counter VMO Counters.Get gave can be written");
+        }
+    }
+    auto const byte = u8{0};
+    expect("vmo_write(a counter VMO)", ours::vmo_write(vmo, &byte, 0, 1), Status::AccessDenied);
+}
+
+/// The counter whose name is |name| in the table of |names|: its index, or the table's size when
+/// there is no such counter.
+auto find_counter(Uandle const names, ours::CounterTable const &table, std::string_view const name)
+    -> u32 {
+    for (auto index = u32{0}; index < table.counter_count; ++index) {
+        ours::CounterDescriptor descriptor{};
+        if (!expect("vmo_read(a counter descriptor)",
+                    ours::vmo_read(names, &descriptor,
+                                   table.descriptors_offset + (index * sizeof(descriptor)),
+                                   sizeof(descriptor)),
+                    Status::Ok)) {
+            return table.counter_count;
+        }
+        if (descriptor.name[sizeof(descriptor.name) - 1] != '\0') {
+            fail("a counter's name in the descriptor VMO is not NUL terminated");
+            return table.counter_count;
+        }
+        if (descriptor.name[0] == '\0') {
+            fail("a counter in the descriptor VMO has no name");
+        }
+        if (std::string_view{descriptor.name} == name) {
+            return index;
+        }
+    }
+    return table.counter_count;
+}
+
+/// The enumerators of counters::Counter, which the build writes from the GKTL_COUNTER lines of the
+/// kernel's sources, against the descriptors this kernel handed over, both ways: every enumerator
+/// is a counter of this kernel, of the kind it was generated with, and every counter of this kernel
+/// has an enumerator, but the ones the kernel's own tests define (ktest.*), which a tests kernel
+/// has and no source the generator reads does. The names the descriptors hold must also make a tree
+/// (counters::Index), which is how the service names them.
+auto check_counter_ids(Uandle const names, ours::CounterTable const &table) -> void {
+    // Static, not on the stack: the tree is a dozen kilobytes, and the index keeps views of the
+    // names, which must stay where they are.
+    static std::array<ours::CounterDescriptor, counters::MAX_COUNTERS> DESCRIPTORS{};
+    static counters::Index INDEX;
+    if (table.counter_count > DESCRIPTORS.size()) {
+        fail("the kernel has more counters than counters::Index holds");
+        return;
+    }
+    if (!expect("vmo_read(the descriptors)",
+                ours::vmo_read(names, DESCRIPTORS.data(), table.descriptors_offset,
+                               table.counter_count * sizeof(ours::CounterDescriptor)),
+                Status::Ok)) {
+        return;
+    }
+    auto const descriptors = std::span{DESCRIPTORS}.first(table.counter_count);
+    if (auto const built = INDEX.build(descriptors); built.is_err()) {
+        fail("the kernel's counter names are not a tree");
+        auto _ = ort::debug_line(
+            {"routing_checks: not a tree at ", descriptors[built.unwrap_err().descriptor].name});
+        return;
+    }
+
+    for (auto const &known: counters::COUNTER_INFOS) {
+        auto const found = INDEX.find(known.name);
+        if (found.is_none() || found->as_counter().is_none()) {
+            auto _ = ort::debug_line({"routing_checks: ", known.name});
+            fail("an enumerator of counters::Counter is not a counter of this kernel");
+        } else if (found->as_counter()->type() != known.type) {
+            auto _ = ort::debug_line({"routing_checks: ", known.name});
+            fail("an enumerator of counters::Counter has another kind than the kernel's counter");
+        }
+    }
+    auto has_enumerator = [](std::string_view const name) {
+        return std::ranges::any_of(counters::COUNTER_INFOS,
+                                   [name](auto const &known) { return known.name == name; });
+    };
+    for (auto const &descriptor: descriptors) {
+        auto const name = std::string_view{descriptor.name};
+        if (name.starts_with("ktest.")) {
+            continue;
+        }
+        if (!has_enumerator(name)) {
+            auto _ = ort::debug_line({"routing_checks: ", name});
+            fail("a counter of this kernel has no enumerator in counters::Counter");
+        }
+    }
+}
+
+/// Counters.Get answers with the kernel's measurement counters: two VMOs, the counts and the
+/// descriptors that name them, both read and mapped and never written. The table in the
+/// descriptors is read as the service will read it, its sizes agreeing with the counts' VMO, and a
+/// counter every boot moves, the VMOs created, is found by name and summed over the CPUs' parts of
+/// the counts, mapped read only.
+auto check_counters(Uandle const vma) -> void {
+    auto const got = prot::counters::get();
+    if (!expect("Counters.Get", status_of(got), Status::Ok)) {
+        return;
+    }
+    auto const counts = got->counts;
+    auto const names = got->names;
+    check_counter_rights("object_get_info(the counts Counters.Get gave)", counts);
+    check_counter_rights("object_get_info(the names Counters.Get gave)", names);
+
+    ours::CounterTable table{};
+    if (!expect("vmo_read(the counter table)", ours::vmo_read(names, &table, 0, sizeof(table)),
+                Status::Ok)) {
+        return;
+    }
+    if (table.magic != ours::COUNTER_TABLE_MAGIC || table.version != ours::COUNTER_TABLE_VERSION) {
+        fail("the counter table has the wrong magic or version");
+        return;
+    }
+    if (table.cpu_count == 0 || table.counter_count == 0 || table.stride_bytes % PAGE != 0 ||
+        table.stride_bytes < table.counter_count * sizeof(i64) ||
+        table.descriptors_offset != sizeof(table)) {
+        fail("the counter table's sizes are out of range");
+        return;
+    }
+    auto names_size = u64{0};
+    auto counts_size = u64{0};
+    if (!expect("vmo_get_size(the names)", ours::vmo_get_size(names, &names_size), Status::Ok) ||
+        !expect("vmo_get_size(the counts)", ours::vmo_get_size(counts, &counts_size), Status::Ok)) {
+        return;
+    }
+    if (names_size <
+        table.descriptors_offset + (u64{table.counter_count} * sizeof(ours::CounterDescriptor))) {
+        fail("the descriptor VMO is smaller than its table says");
+    }
+    if (counts_size != u64{table.cpu_count} * table.stride_bytes) {
+        fail("the counts' VMO is not one stride for every CPU");
+        return;
+    }
+
+    check_counter_ids(names, table);
+    auto const created = find_counter(names, table, "dispatcher.vmo.create");
+    if (created >= table.counter_count) {
+        fail("the counters have no dispatcher.vmo.create");
+        return;
+    }
+    auto address = ours::VirtAddr{0};
+    expect("vma_map(the counts, PermWrite)",
+           try_map(vma, counts, ours::VmOptions::PermRead | ours::VmOptions::PermWrite),
+           Status::AccessDenied);
+    if (expect("vma_map(the counts, PermRead)",
+               ours::vma_map(vma, ours::VmOptions::PermRead, 0, counts, 0, counts_size, &address),
+               Status::Ok)) {
+        auto total = i64{0};
+        for (auto cpu = u32{0}; cpu < table.cpu_count; ++cpu) {
+            auto const part = address + (usize{cpu} * table.stride_bytes);
+            total += *reinterpret_cast<volatile i64 const *>(part + (usize{created} * sizeof(i64)));
+        }
+        if (total <= 0) {
+            fail("no VMO was ever created, by the counts' account");
+        }
+        expect("vma_unmap(the counts)", ours::vma_unmap(vma, address, counts_size), Status::Ok);
+    }
+    auto _ = ours::uandle_close(counts);
+    auto _ = ours::uandle_close(names);
+}
+
 /// Route.IsaIrq and Route.EcamBase answer from the firmware's tables in user
 /// space.
 ///
@@ -3420,6 +3607,7 @@ auto main(int argc, char **argv) -> int {
     check_iommu_resource();
     check_acpi_tables();
     check_acpi_route();
+    check_counters(vma);
     check_sampling_resource();
     check_unoffered();
     check_undeclared();

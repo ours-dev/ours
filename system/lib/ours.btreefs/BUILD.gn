@@ -39,5 +39,8 @@ cpp_interface("headers") {
 # Host unit tests; wired into //:default.
 group("tests") {
   testonly = true
-  public_deps = [ "test:ours.btreefs($host_toolchain)" ]
+  public_deps = [
+    "test:btreefs_pbt($host_toolchain)",
+    "test:ours.btreefs($host_toolchain)",
+  ]
 }

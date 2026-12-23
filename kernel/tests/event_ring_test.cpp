@@ -357,7 +357,7 @@ namespace {
         // Allocate a bulk payload VMO in CLIENT_DOMAIN and register it as an ECS FrameObject.
         KernelHandle<VmoDispatcher> bulk_vmo_disp;
         Rights bulk_rights = Rights::None;
-        ASSERT_OK(VmoDispatcher::create_paged(EVENT_RING_VMO_BYTES, bulk_vmo_disp, bulk_rights));
+        ASSERT_OK(VmoDispatcher::create_resident(EVENT_RING_VMO_BYTES, bulk_vmo_disp, bulk_rights));
         constexpr u64 MAGIC_PAYLOAD = 0xC0DE'CAFE'1234'5678ull;
         constexpr u64 SLICE_OFFSET = 128;
         ASSERT_OK(
@@ -550,7 +550,8 @@ namespace {
         // Client registers a FrameObject and transfers Read+Write authority in-band to SERVER_DOMAIN.
         KernelHandle<VmoDispatcher> payload_vmo;
         Rights payload_rights = Rights::None;
-        ASSERT_OK(VmoDispatcher::create_paged(EVENT_RING_VMO_BYTES, payload_vmo, payload_rights));
+        ASSERT_OK(
+            VmoDispatcher::create_resident(EVENT_RING_VMO_BYTES, payload_vmo, payload_rights));
         constexpr u64 SEED = 0x1122'3344'5566'7788ull;
         ASSERT_OK(payload_vmo.dispatcher()->write(&SEED, 0, sizeof(SEED)));
 
@@ -787,7 +788,7 @@ namespace {
         // Non-ring VMOs import as FrameObject capabilities bounded by the handle's Read/Write/Exec.
         KernelHandle<VmoDispatcher> vault_vmo;
         Rights vault_rights = Rights::None;
-        ASSERT_OK(VmoDispatcher::create_paged(EVENT_RING_VMO_BYTES, vault_vmo, vault_rights));
+        ASSERT_OK(VmoDispatcher::create_resident(EVENT_RING_VMO_BYTES, vault_vmo, vault_rights));
         EXPECT_EQ(Status::AccessDenied,
                   broker.precheck_import_vmo(vault_vmo.dispatcher()->vmo(), Rights::Read,
                                              ours::Rights::Read | ours::Rights::Write));
@@ -1257,7 +1258,7 @@ namespace {
 
         KernelHandle<VmoDispatcher> vmo;
         Rights vmo_rights = Rights::None;
-        ASSERT_OK(VmoDispatcher::create_paged(PAGE_SIZE, vmo, vmo_rights));
+        ASSERT_OK(VmoDispatcher::create_resident(PAGE_SIZE, vmo, vmo_rights));
         auto memory = Handle::make_uncharged(vmo.release(), vmo_rights);
         ASSERT_TRUE(static_cast<bool>(memory));
         auto const not_an_endpoint = handles.client->add(ustl::move(memory));
@@ -1539,8 +1540,8 @@ namespace {
         KernelHandle<VmoDispatcher> vmo2;
         Rights r1 = Rights::None;
         Rights r2 = Rights::None;
-        ASSERT_OK(VmoDispatcher::create_paged(EVENT_RING_VMO_BYTES, vmo1, r1));
-        ASSERT_OK(VmoDispatcher::create_paged(EVENT_RING_VMO_BYTES, vmo2, r2));
+        ASSERT_OK(VmoDispatcher::create_resident(EVENT_RING_VMO_BYTES, vmo1, r1));
+        ASSERT_OK(VmoDispatcher::create_resident(EVENT_RING_VMO_BYTES, vmo2, r2));
         ours::Uandle f1 = ours::Uandle::Invalid;
         ours::Uandle f2 = ours::Uandle::Invalid;
         ASSERT_OK(broker.register_frame_vmo(CLIENT_DOMAIN, vmo1.dispatcher()->vmo(),

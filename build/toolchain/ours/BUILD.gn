@@ -60,6 +60,49 @@ ours_toolchain("host") {
   tags = _host_variant_tags
 }
 
+# The host toolchain again under each sanitizer, so that one build directory
+# holds them all and //build/verify can run each. BUILDCONFIG makes
+# $host_toolchain name the one it is read in.
+_sanitized_hosts = [
+  {
+    name = "host-asan"
+    variant = "asan-ubsan"
+  },
+  {
+    name = "host-tsan"
+    variant = "tsan"
+  },
+  {
+    name = "host-lsan"
+    variant = "lsan"
+  },
+  {
+    name = "host-tysan"
+    variant = "tysan"
+  },
+]
+
+foreach(sanitized, _sanitized_hosts) {
+  _configs = []
+  _tags = []
+  foreach(variant, ours_known_variants) {
+    if (variant.name == sanitized.variant) {
+      _configs = variant.configs
+      _tags = variant.tags
+    }
+  }
+
+  ours_toolchain(sanitized.name) {
+    cpu = _host_ours_cpu
+    os = host_os
+    environment = "host"
+    host = true
+    tool_dir = clang_tool_dir
+    configs = _configs
+    tags = _tags
+  }
+}
+
 # ---- Kernel toolchains ----
 # These are ELF-targeting, freestanding toolchains for kernel code.
 

@@ -300,7 +300,7 @@ class Device final {
     /// Reads |count| blocks starting at |lba| into the region's data area,
     /// and returns the region offset the data landed at -- the caller reads
     /// it there, through the same mapping. |park| is called whenever the
-    /// ring holds no answer yet: on target it parks the thread on the
+    /// ring has not completed the request: on target it parks the thread on the
     /// device's interrupt line (and answers the line, one read of the ISR
     /// register, so the level the device holds does not re-fire); the
     /// whole request runs on the caller's thread, and requests serialize
@@ -329,7 +329,6 @@ class Device final {
             return ours::Status::InvArgs;
         }
         auto *const bytes = reinterpret_cast<volatile u8 *>(m_region_map);
-        // The header: a read (type 0) or a write (type 1), from |lba|.
         *reinterpret_cast<volatile u32 *>(bytes + REQUEST_OFFSET) = write ? 1 : 0;
         *reinterpret_cast<volatile u32 *>(bytes + REQUEST_OFFSET + 4) = 0;
         *reinterpret_cast<volatile u64 *>(bytes + REQUEST_OFFSET + 8) = lba;

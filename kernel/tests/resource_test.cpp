@@ -27,7 +27,7 @@
 //     the resource.
 //   - A resource of one kind grants nothing of another.
 //
-// Why an in-kernel test: no system call hands validate_ranged_resource() an
+// Why an in-kernel test: no system call hands validate_range() an
 // Irq, IoPort or MmIo resource yet; until one does, this is how its answers
 // for those kinds are seen.
 #include <ours/mm/cfg.hpp>
@@ -49,7 +49,6 @@ namespace ours {
 namespace {
     using object::KernelHandle;
     using object::ResourceDispatcher;
-    using object::validate_ranged_resource;
 
     /// Whether |got| is |want|, logging both when it is not.
     auto answered(Status const got, Status const want, char const *const name) -> void {
@@ -105,13 +104,13 @@ namespace {
                         info.size == 0 && std::string_view(info.name) == "ioport",
                     "the I/O port root reports itself as one");
 
-        answered(validate_ranged_resource(resource, RsrcKind::IoPort, 0x70, 2), Status::Ok,
+        answered(resource.validate_range(RsrcKind::IoPort, 0x70, 2), Status::Ok,
                  "the root grants the RTC's ports");
-        answered(validate_ranged_resource(resource, RsrcKind::IoPort, 0xFFFF, 1), Status::Ok,
+        answered(resource.validate_range(RsrcKind::IoPort, 0xFFFF, 1), Status::Ok,
                  "the root grants the last port");
-        answered(validate_ranged_resource(resource, RsrcKind::IoPort, 0xFFFF, 2),
-                 Status::OutOfRange, "the root grants nothing past 0xFFFF");
-        answered(validate_ranged_resource(resource, RsrcKind::Irq, 3, 1), Status::BadType,
+        answered(resource.validate_range(RsrcKind::IoPort, 0xFFFF, 2), Status::OutOfRange,
+                 "the root grants nothing past 0xFFFF");
+        answered(resource.validate_range(RsrcKind::Irq, 3, 1), Status::BadType,
                  "the I/O port root grants no interrupt line");
 
         auto denied = usize{0};
@@ -120,8 +119,7 @@ namespace {
             auto const first = u64{range.base};
             auto const last = first + range.count - 1;
             auto const refused = [&](u64 const base, u64 const size) {
-                auto const status =
-                    validate_ranged_resource(resource, RsrcKind::IoPort, base, size);
+                auto const status = resource.validate_range(RsrcKind::IoPort, base, size);
                 if (status != Status::AccessDenied) {
                     log::error("resource:   [{:#x}, {:#x}) answered {}", base, base + size,
                                to_string(status));
@@ -147,10 +145,10 @@ namespace {
             };
             auto const below_ok =
                 first == 0 || kernel_owned(first - 1) ||
-                validate_ranged_resource(resource, RsrcKind::IoPort, first - 1, 1) == Status::Ok;
+                resource.validate_range(RsrcKind::IoPort, first - 1, 1) == Status::Ok;
             auto const above_ok =
                 last == 0xFFFF || kernel_owned(last + 1) ||
-                validate_ranged_resource(resource, RsrcKind::IoPort, last + 1, 1) == Status::Ok;
+                resource.validate_range(RsrcKind::IoPort, last + 1, 1) == Status::Ok;
             if (below_ok && above_ok) {
                 granted += 1;
             }
@@ -160,8 +158,8 @@ namespace {
         EXPECT_TRUE(ranges != 0, "the platform names ports of its own");
         EXPECT_EQ(denied, ranges, "the root grants none of the kernel's ports");
         EXPECT_EQ(granted, ranges, "the root grants the ports beside them");
-        answered(validate_ranged_resource(resource, RsrcKind::IoPort, 0, 0x10000),
-                 Status::AccessDenied, "the root does not grant the whole port space at once");
+        answered(resource.validate_range(RsrcKind::IoPort, 0, 0x10000), Status::AccessDenied,
+                 "the root does not grant the whole port space at once");
     }
 
     auto check_ioport_range() -> void {
@@ -171,14 +169,14 @@ namespace {
         if (rtc.dispatcher()) {
             auto const &resource = *rtc.dispatcher();
             EXPECT_TRUE(!resource.is_root(), "a range is not a root");
-            answered(validate_ranged_resource(resource, RsrcKind::IoPort, 0x70, 2), Status::Ok,
+            answered(resource.validate_range(RsrcKind::IoPort, 0x70, 2), Status::Ok,
                      "a range grants itself");
-            answered(validate_ranged_resource(resource, RsrcKind::IoPort, 0x71, 1), Status::Ok,
+            answered(resource.validate_range(RsrcKind::IoPort, 0x71, 1), Status::Ok,
                      "a range grants part of itself");
-            answered(validate_ranged_resource(resource, RsrcKind::IoPort, 0x71, 2),
-                     Status::OutOfRange, "a range grants nothing past its end");
-            answered(validate_ranged_resource(resource, RsrcKind::IoPort, 0x6F, 1),
-                     Status::OutOfRange, "a range grants nothing before its base");
+            answered(resource.validate_range(RsrcKind::IoPort, 0x71, 2), Status::OutOfRange,
+                     "a range grants nothing past its end");
+            answered(resource.validate_range(RsrcKind::IoPort, 0x6F, 1), Status::OutOfRange,
+                     "a range grants nothing before its base");
         }
 
         // Minted over COM1, which create() allows: a range over the kernel's
@@ -187,7 +185,7 @@ namespace {
         answered(mint(&com1, RsrcKind::IoPort, 0x3F8, 8, "com1"), Status::Ok,
                  "mint a range over COM1");
         if (com1.dispatcher()) {
-            answered(validate_ranged_resource(*com1.dispatcher(), RsrcKind::IoPort, 0x3F8, 1),
+            answered(com1.dispatcher()->validate_range(RsrcKind::IoPort, 0x3F8, 1),
                      Status::AccessDenied, "a range over COM1 does not grant it");
         }
     }
@@ -204,13 +202,13 @@ namespace {
         EXPECT_TRUE(resource.is_root() && info.kind == RsrcKind::Irq && info.base == 0 &&
                         info.size == 0 && std::string_view(info.name) == "irq",
                     "the interrupt line root reports itself as one");
-        answered(validate_ranged_resource(resource, RsrcKind::Irq, 0, 1), Status::Ok,
+        answered(resource.validate_range(RsrcKind::Irq, 0, 1), Status::Ok,
                  "the root grants line 0, the kernel's or not");
-        answered(validate_ranged_resource(resource, RsrcKind::Irq, 0xFFFF'FFFF, 1), Status::Ok,
+        answered(resource.validate_range(RsrcKind::Irq, 0xFFFF'FFFF, 1), Status::Ok,
                  "the root grants the last line");
-        answered(validate_ranged_resource(resource, RsrcKind::Irq, 0xFFFF'FFFF, 2),
-                 Status::OutOfRange, "the root grants nothing past the u32 space");
-        answered(validate_ranged_resource(resource, RsrcKind::IoPort, 0x70, 1), Status::BadType,
+        answered(resource.validate_range(RsrcKind::Irq, 0xFFFF'FFFF, 2), Status::OutOfRange,
+                 "the root grants nothing past the u32 space");
+        answered(resource.validate_range(RsrcKind::IoPort, 0x70, 1), Status::BadType,
                  "the interrupt line root grants no port");
     }
 
@@ -248,7 +246,7 @@ namespace {
     auto refuses_around(ResourceDispatcher const &resource, u64 const base, u64 const size)
         -> bool {
         auto const refused = [&](u64 const first, u64 const length) {
-            auto const status = validate_ranged_resource(resource, RsrcKind::MmIo, first, length);
+            auto const status = resource.validate_range(RsrcKind::MmIo, first, length);
             if (status != Status::AccessDenied) {
                 log::error("resource:   [{:#x}, {:#x}) answered {}", first, first + length,
                            to_string(status));
@@ -268,7 +266,7 @@ namespace {
         if (owned(address)) {
             want = Status::AccessDenied;
         }
-        auto const got = validate_ranged_resource(resource, RsrcKind::MmIo, address, 1);
+        auto const got = resource.validate_range(RsrcKind::MmIo, address, 1);
         if (got != want) {
             log::error("resource:   byte {:#x} answered {}, expected {}", address, to_string(got),
                        to_string(want));
@@ -327,16 +325,15 @@ namespace {
 
         auto const page = u64{PAGE_SIZE};
         auto const space = u64{1} << mm::get_phys_addr_bits();
-        answered(validate_ranged_resource(resource, RsrcKind::MmIo, page_above_everything(), page),
-                 Status::Ok,
+        answered(resource.validate_range(RsrcKind::MmIo, page_above_everything(), page), Status::Ok,
                  "the root grants a page above all the memory and devices the kernel has");
-        answered(validate_ranged_resource(resource, RsrcKind::MmIo, space - page, page), Status::Ok,
+        answered(resource.validate_range(RsrcKind::MmIo, space - page, page), Status::Ok,
                  "the root grants the last page of the space");
-        answered(validate_ranged_resource(resource, RsrcKind::MmIo, space - 1, 2),
-                 Status::OutOfRange, "the root grants nothing past the physical address space");
-        answered(validate_ranged_resource(resource, RsrcKind::MmIo, ~u64{0}, 2), Status::OutOfRange,
+        answered(resource.validate_range(RsrcKind::MmIo, space - 1, 2), Status::OutOfRange,
+                 "the root grants nothing past the physical address space");
+        answered(resource.validate_range(RsrcKind::MmIo, ~u64{0}, 2), Status::OutOfRange,
                  "a request that wraps the 64-bit space is out of range");
-        answered(validate_ranged_resource(resource, RsrcKind::IoPort, 0x70, 1), Status::BadType,
+        answered(resource.validate_range(RsrcKind::IoPort, 0x70, 1), Status::BadType,
                  "the MmIo root grants no port");
 
         auto ram_denied = usize{0};
@@ -377,9 +374,8 @@ namespace {
         std::ranges::for_each(platform::kernel_mmio(), probe);
         EXPECT_TRUE(edges_agree, "the root answers at every edge as the model does");
         if (!platform::kernel_ram().empty()) {
-            answered(validate_ranged_resource(resource, RsrcKind::MmIo,
-                                              std::to_underlying(platform::kernel_ram()[0].base),
-                                              0),
+            answered(resource.validate_range(RsrcKind::MmIo,
+                                             std::to_underlying(platform::kernel_ram()[0].base), 0),
                      Status::Ok, "an empty request inside RAM grants nothing and touches nothing");
         }
 
@@ -389,8 +385,8 @@ namespace {
         if (frame == nullptr) {
             FAIL("allocate a frame to hold the gate against");
         }
-        answered(validate_ranged_resource(resource, RsrcKind::MmIo,
-                                          std::to_underlying(mm::frame_to_phys(frame)), page),
+        answered(resource.validate_range(RsrcKind::MmIo,
+                                         std::to_underlying(mm::frame_to_phys(frame)), page),
                  Status::AccessDenied, "the root refuses a frame the page allocator handed out");
         mm::free_frames(frame);
     }
@@ -405,14 +401,14 @@ namespace {
         if (window.dispatcher()) {
             auto const &resource = *window.dispatcher();
             EXPECT_TRUE(!resource.is_root(), "a physical range is not a root");
-            answered(validate_ranged_resource(resource, RsrcKind::MmIo, hole, 2 * page), Status::Ok,
+            answered(resource.validate_range(RsrcKind::MmIo, hole, 2 * page), Status::Ok,
                      "a range grants itself");
-            answered(validate_ranged_resource(resource, RsrcKind::MmIo, hole + page, page),
-                     Status::Ok, "a range grants part of itself");
-            answered(validate_ranged_resource(resource, RsrcKind::MmIo, hole + page, 2 * page),
+            answered(resource.validate_range(RsrcKind::MmIo, hole + page, page), Status::Ok,
+                     "a range grants part of itself");
+            answered(resource.validate_range(RsrcKind::MmIo, hole + page, 2 * page),
                      Status::OutOfRange, "a range grants nothing past its end");
-            answered(validate_ranged_resource(resource, RsrcKind::MmIo, hole - page, page),
-                     Status::OutOfRange, "a range grants nothing before its base");
+            answered(resource.validate_range(RsrcKind::MmIo, hole - page, page), Status::OutOfRange,
+                     "a range grants nothing before its base");
         }
 
         // Minted over the first run of RAM, which create() allows: a range
@@ -424,8 +420,8 @@ namespace {
                           "ram"),
                      Status::Ok, "mint a range over RAM");
             if (over_ram.dispatcher()) {
-                answered(validate_ranged_resource(*over_ram.dispatcher(), RsrcKind::MmIo,
-                                                  std::to_underlying(ram[0].base), 1),
+                answered(over_ram.dispatcher()->validate_range(RsrcKind::MmIo,
+                                                               std::to_underlying(ram[0].base), 1),
                          Status::AccessDenied, "a range over RAM does not grant it");
             }
         }
@@ -438,14 +434,14 @@ namespace {
                           devices[0].size, "device"),
                      Status::Ok, "mint a range over a device of the kernel's");
             if (over_device.dispatcher()) {
-                answered(validate_ranged_resource(*over_device.dispatcher(), RsrcKind::MmIo,
-                                                  std::to_underlying(devices[0].base), 1),
+                answered(over_device.dispatcher()->validate_range(
+                             RsrcKind::MmIo, std::to_underlying(devices[0].base), 1),
                          Status::AccessDenied, "a range over a device does not grant it");
             }
         }
     }
 
-    /// validate_root_resource(): the root of a kind is the one resource that
+    /// validate_root(): the root of a kind is the one resource that
     /// passes, whatever the range a narrower one covers. interrupt_map asks it
     /// of the Irq resource, and a user program cannot make a narrower one, so
     /// this is where AccessDenied is shown.
@@ -472,20 +468,19 @@ namespace {
             return;
         }
 
-        answered(validate_root_resource(*irq_root.dispatcher(), RsrcKind::Irq), Status::Ok,
+        answered(irq_root.dispatcher()->validate_root(RsrcKind::Irq), Status::Ok,
                  "the interrupt root is the root of the interrupt lines");
-        answered(validate_root_resource(*irq_one.dispatcher(), RsrcKind::Irq), Status::AccessDenied,
+        answered(irq_one.dispatcher()->validate_root(RsrcKind::Irq), Status::AccessDenied,
                  "one interrupt line is not the root");
-        answered(validate_root_resource(*irq_all_but_last.dispatcher(), RsrcKind::Irq),
-                 Status::AccessDenied, "nor is every line but one: a range is not the root");
-        answered(validate_root_resource(*irq_every_line.dispatcher(), RsrcKind::Irq),
-                 Status::AccessDenied,
+        answered(irq_all_but_last.dispatcher()->validate_root(RsrcKind::Irq), Status::AccessDenied,
+                 "nor is every line but one: a range is not the root");
+        answered(irq_every_line.dispatcher()->validate_root(RsrcKind::Irq), Status::AccessDenied,
                  "a range over every line is not the root, though it grants every line");
-        answered(validate_ranged_resource(*irq_every_line.dispatcher(), RsrcKind::Irq, 5, 1),
-                 Status::Ok, "and it does grant a line");
-        answered(validate_root_resource(*ioport_root.dispatcher(), RsrcKind::Irq), Status::BadType,
+        answered(irq_every_line.dispatcher()->validate_range(RsrcKind::Irq, 5, 1), Status::Ok,
+                 "and it does grant a line");
+        answered(ioport_root.dispatcher()->validate_root(RsrcKind::Irq), Status::BadType,
                  "the I/O port root is no interrupt root");
-        answered(validate_root_resource(*irq_root.dispatcher(), RsrcKind::IoPort), Status::BadType,
+        answered(irq_root.dispatcher()->validate_root(RsrcKind::IoPort), Status::BadType,
                  "and the interrupt root is no I/O port root");
     }
 

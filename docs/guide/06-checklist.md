@@ -419,7 +419,7 @@ That is `examples/echo/echo_server.cpp:258-267`, explained at `examples/echo/ech
 
 ### T4. Boot both images
 
-- Rule: Before you call a change done, run the verify script, which builds and boots both images: `python3 .agents/skills/verify/scripts/boot_check.py`.
+- Rule: Before you call a change done, run the verify script, which builds and boots both images: `./ours test`.
 - Why: The debug image (`kernel.dev.dbg_1.obi`, `dbg` to the script) stops at the first failed assertion and the dev image (`kernel.dev.obi`, `rel`) runs on past it, so only the two together show that no assertion is hiding a bug; a clean compile is not a working server.
 - Where: Enforced by the script's exit code; it says why there are two images at `.agents/skills/verify/scripts/boot_check.py:66-73`. [README.md](README.md#build-and-boot-the-dev-image) describes the run and its output.
 

@@ -91,8 +91,8 @@ auto make_bootfs_launcher(Uandle const bootfs, Uandle const vmex, Uandle const v
     }
     auto const vdso_file = view.unwrap().file_data(found.unwrap().value());
 
-    // Then the executable copy. vmo_replace_as_executable consumes the
-    // handle it is given whatever it answers, so it is given a duplicate:
+    // vmo_replace_as_executable consumes the handle it is given whatever it
+    // answers, so it is given a duplicate:
     // the caller keeps |bootfs|.
     Uandle copy = ours::Uandle::Invalid;
     if (auto const status = ours::uandle_duplicate(bootfs, ours::Rights::SameRights, &copy);

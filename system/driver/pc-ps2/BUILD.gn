@@ -11,23 +11,29 @@ import("//system/user_executable.gni")
 assert(toolchain_environment == "user",
        "pc-ps2 must be built in a //build/toolchain/ours:user-* toolchain")
 
-# The PS/2 keyboard driver (pc_ps2.cpp): it takes the i8042's two I/O ports
-# and its interrupt line with the resources the root routes it, asks the ACPI
-# route service which GSI the keyboard's ISA IRQ 1 is on, and logs each key
-# the keyboard sends. The kernel keeps nothing of the keyboard but the one
-# command through which it resets the machine (kernel/platform/pc/power.cpp).
+# The PS/2 keyboard driver (pc_ps2.cpp): it takes the i8042's two I/O ports and
+# its interrupt line with the resources the root routes it, asks the ACPI route
+# service which GSI the keyboard's ISA IRQ 1 is on, and serves the keys as
+# ours.input.Keyboard, logging them while nobody holds it. The kernel keeps
+# nothing of the keyboard but the one command through which it resets the
+# machine (kernel/platform/pc/power.cpp).
 user_executable("pc-ps2") {
   visibility = [ ":*" ]
   sources = [
     "i8042.cpp",
     "i8042.hpp",
+    "key_queue.hpp",
+    "keyboard_server.cpp",
+    "keyboard_server.hpp",
     "keymap.cpp",
     "keymap.hpp",
     "pc_ps2.cpp",
   ]
   deps = [
-    "//system/lib/event_ring:headers",
     "//system/lib/fsio",
+    "//system/lib/ioservice:outgoing",
+    "//system/lib/loop",
+    "//system/lib/protocols",
     "//system/lib/protocols:client",
     "//system/lib/wire",
   ]
@@ -38,7 +44,8 @@ user_executable("pc-ps2") {
 # interrupt lines and of the I/O ports, and ours.acpi.Route, which the ACPI
 # route service (//system/service/acpi-route) provides: the GSI the keyboard's
 # ISA IRQ arrives on. Routing is the only gate on them, so this component
-# holds them because dev's root.cm offers them to it.
+# holds them because dev's root.cm offers them to it. It exposes
+# ours.input.Keyboard, which its parent offers to whoever should read the keys.
 component_manifest("pc-ps2.cm") {
   visibility = [ "//kernel/products/image/*" ]
   program = ":pc-ps2"
@@ -50,6 +57,17 @@ component_manifest("pc-ps2.cm") {
           "ours.resource.Ioport",
           "ours.acpi.Route",
         ]
+      },
+    ]
+    capabilities = [
+      {
+        protocol = "ours.input.Keyboard"
+      },
+    ]
+    expose = [
+      {
+        protocol = "ours.input.Keyboard"
+        from = "self"
       },
     ]
   }

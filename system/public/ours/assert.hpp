@@ -98,8 +98,13 @@ namespace detail {
 // std::vformat_to machinery is header-only and freestanding-safe (the
 // kernel's logz4 runs the very same code), so there is no reason for a
 // boot-time panic to drop its arguments and print bare "{}"s.
+// panic() and both panic_assertion() are noinline and cold. Each renders into a
+// line buffer in its own frame, and every ASSERT is a call to one of them: inlined,
+// that buffer is part of the frame of every function that asserts, whether or not
+// an assertion there ever fails, and a deep path on a kernel stack pays it at each
+// of its frames.
 template <typename... Args>
-FORCE_INLINE [[noreturn]]
+[[noreturn, gnu::noinline, gnu::cold]]
 auto panic(std::string_view fmt, Args &&...args) -> void {
     if constexpr (sizeof...(args) == 0) {
         vpanic(fmt);
@@ -113,7 +118,7 @@ auto panic(std::string_view fmt, Args &&...args) -> void {
 }
 
 /// What a bare ASSERT(condition) expands to.
-FORCE_INLINE [[noreturn]]
+[[noreturn, gnu::noinline, gnu::cold]]
 inline auto panic_assertion(std::string_view condition) -> void {
     panic("Assertion failed on {}", condition);
 }
@@ -127,7 +132,7 @@ inline auto panic_assertion(std::string_view condition) -> void {
 /// filled in and its arguments silently dropped, and the half-rendered text would then go to
 /// vpanic(), which parses it again.
 template <typename... Args>
-FORCE_INLINE [[noreturn]]
+[[noreturn, gnu::noinline, gnu::cold]]
 auto panic_assertion(std::string_view condition, std::string_view fmt, Args &&...args) -> void {
     char buffer[512];
     auto sink = PanicSink{buffer, buffer + sizeof(buffer) - 1};

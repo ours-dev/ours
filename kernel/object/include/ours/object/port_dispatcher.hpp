@@ -170,8 +170,8 @@ using PortDispatcherBase = SoloDispatcher<PortDispatcher, RIGHTS_DEFAULT_PORT>;
 ///   - m_interrupt_packets, the interrupt queue: the packets of the interrupts bound to this
 ///     port, each embedded in its interrupt. Guarded by m_interrupt_lock, L3 in the
 ///     interrupt design's lock order (L1 -> L2 -> {LI, L3},
-///     .agents/tasks/microkernel-interrupts/DESIGN.md), a spin lock held with interrupts
-///     off, since an interrupt handler queues under it. Only a port made with
+///     .agents/tasks/archive/2610/microkernel-interrupts/DESIGN.md), a spin lock held with
+///     interrupts off, since an interrupt handler queues under it. Only a port made with
 ///     BindToInterrupt has one in use.
 ///   - m_sema, a counting semaphore the waiters sleep on, posted once for every packet queued
 ///     on either queue. A producer queues under that queue's lock and posts after letting it

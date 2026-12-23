@@ -109,26 +109,25 @@ static_assert(MIN_WEIGHT > Weight{0});
 /// varied per CPU.
 constexpr auto MIN_SCHED_GRANULARITY = Milliseconds(1);
 
-/// The targeted latency: the window in which every runnable thread should get the CPU once, each
-/// running for a slice proportional to its weight over the total weight of everything runnable. A
-/// smaller target is better interactivity, paid for in switching cost and so in throughput.
+/// The targeted latency, which is the length of a turn (scheduling_period()). A smaller one gets
+/// every thread of a busy CPU its turn sooner, paid for in switching cost and so in throughput.
 constexpr auto TARGETED_LATENCY = Milliseconds(8);
 
 /// How many granularity units make up one scheduling period.
 constexpr usize SCHEDULING_PERIOD_GRANS = TARGETED_LATENCY / MIN_SCHED_GRANULARITY;
 
-/// The unit the scheduling period is built from. It is TARGETED_LATENCY, not MIN_SCHED_GRANULARITY,
-/// which is wrong: scheduling_period() answers 64 ms, and 64 ms is every thread's slice base today.
-/// Correcting it multiplies the context-switch rate by eight, a behaviour change that belongs in
-/// its own commit with its own measurements (docs/repairs/260917/kernel-task-sched.md).
-constexpr SchedDuration SCHED_GRANULARITY = to_sched_duration(TARGETED_LATENCY);
-
-/// The period in which every runnable thread executes once. A free function: it reads nothing
+/// The time slice of every thread, whatever its weight and however many share its CPU: beside n
+/// others of its weight it waits about n periods for its turn. A free function: it reads nothing
 /// per-CPU.
 FORCE_INLINE
 constexpr auto scheduling_period() -> SchedDuration {
-    return SCHED_GRANULARITY * static_cast<i64>(SCHEDULING_PERIOD_GRANS);
+    return to_sched_duration(MIN_SCHED_GRANULARITY) * static_cast<i64>(SCHEDULING_PERIOD_GRANS);
 }
+
+/// The period is counted in granularity units, so taking the unit for anything else multiplies every
+/// thread's slice.
+static_assert(scheduling_period() == to_sched_duration(TARGETED_LATENCY),
+              "a scheduling period is not the targeted latency");
 
 /// HIGHEST_PRIORITY is the table's last index, so the range is closed at both ends.
 FORCE_INLINE
@@ -154,6 +153,21 @@ constexpr auto to_virtual_time(SchedDuration const real, Weight const weight) ->
     return real / (weight / MID_WEIGHT);
 }
 
+/// The CPU time a thread of |weight| has to be charged for its virtual time to advance by
+/// |virtual_time|: the least that does, so a request timed with it is spent when the time is up.
+/// The inverse of `to_virtual_time()`, through the same ratio, up to about 39 hours of CPU time.
+[[nodiscard]]
+FORCE_INLINE
+constexpr auto to_real_time(SchedDuration const virtual_time, Weight const weight)
+    -> SchedDuration {
+    DEBUG_ASSERT(weight > Weight{0});
+    if (weight == MID_WEIGHT) {
+        return virtual_time;
+    }
+
+    return SchedDuration((WeightedTime(virtual_time) * (weight / MID_WEIGHT)).ceiling());
+}
+
 /// A thread's term in the run queue's weighted sum: |offset|, how far its virtual time stands from
 /// the queue's zero, times its weight. The sum over the queue divided by the sum of the weights is
 /// the weighted mean offset, which decides eligibility. The unit is weight times time, never
@@ -176,6 +190,28 @@ constexpr auto weighted_mean_offset(WeightedTime const sum, Weight const weight_
     return SchedDuration((sum / weight_sum).floor());
 }
 
+/// The lag to place a thread of |weight| with, among threads whose weights add up to |present|, for
+/// it to be owed |service| once it is one of them. A thread's lag is how far the mean is ahead of
+/// its virtual time, and the service it is owed is that lag times its weight. A thread that joins
+/// moves the mean toward itself: placed with a lag of `x`, it is left with
+/// `x * present / (present + weight)`. That is half of it beside one thread of its own weight, and
+/// what is lost is lost again at every placement. So it is placed with the lag it is to have,
+/// `service / weight`, and with what it moves the mean by, `service / present`.
+///
+/// Rounded down to a nanosecond. The result is never smaller than the lag to be left with in
+/// magnitude and has its sign, so a thread owed service is eligible once placed and one that owes
+/// service is not. A thread that joins nobody is the mean itself, and has no lag whatever it is
+/// placed with.
+[[nodiscard]]
+FORCE_INLINE
+constexpr auto placement_lag(WeightedTime const service, Weight const weight, Weight const present)
+    -> SchedDuration {
+    if (present == Weight{0}) {
+        return SchedDuration{0};
+    }
+    return SchedDuration((service / weight + service / present).floor());
+}
+
 /// Whether a thread at |offset| is owed service: it stands at or behind the weighted mean, `sum /
 /// weight_sum`, compared without the division. |sum| and |weight_sum| have to be taken over the
 /// same threads.
@@ -184,6 +220,42 @@ FORCE_INLINE
 constexpr auto offset_is_eligible(WeightedTime const sum, Weight const weight_sum,
                                   SchedDuration const offset) -> bool {
     return sum >= weighted_offset(offset, weight_sum);
+}
+
+/// The CPU time the running thread, of |running| weight, has to be charged before a thread that
+/// waits at |offset| is owed service. |sum| and |weight_sum| are those of offset_is_eligible(), with
+/// the running thread in both: the mean moves with its virtual time and no other, and reaches
+/// |offset| when the sum reaches |weight_sum| times it. Zero if the thread is owed service already.
+///
+/// The virtual time the sum lacks is rounded up past the exact quotient, so the thread is owed
+/// service when the time is up, and not a nanosecond later.
+[[nodiscard]]
+FORCE_INLINE
+constexpr auto time_until_eligible(WeightedTime const sum, Weight const weight_sum,
+                                   SchedDuration const offset, Weight const running)
+    -> SchedDuration {
+    if (offset_is_eligible(sum, weight_sum, offset)) {
+        return SchedDuration{0};
+    }
+    auto const lacking = (weighted_offset(offset, weight_sum) - sum) / running;
+    return to_real_time(SchedDuration(lacking.floor() + 1), running);
+}
+
+/// The CPU time the running thread, of |running| weight and at |offset|, has to be charged before it
+/// is not owed service any more. |sum| and |weight_sum| are as in time_until_eligible(). The mean
+/// follows the thread at its share of the weights, so the thread catches up with it at the share of
+/// the others, and there has to be another. Zero if the thread owes service already.
+[[nodiscard]]
+FORCE_INLINE
+constexpr auto time_until_ineligible(WeightedTime const sum, Weight const weight_sum,
+                                     SchedDuration const offset, Weight const running)
+    -> SchedDuration {
+    DEBUG_ASSERT(weight_sum > running);
+    if (!offset_is_eligible(sum, weight_sum, offset)) {
+        return SchedDuration{0};
+    }
+    auto const owed = (sum - weighted_offset(offset, weight_sum)) / (weight_sum - running);
+    return to_real_time(SchedDuration(owed.floor() + 1), running);
 }
 
 /// MID_WEIGHT's clock reads real time.
@@ -235,6 +307,24 @@ static_assert(to_virtual_time(SchedDuration{1'000'000'000'000'000}, MIN_WEIGHT) 
               SchedDuration{25'000'000'000'000'000});
 static_assert(to_virtual_time(SchedDuration{1'000'000'000'000'000}, MIN_WEIGHT) <
               SchedDuration{26'000'000'000'000'000});
+
+/// `to_real_time()` is the least CPU time that is enough, at every priority, up to an hour of
+/// virtual time.
+static_assert(
+    [] {
+        for (auto const weight: PRIORITY_TO_WEIGHT_MAP) {
+            for (auto const span: {SchedDuration{1}, SchedDuration{1'000},
+                                   SchedDuration{78'387'949}, SchedDuration{3'600'000'000'000}}) {
+                auto const real = to_real_time(span, weight);
+                if (to_virtual_time(real, weight) < span ||
+                    to_virtual_time(real - SchedDuration{1}, weight) >= span) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }(),
+    "to_real_time() is not the inverse of to_virtual_time()");
 
 /// A term is exact: half of 3 is 1.5, not 1 or 2.
 static_assert(weighted_offset(SchedDuration{3}, Weight::from_ratio(1, 2)) ==
@@ -307,6 +397,92 @@ static_assert(
                !offset_is_eligible(weighted_offset(WAITING, LIGHT), WEIGHT_SUM, WAITING);
     }(),
     "the running thread is not part of the weighted mean");
+
+/// After the time `time_until_eligible()` answers the waiting thread is owed service, for a running
+/// thread and a waiting one at either end and the middle of the weight table; a microsecond before,
+/// it is not. The waiting thread is 50 us of virtual time ahead of the running one.
+static_assert(
+    [] {
+        constexpr Weight WEIGHTS[] = {MIN_WEIGHT, priority_to_weight(DEFAULT_PRIORITY), MID_WEIGHT,
+                                      MAX_WEIGHT};
+        constexpr auto AHEAD = SchedDuration{50'000};
+        for (auto const running: WEIGHTS) {
+            for (auto const waiting: WEIGHTS) {
+                auto const sum_after = [&](SchedDuration const ran) {
+                    return weighted_offset(AHEAD, waiting) +
+                           weighted_offset(to_virtual_time(ran, running), running);
+                };
+                auto const weights = running + waiting;
+                auto const wait =
+                    time_until_eligible(sum_after(SchedDuration{0}), weights, AHEAD, running);
+                if (!offset_is_eligible(sum_after(wait), weights, AHEAD) ||
+                    offset_is_eligible(sum_after(wait - SchedDuration{1'000}), weights, AHEAD)) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }(),
+    "a waiting thread is not owed service when it is said to be");
+
+/// After the time `time_until_ineligible()` answers the running thread owes service, over the same
+/// weights; a microsecond before, it does not. It starts 50 us of virtual time behind the other.
+static_assert(
+    [] {
+        constexpr Weight WEIGHTS[] = {MIN_WEIGHT, priority_to_weight(DEFAULT_PRIORITY), MID_WEIGHT,
+                                      MAX_WEIGHT};
+        constexpr auto BEHIND = SchedDuration{-50'000};
+        for (auto const running: WEIGHTS) {
+            for (auto const waiting: WEIGHTS) {
+                auto const weights = running + waiting;
+                auto const is_owed_after = [&](SchedDuration const ran) {
+                    auto const offset = BEHIND + to_virtual_time(ran, running);
+                    return offset_is_eligible(weighted_offset(offset, running), weights, offset);
+                };
+                auto const wait = time_until_ineligible(weighted_offset(BEHIND, running), weights,
+                                                        BEHIND, running);
+                if (is_owed_after(wait) || !is_owed_after(wait - SchedDuration{1'000})) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }(),
+    "a running thread does not owe service when it is said to");
+
+/// A thread placed with its placement_lag() is left with the lag that is the service it is owed at
+/// its weight, to two nanoseconds: at the ends and the middle of the weight table, beside threads
+/// of the same weights and beside many, for a lag of either sign, taken at its own weight or at
+/// another, with the mean taken as the queue takes it.
+static_assert(
+    [] {
+        constexpr Weight WEIGHTS[] = {MIN_WEIGHT, priority_to_weight(DEFAULT_PRIORITY), MID_WEIGHT,
+                                      MAX_WEIGHT};
+        constexpr SchedDuration LAGS[] = {SchedDuration{0}, SchedDuration{1}, SchedDuration{-1},
+                                          SchedDuration{64'000'000}, SchedDuration{-90'000}};
+        for (auto const taken_at: WEIGHTS) {
+            for (auto const weight: WEIGHTS) {
+                for (auto const other: WEIGHTS) {
+                    for (auto const present: {other, other * i64{31}}) {
+                        for (auto const lag: LAGS) {
+                            auto const service = weighted_offset(lag, taken_at);
+                            auto const due = SchedDuration((service / weight).floor());
+                            // The others stand at zero, so the mean before the thread joins is
+                            // zero.
+                            auto const offset = -placement_lag(service, weight, present);
+                            auto const mean = weighted_mean_offset(weighted_offset(offset, weight),
+                                                                   present + weight);
+                            if ((mean - offset - due).absolute() > SchedDuration{2}) {
+                                return false;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return true;
+    }(),
+    "a thread placed with its placement lag is not left owed the service it was");
 
 } // namespace ours::task
 

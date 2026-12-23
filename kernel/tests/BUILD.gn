@@ -146,7 +146,10 @@ kernel_test("large_page") {
 
 kernel_test("hotplug") {
   sources = [ "hotplug_test.cpp" ]
-  deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
+  deps = _HEADER_DEPS + [
+           "//kernel/lib/arch:headers",
+           "//kernel/lib/lockup_detector:headers",
+         ]
 }
 
 kernel_test("steal") {
@@ -223,6 +226,11 @@ kernel_test("vmo_decommit") {
   deps = _HEADER_DEPS
 }
 
+kernel_test("vmo_zero") {
+  sources = [ "vmo_zero_test.cpp" ]
+  deps = _HEADER_DEPS
+}
+
 kernel_test("vmo_cow_stress") {
   sources = [ "vmo_cow_stress_test.cpp" ]
   deps = _HEADER_DEPS
@@ -238,13 +246,24 @@ kernel_test("mutex_stress") {
   deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
 }
 
+kernel_test("mutex_handoff") {
+  sources = [
+    "mutex_handoff_test.cpp",
+    "mutex_test_access.hpp",
+  ]
+  deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
+}
+
 kernel_test("chain_spin_lock") {
   sources = [ "chain_spin_lock_test.cpp" ]
   deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
 }
 
 kernel_test("pi_chain") {
-  sources = [ "pi_chain_test.cpp" ]
+  sources = [
+    "mutex_test_access.hpp",
+    "pi_chain_test.cpp",
+  ]
   deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
 }
 
@@ -253,8 +272,51 @@ kernel_test("override_stress") {
   deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
 }
 
+kernel_test("fair_debt") {
+  sources = [
+    "fair_debt_test.cpp",
+    "scheduler_test_access.hpp",
+  ]
+  deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
+}
+
+kernel_test("fair_lag") {
+  sources = [
+    "fair_lag_test.cpp",
+    "scheduler_test_access.hpp",
+  ]
+  deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
+}
+
+kernel_test("fair_pick") {
+  sources = [
+    "fair_pick_test.cpp",
+    "scheduler_test_access.hpp",
+  ]
+  deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
+}
+
+kernel_test("fair_profile") {
+  sources = [
+    "fair_profile_test.cpp",
+    "scheduler_test_access.hpp",
+  ]
+  deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
+}
+
+kernel_test("fair_request") {
+  sources = [
+    "fair_request_test.cpp",
+    "scheduler_test_access.hpp",
+  ]
+  deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
+}
+
 kernel_test("rr_place") {
-  sources = [ "rr_place_test.cpp" ]
+  sources = [
+    "rr_place_test.cpp",
+    "scheduler_test_access.hpp",
+  ]
   deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
 }
 
@@ -310,6 +372,19 @@ kernel_test("kernel_stack") {
 
 kernel_test("vma_physical") {
   sources = [ "vma_physical_test.cpp" ]
+  deps = _HEADER_DEPS + [ "//kernel/platform:headers" ]
+}
+
+kernel_test("counter_vmo") {
+  sources = [ "counter_vmo_test.cpp" ]
+  deps = _HEADER_DEPS + [
+           "//kernel/lib/counter_export:headers",
+           "//kernel/lib/gktl:headers",
+         ]
+}
+
+kernel_test("vmo_runs") {
+  sources = [ "vmo_runs_test.cpp" ]
   deps = _HEADER_DEPS + [ "//kernel/platform:headers" ]
 }
 
@@ -411,8 +486,14 @@ source_set("kernel.tests") {
     ":ioport",
     ":large_page",
     ":memory_pressure",
+    ":mutex_handoff",
     ":mutex_stress",
     ":override_stress",
+    ":fair_debt",
+    ":fair_lag",
+    ":fair_pick",
+    ":fair_profile",
+    ":fair_request",
     ":rr_place",
     ":wait_queue_key",
     ":page_reclaim",
@@ -443,9 +524,12 @@ source_set("kernel.tests") {
     ":vma_undo",
     ":vma_wx",
     ":vmo_contiguous",
+    ":counter_vmo",
+    ":vmo_runs",
     ":vmo_snapshot",
     ":vmo_cow_stress",
     ":vmo_decommit",
+    ":vmo_zero",
     ":vmo_resize",
     ":vmo_pin",
     ":wait_queue",

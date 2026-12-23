@@ -88,6 +88,42 @@ executable("io") {
   visibility = [ "*" ]
 }
 
+# ours.boot.Counters: the Get and its reply with two handles, and the
+# ours.resource Gets refused by it and it by theirs.
+executable("counters") {
+  testonly = true
+  sources = [ "counters_test.cpp" ]
+  deps = [
+    "//system/lib/protocols",
+    "//vendor/googletest:gtest",
+    "//vendor/googletest:gtest_main",
+  ]
+  visibility = [ "*" ]
+}
+
+# ours.boot.Counters' typed client, over the fake kernel: the test plays the
+# provider inside the fixture's pump -- the Get answered with two handles that
+# survive for the caller, the failure status arriving as itself, the
+# malformed or half reply with every handle it carried closed, the epitaph
+# and the silent close.
+executable("counters_client") {
+  testonly = true
+  sources = [
+    "../src/counters_client.cpp",
+    "counters_client_test.cpp",
+  ]
+  deps = [
+    "//system/lib/fsio:headers",
+    "//system/lib/protocols",
+    "//system/lib/rpc:headers",
+    "//system/lib/testing/fake_kernel",
+    "//system/lib/wire",
+    "//vendor/googletest:gtest",
+    "//vendor/googletest:gtest_main",
+  ]
+  visibility = [ "*" ]
+}
+
 # ours.resource: each protocol's Get and its reply, and one protocol's
 # messages refused by another's decoders.
 executable("resource") {
@@ -254,6 +290,37 @@ executable("virtio_control_client") {
     "//system/lib/ort:headers",
     "//system/lib/protocols",
     "//system/lib/rpc:headers",
+    "//system/lib/testing/fake_kernel",
+    "//system/lib/wire",
+    "//vendor/googletest:gtest",
+    "//vendor/googletest:gtest_main",
+  ]
+  visibility = [ "*" ]
+}
+
+# ours.input: the Read and both forms of its reply, and the refusals.
+executable("input") {
+  testonly = true
+  sources = [ "input_test.cpp" ]
+  deps = [
+    "//system/lib/protocols",
+    "//vendor/googletest:gtest",
+    "//vendor/googletest:gtest_main",
+  ]
+  visibility = [ "*" ]
+}
+
+# ours.input's client, over the fake kernel: the test plays the driver. What it
+# holds: one Read is out, and the connection closes with its owner.
+executable("input_client") {
+  testonly = true
+  sources = [
+    "../src/input_client.cpp",
+    "input_client_test.cpp",
+  ]
+  deps = [
+    "//system/lib/fsio:headers",
+    "//system/lib/protocols",
     "//system/lib/testing/fake_kernel",
     "//system/lib/wire",
     "//vendor/googletest:gtest",

@@ -97,33 +97,15 @@ struct HpetTimerRegs {
         }
 
         volatile ustl::BitFields<
-            Field<RESERVED0, 1, "Reserved">,
-            // 0-edge-triggered interrupts.
-            // 1-level-triggered interrupts.
-            Field<INTR_TYPE_CONFIG, 1, "IntrTypeConfig">,
-            // 0-this timer will still set Tn_INT_STS.
-            // 1-enables triggering of interrupts.
+            Field<RESERVED0, 1, "Reserved">, Field<INTR_TYPE_CONFIG, 1, "IntrTypeConfig">,
             Field<INTR_ENABLE_CONFIG, 1, "IntrEnableConfig">,
-            // 1-enables periodic type.
-            // 0-enables oneshot type.
-            Field<TIMER_TYPE_CONFIG, 1, "TimerTypeConfig">,
-            // Read-only.
-            // 1-this timer supports periodic mode.
-            Field<PERIODIC_CAP, 1, "PeriodicCap">,
-            // 1-supports 64-bit.
-            // 0-supports 32-bit.
-            Field<SIZE_CAP, 1, "SizeCap">,
-            // Be used to allow software to directly set periodic timer's accumulator.
-            Field<VAL_SET_CONFIG, 1, "ValSetConfig">, Field<RESERVED1, 1, "Reserved">,
-            // Force to enable 32-bit timer.
-            Field<k32ModeConfig, 1, "32ModeConfig">,
-            // This field indicates I/O APIC routing. Allowed values can be determined
-            // using Tn_INT_ROUTE_CAP. If an illegal value is written, then value read
-            // back from this field will not match the written value.
+            Field<TIMER_TYPE_CONFIG, 1, "TimerTypeConfig">, Field<PERIODIC_CAP, 1, "PeriodicCap">,
+            Field<SIZE_CAP, 1, "SizeCap">, Field<VAL_SET_CONFIG, 1, "ValSetConfig">,
+            Field<RESERVED1, 1, "Reserved">, Field<k32ModeConfig, 1, "32ModeConfig">,
+            // Illegal values do not stick: reads after a bad write do not match what
+            // was written. Valid routes are named by Tn_INTR_ROUTE_CAP.
             Field<INTR_ROUTE_CONFIG, 5, "IntrRouteConfig">,
-            // 1-this timer will use FSB interrupt mapping.
             Field<TN_FSB_EN_CONFIG, 1, "TnFSBEnConfig">,
-            // 1-this timer supports FSB interrupt mapping.
             Field<TN_FSB_INTR_DEL_CAP, 1, "TnFSBIntrDelCap">, Field<RESERVED2, 16, "Reserved">,
             // Timer n Interrupt Routing Capability. If bit X is set in this field,
             // it means that this timer can be mapped to IRQX line of I/O APIC.

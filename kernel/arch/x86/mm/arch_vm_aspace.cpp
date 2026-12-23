@@ -104,8 +104,8 @@ auto ArchVmAspace::init() -> Status {
             if (status != Status::Ok) {
                 return status;
             }
-            // We should create an alias of kernel address space to avoid unnecessary switches.
-            // And it could help us to call the routine passed by the driver of the user space correctly.
+            // Map the kernel's physical window into this user page table so faults
+            // and syscalls stay on one CR3 instead of bouncing through a kernel-only map.
             auto &kpt = VmAspace::kernel_aspace()->arch_aspace().m_page_table;
             auto const alias_status =
                 m_page_table.alias_to(kpt, PhysMap::VIRT_BASE, PhysMap::SIZE / PAGE_SIZE);

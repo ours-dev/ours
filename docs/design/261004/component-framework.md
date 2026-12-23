@@ -56,7 +56,7 @@ Non-goals: each item below is part of Fuchsia's model and is left out on purpose
 - **Performance work.** The choices that cap performance are listed as decisions (D11, D13-D18, D27). Measuring and tuning go to the user item by item.
 
 ## Design
-Objects first, then the events. Two functions are for the user to write by hand (P3 in `.agents/tasks/component-framework/PLAN.md`), so this section gives their specs, not their code: the router's `route()` and the Loop's dispatch.
+Objects first, then the events. Two functions are for the user to write by hand (P3 in `.agents/tasks/archive/2610/component-framework/PLAN.md`), so this section gives their specs, not their code: the router's `route()` and the Loop's dispatch.
 
 ### Objects
 | Object | What it is | Where in ours | Fuchsia counterpart |

@@ -31,54 +31,16 @@
 #include <ours/mm/alloc_flags.hpp>
 #include <ours/sync/chain_spin_lock.hpp>
 #include <ours/sync/spin_lock.hpp>
-#include <ours/task/scheduler.hpp>
 #include <ours/task/thread.hpp>
 #include <ours/time/clock.hpp>
 
 #include <atomic>
 
+#include "scheduler_test_access.hpp"
 #include <arch/spin_hint.hpp>
 #include <heap/new.hpp>
 #include <ktest/ktest.hpp>
 #include <logz4/log.hpp>
-
-namespace ours::task {
-/// What the tests read of a CPU's scheduler, in one hold of its run queue
-/// lock -- the threads waiting in its queue, from the head, the thread
-/// running there, and how many times it has switched threads -- and the
-/// reschedule they ask of it.
-struct SchedulerTestAccess {
-    struct Snapshot {
-        static constexpr usize CAPACITY = 16;
-        Thread *queued[CAPACITY]{};
-        usize num_queued = 0;
-        Thread *current = nullptr;
-        usize switches = 0;
-    };
-
-    static auto snapshot(CpuNum const cpu) -> Snapshot {
-        auto &scheduler = Scheduler::Current::get(cpu);
-        Snapshot shot;
-        Guard<sync::SpinLock, IrqSave> guard{scheduler.get_lock()};
-        shot.switches = scheduler.m_num_switches;
-        shot.current = scheduler.m_run_queue.current_thread();
-        scheduler.m_run_queue.queue<Discipline::Normal>().for_each(
-            [&shot](SchedulerState &ctx) -> bool {
-                if (shot.num_queued == Snapshot::CAPACITY) {
-                    return false;
-                }
-                shot.queued[shot.num_queued] = Scheduler::thread_of(ctx);
-                shot.num_queued += 1;
-                return true;
-            });
-        return shot;
-    }
-
-    static auto reschedule(CpuNum const cpu) -> void {
-        Scheduler::reschedule_mask(CpuMask::of(cpu));
-    }
-};
-} // namespace ours::task
 
 namespace ours {
 namespace {
@@ -90,8 +52,8 @@ namespace {
     /// the spinners' CPU, whose reschedule it waits for.
     constexpr CpuNum TEST_CPU = 0;
     constexpr usize NUM_SPINNERS = 4;
-    /// Trials until one sees the queue hold still where it should: a slice is
-    /// 64 ms and a trial well under one, so the first nearly always does.
+    /// Trials until one sees the queue hold still where it should: a trial is
+    /// well under one of the spinners' slices, so the first nearly always does.
     constexpr usize TRIALS = 20;
     constexpr usize RAISED_PRIORITY = task::DEFAULT_PRIORITY + 8;
     static_assert(RAISED_PRIORITY <= task::HIGHEST_PRIORITY);
@@ -154,6 +116,7 @@ namespace {
                 stop_spinners(c);
                 return false;
             }
+            SchedulerTestAccess::set_slice(*spinner.thread, SchedulerTestAccess::LONG_SLICE);
             spinner.thread->set_cpu_affinity_hard(CpuMask::of(SPINNERS_CPU));
             auto _ = spinner.thread->detach();
             auto _ = spinner.thread->resume();

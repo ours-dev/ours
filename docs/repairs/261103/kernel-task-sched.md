@@ -1,6 +1,6 @@
 # kernel-task-sched outstanding repairs
 
-Fair (`fair.hpp`, `fair.cpp`) is the author's, and off by default (`sched_normal_discipline` is `"rr"`). It was renamed onto the current framework on 2026-11-03, mechanically, and its two `deadline()` lines were then given the virtual-clock reading the author chose (`docs/changes/261103/kernel-task-sched.md`). The direction of the weights, the scale of the average, the clock the run queue reads, the queue's zero and its running thread were fixed on 2026-11-03 (`docs/changes/261103/kernel-task-sched.md`); their items 1, 2, 3, 5, 6, 15 and 16 are gone (item 5 is the three helpers that now take their `RunQueue`, item 15 the exact `WeightedTime` sum), and items 4 and 12, `FairRunQueue::for_each` and the preemption-timer block, were fixed on 2026-11-04. The numbers are not reused, because the change records cite them (so they are not contiguous, and items 13, 14, 17 and 18, which those fixes left open, item 20, found while the Fair lane was brought up, and items 22 to 26, 30, 31 and 33 to 38, left by the idle-thread steal (item 27, the audit of the callers of `CpuLocal::access()`, was done and became items 28 to 33; items 28, 29 and 32 were fixed the same day in their own commits), are at the end; item 21, work stealing, was fixed on 2026-11-05). What is left is below. With `SCHED_NORMAL_DISCIPLINE_FAIR` on, `fair.cpp` and `scheduler.cpp` have no diagnostics: Fair compiles, links and boots in a lane built with `--args 'sched_normal_discipline="fair"'` (`tools/set.py bringup.x86 --out out/fair-on ...`). Items 7 to 11 compile; they are wrong or missing, or (item 8) a question for the author. Every claim below was read off the code, and the arithmetic was recomputed from the constants, except those marked observed, which were run in that lane.
+Fair (`fair.hpp`, `fair.cpp`) is the author's, and off by default (`sched_normal_discipline` is `"rr"`). It was renamed onto the current framework on 2026-11-03, mechanically, and its two `deadline()` lines were then given the virtual-clock reading the author chose (`docs/changes/261103/kernel-task-sched.md`). The direction of the weights, the scale of the average, the clock the run queue reads, the queue's zero and its running thread were fixed on 2026-11-03 (`docs/changes/261103/kernel-task-sched.md`); their items 1, 2, 3, 5, 6, 15 and 16 are gone (item 5 is the three helpers that now take their `RunQueue`, item 15 the exact `WeightedTime` sum), and items 4 and 12, `FairRunQueue::for_each` and the preemption-timer block, were fixed on 2026-11-04. The numbers are not reused, because the change records cite them (so they are not contiguous, and items 13, 14 and 17, which those fixes left open (items 9 and 18, the request that every pick restarted and the lag that was not rescaled at a placement, were fixed on 2026-12-22, `docs/changes/261222/kernel-task-sched.md`), item 20, found while the Fair lane was brought up, and items 22 to 26, 30, 31 and 33 to 38, left by the idle-thread steal (item 27, the audit of the callers of `CpuLocal::access()`, was done and became items 28 to 33; items 28, 29 and 32 were fixed the same day in their own commits), are at the end; item 21, work stealing, was fixed on 2026-11-05). What is left is below. With `SCHED_NORMAL_DISCIPLINE_FAIR` on, `fair.cpp` and `scheduler.cpp` have no diagnostics: Fair compiles, links and boots in a lane built with `--args 'sched_normal_discipline="fair"'` (`tools/set.py bringup.x86 --out out/fair-on ...`). Items 7 to 11 compile; they are wrong or missing, or (item 8) a question for the author. Every claim below was read off the code, and the arithmetic was recomputed from the constants, except those marked observed, which were run in that lane.
 
 ## 7. A thread that was never enqueued has a slice of zero
 
@@ -41,26 +41,6 @@ Linux EEVDF, `pick_task_fair()` calls `update_curr()` before the pick (`kernel/s
 
 **Acceptance**
 `Fair::on_thread_tick()` and the interface entries with no caller are removed or called from somewhere, any `add_pending()` that stays in them is `mark_preempt_pending()`, and `preempt.test` still passes on the Fair lane (it does since 2026-11-04).
-
-## 9. A pick restarts the request, and a yield can push the deadline two requests out
-
-**Severity**
-Low to Medium: both change what "the request is spent" means.
-
-**Symptom**
-`set_next_object()` rewrites `vdeadline` and `m_prev_exec_runtime` at every pick, so the deadline test means "one request since the last pick, placement or replenish", not "the request was served". A thread preempted at 90 % of its slice, again and again, never replenishes through the test. The same restart would happen in the middle of a slice if `Scheduler::Pi::common()`, which calls `put_prev_thread()` and `set_next_thread()` on the running thread, were called; nothing calls it today, and `Scheduler::on_thread_base_profile_overrided()` is empty. `yield_thread()` does `vdeadline += to_virtual_time(slice, weight)` after an `update_thread()` that may just have replenished, so the deadline can sit two requests ahead of `vruntime`. The weight scaling also truncates on a quantised rate, so charging a slice in several pieces can leave `vruntime` short of the deadline by up to a nanosecond per piece, and the test then fires one charge later. Observed on 2026-11-04 in the Fair lane, with the running thread charged before the pick: `preempt.test` (two spinners on one CPU, slice 64 ms) still shows turns of two slices, 130 to 132 ms, in more than half of the boots (2 of 4 in the experiment, 10 of 14 after the change, and 13 of 20 in a reviewer's); the round-robin lane has none. A reviewer's exact-integer model of the queue explains them as near-ties, which no run was instrumented to show: a waiter that is ahead of the mean by a sliver, because timer latency gave it a slightly longer slice last turn, is ineligible, the running thread is picked again, and `set_next_object()` and `Scheduler::set_next_thread()` give it a whole new slice though it is owed only the sliver. `preempt.test` allows two slices in a row for this reason.
-
-**Cause**
-Fair keeps the request in two places that are written independently.
-
-**Change**
-The author's: keep the deadline across picks, as the algorithm does, and let only the replenish and the placement write it. For the re-pick, end the slice when the first waiter becomes eligible instead of arming a whole one: that is the waiter with the smallest `vruntime`, and the running thread's virtual time must advance by `(v_waiter - mean) * W / w_running` for it to reach the mean, `W` being the weight of everything in the mean, the running thread included. Not tried, nor was a tolerance on eligibility; the deadline-ordered tree does not give the smallest `vruntime` without a search.
-
-**Reference**
-Linux EEVDF, `update_deadline()`: the deadline is written at placement and when `vruntime` reaches it.
-
-**Acceptance**
-A host-style test: a thread preempted before its request is spent keeps its deadline when it is picked again.
 
 ## 10. The queue count drifts, and `unpark_preempt` has its parameters reversed
 
@@ -134,7 +114,7 @@ Low: a cost read off the code and the generated assembly, not measured, and Fair
 It was written in the plainest form with the library's operators and nothing was optimised, on purpose.
 
 **Change**
-Performance work goes through the author, in depth (CLAUDE.md). Measure first: cycles per call of `to_virtual_time()` in a bench under `benches/`; the function is header-only, so it needs no Fair lane. Then weigh the candidates. A table of rates per priority, computed at compile time like the weight table, saves the multiplies and keeps the `__divti3`. Only a reciprocal removes it, and a reciprocal table is the `wmult` table that `kernel-design` excludes and that this project built and removed (3e0f49ce), so it is a departure for the author to decide. Not decided.
+Performance work goes through the author, in depth. Measure first: cycles per call of `to_virtual_time()` in a bench under `benches/`; the function is header-only, so it needs no Fair lane. Then weigh the candidates. A table of rates per priority, computed at compile time like the weight table, saves the multiplies and keeps the `__divti3`. Only a reciprocal removes it, and a reciprocal table is the `wmult` table that `kernel-design` excludes and that this project built and removed (3e0f49ce), so it is a departure for the author to decide. Not decided.
 
 **Reference**
 Linux `calc_delta_fair()` and `__calc_delta()` replace the division with a multiply by a precomputed reciprocal (from memory, not checked).
@@ -161,26 +141,6 @@ Linux EEVDF tracks `se->on_rq` and `cfs_rq->curr` separately for this (from memo
 
 **Acceptance**
 A test that nominates a thread queued on another CPU, and one that wakes a delayed thread, both leave `weight_sum_` equal to the sum of the weights in the tree, and a profile change on a running thread does too.
-
-## 18. The lag a thread carries is not rescaled when it is placed
-
-**Severity**
-Low: the effect is a fraction of a request of service, and Fair is off by default.
-
-**Symptom**
-`Fair::adjust_vlag()` places a thread at `avg_vruntime() - vlag`, and the block meant to adjust `vlag` (`if (vlag != SchedDuration{0}) { // Adjust the vlag. }`) is empty. The lag was measured against the mean with the thread in it (`update_vlag()` before the dequeue) and is applied against the mean without it (and, for the threads of one `steal()` batch, against a victim's mean that shrinks with each dequeue and a thief's that grows with each enqueue, so two threads that were level can arrive apart by the lag of the first: read from `Fair::adjust_vlag()` and `dequeue_thread()`, not run), which is shifted toward the other threads: a thread that left with a lag of -6.1 ms beside one equal-weight thread comes back with -3.1 ms, exactly `W / (W + w)` of it, in a model that a reviewer ran on 2026-11-04. Read and modelled, not run.
-
-**Cause**
-The stub was left for the author. The mean moves when the thread joins, so the lag in terms of the new mean is the old one scaled by `(W + w) / W`.
-
-**Change**
-The author's: scale `vlag` by `(W + w) / W` before applying it, with `W` the weight of what is in the mean, as the reference does, and bound it by a lag limit.
-
-**Reference**
-Linux EEVDF, `place_entity()` (`lag *= (load + weight) / load`) and `entity_lag()` for the bound (`kernel/sched/fair.c`, local checkout, v7.2-rc5 plus 31 commits; the formula is from memory).
-
-**Acceptance**
-In the test of item 13, a thread that leaves and returns while the others run is placed at the lag it left with, within a nanosecond.
 
 ## 20. `SCHED_NOHZ` has no reader
 
@@ -256,7 +216,7 @@ The knobs `min-runnable-same-node` (default 2) and `min-runnable-other-node` (de
 No estimate of queued time exists in the scheduler, and no real NUMA machine has run this kernel.
 
 **Change**
-Per CLAUDE.md, before changing anything: take the measurement first and put each candidate to the user, with its mechanism and cost. The knobs exist since 2026-11-05, so a sweep is a loop of `kshell_run.py --out <dir> "steal.policy <name> <value>" <workload>` (or an image command line with `kernel.sched.steal.<name>=<value>`) and needs no rebuild. The measurement is the time to the first run of a stolen thread and the throughput of a memory-bound workload split over two nodes, for thresholds of 2, 3 and 4, batches of 1, 2, 4 and 8, the weight sum against a sampled load, and a queued-time gate; the report goes in `docs/perf/<YYMMDD>/sched-steal-threshold.md` with its raw samples (`scripts/perf_stats.py`).
+Before changing anything: take the measurement first and put each candidate to the user, with its mechanism and cost. The knobs exist since 2026-11-05, so a sweep is a loop of `kshell_run.py --out <dir> "steal.policy <name> <value>" <workload>` (or an image command line with `kernel.sched.steal.<name>=<value>`) and needs no rebuild. The measurement is the time to the first run of a stolen thread and the throughput of a memory-bound workload split over two nodes, for thresholds of 2, 3 and 4, batches of 1, 2, 4 and 8, the weight sum against a sampled load, and a queued-time gate; the report goes in `docs/perf/<YYMMDD>/sched-steal-threshold.md` with its raw samples (`scripts/perf_stats.py`).
 
 **Reference**
 Zircon `Scheduler::StealWork()` and its search set ordered by cache distance (`scheduler.cc`); Linux `sched_balance_newidle()`, which gives up when `this_rq->avg_idle < sd->max_newidle_lb_cost` (`kernel/sched/fair.c`, local checkout, read on 2026-11-05).

@@ -192,7 +192,10 @@ auto IdleThread::run() -> void {
     // with interrupts off and no tick could arrive.
     m_states.store({.current = State::Running, .target = State::Running},
                    std::memory_order_release);
+    loop();
+}
 
+auto IdleThread::loop() -> void {
     auto &scheduler = Scheduler::Current::get();
     for (;;) {
         // Whether there is work is decided with interrupts off, so a wakeup cannot land between the
@@ -207,17 +210,24 @@ auto IdleThread::run() -> void {
                 claim({.current = State::Running, .target = State::Offline}, State::Leaving)) {
                 go_offline_and_halt();
             }
+            // Preemption off from the look at the queue to the end of the halt, so that nothing
+            // switches away in between:
+            //
+            //   - before the halt, what was seen here would go stale. A pending transition brings
+            //     this thread back with threads still queued, and it would halt on them, the
+            //     interrupt that announced the request already taken. A preemption asked for
+            //     before the halt comes with an interrupt, which ends the halt at once;
+            //   - on the way out of it, the time read would be the end of whatever ran next, not
+            //     the halt's.
+            //
+            // A preemption asked for meanwhile is taken as this goes, after the count.
+            AutoPreemptDisabler const no_preemption;
             // Nothing queued here: before sleeping, take a thread that waits behind another on a
             // busier CPU. A CPU looks when it goes idle and when it has just come back (come_back()
             // enters this loop without picking a thread). One that has already halted takes no tick
             // and looks again only when an interrupt wakes it (item 23 of
             // docs/repairs/261103/kernel-task-sched.md).
             if (!scheduler.num_runnable() && 0 == scheduler.steal_work_from(Cpu::online_mask())) {
-                // Preemption off across the halt, so the interrupt ending it does not switch away
-                // on its way out: the time read after the halt is then the halt's end, not the end
-                // of whatever ran next. A preemption it asked for is taken as this goes, after the
-                // count.
-                AutoPreemptDisabler const no_preemption;
                 auto const now = start_halt();
                 m_arch.idle(m_last_halt, until_next_deadline(now));
                 m_last_halt = end_halt();
@@ -319,6 +329,10 @@ auto IdleThread::go_offline_and_halt() -> void {
 /// touched: a CPU that arrives after transition() gave up on it finds the start withdrawn and halts
 /// again, taking no lock, since the next start resets it with an INIT, which must not catch it
 /// holding one.
+///
+/// From the signal on, the CPU may be asked to go offline again. So Running is stored once, before
+/// it, and nothing after it writes the state: a thread already queued here runs as soon as
+/// interrupts go on, and what then brings this one back may be that request, not yet looked at.
 auto IdleThread::come_back() -> void {
     DEBUG_ASSERT(arch::irqs_disabled());
     DEBUG_ASSERT(Cpu::id() == m_cpu);
@@ -335,8 +349,7 @@ auto IdleThread::come_back() -> void {
     m_transitioned.signal();
 
     arch::local_irq_enable();
-    run();
-    panic("CPU[{}]'s idle loop returned", m_cpu);
+    loop();
 }
 
 } // namespace ours::task

@@ -324,7 +324,7 @@ auto verify_unmap_of_part_splits() -> bool {
     // The split went into the one table set aside. Its entries are rebuilt, not
     // copied from the leaf: bit 7 is PageSize in the leaf and PAT in a small
     // entry, where it would change the memory type. A query cannot see it.
-    auto const *const entries = reinterpret_cast<u64 const *>(fixture.deposits.tables[0]);
+    auto const *const entries = reinterpret_cast<arch::PteVal const *>(fixture.deposits.tables[0]);
     for (usize i = 0; i < 2_mb / PAGE_SIZE; ++i) {
         if (i != 7 && (entries[i] & X86_MMUF_PAGE_SIZE) != 0) {
             return false;

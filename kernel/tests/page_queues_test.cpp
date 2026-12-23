@@ -3,7 +3,7 @@
 //
 // PageQueues.FilesPagesByKindAndAgesThem: every page a VMO holds is filed on
 // its node's page queue for its kind, with a backlink to the node that holds
-// it, and taken off when it leaves (.agents/tasks/page-reclaim, step 1).
+// it, and taken off when it leaves (.agents/tasks/archive/2610/page-reclaim, step 1).
 //
 //   - a page written into a hole of an anonymous VMO is anonymous zero-fork,
 //     owned by the VMO's node at its index;

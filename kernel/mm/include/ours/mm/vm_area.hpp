@@ -177,8 +177,8 @@ class VmArea final: public VmAreaOrMapping {
     /// where in a block the child must start if the VMM places it: the object offset modulo a
     /// block, for a mapping of an object that takes blocks, so the mapping's addresses and the
     /// object's offsets agree modulo a block and every whole block of the object can be mapped as
-    /// one leaf (decision D6 of .agents/tasks/large-pages). A child placed by its creator ignores
-    /// it.
+    /// one leaf (decision D6 of .agents/tasks/archive/2610/large-pages). A child placed by its
+    /// creator ignores it.
     TA_REQUIRES(get_lock())
     auto resolve_range_locked(VirtAddr where, usize size,
                               ustl::Option<usize> block_phase = ustl::NONE)

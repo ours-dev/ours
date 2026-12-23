@@ -2,7 +2,7 @@
 /// Copyright (c) 2026 ours Developers
 //
 // Ioport.PortsFollowTheAspaceAndReloadOnOtherCpus: the I/O bitmap behind
-// ioports_request and ioports_release (.agents/tasks/microkernel-interrupts/
+// ioports_request and ioports_release (.agents/tasks/archive/2610/microkernel-interrupts/
 // PLAN.md, step 10), as the TSS a CPU consults on every in and out from ring 3
 // shows it.
 //

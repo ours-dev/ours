@@ -51,6 +51,40 @@ group("default") {
     # keeps the riscv phys toolchain producing an ELF a firmware can jump to.
     "//kernel/arch/riscv/phys:entry",
 
+    # Benchmarks, which report timings rather than passing or failing. Here so
+    # that they keep compiling; the numbers are quoted in docs/changes.
+    "//benches",
+
+    # fsio's calls, which make system calls and so exist only in the user
+    # toolchain. Nothing links them until routing_checks (component-framework
+    # step 13); naming them here keeps them compiled until then.
+    "//system/lib/fsio(//build/toolchain/ours:user-$current_cpu)",
+
+    # The finished result of chapter 2 of the developer's guide
+    # (docs/guide/02-first-server.md): //examples/hello, a protocol server,
+    # built here so that the chapter's answer stays true, and started by no
+    # image. Its program and manifest exist only in the user toolchain, which
+    # //examples:hello names. Its protocol library is bytes alone, so the host
+    # builds it too.
+    "//examples:hello",
+    "//examples/hello/protocol($host_toolchain)",
+
+    # A user program on the runtime's start-up code, built to be linked and
+    # inspected rather than run; nothing packages it. The toolchain is named
+    # because the program exists only in the user one.
+    ":fuzzers_manifest",
+    "//system/lib/ort/test:ort_smoke(//build/toolchain/ours:user-$current_cpu)",
+
+    # Every test that runs on the build machine.
+    ":host_tests",
+  ]
+}
+
+# The host tests, apart from the rest of //:default so that //build/verify can
+# build them a second time in the sanitizer toolchain.
+group("host_tests") {
+  testonly = true
+  deps = [
     # Rust-free-optional smoke of the rustc toolchain wiring (rust_bin tool
     # of the host toolchain); keeps the Rust contract exercised on every
     # default build.
@@ -87,6 +121,19 @@ group("default") {
     # and process methods and their replies, written, read back and broken on
     # purpose, from bytes alone.
     "//system/lib/protocols:tests($host_toolchain)",
+
+    # The keyboard driver: the decoder, and the Read protocol's server.
+    "//system/driver/pc-ps2/test:key_queue($host_toolchain)",
+    "//system/driver/pc-ps2/test:keyboard_server($host_toolchain)",
+    "//system/driver/pc-ps2/test:keymap($host_toolchain)",
+
+    # The counters library: the trie of the kernel's counter names, the fold of
+    # the per-CPU counts into a value, and the text of a value and a group.
+    "//system/lib/counters:tests($host_toolchain)",
+
+    # The counters directory's content: the walk of a path to a group or a
+    # counter, the text of a read, the listing of a directory.
+    "//system/service/counters:tests($host_toolchain)",
 
     # The device registry's core: the grant rule, the mount pool, the
     # refusals, and the leaf forward, on the fake kernel.
@@ -155,10 +202,6 @@ group("default") {
     # never run, because host_tests.py finds only what //:default reaches.
     "//kernel/mm/tests:tests($host_toolchain)",
 
-    # Benchmarks, which report timings rather than passing or failing. Here so
-    # that they keep compiling; the numbers are quoted in docs/changes.
-    "//benches",
-
     # //kernel/lib/acpi is pure table decoding behind a single mapper seam, so
     # the whole library runs on the host against synthesised table images.
     "//kernel/lib/acpi:tests($host_toolchain)",
@@ -211,9 +254,9 @@ group("default") {
     # image placement) and the Multiboot2 parse it reads.  Neither needs a
     # machine, and until they were wired in here neither group was built by
     # anything at all.
+    "//kernel/phys/lib/bootmem:tests",
     "//kernel/phys/lib/bootshim:tests",
     "//kernel/phys/lib/multiboot:tests",
-    "//kernel/phys/lib/bootmem:tests",
 
     # The C library's byte loops -- mem* and strlen, shared by the kernel and
     # user programs -- called by their ours::libc names, so that the host's
@@ -264,11 +307,6 @@ group("default") {
     # may be bound where and which binding a path lies under.
     "//system/lib/fsio:tests",
 
-    # fsio's calls, which make system calls and so exist only in the user
-    # toolchain. Nothing links them until routing_checks (component-framework
-    # step 13); naming them here keeps them compiled until then.
-    "//system/lib/fsio(//build/toolchain/ours:user-$current_cpu)",
-
     # The compiled component manifest's decoder, against manifests that
     # component_manifest() built from fixture targets in two toolchains, and
     # the router, route(), over trees of them.
@@ -284,24 +322,14 @@ group("default") {
     # to the routing checks: each message written, read back and broken.
     "//examples/echo/protocol:tests",
 
-    # The finished result of chapter 2 of the developer's guide
-    # (docs/guide/02-first-server.md): //examples/hello, a protocol server,
-    # built here so that the chapter's answer stays true, and started by no
-    # image. Its program and manifest exist only in the user toolchain, which
-    # //examples:hello names. Its protocol library is bytes alone, so the host
-    # builds it too.
-    "//examples:hello",
-    "//examples/hello/protocol($host_toolchain)",
-
     # init's `ours.autorun.boot` parsing: which argv a value becomes. The
     # test itself is named, not a tests group beside init: that file asserts
     # a user toolchain, which the default one is not and the host one is.
     "//system/service/init/test:autorun($host_toolchain)",
 
-    # A user program on the runtime's start-up code, built to be linked and
-    # inspected rather than run; nothing packages it. The toolchain is named
-    # because the program exists only in the user one.
-    "//system/lib/ort/test:ort_smoke(//build/toolchain/ours:user-$current_cpu)",
+    # The pool of directory uses the root's components share: how many it
+    # gives out, and that it refuses the one past its limit.
+    "//system/service/init/test:directory_uses($host_toolchain)",
 
     # The user-copy range check, and CopyAllowed, what a type must be to cross
     # the user/kernel boundary as bytes. CopyAllowed's cases are static_asserts,
@@ -336,5 +364,53 @@ group("default") {
     # Zero-legacy coroutine service host, fixed slab frame allocator, and
     # pointer-free StateVault crash-reattach store.
     "//system/lib/svc_coro:tests",
+
+    # Zero-dependency host property-based and model-based testing library.
+    "//system/lib/testing/pbt:tests",
+
+    # Shared Fake Kernel <-> Real Kernel syscall contract suite (host half;
+    # the real vDSO half runs as the syscall_contract component in dev rel).
+    "//system/lib/testing/contract:tests($host_toolchain)",
+
+    # Coverage-guided host fuzz targets. In non-fuzzer builds they link
+    # //system/lib/testing/fuzz:smoke_main and run as fast seed-corpus smoke
+    # tests; in the host `fuzzer` variant they link libFuzzer directly and are
+    # driven by scripts/fuzz_host.py via fuzzers.json.
+    ":fuzzers",
   ]
+}
+
+# `ninja -C <out> verify`: the host tests and the boots of the dev images, run
+# as build steps. verify_full adds the large-memory and NUMA machines.
+group("verify") {
+  testonly = true
+  deps = [ "//build/verify" ]
+}
+
+group("verify_full") {
+  testonly = true
+  deps = [ "//build/verify:full" ]
+}
+
+# `ninja -C <out> coverage`: what the host tests and the kernel's tests reach.
+group("coverage") {
+  testonly = true
+  deps = [ "//build/verify:coverage" ]
+}
+
+group("fuzzers") {
+  testonly = true
+  deps = [
+    "//kernel/lib/obi/fuzz:container_fuzzer($host_toolchain)",
+    "//system/lib/component/fuzz:manifest_fuzzer($host_toolchain)",
+    "//system/lib/wire/fuzz:wire_fuzzer($host_toolchain)",
+  ]
+}
+
+generated_file("fuzzers_manifest") {
+  testonly = true
+  outputs = [ "$root_build_dir/fuzzers.json" ]
+  data_keys = [ "ours_fuzzers" ]
+  output_conversion = "json"
+  deps = [ ":fuzzers" ]
 }

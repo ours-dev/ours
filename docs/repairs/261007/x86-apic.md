@@ -12,7 +12,7 @@ QEMU started at macOS background priority (efficiency cores only, `setpriority(P
 [... cpu0 error] APIC calibration: the tick device and the clock source disagree by more than a factor of two; the tick is misprogrammed
 ```
 
-The same images pass at normal priority (2026-10-07, `.agents/tasks/build-cache/PLAN.md` step 5, Revised).
+The same images pass at normal priority (2026-10-07, `.agents/tasks/archive/2610/build-cache/PLAN.md` step 5, Revised).
 
 **Cause**
 `kernel/arch/x86/apic/local_apic.cpp`, around line 620, measures the tick period by the clock source over `SPAN` ticks and refuses the calibration when the measurement is more than twice what is expected. Under TCG, QEMU's emulated timers follow host time: when the host deschedules QEMU's threads, timer interrupts arrive late, and the window holding `SPAN` ticks stretches with them. The check's comment already allows for 7% of this noise. At background priority the stretch passes 2x, so a host that is slow, rather than a tick device that is wrong, is reported as "misprogrammed" and fails the calibration.

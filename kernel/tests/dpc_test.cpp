@@ -2,7 +2,7 @@
 /// Copyright (c) 2026 ours Developers
 //
 // Dpc.StopsAndStartsWorkers: a CPU's Dpc workers stopped and started again
-// (DpcRunner::stop_workers(), step 1 of .agents/tasks/cpu-hotplug/PLAN.md),
+// (DpcRunner::stop_workers(), step 1 of .agents/tasks/archive/2610/cpu-hotplug/PLAN.md),
 // on the highest online CPU, which taking a CPU offline will do first. What
 // it checks, in order:
 //

@@ -300,7 +300,6 @@ TEST(ParseFde, ResolvesPcrelBeginAndPlainRange) {
     EXPECT_EQ(fde.pc_begin, FUNCTION_PC);
     EXPECT_EQ(fde.pc_range, FUNCTION_RANGE);
     EXPECT_EQ(fde.cie_offset, std::uint64_t{0});
-    // One NOP instruction inside the record.
     EXPECT_EQ(fde.instructions_end - fde.instructions_begin, 1u);
 }
 

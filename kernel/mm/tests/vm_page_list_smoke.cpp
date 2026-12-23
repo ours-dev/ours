@@ -183,7 +183,6 @@ auto test_range_walks_and_pruning(SmokeChecks &checks) -> void {
                      list.num_pages_in(10, 11) == 0,
                  "num_pages_in counts only real pages inside [first, last)");
 
-    // Early stop in for_each_in_range.
     std::vector<PgOff> visited;
     list.for_each_in_range(10, 81, [&](PgOff const idx, VmPageOrMarker const &) {
         visited.push_back(idx);
@@ -214,7 +213,6 @@ auto test_range_walks_and_pruning(SmokeChecks &checks) -> void {
                      list.lookup(32) != nullptr && list.lookup(33) != nullptr,
                  "remove_in_range updates num_pages, prunes emptied chunks, and stops cleanly");
 
-    // take_all_from + drain.
     VmPageList other;
     other.take_all_from(list);
     checks.check(list.is_empty() && list.num_pages() == 0 && other.num_pages() == 3,

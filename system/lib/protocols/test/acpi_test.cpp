@@ -183,7 +183,6 @@ TEST(RouteRequests, DecoderRefusals) {
     EXPECT_TRUE(prot::acpi::decode_ecam_base(ecam.cut(REQUEST_SIZE - 1)).is_err());
     EXPECT_TRUE(prot::acpi::decode_ecam_base(ecam.extended(4).view()).is_err());
 
-    // A request carries no handle.
     auto isa_with_handle =
         owned(prot::acpi::encode_isa_irq(buffer.bytes, {.txid = TXID, .isa_irq = 1}));
     EXPECT_TRUE(prot::acpi::decode_isa_irq(isa_with_handle.with_handle().view()).is_err());
@@ -314,7 +313,6 @@ TEST(RouteIsaIrqReply, FailureIsTheStatusForm) {
 
 TEST(RouteIsaIrqReply, EncoderRefusals) {
     Buffer buffer;
-    // A body next to a failure.
     EXPECT_TRUE(
         prot::acpi::encode_isa_irq_reply(buffer.bytes, TXID, {.status = Status::NotFound, .gsi = 1})
             .is_err());
@@ -351,7 +349,6 @@ TEST(RouteIsaIrqReply, DecoderRefusals) {
                                                        .polarity = Polarity::ActiveLow}));
     };
 
-    // A reply to another request.
     EXPECT_TRUE(prot::acpi::decode_isa_irq_reply(make().view(), TXID + 1).is_err());
     // The other method's reply.
     auto ecam =
@@ -362,7 +359,6 @@ TEST(RouteIsaIrqReply, DecoderRefusals) {
     EXPECT_TRUE(prot::acpi::decode_isa_irq_reply(ok.cut(wire::STATUS_FORM_SIZE), TXID).is_err());
     EXPECT_TRUE(prot::acpi::decode_isa_irq_reply(ok.cut(ISA_REPLY_SIZE - 1), TXID).is_err());
     EXPECT_TRUE(prot::acpi::decode_isa_irq_reply(ok.extended(4).view(), TXID).is_err());
-    // A handle.
     auto with_handle = make();
     EXPECT_TRUE(prot::acpi::decode_isa_irq_reply(with_handle.with_handle().view(), TXID).is_err());
     // Values the enums do not name, including ones whose low byte does: the
@@ -424,7 +420,6 @@ TEST(RouteEcamBaseReply, FailureIsTheStatusForm) {
 
 TEST(RouteEcamBaseReply, EncoderRefusals) {
     Buffer buffer;
-    // A body next to a failure, each field.
     EXPECT_TRUE(prot::acpi::encode_ecam_base_reply(buffer.bytes, TXID,
                                                    {.status = Status::NotFound, .address = 1})
                     .is_err());

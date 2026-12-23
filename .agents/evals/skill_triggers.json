@@ -4,7 +4,21 @@
  {"id": "verify-english",       "expect": ["verify"], "query": "Build and boot the kernel and tell me whether the shell self-checks pass."},
  {"id": "verify-before-commit", "expect": ["verify"], "query": "准备提交了，提交前帮我确认一下没把启动搞坏"},
  {"id": "verify-userboot",      "expect": ["verify"], "query": "启动看看 userboot 现在能不能拉起 init"},
- {"id": "verify-debug-panic",   "expect": ["verify"], "query": "dbg 镜像启动到一半 panic 了，帮我拿到 panic 时的调用栈"},
+ {"id": "verify-debug-panic",   "expect": ["verify", "systematic-debugging"], "query": "dbg 镜像启动到一半 panic 了，帮我拿到 panic 时的调用栈"},
+
+ {"id": "debug-root-cause",     "expect": ["systematic-debugging"], "query": "这个 VMO COW 测试偶发失败，我已经试了两个补丁都不行，帮我查出真正根因"},
+ {"id": "debug-regression",     "expect": ["systematic-debugging"], "query": "Recent refactor broke page reclaim watermark checks in host tests; find why before touching any code."},
+
+ {"id": "tdd-new-behavior",     "expect": ["test-driven-development"], "query": "给 TimerQueue 加一个取消后重新入队的边界处理，按测试先行的方式做"},
+ {"id": "tdd-bugfix-repro",     "expect": ["test-driven-development", "systematic-debugging"], "query": "有个 bug：空 VMO resize 到 0 会返回错误码，先写复现测试再修"},
+
+ {"id": "doubt-concurrency",    "expect": ["doubt-driven-development"], "query": "我写完了无锁读写队列的并发方案，帮我换个干净视角专门挑刺和找反例"},
+ {"id": "doubt-stress-plan",    "expect": ["doubt-driven-development"], "query": "Stress-test our lockdep cutover plan for hidden failure modes before we commit to it."},
+
+ {"id": "formal-lock-protocol", "expect": ["formal-verify"], "query": "OwnedWaitQueue 的优先级继承加锁状态机交错太复杂，用 TLA+ 模型检验检查有没有漏掉的状态或死锁"},
+ {"id": "formal-invariant",     "expect": ["formal-verify", "kernel-design"], "query": "这个页表并发 remap 的不变量靠单测不放心，帮我形式化建模验证所有状态转换"},
+
+ {"id": "interview-vague-ask",  "expect": ["interview-me"], "query": "我想把内核里的事件监控重做一下，但还没想清楚具体范围，你先采访我把问题框出来"},
 
  {"id": "design-vma-map",      "expect": ["kernel-design"], "query": "我想加一个 vma_map 系统调用，让 init 能直接映射 BootFS 的 VMO，先出个方案"},
  {"id": "design-cpulocal",      "expect": ["kernel-design"], "query": "CpuLocal 的动态分配该怎么设计？参考 Linux 还是 Zircon？"},
@@ -17,6 +31,9 @@
 
  {"id": "cpp-extract-const",    "expect": ["cpp-write-and-verify", "modern-cpp-development"], "allow_defer": true, "query": "把 kernel/time 里 TimerQueue 用到的魔数抽成常量"},
  {"id": "cpp-option-map",       "expect": ["cpp-write-and-verify", "modern-cpp-development"], "allow_defer": true, "query": "给 ustl::Option 加一个 map 方法"},
+ {"id": "cpp-interface-shape",  "expect": ["modern-cpp-development", "kernel-design"], "query": "新加的这个函数要返回一个值，也可能失败，按咱们仓库的 C++ 写法接口该怎么定？"},
+ {"id": "cpp-c-like",           "expect": ["modern-cpp-development", "cpp-write-and-verify"], "allow_defer": true, "query": "kernel/commands/cov.cpp 里 encode_base64 这段太像 C 了，改成现代 C++ 写法"},
+ {"id": "none-cpp-concept",     "expect": ["none"], "query": "C++ 里 std::move 和 std::forward 有什么区别？"},
 
  {"id": "vendor-xxhash",        "expect": ["vendor-import"], "query": "引入 xxhash 库，给 host 端的镜像打包工具算校验和"},
 
@@ -30,5 +47,13 @@
  {"id": "none-repairs",         "expect": ["none"], "query": "docs/repairs 里现在最严重的待修项是哪几条？"},
  {"id": "none-translate",       "expect": ["none"], "query": "把这句话翻译成英文：内核是为用户层服务的"},
  {"id": "none-gitignore",       "expect": ["none"], "query": "这个仓库的 .gitignore 为什么把 .claude 整个忽略了？"},
- {"id": "none-review-prose",    "expect": ["none"], "query": "帮我 review 一下这封英文邮件的措辞：Please find attached the report we discussed last week."}
+ {"id": "none-review-prose",    "expect": ["none"], "query": "帮我 review 一下这封英文邮件的措辞：Please find attached the report we discussed last week."},
+ {"id": "variant-after-fix", "expect": ["variant-analysis"], "query": "刚修掉 Mutex 交接时没记 owner CPU 的 bug，查一下别处还有没有同类问题"},
+ {"id": "variant-shape", "expect": ["variant-analysis"], "query": "Are there other places in kernel/ that write through an out-parameter before the last check that can fail?"},
+ {"id": "receive-review", "expect": ["receiving-code-review"], "query": "评审给了五条意见，按 review 改一下"},
+ {"id": "receive-review-pr", "expect": ["receiving-code-review"], "query": "Address the review comments on my PR for the port dispatcher."},
+ {"id": "review-not-variant", "expect": ["cpp-code-review", "kernel-design"], "query": "review 一下 kernel/object/channel_dispatcher.cpp，看看还有没有别的问题"},
+ {"id": "review-not-receive", "expect": ["cpp-code-review", "kernel-design"], "query": "我刚按意见改完 resource_dispatcher.cpp，帮我 review 一下改得对不对"},
+ {"id": "debug-not-variant", "expect": ["systematic-debugging"], "query": "channel 读偶发一直返回 ShouldWait，之前 port 上也出过类似的现象，帮我查清楚原因"},
+ {"id": "debug-not-receive", "expect": ["systematic-debugging"], "query": "评审说这里可能有竞态，压测也确实偶发挂死，帮我定位根因"}
 ]

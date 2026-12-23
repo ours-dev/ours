@@ -187,6 +187,11 @@ REPORT_BLOCK = re.compile(r"lockup: cpu(\d+)(?: \([^)]*\))? thread .*? "
                           r"(?:at \+|in user space at )0x[0-9a-f]+, interrupts (on|off)")
 REPORT_MISSING = re.compile(r"lockup: cpu(\d+) (?:did not answer its NMI|was sent no NMI)")
 SETTLE = 1.0  # seconds between the end marker and the first command
+# What the panic's message says of the crash commands that raise an exception.
+CRASH_EXCEPTIONS = {
+    "how=exception": "#UD Invalid opcode",
+    "how=stack-overflow": "Kernel stack overflow",
+}
 # Seconds a crash command's console is read after its first lines, for a
 # second panic report. A CPU that panics while another's report is under way
 # would, without the guard in vpanic(), first wait out suspend_others()'s
@@ -742,7 +747,14 @@ def judge_crash(command: str, lines: list[str], after: str) -> bool:
     # line whose tag it broke no longer reads as noise.
     own = re.compile(r"\[(?:\d+ )?" + re.escape(found.group(1)) + r" (?:info|warn|error)\]")
     early = [l for l in lines[:banner] if own.search(l)]
-    if early:
+    named = next((text for how, text in CRASH_EXCEPTIONS.items() if how in command.split()), None)
+    if named is not None:
+        # An exception's registers are logged before the panic, as the lockup
+        # detector's report is, so what must hold is that the panic names it.
+        if named not in message:
+            print(f'{command}: FAIL, the panic\'s message does not say "{named}"')
+            return False
+    elif early:
         print(f"{command}: FAIL, {found.group(1)} printed {len(early)} line(s) before its panic banner")
         return False
     return judge_one_panic(command, lines, after)

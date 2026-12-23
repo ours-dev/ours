@@ -50,7 +50,7 @@ concept Instance = requires(T &instance, T const &view, u32 const index) {
 /// root. On dev these are `boot` (rx*), `ours.process.Launcher`, and the
 /// ours.resource protocols `ours.resource.Debug`, `ours.resource.Irq`,
 /// `ours.resource.Ioport`, `ours.resource.Mmio` and `ours.resource.Iommu`, and
-/// `ours.boot.Acpi` and `ours.kernel.RootJob`; the root holds the list.
+/// `ours.boot.Acpi`, `ours.boot.Counters` and `ours.kernel.RootJob`; the root holds the list.
 struct Builtin final {
     Kind kind;
     std::string_view name;

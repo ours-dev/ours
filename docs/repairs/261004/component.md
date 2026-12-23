@@ -12,7 +12,7 @@ Latent, cannot be observed today: nothing calls `route()` until the root does in
 `Subdir` (`system/lib/component/include/component/route.hpp`) keeps the joined subdirectory inline because user programs have no heap (`system/lib/ort/src/cpp_dependencies.cpp:10-26`), and `route()` returns it inside its result so that the function stays pure. `std::array<char, 1024>` has no cheaper move than a copy. A protocol route, the common case on `/svc`, never has a subdir at all, yet carries the full buffer.
 
 **Change**
-Measure first, as CLAUDE.md asks of any performance work: a benchmark in `benches/` that routes a `/svc` protocol use through a tree the size of dev's root manifest, timing `route()` alone and an Open end to end, so the copies can be weighed against the channel round trip they sit inside. Candidates, to put to the user with the numbers:
+Measure first, as for any performance work: a benchmark in `benches/` that routes a `/svc` protocol use through a tree the size of dev's root manifest, timing `route()` alone and an Open end to end, so the copies can be weighed against the channel round trip they sit inside. Candidates, to put to the user with the numbers:
 - the caller passes a `Subdir &` to fill, one per root since one thread routes at a time (D16): no copy, one more parameter;
 - the Route holds the hops' subdirs as views into the manifests, at most one per level, and the caller joins them once into the path buffer it builds the Open from;
 - keep it, if the copies are noise next to the channel write.

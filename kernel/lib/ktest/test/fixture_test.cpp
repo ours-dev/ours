@@ -43,8 +43,6 @@
 namespace {
 
 /// Scratch strings the too-many-suites case needs outliving its arrays.
-std::vector<std::string> NAMES;
-std::vector<std::string> SUITES;
 
 /// Runs one suite hook the way the runner frames one: the shared stage
 /// runner publishes the state and the context the hook's assertions record
@@ -543,14 +541,17 @@ TEST(KtestFixtureSuitePlan, DuplicateHookIsReportedNotGuessed) {
 TEST(KtestFixtureSuitePlan, MoreSuitesThanTheTableTracksIsReported) {
     auto const nowhere = std::source_location::current();
     auto const count = ktest::internal::SuitePlan::MAX_SUITES + 1;
+    // Fixed-size arrays keep each string's c_str() address stable across the loop.
+    std::array<std::string, count> names{};
+    std::array<std::string, count> suites{};
     std::array<::hsien::TestRecord, count> records{};
     std::array<ktest::internal::SuiteHook, count> hooks{};
     for (auto i = usize{0}; i < count; ++i) {
-        NAMES.push_back("Suite" + std::to_string(i) + ".T1");
-        SUITES.push_back("Suite" + std::to_string(i));
-        records[i] = {NAMES.back().c_str(), nullptr, nowhere};
-        hooks[i] = {SUITES.back().c_str(), SUITES.back().c_str(),
-                    ktest::internal::SuiteHookKind::SetUp, nullptr};
+        names[i] = "Suite" + std::to_string(i) + ".T1";
+        suites[i] = "Suite" + std::to_string(i);
+        records[i] = {names[i].c_str(), nullptr, nowhere};
+        hooks[i] = {suites[i].c_str(), suites[i].c_str(), ktest::internal::SuiteHookKind::SetUp,
+                    nullptr};
     }
     auto plan =
         ktest::internal::SuitePlan{hooks.data(), hooks.data() + hooks.size(), records.data(),

@@ -12,10 +12,9 @@
 
 namespace ustl {
 
-/// Unique-ownership smart pointer, modeled after Rust's `Box<T>`.
+/// Unique-ownership smart pointer for a single heap-allocated `T`.
 ///
-/// A `Box<T>` is the single owner of a heap-allocated `T`: it cannot be
-/// copied (Rust's `Box` is not `Copy`), and the object is destroyed exactly
+/// A `Box<T>` is the sole owner: it is not copyable, and the object is destroyed exactly
 /// when the box is — destructor first, then storage reclaim. Reclaim goes
 /// through the same contract as `RefCounted`: a nested `T::Disposer` if the
 /// type defines one, otherwise `operator delete` (in the kernel this is
@@ -23,14 +22,13 @@ namespace ustl {
 /// `Box` exactly as under `Rc` — define the `Disposer` and hand the storage
 /// over with `from_raw`.
 ///
-/// Differences from Rust's `Box`, deliberate:
-///   - a default-constructed box is *empty* (Rust's box is never null). The
+/// Deliberate shape choices:
+///   - a default-constructed box is *empty* (unlike a raw `new T` handle). The
 ///     empty state behaves like `nullptr`: `operator bool` is false and every
-///     accessor is a no-op or returns null. This mirrors `Rc<T>`'s shape so
-///     members can be declared before their first owner exists.
+///     accessor is a no-op or returns null. This mirrors `Rc<T>` so members can be
+///     declared before their first owner exists.
 ///   - polymorphic ownership (`Box<Base>` holding a derived object) requires
-///     `Base` to have a virtual destructor, as with any C++ pointer; Rust
-///     gets this for free from the fat pointer.
+///     `Base` to have a virtual destructor, as with any C++ pointer.
 ///
 /// `make()` allocates with the global `new`, so it pairs with the default
 /// `operator delete` reclaim. A type with a nested `Disposer` must not be
@@ -50,8 +48,7 @@ class Box final {
     constexpr Box(std::nullptr_t) noexcept {}
 
     /// Allocate and construct the payload in place, forwarding the arguments
-    /// to `T`'s constructor — Rust's `Box::new(v)` without the intermediate
-    /// move of a complete object.
+    /// to `T`'s constructor in place, without moving a complete object first.
     template <typename... Args>
         requires(std::is_constructible_v<T, Args && ...>)
     [[nodiscard]]
@@ -59,7 +56,7 @@ class Box final {
         return Box(new T(std::forward<Args>(args)...));
     }
 
-    /// Adopt externally created storage (Rust's `Box::from_raw`). The box
+    /// Adopt externally created storage (`from_raw`). The box
     /// becomes the sole owner: it will run `~T()` and reclaim the storage
     /// when it dies. Reclaim honors `T::Disposer` when present, which is the
     /// supported path for object-cache-served objects.
@@ -143,7 +140,7 @@ class Box final {
         left.swap(right);
     }
 
-    /// Transfer ownership to a raw pointer (Rust's `Box::into_raw`). The
+    /// Transfer ownership to a raw pointer (`into_raw`). The
     /// returned pointer must be re-wrapped with `from_raw` (or deliberately
     /// leaked); nothing else will destroy the object.
     [[nodiscard]]
@@ -151,15 +148,15 @@ class Box final {
         return std::exchange(m_pointer, nullptr);
     }
 
-    /// Relinquish ownership and let the object outlive every box (Rust's
-    /// `Box::leak`): the payload is never destroyed nor reclaimed. Returns a
+    /// Relinquish ownership and let the object outlive every box (`leak`): the
+    /// payload is never destroyed nor reclaimed. Returns a
     /// reference to the now-immortal object.
     [[nodiscard]]
     auto leak() noexcept -> T & {
         return *std::exchange(m_pointer, nullptr);
     }
 
-    /// Deep copy (Rust's derived `Clone` for `Box<T: Clone>`). Only available
+    /// Deep copy when `T` is copy-constructible. Only available
     /// when `T` is copy-constructible; an empty box clones to an empty box.
     [[nodiscard]]
     auto clone() const -> Box

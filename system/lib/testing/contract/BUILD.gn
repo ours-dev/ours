@@ -1,0 +1,54 @@
+# Copyright 2026 The Ours Authors. All rights reserved.
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+import("//build/cpp/cpp_interface.gni")
+import("//build/toolchain/toolchain_environment.gni")
+import("//system/component_manifest.gni")
+import("//system/user_executable.gni")
+
+cpp_interface("headers") {
+  public = [ "include/contract/syscall_contract.hpp" ]
+  public_deps = [ "//system/public" ]
+  visibility = [ ":*" ]
+}
+
+source_set("core") {
+  sources = [ "src/syscall_contract.cpp" ]
+  public_deps = [ ":headers" ]
+  visibility = [ ":*" ]
+}
+
+if (is_host_toolchain) {
+  executable("host_contract_test") {
+    testonly = true
+    sources = [ "host_main.cpp" ]
+    deps = [
+      ":core",
+      "//system/lib/testing/fake_kernel",
+      "//vendor/googletest:gtest",
+      "//vendor/googletest:gtest_main",
+    ]
+    visibility = [ "*" ]
+  }
+}
+
+group("tests") {
+  testonly = true
+  public_deps = [ ":host_contract_test($host_toolchain)" ]
+}
+
+if (!is_host_toolchain && toolchain_environment == "user") {
+  user_executable("syscall_contract") {
+    visibility = [ ":*" ]
+    sources = [ "user_main.cpp" ]
+    deps = [ ":core" ]
+  }
+
+  component_manifest("syscall_contract.cm") {
+    visibility = [ "//kernel/products/image/*" ]
+    program = ":syscall_contract"
+    manifest = {
+    }
+  }
+}

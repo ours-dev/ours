@@ -180,7 +180,6 @@ TEST(IoserviceTree, AvailableCountsTheRoomLeft) {
     ASSERT_TRUE(tree.add_file(root, "b", file()).is_ok());
     EXPECT_EQ(tree.available(), 1u);
 
-    // A refused add takes nothing.
     EXPECT_EQ(tree.add_directory(root, "a").unwrap_err(), Status::AlreadyExists);
     EXPECT_EQ(tree.add_directory(root, "").unwrap_err(), Status::InvArgs);
     EXPECT_EQ(tree.available(), 1u);
@@ -392,7 +391,6 @@ TEST_F(IoserviceSubtree, ResolveStopsAtASubtreeNodeAndReturnsTheRestOfThePath) {
     EXPECT_EQ(itself->node, m_data);
     EXPECT_EQ(itself->rest, ".");
 
-    // One segment after it, and several.
     auto const one = m_tree.resolve(m_root, "export/data/x");
     ASSERT_TRUE(one.is_ok());
     EXPECT_EQ(one->node, m_data);
@@ -639,7 +637,6 @@ TEST_F(IoserviceHandlerNode, ResolveStopsAtAHandlerNodeAndReturnsTheRestOfThePat
     EXPECT_EQ(several->node, m_files);
     EXPECT_EQ(several->rest, "sub/dir/file.txt");
 
-    // From a directory further down.
     auto const below = m_tree.resolve(m_export, "files/a/b");
     ASSERT_TRUE(below.is_ok());
     EXPECT_EQ(below->node, m_files);

@@ -172,14 +172,12 @@ class Fs final: public ioservice::NodeHandler {
         ioservice::Ticket ticket;
     };
 
-    // What a test sets.
     bool pend_open = false;
     bool pend_read = false;
     /// Where a call tries to complete its own ticket, when |complete_inside|.
     ioservice::LoopServer *server = nullptr;
     bool complete_inside = false;
 
-    // What a test reads back.
     std::vector<OpenCall> opens;
     std::vector<ReadCall> reads;
     std::vector<u64> releases;
@@ -492,7 +490,6 @@ TEST_F(LoopServerTest, ServeRefusesPastItsConnections) {
     }
     auto const [client, server_end] = channel();
     EXPECT_EQ(server().serve(server_end, m_root, prot::io::R_STAR_DIR), Status::NoResource);
-    // Refused, so still the caller's.
     EXPECT_TRUE(fake::kernel().is_open(server_end));
 }
 
@@ -597,7 +594,6 @@ TEST_F(LoopServerTest, TheRestViewsTheRequestAndDoesNotLastPastTheCall) {
               reinterpret_cast<char const *>(buffer.data() + buffer.size()));
     EXPECT_EQ(viewed, "abc");
 
-    // The next request is read over it.
     auto const [other_client, second] = channel();
     open(directory, "mount/XYZ", prot::io::PERM_READABLE, second);
     run();
@@ -723,7 +719,6 @@ TEST_F(LoopServerTest, RefusedOpenIsReportedWithItsDirectoryPathAndStatus) {
     // Reported after the client was answered, not before: its epitaph was
     // already queued when the delegate was told.
     EXPECT_EQ(calls().refusals[0].queued_on_watched, 1u);
-    // The answer is what it was without a report.
     EXPECT_EQ(epitaph(client), Status::NotFound);
     EXPECT_TRUE(fake::kernel().is_open(directory_server));
 }
@@ -833,7 +828,6 @@ TEST_F(LoopServerTest, ReadDirentsIsAnsweredOnTheConnection) {
     ASSERT_TRUE(decoded.is_ok());
     EXPECT_EQ(decoded.unwrap().status, Status::Ok);
     EXPECT_FALSE(decoded.unwrap().dirents.empty());
-    // The connection stays for the next request.
     EXPECT_TRUE(fake::kernel().is_open(directory_server));
     EXPECT_TRUE(calls().write_failures.empty());
 }
@@ -853,7 +847,6 @@ TEST_F(LoopServerTest, EachConnectionIsReachedThroughItsOwnBinding) {
 
     expect_dirents_reply(first, 1);
     expect_dirents_reply(second, 2);
-    // Both stay for the next request.
     EXPECT_TRUE(fake::kernel().is_open(first_server));
     EXPECT_TRUE(fake::kernel().is_open(second_server));
     EXPECT_TRUE(calls().write_failures.empty());
@@ -981,7 +974,6 @@ TEST_F(LoopServerTest, ConnectionsPastTheBindingsAreRefused) {
     EXPECT_EQ(small.serve(first[1], m_root, prot::io::R_STAR_DIR), Status::Ok);
     auto const second = channel();
     EXPECT_EQ(small.serve(second[1], m_root, prot::io::R_STAR_DIR), Status::NoResource);
-    // Refused, so still the caller's.
     EXPECT_TRUE(fake::kernel().is_open(second[1]));
 }
 
@@ -1025,7 +1017,6 @@ TEST_F(LoopServerTest, OpenThroughARemoteEntryIsForwardedOnItsChannel) {
 TEST_F(LoopServerTest, ForwardToADeadRemoteConsumesTheOpen) {
     auto const link = channel();
     ASSERT_TRUE(tree().add_remote(m_root, "boot", link[0]).is_ok());
-    // The server behind the mount is gone.
     auto _ = ours::uandle_close(link[1]);
 
     auto const ends = serve_root();
@@ -1113,7 +1104,6 @@ TEST_F(PendingTest, APendingReadIsNotAnsweredNowAndCompleteAnswersIt) {
     EXPECT_EQ(fake::kernel().queued_messages(file.client), 0u);
     EXPECT_TRUE(fake::kernel().is_open(file.server));
 
-    // complete() writes the reply itself.
     EXPECT_EQ(server().complete(fs().reads[0].ticket, read_of("0123")), Status::Ok);
     EXPECT_EQ(fake::kernel().queued_messages(file.client), 1u);
     EXPECT_EQ(read_reply(file.client, 1).value_or("<none>"), "0123");

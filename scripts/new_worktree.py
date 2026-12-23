@@ -18,8 +18,9 @@ Creates <branch> at <start-point> (default: HEAD) in
   prebuilt/ccache/ccache exists, so the first build here copies out what
   other worktrees already compiled instead of compiling it again.
 
-Prints the new worktree's path. CLAUDE.md (Repo conventions) says why
-worktrees live here and not under /tmp.
+Prints the new worktree's path. Worktrees live here and not under /tmp or a
+session scratchpad, because the system clears those and takes the build output
+with them.
 """
 from __future__ import annotations
 

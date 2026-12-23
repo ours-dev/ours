@@ -176,7 +176,7 @@ template <typename UnparkThreads>
 TA_NO_THREAD_SAFETY_ANALYSIS auto OwnedWaitQueue::wake_threads_locked(UnparkThreads threads,
                                                                       INotifyRequeueHook &hook,
                                                                       WakeOption const option)
-    -> void {
+    -> CpuNum {
     verify_owned();
     DEBUG_ASSERT(node_lock(*this).is_held(), "a wake writes under the queue's lock");
     // The first thread woken would own the queue, and the second's edge,
@@ -190,6 +190,7 @@ TA_NO_THREAD_SAFETY_ANALYSIS auto OwnedWaitQueue::wake_threads_locked(UnparkThre
         unlock_chain_from(*old_owner, nullptr);
     }
 
+    auto woken_onto = INVALID_CPU_NUM;
     while (!threads.empty()) {
         auto *const thread = &*threads.front();
         threads.pop_front();
@@ -207,9 +208,10 @@ TA_NO_THREAD_SAFETY_ANALYSIS auto OwnedWaitQueue::wake_threads_locked(UnparkThre
             Self::begin_propagate(*this, *thread, ADD_SINGLE_EDGE_OP);
         }
 
-        thread->waiter_state().unsleep(thread, Status::Ok);
+        woken_onto = thread->waiter_state().unsleep(thread, Status::Ok);
         node_lock(*thread).release();
     }
+    return woken_onto;
 }
 
 /// Interrupts and preemption are off for the whole of it, as for
@@ -237,7 +239,7 @@ auto OwnedWaitQueue::wake_threads(usize const max_wake, INotifyRequeueHook &hook
         }
 
         auto const woken = threads->size();
-        wake_threads_locked(ustl::move(*threads), hook, option);
+        auto _ = wake_threads_locked(ustl::move(*threads), hook, option);
         queue_lock.release();
         return woken;
     }
@@ -247,7 +249,7 @@ template auto
 OwnedWaitQueue::lock_for_wake_operation_locked<Thread::UnparkList>(usize, INotifyRequeueHook &)
     -> ustl::Option<Thread::UnparkList>;
 template auto OwnedWaitQueue::wake_threads_locked(Thread::UnparkList, INotifyRequeueHook &,
-                                                  WakeOption) -> void;
+                                                  WakeOption) -> CpuNum;
 
 /// Both halves of an ownership edge run under the owner thread's PI lock:
 /// the list they splice into is that thread's outgoing edge set in the
@@ -313,8 +315,6 @@ auto OwnedWaitQueue::disown_all_queues(Thread *thread) -> void {
 auto OwnedWaitQueue::override_thread_base_profile(Thread *thread, BaseProfile const &profile)
     -> void {
     while (true) {
-        // Acquires |thread|'s lock before to get the wait queue it owned.
-        //
         // Preemption off as well as interrupts. A new base profile can make
         // |thread| -- or whatever it now boosts through the queue it waits in
         // -- outrank the running thread. The scheduler hook below recomputes
@@ -419,6 +419,23 @@ auto OwnedWaitQueue::assign_owner(Thread *new_owner) -> Status {
     }
 }
 
+TA_NO_THREAD_SAFETY_ANALYSIS
+auto OwnedWaitQueue::assign_owner_locked(Thread *const new_owner) -> bool {
+    verify_owned();
+    DEBUG_ASSERT(node_lock(*this).is_held(), "an owner is assigned under the queue's lock");
+    DEBUG_ASSERT(m_owner == nullptr && new_owner == Thread::Current::get(),
+                 "the running thread takes a queue that has no owner");
+
+    // The running thread waits on nothing, so its chain cannot come back here.
+    auto locked = lock_for_owner_replacement(new_owner, nullptr, LoopingOwner::Refuse);
+    if (locked.is_err()) {
+        DEBUG_ASSERT(locked.unwrap_err() == sync::ChainSpinLock::Result::Backoff);
+        return false;
+    }
+    take_new_owner_locked(locked.unwrap(), true);
+    return true;
+}
+
 /// Three cases, by what happens to the owner, each taking its locks in the
 /// direction a walk does:
 ///
@@ -457,7 +474,6 @@ auto OwnedWaitQueue::lock_for_owner_replacement(Thread *const new_owner,
         replacement.new_owner = nullptr;
     }
 
-    // The owner stays.
     if (replacement.new_owner == old_owner) {
         if (old_owner == nullptr) {
             return ustl::ok(replacement);
@@ -485,7 +501,6 @@ auto OwnedWaitQueue::lock_for_owner_replacement(Thread *const new_owner,
         replacement.new_owner = nullptr;
     }
 
-    // A new owner.
     if (replacement.new_owner != nullptr) {
         auto &head = *replacement.new_owner;
         auto const head_result = node_lock(head).acquire_in_chain(token);
@@ -556,7 +571,6 @@ auto OwnedWaitQueue::lock_for_owner_replacement(Thread *const new_owner,
         }
     }
 
-    // No owner: the old one, if any, goes.
     if (old_owner == nullptr) {
         return ustl::ok(replacement);
     }
@@ -669,7 +683,8 @@ TA_NO_THREAD_SAFETY_ANALYSIS
 auto OwnedWaitQueue::park_and_assign_owner_locked(Thread *const curr,
                                                   time::Deadline const &deadline,
                                                   ParkAndAssignOwner const &locked,
-                                                  Interruptible const interruptible) -> Status {
+                                                  Interruptible const interruptible,
+                                                  WaiterState::Place const *const place) -> Status {
     verify_owned();
     auto &queue_lock = node_lock(*this);
     DEBUG_ASSERT(queue_lock.is_held() && node_lock(*curr).is_held());
@@ -678,7 +693,7 @@ auto OwnedWaitQueue::park_and_assign_owner_locked(Thread *const curr,
     drop_old_owner_locked(locked, curr);
 
     auto const status =
-        park_thread_preamble_locked(curr, deadline, ThreadSignals::None, interruptible);
+        park_thread_preamble_locked(curr, deadline, ThreadSignals::None, interruptible, place);
     if (status == Status::Ok) {
         Self::begin_propagate(*curr, *this, ADD_SINGLE_EDGE_OP);
     }
@@ -707,7 +722,6 @@ auto OwnedWaitQueue::cancel_park_and_assign_owner_locked(Thread *const curr,
         unlock_chain_from(*old_owner, locked.stop_point);
     }
 
-    // The new owner's chain, which is the old one's too when it stays.
     if (locked.new_owner != nullptr) {
         unlock_chain_from(*locked.new_owner, nullptr);
     }
@@ -794,7 +808,6 @@ auto OwnedWaitQueue::park_and_assign_owner(Thread *const curr, time::Deadline co
     if (status == Status::Ok) {
         status = park_thread_postamble(curr, deadline);
     }
-    // Held again on the way back from the park.
     pi_lock.release();
     return status;
 }
@@ -924,7 +937,6 @@ auto OwnedWaitQueue::complete_propagate(Upstream &upstream, Downstream &downstre
             DEBUG_ASSERT(cycle_at != nullptr || owq.ipv_is_the_waiters_sum(),
                          "a queue's weight is its waiters' weights");
 
-            // On to the owner, if there is one.
             thread = owq.m_owner;
             continue;
         }
@@ -974,11 +986,10 @@ auto OwnedWaitQueue::next_in_pi_chain(Thread &thread) -> WaitQueueBase * {
 
 auto OwnedWaitQueue::next_in_pi_chain(WaitQueueBase &queue) -> Thread * {
     // A queue that is not an OwnedWaitQueue has no owner: the chain ends in it.
-    auto *const owq = as_owned(&queue);
-    if (owq == nullptr) {
-        return nullptr;
+    if (auto *const owq = as_owned(&queue); owq != nullptr) {
+        return owq->m_owner;
     }
-    return owq->m_owner;
+    return nullptr;
 }
 
 template <OwnedWaitQueue::LockingBehavior Behavior, typename Applicant>

@@ -72,7 +72,7 @@ The *dev image* is `kernel.dev.obi`, a boot image: a single `.obi` file that hol
 One command builds the kernel and the user programs, runs the host tests and boots both images. It is the verify script; run it from the root of the checkout:
 
 ```bash
-python3 .agents/skills/verify/scripts/boot_check.py
+./ours test
 ```
 
 What it does:

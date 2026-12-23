@@ -46,9 +46,9 @@ class TimerQueue: public mm::CpuLocal::Current<TimerQueue> {
     INIT_CODE
     auto init(CpuNum cpunum) -> void;
 
-    /// Runs every timer on this CPU whose deadline has passed, across all clocks, then reprograms
-    /// the tick device for the earliest one left. Called from the tick, in interrupt context, on
-    /// this CPU only. A preemption deadline that has passed is taken first: the slot is emptied and
+    /// Runs every timer on this CPU whose deadline has passed, across all clocks, unless they are
+    /// held off (m_hold_off_until), then reprograms the tick device for the earliest one left.
+    /// Called from the tick, in interrupt context, on this CPU only. A preemption deadline that has passed is taken first: the slot is emptied and
     /// the scheduler told (Scheduler::Current::on_preemption_deadline()), which asks for a
     /// reschedule at the interrupt's exit; the reschedule sets the next one. Returns how many
     /// timers expired.
@@ -99,8 +99,8 @@ class TimerQueue: public mm::CpuLocal::Current<TimerQueue> {
     [[nodiscard]]
     static auto num_refused_programs() -> usize;
 
-    /// How many times |cpu|'s preemption deadline has passed since boot: the slices that ran to
-    /// their end there. Zero on a CPU that stayed idle (preempt.test).
+    /// How many times |cpu|'s preemption deadline has passed since boot: how often the running
+    /// thread's time was up there. Zero on a CPU that stayed idle (preempt.test).
     [[nodiscard]]
     static auto num_preemption_deadlines_passed(CpuNum cpu) -> u64;
 
@@ -218,9 +218,10 @@ class TimerQueue: public mm::CpuLocal::Current<TimerQueue> {
     auto earliest_deadline_locked() const -> TimePoint<>;
 
     /// Unlinks and returns the earliest timer due at or before |now| on any clock, or null when
-    /// nothing is due. The timer comes back marked as owned by this CPU (m_active_cpu): claimed,
-    /// not yet running, so a cancel() arriving between the caller dropping the lock and calling the
-    /// handler sees it as busy and waits, not as finished and freeable.
+    /// nothing is due or |now| is within the hold-off. The timer comes back marked as owned by this
+    /// CPU (m_active_cpu): claimed, not yet running, so a cancel() arriving between the caller
+    /// dropping the lock and calling the handler sees it as busy and waits, not as finished and
+    /// freeable.
     TA_REQUIRES(m_lock)
     auto pop_expired_locked(TimePoint<> now) -> Timer *;
 
@@ -261,7 +262,8 @@ class TimerQueue: public mm::CpuLocal::Current<TimerQueue> {
     /// both on this CPU; under the lock because reprogram_locked() reads it with the timers.
     TimePoint<> m_preemption_deadline TA_GUARDED(m_lock);
 
-    /// The device is not armed for a timer sooner than this. Set at the end of a pass that ran a
+    /// No timer runs sooner than this: the device is not armed for one before it, and a pass that
+    /// comes for another reason meanwhile runs none. Set at the end of a pass that ran a
     /// callback, to the end of the pass plus the pass's own length (at most MAX_HOLD_OFF, in the
     /// .cpp), so the thread the callbacks interrupt is left as much time as they took and the pass
     /// uses at most half of the CPU. Timers that fall due meanwhile are late by up to that length,

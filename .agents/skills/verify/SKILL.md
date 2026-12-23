@@ -14,7 +14,7 @@ done, and neither is booting one image.
 From the repo root:
 
 ```bash
-python3 .agents/skills/verify/scripts/boot_check.py
+./ours test
 ```
 
 It builds `out/bringup.x86` with `prebuilt/ninja`, boots `kernel.dev.dbg_1.obi`
@@ -30,7 +30,7 @@ as it is in `//:default`. Each runs from the build directory and passes when
 it exits 0; one failing fails the check, with its last lines printed. All of
 their output is in `host-tests.log` beside the boot logs.
 
-Last, it boots the dbg image once more and runs `ktest all` in it through
+Last, it boots the dbg image once more and runs `ktest sel=all` in it through
 `scripts/kshell_run.py`, and prints a `ktest` line; the serial log of that boot
 is `ktest.log` beside the others. It runs after the other boots, not beside
 them, because some tests count what other CPUs do in a window of time. It is
@@ -68,10 +68,10 @@ it on the second of two commands: it has to be on `kshell_run.py` too, which
 passes the environment through rather than inferring it.
 
 ```bash
-python3 tools/set.py bringup.x86 --out out/numa.x86 --args 'mm_numa=true'
-NUMA=1 python3 .agents/skills/verify/scripts/boot_check.py \
+./ours configure bringup.x86 --out out/numa.x86 --args 'mm_numa=true'
+NUMA=1 ./ours test \
   --out out/numa.x86
-NUMA=1 python3 scripts/kshell_run.py --out out/numa.x86 pmnode.test
+NUMA=1 ./ours ktest --out out/numa.x86 pmnode.test
 ```
 
 A four-node boot is the only way to exercise the fallback order, a node's hard
@@ -89,8 +89,61 @@ distances, so its firmware carries an SRAT and no SLIT -- the shape most real
 machines have, and one `NUMA=1` cannot produce. Neither machine covers the
 other, so a change to the SRAT or SLIT parse wants both.
 
+`SLIT=1` gives a generated machine a distance table (20 between any two
+nodes), so its firmware carries a SLIT as well as an SRAT. `NUMA=33 SLIT=1`
+is the smallest machine that declares more localities than `MAX_NODES`, so the
+cheapest way to run the clamp in `srat.cpp`.
+
+`MEMLESS=<k>` makes the last `k` generated nodes hold CPUs and no memory, with
+the CPUs dealt out in blocks over every node. It is the only machine with a
+CPU on a proximity domain that owns no memory, the case
+`NodePlacement::seed_from_firmware()` in `kernel/mm/node_placement.cpp` (reached
+through `claim_unplaced_cpus()`) and the `pmnode.test` verdict "every CPU the
+firmware placed on a node with no memory runs from one that exists" are for:
+
+```bash
+NUMA=2 MEMLESS=1 python3 scripts/kshell_run.py --out out/numa.x86 pmnode.test
+```
+
+Run it with and without `SLIT=1`. With the existence check in
+`NodePlacement::seed_from_firmware()` taken out, the dbg image panics (`CPU 4
+was claimed by node 1, which does not exist`) in both forms, while the rel
+image boots without a symptom: its assertions are compiled out, so only the
+dbg image can tell.
+
+All of these need the `mm_numa = true` build above. On the default build they
+boot, pass and test nothing, because `MAX_NODES` is 1 and the SRAT parse is not
+compiled in. A NUMA boot whose `dbg.log` has no `numa: the ACPI SRAT
+describes` line was not one.
+
 For C++ edits, `cpp-write-and-verify` (clang-format and clang-tidy) comes
 first; this skill checks behaviour, that one checks the source.
+
+## Every variant from the build
+
+```bash
+prebuilt/ninja/ninja -C out/bringup.x86 verify
+```
+
+runs, as build steps, the host tests (plain, under ASan with UBSan, under TSan
+and under LSan) and the dbg and rel boots with 4 CPUs, 1 CPU, 128 MiB and the
+kernel UBSan build. `verify_full` adds 3 GiB and the two NUMA machines. A step
+that passed is not run again until what it reads changes.
+`build/verify/BUILD.gn` is the list. One step of it
+runs alone as `./ours test --variant <name>` (`tsan`, `kernel-ubsan`, `up`;
+`./ours test --list` names them). It takes several boots, so it is for the
+end of a change; `boot_check.py` above stays the quick loop. `ninja -C <out>
+coverage` prints the line coverage of the host tests and of the kernel's
+tests. The sanitizer runtimes come from `scripts/fetch_llvm_runtimes.py --only
+asan --only ubsan --only tsan --only lsan --only tysan`.
+
+The host toolchain also builds under ThreadSanitizer (data races),
+LeakSanitizer (leaks, which ASan does not report on macOS) and TypeSanitizer
+(strict aliasing), as `//build/toolchain/ours:host-tsan`, `host-lsan` and
+`host-tysan`. `//build/verify:host_tests_tsan` and its two siblings run the
+host tests under each. TySan is experimental and not part of `verify`: it
+reports inside libc++ and gtest and crashes on some tests, so read its output
+rather than its exit status. MemorySanitizer does not exist for macOS.
 
 ## Compiler cache
 
@@ -103,11 +156,11 @@ cold. `tools/set.py` turns it on, writing
 unconfigured `--out` both go through `tools/set.py`. A build directory
 configured before 2026-10-07 has no such line: re-run `tools/set.py` on it.
 
-- Fetch the binary, once per machine: `python3 scripts/fetch_ccache.py`.
+- Fetch the binary, once per machine: `./ours setup ccache`.
 - Hits and size, from the checkout root:
   `CCACHE_CONFIGPATH=build/ccache.conf prebuilt/ccache/ccache -s`. Without
   the variable ccache reads its default cache, not this one.
-- Build without it: `tools/set.py <product>.<arch> --args
+- Build without it: `./ours configure <product>.<arch> --args
   'compiler_launcher=""'`.
 - Settings (cache directory, size limit, sloppiness): `build/ccache.conf`.
 
@@ -117,7 +170,7 @@ cache.
 
 ## CI
 
-GitHub Actions runs `python3 scripts/ci.py all` on every push to `main` or
+GitHub Actions runs `scripts/ci.py all` (`./ours ci`) on every push to `main` or
 `baseline/**` and on every pull request into them
 (`.github/workflows/ci.yaml`). That is this skill's `boot_check.py`, with a
 180-second timeout and `--out out/ci.x86`, plus the pre-commit checks over
@@ -126,7 +179,7 @@ workflow only checks out, restores caches and calls the script, so a red run
 reproduces locally with the same command:
 
 ```bash
-python3 scripts/ci.py all --base origin/baseline/20260824
+./ours ci all --base origin/baseline/20260824
 ```
 
 `--base` is the commit the push started from. The run's log prints the merge
@@ -135,7 +188,7 @@ check. `check`, `verify` and `artifacts` also run on their own. Every run
 uploads the images, the boot shim and the logs as an artifact; a failed run
 also uploads the unstripped ELFs.
 
-A new machine gets `prebuilt/` with `python3 scripts/fetch_prebuilt.py`: it
+A new machine gets `prebuilt/` with `./ours setup prebuilt`: it
 downloads exactly the versions pinned in `build/prebuilt.json`, checks their
 sha256, and leaves alone a tool directory it did not install. `--check` only
 compares what is there with the pins.
@@ -148,7 +201,7 @@ and booted by the same job. Booting one needs no build directory:
 gh release download <tag> -R ours-dev/ours -D rel
 (cd rel && shasum -a 256 -c SHA256SUMS)
 SHIM=$PWD/rel/bootshim IMAGE=$PWD/rel/kernel.dev.obi \
-  python3 scripts/qemu_boot.py
+  ./ours run qemu
 ```
 
 CI runs on `macos-15`, the oldest macOS the pinned tools run on. Host
@@ -163,7 +216,7 @@ The kernel's `*.test` commands (`//kernel/commands`) do not run at boot.
 After a change to what one covers, run it on the dbg image, after the build:
 
 ```bash
-python3 scripts/kshell_run.py --out out/<dir> vmosnapshot.test
+./ours ktest --out out/<dir> vmosnapshot.test
 ```
 
 Only the dbg image has a kernel shell. Since the interactive user shell
@@ -183,18 +236,18 @@ The kernel test interface (`//kernel/lib/ktest`) is run the same way, with
 the same script; nothing about the image or the console changes:
 
 ```bash
-python3 scripts/kshell_run.py --out out/<dir> 'ktest list'
-python3 scripts/kshell_run.py --out out/<dir> 'ktest all'
-python3 scripts/kshell_run.py --out out/<dir> 'ktest sel=Sched.*:-Sched.Slow'
+./ours ktest --out out/<dir> 'ktest sel=list'
+./ours ktest --out out/<dir> 'ktest sel=all'
+./ours ktest --out out/<dir> 'ktest sel=Sched.*:-Sched.Slow'
 ```
 
 The script knows that grammar: a run ends at its `ktest: SUMMARY` line and
 passes only if the summary is present, `failed=0` and at least one test ran;
-for a run of everything it first types `ktest list` and requires the summary's
-`ran=` to equal the number of tests listed, so a test that stops being linked
-in fails the run. A `ktest` command that hangs is NMI'd like `lockup spin all`
-and the lockup report is the diagnosis. `scripts/cov_kernel.py` still
-enumerates only the `*.test` commands; the pilot migration brings it over.
+for a run of everything it first types `ktest sel=list` and requires the
+summary's `ran=` to equal the number of tests listed, so a test that stops
+being linked in fails the run. A `ktest` command that hangs is NMI'd like
+`lockup spin all` and the lockup report is the diagnosis.
+`scripts/cov_kernel.py` asks `ktest sel=list` too and runs each test by name.
 
 It sends the same `nmi` after 15 seconds of silence (`--silence N`, 0 for
 never): on dbg until the run ends, since its debug threads never stop

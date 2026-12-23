@@ -29,7 +29,6 @@ namespace {
         }
 
         obi::PackageBuilder builder;
-        // Copy existing items.
         for (usize i = 0; i < container.unwrap().item_count(); ++i) {
             auto item = container.unwrap().item(i);
             if (item.is_err()) {

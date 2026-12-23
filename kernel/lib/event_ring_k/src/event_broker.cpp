@@ -923,10 +923,11 @@ auto EventBroker::create_ring(KoId const domain_koid, RingCreateOptions const op
 
     object::KernelHandle<object::VmoDispatcher> vmo_disp;
     Rights vmo_rights = Rights::None;
-    auto const alloc_st = vmo_bytes == PAGE_SIZE
-                              ? object::VmoDispatcher::create_paged(vmo_bytes, vmo_disp, vmo_rights)
-                              : object::VmoDispatcher::create_contiguous(
-                                    vmo_bytes, /*alignment_log2=*/0, vmo_disp, vmo_rights);
+    auto const alloc_st =
+        vmo_bytes == PAGE_SIZE
+            ? object::VmoDispatcher::create_resident(vmo_bytes, vmo_disp, vmo_rights)
+            : object::VmoDispatcher::create_contiguous(vmo_bytes, /*alignment_log2=*/0, vmo_disp,
+                                                       vmo_rights);
     if (alloc_st != Status::Ok) {
         return alloc_st;
     }

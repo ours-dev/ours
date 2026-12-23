@@ -1,0 +1,36 @@
+case,metric,unit,value
+# counts, one row each, not samples: a temporary instrumentation of c9f17df8a (round-robin, QEMU tcg, SMP=4, dbg), not committed
+boot-to-shell,parks with 0 other waiters,parks,156
+boot-to-shell,parks with 1 other waiters,parks,0
+boot-to-shell,parks with 2 or more other waiters,parks,0
+boot-to-shell,parks ended after <1us,parks,0
+boot-to-shell,parks ended after 1-3us,parks,0
+boot-to-shell,parks ended after 4-15us,parks,0
+boot-to-shell,parks ended after 16-63us,parks,6
+boot-to-shell,parks ended after 64-255us,parks,49
+boot-to-shell,parks ended after 256us-1ms,parks,40
+boot-to-shell,parks ended after 1-4ms,parks,17
+boot-to-shell,parks ended after 4-16ms,parks,15
+boot-to-shell,parks ended after 16-65ms,parks,3
+boot-to-shell,parks ended after 65-262ms,parks,10
+boot-to-shell,parks ended after 262ms-1s,parks,1
+boot-to-shell,parks ended after >1s,parks,1
+boot-to-shell,requeues of a parked waiter,requeues,0
+boot-to-shell,requeues that moved a waiter past another,requeues,0
+ktest-all,parks with 0 other waiters,parks,11352
+ktest-all,parks with 1 other waiters,parks,65866
+ktest-all,parks with 2 or more other waiters,parks,2
+ktest-all,parks ended after <1us,parks,4
+ktest-all,parks ended after 1-3us,parks,891
+ktest-all,parks ended after 4-15us,parks,2456
+ktest-all,parks ended after 16-63us,parks,5793
+ktest-all,parks ended after 64-255us,parks,63210
+ktest-all,parks ended after 256us-1ms,parks,3825
+ktest-all,parks ended after 1-4ms,parks,192
+ktest-all,parks ended after 4-16ms,parks,159
+ktest-all,parks ended after 16-65ms,parks,148
+ktest-all,parks ended after 65-262ms,parks,412
+ktest-all,parks ended after 262ms-1s,parks,68
+ktest-all,parks ended after >1s,parks,48
+ktest-all,requeues of a parked waiter,requeues,98
+ktest-all,requeues that moved a waiter past another,requeues,3

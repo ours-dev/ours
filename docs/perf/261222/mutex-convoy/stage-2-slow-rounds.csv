@@ -1,0 +1,439 @@
+# The slow rounds (over 20 ms) of an instrumented stage 2 image, booted until three boots had one: boots 1, 20 and 21 of 21.
+# Temporary counters in mutex.cpp and in the benchmark, not committed. reservations: releases that reserved the
+# mutex for the woken waiter; reserved time: from such a release to the take. longest gap: the longest time in the
+# round with no park, wake, hand-off or locked take.
+case,metric,unit,value
+table-4t-own,round time,us,53027
+table-4t-own,parks,parks,0
+table-4t-own,hand-offs,hand-offs,0
+table-4t-own,reservations,reservations,0
+table-4t-own,reserved time,us,0
+table-4t-own,longest wake-to-run,us,0
+table-4t-own,longest gap,us,0
+table-4t-own,round time,us,57229
+table-4t-own,parks,parks,22
+table-4t-own,hand-offs,hand-offs,0
+table-4t-own,reservations,reservations,12
+table-4t-own,reserved time,us,651
+table-4t-own,longest wake-to-run,us,2217
+table-4t-own,longest gap,us,41995
+table-4t-own,round time,us,34131
+table-4t-own,parks,parks,14
+table-4t-own,hand-offs,hand-offs,1
+table-4t-own,reservations,reservations,7
+table-4t-own,reserved time,us,576
+table-4t-own,longest wake-to-run,us,677
+table-4t-own,longest gap,us,26669
+table-4t-own,round time,us,99507
+table-4t-own,parks,parks,2
+table-4t-own,hand-offs,hand-offs,0
+table-4t-own,reservations,reservations,1
+table-4t-own,reserved time,us,7
+table-4t-own,longest wake-to-run,us,26280
+table-4t-own,longest gap,us,22954
+table-4t-own,round time,us,23754
+table-4t-own,parks,parks,1
+table-4t-own,hand-offs,hand-offs,0
+table-4t-own,reservations,reservations,0
+table-4t-own,reserved time,us,0
+table-4t-own,longest wake-to-run,us,0
+table-4t-own,longest gap,us,0
+table-4t-own,round time,us,47960
+table-4t-own,parks,parks,26
+table-4t-own,hand-offs,hand-offs,0
+table-4t-own,reservations,reservations,16
+table-4t-own,reserved time,us,2202
+table-4t-own,longest wake-to-run,us,6094
+table-4t-own,longest gap,us,6069
+table-4t-own,round time,us,30492
+table-4t-own,parks,parks,34
+table-4t-own,hand-offs,hand-offs,0
+table-4t-own,reservations,reservations,22
+table-4t-own,reserved time,us,1656
+table-4t-own,longest wake-to-run,us,3448
+table-4t-own,longest gap,us,1907
+table-4t-own,round time,us,82493
+table-4t-own,parks,parks,6
+table-4t-own,hand-offs,hand-offs,1
+table-4t-own,reservations,reservations,3
+table-4t-own,reserved time,us,36
+table-4t-own,longest wake-to-run,us,10160
+table-4t-own,longest gap,us,43441
+table-4t-own,round time,us,35864
+table-4t-own,parks,parks,37
+table-4t-own,hand-offs,hand-offs,2
+table-4t-own,reservations,reservations,19
+table-4t-own,reserved time,us,811
+table-4t-own,longest wake-to-run,us,4344
+table-4t-own,longest gap,us,3680
+table-4t-own,round time,us,99926
+table-4t-own,parks,parks,21
+table-4t-own,hand-offs,hand-offs,1
+table-4t-own,reservations,reservations,10
+table-4t-own,reserved time,us,7545
+table-4t-own,longest wake-to-run,us,30127
+table-4t-own,longest gap,us,30314
+table-4t-own,round time,us,34268
+table-4t-own,parks,parks,59
+table-4t-own,hand-offs,hand-offs,3
+table-4t-own,reservations,reservations,37
+table-4t-own,reserved time,us,2098
+table-4t-own,longest wake-to-run,us,1616
+table-4t-own,longest gap,us,2698
+table-4t-own,round time,us,111393
+table-4t-own,parks,parks,19
+table-4t-own,hand-offs,hand-offs,3
+table-4t-own,reservations,reservations,6
+table-4t-own,reserved time,us,1120
+table-4t-own,longest wake-to-run,us,16035
+table-4t-own,longest gap,us,22626
+table-4t-own,round time,us,71548
+table-4t-own,parks,parks,58
+table-4t-own,hand-offs,hand-offs,2
+table-4t-own,reservations,reservations,31
+table-4t-own,reserved time,us,3185
+table-4t-own,longest wake-to-run,us,8122
+table-4t-own,longest gap,us,7256
+table-4t-same,round time,us,67295
+table-4t-same,parks,parks,9
+table-4t-same,hand-offs,hand-offs,2
+table-4t-same,reservations,reservations,4
+table-4t-same,reserved time,us,75
+table-4t-same,longest wake-to-run,us,19214
+table-4t-same,longest gap,us,19871
+table-4t-same,round time,us,26532
+table-4t-same,parks,parks,46
+table-4t-same,hand-offs,hand-offs,1
+table-4t-same,reservations,reservations,31
+table-4t-same,reserved time,us,2340
+table-4t-same,longest wake-to-run,us,2735
+table-4t-same,longest gap,us,2586
+table-4t-same,round time,us,86216
+table-4t-same,parks,parks,11
+table-4t-same,hand-offs,hand-offs,0
+table-4t-same,reservations,reservations,5
+table-4t-same,reserved time,us,368
+table-4t-same,longest wake-to-run,us,35204
+table-4t-same,longest gap,us,32126
+table-4t-same,round time,us,167948
+table-4t-same,parks,parks,0
+table-4t-same,hand-offs,hand-offs,0
+table-4t-same,reservations,reservations,0
+table-4t-same,reserved time,us,0
+table-4t-same,longest wake-to-run,us,0
+table-4t-same,longest gap,us,0
+table-4t-same,round time,us,39387
+table-4t-same,parks,parks,1
+table-4t-same,hand-offs,hand-offs,0
+table-4t-same,reservations,reservations,0
+table-4t-same,reserved time,us,0
+table-4t-same,longest wake-to-run,us,199
+table-4t-same,longest gap,us,1503
+table-4t-same,round time,us,53182
+table-4t-same,parks,parks,0
+table-4t-same,hand-offs,hand-offs,0
+table-4t-same,reservations,reservations,0
+table-4t-same,reserved time,us,0
+table-4t-same,longest wake-to-run,us,0
+table-4t-same,longest gap,us,0
+table-4t-same,round time,us,21780
+table-4t-same,parks,parks,37
+table-4t-same,hand-offs,hand-offs,2
+table-4t-same,reservations,reservations,18
+table-4t-same,reserved time,us,529
+table-4t-same,longest wake-to-run,us,1584
+table-4t-same,longest gap,us,1514
+table-4t-same,round time,us,68610
+table-4t-same,parks,parks,12
+table-4t-same,hand-offs,hand-offs,0
+table-4t-same,reservations,reservations,8
+table-4t-same,reserved time,us,476
+table-4t-same,longest wake-to-run,us,16557
+table-4t-same,longest gap,us,29354
+table-4t-same,round time,us,20101
+table-4t-same,parks,parks,49
+table-4t-same,hand-offs,hand-offs,0
+table-4t-same,reservations,reservations,36
+table-4t-same,reserved time,us,1856
+table-4t-same,longest wake-to-run,us,724
+table-4t-same,longest gap,us,551
+table-4t-same,round time,us,73125
+table-4t-same,parks,parks,51
+table-4t-same,hand-offs,hand-offs,0
+table-4t-same,reservations,reservations,34
+table-4t-same,reserved time,us,2172
+table-4t-same,longest wake-to-run,us,38473
+table-4t-same,longest gap,us,28706
+table-4t-same,round time,us,21401
+table-4t-same,parks,parks,39
+table-4t-same,hand-offs,hand-offs,0
+table-4t-same,reservations,reservations,28
+table-4t-same,reserved time,us,2513
+table-4t-same,longest wake-to-run,us,1130
+table-4t-same,longest gap,us,2140
+table-4t-same,round time,us,20948
+table-4t-same,parks,parks,58
+table-4t-same,hand-offs,hand-offs,1
+table-4t-same,reservations,reservations,42
+table-4t-same,reserved time,us,2682
+table-4t-same,longest wake-to-run,us,681
+table-4t-same,longest gap,us,590
+table-4t-same,round time,us,198916
+table-4t-same,parks,parks,19
+table-4t-same,hand-offs,hand-offs,1
+table-4t-same,reservations,reservations,12
+table-4t-same,reserved time,us,801
+table-4t-same,longest wake-to-run,us,90446
+table-4t-same,longest gap,us,90301
+table-4t-same,round time,us,24476
+table-4t-same,parks,parks,32
+table-4t-same,hand-offs,hand-offs,0
+table-4t-same,reservations,reservations,20
+table-4t-same,reserved time,us,1306
+table-4t-same,longest wake-to-run,us,2330
+table-4t-same,longest gap,us,3391
+table-4t-same,round time,us,113168
+table-4t-same,parks,parks,11
+table-4t-same,hand-offs,hand-offs,0
+table-4t-same,reservations,reservations,6
+table-4t-same,reserved time,us,25028
+table-4t-same,longest wake-to-run,us,25975
+table-4t-same,longest gap,us,24320
+table-4t-same,round time,us,44034
+table-4t-same,parks,parks,5
+table-4t-same,hand-offs,hand-offs,0
+table-4t-same,reservations,reservations,2
+table-4t-same,reserved time,us,41
+table-4t-same,longest wake-to-run,us,11379
+table-4t-same,longest gap,us,5271
+table-4t-own,round time,us,61270
+table-4t-own,parks,parks,6
+table-4t-own,hand-offs,hand-offs,0
+table-4t-own,reservations,reservations,4
+table-4t-own,reserved time,us,3677
+table-4t-own,longest wake-to-run,us,19313
+table-4t-own,longest gap,us,9028
+table-4t-own,round time,us,156822
+table-4t-own,parks,parks,18
+table-4t-own,hand-offs,hand-offs,1
+table-4t-own,reservations,reservations,11
+table-4t-own,reserved time,us,15353
+table-4t-own,longest wake-to-run,us,21236
+table-4t-own,longest gap,us,21558
+table-4t-own,round time,us,79185
+table-4t-own,parks,parks,17
+table-4t-own,hand-offs,hand-offs,0
+table-4t-own,reservations,reservations,11
+table-4t-own,reserved time,us,632
+table-4t-own,longest wake-to-run,us,59472
+table-4t-own,longest gap,us,58423
+table-4t-own,round time,us,230348
+table-4t-own,parks,parks,19
+table-4t-own,hand-offs,hand-offs,0
+table-4t-own,reservations,reservations,11
+table-4t-own,reserved time,us,71295
+table-4t-own,longest wake-to-run,us,38233
+table-4t-own,longest gap,us,27634
+table-4t-own,round time,us,28763
+table-4t-own,parks,parks,16
+table-4t-own,hand-offs,hand-offs,1
+table-4t-own,reservations,reservations,8
+table-4t-own,reserved time,us,258
+table-4t-own,longest wake-to-run,us,2621
+table-4t-own,longest gap,us,2443
+table-4t-own,round time,us,148073
+table-4t-own,parks,parks,9
+table-4t-own,hand-offs,hand-offs,0
+table-4t-own,reservations,reservations,2
+table-4t-own,reserved time,us,68
+table-4t-own,longest wake-to-run,us,26389
+table-4t-own,longest gap,us,25935
+table-4t-own,round time,us,127871
+table-4t-own,parks,parks,28
+table-4t-own,hand-offs,hand-offs,1
+table-4t-own,reservations,reservations,20
+table-4t-own,reserved time,us,17012
+table-4t-own,longest wake-to-run,us,35838
+table-4t-own,longest gap,us,25722
+table-4t-own,round time,us,106389
+table-4t-own,parks,parks,28
+table-4t-own,hand-offs,hand-offs,0
+table-4t-own,reservations,reservations,15
+table-4t-own,reserved time,us,11078
+table-4t-own,longest wake-to-run,us,45276
+table-4t-own,longest gap,us,33268
+table-4t-own,round time,us,130375
+table-4t-own,parks,parks,10
+table-4t-own,hand-offs,hand-offs,0
+table-4t-own,reservations,reservations,5
+table-4t-own,reserved time,us,4174
+table-4t-own,longest wake-to-run,us,44549
+table-4t-own,longest gap,us,21532
+table-4t-own,round time,us,41379
+table-4t-own,parks,parks,4
+table-4t-own,hand-offs,hand-offs,0
+table-4t-own,reservations,reservations,2
+table-4t-own,reserved time,us,60
+table-4t-own,longest wake-to-run,us,12528
+table-4t-own,longest gap,us,4060
+table-4t-same,round time,us,174927
+table-4t-same,parks,parks,17
+table-4t-same,hand-offs,hand-offs,0
+table-4t-same,reservations,reservations,11
+table-4t-same,reserved time,us,378
+table-4t-same,longest wake-to-run,us,40209
+table-4t-same,longest gap,us,48577
+table-4t-same,round time,us,55111
+table-4t-same,parks,parks,15
+table-4t-same,hand-offs,hand-offs,2
+table-4t-same,reservations,reservations,5
+table-4t-same,reserved time,us,202
+table-4t-same,longest wake-to-run,us,8628
+table-4t-same,longest gap,us,8316
+table-4t-same,round time,us,51733
+table-4t-same,parks,parks,0
+table-4t-same,hand-offs,hand-offs,0
+table-4t-same,reservations,reservations,0
+table-4t-same,reserved time,us,0
+table-4t-same,longest wake-to-run,us,0
+table-4t-same,longest gap,us,0
+table-4t-same,round time,us,26390
+table-4t-same,parks,parks,56
+table-4t-same,hand-offs,hand-offs,1
+table-4t-same,reservations,reservations,31
+table-4t-same,reserved time,us,2252
+table-4t-same,longest wake-to-run,us,3015
+table-4t-same,longest gap,us,1455
+table-4t-same,round time,us,134936
+table-4t-same,parks,parks,23
+table-4t-same,hand-offs,hand-offs,2
+table-4t-same,reservations,reservations,15
+table-4t-same,reserved time,us,628
+table-4t-same,longest wake-to-run,us,50682
+table-4t-same,longest gap,us,37953
+table-4t-same,round time,us,82471
+table-4t-same,parks,parks,2
+table-4t-same,hand-offs,hand-offs,1
+table-4t-same,reservations,reservations,0
+table-4t-same,reserved time,us,0
+table-4t-same,longest wake-to-run,us,22677
+table-4t-same,longest gap,us,36524
+table-4t-same,round time,us,119636
+table-4t-same,parks,parks,68
+table-4t-same,hand-offs,hand-offs,5
+table-4t-same,reservations,reservations,39
+table-4t-same,reserved time,us,2188
+table-4t-same,longest wake-to-run,us,12981
+table-4t-same,longest gap,us,17573
+table-4t-same,round time,us,30252
+table-4t-same,parks,parks,0
+table-4t-same,hand-offs,hand-offs,0
+table-4t-same,reservations,reservations,0
+table-4t-same,reserved time,us,0
+table-4t-same,longest wake-to-run,us,0
+table-4t-same,longest gap,us,1343
+table-4t-same,round time,us,39538
+table-4t-same,parks,parks,0
+table-4t-same,hand-offs,hand-offs,0
+table-4t-same,reservations,reservations,0
+table-4t-same,reserved time,us,0
+table-4t-same,longest wake-to-run,us,0
+table-4t-same,longest gap,us,0
+table-4t-same,round time,us,130191
+table-4t-same,parks,parks,13
+table-4t-same,hand-offs,hand-offs,1
+table-4t-same,reservations,reservations,6
+table-4t-same,reserved time,us,7416
+table-4t-same,longest wake-to-run,us,33298
+table-4t-same,longest gap,us,28828
+table-4t-same,round time,us,213637
+table-4t-same,parks,parks,2
+table-4t-same,hand-offs,hand-offs,0
+table-4t-same,reservations,reservations,0
+table-4t-same,reserved time,us,0
+table-4t-same,longest wake-to-run,us,696
+table-4t-same,longest gap,us,428
+table-4t-own,round time,us,65880
+table-4t-own,parks,parks,15
+table-4t-own,hand-offs,hand-offs,0
+table-4t-own,reservations,reservations,11
+table-4t-own,reserved time,us,741
+table-4t-own,longest wake-to-run,us,1254
+table-4t-own,longest gap,us,66348
+table-4t-own,round time,us,48597
+table-4t-own,parks,parks,0
+table-4t-own,hand-offs,hand-offs,0
+table-4t-own,reservations,reservations,0
+table-4t-own,reserved time,us,0
+table-4t-own,longest wake-to-run,us,0
+table-4t-own,longest gap,us,0
+table-4t-own,round time,us,27117
+table-4t-own,parks,parks,3
+table-4t-own,hand-offs,hand-offs,1
+table-4t-own,reservations,reservations,0
+table-4t-own,reserved time,us,0
+table-4t-own,longest wake-to-run,us,6019
+table-4t-own,longest gap,us,8714
+table-4t-own,round time,us,21556
+table-4t-own,parks,parks,0
+table-4t-own,hand-offs,hand-offs,0
+table-4t-own,reservations,reservations,0
+table-4t-own,reserved time,us,0
+table-4t-own,longest wake-to-run,us,0
+table-4t-own,longest gap,us,0
+table-4t-own,round time,us,81783
+table-4t-own,parks,parks,18
+table-4t-own,hand-offs,hand-offs,0
+table-4t-own,reservations,reservations,12
+table-4t-own,reserved time,us,55473
+table-4t-own,longest wake-to-run,us,1356
+table-4t-own,longest gap,us,55172
+table-4t-own,round time,us,58301
+table-4t-own,parks,parks,16
+table-4t-own,hand-offs,hand-offs,1
+table-4t-own,reservations,reservations,11
+table-4t-own,reserved time,us,548
+table-4t-own,longest wake-to-run,us,25971
+table-4t-own,longest gap,us,29610
+table-4t-own,round time,us,23886
+table-4t-own,parks,parks,47
+table-4t-own,hand-offs,hand-offs,2
+table-4t-own,reservations,reservations,29
+table-4t-own,reserved time,us,1676
+table-4t-own,longest wake-to-run,us,2238
+table-4t-own,longest gap,us,2100
+table-4t-own,round time,us,293956
+table-4t-own,parks,parks,25
+table-4t-own,hand-offs,hand-offs,2
+table-4t-own,reservations,reservations,11
+table-4t-own,reserved time,us,417
+table-4t-own,longest wake-to-run,us,125340
+table-4t-own,longest gap,us,120136
+table-4t-same,round time,us,54679
+table-4t-same,parks,parks,0
+table-4t-same,hand-offs,hand-offs,0
+table-4t-same,reservations,reservations,0
+table-4t-same,reserved time,us,0
+table-4t-same,longest wake-to-run,us,0
+table-4t-same,longest gap,us,0
+table-4t-same,round time,us,92758
+table-4t-same,parks,parks,19
+table-4t-same,hand-offs,hand-offs,0
+table-4t-same,reservations,reservations,13
+table-4t-same,reserved time,us,609
+table-4t-same,longest wake-to-run,us,83673
+table-4t-same,longest gap,us,83431
+table-4t-same,round time,us,119605
+table-4t-same,parks,parks,31
+table-4t-same,hand-offs,hand-offs,0
+table-4t-same,reservations,reservations,25
+table-4t-same,reserved time,us,51398
+table-4t-same,longest wake-to-run,us,39271
+table-4t-same,longest gap,us,38051
+table-4t-same,round time,us,53065
+table-4t-same,parks,parks,31
+table-4t-same,hand-offs,hand-offs,0
+table-4t-same,reservations,reservations,22
+table-4t-same,reserved time,us,1823
+table-4t-same,longest wake-to-run,us,1908
+table-4t-same,longest gap,us,1403

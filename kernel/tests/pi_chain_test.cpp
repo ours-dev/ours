@@ -47,6 +47,8 @@
 
 #include <atomic>
 
+#include "mutex_test_access.hpp"
+#include "scheduler_test_access.hpp"
 #include <arch/auto_interrupt_disabler.hpp>
 #include <arch/spin_hint.hpp>
 #include <concurrent/chain_lock.hpp>
@@ -128,24 +130,12 @@ struct OwnedWaitQueueTestAccess {
 };
 } // namespace ours::task
 
-namespace ours::sync {
-/// Names what Mutex keeps private, for the tests in this file.
-struct MutexTestAccess {
-    static auto give_ways() -> u64 {
-        return Mutex::give_ways();
-    }
-
-    static auto queue(Mutex &mutex) -> task::OwnedWaitQueue & {
-        return mutex.m_waiters;
-    }
-};
-} // namespace ours::sync
-
 namespace ours {
 namespace {
     using sync::MutexTestAccess;
     using task::OwnedWaitQueue;
     using task::OwnedWaitQueueTestAccess;
+    using task::SchedulerTestAccess;
     using task::Thread;
     using Token = sync::ChainSpinLock::Token;
     using Result = sync::ChainSpinLock::Result;
@@ -188,7 +178,6 @@ namespace {
         auto _ = fixture.queue[slot.index].park_and_assign_owner(
             Thread::Current::get(), time::Deadline::infinite(), task::Interruptible::No);
 
-        // The last thing this thread does with the fixture.
         fixture.woken.fetch_add(1, std::memory_order_release);
         return 0;
     }
@@ -228,6 +217,11 @@ namespace {
                 }
                 auto _ = Thread::Current::sleep_for(POLL_INTERVAL, task::Interruptible::No);
             }
+
+            // It is in the queue, and holds its PI lock until its CPU has switched to another
+            // thread. A walk that met the lock before then would be told to back off.
+            Guard<sync::ChainSpinLock, lockdep::IrqSave> const switched_out{
+                fixture.thread[i]->get_pi_lock()};
         }
 
         // Queue i is owned by thread i + 1: the chain runs through all of them.
@@ -638,7 +632,6 @@ namespace {
             }
         }
 
-        // The last thing this thread does with the fixture.
         worker.fixture->finished.fetch_add(1, std::memory_order_release);
         return 0;
     }
@@ -768,20 +761,36 @@ namespace {
         return agrees;
     }
 
+    /// Takes |first| and then |second| under |token|. A CPU that switches to a thread, or reschedules
+    /// the one it runs, holds the thread's PI lock for a moment, and an older holder answers "back
+    /// off". So this lets go of what it has and starts again under the same token, as the kernel's
+    /// transactions do.
+    TA_NO_THREAD_SAFETY_ANALYSIS
+    auto take_both(sync::ChainSpinLock &first, sync::ChainSpinLock &second, Token const token)
+        -> void {
+        first.acquire_first_in_chain(token);
+        while (second.acquire_in_chain(token) != Result::Ok) {
+            first.release();
+            first.acquire_first_in_chain(token);
+        }
+    }
+
     /// Adds or removes the edge from thread |i| to the queue it waits in, with
     /// the chain after it held under the token of its lock, as the park path
-    /// will hold it. False if the chain could not be held, which nothing else
-    /// holding a lock makes impossible here.
+    /// will hold it. False if the walk refused the chain.
     template <bool Add>
     auto change_waiter_edge(Fixture &fixture, usize const i) -> bool {
         auto const token = concurrent::ChainLockTokenGenerator::next();
         arch::AutoInterruptDisabler const no_interrupts;
         auto &start = node_lock(fixture, 2 * i);
-        if (!take_first(start, token)) {
-            return false;
+        start.acquire_first_in_chain(token);
+        auto walk = OwnedWaitQueueTestAccess::lock_stopping_at_cycles(fixture.thread[i]);
+        while (walk.result == Result::Backoff) {
+            release(start);
+            start.acquire_first_in_chain(token);
+            walk = OwnedWaitQueueTestAccess::lock_stopping_at_cycles(fixture.thread[i]);
         }
 
-        auto const walk = OwnedWaitQueueTestAccess::lock_stopping_at_cycles(fixture.thread[i]);
         bool const held = walk.result == Result::Ok;
         if (held) {
             if constexpr (Add) {
@@ -806,29 +815,30 @@ namespace {
         arch::AutoInterruptDisabler const no_interrupts;
         auto &queue_lock = node_lock(fixture, 2 * q + 1);
         auto &owner_lock = node_lock(fixture, 2 * t);
-        if (!take_first(queue_lock, token)) {
-            return false;
+        take_both(queue_lock, owner_lock, token);
+        auto walk = OwnedWaitQueueTestAccess::lock_stopping_at_cycles(fixture.thread[t]);
+        while (walk.result == Result::Backoff) {
+            release(owner_lock);
+            release(queue_lock);
+            take_both(queue_lock, owner_lock, token);
+            walk = OwnedWaitQueueTestAccess::lock_stopping_at_cycles(fixture.thread[t]);
         }
 
-        bool held = take_first(owner_lock, token);
+        bool const held = walk.result == Result::Ok;
         if (held) {
-            auto const walk = OwnedWaitQueueTestAccess::lock_stopping_at_cycles(fixture.thread[t]);
-            held = walk.result == Result::Ok;
-            if (held) {
-                if constexpr (Add) {
-                    OwnedWaitQueueTestAccess::add_edge(fixture.queue[q], *fixture.thread[t],
-                                                       walk.cycle_at);
-                } else {
-                    OwnedWaitQueueTestAccess::remove_edge(fixture.queue[q], *fixture.thread[t],
-                                                          walk.cycle_at);
-                }
-                // A loop that closes on the queue the caller started from
-                // comes back to a lock the walk did not take, which the walk
-                // says, and which stays held.
-                OwnedWaitQueueTestAccess::unlock(fixture.thread[t], walk.stop_point());
+            if constexpr (Add) {
+                OwnedWaitQueueTestAccess::add_edge(fixture.queue[q], *fixture.thread[t],
+                                                   walk.cycle_at);
+            } else {
+                OwnedWaitQueueTestAccess::remove_edge(fixture.queue[q], *fixture.thread[t],
+                                                      walk.cycle_at);
             }
-            release(owner_lock);
+            // A loop that closes on the queue the caller started from
+            // comes back to a lock the walk did not take, which the walk
+            // says, and which stays held.
+            OwnedWaitQueueTestAccess::unlock(fixture.thread[t], walk.stop_point());
         }
+        release(owner_lock);
         release(queue_lock);
         return held;
     }
@@ -1043,26 +1053,8 @@ namespace {
         while (!runner.stop.load(std::memory_order_acquire)) {
             arch::spin_hint();
         }
-        // The last thing this thread does with |runner|.
         runner.finished.store(true, std::memory_order_release);
         return 0;
-    }
-
-    /// Takes |queue| and then |owner| under |token|, as a walk does: |owner|'s holder may be the
-    /// older claim, and the walk then lets |queue| go and starts again under the same token. A
-    /// thread that runs takes its own PI lock whenever its CPU reschedules, so a test that asserts
-    /// the second lock is free fails on that moment, and returns still holding the first.
-    TA_NO_THREAD_SAFETY_ANALYSIS
-    auto take_pair(sync::ChainSpinLock &queue, sync::ChainSpinLock &owner, Token const token)
-        -> void {
-        while (true) {
-            queue.acquire_first_in_chain(token);
-            if (owner.acquire_in_chain(token) == Result::Ok) {
-                return;
-            }
-            queue.release();
-            arch::spin_hint();
-        }
     }
 
     /// The end of the chain is a thread that runs, on a CPU of its own, with
@@ -1107,7 +1099,7 @@ namespace {
             arch::AutoInterruptDisabler const no_interrupts;
             auto &queue_lock = node_lock(*fixture, 2 * (LENGTH - 1) + 1);
             auto &owner_lock = thread->get_pi_lock().lock();
-            take_pair(queue_lock, owner_lock, token);
+            take_both(queue_lock, owner_lock, token);
             auto const walk = OwnedWaitQueueTestAccess::lock_stopping_at_cycles(thread);
             EXPECT_TRUE(walk.result == Result::Ok, "a thread that waits for nobody ends the chain");
             OwnedWaitQueueTestAccess::add_edge(fixture->queue[LENGTH - 1], *thread, walk.cycle_at);
@@ -1127,7 +1119,7 @@ namespace {
             arch::AutoInterruptDisabler const no_interrupts;
             auto &queue_lock = node_lock(*fixture, 2 * (LENGTH - 1) + 1);
             auto &owner_lock = thread->get_pi_lock().lock();
-            take_pair(queue_lock, owner_lock, token);
+            take_both(queue_lock, owner_lock, token);
             OwnedWaitQueueTestAccess::remove_edge(fixture->queue[LENGTH - 1], *thread, nullptr);
             release(owner_lock);
             release(queue_lock);
@@ -1201,7 +1193,6 @@ namespace {
                                             task::ThreadSignals::None, task::Interruptible::No);
         }
 
-        // The last thing this thread does with |race|.
         race.parked_back.store(true, std::memory_order_release);
         return 0;
     }
@@ -1369,7 +1360,6 @@ namespace {
             auto _ = Thread::Current::sleep_for(POLL_INTERVAL, task::Interruptible::No);
         }
 
-        // The last thing this thread does with |parker|.
         parker.done.store(true, std::memory_order_release);
         return 0;
     }
@@ -2242,7 +2232,6 @@ namespace {
         }
         contender.mutex->release();
 
-        // The last thing this thread does with |contender|.
         contender.done.store(true, std::memory_order_release);
         return 0;
     }
@@ -2298,9 +2287,9 @@ namespace {
     }
 
     /// The test's thread holds a mutex two heavier threads wait for: it
-    /// carries their weight until it lets go, and the one it hands the mutex
-    /// to carries the other's.
-    KTEST(MutexPi, TheOwnerCarriesItsWaitersWeightUntilItHandsOff) {
+    /// carries their weight until it lets go, and the one that takes the mutex
+    /// next carries the other's.
+    KTEST(MutexPi, TheOwnerCarriesItsWaitersWeightUntilItLetsGo) {
         auto *const c = new (mm::ALLOC_KERNEL) MutexCase{};
         ASSERT_NONNULL(c, "allocate the case");
         auto &queue = MutexTestAccess::queue(c->mutex);
@@ -2335,14 +2324,14 @@ namespace {
             }
         }
         if (first == nullptr) {
-            FAIL("a contender is handed the mutex; leaking the case");
+            FAIL("a contender takes the mutex; leaking the case");
         }
         auto *second = &a;
         if (first == &a) {
             second = &b;
         }
 
-        EXPECT_TRUE(c->mutex.holder() == first->thread, "the mutex was handed off");
+        EXPECT_TRUE(c->mutex.holder() == first->thread, "the woken contender took the mutex");
         EXPECT_TRUE(OwnedWaitQueueTestAccess::owner(queue) == first->thread,
                     "with the queue it guards");
         EXPECT_TRUE(inherited_of(*first->thread) == weight_of(*second->thread),
@@ -2350,9 +2339,9 @@ namespace {
 
         first->let_go.store(true, std::memory_order_release);
         if (!until(second->holds)) {
-            FAIL("the other contender is handed the mutex; leaking the case");
+            FAIL("the other contender takes the mutex; leaking the case");
         }
-        EXPECT_TRUE(c->mutex.holder() == second->thread, "the mutex was handed off again");
+        EXPECT_TRUE(c->mutex.holder() == second->thread, "then the other");
         EXPECT_TRUE(OwnedWaitQueueTestAccess::owner(queue) == nullptr,
                     "and the queue has no owner, with nobody waiting");
         EXPECT_TRUE(OwnedWaitQueueTestAccess::ipv(queue) == Weight{}, "nor any weight");
@@ -2361,6 +2350,88 @@ namespace {
         if (!until(a.done) || !until(b.done)) {
             FAIL("the contenders let go; leaking the case");
         }
+        delete c;
+    }
+
+    /// What a releaser saw of the weight it carries around a mutex it took back.
+    struct TakeBackCase {
+        MutexCase mutex_case;
+        bool all_back = true;
+        bool took_it_back = false;
+        bool owns_the_queue = false;
+        bool carries_the_queued = false;
+        bool gave_it_back = false;
+        std::atomic<bool> done{false};
+    };
+
+    /// Holds the mutex with two contenders of its own CPU queued, lets go and takes it again before
+    /// the woken one can run.
+    auto take_back_routine(void *arg) -> i32 {
+        auto &c = *static_cast<TakeBackCase *>(arg);
+        auto &mutex = c.mutex_case.mutex;
+        auto &queue = MutexTestAccess::queue(mutex);
+        auto *const me = Thread::Current::get();
+        auto &a = c.mutex_case.contender[0];
+        auto &b = c.mutex_case.contender[1];
+
+        mutex.acquire();
+        if (!contend(a) || !contend(b)) {
+            c.all_back = false;
+            mutex.release();
+            c.done.store(true, std::memory_order_release);
+            return 0;
+        }
+        {
+            task::AutoPreemptDisabler const no_preempt;
+            mutex.release();
+            // Held by the woken one, it could not be asked for: that would park with preemption
+            // off.
+            if (mutex.holder() == nullptr) {
+                mutex.acquire();
+                c.took_it_back = mutex.holder() == me;
+                c.owns_the_queue = OwnedWaitQueueTestAccess::owner(queue) == me;
+                c.carries_the_queued = inherited_of(*me) == weight_of(*b.thread);
+                mutex.release();
+                c.gave_it_back = inherited_of(*me) == Weight{};
+            }
+        }
+        a.let_go.store(true, std::memory_order_release);
+        b.let_go.store(true, std::memory_order_release);
+        c.all_back = until(a.done) && until(b.done);
+        c.done.store(true, std::memory_order_release);
+        return 0;
+    }
+
+    /// A thread that takes a free mutex somebody waits for carries that weight, as if the waiter
+    /// had parked behind it.
+    KTEST(MutexPi, AThreadThatTakesAFreeMutexCarriesItsWaitersWeight) {
+        constexpr CpuNum THEIR_CPU = 1;
+        if (!Cpu::is_online(THEIR_CPU)) {
+            KTEST_SKIP("needs a second CPU");
+        }
+
+        auto *const c = new (mm::ALLOC_KERNEL) TakeBackCase{};
+        ASSERT_NONNULL(c, "allocate the case");
+        auto &a = c->mutex_case.contender[0];
+        auto &b = c->mutex_case.contender[1];
+        ASSERT_TRUE(spawn_contender(a, c->mutex_case.mutex, task::DEFAULT_PRIORITY + 6, THEIR_CPU),
+                    "spawn a contender");
+        ASSERT_TRUE(spawn_contender(b, c->mutex_case.mutex, task::DEFAULT_PRIORITY + 2, THEIR_CPU),
+                    "spawn the other contender");
+        auto *const releaser =
+            Thread::spawn("mutex-pi-releaser", take_back_routine, c, task::DEFAULT_PRIORITY);
+        ASSERT_NONNULL(releaser, "spawn the releaser");
+        releaser->set_cpu_affinity_hard(CpuMask::of(THEIR_CPU));
+        auto _ = releaser->detach();
+        auto _ = releaser->resume();
+        if (!until(c->done) || !c->all_back) {
+            FAIL("the releaser and the contenders end; leaking the case");
+        }
+
+        EXPECT_TRUE(c->took_it_back, "the mutex was free while the woken thread was on its way");
+        EXPECT_TRUE(c->owns_the_queue, "who takes it owns its queue");
+        EXPECT_TRUE(c->carries_the_queued, "and carries the weight still waiting in it");
+        EXPECT_TRUE(c->gave_it_back, "until it lets go");
         delete c;
     }
 
@@ -2532,28 +2603,50 @@ namespace {
         }
     }
 
-    /// Each spinner's priority is changed this many times, up and down in
-    /// turn.
+    /// Each spinner's priority is changed this many times in a round, up and down
+    /// in turn.
     constexpr usize PROFILE_CHANGES = 16;
+    constexpr usize RESCHED_ROUNDS = 4;
+    /// Rounds tried for RESCHED_ROUNDS that can be judged.
+    constexpr usize RESCHED_TRIES = 16;
     constexpr usize RAISED_PRIORITY = task::DEFAULT_PRIORITY + 8;
     static_assert(RAISED_PRIORITY <= task::HIGHEST_PRIORITY);
     constexpr CpuNum SPINNERS_CPU = 1;
+    /// The CPU time the running spinner is owed when a round starts: tens of times
+    /// what a round takes, and a quarter of what it is owed when it takes its turn
+    /// from one that had a whole request.
+    constexpr auto OWED_AT_THE_START = task::to_sched_duration(Milliseconds(8));
 
-    /// Two threads share a CPU, one running and the other waiting its turn,
-    /// and their priorities are changed from another CPU, up and down: every
-    /// kind of change there is, a ready thread made heavier and lighter and the
-    /// running one too. Whether any of them reschedules is the discipline's to
-    /// say, and no discipline in the tree says yes: round-robin answers never,
-    /// as a reschedule would send the running thread to the back of the queue
-    /// with its slice cut short for a change that puts no thread ahead of it,
-    /// and Fair has no answer of its own yet, so it gets the default, none. A
-    /// rule of the caller's own, such as rescheduling for a ready thread that
-    /// got heavier, would show here as reschedules sent to the spinners' CPU,
-    /// which nothing else sends one to while they keep it busy. That the
-    /// changes were made at all is checked by the weights they leave. Under
-    /// round-robin, the default build, this sees the caller's rules and
-    /// round-robin's answer; only a Fair build sees the default.
-    KTEST(PiResched, ADisciplineThatDoesNotAskGetsNoReschedule) {
+    /// Waits until the running spinner is owed OWED_AT_THE_START.
+    ///
+    /// Behavior: a discipline that keeps no lag has nothing to wait for.
+    ///
+    /// Returns:
+    ///   - true: |running| holds what ran on the spinners' CPU then.
+    ///   - false: no such moment came in time.
+    auto wait_until_owed(SchedulerTestAccess::Running &running) -> bool {
+        auto const started = time::SteadyClock::now();
+        while (!timed_out(started)) {
+            running = SchedulerTestAccess::running(SPINNERS_CPU);
+            if (!SCHED_NORMAL_DISCIPLINE_FAIR ||
+                task::to_real_time(running.lag, running.weight) >= OWED_AT_THE_START) {
+                return true;
+            }
+            auto _ = Thread::Current::sleep_for(POLL_INTERVAL, task::Interruptible::No);
+        }
+        return false;
+    }
+
+    /// Whether a change of priority reschedules is the discipline's to say, and
+    /// each says no to every one here.
+    ///
+    /// Behavior: two threads share a CPU, one running and one waiting its turn, and
+    /// another CPU makes each of them heavier and lighter. Round-robin always says
+    /// no, and Fair does while the running thread is owed service, as no weight then
+    /// puts the waiting one ahead. A rule of the caller's own, such as a reschedule
+    /// for every ready thread that got heavier, shows as one sent. When Fair says
+    /// yes is FairProfile's to check (fair_profile_test.cpp).
+    KTEST(PiResched, OnlyADisciplineThatAsksGetsAReschedule) {
         if (Cpu::num_online_cpus() < 2 || !Cpu::is_online(SPINNERS_CPU)) {
             KTEST_SKIP("needs the spinners' CPU and another online");
         }
@@ -2567,6 +2660,7 @@ namespace {
                 stop_spinners(*c);
                 FAIL("spawn a spinner; leaking the case");
             }
+            SchedulerTestAccess::set_slice(*spinner.thread, SchedulerTestAccess::LONG_SLICE);
             spinner.thread->set_cpu_affinity_hard(CpuMask::of(SPINNERS_CPU));
             auto _ = spinner.thread->detach();
             auto _ = spinner.thread->resume();
@@ -2576,18 +2670,39 @@ namespace {
             FAIL("both spinners get the CPU; leaking the case");
         }
 
-        auto const before = task::Scheduler::Current::num_profile_reschedules(SPINNERS_CPU);
-        for (usize i = 0; i < 2 * PROFILE_CHANGES; ++i) {
-            auto priority = task::DEFAULT_PRIORITY;
-            // Ends raised, so that the last change of each is seen in its
-            // weight.
-            if ((i / 2) % 2 == 1) {
-                priority = RAISED_PRIORITY;
+        u64 total = 0;
+        usize judged = 0;
+        for (usize round = 0; round < RESCHED_TRIES && judged < RESCHED_ROUNDS; ++round) {
+            SchedulerTestAccess::Running start;
+            if (!wait_until_owed(start)) {
+                break;
             }
-            c->spinner[i % 2].thread->override_base_profile(
-                task::BaseProfile(static_cast<i32>(priority)));
+            // Nothing else sends this CPU one while the spinners keep it busy.
+            auto const before = task::Scheduler::Current::num_profile_reschedules(SPINNERS_CPU);
+            for (usize i = 0; i < 2 * PROFILE_CHANGES; ++i) {
+                auto priority = task::DEFAULT_PRIORITY;
+                // Ends raised, so that the last change of each is seen in its
+                // weight.
+                if ((i / 2) % 2 == 1) {
+                    priority = RAISED_PRIORITY;
+                }
+                c->spinner[i % 2].thread->override_base_profile(
+                    task::BaseProfile(static_cast<i32>(priority)));
+            }
+            auto const sent =
+                task::Scheduler::Current::num_profile_reschedules(SPINNERS_CPU) - before;
+            auto const end = SchedulerTestAccess::running(SPINNERS_CPU);
+            // The round waits for nothing the spinners' CPU does, so it is judged as well if the
+            // host lets that CPU stand still.
+            auto const is_judged = end.thread == start.thread && end.switches == start.switches &&
+                                   end.lag >= task::SchedDuration{};
+            log::info("piresched: {} reschedules sent for {} changes of profile, judged {}", sent,
+                      2 * PROFILE_CHANGES, is_judged);
+            if (is_judged) {
+                judged += 1;
+                total += sent;
+            }
         }
-        auto const sent = task::Scheduler::Current::num_profile_reschedules(SPINNERS_CPU) - before;
 
         auto const raised = task::BaseProfile(static_cast<i32>(RAISED_PRIORITY)).weight;
         for (auto const &spinner: c->spinner) {
@@ -2597,9 +2712,8 @@ namespace {
             EXPECT_TRUE(profile.effective.weight == raised,
                         "and its last change of profile reached its weight");
         }
-        EXPECT_TRUE(sent == 0, "no change of profile sends the spinners' CPU a reschedule");
-        log::info("piresched: {} reschedules sent for {} changes of profile", sent,
-                  2 * PROFILE_CHANGES);
+        EXPECT_EQ(judged, RESCHED_ROUNDS, "the running thread stays owed through enough rounds");
+        EXPECT_EQ(total, u64{0}, "no change of profile sends the spinners' CPU a reschedule");
 
         stop_spinners(*c);
         if (!until(c->spinner[0].done) || !until(c->spinner[1].done)) {

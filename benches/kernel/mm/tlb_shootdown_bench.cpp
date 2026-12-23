@@ -255,7 +255,6 @@ namespace {
         if (auto const status = mm::VmObjectPaged::create(
                 mm::ALLOC_USER, MAX_UNMAP_PAGES * PAGE_SIZE, mm::VmoFlags::Lazy, &vmo);
             status != Status::Ok) {
-            // Best-effort cleanup on early failure.
             auto _ = aspace->destroy();
             return status;
         }
@@ -411,7 +410,6 @@ namespace {
 
                 clone = {};
                 for (usize i = 0; i < mapped_count; ++i) {
-                    // Clean up the mappings created for this round.
                     auto _ = aspace->root_vma()->unmap(bases[i], CLONE_BYTES);
                 }
             }

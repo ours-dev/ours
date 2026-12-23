@@ -53,9 +53,8 @@ git add vendor/<name> .gitmodules
 Never run a blanket `git submodule update --init`: the other submodules are
 uninitialised in most worktrees while their directories hold work of their
 own, and initialising them would overwrite it. Commit with explicit paths
-(`.gitmodules vendor/<name> build/secondary/vendor/<name>/BUILD.gn ...`), as
-CLAUDE.md asks, since `git submodule add` stages into the index other
-sessions share.
+(`.gitmodules vendor/<name> build/secondary/vendor/<name>/BUILD.gn ...`),
+since `git submodule add` stages into the index other sessions share.
 
 ## Step 3 — Decide the target shape: header-only vs compiled
 
@@ -123,7 +122,7 @@ it keeps this BUILD.gn from drifting out of sync with upstream's file list.
 2. Confirm the target resolves and compiles: add a throwaway consumer (or
    reuse an existing one if this import was requested to unblock a specific
    caller) and build it with the host's `prebuilt/gn/gn` and
-   `prebuilt/ninja/ninja` (CLAUDE.md: never build the dev container). C
+   `prebuilt/ninja/ninja` (never build the dev container). C
    sources compile with the host toolchain's `tool("cc")` and `-std=c11`,
    `-Wconversion` and `-Werror` (`build/config/BUILD.gn`); `vendor/lz4` was
    the first C target and needed no warning suppression.

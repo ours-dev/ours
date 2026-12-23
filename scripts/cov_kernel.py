@@ -16,7 +16,7 @@ What it does, in order:
   2. Boots the dbg image under QEMU, as scripts/kshell_run.py does, and waits
      for the boot to end. Everything the boot itself ran is already counted.
   3. Types the kernel's tests, which nothing runs at boot. The test
-     interface's tests are asked from the booted kernel with `ktest list` and
+     interface's tests are asked from the booted kernel with `ktest sel=list` and
      run one at a time; the `*.test` console commands that have not migrated
      are taken from the GKTL_COMMAND registrations in kernel/commands. Both
      then run with any --command given. A test that fails is reported; the
@@ -77,7 +77,7 @@ FNV_OFFSET_BASIS = 0xcbf29ce484222325
 FNV_PRIME = 0x100000001b3
 MASK_64 = (1 << 64) - 1
 
-# One line of the test interface's `ktest list` (kernel/lib/ktest/src/runner.cpp).
+# One line of the test interface's `ktest sel=list` (kernel/lib/ktest/src/runner.cpp).
 KTEST_TEST = re.compile(r"ktest: TEST (\S+)")
 
 
@@ -151,8 +151,8 @@ def assemble(size: int, chunk: int, pieces: dict[int, bytes]) -> Optional[bytes]
 
 
 def ktest_commands(text: str) -> list[str]:
-    """The commands that run the tests a `ktest list` printed, one each."""
-    return [f"ktest {name}" for name in KTEST_TEST.findall(text)]
+    """The commands that run the tests a `ktest sel=list` printed, one each."""
+    return [f"ktest sel={name}" for name in KTEST_TEST.findall(text)]
 
 
 def ensure_configured(root: Path, out: Path) -> None:
@@ -241,10 +241,10 @@ def discover_ktest_commands(out: Path, logdir: Path) -> list[str]:
                 f'no "{kshell_run.END_MARKER}" within {BOOT_TIMEOUT}s of booting; see {console.log_path}')
         console.drain(kshell_run.SETTLE)
         console.keep()
-        console.type("ktest list")
+        console.type("ktest sel=list")
         if not console.wait_for(re.compile(re.escape(kshell_run.PROMPT)),
                                 time.monotonic() + COMMAND_TIMEOUT):
-            raise KernelCovError(f"`ktest list` did not return to the prompt within {COMMAND_TIMEOUT}s")
+            raise KernelCovError(f"`ktest sel=list` did not return to the prompt within {COMMAND_TIMEOUT}s")
         return ktest_commands(console.kept())
     finally:
         console.close()

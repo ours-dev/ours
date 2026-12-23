@@ -59,8 +59,8 @@ auto VmoDispatcher::pager_koid() const -> KoId {
     return *owner;
 }
 
-auto VmoDispatcher::create_paged(usize const size, KernelHandle<Self> &handle_out,
-                                 Rights &rights_out) -> Status {
+auto VmoDispatcher::create_resident(usize const size, KernelHandle<Self> &handle_out,
+                                    Rights &rights_out) -> Status {
     // Pinned, and not lazy: userboot's stack has to be resident the moment ring 3 touches it, and
     // nothing here can service a fault on it.
     ustl::Arc<mm::VmObjectPaged> vmo;
@@ -316,8 +316,9 @@ auto VmoDispatcher::op_range(VmoOp const op, u64 const offset, u64 const size) -
     switch (op) {
         case VmoOp::Decommit:
             return m_vmo->decommit(offset, size);
-        case VmoOp::Commit:
         case VmoOp::Zero:
+            return m_vmo->zero(offset, size);
+        case VmoOp::Commit:
             return Status::NotSupported;
     }
     return Status::InvArgs;

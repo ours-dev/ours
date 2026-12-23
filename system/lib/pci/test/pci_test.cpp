@@ -287,7 +287,6 @@ TEST(IoservicePciBridge, ProgramsTheWindows) {
     pci::enable_bridge(bus0, bridge.unwrap());
     EXPECT_EQ((ecam.word(4 * 8, 4) & 0x7u), 0x7u);
 
-    // No bridge to an unprovisioned bus.
     EXPECT_TRUE(pci::bridge_for_bus(bus0, 2).is_err());
 }
 

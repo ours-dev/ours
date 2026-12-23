@@ -335,7 +335,6 @@ TEST(NvmeProbe, SkipsOwnedAndOtherShapes) {
         EXPECT_EQ(found->index, 7u);
         EXPECT_EQ(std::to_underlying(found->bar0), 0x0010'0000u);
     }
-    // Both owned: nothing to claim.
     std::array const both{usize{3}, usize{7}};
     auto config = ecam.config();
     EXPECT_EQ(nvme::probe(config, arena, std::span<usize const>{both}).unwrap_err(),
@@ -497,7 +496,6 @@ TEST(NvmeDevice, ReadyThatNeverFallsTimesOut) {
     FakeClock clock{1'000'000};
     Ticks ticks;
     EXPECT_EQ(device.bring_up(clock, ticks), Status::TimeOut);
-    // The disable is the only CC write bring-up made.
     ASSERT_EQ(controller.cc_writes().size(), 1u);
     EXPECT_EQ(controller.cc_writes()[0], 0x0u);
 }

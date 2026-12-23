@@ -1,6 +1,6 @@
 # arch-paging outstanding repairs
 
-Performance of the paging engine (`kernel/lib/arch/include/arch/paging/mod.hpp`) and of the x86 layer over it (`kernel/arch/x86/mm/page_table.cpp`, `arch_vm_aspace.cpp`), recorded at the user's request on 2026-10-25. Item 1 is measured; the others are not yet. Each item says what to measure first, and is decided with the user item by item before anything changes (CLAUDE.md).
+Performance of the paging engine (`kernel/lib/arch/include/arch/paging/mod.hpp`) and of the x86 layer over it (`kernel/arch/x86/mm/page_table.cpp`, `arch_vm_aspace.cpp`), recorded at the user's request on 2026-10-25. Item 1 is measured; the others are not yet. Each item says what to measure first, and is decided with the user item by item before anything changes.
 
 ## 1. A one-page map runs 26 more instructions than the engine's
 

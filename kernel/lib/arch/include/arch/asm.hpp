@@ -19,8 +19,6 @@
 
 #define SIZE(...)       .quad  __VA_ARGS__
 
-/// The following asm macros is from Zircon kernel.
-
 // This macro is purged and redefined to indicate whether the assembly
 // is currently between an entity-defining macro and its matching `.end_*`.
 .macro _.entity.assert

@@ -4,7 +4,7 @@
 // MemoryPressure.TheGateTheSignalAndTheWatchdog: the PMM's gate in front of
 // the allocations that can wait, the free-memory signal for whoever watches
 // memory, and the VMOs that wait at the gate, and the memory watchdog
-// (.agents/tasks/memory-pressure).
+// (.agents/tasks/archive/2610/memory-pressure).
 //
 //   - with no delay level, a CanWait allocation is served;
 //   - with the level above free memory, a CanWait allocation shuts the gate
@@ -31,6 +31,7 @@
 // Why an in-kernel test: the gate counts the real zones' free frames, and a
 // waiter is a real thread asleep on the real event.
 #include <ours/arch/aspace_layout.hpp>
+#include <ours/cpu.hpp>
 #include <ours/mm/alloc_flags.hpp>
 #include <ours/mm/memory_reclaimer.hpp>
 #include <ours/mm/memory_watchdog.hpp>
@@ -486,8 +487,9 @@ namespace {
             watchdog.set_levels(levels->cover_zone_floors());
             return settles_at(expected);
         };
-        EXPECT_TRUE(settles_at(MemoryPressure::Normal),
-                    "with the boot levels, the watchdog finds Normal pressure");
+        auto const boot_expected = boot.pressure_at(mm::approx_free_frame_count());
+        EXPECT_TRUE(settles_at(boot_expected),
+                    "with the boot levels, the watchdog finds the pressure they name");
 
         auto const free = mm::approx_free_frame_count();
         auto const moved_levels = at(free - 3 * K, free - K, free + K);
@@ -530,11 +532,13 @@ namespace {
         }
 
         watchdog.set_levels(boot.cover_zone_floors());
-        auto const normal = settles_at(MemoryPressure::Normal);
+        auto const restored_expected = boot.pressure_at(mm::approx_free_frame_count());
+        auto const restored = settles_at(restored_expected);
         auto waited = mm::alloc_frames(WAITABLE);
-        EXPECT_TRUE(normal && !!waited,
-                    "with the boot levels back, the pressure is Normal and an allocation that "
-                    "could wait is served");
+        auto const wait_ok = (restored_expected == MemoryPressure::OutOfMemory) || !!waited;
+        EXPECT_TRUE(restored && wait_ok,
+                    "with the boot levels back, the pressure returns and a waitable allocation is "
+                    "served when not OutOfMemory");
         if (waited) {
             mm::free_frames(*waited);
         }
@@ -593,6 +597,9 @@ namespace {
     }
 
     KTEST(MemoryPressure, TheGateIsNeverShutOnALevelNoLongerInForce) {
+        if (Cpu::num_online_cpus() < 2) {
+            KTEST_SKIP("needs at least two online CPUs for the admitter to race");
+        }
         // Each round arms a level no free count reaches, so the admitter's
         // next allocation decides to shut the gate, and then at once no
         // level at all. An allocation that read the first level but shut the

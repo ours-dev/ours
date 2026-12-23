@@ -394,7 +394,6 @@ TEST(PlanMappings, RefusesSegmentsThatShareAPage) {
     // which one mapping of one protection cannot be for both.
     expect_refused({{0x0, 0x0, 0x1900, 0x1900, PF_R}, {0x1a00, 0x1a00, 0x100, 0x100, PF_R | PF_X}},
                    {}, Status::InvArgs);
-    // The next page is fine.
     EXPECT_TRUE(
         build({{0x0, 0x0, 0x1900, 0x1900, PF_R}, {0x2000, 0x2000, 0x100, 0x100, PF_R | PF_X}}, {})
             .is_ok());

@@ -9,7 +9,9 @@ VmObject::VmObject(u32 magic, Type type, Flags vmof, lockdep::Lock<sync::Mutex> 
     , m_lock(lock)
     , m_lock_order(lock_order)
     , m_type(type)
-    , m_flags(vmof & Flags::Resizable)
+    // The view flags the object itself answers for. Pinned and LargePages belong to the backing
+    // pages, which a paged object's VmCowPages keeps.
+    , m_flags(vmof & (Flags::Resizable | Flags::Cached))
     , m_mappings() {
     DEBUG_ASSERT(type == Type::Paged || type == Type::Physical);
 }

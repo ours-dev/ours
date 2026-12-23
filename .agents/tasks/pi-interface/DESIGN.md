@@ -23,7 +23,7 @@ Goals:
 Non-goals:
 - The PI chain itself: the walk, the locks it takes, how a weight travels (`OwnedWaitQueue::begin_propagate()` and `complete_propagate()`). Unchanged, except that it calls the entries.
 - Deadline profiles. Only a weight is inherited today, and `Deadline` has no schedule. The entries keep Zircon's callback (`update_dynamic_params`) and its place per entry for the day a discipline has dynamic parameters to carry.
-- Fair's own placement (`docs/repairs/261216/kernel-task-sched.md` items 3 to 5), which is `fair.cpp`'s and the user's.
+- Fair's own placement (`docs/repairs/261216/kernel-task-sched.md` items 3 and 4), which is `fair.cpp`'s and the user's.
 
 ## Design
 

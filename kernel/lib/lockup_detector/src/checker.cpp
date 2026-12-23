@@ -11,11 +11,12 @@
 ///
 /// The heartbeat is a timer of its own on each CPU, once a second, not the
 /// tick: a CPU with nothing to do is to be left alone between deadlines
-/// (.agents/tasks/idle-power), and one beat a second is all the check needs.
+/// (.agents/tasks/archive/2610/idle-power), and one beat a second is all the check needs.
 ///
 /// Objects:
-///  - HEARTBEAT: per CPU, the beats it has had. Written by its own CPU in
-///    its heartbeat timer, read by every other CPU's check.
+///  - HEARTBEAT: per CPU, the beats it has had: one for each run of its
+///    heartbeat timer and one for each time it came back online. Written by
+///    its own CPU, read by every other CPU's check.
 ///  - HEARTBEAT_TIMER: per CPU, the timer that beats, armed once a second on
 ///    its own CPU while the checker is on and the CPU online.
 ///  - NOTES: per checking CPU, a HeartbeatNote for each other CPU: the
@@ -35,15 +36,25 @@
 ///  3. A note that reaches THRESHOLD makes the checking CPU try for the
 ///     report (report.cpp). It reports and panics, or finds that another CPU
 ///     already holds the claim, and from then on checks nothing.
-///  4. A CPU going offline cancels its own timer, and coming back arms it
-///     again (on_cpu_offline(), on_cpu_online(), a CPU hotplug hook); while
-///     it is offline it is in no CPU's check, being out of the online mask.
+///  4. A CPU going offline cancels its own timer, and coming back it beats
+///     once and arms the timer again (on_cpu_offline(), on_cpu_online(), a CPU
+///     hotplug hook); while it is offline it is in no CPU's check, being out
+///     of the online mask. The beat is what keeps the checks of one stay
+///     online from adding to those of the stay before: the timer's first is a
+///     whole second away, and a CPU that leaves sooner each time would never
+///     beat, and be found stuck once THRESHOLD checks had met it online. A
+///     CPU stuck with interrupts off never comes back online, so it has no
+///     such beat.
 ///
 /// Why no lock anywhere:
-///  - HEARTBEAT has one writer, its own CPU, and the readers only ask
-///    whether it moved, so a relaxed increment and relaxed loads do: nothing
-///    else is published through it, and a load that returns a count a beat
-///    old is still "it moved" or "it did not" one check later.
+///  - HEARTBEAT has one writer, its own CPU with interrupts off, in the
+///    timer and in the hotplug hook, and the readers only ask whether it
+///    moved, so a relaxed increment and relaxed loads do: nothing else is
+///    published through it, and a load that returns a count a beat old is
+///    still "it moved" or "it did not" one check later. The beat of coming
+///    back is made before the CPU enters the online mask, whose release and
+///    acquire (ours::Cpu::set_state(), online_mask()) show it to every check
+///    that finds the CPU online.
 ///  - NOTES has one writer and one reader, its own CPU, in its own timer
 ///    interrupt (and, for `lockup status`, in an IPI on that same CPU: the
 ///    last point below). Every CPU checks every other on notes of its own,
@@ -97,6 +108,12 @@ namespace {
     /// The beats this CPU has had.
     CPU_LOCAL
     std::atomic<u64> HEARTBEAT;
+
+    /// One more beat of this CPU. With interrupts off, so that the timer and
+    /// the hotplug hook, its two callers, never overlap.
+    auto beat() -> void {
+        ours::mm::CpuLocal::access(HEARTBEAT).fetch_add(1, std::memory_order_relaxed);
+    }
 
     /// The timer that beats this CPU; see HEARTBEAT_TIMER in the file
     /// comment. Constant-initialised, so every CPU's copy starts disarmed.
@@ -154,7 +171,7 @@ namespace {
     /// Event 2: this CPU beats, checks the others, and beats again a second
     /// later. In this CPU's timer interrupt.
     auto on_heartbeat(ours::time::Timer *const timer) -> ours::time::Timer::HandlerResult {
-        ours::mm::CpuLocal::access(HEARTBEAT).fetch_add(1, std::memory_order_relaxed);
+        beat();
         check_others();
         timer->forward(PERIOD);
         return ours::time::Timer::HandlerResult::Restart;
@@ -189,14 +206,15 @@ namespace {
     /// Event 4, the Timers level's CPU hotplug hook (ours/cpu_hotplug_hook.hpp):
     /// this CPU's heartbeat timer cancelled as it goes offline, whether or not
     /// the checker is on, since a timer that is not queued is left as it was;
-    /// armed again as it comes back, if the checker is on. On its own CPU,
-    /// outside its handler, so the cancel never waits.
+    /// as it comes back, if the checker is on, a beat, and the timer armed
+    /// again. On its own CPU, outside its handler, so the cancel never waits.
     auto on_cpu_offline() -> void {
         auto _ = ours::mm::CpuLocal::access(HEARTBEAT_TIMER).cancel();
     }
 
     auto on_cpu_online() -> void {
         if (THRESHOLD.load(std::memory_order_relaxed) != 0) {
+            beat();
             arm_this_cpu();
         }
     }
@@ -312,6 +330,9 @@ namespace priv {
     }
 } // namespace priv
 
+auto heartbeat(CpuNum const cpu) -> u64 {
+    return ours::mm::CpuLocal::access(HEARTBEAT, cpu).load(std::memory_order_relaxed);
+}
 
 auto log_status() -> void {
     auto closest = Closest();

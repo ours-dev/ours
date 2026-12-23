@@ -60,3 +60,60 @@ None.
 - A client closes a channel and then sends an Open, so why can btreefs serve the Open before it learns of the close?
 - Why does a boot on four CPUs that never refuses an Open still show the table was at its limit?
 - Why can a callback not free its own row early to make the Open fit, and what would it have to know?
+
+## Title: btreefs derives its connection table from the handle and observer limits: 256 rows, as a stop-gap (2026-12-17)
+
+**Files**
+- `system/service/btreefs/btreefs.cpp` — `CONNECTION_CEILING`, `MAX_CONNECTIONS` as a quarter of it, and a check against the handle limit
+- `docs/repairs/261217/btreefs.md` — new, the root cause this change does not fix
+
+**Symptom**
+A client that holds many connections at once is refused at its Open. With the 16 rows of the entry above, a probe that held 40 connections to one file at once on one CPU had 12 of them answered; the other 28 got `NoResource` at their first use. The probe was temporary and is not in the tree.
+
+**Cause**
+The pool is fixed and refuses at its ceiling, and 16 was a number read off one trace, tied to nothing: any client that holds more than the table has rows meets the same refusal, and so does a table that has to cover several clients. A bigger table moves the ceiling and does not remove it, so what bounds it is what a connection costs: one handle and one port observer in btreefs, and a process has 1024 of each (`HANDLE_MAX_PER_PROCESS`, `PORT_MAX_OBSERVERS`).
+
+This is the first of two causes, the one a number can reach. The other, that a row is still counted as in use after its client has closed it until the Loop gets to the closing event, is not touched by any size and is the item in `docs/repairs/261217/btreefs.md`.
+
+**Change**
+The size comes from the limits it has to respect, not from a literal:
+
+```cpp
+// before
+constexpr auto MAX_CONNECTIONS = usize{16};
+// after
+constexpr auto CONNECTION_CEILING =
+    usize{std::min(ours::HANDLE_MAX_PER_PROCESS, ours::PORT_MAX_OBSERVERS)};
+constexpr auto MAX_CONNECTIONS = CONNECTION_CEILING / 4;
+static_assert(SLOTS <= ours::HANDLE_MAX_PER_PROCESS);
+```
+
+That is 256 rows. A quarter of the ceiling leaves the rest to btreefs's own handles (the Loop's port, the block service's channel, the namespace) and to growth. The quarter is the one judgment left in the number; the user chose 256 against 128 (init's connection pool) and 512 (half the ceiling). A row is 88 bytes measured (`Connection` 48, `Binding` 16, `Slot` 24), so the table is about 22 KiB of static storage.
+
+This is a stop-gap in the sense of the rule in `CLAUDE.md`: it moves the point where an Open is refused and does not change what a refusal means.
+
+**Reference**
+None, this project's own design. The refusal of an Open past the pool is the design's (`docs/design/260924/userspace-filesystem.md`, the pool budget); the way the limits are written follows `system/service/init/pools.hpp`.
+
+**Verification**
+- A temporary probe that held 40 connections on one CPU: 12 answered with 16 rows, 40 answered with 256.
+- Full `boot_check` with the GPT disk on four CPUs: dbg 48 passed, rel 7/7, host-tests 186, ktest 135 passed, 0 failed, 17 skipped.
+- `SMP=1` with the GPT disk, 3 of 3 boots: pass. One VG disk, two VG disks, no disk: pass. The zero-filled disk still fails with `disk checks not run`, as intended. `SMP=2` with the GPT disk: pass.
+- clang-tidy and the format check on `btreefs.cpp`: clean.
+- Not measured: the cost of `allocate()`, which scans the table linearly, with 256 rows; and any real workload's number of connections.
+
+**Deliberately not done**
+- The root cause (above). A size cannot reach it; the repair item lists how it could be.
+- A permanent test that holds more connections than the old table had; the probe was temporary.
+- The same size for fshost, whose table is also 8 (`fshost.cpp`); whether it can meet the same refusal was not looked at.
+
+**How it was found**
+The user's reading of the entry above: with 16 rows, holding 15 would meet the same refusal, so the number should be set once and from a reason. The limits and the other servers' sizes were looked up, the row measured with a compile-time probe, and the three candidate sizes put to the user, who chose 256 and asked that it not be a bare literal. The user then pointed out that the work had gone to making the table fit instead of asking why a refusal was possible at all, which became the rule in `CLAUDE.md` and `AGENTS.md` and the repair item.
+
+**The user's prediction**
+None.
+
+**Three questions you should be able to answer**
+- Why can no table size make "hold N, then Open the N+1th" succeed, and what is the largest size this process could ever have?
+- Which part of 256 is a limit of the system and which part is a judgment?
+- Why does a bigger table leave the second cause untouched?

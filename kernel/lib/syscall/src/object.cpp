@@ -201,7 +201,7 @@ auto object_get_info(ours::Uandle const handle, InfoTopic const topic,
     }
 }
 
-/// Zircon's order: the parent with Enumerate (AccessDenied), the rights asked
+/// Order: parent must have Enumerate (else AccessDenied); requested rights must
 /// a subset of the parent's (AccessDenied), then the child by type -- a job's
 /// process, a process's thread (BadType for any other parent, NotFound for
 /// no such child). The handle is made from a reference of its own, never a

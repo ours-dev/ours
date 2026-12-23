@@ -90,7 +90,7 @@ auto VmaDispatcher::map(VmOptions const options, usize const vma_offset, VmoDisp
     // same rule -- its loader maps every image by segment
     // (elfload::mapping_pages()), stacks are read and write, the vDSO's code
     // read and execute -- so that none can start to ask for one unnoticed.
-    // Only the protection asked for now is checked: a ceiling may allow both
+    // Only the protection bits in this call are checked: a ceiling may allow both
     // (CanMapWrite and CanMapExecute), and vma_protect, when it lands, has to
     // refuse raising a mapping to both. W^X is a rule of the system here,
     // not something left to policy.
@@ -200,17 +200,12 @@ auto VmaDispatcher::map(VmOptions const options, usize const vma_offset, VmoDisp
     if (!!(options & VmOptions::PermExecute)) {
         mmuf |= mm::MmuFlags::Executable;
     }
-    // A physical VMO is a window onto existing memory the object does not
-    // own, device MMIO among it. The kernel already maps those pages
-    // Discache. A cached user mapping of the same page would return stale
-    // cache lines instead of the device. Write stays available: a driver
-    // reaches its device's registers through a physical VMO, and whether a
-    // page may be written at all is the handle's rights to say -- the clock
-    // page, a running counter, is handed out without Write, so a writable
-    // mapping of it is AccessDenied at the syscall before this is reached.
-    if (vmo.vmo()->type() == mm::VmObject::Type::Physical) {
-        mmuf |= mm::MmuFlags::Discache;
-    }
+    // Write stays available through a physical VMO: a driver reaches its
+    // device's registers that way, and whether a page may be written at all
+    // is the handle's rights to say -- the clock page, a running counter, is
+    // handed out without Write, so a writable mapping of it is AccessDenied at
+    // the syscall before this is reached. Whether the pages are cached is
+    // decided below with the rest of what a physical window needs.
     if (!!(options & VmOptions::CanMapRead)) {
         ceiling |= mm::VmaFlags::Read;
     }
@@ -232,16 +227,17 @@ auto VmaDispatcher::map(VmOptions const options, usize const vma_offset, VmoDisp
     // MapRange, a program that forgot it would map the window and then die on
     // its first access.
     //
-    // And uncached: what a program reaches through such a VMO is device memory,
-    // since no resource grants RAM, and a CPU that kept a register in its cache
-    // would read it stale and write it late. This is decided here, among the
-    // VMOs a program can hold, and not in mm for every physical object: the
-    // kernel maps frames of RAM as physical objects too (the IDT, the GDT), and
-    // a frame mapped uncached under one address and cached under another is
-    // a conflict the CPU does not define.
+    // Cached when the VMO's creator said so, uncached otherwise: it is the
+    // creator that knows whether this is RAM the kernel also maps cached, where
+    // a second attribute on the same frame is a conflict the CPU does not
+    // define, or a device, where a CPU that kept a register in its cache would
+    // read it stale and write it late. Uncached is what a window gets when
+    // nobody said, since that is the safe wrong answer for a device.
     if (vmo.is_physical()) {
         map_options |= mm::MapOptions::Resident;
-        mmuf |= mm::MmuFlags::Discache;
+        if (!vmo.vmo()->is_cached()) {
+            mmuf |= mm::MmuFlags::Discache;
+        }
     }
 
     // The VMO Arc is copied rather than moved: mapping does not consume a VMO,

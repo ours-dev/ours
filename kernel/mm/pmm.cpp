@@ -958,7 +958,6 @@ auto free_frames(PmFrame *frame) -> void {
     // that was never a block may come here, as order 0, which is what init()
     // leaves in its head (the bootstrap trampoline's buffer, the boot image's
     // pages once their VMO lets them go).
-    log::trace("Free frame({:X}, {})", frame_to_phys(frame), frame->order());
     free_block(*frame);
     observe_pressure();
 }

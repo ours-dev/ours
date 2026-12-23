@@ -157,7 +157,6 @@ auto test_distance_matrix_rejects_lying_count() -> void {
     slit->locality_count = 0x1'0000'0000ull;
     require(!acpi::numa::DistanceMatrix::from_table(*slit));
 
-    // Exactly filling the payload is fine.
     slit->locality_count = 2;
     auto matrix = acpi::numa::DistanceMatrix::from_table(*slit);
     require(bool(matrix));

@@ -35,6 +35,7 @@ source_set("userabi") {
     "//system/lib/bootfs",
     "//system/lib/elfload",
     "//kernel/lib/acpi",
+    "//kernel/lib/counter_export",
     "//kernel/lib/kelfload",
     "//kernel/lib/logz4",
     "//kernel/mm",

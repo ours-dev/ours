@@ -1,0 +1,138 @@
+# Copyright 2026 The Ours Authors. All rights reserved.
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+import("//build/cpp/cpp_interface.gni")
+import("//build/toolchain/toolchain_environment.gni")
+import("//system/component_manifest.gni")
+import("//system/user_executable.gni")
+
+# The counters service: the kernel's measurement counters as a directory of
+# files, which a program reads with the ordinary file calls. The kernel hands
+# user space two read-only VMOs (ours.boot.Counters, no system call): the
+# names and kinds of the counters, and their counts, one part a CPU. This
+# program holds both and nothing else, and serves the directory `counters`,
+# r*: each counter a file whose Read is its current value, each group of
+# counters a directory, and in each directory a `.group` file that reads the
+# whole group at once. The handle on a VMO is the capability to read the
+# counters, so the directory is only as reachable as the manifests make it,
+# and offering a subdirectory offers one group.
+#
+# The tree of names, the fold of the counts and the text are in
+# //system/lib/counters, which a program that maps the VMOs itself uses too.
+# What this directory adds is the handler (counters_service::Handler), which
+# the host tests drive without a Server. The program that serves it is
+# user-only, as every program is: GN defines every target of a file it loads,
+# and a user program does not configure in the host toolchain.
+
+cpp_interface("headers") {
+  public = [ "include/counters_service/handler.hpp" ]
+  public_deps = [
+    "//system/lib/counters:headers",
+    "//system/lib/ioservice:headers",
+    "//system/lib/protocols:headers",
+    "//system/lib/ustl:headers",
+    "//system/public",
+  ]
+}
+
+source_set("logic") {
+  sources = [ "src/handler.cpp" ]
+  public_deps = [
+    ":headers",
+    "//system/lib/counters",
+    "//system/lib/ioservice",
+  ]
+}
+
+executable("handler") {
+  testonly = true
+  sources = [ "test/handler_test.cpp" ]
+  deps = [
+    ":logic",
+    "//vendor/googletest:gtest",
+    "//vendor/googletest:gtest_main",
+  ]
+}
+
+group("tests") {
+  testonly = true
+  deps = [ ":handler" ]
+}
+
+if (!is_host_toolchain) {
+  assert(toolchain_environment == "user",
+         "counters must be built in a //build/toolchain/ours:user-* toolchain")
+
+  # The program (src/counters.cpp): maps the two VMOs, builds the tree of
+  # names, serves the directory `counters` from its outgoing directory on a
+  # Loop, and exits when the kernel's counters are not usable.
+  user_executable("counters") {
+    visibility = [ ":*" ]
+    sources = [ "src/counters.cpp" ]
+    deps = [
+      ":logic",
+      "//system/lib/ddk",
+      "//system/lib/ioservice:outgoing",
+      "//system/lib/loop",
+      "//system/lib/protocols:client",
+    ]
+  }
+
+  # The service checked from a client's side, on the target (see the file's
+  # own comment): the program that is offered `counters` and nothing else.
+  user_executable("counters_checks") {
+    visibility = [ ":*" ]
+    sources = [ "checks/counters_checks.cpp" ]
+    deps = [
+      "//system/lib/counters:client",
+      "//system/lib/fsio",
+      "//system/lib/protocols",
+    ]
+  }
+
+  # Uses the directory `counters`, r*, which dev's root.cm offers from the
+  # service, and holds nothing else.
+  component_manifest("counters_checks.cm") {
+    visibility = [ "//kernel/products/image/*" ]
+    program = ":counters_checks"
+    manifest = {
+      use = [
+        {
+          directory = "counters"
+          path = "/counters"
+          rights = [ "r*" ]
+        },
+      ]
+    }
+  }
+
+  # Uses one built-in, ours.boot.Counters: the descriptors and the counts, two
+  # read-only VMOs, which is the whole of what it holds. Provides the
+  # directory `counters`, r*, to its parent: the root decides who gets it, and
+  # a subdirectory (counters/schedule) can be offered on its own.
+  component_manifest("counters.cm") {
+    visibility = [ "//kernel/products/image/*" ]
+    program = ":counters"
+    manifest = {
+      use = [
+        {
+          protocol = [ "ours.boot.Counters" ]
+        },
+      ]
+      capabilities = [
+        {
+          directory = "counters"
+          path = "/counters"
+          rights = [ "r*" ]
+        },
+      ]
+      expose = [
+        {
+          directory = "counters"
+          from = "self"
+        },
+      ]
+    }
+  }
+}

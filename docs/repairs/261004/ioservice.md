@@ -12,7 +12,7 @@ Latent, not visible at today's sizes. Every Open costs, for each segment of its 
 `ioservice::Tree` keeps a directory's children as one singly linked list threaded through the nodes, in name order (`system/lib/ioservice/src/tree.cpp`, `Tree::find_child()` and `Tree::add_child()`). The list needs no storage beyond the nodes, which matters with no heap, and gives ReadDirents its name order and an O(1) cursor for free. Finding a name in it is linear. The Rust vfs keeps a `BTreeMap<Name, Arc<dyn DirectoryEntry>>` per directory (`src/storage/lib/vfs/rust/src/directory/simple.rs:44-57`), O(log N) per lookup and insertion.
 
 **Change**
-Measure first, as CLAUDE.md asks of performance work: Opens per second of `bin/<last>` against the number of entries in `bin/`, and the time to build the tree from the dev BootFS, on the host (the core runs there) and, once step 13 lands, on the target. If it matters, the candidates are:
+Measure first, as for any performance work: Opens per second of `bin/<last>` against the number of entries in `bin/`, and the time to build the tree from the dev BootFS, on the host (the core runs there) and, once step 13 lands, on the target. If it matters, the candidates are:
 - a sorted array of child ids per directory, filled once at ingest, searched by binary search; needs per-directory storage, sized at ingest, and keeps ReadDirents' cursor an index;
 - a hash of the name in each node, compared before the string, which keeps the list and cuts the cost of a miss to one integer compare per child;
 - an intrusive balanced tree (ustl has intrusive containers), O(log N) for both, at two or three links per node.

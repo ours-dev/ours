@@ -2,8 +2,8 @@
 """Check the layout of the Markdown this repo's agents write.
 
 Many agents write documents here in turn, and left alone each invents its own
-layout. This checks the mechanical part of the standard set out in the
-"Formatting" section of CLAUDE.md, using the templates as the source of truth
+layout. This checks the mechanical part of the repository's document layout
+standard, using the templates as the source of truth
 for which fields and headings a document must have:
 
     docs/changes/TEMPLATE.md   fields of a change record entry
@@ -64,7 +64,7 @@ SLUG = r"[a-z0-9]+(?:-[a-z0-9]+)*"
 CHANGES_PATH = re.compile(rf"^docs/changes/(\d{{6}})/({SLUG})\.md$")
 REPAIRS_PATH = re.compile(rf"^docs/repairs/(\d{{6}})/({SLUG})\.md$")
 DESIGN_PATH = re.compile(rf"^docs/design/(\d{{6}})/({SLUG})\.md$")
-TASK_PATH = re.compile(rf"^\.agents/tasks/({SLUG})/([A-Z][A-Z0-9-]*)\.md$")
+TASK_PATH = re.compile(rf"^\.agents/tasks/(?:archive/\d{{4}}/)?({SLUG})/([A-Z][A-Z0-9-]*)\.md$")
 PERF_PATH = re.compile(rf"^docs/perf/(\d{{6}})/({SLUG})\.md$")
 
 WRAP_COLUMNS = 80  # instruction files are read raw; documents are not hard-wrapped
@@ -448,8 +448,8 @@ def claude_hook(stdin_text: str) -> int:
     shown = "\n".join(f"  line {v.line}: {v.rule}: {v.message}" for v in violations[:15])
     more = f"\n  ... and {len(violations) - 15} more" if len(violations) > 15 else ""
     print(claude_hook_helpers.block(
-        f"{rel} does not follow the repo's document layout standard (the Formatting section of CLAUDE.md, "
-        f"and the templates it names). Fix this before going on:\n{shown}{more}\n"
+        f"{rel} does not follow the repo's document layout standard (see the TEMPLATE.md of "
+        f"each document kind). Fix this before going on:\n{shown}{more}\n"
         "Check again with: python3 scripts/lint_docs.py --changed " + rel))
     return 0
 

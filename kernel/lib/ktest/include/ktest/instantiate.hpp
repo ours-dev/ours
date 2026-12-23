@@ -6,7 +6,7 @@
 // `KTEST_P`/`KTEST_F_P` declare one record per value over it, and
 // `KTEST_TYPE_LIST` with `KTEST_T` does the same over a list of types. Each
 // instantiation is its own `hsien::TestRecord` named `Suite.Name/0`,
-// `Suite.Name/1`, ... — GoogleTest's `/N` suffix convention — so the runner
+//`Suite.Name/1`, ...
 // reports and selects them exactly like plain tests and none of this needs
 // runner changes.
 //

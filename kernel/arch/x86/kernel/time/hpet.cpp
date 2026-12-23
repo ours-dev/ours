@@ -320,7 +320,6 @@ static auto hpet_init_internal() -> Status {
         return Status::InvArgs;
     }
 
-    // HZ: How many ticks in one second.
     HPET_FREQUENCY = (FEMTOSECONDS_PER_SECOND + period - 1) / period;
     log::info("HPET Frequency = {}", HPET_FREQUENCY);
 

@@ -33,6 +33,7 @@ group("commands") {
     "mm:vmo-io-bench",
     "object:handle-lookup-bench",
     "sched:inversion-bench",
+    "sched:slice-bench",
     "sched:steal-bench",
     "sched:switch-bench",
     "sched:waitkey-bench",

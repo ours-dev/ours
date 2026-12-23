@@ -112,7 +112,10 @@ def first_push_base(cwd: Path = ROOT) -> str:
     if pushed:
         refs = [ref for ref in refs if ref != PUSHED_BRANCH.format(pushed)]
     if not refs:
-        raise CiError(f"first push: none of {', '.join(FIRST_PUSH_CANDIDATES)} exists")
+        try:
+            return git("rev-parse", "HEAD~1", cwd=cwd).strip()
+        except CiError as error:
+            raise CiError(f"first push: none of {', '.join(FIRST_PUSH_CANDIDATES)} exists") from error
     nearest = None
     for ref in refs:
         try:
@@ -151,6 +154,37 @@ def run_step(name: str, command: list[str], env: Optional[dict] = None) -> bool:
                   "" if result.returncode == 0 else f"exit {result.returncode}")
 
 
+def check_skill_links(cwd: Path = ROOT) -> list[str]:
+    """Verify every skill under .agents/skills/ has a valid symlink in .claude/skills/."""
+    skills_root = cwd / ".agents" / "skills"
+    claude_skills = cwd / ".claude" / "skills"
+    if not skills_root.is_dir():
+        return []
+    problems: list[str] = []
+    expected: dict[str, Path] = {}
+    for skill_md in sorted(skills_root.rglob("SKILL.md")):
+        skill_dir = skill_md.parent
+        expected[skill_dir.name] = skill_dir.resolve()
+    if not claude_skills.is_dir():
+        if expected:
+            problems.append("missing .claude/skills directory")
+        return problems
+    for name, target in expected.items():
+        link = claude_skills / name
+        if not link.exists() and not link.is_symlink():
+            problems.append(f"missing symlink: .claude/skills/{name} -> {target.relative_to(cwd.resolve())}")
+        elif not (link / "SKILL.md").is_file():
+            problems.append(f"broken symlink: .claude/skills/{name}")
+        elif link.resolve() != target:
+            problems.append(f"mismatched symlink: .claude/skills/{name}")
+    for entry in sorted(claude_skills.iterdir()):
+        if entry.is_symlink() and not (entry / "SKILL.md").is_file():
+            msg = f"broken symlink: .claude/skills/{entry.name}"
+            if msg not in problems:
+                problems.append(msg)
+    return problems
+
+
 def check(base: str) -> bool:
     try:
         start = merge_base(base)
@@ -170,6 +204,15 @@ def check(base: str) -> bool:
             results.append(report(name, True, "nothing changed"))
             continue
         results.append(run_step(name, [python, f"scripts/{script}", *flags, *chosen], env))
+    if any(path.endswith(SOURCE_SUFFIXES) for path in paths):
+        results.append(run_step("verify-comments", [python, "scripts/verify_production_comments.py"]))
+    else:
+        results.append(report("verify-comments", True, "nothing changed"))
+    link_problems = check_skill_links()
+    for problem in link_problems:
+        print(f"skill-links: {problem}", flush=True)
+    results.append(report("skill-links", not link_problems,
+                          "" if not link_problems else f"{len(link_problems)} issue(s)"))
     results.append(run_step("script-tests", [python, "-m", "unittest", "discover", "-s",
                                              "scripts", "-p", "test_*.py"]))
     return all(results)

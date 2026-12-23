@@ -464,7 +464,6 @@ namespace {
                     "and works as before: no mark is left on its other line, and nothing was told");
         auto _ = table->detach(probe.action); // Clean-up; the check above is the result.
 
-        // An action with no cancel hook.
         Hooked hookless(irq::RegistrationOptions::None, nullptr);
         Hooked hooked(irq::RegistrationOptions::None, &hooked_cancel);
         auto const ok =

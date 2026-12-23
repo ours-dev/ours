@@ -69,7 +69,6 @@ auto x86_init_mmu_early() -> void {
 }
 
 auto x86_setup_mmu() -> void {
-    // Unmap low address.
     reinterpret_cast<arch::PteVal volatile *>(mem::KERNEL_PGD)[0] = 0;
     x86_tlb_global_invalidate();
 }

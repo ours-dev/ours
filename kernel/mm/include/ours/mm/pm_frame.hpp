@@ -28,7 +28,7 @@ namespace ours::mm {
 class VmCowPages;
 
 namespace page {
-    /// What a frame is used for now, and so which payload of PageFrame is
+    /// The frame's current use, and so which payload of PageFrame is
     /// live: one value at a time, rewritten whenever the frame changes hands
     /// (become(), the buddy). A use, not a kind of page: whether a frame was
     /// held since boot is not a use but a fact about it whatever its use, so
@@ -201,7 +201,7 @@ namespace page {
     /// A second-level table of an address space whose mappings change in part
     /// (a user one) keeps, for every 2 MiB leaf it holds, one zeroed table to
     /// split that leaf into (PageTableDeposits, decision D4 of
-    /// .agents/tasks/large-pages). They are a chain through these bodies:
+    /// .agents/tasks/archive/2610/large-pages). They are a chain through these bodies:
     /// |deposits| on the table that holds the leaves names the first, and
     /// |next_deposit| on each table set aside names the one after it. A chain of
     /// bare pointers rather than the descriptor's list hook, because the head

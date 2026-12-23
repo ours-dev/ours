@@ -476,7 +476,6 @@ class MirrorTable {
             auto const paddr_changing =
                 (*existing & X86_PG_FRAME) != std::to_underlying(cursor.paddr());
             if (valid && action == ExistingEntryAction::Skip) {
-                // Left as it is.
             } else if (valid && action == ExistingEntryAction::Upgrade && !paddr_changing) {
                 if (!ro) {
                     update_entry(cm, Level::PageTable, cursor.vaddr(), existing, cursor.paddr(),

@@ -1,8 +1,6 @@
 /// SPDX-License-Identifier: MIT
 /// Copyright (c) 2026 ours Developers
 ///
-/// PROVENANCE: adapted from Fuchsia's src/lib/llvm-profdata (Copyright 2021 The
-/// Fuchsia Authors, BSD-style license).
 #include <profdata/profdata.hpp>
 
 #include <algorithm>

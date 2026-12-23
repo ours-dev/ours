@@ -243,7 +243,7 @@ A test that divides by zero or dereferences a bad kernel pointer is the one fail
 
 | Where the fault comes from | What happens today | Can a test observe it? |
 |---|---|---|
-| Kernel-mode `#DE`/`#UD`/`#GP`, or `#PF` on a kernel address (`kernel/arch/x86/kernel/faults.cpp:145-245`) | `panic_exception()` prints the vector, error code and registers, then halts the CPU in a loop (`faults.cpp:50-71`); no panic banner and no crash record | Only as a dead machine: the register dump is already on the serial line, and the host's silence NMI makes the lockup detector print every CPU's state |
+| Kernel-mode `#DE`/`#UD`/`#GP`, or `#PF` on a kernel address (`kernel/arch/x86/kernel/faults.cpp:145-245`) | `panic_exception()` prints the vector, error code and registers, then panics: one banner, every CPU stopped, a crash record | Only as a death test: the panic ends the run |
 | A fault inside the user-copy window (`kernel/arch/x86/kernel/user_copy.cpp:50-72`) | the page-fault handler sees the thread's `RUN_FAULT_HANDLER` resume slot and hands the fault back to the copy routine, which returns an error | Yes — `copy_from_user`/`copy_to_user` style checks, which the existing user-copy tests already use |
 | A ring-3 fault (`#DE`/`#PF`/`#UD`/`#GP` in user code) | packaged as `task::ExceptionContext` and delivered to the thread's or process's exception channel, then the process is killed (`faults.cpp:96-125,311-333`) | Yes — a kernel test can watch a user thread or process die |
 

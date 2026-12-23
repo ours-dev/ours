@@ -54,7 +54,7 @@ Two fresh worktrees at one commit, the second built from the cache the first fil
 Low: performance only, nothing built is wrong. It is most of a warm build: 5.6 of its 6.6 s.
 
 **Symptom**
-In the warm build of `.agents/tasks/build-cache/RESULT.md`, every compile was done 2.0 s in and the images were packed by 2.6 s; from then until 6.6 s exactly one edge ran at a time, each a host test link. In all three builds measured there (no cache, cold, warm) the 164 links that ran never overlapped, by the start and end times in `.ninja_log`. `out/bringup.x86/build.ninja` has `pool build_config_highmem` with `depth = 1`. In a cold build the links hide behind the compiles, except at the end: in the uncached build the last compile ended at 29.6 s and the last link at 31.6 s.
+In the warm build of `.agents/tasks/archive/2610/build-cache/RESULT.md`, every compile was done 2.0 s in and the images were packed by 2.6 s; from then until 6.6 s exactly one edge ran at a time, each a host test link. In all three builds measured there (no cache, cold, warm) the 164 links that ran never overlapped, by the start and end times in `.ninja_log`. `out/bringup.x86/build.ninja` has `pool build_config_highmem` with `depth = 1`. In a cold build the links hide behind the compiles, except at the end: in the uncached build the last compile ended at 29.6 s and the last link at 31.6 s.
 
 **Cause**
 The objects:
@@ -81,7 +81,7 @@ A warm build of `out/bringup.x86` in a fresh worktree shows links overlapping in
 ## 6. On a cache miss ccache runs the preprocessor before the compiler, so a cold build costs a fifth more than no cache, and an edit-build cycle is all misses
 
 **Severity**
-Low: performance only. A cold full build took 38.4 s and 493.9 s of CPU against 31.6 s and 405.0 s without the cache, 22% more of each (`.agents/tasks/build-cache/RESULT.md`, one run each).
+Low: performance only. A cold full build took 38.4 s and 493.9 s of CPU against 31.6 s and 405.0 s without the cache, 22% more of each (`.agents/tasks/archive/2610/build-cache/RESULT.md`, one run each).
 
 **Symptom**
 One kernel compile, `kernel_x86.dbg.0/obj/kernel/top/top.panic.cpp.o`, run into an empty cache with `CCACHE_LOGFILE` set, logged `Running preprocessor` (89 ms) and then `Running real compiler` (565 ms).

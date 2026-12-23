@@ -19,8 +19,10 @@ source_set("protocols") {
   sources = [
     "src/acpi.cpp",
     "src/block.cpp",
+    "src/counters.cpp",
     "src/dev.cpp",
     "src/fshost.cpp",
+    "src/input.cpp",
     "src/io.cpp",
     "src/nvme_control.cpp",
     "src/process.cpp",
@@ -44,9 +46,12 @@ cpp_interface("headers") {
   public = [
     "include/prot/acpi.hpp",
     "include/prot/block.hpp",
+    "include/prot/counters.hpp",
     "include/prot/dev.hpp",
     "include/prot/fshost.hpp",
+    "include/prot/input.hpp",
     "include/prot/io.hpp",
+    "include/prot/metrics.hpp",
     "include/prot/nvme_control.hpp",
     "include/prot/process.hpp",
     "include/prot/resource.hpp",
@@ -81,6 +86,8 @@ if (!is_host_toolchain && toolchain_environment == "user") {
   source_set("client") {
     sources = [
       "src/acpi_client.cpp",
+      "src/counters_client.cpp",
+      "src/input_client.cpp",
       "src/resource_client.cpp",
     ]
     public_deps = [
@@ -95,7 +102,9 @@ if (!is_host_toolchain && toolchain_environment == "user") {
     public = [
       "include/prot/acpi_client.hpp",
       "include/prot/block_client.hpp",
+      "include/prot/counters_client.hpp",
       "include/prot/dev_client.hpp",
+      "include/prot/input_client.hpp",
       "include/prot/nvme_control_client.hpp",
       "include/prot/resource_client.hpp",
       "include/prot/virtio_control_client.hpp",
@@ -113,6 +122,8 @@ group("tests") {
   testonly = true
   public_deps = [
     "test:block($host_toolchain)",
+    "test:counters($host_toolchain)",
+    "test:counters_client($host_toolchain)",
     "test:block_client($host_toolchain)",
     "test:dev_client($host_toolchain)",
     "test:dev($host_toolchain)",
@@ -124,6 +135,8 @@ group("tests") {
     "test:process($host_toolchain)",
     "test:virtio_control($host_toolchain)",
     "test:virtio_control_client($host_toolchain)",
+    "test:input($host_toolchain)",
+    "test:input_client($host_toolchain)",
     "test:resource($host_toolchain)",
     "test:resource_client($host_toolchain)",
     "test:acpi($host_toolchain)",

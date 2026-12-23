@@ -4,6 +4,7 @@
 
 #include <utility>
 
+#include "resource.hpp"
 #include <ours/irq/mod.hpp>
 #include <ours/object/handle.hpp>
 #include <ours/object/handle_table.hpp>
@@ -11,7 +12,6 @@
 #include <ours/object/interrupt_event_dispatcher.hpp>
 #include <ours/object/port_dispatcher.hpp>
 #include <ours/object/process_dispatcher.hpp>
-#include <ours/object/resource_dispatcher.hpp>
 #include <ours/object/virtual_interrupt_dispatcher.hpp>
 #include <ours/status.hpp>
 
@@ -48,7 +48,7 @@ auto interrupt_create(ours::Uandle const resource, u32 const line, InterruptOpti
             return status;
         }
     } else {
-        if (auto const status = object::validate_ranged_resource(resource, RsrcKind::Irq, line, 1);
+        if (auto const status = check_resource_range(resource, RsrcKind::Irq, line, 1);
             status != Status::Ok) {
             return status;
         }
@@ -95,8 +95,7 @@ auto interrupt_map(ours::Uandle const resource, u32 const domain, u32 const sour
     if (source == static_cast<u32>(HIrqNum::Invalid)) {
         return Status::InvArgs;
     }
-    if (auto const status = object::validate_root_resource(resource, RsrcKind::Irq);
-        status != Status::Ok) {
+    if (auto const status = check_resource_root(resource, RsrcKind::Irq); status != Status::Ok) {
         return status;
     }
 

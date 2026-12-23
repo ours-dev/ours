@@ -14,7 +14,7 @@ This chapter is a tutorial. You copy `examples/echo`, the small server that ship
 You need a build that boots the untouched tree. [00-setup.md](00-setup.md) says what the build needs in `prebuilt/`, and [the README](README.md#build-and-boot-the-dev-image) says what the verify script does. From the root of your checkout:
 
 ```bash
-python3 .agents/skills/verify/scripts/boot_check.py --only rel --out out/hello
+./ours test --only rel --out out/hello
 ```
 
 `--only rel` boots the dev image (`kernel.dev.obi`; the script calls it `rel`), the one with a root. `--out out/hello` is a build directory of your own, which the script configures on first use. A pass looks like this, with paths shortened and numbers that will differ on your machine. The first build took 34 s on the machine used for this chapter; with the build done, a rebuild and a boot took about 7 s:
@@ -50,7 +50,7 @@ A server is spread over seven places. The table lists them in the order you meet
 
 The client is `routing_checks`, the dev image's test component, which already acts as echo's client. Every `file:line` in this chapter is a file of the tree as it stands, so you can open it, and code under a `file:line` is copied exactly from there. The code you write yourself is not in the tree. It is shown in blocks that carry no `file:line`, and it is what was built and booted for this chapter: the `main` of level 1, the stub class of level 2a, and the client's check in levels 2b, 3 and 4 (a few dozen lines in all). Everything else you paste is echo's, renamed.
 
-These edits change the dev image and its test component for good, so make them on a branch you can throw away; `python3 scripts/new_worktree.py <branch>` makes a copy of the checkout under `.worktrees/`, ready to build. The finished copy is named by a group in `examples/BUILD.gn` and by the root `BUILD.gn`, so that the default build compiles it. Yours needs neither: the root's manifest is what pulls it into the image.
+These edits change the dev image and its test component for good, so make them on a branch you can throw away; `./ours worktree <branch>` makes a copy of the checkout under `.worktrees/`, ready to build. The finished copy is named by a group in `examples/BUILD.gn` and by the root `BUILD.gn`, so that the default build compiles it. Yours needs neither: the root's manifest is what pulls it into the image.
 
 ## Level 0: choose, and define the protocol
 
@@ -635,7 +635,7 @@ rel        FAIL  no "init: hello exited with 0", "routing_checks: hello checked"
 
 Put the call back. Run the command without `--only rel`: it boots the debug image too, so the output has a `dbg` line as well (that image starts no components), and the `rel` line now ends in `8/8 required`. A check you have never seen fail proves nothing.
 
-Last, format what you wrote and compare it with the finished copy. Renaming changes line lengths, in both directions (`echo_string` becomes the shorter `greet`, and `STOP`'s declaration goes from 100 columns to 102 and has to be wrapped), and the repository's pre-commit hook refuses C++ and GN files that are not formatted. Format the C++ files under `examples/hello` and the lines you changed in `routing_checks.cpp` with `python3 scripts/format_cpp.py <file>`, and the GN files with `python3 scripts/format_gn.py <file>`. Then `git status examples/hello` prints nothing, and `git diff -- examples/hello` prints nothing: your server is the finished copy.
+Last, format what you wrote and compare it with the finished copy. Renaming changes line lengths, in both directions (`echo_string` becomes the shorter `greet`, and `STOP`'s declaration goes from 100 columns to 102 and has to be wrapped), and the repository's pre-commit hook refuses C++ and GN files that are not formatted. Format the C++ files under `examples/hello` and the lines you changed in `routing_checks.cpp` with `./ours fmt cpp <file>`, and the GN files with `./ours fmt gn <file>`. Then `git status examples/hello` prints nothing, and `git diff -- examples/hello` prints nothing: your server is the finished copy.
 
 Then read your server once against [the checklist](06-checklist.md#what-a-first-version-needs), which picks the items a first version cannot do without, and the walks of [its review section](06-checklist.md#review). Two to start with: every `return` in `serve` and `greet` is `Rearm` or `Close`, and `Rearm` only after the message was read; and every handle has one owner at each moment: the channel is the Loop's once `add` succeeds, the handles of a message you reject are closed, the port is the Loop's.
 

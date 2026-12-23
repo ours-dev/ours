@@ -77,7 +77,6 @@ struct Bare {
     }
 };
 
-// Lacks bump and peek.
 struct Lacking {
     auto name() const -> char const * {
         return "lacking";

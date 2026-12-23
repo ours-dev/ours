@@ -310,7 +310,6 @@ auto scratch_aligns_the_floor_up() -> void {
             map, ours::PhysAddr{0x40001}, 0x1000, PAGE);
         require(found.is_some() && found.value() == ours::PhysAddr{0x41000});
 
-        // A larger alignment rounds further.
         auto const aligned = bootshim::LegacyMemoryTranslator::find_scratch(
             map, ours::PhysAddr{0x40001}, 0x1000, 0x10000);
         require(aligned.is_some() && aligned.value() == ours::PhysAddr{0x50000});

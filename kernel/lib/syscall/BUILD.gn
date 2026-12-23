@@ -43,6 +43,8 @@ source_set("syscall") {
     "src/pager.cpp",
     "src/port.cpp",
     "src/process.cpp",
+    "src/resource.cpp",
+    "src/resource.hpp",
     "src/sampler.cpp",
     "src/table.cpp",
     "src/task.cpp",

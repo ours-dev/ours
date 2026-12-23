@@ -65,7 +65,6 @@ constexpr auto FOUR = [p = nullptr, q = nullptr, r = nullptr, s = nullptr] {
 static_assert(std::is_constructible_v<Function<bool()>, decltype(THREE)>);
 static_assert(!std::is_constructible_v<Function<bool()>, decltype(FOUR)>);
 
-// Only callables matching the signature construct.
 static_assert(!std::is_constructible_v<Function<int()>, int>);
 static_assert(!std::is_constructible_v<Function<int(int)>, Bytes<8>>);
 

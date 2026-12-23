@@ -185,13 +185,10 @@ TEST(OursProcessAddArgs, DecodeRefusals) {
     auto extra_nul = good;
     extra_nul.bytes[24] = 0;
     EXPECT_TRUE(refused(extra_nul.view()));
-    // Cut inside the fixed part.
     EXPECT_TRUE(refused(good.cut(23)));
-    // No handles.
     auto with_handle = good;
     with_handle.handles.push_back(JOB);
     EXPECT_TRUE(refused(with_handle.view()));
-    // One-way: no txid.
     auto with_txid = good;
     with_txid.set_u32(0, 1);
     EXPECT_TRUE(refused(with_txid.view()));
@@ -311,7 +308,6 @@ TEST(OursProcessAddHandles, DecodeRefusals) {
     one_handle_more.handles.push_back(handle(2));
     one_handle_more.set_u32(16, 3);
     EXPECT_TRUE(refused(one_handle_more.view()));
-    // The padding is zero.
     auto pad = good;
     pad.set_u32(20, 1);
     EXPECT_TRUE(refused(pad.view()));
@@ -327,7 +323,6 @@ TEST(OursProcessAddHandles, DecodeRefusals) {
     auto invalid = good;
     invalid.handles[1] = Uandle::Invalid;
     EXPECT_TRUE(refused(invalid.view()));
-    // One-way: no txid.
     auto with_txid = good;
     with_txid.set_u32(0, 1);
     EXPECT_TRUE(refused(with_txid.view()));
@@ -423,16 +418,13 @@ TEST(OursProcessAddNames, DecodeRefusals) {
         broken.set_u32(20, size);
         EXPECT_TRUE(refused(broken.view())) << "size " << size;
     }
-    // The last path without its NUL.
     auto unterminated = good;
     unterminated.set_u32(20, 10);
     EXPECT_TRUE(refused(unterminated.cut(good.bytes.size() - 1)));
-    // Bytes after the last NUL.
     auto trailing = good;
     trailing.bytes.push_back('x');
     trailing.set_u32(20, 12);
     EXPECT_TRUE(refused(trailing.view()));
-    // Cut before the paths.
     EXPECT_TRUE(refused(good.cut(31)));
     // A handle field without HANDLE_PRESENT, and an invalid handle.
     auto absent = good;
@@ -441,7 +433,6 @@ TEST(OursProcessAddNames, DecodeRefusals) {
     auto invalid = good;
     invalid.handles[0] = Uandle::Invalid;
     EXPECT_TRUE(refused(invalid.view()));
-    // One-way: no txid.
     auto with_txid = good;
     with_txid.set_u32(0, 1);
     EXPECT_TRUE(refused(with_txid.view()));
@@ -541,7 +532,6 @@ TEST(OursProcessLaunch, DecodeRefusals) {
         EXPECT_TRUE(refused(broken.view())) << "name_size " << name_size;
     }
     EXPECT_TRUE(refused(good.cut(27)));
-    // Two handles, both present and valid.
     auto one_handle = good;
     one_handle.handles.pop_back();
     EXPECT_TRUE(refused(one_handle.view()));
@@ -562,7 +552,6 @@ TEST(OursProcessLaunch, DecodeRefusals) {
         broken.set_u32(0, txid);
         EXPECT_TRUE(refused(broken.view())) << "txid " << txid;
     }
-    // Another method's ordinal.
     auto other = good;
     wire::store(std::span{other.bytes}, 8, prot::process::ADD_ARGS.ordinal);
     EXPECT_TRUE(refused(other.view()));
@@ -609,7 +598,6 @@ TEST(OursProcessLaunchReply, Refusals) {
         auto const decoded = prot::process::decode_launch_reply(message, txid);
         return decoded.is_err() && decoded.unwrap_err() == Status::InvArgs;
     };
-    // Another request's reply.
     EXPECT_TRUE(refused(good.view(), 6));
     // Ok without its process, or with one more.
     auto no_handle = good;
@@ -621,7 +609,6 @@ TEST(OursProcessLaunchReply, Refusals) {
     auto absent = good;
     absent.set_u32(20, 0);
     EXPECT_TRUE(refused(absent.view(), 5));
-    // A failure that carries a process.
     auto failure_with_process = good;
     failure_with_process.set_u32(16, static_cast<u32>(Status::InvArgs));
     EXPECT_TRUE(refused(failure_with_process.view(), 5));

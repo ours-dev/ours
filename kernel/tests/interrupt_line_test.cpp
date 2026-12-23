@@ -2,7 +2,7 @@
 /// Copyright (c) 2026 ours Developers
 //
 // InterruptLine.CreateDeliveryMaskingAndTeardownOnAPhysicalLine: interrupt
-// objects on a physical line (.agents/tasks/microkernel-interrupts/PLAN.md,
+// objects on a physical line (.agents/tasks/archive/2610/microkernel-interrupts/PLAN.md,
 // step 11). dbg image only: it is the one with a kernel shell, and with the
 // assertions this relies on.
 //

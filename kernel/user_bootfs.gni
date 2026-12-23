@@ -13,7 +13,7 @@ import("//build/obi/obi_input.gni")
 #     against, and on dev the component manifests under meta/.
 # userboot finds this item in the boot image, decompresses it into a VMO and
 # hands that on, so the kernel never reads it
-# (.agents/tasks/userboot-bootfs/DESIGN.md). What user space may see is
+# (.agents/tasks/archive/2610/userboot-bootfs/DESIGN.md). What user space may see is
 # therefore decided here, by what goes into the item, and not by a list the
 # kernel applies at boot.
 #

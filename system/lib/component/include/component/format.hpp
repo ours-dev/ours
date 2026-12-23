@@ -155,7 +155,6 @@ struct Arg final {
     String value;
 };
 
-/// A child: its name in its parent, and its URL, fuchsia-boot:///#meta/<n>.cm
 /// (D26).
 struct Child final {
     String name;

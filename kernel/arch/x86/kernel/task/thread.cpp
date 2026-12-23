@@ -37,7 +37,6 @@ auto X86Thread::switch_thread(Thread *prev, Thread *next) -> void {
     auto &prev_arch = prev->m_arch_thread;
     auto &next_arch = next->m_arch_thread;
 
-    // Set stack pointer which was used at privilege 0.
     x86_set_tss_sp(next->kernel_stack().top());
 
     swap_gsbase_and_fsbase(next_arch.m_gs_base, next_arch.m_fs_base, &prev_arch.m_gs_base,

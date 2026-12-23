@@ -200,7 +200,7 @@ namespace {
         for (usize i = 0; i < THREADS; ++i) {
             object::KernelHandle<VmoDispatcher> vmo;
             Rights rights = Rights::None;
-            if (VmoDispatcher::create_paged(PAGE_SIZE, vmo, rights) != Status::Ok) {
+            if (VmoDispatcher::create_resident(PAGE_SIZE, vmo, rights) != Status::Ok) {
                 return false;
             }
             ustl::Arc<Dispatcher> dispatcher = vmo.release();

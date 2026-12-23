@@ -296,7 +296,6 @@ auto ClockEventDevice::arm_or_park(TimePoint<> expiry) -> Status {
         return Status::Ok;
     }
 
-    // When this device is sleeping, wake it up now.
     if (is_mode_oneshot_stopped()) {
         auto const status = switch_mode(Mode::Oneshot);
         if (Status::Ok != status) {

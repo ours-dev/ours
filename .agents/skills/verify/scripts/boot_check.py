@@ -84,34 +84,38 @@ END_MARKER = "--- end ---"  # the last line system/app/shell/shell.cpp prints
 # after END_MARKER: the reader keeps going until the marker and every one of
 # them have appeared, or the timeout runs out. On dev (rel), init is the root
 # of the component tree and starts routing_checks, which checks the namespace
-# it was given and says so (.agents/tasks/component-framework/PLAN.md, step
-# 13), and echo, which routing_checks reaches through its sibling route and
-# asks to stop, and whose exit the root reports (step 17), and files, whose
-# service node `stop` routing_checks connects to last, and whose exit the root
-# reports too (.agents/tasks/directory-capability, step 5). The root also says
-# it holds the roots of the interrupt lines and I/O ports that userboot hands
-# on (.agents/tasks/microkernel-interrupts/PLAN.md, step 9); dbg_1 has no
-# root, and its shell checks those resources itself. And the root starts the
-# PS/2 keyboard driver, which says when it holds the keyboard's line and
-# then logs each key KEYS types (step 12).
+# it was given and says so
+# (.agents/tasks/archive/2610/component-framework/PLAN.md, step 13), and echo,
+# which routing_checks reaches through its sibling route and asks to stop, and
+# whose exit the root reports (step 17), and files, whose service node `stop`
+# routing_checks connects to last, and whose exit the root reports too
+# (.agents/tasks/directory-capability, step 5). The root also says it holds the
+# roots of the interrupt lines and I/O ports that userboot hands on
+# (.agents/tasks/archive/2610/microkernel-interrupts/PLAN.md, step 9); dbg_1
+# has no root, and its shell checks those resources itself. And the root starts
+# the PS/2 keyboard driver, which says when it holds the keyboard's line and
+# hands each key KEYS types to the shell.
 REQUIRED = {
     "dbg": [],
     "rel": [
         "routing_checks: passed",
+        "counters_checks: passed",
+        "syscall_contract: passed",
         "init: echo exited with 0",
         "init: files exited with 0",
         "init: holding the IRQ and I/O port resources",
         "pc-ps2: ready",
-        "pc-ps2: key a",
-        "pc-ps2: key A",
+        # What the command KEYS types prints. The line as typed has two spaces, so only the
+        # command's own output matches: the keys reached the shell and it ran them.
+        "ps2 OK",
     ],
 }
 
-# Keys typed into an image once a line says its keyboard driver is ready:
+# Keys typed into an image once a line says its shell takes the keyboard:
 # that line, then each key as QEMU's `sendkey` names it. The monitor's
-# `sendkey` presses each key and releases it, a modifier first and last:
-# "a" is the driver's lower-case path, "shift-a" its shift state. Only dev
-# (rel) has the driver: it is a component of the root.
+# `sendkey` presses each key and releases it, a modifier first and last, so
+# "shift-o" is the driver's shift state. The keys spell `echo ps2  OK`. Only
+# dev (rel) has the driver: it is a component of the root.
 #
 # They go to a monitor of their own, on a socket (Boot.start), and not to
 # the one `-serial mon:stdio` puts behind Ctrl-A c (scripts/qemu_boot.py).
@@ -123,7 +127,8 @@ REQUIRED = {
 # would let a failing boot pass.
 KEYS = {
     "dbg": None,
-    "rel": ("pc-ps2: ready", ["a", "shift-a"]),
+    "rel": ("shell: keyboard ready",
+            ["e", "c", "h", "o", "spc", "p", "s", "2", "spc", "spc", "shift-o", "shift-k", "ret"]),
 }
 # Seconds of console silence, after the kernel's first line and before the
 # end marker, after which QEMU's monitor is sent `nmi`: the hang hunt's own
@@ -646,6 +651,8 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--only", choices=sorted(IMAGES), help="boot one image instead of both")
     parser.add_argument("--timeout", type=float, default=60, help="seconds per boot (default: 60)")
     parser.add_argument("--no-tests", action="store_true", help="skip the host tests and the kernel tests")
+    parser.add_argument("--no-host-tests", action="store_true",
+                        help="skip only the host tests, for a caller that runs them itself")
     parser.add_argument("--ktest-skip", action="append", default=[], metavar="Suite.Name",
                         help="leave this kernel test out of the ktest run; repeat for several")
     args = parser.parse_args(argv)
@@ -666,7 +673,8 @@ def main(argv: list[str]) -> int:
 
     # The host tests run beside the boots: they take seconds, a boot tens of
     # them, so the check takes no longer for running both.
-    tests = None if args.no_tests else HostTests(root, out, logdir)
+    skip_host = args.no_tests or args.no_host_tests
+    tests = None if skip_host else HostTests(root, out, logdir)
     if tests is not None:
         tests.start()
     for b in boots:

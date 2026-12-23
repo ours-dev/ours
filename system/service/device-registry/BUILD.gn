@@ -15,10 +15,11 @@ if (!is_host_toolchain) {
       "device-registry must be built in a //build/toolchain/ours:user-* toolchain")
 
   # The device tree (the device-namespace round,
-  # .agents/tasks/device-namespace/DESIGN.md): one directory where every
-  # device answers, whatever driver drives it. The program (device_registry.cpp)
-  # serves ours.dev.Registry, the publish protocol a driver puts its devices
-  # into the tree with, and exposes the tree itself as the directory `dev`.
+  # .agents/tasks/archive/2611/device-namespace/DESIGN.md): one directory where
+  # every device answers, whatever driver drives it. The program
+  # (device_registry.cpp) serves ours.dev.Registry, the publish protocol a
+  # driver puts its devices into the tree with, and exposes the tree itself as
+  # the directory `dev`.
   user_executable("device-registry") {
     visibility = [ ":*" ]
     sources = [ "device_registry.cpp" ]

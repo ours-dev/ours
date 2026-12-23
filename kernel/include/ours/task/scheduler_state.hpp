@@ -196,8 +196,21 @@ struct FairState {
     SchedTime deadline;
     SchedDuration vruntime;
     SchedDuration vdeadline;
-    SchedDuration vlag;
+    /// The service it was owed when it left the queue: its lag times the weight it had then,
+    /// negative if it owed. Not the lag, which is virtual time and stands for another amount of
+    /// service at another weight, and the weight can change before the thread is placed again.
+    WeightedTime owed;
+    /// What it owes and is not asked for while others wait for something it holds, in the same unit:
+    /// negative, or zero (Fair::take_owed()).
+    WeightedTime debt_aside;
+    /// The service that was left of its request then, in the same unit and for the same reason. For
+    /// a thread that is placed again without having slept, and goes on with the request.
+    WeightedTime request_left;
     usize generations;
+    /// Woken, and not run since (Fair::slice_left()).
+    bool is_awaiting_first_run;
+    /// Gave the CPU up (Fair::yield_thread()), and has not been picked since.
+    bool has_yielded;
 };
 
 /// The round-robin discipline's per-thread state: where the thread stands in
@@ -247,16 +260,10 @@ class Timeslice {
     friend class Scheduler;
     friend class Fair;
     friend class RoundRobin;
+    friend struct SchedulerTestAccess;
 
     u32 m_base;
     u32 m_extension;
-};
-
-class SchedulingState {
-    using Self = SchedulingState;
-
-  public:
-  private:
 };
 
 class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
@@ -336,10 +343,9 @@ class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
 
     /// This thread's virtual clock, the one Fair's run queue measures its average, lag and
     /// eligibility on: the real time it has been charged, scaled by its weight
-    /// (`to_virtual_time()`), from the queue's average less the lag it carried when it was last
-    /// placed (`avg_vruntime() - vlag`, `Fair::adjust_vlag()`). An accessor because `FairRunQueue`
-    /// is not a friend. Not comparable with `exec_runtime()`: that starts at zero and is not scaled
-    /// by the weight.
+    /// (`to_virtual_time()`), from the queue's average less its `placement_lag()` when it was
+    /// last placed (`Fair::adjust_vlag()`). An accessor because `FairRunQueue` is not a friend. Not
+    /// comparable with `exec_runtime()`: that starts at zero and is not scaled by the weight.
     [[nodiscard]]
     FORCE_INLINE
     auto vruntime() const -> SchedDuration {
@@ -356,8 +362,9 @@ class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
 
     /// What is left of the slice that started when this thread was last
     /// picked: the slice's length less the time charged since, never below
-    /// zero. When it ends is this CPU's preemption deadline
-    /// (Scheduler::set_next_thread()).
+    /// zero. For a discipline that starts a slice at every pick by moving
+    /// m_prev_exec_runtime, as round-robin does; Fair's slice is a request, kept
+    /// across picks in its virtual deadline (Fair::slice_left()).
     [[nodiscard]]
     FORCE_INLINE
     auto remaining_slice() const -> SchedDuration {
@@ -413,6 +420,7 @@ class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
     friend class RoundRobin;
     friend class RrRunQueue;
     friend class task::OwnedWaitQueue;
+    friend struct SchedulerTestAccess;
 
     CpuAffinity m_affinity;
     RunQueueState m_runqueue_state;
@@ -434,9 +442,10 @@ class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
     CpuNum m_wake_cpu;
 
     /// The framework's own accounting: how long this thread has run, and where
-    /// the current slice started counting from. Every discipline charges time
-    /// the same way -- `RunQueue::charge_current()` hands back the interval --
-    /// so these belong to the framework rather than to any one discipline.
+    /// the current slice started counting from (remaining_slice()). Every
+    /// discipline charges time the same way -- `RunQueue::charge_current()` hands
+    /// back the interval -- so these belong to the framework rather than to any
+    /// one discipline.
     SchedDuration m_exec_runtime;
     SchedDuration m_prev_exec_runtime;
 

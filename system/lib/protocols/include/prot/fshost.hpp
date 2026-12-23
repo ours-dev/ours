@@ -25,8 +25,8 @@
 /// untouched. AlreadyExists when the name is taken, InvArgs for an empty
 /// or oversized name.
 ///
-/// Unmount is deliberately absent for now: taking a mount point down
-/// wants a rule for the connections walking it, which is its own design.
+/// The protocol defines Mount but not Unmount: evicting a mount point needs
+/// rules for in-flight connections, which are not specified here yet.
 namespace prot::fshost {
 /// The name the protocol is routed by, and the one fshost serves it under
 /// in its outgoing directory's svc/.
