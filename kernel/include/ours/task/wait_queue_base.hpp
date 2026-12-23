@@ -190,6 +190,11 @@ class WaitQueueBase {
     ~WaitQueueBase() = default;
 
     /// Parks the current thread until a wake or the deadline.
+    ///
+    /// Behavior: one transaction, which takes the thread's PI lock and then this queue's.
+    ///
+    /// Pre:
+    ///   - the thread holds no chain lock.
     auto park_thread(Thread *, time::Deadline = time::Deadline::infinite(),
                      ThreadSignals = ThreadSignals::None, Interruptible = Interruptible::Yes)
         -> Status;
@@ -197,13 +202,19 @@ class WaitQueueBase {
     /// The two halves of park_thread(), for a waiter that must look at the condition it is waiting
     /// for under this queue's lock. park_thread() takes the queue lock only to enqueue, so a waiter
     /// that checks its condition under the lock, releases it, then parks leaves a gap in which a
-    /// notify finds an empty queue and wakes nobody. Enqueue before the lock is let go:
+    /// notify finds an empty queue and wakes nobody. Enqueue before the lock is let go, in one
+    /// attempt of a transaction that holds the thread's PI lock from before the queue's until the
+    /// park:
     ///
-    ///     Guard<sync::ChainSpinLock, IrqSave> guard{queue.get_lock()};
-    ///     if (condition) { ...return; }
-    ///     status = queue.park_thread_preamble_locked(...);   // enqueued
-    ///     guard.unlock();
-    ///     status = queue.park_thread_postamble(...);         // parks
+    ///     ChainGuard const pi_guard{thread->get_pi_lock().lock()};
+    ///     {
+    ///         ChainGuard queue_guard{queue.get_lock().lock(), ChainGuard::DEFER};
+    ///         if (!queue_guard.acquire_or_backoff()) { return Transaction::Action::Backoff; }
+    ///         Transaction::finalize();
+    ///         if (condition) { ...return; }
+    ///         status = queue.park_thread_preamble_locked(...);   // enqueued
+    ///     }
+    ///     status = queue.park_thread_postamble(...);             // parks
     ///
     /// A notify after the unlock finds the waiter queued, and the wake it issues waits on the
     /// waiter's PI lock, which the waiter holds until it has actually parked.
@@ -236,13 +247,7 @@ class WaitQueueBase {
 
     explicit WaitQueueBase(Type type);
 
-    auto park_thread_preamble(Thread *, time::Deadline, ThreadSignals, Interruptible) -> Status;
-
-    /// Both expect the caller to hold |waiter|'s thread PI lock; the queue's own spin lock is taken
-    /// underneath it.
-    auto enqueue_waiter(WaiterState &waiter) -> void;
-
-    /// enqueue_waiter() for a caller already holding the queue lock.
+    /// Puts |waiter| in the queue. The caller holds |waiter|'s thread PI lock too.
     TA_REQUIRES(get_lock())
     auto enqueue_waiter_locked(WaiterState &waiter, WaiterState::Place const *place = nullptr)
         -> void;

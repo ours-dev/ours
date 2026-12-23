@@ -12,6 +12,7 @@ source_set("sync") {
     # ours/task/thread.hpp holds a sampler::StackSampleRequest.
     "//kernel/lib/sampler:request",
     "//kernel/lib/gktl:headers",
+    "//kernel/lib/kconcurrent",
     "//kernel/lib/ktl:headers",
     "//kernel/mm:headers",
     "//system/lib/concurrent:headers",

@@ -284,26 +284,6 @@ None, this project's own design.
 **Acceptance**
 `enqueue()` does not depend on its caller's context; `dpc.test` passes.
 
-## 31. `ChainLockTransaction::current()` reads a per-CPU slot with no protection
-
-**Severity**
-Medium: not reached today, nothing calls it.
-
-**Symptom**
-Latent, cannot be triggered today: nothing calls it. `ChainLockTransaction::current()` (`kernel/lib/kconcurrent/src/chain_lock_transaction.cpp`) is documented for an assertion in code handed no transaction, which is the caller that is not inside one and may be preemptible. It uses the two-load `CpuLocal::access()`, so such a caller can be moved between the loads and read another CPU's transaction. The constructor and destructor are safe (the interrupt disabler is their first member). A reviewer's reading, not run.
-
-**Cause**
-The function does not say, or make, the context it needs.
-
-**Change**
-Document that it needs interrupts off, or take the disabler.
-
-**Reference**
-None, this project's own design.
-
-**Acceptance**
-The function states or enforces its context, with a caller of it as the reason.
-
 ## 33. A remote write of a CPU's preemption state is not atomic
 
 **Severity**

@@ -189,3 +189,120 @@ None.
 - Why does a release that names the next holder make the other threads slower, although nobody is doing less work?
 - What would starve without `Handoff`, and what would wake needlessly without `Woken`?
 - Why must the thread that takes a free Mutex with waiters take the queue's lock?
+
+---
+
+## The first lock of a walk waits for any holder, in the library too (2026-12-22)
+
+**Files**
+- `system/lib/concurrent/include/concurrent/chain_lock.hpp` — `acquire_first_in_chain()` waits on `Retry` and `Backoff`, traps on `Cycle`
+- `system/lib/concurrent/test/chain_lock_test.cpp` — takes a first lock held under an older token
+- `kernel/kernel/sync/chain_spin_lock.cpp` — `acquire()` and `acquire_first_in_chain()` call it
+- `docs/repairs/261215/kernel-sync.md` — item 1 removed
+
+**Symptom**
+Latent: the kernel did not call it. Any other caller trapped, in release builds too, the first time the first lock of its walk was held, because the token it had just drawn was younger than the holder's.
+
+**Cause**
+"Nothing is held, so this cannot back off" was read as "the answer cannot be `Backoff`". The answer compares ages and says nothing about what the caller holds. What is impossible is the unwinding, since there is nothing to release; so the caller waits.
+
+**Change**
+Before, `detail::require(result == Result::Retry)`. After, `detail::require(result != Result::Cycle)`, then a wait on a load until the word is free. The load was in the kernel's two copies of this loop, and moved with them into the one that is left.
+
+**Reference**
+Zircon `ChainLock::AcquireFirstInChain()`, `zircon/system/ulib/concurrent/include/lib/concurrent/chainlock.h`.
+
+**Verification**
+The new host test traps before the change (exit 133) and passes after. `boot_check.py`: dbg and rel pass, host tests 198 of 198, ktest 173 passed, 0 failed, 41 skipped, as before the change. `clang-tidy`: nothing on changed lines.
+
+**Deliberately not done**
+`acquire_or_backoff()` still retries on the exchange rather than on a load; no caller in the kernel uses it.
+
+**How it was found**
+By reading, when `ChainSpinLock` could not use the function (2026-12-15).
+
+**The user's prediction**
+None.
+
+**Three questions you should be able to answer**
+- Why can the first lock of a walk wait for an older holder without risking a deadlock?
+- Why is a fresh token the youngest?
+- Why is a cycle still an error here?
+
+---
+
+## The library has a chain lock transaction and a guard (2026-12-22)
+
+**Files**
+- `system/lib/concurrent/include/concurrent/chain_lock_transaction.hpp` — new: `ChainLockTransaction<Derived>` with `until_done()`, `finalize()`, `restart()` and the count of locks held
+- `system/lib/concurrent/include/concurrent/chain_lock_guard.hpp` — new: `ChainLockGuard<Transaction, Lock>`
+- `system/lib/concurrent/include/concurrent/chain_lock.hpp` — tokens 1 to 4096 are reserved; drawn tokens start above
+- `system/lib/concurrent/test/chain_lock_transaction_test.cpp` — new: the transaction on a fake environment
+- `system/lib/concurrent/BUILD.gn`, `BUILD.gn` — the new headers and test
+
+**Symptom**
+None. Nothing in the kernel uses it yet.
+
+**Cause**
+The retry loop, the token and the state restored between attempts are written out at every site that takes more than one chain lock (`.agents/tasks/chain-lock-transaction/DESIGN.md`). The kernel's `kconcurrent` class had no retry and no caller.
+
+**Change**
+An environment derives from the transaction and supplies the CPU's slot, the state saver and the spin hint, so the protocol runs in a host test. A site writes one attempt; `until_done()` runs it again under the same token when it returns `Action::Backoff`, restoring the saved state in between. Its misuse traps in every build: a second transaction on a CPU, an acquisition after `finalize()`, a lock kept across a back-off or past the end.
+
+**Reference**
+Zircon `concurrent::ChainLockTransaction::UntilDone()` and `concurrent::ChainLockGuard`, `zircon/system/ulib/concurrent/include/lib/concurrent/chainlock_transaction.h` and `chainlock_guard.h`. Not taken: the `Restart` action, contention tracing, conflict notification.
+
+**Verification**
+The new test, 12 cases, 5 of them that a misuse traps, failed to compile before the headers and passes after. `boot_check.py`: dbg and rel pass, host tests 199 of 199, ktest 173 passed, 0 failed, 41 skipped. `clang-tidy`: nothing on changed lines. The thread-safety annotations of the guard are not exercised: no kernel code instantiates it.
+
+**Deliberately not done**
+The lock still takes its token as an argument. Saving a transaction across a context switch comes with the first park inside one.
+
+**How it was found**
+None.
+
+**The user's prediction**
+None.
+
+**Three questions you should be able to answer**
+- Why does a back-off keep the token?
+- Why is the transaction not the CPU's active one between two attempts?
+- Why is every drawn token younger than every reserved one?
+
+---
+
+## The kernel's chain lock transaction runs the retry (2026-12-22)
+
+**Files**
+- `kernel/lib/kconcurrent/include/kconcurrent/chain_lock_transaction.hpp`, `src/chain_lock_transaction.cpp` — rewritten on the library's transaction: the CPU's slot and three state savers
+- `kernel/tests/chain_lock_transaction_test.cpp`, `kernel/tests/BUILD.gn` — new
+- `docs/repairs/261103/kernel-task-sched.md` — item 31 removed
+
+**Symptom**
+None. The old class had no caller, and nothing uses the new one yet.
+
+**Cause**
+The old class drew a token and kept interrupts off, but left the retry to its caller, saved nothing else, and locked only a bare `concurrent::ChainLock`. It could not replace any of the hand-written loops.
+
+**Change**
+Before, a scope object with `acquire_first()`, `acquire()`, `release()` and `begin_mutation()`, and a `for (;;)` at the caller. After, `ChainLockTransaction::until_done(tag, attempt)`: the tag is the one a Guard would be written with (`IrqSave`, `IrqSaveAndPreemptDisable`, `sync::NoIrqSave` for a caller with interrupts off already), and the locks are held through `kconcurrent::ChainLockGuard`. `current()` is now `active()` and states that its caller cannot migrate, which closes item 31: its callers are the transaction's own, inside a saver.
+
+**Reference**
+Zircon `::ChainLockTransaction` and its `StateSaver`s, `zircon/kernel/lib/kconcurrent/`.
+
+**Verification**
+The three new tests, one per saver, did not compile before the rewrite and pass after. `boot_check.py`: dbg and rel pass, host tests 199 of 199, ktest 176 passed, 0 failed, 41 skipped. `clang-tidy`: nothing on changed lines.
+
+**Deliberately not done**
+`sync::ChainSpinLock` does not yet have what `ChainLockGuard` asks of a lock; that comes with the first site converted. Reserved tokens are given out from the context switch step on.
+
+**How it was found**
+None.
+
+**The user's prediction**
+None.
+
+**Three questions you should be able to answer**
+- Why is preemption enabled before interrupts are restored?
+- Why can no interrupt handler run during an attempt?
+- Why is the CPU's slot read without a lock?

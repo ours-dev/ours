@@ -105,10 +105,9 @@ class TA_CAPABILITY("Mutex") Mutex: public priv::LockNameStorage<Mutex, LOCK_TRA
         CouldNotPark,
     };
 
-    /// Takes the Mutex, or parks in its queue, as one transaction under |token|. |may_spin| says
-    /// that there is spinning left to go back to instead of parking.
-    auto take_or_park(task::Thread *curr, WokenFrom &woken_from, concurrent::ChainLockToken token,
-                      bool may_spin) -> Attempt;
+    /// Takes the Mutex, or parks in its queue, as one transaction. |may_spin| says that there is
+    /// spinning left to go back to instead of parking.
+    auto take_or_park(task::Thread *curr, WokenFrom &woken_from, bool may_spin) -> Attempt;
 
     /// Under the queue's lock, on a |state| that names no holder and that |curr| may take. False
     /// when the state moved or a lock on the way was held, and the Mutex is not |curr|'s.

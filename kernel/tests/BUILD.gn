@@ -254,6 +254,14 @@ kernel_test("mutex_handoff") {
   deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
 }
 
+kernel_test("chain_lock_transaction") {
+  sources = [ "chain_lock_transaction_test.cpp" ]
+  deps = _HEADER_DEPS + [
+           "//kernel/lib/arch:headers",
+           "//kernel/lib/kconcurrent:headers",
+         ]
+}
+
 kernel_test("chain_spin_lock") {
   sources = [ "chain_spin_lock_test.cpp" ]
   deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
@@ -463,6 +471,7 @@ source_set("kernel.tests") {
     ":cpu_local",
     ":pin_lines",
     ":bti",
+    ":chain_lock_transaction",
     ":chain_spin_lock",
     ":pi_chain",
     ":hotplug",
