@@ -102,7 +102,9 @@ runs, as build steps, the host tests (plain, under ASan with UBSan, under TSan
 and under LSan) and the dbg and rel boots with 4 CPUs, 1 CPU, 128 MiB and the
 kernel UBSan build. `verify_full` adds 3 GiB and the two NUMA machines. A step
 that passed is not run again until what it reads changes.
-`build/verify/BUILD.gn` is the list. It takes several boots, so it is for the
+`build/verify/BUILD.gn` is the list. One step of it
+runs alone as `./ours test --variant <name>` (`tsan`, `kernel-ubsan`, `up`;
+`./ours test --list` names them). It takes several boots, so it is for the
 end of a change; `boot_check.py` above stays the quick loop. `ninja -C <out>
 coverage` prints the line coverage of the host tests and of the kernel's
 tests. The sanitizer runtimes come from `scripts/fetch_llvm_runtimes.py --only

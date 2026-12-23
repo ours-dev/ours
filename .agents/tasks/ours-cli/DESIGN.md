@@ -28,6 +28,8 @@ holds no list of targets or tests: GN and the existing scripts do.
 | `test` | `boot_check.py`: host tests, both images, kernel tests |
 | `test --all` | `ninja verify` |
 | `test --full` | `ninja verify_full` |
+| `test --variant NAME` | that step of `//build/verify` alone |
+| `test --list` | the names, asked of GN |
 | `coverage` | `ninja coverage` |
 | `package` | builds, then makes the runtime image |
 
@@ -41,6 +43,16 @@ on as given, from the caller's directory, and no tool is checked first, since
 `setup` is how the tools get there. The scripts stay where they are, so GN, the
 git hooks, CI and the hooks in `.claude/` call them as before. A test requires
 every script to be a command or named as internal.
+
+### One variant
+
+A variant is a `host_tests_*` or `boot_*` step of `//build/verify`, named by the
+rest of its name with `_` as `-`: `tsan`, `kernel-ubsan`. `./ours` asks GN for
+the list, so it keeps none. A host step has no dependency on other steps and is
+built by ninja. A boot step depends on the one before it, which is how `verify`
+orders them, so asking ninja for it would run the chain: `./ours` asks GN for the
+step's arguments and runs its script itself, after building the images if the
+step does not build its own.
 
 ### Runtime image
 
