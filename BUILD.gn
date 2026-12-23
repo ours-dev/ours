@@ -123,6 +123,7 @@ group("host_tests") {
     "//system/lib/protocols:tests($host_toolchain)",
 
     # The keyboard driver: the decoder, and the Read protocol's server.
+    "//system/driver/pc-ps2/test:key_queue($host_toolchain)",
     "//system/driver/pc-ps2/test:keyboard_server($host_toolchain)",
     "//system/driver/pc-ps2/test:keymap($host_toolchain)",
 

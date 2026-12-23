@@ -93,46 +93,22 @@ namespace {
     }
 } // namespace
 
-auto Input::open_keyboard(Uandle const vma) -> bool {
-    auto const keys = prot::input::connect();
-    if (keys.is_err()) {
-        return false;
-    }
-    m_keys = keys.unwrap();
-    if (vma == Uandle::Invalid || prot::input::send_read(m_keys) != Status::Ok ||
-        start_reader(vma) != Status::Ok) {
-        auto _ = ours::handle_close(m_keys);
-        m_keys = Uandle::Invalid;
-        return false;
-    }
-    return true;
-}
-
-auto Input::wait_on(Uandle const channel, u64 const key) -> Status {
-    return ours::object_wait_async(channel, m_port, key, Signals::Readable | Signals::PeerClosed,
-                                   ours::WaitAsyncOptions::None);
-}
-
 /// Each handle made here stays open on success for as long as the shell runs, and on failure until
 /// it exits, which follows nothing but a serial console that goes on working without them.
-auto Input::start_reader(Uandle const vma) -> Status {
+auto SerialReader::start(Uandle const vma, Uandle const debug_resource, Uandle const port,
+                         u64 const key) -> Status {
+    m_port = port;
+    m_key = key;
     auto theirs = Uandle::Invalid;
     auto thread = Uandle::Invalid;
     auto stack = Uandle::Invalid;
     ours::VirtAddr stack_at{};
-    if (auto const status = ours::port_create(ours::PortCreateOptions::None, &m_port);
-        status != Status::Ok) {
-        return status;
-    }
     if (auto const status =
-            ours::channel_create(ours::ChannelCreateOptions::None, &m_serial, &theirs);
+            ours::channel_create(ours::ChannelCreateOptions::None, &m_channel, &theirs);
         status != Status::Ok) {
         return status;
     }
-    if (auto const status = wait_on(m_serial, SERIAL_PACKET); status != Status::Ok) {
-        return status;
-    }
-    if (auto const status = wait_on(m_keys, KEYS_PACKET); status != Status::Ok) {
+    if (auto const status = wait(); status != Status::Ok) {
         return status;
     }
     constexpr auto NAME = std::string_view{"serial"};
@@ -158,75 +134,116 @@ auto Input::start_reader(Uandle const vma) -> Status {
     auto const status =
         ours::thread_start(thread, ours::VirtAddr{reinterpret_cast<usize>(&read_serial)}, sp,
                            static_cast<usize>(static_cast<u32>(theirs)),
-                           static_cast<usize>(static_cast<u32>(m_debug_resource)));
+                           static_cast<usize>(static_cast<u32>(debug_resource)));
     // A started thread runs without its handle.
     auto _ = ours::handle_close(thread);
     return status;
 }
 
-auto Input::read(std::span<char> const bytes) -> ustl::Result<usize, Status> {
-    for (;;) {
-        if (m_port == Uandle::Invalid || (m_keys == Uandle::Invalid && !m_asked)) {
-            // One source: the call that blocks on it is enough. The reader, if one was started,
-            // is waiting to be asked and reads nothing by itself.
-            auto actual = usize{0};
-            if (auto const status =
-                    ours::debug_read(m_debug_resource, bytes.data(), bytes.size(), &actual);
-                status != Status::Ok) {
-                return ustl::err(status);
-            }
-            return ustl::ok(actual);
-        }
-        if (!m_asked) {
-            auto const request = u8{0};
-            if (auto const status = ours::channel_write(m_serial, ours::ChannelWriteOptions::None,
-                                                        &request, sizeof(request), nullptr, 0);
-                status != Status::Ok) {
-                return ustl::err(status);
-            }
-            m_asked = true;
-        }
-        ours::PortPacket packet{};
-        if (auto const status = ours::port_wait(m_port, ours::INSTANT_INFINITE, &packet);
-            status != Status::Ok) {
-            return ustl::err(status);
-        }
-        if (packet.key == KEYS_PACKET) {
-            return read_keys(bytes);
-        }
-        auto taken = u32{0};
-        auto handles = u32{0};
-        if (auto const status =
-                ours::channel_read(m_serial, ours::ChannelReadOptions::None, bytes.data(), nullptr,
-                                   static_cast<u32>(bytes.size()), 0, &taken, &handles);
-            status != Status::Ok) {
-            return ustl::err(status);
-        }
-        m_asked = false;
-        if (auto const status = wait_on(m_serial, SERIAL_PACKET); status != Status::Ok) {
-            return ustl::err(status);
-        }
-        return ustl::ok(usize{taken});
+auto SerialReader::wait() -> Status {
+    return ours::object_wait_async(m_channel, m_port, m_key,
+                                   Signals::Readable | Signals::PeerClosed,
+                                   ours::WaitAsyncOptions::None);
+}
+
+auto SerialReader::ask() -> Status {
+    if (m_asked) {
+        return Status::Ok;
     }
+    auto const request = u8{0};
+    auto const status = ours::channel_write(m_channel, ours::ChannelWriteOptions::None, &request,
+                                            sizeof(request), nullptr, 0);
+    m_asked = status == Status::Ok;
+    return status;
+}
+
+auto SerialReader::take(std::span<char> const bytes) -> ustl::Result<usize, Status> {
+    auto taken = u32{0};
+    auto handles = u32{0};
+    if (auto const status =
+            ours::channel_read(m_channel, ours::ChannelReadOptions::None, bytes.data(), nullptr,
+                               static_cast<u32>(bytes.size()), 0, &taken, &handles);
+        status != Status::Ok) {
+        return ustl::err(status);
+    }
+    m_asked = false;
+    if (auto const status = wait(); status != Status::Ok) {
+        return ustl::err(status);
+    }
+    return ustl::ok(usize{taken});
+}
+
+auto Input::open_keyboard(Uandle const vma) -> bool {
+    auto keyboard = prot::input::Keyboard::connect();
+    if (keyboard.is_err() || vma == Uandle::Invalid ||
+        ours::port_create(ours::PortCreateOptions::None, &m_port) != Status::Ok ||
+        m_serial.start(vma, m_debug_resource, m_port, SERIAL_PACKET) != Status::Ok) {
+        return false;
+    }
+    m_keyboard = ustl::some(std::move(keyboard).unwrap());
+    if (auto const status = wait_for_keys(); status != Status::Ok) {
+        drop_keyboard(status);
+        return false;
+    }
+    return true;
+}
+
+auto Input::take_keyboard_ready() -> bool {
+    if (m_ready != Ready::Untold) {
+        return false;
+    }
+    m_ready = Ready::Told;
+    return true;
+}
+
+auto Input::wait_for_keys() -> Status {
+    return ours::object_wait_async(m_keyboard->channel(), m_port, KEYS_PACKET,
+                                   Signals::Readable | Signals::PeerClosed,
+                                   ours::WaitAsyncOptions::None);
+}
+
+auto Input::read(std::span<char> const bytes) -> ustl::Result<usize, Status> {
+    if (m_keyboard.is_none() && !m_serial.is_asked()) {
+        // One source: the call that blocks on it is enough. The reader, if one was started, is
+        // waiting to be asked and reads nothing by itself.
+        auto actual = usize{0};
+        if (auto const status =
+                ours::debug_read(m_debug_resource, bytes.data(), bytes.size(), &actual);
+            status != Status::Ok) {
+            return ustl::err(status);
+        }
+        return ustl::ok(actual);
+    }
+    if (auto const status = m_serial.ask(); status != Status::Ok) {
+        return ustl::err(status);
+    }
+    ours::PortPacket packet{};
+    if (auto const status = ours::port_wait(m_port, ours::INSTANT_INFINITE, &packet);
+        status != Status::Ok) {
+        return ustl::err(status);
+    }
+    if (packet.key == KEYS_PACKET) {
+        return read_keys(bytes);
+    }
+    return m_serial.take(bytes);
 }
 
 auto Input::drop_keyboard(Status const why) -> void {
     auto _ = ort::debug_line({"shell: keyboard lost: ", ours::to_string(why)});
-    auto _ = ours::handle_close(m_keys);
-    m_keys = Uandle::Invalid;
-    m_held = false;
+    m_keyboard = ustl::NONE;
 }
 
 auto Input::read_keys(std::span<char> const bytes) -> ustl::Result<usize, Status> {
-    auto const reply = prot::input::take_reply(m_keys);
+    auto const reply = m_keyboard->take();
     if (reply.is_err()) {
         drop_keyboard(reply.unwrap_err());
         return ustl::ok(usize{0});
     }
-    // AlreadyBound: another program holds the keyboard.
-    if (reply->status != Status::Ok) {
-        drop_keyboard(reply->status);
-        return ustl::ok(usize{0});
+    if (m_ready == Ready::Awaited) {
+        m_ready = Ready::Untold;
+    }
+    if (auto const status = wait_for_keys(); status != Status::Ok) {
+        return ustl::err(status);
     }
     static_assert(prot::input::MAX_EVENTS <= ours::MAX_DEBUG_READ, "a key types at most one byte");
     auto typed = usize{0};
@@ -234,16 +251,6 @@ auto Input::read_keys(std::span<char> const bytes) -> ustl::Result<usize, Status
         if (auto const byte = terminal_byte(event); byte.is_some()) {
             bytes[typed++] = *byte;
         }
-    }
-    // The next Read is asked at once, so that one is always out: with none, no reply ever comes. A
-    // driver gone once it is sent shows as PeerClosed on the wait.
-    if (auto const status = prot::input::send_read(m_keys); status != Status::Ok) {
-        drop_keyboard(status);
-        return ustl::ok(typed);
-    }
-    m_held = true;
-    if (auto const status = wait_on(m_keys, KEYS_PACKET); status != Status::Ok) {
-        return ustl::err(status);
     }
     return ustl::ok(typed);
 }

@@ -8,10 +8,12 @@
 
 #include <array>
 
+#include "key_queue.hpp"
 #include "keymap.hpp"
 #include <ioservice/outgoing.hpp>
 #include <loop/loop.hpp>
 #include <prot/input.hpp>
+#include <ustl/option.hpp>
 
 namespace pc_ps2 {
 /// The keyboard as the driver serves it, ours.input.Keyboard (<prot/input.hpp>), on one Loop: the
@@ -64,28 +66,35 @@ class KeyboardServer final: public ioservice::Handler {
     /// One message of |client|'s, a Read, or its peer gone.
     auto serve(Client &client, ours::Signals observed) -> loop::Action;
 
-    /// The Read |txid| of the connection that holds the keyboard.
-    auto read(Client &client, u32 txid) -> loop::Action;
+    /// The Read |txid| of |client|'s.
+    auto on_read(Client &client, u32 txid) -> loop::Action;
 
-    /// Answers the Read |txid| with what is kept. false when the reply could not be written.
+    /// Who holds the keyboard, the Read it waits on and the keys kept for it: one value, so that
+    /// nothing is kept while nobody holds the keyboard.
+    struct Holder {
+        Client *client;
+        /// The txid of its waiting Read; 0, which no Read carries, while none waits.
+        u32 pending_txid;
+        KeyQueue queue;
+    };
+
+    /// Whether |client| is the holder.
     [[nodiscard]]
-    auto reply(Client &client, u32 txid) -> bool;
+    auto holds(Client const &client) const -> bool {
+        return m_holder.is_some() && m_holder->client == &client;
+    }
+
+    /// Answers the holder's Read |txid| with what is kept. false when the reply could not be
+    /// written.
+    [[nodiscard]]
+    auto reply(u32 txid) -> bool;
 
     /// Frees |client|'s entry, giving the keyboard up if it holds it.
     auto forget(Client &client) -> void;
 
-    /// Gives the keyboard up, dropping the waiting Read and what was kept.
-    auto release() -> void;
-
     loop::Loop *m_loop;
     std::array<Client, MAX_CLIENTS> m_clients;
-    /// Who holds the keyboard; null while nobody does. The four below are empty then.
-    Client *m_holder = nullptr;
-    /// The txid of the holder's waiting Read; 0, which no Read carries, while none waits.
-    u32 m_waiting = 0;
-    std::array<prot::input::KeyEvent, prot::input::MAX_EVENTS> m_events{};
-    usize m_count = 0;
-    bool m_lost = false;
+    ustl::Option<Holder> m_holder;
 };
 } // namespace pc_ps2
 

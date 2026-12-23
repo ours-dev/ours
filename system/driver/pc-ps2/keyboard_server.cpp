@@ -27,26 +27,25 @@ namespace {
 KeyboardServer::KeyboardServer(loop::Loop &loop) : m_loop{&loop} {}
 
 auto KeyboardServer::deliver(Key const key, Modifiers const modifiers) -> void {
-    if (m_holder == nullptr) {
+    if (m_holder.is_none()) {
         auto _ = ort::debug_line({"pc-ps2: key ", key.name()});
         return;
     }
-    if (m_count == m_events.size()) {
+    auto const pushed = m_holder->queue.push({.key = key.code(), .modifiers = modifiers});
+    if (pushed != KeyQueue::Push::Kept) {
         // Said once per loss, and without the key: it is the holder's.
-        if (!m_lost) {
+        if (pushed == KeyQueue::Push::FirstLost) {
             auto _ = ort::debug_line("pc-ps2: the reader fell behind, keys dropped");
         }
-        m_lost = true;
         return;
     }
-    m_events[m_count++] = {.key = key.code(), .modifiers = modifiers};
-    if (m_waiting == 0) {
+    if (m_holder->pending_txid == 0) {
         return;
     }
-    auto &holder = *m_holder;
-    if (!reply(holder, m_waiting)) {
-        holder.failed = true;
-        release();
+    auto &client = *m_holder->client;
+    if (!reply(m_holder->pending_txid)) {
+        client.failed = true;
+        m_holder = ustl::NONE;
     }
 }
 
@@ -95,15 +94,15 @@ auto KeyboardServer::serve(Client &client, Signals const observed) -> loop::Acti
     if (txid.is_err()) {
         return close();
     }
-    auto const action = read(client, txid.unwrap());
+    auto const action = on_read(client, txid.unwrap());
     if (action == loop::Action::Close) {
         forget(client);
     }
     return action;
 }
 
-auto KeyboardServer::read(Client &client, u32 const txid) -> loop::Action {
-    if (m_holder != nullptr && m_holder != &client) {
+auto KeyboardServer::on_read(Client &client, u32 const txid) -> loop::Action {
+    if (m_holder.is_some() && !holds(client)) {
         std::array<u8, wire::STATUS_FORM_SIZE> bytes{};
         // The buffer is the form's size and the txid was decoded: the encode cannot refuse.
         auto const message =
@@ -114,30 +113,30 @@ auto KeyboardServer::read(Client &client, u32 const txid) -> loop::Action {
                                                 static_cast<u32>(message.bytes.size()), nullptr, 0);
         return status == Status::Ok ? loop::Action::Rearm : loop::Action::Close;
     }
-    if (m_holder == nullptr) {
+    if (m_holder.is_none()) {
         // Answered at once, with nothing: only a reply tells the client the keys are now its own.
-        m_holder = &client;
-        return reply(client, txid) ? loop::Action::Rearm : loop::Action::Close;
+        m_holder = ustl::some(Holder{.client = &client, .pending_txid = 0, .queue = {}});
+        return reply(txid) ? loop::Action::Rearm : loop::Action::Close;
     }
-    if (m_waiting != 0) {
+    if (m_holder->pending_txid != 0) {
         return loop::Action::Close;
     }
-    if (m_count == 0 && !m_lost) {
-        m_waiting = txid;
+    if (m_holder->queue.is_empty()) {
+        m_holder->pending_txid = txid;
         return loop::Action::Rearm;
     }
-    return reply(client, txid) ? loop::Action::Rearm : loop::Action::Close;
+    return reply(txid) ? loop::Action::Rearm : loop::Action::Close;
 }
 
-auto KeyboardServer::reply(Client &client, u32 const txid) -> bool {
+auto KeyboardServer::reply(u32 const txid) -> bool {
+    auto &queue = m_holder->queue;
     std::array<u8, prot::input::MAX_READ_REPLY_SIZE> bytes{};
     // The buffer holds the largest reply and no more keys are kept than one carries.
     auto const message =
-        prot::input::encode_read_reply(bytes, txid, std::span{m_events}.first(m_count), m_lost)
-            .unwrap();
-    auto const status =
-        ours::channel_write(client.channel, ours::ChannelWriteOptions::None, message.bytes.data(),
-                            static_cast<u32>(message.bytes.size()), nullptr, 0);
+        prot::input::encode_read_reply(bytes, txid, queue.keys(), queue.lost()).unwrap();
+    auto const status = ours::channel_write(m_holder->client->channel,
+                                            ours::ChannelWriteOptions::None, message.bytes.data(),
+                                            static_cast<u32>(message.bytes.size()), nullptr, 0);
     if (status != Status::Ok) {
         // A reader that is gone needs no line; its PeerClosed is on the way.
         if (status != Status::PeerClosed) {
@@ -145,24 +144,16 @@ auto KeyboardServer::reply(Client &client, u32 const txid) -> bool {
         }
         return false;
     }
-    m_waiting = 0;
-    m_count = 0;
-    m_lost = false;
+    m_holder->pending_txid = 0;
+    queue.clear();
     return true;
 }
 
 auto KeyboardServer::forget(Client &client) -> void {
-    if (m_holder == &client) {
-        release();
+    if (holds(client)) {
+        m_holder = ustl::NONE;
     }
     client.channel = Uandle::Invalid;
-}
-
-auto KeyboardServer::release() -> void {
-    m_holder = nullptr;
-    m_waiting = 0;
-    m_count = 0;
-    m_lost = false;
 }
 
 auto KeyboardServer::Client::on_signals(Signals const observed) -> loop::Action {

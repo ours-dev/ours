@@ -136,6 +136,7 @@ group("tests") {
     "test:virtio_control($host_toolchain)",
     "test:virtio_control_client($host_toolchain)",
     "test:input($host_toolchain)",
+    "test:input_client($host_toolchain)",
     "test:resource($host_toolchain)",
     "test:resource_client($host_toolchain)",
     "test:acpi($host_toolchain)",

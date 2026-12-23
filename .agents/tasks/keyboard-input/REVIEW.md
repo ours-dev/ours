@@ -88,6 +88,20 @@ the user's agreement.
 and the server answers by closing the connection (`keyboard_server.cpp:122`). A class whose only
 call both takes a reply and sends the next one leaves no way to write the wrong order.
 
+## Outcome
+
+| Finding | Outcome |
+|---|---|
+| H1 | fixed |
+| M1 | fixed: `prot::input::Keyboard` owns the connection and `take()` asks again. A `Read` that cannot be sent now loses the keys of the reply just read, with the keyboard |
+| M2 | fixed: `shell::SerialReader` has the serial thread, `take_keyboard_ready()` replaces the two booleans. Waiting and translating stay in `Input` |
+| M3 | fixed: `pc_ps2::KeyQueue`, and one optional `Holder` |
+| M4, M5 | open: each changes what `Loop` offers, so they wait for the user |
+| Names | `on_read()` and `m_pending_txid`; `m_held` is gone |
+| `Client::server` | not changed: `connect()` sets it before the only `Loop::add()`, so no call reaches it null |
+
+The line numbers above are those of commit `0e259b1c8`.
+
 ## Suggested follow-up order
 
 1. The names under "Minor and style".

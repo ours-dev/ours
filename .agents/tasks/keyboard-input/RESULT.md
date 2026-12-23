@@ -7,8 +7,8 @@
 Not committed.
 
 - `ours.input.Keyboard` (`system/lib/protocols/include/prot/input.hpp`): one two-way method, `Read`,
-  answered with every key kept since the last one and whether any were lost. Client calls
-  `prot::input::connect()`, `send_read()`, `take_reply()`.
+  answered with every key kept since the last one and whether any were lost. The client is
+  `prot::input::Keyboard`.
 - `pc-ps2` serves it (`keyboard_server.{hpp,cpp}`). The server no longer touches the hardware: the
   interrupt line, the controller and the decoder are `Keyboard` in `pc_ps2.cpp`. The decoder tracks
   Control.

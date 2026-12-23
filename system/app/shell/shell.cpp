@@ -547,7 +547,7 @@ auto interactive_shell(ours::Uandle const debug_resource, ours::Uandle const vma
     auto line_overflow = false;
     shell::Input source{debug_resource};
     // Serial is read meanwhile: a keyboard driver that never answers takes nothing with it.
-    auto awaiting_keyboard = source.open_keyboard(vma);
+    auto _ = source.open_keyboard(vma);
     auto _ = ort::debug_write(PROMPT);
 
     for (;;) {
@@ -561,8 +561,7 @@ auto interactive_shell(ours::Uandle const debug_resource, ours::Uandle const vma
             auto _ = ort::debug_line("shell: an input read returned an invalid byte count");
             return 1;
         }
-        if (awaiting_keyboard && source.holds_keyboard()) {
-            awaiting_keyboard = false;
+        if (source.take_keyboard_ready()) {
             auto _ = ort::debug_write("\n");
             auto _ = ort::debug_line("shell: keyboard ready");
             auto _ = ort::debug_write(PROMPT);

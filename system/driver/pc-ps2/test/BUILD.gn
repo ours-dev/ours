@@ -28,6 +28,7 @@ executable("keyboard_server") {
   sources = [
     "//system/lib/ort/src/debug.cpp",
     "../keyboard_server.cpp",
+    "../key_queue.hpp",
     "../keyboard_server.hpp",
     "../keymap.cpp",
     "../keymap.hpp",
@@ -40,6 +41,20 @@ executable("keyboard_server") {
     "//system/lib/protocols",
     "//system/lib/testing/fake_kernel",
     "//system/lib/ustl:headers",
+    "//vendor/googletest:gtest",
+    "//vendor/googletest:gtest_main",
+  ]
+  visibility = [ "*" ]
+}
+
+executable("key_queue") {
+  testonly = true
+  sources = [
+    "../key_queue.hpp",
+    "key_queue_test.cpp",
+  ]
+  deps = [
+    "//system/lib/protocols",
     "//vendor/googletest:gtest",
     "//vendor/googletest:gtest_main",
   ]
