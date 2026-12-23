@@ -190,6 +190,18 @@ TEST_F(KeyboardServerTest, ASecondReadWhileOneWaitsClosesTheConnection) {
     EXPECT_EQ(take(next).keys().size(), 1U);
 }
 
+// Without the close from deliver(), the connection would keep its entry until it next sent something.
+TEST_F(KeyboardServerTest, AReaderThatCannotBeAnsweredIsClosedAtOnce) {
+    auto const client = hold();
+    read(client);
+    EXPECT_EQ(fake::kernel().handle_close(client), Status::Ok);
+    auto const before = fake::kernel().closed().size();
+    press('a');
+    EXPECT_EQ(fake::kernel().closed().size(), before + 1);
+    pump();
+    EXPECT_EQ(fake::kernel().closed().size(), before + 1);
+}
+
 TEST_F(KeyboardServerTest, AMalformedMessageClosesTheConnection) {
     auto const client = connect();
     auto const junk = std::array<u8, 4>{};

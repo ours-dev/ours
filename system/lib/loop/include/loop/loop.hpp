@@ -34,7 +34,8 @@
 /// the wait again, closes the handle and frees the slot, or leaves the slot
 /// in use with nothing armed until someone calls resume() with its key, which
 /// arms the wait. When it could not arm the wait again, either of them also
-/// tells the Waiter, once the slot is free.
+/// tells the Waiter, once the slot is free. close() frees a slot from outside
+/// its Waiter's answer.
 namespace loop {
 /// What a Waiter asks the Loop to do with its slot once on_signals() returns.
 enum class Action : u8 {
@@ -58,9 +59,10 @@ enum class Action : u8 {
 /// queued (PacketSignal::observed).
 ///
 /// on_signals() handles one unit of work (one message read, one exit reported) and answers. It
-/// never closes its own handle (it answers Close instead), never closes another slot's handle, and
-/// never arms a wait (it answers Rearm, or Suspend and leaves the arming to resume()); it may add()
-/// new slots, and resume() the suspended slot of another Waiter.
+/// never closes a slot's handle itself (it answers Close for its own slot, or calls Loop::close()),
+/// and never arms a wait (it answers Rearm, or Suspend and leaves the arming to resume()); it may
+/// add() new slots, resume() the suspended slot of another Waiter, and close() any slot, its own
+/// included, whose answer is then not read.
 ///
 /// It answers Rearm only once it has consumed what asserted the signal. The wait is
 /// level-triggered, so a Waiter that answers Rearm with its message still unread, or with only
@@ -100,15 +102,16 @@ enum class Action : u8 {
 /// the slot, the way it does when it answers Close. It may add() new slots, this one's among them:
 /// the slot is free, and a wait armed in it has the new generation. Like on_signals(), it never
 /// waits and never calls run(). It is not called after the answer Close, whose release the Waiter
-/// has done itself; not after the answer Suspend, which frees nothing; not when add() fails, whose
-/// caller has the status and keeps the handle; not by a resume() unless the kernel refused its arm;
-/// and not by the Loop's destructor. Its default does nothing, which is right for a Waiter that
-/// only ever answers Close.
+/// has done itself; not after close(), whose caller has done the same; not after the answer Suspend,
+/// which frees nothing; not when add() fails, whose caller has the status and keeps the handle; not
+/// by a resume() unless the kernel refused its arm; and not by the Loop's destructor. Its default
+/// does nothing, which is right for a Waiter that only ever answers Close.
 ///
 /// The Loop does not own a Waiter: add() keeps its address, and nothing copies, moves or deletes
-/// it. It must stay where it is from add() until the slot is freed (by its Close, by a re-arm that
-/// failed, or by the Loop's destructor) and, after a re-arm that failed, until on_rearm_failed()
-/// returns. A suspended slot is in use, so its Waiter stays where it is for as long as the slot is
+/// it. It must stay where it is from add() until the slot is freed (by its Close, by close(), by a
+/// re-arm that failed, or by the Loop's destructor), and also until the call it is running returns:
+/// the on_signals() that closed its own slot, or the on_rearm_failed() of a re-arm that failed. A
+/// suspended slot is in use, so its Waiter stays where it is for as long as the slot is
 /// suspended. The Loop reaches it only through on_signals(), for a packet that names its slot in
 /// use and not suspended (step 1 of run()), and through on_rearm_failed(), once, right after it
 /// frees the slot.
@@ -251,9 +254,9 @@ class Loop final {
     /// waiter.on_signals() with the signals the packet observed. |waiter|
     /// must outlive the slot; see Waiter.
     ///
-    /// On success the handle is the Loop's: only the slot's own Waiter, by
-    /// answering Close, gets it closed. The key is the slot's index and
-    /// generation; the caller needs it only to recognise the slot.
+    /// On success the handle is the Loop's, closed by the slot's Waiter
+    /// answering Close or by close(). The key is the slot's index and
+    /// generation, which close() and resume() take.
     ///
     /// On failure nothing changed: the slot stays free, and the handle stays
     /// the caller's, who may still send an epitaph on it before closing it.
@@ -309,6 +312,23 @@ class Loop final {
     [[nodiscard]]
     auto resume(Key key) -> ours::Status;
 
+    /// Closes the handle of the slot |key| names and frees the slot, whatever
+    /// its Waiter is doing: waiting, suspended or running. The Waiter is not
+    /// told, since the caller releases what it kept for the slot. The close
+    /// ends an armed wait; a packet already queued stays on the port, counted
+    /// against its observer limit, until run() takes and drops it.
+    ///
+    /// Behavior: called from the slot's own on_signals(), the answer that
+    /// follows is not read.
+    ///
+    /// Returns:
+    ///   - Ok: closed, and |key| and every earlier key of the slot are stale.
+    ///   - NotFound: |key| names no slot in use in its life. Nothing changes.
+    ///
+    /// Like add(), it is called on the thread that runs run().
+    [[nodiscard]]
+    auto close(Key key) -> ours::Status;
+
     /// Hands |waiter| every interrupt packet that carries |key|: those of an interrupt object the
     /// caller bound to the Loop's port under that key, which needs a port made to take interrupts
     /// (PortCreateOptions::BindToInterrupt). run() calls waiter.on_signals(Signals::None) once a
@@ -358,6 +378,8 @@ class Loop final {
     ///      mark the slot suspended and go on to the next packet: arm
     ///      nothing, close nothing, leave the generation, the handle and the
     ///      Waiter as they are. resume() arms the wait later.
+    ///      Whatever it answered is not read if close() freed the slot while
+    ///      on_signals() ran: the answer was about a life that is over.
     ///   4. If it answered Close, or if arm() failed in step 3: close the
     ///      slot's handle, bump the slot's generation and free the slot (its
     ///      handle Invalid, so that add() may take it). Nothing else is
@@ -375,13 +397,9 @@ class Loop final {
     ///     of exactly those three. resume() makes the same two and no more.
     ///   - I3: a slot's handle is closed only in step 4, for that slot's own
     ///     Waiter's answer, or for the failure of the arm that answer asked
-    ///     for (the re-arm of step 3, or the resume() of a Suspend), and by
-    ///     the destructor. When on_signals() runs, the slot's only wait has
-    ///     fired and its packet has been taken, so closing the handle there
-    ///     leaves nothing of the slot on the port; a suspended slot has no
-    ///     wait and no packet either, so the same holds for the arm that
-    ///     resume() could not make. The generation check of step 1 is a
-    ///     defence, for packets no wait of this Loop's queued.
+    ///     for (the re-arm of step 3, or the resume() of a Suspend), by
+    ///     close(), and by the destructor. Only close() can leave a packet of a
+    ///     freed slot on the port, which the generation check of step 1 drops.
     ///   - I4: one on_signals() per packet, then re-arm, close or suspend. A
     ///     client with more messages queued is not called again at once: its
     ///     level-triggered wait queues a fresh packet behind everyone else's,

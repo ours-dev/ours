@@ -52,9 +52,8 @@ class KeyboardServer final: public ioservice::Handler {
         KeyboardServer *server = nullptr;
         /// The slot's; Invalid while the entry is free.
         ours::Uandle channel = ours::Uandle::Invalid;
-        /// A reply to it could not be written, so it lost keys it cannot be told of. The Loop alone
-        /// closes a slot, from the slot's own callback: this one closes at its next message.
-        bool failed = false;
+        /// The slot's, while the entry is in use.
+        loop::Key key{0, 0};
 
       private:
         auto on_signals(ours::Signals observed) -> loop::Action override;

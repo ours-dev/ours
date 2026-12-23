@@ -28,8 +28,8 @@ Not committed.
 
 ## Deviations from the design
 
-A reply that fails on a key press closes the connection at its next message rather than at once; the
-design now says so. No test fills a channel, since the fake kernel has no queue limit.
+No test fills a channel, since the fake kernel has no queue limit; the test of a reply that fails
+closes the reader's end instead.
 
 ## Found along the way
 

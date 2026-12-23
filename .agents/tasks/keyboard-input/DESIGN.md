@@ -58,8 +58,8 @@ clear, and the `Read` that takes the keyboard never waits.
 
 A malformed message closes the connection. A reader that sends `Read` after `Read` without taking
 the replies fills its channel; when a reply cannot be written, the driver gives the keyboard up and
-closes the connection. A failed reply to a key press closes it at that connection's next message,
-since the Loop closes a slot only from the slot's own callback.
+closes the connection. A failed reply to a key press closes it at once, with `Loop::close()`, since
+no callback of that connection is running to answer `Close`.
 
 ### Concurrency and failure
 

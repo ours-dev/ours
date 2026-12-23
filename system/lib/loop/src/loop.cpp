@@ -94,6 +94,18 @@ auto Loop::resume(Key const key) -> ours::Status {
     return ours::Status::Ok;
 }
 
+auto Loop::close(Key const key) -> ours::Status {
+    if (key.index() >= m_slots.size()) {
+        return ours::Status::NotFound;
+    }
+    auto const &slot = m_slots[key.index()];
+    if (slot.m_handle == ours::Uandle::Invalid || slot.m_generation != key.generation()) {
+        return ours::Status::NotFound;
+    }
+    free_slot(key.index());
+    return ours::Status::Ok;
+}
+
 auto Loop::watch_interrupts(u64 const key, Waiter &waiter) -> void {
     m_interrupt_key = key;
     m_interrupt_waiter = &waiter;
@@ -175,6 +187,11 @@ auto Loop::run(ours::Instant const deadline) -> ours::Status {
         //    this one afterwards: the table is the caller's span and never
         //    moves.
         auto const action = slot.m_waiter->on_signals(packet.signal.observed);
+        // A close() of this slot from inside the call ended the life the answer
+        // is about, and an add() may already have started the next.
+        if (slot.m_handle == ours::Uandle::Invalid || slot.m_generation != key.generation()) {
+            continue;
+        }
 
         // 3. One on_signals() per packet, then the wait again (I4). A handle with
         //    more queued is level-triggered, so the new wait's packet goes to

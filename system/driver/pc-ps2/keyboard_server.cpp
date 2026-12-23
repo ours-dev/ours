@@ -44,8 +44,9 @@ auto KeyboardServer::deliver(Key const key, Modifiers const modifiers) -> void {
     }
     auto &client = *m_holder->client;
     if (!reply(m_holder->pending_txid)) {
-        client.failed = true;
-        m_holder = ustl::NONE;
+        // It lost keys it cannot be told of, and nothing else would close it before it next spoke.
+        auto _ = m_loop->close(client.key);
+        forget(client);
     }
 }
 
@@ -56,14 +57,14 @@ auto KeyboardServer::connect(Uandle const channel) -> void {
         }
         client.server = this;
         client.channel = channel;
-        client.failed = false;
-        if (auto const added =
-                m_loop->add(channel, Signals::Readable | Signals::PeerClosed, client);
-            added.is_err()) {
+        auto const added = m_loop->add(channel, Signals::Readable | Signals::PeerClosed, client);
+        if (added.is_err()) {
             report("cannot wait on a client", added.unwrap_err());
             client.channel = Uandle::Invalid;
             auto _ = ours::handle_close(channel);
+            return;
         }
+        client.key = added.unwrap();
         return;
     }
     report("cannot take a client", Status::NoResource);
@@ -75,7 +76,7 @@ auto KeyboardServer::serve(Client &client, Signals const observed) -> loop::Acti
         forget(client);
         return loop::Action::Close;
     };
-    if (client.failed || !(observed & Signals::Readable)) {
+    if (!(observed & Signals::Readable)) {
         return close();
     }
     // Room for a Read and no more: anything longer, or with a handle, stays in the channel and goes
