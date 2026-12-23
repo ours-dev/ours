@@ -775,3 +775,62 @@ None: the user has paused predictions.
 1. Why does the longest wait fall by eight and the mean lateness of a thread that sleeps not?
 2. Why does the slice's length change who is served first in a `Mutex`'s queue?
 3. Why were the tests given a longer slice and not smaller bounds?
+
+## The PiResched test starts each round from a known state, and no longer fails when its CPU stands still (2026-12-22)
+
+**Files**
+- `kernel/tests/pi_chain_test.cpp` — `PiResched.OnlyADisciplineThatAsksGetsAReschedule` waits until the running thread is owed 8 ms, and then expects no reschedule under either discipline
+
+**Symptom**
+Under Fair, `ktest sel=PiResched.*` failed in 8 of 1400 runs: `few changes of profile put the waiting thread ahead`, with 5 to 15 reschedules asked for in the best of four rounds where 4 were allowed. A single round had up to 16.
+
+**Cause**
+The test was wrong, not the kernel. Two threads share CPU 1, and CPU 0 changes their weights 32 times. The test took the first yes to switch the thread that is owed service in, after which the later changes would get a no. That needs two things that nothing gives it:
+
+1. CPU 1 has to act at once. Each change was recorded with the arrival of the IPI and the pick on CPU 1. In four of six failures the first IPI took 0.25 to 0.53 ms to arrive, or did not arrive while the test ran. A whole round takes 0.1 to 0.2 ms, so the owed thread was still waiting at each change, and each got a yes, rightly. CPU 1 is an emulated CPU, and the likely reason is that the host did not run it.
+2. One of the two has to be clearly owed. In the other two failures CPU 1 mostly answered within some tens of microseconds, but the threads were level to within some tens of microseconds. Every change moves what they are owed, so the thread to run did change, over and over.
+
+The best of four rounds, which was the answer to the first failure of this kind (Verification of "Fair says whether a change of profile reschedules, and does not ask the owner of a contended lock for its debt" above), did not help: the four follow one another at once and can fall into the same pause.
+
+**Change**
+A round begins once the running thread is owed at least 8 ms of CPU time. No weight then puts the waiting thread ahead, so Fair says no to every change, as round-robin always does, and both are held to the same figure:
+
+```cpp
+// before, under Fair
+EXPECT_LE(fewest, FAIR_RESCHEDULES, "few changes of profile put the waiting thread ahead");
+// after, under both
+EXPECT_EQ(judged, RESCHED_ROUNDS, "the running thread stays owed through enough rounds");
+EXPECT_EQ(total, u64{0}, "no change of profile sends the spinners' CPU a reschedule");
+```
+
+Nothing in a round waits for CPU 1 any more. A round in which the CPU switched, or the running thread came to owe, is not judged and another one is tried, up to 16.
+
+| option | why not |
+|---|---|
+| Allow more than 4 reschedules | A round in a pause has 16, and so does a rule that asks for every change that favours the waiting thread, which the test is there to catch |
+| Rounds further apart | Fewer fall into one pause, and the level threads still fail |
+| No request while one is pending | It changes the kernel to suit a test. The requests cost the sender an IPI each and no switch: of 55 in one failure CPU 1 took 2 |
+
+**Reference**
+None, this project's own test.
+
+**Verification**
+- The test 1200 times: 900 under Fair and 300 under round-robin, no failure. Every round asked for 0 reschedules, and every first round was judged.
+- A fault put in on purpose, `Scheduler::Pi::common()` asking for a reschedule whenever a ready thread got heavier: fails 20 of 20, with 8 in each round.
+- `./ours test`, both images. Fair: host tests 198 passed, `ktest` 195 passed, 19 skipped. Round-robin: 198 passed, `ktest` 173 passed, 41 skipped. `clang-tidy` reports nothing on the changed lines.
+- Not measured: that the host is what stops CPU 1, and hardware.
+
+**Deliberately not done**
+- When Fair says yes is not checked here any more. `FairProfile` does that, one change at a time (`kernel/tests/fair_profile_test.cpp`).
+- Under Fair the test takes 70 ms, most of it spent waiting for a turn to begin.
+
+**How it was found**
+The rate first, on the committed code, to see that it was not the measuring. Then a lock-free record of every change (the lag of both threads, the answer), every IPI that arrived on CPU 1 and every pick there, printed only by a run that failed. 55 requests against 2 IPIs and one switch said that CPU 1 was not acting. A failure with 25 IPIs and 18 switches said that this was not the only reason.
+
+**The user's prediction**
+None: the user has paused predictions.
+
+**Three questions you should be able to answer**
+1. Why can 55 requests for a reschedule end in two interrupts?
+2. Why does no change of weight put the waiting thread ahead while the running one is owed service?
+3. Why did taking the best of four rounds not help?
