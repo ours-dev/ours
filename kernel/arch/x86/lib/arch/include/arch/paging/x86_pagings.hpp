@@ -30,7 +30,8 @@ struct X86PagingBase {
 };
 
 template <X86PagingLevel Level>
-struct X86Pte {
+struct [[gnu::may_alias]]
+X86Pte {
     using ValueType = PteVal;
 
     /// An entry pointing at |addr|: a page mapped with |flags| when |terminal|, otherwise the next
@@ -112,6 +113,7 @@ struct X86Pte {
         return {(inner_ & ~PROTECTION_MASK) | (PteVal(flags) & PROTECTION_MASK)};
     }
 
+    // page_tables::Pte, an unrelated type, reads and writes the same entries: hence may_alias.
     PteVal inner_ = 0;
 };
 
