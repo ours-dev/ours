@@ -8,6 +8,7 @@
 #include <ours/signals.hpp>
 #include <ours/status.hpp>
 #include <ours/types.hpp>
+#include <ustl/option.hpp>
 #include <ustl/result.hpp>
 #include <ustl/util/enum_bits.hpp>
 
@@ -422,6 +423,10 @@ class Loop final {
     /// a Rearm, and resume() the one after a Suspend.
     [[nodiscard]]
     auto run(ours::Instant deadline) -> ours::Status;
+
+    /// The slot |key| names, none when no slot is in use in its life.
+    [[nodiscard]]
+    auto find(Key key) -> ustl::Option<Slot &>;
 
   private:
     /// Arms the wait of the slot at |index|, which is in use: on its handle,

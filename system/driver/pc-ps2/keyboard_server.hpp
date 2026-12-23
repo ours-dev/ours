@@ -72,8 +72,8 @@ class KeyboardServer final: public ioservice::Handler {
     /// nothing is kept while nobody holds the keyboard.
     struct Holder {
         Client *client;
-        /// The txid of its waiting Read; 0, which no Read carries, while none waits.
-        u32 pending_txid;
+        /// The txid of its waiting Read, none while none waits.
+        ustl::Option<u32> pending_txid;
         KeyQueue queue;
     };
 

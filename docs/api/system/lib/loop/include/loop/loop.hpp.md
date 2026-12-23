@@ -363,3 +363,12 @@ dropped; the same check in resume() answers NotFound to it. And a Waiter never
 arms its next wait itself: its answer tells run() to (step 3), or resume() to
 after a Suspend, so add() arms a slot's first wait, run() every later one after
 a Rearm, and resume() the one after a Suspend.
+
+## loop::Loop::find
+
+```cpp
+[[nodiscard]]
+auto find(Key key) -> ustl::Option<Slot &>;
+```
+
+The slot |key| names, none when no slot is in use in its life.

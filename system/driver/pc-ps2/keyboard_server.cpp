@@ -6,6 +6,7 @@
 #include <ours/syscall.hpp>
 #include <ours/vdso.hpp>
 
+#include <algorithm>
 #include <span>
 #include <string_view>
 
@@ -39,11 +40,11 @@ auto KeyboardServer::deliver(Key const key, Modifiers const modifiers) -> void {
         }
         return;
     }
-    if (m_holder->pending_txid == 0) {
+    if (m_holder->pending_txid.is_none()) {
         return;
     }
     auto &client = *m_holder->client;
-    if (!reply(m_holder->pending_txid)) {
+    if (!reply(*m_holder->pending_txid)) {
         // It lost keys it cannot be told of, and nothing else would close it before it next spoke.
         auto _ = m_loop->close(client.key);
         forget(client);
@@ -51,24 +52,22 @@ auto KeyboardServer::deliver(Key const key, Modifiers const modifiers) -> void {
 }
 
 auto KeyboardServer::connect(Uandle const channel) -> void {
-    for (auto &client: m_clients) {
-        if (client.channel != Uandle::Invalid) {
-            continue;
-        }
-        client.server = this;
-        client.channel = channel;
-        auto const added = m_loop->add(channel, Signals::Readable | Signals::PeerClosed, client);
-        if (added.is_err()) {
-            report("cannot wait on a client", added.unwrap_err());
-            client.channel = Uandle::Invalid;
-            auto _ = ours::handle_close(channel);
-            return;
-        }
-        client.key = added.unwrap();
+    auto const entry = std::ranges::find(m_clients, Uandle::Invalid, &Client::channel);
+    if (entry == m_clients.end()) {
+        report("cannot take a client", Status::NoResource);
+        auto _ = ours::handle_close(channel);
         return;
     }
-    report("cannot take a client", Status::NoResource);
-    auto _ = ours::handle_close(channel);
+    entry->server = this;
+    entry->channel = channel;
+    auto const added = m_loop->add(channel, Signals::Readable | Signals::PeerClosed, *entry);
+    if (added.is_err()) {
+        report("cannot wait on a client", added.unwrap_err());
+        entry->channel = Uandle::Invalid;
+        auto _ = ours::handle_close(channel);
+        return;
+    }
+    entry->key = added.unwrap();
 }
 
 auto KeyboardServer::serve(Client &client, Signals const observed) -> loop::Action {
@@ -116,14 +115,14 @@ auto KeyboardServer::on_read(Client &client, u32 const txid) -> loop::Action {
     }
     if (m_holder.is_none()) {
         // Answered at once, with nothing: only a reply tells the client the keys are now its own.
-        m_holder = ustl::some(Holder{.client = &client, .pending_txid = 0, .queue = {}});
+        m_holder = ustl::some(Holder{.client = &client, .pending_txid = ustl::NONE, .queue = {}});
         return reply(txid) ? loop::Action::Rearm : loop::Action::Close;
     }
-    if (m_holder->pending_txid != 0) {
+    if (m_holder->pending_txid.is_some()) {
         return loop::Action::Close;
     }
     if (m_holder->queue.is_empty()) {
-        m_holder->pending_txid = txid;
+        m_holder->pending_txid = ustl::some(txid);
         return loop::Action::Rearm;
     }
     return reply(txid) ? loop::Action::Rearm : loop::Action::Close;
@@ -145,7 +144,7 @@ auto KeyboardServer::reply(u32 const txid) -> bool {
         }
         return false;
     }
-    m_holder->pending_txid = 0;
+    m_holder->pending_txid = ustl::NONE;
     queue.clear();
     return true;
 }
