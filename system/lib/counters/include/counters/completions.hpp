@@ -44,6 +44,12 @@ class Completions final {
         return {m_out.data(), m_size};
     }
 
+    /// What every completion begins with: how far the prefix can be typed for the user. The prefix
+    /// itself when there is no completion, and when the list is truncated, since what a lost name
+    /// shares with the others is not known. A view of the object or of its text.
+    [[nodiscard]]
+    auto common_prefix() const -> std::string_view;
+
     /// How many completions the text holds.
     [[nodiscard]]
     constexpr auto count() const -> usize {
