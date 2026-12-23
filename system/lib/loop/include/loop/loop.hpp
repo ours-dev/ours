@@ -309,6 +309,14 @@ class Loop final {
     [[nodiscard]]
     auto resume(Key key) -> ours::Status;
 
+    /// Hands |waiter| every interrupt packet that carries |key|: those of an interrupt object the
+    /// caller bound to the Loop's port under that key, which needs a port made to take interrupts
+    /// (PortCreateOptions::BindToInterrupt). run() calls waiter.on_signals(Signals::None) once a
+    /// packet; the waiter acks the interrupt. Its answer is not read: there is no wait of the Loop's
+    /// to arm again or close. One interrupt per Loop, so a second call replaces the first. |waiter|
+    /// must outlive the Loop's run.
+    auto watch_interrupts(u64 key, Waiter &waiter) -> void;
+
     /// Dispatches packets until port_wait answers anything but Ok, and
     /// returns that answer. This comment is its whole spec, and
     /// test/loop_test.cpp and the shell's check_loop() pin it down.
@@ -328,6 +336,8 @@ class Loop final {
     /// wrong inside one dispatch is dealt with there, and the loop goes on.
     ///
     /// For each packet port_wait hands out, in this order:
+    ///   0. An Interrupt packet, which only the kernel queues (port_queue delivers User whatever
+    ///      its caller wrote), goes to the Waiter watching its key, if any, and is done with.
     ///   1. Drop it, calling nothing, unless it is a SignalOne packet whose
     ///      key names a slot in use in its current life, and not suspended:
     ///      Key::from_raw() of the packet's key has an index below the
@@ -417,6 +427,9 @@ class Loop final {
 
     ours::Uandle m_port;
     std::span<Slot> m_slots;
+    /// What watch_interrupts() was given; null before it.
+    Waiter *m_interrupt_waiter = nullptr;
+    u64 m_interrupt_key = 0;
 };
 } // namespace loop
 

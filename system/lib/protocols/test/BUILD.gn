@@ -297,3 +297,15 @@ executable("virtio_control_client") {
   ]
   visibility = [ "*" ]
 }
+
+# ours.input: the Read and both forms of its reply, and the refusals.
+executable("input") {
+  testonly = true
+  sources = [ "input_test.cpp" ]
+  deps = [
+    "//system/lib/protocols",
+    "//vendor/googletest:gtest",
+    "//vendor/googletest:gtest_main",
+  ]
+  visibility = [ "*" ]
+}

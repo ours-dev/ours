@@ -1,0 +1,47 @@
+# Host test of the keyboard's decoder, which is bytes in and keys out. The
+# driver itself is built only for the user toolchains, so the decoder's source
+# is compiled here directly.
+executable("keymap") {
+  testonly = true
+  sources = [
+    "../keymap.cpp",
+    "../keymap.hpp",
+    "keymap_test.cpp",
+  ]
+  deps = [
+    "//system/lib/protocols",
+    "//system/lib/ustl:headers",
+    "//vendor/googletest:gtest",
+    "//vendor/googletest:gtest_main",
+  ]
+  visibility = [ "*" ]
+}
+
+# The keyboard's server on a real Loop over the fake kernel: every cell of the
+# Read protocol's state table (.agents/tasks/keyboard-input/DESIGN.md), the
+# test playing each client.
+executable("keyboard_server") {
+  testonly = true
+
+  # ort's line printer is built only for the user toolchains, so its source
+  # comes in too.
+  sources = [
+    "//system/lib/ort/src/debug.cpp",
+    "../keyboard_server.cpp",
+    "../keyboard_server.hpp",
+    "../keymap.cpp",
+    "../keymap.hpp",
+    "keyboard_server_test.cpp",
+  ]
+  deps = [
+    "//system/lib/ioservice:outgoing.headers",
+    "//system/lib/loop",
+    "//system/lib/ort:headers",
+    "//system/lib/protocols",
+    "//system/lib/testing/fake_kernel",
+    "//system/lib/ustl:headers",
+    "//vendor/googletest:gtest",
+    "//vendor/googletest:gtest_main",
+  ]
+  visibility = [ "*" ]
+}

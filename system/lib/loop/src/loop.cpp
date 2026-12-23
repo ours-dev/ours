@@ -94,6 +94,11 @@ auto Loop::resume(Key const key) -> ours::Status {
     return ours::Status::Ok;
 }
 
+auto Loop::watch_interrupts(u64 const key, Waiter &waiter) -> void {
+    m_interrupt_key = key;
+    m_interrupt_waiter = &waiter;
+}
+
 auto Loop::arm(u32 const index) -> ours::Status {
     auto const &slot = m_slots[index];
     return ours::object_wait_async(slot.m_handle, m_port, Key{index, slot.m_generation}.raw(),
@@ -132,6 +137,15 @@ auto Loop::run(ours::Instant const deadline) -> ours::Status {
         if (auto const status = ours::port_wait(m_port, deadline, &packet);
             status != ours::Status::Ok) {
             return status;
+        }
+
+        // 0. Only the kernel queues an Interrupt packet.
+        if (packet.type == ours::PacketType::Interrupt) {
+            if (m_interrupt_waiter != nullptr && packet.key == m_interrupt_key) {
+                // The answer is for a wait, and an interrupt has none.
+                auto _ = m_interrupt_waiter->on_signals(ours::Signals::None);
+            }
+            continue;
         }
 
         // 1. Only a SignalOne packet can be a wait's: port_queue delivers

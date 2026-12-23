@@ -1,0 +1,60 @@
+/// SPDX-License-Identifier: MIT
+/// Copyright (c) 2026 ours Developers
+#include <prot/input_client.hpp>
+
+#include <array>
+
+#include <fsio/fsio.hpp>
+#include <ours/signals.hpp>
+#include <ours/syscall.hpp>
+#include <ours/vdso.hpp>
+#include <wire/wire.hpp>
+
+namespace prot::input {
+namespace {
+    using ours::Status;
+    using ours::Uandle;
+
+    /// A connection has one Read at a time, so any txid tells it apart from none.
+    constexpr auto TXID = u32{1};
+} // namespace
+
+auto connect() -> ustl::Result<Uandle, Status> {
+    auto connection = Uandle::Invalid;
+    auto server = Uandle::Invalid;
+    if (auto const status =
+            ours::channel_create(ours::ChannelCreateOptions::None, &connection, &server);
+        status != Status::Ok) {
+        return ustl::err(status);
+    }
+    // connect() takes the server end whatever it answers.
+    if (auto const status = fsio::connect("/svc/ours.input.Keyboard", server);
+        status != Status::Ok) {
+        auto _ = ours::handle_close(connection);
+        return ustl::err(status);
+    }
+    return ustl::ok(connection);
+}
+
+auto send_read(Uandle const connection) -> Status {
+    std::array<u8, READ_SIZE> bytes{};
+    // The buffer is the message's size and the txid is valid: the encode cannot refuse.
+    auto const message = encode_read(bytes, TXID).unwrap();
+    return ours::channel_write(connection, ours::ChannelWriteOptions::None, message.bytes.data(),
+                               static_cast<u32>(message.bytes.size()), nullptr, 0);
+}
+
+auto take_reply(Uandle const connection) -> ustl::Result<ReadReply, Status> {
+    std::array<u8, MAX_READ_REPLY_SIZE> bytes{};
+    auto num_bytes = u32{0};
+    auto num_handles = u32{0};
+    // A reply carries no handles: one that does is too big for this read and reads as an error.
+    if (auto const status =
+            ours::channel_read(connection, ours::ChannelReadOptions::None, bytes.data(), nullptr,
+                               static_cast<u32>(bytes.size()), 0, &num_bytes, &num_handles);
+        status != Status::Ok) {
+        return ustl::err(status);
+    }
+    return decode_read_reply({.bytes = std::span{bytes}.first(num_bytes), .handles = {}}, TXID);
+}
+} // namespace prot::input

@@ -154,6 +154,15 @@ auto user_packet(Key const key) -> ours::PortPacket {
     return packet;
 }
 
+/// A packet as the kernel queues it for an interrupt bound to the port under |key|.
+auto interrupt_packet(u64 const key) -> ours::PortPacket {
+    auto packet = ours::PortPacket{};
+    packet.key = key;
+    packet.type = ours::PacketType::Interrupt;
+    packet.status = Status::Ok;
+    return packet;
+}
+
 class LoopTest: public ::testing::Test {
   protected:
     static constexpr auto SLOTS = usize{4};
@@ -1164,5 +1173,40 @@ TEST_F(LoopTest, RunServesRearmAndCloseWaitersAsBeforeBesideASuspendedSlot) {
     EXPECT_EQ(m_loop.run(0), Status::TimeOut);
     EXPECT_EQ(m_log, "srcrr");
     EXPECT_EQ(m_loop.resume(suspended_key), Status::Ok);
+}
+} // namespace
+
+namespace {
+constexpr auto LINE_KEY = u64{7};
+
+// An interrupt packet goes to the Waiter watching its key, every time: nothing
+// is armed for it and nothing closed, whatever the Waiter answers.
+TEST_F(LoopTest, RunHandsEveryInterruptToTheWaiterWatchingItsKey) {
+    Client line;
+    line.name = 'i';
+    line.log = &m_log;
+    line.answer = Answer::Close;
+    m_loop.watch_interrupts(LINE_KEY, line);
+    fake::kernel().queue(m_port, interrupt_packet(LINE_KEY));
+    fake::kernel().queue(m_port, interrupt_packet(LINE_KEY));
+
+    EXPECT_EQ(m_loop.run(0), Status::TimeOut);
+    EXPECT_EQ(m_log, "ii");
+    EXPECT_EQ(line.observed, (std::vector<Signals>{Signals::None, Signals::None}));
+    EXPECT_TRUE(fake::kernel().waits().empty());
+    EXPECT_TRUE(fake::kernel().closes().empty());
+}
+
+TEST_F(LoopTest, RunDropsAnInterruptNobodyWatches) {
+    Client line;
+    line.name = 'i';
+    line.log = &m_log;
+    fake::kernel().queue(m_port, interrupt_packet(LINE_KEY));
+    EXPECT_EQ(m_loop.run(0), Status::TimeOut);
+
+    m_loop.watch_interrupts(LINE_KEY, line);
+    fake::kernel().queue(m_port, interrupt_packet(LINE_KEY + 1));
+    EXPECT_EQ(m_loop.run(0), Status::TimeOut);
+    EXPECT_EQ(m_log, "");
 }
 } // namespace

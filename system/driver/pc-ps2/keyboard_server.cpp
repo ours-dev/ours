@@ -1,0 +1,176 @@
+/// SPDX-License-Identifier: MIT
+/// Copyright (c) 2026 ours Developers
+#include "keyboard_server.hpp"
+
+#include <ours/signals.hpp>
+#include <ours/syscall.hpp>
+#include <ours/vdso.hpp>
+
+#include <span>
+#include <string_view>
+
+#include <ort/debug.hpp>
+#include <prot/input.hpp>
+#include <wire/wire.hpp>
+
+namespace pc_ps2 {
+namespace {
+    using ours::Signals;
+    using ours::Status;
+    using ours::Uandle;
+
+    auto report(std::string_view const what, Status const status) -> void {
+        auto _ = ort::debug_line({"pc-ps2: ", what, ": ", ours::to_string(status)});
+    }
+} // namespace
+
+KeyboardServer::KeyboardServer(loop::Loop &loop) : m_loop{&loop} {}
+
+auto KeyboardServer::deliver(Key const key, Modifiers const modifiers) -> void {
+    if (m_holder == nullptr) {
+        auto _ = ort::debug_line({"pc-ps2: key ", key.name()});
+        return;
+    }
+    if (m_count == m_events.size()) {
+        // Said once per loss, and without the key: it is the holder's.
+        if (!m_lost) {
+            auto _ = ort::debug_line("pc-ps2: the reader fell behind, keys dropped");
+        }
+        m_lost = true;
+        return;
+    }
+    m_events[m_count++] = {.key = key.code(), .modifiers = modifiers};
+    if (m_waiting == 0) {
+        return;
+    }
+    auto &holder = *m_holder;
+    if (!reply(holder, m_waiting)) {
+        holder.failed = true;
+        release();
+    }
+}
+
+auto KeyboardServer::connect(Uandle const channel) -> void {
+    for (auto &client: m_clients) {
+        if (client.channel != Uandle::Invalid) {
+            continue;
+        }
+        client.server = this;
+        client.channel = channel;
+        client.failed = false;
+        if (auto const added =
+                m_loop->add(channel, Signals::Readable | Signals::PeerClosed, client);
+            added.is_err()) {
+            report("cannot wait on a client", added.unwrap_err());
+            client.channel = Uandle::Invalid;
+            auto _ = ours::handle_close(channel);
+        }
+        return;
+    }
+    report("cannot take a client", Status::NoResource);
+    auto _ = ours::handle_close(channel);
+}
+
+auto KeyboardServer::serve(Client &client, Signals const observed) -> loop::Action {
+    auto const close = [this, &client] {
+        forget(client);
+        return loop::Action::Close;
+    };
+    if (client.failed || !(observed & Signals::Readable)) {
+        return close();
+    }
+    // Room for a Read and no more: anything longer, or with a handle, stays in the channel and goes
+    // with it.
+    std::array<u8, prot::input::READ_SIZE> bytes{};
+    auto num_bytes = u32{0};
+    auto num_handles = u32{0};
+    if (auto const status = ours::channel_read(
+            client.channel, ours::ChannelReadOptions::None, bytes.data(), nullptr,
+            static_cast<u32>(bytes.size()), 0, &num_bytes, &num_handles);
+        status != Status::Ok) {
+        return close();
+    }
+    auto const txid =
+        prot::input::decode_read({.bytes = std::span{bytes}.first(num_bytes), .handles = {}});
+    if (txid.is_err()) {
+        return close();
+    }
+    auto const action = read(client, txid.unwrap());
+    if (action == loop::Action::Close) {
+        forget(client);
+    }
+    return action;
+}
+
+auto KeyboardServer::read(Client &client, u32 const txid) -> loop::Action {
+    if (m_holder != nullptr && m_holder != &client) {
+        std::array<u8, wire::STATUS_FORM_SIZE> bytes{};
+        // The buffer is the form's size and the txid was decoded: the encode cannot refuse.
+        auto const message =
+            wire::encode_status_reply(bytes, prot::input::READ, txid, Status::AlreadyBound)
+                .unwrap();
+        auto const status = ours::channel_write(client.channel, ours::ChannelWriteOptions::None,
+                                                message.bytes.data(),
+                                                static_cast<u32>(message.bytes.size()), nullptr, 0);
+        return status == Status::Ok ? loop::Action::Rearm : loop::Action::Close;
+    }
+    if (m_holder == nullptr) {
+        // Answered at once, with nothing: only a reply tells the client the keys are now its own.
+        m_holder = &client;
+        return reply(client, txid) ? loop::Action::Rearm : loop::Action::Close;
+    }
+    if (m_waiting != 0) {
+        return loop::Action::Close;
+    }
+    if (m_count == 0 && !m_lost) {
+        m_waiting = txid;
+        return loop::Action::Rearm;
+    }
+    return reply(client, txid) ? loop::Action::Rearm : loop::Action::Close;
+}
+
+auto KeyboardServer::reply(Client &client, u32 const txid) -> bool {
+    std::array<u8, prot::input::MAX_READ_REPLY_SIZE> bytes{};
+    // The buffer holds the largest reply and no more keys are kept than one carries.
+    auto const message =
+        prot::input::encode_read_reply(bytes, txid, std::span{m_events}.first(m_count), m_lost)
+            .unwrap();
+    auto const status =
+        ours::channel_write(client.channel, ours::ChannelWriteOptions::None, message.bytes.data(),
+                            static_cast<u32>(message.bytes.size()), nullptr, 0);
+    if (status != Status::Ok) {
+        // A reader that is gone needs no line; its PeerClosed is on the way.
+        if (status != Status::PeerClosed) {
+            report("replying to a Read", status);
+        }
+        return false;
+    }
+    m_waiting = 0;
+    m_count = 0;
+    m_lost = false;
+    return true;
+}
+
+auto KeyboardServer::forget(Client &client) -> void {
+    if (m_holder == &client) {
+        release();
+    }
+    client.channel = Uandle::Invalid;
+}
+
+auto KeyboardServer::release() -> void {
+    m_holder = nullptr;
+    m_waiting = 0;
+    m_count = 0;
+    m_lost = false;
+}
+
+auto KeyboardServer::Client::on_signals(Signals const observed) -> loop::Action {
+    return server->serve(*this, observed);
+}
+
+auto KeyboardServer::Client::on_rearm_failed(Status const cause) -> void {
+    server->forget(*this);
+    report("cannot wait on a client again", cause);
+}
+} // namespace pc_ps2

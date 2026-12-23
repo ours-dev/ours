@@ -94,7 +94,7 @@ END_MARKER = "--- end ---"  # the last line system/app/shell/shell.cpp prints
 # (.agents/tasks/archive/2610/microkernel-interrupts/PLAN.md, step 9); dbg_1
 # has no root, and its shell checks those resources itself. And the root starts
 # the PS/2 keyboard driver, which says when it holds the keyboard's line and
-# then logs each key KEYS types (step 12).
+# hands each key KEYS types to the shell.
 REQUIRED = {
     "dbg": [],
     "rel": [
@@ -105,16 +105,17 @@ REQUIRED = {
         "init: files exited with 0",
         "init: holding the IRQ and I/O port resources",
         "pc-ps2: ready",
-        "pc-ps2: key a",
-        "pc-ps2: key A",
+        # What the command KEYS types prints. The line as typed has two spaces, so only the
+        # command's own output matches: the keys reached the shell and it ran them.
+        "ps2 OK",
     ],
 }
 
-# Keys typed into an image once a line says its keyboard driver is ready:
+# Keys typed into an image once a line says its shell takes the keyboard:
 # that line, then each key as QEMU's `sendkey` names it. The monitor's
-# `sendkey` presses each key and releases it, a modifier first and last:
-# "a" is the driver's lower-case path, "shift-a" its shift state. Only dev
-# (rel) has the driver: it is a component of the root.
+# `sendkey` presses each key and releases it, a modifier first and last, so
+# "shift-o" is the driver's shift state. The keys spell `echo ps2  OK`. Only
+# dev (rel) has the driver: it is a component of the root.
 #
 # They go to a monitor of their own, on a socket (Boot.start), and not to
 # the one `-serial mon:stdio` puts behind Ctrl-A c (scripts/qemu_boot.py).
@@ -126,7 +127,8 @@ REQUIRED = {
 # would let a failing boot pass.
 KEYS = {
     "dbg": None,
-    "rel": ("pc-ps2: ready", ["a", "shift-a"]),
+    "rel": ("shell: keyboard ready",
+            ["e", "c", "h", "o", "spc", "p", "s", "2", "spc", "spc", "shift-o", "shift-k", "ret"]),
 }
 # Seconds of console silence, after the kernel's first line and before the
 # end marker, after which QEMU's monitor is sent `nmi`: the hang hunt's own

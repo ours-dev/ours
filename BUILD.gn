@@ -122,6 +122,10 @@ group("host_tests") {
     # purpose, from bytes alone.
     "//system/lib/protocols:tests($host_toolchain)",
 
+    # The keyboard driver: the decoder, and the Read protocol's server.
+    "//system/driver/pc-ps2/test:keyboard_server($host_toolchain)",
+    "//system/driver/pc-ps2/test:keymap($host_toolchain)",
+
     # The counters library: the trie of the kernel's counter names, the fold of
     # the per-CPU counts into a value, and the text of a value and a group.
     "//system/lib/counters:tests($host_toolchain)",

@@ -253,23 +253,38 @@ auto Decoder::feed(u8 const code) -> ustl::Option<Key> {
         key = SET1[number];
     }
 
-    // Each shift key is held from its make code to its break code.
-    auto const track = [this, released](State const shift) {
+    // Each shift and control key is held from its make code to its break code.
+    auto const track = [this, released](State const held) {
         if (released) {
-            m_state &= ~shift;
+            m_state &= ~held;
         } else {
-            m_state |= shift;
+            m_state |= held;
         }
     };
     if (key == LeftShift) {
         track(State::LeftShift);
     } else if (key == RightShift) {
         track(State::RightShift);
+    } else if (key == LeftControl) {
+        track(State::LeftControl);
+    } else if (key == RightControl) {
+        track(State::RightControl);
     }
 
     if (released || key.is_none()) {
         return ustl::NONE;
     }
     return ustl::some(key);
+}
+
+auto Decoder::modifiers() const -> Modifiers {
+    auto held = Modifiers::None;
+    if (!!(m_state & (State::LeftShift | State::RightShift))) {
+        held |= Modifiers::Shift;
+    }
+    if (!!(m_state & (State::LeftControl | State::RightControl))) {
+        held |= Modifiers::Control;
+    }
+    return held;
 }
 } // namespace pc_ps2

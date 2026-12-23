@@ -44,7 +44,9 @@
 #include <cstring>
 
 #include "programs.hpp"
+#include "shell_input.hpp"
 #include "shell_launcher.hpp"
+#include "shell_stats.hpp"
 #include "shell_tests.hpp"
 #include <bootfs/format.hpp>
 #include <bootfs/view.hpp>
@@ -455,8 +457,8 @@ auto dispatch_command(Starter const &starter, ours::Uandle const job, std::strin
     }
     if (args[0] == "help") {
         if (starter.component) {
-            auto _ = ort::debug_line("shell: builtins: help ls [directory] echo commands clear "
-                                     "exit; other names run /boot/bin programs");
+            auto _ = ort::debug_line("shell: builtins: help ls [directory] stats [name] echo "
+                                     "commands clear exit; other names run /boot/bin programs");
         } else {
             auto _ = ort::debug_line("shell: builtins: help ls echo commands clear exit; other "
                                      "names run BootFS programs");
@@ -504,6 +506,18 @@ auto dispatch_command(Starter const &starter, ours::Uandle const job, std::strin
         auto _ = ort::debug_line(std::string_view{output, output_size});
         return false;
     }
+    if (args[0] == "stats") {
+        if (count > 2) {
+            auto _ = ort::debug_line("shell: usage: stats [counter or group]");
+            return false;
+        }
+        std::string_view name;
+        if (count == 2) {
+            name = args[1];
+        }
+        shell::show_stats(name);
+        return false;
+    }
     if (args[0] == "commands") {
         static Registry REGISTRY;
         auto const status = REGISTRY.fetch();
@@ -522,8 +536,8 @@ auto dispatch_command(Starter const &starter, ours::Uandle const job, std::strin
     return false;
 }
 
-auto interactive_shell(ours::Uandle const debug_resource, ours::Uandle const job,
-                       Starter const &starter) -> int {
+auto interactive_shell(ours::Uandle const debug_resource, ours::Uandle const vma,
+                       ours::Uandle const job, Starter const &starter) -> int {
     using ours::Status;
 
     constexpr std::string_view PROMPT{"ours> "};
@@ -531,18 +545,28 @@ auto interactive_shell(ours::Uandle const debug_resource, ours::Uandle const job
     char input[ours::MAX_DEBUG_READ] = {};
     usize line_size = 0;
     auto line_overflow = false;
+    shell::Input source{debug_resource};
+    // Serial is read meanwhile: a keyboard driver that never answers takes nothing with it.
+    auto awaiting_keyboard = source.open_keyboard(vma);
     auto _ = ort::debug_write(PROMPT);
 
     for (;;) {
-        usize actual = 0;
-        if (auto const status = ours::debug_read(debug_resource, input, sizeof(input), &actual);
-            status != Status::Ok) {
-            report("shell: debug_read = ", status);
+        auto const typed = source.read(input);
+        if (typed.is_err()) {
+            report("shell: reading input = ", typed.unwrap_err());
             return 1;
         }
+        auto const actual = typed.unwrap();
         if (actual > sizeof(input)) {
-            auto _ = ort::debug_line("shell: debug_read returned an invalid byte count");
+            auto _ = ort::debug_line("shell: an input read returned an invalid byte count");
             return 1;
+        }
+        if (awaiting_keyboard && source.holds_keyboard()) {
+            awaiting_keyboard = false;
+            auto _ = ort::debug_write("\n");
+            auto _ = ort::debug_line("shell: keyboard ready");
+            auto _ = ort::debug_write(PROMPT);
+            auto _ = ort::debug_write({line, line_size});
         }
 
         for (usize index = 0; index < actual; ++index) {
@@ -578,6 +602,27 @@ auto interactive_shell(ours::Uandle const debug_resource, ours::Uandle const job
                     --line_size;
                     line_overflow = false;
                     auto _ = ort::debug_write("\b \b");
+                }
+                continue;
+            }
+            if (byte == '\t') {
+                // Only the one argument of `stats` is completed.
+                constexpr std::string_view STATS{"stats "};
+                auto const typed = std::string_view{line, line_size};
+                if (line_overflow || !typed.starts_with(STATS) ||
+                    typed.substr(STATS.size()).contains(' ')) {
+                    continue;
+                }
+                auto const completed = shell::complete_stats(typed.substr(STATS.size()));
+                if (completed.added.size() + line_size < sizeof(line)) {
+                    std::ranges::copy(completed.added, line + line_size);
+                    line_size += completed.added.size();
+                    if (completed.listed) {
+                        auto _ = ort::debug_write(PROMPT);
+                        auto _ = ort::debug_write({line, line_size});
+                    } else {
+                        auto _ = ort::debug_write(completed.added);
+                    }
                 }
                 continue;
             }
@@ -735,7 +780,7 @@ auto main(int, char **) -> int {
             report("shell: mapping the BootFS for ls = ", mapped.unwrap_err());
         }
     }
-    auto const result = interactive_shell(debug_resource, shell_job, starter);
+    auto const result = interactive_shell(debug_resource, vma, shell_job, starter);
     if (launcher.executable != ours::Uandle::Invalid) {
         auto _ = ours::handle_close(launcher.executable);
     }
