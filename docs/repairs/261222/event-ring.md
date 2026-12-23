@@ -92,7 +92,7 @@ Medium: 2% to 9% on the endpoint sends of every process of several threads, and 
 `borrow_or_resolve_endpoint()` finds the process and compares the domain before asking `resolve_endpoint()`, which does both again: about 55 instructions a lookup. About 29 more remain with it bypassed, and ring sends with no lookup at all pay too; `EndpointTarget` now holding a read guard is the suspect, not isolated.
 
 **Change**
-Not decided. Candidates: decide once a run whether it may borrow and call `resolve_endpoint()` straight when not; keep the guard outside `EndpointTarget`, open only on the borrowing path; or take the borrow out.
+Not decided. Deciding once a run whether it may borrow was tried (`7f857dfdf`, branch `exp/handle-borrow-fix`, stage 4): with two threads 31 to 80 instructions an operation remain, and the ring cases are no better, up to 96 over `5ad3dbc90`. What is left to choose is merging that, or taking the borrow out.
 
 **Reference**
 None, this project's own design.

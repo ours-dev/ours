@@ -334,10 +334,82 @@ And the program's cases on the same clock:
 - **The emulator's clock cannot compare these two builds.** It shows the locked path 21% faster after, where the instructions it runs are 9% more, and nothing here explains that. It is not the host's load: after's p99 (24497 ns) is below before's median (25593 ns). So its 32% for the borrow is not claimed either. The busy table is read for its direction, each build against its own quiet case.
 - **Instruction counts leave out much of what borrowing is for.** A locked instruction counts as one. The locked lookup takes the table's lock and a count on the object and on its badge, and a count on the table of a process; the borrow does none of these. What that is worth in time is not measured: there is no x86 machine here.
 
+### Stage 4: a second shape, and where the cost on ring sends is
+
+The code is `7f857dfdf` on branch `exp/handle-borrow-fix`, not merged into this branch. Whether a run may borrow is decided once, in `commit_fast_inline_run()`, which holds the read guard on its own stack and is inlined into its callers; the guard that could be opened later is gone. A first try with that decision in a function of its own did not recover the loss and was dropped; its samples were not kept. The aim was that two threads and the ring cases come within 10 instructions an operation of `5ad3dbc90`, with the one-thread gain kept.
+
+The program's cases, against `5ad3dbc90` (`stage-3-before-user-icount.csv`, `stage-4-user-icount.csv`):
+
+| case | metric | unit | median before | median after | ratio | change |
+|---|---|---|---|---|---|---|
+| call-1t | ns/op | ns | 3696 | 3631 | 1.02x | -1.8% |
+| batch-one-target-1t | ns/op | ns | 6572 | 6556 | 1.00x | -0.2% |
+| batch-two-targets-1t | ns/op | ns | 15539 | 14053 | 1.11x | -9.6% |
+| call-2t | ns/op | ns | 3696 | 3727 | 0.99x | +0.8% |
+| batch-one-target-2t | ns/op | ns | 6572 | 6652 | 0.99x | +1.2% |
+| batch-two-targets-2t | ns/op | ns | 15539 | 15589 | 1.00x | +0.3% |
+| second-thread-start | ns/op | ns | 61180 | 61310 | 1.00x | +0.2% |
+
+The kernel's ring cases, `5ad3dbc90` and `7f857dfdf` under the same benchmarks (`stage-4-before-icount.csv`, `stage-4-icount.csv`):
+
+| case | metric | unit | median before | median after | ratio | change |
+|---|---|---|---|---|---|---|
+| 1-msg-rtt | ns/op | ns | 2564 | 2615 | 0.98x | +2.0% |
+| 16-batch-rtt | ns/op | ns | 835.1 | 845.7 | 0.99x | +1.3% |
+| 32-client-fan-in | ns/op | ns | 837.1 | 847.6 | 0.99x | +1.3% |
+| 4k-payload-rpc | ns/op | ns | 8662 | 8689 | 1.00x | +0.3% |
+| irq-wakeup-ack-rpc | ns/op | ns | 4724 | 4820 | 0.98x | +2.0% |
+| 32-session-lifecycle | ns/op | ns | 3425 | 3425 | 1.00x (within noise) | +0.0% |
+| 1-msg-channel-call | ns/op | ns | 2840 | 2862 | 0.99x | +0.8% |
+| 2-worker-mpmc-fan-in | ns/op | ns | 1774 | 1776 | 1.00x | +0.1% |
+
+| case | metric | unit | n | min | median | p90 | p99 | max | mean | stddev |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 1-msg-rtt | ns/op | ns | 30 | 2564 | 2564 | 2564 | 2564 | 2564 | 2564 | 0.0172 |
+| 16-batch-rtt | ns/op | ns | 30 | 835.1 | 835.1 | 835.1 | 835.1 | 835.1 | 835.1 | 0.0172 |
+| 32-client-fan-in | ns/op | ns | 30 | 837.1 | 837.1 | 837.1 | 837.1 | 837.1 | 837.1 | 0 |
+| 4k-payload-rpc | ns/op | ns | 30 | 8662 | 8662 | 8662 | 8686 | 8696 | 8663 | 6.24 |
+| irq-wakeup-ack-rpc | ns/op | ns | 30 | 4724 | 4724 | 4724 | 4724 | 4724 | 4724 | 0.0407 |
+| 32-session-lifecycle | ns/op | ns | 30 | 3425 | 3425 | 3425 | 3425 | 3425 | 3425 | 0.0344 |
+| 1-msg-channel-call | ns/op | ns | 30 | 2840 | 2840 | 2840 | 2840 | 2840 | 2840 | 0 |
+| 2-worker-mpmc-fan-in | ns/op | ns | 30 | 1774 | 1774 | 1774 | 1774 | 1774 | 1774 | 0 |
+
+| case | metric | unit | n | min | median | p90 | p99 | max | mean | stddev |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 1-msg-rtt | ns/op | ns | 30 | 2615 | 2615 | 2615 | 2615 | 2615 | 2615 | 0 |
+| 16-batch-rtt | ns/op | ns | 30 | 845.7 | 845.7 | 845.7 | 845.7 | 845.7 | 845.7 | 0.0196 |
+| 32-client-fan-in | ns/op | ns | 30 | 847.6 | 847.6 | 847.6 | 847.6 | 847.6 | 847.7 | 0 |
+| 4k-payload-rpc | ns/op | ns | 30 | 8689 | 8689 | 8689 | 8689 | 8689 | 8689 | 0 |
+| irq-wakeup-ack-rpc | ns/op | ns | 30 | 4820 | 4820 | 4820 | 4820 | 4820 | 4820 | 0 |
+| 32-session-lifecycle | ns/op | ns | 30 | 3425 | 3425 | 3425 | 3425 | 3425 | 3425 | 0 |
+| 1-msg-channel-call | ns/op | ns | 30 | 2862 | 2862 | 2862 | 2862 | 2862 | 2862 | 0 |
+| 2-worker-mpmc-fan-in | ns/op | ns | 30 | 1776 | 1776 | 1776 | 1776 | 1776 | 1776 | 0 |
+
+And against the first shape, `b7330284e` (`stage-2-after-icount.csv`, whose benchmarks differ only by the busy-table case; on `5ad3dbc90` that moved no case by more than 5 instructions):
+
+| case | metric | unit | median before | median after | ratio | change |
+|---|---|---|---|---|---|---|
+| 1-msg-rtt | ns/op | ns | 2596 | 2615 | 0.99x | +0.7% |
+| 16-batch-rtt | ns/op | ns | 848.1 | 845.7 | 1.00x | -0.3% |
+| 32-client-fan-in | ns/op | ns | 850.1 | 847.6 | 1.00x | -0.3% |
+| 4k-payload-rpc | ns/op | ns | 8674 | 8689 | 1.00x | +0.2% |
+| irq-wakeup-ack-rpc | ns/op | ns | 4801 | 4820 | 1.00x | +0.4% |
+| 32-session-lifecycle | ns/op | ns | 3426 | 3425 | 1.00x | -0.0% |
+| 1-msg-channel-call | ns/op | ns | 2812 | 2862 | 0.98x | +1.8% |
+| 2-worker-mpmc-fan-in | ns/op | ns | 1751 | 1776 | 0.99x | +1.4% |
+
+Counting kernel instructions by function over one run of the standard suite (`stage-4-send-path.csv`), the whole difference, 325 thousand, is in two functions of the send path: `ring_enter()`'s costs 458 a call against 437, the send run 468 a call against 460. So a `ring_enter` pays about 30 more whether or not it looks a handle up. Which instructions they are was not read.
+
+- **The one-thread gain is kept**: 65 instructions on a call, 1486 on sixteen messages to two endpoints in turn.
+- **The two-thread loss shrinks and does not go**: 31, 80 and 50 an operation where it was 87, 204 and 1344.
+- **The ring cases are not repaired**: up to 96 more an operation than before the borrow, and on five of the eight more than with the first shape.
+
+The aim is not met.
+
 ## Conclusion
 
 The numbers do not show the mutex costing anything that matters to a thread alone, and show it costing much when threads of one process do nothing but look handles up at the same time, which no program here does. The state word wins that case when the handles differ and loses it when they are the same, as threads of a process sending to one endpoint would be. The user chose D6 (a), the table mutex, on 2026-12-22.
 
 Not measured: the closer's side of the state word, which the prototype does not have; a lookup between other work, where the four threads would seldom meet; more than four CPUs; x86 hardware; what 128 bytes a slot costs the arena.
 
-Stages 2 and 3 built the borrow for processes of one thread and measured it end to end. As written it gains where such a process looks up often or finds its table busy, and loses for every process of several threads and on ring sends that use no endpoint. That both losses come from how the send run was written, and not from borrowing itself, is likely and not verified. Whether to repair, keep or remove it is the user's to decide.
+Stages 2 and 3 built the borrow for processes of one thread and measured it end to end. As written it gains where such a process looks up often or finds its table busy, and loses for every process of several threads and on ring sends that use no endpoint. Stage 4 wrote the send run a second time: the loss with several threads shrank to 31 to 80 instructions an operation, and the loss on ring sends that use no endpoint stayed. The decision about the borrow has to be made before each send run, on the path every ring send takes, and neither shape made that free. Whether to keep it or take it out is the user's to decide.
