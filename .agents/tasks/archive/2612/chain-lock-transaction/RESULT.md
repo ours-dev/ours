@@ -14,6 +14,8 @@ On `feat/chain-lock-transaction`, not merged:
 - `71427643a` a `Guard` on a chain lock is a transaction.
 - The commit with this file: a chain lock takes its token from the transaction and counts itself there.
 
+The design is `docs/design/261222/chain-lock-transaction.md`.
+
 ## Verification
 
 - `./ours test`, both images: host tests 199 passed, `ktest` 181 passed, 41 skipped.
@@ -34,4 +36,3 @@ On `feat/chain-lock-transaction`, not merged:
 
 - The non-goals of `DESIGN.md`: the conflict id, contention tracing, the thread-safety capability of a transaction.
 - `docs/repairs/261215/kernel-sync.md` item 2, the shared token counter.
-- `DESIGN.md` has not moved to `docs/design/`.

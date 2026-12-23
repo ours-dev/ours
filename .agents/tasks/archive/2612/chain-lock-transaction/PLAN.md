@@ -5,7 +5,8 @@
 
 ## Request
 
-Refactor the chain locks after Zircon, as `DESIGN.md` (accepted 2026-12-22) says. Scope ends at
+Refactor the chain locks after Zircon, as `docs/design/261222/chain-lock-transaction.md`
+(`DESIGN.md` below, accepted 2026-12-22) says. Scope ends at
 the deferred items listed there. Fair is not touched.
 
 ## Decisions

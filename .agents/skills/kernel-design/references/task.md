@@ -106,7 +106,8 @@
   the thread's PI lock with it, under a reserved token older than any drawn, so
   a walk backs off from a thread that is switching. Tests stand in for a second
   holder through `concurrent::ChainLockTestAccess`, the only other draw of a
-  token.
+  token. The design is
+  `docs/design/261222/chain-lock-transaction.md`.
 - `m_pi_lock` is a `ChainSpinLock` (`ours/sync/chain_spin_lock.hpp`, the
   user's decision of 2026-12-15, "follow Zircon with ChainLock"), wrapped in
   lockdep as before. A site that takes it with nothing else held uses the

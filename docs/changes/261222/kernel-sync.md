@@ -244,7 +244,7 @@ None.
 None. Nothing in the kernel uses it yet.
 
 **Cause**
-The retry loop, the token and the state restored between attempts are written out at every site that takes more than one chain lock (`.agents/tasks/chain-lock-transaction/DESIGN.md`). The kernel's `kconcurrent` class had no retry and no caller.
+The retry loop, the token and the state restored between attempts are written out at every site that takes more than one chain lock (`docs/design/261222/chain-lock-transaction.md`). The kernel's `kconcurrent` class had no retry and no caller.
 
 **Change**
 An environment derives from the transaction and supplies the CPU's slot, the state saver and the spin hint, so the protocol runs in a host test. A site writes one attempt; `until_done()` runs it again under the same token when it returns `Action::Backoff`, restoring the saved state in between. Its misuse traps in every build: a second transaction on a CPU, an acquisition after `finalize()`, a lock kept across a back-off or past the end.

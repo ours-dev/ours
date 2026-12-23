@@ -159,7 +159,7 @@ the write is the same on every attempt.
 
 ### Libraries and order of landing
 
-`system/lib/concurrent` (submodule, which has uncommitted edits to keep) gets `chain_lock.hpp`
+`system/lib/concurrent` (submodule) gets `chain_lock.hpp`
 (templated), `chain_lock_transaction.hpp` and `chain_lock_guard.hpp`, tested on the host with a
 fake environment. `kernel/lib/kconcurrent` gets the specialization. `ChainSpinLock` stays in
 `ours/sync`. The preemption saver uses `spinlock::priv`, so `kconcurrent` does not depend on
@@ -188,8 +188,8 @@ fake environment. `kernel/lib/kconcurrent` gets the specialization. `ChainSpinLo
 - Host: `chain_lock_test` against a fake transaction; new cases for first-lock-on-older-holder,
   `until_done` keeping its token, reserved tokens outranking drawn ones.
 - Kernel: `pi_chain_test` and `wait_queue_test` hold locks under two tokens on one CPU, which the
-  slot forbids. A test-only access class writes a chosen token into a lock. About 30 call sites in
-  the tests change; what they assert does not.
+  slot forbids. A test-only access class (`concurrent::ChainLockTestAccess`) draws a token and
+  writes it into a lock. The call sites in the tests change; what they assert does not.
 - New: a test that reschedules while a walk wants the running thread's PI lock.
 - `verify` (build, both images in QEMU) after each step. Lockdep no longer records the edges of the
   second lock at the converted sites.
@@ -197,7 +197,4 @@ fake environment. `kernel/lib/kconcurrent` gets the specialization. `ChainSpinLo
 
 ## Open questions
 
-- Whether a chain lock is taken anywhere during boot before the per-CPU slot is usable.
-- Whether a `Guard` on a second chain lock hides behind a call made under a PI lock. The list above
-  comes from reading call sites; the constructor's assertion finds the rest.
 - Whether reserved tokens make `Waiting::Never` unnecessary. Not part of this change.
