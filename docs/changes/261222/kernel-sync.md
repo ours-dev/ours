@@ -268,3 +268,41 @@ None.
 - Why does a back-off keep the token?
 - Why is the transaction not the CPU's active one between two attempts?
 - Why is every drawn token younger than every reserved one?
+
+---
+
+## The kernel's chain lock transaction runs the retry (2026-12-22)
+
+**Files**
+- `kernel/lib/kconcurrent/include/kconcurrent/chain_lock_transaction.hpp`, `src/chain_lock_transaction.cpp` — rewritten on the library's transaction: the CPU's slot and three state savers
+- `kernel/tests/chain_lock_transaction_test.cpp`, `kernel/tests/BUILD.gn` — new
+- `docs/repairs/261103/kernel-task-sched.md` — item 31 removed
+
+**Symptom**
+None. The old class had no caller, and nothing uses the new one yet.
+
+**Cause**
+The old class drew a token and kept interrupts off, but left the retry to its caller, saved nothing else, and locked only a bare `concurrent::ChainLock`. It could not replace any of the hand-written loops.
+
+**Change**
+Before, a scope object with `acquire_first()`, `acquire()`, `release()` and `begin_mutation()`, and a `for (;;)` at the caller. After, `ChainLockTransaction::until_done(tag, attempt)`: the tag is the one a Guard would be written with (`IrqSave`, `IrqSaveAndPreemptDisable`, `sync::NoIrqSave` for a caller with interrupts off already), and the locks are held through `kconcurrent::ChainLockGuard`. `current()` is now `active()` and states that its caller cannot migrate, which closes item 31: its callers are the transaction's own, inside a saver.
+
+**Reference**
+Zircon `::ChainLockTransaction` and its `StateSaver`s, `zircon/kernel/lib/kconcurrent/`.
+
+**Verification**
+The three new tests, one per saver, did not compile before the rewrite and pass after. `boot_check.py`: dbg and rel pass, host tests 199 of 199, ktest 176 passed, 0 failed, 41 skipped. `clang-tidy`: nothing on changed lines.
+
+**Deliberately not done**
+`sync::ChainSpinLock` does not yet have what `ChainLockGuard` asks of a lock; that comes with the first site converted. Reserved tokens are given out from the context switch step on.
+
+**How it was found**
+None.
+
+**The user's prediction**
+None.
+
+**Three questions you should be able to answer**
+- Why is preemption enabled before interrupts are restored?
+- Why can no interrupt handler run during an attempt?
+- Why is the CPU's slot read without a lock?
