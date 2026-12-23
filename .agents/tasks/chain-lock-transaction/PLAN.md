@@ -53,7 +53,8 @@ Guard starts a transaction, and the handoff lands with the first park inside one
    `park_and_assign_owner`, `Event`, `Semaphore`, `RwLock`, `WaitQueueBase::park_thread`.
    - First: a `ktest` in which a thread parks inside a transaction and another transaction runs on
      that CPU; and a walk that meets the lock of a rescheduling thread is told to back off.
-   - Then: save and restore in `reschedule_common()`, `complete_context_switch()` and
+   - Then: `save_and_use_reserved_token()` and `restore()` in the library's transaction, used in
+     `reschedule_common()`, `complete_context_switch()` and
      `trampoline_handoff()`. A reschedule entered with no transaction is left as it is today.
    - Commit: `feat(sched): a chain lock transaction crosses a context switch`.
 6. **A Guard is a transaction.**

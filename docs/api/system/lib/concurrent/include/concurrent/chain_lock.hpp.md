@@ -25,6 +25,18 @@ class ChainLockToken
 The value a chain lock's state word carries: who holds it, and how old that
 holder's claim is.
 
+## concurrent::ChainLockToken::reserved
+
+```cpp
+static constexpr auto reserved(u64 index) -> ChainLockToken;
+```
+
+The reserved token number |index|.
+
+**Preconditions**
+
+- |index| is below RESERVED_VALUES, or the call traps.
+
 ## concurrent::ChainLockTokenGenerator
 
 ```cpp

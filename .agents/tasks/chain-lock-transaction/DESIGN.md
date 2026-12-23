@@ -110,7 +110,8 @@ first run (trampoline_handoff)
 ```
 
 The reserved token makes a walk that meets a rescheduling CPU's lock back off instead of spin.
-Tokens 1 to `MP_MAX_CPUS` are reserved; drawn tokens start above.
+Tokens 1 to 4096 are reserved, a fixed count since the library does not know `MP_MAX_CPUS`; CPU n
+takes token n + 1, and drawn tokens start above.
 
 ### States and operations
 

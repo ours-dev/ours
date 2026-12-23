@@ -228,3 +228,43 @@ None.
 - Why can the first lock of a walk wait for an older holder without risking a deadlock?
 - Why is a fresh token the youngest?
 - Why is a cycle still an error here?
+
+---
+
+## The library has a chain lock transaction and a guard (2026-12-22)
+
+**Files**
+- `system/lib/concurrent/include/concurrent/chain_lock_transaction.hpp` — new: `ChainLockTransaction<Derived>` with `until_done()`, `finalize()`, `restart()` and the count of locks held
+- `system/lib/concurrent/include/concurrent/chain_lock_guard.hpp` — new: `ChainLockGuard<Transaction, Lock>`
+- `system/lib/concurrent/include/concurrent/chain_lock.hpp` — tokens 1 to 4096 are reserved; drawn tokens start above
+- `system/lib/concurrent/test/chain_lock_transaction_test.cpp` — new: the transaction on a fake environment
+- `system/lib/concurrent/BUILD.gn`, `BUILD.gn` — the new headers and test
+
+**Symptom**
+None. Nothing in the kernel uses it yet.
+
+**Cause**
+The retry loop, the token and the state restored between attempts are written out at every site that takes more than one chain lock (`.agents/tasks/chain-lock-transaction/DESIGN.md`). The kernel's `kconcurrent` class had no retry and no caller.
+
+**Change**
+An environment derives from the transaction and supplies the CPU's slot, the state saver and the spin hint, so the protocol runs in a host test. A site writes one attempt; `until_done()` runs it again under the same token when it returns `Action::Backoff`, restoring the saved state in between. Its misuse traps in every build: a second transaction on a CPU, an acquisition after `finalize()`, a lock kept across a back-off or past the end.
+
+**Reference**
+Zircon `concurrent::ChainLockTransaction::UntilDone()` and `concurrent::ChainLockGuard`, `zircon/system/ulib/concurrent/include/lib/concurrent/chainlock_transaction.h` and `chainlock_guard.h`. Not taken: the `Restart` action, contention tracing, conflict notification.
+
+**Verification**
+The new test, 12 cases, 5 of them that a misuse traps, failed to compile before the headers and passes after. `boot_check.py`: dbg and rel pass, host tests 199 of 199, ktest 173 passed, 0 failed, 41 skipped. `clang-tidy`: nothing on changed lines. The thread-safety annotations of the guard are not exercised: no kernel code instantiates it.
+
+**Deliberately not done**
+The lock still takes its token as an argument. Saving a transaction across a context switch comes with the first park inside one.
+
+**How it was found**
+None.
+
+**The user's prediction**
+None.
+
+**Three questions you should be able to answer**
+- Why does a back-off keep the token?
+- Why is the transaction not the CPU's active one between two attempts?
+- Why is every drawn token younger than every reserved one?
