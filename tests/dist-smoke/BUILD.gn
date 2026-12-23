@@ -73,7 +73,9 @@ group("renamed_source") {
 }
 
 renamed_binary("renamed") {
-  source = rebase_path("hello.txt", root_build_dir)
+  # Plain: renamed_binary() rebases it, and rebasing twice leaves the tree
+  # unless the build directory is two levels deep.
+  source = "hello.txt"
   source_deps = [ ":renamed_source" ]
   dest = "bin/renamed"
 }

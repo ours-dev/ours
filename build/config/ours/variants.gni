@@ -41,6 +41,35 @@ ours_known_variants = [
     ]
   },
   {
+    name = "tsan"
+    configs = [ "//build/config/variants:tsan" ]
+    tags = [
+      "instrumentation-runtime",
+      "instrumented",
+      "kernel-excluded",
+      "tsan",
+    ]
+  },
+  {
+    name = "lsan"
+    configs = [ "//build/config/variants:lsan" ]
+    tags = [
+      "instrumentation-runtime",
+      "instrumented",
+      "kernel-excluded",
+      "lsan",
+    ]
+  },
+  {
+    name = "tysan"
+    configs = [ "//build/config/variants:tysan" ]
+    tags = [
+      "instrumentation-runtime",
+      "instrumented",
+      "kernel-excluded",
+    ]
+  },
+  {
     name = "fuzzer"
     configs = [ "//build/config/variants:fuzzer" ]
     tags = [

@@ -50,17 +50,18 @@ def gn(root: Path, *args: str) -> list[str]:
     return [line.strip() for line in result.stdout.splitlines() if line.strip()]
 
 
-def find(root: Path, out: Path) -> list[tuple[str, str]]:
+def find(root: Path, out: Path, toolchain: str = HOST_TOOLCHAIN,
+         target: str = "//:default") -> list[tuple[str, str]]:
     """(label, file relative to `out`) of every host test, in label order; empty
-    if //:default builds none. `out` is a GN build directory that has been
-    generated."""
-    suffix = f"({HOST_TOOLCHAIN})"
+    if `target` builds none in `toolchain`. `out` is a GN build directory that
+    has been generated."""
+    suffix = f"({toolchain})"
     skip_live = live_fuzzer_labels(out)
     tests = {label for label in gn(root, "ls", str(out), "--testonly=true", "--type=executable")
              if label.endswith(suffix)
              and not label.startswith(NOT_TESTS)
              and label not in skip_live}
-    built = set(gn(root, "desc", str(out), "//:default", "deps", "--all"))
+    built = set(gn(root, "desc", str(out), target, "deps", "--all"))
     labels = sorted(tests & built)
     if not labels:
         return []

@@ -66,6 +66,37 @@ config("asan-ubsan") {
   ldflags = [ "-fsanitize=address,undefined" ]
 }
 
+# Host ThreadSanitizer: data races between threads.  Host only, and not with
+# ASan: the two runtimes cannot share a process.
+config("tsan") {
+  cflags = [
+    "-fsanitize=thread",
+    "-fno-omit-frame-pointer",
+  ]
+  ldflags = [ "-fsanitize=thread" ]
+}
+
+# Host LeakSanitizer on its own, since ASan's leak check is off on macOS.
+config("lsan") {
+  cflags = [
+    "-fsanitize=leak",
+    "-fno-omit-frame-pointer",
+  ]
+  ldflags = [ "-fsanitize=leak" ]
+}
+
+# Host TypeSanitizer: accesses that break the strict aliasing rules.
+config("tysan") {
+  # LZ4 reads through cast pointers unless told to use memcpy, and the runtime
+  # crashes on what it finds there before the run reaches our own code.
+  defines = [ "LZ4_FORCE_MEMORY_ACCESS=0" ]
+  cflags = [
+    "-fsanitize=type",
+    "-fno-omit-frame-pointer",
+  ]
+  ldflags = [ "-fsanitize=type" ]
+}
+
 # Host coverage-guided fuzzing instrumentation for libraries + ASan/UBSan.
 # Uses fuzzer-no-link globally so host build tools and GTest binaries keep
 # their own main(); ours_fuzzer() targets append -fsanitize=fuzzer at link

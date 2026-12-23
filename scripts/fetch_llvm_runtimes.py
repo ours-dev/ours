@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Make host sanitizer and libFuzzer compiler-rt runtimes available for the tree's Clang.
 
-    python3 scripts/fetch_llvm_runtimes.py [--only asan|ubsan|fuzzer ...]
+    python3 scripts/fetch_llvm_runtimes.py [--only asan|ubsan|fuzzer|tsan|lsan|tysan ...]
                                            [--clang-dir DIR] [--base-url URL] [--force]
 
-Host sanitizer (ASan, UBSan) and coverage-guided fuzzing (libFuzzer) variants
+Host sanitizer (ASan, UBSan, TSan, LSan, TySan) and libFuzzer variants
 require compiler-rt runtime libraries matching the prebuilt Clang release.
 Upstream LLVM archives carry them under `lib/clang/<major>/lib/<host>/`; this
 script checks what is missing and mines only the needed runtime files out of
@@ -35,7 +35,7 @@ from llvm_archive import (  # noqa: E402
     resource_dir,
 )
 
-ALL_KINDS = ("asan", "ubsan", "fuzzer")
+ALL_KINDS = ("asan", "ubsan", "fuzzer", "tsan", "lsan", "tysan")
 
 
 @dataclass(frozen=True)
@@ -59,6 +59,9 @@ def detect_host() -> RuntimeHost:
                 "asan": ("libclang_rt.asan_osx_dynamic.dylib", 0o755),
                 "ubsan": ("libclang_rt.ubsan_osx_dynamic.dylib", 0o755),
                 "fuzzer": ("libclang_rt.fuzzer_osx.a", 0o644),
+                "tsan": ("libclang_rt.tsan_osx_dynamic.dylib", 0o755),
+                "lsan": ("libclang_rt.lsan_osx_dynamic.dylib", 0o755),
+                "tysan": ("libclang_rt.tysan_osx_dynamic.dylib", 0o755),
             },
         )
     if system == "Linux" and machine in ("x86_64", "amd64"):
@@ -69,6 +72,9 @@ def detect_host() -> RuntimeHost:
                 "asan": ("libclang_rt.asan.a", 0o644),
                 "ubsan": ("libclang_rt.ubsan_standalone.a", 0o644),
                 "fuzzer": ("libclang_rt.fuzzer.a", 0o644),
+                "tsan": ("libclang_rt.tsan.a", 0o644),
+                "lsan": ("libclang_rt.lsan.a", 0o644),
+                "tysan": ("libclang_rt.tysan.a", 0o644),
             },
         )
     if system == "Linux" and machine in ("aarch64", "arm64"):
@@ -79,6 +85,9 @@ def detect_host() -> RuntimeHost:
                 "asan": ("libclang_rt.asan.a", 0o644),
                 "ubsan": ("libclang_rt.ubsan_standalone.a", 0o644),
                 "fuzzer": ("libclang_rt.fuzzer.a", 0o644),
+                "tsan": ("libclang_rt.tsan.a", 0o644),
+                "lsan": ("libclang_rt.lsan.a", 0o644),
+                "tysan": ("libclang_rt.tysan.a", 0o644),
             },
         )
     raise FetchError(f"upstream publishes no LLVM archive for {system} {machine}")
@@ -136,7 +145,7 @@ def main(argv: list[str]) -> int:
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--only", action="append", choices=ALL_KINDS,
                         help="fetch only the named runtime kind; repeat for several "
-                             "(default: all of asan, ubsan, fuzzer)")
+                             "(default: all of them)")
     parser.add_argument("--clang-dir", type=Path,
                         help="the compiler directory to serve (default: the first of "
                              "prebuilt/clang/llvm-* that runs on this host)")

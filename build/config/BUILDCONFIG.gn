@@ -128,8 +128,8 @@ declare_args() {
   }
 }
 
-# Import after declare_args so toolchain_environment.gni can inspect the default versus
-# secondary toolchain context.
+# Import after declare_args so toolchain_environment.gni can inspect the default
+# versus secondary toolchain context.
 import("//build/toolchain/toolchain_environment.gni")
 
 # Resolve the runtime environment only after the build arguments above exist.
@@ -157,12 +157,26 @@ is_kernel =
 # obit) are built in the secondary host toolchain below via ($host_toolchain)
 # references.
 host_toolchain = "//build/toolchain/ours:host"
+
+# The sanitizer toolchains are host toolchains too: inside one $host_toolchain
+# names it, so a test group's ($host_toolchain) labels stay sanitized.
+foreach(sanitized,
+        [
+          "host-asan",
+          "host-tsan",
+          "host-lsan",
+          "host-tysan",
+        ]) {
+  if (toolchain_variant.base == "//build/toolchain/ours:$sanitized") {
+    host_toolchain = toolchain_variant.base
+  }
+}
 target_toolchain = "//build/toolchain/ours:kernel-$target_cpu"
 
 # True only inside the host toolchain context, where build-time tools are
 # compiled for the build machine.  toolchain_variant.base is set per
 # toolchain via toolchain_args; in the default context it stays empty.
-is_host_toolchain = (toolchain_variant.base == host_toolchain)
+is_host_toolchain = toolchain_variant.base == host_toolchain
 
 set_default_toolchain(target_toolchain)
 

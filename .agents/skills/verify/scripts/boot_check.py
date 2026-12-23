@@ -649,6 +649,8 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--only", choices=sorted(IMAGES), help="boot one image instead of both")
     parser.add_argument("--timeout", type=float, default=60, help="seconds per boot (default: 60)")
     parser.add_argument("--no-tests", action="store_true", help="skip the host tests and the kernel tests")
+    parser.add_argument("--no-host-tests", action="store_true",
+                        help="skip only the host tests, for a caller that runs them itself")
     parser.add_argument("--ktest-skip", action="append", default=[], metavar="Suite.Name",
                         help="leave this kernel test out of the ktest run; repeat for several")
     args = parser.parse_args(argv)
@@ -669,7 +671,8 @@ def main(argv: list[str]) -> int:
 
     # The host tests run beside the boots: they take seconds, a boot tens of
     # them, so the check takes no longer for running both.
-    tests = None if args.no_tests else HostTests(root, out, logdir)
+    skip_host = args.no_tests or args.no_host_tests
+    tests = None if skip_host else HostTests(root, out, logdir)
     if tests is not None:
         tests.start()
     for b in boots:

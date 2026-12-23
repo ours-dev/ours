@@ -24,6 +24,9 @@ HOST = fetch.RuntimeHost(
         "asan": ("libclang_rt.asan_test.dylib", 0o755),
         "ubsan": ("libclang_rt.ubsan_test.dylib", 0o755),
         "fuzzer": ("libclang_rt.fuzzer_test.a", 0o644),
+        "tsan": ("libclang_rt.tsan_test.dylib", 0o755),
+        "lsan": ("libclang_rt.lsan_test.dylib", 0o755),
+        "tysan": ("libclang_rt.tysan_test.dylib", 0o755),
     },
 )
 
@@ -47,7 +50,7 @@ def fake_compiler(base: Path, version: str = "23.1.0-rc3", commit: str = COMMIT,
 
 
 def fake_archive(releases: Path, version: str = "23.1.0-rc3", commit: str = COMMIT,
-                 include: tuple[str, ...] = ("asan", "ubsan", "fuzzer")) -> Path:
+                 include: tuple[str, ...] = tuple(HOST.runtimes)) -> Path:
     top = f"LLVM-{version}-Test-Host"
     path = releases / f"llvmorg-{version}" / f"{top}.tar.xz"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -74,6 +77,10 @@ def fake_archive(releases: Path, version: str = "23.1.0-rc3", commit: str = COMM
     return path
 
 
+# Taken before any test replaces it with the fake host.
+REAL_DETECT_HOST = fetch.detect_host
+
+
 class FetchLlvmRuntimes(unittest.TestCase):
     def setUp(self):
         self.base = Path(tempfile.mkdtemp()).resolve()
@@ -93,11 +100,19 @@ class FetchLlvmRuntimes(unittest.TestCase):
     def leftovers(self, directory: Path) -> list[str]:
         return [p.name for p in directory.iterdir() if p.name.startswith(".fetch")]
 
+    def test_the_macos_host_names_a_runtime_for_every_sanitizer(self):
+        with mock.patch.object(fetch.platform, "system", return_value="Darwin"), \
+             mock.patch.object(fetch.platform, "machine", return_value="arm64"):
+            names = {kind: name for kind, (name, _) in REAL_DETECT_HOST().runtimes.items()}
+        self.assertEqual(set(names), set(fetch.ALL_KINDS))
+        for kind in ("tsan", "lsan", "tysan"):
+            self.assertEqual(names[kind], f"libclang_rt.{kind}_osx_dynamic.dylib")
+
     def test_problems_reports_only_requested_missing_kinds(self):
         directory = fake_compiler(self.base)
         compiler = fetch.find_compiler(directory)
         missing_all = fetch.problems(compiler, HOST)
-        self.assertEqual(len(missing_all), 3)
+        self.assertEqual(len(missing_all), len(HOST.runtimes))
         missing_san = fetch.problems(compiler, HOST, kinds=("asan", "ubsan"))
         self.assertEqual(len(missing_san), 2)
         self.assertTrue(all("fuzzer" not in line for line in missing_san))

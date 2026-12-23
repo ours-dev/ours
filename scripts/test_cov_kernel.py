@@ -151,8 +151,8 @@ class KtestCommands(unittest.TestCase):
             "kshell> ",
         ])
         self.assertEqual(cov_kernel.ktest_commands(text),
-                         ["ktest Ktest.AssertionsPass",
-                          "ktest SamplerClaim.HoldsClaimUntilMemoryIsGone"])
+                         ["ktest sel=Ktest.AssertionsPass",
+                          "ktest sel=SamplerClaim.HoldsClaimUntilMemoryIsGone"])
 
     def test_a_kernel_without_the_interface_answers_nothing(self):
         self.assertEqual(cov_kernel.ktest_commands("kshell> "), [])

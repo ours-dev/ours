@@ -30,7 +30,7 @@ as it is in `//:default`. Each runs from the build directory and passes when
 it exits 0; one failing fails the check, with its last lines printed. All of
 their output is in `host-tests.log` beside the boot logs.
 
-Last, it boots the dbg image once more and runs `ktest all` in it through
+Last, it boots the dbg image once more and runs `ktest sel=all` in it through
 `scripts/kshell_run.py`, and prints a `ktest` line; the serial log of that boot
 is `ktest.log` beside the others. It runs after the other boots, not beside
 them, because some tests count what other CPUs do in a window of time. It is
@@ -91,6 +91,30 @@ other, so a change to the SRAT or SLIT parse wants both.
 
 For C++ edits, `cpp-write-and-verify` (clang-format and clang-tidy) comes
 first; this skill checks behaviour, that one checks the source.
+
+## Every variant from the build
+
+```bash
+prebuilt/ninja/ninja -C out/bringup.x86 verify
+```
+
+runs, as build steps, the host tests (plain, under ASan with UBSan, under TSan
+and under LSan) and the dbg and rel boots with 4 CPUs, 1 CPU, 128 MiB and the
+kernel UBSan build. `verify_full` adds 3 GiB and the two NUMA machines. A step
+that passed is not run again until what it reads changes.
+`build/verify/BUILD.gn` is the list. It takes several boots, so it is for the
+end of a change; `boot_check.py` above stays the quick loop. `ninja -C <out>
+coverage` prints the line coverage of the host tests and of the kernel's
+tests. The sanitizer runtimes come from `scripts/fetch_llvm_runtimes.py --only
+asan --only ubsan --only tsan --only lsan --only tysan`.
+
+The host toolchain also builds under ThreadSanitizer (data races),
+LeakSanitizer (leaks, which ASan does not report on macOS) and TypeSanitizer
+(strict aliasing), as `//build/toolchain/ours:host-tsan`, `host-lsan` and
+`host-tysan`. `//build/verify:host_tests_tsan` and its two siblings run the
+host tests under each. TySan is experimental and not part of `verify`: it
+reports inside libc++ and gtest and crashes on some tests, so read its output
+rather than its exit status. MemorySanitizer does not exist for macOS.
 
 ## Compiler cache
 
@@ -183,18 +207,18 @@ The kernel test interface (`//kernel/lib/ktest`) is run the same way, with
 the same script; nothing about the image or the console changes:
 
 ```bash
-python3 scripts/kshell_run.py --out out/<dir> 'ktest list'
-python3 scripts/kshell_run.py --out out/<dir> 'ktest all'
+python3 scripts/kshell_run.py --out out/<dir> 'ktest sel=list'
+python3 scripts/kshell_run.py --out out/<dir> 'ktest sel=all'
 python3 scripts/kshell_run.py --out out/<dir> 'ktest sel=Sched.*:-Sched.Slow'
 ```
 
 The script knows that grammar: a run ends at its `ktest: SUMMARY` line and
 passes only if the summary is present, `failed=0` and at least one test ran;
-for a run of everything it first types `ktest list` and requires the summary's
-`ran=` to equal the number of tests listed, so a test that stops being linked
-in fails the run. A `ktest` command that hangs is NMI'd like `lockup spin all`
-and the lockup report is the diagnosis. `scripts/cov_kernel.py` still
-enumerates only the `*.test` commands; the pilot migration brings it over.
+for a run of everything it first types `ktest sel=list` and requires the
+summary's `ran=` to equal the number of tests listed, so a test that stops
+being linked in fails the run. A `ktest` command that hangs is NMI'd like
+`lockup spin all` and the lockup report is the diagnosis.
+`scripts/cov_kernel.py` asks `ktest sel=list` too and runs each test by name.
 
 It sends the same `nmi` after 15 seconds of silence (`--silence N`, 0 for
 never): on dbg until the run ends, since its debug threads never stop

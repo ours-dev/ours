@@ -15,7 +15,7 @@ manual scans. Run any Python script with `--help` for exact flags.
   `prebuilt/qemu`, `prebuilt/ccache`, `prebuilt/rust`.
 - **Toolchain setup**: `scripts/fetch_prebuilt.py` (sync pinned
   `prebuilt/`), `scripts/fetch_ccache.py`, `scripts/fetch_llvm_coverage.py`,
-  `scripts/fetch_llvm_runtimes.py` (host ASan/UBSan/libFuzzer runtimes).
+  `scripts/fetch_llvm_runtimes.py` (host sanitizer and libFuzzer runtimes).
 
 ## Build, Workspace & CI
 
@@ -32,6 +32,9 @@ manual scans. Run any Python script with `--help` for exact flags.
 
 - `.agents/skills/verify/scripts/boot_check.py` — Standard verification:
   build, host tests, dual-image QEMU boot (`dbg` + `rel`), and `ktest all`.
+- `ninja -C <out> verify` — Host tests, plain and under sanitizers, and
+  the boot matrix as build steps (`build/verify/BUILD.gn`); `verify_full` adds
+  large memory and NUMA. `ninja -C <out> coverage` reports coverage.
 - `scripts/host_tests.py` — Run host-side unit tests for a build dir.
 - `scripts/san_host.py` — Build and run host tests under ASan + UBSan in a
   dedicated build directory (`out/san-host`).
