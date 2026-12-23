@@ -89,6 +89,33 @@ distances, so its firmware carries an SRAT and no SLIT -- the shape most real
 machines have, and one `NUMA=1` cannot produce. Neither machine covers the
 other, so a change to the SRAT or SLIT parse wants both.
 
+`SLIT=1` gives a generated machine a distance table (20 between any two
+nodes), so its firmware carries a SLIT as well as an SRAT. `NUMA=33 SLIT=1`
+is the smallest machine that declares more localities than `MAX_NODES`, so the
+cheapest way to run the clamp in `srat.cpp`.
+
+`MEMLESS=<k>` makes the last `k` generated nodes hold CPUs and no memory, with
+the CPUs dealt out in blocks over every node. It is the only machine with a
+CPU on a proximity domain that owns no memory, the case
+`NodePlacement::seed_from_firmware()` in `kernel/mm/node_placement.cpp` (reached
+through `claim_unplaced_cpus()`) and the `pmnode.test` verdict "every CPU the
+firmware placed on a node with no memory runs from one that exists" are for:
+
+```bash
+NUMA=2 MEMLESS=1 python3 scripts/kshell_run.py --out out/numa.x86 pmnode.test
+```
+
+Run it with and without `SLIT=1`. With the existence check in
+`NodePlacement::seed_from_firmware()` taken out, the dbg image panics (`CPU 4
+was claimed by node 1, which does not exist`) in both forms, while the rel
+image boots without a symptom: its assertions are compiled out, so only the
+dbg image can tell.
+
+All of these need the `mm_numa = true` build above. On the default build they
+boot, pass and test nothing, because `MAX_NODES` is 1 and the SRAT parse is not
+compiled in. A NUMA boot whose `dbg.log` has no `numa: the ACPI SRAT
+describes` line was not one.
+
 For C++ edits, `cpp-write-and-verify` (clang-format and clang-tidy) comes
 first; this skill checks behaviour, that one checks the source.
 

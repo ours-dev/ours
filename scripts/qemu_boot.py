@@ -20,7 +20,8 @@ Environment:
     WORK    scratch directory for the ESP (default: /tmp/ours-boot)
     SMP     CPU count (default: 4; 8 under NUMA)
     MEM     megabytes (default: 512; 1024 under NUMA; just under 1 GiB,
-            divided evenly, for a generated machine)
+            divided evenly between the nodes that hold memory, for a
+            generated machine)
     CPU     QEMU cpu model (default: Nehalem)
     NUMA    a node count: 0 for a uniform machine, 1 for the designed
             four-node topology described below, and n >= 2 for n generated
@@ -29,8 +30,20 @@ Environment:
             whose firmware names a proximity domain the kernel has to leave
             behind, and the only way to run the truncation paths in
             //kernel/arch/x86/mm/srat.cpp. It also declares no distances, so
-            its firmware has an SRAT and no SLIT: the common shape on real
-            hardware, and the one NUMA=1 cannot produce.
+            its firmware has an SRAT and no SLIT unless SLIT=1: the common
+            shape on real hardware, and the one NUMA=1 cannot produce.
+    MEMLESS how many of a generated machine's nodes, counted from the last,
+            hold CPUs and no memory (NUMA=n, n >= 2, and fewer than n). The
+            CPUs are then dealt out in blocks over every node instead of one
+            each to the first, so that the memoryless ones have some: firmware
+            that puts a CPU on a proximity domain with no memory is the shape
+            NodePlacement::seed_from_firmware() in //kernel/mm/node_placement.cpp
+            has to refuse, and nothing else here produces it. SMP must be at
+            least NUMA.
+    SLIT    1 to give a generated machine distances -- 20 between any two
+            nodes -- so that its firmware carries a SLIT as well as an SRAT.
+            NUMA=33 SLIT=1 declares more localities than MAX_NODES, which is
+            what runs the clamp in //kernel/arch/x86/mm/srat.cpp.
     REBOOT  1 to let a guest reset reboot the machine instead of ending QEMU
             (-no-reboot is passed otherwise); a panic crash record is only
             read by the boot after a reset
@@ -210,16 +223,35 @@ def nvme_args(nvme_disk: str) -> list[str]:
             "-device", "nvme,drive=nvme0,serial=ours0"]
 
 
-def numa_args(mem: int, nodes: int, smp: int, designed: bool) -> list[str]:
-    node_mem, remainder = divmod(mem, nodes)
+def cpu_blocks(smp: int, nodes: int) -> list[str]:
+    """|smp| CPUs dealt out in contiguous blocks over |nodes| nodes, the first
+    smp % nodes of them taking one more, as QEMU's cpus= lists. Needs
+    smp >= nodes, so that no block is empty."""
+    per, extra = divmod(smp, nodes)
+    blocks = []
+    first = 0
+    for node in range(nodes):
+        count = per + (1 if node < extra else 0)
+        blocks.append(str(first) if count == 1 else f"{first}-{first + count - 1}")
+        first += count
+    return blocks
+
+
+def numa_args(mem: int, nodes: int, smp: int, designed: bool, memless: int = 0,
+              slit: bool = False) -> list[str]:
+    memory_nodes = nodes - memless
+    node_mem, remainder = divmod(mem, memory_nodes)
     if remainder:
-        die(f"MEM={mem} does not divide into {nodes} NUMA nodes")
+        die(f"MEM={mem} does not divide into {memory_nodes} NUMA nodes"
+            + (" that hold memory" if memless else ""))
 
     args = []
-    # Every node needs its own backend object: with -numa node,mem=... QEMU only
-    # splits the -m total, and it has been deprecated for exactly the reason it
-    # matters here -- a backend is what gives the guest a real ACPI SRAT entry.
-    for node in range(nodes):
+    # Every node that holds memory needs its own backend object: with -numa
+    # node,mem=... QEMU only splits the -m total, and it has been deprecated
+    # for exactly the reason it matters here -- a backend is what gives the
+    # guest a real ACPI SRAT entry. A node given none is memoryless, which
+    # QEMU allows as long as the node ids stay contiguous.
+    for node in range(memory_nodes):
         args += ["-object", f"memory-backend-ram,size={node_mem}M,id=m{node}"]
 
     # The designed machine splits its eight CPUs 2/2/3/1 to match the diagram
@@ -227,20 +259,36 @@ def numa_args(mem: int, nodes: int, smp: int, designed: bool) -> list[str]:
     # rest memory-only, which is legal and is what a machine with far more
     # proximity domains than CPUs looks like -- and it keeps every CPU's domain
     # inside MAX_NODES, so what a NUMA=33 boot truncates is memory, not CPUs.
-    layout = NUMA_NODES if designed else [
-        (node, str(node) if node < smp else "") for node in range(nodes)]
+    #
+    # With MEMLESS the CPUs go in blocks over every node instead, because the
+    # point is a memoryless node that has CPUs.
+    if designed:
+        layout = NUMA_NODES
+    elif memless:
+        layout = list(enumerate(cpu_blocks(smp, nodes)))
+    else:
+        layout = [(node, str(node) if node < smp else "") for node in range(nodes)]
     for node, cpus in layout:
         cpu_arg = f",cpus={cpus}" if cpus else ""
-        args += ["-numa", f"node,nodeid={node}{cpu_arg},memdev=m{node}"]
+        memdev_arg = f",memdev=m{node}" if node < memory_nodes else ""
+        args += ["-numa", f"node,nodeid={node}{cpu_arg}{memdev_arg}"]
 
-    # Both directions spelled out: QEMU mirrors a single direction on its own,
-    # but saying it twice keeps the matrix readable next to the diagram above.
-    # A generated machine is given none, and QEMU then builds no SLIT at all:
-    # its firmware names the proximity domains and not their distances, which
-    # is the common shape on real hardware and one NUMA=1 cannot produce.
+    # The designed machine's matrix spells out both directions: QEMU mirrors a
+    # single direction on its own, but saying it twice keeps the matrix
+    # readable next to the diagram above. A generated machine is given none
+    # unless |slit|, and QEMU then builds no
+    # SLIT at all: its firmware names the proximity domains and not their
+    # distances, which is the common shape on real hardware and one NUMA=1
+    # cannot produce. With |slit| every pair is 20, one direction each: QEMU
+    # wants each pair given at least once, mirrors it, and refuses a matrix
+    # with a pair missing.
     if designed:
         for src, dst, val in NUMA_DISTANCES:
             args += ["-numa", f"dist,src={src},dst={dst},val={val}"]
+    elif slit:
+        for src in range(nodes):
+            for dst in range(src + 1, nodes):
+                args += ["-numa", f"dist,src={src},dst={dst},val=20"]
     return args
 
 
@@ -269,8 +317,18 @@ def main(argv: list[str]) -> int:
     # A count, not a flag: NUMA=1 still means the designed four-node machine,
     # and anything above it is that many generated nodes.
     numa = int(os.environ.get("NUMA") or 0)
+    memless = int(os.environ.get("MEMLESS") or 0)
+    for name, count in (("NUMA", numa), ("MEMLESS", memless)):
+        if count < 0:
+            die(f"{name}={count} is a node count and cannot be negative")
     designed = numa == 1
     nodes = len(NUMA_NODES) if designed else numa
+    slit = os.environ.get("SLIT") == "1"
+    if (memless or slit) and numa < 2:
+        die("MEMLESS and SLIT shape a generated machine: they need NUMA=<n>, n >= 2")
+    if numa and not 0 <= memless < nodes:
+        die(f"MEMLESS={memless} must leave at least one of the {nodes} nodes with memory")
+    memory_nodes = nodes - memless
     # Defaults that make the topology above come out whole: 8 CPUs to split
     # 2/2/3/1, and memory that divides by four.
     #
@@ -278,7 +336,7 @@ def main(argv: list[str]) -> int:
     # into. Small on purpose: it exists for its node count, not its memory.
     # 16M a node is the floor, since a node has to hold more than the
     # bookkeeping for itself.
-    generated_mem = max(16, 1024 // nodes) * nodes if nodes else 0
+    generated_mem = max(16, 1024 // memory_nodes) * memory_nodes if nodes else 0
     default_mem = 512 if not numa else (1024 if designed else generated_mem)
     mem = int(os.environ.get("MEM") or default_mem)
     # Four CPUs by default, not one. The kernel brings up every CPU the MADT
@@ -289,6 +347,8 @@ def main(argv: list[str]) -> int:
     # boot could not see. Pass SMP=1 to compare against a uniprocessor run when
     # a failure might be an SMP race.
     smp = int(os.environ.get("SMP") or (8 if numa else 4))
+    if memless and smp < nodes:
+        die(f"MEMLESS deals the CPUs out over all {nodes} nodes, so SMP={smp} is too few")
 
     # CPU model matters: the kernel is built -march=x86-64-v2, and QEMU's
     # default qemu64 model is roughly v1 -- it does not advertise POPCNT, so the
@@ -311,7 +371,7 @@ def main(argv: list[str]) -> int:
         str(qemu),
         "-M", "q35", "-cpu", os.environ.get("CPU", "Nehalem"),
         "-m", str(mem), "-smp", str(smp),
-        *(numa_args(mem, nodes, smp, designed) if numa else []),
+        *(numa_args(mem, nodes, smp, designed, memless, slit) if numa else []),
         *([] if os.environ.get("REBOOT") == "1" else ["-no-reboot"]),
         "-nographic",
         "-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={work}/code.fd",
