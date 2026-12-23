@@ -274,7 +274,17 @@ kernel_test("chain_spin_lock") {
 kernel_test("pi_chain") {
   sources = [
     "mutex_test_access.hpp",
+    "owned_wait_queue_test_access.hpp",
     "pi_chain_test.cpp",
+  ]
+  deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
+}
+
+kernel_test("pi_chain_stress") {
+  sources = [
+    "mutex_test_access.hpp",
+    "owned_wait_queue_test_access.hpp",
+    "pi_chain_stress_test.cpp",
   ]
   deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
 }
@@ -478,6 +488,7 @@ source_set("kernel.tests") {
     ":chain_lock_transaction",
     ":chain_spin_lock",
     ":pi_chain",
+    ":pi_chain_stress",
     ":hotplug",
     ":idle",
     ":interrupt",

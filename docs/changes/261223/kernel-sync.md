@@ -173,3 +173,48 @@ None: the user has paused predictions.
 1. Why must the thread switched to make its transaction active before it releases the previous thread's lock?
 2. Where do the two locks a first run releases get counted?
 3. Why can a test not stand for an older holder with a transaction of its own on the same CPU?
+
+## A stress test for priority-inheritance chains (2026-12-23)
+
+**Files**
+- `kernel/tests/pi_chain_stress_test.cpp` (new), `kernel/tests/BUILD.gn`.
+- `kernel/tests/owned_wait_queue_test_access.hpp` (new, moved out of `pi_chain_test.cpp`).
+
+**Symptom**
+No failure seen. Every test of the chain walks sets up one interleaving by hand, and only `MutexStress` runs locks under load, with one mutex and so no chain.
+
+**Cause**
+Nothing exercised the interleavings nobody had thought of.
+
+**Change**
+`PiStress` runs 8 workers over 4 mutexes, 3 waiters that park with a deadline behind a worker, and a thread that replaces owners, suspends the waiters and overrides priorities, for 3 s. It fails when a thread stops moving for 10 s, when two threads are inside one mutex, or when a queue keeps an owner or a weight, or a thread inherits one, after everything has stopped.
+
+| option | why not |
+|---|---|
+| Lock the chain locks directly | It would test the protocol and not the paths the kernel takes |
+| Run a number of rounds instead of a time | How long a round takes differs tenfold between machines |
+
+**Reference**
+`kernel/tests/mutex_stress.cpp`.
+
+**Verification**
+- `./ours test`: host tests 204 passed, `ktest` 186 passed, 40 skipped.
+- `PiStress` passed 10 times in a row with 4 CPUs, and with 1, 2 and 8. A run with 8 CPUs gave way about 100000 times on a mutex and 70000 on a park or an owner change. With 1 CPU no walk ever meets another, since a transaction runs with interrupts off.
+- With a younger walk made to wait instead of backing off, 3 runs in 3 hung and ended in a lockup report.
+- With the old owner's chain waited for (`Waiting::ForYounger` in `lock_for_owner_replacement()`), 3 runs in 3 passed: the test misses it. `PiPark.TheOldOwnersChainIsNeverWaitedFor` fails on it.
+- `ktest sel=all` with 2 CPUs failed once in `MutexPi.TheSlowPathGivesWayToAnOlderWalk`, which runs before `PiStress`: `docs/repairs/261215/kernel-sync.md` item 4.
+- Not verified: hardware, and weak memory ordering, which QEMU on x86 does not show.
+
+**Deliberately not done**
+- A model of the protocol.
+
+**How it was found**
+The user asked whether the chain locks can be tested by controlling timing.
+
+**The user's prediction**
+None: the user has paused predictions.
+
+**Three questions you should be able to answer**
+1. Why do the workers take the mutexes in one order?
+2. Why does every thread of the test stay until the weights have been read?
+3. Why does a run with 1 CPU never give way?

@@ -39,3 +39,23 @@ Call `disown_all_queues()` from the exit path before the thread's storage can go
 
 **Acceptance**
 A test in which a thread exits while it owns a queue with a waiter: the queue has no owner afterwards, the waiter's weight is where its edges say, and a later `assign_owner()` on the queue works.
+
+## 4. `MutexPi.TheSlowPathGivesWayToAnOlderWalk` failed once with two CPUs
+
+**Severity**
+Low: a test that fails now and then hides a real failure of the same path.
+
+**Symptom**
+Seen once on 2026-12-23, in a `ktest sel=all` run with 2 CPUs: two of the test's checks failed. Which two was not kept. It did not fail again in 12 runs of the test alone, 5 runs of `sel=all` and 40 runs of `sel=MutexPi.*`, all with 2 CPUs.
+
+**Cause**
+Not known. The test depends on where two threads are at the same moment.
+
+**Change**
+Reproduce it first and keep the `ktest: FAIL` lines, which name the checks.
+
+**Reference**
+`kernel/tests/pi_chain_test.cpp`, `mutex_give_way_walker`.
+
+**Acceptance**
+The cause named, and the test passing 200 runs with 2 CPUs.
