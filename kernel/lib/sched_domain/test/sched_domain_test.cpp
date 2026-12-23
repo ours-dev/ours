@@ -285,12 +285,13 @@ TEST(Knob, TheTableSaysWhatEachKnobIs) {
         usize lowest;
         usize highest;
     };
-    std::array<Row, 5> const rows = {{
+    std::array<Row, 6> const rows = {{
         {Knob::Enabled, "enabled", 1, 0, 1},
         {Knob::MinRunnableSameNode, "min-runnable-same-node", 2, 2, 1024},
         {Knob::MinRunnableOtherNode, "min-runnable-other-node", 3, 2, 1024},
         {Knob::MaxBatchSameNode, "max-batch-same-node", 4, 1, 8},
         {Knob::MaxBatchOtherNode, "max-batch-other-node", 4, 1, 8},
+        {Knob::BalancePeriodMs, "balance-period-ms", 32, 0, 10000},
     }};
     ASSERT_EQ(rows.size(), sched_domain::NUM_KNOBS);
     for (auto const &row: rows) {

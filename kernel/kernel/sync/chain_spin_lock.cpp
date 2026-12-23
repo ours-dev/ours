@@ -127,9 +127,9 @@ auto ChainSpinLock::release() -> void {
 
     forget_holder();
 
-    // The token in the word is whoever drew it, which need not be the releasing thread: a lock
-    // handed across a context switch is released by the thread on the other side. It cannot change,
-    // since the lock is held.
+    // The token in the word is whoever drew it, and is read back from there: the releaser need not
+    // have it, as a thread that blocks lets its own PI lock go around the switch
+    // (Scheduler::switch_context()). It cannot change, since the lock is held.
     m_chain.release(m_chain.holder());
 }
 

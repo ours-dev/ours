@@ -159,30 +159,20 @@ class OwnedWaitQueue final: public WaitQueueBase {
     auto cancel_park_and_assign_owner_locked(Thread *const curr, ParkAndAssignOwner const &)
         -> void;
 
-    /// The locking half of a wake, for a caller that has something to do under the queue's lock
-    /// between choosing whom to wake and waking them (a mutex publishes the new owner in its state
-    /// word there):
+    /// Takes the locks of a wake: the old owner's chain, then the PI locks of up to |max_wake|
+    /// waiters from the front, as far as |hook| allows.
     ///
-    ///     token = draw one, kept from one attempt to the next
-    ///     loop:
-    ///         this queue's lock, acquire_first_in_chain(token)
-    ///         threads = lock_for_wake_operation_locked(max_wake, hook)
-    ///         none: release the queue's lock, spin, again
-    ///         ... what the caller does between the halves ...
-    ///         wake_threads_locked(threads, hook, option)
-    ///         release the queue's lock, the last thing done to the queue
+    /// Behavior: the locking half, for a caller that has something to do under the queue's lock
+    /// between choosing whom to wake and waking them (wake_threads_locked()). The queue's lock is
+    /// taken by acquire_first_in_chain() with a token kept from one attempt to the next, and the
+    /// chain under that token. A waiter's lock a younger walk holds is waited for only when the
+    /// queue has no owner or its owner is the running thread.
     ///
-    /// Under the token the queue's lock is held under, takes the old owner's chain and then the PI
-    /// locks of up to |max_wake| waiters from the front, as far as |hook| allows, leaving them in
-    /// the queue. Some: those threads, none if nobody is to be woken, with their locks and the
-    /// owner's chain held. None: a lock on the way was held, everything taken has been let go, and
-    /// the caller lets go of the queue's lock and begins again under the same token.
-    ///
-    /// The order is the queue, its owner's chain, its waiters. A waiter's lock is waited for, if a
-    /// younger walk holds it, only when the queue has no owner or its owner is the running thread;
-    /// otherwise the owner's chain may end in a thread a CPU is switching to, which waits for that
-    /// thread's lock holding a waiter's and gives way to nobody, so a waiter's lock anybody holds
-    /// sends the wake back. See the definition.
+    /// Returns:
+    ///   - Some: the threads to wake, none if nobody is, still in the queue, their locks and the
+    ///     owner's chain held.
+    ///   - None: a lock on the way was held and everything taken is let go; the caller lets go of
+    ///     the queue's lock and begins again under the same token.
     template <typename UnparkThreads>
     TA_REQUIRES(get_lock())
     auto lock_for_wake_operation_locked(usize max_wake, INotifyRequeueHook &)
@@ -319,8 +309,8 @@ class OwnedWaitQueue final: public WaitQueueBase {
 
         /// It never does: a lock anybody holds sends it back, as Backoff. For a walk taken while
         /// the caller holds another chain, which may end in a lock a site that never gives way is
-        /// waiting for (the PI lock of a thread a CPU is switching to, or the lock of a queue a
-        /// thread entering a wait asks for under its own PI lock): if that site holds a lock of
+        /// waiting for (the lock of a queue a thread entering a wait asks for under its own PI
+        /// lock): if that site holds a lock of
         /// this walk's, waiting for it is waiting for ever.
         Never,
     };

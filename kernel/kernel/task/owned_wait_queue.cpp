@@ -108,10 +108,10 @@ auto OwnedWaitQueue::default_wake_hook() -> INotifyRequeueHook & {
 /// waiter's lock is waited for if a younger walk holds it, which gives way,
 /// as every walk does; that is what lets the older side win when a wake and
 /// a walk from the waiter meet, whose own token is fresh at every attempt and
-/// so never grows older than the wake's. Otherwise the chain may end in a
-/// thread a CPU is switching to from a waiter on its way into the park, which
-/// waits for that thread's lock holding the waiter's and gives way to
-/// nobody, and a waiter's lock is taken without waiting.
+/// so never grows older than the wake's. Otherwise a waiter's lock is taken
+/// without waiting. A context switch takes no PI lock
+/// (Scheduler::switch_context()), so no holder that needs this care is known
+/// on that path.
 template <typename UnparkThreads>
 TA_NO_THREAD_SAFETY_ANALYSIS auto
 OwnedWaitQueue::lock_for_wake_operation_locked(usize const max_wake, INotifyRequeueHook &hook)
@@ -299,9 +299,8 @@ auto OwnedWaitQueue::reset_owner() -> void {
 /// there.
 TA_NO_THREAD_SAFETY_ANALYSIS
 auto OwnedWaitQueue::disown_all_queues(Thread *thread) -> void {
-    // Both with interrupts off: the PI lock is taken by the tick's
-    // Thread::Current::preempt() and the queue lock by a timeout's callback,
-    // each from interrupt context on whatever CPU they fire on. Nothing here
+    // Both with interrupts off: each is taken by a timeout's callback, from
+    // interrupt context on whatever CPU it fires on. Nothing here
     // wakes or re-queues a thread, so preemption can stay as it is.
     Guard<sync::ChainSpinLock, IrqSave> guard{thread->get_pi_lock()};
 

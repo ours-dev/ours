@@ -26,9 +26,8 @@ namespace ours::sync {
 ///
 /// As with a SpinLock, it counts as a spin lock held (`SpinLock::num_held_cpu()`) and its Guards
 /// keep interrupts off for as long as it is held, and preemption too when asked
-/// (`IrqSaveAndPreemptDisable`). It is held by a CPU and may be released by another thread running
-/// on that CPU, since a context switch hands the outgoing thread's lock across; so release() checks
-/// the CPU, in the word beside the token, not who drew the token.
+/// (`IrqSaveAndPreemptDisable`). It is held by a CPU, so release() checks the CPU, in the word
+/// beside the token, not who drew the token.
 class TA_CAPABILITY("ChainSpinLock") ChainSpinLock {
     using Self = ChainSpinLock;
 

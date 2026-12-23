@@ -134,7 +134,7 @@ Low to Medium: none of the paths is reachable today (Fair is off, `SCHED_DELAY_D
 `is_active()` says the thread is on this discipline's accounting, not that its node is in this CPU's tree, and nothing else records the second.
 
 **Change**
-The author's: a state that says "in this CPU's tree", or a check of the intrusive hook, and the delayed-dequeue wake needs a decision before the feature is enabled, and so does the offline walk, which would hand a delayed sleeper to `Scheduler::Current::deactivate()` (`deactivate_thread()` asserts the thread is not sleeping).
+The author's: a state that says "in this CPU's tree", or a check of the intrusive hook, and the delayed-dequeue wake needs a decision before the feature is enabled, and so does the offline walk, which would hand a delayed sleeper to `Scheduler::Current::deactivate()` (`deactivate_thread()` asserts the thread is not sleeping). `SchedulerState::placement()` now tells a running thread from a queued one, and its CPU.
 
 **Reference**
 Linux EEVDF tracks `se->on_rq` and `cfs_rq->curr` separately for this (from memory, not checked). Its `reweight_entity()` takes the entity off the sums and puts it back around a weight change.
@@ -168,13 +168,13 @@ No reference to `SCHED_NOHZ` or `sched_nohz` outside the history.
 Medium: an idle CPU is served now, but a split among CPUs that all have work stays as it is; round-robin and Fair alike.
 
 **Symptom**
-`Scheduler::steal_work_from()` runs only when a CPU has nothing to run (the idle loop), so a CPU that runs one thread never looks at the others. In `hotplug.test`, eight spinners on four CPUs, one CPU offline and back: the survivors hold 3, 3 and 2, the returning CPU takes one and the counts are 2, 3, 2, 1 (by inference from the code, not observed: the test does not print them), and they stay so for as long as the spinners run, where an even split is 2, 2, 2, 2. There is no pull in `pick_next_thread()`, and the user decided on 2026-11-05 not to put one there (the pick holds the CPU's run queue lock, a take needs the victim's, and a CPU that comes back never picks).
+`Balancer::steal_work()` runs only when a CPU has nothing to run (the idle loop), so a CPU that runs one thread never looks at the others. In `hotplug.test`, eight spinners on four CPUs, one CPU offline and back: the survivors hold 3, 3 and 2, the returning CPU takes one and the counts are 2, 3, 2, 1 (by inference from the code, not observed: the test does not print them), and they stay so for as long as the spinners run, where an even split is 2, 2, 2, 2. There is no pull in `pick_next_thread()`, and the user decided on 2026-11-05 not to put one there (the pick holds the CPU's run queue lock, a take needs the victim's, and a CPU that comes back never picks).
 
 **Cause**
 The idle loop was chosen as the place for a pull because it holds no run queue lock and is entered on every path a CPU becomes idle (including `IdleThread::come_back()`). That serves the CPU that has nothing; it does not serve one that has less than its neighbour.
 
 **Change**
-The author's, with options to put to the user: a periodic balance from the tick (Linux `sched_balance_domains()` and `sched_balance_rq()`), or a push when a queue grows; each a tick-side or enqueue-side step with its own cost, and none is chosen, but both would call `Scheduler::steal_work_from()` or its two-step move. A pull at the pick (Zircon `Scheduler::DequeueThread()` calls `StealWork()` inside `queue_guard.CallUnlocked(...)`, with its own queue lock dropped) was decided against by the user on 2026-11-05.
+The author's, with options to put to the user: a periodic balance from the tick (Linux `sched_balance_domains()` and `sched_balance_rq()`), or a push when a queue grows; each a tick-side or enqueue-side step with its own cost, and none is chosen, but both would call `Balancer::steal_work()` or its two-step move. A pull at the pick (Zircon `Scheduler::DequeueThread()` calls `StealWork()` inside `queue_guard.CallUnlocked(...)`, with its own queue lock dropped) was decided against by the user on 2026-11-05.
 
 **Reference**
 Linux `sched_balance_domains()` and `sched_balance_rq()` (`kernel/sched/fair.c`, local checkout; names confirmed, bodies not read for this item); Zircon `Scheduler::StealWork()` (`scheduler.cc`).
@@ -223,26 +223,6 @@ Zircon `Scheduler::StealWork()` and its search set ordered by cache distance (`s
 
 **Acceptance**
 The report exists, shows the throughput and the latency distribution per threshold on hardware with at least two nodes, and names the value kept.
-
-## 25. A thread whose affinity is narrowed while it is queued stays where it is
-
-**Severity**
-Medium: a hard affinity can be broken, for a time, by a thread that is queued or in the middle of a move.
-
-**Symptom**
-`Scheduler::set_cpu_affinity()` installs the new mask without any run queue lock and, if the CPU the thread is on is no longer allowed, calls `Scheduler::migrate_thread()`, which is an empty stub. A thread that is queued on a CPU its new hard affinity excludes therefore stays queued and runs there. The same hole is wider since `steal()`: the affinity is checked once under the victim's lock, and a mask installed after that, before the thread is queued on the thief, leaves it on a CPU the mask excludes. `deactivate()` has it too (it re-selects the destination, so the window is shorter). Read off the code, not run.
-
-**Cause**
-`migrate_thread()` was never written, and affinity is not under a lock that the run queue lock orders against.
-
-**Change**
-The author's: write `migrate_thread()` for a Ready thread (take it off its queue, place it again) and for a Running one (a reschedule request), and decide how a thread in the Migrating window is told about a new mask, for instance by re-checking the mask under the thief's lock in `steal()` and handing the thread to `find_active_scheduler_for()` when it fails.
-
-**Reference**
-Zircon `Scheduler::ChangeCpuAffinity` path (names from memory); Linux `__set_cpus_allowed_ptr()` and `affine_move_task()` (names from memory).
-
-**Acceptance**
-A test narrows the hard affinity of a queued spinner to another CPU and sees it run there and never again on the first, with `steal.test` and `hotplug.test` passing.
 
 ## 26. No test moves a thread while the priority-inheritance walk changes it
 
@@ -364,13 +344,13 @@ Linux rebuilds its sched domains on a topology change with `rebuild_sched_domain
 **Acceptance**
 A test moves a CPU to another node through `PmNode::set_cpu_node()` and `steal.test` sees the new tier of that CPU, or the item is closed by the first caller of `set_cpu_node()` doing so.
 
-## 36. Two calls of `steal_work_from()` for one thief at once can take twice the mean
+## 36. Two calls of `steal_work()` for one thief at once can take twice the mean
 
 **Severity**
 Medium: not reached today, since the only caller outside the tests is the thief's own idle thread, which runs one call at a time.
 
 **Symptom**
-Latent, cannot be triggered today. `Scheduler::steal_work_from()` reads the thief's load once, at its start, without the thief's lock, and takes from the victim as much as brings the thief up to the mean from that reading. Two calls for one thief at once (its idle thread, and a balancer on another CPU, or two balancers) both read the load as it was before either took anything. Example: four CPUs, a victim with eight threads (mean two), the thief idle: both calls compute a pull of two and both take it, and the thief ends with four threads, the victim with four, and two other CPUs with none, against two each. The second call's victim check under the victim's lock re-reads the victim's load, so the victim is not drawn below the mean, but nothing re-reads the thief's. Read off the code and reasoned, not run (the review of the member-function conversion, 2026-11-06).
+Latent, cannot be triggered today. `Balancer::steal_work()` reads the thief's load once, at its start, without the thief's lock, and takes from the victim as much as brings the thief up to the mean from that reading. Two calls for one thief at once (its idle thread, and a balancer on another CPU, or two balancers) both read the load as it was before either took anything. Example: four CPUs, a victim with eight threads (mean two), the thief idle: both calls compute a pull of two and both take it, and the thief ends with four threads, the victim with four, and two other CPUs with none, against two each. The second call's victim check under the victim's lock re-reads the victim's load, so the victim is not drawn below the mean, but nothing re-reads the thief's. Read off the code and reasoned, not run (the review of the member-function conversion, 2026-11-06).
 
 **Cause**
 The function was written for one caller per thief: the idle thread of the CPU itself, with interrupts off. It became callable on any CPU's scheduler by any CPU (2026-11-06) without a rule for callers that overlap. The two steps are done under one run queue lock each and never both, so the thief's lock is not held across the look, and the thief's load cannot be checked at the point where it matters (after the victim step, where undoing the take is not possible).
@@ -382,7 +362,7 @@ The author's, with options: serialise per thief, with a flag in the scheduler th
 Linux `sched_balance_rq()` is called for one `this_rq` by that CPU's own softirq or idle path, and `should_we_balance()` picks one CPU of a domain to balance it, which is the serialisation per group; it is not per thief.
 
 **Acceptance**
-A test calls `steal_work_from()` on one thief from two CPUs at once (or the thief's idle thread and a caller) and the thief ends within one thread of the mean, or the item is closed by the first balancer stating how it avoids overlap.
+A test calls `steal_work()` on one thief from two CPUs at once (or the thief's idle thread and a caller) and the thief ends within one thread of the mean, or the item is closed by the first balancer stating how it avoids overlap.
 
 ## 37. `mutex.stress` hung once on the four-node machine, with work stealing on, and has not been reproduced
 
@@ -390,7 +370,7 @@ A test calls `steal_work_from()` on one thief from two CPUs at once (or the thie
 Medium, for want of a cause: one observation. It would be high if it is a lost wake-up or a thread left on no queue, which is what a bug in the steal would look like, and nothing if it is the emulator's load.
 
 **Symptom**
-In one batch of console tests on the four-node lane (`NUMA=1`, eight CPUs, `out/numa.x86`), `mutex.stress` did not finish within its command timeout and the run was reported as a hang. Nothing else about it was kept: the log was overwritten by the next run, so there is no lockup report and no list of what each CPU was doing. Repeated afterwards: 12 runs with the machine otherwise idle and 30 with a second QEMU holding a host core, all with stealing on, did not hang. A comparison with stealing off was started and abandoned, because the `steal.policy` command that switched it off woke every CPU with an IPI and the runner then misread the console (since removed, 2026-11-06), so no run with stealing off says anything. The batch was run before the member-function conversion of `steal_work_from()`; the runs that did not reproduce it were run before and after.
+In one batch of console tests on the four-node lane (`NUMA=1`, eight CPUs, `out/numa.x86`), `mutex.stress` did not finish within its command timeout and the run was reported as a hang. Nothing else about it was kept: the log was overwritten by the next run, so there is no lockup report and no list of what each CPU was doing. Repeated afterwards: 12 runs with the machine otherwise idle and 30 with a second QEMU holding a host core, all with stealing on, did not hang. A comparison with stealing off was started and abandoned, because the `steal.policy` command that switched it off woke every CPU with an IPI and the runner then misread the console (since removed, 2026-11-06), so no run with stealing off says anything. The batch was run before the member-function conversion of `steal_work()`; the runs that did not reproduce it were run before and after.
 
 **Cause**
 Not established. Candidates, none read or run: a thread left Migrating or on no queue by the window between the two steps of a take (items 25 and 26 are open for that window); a take that moved a thread a mutex owner or a waiter depends on to a CPU that then did not run it (item 23, a halted CPU looks only when woken); load on the host. The test is the one that creates the most contention on blocked and woken threads, which is why it is the one that would show a lost thread.

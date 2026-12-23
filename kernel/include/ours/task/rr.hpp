@@ -39,12 +39,15 @@ class RoundRobin final {
     [[nodiscard]]
     TA_REQUIRES(rq.lock()) auto slice_left(RunQueue &rq, Thread *) const -> SchedDuration;
 
-    /// Never: no weight is read here, so a change of profile moves no thread ahead of the running
-    /// one, and put_prev_thread() sends the running thread to the back of the FIFO, so a reschedule
-    /// would cut its slice short for nothing.
+    /// True for a thread that came, and false for one reweighted: no weight is read here, so that
+    /// moves no thread ahead of the running one, and a reschedule would only cut its slice short.
     [[nodiscard]]
-    auto profile_changed_preempt(RunQueue &, Thread *curr, Thread *thread,
-                                 EffectiveProfile const &old) const -> bool;
+    auto evaluate_preempt(RunQueue &, Thread *curr, Thread *thread,
+                          ustl::Option<Weight> old_weight) const -> bool;
+
+    /// Charges |curr| and, when its slice is spent, starts the next one.
+    TA_REQUIRES(rq.lock())
+    auto update_thread(RunQueue &rq, Thread *curr) -> void;
 
     auto on_thread_init(RunQueue &, Thread *) -> void;
     auto on_thread_tick(RunQueue &, Thread *, bool queued) -> void;

@@ -23,6 +23,15 @@ struct SchedulerTestAccess {
     /// on the length.
     static constexpr SchedDuration LONG_SLICE = to_sched_duration(Milliseconds(64));
 
+    static auto placement(Thread &thread) -> task::Placement::Value {
+        return Scheduler::state_of(thread).placement();
+    }
+
+    /// What |thread| has been charged so far. Its own to read while it runs.
+    static auto exec_runtime(Thread &thread) -> SchedDuration {
+        return Scheduler::state_of(thread).exec_runtime();
+    }
+
     /// Gives |thread|, which has not run yet, a slice of |slice| in place of the scheduling period,
     /// and with it a request of that length under Fair.
     static auto set_slice(Thread &thread, SchedDuration const slice) -> void {
@@ -130,7 +139,7 @@ struct SchedulerTestAccess {
     /// after. Empty under a discipline that keeps no lag.
     static auto place_waiting_again(CpuNum const cpu) -> Placements {
         auto &scheduler = Scheduler::Current::get(cpu);
-        Guard<sync::SpinLock, IrqSave> guard{scheduler.get_lock()};
+        task::RunQueueGuard guard{scheduler};
         return place_again_locked(scheduler, scheduler.m_run_queue.queue<Discipline::Normal>());
     }
 
@@ -180,14 +189,9 @@ struct SchedulerTestAccess {
                 return true;
             });
 
-            // The first trip reads the clock and charges the running thread up to it, which moves
-            // what everyone is owed. The ones after it skip the clock and charge nothing.
-            if (num_waiting > 0) {
-                round_trip(scheduler, *waiting[0], DequeueOptions::None);
-            }
             for (usize i = 0; i < num_waiting; ++i) {
                 placements.before[i] = queue.lag_of(*waiting[i]);
-                round_trip(scheduler, *waiting[i], DequeueOptions::SkipClock);
+                round_trip(scheduler, *waiting[i]);
                 placements.after[i] = queue.lag_of(*waiting[i]);
             }
             placements.count = num_waiting;
@@ -196,14 +200,13 @@ struct SchedulerTestAccess {
     }
 
     TA_REQUIRES(scheduler.get_lock())
-    static auto round_trip(Scheduler &scheduler, SchedulerState &ctx, DequeueOptions const options)
-        -> void {
+    static auto round_trip(Scheduler &scheduler, SchedulerState &ctx) -> void {
         auto *const thread = Scheduler::thread_of(ctx);
         [[maybe_unused]]
-        auto const dequeued = scheduler.dequeue_thread(thread, options);
+        auto const dequeued = scheduler.dequeue_thread(thread, DequeueOptions::None);
         DEBUG_ASSERT(Status::Ok == dequeued);
         [[maybe_unused]]
-        auto const enqueued = scheduler.enqueue_thread(thread, EnqueueOptions::SkipClock);
+        auto const enqueued = scheduler.enqueue_thread(thread, EnqueueOptions::None);
         DEBUG_ASSERT(Status::Ok == enqueued);
     }
 };

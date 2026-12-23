@@ -79,3 +79,23 @@ None, this project's own test.
 
 **Acceptance**
 `ktest sel=all shuffle=N` on a Fair build passes for N from 1 to 5, the `FairPick` tests among them.
+
+## 5. `Preempt.SlicesEndAtTheDeadline` fails now and then on eight CPUs under Fair
+
+**Severity**
+Low: a test, or a deadline, that cannot be told apart yet.
+
+**Symptom**
+Observed with `SMP=8` on the Fair build: "no turn runs past its slices" fails, at times with "most turns are a whole number of slices"; the longest turn is 16 to 28 ms where the slice is 8 ms. It happens with and without the change that replaced the PI lock hand-off: in 40 runs of each, taken in turn, 2 failed before it and 1 after. The rate moves with the host's load: before the runs were taken in turn, one session gave 9 failures of 27 after and 1 of 25 before.
+
+**Cause**
+Not established. Either the emulator holds a virtual CPU back while the guest's clock runs on, which the test counts as a long turn, or a reschedule at a slice's end keeps or delays the running thread. The runs do not tell them apart.
+
+**Change**
+Run the test under `-icount`, or with the host's CPUs not shared, and see whether it still fails. If it does, record at each deadline what the pick was given and what it answered.
+
+**Reference**
+None, this project's own test.
+
+**Acceptance**
+100 runs on eight CPUs without a failure, or a failing run whose longest turn is explained by what the scheduler did.

@@ -2,7 +2,7 @@
 /// Copyright (c) 2026 ours Developers
 //
 // Steal.IdleCpuTakesQueuedThreadsByNodeAndAffinity: a CPU with nothing to run
-// takes a queued thread from a busier CPU (Scheduler::steal_work_from(),
+// takes a queued thread from a busier CPU (Balancer::steal_work(),
 // called by the idle thread before it halts, or by any CPU on another's
 // scheduler), and where the NUMA node boundary falls. With one CPU holding
 // the queue (the victim) and another idle and halted (the thief), each of a
@@ -38,6 +38,7 @@
 #include <ours/mm/alloc_flags.hpp>
 #include <ours/mm/cpu_node_map.hpp>
 #include <ours/task/auto_preempt_disabler.hpp>
+#include <ours/task/balancer.hpp>
 #include <ours/task/scheduler.hpp>
 #include <ours/task/scheduler_common.hpp>
 #include <ours/task/scheduler_domains.hpp>
@@ -54,6 +55,7 @@
 namespace ours {
 namespace {
     using task::AutoPreemptDisabler;
+    using task::Balancer;
     using task::Scheduler;
     using task::StealPolicy;
     using task::Thread;
@@ -168,7 +170,7 @@ namespace {
         usize on_thief = 0;
 
         /// How the thief is told to look: by a reschedule request, as a wakeup
-        /// would, or by this test calling steal_work_from() on its scheduler
+        /// would, or by this test calling steal_work() on its scheduler
         /// from another CPU, for the CPUs of |victims|.
         enum class Look { Ipi, Remote };
         Look look = Look::Ipi;
@@ -241,18 +243,24 @@ namespace {
         }
         EXPECT_TRUE(kept_off, "none runs on the other CPU while its affinity keeps it off");
 
-        for (usize i = 0; i < round.movable; ++i) {
-            if (threads[i] != nullptr) {
-                threads[i]->set_cpu_affinity_hard(CpuMask::of(pair.victim) |
-                                                  CpuMask::of(pair.thief));
+        {
+            // Off while the masks widen: a waiting thread let onto an idle CPU wakes it, and the
+            // round is one look, asked for below.
+            KnobSetting const quiet{sched_domain::Knob::Enabled, 0};
+            EXPECT_TRUE(quiet.took(), "stealing off");
+            for (usize i = 0; i < round.movable; ++i) {
+                if (threads[i] != nullptr) {
+                    threads[i]->set_cpu_affinity_hard(CpuMask::of(pair.victim) |
+                                                      CpuMask::of(pair.thief));
+                }
             }
         }
 
         // An idle thief is halted, with no tick: it looks at the queues when
         // something wakes it, so the test wakes it, as the reschedule request a
         // real wakeup would send.
-        auto const looks_before = Scheduler::Current::num_steal_looks(pair.thief);
-        auto const steals_before = Scheduler::Current::num_steals(pair.thief);
+        auto const looks_before = Balancer::num_steal_looks(pair.thief);
+        auto const steals_before = Balancer::num_steals(pair.thief);
         if (round.look == Round::Look::Ipi) {
             IpiService::send_resched(pair.thief);
         } else {
@@ -262,7 +270,7 @@ namespace {
             // on.
             AutoPreemptDisabler const no_preemption;
             round.caller = Cpu::id();
-            round.taken = Scheduler::Current::get(pair.thief).steal_work_from(round.victims);
+            round.taken = Balancer::steal_work(pair.thief, round.victims);
         }
 
         auto const asked_at = time::SteadyClock::now();
@@ -287,8 +295,8 @@ namespace {
         for (usize i = round.movable; i < foreign; ++i) {
             round.pinned_seen_on_thief |= seen_on(state->spinners[i], pair.thief);
         }
-        round.looks = Scheduler::Current::num_steal_looks(pair.thief) - looks_before;
-        round.steals = Scheduler::Current::num_steals(pair.thief) - steals_before;
+        round.looks = Balancer::num_steal_looks(pair.thief) - looks_before;
+        round.steals = Balancer::num_steals(pair.thief) - steals_before;
 
         state->stop.store(true, std::memory_order_release);
         auto joined = true;
@@ -628,8 +636,8 @@ namespace {
         EXPECT_TRUE(deep.movable_seen_on_thief, "an idle CPU takes a thread that waits");
         EXPECT_GE(deep.steals, u64{1}, "and counts it");
         // The time it spent: some, and the longest call no longer than all of them.
-        auto const in_all = Scheduler::Current::steal_nanoseconds(pair.thief);
-        auto const longest = Scheduler::Current::longest_steal_nanoseconds(pair.thief);
+        auto const in_all = Balancer::steal_nanoseconds(pair.thief);
+        auto const longest = Balancer::longest_steal_nanoseconds(pair.thief);
         EXPECT_TRUE(in_all > 0 && longest > 0 && longest <= in_all, "and times its looks");
 
         // One waits behind the one running: taken on the same node only.
@@ -679,6 +687,9 @@ namespace {
         auto const default_of = [](sched_domain::Knob const knob) -> usize {
             return sched_domain::knob_info(knob).default_value;
         };
+        // Each round measures one look, so a busy CPU is not to look again by itself.
+        KnobSetting const no_balance{sched_domain::Knob::BalancePeriodMs, 0};
+        EXPECT_TRUE(no_balance.took(), "periodic balancing off");
         KnobSetting const enabled{sched_domain::Knob::Enabled,
                                   default_of(sched_domain::Knob::Enabled)};
         KnobSetting const same_min{sched_domain::Knob::MinRunnableSameNode,

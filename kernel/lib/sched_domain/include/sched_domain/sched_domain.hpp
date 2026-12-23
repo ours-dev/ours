@@ -130,10 +130,13 @@ enum class Knob : u32 {
 
     /// The same, from a CPU on another node.
     MaxBatchOtherNode,
+
+    /// How often, in milliseconds, a CPU that stays busy looks for a busier one: 0 for never.
+    BalancePeriodMs,
 };
 
 /// How many knobs there are.
-inline constexpr usize NUM_KNOBS = 5;
+inline constexpr usize NUM_KNOBS = 6;
 
 /// The most a threshold may be: a number of threads no run queue holds.
 inline constexpr usize MAX_MIN_RUNNABLE = 1024;
@@ -177,6 +180,10 @@ constexpr auto knob_info(Knob const knob) -> KnobInfo {
                     .default_value = 4,
                     .lowest = 1,
                     .highest = MAX_BATCH};
+        case Knob::BalancePeriodMs:
+            // Several slices, so that a look is a small part of the time.
+            return {
+                .name = "balance-period-ms", .default_value = 32, .lowest = 0, .highest = 10000};
     }
     // Not a knob: a range nothing is in.
     return {.name = {}, .default_value = 0, .lowest = 1, .highest = 0};

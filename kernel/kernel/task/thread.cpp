@@ -266,11 +266,8 @@ auto Thread::try_suspend_or_kill(SuspendOrKillOp op) -> bool {
     });
 
     // Interrupts and preemption off for as long as the PI lock is held, as in
-    // resume() above. A plain Guard on a SpinLock changes neither, and the
-    // thread killing or suspending *itself* is the case that bites: holding
-    // its own PI lock, it takes a timer interrupt, and the interrupt's exit
-    // path calls Thread::Current::preempt(), which acquires that same lock on
-    // the same CPU -- a self-deadlock with nothing else involved.
+    // resume() above, and as for any spin lock that interrupt context takes: a
+    // sleep's timeout takes the sleeper's.
     Guard<sync::ChainSpinLock, lockdep::IrqSaveAndPreemptDisable> thread_guard{get_pi_lock()};
     auto const curr_state = state();
 
@@ -284,9 +281,7 @@ auto Thread::try_suspend_or_kill(SuspendOrKillOp op) -> bool {
     set_signals.invoke();
 
     switch (curr_state) {
-        case State::Ready: {
-            break;
-        }
+        case State::Ready:
         case State::Running: {
             // On this CPU, a Running thread is the caller itself -- a thread
             // killing itself -- and it meets the signal on its own way back
@@ -300,14 +295,11 @@ auto Thread::try_suspend_or_kill(SuspendOrKillOp op) -> bool {
             // it finds interrupts off on that path, it stays pending until
             // SYSRET or IRETQ turns them on, and is taken in ring 3.
             //
-            // curr_cpu() cannot change under us: a Running thread leaves its
-            // CPU only through a reschedule, every one of which holds its PI
-            // lock, and we hold that. Nor can Cpu::id(), with preemption off.
-            auto const cpu = curr_cpu();
-            DEBUG_ASSERT(cpu != INVALID_CPU_NUM, "Running thread {} belongs to no CPU", name());
-            if (cpu != Cpu::id()) {
-                IpiService::send_event(cpu, IpiEvent::Interrupt);
-            }
+            // A preemption takes no lock of the thread's, so it may be switched
+            // out, or moved, at any time: where it runs is the scheduler's to
+            // say. A Ready thread is asked about too, as it may be Running by
+            // now.
+            Scheduler::interrupt_if_running(*this);
             break;
         }
         case State::Suspend: {
@@ -512,6 +504,7 @@ auto Thread::destroy() -> void {
         set_state_dead();
     }
 
+    DEBUG_ASSERT(!m_scheduler_state.on_cpu(), "thread {} is freed on its own stack", name());
     this->~Self();
     if (!nofree) {
         THREAD_CACHE.put(this);
@@ -551,10 +544,9 @@ auto Thread::Current::preempt() -> void {
     current_thread->m_canary.verify<Thread>();
 
     // Interrupts and preemption both off across reschedule_common(): that is
-    // the state it requires, and the PI lock it takes here is the one the
-    // switch hands to the incoming thread.
-    Guard<sync::ChainSpinLock, lockdep::IrqSaveAndPreemptDisable> guard{
-        current_thread->get_pi_lock()};
+    // the state it requires. No lock: a running thread stays running.
+    arch::AutoInterruptDisabler const no_interrupts;
+    AutoPreemptDisabler const no_preemption;
     Scheduler::Current::preempt(current_thread);
 }
 
@@ -575,8 +567,8 @@ auto Thread::Current::reschedule() -> void {
         return;
     }
 
-    Guard<sync::ChainSpinLock, lockdep::IrqSaveAndPreemptDisable> guard{
-        current_thread->get_pi_lock()};
+    arch::AutoInterruptDisabler const no_interrupts;
+    AutoPreemptDisabler const no_preemption;
     Scheduler::Current::reschedule(current_thread);
 }
 
@@ -584,8 +576,8 @@ auto Thread::Current::yield() -> void {
     auto const current_thread = Thread::Current::get();
     current_thread->m_canary.verify<Thread>();
 
-    Guard<sync::ChainSpinLock, lockdep::IrqSaveAndPreemptDisable> guard{
-        current_thread->get_pi_lock()};
+    arch::AutoInterruptDisabler const no_interrupts;
+    AutoPreemptDisabler const no_preemption;
     Scheduler::Current::yield_thread(current_thread);
 }
 
@@ -593,8 +585,8 @@ auto Thread::Current::yield_to(Self *next) -> Status {
     auto const current_thread = Thread::Current::get();
     current_thread->m_canary.verify<Thread>();
 
-    Guard<sync::ChainSpinLock, lockdep::IrqSaveAndPreemptDisable> guard{
-        current_thread->get_pi_lock()};
+    arch::AutoInterruptDisabler const no_interrupts;
+    AutoPreemptDisabler const no_preemption;
     return Scheduler::Current::yield_to_thread(current_thread, next);
 }
 
@@ -876,8 +868,8 @@ auto Thread::Current::exit(i32 retcode) -> void {
     // signal paths, which turn interrupts back on before calling.
     //
     // Not asserted: that no spin lock is held. SpinLock::num_held_cpu() exists,
-    // but the PI lock is handed across a context switch, and whether that
-    // per-CPU count balances has not been checked.
+    // but whether that per-CPU count balances across a switch has not been
+    // checked.
     DEBUG_ASSERT(!arch::irqs_disabled(), "{}() entered with interrupts off", __func__);
     DEBUG_ASSERT(Thread::Current::preemption_state().is_preemption_enabled(),
                  "{}() entered with preemption off", __func__);
@@ -961,13 +953,13 @@ auto Thread::Current::exit(i32 retcode) -> void {
         func = [](Dpc *dpc) -> void {
             auto *const thread = dpc->arg<Thread>();
             {
-                // The PI lock is free only once the switch away from
-                // |thread| is complete: the next thread releases it in
-                // Scheduler::complete_context_switch(). The pinning above
-                // already orders this after that, so this is the check that
-                // it did, not a wait.
+                // Off its stack only once the switch away from |thread| is
+                // complete (Scheduler::complete_context_switch()). The pinning
+                // above already orders this after that, so this is the check
+                // that it did, not a wait.
                 Guard<sync::ChainSpinLock, lockdep::IrqSave> guard{thread->get_pi_lock()};
                 DEBUG_ASSERT(thread->state() == State::Dead);
+                DEBUG_ASSERT(!thread->scheduler_state().on_cpu());
             }
             // The last touch of |thread| from here: once signalled, its
             // reaper may free it, this Dpc's storage with it.

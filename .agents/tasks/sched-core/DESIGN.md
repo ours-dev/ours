@@ -119,6 +119,16 @@ The Balancer takes `select_target_cpu`, `steal_work_from`, the domains and `Stea
 
 Each builds, boots and passes the tests alone.
 
+S3 is done: `RunQueueGuard` charges on taking the lock and `SkipClock` is gone; collecting the reschedule in the guard is left to S4.
+
+S4 is half done: `preempt_if_needed()` is the one place a wake, a move or a change of weight turns into a request to reschedule; it answers a bool, and the caller sends the request once the run queue lock is gone. The pick half is done: a running thread picked again is left as it is and only its slice deadline is set again, except after a yield, which `Fair` forgets in `set_next`; round-robin charges and renews its slice in `update_thread`, without which a lone thread charged by a re-placement kept a spent one and was interrupted 7360 times in 200 ms. `fair.cpp` is unchanged. The rename to `evaluate_preempt` and the reason arguments are not done, as they change `fair.cpp`. A wake in the running thread's own discipline still always reschedules, so F3 is not closed.
+
+S6 is done as a split, with no change of behaviour. `Balancer` chooses: the CPU of a woken thread, the victim of a pull, and how much it takes. `Scheduler::pull_queued()` moves: which threads may leave a queue, under which lock, and where they go if the thief went offline. The two meet in a budget asked for under the source's lock. The idle and overloaded masks of the objects table are not built, having no user yet, and items 22 and 23 stay open: each is a new policy, which now has a place.
+
+S5 is done. The rules the model needs, each shown needed by taking it away: a waker, a mover and a reaper wait for `on_cpu`; a steal passes over such a thread; the CPU clears `on_cpu` before it places a thread it took off itself; and it takes no PI lock to place it. Beyond the sketch above, the hand-off had also been keeping a running thread on its CPU for `suspend_or_kill()`, which reads the CPU under the run queue lock instead (`Scheduler::interrupt_if_running()`). `set_cpu_affinity()` needed no change: the masks are atomics, and the run queue lock it takes next orders them.
+
+S2 is split, both done. S2a: affinity moves threads (closes 25). S2b: `Placement`, state and CPU in one atomic, replaces the transient state and `curr_cpu`. It does not replace the queued bit: the disciplines, `fair.cpp` included, set it through `RunQueueState::on_enqueue()`, `on_dequeue()` and `is_active()`, which stay (decided 2026-12-23). `Thread` still says Ready and Running.
+
 | Step | Change | Closes |
 |---|---|---|
 | S1 | `with_thread_rq` / `with_target_rq`; all remote paths use them | 38, 26 |
@@ -126,7 +136,7 @@ Each builds, boots and passes the tests alone.
 | S3 | Charge in the guard; remove the skip-clock protocol | F5 |
 | S4 | `preempt_if_needed`; pick sees the running thread | F3 |
 | S5 | `on_cpu` replaces the PI lock hand-off | F4 |
-| S6 | Split the Balancer out | 22, 23, F7 |
+| S6 | Split the Balancer out | F7 for balancing; 22 and 23 get a place, stay open |
 
 ## Alternatives considered
 
@@ -142,8 +152,8 @@ Each builds, boots and passes the tests alone.
 | Decision | Options | Recommendation | User's prediction | Decided |
 |---|---|---|---|---|
 | D1 Direction | A / B / C | A | | A (2026-12-22) |
-| D2 Replace the PI lock hand-off with `on_cpu` (Linux; leaves Zircon's chain-lock hand-off) | yes / no | yes: `m_pi_lock` is already specified as `p->pi_lock`, which Linux does not hold across a switch | | |
-| D3 Pick with the running thread, `put`/`set` only on change | yes / no | yes; may need a mechanical change in `fair.cpp`, which is the user's to allow | | |
+| D2 Replace the PI lock hand-off with `on_cpu` (Linux; leaves Zircon's chain-lock hand-off) | yes / no | yes: `m_pi_lock` is already specified as `p->pi_lock`, which Linux does not hold across a switch | | yes, taken from the instruction to do S5 (2026-12-23) |
+| D3 Pick with the running thread, `put`/`set` only on change | yes / no | no for now (was yes, before `set_next` was traced): see below | | yes, taken from the instruction to do the step (2026-12-23) |
 | D4 Order of work | S1 first / S5 first | S1: it fixes a live defect and every later step stands on it | | S1 first (2026-12-22) |
 | D5 Interface names | keep the existing ones / short new ones | existing, plus `evaluate_preempt`, `RunQueueGuard`, `with_thread_rq`, `with_target_rq` | | accepted (2026-12-22) |
 
@@ -151,9 +161,15 @@ Each builds, boots and passes the tests alone.
 
 `verify` for both images; the existing `steal`, `hotplug`, `preempt` and `pi_chain` tests per step. S1: a test that wakes a thread onto a CPU going offline. S5: a `formal-verify` model of wake against switch-out against steal before the code. S3 to S5: `switch.bench` under Fair, before and after.
 
+### The model of the switch (S5)
+
+`model.py`, an exhaustive search in Python, as no TLC is installed; `mutex-convoy` did the same. Two CPUs and two threads that are preempted, block, exit, are woken, stolen, moved by an affinity change and reaped. It checks that no CPU switches onto a stack another is on, that no freed thread is on a stack, that a pick finds no thread with `on_cpu` set, that a queued thread is on a CPU its affinity names, and that every actor can always finish. It passes; each of its six mutations fails.
+
+Not in the model: memory orders (argued at `SchedulerState::on_cpu()`), priority inheritance, the delivery of a signal to a thread that moves, CPU hotplug, and a third thread.
+
 ## Open questions
 
 - What a wake does for a thread whose only allowed CPUs are offline; today selection asserts.
 - A minimum deadline cannot be taken back by subtracting a waiter's record, as the weight is (F6); it needs a walk or an ordered set of waiters.
-- Whether `Fair::set_next_object()` relies on running again for the thread that already runs (D3). Not traced.
+- D3 saves little under Fair: a reschedule that keeps the thread took 2912 ns against 3151, medians of 10 alternating runs whose ranges overlap. The larger cost of F3, a reschedule for every wake, goes only when `Fair` answers `evaluate_preempt`.
 - F2's affinity finding and the Zircon statements were not confirmed by a run or a checkout.

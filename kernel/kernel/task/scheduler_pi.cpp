@@ -40,15 +40,15 @@ class Scheduler::Pi {
 ///
 /// A queued thread's place in its run queue, and the queue's total weight, depend on its weight,
 /// so the weight cannot be changed in place: the thread comes off the queue, the profile is
-/// recomputed, and it goes back on, the pair `Save | SkipClock` and `Restore | SkipClock` the
+/// recomputed, and it goes back on, the pair `Save` and `Restore` the
 /// discipline sees as a re-placement and not as a sleep and a wakeup. The running thread goes
 /// through the same pair: a discipline takes the thread off its run queue for the whole time it
 /// runs, and so charges it and places it again without a queue to put it in or take it from.
 ///
-/// The pair skips the clock, so that nothing is charged between its two halves, and the clock is
-/// brought up to now before it. It stands at that CPU's last scheduling event, up to a slice ago,
-/// since a CPU takes no tick while a thread runs, and what the running thread has run since then
-/// was run at the old weights: charged after the change, it would count at the new ones.
+/// Nothing is charged between the two halves: the clock was brought to now, and the running thread
+/// charged up to it, as the lock was taken (RunQueueGuard). What it ran since that CPU's last
+/// scheduling event, up to a slice ago, since a CPU takes no tick while a thread runs, was run at
+/// the old weights: charged after the change, it would count at the new ones.
 ///
 /// The thread is taken by the CPU it names, `curr_cpu()`, under that CPU's run queue lock, which
 /// nests inside the PI lock the caller holds. It may have left by the time the lock is held, and
@@ -63,20 +63,11 @@ class Scheduler::Pi {
 /// holds. A thread a wake has taken off its queue but not yet placed on a run queue is parked and
 /// in none, and has only its profile to recompute.
 ///
-/// Whether the change may change who runs on that CPU is asked of the thread's discipline
-/// (`profile_changed_preempt`), under the run queue lock, and a yes asks the CPU for a reschedule,
-/// so that a thread boosted to let go of what a heavier one waits for need not wait for the end of
-/// the running thread's slice. The answer is not worked out here from the weights: what a weight
-/// means to the order of the queue, and what a reschedule does to the running thread, are the
-/// discipline's to say (round-robin sends the running thread to the back of its queue at each, and
-/// always answers no). After a no the change takes effect at the CPU's next reschedule for another
-/// reason: the end of the slice, a block or a wakeup. A thread of another discipline than
-/// the running one is not asked about: it is ranked by discipline, as a woken one is
-/// (Scheduler::unpark_preempt()), so the CPU reschedules if the thread's discipline outranks the
-/// running one's -- a new base profile may have moved it to another -- and not otherwise. Nor is a
-/// CPU that runs its idle thread, which is always asked to reschedule, as there is nothing there
-/// to weigh against. The request is sent once the run queue lock is gone, and is paid at the
-/// requesting CPU's next preemption point, after the PI locks its caller holds are let go.
+/// Whether the change may change who runs on that CPU is preempt_if_needed()'s to answer, under
+/// the run queue lock, and a yes asks the CPU for a reschedule, so that a thread boosted to let go
+/// of what a heavier one waits for need not wait for the end of the running thread's slice. The
+/// request is sent once the run queue lock is gone, and is paid at the requesting CPU's next
+/// preemption point, after the PI locks its caller holds are let go.
 template <typename Upstream, typename UpdateDynamicParams>
 auto Scheduler::Pi::common(Upstream &upstream, Thread &thread,
                            UpdateDynamicParams update_dynamic_params) -> void {
@@ -99,7 +90,8 @@ auto Scheduler::Pi::common(Upstream &upstream, Thread &thread,
     }
 
     auto resched_cpu = INVALID_CPU_NUM;
-    with_thread_rq(thread, [&](Scheduler &scheduler) {
+    with_thread_rq(thread, [&](RunQueueGuard &guard) {
+        auto &scheduler = guard.scheduler();
         scheduler.m_run_queue.m_rqlock.assert_held();
 
         auto const old_ep = profile.effective;
@@ -111,12 +103,8 @@ auto Scheduler::Pi::common(Upstream &upstream, Thread &thread,
         }
 
         if (thread.is_state_ready() && !context.runqueue_state().is_active()) {
-            // Picked to run next by a reschedule of this CPU that gave up the run queue lock to
-            // wait for the PI lock this call holds, and so taken out of the queue
-            // (Scheduler::pick_and_lock_next_thread()). Nothing is ordered by its weight, so the
-            // new one is only recorded; that reschedule puts the thread back in the queue at it
-            // when it has the lock again, and picks anew. Dequeuing it here would take a thread
-            // off a queue it is not in.
+            // The idle thread, which waits in no queue: nothing is ordered by its weight, so the
+            // new one is only recorded.
             context.recompute_profile();
             update_dynamic_params(upstream, thread, old_ep, profile.effective);
             return;
@@ -124,28 +112,19 @@ auto Scheduler::Pi::common(Upstream &upstream, Thread &thread,
 
         scheduler.assert_thread_in_scheduler(&thread);
 
-        scheduler.update_runtime();
-
         using enum DequeueOptions;
         [[maybe_unused]]
-        auto const dequeued = scheduler.dequeue_thread(&thread, Save | SkipClock);
+        auto const dequeued = scheduler.dequeue_thread(&thread, Save);
         DEBUG_ASSERT(Status::Ok == dequeued);
 
         context.recompute_profile();
         update_dynamic_params(upstream, thread, old_ep, profile.effective);
 
         [[maybe_unused]]
-        auto const enqueued =
-            scheduler.enqueue_thread(&thread, EnqueueOptions::Restore | EnqueueOptions::SkipClock);
+        auto const enqueued = scheduler.enqueue_thread(&thread, EnqueueOptions::Restore);
         DEBUG_ASSERT(Status::Ok == enqueued);
 
-        auto *const curr = scheduler.m_run_queue.current_thread();
-        auto const theirs = curr->scheduler_state().discipline();
-        if (curr->is_idle_thread() || context.discipline() > theirs) {
-            resched_cpu = scheduler.m_run_queue.which_cpu();
-        } else if (context.discipline() == theirs &&
-                   context.schedule()->profile_changed_preempt(scheduler.m_run_queue, curr, &thread,
-                                                               old_ep)) {
+        if (scheduler.preempt_if_needed(thread, old_ep.weight)) {
             resched_cpu = scheduler.m_run_queue.which_cpu();
         }
     });

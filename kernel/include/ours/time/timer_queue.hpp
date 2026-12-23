@@ -57,7 +57,7 @@ class TimerQueue: public mm::CpuLocal::Current<TimerQueue> {
     /// Sets this CPU's preemption deadline, the end of the running thread's slice, and arms the
     /// device for it if it is now the earliest thing on the queue; INFINITE_TIME empties the slot,
     /// for a CPU running its idle thread. Called by the scheduler each time it picks a thread
-    /// (Scheduler::set_next_thread()), on this CPU, with interrupts off and its run queue lock
+    /// (Scheduler::set_slice_deadline()), on this CPU, with interrupts off and its run queue lock
     /// held.
     ///
     /// A refusal by the device is counted and passed on by a timer IPI to this CPU, whose handler
