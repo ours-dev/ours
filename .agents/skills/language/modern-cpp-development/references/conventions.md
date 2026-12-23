@@ -44,23 +44,9 @@ ternaries and `#pragma once`.
 
 ## Comments
 
-1. **Comments are for non-obvious why, not eyesight.** Say what a thing is and
-   why, in this codebase's own terms -- never name Zircon, Fuchsia or Linux as
-   the design reference. Do not write one-line labels on the next statement (`//
-   dequeue the thread`, `// trigger the IPI`) or placeholder comments in empty
-   stubs; delete those instead of letting them drift. Keep comments that state
-   an invariant, a lock order, a race window, a caller obligation, or why a
-   branch that looks wrong is right. Multi-sentence blocks belong on the
-   function or the rare branch that needs them, not scattered on every `if`. Do
-   not frame open work as low payoff or indefinite deferral (`not worth`, `for
-   now` as "ignore this", `no answer yet`); state what is missing and which
-   symbol owns the next step. Run `python3 scripts/lint_eyesight_comments.py` on
-   paths you touch; use `--fix` only after the report looks right. On production
-   paths, `--discouragement` must be clean before commit. Comments must not name
-   Zircon, Fuchsia or other external OS trees; use `python3
-   scripts/clean_external_comment_refs.py` on paths you touch. Full production
-   tree: `python3 scripts/verify_production_comments.py` (all non-test C++ under
-   kernel/ and system/).
+Read [comments.md](comments.md) before writing or changing one: the shape of a
+function comment, the four kinds of comment in a body, and the scripts that
+check them.
 
 ## Declarations
 

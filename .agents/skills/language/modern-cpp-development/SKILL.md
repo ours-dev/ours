@@ -14,7 +14,9 @@ is decoration.
 
 Before writing, read what applies:
 
-- [references/conventions.md](references/conventions.md) -- naming, comments,
+- [references/comments.md](references/comments.md) -- the fixed shape of a
+  function comment and what a body may say. Read before writing any comment.
+- [references/conventions.md](references/conventions.md) -- naming,
   declarations, enums, classes, namespaces, headers, macros, and the C-like
   shapes to replace.
 - [references/vocabulary.md](references/vocabulary.md) -- which library type
