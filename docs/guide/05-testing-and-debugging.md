@@ -217,7 +217,7 @@ Where this is stated:
 Build and boot as [README.md](README.md#build-and-boot-the-dev-image) says, from the root of the repository, once the tools of [00-setup.md](00-setup.md) are in place. The command is the verify script:
 
 ```bash
-python3 .agents/skills/verify/scripts/boot_check.py
+./ours test
 ```
 
 When you are checking a server, boot only the dev image with `--only rel`. The dev image is `kernel.dev.obi`, which the script calls `rel`: it runs `init`, the program of the root, and the root starts the example components. The other image, `kernel.dev.dbg_1.obi`, is the debug image, which the script calls `dbg`. It starts the shell with no root, so it has no routing and none of the example components (`.agents/skills/verify/scripts/boot_check.py:86-87`).

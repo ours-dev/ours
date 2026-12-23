@@ -131,7 +131,7 @@ report, say which findings were verified and which are read-only judgement.
 
 Write the review to `.agents/tasks/<topic>/REVIEW.md`, creating the task
 directory if needed, from the REVIEW.md skeleton in
-`.agents/tasks/TEMPLATE.md`, and run `python3 scripts/lint_docs.py` on it
+`.agents/tasks/TEMPLATE.md`, and run `./ours check docs` on it
 before you finish.
 
 Do not paste the report into the conversation. Reply with the path and the

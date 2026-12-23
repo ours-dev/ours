@@ -14,7 +14,7 @@ done, and neither is booting one image.
 From the repo root:
 
 ```bash
-python3 .agents/skills/verify/scripts/boot_check.py
+./ours test
 ```
 
 It builds `out/bringup.x86` with `prebuilt/ninja`, boots `kernel.dev.dbg_1.obi`
@@ -68,10 +68,10 @@ it on the second of two commands: it has to be on `kshell_run.py` too, which
 passes the environment through rather than inferring it.
 
 ```bash
-python3 tools/set.py bringup.x86 --out out/numa.x86 --args 'mm_numa=true'
-NUMA=1 python3 .agents/skills/verify/scripts/boot_check.py \
+./ours configure bringup.x86 --out out/numa.x86 --args 'mm_numa=true'
+NUMA=1 ./ours test \
   --out out/numa.x86
-NUMA=1 python3 scripts/kshell_run.py --out out/numa.x86 pmnode.test
+NUMA=1 ./ours ktest --out out/numa.x86 pmnode.test
 ```
 
 A four-node boot is the only way to exercise the fallback order, a node's hard
@@ -127,11 +127,11 @@ cold. `tools/set.py` turns it on, writing
 unconfigured `--out` both go through `tools/set.py`. A build directory
 configured before 2026-10-07 has no such line: re-run `tools/set.py` on it.
 
-- Fetch the binary, once per machine: `python3 scripts/fetch_ccache.py`.
+- Fetch the binary, once per machine: `./ours setup ccache`.
 - Hits and size, from the checkout root:
   `CCACHE_CONFIGPATH=build/ccache.conf prebuilt/ccache/ccache -s`. Without
   the variable ccache reads its default cache, not this one.
-- Build without it: `tools/set.py <product>.<arch> --args
+- Build without it: `./ours configure <product>.<arch> --args
   'compiler_launcher=""'`.
 - Settings (cache directory, size limit, sloppiness): `build/ccache.conf`.
 
@@ -141,7 +141,7 @@ cache.
 
 ## CI
 
-GitHub Actions runs `python3 scripts/ci.py all` on every push to `main` or
+GitHub Actions runs `scripts/ci.py all` (`./ours ci`) on every push to `main` or
 `baseline/**` and on every pull request into them
 (`.github/workflows/ci.yaml`). That is this skill's `boot_check.py`, with a
 180-second timeout and `--out out/ci.x86`, plus the pre-commit checks over
@@ -150,7 +150,7 @@ workflow only checks out, restores caches and calls the script, so a red run
 reproduces locally with the same command:
 
 ```bash
-python3 scripts/ci.py all --base origin/baseline/20260824
+./ours ci all --base origin/baseline/20260824
 ```
 
 `--base` is the commit the push started from. The run's log prints the merge
@@ -159,7 +159,7 @@ check. `check`, `verify` and `artifacts` also run on their own. Every run
 uploads the images, the boot shim and the logs as an artifact; a failed run
 also uploads the unstripped ELFs.
 
-A new machine gets `prebuilt/` with `python3 scripts/fetch_prebuilt.py`: it
+A new machine gets `prebuilt/` with `./ours setup prebuilt`: it
 downloads exactly the versions pinned in `build/prebuilt.json`, checks their
 sha256, and leaves alone a tool directory it did not install. `--check` only
 compares what is there with the pins.
@@ -172,7 +172,7 @@ and booted by the same job. Booting one needs no build directory:
 gh release download <tag> -R ours-dev/ours -D rel
 (cd rel && shasum -a 256 -c SHA256SUMS)
 SHIM=$PWD/rel/bootshim IMAGE=$PWD/rel/kernel.dev.obi \
-  python3 scripts/qemu_boot.py
+  ./ours run qemu
 ```
 
 CI runs on `macos-15`, the oldest macOS the pinned tools run on. Host
@@ -187,7 +187,7 @@ The kernel's `*.test` commands (`//kernel/commands`) do not run at boot.
 After a change to what one covers, run it on the dbg image, after the build:
 
 ```bash
-python3 scripts/kshell_run.py --out out/<dir> vmosnapshot.test
+./ours ktest --out out/<dir> vmosnapshot.test
 ```
 
 Only the dbg image has a kernel shell. Since the interactive user shell
@@ -207,9 +207,9 @@ The kernel test interface (`//kernel/lib/ktest`) is run the same way, with
 the same script; nothing about the image or the console changes:
 
 ```bash
-python3 scripts/kshell_run.py --out out/<dir> 'ktest sel=list'
-python3 scripts/kshell_run.py --out out/<dir> 'ktest sel=all'
-python3 scripts/kshell_run.py --out out/<dir> 'ktest sel=Sched.*:-Sched.Slow'
+./ours ktest --out out/<dir> 'ktest sel=list'
+./ours ktest --out out/<dir> 'ktest sel=all'
+./ours ktest --out out/<dir> 'ktest sel=Sched.*:-Sched.Slow'
 ```
 
 The script knows that grammar: a run ends at its `ktest: SUMMARY` line and

@@ -36,6 +36,6 @@ directory overview live in `../AGENTS.md`.
   `PATH` putting `prebuilt/clang/llvm-23/bin` first (not committed).
 - `../.mcp.json` — live `lldb` MCP server (`scripts/lldb_mcp.py`).
 - Before committing changes under `.agents/`, run
-  `python3 scripts/lint_docs.py <changed-files>` and
-  `python3 scripts/ci.py check --base HEAD~1` to verify document layout,
+  `./ours check docs <changed-files>` and
+  `./ours ci check --base HEAD~1` to verify document layout,
   skill symlinks, and script unit tests.

@@ -8,7 +8,7 @@ produces stories.
 
 - **Library logic**: the host test binary, run from the build directory.
 - **One kernel path**:
-  `python3 scripts/kshell_run.py --out out/<lane> 'ktest sel=Suite.Name'`
+  `./ours ktest --out out/<lane> 'ktest sel=Suite.Name'`
 - **The boot**: `boot_check.py --out out/<lane> --no-tests`, in
   `.agents/skills/verify/scripts/`.
 - **"It used to work"**: `git bisect run` with one of the above.
@@ -31,7 +31,7 @@ failure, since each run overwrites the log:
 
 ```bash
 for i in $(seq 100); do
-  python3 scripts/kshell_run.py --out out/<lane> 'ktest sel=Suite.Name' || break
+  ./ours ktest --out out/<lane> 'ktest sel=Suite.Name' || break
 done
 ```
 

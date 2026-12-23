@@ -1,0 +1,3 @@
+#!/bin/sh
+# The one command line of this repository: tools/ours.py.
+exec python3 "$(dirname "$0")/tools/ours.py" "$@"
