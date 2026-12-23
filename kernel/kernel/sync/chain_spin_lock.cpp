@@ -40,19 +40,8 @@ auto ChainSpinLock::acquire() -> void {
     // Re-acquiring from the holder's own CPU can never succeed; trap instead of spinning for good.
     DEBUG_ASSERT(!is_held());
 
-    // Drawn once, before the first attempt, and kept for the whole wait: a fresh token is younger
-    // than anything that holds the lock, so every failed attempt answers "back off", which for a
-    // lock taken alone means only "wait until it is free". Waiting on a load rather than the
-    // exchange, as a SpinLock does, keeps the line shared among the waiters until the holder writes
-    // it.
-    auto const token = concurrent::ChainLockTokenGenerator::next();
-    while (!m_chain.acquire_or_backoff(token, Relax{})) {
-        do {
-            arch::spin_hint();
-        } while (!m_chain.is_unlocked());
-    }
-
-    record_holder();
+    // A lock taken alone is the first of a chain of one, under a token drawn for it.
+    acquire_first_in_chain(concurrent::ChainLockTokenGenerator::next());
 }
 
 TA_NO_THREAD_SAFETY_ANALYSIS
@@ -101,20 +90,8 @@ auto ChainSpinLock::try_acquire_in_chain(Token const token) -> Result {
 
 TA_NO_THREAD_SAFETY_ANALYSIS
 auto ChainSpinLock::acquire_first_in_chain(Token const token) -> void {
-    // Not the chain lock library's version, which traps on "back off" (docs/repairs).
-    while (true) {
-        auto const result = m_chain.try_acquire(token);
-        if (result == Result::Ok) {
-            record_holder();
-            return;
-        }
-        ASSERT(result != Result::Cycle, "the first lock of a walk is not held by the walk");
-
-        // Retry or Backoff: wait for it to be let go, on a load as in acquire().
-        do {
-            arch::spin_hint();
-        } while (!m_chain.is_unlocked());
-    }
+    m_chain.acquire_first_in_chain(token, Relax{});
+    record_holder();
 }
 
 auto ChainSpinLock::held_token() const -> Token {

@@ -1,7 +1,7 @@
 # chain-lock-transaction: seven commits from hand-written retry loops to Zircon's transactions
 
 **Date**: 2026-12-22
-**Status**: Proposed
+**Status**: Accepted
 
 ## Request
 

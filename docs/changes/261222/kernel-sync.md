@@ -189,3 +189,42 @@ None.
 - Why does a release that names the next holder make the other threads slower, although nobody is doing less work?
 - What would starve without `Handoff`, and what would wake needlessly without `Woken`?
 - Why must the thread that takes a free Mutex with waiters take the queue's lock?
+
+---
+
+## The first lock of a walk waits for any holder, in the library too (2026-12-22)
+
+**Files**
+- `system/lib/concurrent/include/concurrent/chain_lock.hpp` — `acquire_first_in_chain()` waits on `Retry` and `Backoff`, traps on `Cycle`
+- `system/lib/concurrent/test/chain_lock_test.cpp` — takes a first lock held under an older token
+- `kernel/kernel/sync/chain_spin_lock.cpp` — `acquire()` and `acquire_first_in_chain()` call it
+- `docs/repairs/261215/kernel-sync.md` — item 1 removed
+
+**Symptom**
+Latent: the kernel did not call it. Any other caller trapped, in release builds too, the first time the first lock of its walk was held, because the token it had just drawn was younger than the holder's.
+
+**Cause**
+"Nothing is held, so this cannot back off" was read as "the answer cannot be `Backoff`". The answer compares ages and says nothing about what the caller holds. What is impossible is the unwinding, since there is nothing to release; so the caller waits.
+
+**Change**
+Before, `detail::require(result == Result::Retry)`. After, `detail::require(result != Result::Cycle)`, then a wait on a load until the word is free. The load was in the kernel's two copies of this loop, and moved with them into the one that is left.
+
+**Reference**
+Zircon `ChainLock::AcquireFirstInChain()`, `zircon/system/ulib/concurrent/include/lib/concurrent/chainlock.h`.
+
+**Verification**
+The new host test traps before the change (exit 133) and passes after. `boot_check.py`: dbg and rel pass, host tests 198 of 198, ktest 173 passed, 0 failed, 41 skipped, as before the change. `clang-tidy`: nothing on changed lines.
+
+**Deliberately not done**
+`acquire_or_backoff()` still retries on the exchange rather than on a load; no caller in the kernel uses it.
+
+**How it was found**
+By reading, when `ChainSpinLock` could not use the function (2026-12-15).
+
+**The user's prediction**
+None.
+
+**Three questions you should be able to answer**
+- Why can the first lock of a walk wait for an older holder without risking a deadlock?
+- Why is a fresh token the youngest?
+- Why is a cycle still an error here?
