@@ -16,6 +16,7 @@
 //   32-session-lifecycle  connecting/minting and tearing down/revoking 32 client sessions
 #include <ours/arch/aspace_layout.hpp>
 #include <ours/channel.hpp>
+#include <ours/cpu.hpp>
 #include <ours/event_ring.hpp>
 #include <ours/interrupt.hpp>
 #include <ours/mm/alloc_flags.hpp>
@@ -1849,6 +1850,8 @@ namespace {
         char const *name;
         ScenarioId id;
         usize check_clients;
+        /// CPUs that have to be online; a machine with fewer skips the scenario.
+        usize cpus = 1;
     };
 
     constexpr std::array<ScenarioDef, 6> STANDARD_SCENARIOS{{
@@ -1862,7 +1865,7 @@ namespace {
 
     constexpr std::array<ScenarioDef, 3> EXTENDED_SCENARIOS{{
         {"1-msg-channel-call", ScenarioId::ChannelCall1, 1},
-        {"1-msg-call-busy-table", ScenarioId::ChannelCall1BusyTable, 1},
+        {"1-msg-call-busy-table", ScenarioId::ChannelCall1BusyTable, 1, /*cpus=*/2},
         {"2-worker-mpmc-fan-in", ScenarioId::Worker2Mpmc, FAN_IN_CLIENTS},
     }};
 
@@ -1993,6 +1996,19 @@ namespace {
             log::error("ipc.bench: samples must be > 0");
             return 1;
         }
+
+        // A thread pinned to a CPU that is not there cannot be started, so such a scenario is
+        // dropped before anything runs.
+        std::array<ScenarioDef, STANDARD_SCENARIOS.size()> runnable{};
+        usize num_runnable = 0;
+        for (auto const &sc: scenarios) {
+            if (Cpu::num_online_cpus() < sc.cpus) {
+                log::info("ipc.bench: skip  {}: needs >= {} online CPUs", sc.name, sc.cpus);
+                continue;
+            }
+            runnable[num_runnable++] = sc;
+        }
+        scenarios = std::span<ScenarioDef const>{runnable.data(), num_runnable};
 
         auto legacy_box =
             ustl::Box<KernelLegacyFixture>::from_raw(new (mm::ALLOC_KERNEL) KernelLegacyFixture());

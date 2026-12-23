@@ -35,3 +35,37 @@ None.
 1. Why can a kernel benchmark thread not measure the borrow a process gets?
 2. Why may the busy thread look handles up but not remove them?
 3. Why does a batch to one endpoint hardly show the cost of a lookup?
+
+## The busy-table case is skipped on a one-CPU machine (2026-12-22)
+
+**Files**
+- `benches/kernel/ipc/ipc_bench.cpp` — a scenario says how many CPUs it needs, and one that needs more than are online is dropped
+
+**Symptom**
+`ipc.bench all suite=extended` on a one-CPU boot panicked the kernel. Instruction counts are taken on one CPU, so no count of the extended suite could be made.
+
+**Cause**
+`BusyTable::start()` pinned its thread to CPU 0 or 1, whichever it was not on, without asking how many there were.
+
+**Change**
+`ScenarioDef` has `cpus`, 1 unless said otherwise, and `1-msg-call-busy-table` says 2. The scenarios that cannot run are dropped before anything is measured, each with a line `ipc.bench: skip  <name>: needs >= <n> online CPUs`.
+
+**Reference**
+None, this project's own design.
+
+**Verification**
+`SMP=1 python3 scripts/kshell_run.py --out out/bringup.x86 'ipc.bench all mode=event-ring suite=extended samples=1'` failed on the assertion before the change and answers `ok` after it.
+
+**Deliberately not done**
+The scheduler still takes the kernel down for such a pin (`docs/repairs/261222/kernel-task-sched.md`).
+
+**How it was found**
+An instruction count of the extended suite, which the case had not been through since it was added.
+
+**The user's prediction**
+None.
+
+**Three questions you should be able to answer**
+1. Why did the wall-clock runs of this case pass?
+2. Why is the scenario dropped before the loop and not inside it?
+3. Where does the release kernel fault, and why not at the pin itself?
