@@ -38,6 +38,10 @@ and `KTEST_SKIP("reason")` marks a test this machine cannot exercise. Assertions
 run on the test thread only; a worker thread publishes its result for the test
 thread to assert on.
 
+A test must return with interrupts as it found them and no spin lock of its
+own: the runner fails one that does not. An `ASSERT_*` under a lock is how one
+is kept, since it returns from the function without releasing.
+
 A suite whose tests share state declares a fixture instead, and each test takes
 `KTEST_F`:
 
