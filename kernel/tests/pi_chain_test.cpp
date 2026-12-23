@@ -2117,6 +2117,112 @@ namespace {
         return nullptr;
     }
 
+    /// An older walk that holds a queue and wants the PI lock of its owner,
+    /// while the owner disowns it.
+    struct DisownRace {
+        OwnedWaitQueue queue;
+        Thread *disowner = nullptr;
+        std::atomic<bool> locked{false};
+        std::atomic<bool> disowning{false};
+        std::atomic<bool> disowned{false};
+        std::atomic<bool> walked{false};
+
+        /// Written by the walker before |walked|, read after it.
+        bool walk_got_the_pi_lock = false;
+    };
+
+    /// How long the walker leaves the disowner to reach the PI lock, after the
+    /// disowner has said it is about to.
+    constexpr auto DISOWN_REACHES_THE_LOCK = Milliseconds(100);
+
+    auto disowning_routine(void *arg) -> i32 {
+        auto &race = *static_cast<DisownRace *>(arg);
+        while (!race.locked.load(std::memory_order_acquire)) {
+            arch::spin_hint();
+        }
+        race.disowning.store(true, std::memory_order_release);
+        OwnedWaitQueue::disown_all_queues(Thread::Current::get());
+        race.disowned.store(true, std::memory_order_release);
+        return 0;
+    }
+
+    /// The walk, from the queue to its owner. It takes the PI lock by tries,
+    /// for a bounded time: a disown that never gave way would otherwise hang
+    /// the test rather than fail it.
+    TA_NO_THREAD_SAFETY_ANALYSIS
+    auto walking_from_the_queue(void *arg) -> i32 {
+        auto &race = *static_cast<DisownRace *>(arg);
+        auto const token = concurrent::ChainLockTokenGenerator::next();
+        {
+            arch::AutoInterruptDisabler const no_interrupts;
+            auto &queue_lock = race.queue.get_lock().lock();
+            queue_lock.acquire_first_in_chain(token);
+            race.locked.store(true, std::memory_order_release);
+
+            auto const started = time::SteadyClock::now();
+            while (!race.disowning.load(std::memory_order_acquire) &&
+                   time::SteadyClock::now() < started + GIVE_WAY_PATIENCE) {
+                arch::spin_hint();
+            }
+            auto const reached = time::SteadyClock::now() + DISOWN_REACHES_THE_LOCK;
+            while (time::SteadyClock::now() < reached) {
+                arch::spin_hint();
+            }
+
+            auto &pi_lock = race.disowner->get_pi_lock().lock();
+            while (!race.walk_got_the_pi_lock &&
+                   time::SteadyClock::now() < started + GIVE_WAY_PATIENCE) {
+                race.walk_got_the_pi_lock = pi_lock.try_acquire_in_chain(token) == Result::Ok;
+                arch::spin_hint();
+            }
+            if (race.walk_got_the_pi_lock) {
+                pi_lock.release();
+            }
+            queue_lock.release();
+        }
+        race.walked.store(true, std::memory_order_release);
+        return 0;
+    }
+
+    KTEST(PiWake, ADisownGivesWayToAnOlderWalk) {
+        if (Cpu::num_online_cpus() < 2) {
+            KTEST_SKIP("needs at least two online CPUs");
+        }
+
+        auto *const race = new (mm::ALLOC_KERNEL) DisownRace{};
+        ASSERT_NONNULL(race, "allocate the race");
+
+        auto *const disowner =
+            Thread::spawn("pi-disown", disowning_routine, race, task::DEFAULT_PRIORITY);
+        auto *const walker =
+            Thread::spawn("pi-disown-walk", walking_from_the_queue, race, task::DEFAULT_PRIORITY);
+        ASSERT_NONNULL(disowner, "spawn the disowner");
+        ASSERT_NONNULL(walker, "spawn the walker");
+        race->disowner = disowner;
+        OwnedWaitQueueTestAccess::set_owner(race->queue, disowner);
+
+        disowner->set_cpu_affinity_hard(CpuMask::of(static_cast<CpuNum>(1)));
+        walker->set_cpu_affinity_hard(CpuMask::of(static_cast<CpuNum>(0)));
+        auto _ = disowner->detach();
+        auto _ = walker->detach();
+        auto _ = disowner->resume();
+        auto _ = walker->resume();
+
+        auto const started = time::SteadyClock::now();
+        while (!race->walked.load(std::memory_order_acquire) ||
+               !race->disowned.load(std::memory_order_acquire)) {
+            if (timed_out(started)) {
+                FAIL("the walk and the disown do not finish; leaking the race");
+            }
+            auto _ = Thread::Current::sleep_for(POLL_INTERVAL, task::Interruptible::No);
+        }
+
+        EXPECT_TRUE(race->walk_got_the_pi_lock, "the disown gave the PI lock up to the older walk");
+        EXPECT_TRUE(OwnedWaitQueueTestAccess::owner(race->queue) == nullptr,
+                    "and disowned the queue afterwards");
+        delete race;
+    }
+
     /// A wake that assigns the owner takes the old one away, and gives the
     /// queue to the thread it wakes, carrying what the rest weigh.
     KTEST(PiWake, AHandOffMakesTheWokenThreadTheOwner) {

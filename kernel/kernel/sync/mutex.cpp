@@ -10,6 +10,7 @@
 #include <arch/auto_interrupt_disabler.hpp>
 #include <arch/spin_hint.hpp>
 #include <concurrent/chain_lock.hpp>
+#include <kconcurrent/chain_lock_transaction.hpp>
 #include <ustl/option.hpp>
 
 using ours::mm::CpuLocal;
@@ -23,10 +24,18 @@ namespace {
     /// Mutex::give_ways().
     std::atomic<u64> GIVE_WAYS{0};
 
+    using Transaction = kconcurrent::ChainLockTransaction;
+
     /// One attempt of a contended acquire or release found a lock held by an
-    /// older walk and let go of everything it held.
-    auto give_way() -> void {
+    /// older walk.
+    auto count_give_way() -> void {
         GIVE_WAYS.fetch_add(1, std::memory_order_relaxed);
+    }
+
+    /// count_give_way(), and the wait before the next attempt, once every lock
+    /// is let go.
+    auto give_way() -> void {
+        count_give_way();
         arch::spin_hint();
     }
 } // namespace
@@ -439,12 +448,8 @@ auto Mutex::release_slowpath(Thread *current_thread, State old_mutex_state) -> v
     // nobody has woken yet, and after a hand-off held by it. It also keeps the
     // woken thread, and the one this thread's lost weight may now let ahead of
     // it, from preempting it while it holds the locks.
-    arch::AutoInterruptDisabler const irq_off;
-    task::AutoPreemptDisabler const preempt_off;
-    auto const token = concurrent::ChainLockTokenGenerator::next();
-    auto &queue_lock = m_waiters.get_lock().lock();
-    while (true) {
-        queue_lock.acquire_first_in_chain(token);
+    auto const attempt = [&]() TA_NO_THREAD_SAFETY_ANALYSIS -> Transaction::Result<> {
+        kconcurrent::ChainLockGuard<ChainSpinLock> const queue_guard{m_waiters.get_lock().lock()};
         old_mutex_state = m_state.load(std::memory_order_relaxed);
         // Stable under the lock: only the woken waiter clears it, holding it.
         bool const on_its_way = !!(old_mutex_state & State::Woken);
@@ -455,10 +460,11 @@ auto Mutex::release_slowpath(Thread *current_thread, State old_mutex_state) -> v
         auto threads =
             m_waiters.lock_for_wake_operation_locked<Thread::UnparkList>(max_wake, default_hook);
         if (!threads) {
-            queue_lock.release();
-            give_way();
-            continue;
+            count_give_way();
+            return Transaction::Action::Backoff;
         }
+
+        Transaction::finalize();
 
         auto option = task::OwnedWaitQueue::WakeOption::None;
         if (on_its_way) {
@@ -488,9 +494,9 @@ auto Mutex::release_slowpath(Thread *current_thread, State old_mutex_state) -> v
         if (option == task::OwnedWaitQueue::WakeOption::AssignOwner) {
             record_handed_over_cpu(woken_onto);
         }
-        queue_lock.release();
-        return;
-    }
+        return Transaction::Done{};
+    };
+    Transaction::until_done(lockdep::IrqSaveAndPreemptDisable{}, attempt);
 }
 
 auto Mutex::is_locked() const -> bool {

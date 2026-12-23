@@ -21,6 +21,7 @@
 #include <gktl/counter.hpp>
 #include <gktl/defer.hpp>
 #include <gktl/init_hook.hpp>
+#include <kconcurrent/chain_lock_transaction.hpp>
 #include <ktl/rwonce.hpp>
 #include <logz4/log.hpp>
 
@@ -230,17 +231,22 @@ auto Thread::suspend_or_kill(SuspendOrKillOp op) -> Status {
     // A thread parked on a queue is woken through the queue's lock, which an
     // older walk along the inheritance chain may hold while it waits for this
     // thread's PI lock. try_suspend_or_kill() holds that lock, so it does not
-    // wait for the queue: it lets the lock go and says so, and this tries
-    // again from what the thread is doing by then.
-    while (!try_suspend_or_kill(op)) {
-        arch::spin_hint();
-    }
+    // wait for the queue: it lets the lock go and says so, and the transaction
+    // tries again, under the same token, from what the thread is doing by then.
+    using Transaction = kconcurrent::ChainLockTransaction;
+    Transaction::until_done(lockdep::IrqSaveAndPreemptDisable{}, [&]() -> Transaction::Result<> {
+        if (!try_suspend_or_kill(op)) {
+            return Transaction::Action::Backoff;
+        }
+        return Transaction::Done{};
+    });
     return Status::Ok;
 }
 
-/// One go at suspend_or_kill(). False means the thread is parked on a queue
-/// whose lock is held, and nothing has been done to the thread beyond setting
-/// the signal, which is the same on every go: the caller starts again.
+/// One go at suspend_or_kill(), run in its transaction. False means the thread
+/// is parked on a queue whose lock is held, and nothing has been done to the
+/// thread beyond setting the signal, which is the same on every go: the caller
+/// starts again.
 auto Thread::try_suspend_or_kill(SuspendOrKillOp op) -> bool {
     auto const is_to_suspend = SuspendOrKillOp::Suspend == op;
     // What a waiter this wakes reads from its wait: the same two answers the
@@ -265,13 +271,13 @@ auto Thread::try_suspend_or_kill(SuspendOrKillOp op) -> bool {
         }
     });
 
-    // Interrupts and preemption off for as long as the PI lock is held, as in
-    // resume() above. A plain Guard on a SpinLock changes neither, and the
-    // thread killing or suspending *itself* is the case that bites: holding
-    // its own PI lock, it takes a timer interrupt, and the interrupt's exit
-    // path calls Thread::Current::preempt(), which acquires that same lock on
-    // the same CPU -- a self-deadlock with nothing else involved.
-    Guard<sync::ChainSpinLock, lockdep::IrqSaveAndPreemptDisable> thread_guard{get_pi_lock()};
+    // The caller's transaction has interrupts and preemption off for as long
+    // as the PI lock is held. The thread killing or suspending *itself* is the
+    // case that needs it: holding its own PI lock, it would take a timer
+    // interrupt, and the interrupt's exit path calls
+    // Thread::Current::preempt(), which acquires that same lock on the same
+    // CPU -- a self-deadlock with nothing else involved.
+    kconcurrent::ChainLockGuard<sync::ChainSpinLock> const thread_guard{get_pi_lock().lock()};
     auto const curr_state = state();
 
     if (curr_state == State::Dead) {

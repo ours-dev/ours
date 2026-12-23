@@ -369,9 +369,8 @@ class OwnedWaitQueue final: public WaitQueueBase {
     /// Safe against another walk: it waits only for a lock a younger walk holds, and a younger walk
     /// gives way; under Waiting::Never it waits for nothing. Not against a site that holds a PI
     /// lock and then only waits for an owned queue's lock: such a site never gives way, so an older
-    /// walk waiting for its PI lock while it waits for the walk's queue lock is a deadlock.
-    /// disown_all_queues() is the one left (docs/repairs); the parks and the wakes take their locks
-    /// under a token and give way.
+    /// walk waiting for its PI lock while it waits for the walk's queue lock is a deadlock. So
+    /// every site that takes the two takes the queue's as part of a walk, and backs off.
     template <LockingBehavior Behavior, typename Applicant>
     TA_NO_THREAD_SAFETY_ANALYSIS static auto lock_pi_chain_common(Applicant *start,
                                                                   Waiting = Waiting::ForYounger)

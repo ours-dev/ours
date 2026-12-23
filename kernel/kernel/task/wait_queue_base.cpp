@@ -12,6 +12,7 @@
 #include <atomic>
 
 #include <arch/spin_hint.hpp>
+#include <kconcurrent/chain_lock_transaction.hpp>
 
 namespace ours::task {
 namespace {
@@ -179,11 +180,10 @@ auto WaitQueueBase::try_unpark_thread(Thread *thread, Status status) -> bool {
     // for it. So we give the thread's lock up instead, and the caller begins
     // again once the walk has let go.
     //
-    // Both callers have interrupts off already -- suspend_or_kill() through
-    // its Guard, handle_timeout() because it runs in the timer interrupt --
-    // which is the state every holder of the queue's lock keeps. lockdep is
-    // not told: the locks are taken by hand under a token, which a Guard does
-    // not do, and the analysis is off for the same reason.
+    // Both callers are transactions, so interrupts are off, which is the state
+    // every holder of the queue's lock keeps. lockdep is not told: the locks
+    // are taken under the caller's token, which a Guard does not do, and the
+    // analysis is off for the same reason.
     auto const chain =
         OwnedWaitQueue::lock_pi_chain_common<OwnedWaitQueue::LockingBehavior::StopAtCycle>(thread);
     if (chain.result != sync::ChainSpinLock::Result::Ok) {
@@ -315,28 +315,32 @@ auto WaitQueueBase::wake_dequeued_thread_locked(Thread *thread, Status status) -
 /// any other reason, calls Timer::cancel() still holding it. cancel() then
 /// spins until this handler has returned. If this handler simply took the
 /// PI lock it would spin on the parked thread, which spins on us: deadlock.
-/// So the lock is taken with trylock_or_cancel(), which gives up the moment
-/// cancel() has marked the timer -- there is nothing left to time out, the
-/// thread is already awake.
+/// So the lock is only tried, and the attempt ends once cancel() has marked the
+/// timer -- there is nothing left to time out, the thread is already awake.
 ///
 /// The queue's lock is the other half. While an older walk holds it and waits
 /// for this thread's PI lock, this handler must not wait for the queue with
 /// the PI lock in hand, so try_unpark_thread() answers false for an older
-/// holder of the queue or of the chain after it, and the handler lets the PI
-/// lock go and begins again: the walk gets the lock, finishes, and the next
-/// round finds the queue free or the thread gone from it. Each round looks at the thread afresh, because between two
-/// of them anyone may have woken it. It cannot have parked again by then:
-/// that needs the thread to run, and its first act on running is
-/// Timer::cancel(), which waits for this handler.
+/// holder of the queue or of the chain after it, and the attempt backs off:
+/// the walk gets the lock, finishes, and the next attempt finds the queue free
+/// or the thread gone from it. The token is kept from one attempt to the next,
+/// so the handler grows older than the walks it meets. Each attempt looks at
+/// the thread afresh, because between two of them anyone may have woken it. It
+/// cannot have parked again by then: that needs the thread to run, and its
+/// first act on running is Timer::cancel(), which waits for this handler.
 ///
-/// The lock is released by hand because lockdep::Guard cannot adopt a lock
-/// that was acquired by a try. Interrupts are off already (timer handlers
-/// run from the tick), which is the state Guard without IrqSave assumes.
+/// Interrupts are off already: timer handlers run from the tick.
 auto WaitQueueBase::handle_timeout(time::Timer *timer, Thread *thread) -> void {
-    auto &pi_lock = thread->get_pi_lock();
-    while (true) {
-        if (timer->trylock_or_cancel(pi_lock.lock())) {
-            return;
+    using Transaction = kconcurrent::ChainLockTransaction;
+    using ChainGuard = kconcurrent::ChainLockGuard<sync::ChainSpinLock>;
+
+    auto const attempt = [&]() TA_NO_THREAD_SAFETY_ANALYSIS -> Transaction::Result<> {
+        ChainGuard pi_guard{thread->get_pi_lock().lock(), ChainGuard::DEFER};
+        while (!pi_guard.try_acquire()) {
+            if (timer->is_cancelled()) {
+                return Transaction::Done{};
+            }
+            arch::spin_hint();
         }
 
         // No queue: a notify dequeued the thread and is now waiting for this
@@ -344,12 +348,11 @@ auto WaitQueueBase::handle_timeout(time::Timer *timer, Thread *thread) -> void {
         // the queue lock). That wake is the thread's; there is nothing to
         // time out.
         auto const wq = thread->waiter_state().wait_queue();
-        auto const done = wq == nullptr || wq->try_unpark_thread(thread, Status::TimeOut);
-        pi_lock.lock().release();
-        if (done) {
-            return;
+        if (wq != nullptr && !wq->try_unpark_thread(thread, Status::TimeOut)) {
+            return Transaction::Action::Backoff;
         }
-        arch::spin_hint();
-    }
+        return Transaction::Done{};
+    };
+    Transaction::until_done(ours::sync::NoIrqSave{}, attempt);
 }
 } // namespace ours::task

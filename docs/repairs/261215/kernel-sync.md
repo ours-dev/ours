@@ -32,7 +32,7 @@ Reached only by a thread that exits holding a mutex another thread waits for, wh
 The exit path was written before anything assigned owners. Zircon marks a thread that may no longer own queues and disowns them on exit, and the owner replacement refuses such a thread.
 
 **Change**
-Call `disown_all_queues()` from the exit path before the thread's storage can go, and add a flag, under the thread's PI lock, that `lock_for_owner_replacement()` checks to refuse an exiting thread. `disown_all_queues()` holds the PI lock and waits for each queue's lock with a Guard, which never gives way: an older walk that holds the queue and waits for that PI lock deadlocks with it. It has to take its locks as a transaction, as the parks and the wakes do since the entry of 2026-12-16 ("A mutex lends its waiters' weight..."), before it has a caller.
+Call `disown_all_queues()` from the exit path before the thread's storage can go, and add a flag, under the thread's PI lock, that `lock_for_owner_replacement()` checks to refuse an exiting thread.
 
 **Reference**
 `zircon/kernel/kernel/thread.cc`, `Thread::Current::Exit()`; `zircon/kernel/kernel/owned_wait_queue.cc`, `OwnedWaitQueue::DisownAllQueues()` and the `can_own_wait_queues_` check in `LockForOwnerReplacement()`.

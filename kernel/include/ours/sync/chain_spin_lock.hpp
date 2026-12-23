@@ -71,6 +71,44 @@ class TA_CAPABILITY("ChainSpinLock") ChainSpinLock {
     /// up. A |token| that holds the lock already is the caller's mistake, and traps.
     auto acquire_first_in_chain(Token token) -> void;
 
+    /// acquire_first_in_chain() in the form kconcurrent::ChainLockGuard asks for.
+    ///
+    /// Behavior: the relax the guard passes is not used, since the lock waits its own way.
+    template <typename Relax>
+    TA_ACQUIRE()
+    auto acquire_first_in_chain(Token token, Relax &&) -> void {
+        acquire_first_in_chain(token);
+    }
+
+    /// acquire_in_chain() for a transaction, which has no use for Cycle and traps on it.
+    ///
+    /// Returns:
+    ///   - true: held.
+    ///   - false: the holder is older.
+    template <typename Relax>
+    [[nodiscard]]
+    TA_TRY_ACQUIRE(true) auto acquire_or_backoff(Token token, Relax &&) -> bool {
+        auto const result = acquire_in_chain(token);
+        ASSERT(result != Result::Cycle, "a transaction takes a chain lock once");
+        return result == Result::Ok;
+    }
+
+    /// try_acquire_in_chain(), under the name the guard uses.
+    ///
+    /// Returns:
+    ///   - the answer of try_acquire_in_chain().
+    [[nodiscard]]
+    auto try_acquire(Token token) -> Result {
+        return try_acquire_in_chain(token);
+    }
+
+    /// release(), checking that |token| is the holder's.
+    TA_RELEASE()
+    auto release(Token token) -> void {
+        DEBUG_ASSERT(held_token() == token);
+        release();
+    }
+
     /// The token of whoever holds the lock, invalid while it is free.
     [[nodiscard]]
     auto held_token() const -> Token;
