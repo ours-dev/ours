@@ -98,6 +98,13 @@ workarounds, or silencing errors. When a fix requires working around the
 existing design—or the same boundary accumulates repeated patches—stop
 patching and propose a structural refactor before proceeding.
 
+Find that cause before proposing a change: say which invariant broke and
+which design decision let it break. Raising a limit, or adding a retry,
+a yield or a longer timeout, is not a fix; it only moves the point where
+the problem returns. Take such a stop-gap only when the user has chosen
+it knowing that it is one; the change record then says so, and the root
+cause is filed in `docs/repairs/` as its own item.
+
 Prefer designs whose structure and invariants rule out invalid states
 over designs that accept fragile assumptions and patch around them
 later. Distinguish sound, durable structure from speculative generality
