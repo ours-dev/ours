@@ -235,7 +235,7 @@ auto Mutex::take_or_park(task::Thread *current_thread, WokenFrom &woken_from, bo
         auto &queue_lock = m_waiters.get_lock().lock();
 
         ChainGuard pi_guard{pi_lock};
-        if (auto const result = queue_lock.acquire_in_chain(pi_lock.held_token());
+        if (auto const result = queue_lock.acquire_in_chain();
             result != ChainSpinLock::Result::Ok) {
             DEBUG_ASSERT(result == ChainSpinLock::Result::Backoff,
                          "a thread does not park in a queue it holds");

@@ -158,7 +158,7 @@ auto WaitQueueBase::try_unpark_thread(Thread *thread, Status status) -> bool {
     thread->get_pi_lock().assert_held();
     DEBUG_ASSERT(!!(thread->state() & Thread::State::Parked));
 
-    // The walk from the thread, under the token its lock is held under: this
+    // The walk from the thread, in the transaction that holds its lock: this
     // queue, and for an owned queue the chain after it, which taking the
     // thread's edge back writes. It waits only for a younger holder, which
     // gives way, and answers Backoff for an older one: a walk along the
@@ -169,7 +169,7 @@ auto WaitQueueBase::try_unpark_thread(Thread *thread, Status status) -> bool {
     //
     // Both callers are transactions, so interrupts are off, which is the state
     // every holder of the queue's lock keeps. lockdep is not told: the locks
-    // are taken under the caller's token, which a Guard does not do, and the
+    // are taken in the caller's transaction and not through a Guard, and the
     // analysis is off for the same reason.
     auto const chain =
         OwnedWaitQueue::lock_pi_chain_common<OwnedWaitQueue::LockingBehavior::StopAtCycle>(thread);

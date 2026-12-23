@@ -15,68 +15,48 @@ thread's PI lock.
 
 Held alone, through a Guard below, exactly as a SpinLock: the Guard is a chain
 lock transaction of this one lock, so the caller holds no other chain lock and
-waits for any holder; it never backs off. Held in a chain, through
-acquire_in_chain() with the token the whole walk shares: it answers "back off"
-when its holder is older than the walk, and the walk releases everything and
+waits for any holder; it never backs off. Held in a chain, inside a transaction
+of the caller's own, through acquire_in_chain(): it answers "back off" when its
+holder is older than the transaction, and the caller releases everything and
 restarts under the same token.
+
+Whichever way, it is taken and released in the transaction active on the CPU,
+whose token it holds and which counts it: see concurrent::ChainLock.
 
 As with a SpinLock, it counts as a spin lock held (`SpinLock::num_held_cpu()`)
 and its Guards keep interrupts off for as long as it is held, and preemption too
 when asked (`IrqSaveAndPreemptDisable`). It is held by a CPU and may be released
 by another thread running on that CPU, since a context switch hands the outgoing
 thread's lock across; so release() checks the CPU, in the word beside the token,
-not who drew the token.
-
-## ours::sync::ChainSpinLock::acquire
-
-```cpp
-auto acquire() -> void;
-```
-
-Waits for the lock and takes it, under a token drawn for this acquisition. Never
-backs off: see the class comment.
-
-**Postconditions**
-
-- `TA_ACQUIRE()`
-
-## ours::sync::ChainSpinLock::try_acquire
-
-```cpp
-auto try_acquire() -> bool;
-```
-
-One attempt. Draws a token only when the lock looks free, so a lock that is busy
-costs a load and not a shared counter.
-
-**Postconditions**
-
-- `TA_TRY_ACQUIRE(true)`
+and the side that takes a lock over calls sync_token().
 
 ## ours::sync::ChainSpinLock::acquire_in_chain
 
 ```cpp
 [[nodiscard]]
-auto acquire_in_chain(Token token) -> Result;
+auto acquire_in_chain() -> Result;
 ```
 
-Takes the lock for a walk, under the walk's |token|: one attempt per answer,
-spinning only while the walk is older than the holder.
+Takes the lock for a walk, one attempt per answer, spinning only while the walk
+is older than the holder.
+
+**Returns**
 
 - Ok: held, and counted as a spin lock held.
-- Backoff: the holder is older. The walk must release every lock it holds and
-  start again under the same token, which is what makes it older each time
-  round.
-- Cycle: |token| already holds this lock; nothing changed.
+- Backoff: the holder is older. The walk releases every lock it holds and starts
+  again under the same token, which is what makes it older each time round.
+- Cycle: the transaction holds this lock already; nothing changed.
 
-Interrupts are off for the whole walk. Whether a walk may wait for a lock at all
-is its own business: see OwnedWaitQueue::lock_pi_chain_common().
+**Preconditions**
 
-## ours::sync::ChainSpinLock::try_acquire_in_chain
+- interrupts are off. Whether a walk may wait for a lock at all is its own
+  business: see OwnedWaitQueue::lock_pi_chain_common().
+
+## ours::sync::ChainSpinLock::try_acquire
 
 ```cpp
 [[nodiscard]]
-auto try_acquire_in_chain(Token token) -> Result;
+auto try_acquire() -> Result;
 ```
 
 One attempt of acquire_in_chain() that answers Retry rather than waiting for a
@@ -85,27 +65,15 @@ younger holder, for a walk that must not wait for anybody.
 ## ours::sync::ChainSpinLock::acquire_first_in_chain
 
 ```cpp
-auto acquire_first_in_chain(Token token) -> void;
+auto acquire_first_in_chain() -> void;
 ```
 
-Takes the first lock of a walk under the walk's |token|, the one it keeps from
-attempt to attempt, and waits for it whoever holds it: with nothing else held
-there is nothing to give up. A |token| that holds the lock already is the
-caller's mistake, and traps.
-
-## ours::sync::ChainSpinLock::acquire_first_in_chain
-
-```cpp
-template <typename Relax>
-
-auto acquire_first_in_chain(Token token, Relax &&) -> void;
-```
-
-acquire_first_in_chain() in the form kconcurrent::ChainLockGuard asks for.
+Takes the first lock of the transaction's set, waiting for it whoever holds it.
 
 **Behavior**
 
-the relax the guard passes is not used, since the lock waits its own way.
+with nothing else held there is nothing to give up. A transaction that holds a
+chain lock already is the caller's mistake, and traps.
 
 **Postconditions**
 
@@ -114,13 +82,11 @@ the relax the guard passes is not used, since the lock waits its own way.
 ## ours::sync::ChainSpinLock::acquire_or_backoff
 
 ```cpp
-template <typename Relax>
 [[nodiscard]]
- auto acquire_or_backoff(Token token, Relax &&) -> bool;
+ auto acquire_or_backoff() -> bool;
 ```
 
-acquire_in_chain() for a transaction, which has no use for Cycle and traps on
-it.
+acquire_in_chain() for a caller that cannot meet a cycle, and traps on one.
 
 **Returns**
 
@@ -131,48 +97,23 @@ it.
 
 - `TA_TRY_ACQUIRE(true)`
 
-## ours::sync::ChainSpinLock::try_acquire
-
-```cpp
-[[nodiscard]]
-auto try_acquire(Token token) -> Result;
-```
-
-try_acquire_in_chain(), under the name the guard uses.
-
-**Returns**
-
-- the answer of try_acquire_in_chain().
-
-## ours::sync::ChainSpinLock::release
-
-```cpp
-auto release(Token token) -> void;
-```
-
-release(), checking that |token| is the holder's.
-
-**Postconditions**
-
-- `TA_RELEASE()`
-
 ## ours::sync::ChainSpinLock::sync_token
 
 ```cpp
-auto sync_token(Token token) -> void;
+auto sync_token() -> void;
 ```
 
-Puts |token| in the word of a lock this CPU holds, which a context switch does
-to the two PI locks it carries across.
+Puts the active transaction's token in the word of a lock this CPU holds, which
+a context switch does to the two PI locks it carries across.
 
-## ours::sync::ChainSpinLock::held_token
+## ours::sync::ChainSpinLock::is_held_by_transaction
 
 ```cpp
 [[nodiscard]]
-auto held_token() const -> Token;
+auto is_held_by_transaction() const -> bool;
 ```
 
-The token of whoever holds the lock, invalid while it is free.
+Whether the active transaction is the one that holds the lock.
 
 ## ours::sync::ChainSpinLock::release
 
@@ -180,7 +121,8 @@ The token of whoever holds the lock, invalid while it is free.
 auto release() -> void;
 ```
 
-Releases a lock held by this CPU, whichever thread took it.
+Releases a lock held by this CPU and by the active transaction, whichever thread
+took it.
 
 **Postconditions**
 

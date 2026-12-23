@@ -179,29 +179,30 @@ namespace {
         explicit TransactionAcrossSwitch(Thread *const curr)
             : m_pi_lock(curr->get_pi_lock().lock())
             , m_saved(Transaction::save_and_use_reserved_token(Cpu::id())) {
-            sync_pi_lock();
+            m_pi_lock.sync_token();
         }
 
         ~TransactionAcrossSwitch() {
+            resume();
+        }
+
+        /// Makes the transaction the active one again, under its own token. A thread switched back
+        /// to does this before it lets go of the lock it was handed, which its transaction counts.
+        auto resume() -> void {
             Transaction::restore(m_saved);
-            sync_pi_lock();
+            m_pi_lock.sync_token();
         }
 
         USTL_NO_MOVEABLE_AND_COPYABLE(TransactionAcrossSwitch);
 
       private:
-        auto sync_pi_lock() -> void {
-            m_pi_lock.sync_token(m_saved.transaction->token());
-        }
-
         sync::ChainSpinLock &m_pi_lock;
         Transaction::SavedState const m_saved;
     };
 
     /// One try at the PI lock of the thread about to be switched to, under the reschedule's token.
     auto try_lock_incoming(sync::ChainSpinLock &lock) -> bool {
-        return lock.try_acquire_in_chain(Transaction::active_ref().token()) ==
-               sync::ChainSpinLock::Result::Ok;
+        return lock.try_acquire() == sync::ChainSpinLock::Result::Ok;
     }
 
 } // namespace
@@ -210,20 +211,29 @@ auto Scheduler::trampoline_handoff() -> void {
     auto &self = Scheduler::Current::get();
     self.m_canary.verify<Self>();
 
-    // A first run has no transaction; the CPU's slot may still name the one of the thread that
-    // switched here.
-    Transaction::restore({});
-
     auto const current_thread = Thread::Current::get();
-    // Release the two locks handed across the switch -- the previous thread's
-    // PI lock (complete_context_switch()) and this thread's own, taken by
-    // whoever unparked it -- *before* interrupts come back on. With interrupts
-    // enabled first, an interrupt arriving in the gap whose handler takes this
-    // thread's PI lock finds it already held by this CPU and dies on
-    // `!is_held()`. The scheduler's tick did exactly that, on the first tick
-    // of the boot.
-    Self::complete_context_switch();
-    current_thread->get_pi_lock().lock().release();
+    // A first run has no transaction of its own, and the CPU's slot still names the one of the
+    // thread that switched here. The switch hands over two locks, so this makes one that holds
+    // them: that is what every other thread switched to resumes in.
+    Transaction::restore({});
+    {
+        Transaction transaction;
+        transaction.note_acquired();
+        transaction.note_acquired();
+        Transaction::finalize();
+        auto &own = current_thread->get_pi_lock().lock();
+        own.sync_token();
+
+        // Release the two locks handed across the switch -- the previous thread's
+        // PI lock (complete_context_switch()) and this thread's own, taken by
+        // whoever unparked it -- *before* interrupts come back on. With interrupts
+        // enabled first, an interrupt arriving in the gap whose handler takes this
+        // thread's PI lock finds it already held by this CPU and dies on
+        // `!is_held()`. The scheduler's tick did exactly that, on the first tick
+        // of the boot.
+        Self::complete_context_switch();
+        own.release();
+    }
 
     // And then on, here, explicitly -- nothing else will do it. A thread that
     // is switched back *in* returns through reschedule_common() into its
@@ -765,7 +775,11 @@ auto Scheduler::complete_context_switch() -> void {
     Self &self = Scheduler::Current::get();
 
     auto const prev_thread = std::exchange(self.m_run_queue.m_prev_thread, nullptr);
-    prev_thread->get_pi_lock().lock().release();
+    // Under the reserved token the switch was made with, which the transaction active here, the
+    // switched-to thread's, does not have.
+    auto &lock = prev_thread->get_pi_lock().lock();
+    lock.sync_token();
+    lock.release();
 }
 
 auto Scheduler::switch_context(Thread *curr, Thread *next) -> void {
@@ -792,11 +806,6 @@ auto Scheduler::switch_context(Thread *curr, Thread *next) -> void {
 
     get_lock().lock().release();
     Thread::switch_thread(curr, next);
-
-    // A parked thread can resume on a different CPU. Complete the switch
-    // using the scheduler of that CPU. A thread running for the first
-    // time reaches the same completion from trampoline_handoff().
-    Self::complete_context_switch();
 }
 
 auto Scheduler::update_runtime() -> void {
@@ -827,7 +836,7 @@ auto Scheduler::reschedule_common(Thread *curr, Mode mode) -> void {
 
     rqs.set_transient_state_rescheduling();
 
-    TransactionAcrossSwitch const transaction{curr};
+    TransactionAcrossSwitch transaction{curr};
 
     //
     // IrqSave over interrupts the entry assertion has already seen off, so it
@@ -869,7 +878,10 @@ auto Scheduler::reschedule_common(Thread *curr, Mode mode) -> void {
         }
     }
 
+    // The set is |curr|'s lock; it opens for the one of the thread switched to.
+    Transaction::restart();
     auto const next = evaluate_next_thread(curr);
+    Transaction::finalize();
 
     // This reschedule is what a request for one on this CPU asked for, so it
     // is consumed here, whichever thread was chosen. Left set, it outlived
@@ -896,6 +908,12 @@ auto Scheduler::reschedule_common(Thread *curr, Mode mode) -> void {
 
     // Everything be ok. Let's proceed the final context switch
     switch_context(curr, next);
+
+    // A parked thread can resume on a different CPU. Complete the switch
+    // using the scheduler of that CPU. A thread running for the first
+    // time reaches the same completion from trampoline_handoff().
+    transaction.resume();
+    Self::complete_context_switch();
 }
 
 auto Scheduler::enqueue_thread(Thread *thread, EnqueueOptions options) -> Status {

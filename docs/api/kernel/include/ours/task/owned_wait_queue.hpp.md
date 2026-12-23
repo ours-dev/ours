@@ -41,15 +41,25 @@ directly or down a chain: the queue's weight would go round for ever.
  auto assign_owner_locked(Thread *new_owner) -> bool;
 ```
 
-Makes |new_owner|, the running thread, the owner of this queue, which has none,
-for a caller that holds the queue's lock under a token and writes something else
-under it too (a mutex its state word). False, with nothing changed, when an
-older walk holds a lock on the way: the caller lets go of the queue's lock and
-begins again under the same token.
+Makes |new_owner| the owner of this queue, which has none, under a queue lock
+the caller holds.
+
+**Behavior**
+
+for a caller that writes something else under the queue's lock too (a mutex its
+state word).
+
+**Returns**
+
+- true: |new_owner| owns the queue.
+- false: an older walk holds a lock on the way and nothing changed; the caller
+  lets go of the queue's lock and backs off.
 
 **Preconditions**
 
 - `TA_REQUIRES(get_lock())`
+- |new_owner| is the running thread.
+- the queue's lock is held in the active transaction.
 
 ## ours::task::OwnedWaitQueue::park_and_assign_owner
 
@@ -92,9 +102,12 @@ auto lock_for_park_and_assign_owner_locked(Thread *const curr, Thread *new_owner
     -> ustl::Option<ParkAndAssignOwner>;
 ```
 
-The same, for a caller that holds this queue's lock already, under the same
-token. None leaves this queue's lock and |curr|'s held: the caller lets go of
-both.
+lock_for_park_and_assign_owner_or_backoff() for a caller that holds this queue's
+lock already, in the same transaction.
+
+**Returns**
+
+- none leaves this queue's lock and |curr|'s held: the caller lets go of both.
 
 ## ours::task::OwnedWaitQueue::park_and_assign_owner_locked
 
@@ -136,29 +149,25 @@ auto lock_for_wake_operation_locked(usize max_wake, INotifyRequeueHook &)
     -> ustl::Option<UnparkThreads>;
 ```
 
-The locking half of a wake, for a caller that has something to do under the
-queue's lock between choosing whom to wake and waking them (a mutex publishes
-the new owner in its state word there):
+The locking half of a wake: takes the old owner's chain and the PI locks of the
+waiters to wake, and writes nothing.
 
-token = draw one, kept from one attempt to the next loop: this queue's lock,
-acquire_first_in_chain(token) threads = lock_for_wake_operation_locked(max_wake,
-hook) none: release the queue's lock, spin, again ... what the caller does
-between the halves ... wake_threads_locked(threads, hook, option) release the
-queue's lock, the last thing done to the queue
+**Behavior**
 
-Under the token the queue's lock is held under, takes the old owner's chain and
-then the PI locks of up to |max_wake| waiters from the front, as far as |hook|
-allows, leaving them in the queue. Some: those threads, none if nobody is to be
-woken, with their locks and the owner's chain held. None: a lock on the way was
-held, everything taken has been let go, and the caller lets go of the queue's
-lock and begins again under the same token.
+a caller with something to do under the queue's lock between choosing whom to
+wake and waking them (a mutex publishes the new owner) takes that lock first in
+its attempt, backs off on none, and calls wake_threads_locked() after finalize()
+and its own part. The locks go queue, owner's chain, then up to |max_wake|
+waiters from the front as far as |hook| allows, which stay in the queue. A
+waiter's lock is waited for only when the queue has no owner or its owner is the
+running thread: any other owner's chain may end in a thread a CPU is switching
+to, so there any holder sends the wake back (see the definition).
 
-The order is the queue, its owner's chain, its waiters. A waiter's lock is
-waited for, if a younger walk holds it, only when the queue has no owner or its
-owner is the running thread; otherwise the owner's chain may end in a thread a
-CPU is switching to, which waits for that thread's lock holding a waiter's and
-gives way to nobody, so a waiter's lock anybody holds sends the wake back. See
-the definition.
+**Returns**
+
+- the threads, none if nobody is to be woken, with their locks and the owner's
+  chain held.
+- none: a lock on the way was held, and everything taken here has been let go.
 
 **Preconditions**
 

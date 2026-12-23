@@ -53,7 +53,7 @@ if (!queue_guard.acquire_or_backoff()) {
 - The queue locks a parking callee releases are taken by hand, not by a guard.
 
 **How it was found**
-Step 5 of `.agents/tasks/chain-lock-transaction/PLAN.md`.
+Step 5 of `.agents/tasks/archive/2612/chain-lock-transaction/PLAN.md`.
 
 **The user's prediction**
 None: the user has paused predictions.
@@ -109,7 +109,7 @@ if (timer->trylock_or_cancel(pi_guard)) { return Transaction::Done{}; }
 - A nested `Guard` is found only when its path runs. Reading the call sites found none.
 
 **How it was found**
-Step 6 of `.agents/tasks/chain-lock-transaction/PLAN.md`.
+Step 6 of `.agents/tasks/archive/2612/chain-lock-transaction/PLAN.md`.
 
 **The user's prediction**
 None: the user has paused predictions.
@@ -118,3 +118,58 @@ None: the user has paused predictions.
 1. Why does the policy end the transaction before it lets preemption back on?
 2. Why does a `Guard` finalize its transaction, and what would a second lock then do?
 3. Where is the transaction of a thread that is switched out while holding a `Guard`?
+
+## A chain lock knows its transaction (2026-12-23)
+
+**Files**
+- `system/lib/concurrent`: `chain_lock.hpp` (`ChainLock<Transaction>`, the generator private), `chain_lock_guard.hpp`, `chain_lock_test_access.hpp` (new), tests.
+- `kernel/include/ours/sync/chain_spin_lock.hpp`, `kernel/kernel/sync/chain_spin_lock.cpp`, `mutex.cpp`.
+- `kernel/kernel/task/scheduler.cpp`, `owned_wait_queue.cpp`, `kernel/lib/kconcurrent`.
+- `kernel/tests/`: `chain_spin_lock_test_access.hpp` (new) and the lock, PI and wait queue tests.
+
+**Symptom**
+No failure seen. A walk passed `held_token()` from lock to lock, and the locks it took were counted nowhere: a transaction could end, back off or acquire after `finalize()` with them held, and nothing said so.
+
+**Cause**
+The lock took whatever token its caller handed it, so it could not know which transaction it belonged to. Only the guards counted.
+
+**Change**
+The lock reads the active transaction: its token goes in the word and `note_acquired()`/`note_released()` follow. `acquire()`, `try_acquire()` without a transaction and every token parameter are gone. A reschedule opens its set with `restart()` for the incoming PI lock and closes it with `finalize()`; the thread switched to makes its own transaction active before it releases the previous thread's lock; a first run makes a transaction that holds the two locks handed over.
+
+```cpp
+// before
+auto const token = queue_lock.held_token();
+queue_lock_of_owner.acquire_in_chain(token);
+// after
+queue_lock_of_owner.acquire_in_chain();
+```
+
+| option | why not |
+|---|---|
+| Keep the token parameter and count in the walks | A lock could still be taken in no transaction, and each walk would keep the count by hand |
+| A test holds its second token in a second transaction | Two transactions on one CPU is what the slot forbids |
+
+**Reference**
+`zircon/system/ulib/concurrent/include/lib/concurrent/chainlock.h`.
+
+**Verification**
+- `ChainLockTransaction.AChainLockCountsItselfInTheTransaction` failed before the change (0 locks counted) and passes after it.
+- `./ours test`, both images: host tests 199 passed, `ktest` 181 passed, 41 skipped.
+- `ktest sel=all` with 8 CPUs: 181 passed; 2 CPUs: 176; 1 CPU: 138; none failed. 12 boots with 4 CPUs passed. The lock, PI, mutex and wait queue tests passed 8 times in a row.
+- `clang-tidy` reports nothing on the changed lines.
+- Not measured: hardware, and the cost of the reads of the CPU's slot on a walk.
+
+**Deliberately not done**
+- The thread-safety capability of a transaction, and Zircon's conflict id that wakes a CPU that backed off.
+- `docs/repairs/261215/kernel-sync.md` item 2, the shared token counter.
+
+**How it was found**
+Step 7 of `.agents/tasks/archive/2612/chain-lock-transaction/PLAN.md`.
+
+**The user's prediction**
+None: the user has paused predictions.
+
+**Three questions you should be able to answer**
+1. Why must the thread switched to make its transaction active before it releases the previous thread's lock?
+2. Where do the two locks a first run releases get counted?
+3. Why can a test not stand for an older holder with a transaction of its own on the same CPU?

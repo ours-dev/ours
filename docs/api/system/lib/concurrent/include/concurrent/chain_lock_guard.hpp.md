@@ -6,11 +6,11 @@
 ## concurrent::ChainLockGuard
 
 ```cpp
-template <typename Transaction, typename Lock = ChainLock>
+template <typename Lock>
 class ChainLockGuard
 ```
 
-Holds one chain lock of the active |Transaction| for a scope.
+Holds one chain lock of the active transaction for a scope.
 
 ## concurrent::ChainLockGuard::ChainLockGuard
 

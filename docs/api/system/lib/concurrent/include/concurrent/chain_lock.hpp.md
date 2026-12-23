@@ -56,31 +56,66 @@ thing that has to be true is that no two draws return the same value, which
 fetch_add gives on its own. At one draw per nanosecond a u64 takes about 585
 years to wrap, so the wrap is not handled.
 
+## concurrent::ChainLock
+
+```cpp
+template <typename Transaction>
+class ChainLock
+```
+
+A chain lock of the transactions of type |Transaction|, which supplies
+`active_ref()` and `struct Relax`: see "The lock and the transaction" above.
+
 ## concurrent::ChainLock::try_acquire
 
 ```cpp
-auto try_acquire(ChainLockToken token) -> Result;
+auto try_acquire() -> Result;
 ```
 
-One attempt, no spinning. The whole protocol is this function; the others are
-loops around it.
+One attempt, no spinning.
+
+**Returns**
+
+- Ok: held, and counted in the transaction.
+- Retry, Backoff or Cycle, by who holds it; nothing changed.
+
+**Preconditions**
+
+- a transaction is active and not finalized.
+
+## concurrent::ChainLock::acquire_in_chain
+
+```cpp
+[[nodiscard]]
+auto acquire_in_chain() -> Result;
+```
+
+Takes the lock for a walk, spinning only while the transaction is older than the
+holder.
+
+**Returns**
+
+- Ok: held.
+- Backoff: the holder is older.
+- Cycle: the transaction holds it already; nothing changed.
+
+**Preconditions**
+
+- a transaction is active and not finalized.
 
 ## concurrent::ChainLock::acquire_or_backoff
 
 ```cpp
-template <typename Relax>
 [[nodiscard]]
- auto acquire_or_backoff(ChainLockToken token, Relax &&relax) -> bool;
+ auto acquire_or_backoff() -> bool;
 ```
 
-Acquires, spinning while we outrank the holder, and reports whether the caller
-has to unwind.
+acquire_in_chain() for a caller that cannot meet a cycle, and traps on one.
 
-|relax| is the spin-loop hint -- `arch::spin_loop_hint()` in the kernel, a no-op
-in the host tests. It is a function parameter rather than a template parameter
-on the class so that one ChainLock type serves every caller: making it part of
-the type would fork the lock into as many incompatible types as there are hints,
-and a lock's identity has nothing to do with how a waiter passes the time.
+**Returns**
+
+- true: held.
+- false: the holder is older.
 
 **Postconditions**
 
@@ -89,56 +124,78 @@ and a lock's identity has nothing to do with how a waiter passes the time.
 ## concurrent::ChainLock::acquire_first_in_chain
 
 ```cpp
-template <typename Relax>
-
-auto acquire_first_in_chain(ChainLockToken token, Relax &&relax) -> void;
+auto acquire_first_in_chain() -> void;
 ```
 
-Acquires the first lock of a chain, spinning until it is ours.
+Takes the first lock of the transaction's set, spinning until it is ours.
 
 **Behavior**
 
-waits whoever holds it, older or younger. Traps when |token| holds it already.
+waits whoever holds it, older or younger: with nothing else held there is
+nothing to give up.
 
 **Preconditions**
 
-- the caller holds no other chain lock.
+- a transaction is active, not finalized, and holds no chain lock.
 
 **Postconditions**
 
 - `TA_ACQUIRE()`
 
-## concurrent::ChainLock::sync_token
-
-```cpp
-auto sync_token(ChainLockToken token) -> void;
-```
-
-Puts |token| in the word of a held lock, in place of the one it was taken under:
-a holder that changes its own claim, as one does across a context switch.
-
-**Preconditions**
-
-- the caller holds the lock.
-
 ## concurrent::ChainLock::release
 
 ```cpp
-auto release(ChainLockToken token) -> void;
+auto release() -> void;
 ```
 
-Releases the lock, which must be held under |token|. A single release store is
-enough: these locks are pure spin locks with no waiter queue.
+Releases the lock.
+
+**Behavior**
+
+a single release store is enough: these locks are pure spin locks with no waiter
+queue.
+
+**Preconditions**
+
+- the active transaction holds the lock.
 
 **Postconditions**
 
 - `TA_RELEASE()`
 
+## concurrent::ChainLock::sync_token
+
+```cpp
+auto sync_token() -> void;
+```
+
+Puts the active transaction's token in the word of a held lock, in place of the
+one it was taken under: a lock carried across a context switch changes hands
+with its claim.
+
+**Preconditions**
+
+- the caller holds the lock.
+
+## concurrent::ChainLock::is_held_by_active
+
+```cpp
+FORCE_INLINE
+auto is_held_by_active() const -> bool;
+```
+
+Whether the active transaction's token is the one in the word.
+
 ## concurrent::ChainLock::holder
 
 ```cpp
-FORCE_INLINE auto holder() const -> ChainLockToken;
+FORCE_INLINE
+auto holder() const -> ChainLockToken;
 ```
 
-The holder's token, for diagnostics only. Anything that acts on this value is
-racing: the holder may release between the load and the use.
+The holder's token, for diagnostics only.
+
+**Behavior**
+
+anything that acts on this value is racing: the holder may release between the
+load and the use.

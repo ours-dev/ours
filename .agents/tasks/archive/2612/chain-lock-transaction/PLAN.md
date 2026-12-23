@@ -1,7 +1,7 @@
 # chain-lock-transaction: seven commits from hand-written retry loops to Zircon's transactions
 
 **Date**: 2026-12-22
-**Status**: Accepted
+**Status**: Done
 
 ## Request
 
@@ -101,3 +101,8 @@ Guard starts a transaction, and the handoff lands with the first park inside one
 - After steps 5 and 6, repeated boots and `SMP=4`: the handoff is a race, and one boot shows
   little.
 - The working tree holds another task's uncommitted files (`keyboard-input`). No step stages them.
+   - Done 2026-12-23. The count DESIGN.md gives each side of a switch (2 locks) is kept by the
+     locks, so step 5's two deviations are gone: `restart()` opens the set for the incoming lock, and
+     a first run makes a transaction that holds the two. `chain_lock_test` uses
+     `ChainLockTestAccess` for its second holder. Repair item 1 and the deadlock of item 3 were
+     already gone from `docs/repairs/261215/kernel-sync.md`.

@@ -135,8 +135,8 @@ struct ChainLockTransaction::StateSaver<lockdep::IrqSaveAndPreemptDisable> {
 };
 
 /// Holds one chain lock of the active transaction for a scope.
-template <typename Lock = concurrent::ChainLock>
-using ChainLockGuard = concurrent::ChainLockGuard<ChainLockTransaction, Lock>;
+template <typename Lock = concurrent::ChainLock<ChainLockTransaction>>
+using ChainLockGuard = concurrent::ChainLockGuard<Lock>;
 
 } // namespace kconcurrent
 

@@ -28,6 +28,7 @@
 
 #include <atomic>
 
+#include "chain_spin_lock_test_access.hpp"
 #include <arch/auto_interrupt_disabler.hpp>
 #include <arch/interrupt.hpp>
 #include <arch/spin_hint.hpp>
@@ -61,8 +62,7 @@ namespace {
     struct Between {
         u32 count{};
         CpuState state{};
-        concurrent::ChainLock *held{};
-        concurrent::ChainLockToken holder{};
+        concurrent::ChainLock<ChainLockTransaction> *held{};
     };
 
     Between BETWEEN;
@@ -71,7 +71,7 @@ namespace {
     auto between_attempts() -> void {
         ++BETWEEN.count;
         BETWEEN.state = observe();
-        BETWEEN.held->release(BETWEEN.holder);
+        concurrent::ChainLockTestAccess::drop(*BETWEEN.held);
     }
 
     /// |Tag|'s state saver, watched from between its restore and its save.
@@ -94,13 +94,15 @@ namespace ours {
 namespace {
     template <typename Tag>
     TA_NO_THREAD_SAFETY_ANALYSIS auto back_off_once(bool const holds_preemption) -> void {
-        concurrent::ChainLock first;
-        concurrent::ChainLock second;
+        concurrent::ChainLock<ChainLockTransaction> first;
+        concurrent::ChainLock<ChainLockTransaction> second;
 
-        auto const holder = concurrent::ChainLockTokenGenerator::next();
-        ASSERT_TRUE(second.try_acquire(holder) == concurrent::ChainLock::Result::Ok,
+        // Drawn before the transaction begins, so older: it has to give way.
+        auto const holder = concurrent::ChainLockTestAccess::draw();
+        ASSERT_TRUE(concurrent::ChainLockTestAccess::hold(second, holder) ==
+                        concurrent::ChainLock<ChainLockTransaction>::Result::Ok,
                     "a free lock is taken");
-        BETWEEN = Between{.held = &second, .holder = holder};
+        BETWEEN = Between{.held = &second};
 
         auto const before = observe();
         CpuState inside[2];
@@ -170,6 +172,24 @@ namespace {
         Scheduler::Current::reschedule(curr);
     }
 
+    KTEST(ChainLockTransaction, AChainLockCountsItselfInTheTransaction) {
+        sync::ChainSpinLock lock;
+        u32 held = 0;
+        u32 left = 1;
+        ChainLockTransaction::until_done(
+            IrqSave{}, [&]() TA_NO_THREAD_SAFETY_ANALYSIS -> ChainLockTransaction::Result<> {
+                auto &transaction = ChainLockTransaction::active_ref();
+                if (lock.acquire_in_chain() == sync::ChainSpinLock::Result::Ok) {
+                    held = transaction.num_locks_held();
+                    lock.release();
+                    left = transaction.num_locks_held();
+                }
+                return ChainLockTransaction::Done{};
+            });
+        EXPECT_EQ(held, 1u, "taken without a guard, and counted all the same");
+        EXPECT_EQ(left, 0u, "as its release is");
+    }
+
     KTEST(ChainLockTransaction, AGuardOnAChainLockIsATransaction) {
         auto *const curr = Thread::Current::get();
         auto &lock = curr->get_pi_lock();
@@ -179,7 +199,8 @@ namespace {
             auto *const transaction = ChainLockTransaction::active();
             ASSERT_NONNULL(transaction, "a guard alone is a transaction");
             auto const token = transaction->token();
-            EXPECT_TRUE(lock.lock().held_token() == token, "which holds the lock under its token");
+            EXPECT_TRUE(sync::ChainSpinLockTestAccess::token_of(lock.lock()) == token,
+                        "which holds the lock under its token");
             EXPECT_EQ(transaction->num_locks_held(), 1u, "counted in it");
             EXPECT_TRUE(transaction->is_finalized(), "as the whole of its set");
 
@@ -188,7 +209,8 @@ namespace {
             EXPECT_TRUE(ChainLockTransaction::active() == transaction,
                         "it is still the active one");
             EXPECT_TRUE(transaction->token() == token, "under the same token");
-            EXPECT_TRUE(lock.lock().held_token() == token, "which the lock is back under");
+            EXPECT_TRUE(sync::ChainSpinLockTestAccess::token_of(lock.lock()) == token,
+                        "which the lock is back under");
         }
         EXPECT_FALSE(observe().transaction_active, "and none after it");
     }
@@ -229,6 +251,8 @@ namespace {
                 if (!queue_guard.acquire_or_backoff()) {
                     return ChainLockTransaction::Action::Backoff;
                 }
+                // What a reschedule asks of its caller: the set is complete.
+                ChainLockTransaction::finalize();
                 auto _ = park.queue.park_thread_preamble_locked(curr, time::Deadline::infinite(),
                                                                 task::ThreadSignals::None,
                                                                 task::Interruptible::No);
@@ -240,7 +264,7 @@ namespace {
 
             park.kept_its_transaction = ChainLockTransaction::active() == transaction;
             park.kept_its_token = transaction->token() == token;
-            park.holds_its_lock = pi_lock.held_token() == token;
+            park.holds_its_lock = pi_lock.is_held_by_transaction();
             return ChainLockTransaction::Done{};
         };
         ChainLockTransaction::until_done(IrqSaveAndPreemptDisable{}, attempt);
@@ -356,24 +380,26 @@ namespace {
     TA_NO_THREAD_SAFETY_ANALYSIS
     auto walking_routine(void *arg) -> i32 {
         auto &walk = *static_cast<Walk *>(arg);
-        // Older than the transaction the parker begins once it is let go, so
-        // that only a reserved token sends this walk back.
-        auto const token = concurrent::ChainLockTokenGenerator::next();
         {
             arch::AutoInterruptDisabler const no_interrupts;
+            // Older than the transaction the parker begins once it is let go, so
+            // that only a reserved token sends this walk back.
+            ChainLockTransaction transaction;
             // Nothing else runs on the parker's CPU: its switch is to this one.
             auto &idle_lock =
                 task::IdleThread::Current::get(PARK_CPU).thread().get_pi_lock().lock();
-            idle_lock.acquire_first_in_chain(token);
+            idle_lock.acquire_first_in_chain();
             walk.park->go.store(true, std::memory_order_release);
 
             auto &lock = walk.parker->get_pi_lock().lock();
             auto const give_up = time::SteadyClock::now() + HELD_SWITCH_PATIENCE;
-            while (!lock.held_token().is_reserved() && time::SteadyClock::now() < give_up) {
+            while (!sync::ChainSpinLockTestAccess::token_of(lock).is_reserved() &&
+                   time::SteadyClock::now() < give_up) {
                 arch::spin_hint();
             }
-            walk.saw_the_reserved_token = lock.held_token().is_reserved();
-            walk.answer = lock.try_acquire_in_chain(token);
+            walk.saw_the_reserved_token =
+                sync::ChainSpinLockTestAccess::token_of(lock).is_reserved();
+            walk.answer = lock.try_acquire();
             if (walk.answer == Result::Ok) {
                 lock.release();
             }

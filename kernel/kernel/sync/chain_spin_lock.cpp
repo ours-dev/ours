@@ -3,18 +3,8 @@
 #include <ours/mm/cpu_local.hpp>
 #include <ours/sync/chain_spin_lock.hpp>
 
-#include <arch/spin_hint.hpp>
-
 namespace ours::sync {
 namespace {
-    /// What a chain lock's waiter does between attempts.
-    struct Relax {
-        FORCE_INLINE
-        auto operator()() const -> void {
-            arch::spin_hint();
-        }
-    };
-
     /// One plus the CPU's number, so that zero stays free to say "nobody".
     auto holder_state() -> usize {
         return usize(mm::CpuLocal::current_cpu()) + 1;
@@ -36,52 +26,8 @@ auto ChainSpinLock::forget_holder() -> void {
 }
 
 TA_NO_THREAD_SAFETY_ANALYSIS
-auto ChainSpinLock::acquire() -> void {
-    // Re-acquiring from the holder's own CPU can never succeed; trap instead of spinning for good.
-    DEBUG_ASSERT(!is_held());
-
-    // A lock taken alone is the first of a chain of one, under a token drawn for it.
-    acquire_first_in_chain(concurrent::ChainLockTokenGenerator::next());
-}
-
-TA_NO_THREAD_SAFETY_ANALYSIS
-auto ChainSpinLock::try_acquire() -> bool {
-    if (!m_chain.is_unlocked()) {
-        return false;
-    }
-
-    // A chain lock's answer is ranked by age, which a single attempt has no use for: held is held,
-    // whoever by.
-    if (m_chain.try_acquire(concurrent::ChainLockTokenGenerator::next()) !=
-        concurrent::ChainLock::Result::Ok) {
-        return false;
-    }
-
-    record_holder();
-    return true;
-}
-
-TA_NO_THREAD_SAFETY_ANALYSIS
-auto ChainSpinLock::acquire_in_chain(Token const token) -> Result {
-    while (true) {
-        auto const result = m_chain.try_acquire(token);
-        if (result == Result::Ok) {
-            record_holder();
-            return result;
-        }
-
-        // Held by a younger walk, which has to give way: wait for it. Every
-        // other answer is the walk's to act on.
-        if (result != Result::Retry) {
-            return result;
-        }
-        arch::spin_hint();
-    }
-}
-
-TA_NO_THREAD_SAFETY_ANALYSIS
-auto ChainSpinLock::try_acquire_in_chain(Token const token) -> Result {
-    auto const result = m_chain.try_acquire(token);
+auto ChainSpinLock::acquire_in_chain() -> Result {
+    auto const result = m_chain.acquire_in_chain();
     if (result == Result::Ok) {
         record_holder();
     }
@@ -89,18 +35,30 @@ auto ChainSpinLock::try_acquire_in_chain(Token const token) -> Result {
 }
 
 TA_NO_THREAD_SAFETY_ANALYSIS
-auto ChainSpinLock::acquire_first_in_chain(Token const token) -> void {
-    m_chain.acquire_first_in_chain(token, Relax{});
+auto ChainSpinLock::try_acquire() -> Result {
+    auto const result = m_chain.try_acquire();
+    if (result == Result::Ok) {
+        record_holder();
+    }
+    return result;
+}
+
+TA_NO_THREAD_SAFETY_ANALYSIS
+auto ChainSpinLock::acquire_first_in_chain() -> void {
+    // Re-acquiring from the holder's own CPU can never succeed; trap instead of spinning for good.
+    DEBUG_ASSERT(!is_held());
+
+    m_chain.acquire_first_in_chain();
     record_holder();
 }
 
-auto ChainSpinLock::sync_token(Token const token) -> void {
+auto ChainSpinLock::sync_token() -> void {
     assert_held();
-    m_chain.sync_token(token);
+    m_chain.sync_token();
 }
 
-auto ChainSpinLock::held_token() const -> Token {
-    return m_chain.holder();
+auto ChainSpinLock::is_held_by_transaction() const -> bool {
+    return m_chain.is_held_by_active();
 }
 
 TA_NO_THREAD_SAFETY_ANALYSIS
@@ -109,10 +67,7 @@ auto ChainSpinLock::release() -> void {
 
     forget_holder();
 
-    // The token in the word is whoever drew it, which need not be the releasing thread: a lock
-    // handed across a context switch is released by the thread on the other side. It cannot change,
-    // since the lock is held.
-    m_chain.release(m_chain.holder());
+    m_chain.release();
 }
 
 auto ChainSpinLock::is_locked() const -> bool {
