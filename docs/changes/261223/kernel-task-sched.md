@@ -168,3 +168,85 @@ None
 1. The two stores write the same value. Why is the second one not harmless?
 2. What can run between `local_irq_enable()` and the next line, and for how long?
 3. Why does a request that is lost hang its caller, although the caller gave a deadline?
+
+## The FairPick tests judge the kernel and not when the timer goes off, and no longer fail in a shuffled run (2026-12-23)
+
+**Files**
+- `kernel/tests/fair_pick_test.cpp` — the moment the timer is set for and the switch after it went off are judged apart; each trial has spinners of its own; the timer is read once the CPU has picked for the wakeup; a trial that did not start as it has to is run again
+- `kernel/tests/timer_queue_test_access.hpp`, `kernel/include/ours/time/timer_queue.hpp` — the tests' one door into the timer queue, for a CPU's preemption deadline
+- `kernel/tests/BUILD.gn` — the new header
+
+**Symptom**
+On a Fair build `ktest sel=all shuffle=2`, `shuffle=3` and `shuffle=4` failed in `FairPick.AThreadThatWaitsRunsOnceTheRunningOneOwes`, 2 to 6 of its 6 trials wrong. In the listed order it passed. At times a trial of `FairPick.AYieldGivesTheCpuUp` took 2.9 s where 0.13 s is usual.
+
+**Cause**
+The tests were wrong, not the kernel. There were three causes.
+
+1. The timer interrupt came late. The test wants the new thread to run within 4 ms of the moment the running one owes. Each step was recorded. The timer was set for the right moment, and the CPU switched within 0.1 ms of the interrupt, but the interrupt itself came 4 to 6 ms after the moment it was set for. The order of the tests matters because of the HPET. Once a CPU has its local timer, `HpetChannel::shutdown()` masks the HPET's interrupt, and the comparator stays periodic and goes on matching every 10 ms in the emulator. `TickReplace` and `TickBroadcast` switch it to one-shot, and that ends. A kernel that switches it to one-shot at boot is late from the start, with no other test run:
+
+| kernel, only this test, 14 runs | switch after the moment set, median / max | failed |
+|---|---|---|
+| as it is | 1.6 / 2.8 ms | 0 |
+| HPET made one-shot at boot | 5.4 / 6.2 ms | 14 |
+
+The likely reason is that the host puts off the timers of a process that seldom wakes up. That was not traced, and it does not always happen: some hours later the second kernel was at most 2.9 ms late. A busy host does the same to any kernel. With a load of 20 the first one failed 9 of 14 runs, up to 41 ms late.
+
+2. The start a trial needs went away. A trial begins with a turn whose thread is owed between a third and eleven twentieths of a request. Two spinners take turns, and what each is owed as its turn begins follows from how far apart their requests started. A yield starts a request anew, so in `AYieldGivesTheCpuUp` that distance moved by about 2.4 ms per trial. The time until the running thread owes fell from 47.8 ms in the first trial to 35.6 ms in the sixth, and the limit is about 32 ms. Past it no turn ever qualified, and `wait_for_a_turn()` gave up after its 2000 samples.
+
+3. A machine that stands still spoils a trial, and a busy host makes that happen often. This was seen only once the first two were mended, with three machines at a time. What the running thread is owed counts from its last charge, and the test counted from the wakeup. In one trial 12.4 ms passed between the two, and the timer looked 12.4 ms late. In two others the spinners had started so far apart that the running thread owed only as its request ended. The timer is then set for the end of the request, which is right, and the trial cannot tell the two apart.
+
+**Change**
+What the kernel does is judged in two parts, with the interrupt's own delay between them left out:
+
+```cpp
+// before
+return trial.kept && trial.until_it_owes + AT_ONCE < trial.until_request_ends &&
+       trial.waited + AT_ONCE > trial.until_it_owes &&
+       trial.waited < trial.until_it_owes + AT_ONCE && trial.picks <= MAX_PICKS;
+// after
+if (trial.kept && !trial.owes_well_before_the_end()) {
+    return Verdict::Unfit;
+}
+return right_if(trial.kept && trial.is_timer_set_for_it() && trial.since_timer &&
+                *trial.since_timer < AT_ONCE && trial.picks <= MAX_PICKS);
+```
+
+`is_timer_set_for_it()` compares the deadline in the CPU's timer queue with the arithmetic. The charge the arithmetic counts from is somewhere between the wakeup and the test's look at the running thread, so any moment in between will do. That window is 2 ms wide unless the machine stands still. `since_timer` runs from the moment the count of passed deadlines went up (`TimerQueue::num_preemption_deadlines_passed()`) to the new thread's first run.
+
+A trial that is `Unfit` is neither right nor wrong, and another is run in its place, up to 12 for the 6 that are judged. Too few fit ones fail the test.
+
+`run_trials()` starts new spinners for each trial, so the distance between their requests is the same each time. It also ends them when a trial's new thread could not be made, where it left them running before.
+
+| option | why not |
+|---|---|
+| Allow more than 4 ms | A busy host was 41 ms late, and the rest of the request, which the test has to tell apart, is only 14 ms |
+| Stop the HPET at boot | The test would then fail each time and not in some orders. The delay is the machine's either way |
+| Allow more spoilt trials than one | A trial with a wrong start would still count against the kernel |
+| Pull the two spinners apart before each trial | It takes a hand in the scheduler's state, where two new threads get there by themselves |
+
+**Reference**
+None, this project's own test.
+
+**Verification**
+- A timer made 6 ms late on purpose, on CPU 1 alone: the old test fails 8 of 8, the new one passes 8 of 8. The new thread ran 7.4 ms after the moment set (median, 8.9 at most) and 0.06 ms after the timer went off (0.17 at most).
+- Three faults put in on purpose. The timer set for the end of the request: fails 8 of 8. The switch held back for 8 ms after the interrupt: 8 of 8. No switch at all: 2 of 2.
+- The kernel as it is: all four tests 8 of 8. The timer was set within 0.16 ms of the arithmetic in all 48 trials.
+- A busy host, four machines at a time and a load of 17 to 20 on 15 CPUs: `AThreadThatWaitsRunsOnceTheRunningOneOwes` failed 1 of 80 runs. Without the mend of the third cause it was 4 of 80 beside them. In the one that is left CPU 1 stood still for 5 and for 12 ms between the interrupt and the switch, in two trials of six.
+- `ktest sel=all shuffle=N` on a Fair build, N from 2 to 4, the three orders that used to fail, at the same time: the four tests passed in all three. `Preempt.SlicesEndAtTheDeadline` failed in 3. The commit that turned it on again (`7e4f4b090`) calls it not stable yet, and it has also failed in a run before any `FairPick` test. In an earlier round, with a load of 23, `FairDebt.AnOwnerThatOwesRunsAtOnce` and `FairRequest.AThreadThatOwesALittleWaitsThatLongOnly` failed once each.
+- `./ours test`, both images, together with the two entries above. Fair: host tests 203 passed, `ktest` 199 passed, 18 skipped. Round-robin: 203 passed, `ktest` 177 passed, 40 skipped, the `FairPick` tests among them. `clang-tidy` reports nothing on the changed files.
+- Not measured: hardware.
+
+**Deliberately not done**
+- The HPET stays masked and periodic once the local timers have taken over. It raises no interrupt, and only an emulator has work from it.
+- How late the interrupt comes is not judged here. `Preempt.SlicesEndAtTheDeadline` has a bound for that.
+
+**How it was found**
+A trial that failed was recorded in full: when the timer was due, when it fired, when the CPU switched. That put the whole delay before the interrupt. Then one machine ran the groups of tests one after another with a probe of sleeps between them. The delay changed after `TickReplace` and after `TickBroadcast`, and stayed. Both end by stopping the HPET, so a kernel that stops it at boot was the check.
+
+**The user's prediction**
+None: the user has paused predictions.
+
+**Three questions you should be able to answer**
+1. Why can stopping a device that raises no interrupt make another timer late?
+2. Why does the test need both the moment the timer is set for and the time since it went off?
+3. Why did a yield in one trial spoil the start of the next one?
