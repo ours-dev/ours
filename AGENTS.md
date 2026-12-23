@@ -96,14 +96,10 @@ responsibility belongs. Never paper over a defect by special-casing
 around a broken invariant, introducing implicit state or timing
 workarounds, or silencing errors. When a fix requires working around the
 existing design—or the same boundary accumulates repeated patches—stop
-patching and propose a structural refactor before proceeding.
-
-Find that cause before proposing a change: say which invariant broke and
-which design decision let it break. Raising a limit, or adding a retry,
-a yield or a longer timeout, is not a fix; it only moves the point where
-the problem returns. Take such a stop-gap only when the user has chosen
-it knowing that it is one; the change record then says so, and the root
-cause is filed in `docs/repairs/` as its own item.
+patching and propose a structural refactor before proceeding. Name the
+cause before proposing a change. A change that only moves where the
+failure appears is a stop-gap: take one only when the user chooses it as
+such, and keep the cause on record as open work.
 
 Prefer designs whose structure and invariants rule out invalid states
 over designs that accept fragile assumptions and patch around them
