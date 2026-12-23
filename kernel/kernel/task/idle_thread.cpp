@@ -192,7 +192,10 @@ auto IdleThread::run() -> void {
     // with interrupts off and no tick could arrive.
     m_states.store({.current = State::Running, .target = State::Running},
                    std::memory_order_release);
+    loop();
+}
 
+auto IdleThread::loop() -> void {
     auto &scheduler = Scheduler::Current::get();
     for (;;) {
         // Whether there is work is decided with interrupts off, so a wakeup cannot land between the
@@ -326,6 +329,10 @@ auto IdleThread::go_offline_and_halt() -> void {
 /// touched: a CPU that arrives after transition() gave up on it finds the start withdrawn and halts
 /// again, taking no lock, since the next start resets it with an INIT, which must not catch it
 /// holding one.
+///
+/// From the signal on, the CPU may be asked to go offline again. So Running is stored once, before
+/// it, and nothing after it writes the state: a thread already queued here runs as soon as
+/// interrupts go on, and what then brings this one back may be that request, not yet looked at.
 auto IdleThread::come_back() -> void {
     DEBUG_ASSERT(arch::irqs_disabled());
     DEBUG_ASSERT(Cpu::id() == m_cpu);
@@ -342,8 +349,7 @@ auto IdleThread::come_back() -> void {
     m_transitioned.signal();
 
     arch::local_irq_enable();
-    run();
-    panic("CPU[{}]'s idle loop returned", m_cpu);
+    loop();
 }
 
 } // namespace ours::task

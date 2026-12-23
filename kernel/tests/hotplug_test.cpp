@@ -34,8 +34,14 @@
 // Hotplug.ComingBackIsAHeartbeat: the lockup detector sees a CPU that has come
 // back as one that beats, however soon it leaves again.
 //
-// No thread pinned to the CPU is alive while it goes offline: one that woke
-// there would fail selection's assertion, as the design says it must.
+// Hotplug.ARequestAsTheCpuComesBackIsAnswered: a CPU that has work queued before
+// its idle thread is back in the idle loop runs that work first, and is asked to
+// go offline meanwhile. It goes, and does not lose the request as its idle thread
+// carries on into the loop.
+//
+// No thread pinned to the CPU sleeps while it goes offline: one that woke there
+// would fail selection's assertion, as the design says it must. One that stays
+// runnable is left in the CPU's queue, and runs on once the CPU is back.
 #include <ours/cpu.hpp>
 #include <ours/cpu_mask.hpp>
 #include <ours/dpc.hpp>
@@ -652,6 +658,123 @@ namespace {
             ASSERT_OK(task::bring_cpu_online(target), "the CPU comes back");
             EXPECT_TRUE(lockup_detector::heartbeat(target) > away,
                         "and has had a heartbeat by the time it is back");
+        }
+    }
+
+    /// Keeps the calling thread on the boot CPU for as long as it lives.
+    class OnBootCpu {
+      public:
+        OnBootCpu() {
+            Thread::Current::get()->set_cpu_affinity_hard(
+                CpuMask::of(time::ClockSource::Default::cpunum()));
+            // A sleep, so that the wakeup places the thread there.
+            auto _ = Thread::Current::sleep_for(POLL_INTERVAL, task::Interruptible::No);
+        }
+        OnBootCpu(OnBootCpu const &) = delete;
+        auto operator=(OnBootCpu const &) -> OnBootCpu & = delete;
+        ~OnBootCpu() {
+            Thread::Current::get()->set_cpu_affinity_hard(cpu_possible_mask());
+        }
+    };
+
+    /// What the threads of ARequestAsTheCpuComesBackIsAnswered share. Static: a
+    /// request that is never answered leaves its thread behind, still using it.
+    struct Arrival {
+        CpuNum target = INVALID_CPU_NUM;
+        Thread *worker = nullptr;
+        std::atomic<bool> stop{false};
+        std::atomic<bool> works{false};
+        std::atomic<bool> watched{false};
+        std::atomic<bool> answered{false};
+        std::atomic<Status> answer{Status::Ok};
+    };
+    Arrival ARRIVAL;
+
+    auto work_until_stopped(void *const) -> i32 {
+        while (!ARRIVAL.stop.load(std::memory_order_relaxed)) {
+            ARRIVAL.works.store(true, std::memory_order_relaxed);
+            arch::spin_hint();
+        }
+        return 0;
+    }
+
+    /// Queues the worker on the target as soon as the target takes threads, which
+    /// is before its idle thread turns interrupts on. With preemption off, so as
+    /// not to be away at that moment.
+    auto queue_on_arrival(void *const) -> i32 {
+        task::AutoPreemptDisabler const no_preemption;
+        auto const give_up = time::SteadyClock::now() + LOST_AFTER;
+        ARRIVAL.watched.store(true, std::memory_order_release);
+        while (!task::Scheduler::peek_active_mask().test(ARRIVAL.target)) {
+            if (time::SteadyClock::now() >= give_up) {
+                return -1;
+            }
+            arch::spin_hint();
+        }
+        auto _ = ARRIVAL.worker->resume();
+        return 0;
+    }
+
+    /// Asks the target to go offline, from a thread of its own: a request that is
+    /// lost is never answered, whatever its deadline.
+    auto ask_offline(void *const) -> i32 {
+        ARRIVAL.answer.store(task::take_cpu_offline(ARRIVAL.target, deadline_after(Seconds(1))),
+                             std::memory_order_relaxed);
+        ARRIVAL.answered.store(true, std::memory_order_release);
+        return 0;
+    }
+
+    KTEST(Hotplug, ARequestAsTheCpuComesBackIsAnswered) {
+        constexpr auto ROUNDS = u32{3};
+#ifndef CONFIG_CPU_HOTPLUG
+        KTEST_SKIP("CPU hotplug is not built in");
+#endif
+        // The thread that watches holds its CPU, so this one keeps to another.
+        OnBootCpu const on_boot_cpu;
+        auto const target = pick_target();
+        auto watcher_cpu = INVALID_CPU_NUM;
+        Cpu::online_mask().for_each([&watcher_cpu, target](CpuNum const cpu) {
+            if (cpu != target && cpu != time::ClockSource::Default::cpunum()) {
+                watcher_cpu = cpu;
+            }
+        });
+        if (watcher_cpu == INVALID_CPU_NUM) {
+            KTEST_SKIP("needs two CPUs besides the boot CPU");
+        }
+
+        for (u32 round = 0; round < ROUNDS; ++round) {
+            ARRIVAL.target = target;
+            ARRIVAL.stop.store(false, std::memory_order_relaxed);
+            ARRIVAL.works.store(false, std::memory_order_relaxed);
+            ARRIVAL.watched.store(false, std::memory_order_relaxed);
+            ARRIVAL.answered.store(false, std::memory_order_relaxed);
+            ARRIVAL.worker = Thread::spawn("hotplug.test/work", work_until_stopped, nullptr,
+                                           task::DEFAULT_PRIORITY);
+            ASSERT_NONNULL(ARRIVAL.worker, "spawn the thread to be queued");
+            ARRIVAL.worker->set_cpu_affinity_hard(CpuMask::of(target));
+
+            ASSERT_OK(task::take_cpu_offline(target, deadline_after(LOST_AFTER)),
+                      "the CPU goes offline");
+            auto *const watcher = spawn("hotplug.test/watch", queue_on_arrival, nullptr,
+                                        ustl::Option<CpuNum>(watcher_cpu));
+            ASSERT_TRUE(poll_until([] { return ARRIVAL.watched.load(std::memory_order_acquire); }),
+                        "a thread watches for the CPU");
+            ASSERT_OK(task::bring_cpu_online(target), "the CPU comes back");
+            ASSERT_TRUE(join(watcher), "the watching thread is joined");
+            ASSERT_TRUE(poll_until([] { return ARRIVAL.works.load(std::memory_order_relaxed); }),
+                        "the CPU runs what was queued as it came back");
+
+            auto *const asker =
+                spawn("hotplug.test/ask", ask_offline, nullptr, ustl::Option<CpuNum>(watcher_cpu));
+            auto const answered =
+                poll_until([] { return ARRIVAL.answered.load(std::memory_order_acquire); });
+            ARRIVAL.stop.store(true, std::memory_order_relaxed);
+            ASSERT_TRUE(answered, "a request to go offline is answered");
+            ASSERT_TRUE(join(asker), "the asking thread is joined");
+            ASSERT_OK(ARRIVAL.answer.load(std::memory_order_relaxed),
+                      "and the CPU goes offline, its thread left in the queue");
+            ASSERT_OK(task::bring_cpu_online(target), "the CPU comes back again");
+            ASSERT_TRUE(join(ARRIVAL.worker), "and the thread left there runs to its end");
         }
     }
 } // namespace
