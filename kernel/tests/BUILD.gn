@@ -55,7 +55,11 @@ kernel_test("vma_phys") {
 }
 
 kernel_test("preempt") {
-  sources = [ "preempt_test.cpp" ]
+  sources = [
+    "preempt_test.cpp",
+    "scheduler_test_access.hpp",
+    "timer_queue_test_access.hpp",
+  ]
   deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
 }
 

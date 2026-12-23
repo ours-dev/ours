@@ -250,3 +250,103 @@ None: the user has paused predictions.
 1. Why can stopping a device that raises no interrupt make another timer late?
 2. Why does the test need both the moment the timer is set for and the time since it went off?
 3. Why did a yield in one trial spoil the start of the next one?
+
+## The Preempt test judges what the timer is set for and who is picked, not how long a turn lasts (2026-12-23)
+
+**Files**
+- `kernel/tests/preempt_test.cpp` — the spinners look at their CPU with interrupts off; the bounds on the longest turn and on the probe timer's lateness are gone
+- `kernel/tests/scheduler_test_access.hpp` — how many times a CPU has switched threads
+- `kernel/tests/BUILD.gn` — the two headers of test access
+- `docs/repairs/261107/preempt-bounds.md` — deleted, its one item is this one
+
+**Symptom**
+`Preempt.SlicesEndAtTheDeadline` failed now and then, on a Fair build more often: the longest turn was 15.06 ms, 14.22 ms or 21.76 ms where 14 ms are allowed, a slice of 8 ms and 6 ms for lateness.
+
+**Cause**
+The test was wrong, not the kernel. A turn ends once the timer interrupt has come, and two things make that later than the bound allowed for.
+
+1. The interrupt is late, by as much as the machine likes. The host puts off the timers of an emulated CPU: by about 2 ms for a wait of 8 ms on this one, and by tens of milliseconds, 92 at most, if the emulator runs in the host's power-saving class. With four machines at once, in the host's lower latency tiers, it was 78 ms at most.
+2. Under Fair a turn is late twice. What one spinner ran too long is given back to the other, whose turn is longer by that, and ends late itself. The bound had room for one lateness.
+
+One failing turn, recorded in the timer queue:
+
+| turn | length | made of |
+|---|---|---|
+| B | 11.9 ms | set for 8.0, 3.9 late |
+| A | 15.0 ms | set for 1.35, 1.2 late; B still owes, so set for 7.5, 5.0 late |
+
+The kernel's own part was right in every run, the failing ones too: no deadline was set more than 8.00 ms ahead, and the CPU picked again 0.03 ms after the interrupt in the median, 1.3 ms at most.
+
+**Change**
+Each spinner looks around all the while it runs. A look is done with interrupts off, so what it reads belongs to one moment, and these hold at every one of them, however late an interrupt is:
+
+| before | after |
+|---|---|
+| no turn is longer than 14 ms | the CPU's deadline is set, at most a slice ahead, and the device is armed for it or for something earlier |
+| | after its slice a spinner goes on only while the one that waits owes service; under round-robin nobody does |
+| most turns last 7 to 14 ms | most turns last at least 7 ms |
+| the probe timer fires within 4 ms | as the probe timer is armed the device is armed for it, and it fires |
+
+The checks on the other CPUs and on the hand-off are as they were. The spinners' state is leaked if one of them does not end, where it was freed under it before.
+
+Set aside:
+
+| Option | Why not |
+|---|---|
+| Wider bounds | Two latenesses of 5 ms are more than a slice, so a turn that missed its end would pass as a late one |
+| A slice of 64 ms for the spinners | A machine that stands still for tens of milliseconds would still fail it |
+| Some interrupts have to be on time, one in four within 4 ms | Tried. In the host's power-saving class it failed 19 of 20 runs |
+
+How late a timer fires is left to `Timer.ForwardLatenessHoldOffAndRestartCancel`, which allows a median of 2 ms.
+
+**Reference**
+None, this project's own test.
+
+**Verification**
+Under QEMU with 4 CPUs, the new and the old test in turn in the same boot. Runs that failed:
+
+| machine | discipline | new | old |
+|---|---|---|---|
+| as it is | Fair | 0 of 12 | 0 of 12 |
+| as it is | round-robin | 0 of 12 | 0 of 12 |
+| each timer late by a quarter of its wait more, on purpose | Fair | 0 of 12 | 2 of 12 |
+| the emulator in the host's power-saving class | Fair | 0 of 10 | 10 of 10 |
+| the same | round-robin | 0 of 10 | 10 of 10 |
+| six machines at once | Fair | 0 of 28 | 3 of 28 |
+| the same | round-robin | 0 of 28 | 2 of 28 |
+
+Kernels with a fault put in on purpose, four runs each:
+
+| fault | new failed | old failed |
+|---|---|---|
+| the deadline set for two slices | 4 | 4 |
+| the deadline set for half a slice | 4 | 4 |
+| no reschedule once the deadline has passed | 4 | 4 |
+| the device not armed for the deadline | 4 | 4 |
+| the device not armed for a timer due sooner | 4 | 3 |
+| the running thread picked again one time in four, Fair | 4 | 0 |
+| the same, round-robin | 4 | 4 |
+| an idle CPU given a slice | 4 | 4 |
+| the device set 6 ms late | 0 | 4 |
+
+The last one is the Timer test's: it failed 3 of 3 on that kernel, and passed 3 of 3 without the fault.
+
+- `ktest sel=all shuffle=N` on a Fair build, N from 2 to 4, at the same time: 199 passed, none failed, in all three. The old test had failed in 3.
+- `./ours test`, both images, on top of the chain lock transactions. Fair: host tests 204 passed, `ktest` 207 passed, 18 skipped. Round-robin: 204 passed, `ktest` 185 passed, 40 skipped. The figures above are from before them. `clang-tidy` reports nothing on the changed files. One Fair run before that, with another build on the machine and a load of 33, failed `FairProfile.AWaitingThreadMadeHeavierRunsAtOnce`: the reschedule was sent, and the CPU had not switched 4 ms later. This change does not touch that test, and its failure was not looked into further.
+- Not measured: hardware. The failures on record had a timer about twice as late as this host's usual, and that state did not come back by itself. The kernel whose timers are late by a quarter more gave the same figures: 84 to 86 turns, the longest 12.6 to 15.0 ms.
+
+**Deliberately not done**
+No bound on how long a turn may last at most. A machine that stands still makes it as long as it likes, and what the kernel can do about it is checked at every look.
+
+**How it was found**
+A ring in memory recorded when each deadline was set, for when, and when it was found passed, without printing. The same kernel was then run in the host's normal and in its power-saving class: only the interrupt's lateness differed.
+
+A first form of the new test failed once in 126 runs, under round-robin on a busy host. The other spinner had been switched in, stood still for its whole slice and was switched out again before it had looked, so the first one seemed to have gone on. The CPU's count of switches tells the two apart; beside the final form the first one failed once more, in 28 runs.
+
+**The user's prediction**
+None: the user has paused predictions.
+
+**Three questions you should be able to answer**
+1. Why is a turn late twice under Fair, and only once under round-robin?
+2. Why must a look read the deadline, the device and the counts with interrupts off?
+3. A spinner's slice is over and it runs on. What tells a fault from a CPU that is right?
