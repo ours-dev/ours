@@ -32,17 +32,26 @@
 // The thief's own counts of looks and takes (Scheduler::Current::
 // num_steal_looks(), num_steals()) tell a thief that looked and declined from
 // one that was never woken, which no thread's position can.
+//
+// Steal.IdleThreadPreemptedInItsLookLooksAgain: an idle thread that is preempted
+// in its look, before it halts, does not halt on what it saw before
+// (IdleThread::run()). A thread is woken on a CPU just as its idle thread looks,
+// and runs there; the CPU is then asked to go offline, which runs the idle thread
+// again with that thread still queued. The CPU goes offline at once, and does not
+// halt first until its next timer.
 #include <ours/cpu.hpp>
 #include <ours/cpu_mask.hpp>
 #include <ours/ipi_service.hpp>
 #include <ours/mm/alloc_flags.hpp>
 #include <ours/mm/cpu_node_map.hpp>
 #include <ours/task/auto_preempt_disabler.hpp>
+#include <ours/task/cpu_hotplug.hpp>
 #include <ours/task/scheduler.hpp>
 #include <ours/task/scheduler_common.hpp>
 #include <ours/task/scheduler_domains.hpp>
 #include <ours/task/thread.hpp>
 #include <ours/time/clock.hpp>
+#include <ours/time/clock_source.hpp>
 
 #include <atomic>
 
@@ -695,6 +704,135 @@ namespace {
         for (usize i = 0; i < found; ++i) {
             test_pair(pairs[i]);
         }
+    }
+
+    /// How many times a thread is woken in the CPU's look. One in the look is
+    /// enough to show an idle thread that does not look again.
+    constexpr usize LOOK_ROUNDS = 4;
+    /// How long the CPU idles before each: under Fair a waker asks the idle
+    /// thread to be preempted once per slice the idle thread has run.
+    constexpr auto IDLE_FOR = Milliseconds(70);
+    /// How long the caller watches for the look it asked for.
+    constexpr auto LOOK_WITHIN = Milliseconds(5);
+    /// How long the thread may be off the CPU as it is moved to another. The move
+    /// takes under 2 ms on the emulator; a CPU that halts first waits for its
+    /// lockup heartbeat, up to a second.
+    constexpr auto MOVED_WITHIN = Milliseconds(50);
+
+    /// The thread's record: that it runs on the target, when it last did, and
+    /// when it first ran on another CPU. The times are written before the flags.
+    struct Moved {
+        CpuNum target = INVALID_CPU_NUM;
+        std::atomic<bool> is_there{false};
+        std::atomic<bool> is_elsewhere{false};
+        TimePoint<> last_there;
+        TimePoint<> first_elsewhere;
+    };
+    Moved MOVED;
+
+    /// Runs on the target until it finds itself on another CPU. The CPU and the
+    /// time are read with preemption off, so on one CPU.
+    auto run_until_moved(void *const arg) -> i32 {
+        auto &moved = *static_cast<Moved *>(arg);
+        for (;;) {
+            AutoPreemptDisabler const no_preemption;
+            auto const now = time::SteadyClock::now();
+            if (Cpu::id() != moved.target) {
+                moved.first_elsewhere = now;
+                moved.is_elsewhere.store(true, std::memory_order_release);
+                return 0;
+            }
+            moved.last_there = now;
+            moved.is_there.store(true, std::memory_order_release);
+        }
+    }
+
+    auto wait_for(std::atomic<bool> const &flag) -> bool {
+        auto const give_up = time::SteadyClock::now() + LOST_AFTER;
+        while (!flag.load(std::memory_order_acquire)) {
+            if (time::SteadyClock::now() >= give_up) {
+                return false;
+            }
+            auto _ = Thread::Current::sleep_for(POLL_INTERVAL, task::Interruptible::No);
+        }
+        return true;
+    }
+
+    /// Has the idle |cpu| look for a thread to take, and resumes |thread| there as
+    /// soon as the look has begun. Preemption is off so that nothing comes
+    /// between the two. False if no look was seen; |thread| is resumed all the
+    /// same.
+    ///
+    /// The look is asked for by an IPI with nothing to do, which ends the halt. A
+    /// reschedule request would end it too, but also charge the idle thread for
+    /// the time it has run, and the waker would then not ask for its preemption.
+    auto resume_in_look(CpuNum const cpu, Thread *const thread) -> bool {
+        AutoPreemptDisabler const no_preemption;
+        auto const looks = Scheduler::Current::num_steal_looks(cpu);
+        auto const give_up = time::SteadyClock::now() + LOOK_WITHIN;
+        IpiService::send_event(cpu, IpiService::Event::Generic);
+        auto seen = false;
+        while (!seen && time::SteadyClock::now() < give_up) {
+            seen = Scheduler::Current::num_steal_looks(cpu) != looks;
+        }
+        auto _ = thread->resume();
+        return seen;
+    }
+
+    KTEST(Steal, IdleThreadPreemptedInItsLookLooksAgain) {
+#ifndef CONFIG_CPU_HOTPLUG
+        KTEST_SKIP("CPU hotplug is not built in, so no CPU can be asked to go offline");
+#endif
+        if (!StealPolicy::enabled()) {
+            KTEST_SKIP("stealing is off, so an idle CPU does not look for a thread");
+        }
+        auto target = INVALID_CPU_NUM;
+        Cpu::online_mask().for_each([&target](CpuNum const cpu) {
+            if (cpu != time::ClockSource::Default::cpunum() && cpu != Cpu::id()) {
+                target = cpu;
+            }
+        });
+        if (target == INVALID_CPU_NUM) {
+            KTEST_SKIP("no CPU but the boot CPU and this one, nothing to take offline");
+        }
+
+        auto const deadline = [] {
+            return time::Deadline::at(time::SteadyClock::now() + LOST_AFTER);
+        };
+        usize looks_seen = 0;
+        auto longest = Duration::zero();
+        for (usize round = 0; round < LOOK_ROUNDS; ++round) {
+            MOVED.target = target;
+            MOVED.is_there.store(false, std::memory_order_relaxed);
+            MOVED.is_elsewhere.store(false, std::memory_order_relaxed);
+            auto *const thread =
+                Thread::spawn("steal.test/moved", run_until_moved, &MOVED, task::DEFAULT_PRIORITY);
+            ASSERT_NONNULL(thread, "spawn the thread to be moved");
+            thread->set_cpu_affinity_hard(CpuMask::of(target));
+            auto _ = Thread::Current::sleep_for(IDLE_FOR, task::Interruptible::No);
+
+            looks_seen += static_cast<usize>(resume_in_look(target, thread));
+            ASSERT_TRUE(wait_for(MOVED.is_there), "the thread runs on the CPU it was woken on");
+            // It may move, but not before the CPU is asked to go offline: taken by another
+            // CPU, it would leave the queue empty, and the idle thread right to halt.
+            KnobSetting const no_stealing{sched_domain::Knob::Enabled, 0};
+            ASSERT_TRUE(no_stealing.took(), "stealing is turned off");
+            thread->set_cpu_affinity_hard(cpu_possible_mask());
+
+            ASSERT_OK(task::take_cpu_offline(target, deadline()), "the CPU goes offline");
+            ASSERT_TRUE(wait_for(MOVED.is_elsewhere), "the thread runs on another CPU");
+            auto const off_cpu = Duration(MOVED.first_elsewhere - MOVED.last_there);
+            if (off_cpu > longest) {
+                longest = off_cpu;
+            }
+            ASSERT_OK(thread->join(nullptr, deadline()), "the moved thread is joined");
+            ASSERT_OK(task::bring_cpu_online(target), "the CPU comes back");
+        }
+        log::info("steal: cpu {}: {} of {} threads woken in its look, the longest move {} us",
+                  target, looks_seen, LOOK_ROUNDS, longest.count() / 1000);
+        EXPECT_TRUE(looks_seen > 0, "the CPU is seen to look for a thread to take");
+        EXPECT_TRUE(longest <= MOVED_WITHIN,
+                    "a CPU asked to go offline does so at once, and does not halt first");
     }
 } // namespace
 } // namespace ours

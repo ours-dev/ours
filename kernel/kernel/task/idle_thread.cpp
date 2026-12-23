@@ -207,17 +207,24 @@ auto IdleThread::run() -> void {
                 claim({.current = State::Running, .target = State::Offline}, State::Leaving)) {
                 go_offline_and_halt();
             }
+            // Preemption off from the look at the queue to the end of the halt, so that nothing
+            // switches away in between:
+            //
+            //   - before the halt, what was seen here would go stale. A pending transition brings
+            //     this thread back with threads still queued, and it would halt on them, the
+            //     interrupt that announced the request already taken. A preemption asked for
+            //     before the halt comes with an interrupt, which ends the halt at once;
+            //   - on the way out of it, the time read would be the end of whatever ran next, not
+            //     the halt's.
+            //
+            // A preemption asked for meanwhile is taken as this goes, after the count.
+            AutoPreemptDisabler const no_preemption;
             // Nothing queued here: before sleeping, take a thread that waits behind another on a
             // busier CPU. A CPU looks when it goes idle and when it has just come back (come_back()
             // enters this loop without picking a thread). One that has already halted takes no tick
             // and looks again only when an interrupt wakes it (item 23 of
             // docs/repairs/261103/kernel-task-sched.md).
             if (!scheduler.num_runnable() && 0 == scheduler.steal_work_from(Cpu::online_mask())) {
-                // Preemption off across the halt, so the interrupt ending it does not switch away
-                // on its way out: the time read after the halt is then the halt's end, not the end
-                // of whatever ran next. A preemption it asked for is taken as this goes, after the
-                // count.
-                AutoPreemptDisabler const no_preemption;
                 auto const now = start_halt();
                 m_arch.idle(m_last_halt, until_next_deadline(now));
                 m_last_halt = end_halt();
