@@ -47,6 +47,57 @@ class [[nodiscard]] Result
 
 What one attempt comes to: a value, or an Action.
 
+## concurrent::ChainLockTransaction::SavedState
+
+```cpp
+struct SavedState
+```
+
+What a thread keeps on its stack while another has its CPU: its transaction,
+null if it has none, and the token the reserved one stands in for.
+
+## concurrent::ChainLockTransaction::save_and_use_reserved_token
+
+```cpp
+[[nodiscard]]
+static auto save_and_use_reserved_token(u64 index) -> SavedState;
+```
+
+Before a context switch: the active transaction, if there is one, goes on under
+the reserved token number |index|, which every drawn token gives way to.
+
+**Behavior**
+
+the transaction stays the active one, and the caller puts its token in the locks
+it keeps across the switch.
+
+**Returns**
+
+- what restore() takes back, empty with no transaction active.
+
+**Preconditions**
+
+- the active transaction is not saved already.
+- no other CPU uses |index|.
+
+## concurrent::ChainLockTransaction::restore
+
+```cpp
+static auto restore(SavedState const &saved) -> void;
+```
+
+After a context switch, on the thread switched to: the CPU's slot takes what
+that thread saved, in place of whatever the thread before it left there.
+
+**Behavior**
+
+|saved|'s transaction is the active one again, under its own token; with an
+empty |saved| none is.
+
+**Preconditions**
+
+- |saved| is what the running thread saved, or empty.
+
 ## concurrent::ChainLockTransaction::until_done
 
 ```cpp

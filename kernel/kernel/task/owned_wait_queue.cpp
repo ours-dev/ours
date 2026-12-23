@@ -8,12 +8,10 @@
 #include <type_traits>
 #include <utility>
 
-#include <arch/auto_interrupt_disabler.hpp>
 #include <arch/spin_hint.hpp>
 #include <concurrent/chain_lock.hpp>
 #include <gktl/counter.hpp>
 #include <kconcurrent/chain_lock_transaction.hpp>
-#include <ustl/util/noncopyable.hpp>
 #include <ustl/util/tuple.hpp>
 
 using ours::task::BaseProfile;
@@ -33,22 +31,6 @@ namespace {
     /// OwnedWaitQueue::park_give_ways() and walks_ended_by_a_wake().
     std::atomic<u64> PARK_GIVE_WAYS{0};
     std::atomic<u64> WALKS_ENDED_BY_A_WAKE{0};
-
-    /// Interrupts and preemption off for a scope, in the order a Guard taking
-    /// a lock IrqSaveAndPreemptDisable sets them and the reverse order back:
-    /// preemption comes back on first, so a reschedule it lets through runs
-    /// with interrupts still off. For a function that takes its locks by
-    /// hand, under a token it keeps, which a Guard cannot.
-    class IrqAndPreemptOff {
-      public:
-        IrqAndPreemptOff() = default;
-
-        USTL_NO_MOVEABLE_AND_COPYABLE(IrqAndPreemptOff);
-
-      private:
-        arch::AutoInterruptDisabler m_irq;
-        AutoPreemptDisabler m_preempt;
-    };
 
     /// The lock of a node of the chain: a thread's PI lock, a queue's lock.
     auto node_lock(Thread &thread) -> sync::ChainSpinLock & {
@@ -723,12 +705,9 @@ auto OwnedWaitQueue::cancel_park_and_assign_owner_locked(Thread *const curr,
     }
 }
 
-/// The whole park, with the transaction the two halves are written for. The
-/// thread's PI lock is taken by hand rather than through a Guard, because it
-/// is taken under a token kept from one attempt to the next, which a Guard
-/// does not do; interrupts and preemption are off around it as a Guard
-/// taking it IrqSaveAndPreemptDisable would leave them, since it is carried
-/// into reschedule_common().
+/// The whole park, as the one transaction the two halves are written for. The
+/// thread's PI lock is carried into reschedule_common(), for which interrupts
+/// and preemption are off.
 TA_NO_THREAD_SAFETY_ANALYSIS
 auto OwnedWaitQueue::park_and_assign_owner(Thread *const curr, Thread *const new_owner,
                                            time::Deadline const &deadline,
@@ -736,27 +715,20 @@ auto OwnedWaitQueue::park_and_assign_owner(Thread *const curr, Thread *const new
     verify_owned();
     DEBUG_ASSERT(curr == Thread::Current::get());
 
-    IrqAndPreemptOff const off;
-    auto const token = concurrent::ChainLockTokenGenerator::next();
-    auto &pi_lock = node_lock(*curr);
-    while (true) {
-        pi_lock.acquire_first_in_chain(token);
+    auto const attempt = [&]() TA_NO_THREAD_SAFETY_ANALYSIS -> Transaction::Result<Status> {
+        ChainGuard const pi_guard{node_lock(*curr)};
         auto const locked = lock_for_park_and_assign_owner_or_backoff(curr, new_owner);
-        if (locked) {
-            auto const status =
-                park_and_assign_owner_locked(curr, deadline, *locked, interruptible);
-            // Held again on the way back from the park, as a Guard's lock is.
-            pi_lock.release();
-            return status;
+        if (!locked) {
+            // An older walk holds a lock on the way and may be waiting for
+            // this thread's.
+            PARK_GIVE_WAYS.fetch_add(1, std::memory_order_relaxed);
+            return Transaction::Action::Backoff;
         }
+        Transaction::finalize();
 
-        // An older walk holds a lock on the way and may be waiting for this
-        // thread's: give it up, and begin again under the same token, which
-        // is older each time round.
-        pi_lock.release();
-        PARK_GIVE_WAYS.fetch_add(1, std::memory_order_relaxed);
-        arch::spin_hint();
-    }
+        return park_and_assign_owner_locked(curr, deadline, *locked, interruptible);
+    };
+    return Transaction::until_done(lockdep::IrqSaveAndPreemptDisable{}, attempt);
 }
 
 auto OwnedWaitQueue::park_give_ways() -> u64 {
@@ -782,30 +754,24 @@ auto OwnedWaitQueue::park_and_assign_owner(Thread *const curr, time::Deadline co
     verify_owned();
     DEBUG_ASSERT(curr == Thread::Current::get());
 
-    IrqAndPreemptOff const off;
-    auto const token = concurrent::ChainLockTokenGenerator::next();
-    auto &pi_lock = node_lock(*curr);
-    auto &queue_lock = node_lock(*this);
-    while (true) {
-        pi_lock.acquire_first_in_chain(token);
-        auto const result = queue_lock.acquire_in_chain(token);
-        if (result == sync::ChainSpinLock::Result::Ok) {
-            break;
+    auto const attempt = [&]() TA_NO_THREAD_SAFETY_ANALYSIS -> Transaction::Result<Status> {
+        ChainGuard const pi_guard{node_lock(*curr)};
+        ChainGuard queue_guard{node_lock(*this), ChainGuard::DEFER};
+        if (!queue_guard.acquire_or_backoff()) {
+            PARK_GIVE_WAYS.fetch_add(1, std::memory_order_relaxed);
+            return Transaction::Action::Backoff;
         }
-        ASSERT(result == sync::ChainSpinLock::Result::Backoff,
-               "a thread does not park in a queue it holds");
-        pi_lock.release();
-        PARK_GIVE_WAYS.fetch_add(1, std::memory_order_relaxed);
-        arch::spin_hint();
-    }
+        Transaction::finalize();
 
-    auto status = park_thread_preamble_locked(curr, deadline, ThreadSignals::None, interruptible);
-    queue_lock.release();
-    if (status == Status::Ok) {
-        status = park_thread_postamble(curr, deadline);
-    }
-    pi_lock.release();
-    return status;
+        auto status =
+            park_thread_preamble_locked(curr, deadline, ThreadSignals::None, interruptible);
+        queue_guard.release();
+        if (status == Status::Ok) {
+            status = park_thread_postamble(curr, deadline);
+        }
+        return status;
+    };
+    return Transaction::until_done(lockdep::IrqSaveAndPreemptDisable{}, attempt);
 }
 
 /// The two sums a propagation keeps, worked out from scratch, for the debug

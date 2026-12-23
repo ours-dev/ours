@@ -156,6 +156,15 @@ release(), checking that |token| is the holder's.
 
 - `TA_RELEASE()`
 
+## ours::sync::ChainSpinLock::sync_token
+
+```cpp
+auto sync_token(Token token) -> void;
+```
+
+Puts |token| in the word of a lock this CPU holds, which a context switch does
+to the two PI locks it carries across.
+
 ## ours::sync::ChainSpinLock::held_token
 
 ```cpp

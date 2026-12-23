@@ -66,44 +66,32 @@ auto WaitQueueBase::as_owned(Self *const queue) -> OwnedWaitQueue * {
     return static_cast<OwnedWaitQueue *>(queue);
 }
 
+TA_NO_THREAD_SAFETY_ANALYSIS
 auto WaitQueueBase::park_thread(Thread *thread, time::Deadline deadline, ThreadSignals sigmask,
                                 Interruptible interruptible) -> Status {
     m_canary.verify<Self>();
 
-    auto const status = park_thread_preamble(thread, deadline, sigmask, interruptible);
+    using Transaction = kconcurrent::ChainLockTransaction;
+    using ChainGuard = kconcurrent::ChainLockGuard<sync::ChainSpinLock>;
 
-    if (Status::Ok != status) {
-        return status;
-    }
+    auto const attempt = [&]() TA_NO_THREAD_SAFETY_ANALYSIS -> Transaction::Result<Status> {
+        ChainGuard const pi_guard{thread->get_pi_lock().lock()};
+        {
+            ChainGuard queue_guard{m_lock.lock(), ChainGuard::DEFER};
+            if (!queue_guard.acquire_or_backoff()) {
+                return Transaction::Action::Backoff;
+            }
+            Transaction::finalize();
 
-    return park_thread_postamble(thread, deadline);
-}
-
-auto WaitQueueBase::park_thread_preamble(Thread *thread, time::Deadline deadline,
-                                         ThreadSignals sigmask, Interruptible interruptible)
-    -> Status {
-    using namespace time;
-    DEBUG_ASSERT(Thread::Current::get() == thread);
-
-    if (deadline.when() < SteadyClock::now()) {
-        return Status::TimeOut;
-    }
-
-    if (Interruptible::Yes == interruptible && !!(thread->signals() & ~sigmask)) {
-        auto const status = thread->check_kill_or_suspend_signal();
-        if (Status::Ok != status) {
-            return status;
+            auto const status =
+                park_thread_preamble_locked(thread, deadline, sigmask, interruptible);
+            if (Status::Ok != status) {
+                return status;
+            }
         }
-    }
-
-    thread->set_state_parked();
-
-    auto &waiter_state = thread->waiter_state();
-    waiter_state.m_waitqueue = this;
-    waiter_state.m_interruptible = interruptible;
-
-    enqueue_waiter(waiter_state);
-    return Status::Ok;
+        return park_thread_postamble(thread, deadline);
+    };
+    return Transaction::until_done(lockdep::IrqSaveAndPreemptDisable{}, attempt);
 }
 
 auto WaitQueueBase::park_thread_preamble_locked(Thread *thread, time::Deadline deadline,
@@ -228,11 +216,6 @@ auto WaitQueueBase::requeue_waiter_locked(Thread *thread) -> void {
     auto _ = m_waiters.erase(m_waiters.iterator_to(waiter));
     waiter.m_queue_key.finish = finish_of(waiter.m_arrived, thread->scheduler_state().weight());
     auto _ = m_waiters.insert(waiter);
-}
-
-auto WaitQueueBase::enqueue_waiter(WaiterState &waiter) -> void {
-    Guard<sync::ChainSpinLock, IrqSave> guard(m_lock);
-    enqueue_waiter_locked(waiter);
 }
 
 auto WaitQueueBase::enqueue_waiter_locked(WaiterState &waiter,

@@ -1181,17 +1181,12 @@ namespace {
     /// walking.
     constexpr auto WAKE_DELAY = Milliseconds(100);
 
-    /// Parks in the plain queue as a waiter of an event does, its PI lock
-    /// held across the park.
+    /// Parks in the plain queue.
     auto plain_parked_routine(void *arg) -> i32 {
         auto &race = *static_cast<WakeRace *>(arg);
         auto *const curr = Thread::Current::get();
-        {
-            Guard<sync::ChainSpinLock, lockdep::IrqSaveAndPreemptDisable> const guard{
-                curr->get_pi_lock()};
-            auto _ = race.queue.park_thread(curr, time::Deadline::infinite(),
-                                            task::ThreadSignals::None, task::Interruptible::No);
-        }
+        auto _ = race.queue.park_thread(curr, time::Deadline::infinite(), task::ThreadSignals::None,
+                                        task::Interruptible::No);
 
         race.parked_back.store(true, std::memory_order_release);
         return 0;

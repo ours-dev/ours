@@ -7,10 +7,13 @@
 #include <ours/task/thread.hpp>
 
 #include <arch/auto_interrupt_disabler.hpp>
+#include <kconcurrent/chain_lock_transaction.hpp>
 
 namespace ours::sync {
 using task::Scheduler;
 using task::Thread;
+using Transaction = kconcurrent::ChainLockTransaction;
+using ChainGuard = kconcurrent::ChainLockGuard<ChainSpinLock>;
 
 /// Every post either wakes one waiter or, if none is queued, adds one to the count: never both,
 /// never neither. That keeps "a thread waits only while the count is zero": a unit handed to a
@@ -56,26 +59,35 @@ auto Semaphore::wait_etc(time::Deadline const deadline, task::Interruptible cons
     m_canary.verify<Self>();
 
     auto const current_thread = Thread::Current::get();
-    Guard<sync::ChainSpinLock, IrqSaveAndPreemptDisable> guard{current_thread->get_pi_lock()};
-    {
-        Guard<sync::ChainSpinLock, IrqSave> queue_guard{m_wq.get_lock()};
-        if (m_count > 0) {
-            m_count -= 1;
-            return Status::Ok;
+    auto const attempt = [&]() TA_NO_THREAD_SAFETY_ANALYSIS -> Transaction::Result<Status> {
+        ChainGuard const pi_guard{current_thread->get_pi_lock().lock()};
+        {
+            ChainGuard queue_guard{m_wq.get_lock().lock(), ChainGuard::DEFER};
+            if (!queue_guard.acquire_or_backoff()) {
+                return Transaction::Action::Backoff;
+            }
+            Transaction::finalize();
+
+            if (m_count > 0) {
+                m_count -= 1;
+                return Status::Ok;
+            }
+
+            // TimeOut here for a deadline already passed, before anything is queued: a wait with a
+            // past deadline is a poll.
+            auto const status = m_wq.park_thread_preamble_locked(
+                current_thread, deadline, task::ThreadSignals::None, interruptible);
+            if (Status::Ok != status) {
+                return status;
+            }
         }
 
-        // TimeOut here for a deadline already passed, before anything is queued: a wait with a past
-        // deadline is a poll.
-        auto const status = m_wq.park_thread_preamble_locked(
-            current_thread, deadline, task::ThreadSignals::None, interruptible);
-        if (Status::Ok != status) {
-            return status;
-        }
-    }
-
-    // Ok means a post() handed this thread its unit, which never went through the count; anything
-    // else (TimeOut, a kill, a suspend) means the thread took itself off the queue and got no unit.
-    return m_wq.park_thread_postamble(current_thread, deadline);
+        // Ok means a post() handed this thread its unit, which never went through the count;
+        // anything else (TimeOut, a kill, a suspend) means the thread took itself off the queue and
+        // got no unit.
+        return m_wq.park_thread_postamble(current_thread, deadline);
+    };
+    return Transaction::until_done(lockdep::IrqSaveAndPreemptDisable{}, attempt);
 }
 
 auto Semaphore::count() -> u64 {

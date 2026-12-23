@@ -109,6 +109,10 @@ class TA_CAPABILITY("ChainSpinLock") ChainSpinLock {
         release();
     }
 
+    /// Puts |token| in the word of a lock this CPU holds, which a context switch does to the two
+    /// PI locks it carries across.
+    auto sync_token(Token token) -> void;
+
     /// The token of whoever holds the lock, invalid while it is free.
     [[nodiscard]]
     auto held_token() const -> Token;

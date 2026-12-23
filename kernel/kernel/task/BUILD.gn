@@ -54,6 +54,7 @@ source_set("scheduler") {
     # ours/task/thread.hpp holds a sampler::StackSampleRequest.
     "//kernel/lib/sampler:request",
     "//kernel/lib/gktl:headers",
+    "//kernel/lib/kconcurrent",
     "//kernel/lib/ktl:headers",
     "//kernel/lib/sched_domain",
     "//kernel/mm:headers",

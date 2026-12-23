@@ -94,6 +94,11 @@ auto ChainSpinLock::acquire_first_in_chain(Token const token) -> void {
     record_holder();
 }
 
+auto ChainSpinLock::sync_token(Token const token) -> void {
+    assert_held();
+    m_chain.sync_token(token);
+}
+
 auto ChainSpinLock::held_token() const -> Token {
     return m_chain.holder();
 }

@@ -57,6 +57,11 @@ Guard starts a transaction, and the handoff lands with the first park inside one
      `reschedule_common()`, `complete_context_switch()` and
      `trampoline_handoff()`. A reschedule entered with no transaction is left as it is today.
    - Commit: `feat(sched): a chain lock transaction crosses a context switch`.
+   - Done 2026-12-23, with two deviations from `DESIGN.md`: the incoming thread's PI lock is not
+     counted in the transaction (no `restart()` across the switch), and a first run has no bare
+     transaction. Step 7 must count it, or release it without the count, when `release()` starts
+     noting on the active transaction.
+
 6. **A Guard is a transaction.**
    - First: a `ktest` that finds an active transaction inside a `Guard` on a PI lock, and none
      after it.

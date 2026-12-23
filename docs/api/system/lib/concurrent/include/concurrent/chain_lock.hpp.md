@@ -108,6 +108,19 @@ waits whoever holds it, older or younger. Traps when |token| holds it already.
 
 - `TA_ACQUIRE()`
 
+## concurrent::ChainLock::sync_token
+
+```cpp
+auto sync_token(ChainLockToken token) -> void;
+```
+
+Puts |token| in the word of a held lock, in place of the one it was taken under:
+a holder that changes its own claim, as one does across a context switch.
+
+**Preconditions**
+
+- the caller holds the lock.
+
 ## concurrent::ChainLock::release
 
 ```cpp

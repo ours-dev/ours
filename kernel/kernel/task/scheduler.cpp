@@ -82,6 +82,7 @@
 #include <arch/spin_hint.hpp>
 #include <gktl/counter.hpp>
 #include <heap/new.hpp>
+#include <kconcurrent/chain_lock_transaction.hpp>
 #include <ktl/rwonce.hpp>
 
 using ours::sync::SpinLock;
@@ -165,11 +166,58 @@ namespace {
         decltype(time::SteadyClock::now()) m_start;
     };
 
+    using Transaction = kconcurrent::ChainLockTransaction;
+
+    /// The chain lock transaction of a thread that reschedules, if it is in one, for as long as the
+    /// reschedule lasts. Until the switch is over the transaction and the thread's PI lock are under
+    /// this CPU's reserved token, so a walk that meets the lock backs off rather than spins; on the
+    /// way out, on whatever CPU that is, they are under the thread's own token again and the
+    /// transaction is the active one. A thread in none leaves the slot empty.
+    class TransactionAcrossSwitch {
+      public:
+        explicit TransactionAcrossSwitch(Thread *const curr)
+            : m_pi_lock(curr->get_pi_lock().lock())
+            , m_saved(Transaction::save_and_use_reserved_token(Cpu::id())) {
+            sync_pi_lock();
+        }
+
+        ~TransactionAcrossSwitch() {
+            Transaction::restore(m_saved);
+            sync_pi_lock();
+        }
+
+        USTL_NO_MOVEABLE_AND_COPYABLE(TransactionAcrossSwitch);
+
+      private:
+        auto sync_pi_lock() -> void {
+            if (m_saved.transaction != nullptr) {
+                m_pi_lock.sync_token(m_saved.transaction->token());
+            }
+        }
+
+        sync::ChainSpinLock &m_pi_lock;
+        Transaction::SavedState const m_saved;
+    };
+
+    /// One try at the PI lock of the thread about to be switched to, under the reschedule's token
+    /// when there is a transaction and a drawn one when there is none.
+    auto try_lock_incoming(sync::ChainSpinLock &lock) -> bool {
+        if (auto const *const transaction = Transaction::active(); transaction != nullptr) {
+            return lock.try_acquire_in_chain(transaction->token()) ==
+                   sync::ChainSpinLock::Result::Ok;
+        }
+        return lock.try_acquire();
+    }
+
 } // namespace
 
 auto Scheduler::trampoline_handoff() -> void {
     auto &self = Scheduler::Current::get();
     self.m_canary.verify<Self>();
+
+    // A first run has no transaction; the CPU's slot may still name the one of the thread that
+    // switched here.
+    Transaction::restore({});
 
     auto const current_thread = Thread::Current::get();
     // Release the two locks handed across the switch -- the previous thread's
@@ -628,7 +676,7 @@ auto Scheduler::pick_and_lock_next_thread(Thread *curr) -> Thread * {
         }
 
         auto &pi_lock = next->get_pi_lock().lock();
-        if (pi_lock.try_acquire()) {
+        if (try_lock_incoming(pi_lock)) {
             return next;
         }
 
@@ -644,7 +692,7 @@ auto Scheduler::pick_and_lock_next_thread(Thread *curr) -> Thread * {
         }
 
         get_lock().lock().release();
-        while (!pi_lock.try_acquire()) {
+        while (!try_lock_incoming(pi_lock)) {
             arch::spin_hint();
         }
         get_lock().lock().acquire();
@@ -783,6 +831,8 @@ auto Scheduler::reschedule_common(Thread *curr, Mode mode) -> void {
     auto &rqs = so.runqueue_state();
 
     rqs.set_transient_state_rescheduling();
+
+    TransactionAcrossSwitch const transaction{curr};
 
     //
     // IrqSave over interrupts the entry assertion has already seen off, so it
