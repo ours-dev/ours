@@ -100,10 +100,28 @@ class SteadyClock {
   public:
     using TimePoint = TimePoint<Self>;
 
-    /// Reads zero, and does not advance, until the first source enrolls (the HPET, at
-    /// InitLevel::Irq + 2). A zero read before then is a usable timestamp but not a base for a
-    /// deadline: zero plus any duration is never reached. So code that waits on this clock must
-    /// run after that level.
+    /// The monotonic time since the first clock source was enrolled, in nanoseconds. It is not
+    /// wall-clock time; that is SystemClock. Takes no parameters.
+    ///
+    /// Returns a TimePoint of this clock: subtract two for the Duration elapsed, or add a
+    /// Duration to make a deadline. The resolution is one tick of the source, so two calls close
+    /// together may return the same value.
+    ///
+    /// Until a source is enrolled it returns zero and stands still. That is valid as a timestamp,
+    /// but not as the base of a deadline or a wait, which the clock would never reach. The
+    /// platform must enroll a source by InitLevel::Time, so code from that level on need not care.
+    /// The source must also advance by itself, with interrupts off too, and read the same on
+    /// every CPU.
+    ///
+    /// It takes no lock, so it may be called on any CPU, with locks held, with interrupts off and
+    /// from interrupt handlers. It may not be called:
+    ///   - before the kernel's static constructors have run;
+    ///   - from an NMI handler: one that lands inside a source switch on its own CPU spins for
+    ///     ever.
+    ///
+    /// Edge cases:
+    ///   - a reading that races a source switch may be slightly ahead of those taken right after;
+    ///   - now() + Duration::max() overflows. For no deadline, use Deadline::infinite().
     static auto now() -> TimePoint;
 
     /// The raw counter of the current source. Not for deadlines: there is no duration-to-ticks
