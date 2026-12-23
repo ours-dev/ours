@@ -30,7 +30,8 @@ manual scans. Run any Python script with `--help` for exact flags.
 
 ## Boot, Test & Debug
 
-- `./ours` — The one command line: `build`, `test` (`--all`, `--full`),
+- `./ours` — The one command line: `build`, `test` (`--all`, `--full`,
+  `--variant NAME` for one sanitizer or machine, `--list` for their names),
   `coverage`, `package`, and the commands that run one script, listed by
   `./ours --help`. A new script gets a command there.
 - `.agents/skills/verify/scripts/boot_check.py` — Standard verification:

@@ -7,6 +7,9 @@
 # and are a chain that starts after both host test runs. A failure stops the
 # boots after it.
 #
+# A `host_tests_*` or `boot_*` step is also a variant `./ours test --variant`
+# runs alone, under the rest of its name.
+#
 # Design: .agents/tasks/gn-verify/DESIGN.md.
 
 import("//build/product/product.gni")
@@ -178,7 +181,7 @@ verify_boot("boot_low_mem") {
   after = [ ":boot_up" ]
 }
 
-verify_nested("boot_ubsan") {
+verify_nested("boot_kernel_ubsan") {
   build = "ubsan"
   gn_args = [ "select_variant=[\"ubsan-trap\"]" ]
   env = [
@@ -190,7 +193,7 @@ verify_nested("boot_ubsan") {
 
 group("verify") {
   testonly = true
-  deps = [ ":boot_ubsan" ]
+  deps = [ ":boot_kernel_ubsan" ]
 }
 
 # RAM above the 4 GiB PCI hole.
@@ -208,7 +211,7 @@ verify_nested("boot_numa") {
   env = [ "NUMA=1" ]
   after = [
     ":boot_high_mem",
-    ":boot_ubsan",
+    ":boot_kernel_ubsan",
   ]
 }
 

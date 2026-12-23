@@ -19,6 +19,11 @@
   host tests passed. The first `ktest` ended in the double fault recorded in
   `docs/repairs/261222/mm.md` item 1; run again alone it passed 167, skipped 41.
 
+`--variant` and `--list` were added after those commits. On a clean checkout
+`tsan` passed its 198 host tests, `up` passed both images and 127 kernel tests,
+and `kernel-ubsan` passed both images; its `ktest` ended in a double fault once
+and passed 167 when run again.
+
 ## Deviations from the design
 
 None.

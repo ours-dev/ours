@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import re
 import sys
 import tempfile
@@ -15,6 +16,13 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
 import ours  # noqa: E402
+
+# The boots as GN describes them.
+BOOTS = {
+    "boot_up": ["boot", "--stamp", "gen/up.stamp", "--env", "SMP=1"],
+    "boot_kernel_ubsan": ["nested", "--dir", "verify-ubsan"],
+}
+STEPS = (*BOOTS, "host_tests_asan", "host_tests_tsan", "coverage_host", "full", "verify")
 
 
 class Tests(unittest.TestCase):
@@ -27,6 +35,7 @@ class Tests(unittest.TestCase):
         self.out = self.root / "out/bringup.x86"
         self.ran: list[list[str]] = []
         self.status = 0
+        self.directories: list[Path] = []
 
     def put(self, relative: str, text: str = "x") -> Path:
         path = self.root / relative
@@ -35,13 +44,22 @@ class Tests(unittest.TestCase):
         return path
 
     def run_cli(self, *argv: str) -> tuple[int, str]:
-        def runner(command: list[str]) -> int:
+        def runner(command: list[str], cwd: Path | None = None) -> int:
             self.ran.append([part.replace(str(self.root), "$") for part in command])
+            if cwd:
+                self.directories.append(cwd)
             return self.status
+
+        def query(command: list[str]) -> str:
+            if command[1] == "ls":
+                return "".join(f"//build/verify:{step}\n" for step in STEPS)
+            label = command[3]
+            return json.dumps({label: {"args": BOOTS[label.split(":")[1]],
+                                       "script": "//build/verify/run.py"}})
 
         printed = io.StringIO()
         with contextlib.redirect_stdout(printed), contextlib.redirect_stderr(printed):
-            status = ours.main(list(argv), root=self.root, run=runner)
+            status = ours.main(list(argv), root=self.root, run=runner, query=query)
         return status, printed.getvalue()
 
     def ninja(self, *targets: str) -> list[str]:
@@ -160,8 +178,52 @@ class Tests(unittest.TestCase):
         self.run_cli("test", "--only", "dbg")
         self.assertEqual(self.ran[0][-2:], ["--only", "dbg"])
 
+    def test_the_variants_are_the_verify_steps_gn_names(self):
+        self.put("out/bringup.x86/build.ninja")
+        status, printed = self.run_cli("test", "--list")
+        self.assertEqual(status, 0)
+        self.assertEqual(printed.split(), ["asan", "kernel-ubsan", "tsan", "up"])
+        self.assertEqual(self.ran, [])
+
+    def test_a_host_variant_is_its_step_alone(self):
+        self.put("out/bringup.x86/build.ninja")
+        self.assertEqual(self.run_cli("test", "--variant", "tsan")[0], 0)
+        self.assertEqual(self.ran, [self.ninja("build/verify:host_tests_tsan")])
+
+    def test_a_boot_variant_runs_without_the_steps_before_it(self):
+        self.put("out/bringup.x86/build.ninja")
+        self.run_cli("test", "--variant", "up")
+        self.assertEqual(self.ran, [
+            self.ninja(),
+            [sys.executable, "$/build/verify/run.py", "boot", "--stamp", "gen/up.stamp",
+             "--env", "SMP=1"],
+        ])
+        self.assertEqual(self.directories, [self.out])
+
+    def test_a_variant_with_its_own_build_needs_no_other(self):
+        self.put("out/bringup.x86/build.ninja")
+        self.run_cli("test", "--variant", "kernel-ubsan")
+        self.assertEqual(self.ran, [
+            [sys.executable, "$/build/verify/run.py", "nested", "--dir", "verify-ubsan"]])
+
+    def test_variants_run_in_order_until_one_fails(self):
+        self.put("out/bringup.x86/build.ninja")
+        self.status = 4
+        self.assertEqual(self.run_cli("test", "--variant", "asan", "--variant", "tsan")[0], 4)
+        self.assertEqual(self.ran, [self.ninja("build/verify:host_tests_asan")])
+
+    def test_an_unknown_variant_runs_nothing(self):
+        self.put("out/bringup.x86/build.ninja")
+        status, printed = self.run_cli("test", "--variant", "asan", "--variant", "msan")
+        self.assertEqual(status, 2)
+        self.assertIn("msan", printed)
+        self.assertIn("kernel-ubsan", printed)
+        self.assertEqual(self.ran, [])
+
     def test_options_nobody_reads_are_refused(self):
-        for argv in (["build", "--nope"], ["test", "--all", "--only", "dbg"]):
+        for argv in (["build", "--nope"], ["test", "--all", "--only", "dbg"],
+                     ["test", "--all", "--variant", "up"],
+                     ["test", "--variant", "up", "--only", "dbg"]):
             with self.assertRaises(SystemExit, msg=argv):
                 self.run_cli(*argv)
         self.assertEqual(self.ran, [])

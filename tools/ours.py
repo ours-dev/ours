@@ -8,6 +8,8 @@
     ./ours test               host tests, both boots, kernel tests
     ./ours test --all         every variant (`ninja verify`)
     ./ours test --full        that, and large memory and NUMA
+    ./ours test --variant tsan --variant up
+                              those variants alone; `--list` names them all
     ./ours coverage           what the tests reach
     ./ours package            a Docker image that boots the system
 
@@ -21,6 +23,7 @@ Design: .agents/tasks/ours-cli/DESIGN.md.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import shutil
 import subprocess
@@ -43,7 +46,12 @@ DEFAULT_TAG = "ours:dev"
 # The rel image: its serial line is the user shell.
 RUNTIME_IMAGE = "kernel.dev.obi"
 
-Runner = Callable[[list], int]
+Runner = Callable[..., int]
+Query = Callable[[list], str]
+
+VERIFY = "//build/verify:"
+# A variant is a step of //build/verify, named by what follows one of these.
+VARIANT_STEPS = ("host_tests_", "boot_")
 
 # Commands that are a script, by the words that name them.
 FORWARDS = {
@@ -114,14 +122,42 @@ class Stop(Exception):
 
 
 class Cli:
-    def __init__(self, root: Path, out: Path, run: Runner):
+    def __init__(self, root: Path, out: Path, run: Runner, query: Query):
         self.root = root
         self.out = out
         self.runner = run
+        self.query = query
 
-    def step(self, *command: object) -> None:
-        if status := self.runner([str(part) for part in command]):
+    def step(self, *command: object, cwd: Path | None = None) -> None:
+        arguments = [str(part) for part in command]
+        if status := (self.runner(arguments, cwd) if cwd else self.runner(arguments)):
             raise Stop(status)
+
+    def gn(self, *arguments: object) -> str:
+        return self.query([str(self.root / "prebuilt/gn/gn"), *map(str, arguments)])
+
+    def variants(self) -> dict[str, str]:
+        """The name of each variant and the label of its step."""
+        self.configure()
+        found = {}
+        for label in self.gn("ls", self.out, VERIFY + "*").split():
+            target = label.split(":")[-1]
+            for prefix in VARIANT_STEPS:
+                if target.startswith(prefix):
+                    found[target[len(prefix):].replace("_", "-")] = VERIFY + target
+        return found
+
+    def variant(self, label: str) -> None:
+        if label.startswith(VERIFY + "host_tests_"):
+            self.ninja(label.removeprefix("//"))
+            return
+        # A boot step depends on the one before it, which is how `verify` orders
+        # them. Alone it is run as ninja would run it, without that edge.
+        step = json.loads(self.gn("desc", self.out, label, "--format=json"))[label]
+        if step["args"][0] == "boot":
+            self.ninja()
+        self.step(sys.executable, self.root / step["script"].removeprefix("//"), *step["args"],
+                  cwd=self.out)
 
     def configure(self) -> None:
         if not (self.out / "build.ninja").is_file():
@@ -130,6 +166,15 @@ class Cli:
     def ninja(self, *targets: str) -> None:
         self.configure()
         self.step(self.root / "prebuilt/ninja/ninja", "-C", self.out, *targets)
+
+    def test_variants(self, names: list[str]) -> None:
+        known = self.variants()
+        if unknown := [name for name in names if name not in known]:
+            print(f"ours: no variant {', '.join(unknown)}; there are: {', '.join(sorted(known))}",
+                  file=sys.stderr)
+            raise Stop(2)
+        for name in names:
+            self.variant(known[name])
 
     def test(self, scope: str, extra: list[str]) -> None:
         if scope:
@@ -167,11 +212,21 @@ def replace_process(command: list) -> int:
     os.execv(command[0], command)
 
 
+def query_command(root: Path) -> Query:
+    def query(command: list) -> str:
+        done = subprocess.run(command, cwd=root, capture_output=True, text=True)
+        if done.returncode:
+            print(done.stdout + done.stderr, file=sys.stderr)
+            raise Stop(done.returncode)
+        return done.stdout
+    return query
+
+
 def run_command(root: Path) -> Runner:
-    def run(command: list) -> int:
+    def run(command: list, cwd: Path | None = None) -> int:
         print("+", " ".join(command), flush=True)
         try:
-            return subprocess.call(command, cwd=root)
+            return subprocess.call(command, cwd=cwd or root)
         except FileNotFoundError:
             print(f"ours: not found: {command[0]}", file=sys.stderr)
             return 127
@@ -191,6 +246,9 @@ def parse(argv: list[str]) -> argparse.Namespace:
     wider = test.add_mutually_exclusive_group()
     wider.add_argument("--all", dest="scope", action="store_const", const="verify", default="")
     wider.add_argument("--full", dest="scope", action="store_const", const="verify_full")
+    wider.add_argument("--variant", action="append", default=[], metavar="NAME",
+                       help="run this variant alone; may be given again")
+    wider.add_argument("--list", action="store_true", help="name the variants")
     commands.add_parser("coverage", parents=[common], help="report test coverage")
     package = commands.add_parser("package", parents=[common], help="make the runtime Docker image")
     package.add_argument("--tag", default=DEFAULT_TAG, help=f"image tag (default: {DEFAULT_TAG})")
@@ -198,13 +256,14 @@ def parse(argv: list[str]) -> argparse.Namespace:
                          help="prepare the files and do not call Docker")
     args, extra = parser.parse_known_args(argv)
     # Only the plain `test` hands what it does not know on: to boot_check.py.
-    if extra and not (args.command == "test" and not args.scope):
+    if extra and not (args.command == "test" and not (args.scope or args.variant or args.list)):
         parser.error(f"unrecognized arguments: {' '.join(extra)}")
     args.extra = extra
     return args
 
 
-def main(argv: list[str], root: Path = ROOT, run: Runner | None = None) -> int:
+def main(argv: list[str], root: Path = ROOT, run: Runner | None = None,
+         query: Query | None = None) -> int:
     # Before the check for tools: `setup` is how they get there.
     if target := forwarded(argv):
         script, rest = target
@@ -220,10 +279,14 @@ def main(argv: list[str], root: Path = ROOT, run: Runner | None = None) -> int:
               sep="\n  ", file=sys.stderr)
         return 2
     out = Path(args.out) if Path(args.out).is_absolute() else root / args.out
-    cli = Cli(root, out, run or run_command(root))
+    cli = Cli(root, out, run or run_command(root), query or query_command(root))
     try:
         if args.command == "build":
             cli.ninja()
+        elif args.command == "test" and args.list:
+            print("\n".join(sorted(cli.variants())))
+        elif args.command == "test" and args.variant:
+            cli.test_variants(args.variant)
         elif args.command == "test":
             cli.test(args.scope, args.extra)
         elif args.command == "coverage":
