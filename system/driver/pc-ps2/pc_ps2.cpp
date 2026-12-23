@@ -195,7 +195,7 @@ auto take_line(Uandle const irq, u32 const domain, u32 const gsi) -> ustl::Resul
 
 /// The keyboard's side of the driver: its interrupt line, the controller behind it, and the decoder
 /// that turns the bytes into the keys |server| hands out.
-class Keyboard final: public loop::Waiter {
+class Keyboard final {
   public:
     /// |interrupt| is the keyboard's line, bound to the Loop's port.
     Keyboard(pc_ps2::KeyboardServer &server, Uandle const interrupt)
@@ -211,8 +211,8 @@ class Keyboard final: public loop::Waiter {
         }
     }
 
-  private:
-    auto on_signals(ours::Signals) -> loop::Action override {
+    /// The line fired: takes the keys, then lets the line fire again.
+    auto on_interrupt() -> void {
         read_keys();
         // Without the ack no further key arrives, so a driver that cannot give it is of no use: it
         // dies, which hands the line back.
@@ -220,9 +220,9 @@ class Keyboard final: public loop::Waiter {
             report("interrupt_ack", status);
             ours::process_exit(1);
         }
-        return loop::Action::Rearm;
     }
 
+  private:
     pc_ps2::KeyboardServer *m_server;
     Uandle m_interrupt;
     pc_ps2::Decoder m_decoder;
@@ -309,7 +309,12 @@ auto main(int, char **) -> int {
     ioservice::Outgoing outgoing(*OUTGOING_STORAGE.init(), loop);
     auto &server = *SERVER.init(loop);
     auto &keyboard = *KEYBOARD.init(server, interrupt.unwrap());
-    loop.watch_interrupts(KEYBOARD_KEY, keyboard);
+    if (auto const status =
+            loop.watch_interrupts(KEYBOARD_KEY, [&keyboard] { keyboard.on_interrupt(); });
+        status != Status::Ok) {
+        report("watching the keyboard's line", status);
+        return 1;
+    }
     if (auto const status = outgoing.add_protocol(prot::input::KEYBOARD_PROTOCOL, server);
         status != Status::Ok) {
         report("adding its protocol", status);

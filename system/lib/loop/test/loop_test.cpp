@@ -1246,34 +1246,46 @@ TEST_F(LoopTest, RunIgnoresTheAnswerOfAWaiterThatClosedItsOwnSlot) {
     }
 }
 
-// An interrupt packet goes to the Waiter watching its key, every time: nothing
-// is armed for it and nothing closed, whatever the Waiter answers.
-TEST_F(LoopTest, RunHandsEveryInterruptToTheWaiterWatchingItsKey) {
-    Client line;
-    line.name = 'i';
-    line.log = &m_log;
-    line.answer = Answer::Close;
-    m_loop.watch_interrupts(LINE_KEY, line);
+// An interrupt packet goes to the handler watching its key, every time: nothing
+// is armed for it and nothing closed.
+TEST_F(LoopTest, RunCallsTheInterruptHandlerForEveryPacketOfItsKey) {
+    auto calls = 0;
+    EXPECT_EQ(m_loop.watch_interrupts(LINE_KEY, [&calls] { ++calls; }), Status::Ok);
     fake::kernel().queue(m_port, interrupt_packet(LINE_KEY));
     fake::kernel().queue(m_port, interrupt_packet(LINE_KEY));
 
     EXPECT_EQ(m_loop.run(0), Status::TimeOut);
-    EXPECT_EQ(m_log, "ii");
-    EXPECT_EQ(line.observed, (std::vector<Signals>{Signals::None, Signals::None}));
+    EXPECT_EQ(calls, 2);
     EXPECT_TRUE(fake::kernel().waits().empty());
     EXPECT_TRUE(fake::kernel().closes().empty());
 }
 
 TEST_F(LoopTest, RunDropsAnInterruptNobodyWatches) {
-    Client line;
-    line.name = 'i';
-    line.log = &m_log;
+    auto calls = 0;
     fake::kernel().queue(m_port, interrupt_packet(LINE_KEY));
     EXPECT_EQ(m_loop.run(0), Status::TimeOut);
 
-    m_loop.watch_interrupts(LINE_KEY, line);
+    EXPECT_EQ(m_loop.watch_interrupts(LINE_KEY, [&calls] { ++calls; }), Status::Ok);
     fake::kernel().queue(m_port, interrupt_packet(LINE_KEY + 1));
     EXPECT_EQ(m_loop.run(0), Status::TimeOut);
-    EXPECT_EQ(m_log, "");
+    EXPECT_EQ(calls, 0);
+}
+
+TEST_F(LoopTest, WatchInterruptsKeepsTheFirstHandler) {
+    auto first = 0;
+    auto second = 0;
+    EXPECT_EQ(m_loop.watch_interrupts(LINE_KEY, [&first] { ++first; }), Status::Ok);
+    EXPECT_EQ(m_loop.watch_interrupts(LINE_KEY + 1, [&second] { ++second; }), Status::BadState);
+    fake::kernel().queue(m_port, interrupt_packet(LINE_KEY));
+    fake::kernel().queue(m_port, interrupt_packet(LINE_KEY + 1));
+
+    EXPECT_EQ(m_loop.run(0), Status::TimeOut);
+    EXPECT_EQ(first, 1);
+    EXPECT_EQ(second, 0);
+}
+
+TEST_F(LoopTest, WatchInterruptsRefusesAnEmptyHandler) {
+    EXPECT_EQ(m_loop.watch_interrupts(LINE_KEY, nullptr), Status::InvArgs);
+    EXPECT_EQ(m_loop.watch_interrupts(LINE_KEY, [] {}), Status::Ok);
 }
 } // namespace

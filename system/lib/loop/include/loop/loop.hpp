@@ -8,6 +8,7 @@
 #include <ours/signals.hpp>
 #include <ours/status.hpp>
 #include <ours/types.hpp>
+#include <ustl/function/function.hpp>
 #include <ustl/option.hpp>
 #include <ustl/result.hpp>
 #include <ustl/util/enum_bits.hpp>
@@ -330,13 +331,19 @@ class Loop final {
     [[nodiscard]]
     auto close(Key key) -> ours::Status;
 
-    /// Hands |waiter| every interrupt packet that carries |key|: those of an interrupt object the
-    /// caller bound to the Loop's port under that key, which needs a port made to take interrupts
-    /// (PortCreateOptions::BindToInterrupt). run() calls waiter.on_signals(Signals::None) once a
-    /// packet; the waiter acks the interrupt. Its answer is not read: there is no wait of the Loop's
-    /// to arm again or close. One interrupt per Loop, so a second call replaces the first. |waiter|
-    /// must outlive the Loop's run.
-    auto watch_interrupts(u64 key, Waiter &waiter) -> void;
+    /// Calls |on_interrupt| once for every interrupt packet that carries |key|.
+    ///
+    /// Behavior: the packets are those of an interrupt object the caller bound to the Loop's port
+    /// under |key|, which needs a port made to take interrupts (PortCreateOptions::BindToInterrupt),
+    /// and |on_interrupt| acks it. Like Waiter::on_signals(), it never waits and never calls run(),
+    /// and it may add(), resume() and close() slots. What it captures must outlive the Loop's run.
+    ///
+    /// Returns:
+    ///   - Ok: watching.
+    ///   - InvArgs: |on_interrupt| is empty. Nothing changes.
+    ///   - BadState: a handler is watching already, and stays: one interrupt per Loop.
+    [[nodiscard]]
+    auto watch_interrupts(u64 key, ustl::function::Function<void()> on_interrupt) -> ours::Status;
 
     /// Dispatches packets until port_wait answers anything but Ok, and
     /// returns that answer. This comment is its whole spec, and
@@ -358,7 +365,7 @@ class Loop final {
     ///
     /// For each packet port_wait hands out, in this order:
     ///   0. An Interrupt packet, which only the kernel queues (port_queue delivers User whatever
-    ///      its caller wrote), goes to the Waiter watching its key, if any, and is done with.
+    ///      its caller wrote), calls the handler watching its key, if any, and is done with.
     ///   1. Drop it, calling nothing, unless it is a SignalOne packet whose
     ///      key names a slot in use in its current life, and not suspended:
     ///      Key::from_raw() of the packet's key has an index below the
@@ -450,8 +457,8 @@ class Loop final {
 
     ours::Uandle m_port;
     std::span<Slot> m_slots;
-    /// What watch_interrupts() was given; null before it.
-    Waiter *m_interrupt_waiter = nullptr;
+    /// What watch_interrupts() was given; empty before it.
+    ustl::function::Function<void()> m_on_interrupt;
     u64 m_interrupt_key = 0;
 };
 } // namespace loop

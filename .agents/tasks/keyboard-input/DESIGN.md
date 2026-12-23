@@ -67,8 +67,8 @@ The driver is one thread on one `loop::Loop`, so interrupts, requests and closes
 a time and need no lock. Nothing in a row allocates or blocks. A reply that fails loses its events
 together with the connection.
 
-The driver's interrupt arrives on the Loop's port: the Loop has one way to hand an interrupt packet
-to a `loop::Waiter`.
+The driver's interrupt arrives on the Loop's port: the Loop calls, for each interrupt packet, the one
+callback `Loop::watch_interrupts()` was given.
 
 ### Shell
 

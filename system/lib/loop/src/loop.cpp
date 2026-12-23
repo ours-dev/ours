@@ -3,6 +3,7 @@
 #include <loop/loop.hpp>
 
 #include <memory>
+#include <utility>
 
 #include <ours/port.hpp>
 #include <ours/vdso.hpp>
@@ -110,9 +111,17 @@ auto Loop::close(Key const key) -> ours::Status {
     return ours::Status::Ok;
 }
 
-auto Loop::watch_interrupts(u64 const key, Waiter &waiter) -> void {
+auto Loop::watch_interrupts(u64 const key, ustl::function::Function<void()> on_interrupt)
+    -> ours::Status {
+    if (!on_interrupt) {
+        return ours::Status::InvArgs;
+    }
+    if (m_on_interrupt) {
+        return ours::Status::BadState;
+    }
     m_interrupt_key = key;
-    m_interrupt_waiter = &waiter;
+    m_on_interrupt = std::move(on_interrupt);
+    return ours::Status::Ok;
 }
 
 auto Loop::arm(u32 const index) -> ours::Status {
@@ -157,9 +166,8 @@ auto Loop::run(ours::Instant const deadline) -> ours::Status {
 
         // 0. Only the kernel queues an Interrupt packet.
         if (packet.type == ours::PacketType::Interrupt) {
-            if (m_interrupt_waiter != nullptr && packet.key == m_interrupt_key) {
-                // The answer is for a wait, and an interrupt has none.
-                auto _ = m_interrupt_waiter->on_signals(ours::Signals::None);
+            if (m_on_interrupt && packet.key == m_interrupt_key) {
+                m_on_interrupt();
             }
             continue;
         }
