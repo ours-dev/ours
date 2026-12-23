@@ -65,7 +65,7 @@ idle:
 
 // x86-64 SysV ABI requires RSP to be 16-byte aligned before `call start_kernel`.
 .object KERNEL_STACK, type=bss, scope=global, align=16
-    .skip (PAGE_SIZE << 2) // 16K
+    .skip KERNEL_STACK_SIZE
 .label KERNEL_STACK_END, global
 .end_object
 
