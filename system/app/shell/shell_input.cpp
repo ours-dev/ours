@@ -12,6 +12,7 @@
 #include <string_view>
 #include <utility>
 
+#include <ort/debug.hpp>
 #include <ort/startup.hpp>
 #include <prot/input.hpp>
 #include <prot/input_client.hpp>
@@ -209,20 +210,23 @@ auto Input::read(std::span<char> const bytes) -> ustl::Result<usize, Status> {
     }
 }
 
+auto Input::drop_keyboard(Status const why) -> void {
+    auto _ = ort::debug_line({"shell: keyboard lost: ", ours::to_string(why)});
+    auto _ = ours::handle_close(m_keys);
+    m_keys = Uandle::Invalid;
+    m_held = false;
+}
+
 auto Input::read_keys(std::span<char> const bytes) -> ustl::Result<usize, Status> {
     auto const reply = prot::input::take_reply(m_keys);
-    if (reply.is_err() || reply->status != Status::Ok) {
-        // The driver is gone, or another program holds the keyboard: serial goes on alone.
-        auto _ = ours::handle_close(m_keys);
-        m_keys = Uandle::Invalid;
+    if (reply.is_err()) {
+        drop_keyboard(reply.unwrap_err());
         return ustl::ok(usize{0});
     }
-    m_held = true;
-    // The next Read is asked at once, so that one is always out. A driver gone since the reply shows
-    // as PeerClosed on the wait.
-    auto _ = prot::input::send_read(m_keys);
-    if (auto const status = wait_on(m_keys, KEYS_PACKET); status != Status::Ok) {
-        return ustl::err(status);
+    // AlreadyBound: another program holds the keyboard.
+    if (reply->status != Status::Ok) {
+        drop_keyboard(reply->status);
+        return ustl::ok(usize{0});
     }
     static_assert(prot::input::MAX_EVENTS <= ours::MAX_DEBUG_READ, "a key types at most one byte");
     auto typed = usize{0};
@@ -230,6 +234,16 @@ auto Input::read_keys(std::span<char> const bytes) -> ustl::Result<usize, Status
         if (auto const byte = terminal_byte(event); byte.is_some()) {
             bytes[typed++] = *byte;
         }
+    }
+    // The next Read is asked at once, so that one is always out: with none, no reply ever comes. A
+    // driver gone once it is sent shows as PeerClosed on the wait.
+    if (auto const status = prot::input::send_read(m_keys); status != Status::Ok) {
+        drop_keyboard(status);
+        return ustl::ok(typed);
+    }
+    m_held = true;
+    if (auto const status = wait_on(m_keys, KEYS_PACKET); status != Status::Ok) {
+        return ustl::err(status);
     }
     return ustl::ok(typed);
 }

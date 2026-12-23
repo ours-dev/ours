@@ -59,6 +59,9 @@ class Input final {
     [[nodiscard]]
     auto wait_on(ours::Uandle channel, u64 key) -> ours::Status;
 
+    /// Says why the keyboard is gone and closes its connection, leaving serial the only source.
+    auto drop_keyboard(ours::Status why) -> void;
+
     /// The keys of one reply off the keyboard's connection, and the next Read sent.
     [[nodiscard]]
     auto read_keys(std::span<char> bytes) -> ustl::Result<usize, ours::Status>;
@@ -72,7 +75,7 @@ class Input final {
     ours::Uandle m_serial = ours::Uandle::Invalid;
     /// Whether the reader owes an answer.
     bool m_asked = false;
-    /// Set by the keyboard's first reply.
+    /// Whether a reply has come and the next Read is out.
     bool m_held = false;
 };
 } // namespace shell
