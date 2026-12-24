@@ -7,7 +7,6 @@
 #include <ours/mm/cpu_local.hpp>
 #include <ours/platform/timer.hpp>
 #include <ours/sync/spin_lock.hpp>
-#include <ours/task/balancer.hpp>
 #include <ours/task/rr.hpp>
 #include <ours/task/run_queue.hpp>
 #include <ours/task/schedule.hpp>
@@ -65,6 +64,8 @@ class Scheduler {
     };
 
     class Pi;
+    /// Where threads should be (balancer.hpp).
+    class Balancer;
     class Current;
 
     /// First thing a freshly spawned thread must do: the far end of the switch to it
@@ -230,7 +231,6 @@ class Scheduler {
 
   private:
     class Migrator;
-    friend class Balancer;
     friend class RunQueueGuard;
     /// The tests' reading of a CPU's queue and placing of its threads, under its
     /// run queue lock (kernel/tests/scheduler_test_access.hpp).
@@ -412,11 +412,6 @@ class Scheduler {
     TA_REQUIRES(get_lock())
     auto set_slice_deadline(Thread *thread) -> void;
 
-    /// Takes waiting threads from a busier CPU (Balancer::steal_work()) when
-    /// StealPolicy::balance_period() has passed since this CPU last did. On this CPU, with no run queue lock held, from a
-    /// preemption: the end of every slice is one, and there is no tick to do it from.
-    auto balance_if_due() -> void;
-
     /// [MP] Takes migrating_threads_lock only long enough to swap the list
     /// out, then works on the private copy unlocked. TA_EXCLUDES and not
     /// TA_ACQUIRE: the lock is acquired and released within.
@@ -456,8 +451,6 @@ class Scheduler {
     gktl::Canary m_canary{this};
     RunQueue m_run_queue;
     usize m_num_switches;
-    /// When this CPU next looks for a busier one. Read and written by this CPU alone.
-    TimePoint<> m_next_balance{};
 
     Thread *m_idle_thread;
 
@@ -571,25 +564,6 @@ class TA_SCOPED_CAPABILITY RunQueueGuard {
     Scheduler &m_scheduler;
     Guard<sync::SpinLock, IrqSave> m_guard;
 };
-
-template <typename F>
-auto Scheduler::with_target_rq(Thread *thread, CpuNum const first, F f) -> CpuNum {
-    for (auto cpu = first;; cpu = Balancer::select_target_cpu(thread)) {
-        auto &self = Current::get(cpu);
-        self.m_canary.verify<Self>();
-
-        RunQueueGuard guard{self};
-        // Refused only while some active CPU may run the thread, which the next selection then
-        // names, so this ends.
-        if (self.is_state_active() || thread->scheduler_state()
-                                          .cpu_affinity()
-                                          .get_available_mask(peek_active_mask())
-                                          .none()) {
-            f(guard);
-            return cpu;
-        }
-    }
-}
 
 template <typename F>
 auto Scheduler::with_thread_rq(Thread &thread, F f) -> void {

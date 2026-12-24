@@ -40,6 +40,7 @@ source_set("scheduler") {
     "scheduler_domains.cpp",
     "sched_clock.cpp",
     "scheduler_features.cpp",
+    "steal_policy.cpp",
     "scheduler.cpp",
     "scheduler_pi.cpp",
     "scheduler_migrator.cpp",
@@ -57,9 +58,11 @@ source_set("scheduler") {
     "//kernel/lib/gktl:headers",
     "//kernel/lib/kconcurrent",
     "//kernel/lib/ktl:headers",
-    "//kernel/lib/sched_domain",
     "//kernel/mm:headers",
     "//system/lib/lockdep",
   ]
+
+  # ours/task/balancer.hpp holds a CPU's scheduling domains.
+  public_deps = [ "//kernel/lib/sched_domain" ]
   visibility = [ "*" ]
 }

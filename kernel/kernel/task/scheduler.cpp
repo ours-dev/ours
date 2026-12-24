@@ -65,10 +65,10 @@
 #include <ours/ipi_service.hpp>
 #include <ours/lockdep.hpp>
 #include <ours/task/auto_preempt_disabler.hpp>
+#include <ours/task/balancer.hpp>
 #include <ours/task/idle_thread.hpp>
 #include <ours/task/schedule.hpp>
 #include <ours/task/scheduler.hpp>
-#include <ours/task/scheduler_domains.hpp>
 #include <ours/task/scheduler_features.hpp>
 #include <ours/task/scheduler_state.hpp>
 #include <ours/task/thread.hpp>
@@ -249,6 +249,25 @@ auto Scheduler::on_thread_dead(Thread *thread) -> void {
     [[maybe_unused]]
     auto &ctx = thread->scheduler_state();
     // ctx.schedule()->on_thread_dead(m_run_queue, thread);
+}
+
+template <typename F>
+auto Scheduler::with_target_rq(Thread *thread, CpuNum const first, F f) -> CpuNum {
+    for (auto cpu = first;; cpu = Balancer::select_target_cpu(thread)) {
+        auto &self = Current::get(cpu);
+        self.m_canary.verify<Self>();
+
+        RunQueueGuard guard{self};
+        // Refused only while some active CPU may run the thread, which the next selection then
+        // names, so this ends.
+        if (self.is_state_active() || thread->scheduler_state()
+                                          .cpu_affinity()
+                                          .get_available_mask(peek_active_mask())
+                                          .none()) {
+            f(guard);
+            return cpu;
+        }
+    }
 }
 
 /// Unpark don't really cause entry into reschedule routine. It just
@@ -1198,20 +1217,9 @@ auto Scheduler::Current::preempt(Thread *curr) -> void {
 
     // Before the pick, so that it chooses among what was taken.
     if (curr != self.m_idle_thread) {
-        self.balance_if_due();
+        Balancer::Current::get().balance_if_due();
     }
     return self.reschedule_common(curr, Mode::Preempt);
-}
-
-auto Scheduler::balance_if_due() -> void {
-    auto const period = StealPolicy::balance_period();
-    auto const now = time::SteadyClock::now();
-    if (period.count() == 0 || now < m_next_balance) {
-        return;
-    }
-    // Set first: the look lets a preemption in as it ends, which comes back here.
-    m_next_balance = now + period;
-    auto _ = Balancer::steal_work(m_run_queue.m_which_cpu, Cpu::online_mask());
 }
 
 auto Scheduler::Current::reschedule(Thread *curr) -> void {

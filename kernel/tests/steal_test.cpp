@@ -49,7 +49,7 @@
 #include <ours/task/cpu_hotplug.hpp>
 #include <ours/task/scheduler.hpp>
 #include <ours/task/scheduler_common.hpp>
-#include <ours/task/scheduler_domains.hpp>
+#include <ours/task/steal_policy.hpp>
 #include <ours/task/thread.hpp>
 #include <ours/time/clock.hpp>
 #include <ours/time/clock_source.hpp>
@@ -64,7 +64,7 @@
 namespace ours {
 namespace {
     using task::AutoPreemptDisabler;
-    using task::Balancer;
+    using Balancer = task::Scheduler::Balancer;
     using task::Scheduler;
     using task::StealPolicy;
     using task::Thread;
@@ -374,7 +374,7 @@ namespace {
 
         usize cpus = 1;
         usize batch = 1;
-        for (auto const &domain: task::domains_of(pair.thief).view()) {
+        for (auto const &domain: Balancer::Current::get(pair.thief).domains().view()) {
             cpus += (domain.span & Cpu::online_mask()).count();
             if (domain.span.test(pair.victim)) {
                 batch = StealPolicy::max_batch(domain.kind);
@@ -403,7 +403,7 @@ namespace {
     /// |except|: the first one in the tiers up to the one with the victim.
     /// INVALID_CPU_NUM when there is none.
     auto third_cpu(Pair const pair, CpuNum const except = INVALID_CPU_NUM) -> CpuNum {
-        for (auto const &domain: task::domains_of(pair.thief).view()) {
+        for (auto const &domain: Balancer::Current::get(pair.thief).domains().view()) {
             auto others = domain.span & Cpu::online_mask();
             others.set(pair.victim, false);
             others.set(pair.thief, false);

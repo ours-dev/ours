@@ -15,7 +15,7 @@
 #include <ours/cpu_mask.hpp>
 #include <ours/task/balancer.hpp>
 #include <ours/task/scheduler.hpp>
-#include <ours/task/scheduler_domains.hpp>
+#include <ours/task/steal_policy.hpp>
 
 #include <string_view>
 
@@ -27,7 +27,7 @@
 namespace ours {
 namespace {
     using sched_domain::Knob;
-    using task::Balancer;
+    using Balancer = task::Scheduler::Balancer;
     using task::Scheduler;
     using task::StealPolicy;
 

@@ -229,7 +229,7 @@ auto IdleThread::loop() -> void {
             // and looks again only when an interrupt wakes it (item 23 of
             // docs/repairs/261103/kernel-task-sched.md).
             if (!scheduler.num_runnable() &&
-                0 == Balancer::steal_work(Cpu::id(), Cpu::online_mask())) {
+                0 == Scheduler::Balancer::steal_work(Cpu::id(), Cpu::online_mask())) {
                 auto const now = start_halt();
                 m_arch.idle(m_last_halt, until_next_deadline(now));
                 m_last_halt = end_halt();

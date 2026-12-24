@@ -7,7 +7,7 @@
 #include <ours/cpu_mask.hpp>
 #include <ours/task/balancer.hpp>
 #include <ours/task/scheduler.hpp>
-#include <ours/task/scheduler_domains.hpp>
+#include <ours/task/steal_policy.hpp>
 #include <ours/task/thread.hpp>
 #include <ours/time/clock.hpp>
 
@@ -72,7 +72,7 @@ namespace {
         // As many as the tier between the two asks a CPU to hold before one is taken from it: one
         // runs and the rest wait. Across nodes that is more than within one.
         usize num_sharers = 0;
-        for (auto const &domain: task::domains_of(busy).view()) {
+        for (auto const &domain: task::Scheduler::Balancer::Current::get(busy).domains().view()) {
             if (domain.span.test(idle)) {
                 num_sharers = task::StealPolicy::min_runnable(domain.kind);
                 break;
@@ -102,7 +102,7 @@ namespace {
 
         auto either = CpuMask::of(busy);
         either.set(idle);
-        auto const steals = task::Balancer::num_steals(idle);
+        auto const steals = task::Scheduler::Balancer::num_steals(idle);
         for (auto *const thread: threads) {
             if (thread != nullptr) {
                 thread->set_cpu_affinity_hard(either);
@@ -110,7 +110,7 @@ namespace {
         }
         // Nothing but the change of affinity tells |idle|. Short, as a timer may wake it later.
         _ = Thread::Current::sleep_for(TAKEN_WITHIN, task::Interruptible::No);
-        auto const taken = task::Balancer::num_steals(idle) - steals;
+        auto const taken = task::Scheduler::Balancer::num_steals(idle) - steals;
 
         STOP.store(true, std::memory_order_release);
         bool joined = true;
@@ -154,7 +154,7 @@ namespace {
             }
         }
 
-        auto const steals = task::Balancer::num_steals(other);
+        auto const steals = task::Scheduler::Balancer::num_steals(other);
         auto either = CpuMask::of(crowded);
         either.set(other);
         for (auto *const thread: extra) {
@@ -164,7 +164,7 @@ namespace {
         }
         // Both CPUs stay busy throughout, so no idle loop looks for them.
         auto _ = Thread::Current::sleep_for(WINDOW, task::Interruptible::No);
-        auto const taken = task::Balancer::num_steals(other) - steals;
+        auto const taken = task::Scheduler::Balancer::num_steals(other) - steals;
 
         STOP.store(true, std::memory_order_release);
         bool joined = true;

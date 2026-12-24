@@ -49,14 +49,18 @@
   discipline renews a spent slice in `update_thread()` (2026-12-23; not a change
   to each discipline's `set_next_thread()`, which would have meant editing
   `fair.cpp`).
-- Which CPU a thread should be on is `Balancer`'s to decide
-  (`select_target_cpu()`, `steal_work()`); taking a thread off one queue and
+- Which CPU a thread should be on is `Scheduler::Balancer`'s to decide
+  (`select_target_cpu()`, `steal_work()`), and it keeps each CPU's time of its
+  next look. It is nested in `Scheduler` as `Pi` is, and defined in
+  `balancer.hpp` for its callers outside; not a by-value member of
+  `Scheduler`, which would put its whole definition in `scheduler.hpp` (the
+  user's call of 2026-12-24). Taking a thread off one queue and
   onto another is `Scheduler`'s (`pull_queued()`), which alone knows which
   threads may move (2026-12-23; not a balancer that walks run queues itself,
   which would have to keep `on_cpu` and placement right a second time). Work
   stealing is a pull by a CPU for itself, made by its idle thread before it
-  halts (`Balancer::steal_work()`, called from `IdleThread::run()`; the user's
-  call of 2026-11-05) and callable by any CPU for any CPU, so that a load
+  halts (`Scheduler::Balancer::steal_work()`, from `IdleThread::run()`; the
+  user's call of 2026-11-05) and callable by any CPU for any CPU, so that a load
   balancer can make one CPU take work for another (the user's call of
   2026-11-06). It holds preemption off for the whole call, takes no lock on
   entry, and two calls at once for one thief are not serialised (repair item
@@ -66,12 +70,15 @@
   queue lock in the middle of the pick. It moves a thread in two steps, each
   under one run queue lock and never both, as `Scheduler::Current::deactivate()`
   does; no order of run queue locks is defined. What the scheduler looks at is a
-  table, not a question to the memory manager: `domains_of(cpu)`
-  (`kernel/lib/sched_domain`, built once from the node table in
+  table, not a question to the memory manager: each CPU's
+  `Scheduler::Balancer` holds its tiers nearest first, each of a kind
+  (`domains()`), built once from the node table in
   `kernel/kernel/task/scheduler_domains.cpp`, the one file of the scheduler that
-  knows `mm::CpuNodeMap`), the CPU's tiers nearest first, each of a kind (the
+  knows `mm::CpuNodeMap`; the pure part is `kernel/lib/sched_domain` (the
   user's call of 2026-11-05; it is the role of Linux's `sched_domain` and
-  Zircon's `CpuSearchSet`). A new kind of distance is one more kind of tier,
+  Zircon's `CpuSearchSet`). Every walk of the tiers goes through the one in
+  `Balancer` (2026-12-24, the user's call; not a shared table behind a free
+  function). A new kind of distance is one more kind of tier,
   built there, and its knobs. The numbers that say how deep a queue must be to
   be worth taking from and how many threads one look takes are knobs, named by
   `sched_domain::Knob` with a default and a range, kept by `task::StealPolicy`
