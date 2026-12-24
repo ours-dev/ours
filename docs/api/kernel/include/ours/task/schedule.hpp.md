@@ -102,12 +102,9 @@ USTL_DYN_MEMBER(NumQueued, num_queued,);
 
 [Required] Number of threads queued on |rq|'s CPU for this discipline.
 
-The RunQueue is the parameter every other entry point takes, and it is what says
-*which CPU* is being asked about. Without it the only implementation a
-discipline can write is "the CPU I happen to be running on" -- which is
-precisely the assumption that broke every cross-CPU wakeup, since
-Scheduler::do_unpark_thread() runs on the waker and manipulates the target's
-queues.
+**Behavior**
+
+a wake can query a remote queue, so the count is for |rq|, not the waker's CPU.
 
 **Preconditions**
 

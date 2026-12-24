@@ -19,6 +19,7 @@
 #include <ours/time/clock.hpp>
 
 #include <atomic>
+#include <utility>
 
 #include <arch/auto_interrupt_disabler.hpp>
 #include <ktest/ktest.hpp>
@@ -100,6 +101,43 @@ namespace {
                     "no other CPU may run it, so it waits for this one");
         EXPECT_TRUE(join(thread) && RAN_ON.load(std::memory_order_relaxed) == woken.here,
                     "and it runs there");
+    }
+
+    KTEST(WakePlace, BatchChecksAffinityForEachThread) {
+        if (Scheduler::peek_active_mask().count() < 2) {
+            KTEST_SKIP("one active CPU, nowhere else to queue the second thread");
+        }
+        auto *const pinned = spawn_unstarted("wake_place/pinned_batch");
+        ASSERT_TRUE(pinned != nullptr, "a thread that must stay");
+        auto *const movable = spawn_unstarted("wake_place/movable_batch");
+        if (movable == nullptr) {
+            auto _ = pinned->resume();
+            EXPECT_TRUE(join(pinned), "release the first thread");
+        }
+        ASSERT_TRUE(movable != nullptr, "a thread that can move");
+
+        Thread::UnparkList batch;
+        batch.push_back(*pinned);
+        batch.push_back(*movable);
+        bool stayed = false;
+        bool moved = false;
+        {
+            task::AutoPreemptDisabler const no_preemption;
+            arch::AutoInterruptDisabler const no_interrupts;
+            auto const here = Cpu::id();
+            pinned->set_cpu_affinity_hard(CpuMask::of(here));
+            Scheduler::Current::set_active(false);
+            Scheduler::unpark_thread(std::move(batch), UnparkOptions::ThisCpu);
+            // Read before the local CPU can take work again. Even a thread that
+            // already finished retains its last CPU in its placement.
+            stayed = pinned->curr_cpu() == here;
+            moved = movable->curr_cpu() != here;
+            Scheduler::Current::set_active(true);
+        }
+        EXPECT_TRUE(stayed, "the pinned thread waits here");
+        EXPECT_TRUE(moved, "the next thread is queued elsewhere");
+        EXPECT_TRUE(join(pinned), "the pinned thread finishes");
+        EXPECT_TRUE(join(movable), "the movable thread finishes");
     }
 } // namespace
 } // namespace ours

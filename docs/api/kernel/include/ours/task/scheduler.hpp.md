@@ -60,38 +60,28 @@ makes it the run queue's current thread.
 static auto unpark_thread(Thread *thread, UnparkOptions = UnparkOptions::None) -> CpuNum;
 ```
 
-The caller holds |thread|'s PI lock and keeps it: this neither takes nor drops
-it, it only puts the thread on a runqueue. It used to be declared
-TA_ACQUIRE(thread->get_pi_lock()), and two callers in Thread::suspend_or_kill()
-took that literally -- they unguard()ed their Guard first, on the theory that
-this call would release the lock for them, and so leaked it.
-
-Answers the CPU |thread| was put on. A guess at where it will run: a CPU with
-nothing to do may take it from that queue at once.
-
-**Preconditions**
-
-- `TA_REQUIRES(thread->get_pi_lock())`
-
-## ours::task::Scheduler::migrate_thread
-
-```cpp
-static auto migrate_thread(Thread *thread) -> void;
-```
-
-Gets |thread| off a CPU its hard affinity excludes.
+Makes |thread| ready and returns the CPU it was queued on.
 
 **Behavior**
 
-a thread that waits in that CPU's queue is queued elsewhere before the return,
-and one that runs there leaves at that CPU's next reschedule, which is asked
-for. One on no run queue is left alone, as its CPU is chosen when it is woken.
-So is one that no active CPU may run.
+the caller keeps the PI lock. Another CPU may take the thread from the selected
+queue before it runs.
 
 **Preconditions**
 
 - `TA_REQUIRES(thread->get_pi_lock())`
-- The caller holds |thread|'s PI lock.
+
+## ours::task::Scheduler::unpark_thread
+
+```cpp
+static auto unpark_thread(Thread::UnparkList, UnparkOptions = UnparkOptions::None) -> void;
+```
+
+Makes each thread ready and requests rescheduling once for the batch.
+
+**Behavior**
+
+takes and releases each thread's PI lock separately.
 
 ## ours::task::Scheduler::interrupt_if_running
 
@@ -120,12 +110,14 @@ static auto set_cpu_affinity(Thread *thread, CpuMask const &affinity, CpuAffinit
     -> void;
 ```
 
-Installs |affinity| and moves |thread| if it has to (migrate_thread()).
+Installs |affinity| and moves |thread| off an excluded CPU if another can run
+it.
 
 **Behavior**
 
-takes |thread|'s PI lock. The calling thread has moved by the return if it is
-preemptible, and moves at its next preemption point if not.
+takes the thread's PI lock. A queued thread moves before return, a running one
+at its next reschedule, and a blocked one is placed when woken. A preemptible
+caller changing its own affinity moves before return.
 
 ## ours::task::Scheduler::thread_base_profile_changed
 

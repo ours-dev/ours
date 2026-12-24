@@ -68,18 +68,9 @@ class RunQueue {
     friend class Scheduler;
 
   public:
-    /// Records that this RunQueue's CPU should preempt what it is running.
+    /// Requests preemption on the CPU that owns this queue.
     ///
-    /// |m_which_cpu|, not add_pending()'s default. The default is the mask of
-    /// the CPU *executing* the call, and a RunQueue is not always the running
-    /// CPU's: Scheduler::do_unpark_thread() reaches into the target CPU's
-    /// RunQueue from the waker, and every entry point of a discipline is handed a
-    /// RunQueue that may be remote for the same reason. Left at the default, a
-    /// cross-CPU wakeup marked the waker as needing to preempt and told the
-    /// target nothing.
-    ///
-    /// This is the one place that rule is written down; callers say
-    /// `mark_preempt_pending()` and the local case falls out of it.
+    /// Behavior: a remote wake targets the destination CPU, not the waker.
     auto mark_preempt_pending() -> void {
         m_curr_thread->preemption_state().add_pending(CpuMask::of(m_which_cpu));
     }
@@ -115,12 +106,9 @@ class RunQueue {
         return m_rqlock;
     }
 
-    /// The CPU this run queue is -- never `Cpu::id()`.
+    /// The CPU that owns this queue.
     ///
-    /// A RunQueue handed to a discipline is not always the running CPU's:
-    /// `Scheduler::do_unpark_thread()` runs on the waker and mutates the
-    /// target's queue. Reading the executing CPU instead is the mistake this
-    /// subsystem has already made once.
+    /// Behavior: this can differ from `Cpu::id()` when a waker updates a remote queue.
     [[nodiscard]]
     FORCE_INLINE
     auto which_cpu() const -> CpuNum {

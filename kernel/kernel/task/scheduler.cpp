@@ -42,7 +42,7 @@
 ///                        wakeup; then enqueues it and marks it Queued here.
 ///
 /// A move deactivates under the source queue's lock and activates under the
-/// destination's, never holding both. migrate_thread() moves a waiting thread
+/// destination's, never holding both. enforce_affinity() moves a waiting thread
 /// directly. A running thread must switch off its stack before
 /// complete_context_switch() can finish the move. A wake uses activate_thread()
 /// alone.
@@ -58,7 +58,7 @@
 /// Both return void, and assert in a debug build that the Status underneath
 /// them is Ok. No schedule refuses an enqueue. A dequeue is delayed
 /// (Status::Delayed) only for a sleeper, with DequeueOptions::Sleep, and
-/// deactivate_thread's callers never pass it: a delayed one would leave a
+/// deactivate_thread never passes it: a delayed one would leave a
 /// thread marked Migrating while it is in fact still queued.
 
 #include <ours/cpu.hpp>
@@ -186,7 +186,7 @@ auto Scheduler::on_thread_init(Thread *thread, BaseProfile const &profile, CpuNu
         } else {
             // A caller-pinned thread. The pin is recorded as the affinity and
             // not merely honoured here, so that everything downstream -- the
-            // re-selection do_unpark_thread() performs, a future migration --
+            // re-selection on wake, a future migration --
             // reaches the same conclusion from the thread's own state instead
             // of from a decision only this function saw.
             //
@@ -270,65 +270,45 @@ auto Scheduler::with_target_rq(Thread *thread, CpuNum const first, F f) -> CpuNu
     }
 }
 
-/// Unpark don't really cause entry into reschedule routine. It just
-/// add a task to the run-queue.
-///
-/// If the CPU is to pick again for the new task (preempt_if_needed()), it is
-/// asked to, and does so on the nearest possible occasion.
-auto Scheduler::unpark_thread(Thread *thread, UnparkOptions options) -> CpuNum {
-    DEBUG_ASSERT(thread != Thread::Current::get());
-
+auto Scheduler::place_woken_thread(Thread *thread, UnparkOptions const options, CpuMask &pending)
+    -> CpuNum {
     wait_until_off_cpu(*thread);
     auto const first =
         !!(options & UnparkOptions::ThisCpu) ? Cpu::id() : Balancer::select_target_cpu(thread);
-    CpuMask to_tell;
-    auto const target_cpu =
-        with_target_rq(thread, first, [thread, options, &to_tell](RunQueueGuard &guard) {
-            auto &target = guard.scheduler();
-            target.m_run_queue.m_rqlock.assert_held();
-            // Held by the caller, which the analysis cannot follow into a lambda.
-            thread->get_pi_lock().assert_held();
-            to_tell = target.do_unpark_thread(thread, options, {});
-        });
+    return with_target_rq(thread, first, [thread, &pending](RunQueueGuard &guard) {
+        auto &target = guard.scheduler();
+        target.m_run_queue.m_rqlock.assert_held();
+        thread->get_pi_lock().assert_held();
+        DEBUG_ASSERT(thread != target.m_run_queue.m_curr_thread);
+        using enum Thread::State;
+        DEBUG_ASSERT(thread->state() & (Initial | Suspend | Parked | Sleeping));
 
-    reschedule_mask(to_tell);
+        thread->set_state_ready();
+        target.activate_thread(thread, EnqueueOptions::WakeUp);
+        pending |= target.reschedule_targets(*thread, pending);
+        thread->scheduler_state().required_schedule()->on_thread_unpark(target.m_run_queue, thread);
+    });
+}
+
+auto Scheduler::unpark_thread(Thread *thread, UnparkOptions const options) -> CpuNum {
+    DEBUG_ASSERT(thread != Thread::Current::get());
+    CpuMask pending;
+    auto const target_cpu = place_woken_thread(thread, options, pending);
+    reschedule_mask(pending);
     return target_cpu;
 }
 
-auto Scheduler::unpark_thread(Thread::UnparkList threads, UnparkOptions options) -> void {
-    CpuMask to_resched;
+auto Scheduler::unpark_thread(Thread::UnparkList threads, UnparkOptions const options) -> void {
+    CpuMask pending;
     while (!threads.empty()) {
         auto *const thread = &threads.front().value();
         threads.pop_front();
-
-        // <Thread>, not <Self>: inside Scheduler, Self is Scheduler, and a
-        // canary seeded with magic<Thread>() never equals magic<Scheduler>().
-        // Three call sites in this file verified a Thread with Scheduler's
-        // magic (here, reschedule_mask() and the scheduler's tick), so the first
-        // unpark of the boot died in the check rather than in anything real.
         thread->m_canary.verify<Thread>();
-        // IrqSave only: the reschedule this may call for is collected in
-        // |to_resched| and requested after the loop, once no PI lock is held.
-        Guard<sync::ChainSpinLock, IrqSave> thread_guard{thread->get_pi_lock()};
 
-        wait_until_off_cpu(*thread);
-        auto const first =
-            !!(options & UnparkOptions::ThisCpu) ? Cpu::id() : Balancer::select_target_cpu(thread);
-        with_target_rq(thread, first, [thread, options, &to_resched](RunQueueGuard &guard) {
-            auto &target = guard.scheduler();
-            target.m_run_queue.m_rqlock.assert_held();
-            thread->get_pi_lock().assert_held();
-            // Those already to be told are passed over, so that each thread wakes another CPU.
-            to_resched |= target.do_unpark_thread(thread, options, to_resched);
-        });
+        Guard<sync::ChainSpinLock, IrqSave> const thread_guard{thread->get_pi_lock()};
+        place_woken_thread(thread, options, pending);
     }
-
-    reschedule_mask(to_resched);
-}
-
-auto Scheduler::reschedule(CpuNum cpu) -> void {
-    if (cpu == Cpu::id()) {
-    }
+    reschedule_mask(pending);
 }
 
 auto Scheduler::reschedule_mask(CpuMask const &mask) -> void {
@@ -425,7 +405,7 @@ auto Scheduler::set_cpu_affinity(Thread *thread, CpuMask const &affinity, CpuAff
 
     {
         // Holds off a wake and a block of |thread|, so that whether it is on a run queue does not
-        // change under migrate_thread().
+        // change under enforce_affinity().
         Guard<sync::ChainSpinLock, lockdep::IrqSaveAndPreemptDisable> const guard{
             thread->get_pi_lock()};
 
@@ -439,7 +419,7 @@ auto Scheduler::set_cpu_affinity(Thread *thread, CpuMask const &affinity, CpuAff
                 so.m_affinity.set_affinity_soft(affinity);
                 break;
         }
-        migrate_thread(thread);
+        enforce_affinity(thread);
     }
 
     // The caller is running here and the request above sends this CPU no interrupt. Cpu::id() may
@@ -455,7 +435,7 @@ auto Scheduler::is_misplaced(Thread &thread, CpuNum const cpu) -> bool {
            !affinity.get_available_mask(peek_active_mask()).none();
 }
 
-auto Scheduler::migrate_thread(Thread *thread) -> void {
+auto Scheduler::enforce_affinity(Thread *thread) -> void {
     // Only a runnable thread is somewhere. Asked once: a preemption moves it between Ready and
     // Running at any time, and two questions could miss both.
     if (!thread->is_state_runnable()) {
@@ -464,8 +444,8 @@ auto Scheduler::migrate_thread(Thread *thread) -> void {
 
     bool was_queued = false;
     auto running_on = INVALID_CPU_NUM;
-    CpuMask to_tell;
-    with_thread_rq(*thread, [thread, &was_queued, &running_on, &to_tell](RunQueueGuard &guard) {
+    CpuMask pending;
+    with_thread_rq(*thread, [thread, &was_queued, &running_on, &pending](RunQueueGuard &guard) {
         auto &from = guard.scheduler();
         from.m_run_queue.m_rqlock.assert_held();
         auto const here = from.m_run_queue.m_which_cpu;
@@ -474,7 +454,7 @@ auto Scheduler::migrate_thread(Thread *thread) -> void {
             // Waiting here under a mask that may now let an idle CPU have it.
             if (state.placement().state == Placement::State::Queued) {
                 if (auto const idle = Balancer::idle_cpu_for(*thread, here, {})) {
-                    to_tell.set(*idle);
+                    pending.set(*idle);
                 }
             }
             return;
@@ -483,7 +463,7 @@ auto Scheduler::migrate_thread(Thread *thread) -> void {
             state.runqueue_state().is_active()) {
             // It may have just been preempted here, with this CPU still on its stack.
             wait_until_off_cpu(*thread);
-            from.deactivate_thread(thread, DequeueOptions::None);
+            from.deactivate_thread(thread);
             was_queued = true;
         } else {
             // It runs there, and leaves at a reschedule of that CPU.
@@ -492,16 +472,11 @@ auto Scheduler::migrate_thread(Thread *thread) -> void {
     });
 
     if (was_queued) {
-        with_target_rq(thread, Balancer::select_target_cpu(thread),
-                       [thread, &to_tell](RunQueueGuard &guard) {
-                           auto &target = guard.scheduler();
-                           target.m_run_queue.m_rqlock.assert_held();
-                           to_tell = target.finish_transition(thread, {});
-                       });
+        finish_migration(thread, pending);
     } else if (running_on != INVALID_CPU_NUM) {
-        to_tell.set(running_on);
+        pending.set(running_on);
     }
-    reschedule_mask(to_tell);
+    reschedule_mask(pending);
 }
 
 auto Scheduler::interrupt_if_running(Thread &thread) -> void {
@@ -516,35 +491,31 @@ auto Scheduler::interrupt_if_running(Thread &thread) -> void {
     }
 }
 
-auto Scheduler::process_migrating_threads(SchedTime now) -> void {
+auto Scheduler::drain_pending_migrations() -> void {
     Thread::MigratingList migrating_threads;
     {
         Guard<SpinLock, IrqSave> guard{m_run_queue.m_migrating_threads_lock};
         m_run_queue.m_migrating_threads.swap(migrating_threads);
     }
 
-    CpuMask to_resched;
+    CpuMask pending;
     while (!migrating_threads.empty()) {
-        auto const to_migrate = &migrating_threads.front().value();
+        auto *const thread = &migrating_threads.front().value();
         migrating_threads.pop_front();
-
-        with_target_rq(to_migrate, Balancer::select_target_cpu(to_migrate),
-                       [to_migrate, &to_resched](RunQueueGuard &guard) {
-                           auto &target = guard.scheduler();
-                           target.m_run_queue.m_rqlock.assert_held();
-                           to_resched |= target.finish_transition(to_migrate, to_resched);
-                       });
+        finish_migration(thread, pending);
     }
-
-    reschedule_mask(to_resched);
+    reschedule_mask(pending);
 }
 
-auto Scheduler::finish_transition(Thread *thread, CpuMask const &told) -> CpuMask {
-    m_run_queue.m_rqlock.assert_held();
-    DEBUG_ASSERT(thread->scheduler_state().placement().state == Placement::State::Migrating);
-
-    activate_thread(thread, EnqueueOptions::None);
-    return cpus_to_tell(*thread, told);
+auto Scheduler::finish_migration(Thread *thread, CpuMask &pending) -> void {
+    auto const first = Balancer::select_target_cpu(thread);
+    with_target_rq(thread, first, [thread, &pending](RunQueueGuard &guard) {
+        auto &target = guard.scheduler();
+        target.m_run_queue.m_rqlock.assert_held();
+        DEBUG_ASSERT(thread->scheduler_state().placement().state == Placement::State::Migrating);
+        target.activate_thread(thread, EnqueueOptions::None);
+        pending |= target.reschedule_targets(*thread, pending);
+    });
 }
 
 FORCE_INLINE
@@ -713,7 +684,7 @@ auto Scheduler::complete_context_switch() -> void {
     // another CPU can run it. Only this CPU adds to the list, with interrupts off, so it is read
     // without the lock.
     if (!self.m_run_queue.m_migrating_threads.empty()) [[unlikely]] {
-        self.process_migrating_threads(self.m_run_queue.clock());
+        self.drain_pending_migrations();
     }
 }
 
@@ -819,7 +790,7 @@ auto Scheduler::reschedule_common(Thread *curr, Mode mode) -> void {
     // on, where another CPU may take it and make it Migrating itself.
     if (curr != m_idle_thread && curr->is_state_running() &&
         is_misplaced(*curr, m_run_queue.m_which_cpu)) {
-        deactivate_thread(curr, DequeueOptions::None);
+        deactivate_thread(curr);
         Guard<SpinLock, IrqSave> const list_guard{m_run_queue.m_migrating_threads_lock};
         m_run_queue.m_migrating_threads.push_back(*curr);
     }
@@ -908,12 +879,11 @@ auto Scheduler::activate_thread(Thread *thread, EnqueueOptions options) -> void 
     [[maybe_unused]]
     auto const status = enqueue_thread(thread, options);
     DEBUG_ASSERT(Status::Ok == status);
-    // |this| is not necessarily the running CPU -- do_unpark_thread() enqueues into the target's
-    // queue from the waker -- which is why the CPU comes from m_run_queue and not from Cpu::id().
+    // The waker can be running on a different CPU from the one that owns this queue.
     placement.mark_queued(m_run_queue.m_which_cpu);
 }
 
-auto Scheduler::deactivate_thread(Thread *thread, DequeueOptions options) -> void {
+auto Scheduler::deactivate_thread(Thread *thread) -> void {
     DEBUG_ASSERT(thread->is_state_sleeping() == false);
 
     m_canary.verify<Self>();
@@ -924,7 +894,7 @@ auto Scheduler::deactivate_thread(Thread *thread, DequeueOptions options) -> voi
     // only a sleeper's, try_to_delay_dequeue()), so the thread is off the
     // queue when this returns, as Migrating promises.
     [[maybe_unused]]
-    auto const status = dequeue_thread(thread, options);
+    auto const status = dequeue_thread(thread, DequeueOptions::None);
     DEBUG_ASSERT(Status::Ok == status, "a dequeue for a migration was delayed");
 }
 
@@ -939,61 +909,20 @@ auto Scheduler::Current::park_thread(Thread *curr) -> void {
     self.reschedule_common(curr, Mode::Regular);
 }
 
-/// `this` is the *target* CPU's scheduler, which is usually not the running
-/// one: unpark_thread() selects a CPU for the thread and then reaches into
-/// that CPU's run queue from here. The queue is protected by its own lock,
-/// held by the caller, which is what makes the remote insert safe; there used to be a
-/// `which_cpu == Cpu::id()` assertion at the top instead, and it held only
-/// because select_target_cpu() could never answer anything but CPU 0 -- the
-/// first thread placed on a secondary killed the boot on it.
-///
-/// The insert happens on the waker's CPU, under the target's run queue lock
-/// (with_target_rq()), and the target CPU is told about it afterwards through
-/// reschedule_mask(), never by running any of this on it.
-auto Scheduler::do_unpark_thread(Thread *thread, UnparkOptions options, CpuMask const &told)
-    -> CpuMask {
-    DEBUG_ASSERT(thread != m_run_queue.m_curr_thread);
-
-    // Every state a thread can be woken out of, not only the two a wait queue
-    // produces. Thread::resume() unparks from Initial (a thread that has never
-    // run -- this is how start_kernel()'s "laborer" and every other spawned
-    // thread first reach a run queue) and from Suspend; the wait queues unpark
-    // from Parked and Sleeping. The assertion used to name only the latter
-    // pair, so the first resume() of the boot tripped it, and a resume() from
-    // Suspend would have too.
-    //
-    // Being woken is what moves a thread to Ready, whichever non-running
-    // state it came from.
-    using enum Thread::State;
-    DEBUG_ASSERT(thread->state() & (Initial | Suspend | Parked | Sleeping));
-
-    m_canary.verify<Self>();
-
-    auto const enqueue_control = EnqueueOptions::WakeUp;
-
-    thread->set_state_ready();
-    activate_thread(thread, enqueue_control);
-
-    auto const to_tell = cpus_to_tell(*thread, told);
-
-    thread->scheduler_state().required_schedule()->on_thread_unpark(m_run_queue, thread);
-    return to_tell;
-}
-
-auto Scheduler::cpus_to_tell(Thread &thread, CpuMask const &told) -> CpuMask {
+auto Scheduler::reschedule_targets(Thread &thread, CpuMask const &pending) -> CpuMask {
     auto const here = m_run_queue.m_which_cpu;
     auto *const curr = m_run_queue.m_curr_thread;
     auto const preempt = preempt_if_needed(thread);
 
-    CpuMask to_tell;
+    CpuMask targets;
     if (preempt) {
-        to_tell.set(here);
+        targets.set(here);
     }
     auto &waiter = preempt && !curr->is_idle_thread() ? *curr : thread;
-    if (auto const idle = Balancer::idle_cpu_for(waiter, here, told)) {
-        to_tell.set(*idle);
+    if (auto const idle = Balancer::idle_cpu_for(waiter, here, pending)) {
+        targets.set(*idle);
     }
-    return to_tell;
+    return targets;
 }
 
 /// The one place a change to a queue turns into a request to pick again. It runs on whichever CPU
@@ -1078,15 +1007,9 @@ auto Scheduler::Current::deactivate() -> void {
             }
             // Queued on the CPU that is running this, which is past every switch it made.
             DEBUG_ASSERT(!thread->scheduler_state().on_cpu());
-            self.deactivate_thread(thread, DequeueOptions::None);
+            self.deactivate_thread(thread);
         }
-        with_target_rq(thread, Balancer::select_target_cpu(thread),
-                       [thread, &moved_to](RunQueueGuard &guard) {
-                           auto &target = guard.scheduler();
-                           target.m_run_queue.m_rqlock.assert_held();
-                           target.activate_thread(thread, EnqueueOptions::None);
-                           moved_to |= target.cpus_to_tell(*thread, moved_to);
-                       });
+        finish_migration(thread, moved_to);
     }
     reschedule_mask(moved_to);
 }
@@ -1149,7 +1072,7 @@ auto Scheduler::pull_queued(CpuNum const source, PullBudgetFor const &budget_for
 
         // Off the queue after the walk, not during it.
         for (usize i = 0; i < count; ++i) {
-            victim.deactivate_thread(batch[i], DequeueOptions::None);
+            victim.deactivate_thread(batch[i]);
         }
     }
     if (count == 0) {
@@ -1172,14 +1095,7 @@ auto Scheduler::pull_queued(CpuNum const source, PullBudgetFor const &budget_for
     if (!queued_here) {
         CpuMask moved_to;
         for (usize i = 0; i < count; ++i) {
-            auto *const moved = batch[i];
-            with_target_rq(moved, Balancer::select_target_cpu(moved),
-                           [moved, &moved_to](RunQueueGuard &guard) {
-                               auto &target = guard.scheduler();
-                               target.m_run_queue.m_rqlock.assert_held();
-                               target.activate_thread(moved, EnqueueOptions::None);
-                               moved_to |= target.cpus_to_tell(*moved, moved_to);
-                           });
+            finish_migration(batch[i], moved_to);
         }
         reschedule_mask(moved_to);
         return usize{0};
