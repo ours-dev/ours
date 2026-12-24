@@ -80,7 +80,7 @@ auto Scheduler::Balancer::select_target_cpu(Thread *thread) -> CpuNum {
     // Only ask a discipline that is implemented. "No discipline" and "the discipline has no
     // preference" want the same answer, and the fallback below already is that answer.
     auto target_cpu = INVALID_CPU_NUM;
-    if (auto const schedule = se.schedule_if_any()) {
+    if (auto const schedule = se.schedule_or_null()) {
         target_cpu = schedule->select_target_cpu(thread, Cpu::online_mask());
     }
     if (target_cpu != INVALID_CPU_NUM) {

@@ -201,14 +201,10 @@ using Schedule = ustl::Dyn<
     ustl::Method<SelectTargetCpu, auto(Thread *, CpuMask const &)->CpuNum>,
     ustl::Method<MigrateThread, auto(Thread *, CpuNum)->Status>>;
 
-/// The schedule that implements |discipline|, or an empty reference when none
-/// does -- Deadline has none today. It is the one place that knows which class
-/// each discipline is; a thread's SchedulerState holds the answer for its own
-/// discipline (SchedulerState::schedule()), so a call on a thread does not ask
-/// again.
+/// The implementation of |discipline|, or an empty reference for an unsupported discipline.
 ///
-/// Defined in scheduler.cpp, where the choice of the normal discipline is made
-/// at build time (`sched_normal_discipline`).
+/// Behavior: `sched_normal_discipline` selects the Normal implementation at build time.
+/// SchedulerState caches the result until the effective profile changes.
 auto find_schedule(Discipline discipline) -> ustl::Ref<Schedule>;
 
 } // namespace ours::task

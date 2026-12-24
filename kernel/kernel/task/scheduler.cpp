@@ -206,7 +206,7 @@ auto Scheduler::on_thread_init(Thread *thread, BaseProfile const &profile, CpuNu
         auto &self = Scheduler::Current::get(target_cpu);
         self.m_canary.verify<Self>();
 
-        thread->scheduler_state().schedule()->on_thread_init(self.m_run_queue, thread);
+        thread->scheduler_state().required_schedule()->on_thread_init(self.m_run_queue, thread);
     }
 }
 
@@ -229,7 +229,7 @@ auto Scheduler::init_first_thread(Thread *thread, CpuNum cpunum) -> void {
 
     // The discipline is told of it exactly as on_thread_init() would tell it; a
     // thread that is already running is still a thread the discipline must know.
-    context.schedule()->on_thread_init(self.m_run_queue, thread);
+    context.required_schedule()->on_thread_init(self.m_run_queue, thread);
 
     // Now the part no other path provides. The switch that would normally
     // install a current thread has not happened and never will for this one:
@@ -248,7 +248,7 @@ auto Scheduler::init_first_thread(Thread *thread, CpuNum cpunum) -> void {
 auto Scheduler::on_thread_dead(Thread *thread) -> void {
     [[maybe_unused]]
     auto &ctx = thread->scheduler_state();
-    // ctx.schedule()->on_thread_dead(m_run_queue, thread);
+    // ctx.required_schedule()->on_thread_dead(m_run_queue, thread);
 }
 
 template <typename F>
@@ -566,7 +566,7 @@ auto Scheduler::put_prev_thread(Thread *prev) -> void {
     // "prefer where it last ran" was reading a field frozen at construction.
     ctx.m_last_cpu = m_run_queue.m_which_cpu;
 
-    ctx.schedule()->put_prev_thread(m_run_queue, prev);
+    ctx.required_schedule()->put_prev_thread(m_run_queue, prev);
 
     // One that is leaving stays Migrating. The discipline says whether the rest are in its queue,
     // which a thread whose dequeue was delayed still is, asleep or not.
@@ -597,7 +597,7 @@ auto Scheduler::set_slice_deadline(Thread *thread) -> void {
         m_run_queue.clear_preemption_deadline();
     } else {
         m_run_queue.set_preemption_deadline(
-            thread->scheduler_state().schedule()->slice_left(m_run_queue, thread));
+            thread->scheduler_state().required_schedule()->slice_left(m_run_queue, thread));
     }
 }
 
@@ -618,7 +618,7 @@ auto Scheduler::set_next_thread(Thread *next) -> void {
     // stack together.
     ctx.m_on_cpu.store(true, std::memory_order_relaxed);
 
-    ctx.schedule()->set_next_thread(m_run_queue, next);
+    ctx.required_schedule()->set_next_thread(m_run_queue, next);
 
     set_slice_deadline(next);
 }
@@ -663,7 +663,7 @@ auto Scheduler::pick_next_thread(Thread *curr) -> Thread * {
 
     auto &curr_state = curr->scheduler_state();
     if (curr_state.discipline() == Discipline::Normal) {
-        auto const schedule = curr_state.schedule();
+        auto const schedule = curr_state.required_schedule();
         if (schedule->num_queued(m_run_queue) == num_runnable()) {
             if (auto *const next = schedule->evaluate_next_thread(m_run_queue, curr); next) {
                 return next;
@@ -757,7 +757,7 @@ auto Scheduler::update_runtime() -> void {
 
     // Null on a CPU that has not come up (init_first_thread()), which with_target_rq() may lock.
     if (auto *const curr = m_run_queue.m_curr_thread; curr != nullptr) {
-        if (auto const schedule = curr->scheduler_state().schedule_if_any(); schedule) {
+        if (auto const schedule = curr->scheduler_state().schedule_or_null()) {
             schedule->update_thread(m_run_queue, curr);
         }
     }
@@ -795,7 +795,7 @@ auto Scheduler::reschedule_common(Thread *curr, Mode mode) -> void {
     curr->preemption_state().flush_pending_remote();
 
     if (Mode::Yield == mode) {
-        curr->scheduler_state().schedule()->yield_thread(m_run_queue, curr);
+        curr->scheduler_state().required_schedule()->yield_thread(m_run_queue, curr);
     }
 
     if (Mode::Idle == mode) {
@@ -857,7 +857,7 @@ auto Scheduler::enqueue_thread(Thread *thread, EnqueueOptions options) -> Status
     m_canary.verify<Self>();
 
     auto &so = thread->scheduler_state();
-    auto const status = so.schedule()->enqueue_thread(m_run_queue, thread, options);
+    auto const status = so.required_schedule()->enqueue_thread(m_run_queue, thread, options);
     if (Status::Ok != status) {
         return status;
     }
@@ -879,7 +879,7 @@ auto Scheduler::dequeue_thread(Thread *thread, DequeueOptions options) -> Status
     DEBUG_ASSERT(so.runqueue_state().is_active(),
                  "Dequeueing thread {} that is not active on CPU[{}]", thread->name(),
                  m_run_queue.m_which_cpu);
-    auto const status = so.schedule()->dequeue_thread(m_run_queue, thread, options);
+    auto const status = so.required_schedule()->dequeue_thread(m_run_queue, thread, options);
     if (Status::Ok != status) {
         return status;
     }
@@ -976,7 +976,7 @@ auto Scheduler::do_unpark_thread(Thread *thread, UnparkOptions options, CpuMask 
 
     auto const to_tell = cpus_to_tell(*thread, told);
 
-    thread->scheduler_state().schedule()->on_thread_unpark(m_run_queue, thread);
+    thread->scheduler_state().required_schedule()->on_thread_unpark(m_run_queue, thread);
     return to_tell;
 }
 
@@ -1022,8 +1022,8 @@ auto Scheduler::preempt_if_needed(Thread &thread, ustl::Option<Weight> const old
             return true;
         }
     }
-    return thread.scheduler_state().schedule()->evaluate_preempt(m_run_queue, curr, &thread,
-                                                                 old_weight);
+    return thread.scheduler_state().required_schedule()->evaluate_preempt(m_run_queue, curr,
+                                                                          &thread, old_weight);
 }
 
 /// The Active bit is the gate with_target_rq() reads under the target's run queue
@@ -1266,7 +1266,7 @@ auto Scheduler::Current::yield_to_thread(Thread *curr, Thread *thread) -> Status
                                  at.cpu == self.m_run_queue.m_which_cpu &&
                                  next_so.runqueue_state().is_active() && thread->is_state_ready();
         if (queued_here && curr_so.discipline() == next_so.discipline()) {
-            yielded = curr_so.schedule()->yield_to_thread(self.m_run_queue, curr, thread);
+            yielded = curr_so.required_schedule()->yield_to_thread(self.m_run_queue, curr, thread);
         }
 
         if (Status::Ok == yielded) {

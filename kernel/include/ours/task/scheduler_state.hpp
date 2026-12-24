@@ -199,41 +199,6 @@ class RunQueueState {
     Flags m_flags{};
 };
 
-/// The Fair discipline's private per-thread state, owned by the discipline that reads it. Nothing
-/// outside `fair.*` reads these except through two accessors: `virtual_deadline()` (Fair's
-/// run-queue comparator) and `vruntime()` (Fair's run queue).
-/// SchedulerState holds one such sub-struct per discipline that has private per-thread state.
-struct FairState {
-    SchedTime deadline;
-    SchedDuration vruntime;
-    SchedDuration vdeadline;
-    /// The service it was owed when it left the queue: its lag times the weight it had then,
-    /// negative if it owed. Not the lag, which is virtual time and stands for another amount of
-    /// service at another weight, and the weight can change before the thread is placed again.
-    WeightedTime owed;
-    /// What it owes and is not asked for while others wait for something it holds, in the same unit:
-    /// negative, or zero (Fair::take_owed()).
-    WeightedTime debt_aside;
-    /// The service that was left of its request then, in the same unit and for the same reason. For
-    /// a thread that is placed again without having slept, and goes on with the request.
-    WeightedTime request_left;
-    usize generations;
-    /// Woken, and not run since (Fair::slice_left()).
-    bool is_awaiting_first_run;
-    /// Gave the CPU up (Fair::yield_thread()), and has not been picked since.
-    bool has_yielded;
-};
-
-/// The round-robin discipline's per-thread state: where the thread stands in
-/// its CPU's FIFO. Owned by RrRunQueue, which stamps a thread as it joins the
-/// back of the queue and keeps the queue in the order of the stamps, so that a
-/// thread taken out only to be placed again (DequeueOptions::Save, then
-/// EnqueueOptions::Restore) goes back where it was rather than to the back.
-struct RrState {
-    /// The queue's count of arrivals when this thread last joined it.
-    u64 ticket;
-};
-
 class Timeslice {
   public:
     constexpr static auto TIMESLICE_EXTENSION_BIT = 31_bit;
@@ -246,7 +211,8 @@ class Timeslice {
         return SchedDuration(m_base);
     }
 
-    auto has_timelice_extension() const -> bool {
+    [[nodiscard]]
+    auto has_extension() const -> bool {
         return m_extension & TIMESLICE_EXTENSION_BIT;
     }
 
@@ -289,7 +255,7 @@ class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
         , m_wake_cpu()
         , m_on_cpu()
         , m_exec_runtime()
-        , m_prev_exec_runtime()
+        , m_slice_start_runtime()
         , m_fair()
         , m_rr()
         , m_timeslice() {}
@@ -299,43 +265,7 @@ class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
         return m_profile.effective.discipline;
     }
 
-    /// The schedule of this thread's discipline, to call through. Held here, not looked up from
-    /// discipline() at each call, since the lookup is a function in another translation unit when
-    /// the discipline is Fair. It is always the schedule of discipline(): both are set where the
-    /// effective profile is, the constructor and recompute_profile(). Empty for a discipline
-    /// nothing implements (Deadline), and a call through an empty one traps, which the assertion
-    /// here says in words first.
-    FORCE_INLINE
-    auto schedule() const -> ustl::Ref<Schedule> {
-        DEBUG_ASSERT(m_schedule, "No schedule for discipline[{}]",
-                     std::to_underlying(discipline()));
-        return m_schedule;
-    }
-
-    /// The same, for a caller that has an answer for a discipline nothing
-    /// implements: the reference is empty then, and is tested before it is
-    /// called.
-    FORCE_INLINE
-    auto schedule_if_any() const -> ustl::Ref<Schedule> {
-        return m_schedule;
-    }
-
-    /// Works the effective profile out again and takes the schedule of the discipline it comes out
-    /// as: the base profile can name another discipline (Thread::override_base_profile()), and the
-    /// thread has to be called through the new one from then on. Called with the thread off its run
-    /// queue, if it was on one: a queue holds a thread by its weight and is the discipline's.
-    FORCE_INLINE
-    auto recompute_profile() -> void {
-        m_profile.recompute_effective_profile();
-        m_schedule = find_schedule(discipline());
-    }
-
-    /// The virtual deadline this thread is ordered by in Fair's run queue. Reaches into FairState
-    /// because both of its readers are Fair's own (the run-queue comparator and the preemption
-    /// test) and have only a SchedulerState. It returns `vdeadline`, which Fair maintains, not
-    /// `deadline`. A wait queue does not read it: its key is in a unit every discipline shares
-    /// (see WaiterState::QueueKey). `FairState::deadline` has no accessor: it is the field a
-    /// future Deadline discipline would want, and belongs in that discipline's state.
+    /// The virtual deadline that orders this thread in Fair's run queue.
     FORCE_INLINE
     auto virtual_deadline() const -> SchedTime {
         return m_fair.vdeadline;
@@ -358,21 +288,6 @@ class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
     FORCE_INLINE
     auto exec_runtime() const -> SchedDuration {
         return m_exec_runtime;
-    }
-
-    /// The length of the running slice less the time charged since it started, never below zero.
-    ///
-    /// Behavior: for a discipline that starts a slice by moving m_prev_exec_runtime, as
-    /// round-robin does; Fair's slice is a request, kept across picks in its virtual deadline
-    /// (Fair::slice_left()).
-    [[nodiscard]]
-    FORCE_INLINE
-    auto remaining_slice() const -> SchedDuration {
-        auto const left = m_timeslice.length() - (m_exec_runtime - m_prev_exec_runtime);
-        if (left <= SchedDuration{0}) {
-            return SchedDuration{0};
-        }
-        return left;
     }
 
     FORCE_INLINE
@@ -435,9 +350,54 @@ class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
     friend class task::OwnedWaitQueue;
     friend struct SchedulerTestAccess;
 
+    /// Dispatch requires an implementation of the effective discipline.
+    FORCE_INLINE
+    auto required_schedule() const -> ustl::Ref<Schedule> {
+        DEBUG_ASSERT(m_schedule, "No schedule for discipline[{}]",
+                     std::to_underlying(discipline()));
+        return m_schedule;
+    }
+
+    /// Placement and runtime accounting can skip an unimplemented discipline.
+    FORCE_INLINE
+    auto schedule_or_null() const -> ustl::Ref<Schedule> {
+        return m_schedule;
+    }
+
+    /// Recompute off the run queue: both the weight and the discipline can change.
+    FORCE_INLINE
+    auto recompute_profile() -> void {
+        m_profile.recompute_effective_profile();
+        m_schedule = find_schedule(discipline());
+    }
+
     struct Metrics {
         usize blocking = 0;
         usize nonblocking = 0;
+    };
+
+    struct FairState {
+        SchedTime deadline;
+        SchedDuration vruntime;
+        SchedDuration vdeadline;
+        /// Lag times the weight at dequeue, negative for debt. Saving service rather than
+        /// virtual time preserves the amount across a change of weight.
+        WeightedTime owed;
+        /// Debt set aside while others wait for something this thread holds.
+        WeightedTime debt_aside;
+        /// Unused service in a request that continues after a change of placement.
+        WeightedTime request_left;
+        usize generations;
+        /// Woken, and not run since (Fair::slice_left()).
+        bool is_awaiting_first_run;
+        /// Gave the CPU up (Fair::yield_thread()), and has not been picked since.
+        bool has_yielded;
+    };
+
+    struct RrState {
+        /// Arrival order in the FIFO. RrRunQueue::restore() keeps the thread's place
+        /// when a profile change takes it out and puts it back.
+        u64 ticket;
     };
 
     /// Counts a switch away from this thread under its run queue lock.
@@ -465,7 +425,7 @@ class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
 
     Profile m_profile;
 
-    /// The schedule of m_profile.effective.discipline; see schedule().
+    /// Cached implementation of the effective discipline, refreshed by recompute_profile().
     ustl::Ref<Schedule> m_schedule;
     CpuNum m_last_cpu;
     Placement m_placement;
@@ -474,13 +434,10 @@ class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
     /// on_cpu().
     std::atomic<bool> m_on_cpu;
 
-    /// The framework's own accounting: how long this thread has run, and where
-    /// the current slice started counting from (remaining_slice()). Every
-    /// discipline charges time the same way -- `RunQueue::charge_current()` hands
-    /// back the interval -- so these belong to the framework rather than to any
-    /// one discipline.
+    /// Total real CPU time charged across all disciplines.
     SchedDuration m_exec_runtime;
-    SchedDuration m_prev_exec_runtime;
+    /// Value of m_exec_runtime at the start of the current round-robin slice.
+    SchedDuration m_slice_start_runtime;
 
     /// One sub-struct per discipline that has private per-thread state. The queue hooks stay out of
     /// them: an intrusive container needs a pointer-to-member, which cannot reach into a nested
