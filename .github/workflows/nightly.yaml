@@ -1,5 +1,5 @@
 # Extended kernel boot checks that are too heavy for every pull request:
-# high-memory (>4 GiB PCI hole) boot and 4-node NUMA boot + PmNode tests.
+# high-memory (>4 GiB PCI hole) boot and 4-node NUMA boot + ktest.
 #
 # Actions are pinned by commit, not tag, because a tag can be moved.
 name: nightly
@@ -57,15 +57,11 @@ jobs:
             ccache-main-
 
       # Exercises RAM above the 4 GiB PCI hole (boot shim, physload, AP trampoline).
-      - name: high-memory boot (MEM=3072)
+      - name: high-memory boot (profile high-mem)
         run: |
-          MEM=3072 python3 .agents/skills/verify/scripts/boot_check.py \
-            --out out/ci-highmem.x86 --timeout 180 --no-tests
+          ./ours test --profile high-mem --out out/ci-highmem.x86 --timeout 180 --no-tests
 
       # Exercises 4-node NUMA topology, fallback order, affinity, and watermarks.
-      - name: four-node NUMA boot and PmNode tests
+      - name: four-node NUMA boot and ktest (profile numa)
         run: |
-          python3 tools/set.py bringup.x86 --out out/ci-numa.x86 --args 'mm_numa=true'
-          NUMA=1 python3 .agents/skills/verify/scripts/boot_check.py \
-            --out out/ci-numa.x86 --timeout 180 --no-tests
-          NUMA=1 python3 scripts/kshell_run.py --out out/ci-numa.x86 'ktest sel=PmNode.*'
+          ./ours test --profile numa --out out/ci-numa.x86 --timeout 180

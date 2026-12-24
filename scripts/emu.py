@@ -28,6 +28,7 @@ import time
 from pathlib import Path
 
 import emu_instances
+import profiles
 from boot_logdir import log_directory
 from kshell_run import END_MARKER, IMAGES
 
@@ -45,7 +46,12 @@ def boot_env(args: argparse.Namespace) -> tuple[dict, Path]:
     env = dict(os.environ)
     out = Path(args.out or env.get("OUT") or ROOT / "out/bringup.x86")
     out = (ROOT / out).resolve()
-    if args.out or args.image:
+    if args.profile:
+        declared = profiles.load(ROOT)
+        profile = declared.get(args.profile)
+        env.update((name.upper(), str(value)) for name, value in profile.machine.items())
+        out = declared.build_dir(out, profile.gn_args)
+    if args.out or args.image or args.profile:
         env["OUT"] = str(out)
         env["IMAGE"] = str(out / IMAGES[args.image or "rel"])
     if args.gui:
@@ -196,6 +202,8 @@ def main(argv: list[str]) -> int:
     how.add_argument("--debug", action="store_true", help="halted, with the gdbstub open")
     starting.add_argument("--name", help="default: the worktree's directory name")
     starting.add_argument("--image", choices=sorted(IMAGES))
+    starting.add_argument("--profile", metavar="NAME",
+                          help="the machine and the build of a profile of build/profiles.json")
     starting.add_argument("--out", help="build directory (default: out/bringup.x86)")
     starting.add_argument("--gui", action="store_true", help="open a window")
     starting.add_argument("-s", "--startup-timeout", type=float, default=60,
@@ -209,6 +217,18 @@ def main(argv: list[str]) -> int:
     stopping.add_argument("--all", action="store_true", help="every worktree's")
 
     args, extra = parser.parse_known_args(argv)
+    if args.command == "start" and args.profile:
+        if args.debug:
+            parser.error("--debug takes no --profile")
+        try:
+            profile = profiles.load(ROOT).get(args.profile)
+        except profiles.ProfileError as error:
+            parser.error(str(error))
+        if not profile.boots:
+            parser.error(f"profile {profile.name} boots nothing")
+        out = boot_env(args)[1]
+        if not (out / IMAGES[args.image or "rel"]).is_file():
+            parser.error(f"{out} is not built; ./ours test --profile {profile.name} builds it")
     if args.command == "start" and args.debug:
         return run_script("qemu_debug.py", extra)
     if extra:

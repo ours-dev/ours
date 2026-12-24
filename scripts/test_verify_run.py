@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "build/verify"))
 import run  # noqa: E402
@@ -57,6 +58,14 @@ class Tests(unittest.TestCase):
         self.assertFalse(run.run_command(command, self.stamp, {"SMP": "2"}, self.out))
         self.assertFalse(self.stamp.exists())
 
+    def test_a_boot_is_a_profile_and_takes_no_machine_from_the_shell(self):
+        with mock.patch.dict(os.environ, {"SMP": "7", "NUMA": "1", "HOME": "/h"}), \
+                mock.patch.object(run, "run_command", return_value=True) as ran:
+            run.boot(self.out, "up", self.stamp)
+        command, _, env, _ = ran.call_args[0]
+        self.assertIn("up", command[command.index("--profile") + 1:][:1])
+        self.assertEqual((env.get("SMP"), env.get("NUMA"), env.get("HOME")), (None, None, "/h"))
+
     def test_unchanged_images_are_not_booted_again(self):
         image = self.out / "kernel.obi"
         image.write_bytes(b"one")
@@ -67,6 +76,14 @@ class Tests(unittest.TestCase):
         self.assertTrue(run.already_passed(record, [image]))
         image.write_bytes(b"two")
         self.assertFalse(run.already_passed(record, [image]))
+
+    def test_a_changed_profile_is_booted_again(self):
+        image = self.out / "kernel.obi"
+        image.write_bytes(b"one")
+        record = self.out / "record"
+        run.record_pass(record, [image], "numa=1")
+        self.assertTrue(run.already_passed(record, [image], "numa=1"))
+        self.assertFalse(run.already_passed(record, [image], "numa=33"))
 
 
 if __name__ == "__main__":

@@ -8,10 +8,12 @@
     ./ours test               host tests, both boots, kernel tests
     ./ours test 'Steal.*'     only the tests named: Suite.Case, or a host
                               program's //label; `*` may stand in either
-    ./ours test --all         every variant (`ninja verify`)
-    ./ours test --full        that, and large memory and NUMA
-    ./ours test --variant tsan --variant up
-                              those variants alone; `--list` names them all
+    ./ours test --profile numa
+                              that profile of build/profiles.json; a set
+                              (`verify`, `full`) runs as ninja steps
+    ./ours test --list        name the profiles and sets
+    ./ours test --repeat 20   up to 20 runs, stopping at the first that fails
+    ./ours test --smp 1       the machine: also --mem, --numa, --disk, ...
     ./ours check [--fix]      format, clang-tidy, documents and comments of
                               the files you changed; `--base REV` for commits
     ./ours coverage           what the tests reach
@@ -38,6 +40,7 @@ from typing import Callable
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 import host_gate  # noqa: E402
+import profiles  # noqa: E402
 import qemu_boot  # noqa: E402
 
 SHIM = qemu_boot.SHIM
@@ -52,11 +55,16 @@ DEFAULT_TAG = "ours:dev"
 RUNTIME_IMAGE = "kernel.dev.obi"
 
 Runner = Callable[..., int]
-Query = Callable[[list], str]
 
-VERIFY = "//build/verify:"
-# A variant is a step of //build/verify, named by what follows one of these.
-VARIANT_STEPS = ("host_tests_", "boot_")
+# What `./ours test --help` says of the flags boot_check.py takes.
+TEST_FLAGS = """\
+with a profile that boots or runs plain host tests (not a set), also:
+  NAME ...             only these tests: Suite.Case, or a host program's //label
+  --repeat N           up to N runs, stopping at the first that fails
+  --smp CPUS  --mem MB  --disk FILE
+  --numa [NODES]  --memless NODES  --slit
+  --only dbg|rel  --no-tests  --no-build  --timeout SECONDS
+"""
 
 # Commands that are a script, by the words that name them.
 FORWARDS = {
@@ -108,6 +116,7 @@ INTERNAL = (
     "scripts/lldb_ours.py",
     "scripts/llvm_archive.py",
     "scripts/named_tests.py",
+    "scripts/profiles.py",
     "scripts/qemu_boot.py",
     "scripts/qemu_debug.py",
     "scripts/qemu_device.py",
@@ -133,42 +142,15 @@ class Stop(Exception):
 
 
 class Cli:
-    def __init__(self, root: Path, out: Path, run: Runner, query: Query):
+    def __init__(self, root: Path, out: Path, run: Runner):
         self.root = root
         self.out = out
         self.runner = run
-        self.query = query
 
     def step(self, *command: object, cwd: Path | None = None) -> None:
         arguments = [str(part) for part in command]
         if status := (self.runner(arguments, cwd) if cwd else self.runner(arguments)):
             raise Stop(status)
-
-    def gn(self, *arguments: object) -> str:
-        return self.query([str(self.root / "prebuilt/gn/gn"), *map(str, arguments)])
-
-    def variants(self) -> dict[str, str]:
-        """The name of each variant and the label of its step."""
-        self.configure()
-        found = {}
-        for label in self.gn("ls", self.out, VERIFY + "*").split():
-            target = label.split(":")[-1]
-            for prefix in VARIANT_STEPS:
-                if target.startswith(prefix):
-                    found[target[len(prefix):].replace("_", "-")] = VERIFY + target
-        return found
-
-    def variant(self, label: str) -> None:
-        if label.startswith(VERIFY + "host_tests_"):
-            self.ninja(label.removeprefix("//"))
-            return
-        # A boot step depends on the one before it, which is how `verify` orders
-        # them. Alone it is run as ninja would run it, without that edge.
-        step = json.loads(self.gn("desc", self.out, label, "--format=json"))[label]
-        if step["args"][0] == "boot":
-            self.ninja()
-        self.step(sys.executable, self.root / step["script"].removeprefix("//"), *step["args"],
-                  cwd=self.out)
 
     def configure(self) -> None:
         if not (self.out / "build.ninja").is_file():
@@ -181,22 +163,34 @@ class Cli:
         with host_gate.ninja(self.root / "prebuilt/ninja/ninja", self.out, *targets) as command:
             self.step(*command)
 
-    def test_variants(self, names: list[str]) -> None:
-        known = self.variants()
-        if unknown := [name for name in names if name not in known]:
-            print(f"ours: no variant {', '.join(unknown)}; there are: {', '.join(sorted(known))}",
-                  file=sys.stderr)
-            raise Stop(2)
-        for name in names:
-            self.variant(known[name])
+    def boot_check(self, *extra: str) -> None:
+        # It configures and builds what it needs.
+        self.step(sys.executable, self.root / ".agents/skills/verify/scripts/boot_check.py",
+                  "--out", self.out, *extra)
 
-    def test(self, scope: str, extra: list[str]) -> None:
-        if scope:
-            self.ninja(scope)
-        else:
-            # boot_check.py configures and builds what it needs.
-            self.step(sys.executable, self.root / ".agents/skills/verify/scripts/boot_check.py",
-                      "--out", self.out, *extra)
+    def test_profiles(self, names: list[str], extra: list[str]) -> None:
+        """Runs each of the profiles and sets |names|, in order. A set and a
+        profile of sanitized host tests are ninja steps, which run again only
+        what has changed; the rest go to the boot check with |extra|."""
+        declared = profiles.load(self.root)
+        plan = []  # (ninja targets, or the profile for the boot check)
+        for name in names:
+            if name in declared.sets:
+                targets = [f"build/verify:{name}"]
+            else:
+                profile = declared.get(name)
+                targets = [f"build/verify:host_tests_{run.removeprefix('host-')}"
+                           for run in profile.sanitizers]
+            if targets and extra:
+                print(f"ours: {name} is run by ninja, which takes no {' '.join(extra)}",
+                      file=sys.stderr)
+                raise Stop(2)
+            plan.append((targets, name))
+        for targets, name in plan:
+            if targets:
+                self.ninja(*targets)
+            else:
+                self.boot_check("--profile", name, *extra)
 
     def package(self, tag: str, context_only: bool) -> None:
         self.ninja()
@@ -226,16 +220,6 @@ def replace_process(command: list) -> int:
     os.execv(command[0], command)
 
 
-def query_command(root: Path) -> Query:
-    def query(command: list) -> str:
-        done = subprocess.run(command, cwd=root, capture_output=True, text=True)
-        if done.returncode:
-            print(done.stdout + done.stderr, file=sys.stderr)
-            raise Stop(done.returncode)
-        return done.stdout
-    return query
-
-
 def run_command(root: Path) -> Runner:
     def run(command: list, cwd: Path | None = None) -> int:
         print("+", " ".join(command), flush=True)
@@ -256,28 +240,33 @@ def parse(argv: list[str]) -> argparse.Namespace:
     common.add_argument("--out", default=DEFAULT_OUT, help=f"build directory (default: {DEFAULT_OUT})")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("build", parents=[common], help="build the images")
-    test = commands.add_parser("test", parents=[common], help="run the tests")
-    wider = test.add_mutually_exclusive_group()
-    wider.add_argument("--all", dest="scope", action="store_const", const="verify", default="")
-    wider.add_argument("--full", dest="scope", action="store_const", const="verify_full")
-    wider.add_argument("--variant", action="append", default=[], metavar="NAME",
-                       help="run this variant alone; may be given again")
-    wider.add_argument("--list", action="store_true", help="name the variants")
+    test = commands.add_parser("test", parents=[common], help="run the tests",
+                               epilog=TEST_FLAGS, formatter_class=argparse.RawDescriptionHelpFormatter)
+    test.add_argument("--profile", action="append", default=[], metavar="NAME",
+                      help="a profile or set of build/profiles.json; several with commas")
+    test.add_argument("--list", action="store_true", help="name the profiles and sets")
     commands.add_parser("coverage", parents=[common], help="report test coverage")
     package = commands.add_parser("package", parents=[common], help="make the runtime Docker image")
     package.add_argument("--tag", default=DEFAULT_TAG, help=f"image tag (default: {DEFAULT_TAG})")
     package.add_argument("--context-only", action="store_true",
                          help="prepare the files and do not call Docker")
     args, extra = parser.parse_known_args(argv)
-    # Only the plain `test` hands what it does not know on: to boot_check.py.
-    if extra and not (args.command == "test" and not (args.scope or args.variant or args.list)):
+    # Only `test` hands what it does not know on: to boot_check.py.
+    if extra and not (args.command == "test" and not args.list):
         parser.error(f"unrecognized arguments: {' '.join(extra)}")
     args.extra = extra
     return args
 
 
-def main(argv: list[str], root: Path = ROOT, run: Runner | None = None,
-         query: Query | None = None) -> int:
+def list_profiles(root: Path) -> None:
+    declared = profiles.load(root)
+    for profile in declared.profiles.values():
+        print(f"{profile.name:<16} {profile.why}")
+    for name, members in declared.sets.items():
+        print(f"{name:<16} the set: {', '.join(members)}")
+
+
+def main(argv: list[str], root: Path = ROOT, run: Runner | None = None) -> int:
     # Before the check for tools: `setup` is how they get there.
     if target := forwarded(argv):
         script, rest = target
@@ -293,20 +282,23 @@ def main(argv: list[str], root: Path = ROOT, run: Runner | None = None,
               sep="\n  ", file=sys.stderr)
         return 2
     out = Path(args.out) if Path(args.out).is_absolute() else root / args.out
-    cli = Cli(root, out, run or run_command(root), query or query_command(root))
+    cli = Cli(root, out, run or run_command(root))
     try:
         if args.command == "build":
             cli.ninja()
         elif args.command == "test" and args.list:
-            print("\n".join(sorted(cli.variants())))
-        elif args.command == "test" and args.variant:
-            cli.test_variants(args.variant)
+            list_profiles(root)
+        elif args.command == "test" and args.profile:
+            cli.test_profiles([n for names in args.profile for n in names.split(",")], args.extra)
         elif args.command == "test":
-            cli.test(args.scope, args.extra)
+            cli.boot_check(*args.extra)
         elif args.command == "coverage":
             cli.ninja("coverage")
         else:
             cli.package(args.tag, args.context_only)
+    except profiles.ProfileError as error:
+        print(f"ours: {error}", file=sys.stderr)
+        return 2
     except Stop as stop:
         return stop.status
     return 0
