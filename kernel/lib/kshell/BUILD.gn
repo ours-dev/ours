@@ -1,5 +1,28 @@
 import("//build/cpp/cpp_interface.gni")
 
+# The line typed at the console, and how long it may be. Pure, so it builds in
+# the host toolchain too, where its tests run.
+cpp_interface("line_buffer") {
+  public = [ "include/kshell/line_buffer.hpp" ]
+  public_deps = [
+    "//system/lib/ustl:headers",
+    "//system/public",
+  ]
+  visibility = [ "*" ]
+}
+
+# A command line cut into words, as many as a command takes. Pure like the
+# line.
+cpp_interface("command_words") {
+  public = [ "include/kshell/command_words.hpp" ]
+  public_deps = [
+    "//kernel/lib/gktl:headers",
+    "//system/lib/ustl:headers",
+    "//system/public",
+  ]
+  visibility = [ "*" ]
+}
+
 source_set("kshell") {
   sources = [ "kshell/shell.cpp" ]
 
@@ -21,11 +44,21 @@ source_set("kshell") {
   # package the same way). boot::options() itself is defined in //kernel/top,
   # which depends on this library and so cannot be named here; it resolves at
   # link time like userabi's boot::boot_package().
-  deps = [ "//kernel/phys:handoff" ]
+  deps = [
+    ":command_words",
+    ":line_buffer",
+    "//kernel/phys:handoff",
+  ]
   visibility = [ "*" ]
 }
 
+# Host unit tests; wired into //:default.
 group("tests") {
+  testonly = true
+  public_deps = [
+    "test:command_words($host_toolchain)",
+    "test:line_buffer($host_toolchain)",
+  ]
 }
 group("kernel-tests") {
 }

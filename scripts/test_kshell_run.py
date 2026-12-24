@@ -13,6 +13,7 @@ import sys
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).parent))
 
@@ -300,6 +301,50 @@ class JudgeCrash(unittest.TestCase):
     def test_an_invalid_opcode_is_named(self):
         self.assertTrue(self.judge("crash how=exception", "#UD Invalid opcode: vector=6"))
         self.assertFalse(self.judge("crash how=exception", "Double fault: vector=8"))
+
+
+class ShellLimits(unittest.TestCase):
+    def test_the_limit_is_the_shell_s_own(self):
+        source = kshell_run.LINE_BUFFER.read_text()
+        self.assertIn(f"CAPACITY = {kshell_run.line_capacity()};", source)
+
+    def test_a_line_at_the_limit_is_typed(self):
+        self.assertIsNone(kshell_run.refusal("a" * kshell_run.line_capacity()))
+
+    def test_a_longer_line_is_refused_naming_the_limit(self):
+        limit = kshell_run.line_capacity()
+        message = kshell_run.refusal("a" * (limit + 1))
+        self.assertIn(f"at most {limit}", message)
+
+    def test_an_overlong_command_fails_the_run_before_any_boot(self):
+        # No such build directory: reaching the image check would say so.
+        command = "ktest sel=" + "A.*:" * kshell_run.line_capacity()
+        output = io.StringIO()
+        with redirect_stdout(output):
+            status = kshell_run.main(["--out", "out/no-such-build", "ktest sel=list", command])
+        self.assertNotEqual(status, 0)
+        self.assertIn(f"at most {kshell_run.line_capacity()}", output.getvalue())
+        self.assertNotIn("missing image", output.getvalue())
+
+    def test_a_command_with_every_argument_it_can_take_is_typed(self):
+        self.assertIsNone(kshell_run.refusal("name" + " a" * kshell_run.max_arguments()))
+
+    def test_one_argument_more_fails_the_run_before_any_boot(self):
+        limit = kshell_run.max_arguments()
+        output = io.StringIO()
+        with redirect_stdout(output):
+            status = kshell_run.main(["--out", "out/no-such-build", "name" + " a" * (limit + 1)])
+        self.assertNotEqual(status, 0)
+        self.assertIn(f"at most {limit}", output.getvalue())
+        self.assertNotIn("missing image", output.getvalue())
+
+    def test_the_console_types_no_overlong_line(self):
+        # Every caller of Console types through this, composed lines included.
+        console = kshell_run.Console.__new__(kshell_run.Console)
+        console.proc = SimpleNamespace(stdin=io.BytesIO())
+        with self.assertRaises(ValueError):
+            console.type("a" * (kshell_run.line_capacity() + 1))
+        self.assertEqual(console.proc.stdin.getvalue(), b"")
 
 
 if __name__ == "__main__":
