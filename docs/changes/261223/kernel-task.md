@@ -42,3 +42,55 @@ None.
 1. Why is a signal from a thread not proof that it has left its CPU?
 2. Why is Dead enough, though the thread is still running when it is set?
 3. Why must the Normal worker stop first?
+
+## A wake does not land on a CPU that has gone offline (2026-12-23)
+
+**Files**
+- `kernel/kernel/task/scheduler.cpp`: `Scheduler::accepts()`, `Scheduler::place_woken()`, `with_target_scheduler()`, both `unpark_thread()`, `do_unpark_thread()`.
+- `kernel/include/ours/task/scheduler.hpp`: declares `accepts()` and `place_woken()`; `do_unpark_thread()` requires the run queue lock.
+
+**Symptom**
+`SchedStress.Mixed`, with priority changes added, found a Ready worker free to run anywhere queued on an offline CPU, in about 1 run of 8 on 4 CPUs, Fair and default builds alike.
+
+**Cause**
+`unpark_thread()` chose a CPU from the Active mask without a lock, and `do_unpark_thread()` queued the thread there without looking again. A CPU that `deactivate()` cleared and drained in between kept the thread. `deactivate()` and stealing already placed through a check under the target's lock; the wake did not.
+
+**Change**
+A wake places through `with_target_scheduler()`, which chooses again when the target does not accept the thread:
+
+```cpp
+// before
+target_cpu = select_target_cpu(thread);
+Current::get(target_cpu).do_unpark_thread(thread, options);   // locks, never looks at Active
+// after
+with_target_scheduler<select_target_cpu>(thread, ...);        // lock, accepts(), queue
+```
+
+What a CPU accepts is now one rule, `accepts()`: it is Active, or the thread has no Active CPU to go to. The second half is what lets a thread kept to an inactive CPU, and every thread at boot, be placed at all; the old gate would have looped for ever on them. It is the rule `deactivate()` already leaves threads queued by.
+
+`UnparkOptions::ThisCpu`, which nothing passes, is a preference: the running CPU is taken only if it accepts the thread.
+
+Rejected: waiting in `deactivate()` for wakes under way, as Linux does with an RCU grace period. A second mechanism beside the gate the other two placements already use.
+
+**Reference**
+Linux closes the same gap the other way: `sched_cpu_deactivate()` clears the active bit and then calls `synchronize_rcu()`, so a wake that chose the CPU has placed its thread before the CPU is drained.
+
+**Verification**
+- With 20000 turns of an empty loop between the choice and the lock: before, 5 runs of 6 failed; after, 12 of 12 passed.
+- `SchedStress.Mixed`: 200 runs in a row pass on the Fair build and 50 on the default one. Run 241 on Fair panicked on the defect of the next entry.
+- `./ours test`: dbg and rel pass, 203 host tests, `ktest sel=all` 177 passed, 0 failed, 40 skipped.
+- `ktest sel=all` on the Fair build fails some timing tests in some runs, `Steal.IdleCpuTakesQueuedThreadsByNodeAndAffinity` among them, with and without this change (9 runs of each, taken in turn).
+
+**Deliberately not done**
+A thread kept to a CPU that has left the online mask still fails the assertion in `select_target_cpu()` when woken, as before.
+
+**How it was found**
+By `SchedStress.Mixed`; a temporary count of wakes that landed on an inactive CPU named the stranded thread in every failing run.
+
+**The user's prediction**
+None.
+
+**Three questions you should be able to answer**
+1. Why is a check of the Active mask without the target's lock not enough?
+2. Why must an inactive CPU accept some threads?
+3. Why can the retry loop not go round for ever?
