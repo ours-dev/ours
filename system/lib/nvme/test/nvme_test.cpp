@@ -78,7 +78,7 @@ class FakeEcam {
     }
 
     // The whole of bus 0: 256 function pages, the walk's full range.
-    std::array<u8, PAGE * pci::FUNCTIONS_PER_BUS> bytes_{};
+    alignas(u32) std::array<u8, PAGE * pci::FUNCTIONS_PER_BUS> bytes_{};
     std::array<u32, PAGE * pci::FUNCTIONS_PER_BUS / 4> masks_{};
 };
 
