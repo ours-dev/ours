@@ -278,7 +278,7 @@ constinit ustl::LazyInit<nvme::Device> DEVICE_STORAGE;
 /// Control.Rescan run.
 class Driver final {
   public:
-    Driver(std::span<u8> window, nvme::Arena arena, ours::PhysAddr arena_base,
+    Driver(std::span<u8 volatile> window, nvme::Arena arena, ours::PhysAddr arena_base,
            ours::PhysAddr arena_top, Uandle const vma, Uandle const mmio, Uandle const iommu)
         : m_window(window)
         , m_arena(arena)
@@ -479,7 +479,7 @@ class Driver final {
     }
 
     /// The ECAM window, sliced per bus: one Config per pci::BUS_BYTES.
-    std::span<u8> m_window;
+    std::span<u8 volatile> m_window;
     nvme::Arena m_arena;
     /// The arena's two ends, what a claim's bridge window covers.
     ours::PhysAddr m_arena_base;
@@ -593,8 +593,9 @@ auto main(int, char **) -> int {
         return 1;
     }
     auto &mapped_window = *WINDOW_STORAGE.init(std::move(ecam_window).unwrap());
-    auto window_bytes = std::span<u8>{
-        reinterpret_cast<u8 *>(std::to_underlying(mapped_window.addr())), usize{ecam->size}};
+    auto window_bytes = std::span<u8 volatile>{
+        reinterpret_cast<u8 volatile *>(std::to_underlying(mapped_window.addr())),
+        usize{ecam->size}};
     auto const arena_base = ours::PhysAddr{ecam->address - ARENA_BYTES};
     auto arena = nvme::Arena{arena_base, ours::PhysAddr{ecam->address}};
 
