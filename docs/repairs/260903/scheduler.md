@@ -49,10 +49,6 @@ Zircon `int_handler_start()` 还会 `arch_set_blocking_disallowed(true)`，可�
 现在 `delta = now - m_prev_real_clock` 里 prev 是调度时钟而不是真实时钟，两者一旦分叉
 delta 就失真。
 
-## 6. `find_active_scheduler_for()` 无出口自旋
-
-`kernel/kernel/task/sched/scheduler.cpp`：没有任何调度器 active 时永远转，也不 relax。
-
 ## Fair 自身的问题（作者自留，不由助手改）
 
 - `RunQueue::avg_vruntime()` 对空队列除零（`weight_sum_ == 0`）；Linux `avg_vruntime()`

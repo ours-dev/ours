@@ -60,9 +60,10 @@
 #include <ours/cpu_mask.hpp>
 #include <ours/ipi_service.hpp>
 #include <ours/mm/alloc_flags.hpp>
+#include <ours/task/balancer.hpp>
 #include <ours/task/scheduler.hpp>
 #include <ours/task/scheduler_common.hpp>
-#include <ours/task/scheduler_domains.hpp>
+#include <ours/task/steal_policy.hpp>
 #include <ours/task/thread.hpp>
 #include <ours/time/clock.hpp>
 
@@ -383,7 +384,7 @@ namespace {
     auto steals_in_all(CpuNum const (&cpus)[CPUS_NEEDED]) -> u64 {
         u64 sum = 0;
         for (auto const cpu: cpus) {
-            sum += Scheduler::Current::num_steals(cpu);
+            sum += task::Scheduler::Balancer::num_steals(cpu);
         }
         return sum;
     }

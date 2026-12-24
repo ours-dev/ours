@@ -1,31 +1,22 @@
 /// SPDX-License-Identifier: MIT
 /// Copyright (c) 2026 ours Developers
 ///
-/// The scheduling domains of each CPU: the tiers of CPUs it looks at for work. The scheduler reads
-/// this table and nothing else to know what is near; where it comes from is domains.cpp's business,
-/// so Scheduler::steal_work_from() never asks the memory manager about nodes. The numbers that
-/// steer the walk are StealPolicy's.
-#ifndef OURS_TASK_SCHEDULER_DOMAINS_HPP
-#define OURS_TASK_SCHEDULER_DOMAINS_HPP 1
+/// The numbers that steer the Balancer's walk over a CPU's scheduling domains.
+#ifndef OURS_TASK_STEAL_POLICY_HPP
+#define OURS_TASK_STEAL_POLICY_HPP 1
 
+#include <ours/chrono.hpp>
 #include <ours/types.hpp>
 
 #include <sched_domain/sched_domain.hpp>
 
 namespace ours::task {
-/// |cpu|'s tiers, nearest first, the CPU itself in none of them. Built once, at
-/// InitLevel::Threading, before any CPU but the first runs the scheduler, and read-only after: no
-/// lock. Empty before that, so a look for work finds nothing. A CPU placed on another node later
-/// (CpuNodeMap::move()) does not change it (item 35 of docs/repairs/261103/kernel-task-sched.md).
-[[nodiscard]]
-auto domains_of(CpuNum cpu) -> sched_domain::Domains const &;
-
 /// The numbers that steer a look for threads to take: whether it happens, how deep a queue must be
 /// to be worth taking from and how many threads a look takes, each by tier kind (sched_domain::Knob
 /// names them and says what each may be).
 ///
-/// Given a first value from the boot options (kernel.sched.steal.<name>) when the domains are
-/// built, and changeable while the machine runs by the boot hook, the console command
+/// Given a first value from the boot options (kernel.sched.steal.<name>) at
+/// InitLevel::Threading, and changeable while the machine runs by the boot hook, the console command
 /// `steal.policy` and the tests, which run alone because a test's restore would overwrite a setting
 /// made meanwhile.
 ///
@@ -35,7 +26,7 @@ auto domains_of(CpuNum cpu) -> sched_domain::Domains const &;
 /// hint confirmed under a lock afterwards, and the range of each (sched_domain::knob_info()) keeps
 /// it meaningful; the code that uses a value clamps it as well.
 ///
-/// Before the domains are built every knob reads 0, not enabled.
+/// Before InitLevel::Threading every knob reads 0, not enabled.
 class StealPolicy {
   public:
     /// |knob|'s value now.
@@ -61,6 +52,12 @@ class StealPolicy {
         return get(sched_domain::min_runnable_knob(kind));
     }
 
+    /// How often a CPU that stays busy looks for a busier one; zero for never.
+    [[nodiscard]]
+    static auto balance_period() -> Milliseconds {
+        return Milliseconds(get(sched_domain::Knob::BalancePeriodMs));
+    }
+
     /// The most threads one look takes from a tier of |kind|.
     [[nodiscard]]
     static auto max_batch(sched_domain::TierKind const kind) -> usize {
@@ -69,4 +66,4 @@ class StealPolicy {
 };
 } // namespace ours::task
 
-#endif // #ifndef OURS_TASK_SCHEDULER_DOMAINS_HPP
+#endif // #ifndef OURS_TASK_STEAL_POLICY_HPP

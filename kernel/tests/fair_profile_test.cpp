@@ -3,7 +3,7 @@
 //
 // Under Fair, a change of a thread's weight makes its CPU pick again if the change is what puts a
 // waiting thread ahead of the running one, and otherwise leaves the CPU alone
-// (Fair::profile_changed_preempt()). What everyone is owed is kept across the change, so only the
+// (Fair::evaluate_preempt()). What everyone is owed is kept across the change, so only the
 // thread's own deadline moves: nearer when it gets heavier, farther when it gets lighter.
 //
 // Two threads of the same weight that never stop share a CPU, and take turns of a whole request. A

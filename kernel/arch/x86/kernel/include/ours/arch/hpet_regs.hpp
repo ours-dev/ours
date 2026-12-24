@@ -114,7 +114,7 @@ struct HpetTimerRegs {
     };
 
     volatile ConfigAndCapRegs conf_caps;
-    u64 comparator_value;
+    volatile u64 comparator_value;
     volatile u64 fsb_int_route;
     u8 _reserved[8];
 };

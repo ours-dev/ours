@@ -24,6 +24,16 @@ auto RoundRobin::charge(RunQueue &rq, Thread *curr) -> void {
     curr->scheduler_state().m_exec_runtime += elapsed;
 }
 
+// The pick may keep the running thread without set_next_thread(), so a spent slice is renewed
+// here: left spent, it would end the next deadline as soon as it is set, over and over.
+auto RoundRobin::update_thread(RunQueue &rq, Thread *curr) -> void {
+    charge(rq, curr);
+    auto &ctx = curr->scheduler_state();
+    if (ctx.remaining_slice() == SchedDuration{0}) {
+        ctx.m_prev_exec_runtime = ctx.m_exec_runtime;
+    }
+}
+
 auto RrRunQueue::enqueue(SchedulerState &ctx) -> void {
     ctx.m_rr.ticket = m_arrivals;
     m_arrivals += 1;
@@ -132,8 +142,7 @@ auto RoundRobin::put_prev_thread(RunQueue &rq, Thread *prev) -> void {
 /// enqueue_thread()) and its slice starts now: prev_runtime is the baseline
 /// SchedulerState::remaining_slice() measures from, so the whole slice is left and the scheduler
 /// sets this CPU's preemption deadline a slice from now; curr_started_time is where charge()
-/// measures from. The running thread picked again, as the one runnable thread is when its slice
-/// ends, gets a new slice the same way.
+/// measures from.
 auto RoundRobin::set_next_thread(RunQueue &rq, Thread *next) -> void {
     auto &queue = rq.queue<Discipline::Normal>();
     queue.verify();
@@ -147,15 +156,14 @@ auto RoundRobin::set_next_thread(RunQueue &rq, Thread *next) -> void {
     rq.restart_current_slice();
 }
 
-/// The whole slice that set_next_thread() has just started: whoever waits has its turn when it is
-/// over, and not before.
+/// What is left of the running slice: whoever waits has its turn when it is over, and not before.
 auto RoundRobin::slice_left(RunQueue &, Thread *const next) const -> SchedDuration {
     return next->scheduler_state().remaining_slice();
 }
 
-auto RoundRobin::profile_changed_preempt(RunQueue &, Thread *, Thread *,
-                                         EffectiveProfile const &) const -> bool {
-    return false;
+auto RoundRobin::evaluate_preempt(RunQueue &, Thread *, Thread *,
+                                  ustl::Option<Weight> const old_weight) const -> bool {
+    return !old_weight;
 }
 
 /// Yielding under round-robin is giving up the rest of the slice: mark it
@@ -174,10 +182,6 @@ auto RoundRobin::yield_thread(RunQueue &rq, Thread *curr) -> void {
 
 auto RoundRobin::yield_to_thread(RunQueue &rq, Thread *curr, Thread *next) -> Status {
     rq.queue<Discipline::Normal>().verify();
-
-    if (!next->scheduler_state().runqueue_state().is_active()) {
-        return Status::BadState;
-    }
 
     charge(rq, curr);
     rq.nominate_next_thread(next);

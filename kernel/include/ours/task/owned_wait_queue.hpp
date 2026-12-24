@@ -189,9 +189,9 @@ class OwnedWaitQueue final: public WaitQueueBase {
     /// and waking them (a mutex publishes the new owner) takes that lock first in its attempt, backs
     /// off on none, and calls wake_threads_locked() after finalize() and its own part. The locks go
     /// queue, owner's chain, then up to |max_wake| of the waiters |hook| takes, looked at from the
-    /// front, which stay in the queue. A waiter's lock is waited for only when the queue has no owner or
-    /// its owner is the running thread: any other owner's chain may end in a thread a CPU is
-    /// switching to, so there any holder sends the wake back (see the definition).
+    /// front, which stay in the queue. A waiter's lock is waited for only when the queue has no
+    /// owner or its owner is the running thread; otherwise any holder sends the wake back (see the
+    /// definition).
     ///
     /// Returns:
     ///   - the threads, none if nobody is to be woken, with their locks and the owner's chain held.
@@ -339,8 +339,8 @@ class OwnedWaitQueue final: public WaitQueueBase {
 
         /// It never does: a lock anybody holds sends it back, as Backoff. For a walk taken while
         /// the caller holds another chain, which may end in a lock a site that never gives way is
-        /// waiting for (the PI lock of a thread a CPU is switching to, or the lock of a queue a
-        /// thread entering a wait asks for under its own PI lock): if that site holds a lock of
+        /// waiting for (the lock of a queue a thread entering a wait asks for under its own PI
+        /// lock): if that site holds a lock of
         /// this walk's, waiting for it is waiting for ever.
         Never,
     };

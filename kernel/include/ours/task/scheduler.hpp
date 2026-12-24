@@ -19,9 +19,17 @@
 #include <atomic>
 #include <utility> // std::to_underlying
 
+#include <arch/spin_hint.hpp>
 #include <gktl/canary.hpp>
 #include <ustl/chrono/duration.hpp>
 #include <ustl/dyn.hpp>
+#include <ustl/function/function.hpp>
+#include <ustl/option.hpp>
+
+namespace sched_domain {
+template <typename Load>
+class PullBudget;
+} // namespace sched_domain
 
 namespace ours::task {
 #if SCHED_NORMAL_DISCIPLINE_FAIR
@@ -29,6 +37,8 @@ namespace ours::task {
 /// complete.
 auto fair_schedule() -> ustl::Ref<Schedule>;
 #endif
+
+class RunQueueGuard;
 
 /// The core scheduler per cpu.
 class Scheduler {
@@ -41,6 +51,8 @@ class Scheduler {
         Idle,
         Regular,
         Preempt,
+        /// The caller gives the CPU up and stays runnable (Schedule's yield_thread).
+        Yield,
     };
 
     /// Scheduler state
@@ -52,12 +64,12 @@ class Scheduler {
     };
 
     class Pi;
+    /// Where threads should be (balancer.hpp).
+    class Balancer;
     class Current;
 
-    /// First thing a freshly spawned thread must do. It is the far end of
-    /// the hand-off described at switch_context(): it releases the PI lock
-    /// and the runqueue state that reschedule_common() left for it on some
-    /// other stack, so nothing it releases was acquired in this function.
+    /// First thing a freshly spawned thread must do: the far end of the switch to it
+    /// (switch_context()), and interrupts on.
     TA_NO_THREAD_SAFETY_ANALYSIS
     static auto trampoline_handoff() -> void;
 
@@ -93,10 +105,34 @@ class Scheduler {
 
     static auto unpark_thread(Thread::UnparkList, UnparkOptions = UnparkOptions::None) -> void;
 
-    // TODO(SmallHuaZi)
+    /// Gets |thread| off a CPU its hard affinity excludes.
+    ///
+    /// Behavior: a thread that waits in that CPU's queue is queued elsewhere before the return, and
+    /// one that runs there leaves at that CPU's next reschedule, which is asked for. One on no run
+    /// queue is left alone, as its CPU is chosen when it is woken. So is one that no active CPU may
+    /// run.
+    ///
+    /// Pre:
+    /// - The caller holds |thread|'s PI lock.
+    TA_REQUIRES(thread->get_pi_lock())
     static auto migrate_thread(Thread *thread) -> void;
 
-    // TODO(SmallHuaZi)
+    /// Interrupts the CPU |thread| runs on, for the sake of the interrupt's way back to ring 3,
+    /// where a thread meets its signals.
+    ///
+    /// Behavior: nothing is sent for a thread that waits to run, or that runs on this CPU. A signal
+    /// set before the call is met either way: the run queue lock taken here is the one the thread
+    /// runs again under.
+    ///
+    /// Pre:
+    /// - The caller holds |thread|'s PI lock, with preemption off.
+    TA_REQUIRES(thread.get_pi_lock())
+    static auto interrupt_if_running(Thread &thread) -> void;
+
+    /// Installs |affinity| and moves |thread| if it has to (migrate_thread()).
+    ///
+    /// Behavior: takes |thread|'s PI lock. The calling thread has moved by the return if it is
+    /// preemptible, and moves at its next preemption point if not.
     static auto set_cpu_affinity(Thread *thread, CpuMask const &affinity, CpuAffinity::Kind kind)
         -> void;
 
@@ -132,6 +168,12 @@ class Scheduler {
         return STATES[usize(State::Active)].load(std::memory_order_relaxed);
     }
 
+    /// The CPUs running their idle threads. A hint: one may have been given work since.
+    FORCE_INLINE
+    static auto peek_idle_mask() -> CpuMask {
+        return STATES[usize(State::Idling)].load(std::memory_order_relaxed);
+    }
+
     /// |cpunum| is the CPU this scheduler belongs to, which is not the CPU
     /// running this; see the definition for why it cannot be Cpu::id().
     INIT_CODE
@@ -163,53 +205,6 @@ class Scheduler {
         return m_run_queue.m_total_weight;
     }
 
-    /// Makes this CPU take queued threads from the CPUs of |victims|: as many
-    /// as bring it up to the mean load of the CPUs it looks at, and no more than
-    /// the victim holds above that mean. This is the scheduler's one way of
-    /// taking work from another CPU, and it may be called on any CPU's
-    /// scheduler, by any CPU: the idle thread calls it on its own with every
-    /// online CPU, and a balancer on one CPU can call it on another's, to bring
-    /// the machine to a balance. |victims| narrows what is looked at, the mean
-    /// included. Answers how many threads it moved here, none when stealing is
-    /// off (StealPolicy), when this CPU is not active, or when nothing is worth
-    /// taking.
-    ///
-    /// The tiers of this CPU's scheduling domains are tried nearest first
-    /// (domains_of()); in each, the victim is the CPU with the most load among
-    /// those that hold as many threads as the policy asks for a tier of its
-    /// kind, the one they run counted. The mean is over this CPU and every CPU
-    /// of the tiers up to that one. For a CPU that has nothing to run, the first
-    /// thread is taken whatever it weighs, even when the mean is not above the
-    /// victim; every thread of a CPU that is running something must fit what is
-    /// left of the mean. The others fit as well, and no more than the tier's
-    /// batch are taken, among the first sched_domain::MAX_SCAN of the victim's
-    /// queue. The threads have to be ones that may run here.
-    ///
-    /// The victim and the mean are picked from the CPUs' loads, read without
-    /// their locks, so they are a hint that the victim's own load, read under
-    /// its lock, confirms before anything is taken. The move is two steps, each
-    /// under one run queue lock and never both, as deactivate() does it: the
-    /// threads leave the victim's queue (Migrating), then join this one. No
-    /// lock is held on entry, and the call holds preemption off throughout, so
-    /// a caller that may be preempted is not switched out between the steps. The
-    /// caller's CPU is not assumed to be this one: a CPU other than the caller's
-    /// that has taken threads is asked to reschedule, so that one that is halted
-    /// looks at its queue; the caller's own is not, and a caller that is the
-    /// idle loop acts on the answer. A thief that stops being active between the
-    /// two steps (it is going offline) hands the threads to active CPUs
-    /// instead, as deactivate() does.
-    ///
-    /// Two calls at once for one thief are not serialised, and together can take
-    /// up to twice what the mean calls for (item 36 of
-    /// docs/repairs/261103/kernel-task-sched.md): the caller sees to it.
-    ///
-    /// Not in pick_next_thread(), where the pick holds this CPU's run queue lock
-    /// and a take needs the victim's: with no order of the two defined, two CPUs
-    /// taking from each other would deadlock, and a CPU that comes back online
-    /// enters the idle loop without picking (the user's call, 2026-11-05).
-    [[nodiscard]]
-    TA_EXCLUDES(get_lock()) auto steal_work_from(CpuMask const &victims) -> usize;
-
     FORCE_INLINE
     auto is_state_active() const -> bool {
         return STATES[usize(State::Active)]
@@ -227,8 +222,16 @@ class Scheduler {
         return m_run_queue.m_rqlock;
     }
 
+    /// How much a pull may take from a source, by weight and by count.
+    using PullBudget = sched_domain::PullBudget<Weight>;
+    /// Asked of a pull's source, under its run queue lock, with its count and load as they are
+    /// then. None takes nothing.
+    using PullBudgetFor =
+        ustl::function::Function<ustl::Option<PullBudget>(usize num_runnable, Weight load)>;
+
   private:
     class Migrator;
+    friend class RunQueueGuard;
     /// The tests' reading of a CPU's queue and placing of its threads, under its
     /// run queue lock (kernel/tests/scheduler_test_access.hpp).
     friend struct SchedulerTestAccess;
@@ -248,8 +251,45 @@ class Scheduler {
 
     static auto reschedule_mask(CpuMask const &mask) -> void;
 
-    /// Ask the discipline for a CPU, then fall back to the affinity and load checks.
-    static auto select_target_cpu(Thread *thread) -> CpuNum;
+    /// Whether |thread| may not stay on |cpu|: its hard affinity excludes it and includes an active
+    /// CPU. A soft affinity is a preference and moves nothing.
+    static auto is_misplaced(Thread &thread, CpuNum cpu) -> bool;
+
+    /// The two ways to a run queue that need not be the running CPU's. A caller knows either the
+    /// thread it wants to place or the one it wants to change where it is, and both answers can be
+    /// out of date by the time a lock is held, so each checks under the lock and tries again.
+    ///
+    /// with_target_rq() calls |f| with the scheduler of a CPU that takes |thread|, its run queue lock
+    /// held and interrupts off, and answers that CPU: |first|, or, if that one has stopped taking
+    /// threads (deactivate() clears Active under the same lock), another selection. A thread that
+    /// no active CPU may run is taken where it was first put, and waits there.
+    ///
+    /// with_thread_rq() does the same for the CPU |thread| is on, once no move of it is under way. The
+    /// caller holds |thread|'s PI lock.
+    ///
+    /// |f| takes a Scheduler &. The analysis does not follow a lock into a lambda, so |f| starts
+    /// with m_run_queue.m_rqlock.assert_held().
+    template <typename F>
+    static auto with_target_rq(Thread *thread, CpuNum first, F f) -> CpuNum;
+
+    template <typename F>
+    static auto with_thread_rq(Thread &thread, F f) -> void;
+
+    /// Moves threads that wait in |source|'s queue to this one, as far as |budget_for| allows.
+    ///
+    /// Behavior: the budget is offered the weight of each thread that may move, in queue order:
+    /// one that is ready, is not |source|'s next, is off every stack and may run here. No more than
+    /// sched_domain::MAX_SCAN threads are looked at and sched_domain::MAX_BATCH taken. The threads
+    /// leave |source| under its lock and join this queue under this one's, never both at once; if
+    /// this CPU has stopped taking threads in between, they go to active CPUs. A CPU other than the
+    /// caller's that gained threads is asked to reschedule.
+    ///
+    /// Returns:
+    ///   - None: nothing was taken.
+    ///   - Some: the number that joined this queue, 0 if they went elsewhere.
+    TA_EXCLUDES(get_lock())
+    [[nodiscard]]
+    auto pull_queued(CpuNum source, PullBudgetFor const &budget_for) -> ustl::Option<usize>;
 
     /// The core internal scheduling routine. Regardless whether IRQ and preemption was either
     /// disabled or not, it mainly do the following things about scheduling behaviour itself:
@@ -257,22 +297,20 @@ class Scheduler {
     ///     2) Pick next ready thread.
     ///     3) Drop the lock held itself.
     ///     4) Switch to the thread selected.
-    ///     5) Drop the |curr|'s lock.
     ///
     /// Assumptions:
-    ///     1) |curr|'s lock was held.
-    ///     2) Local interrupts was disabled.
-    ///     3) Preemption was disabled.
+    ///     1) Local interrupts was disabled.
+    ///     2) Preemption was disabled.
+    ///     3) A |curr| that blocks, its state no longer Running, is held under its PI lock by the
+    ///        caller. A running one, preempted or yielding, is not: no lock of its own is taken.
     ///
-    /// The annotations say the same as the list above: the caller holds
-    /// |curr|'s PI lock and must *not* hold this scheduler's runqueue lock,
+    /// The caller must *not* hold this scheduler's runqueue lock,
     /// because step 1 takes it here and step 3 hands it to switch_context().
     /// This used to read TA_REQUIRE(get_lock()), the exact opposite of step 1,
     /// and that inverted contract is what let Current::yield_thread() call in
     /// with the runqueue lock already held -- a self-deadlock on a
     /// non-reentrant SpinLock that the analysis could not report while it
     /// was being told the lock was supposed to be held.
-    TA_REQUIRES(curr->get_pi_lock())
     TA_EXCLUDES(get_lock())
     auto reschedule_common(Thread *curr, Mode mode) -> void;
 
@@ -281,39 +319,28 @@ class Scheduler {
     /// by callers.
     auto unpark_common(Thread *curr, Mode mode) -> void;
 
+    /// Brings this CPU's clock to now and charges its running thread up to it. Once for each
+    /// taking of the lock (RunQueueGuard), so that everything done under it sees one reading.
     TA_REQUIRES(get_lock())
     auto update_runtime() -> void;
 
     /// Drop the current scheduler's lock, and then switch context from |curr|'s to |next|'s.
     ///
-    /// Lock hand-off, which the analysis cannot express, so both of these
-    /// are opted out of it rather than annotated wrongly:
+    /// Behavior: no PI lock goes across the switch. |next| is kept from other CPUs by its on_cpu,
+    /// which the pick set, and |curr| keeps its own until complete_context_switch() on the far
+    /// side. A blocking |curr|'s PI lock (|holds_pi_lock|) is let go of before the switch and
+    /// taken again when it runs, so that its caller has it on both sides.
     ///
-    ///  * The runqueue lock is held on entry -- reschedule_common() took it
-    ///    with a Guard and unguard()ed that Guard so it will not release --
-    ///    and is released here, after prev/curr are recorded, before the
-    ///    stack switch. That is a plain release the analysis could follow, but
-    ///    unguard() already counts as one, so TA_RELEASE here reported a
-    ///    double release at every call site.
-    ///
-    ///  * |next|'s PI lock is held on entry too, taken by
-    ///    pick_and_lock_next_thread() when the thread was picked, and is held
-    ///    to the far side of the switch, where the thread's own caller
-    ///    releases it.
-    ///
-    ///  * |curr|'s PI lock is held on entry and *not* released by this
-    ///    activation. finish_switch_context() releases the PI lock of
-    ///    whichever thread ran before -- the one recorded in
-    ///    m_run_queue.m_prev_thread -- on the far side of the switch, on the
-    ///    next thread's stack. A lock released by a different activation than
-    ///    the one that acquired it is outside the analysis's model entirely.
-    ///
-    /// The contract that is checkable -- callers hold |curr|'s PI lock -- is
-    /// on reschedule_common().
+    /// The runqueue lock is held on entry -- reschedule_common() took it with a Guard and
+    /// unguard()ed that Guard so it will not release -- and is released here.
     TA_NO_THREAD_SAFETY_ANALYSIS
-    auto switch_context(Thread *curr, Thread *next) -> void;
+    auto switch_context(Thread *curr, Thread *next, bool holds_pi_lock) -> void;
 
-    /// Release the outgoing thread's PI lock on the CPU that resumed us.
+    /// Until no CPU is on |thread|'s stack (SchedulerState::on_cpu()). Short: the rest of one
+    /// switch, on a CPU that has interrupts off and takes no lock on the way.
+    static auto wait_until_off_cpu(Thread &thread) -> void;
+
+    /// On the thread switched to: the one switched from is off its stack.
     TA_NO_THREAD_SAFETY_ANALYSIS
     static auto complete_context_switch() -> void;
 
@@ -339,21 +366,24 @@ class Scheduler {
 
     /// Unpark the given |thread| with specified flags |control| on this scheduler.
     ///
-    /// The caller holds |thread|'s PI lock and keeps it -- this does not drop
-    /// it, whatever the previous comment said. The runqueue lock is taken and
-    /// released inside, in one Guard scope, which is why it is TA_EXCLUDES
-    /// and not TA_ACQUIRE: the caller must come in without it and leaves
-    /// without it. (TA_ACQUIRE would mean "held on return", the contract of
-    /// a lock() function, and the analysis duly reported the Guard's release
-    /// as "expecting lock to be held at the end of function".)
+    /// The caller holds |thread|'s PI lock and keeps it, and this scheduler's run queue lock, from
+    /// with_target_rq().
     TA_REQUIRES(thread->get_pi_lock())
-    TA_EXCLUDES(get_lock())
-    auto do_unpark_thread(Thread *thread, UnparkOptions options) -> void;
-
-    /// Evaulates the given |thread| whether be able to preempt current thread.
-    /// If it can does, send out preemption request to this scheduler.
     TA_REQUIRES(get_lock())
-    auto unpark_preempt(Thread *thread, UnparkOptions options) -> void;
+    [[nodiscard]]
+    auto do_unpark_thread(Thread *thread, UnparkOptions options, CpuMask const &told) -> CpuMask;
+
+    /// Whether |thread|, which just came into this CPU's queue or had its weight changed here,
+    /// makes this CPU pick again.
+    ///
+    /// Behavior: |old_weight| is none for one that came, woken or moved, and the weight it had for
+    /// one reweighted, which may also be the running thread.
+    ///
+    /// Returns: true if the caller is to ask this CPU (reschedule_mask()) once the run queue lock
+    /// is let go.
+    TA_REQUIRES(get_lock())
+    [[nodiscard]]
+    auto preempt_if_needed(Thread &thread, ustl::Option<Weight> old_weight = {}) -> bool;
 
     /// Which thread should run next on this CPU. Pure selection: it reads the
     /// run queues and answers, and changes nothing about who owns the CPU.
@@ -364,44 +394,46 @@ class Scheduler {
     TA_REQUIRES(get_lock())
     auto pick_next_thread(Thread *curr) -> Thread *;
 
-    /// Picks the next thread, takes its PI lock, and hands the CPU over to it:
-    /// |curr| is put back and |next| is taken up. The PI lock stays held, for
-    /// switch_context() to carry across the switch; see
-    /// pick_and_lock_next_thread() for how it is taken.
+    /// Picks the next thread and, when it is not |curr|, hands the CPU over to it: |curr| is put
+    /// back and the next one taken up.
     ///
-    /// The two halves used to be one function, with the hand-over in a
-    /// gktl::defer at the top so that it ran on every `return` in the middle.
-    /// Splitting them is not cosmetic. The defer captured the result by
-    /// reference from a variable that started out uninitialised, so "did every
-    /// path write it before returning?" was a question a reader had to answer
-    /// by checking each `return` -- and one path had already got it wrong
-    /// once. It is also invisible to the thread-safety analysis, which treats
-    /// a lambda body as its own function with an empty lockset, so the two
-    /// most-run mutators of the run queue could never carry a lock contract
-    /// while they were reached from inside it.
+    /// Behavior: |curr| picked again while it runs stays as it is, and its slice is asked for again
+    /// (set_slice_deadline()); neither put_prev_thread() nor set_next_thread() is called, so a
+    /// discipline's update_thread() starts another slice for one that has spent its own. A |mode|
+    /// of Yield is the exception and runs both.
+    ///
+    /// Returns:
+    ///   - The thread to run, |curr| among them.
     TA_REQUIRES(get_lock())
-    auto evaluate_next_thread(Thread *curr) -> Thread *;
+    auto evaluate_next_thread(Thread *curr, Mode mode) -> Thread *;
 
-    /// pick_next_thread(), and the PI lock of what it picked, taken without
-    /// waiting for it under the run queue lock. May drop and take back the run
-    /// queue lock to wait for the PI lock, which is why it carries no lock
-    /// annotation: the lock is held on entry and on return, and not in
-    /// between. Not for any caller but evaluate_next_thread().
-    TA_NO_THREAD_SAFETY_ANALYSIS
-    auto pick_and_lock_next_thread(Thread *curr) -> Thread *;
+    /// Sets this CPU's preemption deadline to the end of |thread|'s slice, and none for the idle
+    /// thread.
+    TA_REQUIRES(get_lock())
+    auto set_slice_deadline(Thread *thread) -> void;
 
     /// [MP] Takes migrating_threads_lock only long enough to swap the list
-    /// out, then works on the private copy unlocked. Same TA_EXCLUDES logic as
-    /// do_unpark_thread(): the lock is acquired and released within.
+    /// out, then works on the private copy unlocked. TA_EXCLUDES and not
+    /// TA_ACQUIRE: the lock is acquired and released within.
     TA_EXCLUDES(m_run_queue.m_migrating_threads_lock)
     auto process_migrating_threads(SchedTime now) -> void;
 
-    /// A stub (asserts only) called from process_migrating_threads() under
-    /// the *target* scheduler's runqueue lock and no PI lock. It used to
-    /// claim TA_REQUIRES(thread->get_pi_lock()), which that caller does not
-    /// satisfy; as with unpark_common(), the lock contract waits for the
-    /// body -- annotating a stub only records a guess.
-    auto finish_transition(Thread *thread) -> void;
+    /// Queues |thread|, which is Migrating, on this scheduler. Under its run queue lock, taken by
+    /// with_target_rq(). Answers cpus_to_tell() for it.
+    TA_REQUIRES(get_lock())
+    [[nodiscard]]
+    auto finish_transition(Thread *thread, CpuMask const &told) -> CpuMask;
+
+    /// The CPUs to interrupt now that |thread| has come to this CPU's queue: this one if it is to
+    /// pick again (preempt_if_needed()), and an idle one that could take the thread left waiting
+    /// (Balancer::idle_cpu_for()), other than those in |told|.
+    ///
+    /// Behavior: the thread left waiting is taken to be the running one when it gives way, and
+    /// |thread| when it does not. The caller asks (reschedule_mask()) once the run queue lock is
+    /// let go.
+    TA_REQUIRES(get_lock())
+    [[nodiscard]]
+    auto cpus_to_tell(Thread &thread, CpuMask const &told) -> CpuMask;
 
     /// Flips this CPU's bit in STATES[state]. Lock-free: STATES is global
     /// and every CPU updates its own bit in the same word, so this CPU's
@@ -430,21 +462,16 @@ class Scheduler {
 class Scheduler::Current: public mm::CpuLocal::Current<Scheduler> {
   public:
     /// Reschedule at IDLE mode
-    TA_REQUIRES(curr->get_pi_lock())
     static auto idle(Thread *curr) -> void;
 
     /// Reschedule at Preempt mode
-    TA_REQUIRES(curr->get_pi_lock())
     static auto preempt(Thread *curr) -> void;
 
     /// Reschedule at Regular mode
-    TA_REQUIRES(curr->get_pi_lock())
     static auto reschedule(Thread *curr) -> void;
 
-    TA_REQUIRES(curr->get_pi_lock())
     static auto yield_thread(Thread *curr) -> void;
 
-    TA_REQUIRES(curr->get_pi_lock())
     static auto yield_to_thread(Thread *curr, Thread *next) -> Status;
 
     /// Called when a thread is forced to wait, e.g. waiting for a mutex or a signal.
@@ -453,11 +480,12 @@ class Scheduler::Current: public mm::CpuLocal::Current<Scheduler> {
     TA_REQUIRES(curr->get_pi_lock())
     static auto park_thread(Thread *curr) -> void;
 
-    /// This CPU's preemption deadline has passed: the running thread's slice
-    /// is over. Asks for a reschedule at the next preemption point, the exit
-    /// of the timer interrupt this is called from
-    /// (TimerQueue::run_expired_timers()); the reschedule rotates the thread
-    /// and sets the next deadline (set_next_thread()).
+    /// Asks for a reschedule because this CPU's preemption deadline, the end of the running
+    /// thread's slice, has passed.
+    ///
+    /// Behavior: the request is paid at the exit of the timer interrupt this is called from
+    /// (TimerQueue::run_expired_timers()), where the pick sets the next deadline
+    /// (set_slice_deadline()).
     static auto on_preemption_deadline() -> void;
 
     static auto set_active(bool on) -> void {
@@ -480,26 +508,9 @@ class Scheduler::Current: public mm::CpuLocal::Current<Scheduler> {
     /// interrupts off.
     static auto reactivate() -> void;
 
-    /// How many times |cpu| has looked for threads to take (calls of
-    /// steal_work_from() on its scheduler, whoever made them), and how many
-    /// threads it took in all, for a test to tell a CPU that looked and found
-    /// nothing from one that never looked. Read while |cpu| may be counting.
+    /// The number of picks on |cpu| that have left the running thread where it was.
     [[nodiscard]]
-    static auto num_steal_looks(CpuNum cpu) -> u64;
-    [[nodiscard]]
-    static auto num_steals(CpuNum cpu) -> u64;
-
-    /// How long calls of steal_work_from() on |cpu|'s scheduler have taken in
-    /// all, and the longest one, in nanoseconds of the steady clock, whoever
-    /// made them: the time the call held the victim's lock with interrupts off
-    /// is part of it. Each reading includes about one read of
-    /// the clock, and an emulator's clock is slow, so the figures are
-    /// comparisons between settings on one machine, not times a machine would
-    /// give. Calls with stealing off are not counted.
-    [[nodiscard]]
-    static auto steal_nanoseconds(CpuNum cpu) -> u64;
-    [[nodiscard]]
-    static auto longest_steal_nanoseconds(CpuNum cpu) -> u64;
+    static auto num_kept(CpuNum cpu) -> u64;
 
     /// How many reschedules a change of profile has sent |cpu|
     /// (Scheduler::Pi::common()), for a test to see whether
@@ -522,6 +533,57 @@ class Scheduler::Current: public mm::CpuLocal::Current<Scheduler> {
         self.set_state(state, on);
     }
 };
+
+/// One change to a run queue: holds its lock, and charges its running thread on taking it.
+///
+/// Every taking of a run queue lock that changes what the queue holds or how it is ordered is one
+/// of these, so the running thread is charged for what it ran before anything moves.
+class TA_SCOPED_CAPABILITY RunQueueGuard {
+  public:
+    TA_NO_THREAD_SAFETY_ANALYSIS
+    explicit RunQueueGuard(Scheduler &scheduler) TA_ACQUIRE(scheduler.get_lock())
+        : m_scheduler(scheduler), m_guard{scheduler.get_lock()} {
+        scheduler.update_runtime();
+    }
+
+    TA_RELEASE() ~RunQueueGuard() {}
+
+    [[nodiscard]]
+    auto scheduler() const -> Scheduler & {
+        return m_scheduler;
+    }
+
+    /// Gives up the lock to whoever releases it in this guard's stead, as Guard::unguard().
+    TA_RELEASE() TA_NO_THREAD_SAFETY_ANALYSIS auto unguard() -> void {
+        m_guard.unguard();
+    }
+
+  private:
+    USTL_NO_MOVEABLE_AND_COPYABLE(RunQueueGuard);
+
+    Scheduler &m_scheduler;
+    Guard<sync::SpinLock, IrqSave> m_guard;
+};
+
+template <typename F>
+auto Scheduler::with_thread_rq(Thread &thread, F f) -> void {
+    auto &state = thread.scheduler_state();
+    for (;;) {
+        auto const cpu = state.curr_cpu();
+        auto &self = Current::get(cpu);
+        {
+            RunQueueGuard guard{self};
+            // A thread that is Migrating is on no queue and still names the CPU it left. That
+            // window is the two locks of a move, which no thread waits for while it is in it.
+            auto const at = state.placement();
+            if (at.cpu == cpu && at.state != Placement::State::Migrating) {
+                f(guard);
+                return;
+            }
+        }
+        arch::spin_hint();
+    }
+}
 
 } // namespace ours::task
 

@@ -595,7 +595,7 @@ class CpuLocal::Current {
     /// switched to. CpuLocal::read() is a single %gs-relative load, so a preemption lands before or
     /// after it and either way it reads the slot of the CPU the caller is on at that instant.
     ///
-    /// A CPU with nothing to run takes a queued thread from another (Scheduler::steal_work_from()),
+    /// A CPU with nothing to run takes a queued thread from another (Scheduler::Balancer::steal_work()),
     /// a preempted one included, so the two-load form is only for a caller that cannot be
     /// preempted, with preemption or interrupts off. Every caller of the one-argument form was read
     /// on 2026-11-05 and is such a caller (ChainLockTransaction::current() has none to check); the

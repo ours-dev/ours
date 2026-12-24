@@ -147,11 +147,10 @@ class Fair final {
     auto on_thread_dead(RunQueue &, Thread *) -> void;
     auto on_thread_unpark(RunQueue &, Thread *) -> void;
     auto on_thread_tick(RunQueue &, Thread *, bool queued) -> void;
-    auto unpark_preempt(RunQueue &runtime, Thread *thread, Thread *curr, UnparkOptions) -> Status;
 
     [[nodiscard]]
-    auto profile_changed_preempt(RunQueue &, Thread *curr, Thread *thread,
-                                 EffectiveProfile const &old) -> bool;
+    auto evaluate_preempt(RunQueue &, Thread *curr, Thread *thread, ustl::Option<Weight> old_weight)
+        -> bool;
 
     /// Not the migrate_thread/select_target_cpu of the Schedule interface --
     /// Fair's versions need the per-CPU RunQueue that only this discipline's
@@ -651,20 +650,14 @@ auto Fair::yield_thread(RunQueue &runtime, Thread *curr) -> void {
 auto Fair::yield_to_thread(RunQueue &runtime, Thread *curr, Thread *next) -> Status {
     runtime.queue<Discipline::Normal>().verify();
 
-    if (!next->scheduler_state().runqueue_state().is_active()) {
-        return Status::BadState;
-    }
-
     update_thread(runtime, curr);
     runtime.nominate_next_thread(next);
     return Status::Ok;
 }
 
-auto Fair::unpark_preempt(RunQueue &runtime, Thread *thread, Thread *curr, UnparkOptions)
-    -> Status {
-    return Status::Unimplemented;
-}
-
+/// Yes for a thread that came: the pick is how this CPU learns of a new waiter, which moves the
+/// time the running thread has to give way (slice_left()).
+///
 /// By the pick made now, for a change that can put a waiting thread ahead: of a
 /// waiting thread that got heavier, if it is the one picked, and of the running
 /// thread when it got lighter, if another one is. A thread's deadline comes
@@ -679,15 +672,17 @@ auto Fair::unpark_preempt(RunQueue &runtime, Thread *thread, Thread *curr, Unpar
 ///
 /// The change moves the mean as well, which can make a third thread the pick.
 /// That one waits for the next reschedule.
-auto Fair::profile_changed_preempt(RunQueue &runtime, Thread *curr, Thread *thread,
-                                   EffectiveProfile const &old) -> bool {
+auto Fair::evaluate_preempt(RunQueue &runtime, Thread *curr, Thread *thread,
+                            ustl::Option<Weight> const old_weight) -> bool {
+    if (!old_weight) {
+        return true;
+    }
     auto const weight = thread->scheduler_state().weight();
     if (thread == curr) {
-        return weight < old.weight && evaluate_next_thread(runtime, curr) != curr;
+        return weight < *old_weight && evaluate_next_thread(runtime, curr) != curr;
     }
-    return weight > old.weight && evaluate_next_thread(runtime, curr) == thread;
+    return weight > *old_weight && evaluate_next_thread(runtime, curr) == thread;
 }
-
 /// Changes |thread|'s base profile.
 ///
 /// A queued thread's position depends on its weight, so the weight cannot be

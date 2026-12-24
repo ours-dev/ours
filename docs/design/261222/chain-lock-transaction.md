@@ -42,7 +42,7 @@ repair item 2 (the shared token counter). Fair is not touched.
 | `concurrent::ChainLock<T>` | the state word | the word is 0 or the token of its holder | draws a token, touches interrupts |
 | `concurrent::ChainLockTransaction<D>` (CRTP) | token, locks held, finalized flag, the generator | one token from construction to destruction; no acquire after `finalize()` until `restart()`; 0 locks at destruction and at back-off | knows the CPU or interrupts |
 | `concurrent::ChainLockGuard<T>` | one acquisition inside a transaction | releases what it acquired | starts a transaction |
-| `kconcurrent::ChainLockTransaction` | the per-CPU active slot, the state savers, the reserved tokens | at most one active per CPU; interrupts off while active | decides what to lock |
+| `kconcurrent::ChainLockTransaction` | the per-CPU active slot, the state savers | at most one active per CPU; interrupts off while active | decides what to lock |
 | `sync::ChainSpinLock` | a `ChainLock` and the holder CPU | counts as a spin lock held; `release()` is checked by CPU and by token | draws a token |
 
 Zircon counterparts: `concurrent::ChainLock`, `concurrent::ChainLockTransaction::UntilDone()`,
@@ -90,28 +90,25 @@ held.
 
 ### Across a context switch
 
-Two PI locks cross a switch, and the per-CPU slot must follow the thread. As
-`Scheduler::RescheduleCommon` and `LockHandoffInternal` do:
+A switch takes no PI lock and carries none: a thread's `on_cpu` keeps its stack to one CPU. What
+crosses a switch is the per-CPU slot, which follows a thread that blocks inside a transaction:
 
 ```text
-reschedule_common (entry: 1 lock, curr's PI lock)
-  saved = save_and_use_reserved_token()        this CPU's reserved token, older than any other
-  curr.sync_token()
-  restart(); try next's PI lock until taken; finalize()
+switch_context (entry: the run queue lock, and curr's PI lock if curr blocks)
+  release the run queue lock; release curr's PI lock
+  saved = set_aside()                           the slot is empty
   switch
 ---- on the incoming thread's stack ----
-complete_context_switch (2 locks)
-  restore(saved)                               its own transaction and token, from when it left
-  curr.sync_token(); prev.sync_token(); prev.release()
-next == curr
-  restore(saved); curr.sync_token()
+  complete_context_switch()                     the slot is still empty
+  put_back(saved)                               its own transaction and token
+  restart(); curr.acquire_first_in_chain(); finalize()      only if it blocked
 first run (trampoline_handoff)
-  a bare transaction that says "2 locks, finalized", then the same handoff, then release curr
+  complete_context_switch()
 ```
 
-The reserved token makes a walk that meets a rescheduling CPU's lock back off instead of spin.
-Tokens 1 to 4096 are reserved, a fixed count since the library does not know `MP_MAX_CPUS`; CPU n
-takes token n + 1, and drawn tokens start above.
+A preempted thread is in no transaction, so `set_aside()` finds none. The reserved tokens of
+`concurrent::ChainLockTransaction`, made for a lock held across a switch, have no user in the
+kernel: the reserved rows below describe the library.
 
 ### States and operations
 
@@ -174,6 +171,7 @@ fake environment. `kernel/lib/kconcurrent` gets the specialization. `ChainSpinLo
   Rejected: the joined Guard can only wait, so "a holder can give way" would not hold.
 - **Swap only the per-CPU pointer at a switch**, without reserved tokens. Safe for the reason it is
   safe today (`next` ends its chain). Not chosen: the walks then spin on a lock that is in a switch.
+  With no PI lock held across a switch no lock is in one, and the switch does this (2026-12-23).
 
 ## Decisions
 
@@ -182,6 +180,7 @@ fake environment. `kernel/lib/kconcurrent` gets the specialization. `ChainSpinLo
 | Lock knows the transaction (`ChainLock<T>`) | yes / no | yes | — | yes, 2026-12-22 |
 | Change the generic scheduler (`scheduler.cpp`: reschedule, pick, switch completion, trampoline) | Zircon handoff with reserved tokens / pointer swap only | handoff | — | handoff, 2026-12-22 |
 | Nested Guard sites | convert to `until_done` / let a Guard join | convert | — | convert, 2026-12-22 |
+| PI locks across a switch | the handoff above / `on_cpu`, none held | `on_cpu` | — | `on_cpu`, 2026-12-23, over the handoff |
 
 ## Testing and verification
 
@@ -197,4 +196,5 @@ fake environment. `kernel/lib/kconcurrent` gets the specialization. `ChainSpinLo
 
 ## Open questions
 
-- Whether reserved tokens make `Waiting::Never` unnecessary. Not part of this change.
+- Whether `Waiting::Never` is still needed, with no PI lock held across a switch. Not part of this
+  change.
