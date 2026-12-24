@@ -5,6 +5,7 @@
 #include <ours/koid.hpp>
 #include <ours/lockdep.hpp>
 #include <ours/task/auto_preempt_disabler.hpp>
+#include <ours/task/balancer.hpp>
 #include <ours/task/cpu_hotplug.hpp>
 #include <ours/task/idle_thread.hpp>
 #include <ours/task/scheduler.hpp>
@@ -227,7 +228,8 @@ auto IdleThread::loop() -> void {
             // enters this loop without picking a thread). One that has already halted takes no tick
             // and looks again only when an interrupt wakes it (item 23 of
             // docs/repairs/261103/kernel-task-sched.md).
-            if (!scheduler.num_runnable() && 0 == scheduler.steal_work_from(Cpu::online_mask())) {
+            if (!scheduler.num_runnable() &&
+                0 == Balancer::steal_work(Cpu::id(), Cpu::online_mask())) {
                 auto const now = start_halt();
                 m_arch.idle(m_last_halt, until_next_deadline(now));
                 m_last_halt = end_halt();

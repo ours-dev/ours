@@ -5,7 +5,7 @@
 // each CPU's counts of looks, takes and time spent looking.
 //
 //   steal.policy                     each knob with its value, default and range, then each online
-//                                    CPU's looks, takes and time in steal_work_from()
+//                                    CPU's looks, takes and time in steal_work()
 //   steal.policy name=<n> value=<v>  sets a knob; an unknown name or out-of-range value changes
 //                                    nothing and is logged as an error
 //
@@ -13,6 +13,7 @@
 // kernel.sched.steal.<name> on the command line gives the first value.
 #include <ours/cpu.hpp>
 #include <ours/cpu_mask.hpp>
+#include <ours/task/balancer.hpp>
 #include <ours/task/scheduler.hpp>
 #include <ours/task/scheduler_domains.hpp>
 
@@ -26,6 +27,7 @@
 namespace ours {
 namespace {
     using sched_domain::Knob;
+    using task::Balancer;
     using task::Scheduler;
     using task::StealPolicy;
 
@@ -39,10 +41,8 @@ namespace {
         Cpu::online_mask().for_each([](CpuNum const cpu) -> void {
             log::info("steal.policy: cpu {}: looked {} times, took {} threads, {} ns in all, "
                       "longest {} ns",
-                      cpu, Scheduler::Current::num_steal_looks(cpu),
-                      Scheduler::Current::num_steals(cpu),
-                      Scheduler::Current::steal_nanoseconds(cpu),
-                      Scheduler::Current::longest_steal_nanoseconds(cpu));
+                      cpu, Balancer::num_steal_looks(cpu), Balancer::num_steals(cpu),
+                      Balancer::steal_nanoseconds(cpu), Balancer::longest_steal_nanoseconds(cpu));
         });
         return 0;
     }

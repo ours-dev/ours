@@ -11,6 +11,7 @@
 #include <ours/task/scheduler_types.hpp>
 
 #include <ustl/dyn.hpp>
+#include <ustl/option.hpp>
 #include <ustl/util/enum_bits.hpp>
 
 namespace ours::task {
@@ -18,9 +19,6 @@ namespace ours::task {
 enum class EnqueueOptions {
     /// Semantics.
     None,
-
-    /// Skip the update to clock.
-    SkipClock = 0_bit,
 
     /// Paired with DequeueOptions::Sleep. Make thread runnable.
     WakeUp = 1_bit,
@@ -49,9 +47,6 @@ USTL_ENABLE_ENUM_BITMASK(EnqueueOptions);
 enum class DequeueOptions {
     /// Semantics.
     None,
-
-    /// Dequeue without updating scheduling clock.
-    SkipClock = 0_bit,
 
     /// Paired with EnqueueOptions::WakeUp. Make thread no longer runnable.
     Sleep = 1_bit,
@@ -101,11 +96,12 @@ USTL_DYN_MEMBER(DequeueThread, dequeue_thread, TA_REQUIRES(first.lock()));
 /// discipline has none.
 USTL_DYN_MEMBER(EvaluateNextThread, evaluate_next_thread, TA_REQUIRES(first.lock()));
 
-/// [Required] How long |next|, which set_next_thread() has just made the running
-/// thread of |rq|'s CPU, may run before that CPU has to pick again. The CPU's
-/// preemption deadline is set from the answer (Scheduler::set_next_thread()), and
-/// nothing else ends a slice, so this is also where a discipline says when a
-/// thread that waits should get the CPU without anything happening to it.
+/// [Required] How long |next| may run before |rq|'s CPU has to pick again.
+///
+/// Behavior: asked at every pick, for the thread set_next_thread() has just made the running
+/// one or for the running thread the pick kept. The CPU's preemption deadline is set from the
+/// answer (Scheduler::set_slice_deadline()) and nothing else ends a slice, so this is also
+/// where a discipline says when a waiting thread gets the CPU with nothing happening to it.
 USTL_DYN_MEMBER(SliceLeft, slice_left, TA_REQUIRES(first.lock()));
 
 /// [Required] The scheduling clock ticked while |curr| ran; |queued| says
@@ -129,39 +125,36 @@ USTL_DYN_MEMBER_OR(YieldThread, yield_thread, ustl::dyn::Ignore{}, TA_REQUIRES(f
 USTL_DYN_MEMBER_OR(YieldToThread, yield_to_thread, ustl::dyn::Returns<Status::NotSupported>{},
                    TA_REQUIRES(first.lock()));
 
-/// [Optional, Status::Unimplemented] Evaluate whether preempt the thread |curr|
-/// with given |thread|. Return Status::Ok if able to preempt.
-USTL_DYN_MEMBER_OR(UnparkPreempt, unpark_preempt, ustl::dyn::Returns<Status::Unimplemented>{},
-                   TA_REQUIRES(first.lock()));
-
-/// [Optional, false] |thread|'s effective profile has just changed from |old|,
-/// and it is back in |rq| at the new one, with the clock brought up to now
-/// (Scheduler::Pi::common()): should |rq|'s CPU reschedule? Yes if the change
-/// has |thread| run before |curr|, the thread running there, or, when |thread|
-/// is |curr|, if it has a thread that waits run before it. Asked only when both
-/// are of this discipline and |curr| is not the CPU's idle thread. |curr| may be
-/// a thread whose own reschedule is under way -- one that is blocking, while
-/// that reschedule waits for the PI lock of the thread it picked -- and the
-/// answer then changes nothing, as that reschedule picks again.
+/// [Optional, true] Whether |thread|, newly in |rq| or newly reweighted there, makes its CPU pick
+/// again.
 ///
-/// Only the discipline knows what a weight means to its order, and what a
-/// reschedule does to the running thread, so the caller works out neither.
-/// When profile_changed_preempt returns none, the change takes effect at the
-/// CPU's next reschedule for another reason (the end of the slice, a block, a
-/// wakeup). A reschedule asked for by default could switch the running thread
-/// out at the wrong moment: a
-/// discipline whose reschedule hands the CPU to any thread that waits would
-/// switch a lock's owner out the moment it was boosted to let go of the lock.
-USTL_DYN_MEMBER_OR(ProfileChangedPreempt, profile_changed_preempt, ustl::dyn::Returns<false>{},
+/// Behavior: |old_weight| is none for a thread that came, woken or moved in, and the weight it had
+/// for one reweighted, which may be |curr|, the running thread. Asked only when both are of this
+/// discipline and |curr| is not the idle thread, with the clock up to date; |curr| may be about to
+/// block, and the answer then changes nothing. A reschedule is also how the CPU learns of a new
+/// waiter as it sets the deadline, so a no for a thread that came has to leave that deadline right.
+///
+/// Returns:
+///   - true: pick again. The safe answer, at the price of a reschedule.
+///   - false: the change takes effect at the CPU's next reschedule for another reason.
+USTL_DYN_MEMBER_OR(EvaluatePreempt, evaluate_preempt, ustl::dyn::Returns<true>{},
                    TA_REQUIRES(first.lock()));
 
-/// [Optional, does nothing] |prev| stops being the running thread.
+/// [Optional, does nothing] Takes the CPU from |prev|, the running thread.
+///
+/// Behavior: also called for a thread that yields and may be picked again, and not when a
+/// pick otherwise keeps the running thread.
 USTL_DYN_MEMBER_OR(PutPrevThread, put_prev_thread, ustl::dyn::Ignore{}, TA_REQUIRES(first.lock()));
 
-/// [Optional, does nothing] |next| becomes the running thread.
+/// [Optional, does nothing] Makes |next| the running thread.
+///
+/// Behavior: not called when a pick keeps the running thread, unless it yielded.
 USTL_DYN_MEMBER_OR(SetNextThread, set_next_thread, ustl::dyn::Ignore{}, TA_REQUIRES(first.lock()));
 
-/// [Optional, does nothing] Update the scheduluing data of thread |curr|.
+/// [Optional, does nothing] Charges |curr|, the running thread, up to the clock.
+///
+/// Behavior: a slice or request found spent is renewed here, as slice_left() is asked of a
+/// kept thread with no set_next_thread() before it.
 USTL_DYN_MEMBER_OR(UpdateThread, update_thread, ustl::dyn::Ignore{}, TA_REQUIRES(first.lock()));
 
 /// [Optional, Status::Unimplemented] Replace the base profile of |thread|.
@@ -196,9 +189,7 @@ using Schedule = ustl::Dyn<
     ustl::Method<NumQueued, auto(RunQueue &)->usize>,
     ustl::Method<YieldThread, auto(RunQueue &, Thread *)->void>,
     ustl::Method<YieldToThread, auto(RunQueue &, Thread *, Thread *)->Status>,
-    ustl::Method<UnparkPreempt, auto(RunQueue &, Thread *, Thread *, UnparkOptions)->Status>,
-    ustl::Method<ProfileChangedPreempt,
-                 auto(RunQueue &, Thread *, Thread *, EffectiveProfile const &)->bool>,
+    ustl::Method<EvaluatePreempt, auto(RunQueue &, Thread *, Thread *, ustl::Option<Weight>)->bool>,
     ustl::Method<PutPrevThread, auto(RunQueue &, Thread *)->void>,
     ustl::Method<SetNextThread, auto(RunQueue &, Thread *)->void>,
     ustl::Method<UpdateThread, auto(RunQueue &, Thread *)->void>,

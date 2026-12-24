@@ -1,19 +1,5 @@
 # kernel/task/sched 待修项（2026-09-17）
 
-## 2. `Fair::unpark_preempt()` 的两个 Thread* 参数写反了
-
-`kernel/kernel/task/sched/fair.cpp:439`
-
-接口是 `unpark_preempt(Runtime &, Thread *curr, Thread *thread, UnparkControl)`，
-Fair 的实现把 `curr` 和 `thread` 当成了对方。两个形参同类型，所以这是合法的 override，
-`-Werror` 全程沉默。
-
-`fair.cpp` 目前不在构建里，所以现在触发不到；Fair 一旦放回构建就是活的缺陷。
-
-**建议修法**：改参数类型让编译器能分辨，而不是只改实现——
-`struct UnparkPair { Thread *curr; Thread *waking; };` 具名字段，零运行时成本，
-且对所有纪律一次性生效。单独提交。
-
 ## 3. `SchedParams::deadline` 无人写入，却是三个决策的输入
 
 `kernel/include/ours/task/sched/context.hpp:228`

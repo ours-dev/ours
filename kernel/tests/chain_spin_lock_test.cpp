@@ -14,9 +14,9 @@
 // ranked two waiters the same way, or never let an older one in, shows as a
 // wrong count or a thread that does not finish.
 //
-// Not covered here: the lock handed across a context switch and released by
-// the thread on the far side. Every yield does that, so every test that
-// switches threads covers it, and OverrideStress covers it under contention.
+// Not covered here: a blocking thread letting its PI lock go around the switch
+// and taking it again. Every block does that, so every test that sleeps covers
+// it.
 #include <ours/cpu.hpp>
 #include <ours/lockdep.hpp>
 #include <ours/mm/alloc_flags.hpp>

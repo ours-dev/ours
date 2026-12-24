@@ -106,32 +106,76 @@ class CpuAffinity {
     std::atomic<CpuMask> const *m_hard_affinity;
 };
 
+/// Where a thread is among the run queues: a CPU and what the thread is there, read and written as
+/// one value.
+///
+/// Every write that names a CPU, and every write that moves a thread away from it, is made under
+/// that CPU's run queue lock. So with the lock of CPU X held, "it is at X and not Migrating" stays
+/// true, and anything read without the lock is a hint to be checked again under it.
+class Placement {
+  public:
+    enum class State : u8 {
+        /// In no queue and on no CPU: not started, parked, asleep, suspended or dead.
+        OffQueue,
+        /// Waits in the queue of its CPU.
+        Queued,
+        /// Is what its CPU runs.
+        Running,
+        /// Runnable and between two queues. Never merely off a queue, which is OffQueue.
+        Migrating,
+    };
+
+    struct Value {
+        /// The CPU it is at, or was at last. 0 for one never placed.
+        CpuNum cpu;
+        State state;
+    };
+
+    [[nodiscard]]
+    FORCE_INLINE
+    auto load() const -> Value {
+        // Relaxed: what a reader may rely on comes from the run queue lock, not from this load.
+        return m_value.load(std::memory_order_relaxed);
+    }
+
+    FORCE_INLINE
+    auto mark_queued(CpuNum const cpu) -> void {
+        store({cpu, State::Queued});
+    }
+
+    FORCE_INLINE
+    auto mark_running(CpuNum const cpu) -> void {
+        store({cpu, State::Running});
+    }
+
+    /// Keeps the CPU: it names the one the thread is leaving until the thread is queued again.
+    FORCE_INLINE
+    auto mark_migrating() -> void {
+        store({load().cpu, State::Migrating});
+    }
+
+    /// Keeps the CPU, which is where the thread was last.
+    FORCE_INLINE
+    auto mark_off_queue() -> void {
+        store({load().cpu, State::OffQueue});
+    }
+
+  private:
+    FORCE_INLINE
+    auto store(Value const value) -> void {
+        m_value.store(value, std::memory_order_relaxed);
+    }
+
+    std::atomic<Value> m_value{Value{}};
+    static_assert(std::atomic<Value>::is_always_lock_free);
+};
+
+/// Whether a thread competes for a CPU, as its discipline records it. Not where it is, which is
+/// Placement's: this stays true for the running thread.
 class RunQueueState {
     using Self = RunQueueState;
 
   public:
-    /// TODO(SmallHuaZi): two gaps in this state machine, see the header comment
-    /// of scheduler.cpp for the surrounding semantics.
-    ///   1. DequeueDelayed has neither a setter nor a predicate below, so the
-    ///      Status::Delayed path of Scheduler::reschedule_common cannot record
-    ///      itself and leaves the object stuck in Rescheduling.
-    ///   2. Rescheduling has no clearing point: a thread that is merely
-    ///      preempted and re-queued (Scheduler::put_prev_thread) keeps it
-    ///      forever, since only activate_thread sets Queueing back.
-    enum class TransientState : u8 {
-        /// The object is not on runqueue.
-        None,
-        /// The object is on runqueue.
-        Queueing,
-        /// The object was left on the runqueue by a deliberately delayed
-        /// dequeue (see Fair::try_to_delay_dequeue, SCHED_DELAY_DEQUEUE).
-        DequeueDelayed,
-        /// Runnable, in flight between runqueues: never merely "off the runqueue", which is None.
-        Migrating,
-        /// The object is been rescheduling by current scheduler.
-        Rescheduling,
-    };
-
     /// Is it able to enqueue itself?
     auto is_active() const -> bool {
         return m_queue_state == Disposition::Enqueued;
@@ -145,35 +189,6 @@ class RunQueueState {
         m_queue_state = Disposition::Associated;
     }
 
-    auto is_transient_state_queueing() const -> bool {
-        return m_transient_state.load(std::memory_order_acquire) == TransientState::Queueing;
-    }
-
-    auto is_transient_state_migrating() const -> bool {
-        return m_transient_state.load(std::memory_order_acquire) == TransientState::Migrating;
-    }
-
-    auto is_transient_state_rescheduling() const -> bool {
-        return m_transient_state.load(std::memory_order_acquire) == TransientState::Rescheduling;
-    }
-
-    /// Called only by scheduler
-    auto set_transient_state_none() -> void {
-        m_transient_state.store(TransientState::None, std::memory_order_release);
-    }
-
-    auto set_transient_state_queueing() -> void {
-        m_transient_state.store(TransientState::Queueing, std::memory_order_release);
-    }
-
-    auto set_transient_state_migrating() -> void {
-        m_transient_state.store(TransientState::Migrating, std::memory_order_release);
-    }
-
-    auto set_transient_state_rescheduling() -> void {
-        m_transient_state.store(TransientState::Rescheduling, std::memory_order_release);
-    }
-
   private:
     friend class SchedulerState;
     friend class Scheduler;
@@ -185,8 +200,6 @@ class RunQueueState {
         Stolen,
     };
     Disposition m_queue_state{Disposition::Unassociated};
-    /// Released on every write, so that who reads it also sees what the writer did before.
-    std::atomic<TransientState> m_transient_state{TransientState::None};
 };
 
 /// The Fair discipline's private per-thread state, owned by the discipline that reads it. Nothing
@@ -280,15 +293,17 @@ class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
         , m_metric()
         , m_profile(profile)
         , m_schedule(find_schedule(profile.discipline))
-        // Zero stands in for "not on a CPU yet", which readers test against INVALID_CPU_NUM, and 0
-        // is a valid CPU number. Left alone deliberately (docs/repairs/260910/task-sched.md):
+        // Zero stands in for "not on a CPU yet" here and in m_placement, which readers test against
+        // INVALID_CPU_NUM, and 0 is a valid CPU number. Left alone deliberately
+        // (docs/repairs/260910/task-sched.md):
         // initialising them honestly turns on three branches never executed in this tree (the else
         // arm of Scheduler::Pi::common(), the migration check in set_cpu_affinity(), the "never
         // ran" arm of select_target_cpu()), and the first of them faults, so the change belongs
         // with those branches.
         , m_last_cpu()
-        , m_curr_cpu()
+        , m_placement()
         , m_wake_cpu()
+        , m_on_cpu()
         , m_exec_runtime()
         , m_prev_exec_runtime()
         , m_fair()
@@ -361,11 +376,11 @@ class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
         return m_exec_runtime;
     }
 
-    /// What is left of the slice that started when this thread was last
-    /// picked: the slice's length less the time charged since, never below
-    /// zero. For a discipline that starts a slice at every pick by moving
-    /// m_prev_exec_runtime, as round-robin does; Fair's slice is a request, kept
-    /// across picks in its virtual deadline (Fair::slice_left()).
+    /// The length of the running slice less the time charged since it started, never below zero.
+    ///
+    /// Behavior: for a discipline that starts a slice by moving m_prev_exec_runtime, as
+    /// round-robin does; Fair's slice is a request, kept across picks in its virtual deadline
+    /// (Fair::slice_left()).
     [[nodiscard]]
     FORCE_INLINE
     auto remaining_slice() const -> SchedDuration {
@@ -393,32 +408,31 @@ class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
         return m_last_cpu;
     }
 
-    /// The CPU whose scheduler owns this thread -- running on it or queued on
-    /// it -- or INVALID_CPU_NUM if no scheduler holds it. Written by
-    /// Scheduler::enqueue_thread() and Scheduler::set_next_thread(), the two
-    /// ways a thread comes to belong to a run queue.
-    FORCE_INLINE
-    auto curr_cpu() const -> CpuNum {
-        return m_curr_cpu.load(std::memory_order_relaxed);
-    }
-
-    /// Whether the thread belongs to |cpu|'s run queue and is not on its way off it.
+    /// Whether a CPU is on the thread's stack: from the pick that chooses it until the switch away
+    /// from it is over, on the far side.
     ///
-    /// Behavior: A move writes the thread Migrating under the lock of the run queue it leaves, and
-    /// finishes under the lock of the one it goes to.
-    ///
-    /// Returns:
-    ///   - true: it does, and no move takes it away while |cpu|'s run queue lock is held.
-    ///   - false: it is elsewhere or between two queues.
-    ///
-    /// Pre:
-    ///   - The caller holds |cpu|'s run queue lock.
+    /// Behavior: it says the thread may not be run, moved or freed yet, whatever its placement
+    /// says. A thread it is set on is in no queue but that CPU's, and the CPU takes no lock between
+    /// letting go of its run queue lock and clearing it, so anyone may wait for it with any lock
+    /// held. Set under that CPU's run queue lock; the clear is a release and this an acquire, so
+    /// what the CPU wrote while it was on the stack is seen.
     [[nodiscard]]
     FORCE_INLINE
-    auto is_settled_on(CpuNum const cpu) const -> bool {
-        // The state first. An arrival writes the CPU and then the state, so a
-        // thread read as no longer Migrating is read with the CPU it reached.
-        return !m_runqueue_state.is_transient_state_migrating() && curr_cpu() == cpu;
+    auto on_cpu() const -> bool {
+        return m_on_cpu.load(std::memory_order_acquire);
+    }
+
+    /// The CPU of placement(): the one it is queued or running on, or was last.
+    [[nodiscard]]
+    FORCE_INLINE
+    auto curr_cpu() const -> CpuNum {
+        return m_placement.load().cpu;
+    }
+
+    [[nodiscard]]
+    FORCE_INLINE
+    auto placement() const -> Placement::Value {
+        return m_placement.load();
     }
 
     FORCE_INLINE
@@ -458,8 +472,11 @@ class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
     /// The schedule of m_profile.effective.discipline; see schedule().
     ustl::Ref<Schedule> m_schedule;
     CpuNum m_last_cpu;
-    std::atomic<CpuNum> m_curr_cpu;
+    Placement m_placement;
     CpuNum m_wake_cpu;
+    /// Set by the CPU that picks the thread and cleared by it once it has switched away; see
+    /// on_cpu().
+    std::atomic<bool> m_on_cpu;
 
     /// The framework's own accounting: how long this thread has run, and where
     /// the current slice started counting from (remaining_slice()). Every

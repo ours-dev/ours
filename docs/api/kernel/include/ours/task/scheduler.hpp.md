@@ -26,10 +26,8 @@ The core scheduler per cpu.
 static auto trampoline_handoff() -> void;
 ```
 
-First thing a freshly spawned thread must do. It is the far end of the hand-off
-described at switch_context(): it releases the PI lock and the runqueue state
-that reschedule_common() left for it on some other stack, so nothing it releases
-was acquired in this function.
+First thing a freshly spawned thread must do: the far end of the switch to it
+(switch_context()), and interrupts on.
 
 ## ours::task::Scheduler::on_thread_init
 
@@ -75,6 +73,60 @@ nothing to do may take it from that queue at once.
 
 - `TA_REQUIRES(thread->get_pi_lock())`
 
+## ours::task::Scheduler::migrate_thread
+
+```cpp
+static auto migrate_thread(Thread *thread) -> void;
+```
+
+Gets |thread| off a CPU its hard affinity excludes.
+
+**Behavior**
+
+a thread that waits in that CPU's queue is queued elsewhere before the return,
+and one that runs there leaves at that CPU's next reschedule, which is asked
+for. One on no run queue is left alone, as its CPU is chosen when it is woken.
+So is one that no active CPU may run.
+
+**Preconditions**
+
+- `TA_REQUIRES(thread->get_pi_lock())`
+- The caller holds |thread|'s PI lock.
+
+## ours::task::Scheduler::interrupt_if_running
+
+```cpp
+static auto interrupt_if_running(Thread &thread) -> void;
+```
+
+Interrupts the CPU |thread| runs on, for the sake of the interrupt's way back to
+ring 3, where a thread meets its signals.
+
+**Behavior**
+
+nothing is sent for a thread that waits to run, or that runs on this CPU. A
+signal set before the call is met either way: the run queue lock taken here is
+the one the thread runs again under.
+
+**Preconditions**
+
+- `TA_REQUIRES(thread.get_pi_lock())`
+- The caller holds |thread|'s PI lock, with preemption off.
+
+## ours::task::Scheduler::set_cpu_affinity
+
+```cpp
+static auto set_cpu_affinity(Thread *thread, CpuMask const &affinity, CpuAffinity::Kind kind)
+    -> void;
+```
+
+Installs |affinity| and moves |thread| if it has to (migrate_thread()).
+
+**Behavior**
+
+takes |thread|'s PI lock. The calling thread has moved by the return if it is
+preemptible, and moves at its next preemption point if not.
+
 ## ours::task::Scheduler::thread_base_profile_changed
 
 ```cpp
@@ -113,6 +165,15 @@ static auto split_node_from_pi_graph(Upstream &upstream, Target &target) -> void
 
 |upstream|, the node an edge was removed at, stops lending its weight to
 |target|, a node down the chain from it.
+
+## ours::task::Scheduler::peek_idle_mask
+
+```cpp
+FORCE_INLINE
+static auto peek_idle_mask() -> CpuMask;
+```
+
+The CPUs running their idle threads. A hint: one may have been given work since.
 
 ## ours::task::Scheduler::init
 
@@ -155,84 +216,6 @@ The weight of the threads this CPU holds, the one it runs counted:
 num_runnable() weighed. Read from another CPU it is a hint, as the count is, and
 exact under this CPU's run queue lock.
 
-## ours::task::Scheduler::steal_work_from
-
-```cpp
-[[nodiscard]]
- auto steal_work_from(CpuMask const &victims) -> usize;
-```
-
-Makes this CPU take queued threads from the CPUs of |victims|: as many as bring
-it up to the mean load of the CPUs it looks at, and no more than the victim
-holds above that mean. This is the scheduler's one way of taking work from
-another CPU, and it may be called on any CPU's scheduler, by any CPU: the idle
-thread calls it on its own with every online CPU, and a balancer on one CPU can
-call it on another's, to bring the machine to a balance. |victims| narrows what
-is looked at, the mean included. Answers how many threads it moved here, none
-when stealing is off (StealPolicy), when this CPU is not active, or when nothing
-is worth taking.
-
-The tiers of this CPU's scheduling domains are tried nearest first
-(domains_of()); in each, the victim is the CPU with the most load among those
-that hold as many threads as the policy asks for a tier of its kind, the one
-they run counted. The mean is over this CPU and every CPU of the tiers up to
-that one. For a CPU that has nothing to run, the first thread is taken whatever
-it weighs, even when the mean is not above the victim; every thread of a CPU
-that is running something must fit what is left of the mean. The others fit as
-well, and no more than the tier's batch are taken, among the first
-sched_domain::MAX_SCAN of the victim's queue. The threads have to be ones that
-may run here.
-
-The victim and the mean are picked from the CPUs' loads, read without their
-locks, so they are a hint that the victim's own load, read under its lock,
-confirms before anything is taken. The move is two steps, each under one run
-queue lock and never both, as deactivate() does it: the threads leave the
-victim's queue (Migrating), then join this one. No lock is held on entry, and
-the call holds preemption off throughout, so a caller that may be preempted is
-not switched out between the steps. The caller's CPU is not assumed to be this
-one: a CPU other than the caller's that has taken threads is asked to
-reschedule, so that one that is halted looks at its queue; the caller's own is
-not, and a caller that is the idle loop acts on the answer. A thief that stops
-being active between the two steps (it is going offline) hands the threads to
-active CPUs instead, as deactivate() does.
-
-Two calls at once for one thief are not serialised, and together can take up to
-twice what the mean calls for (item 36 of
-docs/repairs/261103/kernel-task-sched.md): the caller sees to it.
-
-Not in pick_next_thread(), where the pick holds this CPU's run queue lock and a
-take needs the victim's: with no order of the two defined, two CPUs taking from
-each other would deadlock, and a CPU that comes back online enters the idle loop
-without picking (the user's call, 2026-11-05).
-
-**Preconditions**
-
-- `TA_EXCLUDES(get_lock())`
-
-## ours::task::Scheduler::accepts
-
-```cpp
-[[nodiscard]]
-auto accepts(Thread &thread) const -> bool;
-```
-
-Whether |thread| may be queued here.
-
-**Behavior**
-
-An inactive CPU takes only a thread with no Active CPU to go to: one kept to
-such CPUs, or any thread at boot, before a CPU is Active. deactivate() leaves
-the same ones queued.
-
-**Returns**
-
-- true: this CPU takes it.
-- false: it has an Active CPU to go to instead.
-
-**Preconditions**
-
-- The caller holds this CPU's run queue lock, or the answer may be stale.
-
 ## ours::task::Scheduler::get_lock
 
 ```cpp
@@ -265,10 +248,6 @@ static auto idle(Thread *curr) -> void;
 
 Reschedule at IDLE mode
 
-**Preconditions**
-
-- `TA_REQUIRES(curr->get_pi_lock())`
-
 ## ours::task::Scheduler::Current::preempt
 
 ```cpp
@@ -277,10 +256,6 @@ static auto preempt(Thread *curr) -> void;
 
 Reschedule at Preempt mode
 
-**Preconditions**
-
-- `TA_REQUIRES(curr->get_pi_lock())`
-
 ## ours::task::Scheduler::Current::reschedule
 
 ```cpp
@@ -288,10 +263,6 @@ static auto reschedule(Thread *curr) -> void;
 ```
 
 Reschedule at Regular mode
-
-**Preconditions**
-
-- `TA_REQUIRES(curr->get_pi_lock())`
 
 ## ours::task::Scheduler::Current::park_thread
 
@@ -312,10 +283,14 @@ Mainly used by WaitQueue.
 static auto on_preemption_deadline() -> void;
 ```
 
-This CPU's preemption deadline has passed: the running thread's slice is over.
-Asks for a reschedule at the next preemption point, the exit of the timer
-interrupt this is called from (TimerQueue::run_expired_timers()); the reschedule
-rotates the thread and sets the next deadline (set_next_thread()).
+Asks for a reschedule because this CPU's preemption deadline, the end of the
+running thread's slice, has passed.
+
+**Behavior**
+
+the request is paid at the exit of the timer interrupt this is called from
+(TimerQueue::run_expired_timers()), where the pick sets the next deadline
+(set_slice_deadline()).
 
 ## ours::task::Scheduler::Current::deactivate
 
@@ -343,31 +318,14 @@ static auto reactivate() -> void;
 The CPU is back: Active again, under its run queue lock. On the CPU, interrupts
 off.
 
-## ours::task::Scheduler::Current::num_steal_looks
+## ours::task::Scheduler::Current::num_kept
 
 ```cpp
 [[nodiscard]]
-static auto num_steal_looks(CpuNum cpu) -> u64;
+static auto num_kept(CpuNum cpu) -> u64;
 ```
 
-How many times |cpu| has looked for threads to take (calls of steal_work_from()
-on its scheduler, whoever made them), and how many threads it took in all, for a
-test to tell a CPU that looked and found nothing from one that never looked.
-Read while |cpu| may be counting.
-
-## ours::task::Scheduler::Current::steal_nanoseconds
-
-```cpp
-[[nodiscard]]
-static auto steal_nanoseconds(CpuNum cpu) -> u64;
-```
-
-How long calls of steal_work_from() on |cpu|'s scheduler have taken in all, and
-the longest one, in nanoseconds of the steady clock, whoever made them: the time
-the call held the victim's lock with interrupts off is part of it. Each reading
-includes about one read of the clock, and an emulator's clock is slow, so the
-figures are comparisons between settings on one machine, not times a machine
-would give. Calls with stealing off are not counted.
+The number of picks on |cpu| that have left the running thread where it was.
 
 ## ours::task::Scheduler::Current::num_profile_reschedules
 
@@ -379,3 +337,29 @@ static auto num_profile_reschedules(CpuNum cpu) -> u64;
 How many reschedules a change of profile has sent |cpu|
 (Scheduler::Pi::common()), for a test to see whether changes of the profiles of
 threads on |cpu| asked for any. Read while |cpu| may be counting.
+
+## ours::task::RunQueueGuard
+
+```cpp
+class RunQueueGuard
+```
+
+One change to a run queue: holds its lock, and charges its running thread on
+taking it.
+
+Every taking of a run queue lock that changes what the queue holds or how it is
+ordered is one of these, so the running thread is charged for what it ran before
+anything moves.
+
+## ours::task::RunQueueGuard::unguard
+
+```cpp
+auto unguard() -> void;
+```
+
+Gives up the lock to whoever releases it in this guard's stead, as
+Guard::unguard().
+
+**Postconditions**
+
+- `TA_RELEASE()`

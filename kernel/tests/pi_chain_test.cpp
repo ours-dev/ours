@@ -1783,9 +1783,8 @@ namespace {
         }
     }
 
-    /// A site that never gives way -- a CPU switching to a thread, which waits
-    /// for that thread's PI lock holding its running thread's; a thread
-    /// entering a wait, which waits for the queue's lock holding its own --
+    /// A site that never gives way -- a thread entering a wait, which waits
+    /// for the queue's lock holding its own --
     /// holds a lock of the old owner's chain and waits for the lock that ends
     /// the new owner's chain. A transaction that held the new chain and
     /// waited for the old one would wait for ever.

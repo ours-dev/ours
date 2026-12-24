@@ -160,8 +160,7 @@ its attempt, backs off on none, and calls wake_threads_locked() after finalize()
 and its own part. The locks go queue, owner's chain, then up to |max_wake|
 waiters from the front as far as |hook| allows, which stay in the queue. A
 waiter's lock is waited for only when the queue has no owner or its owner is the
-running thread: any other owner's chain may end in a thread a CPU is switching
-to, so there any holder sends the wake back (see the definition).
+running thread; otherwise any holder sends the wake back (see the definition).
 
 **Returns**
 

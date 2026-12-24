@@ -25,10 +25,9 @@ whose token it holds and which counts it: see concurrent::ChainLock.
 
 As with a SpinLock, it counts as a spin lock held (`SpinLock::num_held_cpu()`)
 and its Guards keep interrupts off for as long as it is held, and preemption too
-when asked (`IrqSaveAndPreemptDisable`). It is held by a CPU and may be released
-by another thread running on that CPU, since a context switch hands the outgoing
-thread's lock across; so release() checks the CPU, in the word beside the token,
-and the side that takes a lock over calls sync_token().
+when asked (`IrqSaveAndPreemptDisable`). It is held by a CPU, so release()
+checks the CPU, in the word beside the token, and that the active transaction is
+the one that took it.
 
 ## ours::sync::ChainSpinLock::acquire_in_chain
 
@@ -97,15 +96,6 @@ acquire_in_chain() for a caller that cannot meet a cycle, and traps on one.
 
 - `TA_TRY_ACQUIRE(true)`
 
-## ours::sync::ChainSpinLock::sync_token
-
-```cpp
-auto sync_token() -> void;
-```
-
-Puts the active transaction's token in the word of a lock this CPU holds, which
-a context switch does to the two PI locks it carries across.
-
 ## ours::sync::ChainSpinLock::is_held_by_transaction
 
 ```cpp
@@ -121,8 +111,7 @@ Whether the active transaction is the one that holds the lock.
 auto release() -> void;
 ```
 
-Releases a lock held by this CPU and by the active transaction, whichever thread
-took it.
+Releases a lock held by this CPU and by the active transaction.
 
 **Postconditions**
 

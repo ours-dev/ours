@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>sched-core 目标结构</title>
+<style>
+  :root { --bg:#fff; --fg:#1c2024; --mute:#667085; --box:#f7f8fa; --line:#8a94a6; --new:#e6f0ff; --newline:#2f6fdb; --open:#b25e00; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#15171a; --fg:#e8eaed; --mute:#9aa4b2; --box:#1f2227; --line:#77839a; --new:#1b2a44; --newline:#6ea8ff; --open:#f0a04b; }
+  }
+  body { margin:0; padding:20px; background:var(--bg); color:var(--fg); font:14px/1.5 -apple-system, "PingFang SC", sans-serif; }
+  h1 { font-size:18px; margin:0 0 12px; }
+  .bar { display:flex; flex-wrap:wrap; gap:6px; align-items:center; margin-bottom:8px; }
+  button { font:inherit; padding:4px 12px; border:1px solid var(--line); border-radius:6px; background:var(--box); color:var(--fg); cursor:pointer; }
+  button[aria-pressed="true"] { background:var(--newline); border-color:var(--newline); color:#fff; }
+  .gap { width:20px; }
+  .note { color:var(--mute); margin:6px 0; min-height:21px; }
+  .wrap { overflow:auto; }
+  svg { display:block; min-width:900px; width:100%; max-width:1200px; height:auto; }
+  text { fill:var(--fg); font:12px ui-monospace, Menlo, monospace; }
+  .title { font-weight:700; font-size:13px; }
+  .stereo, .label { fill:var(--mute); font-size:11px; }
+  .node rect { fill:var(--box); stroke:var(--line); }
+  .node.new rect { fill:var(--new); stroke:var(--newline); }
+  .node.open rect { stroke:var(--open); stroke-dasharray:5 3; stroke-width:1.5; }
+  .node line { stroke:var(--line); opacity:.5; }
+  .edge { fill:none; stroke:var(--line); stroke-width:1.3; }
+  .dash { stroke-dasharray:5 4; }
+  .dim { opacity:.18; }
+  .legend span { display:inline-block; margin-right:16px; }
+  .sw { display:inline-block; width:14px; height:10px; margin-right:5px; border:1px solid var(--line); background:var(--box); }
+  .sw.n { background:var(--new); border-color:var(--newline); }
+  .sw.o { border:1.5px dashed var(--open); }
+</style>
+</head>
+<body>
+<h1>sched-core 目标结构（S1 已做，S2–S6 未做）</h1>
+<div class="bar">
+  <button data-view="classes" aria-pressed="true">类图</button>
+  <button data-view="modules" aria-pressed="false">模块图</button>
+  <span class="gap"></span>
+  <button data-step="" aria-pressed="true">全部</button>
+  <button data-step="S1" aria-pressed="false">S1 已做</button>
+  <button data-step="S2" aria-pressed="false">S2</button>
+  <button data-step="S3" aria-pressed="false">S3</button>
+  <button data-step="S4" aria-pressed="false">S4</button>
+  <button data-step="S5" aria-pressed="false">S5</button>
+  <button data-step="S6" aria-pressed="false">S6</button>
+</div>
+<div class="legend note"><span><i class="sw"></i>已有</span><span><i class="sw n"></i>新增</span><span><i class="sw o"></i>还没定</span><span>◆ 拥有　→ 使用　▷ 实现</span></div>
+<div class="note" id="stepnote"></div>
+<div class="wrap"><svg id="classes" viewBox="0 0 1200 700"></svg></div>
+<div class="wrap" hidden><svg id="modules" viewBox="0 0 1200 640"></svg></div>
+
+<script>
+const NOTES = {
+  "": "点一个步骤，只高亮它改到的部分。",
+  S1: "S1：远端队列只有两个入口：with_target_rq / with_thread_rq。",
+  S2: "S2：线程位置收进 Placement；改 affinity 时真的迁走线程。",
+  S3: "S3：拿锁时记一次账，去掉 SkipClock。",
+  S4: "S4：抢占只在 preempt_if_needed 一处决定；pick 能看到当前线程。",
+  S5: "S5：用 on_cpu 代替跨切换持有 PI 锁（取决于 D2）。",
+  S6: "S6：偷任务和选核分到 Balancer。"
+};
+
+const CLASSES = [
+  {id:"thread", x:20, y:30, w:300, t:"Thread", m:["pi_lock","off_reason: Initial|Parked|","    Sleeping|Suspend|Dead"], s:"S2"},
+  {id:"state", x:20, y:180, w:300, t:"SchedulerState", m:["placement : Placement","affinity : CpuAffinity","profile : Profile","schedule : Ref<Schedule>","timeslice, exec_runtime","fair : FairState, rr : RrState"], s:"S2"},
+  {id:"place", x:20, y:420, w:300, k:"new", t:"Placement", st:"线程在哪，只有这一份", m:["state: OffQueue|Queued|","       Running|Migrating","cpu : atomic<CpuNum>","on_cpu : atomic<bool>   (D2)","—","mark_queued(RunQueueGuard&)","mark_running(RunQueueGuard&)","mark_migrating(RunQueueGuard&)","mark_off_queue(RunQueueGuard&)"], s:"S2 S5"},
+  {id:"sched", x:430, y:30, w:320, t:"Scheduler", st:"每 CPU 一个，核心", m:["rq : RunQueue","idle : Thread*","—","with_target_rq(thread, first, f)","with_thread_rq(thread, f)","reschedule(reason)"], s:"S1"},
+  {id:"locked", x:430, y:230, w:320, k:"new open", t:"RunQueueGuard", st:"持锁证明 + 一次事务", m:["enqueue_thread / dequeue_thread","preempt_if_needed(thread, reason)","构造：给当前线程记账","析构：解锁后发 IPI"], s:"S3 S4"},
+  {id:"rq", x:430, y:420, w:320, t:"RunQueue", st:"只能经 RunQueueGuard 修改", m:["lock, cpu","clock : SchedClock","curr : Thread*","num_queued, total_weight","normal : NormalRunQueue"], s:"S3"},
+  {id:"nrq", x:430, y:605, w:320, t:"NormalRunQueue", st:"编译时二选一", m:["FairRunQueue | RrRunQueue"], s:""},
+  {id:"bal", x:860, y:30, w:320, k:"new", t:"Balancer", st:"线程该去哪颗 CPU", m:["select_target_cpu(thread, mask)","steal_work_from(victims)","wake_idle_cpu()","domains, StealPolicy"], s:"S6"},
+  {id:"pi", x:860, y:180, w:320, t:"Pi", st:"优先级继承", m:["thread_base_profile_changed","join_node_to_pi_graph","split_node_from_pi_graph"], s:"S1"},
+  {id:"iface", x:860, y:305, w:320, t:"Schedule", st:"«ustl::Dyn 接口» 只决定顺序", m:["enqueue_thread / dequeue_thread","evaluate_next_thread","set_next_thread / put_prev_thread","update_thread, slice_left","evaluate_preempt        (新)","yield_thread / yield_to_thread","on_thread_init / on_thread_dead","select_target_cpu","reweight_thread         (新)"], s:"S4"},
+  {id:"rr", x:860, y:560, w:150, t:"RoundRobin", m:["rr.cpp"], s:""},
+  {id:"fair", x:1030, y:560, w:150, t:"Fair", m:["fair.cpp 你的"], s:""}
+];
+
+const CLASS_EDGES = [
+  {p:[[170,"thread:b"],[170,"state:t"]], a:"own"},
+  {p:[[170,"state:b"],[170,"place:t"]], a:"own"},
+  {p:[[590,"sched:b"],[590,"locked:t"]], a:"use", d:1, l:"交给回调", at:[598,216]},
+  {p:[[590,"locked:b"],[590,"rq:t"]], a:"use", l:"持锁访问", at:[598,398]},
+  {p:[[430,110],[400,110],[400,470],[430,470]], a:"own", from:1},
+  {p:[[590,"rq:b"],[590,"nrq:t"]], a:"own"},
+  {p:[[320,460],[375,460],[375,300],[430,300]], a:"use", d:1, l:"要持锁证明", at:[325,478]},
+  {p:[[320,260],[345,260],[345,372],[800,372],[800,420],[860,420]], a:"use", l:"Ref<Schedule>", at:[640,367]},
+  {p:[[750,270],[830,270],[830,340],[860,340]], a:"use", l:"经接口调用", at:[756,264]},
+  {p:[[860,80],[750,80]], a:"use", d:1, l:"with_*_rq", at:[775,73]},
+  {p:[[860,220],[800,220],[800,120],[750,120]], a:"use", d:1, l:"with_thread_rq", at:[758,140]},
+  {p:[[935,"rr:t"],[935,"iface:b"]], a:"impl", d:1},
+  {p:[[1105,"fair:t"],[1105,"iface:b"]], a:"impl", d:1}
+];
+
+const MODULES = [
+  {id:"thread", x:20, y:30, w:260, t:"thread.cpp", st:"生命周期", m:["wake / block / affinity"], s:"S2 S5"},
+  {id:"wait", x:320, y:30, w:260, t:"owned_wait_queue.cpp", st:"阻塞与继承", m:["PI 链遍历"], s:""},
+  {id:"idle", x:620, y:30, w:260, t:"idle_thread / cpu_hotplug", st:"空闲、下线", m:["steal / deactivate"], s:"S6"},
+  {id:"timer", x:920, y:30, w:260, t:"TimerQueue", st:"时限到了", m:["on_preemption_deadline"], s:""},
+  {id:"bal", x:20, y:190, w:280, k:"new", t:"balance", st:"选哪颗 CPU", m:["scheduler_balance.cpp（新）","scheduler_domains.cpp"], s:"S6"},
+  {id:"core", x:430, y:190, w:340, t:"core", st:"状态只在这里改", m:["scheduler.cpp","唤醒、阻塞、切换、事务"], s:"S1 S3 S4 S5"},
+  {id:"pi", x:880, y:190, w:300, t:"pi", st:"权重变化后重排", m:["scheduler_pi.cpp"], s:"S1"},
+  {id:"data", x:430, y:340, w:340, t:"data", st:"数据和不变量", m:["run_queue.hpp","scheduler_state.hpp（Placement）","sched_clock.hpp"], s:"S2 S3"},
+  {id:"out", x:880, y:350, w:300, t:"ipi_service / TimerQueue", st:"对外通知", m:["send_resched, 抢占时限"], s:"S3"},
+  {id:"iface", x:430, y:490, w:340, t:"schedule.hpp", st:"策略接口", m:["core 只认识它"], s:"S4"},
+  {id:"rr", x:100, y:490, w:220, t:"rr.cpp", st:"策略", m:["RoundRobin"], s:""},
+  {id:"fair", x:880, y:490, w:220, t:"fair.cpp", st:"策略，你的", m:["Fair / EEVDF"], s:""}
+];
+
+const MODULE_EDGES = [
+  {p:[[150,"thread:b"],[150,150],[470,150],[470,"core:t"]], a:"use", s:"S2 S5"},
+  {p:[[450,"wait:b"],[450,140],[540,140],[540,"core:t"]], a:"use"},
+  {p:[[560,"wait:b"],[560,128],[980,128],[980,"pi:t"]], a:"use", l:"继承", at:[850,122]},
+  {p:[[700,"idle:b"],[700,"core:t"]], a:"use"},
+  {p:[[650,"idle:b"],[650,160],[220,160],[220,"bal:t"]], a:"use", l:"steal", at:[230,155]},
+  {p:[[1050,"timer:b"],[1050,165],[740,165],[740,"core:t"]], a:"use"},
+  {p:[[300,215],[430,215]], a:"use", l:"with_*_rq", at:[335,208]},
+  {p:[[430,250],[300,250]], a:"use", d:1, l:"select_target_cpu", at:[308,266]},
+  {p:[[880,230],[770,230]], a:"use", l:"with_thread_rq", at:[778,223]},
+  {p:[[600,"core:b"],[600,"data:t"]], a:"own"},
+  {p:[[770,265],[830,265],[830,385],[880,385]], a:"use"},
+  {p:[[460,"core:b"],[460,305],[390,305],[390,515],[430,515]], a:"use", l:"经接口调用", at:[398,325]},
+  {p:[[320,525],[430,525]], a:"impl", d:1},
+  {p:[[880,525],[770,525]], a:"impl", d:1},
+  {p:[[210,"rr:t"],[210,400],[430,400]], a:"use", d:1, l:"只排自己的队", at:[220,393]},
+  {p:[[990,"fair:t"],[990,450],[720,450],[720,"data:b"]], a:"use", d:1}
+];
+
+const NS = "http://www.w3.org/2000/svg";
+function el(parent, name, attrs, text) {
+  const e = document.createElementNS(NS, name);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (text !== undefined) e.textContent = text;
+  parent.appendChild(e);
+  return e;
+}
+
+function height(n) { return 24 + (n.st ? 16 : 0) + n.m.length * 17 + 10; }
+
+function draw(svg, nodes, edges) {
+  const box = {};
+  nodes.forEach(n => box[n.id] = {t: n.y, b: n.y + height(n)});
+  const defs = el(svg, "defs", {});
+  const marker = (id, path, fill, w, h, refX) => {
+    const m = el(defs, "marker", {id: svg.id + id, markerWidth: w, markerHeight: h, refX, refY: h / 2, orient: "auto", markerUnits: "userSpaceOnUse"});
+    el(m, "path", {d: path, style: "stroke:var(--line);fill:" + fill});
+  };
+  marker("use", "M1,1 L9,5 L1,9", "none", 10, 10, 9);
+  marker("impl", "M1,1 L11,6 L1,11 Z", "var(--bg)", 12, 12, 11);
+  marker("own", "M1,5 L7,1 L13,5 L7,9 Z", "var(--line)", 14, 10, 1);
+
+  edges.forEach(e => {
+    const pts = e.p.map(([a, b]) => {
+      if (typeof b !== "string") return [a, b];
+      const [id, side] = b.split(":");
+      return [a, box[id][side]];
+    });
+    const g = el(svg, "g", {class: "item", "data-s": e.s || ""});
+    const attrs = {class: "edge" + (e.d ? " dash" : ""), d: "M" + pts.map(p => p.join(",")).join(" L")};
+    attrs[e.a === "own" ? "marker-start" : "marker-end"] = `url(#${svg.id}${e.a})`;
+    el(g, "path", attrs);
+    if (e.l) el(g, "text", {class: "label", x: e.at[0], y: e.at[1]}, e.l);
+  });
+
+  nodes.forEach(n => {
+    const g = el(svg, "g", {class: "item node " + (n.k || ""), "data-s": n.s});
+    el(g, "rect", {x: n.x, y: n.y, width: n.w, height: height(n), rx: 6});
+    let y = n.y + 17;
+    el(g, "text", {class: "title", x: n.x + 10, y}, n.t);
+    if (n.st) { y += 16; el(g, "text", {class: "stereo", x: n.x + 10, y}, n.st); }
+    y += 7;
+    el(g, "line", {x1: n.x, x2: n.x + n.w, y1: y, y2: y});
+    n.m.forEach(line => {
+      y += 17;
+      if (line === "—") el(g, "line", {x1: n.x + 10, x2: n.x + n.w - 10, y1: y - 4, y2: y - 4});
+      else el(g, "text", {x: n.x + 10, y}, line);
+    });
+  });
+}
+
+draw(document.getElementById("classes"), CLASSES, CLASS_EDGES);
+draw(document.getElementById("modules"), MODULES, MODULE_EDGES);
+
+const note = document.getElementById("stepnote");
+note.textContent = NOTES[""];
+document.querySelectorAll("button[data-view]").forEach(b => b.onclick = () => {
+  document.querySelectorAll("button[data-view]").forEach(o => o.setAttribute("aria-pressed", o === b));
+  document.querySelectorAll(".wrap").forEach(w => w.hidden = w.firstElementChild.id !== b.dataset.view);
+});
+document.querySelectorAll("button[data-step]").forEach(b => b.onclick = () => {
+  const step = b.dataset.step;
+  document.querySelectorAll("button[data-step]").forEach(o => o.setAttribute("aria-pressed", o === b));
+  note.textContent = NOTES[step];
+  document.querySelectorAll(".item").forEach(i => i.classList.toggle("dim", step !== "" && !i.dataset.s.split(" ").includes(step)));
+});
+</script>
+</body>
+</html>

@@ -31,9 +31,8 @@ namespace ours::sync {
 ///
 /// As with a SpinLock, it counts as a spin lock held (`SpinLock::num_held_cpu()`) and its Guards
 /// keep interrupts off for as long as it is held, and preemption too when asked
-/// (`IrqSaveAndPreemptDisable`). It is held by a CPU and may be released by another thread running
-/// on that CPU, since a context switch hands the outgoing thread's lock across; so release() checks
-/// the CPU, in the word beside the token, and the side that takes a lock over calls sync_token().
+/// (`IrqSaveAndPreemptDisable`). It is held by a CPU, so release() checks the CPU, in the word
+/// beside the token, and that the active transaction is the one that took it.
 class TA_CAPABILITY("ChainSpinLock") ChainSpinLock {
     using Self = ChainSpinLock;
 
@@ -83,15 +82,11 @@ class TA_CAPABILITY("ChainSpinLock") ChainSpinLock {
         return result == Result::Ok;
     }
 
-    /// Puts the active transaction's token in the word of a lock this CPU holds, which a context
-    /// switch does to the two PI locks it carries across.
-    auto sync_token() -> void;
-
     /// Whether the active transaction is the one that holds the lock.
     [[nodiscard]]
     auto is_held_by_transaction() const -> bool;
 
-    /// Releases a lock held by this CPU and by the active transaction, whichever thread took it.
+    /// Releases a lock held by this CPU and by the active transaction.
     TA_RELEASE() auto release() -> void;
 
     auto is_locked() const -> bool;

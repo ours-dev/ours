@@ -283,8 +283,8 @@ length of the call.
 **Returns**
 
 - Ok: |next| ran before the caller ran again.
-- BadState: |next| is the caller, not queued on this CPU, of another discipline,
-  or its PI lock is held elsewhere. Nothing was done.
+- BadState: |next| is the caller, not queued on this CPU, or of another
+  discipline. Nothing was done.
 
 ## ours::task::Thread::Current::tid
 

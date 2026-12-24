@@ -52,19 +52,47 @@ anything else wants the copying form. It is an atomic cell because secondaries
 publish themselves into Cpu's Online mask from their own bring-up path, so a
 plain reference would race.
 
-## ours::task::RunQueueState::TransientState
+## ours::task::Placement
 
 ```cpp
-enum class TransientState : u8
+class Placement
 ```
 
-TODO(SmallHuaZi): two gaps in this state machine, see the header comment of
-scheduler.cpp for the surrounding semantics.   1. DequeueDelayed has neither a
-setter nor a predicate below, so the      Status::Delayed path of
-Scheduler::reschedule_common cannot record      itself and leaves the object
-stuck in Rescheduling.   2. Rescheduling has no clearing point: a thread that is
-merely      preempted and re-queued (Scheduler::put_prev_thread) keeps it
-forever, since only activate_thread sets Queueing back.
+Where a thread is among the run queues: a CPU and what the thread is there, read
+and written as one value.
+
+Every write that names a CPU, and every write that moves a thread away from it,
+is made under that CPU's run queue lock. So with the lock of CPU X held, "it is
+at X and not Migrating" stays true, and anything read without the lock is a hint
+to be checked again under it.
+
+## ours::task::Placement::mark_migrating
+
+```cpp
+FORCE_INLINE
+auto mark_migrating() -> void;
+```
+
+Keeps the CPU: it names the one the thread is leaving until the thread is queued
+again.
+
+## ours::task::Placement::mark_off_queue
+
+```cpp
+FORCE_INLINE
+auto mark_off_queue() -> void;
+```
+
+Keeps the CPU, which is where the thread was last.
+
+## ours::task::RunQueueState
+
+```cpp
+class RunQueueState
+```
+
+Whether a thread competes for a CPU, as its discipline records it. Not where it
+is, which is Placement's: this stays true for the running thread.
 
 ## ours::task::RunQueueState::is_active
 
@@ -73,14 +101,6 @@ auto is_active() const -> bool;
 ```
 
 Is it able to enqueue itself?
-
-## ours::task::RunQueueState::set_transient_state_none
-
-```cpp
-auto set_transient_state_none() -> void;
-```
-
-Called only by scheduler
 
 ## ours::task::FairState
 
@@ -202,11 +222,14 @@ FORCE_INLINE
 auto remaining_slice() const -> SchedDuration;
 ```
 
-What is left of the slice that started when this thread was last picked: the
-slice's length less the time charged since, never below zero. For a discipline
-that starts a slice at every pick by moving m_prev_exec_runtime, as round-robin
-does; Fair's slice is a request, kept across picks in its virtual deadline
-(Fair::slice_left()).
+The length of the running slice less the time charged since it started, never
+below zero.
+
+**Behavior**
+
+for a discipline that starts a slice by moving m_prev_exec_runtime, as
+round-robin does; Fair's slice is a request, kept across picks in its virtual
+deadline (Fair::slice_left()).
 
 ## ours::task::SchedulerState::last_cpu
 
@@ -218,38 +241,32 @@ auto last_cpu() const -> CpuNum;
 The CPU this thread last ran on, or INVALID_CPU_NUM if it never has. Written
 when it leaves a CPU, in Scheduler::put_prev_thread().
 
-## ours::task::SchedulerState::curr_cpu
-
-```cpp
-FORCE_INLINE
-auto curr_cpu() const -> CpuNum;
-```
-
-The CPU whose scheduler owns this thread -- running on it or queued on it -- or
-INVALID_CPU_NUM if no scheduler holds it. Written by Scheduler::enqueue_thread()
-and Scheduler::set_next_thread(), the two ways a thread comes to belong to a run
-queue.
-
-## ours::task::SchedulerState::is_settled_on
+## ours::task::SchedulerState::on_cpu
 
 ```cpp
 [[nodiscard]]
 FORCE_INLINE
-auto is_settled_on(CpuNum const cpu) const -> bool;
+auto on_cpu() const -> bool;
 ```
 
-Whether the thread belongs to |cpu|'s run queue and is not on its way off it.
+Whether a CPU is on the thread's stack: from the pick that chooses it until the
+switch away from it is over, on the far side.
 
 **Behavior**
 
-A move writes the thread Migrating under the lock of the run queue it leaves,
-and finishes under the lock of the one it goes to.
+it says the thread may not be run, moved or freed yet, whatever its placement
+says. A thread it is set on is in no queue but that CPU's, and the CPU takes no
+lock between letting go of its run queue lock and clearing it, so anyone may
+wait for it with any lock held. Set under that CPU's run queue lock; the clear
+is a release and this an acquire, so what the CPU wrote while it was on the
+stack is seen.
 
-**Returns**
+## ours::task::SchedulerState::curr_cpu
 
-- true: it does, and no move takes it away while |cpu|'s run queue lock is held.
-- false: it is elsewhere or between two queues.
+```cpp
+[[nodiscard]]
+FORCE_INLINE
+auto curr_cpu() const -> CpuNum;
+```
 
-**Preconditions**
-
-- The caller holds |cpu|'s run queue lock.
+The CPU of placement(): the one it is queued or running on, or was last.

@@ -62,13 +62,14 @@ class BootOptions final {
     /// The knobs of work stealing, `kernel.sched.steal.<name>`, in the order
     /// of sched_domain::Knob, which names them, gives each its default and says
     /// what it may be; see steal_option().
-    static constexpr usize NUM_STEAL_OPTIONS{5};
+    static constexpr usize NUM_STEAL_OPTIONS{6};
     static constexpr std::array<std::string_view, NUM_STEAL_OPTIONS> STEAL_OPTIONS{
         "kernel.sched.steal.enabled",
         "kernel.sched.steal.min-runnable-same-node",
         "kernel.sched.steal.min-runnable-other-node",
         "kernel.sched.steal.max-batch-same-node",
         "kernel.sched.steal.max-batch-other-node",
+        "kernel.sched.steal.balance-period-ms",
     };
 
     /// What each of them is when absent.
@@ -248,8 +249,8 @@ class BootOptions final {
     u32 m_oom_hysteresis_seconds{DEFAULT_OOM_HYSTERESIS_SECONDS};
     u32 m_page_aging_seconds{DEFAULT_PAGE_AGING_SECONDS};
 
-    std::array<u32, NUM_STEAL_OPTIONS> m_steal{STEAL_UNSET, STEAL_UNSET, STEAL_UNSET, STEAL_UNSET,
-                                               STEAL_UNSET};
+    std::array<u32, NUM_STEAL_OPTIONS> m_steal{STEAL_UNSET, STEAL_UNSET, STEAL_UNSET,
+                                               STEAL_UNSET, STEAL_UNSET, STEAL_UNSET};
 };
 
 /// Parses the image's command line into the options options() returns. Runs once, right after

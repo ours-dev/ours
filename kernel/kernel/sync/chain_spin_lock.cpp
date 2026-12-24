@@ -52,11 +52,6 @@ auto ChainSpinLock::acquire_first_in_chain() -> void {
     record_holder();
 }
 
-auto ChainSpinLock::sync_token() -> void {
-    assert_held();
-    m_chain.sync_token();
-}
-
 auto ChainSpinLock::is_held_by_transaction() const -> bool {
     return m_chain.is_held_by_active();
 }

@@ -12,15 +12,12 @@
 //
 // A park takes the CPU's slot with it: the thread switched to finds none
 // active, and the parked one finds its own again, on whatever CPU wakes it.
-// While the switch is under way the parking thread's PI lock is held under the
-// CPU's reserved token, which every walk gives way to. The switch is held in
-// the middle by holding the PI lock of the thread switched to, the idle one.
+// A switch takes no PI lock and keeps none, so a walk takes a parked thread's.
 #include <ours/cpu.hpp>
 #include <ours/lockdep.hpp>
 #include <ours/mm/alloc_flags.hpp>
 #include <ours/sync/chain_spin_lock.hpp>
 #include <ours/sync/spin_lock.hpp>
-#include <ours/task/idle_thread.hpp>
 #include <ours/task/scheduler.hpp>
 #include <ours/task/thread.hpp>
 #include <ours/task/wait_queue.hpp>
@@ -216,7 +213,6 @@ namespace {
     }
 
     constexpr auto STUCK_AFTER = Seconds(20);
-    constexpr auto HELD_SWITCH_PATIENCE = Seconds(2);
     constexpr auto POLL_INTERVAL = Milliseconds(2);
 
     /// The CPU the parker parks on. The test's own threads that must run
@@ -366,81 +362,41 @@ namespace {
         delete park;
     }
 
-    /// A walk that reaches the parker while its switch is held in the middle.
-    struct Walk {
-        Park *park = nullptr;
-        Thread *parker = nullptr;
-        std::atomic<bool> done{false};
-
-        /// Written by the walker before |done|.
-        bool saw_the_reserved_token = false;
-        Result answer = Result::Ok;
-    };
-
-    TA_NO_THREAD_SAFETY_ANALYSIS
-    auto walking_routine(void *arg) -> i32 {
-        auto &walk = *static_cast<Walk *>(arg);
-        {
-            arch::AutoInterruptDisabler const no_interrupts;
-            // Older than the transaction the parker begins once it is let go, so
-            // that only a reserved token sends this walk back.
-            ChainLockTransaction transaction;
-            // Nothing else runs on the parker's CPU: its switch is to this one.
-            auto &idle_lock =
-                task::IdleThread::Current::get(PARK_CPU).thread().get_pi_lock().lock();
-            idle_lock.acquire_first_in_chain();
-            walk.park->go.store(true, std::memory_order_release);
-
-            auto &lock = walk.parker->get_pi_lock().lock();
-            auto const give_up = time::SteadyClock::now() + HELD_SWITCH_PATIENCE;
-            while (!sync::ChainSpinLockTestAccess::token_of(lock).is_reserved() &&
-                   time::SteadyClock::now() < give_up) {
-                arch::spin_hint();
-            }
-            walk.saw_the_reserved_token =
-                sync::ChainSpinLockTestAccess::token_of(lock).is_reserved();
-            walk.answer = lock.try_acquire();
-            if (walk.answer == Result::Ok) {
-                lock.release();
-            }
-            idle_lock.release();
-        }
-        walk.done.store(true, std::memory_order_release);
-        return 0;
-    }
-
-    KTEST(ChainLockTransaction, AWalkBacksOffFromAThreadThatIsSwitchingOut) {
+    KTEST(ChainLockTransaction, AWalkTakesTheLockOfAParkedThread) {
         if (!Cpu::is_online(PARK_CPU)) {
             KTEST_SKIP("needs a second CPU");
         }
         auto *const park = new (mm::ALLOC_KERNEL) Park{};
-        auto *const walk = new (mm::ALLOC_KERNEL) Walk{};
         ASSERT_NONNULL(park, "allocate the park");
-        ASSERT_NONNULL(walk, "allocate the walk");
 
-        walk->park = park;
-        walk->parker = spawn_on(PARK_CPU, "clt-park", parking_routine, park);
-        ASSERT_NONNULL(walk->parker, "spawn the parker");
-        // The parker has to be running when the walker takes the idle
-        // thread's lock: a CPU running its idle thread may want that lock.
-        ASSERT_TRUE(eventually([&] { return walk->parker->is_state_running(); }),
-                    "the parker runs");
-        ASSERT_NONNULL(spawn_on(0, "clt-walk", walking_routine, walk), "spawn the walker");
-
-        if (!eventually([&] {
-                return walk->done.load(std::memory_order_acquire) && has_a_waiter(park->queue);
-            })) {
-            FAIL("the walk ends and the parker parks; leaking the case");
+        park->go.store(true, std::memory_order_release);
+        auto *const parker = spawn_on(PARK_CPU, "clt-park", parking_routine, park);
+        ASSERT_NONNULL(parker, "spawn the parker");
+        if (!eventually([&] { return has_a_waiter(park->queue); })) {
+            FAIL("the parker parks; leaking the case");
         }
+
+        auto answer = Result::Backoff;
+        auto const attempt = [&]() TA_NO_THREAD_SAFETY_ANALYSIS -> ChainLockTransaction::Result<> {
+            auto &lock = parker->get_pi_lock().lock();
+            answer = lock.try_acquire();
+            if (answer == Result::Ok) {
+                lock.release();
+            }
+            return ChainLockTransaction::Done{};
+        };
+        // Not at once: the waiter is in the queue a little before its CPU has let its lock go.
+        auto const taken = eventually([&] {
+            ChainLockTransaction::until_done(IrqSaveAndPreemptDisable{}, attempt);
+            return answer == Result::Ok;
+        });
+        EXPECT_TRUE(taken, "nothing holds the lock of a thread that is away");
+
         wake(*park);
         if (!eventually([&] { return park->done.load(std::memory_order_acquire); })) {
             FAIL("the parker comes back; leaking the case");
         }
-
-        EXPECT_TRUE(walk->saw_the_reserved_token, "a switching thread's lock is reserved");
-        EXPECT_TRUE(walk->answer == Result::Backoff, "and a walk gives way to it");
-        EXPECT_TRUE(park->holds_its_lock, "the parker has its own token back");
-        delete walk;
+        EXPECT_TRUE(park->holds_its_lock, "the parker holds its lock again");
         delete park;
     }
 } // namespace

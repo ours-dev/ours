@@ -39,6 +39,7 @@
 #include <ours/sync/mutex.hpp>
 #include <ours/sync/semaphore.hpp>
 #include <ours/task/auto_preempt_disabler.hpp>
+#include <ours/task/balancer.hpp>
 #include <ours/task/cpu_hotplug.hpp>
 #include <ours/task/scheduler.hpp>
 #include <ours/task/scheduler_domains.hpp>
@@ -658,7 +659,7 @@ namespace {
     auto total_steals() -> u64 {
         u64 total = 0;
         Cpu::online_mask().for_each(
-            [&](CpuNum const cpu) { total += Scheduler::Current::num_steals(cpu); });
+            [&](CpuNum const cpu) { total += task::Balancer::num_steals(cpu); });
         return total;
     }
 

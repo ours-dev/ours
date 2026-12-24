@@ -3,20 +3,11 @@
 //
 // Under round-robin, a thread the scheduler takes out of its CPU's queue only
 // to place it again goes back where it stood in the FIFO, not to the back. The
-// scheduler does that in two places, both of which take the thread out with
-// DequeueOptions::Save and put it back with EnqueueOptions::Restore:
-//
-//   RrPlace.ARePlacedThreadKeepsItsPlace: a change of the thread's profile
-//   (Scheduler::Pi::common()), under one hold of the run queue
-//   lock. Before the FIFO kept the order of its stamps of arrival
-//   (RrRunQueue::restore()), a boost by priority inheritance sent a waiting
-//   owner behind every thread that waited.
-//
-//   RrPlace.APickThatWaitsKeepsThePickedThreadFirst: a reschedule that picked
-//   a thread whose PI lock another CPU held (Scheduler::pick_and_lock_next_
-//   thread()). It lets go of the run queue lock while it waits for the PI
-//   lock, and before the stamps the thread it had picked, the head, lost its
-//   turn to the next one.
+// scheduler does that for a change of the thread's profile
+// (Scheduler::Pi::common()), under one hold of the run queue lock, with
+// DequeueOptions::Save and EnqueueOptions::Restore. Before the FIFO kept the
+// order of its stamps of arrival (RrRunQueue::restore()), a boost by priority
+// inheritance sent a waiting owner behind every thread that waited.
 //
 // Four threads spin on one CPU, so one runs and three wait their turn. The
 // tests read the queue under that CPU's run queue lock. A switch reorders the
@@ -60,9 +51,6 @@ namespace {
 
     constexpr auto POLL_INTERVAL = Milliseconds(1);
     constexpr auto STUCK_AFTER = Seconds(20);
-    /// How long a held PI lock waits for the spinners' CPU to pick its thread,
-    /// with interrupts off on the test's CPU.
-    constexpr auto PICK_WITHIN = Milliseconds(200);
 
     struct Spinner {
         Thread *thread = nullptr;
@@ -174,15 +162,6 @@ namespace {
         return true;
     }
 
-    auto queued(SchedulerTestAccess::Snapshot const &shot, Thread const *const thread) -> bool {
-        for (usize i = 0; i < shot.num_queued; ++i) {
-            if (shot.queued[i] == thread) {
-                return true;
-            }
-        }
-        return false;
-    }
-
     /// The test thread kept on one CPU for a scope.
     class Pinned {
       public:
@@ -258,88 +237,6 @@ namespace {
 
         EXPECT_TRUE(judged, "a trial saw the queue hold still between its two readings");
         EXPECT_TRUE(kept, "the head of the queue is still at the head after its profile changed");
-
-        if (!finish(c)) {
-            FAIL("every spinner stops; leaking the case");
-        }
-    }
-
-    /// The spinners' CPU picks the head while the test holds its PI lock, lets
-    /// go of its run queue lock to wait, and puts the head back; once the lock
-    /// is let go, the head is what runs.
-    KTEST(RrPlace, APickThatWaitsKeepsThePickedThreadFirst) {
-        if constexpr (SCHED_NORMAL_DISCIPLINE_FAIR) {
-            KTEST_SKIP("round-robin only: Fair places a thread by its own measure");
-        }
-        if (!can_run()) {
-            KTEST_SKIP("needs the spinners' CPU and the test's online");
-        }
-
-        Pinned const pinned{TEST_CPU};
-        auto *const c = new (mm::ALLOC_KERNEL) PlaceCase{};
-        ASSERT_NONNULL(c, "allocate the case");
-        if (!start_spinners(*c)) {
-            FAIL("every spinner starts and runs; leaking the case");
-        }
-
-        auto judged = false;
-        auto ran_first = false;
-        for (usize trial = 0; trial < TRIALS && !judged; ++trial) {
-            auto const before = SchedulerTestAccess::snapshot(SPINNERS_CPU);
-            auto const order = spinners_in(*c, before);
-            if (order.count < 2) {
-                continue;
-            }
-            auto *const head = order.thread[0];
-
-            // Holds the head's PI lock and asks the spinners' CPU to
-            // reschedule: its pick takes the head, cannot take its PI lock,
-            // takes it out of the queue and lets go of the run queue lock to
-            // wait. The hold ends once the head is seen out of the queue with
-            // no switch made.
-            auto in_window = false;
-            {
-                Guard<sync::ChainSpinLock, IrqSave> pi_guard{head->get_pi_lock()};
-                SchedulerTestAccess::reschedule(SPINNERS_CPU);
-                auto const give_up = time::SteadyClock::now() + PICK_WITHIN;
-                while (time::SteadyClock::now() < give_up) {
-                    auto const shot = SchedulerTestAccess::snapshot(SPINNERS_CPU);
-                    if (shot.switches != before.switches) {
-                        break;
-                    }
-                    if (!queued(shot, head)) {
-                        in_window = true;
-                        break;
-                    }
-                    arch::spin_hint();
-                }
-            }
-            if (!in_window) {
-                continue;
-            }
-
-            // The pick gets the lock, puts the head back and picks again.
-            auto const give_up = time::SteadyClock::now() + STUCK_AFTER;
-            auto shot = SchedulerTestAccess::snapshot(SPINNERS_CPU);
-            while (shot.switches == before.switches && time::SteadyClock::now() < give_up) {
-                auto _ = Thread::Current::sleep_for(POLL_INTERVAL, task::Interruptible::No);
-                shot = SchedulerTestAccess::snapshot(SPINNERS_CPU);
-            }
-            if (shot.switches != before.switches + 1) {
-                // A slice ended as well; which switch ran what is not known.
-                continue;
-            }
-            judged = true;
-            ran_first = shot.current == head;
-            auto outcome = "another thread";
-            if (ran_first) {
-                outcome = "the head";
-            }
-            log::info("rrplace: trial {}: the pick that waited ran {}", trial, outcome);
-        }
-
-        EXPECT_TRUE(judged, "a trial caught the pick waiting for the head's PI lock");
-        EXPECT_TRUE(ran_first, "the thread the pick waited for is the one that runs");
 
         if (!finish(c)) {
             FAIL("every spinner stops; leaking the case");

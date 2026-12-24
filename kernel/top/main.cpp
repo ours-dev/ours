@@ -171,7 +171,7 @@ auto start_nonboot_cpu() -> void {
 
     // Published last, and deliberately: `Online` is what x86_bring_aps()
     // spins on before it starts the next CPU and reuses the single trampoline
-    // data page, and what Scheduler::select_target_cpu() falls back to when
+    // data page, and what Balancer::select_target_cpu() falls back to when
     // no scheduler is Active anywhere. Setting it any earlier would advertise
     // a CPU that cannot yet take a thread.
     Cpu::set_state(Cpu::State::Online);

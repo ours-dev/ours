@@ -36,6 +36,7 @@ source_set("task") {
 
 source_set("scheduler") {
   sources = [
+    "balancer.cpp",
     "scheduler_domains.cpp",
     "sched_clock.cpp",
     "scheduler_features.cpp",

@@ -55,8 +55,8 @@ using NormalRunQueue = RrRunQueue;
 /// surface below is the measured need -- nothing invented, nothing measured
 /// left out. It used to be a struct of fourteen public fields handed by
 /// reference to sixteen virtuals, so a discipline could write
-/// `rq.clock_source.update_clock()` (defeating the caller's SkipClock
-/// decision), `rq.total_weight -= w` (corrupting the generic Scheduler's
+/// `rq.clock_source.update_clock()` (moving the clock past the one reading a run queue lock is
+/// held with, RunQueueGuard), `rq.total_weight -= w` (corrupting the generic Scheduler's
 /// accounting), or reach the whole Scheduler through `Scheduler::of()`.
 ///
 /// Deliberately NOT a friend of any discipline. C++ friendship is class-wide:
