@@ -24,6 +24,10 @@ on the dbg image, whose other CPUs may log meanwhile, its bytes can land
 between theirs: there a test's verdict is the surer end, and a command that
 prints none may need a longer --command-timeout.
 
+A command longer than the kernel shell's line (kshell::LineBuffer::CAPACITY,
+read from its declaration) is refused before anything boots: the shell would
+run nothing of it.
+
 A command fails if it prints a FAILED line or an error-level line, or if the
 prompt is not back within --command-timeout. A *.test command also fails
 unless it says "<name>: ok", as every test in //kernel/commands does when it
@@ -143,6 +147,9 @@ ROOT = Path(__file__).resolve().parent.parent
 IMAGES = {"dbg": "kernel.dev.dbg_1.obi", "rel": "kernel.dev.obi"}
 END_MARKER = "--- end ---"  # the last line system/app/shell/shell.cpp prints
 PROMPT = "kshell> "  # what kernel/lib/kshell writes before it reads a line
+# Where the kernel shell declares how long a line it takes.
+LINE_BUFFER = ROOT / "kernel/lib/kshell/include/kshell/line_buffer.hpp"
+LINE_CAPACITY = re.compile(r"static constexpr usize CAPACITY = (\d+);")
 ANSI = re.compile(r"\x1b\[[0-9;=?]*[A-Za-z]")
 # The log-level tags, as boot_check.py reads them.
 LEVEL = r"\[(?:\d+ )?(?:cpu\d+ )?(?:{})\]"
@@ -213,6 +220,24 @@ REPORT_GRACE = 15.0
 # until the quiet is a silence of --silence seconds and the report has come:
 # a hang just before a deadline would otherwise go unreported.
 QUIET = 2.0
+
+
+def line_capacity() -> int:
+    """The longest line the kernel shell takes, from the shell's own
+    declaration, so that the two cannot disagree."""
+    found = LINE_CAPACITY.search(LINE_BUFFER.read_text())
+    if found is None:
+        raise RuntimeError(f"no line capacity declared in {LINE_BUFFER}")
+    return int(found.group(1))
+
+
+def overlong(line: str) -> str | None:
+    """Says why |line| cannot be typed at the kernel shell, or None."""
+    length, limit = len(line.encode()), line_capacity()
+    if length <= limit:
+        return None
+    return (f"{line}: FAIL, {length} characters, and the kernel shell takes at most {limit} "
+            "(kshell::LineBuffer::CAPACITY); split the command")
 
 
 class Console:
@@ -427,6 +452,8 @@ class Console:
                 return False
 
     def type(self, line: str) -> None:
+        if refused := overlong(line):
+            raise ValueError(refused)
         assert self.proc.stdin is not None
         self.proc.stdin.write((line + "\n").encode())
         self.proc.stdin.flush()
@@ -962,6 +989,11 @@ def main(argv: list[str]) -> int:
     enders = [i for i, c in enumerate(args.commands) if ends_machine(c)]
     if enders and enders[0] != len(args.commands) - 1:
         print(f"`{args.commands[enders[0]]}` ends the machine, so it can only be the last command")
+        return 1
+
+    refused = [why for why in map(overlong, args.commands) if why]
+    if refused:
+        print("\n".join(refused))
         return 1
 
     out = (ROOT / args.out).resolve()

@@ -11,6 +11,7 @@
 #include <arch/x86/io.hpp>
 #include <gktl/command.hpp>
 #include <gktl/init_hook.hpp>
+#include <kshell/line_buffer.hpp>
 #include <logz4/domain.hpp>
 #include <logz4/log.hpp>
 #include <ustl/fmt/format_to.hpp>
@@ -18,7 +19,6 @@
 namespace kshell {
 namespace {
     constexpr std::uint16_t COM1_PORT = 0x3F8;
-    constexpr std::size_t LINE_MAX = 128;
 
     auto serial_putc(char c) -> void {
         while ((arch::inb(COM1_PORT + 5) & 0x20) == 0) {
@@ -77,13 +77,25 @@ namespace {
         }
     }
 
+    auto end_line(LineBuffer &line) -> void {
+        auto const typed = line.typed();
+        auto const text = line.take();
+        if (text.is_none()) {
+            // Error level: a script reading this console fails on it.
+            logz4::LogDomain<"kshell"> domain;
+            log::error("nothing ran: the line has {} characters, and the shell takes at most {}",
+                       typed, LineBuffer::CAPACITY);
+            return;
+        }
+        dispatch(text.value());
+    }
+
     auto shell_main() -> i32 {
         serial_write("\n", 1);
         char prompt[] = "kshell> ";
         serial_write(prompt, sizeof(prompt) - 1);
 
-        char line[LINE_MAX] = {};
-        std::size_t length = 0;
+        LineBuffer line;
         for (;;) {
             if (!serial_read_ready()) {
                 auto _ = ours::task::Thread::Current::sleep_for(ours::Milliseconds(10),
@@ -94,24 +106,18 @@ namespace {
             char const c = serial_getc();
             if (c == '\r' || c == '\n') {
                 serial_write("\n", 1);
-                line[length] = '\0';
-                if (length != 0) {
-                    dispatch(line);
-                    length = 0;
-                }
+                end_line(line);
                 serial_write(prompt, sizeof(prompt) - 1);
                 continue;
             }
             if (c == 8 || c == 127) { // backspace / delete
-                if (length != 0) {
-                    --length;
+                if (line.pop()) {
                     serial_write("\b \b", 3);
                 }
                 continue;
             }
-            if (length + 1 < LINE_MAX && c >= 32 && c < 127) {
-                line[length] = c;
-                ++length;
+            if (c >= 32 && c < 127) {
+                line.push(c);
                 serial_putc(c);
             }
         }
