@@ -109,3 +109,39 @@ None
 1. Why is a CPU of another node taken only for two threads fewer, but an idle one at once?
 2. Why does a thread that never ran start from the calling CPU?
 3. Why may the counts be read without the run queue locks?
+
+## A change of weight asks the run queue whether it holds the thread, not the thread's state (2026-12-24)
+
+**Files**
+- `kernel/kernel/task/scheduler_pi.cpp` — `Scheduler::Pi::common()` has one case in place of three
+- `kernel/tests/block_weight_test.cpp` — new: `BlockWeight.*`
+- `kernel/tests/scheduler_test_access.hpp` — `load()`, the count and the weight of a CPU in one hold of its lock
+
+**Symptom**
+A CPU with nothing on its queue counted a weight that was not zero, for the rest of the boot, and the balancer goes by that weight. It takes a change of a thread's weight between the moment the thread is Dead and its last switch. Nothing outside the tests makes one today.
+
+**Cause**
+A thread goes to sleep, or dies, in two steps: it writes its state under its PI lock, then it leaves its run queue under the queue's lock. `Pi::common()` read the state and took the second step for done. A thread of weight 1 whose weight became 3 in between was taken off with 3 where it had been put on with 1, and the queue's total was 2 short from then on. A block is not hit, because it holds its PI lock from the first step to the last and the change waits for that lock. `exit()` lets the lock go in between. The rule was right by the grace of a lock that says nothing about run queues, and it stood in the way of a block that lets go of its PI lock early (`.agents/tasks/sched-block-unlocked/DESIGN.md`).
+
+**Change**
+Before, `is_state_parked()` answered for a thread with no run queue lock taken, `!is_state_runnable()` for one asleep, and `is_state_ready() && !is_active()` for the idle thread. Now the lock of the thread's run queue is taken for every thread, and `runqueue_state().is_active()` is the one question: taken off, changed and put back if it is there, changed alone if not. A thread in a wait queue is given its new place there after that, beside the run queue and not in place of it. A reschedule is asked for a runnable thread only. Rejected: to wait until the thread is off its CPU and go on reading its state, which is one line and wrong with `sched_delay_dequeue`, where a sleeper stays queued after that.
+
+**Reference**
+Linux `rt_mutex_setprio()` takes `__task_rq_lock()` and then changes the task inside `sched_change_begin()` and `sched_change_end()`, which ask `task_on_rq_queued()` whether to take it off and put it back (`kernel/sched/core.c`).
+
+**Verification**
+The three tests failed before the change under both disciplines, the exit at its first of fifty threads, and pass after. `./ours test` on both, every kernel test on one and eight CPUs and on the four-node machine, and three rounds of the inheritance, override and mutex stress tests: one failure, `Steal.IdleCpuTakesQueuedThreadsByNodeAndAffinity` on eight CPUs under round-robin (`took 0 of 3`). It is put down to repair item 23 and not to this change: with a short thread waking on the third CPU, the round fails with the old `Pi::common()` (12 of 50) as with the new (17 of 50). clang-tidy reports nothing on the changed lines. The model of the design fails with the old rule and passes with this one. Not measured: a weight change of a parked thread now takes one run queue lock more, for each parked thread of the chain.
+
+**Deliberately not done**
+`exit()` still takes its PI lock a second time, for the scheduler to let go of. The faults of `sched_delay_dequeue` that the review found are in repair item 17.
+
+**How it was found**
+By going through everyone who holds a thread's PI lock and sees it asleep, for the design of a block that lets go of the lock early, and asking what each takes for granted. The model then showed the same fault for an exit in the code as it was, and a test that changes the weight of an exiting thread over and over hit it at once.
+
+**The user's prediction**
+None
+
+**Three questions you should be able to answer**
+1. Why does a total that is wrong once never come right again?
+2. Why did a block not show this fault, while an exit did?
+3. Why is a thread that has just parked in a wait queue and on a run queue at the same time?

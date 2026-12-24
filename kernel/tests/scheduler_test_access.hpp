@@ -152,6 +152,18 @@ struct SchedulerTestAccess {
         return shot;
     }
 
+    /// The threads on a CPU's queue, the one it runs counted, and the weight it counts for them.
+    struct Load {
+        usize num_runnable = 0;
+        Weight weight{};
+    };
+
+    static auto load(CpuNum const cpu) -> Load {
+        auto &scheduler = Scheduler::Current::get(cpu);
+        Guard<sync::SpinLock, IrqSave> guard{scheduler.get_lock()};
+        return {.num_runnable = scheduler.num_runnable(), .weight = scheduler.load()};
+    }
+
     /// How many times |cpu| has switched threads.
     static auto num_switches(CpuNum const cpu) -> usize {
         auto &scheduler = Scheduler::Current::get(cpu);

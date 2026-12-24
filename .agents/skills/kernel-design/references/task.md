@@ -204,7 +204,10 @@
   `split_node_from_pi_graph()`, `upstream_thread_base_profile_changed()`;
   `thread_base_profile_changed()` for a thread's own base), which share
   `Scheduler::Pi::common()` and re-place the thread in its run queue if it is
-  in one. Each
+  in one. Whether it is, the queue says under its lock, and not the thread's
+  state: a thread says that it is asleep or Dead before it leaves its queue, and
+  one taken to be off it by then left the queue's total wrong for good
+  (2026-12-24, as Linux `task_on_rq_queued()`). Each
   waiter keeps a record of what it has added to its queue
   (`WaiterState::pi_contribution()`, zero when it has added nothing), and
   removing the edge takes the record back and not the thread's weight now,

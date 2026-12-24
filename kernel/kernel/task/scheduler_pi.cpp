@@ -56,12 +56,18 @@ class Scheduler::Pi {
 /// left, so dequeuing it would take it off a queue it is not in and would leave the queue's count
 /// and weight one thread short. with_thread_rq() waits for that window to close.
 ///
-/// A thread that is on no queue and not running -- one that has not started, or is asleep -- has
-/// only its profile to recompute: its weight is read when it is enqueued, which is when it wakes.
+/// Whether the thread is on a run queue is asked of the queue, under its lock, and not told from
+/// the thread's state. A thread says that it is asleep, or dead, before it leaves the queue of the
+/// CPU it still runs on, and with a delayed dequeue (Fair::try_to_delay_dequeue()) it stays there
+/// after it has left the CPU. One that is on none has only its profile to recompute: its weight is
+/// read when it is enqueued, which is when it wakes. The idle thread is on none either, running or
+/// not.
+///
 /// A thread parked in a wait queue is placed there by its weight, so it is put back where its new
 /// one gives it (WaitQueueBase::requeue_waiter_locked()), under the queue's lock, which the caller
-/// holds. A thread a wake has taken off its queue but not yet placed on a run queue is parked and
-/// in none, and has only its profile to recompute.
+/// holds. That is beside the run queue and not in place of it: a thread that has just parked can be
+/// in both. One that a wake has just taken off its wait queue is in no wait queue any more, and the
+/// run queue is asked of it as of any other.
 ///
 /// Whether the change may change who runs on that CPU is preempt_if_needed()'s to answer, under
 /// the run queue lock, and a yes asks the CPU for a reschedule, so that a thread boosted to let go
@@ -72,62 +78,46 @@ template <typename Upstream, typename UpdateDynamicParams>
 auto Scheduler::Pi::common(Upstream &upstream, Thread &thread,
                            UpdateDynamicParams update_dynamic_params) -> void {
     auto &context = thread.scheduler_state();
-    auto &profile = context.m_profile;
-
-    // A parked thread is on no run queue and on no CPU, and nothing wakes it while the caller
-    // holds its PI lock, so its state does not change under this. Its wait queue's lock is the
-    // caller's, held for any thread parked in one.
-    if (thread.is_state_parked()) {
-        auto const old_ep = profile.effective;
-        context.recompute_profile();
-        if (auto *const queue = thread.waiter_state().wait_queue(); queue != nullptr) {
-            // Held by the chain walk that reached this thread, under its token.
-            queue->get_lock().assert_held();
-            queue->requeue_waiter_locked(&thread);
-        }
-        update_dynamic_params(upstream, thread, old_ep, profile.effective);
-        return;
-    }
 
     auto resched_cpu = INVALID_CPU_NUM;
     with_thread_rq(thread, [&](RunQueueGuard &guard) {
         auto &scheduler = guard.scheduler();
         scheduler.m_run_queue.m_rqlock.assert_held();
 
-        auto const old_ep = profile.effective;
-
-        if (!thread.is_state_runnable()) {
+        auto const old_ep = context.m_profile.effective;
+        auto const recompute = [&] {
             context.recompute_profile();
-            update_dynamic_params(upstream, thread, old_ep, profile.effective);
-            return;
-        }
+            update_dynamic_params(upstream, thread, old_ep, context.m_profile.effective);
+        };
 
-        if (thread.is_state_ready() && !context.runqueue_state().is_active()) {
-            // The idle thread, which waits in no queue: nothing is ordered by its weight, so the
-            // new one is only recorded.
-            context.recompute_profile();
-            update_dynamic_params(upstream, thread, old_ep, profile.effective);
+        if (!context.runqueue_state().is_active()) {
+            recompute();
             return;
         }
 
         scheduler.assert_thread_in_scheduler(&thread);
 
-        using enum DequeueOptions;
         [[maybe_unused]]
-        auto const dequeued = scheduler.dequeue_thread(&thread, Save);
+        auto const dequeued = scheduler.dequeue_thread(&thread, DequeueOptions::Save);
         DEBUG_ASSERT(Status::Ok == dequeued);
 
-        context.recompute_profile();
-        update_dynamic_params(upstream, thread, old_ep, profile.effective);
+        recompute();
 
         [[maybe_unused]]
         auto const enqueued = scheduler.enqueue_thread(&thread, EnqueueOptions::Restore);
         DEBUG_ASSERT(Status::Ok == enqueued);
 
-        if (scheduler.preempt_if_needed(thread, old_ep.weight)) {
+        // One that is on its way to sleep gives the CPU up by itself, and never asks for one.
+        if (thread.is_state_runnable() && scheduler.preempt_if_needed(thread, old_ep.weight)) {
             resched_cpu = scheduler.m_run_queue.which_cpu();
         }
     });
+
+    if (auto *const queue = thread.waiter_state().wait_queue(); queue != nullptr) {
+        // Held by the chain walk that reached this thread, under its token.
+        queue->get_lock().assert_held();
+        queue->requeue_waiter_locked(&thread);
+    }
 
     if (resched_cpu != INVALID_CPU_NUM) {
         SCHEDULE_PROFILE_RESCHEDULES.add(resched_cpu, 1);
