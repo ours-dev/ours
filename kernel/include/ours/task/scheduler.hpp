@@ -223,7 +223,6 @@ class Scheduler {
         ustl::function::Function<ustl::Option<PullBudget>(usize num_runnable, Weight load)>;
 
   private:
-    class Migrator;
     friend class RunQueueGuard;
     /// The tests' reading of a CPU's queue and placing of its threads, under its
     /// run queue lock (kernel/tests/scheduler_test_access.hpp).

@@ -41,11 +41,11 @@
 ///                        distinguish a completed migration from a fresh
 ///                        wakeup; then enqueues it and marks it Queued here.
 ///
-/// The two are designed to be used as a pair spanning two schedulers -- see
-/// Scheduler::Migrator::move_queued_thread (scheduler-migrator.cpp), which
-/// deactivates under the old CPU's lock, hands the thread across, and activates
-/// under the new CPU's. Migrating is exactly that window. activate_thread is
-/// also used alone, by do_unpark_thread, to admit a waking thread.
+/// A move deactivates under the source queue's lock and activates under the
+/// destination's, never holding both. migrate_thread() moves a waiting thread
+/// directly. A running thread must switch off its stack before
+/// complete_context_switch() can finish the move. A wake uses activate_thread()
+/// alone.
 ///
 /// Migrating therefore means "runnable, in flight between runqueues", never
 /// merely "off the runqueue" -- a blocking thread leaves via the plain
@@ -1036,7 +1036,7 @@ auto Scheduler::preempt_if_needed(Thread &thread, ustl::Option<Weight> const old
 /// The lock is dropped around each move: with_target_rq() takes
 /// the target's run queue lock, and holding two run queue locks at once is
 /// what two CPUs moving threads at each other would deadlock on. The thread
-/// is Migrating in between, as for Migrator::move_queued_thread().
+/// is Migrating between the two locks.
 auto Scheduler::Current::deactivate() -> void {
     DEBUG_ASSERT(arch::irqs_disabled());
     auto &self = get();
