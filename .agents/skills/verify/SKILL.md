@@ -85,7 +85,7 @@ passes the environment through rather than inferring it.
 ./ours configure bringup.x86 --out out/numa.x86 --args 'mm_numa=true'
 NUMA=1 ./ours test \
   --out out/numa.x86
-NUMA=1 ./ours ktest --out out/numa.x86 pmnode.test
+NUMA=1 ./ours ktest --out out/numa.x86 'ktest sel=PmNode.*'
 ```
 
 A four-node boot is the only way to exercise the fallback order, a node's hard
@@ -112,11 +112,12 @@ cheapest way to run the clamp in `srat.cpp`.
 the CPUs dealt out in blocks over every node. It is the only machine with a
 CPU on a proximity domain that owns no memory, the case
 `NodePlacement::seed_from_firmware()` in `kernel/mm/node_placement.cpp` (reached
-through `claim_unplaced_cpus()`) and the `pmnode.test` verdict "every CPU the
+through `claim_unplaced_cpus()`) and the `PmNode.MatchesTheMachineItRunsOn`
+verdict "every CPU the
 firmware placed on a node with no memory runs from one that exists" are for:
 
 ```bash
-NUMA=2 MEMLESS=1 ./ours ktest --out out/numa.x86 pmnode.test
+NUMA=2 MEMLESS=1 ./ours ktest --out out/numa.x86 'ktest sel=PmNode.*'
 ```
 
 Run it with and without `SLIT=1`. With the existence check in
@@ -252,34 +253,27 @@ executables link the compiler's own static libc++
 
 ## Kernel tests
 
-The kernel's `*.test` commands (`//kernel/commands`) do not run at boot.
-After a change to what one covers, run it on the dbg image, after the build:
-
-```bash
-./ours ktest --out out/<dir> vmosnapshot.test
-```
-
-Only the dbg image has a kernel shell. Since the interactive user shell
-(`ead5d12f`), the rel image's COM1 belongs to the user shell
-(`kernel.shell=false`), which takes `vmosnapshot.test` for a program in
-`bin/` and answers "no such program". dbg is also the image with the
-assertions a test relies on.
-
-It boots the image in `--out` without building it, types the commands once
-the boot ends, and exits 0 if every one passed: no FAILED or error line, and
-a test's own `<name>: ok` line. A misspelt test name is a FAIL, after
-`--command-timeout`. Logs go to `$TMPDIR/ours-kshell-<out>-<hash>/`, where
-the hash is of the build directory's full path, so worktrees that all build
-into `out/bringup.x86` do not share one; the run prints the path.
-
-The kernel test interface (`//kernel/lib/ktest`) is run the same way, with
-the same script; nothing about the image or the console changes:
+The kernel's tests (`KTEST`, `//kernel/lib/ktest`) do not run at boot. After
+a change to what one covers, run it on the dbg image, after the build:
 
 ```bash
 ./ours ktest --out out/<dir> 'ktest sel=list'
 ./ours ktest --out out/<dir> 'ktest sel=all'
 ./ours ktest --out out/<dir> 'ktest sel=Sched.*:-Sched.Slow'
 ```
+
+Only the dbg image has a kernel shell. Since the interactive user shell
+(`ead5d12f`), the rel image's COM1 belongs to the user shell
+(`kernel.shell=false`), which takes `ktest` for a program in `bin/` and
+answers "no such program". dbg is also the image with the assertions a test
+relies on.
+
+It boots the image in `--out` without building it, types the commands once
+the boot ends, and exits 0 if every one passed. A command fails on a FAILED or
+error line, and the shell logs one for a name it does not know. Logs go to
+`$TMPDIR/ours-kshell-<out>-<hash>/`, where the hash is of the build
+directory's full path, so worktrees that all build into `out/bringup.x86` do
+not share one; the run prints the path.
 
 The script knows that grammar: a run ends at its `ktest: SUMMARY` line and
 passes only if the summary is present, `failed=0` and at least one test ran;

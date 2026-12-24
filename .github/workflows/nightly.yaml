@@ -1,5 +1,5 @@
 # Extended kernel boot checks that are too heavy for every pull request:
-# high-memory (>4 GiB PCI hole) boot and 4-node NUMA boot + pmnode.test.
+# high-memory (>4 GiB PCI hole) boot and 4-node NUMA boot + PmNode tests.
 #
 # Actions are pinned by commit, not tag, because a tag can be moved.
 name: nightly
@@ -63,9 +63,9 @@ jobs:
             --out out/ci-highmem.x86 --timeout 180 --no-tests
 
       # Exercises 4-node NUMA topology, fallback order, affinity, and watermarks.
-      - name: four-node NUMA boot and pmnode.test
+      - name: four-node NUMA boot and PmNode tests
         run: |
           python3 tools/set.py bringup.x86 --out out/ci-numa.x86 --args 'mm_numa=true'
           NUMA=1 python3 .agents/skills/verify/scripts/boot_check.py \
             --out out/ci-numa.x86 --timeout 180 --no-tests
-          NUMA=1 python3 scripts/kshell_run.py --out out/ci-numa.x86 pmnode.test
+          NUMA=1 python3 scripts/kshell_run.py --out out/ci-numa.x86 'ktest sel=PmNode.*'
