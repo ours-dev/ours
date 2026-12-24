@@ -52,6 +52,20 @@ the end, so QEMU was sent nmi: lockup report, ...`, with the report printed
 under it and kept in the log (see "Reading a lockup report" below). A boot
 already quiet when its timeout comes is let run until it is NMI'd.
 
+Names after the flags run only those tests, for the loop while a change is
+being made; the check before a commit is the whole run, without names.
+
+```bash
+./ours test 'Steal.*'                          # Suite.Case
+./ours test //kernel/mm/tests:address-smoke    # a host program, by its label
+```
+
+A `Suite.Case` name is looked for among the kernel's tests and the gtest cases
+of the host programs; a host program with its own `main` is named by label
+only. Quote a name with `*` in it. It builds first, boots QEMU only when a name
+means a kernel test (the dbg image alone, for `ktest`), and a name that matches
+nothing fails the run before anything runs.
+
 Flags: `--out out/<dir>` (configured automatically if new), `--no-build`,
 `--only dbg|rel`, `--timeout N`, `--no-tests` (skip the host and kernel tests,
 for a loop of boots only; never for the check before a commit). `SMP=1`,

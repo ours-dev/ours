@@ -36,6 +36,8 @@ manual scans. Run any Python script with `--help` for exact flags.
   `./ours --help`. A new script gets a command there.
 - `.agents/skills/verify/scripts/boot_check.py` — Standard verification:
   build, host tests, dual-image QEMU boot (`dbg` + `rel`), and `ktest all`.
+  `./ours test NAME...` runs only the tests named (`Suite.Case` or a host
+  program's `//label`).
 - `ninja -C <out> verify` — Host tests, plain and under sanitizers, and
   the boot matrix as build steps (`build/verify/BUILD.gn`); `verify_full` adds
   large memory and NUMA. `ninja -C <out> coverage` reports coverage.

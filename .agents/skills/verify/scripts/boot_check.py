@@ -69,6 +69,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "scripts"))
 import emu_instances  # noqa: E402
 import host_gate  # noqa: E402
 import host_tests  # noqa: E402
+import named_tests  # noqa: E402
 from boot_logdir import log_directory  # noqa: E402
 
 IMAGES = {
@@ -245,9 +246,11 @@ class HostTests:
     when it exits 0.
     """
 
-    def __init__(self, root: Path, out: Path, logdir: Path):
+    def __init__(self, root: Path, out: Path, logdir: Path,
+                 chosen: list[tuple[str, str, list[str]]] | None = None):
         self.root = root
         self.out = out
+        self.chosen = chosen  # (label, file, arguments) in place of every test
         self.log_path = logdir / "host-tests.log"
         self.labels: list[str] = []
         self.problem: str | None = None  # why the tests could not be found or run
@@ -256,14 +259,16 @@ class HostTests:
         self.elapsed = 0.0
         self.thread: threading.Thread | None = None
 
-    def find(self) -> list[tuple[str, Path]]:
-        return [(label, self.out / binary)
-                for label, binary in host_tests.find(self.root, self.out)]
+    def find(self) -> list[tuple[str, Path, list[str]]]:
+        chosen = self.chosen
+        if chosen is None:
+            chosen = [(label, binary, []) for label, binary in host_tests.find(self.root, self.out)]
+        return [(label, self.out / binary, arguments) for label, binary, arguments in chosen]
 
-    def run_one(self, test: tuple[str, Path]) -> tuple[str, str, str]:
-        label, binary = test
+    def run_one(self, test: tuple[str, Path, list[str]]) -> tuple[str, str, str]:
+        label, binary, arguments = test
         try:
-            result = subprocess.run([str(binary)], cwd=self.out, capture_output=True,
+            result = subprocess.run([str(binary), *arguments], cwd=self.out, capture_output=True,
                                     text=True, errors="replace", timeout=HOST_TEST_TIMEOUT)
         except subprocess.TimeoutExpired:
             return label, f"no exit within {HOST_TEST_TIMEOUT}s", ""
@@ -341,10 +346,12 @@ def ktest_command(skip: list[str]) -> str:
 
 
 def run_kernel_tests(root: Path, out: Path, logdir: Path, timeout: float,
-                     skip: list[str]) -> bool:
+                     skip: list[str], commands: list[str] | None = None,
+                     expected: int | None = None) -> bool:
     """"ktest all" in a dbg boot of its own, judged by scripts/kshell_run.py.
     Its serial log is kept beside the boot logs as ktest.log. The tests in
-    |skip| are left out, and the ktest line says how many."""
+    |skip| are left out, and the ktest line says how many. |commands| are typed
+    in place of "ktest all", and between them must run |expected| tests."""
     started = time.monotonic()
     # Waited for here, where the line saying so is seen: kshell_run.py's
     # output is captured whole.
@@ -352,7 +359,7 @@ def run_kernel_tests(root: Path, out: Path, logdir: Path, timeout: float,
     done = subprocess.run(
         [sys.executable, str(root / "scripts/kshell_run.py"), "--out", str(out),
          "--boot-timeout", str(timeout), "--command-timeout", str(4 * timeout),
-         ktest_command(skip)],
+         *(commands or [ktest_command(skip)])],
         cwd=root, env=emu_instances.child_env(os.environ, slots),
         pass_fds=[slot.fileno() for slot in slots],
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
@@ -369,16 +376,20 @@ def run_kernel_tests(root: Path, out: Path, logdir: Path, timeout: float,
     else:
         log_path.write_text(done.stdout)
 
-    summary = KTEST_SUMMARY.search(serial)
-    counts = "no summary"
-    if summary:
-        counts = "{1} passed, {2} failed, {3} skipped".format(*summary.groups())
-    ok = done.returncode == 0 and summary is not None
+    summaries = KTEST_SUMMARY.findall(serial)
+    counts, ran = "no summary", 0
+    if summaries:
+        ran, passed, failed, skipped = (sum(map(int, column)) for column in zip(*summaries))
+        counts = f"{passed} passed, {failed} failed, {skipped} skipped"
+    ok = done.returncode == 0 and bool(summaries)
+    if ok and expected is not None and ran != expected:
+        ok = False
+        counts += f" · the image's symbols name {expected} such tests, ktest ran {ran}"
     left_out = f" · {len(skip)} left out: {', '.join(skip)}" if skip else ""
     print(f"{'ktest':<10} {'PASS' if ok else 'FAIL'}  {counts}{left_out} · {elapsed:.1f}s · log {log_path}")
     if not ok:
         failed = [line for line in serial.splitlines() if "ktest: FAIL " in line]
-        verdict = [line for line in done.stdout.splitlines() if line.startswith(("ktest all:", "boot:"))]
+        verdict = [line for line in done.stdout.splitlines() if line.startswith(("ktest ", "boot:"))]
         for line in failed[:10] + verdict[-3:]:
             print(f"    {line[:200]}")
         # The failing checks say what was expected; the test's own lines say
@@ -659,6 +670,40 @@ class Boot:
         return ok
 
 
+def run_named(root: Path, out: Path, args: argparse.Namespace) -> int:
+    """Builds, then runs only the tests |args.names| mean. No image is booted
+    for its own sake: QEMU starts only if a name means a kernel test."""
+    with host_gate.build():
+        if not args.no_build and not build(root, out, args.product):
+            return 1
+        try:
+            chosen = named_tests.select(args.names,
+                                        *named_tests.discover(root, out, args.names))
+        except RuntimeError as error:
+            print(f"{'select':<10} FAIL  {error}")
+            return 1
+        # A misspelt name runs nothing, so that it cannot pass beside others.
+        if chosen.unmatched:
+            for name in chosen.unmatched:
+                print(f"{'select':<10} FAIL  no test matches '{name}'{chosen.hint(name)}")
+            return 1
+        for line in chosen.summary:
+            print(f"{'select':<10} {line}")
+        logdir = log_directory("ours-verify", out)
+        logdir.mkdir(parents=True, exist_ok=True)
+        tests = None
+        if chosen.programs:
+            tests = HostTests(root, out, logdir, chosen.programs)
+            tests.start()
+            tests.finish()
+
+    ok = tests is None or tests.report()
+    if chosen.commands:
+        ok = run_kernel_tests(root, out, logdir, args.timeout, [], commands=chosen.commands,
+                              expected=chosen.expected) and ok
+    return 0 if ok else 1
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--out", default="out/bringup.x86", help="GN build directory (default: out/bringup.x86)")
@@ -671,10 +716,18 @@ def main(argv: list[str]) -> int:
                         help="skip only the host tests, for a caller that runs them itself")
     parser.add_argument("--ktest-skip", action="append", default=[], metavar="Suite.Name",
                         help="leave this kernel test out of the ktest run; repeat for several")
-    args = parser.parse_args(argv)
+    parser.add_argument("names", nargs="*", metavar="NAME",
+                        help="run only these tests: Suite.Case, or a host program's //label; "
+                             "`*` may stand in either")
+    args = parser.parse_intermixed_args(argv)
+    if args.names and (args.only or args.no_tests or args.no_host_tests or args.ktest_skip):
+        parser.error("test names do not mix with --only, --no-tests, --no-host-tests "
+                     "or --ktest-skip")
 
     root = repo_root()
     out = (root / args.out).resolve()
+    if args.names:
+        return run_named(root, out, args)
     skip_host = args.no_tests or args.no_host_tests
     # The build slot covers the build and the host tests, both of them work
     # for every core. The boots come after and take QEMU slots, so this script
