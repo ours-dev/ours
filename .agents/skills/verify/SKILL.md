@@ -22,9 +22,9 @@ and `kernel.dev.obi` side by side, stops QEMU once each verdict is in (about
 25 seconds end to end), and prints one line per image. Exit code 0 means both
 passed. Paste those lines to the user as the evidence.
 
-While the images boot it also runs the host tests and prints a `host-tests`
-line: every executable `//:default` builds in the host toolchain with
-`testonly = true`, except `//benches`, asked of GN on each run (`gn ls`,
+After the build and before the boots it runs the host tests and prints a
+`host-tests` line: every executable `//:default` builds in the host toolchain
+with `testonly = true`, except `//benches`, asked of GN on each run (`gn ls`,
 `gn desc //:default deps --all`, `gn outputs`), so a new test runs as soon
 as it is in `//:default`. Each runs from the build directory and passes when
 it exits 0; one failing fails the check, with its last lines printed. All of
@@ -102,7 +102,7 @@ through `claim_unplaced_cpus()`) and the `pmnode.test` verdict "every CPU the
 firmware placed on a node with no memory runs from one that exists" are for:
 
 ```bash
-NUMA=2 MEMLESS=1 python3 scripts/kshell_run.py --out out/numa.x86 pmnode.test
+NUMA=2 MEMLESS=1 ./ours ktest --out out/numa.x86 pmnode.test
 ```
 
 Run it with and without `SLIT=1`. With the existence check in
@@ -118,6 +118,30 @@ describes` line was not one.
 
 For C++ edits, `cpp-write-and-verify` (clang-format and clang-tidy) comes
 first; this skill checks behaviour, that one checks the source.
+
+## One machine, many sessions
+
+Builds and boots of every worktree queue for slots, one build (`-j8` on 15
+cores) and four QEMUs, so the desktop stays responsive
+(`scripts/host_gate.py`). A command that has to wait prints `gate: waiting for
+a ... slot` with who holds them; the wait does not count against any boot
+timeout. It can be minutes, so **run `./ours test` and `./ours ktest`
+in the background**. Build with `./ours build`, not by calling ninja, which
+queues for nothing.
+
+`./ours emu` manages the emulators, in the manner of `ffx emu`:
+
+```bash
+./ours emu start --name <lane>   # boots in the background, returns at the shell
+./ours emu list                  # every worktree's, running and queued
+./ours emu show <lane>           # image, CPUs, memory, serial log
+./ours emu stop <lane>
+```
+
+A started emulator holds a slot until it is stopped, so stop what you start,
+by name. `stop --all` and another session's names end other sessions' runs:
+never use them. `OURS_GATE=0` skips the queue;
+`OURS_QEMU_SLOTS` and `OURS_BUILD_JOBS` change the limits.
 
 ## Every variant from the build
 
@@ -201,7 +225,7 @@ and booted by the same job. Booting one needs no build directory:
 gh release download <tag> -R ours-dev/ours -D rel
 (cd rel && shasum -a 256 -c SHA256SUMS)
 SHIM=$PWD/rel/bootshim IMAGE=$PWD/rel/kernel.dev.obi \
-  ./ours run qemu
+  ./ours emu start --console
 ```
 
 CI runs on `macos-15`, the oldest macOS the pinned tools run on. Host
@@ -339,8 +363,9 @@ one's log, which is why the loop stops at the first failure.
   system directories. If a prebuilt tool is missing, say so and stop rather
   than substituting something close and calling it verified.
 - `qemu-system-x86_64` is not on PATH (qemu_boot.py uses `prebuilt/qemu`),
-  there is no `timeout` command, and the kernel never exits. Never start
-  qemu_boot.py in the foreground; it hangs the session.
+  there is no `timeout` command, and the kernel never exits. Never run `./ours
+  emu start --console` in the foreground; it hangs the session. Without
+  `--console` the command returns and leaves the machine running.
 - **The boot logs are not text files, and plain `grep` lies about them.** They
   are raw serial capture and carry a few NUL bytes, so BSD grep calls them
   binary and then reports **no matches at all** -- no output, exit status 1,

@@ -77,6 +77,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import emu_instances
+
 ROOT = Path(__file__).resolve().parent.parent
 
 # Where the build puts the phys boot shim, relative to the build directory: GRUB
@@ -391,6 +393,17 @@ def main(argv: list[str]) -> int:
     # execv rather than subprocess: this process has nothing left to do, and
     # callers (qemu_debug.py, VS Code's task terminal) send signals to the pid
     # they started. Staying alive in between would swallow them.
+    # Every emulator of the tree starts here, so this is where one is counted
+    # and listed. A caller with a timeout takes the slot itself, before it
+    # starts the clock. QEMU inherits both descriptors and holds them for as
+    # long as it runs.
+    for slot in emu_instances.acquire():
+        os.set_inheritable(slot.fileno(), True)
+    try:
+        emu_instances.register(env, image=str(image), smp=smp, mem=mem)
+    except emu_instances.NameTaken as taken:
+        die(f"an emulator called {taken} is already there; see ./ours emu list")
+
     sys.stdout.flush()
     os.execve(str(qemu), cmd, env)
 

@@ -137,6 +137,7 @@ import threading
 import time
 from pathlib import Path
 
+import emu_instances
 from boot_logdir import log_directory
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -232,12 +233,16 @@ class Console:
         # echoes what is typed into it onto COM1, into the log's lines.
         self.monitor, far = socket.socketpair()
         # qemu_boot.py execs QEMU, so this pid becomes QEMU itself, and the
-        # inherited descriptor stays open across the exec.
+        # inherited descriptor stays open across the exec. The QEMU slot is
+        # waited for here, before any deadline for the boot is set.
+        self.slots = emu_instances.acquire()
+        env = emu_instances.child_env(env, self.slots, log=logdir / f"{tag}.log")
         self.proc = subprocess.Popen([sys.executable, "scripts/qemu_boot.py",
                                       "-chardev", f"socket,id=monitor,fd={far.fileno()}",
                                       "-monitor", "chardev:monitor"], cwd=ROOT, env=env,
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                     stderr=subprocess.STDOUT, pass_fds=[far.fileno()])
+                                     stderr=subprocess.STDOUT,
+                                     pass_fds=[far.fileno(), *(s.fileno() for s in self.slots)])
         far.close()
         self.monitor_log_path = logdir / f"{tag}.monitor.log"
         self.silence = silence
@@ -437,6 +442,8 @@ class Console:
         self.closed = True
         self.proc.kill()
         self.proc.wait()
+        for slot in self.slots:
+            slot.close()
         self.log.close()
         # QEMU is gone, so what its monitor answered ends here: an `nmi` it
         # refused says why in it.
