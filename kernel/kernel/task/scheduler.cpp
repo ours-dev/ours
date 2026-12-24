@@ -119,8 +119,8 @@ auto find_schedule(Discipline const discipline) -> ustl::Ref<Schedule> {
 }
 
 namespace {
-    /// Run the callback with an active scheduler's run queue locked and return its CPU.
-    /// Retry CPU selection if the target went inactive before the lock was taken.
+    /// Run the callback with the run queue of a scheduler that accepts |thread| locked, and return
+    /// its CPU. Retry CPU selection if the target went inactive before the lock was taken.
     template <auto SelectCpu, typename F, typename... Args>
     auto with_target_scheduler(Thread *thread, F f, Args &&...args) -> CpuNum {
         while (true) {
@@ -128,7 +128,7 @@ namespace {
             auto &self = Scheduler::Current::get(target_cpu);
 
             Guard<SpinLock, IrqSave> guard{self.get_lock()};
-            if (self.is_state_active()) {
+            if (self.accepts(*thread)) {
                 f(thread, &self, ustl::forward<Args>(args)...);
                 return target_cpu;
             }
@@ -314,7 +314,7 @@ auto Scheduler::init_first_thread(Thread *thread, CpuNum cpunum) -> void {
     // way on_thread_init() pins an idler, and recorded as having last run
     // there so that every later "where was it" question answers this CPU.
     context.m_affinity.set_affinity_hard(CpuMask::of(cpunum));
-    context.m_curr_cpu = cpunum;
+    context.m_curr_cpu.store(cpunum, std::memory_order_relaxed);
     context.m_last_cpu = cpunum;
 
     // The discipline is told of it exactly as on_thread_init() would tell it; a
@@ -341,6 +341,35 @@ auto Scheduler::on_thread_dead(Thread *thread) -> void {
     // ctx.schedule()->on_thread_dead(m_run_queue, thread);
 }
 
+auto Scheduler::accepts(Thread &thread) const -> bool {
+    return is_state_active() ||
+           thread.scheduler_state().cpu_affinity().get_available_mask(peek_active_mask()).none();
+}
+
+/// The check that the CPU still takes threads and the insert are one hold of its run queue lock,
+/// the lock deactivate() clears Active under: a wake either lands before, and deactivate() moves
+/// the thread on, or sees the CPU inactive and chooses another.
+auto Scheduler::place_woken(Thread *thread, UnparkOptions options) -> CpuNum {
+    // A preference: the running CPU is taken only if it accepts the thread.
+    if (!!(options & UnparkOptions::ThisCpu)) {
+        auto &self = Current::get();
+        Guard<SpinLock, IrqSave> guard{self.get_lock()};
+        if (self.accepts(*thread)) {
+            self.do_unpark_thread(thread, options);
+            return Cpu::id();
+        }
+    }
+    return with_target_scheduler<select_target_cpu>(
+        thread, [options](Thread *const woken, Scheduler *const target) {
+            // with_target_scheduler() calls this holding |target|'s lock, and
+            // this function's caller holds the PI lock; the analysis follows
+            // neither into a lambda.
+            woken->get_pi_lock().assert_held();
+            target->m_run_queue.m_rqlock.assert_held();
+            target->do_unpark_thread(woken, options);
+        });
+}
+
 /// Unpark don't really cause entry into reschedule routine. It just
 /// add a task to the run-queue.
 ///
@@ -351,19 +380,7 @@ auto Scheduler::on_thread_dead(Thread *thread) -> void {
 auto Scheduler::unpark_thread(Thread *thread, UnparkOptions options) -> CpuNum {
     DEBUG_ASSERT(thread != Thread::Current::get());
 
-    /// Assign CPU for passed |thread|
-    CpuNum target_cpu;
-    if (!!(options & UnparkOptions::ThisCpu)) {
-        target_cpu = Cpu::id();
-    } else {
-        target_cpu = select_target_cpu(thread);
-    }
-
-    auto &self = Scheduler::Current::get(target_cpu);
-    self.m_canary.verify<Self>();
-
-    self.do_unpark_thread(thread, options);
-
+    auto const target_cpu = place_woken(thread, options);
     reschedule_mask(CpuMask::of(target_cpu));
     return target_cpu;
 }
@@ -384,19 +401,7 @@ auto Scheduler::unpark_thread(Thread::UnparkList threads, UnparkOptions options)
         // |to_resched| and requested after the loop, once no PI lock is held.
         Guard<sync::ChainSpinLock, IrqSave> thread_guard{thread->get_pi_lock()};
 
-        CpuNum target_cpu;
-        if (!!(options & UnparkOptions::ThisCpu)) {
-            target_cpu = Cpu::id();
-        } else {
-            target_cpu = select_target_cpu(thread);
-        }
-
-        auto &self = Self::Current::get(target_cpu);
-        self.m_canary.verify<Self>();
-
-        self.do_unpark_thread(thread, options);
-
-        to_resched.set(target_cpu);
+        to_resched.set(place_woken(thread, options));
     }
 
     reschedule_mask(to_resched);
@@ -591,7 +596,7 @@ auto Scheduler::set_next_thread(Thread *next) -> void {
     // at enqueue: a discipline takes the thread it is about to run *off* its
     // queue (RoundRobin::set_next_thread does), so "running here" is a state
     // enqueue_thread() never sees.
-    ctx.m_curr_cpu = m_run_queue.m_which_cpu;
+    ctx.m_curr_cpu.store(m_run_queue.m_which_cpu, std::memory_order_relaxed);
 
     ctx.schedule()->set_next_thread(m_run_queue, next);
 
@@ -933,7 +938,7 @@ auto Scheduler::enqueue_thread(Thread *thread, EnqueueOptions options) -> Status
     // |this| is not necessarily the running CPU -- do_unpark_thread() enqueues
     // into the target's queue from the waker -- which is exactly why the value
     // comes from m_run_queue and not from Cpu::id().
-    so.m_curr_cpu = m_run_queue.m_which_cpu;
+    so.m_curr_cpu.store(m_run_queue.m_which_cpu, std::memory_order_relaxed);
 
     if (!!(options & EnqueueOptions::Restore)) {
     }
@@ -960,6 +965,12 @@ auto Scheduler::dequeue_thread(Thread *thread, DequeueOptions options) -> Status
     auto const status = so.schedule()->dequeue_thread(m_run_queue, thread, options);
     if (Status::Ok != status) {
         return status;
+    }
+
+    // A nomination names a thread queued here, so it goes with the thread. A
+    // dequeue with Save is put back before anything is picked.
+    if (thread == m_run_queue.m_next_thread && !(options & DequeueOptions::Save)) {
+        m_run_queue.m_next_thread = nullptr;
     }
 
     DEBUG_ASSERT(m_run_queue.m_num_queued_threads > 0,
@@ -1015,10 +1026,10 @@ auto Scheduler::Current::park_thread(Thread *curr) -> void {
 }
 
 /// `this` is the *target* CPU's scheduler, which is usually not the running
-/// one: unpark_thread() selects a CPU for the thread and then reaches into
+/// one: place_woken() selects a CPU for the thread and then reaches into
 /// that CPU's run queue from here. The queue is protected by its own lock,
-/// taken below, which is what makes the remote insert safe; there used to be a
-/// `which_cpu == Cpu::id()` assertion at the top instead, and it held only
+/// held by the caller, which is what makes the remote insert safe; there used
+/// to be a `which_cpu == Cpu::id()` assertion at the top instead, and it held only
 /// because select_target_cpu() could never answer anything but CPU 0 -- the
 /// first thread placed on a secondary killed the boot on it.
 ///
@@ -1043,7 +1054,6 @@ auto Scheduler::do_unpark_thread(Thread *thread, UnparkOptions options) -> void 
     m_canary.verify<Self>();
 
     auto const enqueue_control = EnqueueOptions::WakeUp;
-    Guard<SpinLock, IrqSave> guard{get_lock()};
 
     thread->set_state_ready();
     activate_thread(thread, enqueue_control);
@@ -1140,7 +1150,7 @@ auto Scheduler::select_target_cpu(Thread *thread) -> CpuNum {
 
     // The Active mask is tried first, and not merely because an inactive
     // scheduler is one that has not declared itself ready for threads:
-    // with_target_scheduler() retries until it locks an active scheduler.
+    // with_target_scheduler() retries until it locks one that accepts the thread.
     // Repeatedly choosing an inactive CPU could livelock it.
     target_cpu = pick_least_loaded(affinity.get_available_mask(peek_active_mask()));
     if (target_cpu != INVALID_CPU_NUM) {
@@ -1180,10 +1190,11 @@ auto Scheduler::select_target_cpu(Thread *thread) -> CpuNum {
     return target_cpu;
 }
 
-/// The Active bit is the gate with_target_scheduler() reads under the
-/// target's run queue lock before it places a thread; clearing it under this
-/// CPU's lock means a placement either landed before -- and the thread is in
-/// the queue walked below -- or sees the CPU inactive and goes elsewhere.
+/// The Active bit is the gate accepts() reads under the target's run queue
+/// lock before a thread is placed there; clearing it under this CPU's lock
+/// means a placement either landed before -- and the thread is in the queue
+/// walked below -- or sees the CPU inactive and, if the thread has an Active
+/// CPU to go to, goes there.
 ///
 /// The lock is dropped around each move: with_target_scheduler() takes
 /// the target's run queue lock, and holding two run queue locks at once is
@@ -1285,9 +1296,9 @@ auto Scheduler::Current::longest_steal_nanoseconds(CpuNum const cpu) -> u64 {
 /// kept out by it: set_cpu_affinity() installs a mask without any run queue
 /// lock, so a mask that excludes this CPU, installed after the walk below
 /// checked it, leaves the thread queued here; and the priority-inheritance walk
-/// (Scheduler::Pi::common()) takes the victim's lock by m_curr_cpu and does not
-/// ask whether the thread is queued there. Both are open for deactivate() too
-/// (items 25 and 26 of docs/repairs/261103/kernel-task-sched.md).
+/// (Scheduler::Pi::common()) asks is_settled_on() under the victim's lock and
+/// waits for the move to end. The hole in the affinity is open for deactivate()
+/// too (item 25 of docs/repairs/261103/kernel-task-sched.md).
 ///
 /// Two calls at once for one thief are not serialised: each takes the thief's
 /// load as it was before either took anything, so together they can take up to
@@ -1535,6 +1546,11 @@ auto Scheduler::Current::yield_to_thread(Thread *curr, Thread *thread) -> Status
 
     DEBUG_ASSERT(curr == self.m_run_queue.m_curr_thread);
 
+    // The caller runs, so it is queued nowhere, and its PI lock is held.
+    if (thread == curr) {
+        return Status::BadState;
+    }
+
     auto &curr_so = curr->scheduler_state();
     auto &next_so = thread->scheduler_state();
 
@@ -1542,11 +1558,26 @@ auto Scheduler::Current::yield_to_thread(Thread *curr, Thread *thread) -> Status
     {
         Guard<SpinLock, IrqSave> guard{self.get_lock()};
 
-        if (curr_so.discipline() != next_so.discipline()) {
-            return Status::BadState;
+        // Where |thread| is and whether it is queued hold still only under its
+        // PI lock: without it, another CPU that wakes it writes them as we
+        // read. The transaction's set is |curr|'s lock; it opens for that one,
+        // as a reschedule opens it for the thread it switches to. Only tried,
+        // since the order is the PI lock first and this CPU's is held already.
+        yielded = Status::BadState;
+        Transaction::restart();
+        auto &pi_lock = thread->get_pi_lock().lock();
+        if (try_lock_incoming(pi_lock)) {
+            pi_lock.assert_held();
+            auto const queued_here = next_so.is_settled_on(self.m_run_queue.m_which_cpu) &&
+                                     next_so.runqueue_state().is_active() &&
+                                     thread->is_state_ready();
+            if (queued_here && curr_so.discipline() == next_so.discipline()) {
+                yielded = curr_so.schedule()->yield_to_thread(self.m_run_queue, curr, thread);
+            }
+            pi_lock.release();
         }
+        Transaction::finalize();
 
-        yielded = curr_so.schedule()->yield_to_thread(self.m_run_queue, curr, thread);
         if (Status::Ok == yielded) {
             SCHEDULE_YIELD_PAST.add(1);
         }

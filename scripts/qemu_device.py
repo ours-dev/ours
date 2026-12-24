@@ -71,6 +71,18 @@ class Qmp:
         self.sock.close()
 
 
+# What the drive backend of a hot-plugged disk is called: this and the disk's id.
+NODE = "node-"
+
+
+def disk_id(drive: dict) -> str:
+    """What `del` calls the disk |drive| of query-block. Its "device" is the
+    name -drive gives; a disk of blockdev-add has none there and is known by
+    its node."""
+    node = (drive.get("inserted") or {}).get("node-name", "")
+    return drive.get("device") or node[len(NODE):]
+
+
 def lowest_free(held: set[str]) -> int:
     number = 0
     while f"ours-hot{number}" in held:
@@ -102,9 +114,8 @@ def main(argv: list[str]) -> int:
         if args.action == "list":
             drives = qmp.command("query-block")
             for drive in drives:
-                device = drive.get("device", "?")
                 inserted = drive.get("inserted") or {}
-                print(f"{device}: {inserted.get('file', 'no medium')}")
+                print(f"{disk_id(drive)}: {inserted.get('file', 'no medium')}")
             return 0
 
         if args.action == "del":
@@ -127,18 +138,21 @@ def main(argv: list[str]) -> int:
         image = Path(args.image).resolve()
         if not image.is_file():
             raise SystemExit(f"qmp: {image} is not a file")
-        held = {drive.get("device", "") for drive in qmp.command("query-block")}
+        # The nodes and not the disks: an add whose device was refused leaves
+        # its node behind, and QEMU takes a node's name once.
+        held = {node["node-name"][len(NODE):] for node in qmp.command("query-named-block-nodes")}
         identifier = f"ours-hot{lowest_free(held)}"
         bus = {"bus": args.bus} if args.bus else {}
-        qmp.command("blockdev-add", node_name=f"node-{identifier}", driver="raw",
+        # QMP's names carry hyphens, which a Python keyword cannot.
+        qmp.command("blockdev-add", driver="raw",
                     file={"driver": "file", "filename": str(image)},
-                    read_only=False)
+                    **{"node-name": NODE + identifier, "read-only": False})
         if args.kind == "nvme":
-            qmp.command("device_add", driver="nvme", id=identifier, drive=f"node-{identifier}",
+            qmp.command("device_add", driver="nvme", id=identifier, drive=NODE + identifier,
                         serial="ours-hot", **bus)
         else:
             qmp.command("device_add", driver="virtio-blk-pci", id=identifier,
-                        drive=f"node-{identifier}", **bus, **{"disable-legacy": "off"})
+                        drive=NODE + identifier, **bus, **{"disable-legacy": "off"})
         print(identifier)
         return 0
     finally:

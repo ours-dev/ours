@@ -7,6 +7,8 @@
 #include <ours/types.hpp>
 
 #include <array>
+#include <bit>
+#include <concepts>
 #include <span>
 #include <string_view>
 #include <utility>
@@ -38,6 +40,13 @@ inline constexpr auto BUS_BYTES = FUNCTIONS_PER_BUS * FUNCTION_STRIDE;
 /// reads and writes a driver needs on its functions. All access is through
 /// the window; nothing here talks to a device.
 ///
+/// The window is device registers, not memory: a store changes what the
+/// device does and what the next load answers. So each read and write here is
+/// exactly one volatile access of the register's own width, at an offset that
+/// is a multiple of that width. Written a byte at a time, a BAR or a bridge
+/// window that is decoding would answer at three addresses nobody asked for on
+/// the way to the one meant.
+///
 /// The optional probe-mask table is the sizing hardware's answer sheet: one
 /// word per config word, what the device reads back when all ones are
 /// stored to that register (the sizing write). Real hardware answers the
@@ -45,11 +54,16 @@ inline constexpr auto BUS_BYTES = FUNCTIONS_PER_BUS * FUNCTION_STRIDE;
 /// -- write all ones, read the mask -- runs in both.
 class Config final {
   public:
-    /// Over |bytes|, the bus's ECAM pages (32 functions x 4 KiB). The
-    /// |probe_masks| view, one word per config word (offset/4), is the
-    /// sizing hardware's answer sheet; empty for a window whose reads
-    /// return what was stored.
-    Config(std::span<u8> bytes, std::span<u32 const> const probe_masks = {})
+    /// The configuration space of one bus, over |bytes|, BUS_BYTES of ECAM
+    /// window.
+    ///
+    /// Behavior: |probe_masks|, one word per config word (offset/4), is the
+    /// sizing hardware's answer sheet; empty for a window whose reads return
+    /// what was stored.
+    ///
+    /// Pre:
+    ///   - |bytes| starts on a 4-byte boundary.
+    Config(std::span<u8 volatile> bytes, std::span<u32 const> const probe_masks = {})
         : m_bytes(bytes), m_probe_masks(probe_masks) {}
 
     /// The 8-bit register at |offset| of function |index| (0..31): the
@@ -57,15 +71,13 @@ class Config final {
     /// header's secondary bus, the interrupt pin.
     [[nodiscard]]
     auto read8(usize const index, usize const offset) const -> u8 {
-        return m_bytes[index * FUNCTION_STRIDE + offset];
+        return register_at<u8>(index, offset);
     }
 
     /// The 16-bit register at |offset| of function |index| (0..31).
     [[nodiscard]]
     auto read16(usize const index, usize const offset) const -> u16 {
-        auto const at = index * FUNCTION_STRIDE + offset;
-        return static_cast<u16>(static_cast<u16>(m_bytes[at]) |
-                                static_cast<u16>(static_cast<u16>(m_bytes[at + 1]) << 8));
+        return register_at<u16>(index, offset);
     }
 
     /// The 32-bit register at |offset| of function |index|. When the stored
@@ -74,10 +86,7 @@ class Config final {
     /// keyed per function like the table's writer seeds it.
     [[nodiscard]]
     auto read32(usize const index, usize const offset) const -> u32 {
-        u32 value = 0;
-        for (auto i = usize{0}; i < 4; ++i) {
-            value |= static_cast<u32>(m_bytes[index * FUNCTION_STRIDE + offset + i]) << (8 * i);
-        }
+        u32 const value = register_at<u32>(index, offset);
         auto const word = offset / 4 + index * (FUNCTION_STRIDE / 4);
         if (value == 0xFFFF'FFFF && word < m_probe_masks.size()) {
             return m_probe_masks[word];
@@ -87,15 +96,25 @@ class Config final {
 
     /// Writes the 32-bit register at |offset| of function |index|.
     auto write32(usize index, usize offset, u32 value) -> void {
-        for (auto i = usize{0}; i < 4; ++i) {
-            m_bytes[index * FUNCTION_STRIDE + offset + i] =
-                static_cast<u8>((value >> (8 * i)) & 0xFF);
-        }
+        register_at<u32>(index, offset) = value;
     }
 
   private:
+    /// The register at |offset| of function |index|, to be loaded or stored in
+    /// one access.
+    ///
+    /// Pre:
+    ///   - |offset| is a multiple of sizeof(Register).
+    template <std::unsigned_integral Register>
+    [[nodiscard]]
+    auto register_at(usize const index, usize const offset) const -> Register volatile & {
+        // Configuration space is little-endian, and the load takes its bytes as they lie.
+        static_assert(std::endian::native == std::endian::little);
+        return *reinterpret_cast<Register volatile *>(&m_bytes[index * FUNCTION_STRIDE + offset]);
+    }
+
     /// The window, mutable: the BAR probe writes all ones through it.
-    std::span<u8> m_bytes;
+    std::span<u8 volatile> m_bytes;
     std::span<u32 const> m_probe_masks;
 };
 

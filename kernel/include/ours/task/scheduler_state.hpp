@@ -146,32 +146,32 @@ class RunQueueState {
     }
 
     auto is_transient_state_queueing() const -> bool {
-        return m_transient_state == TransientState::Queueing;
+        return m_transient_state.load(std::memory_order_acquire) == TransientState::Queueing;
     }
 
     auto is_transient_state_migrating() const -> bool {
-        return m_transient_state == TransientState::Migrating;
+        return m_transient_state.load(std::memory_order_acquire) == TransientState::Migrating;
     }
 
     auto is_transient_state_rescheduling() const -> bool {
-        return m_transient_state == TransientState::Rescheduling;
+        return m_transient_state.load(std::memory_order_acquire) == TransientState::Rescheduling;
     }
 
     /// Called only by scheduler
     auto set_transient_state_none() -> void {
-        m_transient_state = TransientState::None;
+        m_transient_state.store(TransientState::None, std::memory_order_release);
     }
 
     auto set_transient_state_queueing() -> void {
-        m_transient_state = TransientState::Queueing;
+        m_transient_state.store(TransientState::Queueing, std::memory_order_release);
     }
 
     auto set_transient_state_migrating() -> void {
-        m_transient_state = TransientState::Migrating;
+        m_transient_state.store(TransientState::Migrating, std::memory_order_release);
     }
 
     auto set_transient_state_rescheduling() -> void {
-        m_transient_state = TransientState::Rescheduling;
+        m_transient_state.store(TransientState::Rescheduling, std::memory_order_release);
     }
 
   private:
@@ -185,7 +185,8 @@ class RunQueueState {
         Stolen,
     };
     Disposition m_queue_state{Disposition::Unassociated};
-    TransientState m_transient_state{TransientState::None};
+    /// Released on every write, so that who reads it also sees what the writer did before.
+    std::atomic<TransientState> m_transient_state{TransientState::None};
 };
 
 /// The Fair discipline's private per-thread state, owned by the discipline that reads it. Nothing
@@ -398,7 +399,26 @@ class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
     /// ways a thread comes to belong to a run queue.
     FORCE_INLINE
     auto curr_cpu() const -> CpuNum {
-        return m_curr_cpu;
+        return m_curr_cpu.load(std::memory_order_relaxed);
+    }
+
+    /// Whether the thread belongs to |cpu|'s run queue and is not on its way off it.
+    ///
+    /// Behavior: A move writes the thread Migrating under the lock of the run queue it leaves, and
+    /// finishes under the lock of the one it goes to.
+    ///
+    /// Returns:
+    ///   - true: it does, and no move takes it away while |cpu|'s run queue lock is held.
+    ///   - false: it is elsewhere or between two queues.
+    ///
+    /// Pre:
+    ///   - The caller holds |cpu|'s run queue lock.
+    [[nodiscard]]
+    FORCE_INLINE
+    auto is_settled_on(CpuNum const cpu) const -> bool {
+        // The state first. An arrival writes the CPU and then the state, so a
+        // thread read as no longer Migrating is read with the CPU it reached.
+        return !m_runqueue_state.is_transient_state_migrating() && curr_cpu() == cpu;
     }
 
     FORCE_INLINE
@@ -438,7 +458,7 @@ class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
     /// The schedule of m_profile.effective.discipline; see schedule().
     ustl::Ref<Schedule> m_schedule;
     CpuNum m_last_cpu;
-    CpuNum m_curr_cpu;
+    std::atomic<CpuNum> m_curr_cpu;
     CpuNum m_wake_cpu;
 
     /// The framework's own accounting: how long this thread has run, and where

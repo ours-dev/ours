@@ -144,8 +144,6 @@ namespace {
             return nullptr;
         }
         thread->set_cpu_affinity_hard(CpuMask::of(cpu));
-        // detach() and resume() separately: detach_and_resume() is declared
-        // but has no definition yet.
         auto _ = thread->detach();
         auto _ = thread->resume();
         return thread;

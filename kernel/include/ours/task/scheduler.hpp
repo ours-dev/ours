@@ -217,6 +217,21 @@ class Scheduler {
             .test(m_run_queue.m_which_cpu);
     }
 
+    /// Whether |thread| may be queued here.
+    ///
+    /// Behavior: An inactive CPU takes only a thread with no Active CPU to go to: one kept to such
+    /// CPUs, or any thread at boot, before a CPU is Active. deactivate() leaves the same ones
+    /// queued.
+    ///
+    /// Returns:
+    ///   - true: this CPU takes it.
+    ///   - false: it has an Active CPU to go to instead.
+    ///
+    /// Pre:
+    ///   - The caller holds this CPU's run queue lock, or the answer may be stale.
+    [[nodiscard]]
+    auto accepts(Thread &thread) const -> bool;
+
     /// TA_RETURN_CAPABILITY makes `get_lock()` and `m_run_queue.m_rqlock` one
     /// capability to the analysis. Both spellings are in use: Scheduler's own
     /// methods say `TA_REQUIRES(get_lock())`, a discipline's entry points say
@@ -337,17 +352,16 @@ class Scheduler {
     TA_REQUIRES(get_lock())
     auto deactivate_thread(Thread *thread, DequeueOptions options) -> void;
 
+    /// Chooses the CPU a woken |thread| goes to and queues it there, as one step against that CPU
+    /// going offline. Answers that CPU.
+    TA_REQUIRES(thread->get_pi_lock())
+    static auto place_woken(Thread *thread, UnparkOptions options) -> CpuNum;
+
     /// Unpark the given |thread| with specified flags |control| on this scheduler.
     ///
-    /// The caller holds |thread|'s PI lock and keeps it -- this does not drop
-    /// it, whatever the previous comment said. The runqueue lock is taken and
-    /// released inside, in one Guard scope, which is why it is TA_EXCLUDES
-    /// and not TA_ACQUIRE: the caller must come in without it and leaves
-    /// without it. (TA_ACQUIRE would mean "held on return", the contract of
-    /// a lock() function, and the analysis duly reported the Guard's release
-    /// as "expecting lock to be held at the end of function".)
+    /// The caller holds |thread|'s PI lock and this scheduler's run queue lock, and keeps both.
     TA_REQUIRES(thread->get_pi_lock())
-    TA_EXCLUDES(get_lock())
+    TA_REQUIRES(get_lock())
     auto do_unpark_thread(Thread *thread, UnparkOptions options) -> void;
 
     /// Evaulates the given |thread| whether be able to preempt current thread.
@@ -391,8 +405,8 @@ class Scheduler {
     auto pick_and_lock_next_thread(Thread *curr) -> Thread *;
 
     /// [MP] Takes migrating_threads_lock only long enough to swap the list
-    /// out, then works on the private copy unlocked. Same TA_EXCLUDES logic as
-    /// do_unpark_thread(): the lock is acquired and released within.
+    /// out, then works on the private copy unlocked. TA_EXCLUDES and not
+    /// TA_ACQUIRE: the lock is acquired and released within.
     TA_EXCLUDES(m_run_queue.m_migrating_threads_lock)
     auto process_migrating_threads(SchedTime now) -> void;
 
