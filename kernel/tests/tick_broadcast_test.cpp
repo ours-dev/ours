@@ -8,11 +8,24 @@
 // The two last CPUs are moved, one worker thread pinned to each. Each worker
 // swaps its CPU's tick from the local APIC timer to the HPET with
 // TickDevice::replace_with(), the same call a CPU makes when its own device
-// has failed, then arms SAMPLES timers of one millisecond one after another
-// and waits for each, and last swaps back. With both CPUs in the group at
-// once, the HPET is armed for the earlier of their deadlines and, when it
-// fires on the boot CPU, the one whose deadline came is told by IPI; a timer
-// that never fires is a deadline the group lost or an IPI it did not send.
+// has failed, then arms SAMPLES timers one after another, and last swaps back.
+// The timers of one CPU are longer than those of the other, so the device fires
+// for the one while the other still waits. A worker that waits for a timer looks
+// at the group's record all the while, with interrupts off. What it checks:
+//
+//   - the group has on record the deadline the CPU's queue asked for, until
+//     that has come and the group has taken it out to tell the CPU by IPI;
+//   - the device is armed for the deadline on record or for an earlier one, so
+//     also for the CPU that waits on once it has fired for the other;
+//   - every timer fires, and none before its deadline. One that never does had
+//     no interrupt made for it, or no IPI sent.
+//
+// How late a timer fires is logged and not judged, nor is a deadline that the
+// device refused. The interrupt and the IPI come when the host lets the
+// emulated CPUs run, and a CPU that stands still between reading the counter
+// and writing the comparator is refused for a deadline that has passed by then.
+// A device that refuses every time is taken out of service, and the CPUs are
+// then no longer in the group when the timers are through.
 //
 // Needs kernel.time.oneshot, a global device that can be armed for one
 // instant, and two CPUs besides the boot CPU; without any of them the test is
@@ -30,14 +43,18 @@
 #include <ours/time/timer.hpp>
 #include <ours/time/timer_queue.hpp>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
+#include <span>
 
+#include "tick_broadcast_test_access.hpp"
 #include <arch/auto_interrupt_disabler.hpp>
 #include <arch/spin_hint.hpp>
 #include <heap/new.hpp>
 #include <ktest/ktest.hpp>
 #include <logz4/log.hpp>
+#include <ustl/option.hpp>
 
 namespace ours {
 namespace {
@@ -45,30 +62,44 @@ namespace {
     using time::Deadline;
     using time::SteadyClock;
     using time::TickBroadcast;
+    using time::TickBroadcastTestAccess;
     using time::TickDevice;
     using time::Timer;
     using time::TimerQueue;
 
     constexpr usize SAMPLES = 20;
-    constexpr auto REQUESTED = Milliseconds(1);
-    /// A timer that has not fired this long after its deadline never will.
-    constexpr auto LOST_AFTER = Milliseconds(200);
+    /// How long the timers of each member are. Longer by more than a timer is
+    /// late when nothing else runs, or the device would fire for both at once.
+    constexpr std::array<Duration, 2> INTERVALS{Milliseconds(1), Milliseconds(3)};
+    /// A timer that has not fired this long after its deadline never will. A
+    /// busy host has been seen to put one off by half a second.
+    constexpr auto LOST_AFTER = Seconds(5);
     constexpr auto GIVE_UP = Seconds(20);
     constexpr auto POLL_INTERVAL = Milliseconds(5);
-    /// Not a tight bound: the group adds an IPI and the HPET's latency to
-    /// what a CPU's own device would give, under TCG a good deal.
-    constexpr auto MEDIAN_LIMIT = Milliseconds(5);
+
+    /// What a member's looks at the group's record found.
+    struct Findings {
+        usize num_looks = 0;
+        /// Another deadline on record than the one the CPU's queue asked for.
+        usize num_forgotten = 0;
+        /// The device armed for later than the deadline on record.
+        usize num_unarmed = 0;
+        /// A refusal that no CPU had answered yet.
+        usize num_unanswered = 0;
+    };
 
     struct Member {
         CpuNum cpu = 0;
+        Duration interval{};
         ClockEventDevice *global = nullptr;
         TickBroadcast *group = nullptr;
 
-        Status moved_in = Status::BadState;
-        bool in_group = false;
+        /// Below: written by the worker, and read once it is done.
+        bool moved_in = false;
+        Findings findings;
         usize fired = 0;
         std::array<Duration, SAMPLES> lateness{};
-        Status moved_out = Status::BadState;
+        bool stayed_in_group = false;
         bool back_on_own = false;
         std::atomic<bool> done{false};
     };
@@ -90,65 +121,109 @@ namespace {
         return true;
     }
 
+    /// Looks at the group's record from the member's CPU and adds to the findings.
+    auto look_at_group(Member &member) -> void {
+        // This CPU's queue changes only on this CPU, so what it asked for stays
+        // the same until the record is read.
+        arch::AutoInterruptDisabler const no_interrupts;
+        auto const wanted = TimerQueue::get().armed_deadline();
+        auto const record = TickBroadcastTestAccess::record_of(*member.group, member.cpu);
+        // Read last: what the group took out by then was due by then.
+        auto const now = SteadyClock::now();
+
+        auto &findings = member.findings;
+        findings.num_looks += 1;
+        // How the queue says that the device refused what it asked for.
+        if (wanted == TimePoint<>::min()) {
+            findings.num_unanswered += 1;
+            return;
+        }
+
+        auto const is_taken_out = record.deadline == INFINITE_TIME && wanted <= now;
+        if (record.deadline != wanted && !is_taken_out) {
+            findings.num_forgotten += 1;
+        }
+        if (record.armed_for.is_none()) {
+            findings.num_unanswered += 1;
+        } else if (*record.armed_for > record.deadline) {
+            findings.num_unarmed += 1;
+        }
+    }
+
     struct Fired {
         TimePoint<> at;
         std::atomic<bool> done{false};
     };
 
-    /// Arms one timer for REQUESTED from now and waits for it. False if it had
-    /// not fired LOST_AFTER past its deadline.
-    auto sample(Duration &lateness) -> bool {
+    /// Arms one timer of the member's and looks at the group until it has fired.
+    /// How late it was, or none if it had not fired LOST_AFTER past its deadline.
+    auto sample(Member &member) -> ustl::Option<Duration> {
         Fired fired;
         Timer timer;
-        auto *const pf = &fired;
-        auto const deadline = SteadyClock::now() + REQUESTED;
-        timer.activate(Deadline::at(deadline), [pf](Timer *) {
-            pf->at = SteadyClock::now();
-            pf->done.store(true, std::memory_order_release);
-            return Timer::HandlerResult::Handled;
-        });
+        TimePoint<> deadline;
+        {
+            // The first look comes before the timer can fire, however long the
+            // machine lets this CPU stand still.
+            arch::AutoInterruptDisabler const no_interrupts;
+            deadline = SteadyClock::now() + member.interval;
+            timer.activate(Deadline::at(deadline), [pf = &fired](Timer *) {
+                pf->at = SteadyClock::now();
+                pf->done.store(true, std::memory_order_release);
+                return Timer::HandlerResult::Handled;
+            });
+            look_at_group(member);
+        }
 
-        auto const give_up = deadline + LOST_AFTER;
-        auto const arrived = [&] {
-            while (!fired.done.load(std::memory_order_acquire)) {
-                if (SteadyClock::now() >= give_up) {
-                    return false;
-                }
-                arch::spin_hint();
-            }
-            return true;
-        }();
+        while (!fired.done.load(std::memory_order_acquire) &&
+               SteadyClock::now() < deadline + LOST_AFTER) {
+            look_at_group(member);
+            arch::spin_hint();
+        }
 
         // Waits out a handler still running, whichever way this ended.
         auto _ = timer.cancel();
-        if (arrived) {
-            lateness = fired.at - deadline;
+        if (!fired.done.load(std::memory_order_acquire)) {
+            return ustl::NONE;
         }
-        return arrived;
+        return fired.at - deadline;
     }
 
     auto worker(void *arg) -> i32 {
         auto &member = *static_cast<Member *>(arg);
+        auto const is_in_group = [&member](TickDevice const &tick) {
+            return tick.group() == member.group && tick.device() == member.global;
+        };
 
         ClockEventDevice *own = nullptr;
         {
             arch::AutoInterruptDisabler const no_interrupts;
             auto &tick = TickDevice::Current::get();
             own = tick.device();
-            member.moved_in = tick.replace_with(*member.global, member.group);
-            member.in_group = tick.group() == member.group && tick.device() == member.global;
+            // Its answer says less than where the tick is: a device that took
+            // the tick and then refused its first deadline is out of service.
+            auto _ = tick.replace_with(*member.global, member.group);
+            member.moved_in = is_in_group(tick);
         }
 
-        if (member.moved_in == Status::Ok) {
-            for (usize i = 0; i < SAMPLES; ++i) {
-                if (sample(member.lateness[member.fired])) {
-                    member.fired += 1;
+        if (member.moved_in) {
+            while (member.fired < SAMPLES) {
+                auto const lateness = sample(member);
+                if (lateness.is_none()) {
+                    break;
                 }
+                member.lateness[member.fired] = *lateness;
+                member.fired += 1;
             }
+        }
 
+        {
             arch::AutoInterruptDisabler const no_interrupts;
             auto &tick = TickDevice::Current::get();
-            member.moved_out = tick.replace_with(*own, nullptr);
+            member.stayed_in_group = is_in_group(tick);
+            // A CPU whose device was taken out of service has been moved already.
+            if (member.stayed_in_group) {
+                auto _ = tick.replace_with(*own, nullptr);
+            }
             member.back_on_own = tick.group() == nullptr && tick.device() == own;
         }
 
@@ -156,17 +231,42 @@ namespace {
         return 0;
     }
 
-    auto median_of(std::array<Duration, SAMPLES> values, usize const count) -> Duration {
-        for (usize i = 1; i < count; ++i) {
-            auto const value = values[i];
-            auto j = i;
-            while (j > 0 && values[j - 1] > value) {
-                values[j] = values[j - 1];
-                --j;
-            }
-            values[j] = value;
+    auto check_timers(Member &member) -> void {
+        auto const lateness = std::span(member.lateness).first(member.fired);
+        std::sort(lateness.begin(), lateness.end());
+        EXPECT_EQ(member.fired, SAMPLES, "every timer fires while it is in the group");
+        if (lateness.empty()) {
+            return;
         }
-        return values[count / 2];
+        log::info("TickBroadcast:   {} us timers fired {} to {} us late, median {} us",
+                  duration_cast<Microseconds>(member.interval).count(),
+                  duration_cast<Microseconds>(lateness.front()).count(),
+                  duration_cast<Microseconds>(lateness.back()).count(),
+                  duration_cast<Microseconds>(lateness[lateness.size() / 2]).count());
+        EXPECT_GE(lateness.front(), Duration::zero(), "none fires before its deadline");
+    }
+
+    auto check_findings(Findings const &findings) -> void {
+        log::info("TickBroadcast:   {} looks found another deadline {} times, the device not armed "
+                  "{} times, a refusal {} times",
+                  findings.num_looks, findings.num_forgotten, findings.num_unarmed,
+                  findings.num_unanswered);
+        EXPECT_EQ(findings.num_forgotten, 0u,
+                  "the group has the CPU's deadline on record until it has come");
+        EXPECT_EQ(findings.num_unarmed, 0u,
+                  "the device is armed for the deadline on record or an earlier one");
+    }
+
+    auto check_member(Member &member) -> void {
+        log::info("TickBroadcast: CPU[{}]", member.cpu);
+        EXPECT_TRUE(member.moved_in, "its tick moves to the global device");
+        if (member.moved_in) {
+            check_timers(member);
+            check_findings(member.findings);
+            EXPECT_TRUE(member.stayed_in_group, "the global device stays in service");
+        }
+        EXPECT_TRUE(member.back_on_own, "it goes back to its own device");
+        EXPECT_FALSE(member.group->has_member(member.cpu), "and leaves the group");
     }
 
     KTEST(TickBroadcast, ServesTicksThroughAGroup) {
@@ -187,17 +287,17 @@ namespace {
         ASSERT_NONNULL(group, "the global device has a broadcast group");
         log::info("TickBroadcast:   serving from {} through a group", find.best->name());
 
-        auto *const members = new (mm::ALLOC_KERNEL) std::array<Member, 2>{};
+        auto *const members = new (mm::ALLOC_KERNEL) std::array<Member, INTERVALS.size()>{};
         ASSERT_NONNULL(members, "allocate the case for two CPUs");
 
         auto const ipis_before = TickBroadcast::num_ipis_sent();
-        // Differences, as in timer.test: tickreplace.test refuses deadlines on
-        // purpose, and a count since boot would fail this test after it.
+        // A difference: TickReplace refuses deadlines on purpose.
         auto const refused_before =
             TickBroadcast::num_refused_programs() + TimerQueue::num_refused_programs();
         for (usize i = 0; i < members->size(); ++i) {
             auto &member = (*members)[i];
             member.cpu = static_cast<CpuNum>(num_cpus - 1 - i);
+            member.interval = INTERVALS[i];
             member.global = find.best;
             member.group = group;
 
@@ -227,28 +327,16 @@ namespace {
         }
 
         for (auto &member: *members) {
-            log::info("TickBroadcast: CPU[{}]", member.cpu);
-            EXPECT_TRUE(member.moved_in == Status::Ok && member.in_group,
-                        "its tick moves to the global device");
-            EXPECT_EQ(member.fired, SAMPLES, "every timer fires while it is in the group");
-            if (member.fired != 0) {
-                auto const median = median_of(member.lateness, member.fired);
-                log::info("TickBroadcast:   {} us timers fired a median of {} us late",
-                          duration_cast<Microseconds>(REQUESTED).count(),
-                          duration_cast<Microseconds>(median).count());
-                EXPECT_TRUE(median < MEDIAN_LIMIT, "and the median lateness is under 5 ms");
-            }
-            EXPECT_TRUE(member.moved_out == Status::Ok && member.back_on_own,
-                        "it goes back to its own device");
-            EXPECT_FALSE(group->has_member(member.cpu), "and leaves the group");
+            check_member(member);
         }
 
         EXPECT_TRUE(group->device().has_event_handler(),
                     "the group's handler is still on the device once its last member has left");
         EXPECT_GT(TickBroadcast::num_ipis_sent(), ipis_before,
                   "the group told a CPU by IPI that its timer was due");
-        EXPECT_EQ(TickBroadcast::num_refused_programs() + TimerQueue::num_refused_programs(),
-                  refused_before, "no device refused a deadline");
+        log::info("TickBroadcast: a device refused a deadline {} times",
+                  TickBroadcast::num_refused_programs() + TimerQueue::num_refused_programs() -
+                      refused_before);
 
         delete members;
     }
