@@ -17,16 +17,16 @@ namespace ours::time {
 /// it interrupted runs its own queue and tells each other CPU whose deadline has come to run its
 /// queue, by IPI.
 ///
-/// * A member is a CPU whose TickDevice joined the group. Its timer queue does not program the
+/// - A member is a CPU whose TickDevice joined the group. Its timer queue does not program the
 /// device; it tells the group its earliest deadline (set_deadline()), and the group arms the device
 /// for the earliest of all of them.
 ///
-/// * When the device fires, the handler takes every member whose deadline has come out of the
+/// - When the device fires, the handler takes every member whose deadline has come out of the
 /// running, re-arms the device for the rest, and only then lets those members run their queues:
 /// itself directly if it is one, the others by IpiEvent::Timer. A member's queue ends by telling
 /// the group its next deadline, which puts it back.
 ///
-/// * When the device refuses the arming the handler makes for the members that are left, no queue
+/// - When the device refuses the arming the handler makes for the members that are left, no queue
 /// asked for it, so every member is sent the same IPI, due or not: each then arms the device
 /// through set_deadline() and meets the refusal itself.
 ///
@@ -90,6 +90,8 @@ class TickBroadcast {
     TickBroadcast();
 
   private:
+    friend struct TickBroadcastTestAccess;
+
     /// What the device is armed for when nothing is known about it: after a refusal, and before the
     /// first arming. The same stand-in as TimerQueue's.
     static constexpr auto UNKNOWN_DEADLINE = TimePoint<>::min();

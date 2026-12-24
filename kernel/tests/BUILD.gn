@@ -45,7 +45,10 @@ kernel_test("irq_domain") {
 }
 
 kernel_test("tick_broadcast") {
-  sources = [ "tick_broadcast_test.cpp" ]
+  sources = [
+    "tick_broadcast_test.cpp",
+    "tick_broadcast_test_access.hpp",
+  ]
   deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
 }
 
