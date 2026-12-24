@@ -904,6 +904,12 @@ auto Scheduler::dequeue_thread(Thread *thread, DequeueOptions options) -> Status
         return status;
     }
 
+    // A nomination names a thread queued here, so it goes with the thread. A
+    // dequeue with Save is put back before anything is picked.
+    if (thread == m_run_queue.m_next_thread && !(options & DequeueOptions::Save)) {
+        m_run_queue.m_next_thread = nullptr;
+    }
+
     DEBUG_ASSERT(m_run_queue.m_num_queued_threads > 0,
                  "Dequeueing thread {} from empty runqueue on CPU[{}]", thread->name(),
                  m_run_queue.m_which_cpu);
@@ -1477,6 +1483,11 @@ auto Scheduler::Current::yield_to_thread(Thread *curr, Thread *thread) -> Status
 
     DEBUG_ASSERT(curr == self.m_run_queue.m_curr_thread);
 
+    // The caller runs, so it is queued nowhere, and its PI lock is held.
+    if (thread == curr) {
+        return Status::BadState;
+    }
+
     auto &curr_so = curr->scheduler_state();
     auto &next_so = thread->scheduler_state();
 
@@ -1484,11 +1495,23 @@ auto Scheduler::Current::yield_to_thread(Thread *curr, Thread *thread) -> Status
     {
         Guard<SpinLock, IrqSave> guard{self.get_lock()};
 
-        if (curr_so.discipline() != next_so.discipline()) {
+        // Where |thread| is and whether it is queued hold still only under its
+        // PI lock: without it, another CPU that wakes it writes them as we
+        // read. Only tried, since the order is the PI lock first and this CPU's
+        // is held already.
+        auto &pi_lock = thread->get_pi_lock().lock();
+        if (!pi_lock.try_acquire()) {
             return Status::BadState;
         }
+        auto const queued_here = next_so.is_settled_on(self.m_run_queue.m_which_cpu) &&
+                                 next_so.runqueue_state().is_active() && thread->is_state_ready();
 
-        yielded = curr_so.schedule()->yield_to_thread(self.m_run_queue, curr, thread);
+        yielded = Status::BadState;
+        if (queued_here && curr_so.discipline() == next_so.discipline()) {
+            yielded = curr_so.schedule()->yield_to_thread(self.m_run_queue, curr, thread);
+        }
+        pi_lock.release();
+
         if (Status::Ok == yielded) {
             SCHEDULE_YIELD_PAST.add(1);
         }

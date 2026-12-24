@@ -145,3 +145,43 @@ None.
 1. Why does the run queue lock not keep a move from ending while it is held?
 2. Why can no move start while it is held?
 3. Why does reading the state first fix what reading it second did not?
+
+## A directed yield takes only a thread queued on this CPU (2026-12-23)
+
+**Files**
+- `kernel/kernel/task/scheduler.cpp`: `yield_to_thread()`, `dequeue_thread()`.
+- `kernel/kernel/task/fair.cpp`, `rr.cpp`: their own queue-state tests are gone.
+- `kernel/include/ours/task/thread.hpp`: what `yield_to()` answers.
+- `kernel/tests/yield_to_test.cpp`: new.
+
+**Symptom**
+`Thread::Current::yield_to()` naming a thread of another CPU panicked the kernel with a page fault. Nothing in the kernel called it.
+
+**Cause**
+The disciplines accepted any thread whose queue state was active, which is true of one queued or running on any CPU, and the pick switched to the nominated thread without asking where it was.
+
+**Change**
+The named thread is accepted only if it is settled on this CPU, queued and ready, read under its PI lock, which is tried and not waited for because the run queue lock is held. The caller itself is refused. A nomination is cleared when its thread leaves the queue other than for a moment (`DequeueOptions::Save`), so what the pick takes is queued here. Stealing already passed a nominated thread over.
+
+Rejected: checking again at the pick. A thread gone elsewhere would have to be told from one still here without its PI lock.
+
+**Reference**
+Linux `yield_to()` locks both run queues and checks the target is still on the one it read.
+
+**Verification**
+- `YieldTo.RunsOnlyAThreadQueuedHere`: panics before, passes after, on the Fair and the default build.
+- `SchedStress.Mixed` names a peer in half its yields.
+
+**Deliberately not done**
+No yield to a thread of another CPU: it would have to be moved here, which nothing asks for.
+
+**How it was found**
+Reading the call while adding yields to `SchedStress.Mixed`.
+
+**The user's prediction**
+None.
+
+**Three questions you should be able to answer**
+1. Why is the queue state alone not enough to tell that a thread is queued here?
+2. Why is the PI lock tried rather than waited for?
+3. What takes a nominated thread off the queue between the call and the pick?
