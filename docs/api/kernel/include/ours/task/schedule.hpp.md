@@ -141,40 +141,25 @@ USTL_DYN_MEMBER_OR(YieldToThread, yield_to_thread, ustl::dyn::Returns<Status::No
 ## ours::task::USTL_DYN_MEMBER_OR
 
 ```cpp
-USTL_DYN_MEMBER_OR(UnparkPreempt, unpark_preempt, ustl::dyn::Returns<Status::Unimplemented>{},
+USTL_DYN_MEMBER_OR(EvaluatePreempt, evaluate_preempt, ustl::dyn::Returns<true>{},
 );
 ```
 
-[Optional, Status::Unimplemented] Evaluate whether preempt the thread |curr|
-with given |thread|. Return Status::Ok if able to preempt.
-
-**Preconditions**
-
-- `TA_REQUIRES(first.lock())`
-
-## ours::task::USTL_DYN_MEMBER_OR
-
-```cpp
-USTL_DYN_MEMBER_OR(ProfileChangedPreempt, profile_changed_preempt, ustl::dyn::Returns<false>{},
-);
-```
-
-[Optional, false] Whether a change of |thread|'s effective profile from |old|
-makes |rq|'s CPU reschedule.
+[Optional, true] Whether |thread|, newly in |rq| or newly reweighted there,
+makes its CPU pick again.
 
 **Behavior**
 
-|thread| is in |rq| at its changed profile with the clock brought up to date,
-and is asked about only when it and |curr|, the running thread, are of this
-discipline and |curr| is not the idle thread. |curr| may be about to block, its
-reschedule not yet begun, and the answer then changes nothing. A yes for a
-discipline whose reschedule hands the CPU to any thread that waits would switch
-a lock's owner out the moment it is boosted to let go of the lock.
+|old_weight| is none for a thread that came, woken or moved in, and the weight
+it had for one reweighted, which may be |curr|, the running thread. Asked only
+when both are of this discipline and |curr| is not the idle thread, with the
+clock up to date; |curr| may be about to block, and the answer then changes
+nothing. A reschedule is also how the CPU learns of a new waiter as it sets the
+deadline, so a no for a thread that came has to leave that deadline right.
 
 **Returns**
 
-- true: |thread| is to run before |curr|, or, being |curr|, a thread that waits
-  is.
+- true: pick again. The safe answer, at the price of a reschedule.
 - false: the change takes effect at the CPU's next reschedule for another
   reason.
 

@@ -79,6 +79,15 @@ static auto min_runnable(sched_domain::TierKind const kind) -> usize;
 How many threads a CPU of a tier of |kind| must hold, the one it runs counted,
 to be taken from.
 
+## ours::task::StealPolicy::balance_period
+
+```cpp
+[[nodiscard]]
+static auto balance_period() -> Milliseconds;
+```
+
+How often a CPU that stays busy looks for a busier one; zero for never.
+
 ## ours::task::StealPolicy::max_batch
 
 ```cpp

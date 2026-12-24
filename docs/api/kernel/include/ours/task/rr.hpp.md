@@ -17,17 +17,17 @@ Discipline::Normal in its place. Only the parts of Schedule the generic
 Scheduler drives are implemented, and it keeps the RunQueue bookkeeping
 (curr_started_time) itself.
 
-## ours::task::RoundRobin::profile_changed_preempt
+## ours::task::RoundRobin::evaluate_preempt
 
 ```cpp
 [[nodiscard]]
-auto profile_changed_preempt(RunQueue &, Thread *curr, Thread *thread,
-                             EffectiveProfile const &old) const -> bool;
+auto evaluate_preempt(RunQueue &, Thread *curr, Thread *thread,
+                      ustl::Option<Weight> old_weight) const -> bool;
 ```
 
-Never: no weight is read here, so a change of profile moves no thread ahead of
-the running one, and put_prev_thread() sends the running thread to the back of
-the FIFO, so a reschedule would cut its slice short for nothing.
+True for a thread that came, and false for one reweighted: no weight is read
+here, so that moves no thread ahead of the running one, and a reschedule would
+only cut its slice short.
 
 ## ours::task::RoundRobin::update_thread
 

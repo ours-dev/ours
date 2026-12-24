@@ -28,6 +28,7 @@ namespace {
     constexpr auto WINDOW = Milliseconds(500);
     constexpr usize NUM_LOADERS = 3;
     constexpr usize NUM_EXTRA = 4;
+    constexpr usize MAX_SHARERS = 8;
 
     // Static, so that a thread a failed join() left behind has nothing freed to write to.
     std::atomic<bool> STOP{false};
@@ -68,16 +69,32 @@ namespace {
         auto const busy = cpu[1];
         auto const idle = cpu[2];
 
+        // As many as the tier between the two asks a CPU to hold before one is taken from it: one
+        // runs and the rest wait. Across nodes that is more than within one.
+        usize num_sharers = 0;
+        for (auto const &domain: task::domains_of(busy).view()) {
+            if (domain.span.test(idle)) {
+                num_sharers = task::StealPolicy::min_runnable(domain.kind);
+                break;
+            }
+        }
+        if (num_sharers == 0 || num_sharers > MAX_SHARERS) {
+            KTEST_SKIP(
+                "no tier joins the two, or one set to ask for more threads than this starts");
+        }
+
         STOP.store(false, std::memory_order_relaxed);
         auto *const self = Thread::Current::get();
         self->set_cpu_affinity_hard(CpuMask::of(here));
 
-        // One runs and one waits, both held to |busy|.
-        Thread *threads[2]{};
-        for (auto *&thread: threads) {
-            thread = spawn_with(CpuMask::of(busy));
-            if (thread != nullptr) {
-                auto _ = thread->resume();
+        // All held to |busy|.
+        Thread *threads[MAX_SHARERS]{};
+        auto spawned = true;
+        for (usize i = 0; i < num_sharers; ++i) {
+            threads[i] = spawn_with(CpuMask::of(busy));
+            spawned &= threads[i] != nullptr;
+            if (threads[i] != nullptr) {
+                auto _ = threads[i]->resume();
             }
         }
         // Long enough for |idle| to have found nothing and halted.
@@ -102,8 +119,8 @@ namespace {
         }
         self->set_cpu_affinity_hard(cpu_all_mask());
 
-        ASSERT_TRUE(threads[0] != nullptr && threads[1] != nullptr, "two threads to share a CPU");
-        EXPECT_EQ(taken, 1u, "the idle CPU took the waiting one");
+        ASSERT_TRUE(spawned, "enough threads to share a CPU");
+        EXPECT_EQ(taken, 1u, "the idle CPU took one of those waiting");
         EXPECT_TRUE(joined, "all finish");
     }
 

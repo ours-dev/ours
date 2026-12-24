@@ -42,16 +42,16 @@ Linux EEVDF, `pick_task_fair()` calls `update_curr()` before the pick (`kernel/s
 **Acceptance**
 `Fair::on_thread_tick()` and the interface entries with no caller are removed or called from somewhere, any `add_pending()` that stays in them is `mark_preempt_pending()`, and `preempt.test` still passes on the Fair lane (it does since 2026-11-04).
 
-## 10. The queue count drifts, and `unpark_preempt` has its parameters reversed
+## 10. The queue count drifts
 
 **Severity**
-Low to Medium: both are older than the adaptation.
+Low to Medium: older than the adaptation.
 
 **Symptom**
-(a) `FairRunQueue::m_num_queued` gains one for every park of a running thread: a woken thread does `inc_queued()`; `set_next_object()` takes the running one off the tree without `dec_queued()`; when it parks, `Fair::dequeue_thread()` sees it is current and skips `dec_queued()`, but `Scheduler::dequeue_thread()` still subtracts one. `num_queued()` and the scheduler's count then differ, so the fast path in `pick_next_thread()` goes false. The guard in `yield_thread()` (`!rq.num_queued()`) is unreliable for a second reason: `m_num_queued` counts the running thread, which `RoundRobin`'s count does not, so for an enqueued running thread the guard cannot mean "nothing else is queued". (b) `Fair::unpark_preempt()` takes its two `Thread *` in the reverse of the interface's order (item 2 of `docs/repairs/260917/kernel-task-sched.md`).
+`FairRunQueue::m_num_queued` gains one for every park of a running thread: a woken thread does `inc_queued()`; `set_next_object()` takes the running one off the tree without `dec_queued()`; when it parks, `Fair::dequeue_thread()` sees it is current and skips `dec_queued()`, but `Scheduler::dequeue_thread()` still subtracts one. `num_queued()` and the scheduler's count then differ, so the fast path in `pick_next_thread()` goes false. The guard in `yield_thread()` (`!rq.num_queued()`) is unreliable for a second reason: `m_num_queued` counts the running thread, which `RoundRobin`'s count does not, so for an enqueued running thread the guard cannot mean "nothing else is queued".
 
 **Cause**
-(a) The count is kept in two places that the dequeue path updates unequally.
+The count is kept in two places that the dequeue path updates unequally.
 
 **Change**
 The author's.
@@ -60,7 +60,7 @@ The author's.
 None, this project's own design.
 
 **Acceptance**
-A host-style test of `FairRunQueue` for (a); the parameters in the interface's order for (b).
+A host-style test of `FairRunQueue`.
 
 ## 11. `override_thread_base_profile()` charges the wrong thread
 
@@ -162,47 +162,45 @@ None, this project's own design.
 **Acceptance**
 No reference to `SCHED_NOHZ` or `sched_nohz` outside the history.
 
-## 22. Busy CPUs are never balanced against each other
+## 22. A busy CPU takes nothing when it is short of the mean by less than a thread
 
 **Severity**
-Medium: an idle CPU is served now, but a split among CPUs that all have work stays as it is; round-robin and Fair alike.
+Medium: a difference of two threads between CPUs can stay for as long as they run; round-robin and Fair alike.
 
 **Symptom**
-`Balancer::steal_work()` runs only when a CPU has nothing to run (the idle loop), so a CPU that runs one thread never looks at the others. In `hotplug.test`, eight spinners on four CPUs, one CPU offline and back: the survivors hold 3, 3 and 2, the returning CPU takes one and the counts are 2, 3, 2, 1 (by inference from the code, not observed: the test does not print them), and they stay so for as long as the spinners run, where an even split is 2, 2, 2, 2. There is no pull in `pick_next_thread()`, and the user decided on 2026-11-05 not to put one there (the pick holds the CPU's run queue lock, a take needs the victim's, and a CPU that comes back never picks).
+A busy CPU looks for a busier one from a preemption, once in `kernel.sched.steal.balance-period-ms` (`Scheduler::balance_if_due()`), and takes only threads that fit in what it is short of the mean of the CPUs it looks at. With four CPUs holding 3, 1, 1 and 1 spinners the mean is 1.5, no thread fits in half a thread, and nothing moves. Observed on 2026-12-23 under Fair on four and on eight CPUs with every spinner allowed on every CPU: unchanged after a second. The mean counts CPUs that may not run the waiting threads as well, so affinity leaves larger splits: on eight CPUs, with five threads allowed on two of them and one thread on each, 5 and 1 stays, and `Balancer.ABusyCpuTakesFromABusierOne` fails.
 
 **Cause**
-The idle loop was chosen as the place for a pull because it holds no run queue lock and is entered on every path a CPU becomes idle (including `IdleThread::come_back()`). That serves the CPU that has nothing; it does not serve one that has less than its neighbour.
+`pull_amount()` and `PullBudget` were made for an idle CPU, whose first thread is taken whatever it weighs. A busy one has no such claim, so a small shortfall rounds down to nothing.
 
 **Change**
-The author's, with options to put to the user: a periodic balance from the tick (Linux `sched_balance_domains()` and `sched_balance_rq()`), or a push when a queue grows; each a tick-side or enqueue-side step with its own cost, and none is chosen, but both would call `Balancer::steal_work()` or its two-step move. A pull at the pick (Zircon `Scheduler::DequeueThread()` calls `StealWork()` inside `queue_guard.CallUnlocked(...)`, with its own queue lock dropped) was decided against by the user on 2026-11-05.
+The author's, with options to put to the user: let a busy CPU take one thread when the victim still holds at least as much as it does afterwards, which cannot send the thread back; or compare the two CPUs alone instead of the tier's mean.
 
 **Reference**
-Linux `sched_balance_domains()` and `sched_balance_rq()` (`kernel/sched/fair.c`, local checkout; names confirmed, bodies not read for this item); Zircon `Scheduler::StealWork()` (`scheduler.cc`).
+Linux `sched_balance_rq()` (`kernel/sched/fair.c`); body not read for this item.
 
 **Acceptance**
-In `hotplug.test`, after `bring_cpu_online()` the spinner counts per online CPU differ by at most one (2, 2, 2, 2) within a second; `steal.test` still passes.
+In `hotplug.test`, after `bring_cpu_online()` the spinner counts per online CPU differ by at most one within a second; `Balancer.ABusyCpuTakesFromABusierOne` passes on eight CPUs; `steal.test` still passes.
 
-## 23. An idle CPU that found nothing looks again only when something wakes it
+## 23. An idle CPU tries only the busiest CPU of a tier
 
 **Severity**
-Low: a queue that reaches the threshold after the CPU halted is served late, not never, since a CPU's own wakeups and the first timer tick bring it back.
+Low: a thread waits a slice behind another while a CPU that could run it halts.
 
 **Symptom**
-An idle CPU that finds no queue deep enough halts with no tick (`IdleThread::run()`) and looks again only when an interrupt wakes it. `steal.test` sends the reschedule request by hand for that reason: after the test widens the spinners' affinity, nothing else tells the thief that the victim's queue is now stealable. Read off the code, shown by the test, not measured for how long a real case waits. `steal.policy` no longer wakes the other CPUs after it sets a knob (2026-11-06), so a CPU that halted before the change uses the new value from the next time something wakes it.
+`Balancer::steal_work()` tries only the busiest eligible CPU of each tier, so a queue of threads that may not run here (all pinned to it) hides a shallower one that has a thread to give. Seen on 2026-11-05 in `steal.test` with four highest-priority threads pinned to a third CPU of the thief's node: that CPU was the busiest, nothing on it could move, and `took 0 of 3` from the real victim (with one such thread the CPU does not qualify, and the round passes). A CPU woken for a waiting thread (`Balancer::idle_cpu_for()`) halts again for the same reason.
 
 **Cause**
-`steal()` is called once per pass through the idle loop, and the loop blocks in `hlt`. Nothing wakes an idle CPU when another CPU's queue grows past the threshold: placement (`select_target_cpu()`) prefers the least loaded CPU, so new threads go to idle CPUs, and the remaining cases are a thread whose affinity was widened, a thread that wakes onto a busy CPU because it last ran there, and threads that were pinned.
-
-`steal()` also tries only the busiest eligible CPU of each tier, so a queue of threads that may not run here (all pinned to it) hides a shallower one that has a thread to give: the idle CPU halts with that thread waiting a slice behind the other CPU's running one. Seen on 2026-11-05 in `steal.test` with four highest-priority threads pinned to a third CPU of the thief's node: that CPU was the busiest, nothing on it could move, and `took 0 of 3` from the real victim (with one such thread the CPU does not qualify, and the round passes). A fix tries the next busiest CPU of the tier when the first gives nothing, bounded.
+One victim is chosen per tier, by load alone, before its threads are looked at.
 
 **Change**
-The author's: when a thread is queued on a CPU that already runs one, kick an idle CPU that could take it (Linux has a kick for idle balance, `nohz_balancer_kick()`, from memory; Zircon sends a reschedule IPI from `Scheduler::Insert()` to a CPU picked by `FindTargetCpu()` for the same purpose, from memory), or poll from a tick that the idle CPU keeps while another CPU has a queue. Neither is chosen.
+Try the next busiest CPU of the tier when the first gives nothing, bounded.
 
 **Reference**
-Linux `nohz_balancer_kick()`; Zircon `Scheduler::Insert()`, `Scheduler::FindTargetCpu()` (names from memory, not read for this item).
+None, this project's own design.
 
 **Acceptance**
-A test that widens the affinity of a waiting thread with no reschedule request sent by hand sees the thread on the idle CPU within a bounded time, and says what the bound is.
+A ktest holds the busiest CPU of a tier full of pinned threads and sees the idle CPU take a thread from the next.
 
 ## 24. The steal thresholds and the node preference are first guesses, unmeasured
 
@@ -327,7 +325,7 @@ A test moves a CPU to another node through `PmNode::set_cpu_node()` and `steal.t
 ## 36. Two calls of `steal_work()` for one thief at once can take twice the mean
 
 **Severity**
-Medium: not reached today, since the only caller outside the tests is the thief's own idle thread, which runs one call at a time.
+Medium: not reached today, since outside the tests the calls for a thief come from its own CPU, from its idle thread or from a preemption of another thread, one at a time.
 
 **Symptom**
 Latent, cannot be triggered today. `Balancer::steal_work()` reads the thief's load once, at its start, without the thief's lock, and takes from the victim as much as brings the thief up to the mean from that reading. Two calls for one thief at once (its idle thread, and a balancer on another CPU, or two balancers) both read the load as it was before either took anything. Example: four CPUs, a victim with eight threads (mean two), the thief idle: both calls compute a pull of two and both take it, and the thief ends with four threads, the victim with four, and two other CPUs with none, against two each. The second call's victim check under the victim's lock re-reads the victim's load, so the victim is not drawn below the mean, but nothing re-reads the thief's. Read off the code and reasoned, not run (the review of the member-function conversion, 2026-11-06).

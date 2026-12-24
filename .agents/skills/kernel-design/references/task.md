@@ -38,6 +38,12 @@
   supplied run queue, and concrete methods can use `TA_REQUIRES(rq.lock())`
   to check their bodies. One discipline outranks another if its enumerator
   is later (Deadline over Normal), not by address.
+- A thread that comes to a busy CPU makes it pick again under Fair, rather than
+  being weighed first: the pick is how the CPU sets its deadline for the new
+  waiter, and a count found next to no arrival that changed neither
+  (2026-12-23).
+- A CPU that stays busy balances from a preemption, rate-limited: there is no
+  tick to do it from, and a pull at the pick was decided against on 2026-11-05.
 - A pick of the running thread leaves it where it is: neither
   `put_prev_thread()` nor `set_next_thread()` runs, except after a yield, and a
   discipline renews a spent slice in `update_thread()` (2026-12-23; not a change

@@ -58,6 +58,28 @@ for.
 - The number of threads it queued on |thief|.
 - 0: stealing is off, |thief| is not active, or nothing was worth taking.
 
+## ours::task::Balancer::idle_cpu_for
+
+```cpp
+[[nodiscard]]
+static auto idle_cpu_for(Thread &waiter, CpuNum busy, CpuMask const &except)
+    -> ustl::Option<CpuNum>;
+```
+
+An idle CPU to wake so that it takes a thread from |busy|, or none.
+
+**Behavior**
+
+looked for when |busy| holds as many threads as StealPolicy asks of the tier the
+idle CPU is in, nearest tier first, among the active CPUs |waiter| may run on
+that are not in |except|. The counts and masks are read without locks, so the
+answer is a hint: a CPU woken for nothing halts again.
+
+**Returns**
+
+- The CPU.
+- none: stealing is off, or no such CPU.
+
 ## ours::task::Balancer::num_steal_looks
 
 ```cpp
