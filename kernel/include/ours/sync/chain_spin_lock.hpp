@@ -117,6 +117,10 @@ class TA_CAPABILITY("ChainSpinLock") ChainSpinLock {
     std::atomic<usize> m_holder{0};
 };
 
+/// A chain lock held for a scope inside a transaction of the caller's own
+/// (kconcurrent::ChainLockTransaction::until_done()). A lock held alone takes a Guard instead.
+using ChainGuard = kconcurrent::ChainLockGuard<ChainSpinLock>;
+
 /// The policy of a Guard on a chain lock: a transaction of the one lock, for as long as the Guard
 /// holds it. |Tag| names what of the CPU's state it saves, as for a SpinLock. A thread that
 /// reschedules holding such a Guard takes the transaction with it.

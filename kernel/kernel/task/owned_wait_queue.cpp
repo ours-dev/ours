@@ -14,6 +14,7 @@
 #include <kconcurrent/chain_lock_transaction.hpp>
 #include <ustl/util/tuple.hpp>
 
+using ours::sync::ChainGuard;
 using ours::task::BaseProfile;
 using ours::task::InheritedProfile;
 
@@ -22,7 +23,6 @@ using ustl::traits::IsSameV;
 namespace ours::task {
 namespace {
     using Transaction = kconcurrent::ChainLockTransaction;
-    using ChainGuard = kconcurrent::ChainLockGuard<sync::ChainSpinLock>;
 
     GKTL_COUNTER(PI_PROMOTIONS, "kernel.pi.adjustment.promotions");
     GKTL_COUNTER(PI_DEMOTIONS, "kernel.pi.adjustment.demotions");

@@ -113,7 +113,7 @@ auto Timer::cancel() -> bool {
 }
 
 TA_NO_THREAD_SAFETY_ANALYSIS
-auto Timer::trylock_or_cancel(kconcurrent::ChainLockGuard<sync::ChainSpinLock> &guard) -> bool {
+auto Timer::trylock_or_cancel(sync::ChainGuard &guard) -> bool {
     while (!guard.try_acquire()) {
         if (is_cancelled()) {
             return true;

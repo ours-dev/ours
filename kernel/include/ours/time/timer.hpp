@@ -242,7 +242,7 @@ class Timer {
     ///
     /// Pre:
     ///   - an attempt of a chain lock transaction of the handler's is running.
-    auto trylock_or_cancel(kconcurrent::ChainLockGuard<sync::ChainSpinLock> &guard) -> bool;
+    auto trylock_or_cancel(sync::ChainGuard &guard) -> bool;
 
     FORCE_INLINE
     auto on_expired() -> HandlerResult {

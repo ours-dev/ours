@@ -159,9 +159,9 @@ namespace {
         back_off_once<sync::NoIrqSave>(false);
     }
 
+    using sync::ChainGuard;
     using task::Scheduler;
     using task::Thread;
-    using ChainGuard = kconcurrent::ChainLockGuard<sync::ChainSpinLock>;
     using Result = sync::ChainSpinLock::Result;
 
     TA_NO_THREAD_SAFETY_ANALYSIS

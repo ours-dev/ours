@@ -274,7 +274,7 @@ auto Thread::try_suspend_or_kill(SuspendOrKillOp op) -> bool {
     // The caller's transaction has interrupts and preemption off for as long as the PI lock is
     // held, as for any spin lock that interrupt context takes: a sleep's timeout takes the
     // sleeper's.
-    kconcurrent::ChainLockGuard<sync::ChainSpinLock> const thread_guard{get_pi_lock().lock()};
+    sync::ChainGuard const thread_guard{get_pi_lock().lock()};
     auto const curr_state = state();
 
     if (curr_state == State::Dead) {
@@ -668,7 +668,7 @@ auto Thread::Current::sleep_etc(time::Deadline const &deadline, Interruptible in
         // off already: timer handlers run from the tick.
         timer.activate(deadline, [current_thread](Timer *timer) {
             using Transaction = kconcurrent::ChainLockTransaction;
-            using ChainGuard = kconcurrent::ChainLockGuard<sync::ChainSpinLock>;
+            using sync::ChainGuard;
 
             auto const attempt = [&]() TA_NO_THREAD_SAFETY_ANALYSIS -> Transaction::Result<> {
                 ChainGuard pi_guard{current_thread->get_pi_lock().lock(), ChainGuard::DEFER};
