@@ -69,13 +69,17 @@ static auto select_target_cpu(Thread *thread) -> CpuNum;
 ```
 
 The CPU for |thread|, which is in no queue: the one its discipline prefers, else
-the one holding the fewest threads among the active CPUs |thread| may run on.
+one near the CPU it was last on, among the active CPUs |thread| may run on.
 
 **Behavior**
 
-with no CPU active, which is so while the boot CPU makes the first threads, the
-online ones are chosen from. The answer may be out of date when it is read, so
-the caller checks it under that CPU's lock.
+the CPU it was last on if that one is idle, else the first idle CPU of that
+CPU's tiers (domains()), nearest first. With none idle the CPU holding the
+fewest threads, of equals the one it was on and then the nearer, and a CPU of
+another node only if it holds two fewer than any nearer one. A thread that never
+ran is placed from the calling CPU, and with no CPU active the online ones are
+chosen from. The answer may be out of date when it is read, so the caller checks
+it under that CPU's lock.
 
 **Preconditions**
 

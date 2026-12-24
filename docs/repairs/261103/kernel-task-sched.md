@@ -348,7 +348,7 @@ The observation above, with the polling thread left on the CPU that came back: t
 Low: one failure of a test, not reproduced.
 
 **Symptom**
-`Steal.IdleCpuTakesQueuedThreadsByNodeAndAffinity` failed at "the idle CPU takes its share of the mean" (`took 1 of 20, the mean over 8 CPUs allows 2 to 2, batch 4`), on 2026-12-23, Fair build, eight CPUs, in the fifth round of a batch. 60 runs in a row afterwards did not repeat it. The baseline records the same test failing now and then under Fair (`docs/changes/261223/kernel-task.md`).
+`Steal.IdleCpuTakesQueuedThreadsByNodeAndAffinity` failed at "the idle CPU takes its share of the mean" (`took 1 of 20, the mean over 8 CPUs allows 2 to 2, batch 4`), on 2026-12-23, Fair build, eight CPUs, in the fifth round of a batch. 60 runs in a row afterwards did not repeat it. The baseline records the same test failing now and then under Fair (`docs/changes/261223/kernel-task.md`). On 2026-12-24 it failed the other way, under round-robin on four CPUs (`took 3 of 8, the mean over 4 CPUs allows 2 to 2`), once in about 21 runs of every test, and not in 80 runs of the steal tests alone. Not item 36: only the thief's own idle thread looks in that round.
 
 **Cause**
 Not established. A thread running on the thief as it looks would give this figure: the thief is then not idle, and what it is short of the mean rounds down to one thread. Item 39 is the same reading of an instant.

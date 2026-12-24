@@ -50,12 +50,15 @@ class Scheduler::Balancer {
     ///     queue lock held.
     auto balance_if_due() -> void;
 
-    /// The CPU for |thread|, which is in no queue: the one its discipline prefers, else the one
-    /// holding the fewest threads among the active CPUs |thread| may run on.
+    /// The CPU for |thread|, which is in no queue: the one its discipline prefers, else one near the
+    /// CPU it was last on, among the active CPUs |thread| may run on.
     ///
-    /// Behavior: with no CPU active, which is so while the boot CPU makes the first threads, the
-    /// online ones are chosen from. The answer may be out of date when it is read, so the caller
-    /// checks it under that CPU's lock.
+    /// Behavior: the CPU it was last on if that one is idle, else the first idle CPU of that CPU's
+    /// tiers (domains()), nearest first. With none idle the CPU holding the fewest threads, of equals
+    /// the one it was on and then the nearer, and a CPU of another node only if it holds two fewer
+    /// than any nearer one. A thread that never ran is placed from the calling CPU, and with no CPU
+    /// active the online ones are chosen from. The answer may be out of date when it is read, so the
+    /// caller checks it under that CPU's lock.
     ///
     /// Pre:
     ///   - |thread|'s hard affinity includes an online CPU.
@@ -111,6 +114,11 @@ class Scheduler::Balancer {
     static auto longest_steal_nanoseconds(CpuNum cpu) -> u64;
 
   private:
+    /// The CPU of |candidates| to queue a thread on that was last on |from|, as
+    /// select_target_cpu() ranks them, or INVALID_CPU_NUM if the tiers of |from| and |from| itself
+    /// name none of them.
+    static auto pick_near(CpuNum from, CpuMask const &candidates) -> CpuNum;
+
     /// Asks |ask| about each of this CPU's tiers, nearest first, giving it the tier's kind and its
     /// CPUs that are in |among|, and answers the first answer that is not none, or none.
     template <typename F>

@@ -98,6 +98,11 @@
   CPUs alone, which would drop the mean that sizes a batch). Load is the run
   queue's weight sum for now; the calculation reads one `load()`, so a sampled
   load can replace it.
+- A woken thread is placed from the CPU it was last on (the user's call of
+  2026-12-24; not the waker's, which crowds busy wakers and interrupt CPUs, and
+  which Zircon takes only for a synchronous wake): that CPU if idle, else the
+  first idle CPU of its tiers, else the fewest threads, with another node only
+  for two fewer. The discipline's preference is still asked first.
 - Numerics follow Zircon: weights and times are `ffl::Fixed`
   (`SchedWeight` is `ffl::Fixed<int64_t, 10>`, a fraction in (0, 1]). No Linux
   integer weights, no `wmult` reciprocal table. Read

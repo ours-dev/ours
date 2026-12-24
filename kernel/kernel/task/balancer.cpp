@@ -87,38 +87,75 @@ auto Scheduler::Balancer::select_target_cpu(Thread *thread) -> CpuNum {
         return target_cpu;
     }
 
-    // Another CPU's count is read without its run queue lock: it is a hint that a move or a
-    // re-selection may make stale a moment later anyway, and taking every remote lock to place one
-    // thread would cost more than the occasional misplacement.
-    auto const pick_least_loaded = [](CpuMask const &candidates) -> CpuNum {
-        auto best_cpu = INVALID_CPU_NUM;
-        auto best_load = usize{0};
-        // The incumbent's count is carried, not read again: each read pulls in a cacheline its
-        // owner dirties on every enqueue and dequeue.
-        candidates.for_each([&best_cpu, &best_load](CpuNum cpunum) {
-            auto const load = Scheduler::Current::get(cpunum).num_runnable();
-            if (best_cpu == INVALID_CPU_NUM || load < best_load) {
-                best_cpu = cpunum;
-                best_load = load;
-            }
-        });
-        return best_cpu;
-    };
-
+    // Where the thread's caches are warmest. One that never ran has no such CPU, and its memory was
+    // written by whoever is placing it.
+    auto const from = thread->is_state_initial() ? Cpu::id() : se.curr_cpu();
     auto &affinity = se.cpu_affinity();
 
     // The Active mask first: with_target_rq() selects again until it locks a scheduler that takes
     // the thread, so choosing an inactive CPU over and over could livelock it.
-    target_cpu = pick_least_loaded(affinity.get_available_mask(Scheduler::peek_active_mask()));
+    target_cpu = pick_near(from, affinity.get_available_mask(Scheduler::peek_active_mask()));
     if (target_cpu != INVALID_CPU_NUM) {
         return target_cpu;
     }
 
     // Nothing is Active anywhere, which on the boot path is the ordinary state: task::init() builds
-    // every CPU's idle thread before any CPU is set active.
-    target_cpu = pick_least_loaded(affinity.get_available_mask(Cpu::online_mask()));
+    // every CPU's idle thread before any CPU is set active. The tiers are not built yet either, and
+    // |from| is the boot CPU.
+    target_cpu = pick_near(from, affinity.get_available_mask(Cpu::online_mask()));
     DEBUG_ASSERT(target_cpu != INVALID_CPU_NUM, "no online CPU the thread may run on");
     return target_cpu;
+}
+
+auto Scheduler::Balancer::pick_near(CpuNum const from, CpuMask const &candidates) -> CpuNum {
+    /// A CPU and the threads it was seen to hold.
+    struct Choice {
+        CpuNum cpu = INVALID_CPU_NUM;
+        usize held = 0;
+    };
+
+    // Another CPU's count is read without its run queue lock: it is a hint that a move or a
+    // re-selection may make stale a moment later anyway, and taking every remote lock to place one
+    // thread would cost more than the occasional misplacement.
+    auto best = Choice{};
+    if (candidates.test(from)) {
+        best = Choice{from, Scheduler::Current::get(from).num_runnable()};
+        if (best.held == 0) {
+            return from;
+        }
+    }
+
+    auto const idle = Current::get(from).first_of_tiers(
+        candidates,
+        [&best](sched_domain::TierKind const kind, CpuMask const &tier) -> ustl::Option<CpuNum> {
+            ustl::Option<CpuNum> found;
+            auto least = Choice{};
+            tier.for_each([&](CpuNum const cpu) {
+                if (found) {
+                    return;
+                }
+                // Read once: each read pulls in a cacheline its owner dirties on every enqueue
+                // and dequeue.
+                auto const held = Scheduler::Current::get(cpu).num_runnable();
+                if (held == 0) {
+                    found = cpu;
+                } else if (least.cpu == INVALID_CPU_NUM || held < least.held) {
+                    least = Choice{cpu, held};
+                }
+            });
+            // A nearer CPU stays unless this tier's holds fewer: by one on the same node, and by
+            // two on another, where the thread's memory stays behind.
+            auto const margin = kind == sched_domain::TierKind::OtherNode ? usize{2} : usize{1};
+            if (least.cpu != INVALID_CPU_NUM &&
+                (best.cpu == INVALID_CPU_NUM || least.held + margin <= best.held)) {
+                best = least;
+            }
+            return found;
+        });
+    if (idle) {
+        return *idle;
+    }
+    return best.cpu;
 }
 
 auto Scheduler::Balancer::idle_cpu_for(Thread &waiter, CpuNum const busy, CpuMask const &except)

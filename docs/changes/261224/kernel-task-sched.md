@@ -74,3 +74,38 @@ None
 1. Why may one CPU read another's tiers with no lock?
 2. Why are the Balancers there when the domains are built?
 3. What does a walk do when a tier answers none, and when it answers something?
+
+## A woken thread is placed near the CPU it was last on (2026-12-24)
+
+**Files**
+- `balancer.cpp`, `balancer.hpp` — `select_target_cpu()` ranks by `pick_near()`
+- `kernel/tests/balancer_test.cpp` — four `Balancer.AWokenThread*` tests
+
+**Symptom**
+A thread woken on an idle machine ran on CPU 0 whatever it had run on before; so did one woken when every CPU held as many threads.
+
+**Cause**
+The choice was the fewest threads alone, and of equals the first of the mask. Where the thread had been did not enter, so its cache and its node's memory were thrown away for nothing.
+
+**Change**
+The CPU it was last on if idle, else the first idle CPU of that CPU's tiers, else the fewest threads, the nearer of equals, another node only for two fewer. A thread that never ran starts from the calling CPU. A move for a new affinity or an offline CPU goes through the same choice.
+
+**Reference**
+Zircon `Scheduler::FindTargetCpu()` with its `CpuSearchSet` (`zircon/kernel/kernel/scheduler.cc`, local checkout). Linux `select_task_rq_fair()` chooses between the waker's CPU and the last one first (name from memory).
+
+**Verification**
+The four tests failed before the change and pass after: two on four CPUs, all four on the four-node machine of eight. The rest is in the commit.
+
+**Deliberately not done**
+No placement from the waker for a synchronous wake. No count of the wakes that move a thread.
+
+**How it was found**
+None
+
+**The user's prediction**
+None
+
+**Three questions you should be able to answer**
+1. Why is a CPU of another node taken only for two threads fewer, but an idle one at once?
+2. Why does a thread that never ran start from the calling CPU?
+3. Why may the counts be read without the run queue locks?
