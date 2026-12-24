@@ -218,3 +218,57 @@ None: the user has paused predictions.
 1. Why do the workers take the mutexes in one order?
 2. Why does every thread of the test stay until the weights have been read?
 3. Why does a run with 1 CPU never give way?
+
+## The writer that holds an RwLock inherits its waiters' weight (2026-12-23)
+
+**Files**
+- `kernel/kernel/sync/rwlock.cpp`, `kernel/include/ours/sync/rwlock.hpp`: one `OwnedWaitQueue` for both kinds of waiter, the writer's address in the state word, hand-off at every wake.
+- `kernel/kernel/task/owned_wait_queue.cpp`, `owned_wait_queue.hpp`: a wake hook sees each waiter and answers `Take`, `Skip` or `Stop`; a park says its `WaitMode`.
+- `kernel/include/ours/task/wait_queue_base.hpp`: `WaitMode`, kept in `WaiterState`.
+- `kernel/tests/rwlock_pi_test.cpp`: new, six tests.
+- `benches/kernel/sync/rwlock_bench.cpp`: new, `rwlock.bench`.
+
+**Symptom**
+A high thread waiting for a low writer that shares its CPU with two medium threads waits 1.09 s for a 100 ms critical section, 0.14 s when the writer is raised by hand. Two writers taking the lock back to back: one waits up to 523 ms for holds of 0.5 ms, and in 5 of 30 windows of 500 ms got nothing (`docs/perf/261223/rwlock-writer-pi.md`).
+
+**Cause**
+Two causes. The waiters parked on plain `WaitQueue`s, which have no owner, so no weight reached the holder: the lock knew who held it and told the scheduler nothing. And a release woke a writer without giving it the lock, so the lock was free while the woken writer was still on its way, and a writer already running asked again and had it first. The second also defeats inheritance: until the woken writer has run there is no owner to boost.
+
+**Change**
+The word names the writer, as a mutex's does, so a parking thread knows whom to name the queue's owner. A release publishes the new holder before it wakes it:
+
+```cpp
+// before: one writer woken, the word left free
+m_state.store(readers | bits, std::memory_order_release);
+// after: the word names it
+state = held_by(&*threads->front());
+option = OwnedWaitQueue::WakeOption::AssignOwner;
+```
+
+Whom a release wakes is unchanged: a writer's release every waiting reader, also those behind a writer, or else the first writer; the last reader's release the first writer. `m_slow_lock` is gone, the queue's lock covering the word and the queue together, and `~RwLock()` waits for it as `~Mutex()` does.
+
+| option | why not |
+|---|---|
+| Two owned queues | A wake would take the owner's chain once from each |
+| Zircon's order: readers only as far as the first writer | Predicted to cost a third of the reads in a 2-reader, 2-writer load |
+| Wake the writer to compete, as `Mutex` does | Nothing boosts it until it runs, and it can be overtaken |
+
+**Reference**
+Zircon `BrwLockPi` (`zircon/kernel/kernel/brwlock.rs`): one `OwnedWaitQueue`, the lock given before the wake, the writer alone tracked. It differs in order. Linux `rwsem` inherits no priority.
+
+**Verification**
+The tests were run against the old lock first: four of the five then written failed, on the weights and on the woken writer not holding. With the change: `./ours test` passes (ktest 192 passed, 40 skipped); `RwLockPi.*` and `RwLockStress.*` on 1, 2, 4 and 8 CPUs; those with `Mutex*` and `Pi*` on a Fair build. `rwlock.bench` (`docs/perf/261223/rwlock-writer-pi.md`): the 1.09 s wait is 137 ms; the longest writer's wait 0.6 ms (median) in place of 260 ms; two writers alone do 4% fewer writes. A wake of an owned queue asks each CPU to reschedule once, when all its threads are queued (`PiWake.AWakeOfSeveralThreadsAsksTheirCpuOnce`); asked for each, readers preempted one another while holding, 5.05 inside on 4 CPUs.
+
+**Deliberately not done**
+Readers that hold the lock inherit nothing: they are not recorded. No adaptive spinning.
+
+**How it was found**
+None: a feature, but for the starvation, which was repair item 1 of `kernel-sync` of 2026-12-14, found by reading and reproduced here by `rwlock.bench`'s writers-only case.
+
+**The user's prediction**
+None.
+
+**Three questions you should be able to answer**
+1. Why does a parking thread set the waiter flags before it names the queue's owner?
+2. Why is the new holder written into the word before the woken thread is woken, not after?
+3. Who inherits a waiting writer's weight while readers hold the lock, and why nobody?

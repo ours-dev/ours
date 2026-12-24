@@ -13,15 +13,26 @@ Sleepable, writer-fair reader-writer lock. Readers share it through
 `SharedGuard` (`acquire_shared()` / `release_shared()`), writers hold it
 exclusively through `Guard` (`acquire()` / `release()`).
 
-Uncontended fast paths are one atomic operation on `m_state`, with no spin lock.
-Contended callers park on separate reader and writer wait queues serialized by
-`m_slow_lock`; while a writer is queued (`WRITER_WAITING`), newly arriving
-readers take the slow path.
+Uncontended paths are one atomic operation on the state word, with no spin lock.
+Contended callers park in one owned wait queue, whose owner is the writer that
+holds the lock: it inherits the weight of every waiter, and passes it on down
+the chain. Readers that hold the lock are not recorded and inherit nothing.
 
 Neither side starves the other. A releasing writer gives the lock to the readers
-that wait: they wake holding it. A woken writer takes the lock itself, and until
-it has, `WRITER_WAITING` stays set so no new reader gets in ahead of it, while
-another writer still may.
+that wait, and the last reader to a writer that waits. A thread woken from the
+queue holds the lock already, so nobody can get in ahead of it.
+
+## ours::sync::RwLock::~RwLock
+
+```cpp
+~RwLock();
+```
+
+Waits until no release is still letting go of the queue's lock.
+
+**Preconditions**
+
+- nobody holds the lock or waits for it.
 
 ## ours::sync::RwLock::assert_held
 

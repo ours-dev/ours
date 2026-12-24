@@ -68,7 +68,7 @@ OwnedWaitQueue::~OwnedWaitQueue() {
 /// use, which is not something to do underneath a lock.
 namespace {
     OwnedWaitQueue::INotifyRequeueHook DEFAULT_WAKE_HOOK{
-        .allow = [] { return true; },
+        .allow = [](WaiterState const &) { return OwnedWaitQueue::WakeChoice::Take; },
         .on_notify = [] { return true; },
         .on_requeue = [] { return false; },
     };
@@ -125,8 +125,15 @@ OwnedWaitQueue::lock_for_wake_operation_locked(usize const max_wake, INotifyRequ
     UnparkThreads threads;
     usize taken = 0;
     for (auto &waiter: m_waiters) {
-        if (taken == max_wake || !hook.allow()) {
+        if (taken == max_wake) {
             break;
+        }
+        auto const choice = hook.allow(waiter);
+        if (choice == WakeChoice::Stop) {
+            break;
+        }
+        if (choice == WakeChoice::Skip) {
+            continue;
         }
 
         auto *const thread = Thread::of(&waiter);
@@ -167,6 +174,10 @@ TA_NO_THREAD_SAFETY_ANALYSIS auto OwnedWaitQueue::wake_threads_locked(UnparkThre
     // gone, and then make the second an owner too.
     ASSERT(option != WakeOption::AssignOwner || threads.size() <= 1,
            "a wake that assigns the owner wakes one thread");
+    DEBUG_ASSERT(Thread::Current::preemption_state().preemption_disabled_count() > 0,
+                 "the reschedules held back below are sent with the queue's lock held");
+    // Sends them as this goes. A request for this CPU waits for preemption to come back on.
+    AutoEagerReschedDisabler const no_eager_resched;
 
     if (auto *const old_owner = m_owner; old_owner != nullptr) {
         Self::begin_propagate(*this, *old_owner, REMOVE_SINGLE_EDGE_OP);
@@ -659,7 +670,8 @@ auto OwnedWaitQueue::park_and_assign_owner_locked(Thread *const curr,
                                                   time::Deadline const &deadline,
                                                   ParkAndAssignOwner const &locked,
                                                   Interruptible const interruptible,
-                                                  WaiterState::Place const *const place) -> Status {
+                                                  WaiterState::Place const *const place,
+                                                  WaitMode const mode) -> Status {
     verify_owned();
     auto &queue_lock = node_lock(*this);
     DEBUG_ASSERT(queue_lock.is_held() && node_lock(*curr).is_held());
@@ -667,6 +679,7 @@ auto OwnedWaitQueue::park_and_assign_owner_locked(Thread *const curr,
     bool const owner_changes = m_owner != locked.new_owner;
     drop_old_owner_locked(locked, curr);
 
+    curr->waiter_state().m_wait_mode = mode;
     auto const status =
         park_thread_preamble_locked(curr, deadline, ThreadSignals::None, interruptible, place);
     if (status == Status::Ok) {

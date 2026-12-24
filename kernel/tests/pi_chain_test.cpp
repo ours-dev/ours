@@ -1410,6 +1410,42 @@ namespace {
         Parker parker[2];
     };
 
+    /// A wake of two threads onto another CPU, watched from between the two.
+    struct BatchWake {
+        /// Far longer than a reschedule interrupt takes to arrive and be acted on.
+        constexpr static auto SETTLE = Milliseconds(2);
+
+        OwnedWaitQueue queue;
+        Parker parker[2];
+        usize notified = 0;
+        /// Whether the thread woken first ran while the second was still to be woken.
+        bool ran_early = false;
+        std::atomic<bool> done{false};
+    };
+
+    auto batch_waking_routine(void *arg) -> i32 {
+        auto &wake = *static_cast<BatchWake *>(arg);
+        OwnedWaitQueue::INotifyRequeueHook hook{
+            .allow = [](task::WaiterState const &) { return OwnedWaitQueue::WakeChoice::Take; },
+            .on_notify =
+                [wake = &wake] {
+                    if (++wake->notified == 2) {
+                        auto const until = time::SteadyClock::now() + BatchWake::SETTLE;
+                        while (time::SteadyClock::now() < until) {
+                            arch::spin_hint();
+                        }
+                        wake->ran_early = wake->parker[0].woken.load(std::memory_order_acquire) ||
+                                          wake->parker[1].woken.load(std::memory_order_acquire);
+                    }
+                    return true;
+                },
+            .on_requeue = [] { return false; },
+        };
+        auto _ = wake.queue.wake_threads(2, hook, OwnedWaitQueue::WakeOption::None);
+        wake.done.store(true, std::memory_order_release);
+        return 0;
+    }
+
     constexpr Step LINK_ALL[] = {
         {true, true, 0, "owner of Q0 added"}, {true, true, 1, "owner of Q1 added"},
         {false, true, 0, "T0 waits"},         {false, true, 1, "T1 waits"},
@@ -2196,6 +2232,51 @@ namespace {
 
     /// A wake that assigns the owner takes the old one away, and gives the
     /// queue to the thread it wakes, carrying what the rest weigh.
+    /// The CPU the threads go to is asked to reschedule once, when both are on its
+    /// queue: asked for each, a later thread takes the CPU from an earlier one
+    /// that has begun to run. A tick can do the same, so most attempts decide.
+    KTEST(PiWake, AWakeOfSeveralThreadsAsksTheirCpuOnce) {
+        if (Cpu::num_online_cpus() < 2) {
+            KTEST_SKIP("needs at least two online CPUs");
+        }
+
+        constexpr usize ATTEMPTS = 5;
+        usize early = 0;
+        for (usize attempt = 0; attempt < ATTEMPTS; ++attempt) {
+            auto *const wake = new (mm::ALLOC_KERNEL) BatchWake{};
+            ASSERT_NONNULL(wake, "allocate the wake");
+            for (auto &parker: wake->parker) {
+                ASSERT_TRUE(spawn_parker(parker, wake->queue, nullptr, task::DEFAULT_PRIORITY, 1),
+                            "spawn a parker");
+                if (!park(parker)) {
+                    FAIL("a parker parks; leaking the wake");
+                }
+            }
+
+            auto *const waker =
+                Thread::spawn("pi-wake", batch_waking_routine, wake, task::DEFAULT_PRIORITY);
+            ASSERT_NONNULL(waker, "spawn the waker");
+            waker->set_cpu_affinity_hard(CpuMask::of(static_cast<CpuNum>(0)));
+            auto _ = waker->detach();
+            auto _ = waker->resume();
+
+            auto const started = time::SteadyClock::now();
+            while (!wake->done.load(std::memory_order_acquire)) {
+                if (timed_out(started)) {
+                    FAIL("the waker finishes; leaking the wake");
+                }
+                auto _ = Thread::Current::sleep_for(POLL_INTERVAL, task::Interruptible::No);
+            }
+            if (!parkers_back(wake->parker, 2)) {
+                FAIL("both parkers come back; leaking the wake");
+            }
+            early += wake->ran_early;
+            delete wake;
+        }
+        EXPECT_TRUE(early * 2 < ATTEMPTS,
+                    "no woken thread runs before the wake has woken them all");
+    }
+
     KTEST(PiWake, AHandOffMakesTheWokenThreadTheOwner) {
         auto *const fixture = new (mm::ALLOC_KERNEL) Fixture{};
         ASSERT_NONNULL(fixture, "allocate the fixture");
