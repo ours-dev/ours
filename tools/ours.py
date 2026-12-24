@@ -12,6 +12,8 @@
     ./ours test --full        that, and large memory and NUMA
     ./ours test --variant tsan --variant up
                               those variants alone; `--list` names them all
+    ./ours check [--fix]      format, clang-tidy, documents and comments of
+                              the files you changed; `--base REV` for commits
     ./ours coverage           what the tests reach
     ./ours package            a Docker image that boots the system
 
@@ -83,6 +85,8 @@ FORWARDS = {
     ("check", "comments"): "scripts/verify_production_comments.py",
     ("check", "eyesight"): "scripts/lint_eyesight_comments.py",
     ("check", "external-refs"): "scripts/clean_external_comment_refs.py",
+    # After the longer names, which it would otherwise take.
+    ("check",): "scripts/check.py",
     ("fmt", "cpp"): "scripts/format_cpp.py",
     ("fmt", "gn"): "scripts/format_gn.py",
     ("ci",): "scripts/ci.py",

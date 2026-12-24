@@ -97,6 +97,10 @@ class Tests(unittest.TestCase):
             sys.executable, "$/.agents/skills/verify/scripts/boot_check.py",
             "--out", "$/out/bringup.x86"]])
 
+    def test_check_alone_is_the_check_of_your_changes(self):
+        self.assertEqual(ours.forwarded(["check", "--fix"]), ("scripts/check.py", ["--fix"]))
+        self.assertEqual(ours.forwarded(["check", "docs"]), ("scripts/lint_docs.py", []))
+
     def test_test_names_reach_the_boot_check(self):
         self.run_cli("test", "Steal.*", "//kernel/mm/tests:address-smoke")
         self.assertEqual(self.ran[0][-2:], ["Steal.*", "//kernel/mm/tests:address-smoke"])

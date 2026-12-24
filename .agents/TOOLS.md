@@ -38,6 +38,8 @@ manual scans. Run any Python script with `--help` for exact flags.
   build, host tests, dual-image QEMU boot (`dbg` + `rel`), and `ktest all`.
   `./ours test NAME...` runs only the tests named (`Suite.Case` or a host
   program's `//label`).
+- `./ours check [--fix] [--base REV]` — Format, clang-tidy, document and
+  comment checks of the files you changed.
 - `ninja -C <out> verify` — Host tests, plain and under sanitizers, and
   the boot matrix as build steps (`build/verify/BUILD.gn`); `verify_full` adds
   large memory and NUMA. `ninja -C <out> coverage` reports coverage.

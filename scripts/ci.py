@@ -94,6 +94,14 @@ class CiError(Exception):
     """The run could not be set up: an unknown base, an unreadable build."""
 
 
+# The checkers that judge the lines of the files they are given: name, script,
+# options that make it only report, and the files it takes. `./ours check`
+# (scripts/check.py) runs these over your changes.
+CHECKS = (("format-cpp", "format_cpp.py", ["--check"], SOURCE_SUFFIXES),
+          ("format-gn", "format_gn.py", ["--check"], GN_SUFFIXES),
+          ("lint-docs", "lint_docs.py", ["--changed"], (".md",)))
+
+
 def git(*args: str, cwd: Path = ROOT) -> str:
     result = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True,
                             env=git_env())
@@ -192,10 +200,7 @@ def check(base: str) -> bool:
     env = {**os.environ, BASE_VARIABLE: start}
     python = sys.executable
     results = []
-    groups = (("format-cpp", "format_cpp.py", ["--check"], SOURCE_SUFFIXES),
-              ("format-gn", "format_gn.py", ["--check"], GN_SUFFIXES),
-              ("lint-docs", "lint_docs.py", ["--changed"], (".md",)))
-    for name, script, flags, suffixes in groups:
+    for name, script, flags, suffixes in CHECKS:
         chosen = [path for path in paths if path.endswith(suffixes)]
         if not chosen:
             results.append(report(name, True, "nothing changed"))

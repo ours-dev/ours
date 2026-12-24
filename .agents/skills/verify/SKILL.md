@@ -131,7 +131,9 @@ compiled in. A NUMA boot whose `dbg.log` has no `numa: the ACPI SRAT
 describes` line was not one.
 
 For C++ edits, `cpp-write-and-verify` (clang-format and clang-tidy) comes
-first; this skill checks behaviour, that one checks the source.
+first; this skill checks behaviour, that one checks the source. `./ours check`
+runs those, the document and comment checks over everything you changed;
+`--fix` rewrites layout, `--base REV` also takes your commits since REV.
 
 ## One machine, many sessions
 
