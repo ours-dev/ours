@@ -157,3 +157,72 @@ None.
 1. Why does storing back the value just read change the status register?
 2. Why can a fake of plain memory not show this by itself, and what does the test do about it?
 3. Why does `program_bridge_io()`, which also writes a status register, do no harm?
+
+## A function decodes nothing while one of its BARs is sized, an I/O BAR included (2026-12-23)
+
+**Files**
+- `system/lib/pci/include/pci/bar.hpp` — `AutoDecodeDisabler`, a scope with memory and I/O decoding off; `size_bar()` opens it before the first BAR write, on both paths
+- `system/lib/pci/test/pci_test.cpp` — a new test: sizing leaves the command register and the BAR as they were
+- `docs/api/system/lib/pci/include/pci/bar.hpp.md` — generated
+- `docs/repairs/261223/pci.md` — item 3 is fixed, the last one, and the file is gone
+
+**Symptom**
+Latent, cannot be triggered today. It would be if an I/O BAR that is already decoding were sized. The virtio probe, the one caller for I/O, sizes only a BAR with no base.
+
+**Cause**
+For as long as a BAR holds all ones, that is its base as far as the device knows: a function that decodes answers at the top of the address space, where something else may live. The header of `bar.hpp` says the probe must be done with decoding off. `size_bar()` did so for a memory BAR only. Its I/O path came first and returned before the lines that turn decoding off, and those lines cleared the memory bit alone.
+
+The rule was a pair of statements in the middle of one path, so the other path could miss it without a sign.
+
+**Change**
+
+```cpp
+// before, on the memory path only, after the I/O path had returned
+auto const command = read_command(config, index);
+write_command(config, index, static_cast<u16>(command & ~COMMAND_MEMORY));
+...
+write_command(config, index, command);
+// after, before the paths part
+auto const no_decode = AutoDecodeDisabler{config, index};
+```
+
+The scope clears both bits, because a function's BARs may be of both kinds and the command register is the function's, not the BAR's. Its destructor puts the register back after the BAR has its base again, on every return.
+
+Rejected: the same pair of writes on the I/O path. It is the smaller change, and it leaves two places to forget one half of the pair in.
+
+**Reference**
+Linux `pci_read_bases()` (`drivers/pci/probe.c`): `PCI_COMMAND_DECODE_ENABLE`, memory and I/O, is cleared once around the sizing of every BAR. Two differences: Linux skips the writes when neither bit is set, and here one BAR is sized at a time, so each has its own pair.
+
+**Verification**
+QEMU's own record of what reached the device (`-trace pci_cfg_write -trace pci_cfg_read`), for the hot-plugged virtio disk, from the first write to the last of the sizing:
+
+| Before | After |
+|---|---|
+| | `write @0x4 <- 0x0` (decoding off) |
+| | `read @0x10 -> 0x1` |
+| `write @0x10 <- 0xffffffff` | `write @0x10 <- 0xffffffff` |
+| `read @0x10 -> 0xffffff81` | `read @0x10 -> 0xffffff81` |
+| `write @0x10 <- 0x1` | `write @0x10 <- 0x1` |
+| | `write @0x4 <- 0x0` (as it was) |
+
+- The NVMe disk's 64-bit BAR shows the same order, the command register before the first BAR write and after the last.
+- `IoservicePciBar.SizingPutsTheRegistersBack` covers a memory and an I/O BAR, sized and refused. It passed before the change too, since the I/O path did not touch the register. A build whose destructor leaves I/O decoding off fails it.
+- `./ours test --out out/pci.x86` on `d1b2493b` with this change: dbg PASS (48 passed, 5 skipped), rel PASS (46 passed, 8 skipped, 8/8 required), host tests 206 passed, `ktest` 188 passed, 0 failed, 40 skipped. The host tests under `--variant asan`: 206 passed. Among them pci 12, nvme 14, virtio 15.
+- Hot-plug on the rel image, through `./ours emu add-disk`: an NVMe and a virtio disk were claimed and published, and `info pci` shows the same BARs and bridge windows as before the change.
+- `clang-tidy` reports nothing in the three headers.
+- Not measured: a BAR sized while it decodes, on QEMU or on hardware.
+
+**Deliberately not done**
+- A host test that sees decoding off during the probe. The fake is plain memory and shows only what is left at the end. The trace is the evidence.
+- Skipping the writes when nothing decodes, as Linux does. They cost two accesses for each BAR of a hot-plugged disk.
+
+**How it was found**
+While the width of `Config`'s accesses was decided (the first entry of this day): whether a BAR may pass through a value nobody meant depends on whether it decodes meanwhile, and on the I/O path it did.
+
+**The user's prediction**
+None.
+
+**Three questions you should be able to answer**
+1. What does a device do with a BAR of all ones while its command register allows decoding?
+2. Why does sizing a memory BAR turn I/O decoding off as well?
+3. Why must the command register be written back after the BAR and not before?

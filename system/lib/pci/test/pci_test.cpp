@@ -240,6 +240,25 @@ TEST(IoservicePciBar, AssignAndEnable) {
     EXPECT_EQ(ecam.word(4, 0x14), static_cast<u32>(HIGH_BASE >> 32));
 }
 
+/// Sizing leaves the function as it was: the BAR holds its base and the
+/// command register the decode bits it had, also when the answer is refused.
+// NOLINTNEXTLINE(modernize-use-trailing-return-type): TEST expands to the definition.
+TEST(IoservicePciBar, SizingPutsTheRegistersBack) {
+    auto const unchanged_by_sizing = [](u32 const bar, u32 const mask, bool const is_sized) {
+        auto ecam = FakeEcam{};
+        ecam.place(5, 0x1234, 0x5678, 0x010000, {bar, 0, 0, 0, 0, 0});
+        ecam.set_mask(5, 0, mask);
+        ecam.word_at(5, 4, 0x0010'0007u); // io + memory + master
+        auto config = ecam.config();
+        EXPECT_EQ(pci::size_bar(config, 5, 0).is_ok(), is_sized);
+        return ecam.word(5, 4) == 0x0010'0007u && ecam.word(5, 0x10) == bar;
+    };
+    EXPECT_TRUE(unchanged_by_sizing(0x1000'0000u, 0xFFFF'8000u, true)); // memory
+    EXPECT_TRUE(unchanged_by_sizing(0x1000'0000u, 0x0u, false));
+    EXPECT_TRUE(unchanged_by_sizing(0xE001u, 0xFFFF'FF81u, true)); // I/O
+    EXPECT_TRUE(unchanged_by_sizing(0xE001u, 0x1u, false));
+}
+
 /// The status register is the upper half of the command register's dword, and
 /// its error bits are cleared by writing 1 to them. The dword here holds all
 /// ones and has no probe mask, so a 32-bit read answers 0: what a store of
