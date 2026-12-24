@@ -13,7 +13,36 @@ Decides which CPU a thread should be on, and when a busy CPU looks for more. It
 reads the CPUs' counts and loads without their locks and owns no queue: a thread
 is moved by the Scheduler it asks.
 
-Its one state is, for each CPU, when that CPU next looks.
+For each CPU it keeps that CPU's scheduling domains and when the CPU next looks.
+
+## ours::task::Scheduler::Balancer::domains
+
+```cpp
+[[nodiscard]]
+auto domains() const -> sched_domain::Domains const &;
+```
+
+This CPU's tiers, nearest first, the CPU itself in none of them.
+
+**Behavior**
+
+set once, at InitLevel::Threading, before any CPU but the first runs the
+scheduler, and read-only after, so any CPU may read it with no lock. Empty
+before that, so a look for work finds nothing. A CPU placed on another node
+later (CpuNodeMap::move()) does not change it (item 35 of
+docs/repairs/261103/kernel-task-sched.md).
+
+## ours::task::Scheduler::Balancer::set_domains
+
+```cpp
+auto set_domains(sched_domain::Domains const &domains) -> void;
+```
+
+Gives this CPU its tiers.
+
+**Preconditions**
+
+- Called once, at InitLevel::Threading, with no other CPU running the scheduler.
 
 ## ours::task::Scheduler::Balancer::balance_if_due
 
@@ -65,13 +94,12 @@ above that mean.
 
 **Behavior**
 
-the tiers of |thief|'s scheduling domains are tried nearest first
-(domains_of()), and the victim of a tier is its most loaded CPU among those
-holding as many threads as StealPolicy asks of that tier, the mean being over
-|thief| and every CPU of the tiers so far. A |thief| with nothing to run takes a
-first thread whatever it weighs. No run queue lock may be held, and calls for
-one thief are not serialised, so two together can take twice what the mean calls
-for.
+the tiers of |thief|'s scheduling domains are tried nearest first (domains()),
+and the victim of a tier is its most loaded CPU among those holding as many
+threads as StealPolicy asks of that tier, the mean being over |thief| and every
+CPU of the tiers so far. A |thief| with nothing to run takes a first thread
+whatever it weighs. No run queue lock may be held, and calls for one thief are
+not serialised, so two together can take twice what the mean calls for.
 
 **Returns**
 

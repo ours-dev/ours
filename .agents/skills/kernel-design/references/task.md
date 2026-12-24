@@ -70,12 +70,15 @@
   queue lock in the middle of the pick. It moves a thread in two steps, each
   under one run queue lock and never both, as `Scheduler::Current::deactivate()`
   does; no order of run queue locks is defined. What the scheduler looks at is a
-  table, not a question to the memory manager: `domains_of(cpu)`
-  (`kernel/lib/sched_domain`, built once from the node table in
+  table, not a question to the memory manager: each CPU's
+  `Scheduler::Balancer` holds its tiers nearest first, each of a kind
+  (`domains()`), built once from the node table in
   `kernel/kernel/task/scheduler_domains.cpp`, the one file of the scheduler that
-  knows `mm::CpuNodeMap`), the CPU's tiers nearest first, each of a kind (the
+  knows `mm::CpuNodeMap`; the pure part is `kernel/lib/sched_domain` (the
   user's call of 2026-11-05; it is the role of Linux's `sched_domain` and
-  Zircon's `CpuSearchSet`). A new kind of distance is one more kind of tier,
+  Zircon's `CpuSearchSet`). Every walk of the tiers goes through the one in
+  `Balancer` (2026-12-24, the user's call; not a shared table behind a free
+  function). A new kind of distance is one more kind of tier,
   built there, and its knobs. The numbers that say how deep a queue must be to
   be worth taking from and how many threads one look takes are knobs, named by
   `sched_domain::Knob` with a default and a range, kept by `task::StealPolicy`

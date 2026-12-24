@@ -69,7 +69,6 @@
 #include <ours/task/idle_thread.hpp>
 #include <ours/task/schedule.hpp>
 #include <ours/task/scheduler.hpp>
-#include <ours/task/scheduler_domains.hpp>
 #include <ours/task/scheduler_features.hpp>
 #include <ours/task/scheduler_state.hpp>
 #include <ours/task/thread.hpp>

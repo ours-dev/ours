@@ -15,7 +15,7 @@
 #include <ours/cpu_mask.hpp>
 #include <ours/task/balancer.hpp>
 #include <ours/task/scheduler.hpp>
-#include <ours/task/scheduler_domains.hpp>
+#include <ours/task/steal_policy.hpp>
 
 #include <string_view>
 

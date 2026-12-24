@@ -8,6 +8,7 @@
 #include <ours/task/scheduler.hpp>
 #include <ours/types.hpp>
 
+#include <sched_domain/sched_domain.hpp>
 #include <ustl/option.hpp>
 
 namespace ours::task {
@@ -15,10 +16,29 @@ namespace ours::task {
 /// CPUs' counts and loads without their locks and owns no queue: a thread is moved by the
 /// Scheduler it asks.
 ///
-/// Its one state is, for each CPU, when that CPU next looks.
+/// For each CPU it keeps that CPU's scheduling domains and when the CPU next looks.
 class Scheduler::Balancer {
   public:
     using Current = mm::CpuLocal::Current<Balancer>;
+
+    /// This CPU's tiers, nearest first, the CPU itself in none of them.
+    ///
+    /// Behavior: set once, at InitLevel::Threading, before any CPU but the first runs the
+    /// scheduler, and read-only after, so any CPU may read it with no lock. Empty before that, so a
+    /// look for work finds nothing. A CPU placed on another node later (CpuNodeMap::move()) does
+    /// not change it (item 35 of docs/repairs/261103/kernel-task-sched.md).
+    [[nodiscard]]
+    auto domains() const -> sched_domain::Domains const & {
+        return m_domains;
+    }
+
+    /// Gives this CPU its tiers.
+    ///
+    /// Pre:
+    ///   - Called once, at InitLevel::Threading, with no other CPU running the scheduler.
+    auto set_domains(sched_domain::Domains const &domains) -> void {
+        m_domains = domains;
+    }
 
     /// Takes waiting threads from a busier CPU (steal_work()) when StealPolicy::balance_period()
     /// has passed since this CPU last did.
@@ -44,7 +64,7 @@ class Scheduler::Balancer {
     /// Makes |thief| take queued threads from a CPU of |victims|: as many as bring it up to the
     /// mean load of the CPUs looked at, and no more than the victim holds above that mean.
     ///
-    /// Behavior: the tiers of |thief|'s scheduling domains are tried nearest first (domains_of()),
+    /// Behavior: the tiers of |thief|'s scheduling domains are tried nearest first (domains()),
     /// and the victim of a tier is its most loaded CPU among those holding as many threads as
     /// StealPolicy asks of that tier, the mean being over |thief| and every CPU of the tiers so
     /// far. A |thief| with nothing to run takes a first thread whatever it weighs. No run queue
@@ -91,6 +111,14 @@ class Scheduler::Balancer {
     static auto longest_steal_nanoseconds(CpuNum cpu) -> u64;
 
   private:
+    /// Asks |ask| about each of this CPU's tiers, nearest first, giving it the tier's kind and its
+    /// CPUs that are in |among|, and answers the first answer that is not none, or none.
+    template <typename F>
+    auto first_of_tiers(CpuMask const &among, F ask) const
+        -> std::invoke_result_t<F &, sched_domain::TierKind, CpuMask const &>;
+
+    sched_domain::Domains m_domains{};
+
     /// When this CPU next looks for a busier one. Read and written by this CPU alone.
     TimePoint<> m_next_balance{};
 };

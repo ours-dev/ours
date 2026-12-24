@@ -7,7 +7,7 @@
 #include <ours/cpu_mask.hpp>
 #include <ours/task/balancer.hpp>
 #include <ours/task/scheduler.hpp>
-#include <ours/task/scheduler_domains.hpp>
+#include <ours/task/steal_policy.hpp>
 #include <ours/task/thread.hpp>
 #include <ours/time/clock.hpp>
 
@@ -72,7 +72,7 @@ namespace {
         // As many as the tier between the two asks a CPU to hold before one is taken from it: one
         // runs and the rest wait. Across nodes that is more than within one.
         usize num_sharers = 0;
-        for (auto const &domain: task::domains_of(busy).view()) {
+        for (auto const &domain: task::Scheduler::Balancer::Current::get(busy).domains().view()) {
             if (domain.span.test(idle)) {
                 num_sharers = task::StealPolicy::min_runnable(domain.kind);
                 break;

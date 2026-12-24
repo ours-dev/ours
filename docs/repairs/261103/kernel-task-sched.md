@@ -268,7 +268,7 @@ None, this project's own tests.
 Medium: not reached today, since nothing moves a CPU between nodes at run time.
 
 **Symptom**
-Latent, cannot be triggered today: nothing calls `PmNode::set_cpu_node()`. `domains_of(cpu)` (`kernel/kernel/task/sched/domains.cpp`) is built once, at `InitLevel::Threading`, from `mm::CpuNodeMap`. `PmNode::set_cpu_node()` (`kernel/mm/pm_node.cpp`) moves a CPU between two live nodes at run time and updates the node table; it has no caller, and nothing tells the scheduler. After such a move a CPU would still be in the tier its old node gave it: `steal()` would count a CPU as near that is far, and the other way round. Read off the code, not run.
+Latent, cannot be triggered today: nothing calls `PmNode::set_cpu_node()`. A CPU's tiers (`Scheduler::Balancer::domains()`, filled by `kernel/kernel/task/scheduler_domains.cpp`) are built once, at `InitLevel::Threading`, from `mm::CpuNodeMap`. `PmNode::set_cpu_node()` (`kernel/mm/pm_node.cpp`) moves a CPU between two live nodes at run time and updates the node table; it has no caller, and nothing tells the scheduler. After such a move a CPU would still be in the tier its old node gave it: `steal()` would count a CPU as near that is far, and the other way round. Read off the code, not run.
 
 **Cause**
 The table is read-only after boot, so that `steal()` takes no lock to read it, and the memory manager has no hook through which a move could tell the scheduler (a call from `kernel/mm` into the scheduler would be a new edge; mm already includes task headers, `ours/task/thread.hpp` for one).
