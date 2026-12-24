@@ -18,6 +18,7 @@
 #include <ustl/chrono/duration.hpp>
 #include <ustl/collections/intrusive/list_hook.hpp>
 #include <ustl/collections/intrusive/set_hook.hpp>
+#include <ustl/util/enum_bits.hpp>
 
 // #include <cnl/fraction.hpp>
 
@@ -170,36 +171,32 @@ class Placement {
     static_assert(std::atomic<Value>::is_always_lock_free);
 };
 
-/// Whether a thread competes for a CPU, as its discipline records it. Not where it is, which is
-/// Placement's: this stays true for the running thread.
+/// A thread's membership in its scheduling discipline, protected by the run queue lock.
 class RunQueueState {
-    using Self = RunQueueState;
-
   public:
-    /// Is it able to enqueue itself?
-    auto is_active() const -> bool {
-        return m_queue_state == Disposition::Enqueued;
+    /// Whether the thread competes for the CPU, including while it runs.
+    ///
+    /// Behavior: a profile change can remove and restore membership without changing Placement.
+    [[nodiscard]]
+    constexpr auto is_active() const -> bool {
+        return !!(m_flags & Flags::Active);
     }
 
-    auto on_enqueue() -> void {
-        m_queue_state = Disposition::Enqueued;
+    constexpr auto on_enqueue() -> void {
+        m_flags |= Flags::Active;
     }
 
-    auto on_dequeue() -> void {
-        m_queue_state = Disposition::Associated;
+    constexpr auto on_dequeue() -> void {
+        m_flags &= ~Flags::Active;
     }
 
   private:
-    friend class SchedulerState;
-    friend class Scheduler;
-
-    enum class Disposition : u8 {
-        Unassociated,
-        Associated,
-        Enqueued,
-        Stolen,
+    enum class Flags : u8 {
+        Active = 0_bit,
     };
-    Disposition m_queue_state{Disposition::Unassociated};
+    USTL_ENABLE_INNER_ENUM_BITMASK(Flags);
+
+    Flags m_flags{};
 };
 
 /// The Fair discipline's private per-thread state, owned by the discipline that reads it. Nothing

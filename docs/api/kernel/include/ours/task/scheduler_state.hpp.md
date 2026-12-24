@@ -91,16 +91,21 @@ Keeps the CPU, which is where the thread was last.
 class RunQueueState
 ```
 
-Whether a thread competes for a CPU, as its discipline records it. Not where it
-is, which is Placement's: this stays true for the running thread.
+A thread's membership in its scheduling discipline, protected by the run queue
+lock.
 
 ## ours::task::RunQueueState::is_active
 
 ```cpp
-auto is_active() const -> bool;
+[[nodiscard]]
+constexpr auto is_active() const -> bool;
 ```
 
-Is it able to enqueue itself?
+Whether the thread competes for the CPU, including while it runs.
+
+**Behavior**
+
+a profile change can remove and restore membership without changing Placement.
 
 ## ours::task::FairState
 
