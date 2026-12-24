@@ -13,8 +13,6 @@ class WaitQueue final: public WaitQueueBase {
     WaitQueue() : WaitQueueBase(Type::Plain) {}
 
     using WaitQueueBase::park_thread;
-    using WaitQueueBase::park_thread_postamble;
-    using WaitQueueBase::park_thread_preamble_locked;
 
     auto park_thread_common(Thread *thread, time::Deadline, ThreadSignals) -> Status;
 
