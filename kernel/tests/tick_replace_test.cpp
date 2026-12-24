@@ -719,8 +719,6 @@ namespace {
         // On failure |result| leaks, as it does on a failure below.
         ASSERT_NONNULL(thread, "spawn the worker");
         thread->set_cpu_affinity_hard(CpuMask::of(result->cpu));
-        // detach() and resume() separately: detach_and_resume() is declared
-        // but has no definition yet.
         auto _ = thread->detach();
         auto _ = thread->resume();
 

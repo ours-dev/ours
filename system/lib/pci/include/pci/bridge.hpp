@@ -81,8 +81,7 @@ inline auto program_bridge_io(Config &bus0, usize const index, u16 const io_base
 /// word's bits, as a function's own enable is. A bridge with closed
 /// windows and a clear command forwards nothing.
 inline auto enable_bridge(Config &bus0, usize const index) -> void {
-    auto const command = bus0.read32(index, 4);
-    bus0.write32(index, 4, command | COMMAND_IO | COMMAND_MEMORY | COMMAND_MASTER);
+    enable_function(bus0, index);
 }
 } // namespace pci
 

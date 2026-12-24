@@ -266,6 +266,26 @@ static auto reschedule() -> void;
 Reschedules the current thread from non-atomic context; interrupts have been
 disabled.
 
+## ours::task::Thread::Current::yield_to
+
+```cpp
+static auto yield_to(Self *next) -> Status;
+```
+
+Gives the CPU to |next|, which is queued on this one.
+
+**Behavior**
+
+|next| is picked at the reschedule this call makes, ahead of what the discipline
+would choose. The caller stays queued. |next| must stay a valid thread for the
+length of the call.
+
+**Returns**
+
+- Ok: |next| ran before the caller ran again.
+- BadState: |next| is the caller, not queued on this CPU, or of another
+  discipline. Nothing was done.
+
 ## ours::task::Thread::Current::tid
 
 ```cpp

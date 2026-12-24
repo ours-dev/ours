@@ -41,6 +41,8 @@ class FakeEcam {
     auto place(usize const index, u16 const vendor, u16 const device, u32 const class_code,
                std::array<u32, 6> const &bars) -> void {
         word(index, 0, static_cast<u32>(vendor) | static_cast<u32>(device) << 16);
+        // As a reset leaves them: command clear, status naming a capabilities list.
+        word(index, 4, 0x0010'0000);
         word(index, 8, class_code << 8);
         for (auto i = usize{0}; i < 6; ++i) {
             word(index, 0x10 + i * 4, bars[i]);
@@ -74,7 +76,7 @@ class FakeEcam {
     }
 
     // The whole of bus 0: 256 function pages, the walk's full range.
-    std::array<u8, PAGE * pci::FUNCTIONS_PER_BUS> bytes_{};
+    alignas(u32) std::array<u8, PAGE * pci::FUNCTIONS_PER_BUS> bytes_{};
     std::array<u32, PAGE * pci::FUNCTIONS_PER_BUS / 4> masks_{};
 };
 
@@ -228,7 +230,7 @@ TEST(VirtioProbe, ClaimsTheVendorMatchAndKeepsItsBase) {
     EXPECT_EQ(found->index, 3u);
     EXPECT_EQ(found->io_base, 0xC000u);
     // Nothing was assigned: the command register is untouched.
-    EXPECT_EQ(ecam.word(3, 4), 0xFFFF'FFFFu);
+    EXPECT_EQ(ecam.word(3, 4), 0x0010'0000u);
 }
 
 /// The modern-only device id is driven by the same legacy interface.
@@ -304,7 +306,7 @@ TEST(VirtioProbe, AssignsTheUnassigned) {
     EXPECT_EQ(ecam.word(5, 0x10), 0xE001u);
     // The command register carries io + memory + master: the function
     // decodes and masters.
-    EXPECT_EQ(ecam.word(5, 4), 0x7u);
+    EXPECT_EQ(ecam.word(5, 4), 0x0010'0007u);
 }
 
 /// An arena with no room for the decode is the probe's failure, not a

@@ -47,9 +47,9 @@ struct Bar {
 };
 
 /// The command register's bits a driver enables once its bases are set.
-inline constexpr u32 COMMAND_IO = 0x1;
-inline constexpr u32 COMMAND_MEMORY = 0x2;
-inline constexpr u32 COMMAND_MASTER = 0x4;
+inline constexpr u16 COMMAND_IO = 0x1;
+inline constexpr u16 COMMAND_MEMORY = 0x2;
+inline constexpr u16 COMMAND_MASTER = 0x4;
 
 /// Reads the 32-bit BAR register |index| of function |index|--the caller's
 /// window is the config space itself.
@@ -60,6 +60,20 @@ inline auto read_bar(Config &config, usize const index, usize const bar) -> u32 
 
 inline auto write_bar(Config &config, usize const index, usize const bar, u32 const value) -> void {
     config.write32(index, 0x10 + bar * 4, value);
+}
+
+/// The command register of function |index|.
+[[nodiscard]]
+inline auto read_command(Config const &config, usize const index) -> u16 {
+    return config.read16(index, 0x4);
+}
+
+/// Writes the command register of function |index|, and not the status
+/// register above it.
+inline auto write_command(Config &config, usize const index, u16 const value) -> void {
+    // Status is the upper half of the same dword, and its error bits are cleared by writing 1 to
+    // them: storing a dword that was read would clear every error on record.
+    config.write16(index, 0x4, value);
 }
 
 /// Sizes the BAR |index| of function |index|: disables decode, stores all
@@ -89,8 +103,8 @@ inline auto size_bar(Config &config, usize const index, usize const bar)
     auto const original_high = is64 ? read_bar(config, index, high_reg) : 0;
 
     // Disable memory decode (the command register's bit 1) for the probe.
-    auto const command = config.read32(index, 4);
-    config.write32(index, 4, command & ~COMMAND_MEMORY);
+    auto const command = read_command(config, index);
+    write_command(config, index, static_cast<u16>(command & ~COMMAND_MEMORY));
 
     write_bar(config, index, bar, 0xFFFF'FFFF);
     auto const raw = read_bar(config, index, bar);
@@ -107,7 +121,7 @@ inline auto size_bar(Config &config, usize const index, usize const bar)
     if (is64 && bar < 5) {
         write_bar(config, index, high_reg, original_high);
     }
-    config.write32(index, 4, command);
+    write_command(config, index, command);
 
     // The size is the lowest set bit of the size mask (the mask's complement-plus-one, without the
     // width traps the complement carries): computed at 32 bits it caps a 64-bit BAR's decode at 4
@@ -147,8 +161,9 @@ inline auto assign_bar(Config &config, usize const index, usize const bar, Bar c
 /// Enables the function: memory and I/O decode, bus master. What a driver
 /// calls after its BARs are assigned.
 inline auto enable_function(Config &config, usize const index) -> void {
-    auto const command = config.read32(index, 4);
-    config.write32(index, 4, command | COMMAND_IO | COMMAND_MEMORY | COMMAND_MASTER);
+    auto const command = read_command(config, index);
+    write_command(config, index,
+                  static_cast<u16>(command | COMMAND_IO | COMMAND_MEMORY | COMMAND_MASTER));
 }
 } // namespace pci
 

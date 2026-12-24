@@ -479,3 +479,39 @@ None
 1. Why can a move that leaves the victim no lighter than the taker not be undone by the next look?
 2. Why does the gap rule apply to the first thread only?
 3. Why did a test thread that sleeps most of the time change what every look on its CPU saw?
+
+## The baseline's scheduler fixes meet `Placement` (2026-12-23)
+
+**Files**
+- `scheduler.cpp` — `yield_to_thread()`, `migrate_thread()`
+- `scheduler.hpp`, `scheduler_state.hpp`, `scheduler_pi.cpp` — the branch's side of the conflicts
+- `sched_stress.cpp` — counts steals through `Balancer`
+
+**Symptom**
+The baseline fixed a wake onto an offline CPU, a priority change racing a move, and `yield_to()` of a thread of another CPU, on the code this branch had restructured.
+
+**Cause**
+The two were made side by side.
+
+**Change**
+The first two need nothing here: `with_target_rq()` places by the rule of the baseline's `accepts()`, and `Placement` is one value, so no read of where a thread is can fall between two writes. So `accepts()`, `place_woken()` and `is_settled_on()` are not taken. The yield is ported: it asks `Placement` under this run queue lock and takes no PI lock, where the baseline tries the thread's, as where a thread is and whether it is queued were two fields there. A nomination is now cleared in `dequeue_thread()`, as the baseline does, so `migrate_thread()` no longer clears it itself.
+
+**Reference**
+The baseline's records in `docs/changes/261223/kernel-task.md`.
+
+**Verification**
+In the merge commit.
+
+**Deliberately not done**
+None.
+
+**How it was found**
+Merging the baseline.
+
+**The user's prediction**
+None
+
+**Three questions you should be able to answer**
+1. Why can a thread read as queued on this CPU not leave while this run queue lock is held?
+2. Why does one atomic value make the order of the two reads stop mattering?
+3. Why does a dequeue with Save keep the nomination?

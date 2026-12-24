@@ -355,8 +355,6 @@ namespace {
         observer->set_aspace(&aspace);
         auto const cpu = static_cast<CpuNum>((Cpu::id() + 1) % num_cpus);
         observer->set_cpu_affinity_hard(CpuMask::of(cpu));
-        // detach() and resume() separately: detach_and_resume() is declared
-        // but has no definition yet.
         auto _ = observer->detach();
         auto _ = observer->resume();
 

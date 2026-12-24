@@ -462,10 +462,6 @@ auto Scheduler::migrate_thread(Thread *thread) -> void {
         }
         if (state.placement().state == Placement::State::Queued &&
             state.runqueue_state().is_active()) {
-            // A directed yield's nomination is of a thread in this queue.
-            if (from.m_run_queue.m_next_thread == thread) {
-                from.m_run_queue.m_next_thread = nullptr;
-            }
             // It may have just been preempted here, with this CPU still on its stack.
             wait_until_off_cpu(*thread);
             from.deactivate_thread(thread, DequeueOptions::None);
@@ -871,6 +867,12 @@ auto Scheduler::dequeue_thread(Thread *thread, DequeueOptions options) -> Status
         return status;
     }
 
+    // A nomination names a thread queued here, so it goes with the thread. A
+    // dequeue with Save is put back before anything is picked.
+    if (thread == m_run_queue.m_next_thread && !(options & DequeueOptions::Save)) {
+        m_run_queue.m_next_thread = nullptr;
+    }
+
     DEBUG_ASSERT(m_run_queue.m_num_queued_threads > 0,
                  "Dequeueing thread {} from empty runqueue on CPU[{}]", thread->name(),
                  m_run_queue.m_which_cpu);
@@ -1011,10 +1013,11 @@ auto Scheduler::preempt_if_needed(Thread &thread, ustl::Option<Weight> const old
                                                                  old_weight);
 }
 
-/// The Active bit is the gate with_target_rq() reads under the
-/// target's run queue lock before it places a thread; clearing it under this
-/// CPU's lock means a placement either landed before -- and the thread is in
-/// the queue walked below -- or sees the CPU inactive and goes elsewhere.
+/// The Active bit is the gate with_target_rq() reads under the target's run queue
+/// lock before a thread is placed there; clearing it under this CPU's lock
+/// means a placement either landed before -- and the thread is in the queue
+/// walked below -- or sees the CPU inactive and, if the thread has an Active
+/// CPU to go to, goes there.
 ///
 /// The lock is dropped around each move: with_target_rq() takes
 /// the target's run queue lock, and holding two run queue locks at once is
@@ -1249,15 +1252,21 @@ auto Scheduler::Current::yield_to_thread(Thread *curr, Thread *thread) -> Status
     auto &curr_so = curr->scheduler_state();
     auto &next_so = thread->scheduler_state();
 
-    Status yielded;
+    Status yielded = Status::BadState;
     {
         Guard<SpinLock, IrqSave> guard{self.get_lock()};
 
-        if (curr_so.discipline() != next_so.discipline()) {
-            return Status::BadState;
+        // A thread read as queued here stays so while this lock is held: every way off this queue
+        // takes it, and Placement is one value, so no move under way can be read half done. The
+        // caller reads as Running and is refused with the rest.
+        auto const at = next_so.placement();
+        auto const queued_here = at.state == Placement::State::Queued &&
+                                 at.cpu == self.m_run_queue.m_which_cpu &&
+                                 next_so.runqueue_state().is_active() && thread->is_state_ready();
+        if (queued_here && curr_so.discipline() == next_so.discipline()) {
+            yielded = curr_so.schedule()->yield_to_thread(self.m_run_queue, curr, thread);
         }
 
-        yielded = curr_so.schedule()->yield_to_thread(self.m_run_queue, curr, thread);
         if (Status::Ok == yielded) {
             SCHEDULE_YIELD_PAST.add(1);
         }

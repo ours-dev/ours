@@ -151,8 +151,6 @@ namespace {
             delete c;
             FAIL("spawn the waiter");
         }
-        // detach() and resume() separately: detach_and_resume() is declared
-        // but has no definition yet.
         auto _ = waiter->detach();
         auto _ = waiter->resume();
 

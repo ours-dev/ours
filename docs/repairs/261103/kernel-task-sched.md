@@ -1,6 +1,6 @@
 # kernel-task-sched outstanding repairs
 
-Fair (`fair.hpp`, `fair.cpp`) is the author's, and off by default (`sched_normal_discipline` is `"rr"`). It was renamed onto the current framework on 2026-11-03, mechanically, and its two `deadline()` lines were then given the virtual-clock reading the author chose (`docs/changes/261103/kernel-task-sched.md`). The direction of the weights, the scale of the average, the clock the run queue reads, the queue's zero and its running thread were fixed on 2026-11-03 (`docs/changes/261103/kernel-task-sched.md`); their items 1, 2, 3, 5, 6, 15 and 16 are gone (item 5 is the three helpers that now take their `RunQueue`, item 15 the exact `WeightedTime` sum), and items 4 and 12, `FairRunQueue::for_each` and the preemption-timer block, were fixed on 2026-11-04. The numbers are not reused, because the change records cite them (so they are not contiguous, and items 13, 14 and 17, which those fixes left open (items 9 and 18, the request that every pick restarted and the lag that was not rescaled at a placement, were fixed on 2026-12-22, `docs/changes/261222/kernel-task-sched.md`), item 20, found while the Fair lane was brought up, and items 23 to 26, 30, 31 and 33 to 39, left by the idle-thread steal and the looks of a busy CPU (item 27, the audit of the callers of `CpuLocal::access()`, was done and became items 28 to 33; items 28, 29 and 32 were fixed the same day in their own commits), are at the end; item 21, work stealing, was fixed on 2026-11-05, and item 22, a busy CPU short of the mean by less than a thread, on 2026-12-23). What is left is below. With `SCHED_NORMAL_DISCIPLINE_FAIR` on, `fair.cpp` and `scheduler.cpp` have no diagnostics: Fair compiles, links and boots in a lane built with `--args 'sched_normal_discipline="fair"'` (`tools/set.py bringup.x86 --out out/fair-on ...`). Items 7 to 11 compile; they are wrong or missing, or (item 8) a question for the author. Every claim below was read off the code, and the arithmetic was recomputed from the constants, except those marked observed, which were run in that lane.
+Fair (`fair.hpp`, `fair.cpp`) is the author's, and off by default (`sched_normal_discipline` is `"rr"`). It was renamed onto the current framework on 2026-11-03, mechanically, and its two `deadline()` lines were then given the virtual-clock reading the author chose (`docs/changes/261103/kernel-task-sched.md`). The direction of the weights, the scale of the average, the clock the run queue reads, the queue's zero and its running thread were fixed on 2026-11-03 (`docs/changes/261103/kernel-task-sched.md`); their items 1, 2, 3, 5, 6, 15 and 16 are gone (item 5 is the three helpers that now take their `RunQueue`, item 15 the exact `WeightedTime` sum), and items 4 and 12, `FairRunQueue::for_each` and the preemption-timer block, were fixed on 2026-11-04. The numbers are not reused, because the change records cite them (so they are not contiguous, and items 13, 14 and 17, which those fixes left open (items 9 and 18, the request that every pick restarted and the lag that was not rescaled at a placement, were fixed on 2026-12-22, `docs/changes/261222/kernel-task-sched.md`), item 20, found while the Fair lane was brought up, and items 23, 24, 30, 33 to 37, 39 and 40, left by the idle-thread steal and the looks of a busy CPU (item 27, the audit of the callers of `CpuLocal::access()`, was done and became items 28 to 33; items 28, 29 and 32 were fixed the same day in their own commits), are at the end; item 21, work stealing, was fixed on 2026-11-05, and item 22, a busy CPU short of the mean by less than a thread, on 2026-12-23). What is left is below. With `SCHED_NORMAL_DISCIPLINE_FAIR` on, `fair.cpp` and `scheduler.cpp` have no diagnostics: Fair compiles, links and boots in a lane built with `--args 'sched_normal_discipline="fair"'` (`tools/set.py bringup.x86 --out out/fair-on ...`). Items 7 to 11 compile; they are wrong or missing, or (item 8) a question for the author. Every claim below was read off the code, and the arithmetic was recomputed from the constants, except those marked observed, which were run in that lane.
 
 ## 7. A thread that was never enqueued has a slice of zero
 
@@ -202,26 +202,6 @@ Zircon `Scheduler::StealWork()` and its search set ordered by cache distance (`s
 **Acceptance**
 The report exists, shows the throughput and the latency distribution per threshold on hardware with at least two nodes, and names the value kept.
 
-## 26. No test moves a thread while the priority-inheritance walk changes it
-
-**Severity**
-Low: a missing test. The check the walk needs is in the code.
-
-**Symptom**
-None observed. `Scheduler::Pi::common()` reaches the thread's run queue through `Scheduler::with_thread_rq()`, which waits out a move, but nothing exercises the walk against one.
-
-**Cause**
-`override_stress` changes profiles while two threads hand a CPU to each other; nothing runs it against `steal()` or `deactivate()` and compares the queue counts with the queues' contents.
-
-**Change**
-A stress that changes a thread's priority while another CPU moves it.
-
-**Reference**
-None, this project's own design.
-
-**Acceptance**
-The stress runs with `steal()` moving the thread and ends with the queue counts equal to the queues' contents.
-
 ## 30. `DpcRunner::enqueue()` resolves the CPU twice
 
 **Severity**
@@ -361,3 +341,23 @@ Linux balances from the tick on a decayed average (`sched_balance_trigger()`, PE
 
 **Acceptance**
 The observation above, with the polling thread left on the CPU that came back: the CPUs differ by at most one within a second.
+
+## 40. An idle CPU took one thread of twenty where its share was two, once
+
+**Severity**
+Low: one failure of a test, not reproduced.
+
+**Symptom**
+`Steal.IdleCpuTakesQueuedThreadsByNodeAndAffinity` failed at "the idle CPU takes its share of the mean" (`took 1 of 20, the mean over 8 CPUs allows 2 to 2, batch 4`), on 2026-12-23, Fair build, eight CPUs, in the fifth round of a batch. 60 runs in a row afterwards did not repeat it. The baseline records the same test failing now and then under Fair (`docs/changes/261223/kernel-task.md`).
+
+**Cause**
+Not established. A thread running on the thief as it looks would give this figure: the thief is then not idle, and what it is short of the mean rounds down to one thread. Item 39 is the same reading of an instant.
+
+**Change**
+Log the thief's load and the mean the look used when the count is out, and run until it fails.
+
+**Reference**
+None, this project's own test.
+
+**Acceptance**
+A failing run whose figures name the cause, or 500 runs on eight CPUs without one.

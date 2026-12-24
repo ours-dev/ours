@@ -650,10 +650,6 @@ auto Fair::yield_thread(RunQueue &runtime, Thread *curr) -> void {
 auto Fair::yield_to_thread(RunQueue &runtime, Thread *curr, Thread *next) -> Status {
     runtime.queue<Discipline::Normal>().verify();
 
-    if (!next->scheduler_state().runqueue_state().is_active()) {
-        return Status::BadState;
-    }
-
     update_thread(runtime, curr);
     runtime.nominate_next_thread(next);
     return Status::Ok;

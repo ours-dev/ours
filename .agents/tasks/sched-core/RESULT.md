@@ -18,7 +18,7 @@ The design first sketched a returned guard; `with_thread_rq` / `with_target_rq` 
 S2 was split in two, and `Placement` leaves the queued bit to the disciplines: see `DESIGN.md`.
 
 ## Found along the way
-Repair item 26's check was already in the code; what remains is its test (`docs/repairs/261103/kernel-task-sched.md`). 260903 scheduler item 6 (spin with no exit) is closed by the same change.
+Repair item 26's check was already in the code, and its test is the baseline's `SchedStress.Mixed`. 260903 scheduler item 6 (spin with no exit) is closed by the same change.
 
 ## Not done
 Reason enums for enqueue and dequeue, and a guard that collects reschedule requests: see `DESIGN.md`. Repair item 23, only the busiest CPU of a tier is tried, and item 39, a look made from a preemption counts the waker.

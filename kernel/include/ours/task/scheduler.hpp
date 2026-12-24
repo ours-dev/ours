@@ -418,8 +418,8 @@ class Scheduler {
     auto balance_if_due() -> void;
 
     /// [MP] Takes migrating_threads_lock only long enough to swap the list
-    /// out, then works on the private copy unlocked. Same TA_EXCLUDES logic as
-    /// do_unpark_thread(): the lock is acquired and released within.
+    /// out, then works on the private copy unlocked. TA_EXCLUDES and not
+    /// TA_ACQUIRE: the lock is acquired and released within.
     TA_EXCLUDES(m_run_queue.m_migrating_threads_lock)
     auto process_migrating_threads(SchedTime now) -> void;
 
