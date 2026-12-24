@@ -94,3 +94,66 @@ None.
 1. Why did the write that turns decoding off disappear together with the load of the BAR?
 2. Why did the same function keep every access in the drivers, and which change to a caller would have ended that?
 3. Why does `u8 volatile` without a register-wide access make a BAR write worse than the plain bytes did?
+
+## Changing the command register leaves the status register alone (2026-12-23)
+
+**Files**
+- `system/lib/pci/include/pci/pci.hpp` — `Config::write16()`
+- `system/lib/pci/include/pci/bar.hpp` — `read_command()` and `write_command()`, 16 bits each; `size_bar()` and `enable_function()` use them; the `COMMAND_*` bits are `u16`
+- `system/lib/pci/include/pci/bridge.hpp` — `enable_bridge()` calls `enable_function()`, whose body it repeated
+- `system/lib/pci/test/pci_test.cpp`, `system/lib/nvme/test/nvme_test.cpp`, `system/lib/virtio/test/virtio_test.cpp` — a new test, and the fake function starts with the command and status a reset leaves
+- `docs/api/system/lib/pci/include/pci/` — generated
+- `docs/repairs/261223/pci.md` — item 2 is fixed and removed
+
+**Symptom**
+Latent, not observed. A function's recorded errors (master abort, target abort, parity) were gone once its driver had sized its BAR or enabled it. Nothing here reads them yet.
+
+**Cause**
+The dword at offset 4 is two registers, command below and status above, and they do not take a write the same way. Command keeps what is stored. An error bit of status is cleared by storing 1 to it and left alone by storing 0. Reading the dword, changing one command bit and storing it back is right for command. For status it stores a 1 exactly where an error is recorded.
+
+So "write back what was read" is not a way to leave a register unchanged. For a register whose bits are cleared by a 1, the write that changes nothing is one that does not reach it, or one of zeros.
+
+Two tests had the damage written into them. The nvme and virtio probe tests expected `0x0000'0007` after enabling a function whose status half had held `0xFFFF`.
+
+**Change**
+
+```cpp
+// before, in size_bar(), enable_function() and enable_bridge()
+auto const command = config.read32(index, 4);
+config.write32(index, 4, command | COMMAND_IO | COMMAND_MEMORY | COMMAND_MASTER);
+// after
+auto const command = read_command(config, index);
+write_command(config, index,
+              static_cast<u16>(command | COMMAND_IO | COMMAND_MEMORY | COMMAND_MASTER));
+```
+
+The width is said once, in `write_command()`, next to the reason.
+
+Rejected: a 32-bit write with the upper half zero, `command & 0xFFFF`. It has the same effect, but it still writes a register it does not mean to, and every caller would have to remember the mask.
+
+**Reference**
+Linux `pci_read_bases()` (`drivers/pci/probe.c`) and `pci_enable_resources()` (`drivers/pci/setup-res.c`): `pci_read_config_word()` and `pci_write_config_word()` on `PCI_COMMAND`.
+
+**Verification**
+- `IoservicePciBar.CommandWritesLeaveTheStatusAlone` fails for all three functions before the change and passes after it. Plain memory does not clear a bit on a 1, so the test lets the 32-bit read of that dword answer something else than it holds: a store of what was read then shows in the status half.
+- `pci::size_bar` in the built `nvme` and `virtio-blk`: the command register is read with `movzwl` and written with `movw`, before the first BAR write and after the last. In both `probe()` functions, enabling is one `orw $0x7` at offset 4. No 32-bit write at offset 4 is left.
+- The probe of the entry above still has every access, in order.
+- `./ours test --out out/pci.x86` on `c72c1938` with this change: dbg PASS (48 passed, 5 skipped), rel PASS (46 passed, 8 skipped, 8/8 required), host tests 206 passed, `ktest` 188 passed, 0 failed, 40 skipped. The host tests under `--variant asan`: 206 passed. Among them pci 11, nvme 14, virtio 15.
+- Hot-plug on the rel image, through `./ours emu add-disk`: an NVMe and a virtio disk were claimed and published, and `info pci` shows the same BARs and bridge windows as before the change.
+- `clang-tidy` reports nothing in the three headers.
+- Not measured: an error bit that survives on a real function. QEMU was not made to record one.
+
+**Deliberately not done**
+- I/O decoding stays on while an I/O BAR is sized. Item 3 of `docs/repairs/261223/pci.md`.
+- `program_bridge_io()` stores a dword whose upper half is the bridge's secondary status, with the same kind of bits. It stores zeros there, which clears nothing.
+
+**How it was found**
+While the width of `Config`'s accesses was compared with Linux's (the entry above): Linux writes the command register as a word, and this library wrote a dword.
+
+**The user's prediction**
+None.
+
+**Three questions you should be able to answer**
+1. Why does storing back the value just read change the status register?
+2. Why can a fake of plain memory not show this by itself, and what does the test do about it?
+3. Why does `program_bridge_io()`, which also writes a status register, do no harm?
