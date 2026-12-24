@@ -384,7 +384,7 @@ namespace {
     auto steals_in_all(CpuNum const (&cpus)[CPUS_NEEDED]) -> u64 {
         u64 sum = 0;
         for (auto const cpu: cpus) {
-            sum += task::Balancer::num_steals(cpu);
+            sum += task::Scheduler::Balancer::num_steals(cpu);
         }
         return sum;
     }

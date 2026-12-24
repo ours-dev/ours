@@ -3,7 +3,7 @@
 ///
 /// The scheduling domains of each CPU: the tiers of CPUs it looks at for work. The scheduler reads
 /// this table and nothing else to know what is near; where it comes from is domains.cpp's business,
-/// so Balancer::steal_work() never asks the memory manager about nodes. The numbers that
+/// so Scheduler::Balancer::steal_work() never asks the memory manager about nodes. The numbers that
 /// steer the walk are StealPolicy's.
 #ifndef OURS_TASK_SCHEDULER_DOMAINS_HPP
 #define OURS_TASK_SCHEDULER_DOMAINS_HPP 1

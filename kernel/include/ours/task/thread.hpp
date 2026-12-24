@@ -516,7 +516,6 @@ namespace task {
         friend IdleThread;
 
         friend Scheduler;
-        friend class Balancer;
         // For the walk over a CPU's queued threads, which turns each queued
         // context back into its thread (RunQueue::for_each_thread()).
         friend RunQueue;
@@ -653,7 +652,7 @@ namespace task {
         /// PI-locked section. If spawn_etc() on the same CPU held this lock with interrupts on, a
         /// tick could preempt it mid-section and the exiting thread would spin on a lock whose
         /// holder sits in this CPU's run queue, which never reschedules while it spins. Another CPU
-        /// taking the holder (Balancer::steal_work()) does not save this. Once any holder
+        /// taking the holder (Scheduler::Balancer::steal_work()) does not save this. Once any holder
         /// runs with interrupts off, all of them must.
         static lockdep::Lock<sync::SpinLock> SPAWNED_THREADS_LOCK;
 

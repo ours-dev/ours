@@ -50,7 +50,18 @@ namespace {
     };
 } // namespace
 
-auto Balancer::select_target_cpu(Thread *thread) -> CpuNum {
+auto Scheduler::Balancer::balance_if_due() -> void {
+    auto const period = StealPolicy::balance_period();
+    auto const now = time::SteadyClock::now();
+    if (period.count() == 0 || now < m_next_balance) {
+        return;
+    }
+    // Set first: the look lets a preemption in as it ends, which comes back here.
+    m_next_balance = now + period;
+    auto _ = steal_work(Cpu::id(), Cpu::online_mask());
+}
+
+auto Scheduler::Balancer::select_target_cpu(Thread *thread) -> CpuNum {
     DEBUG_ASSERT(thread);
 
     auto &se = thread->scheduler_state();
@@ -99,7 +110,7 @@ auto Balancer::select_target_cpu(Thread *thread) -> CpuNum {
     return target_cpu;
 }
 
-auto Balancer::idle_cpu_for(Thread &waiter, CpuNum const busy, CpuMask const &except)
+auto Scheduler::Balancer::idle_cpu_for(Thread &waiter, CpuNum const busy, CpuMask const &except)
     -> ustl::Option<CpuNum> {
     if (!StealPolicy::enabled()) {
         return ustl::none();
@@ -129,7 +140,7 @@ auto Balancer::idle_cpu_for(Thread &waiter, CpuNum const busy, CpuMask const &ex
     return ustl::none();
 }
 
-auto Balancer::steal_work(CpuNum const thief, CpuMask const &victims) -> usize {
+auto Scheduler::Balancer::steal_work(CpuNum const thief, CpuMask const &victims) -> usize {
     auto &here = Scheduler::Current::get(thief);
     // A CPU that is not active takes nothing: it is going offline, or has not started, and what it
     // took would wait on a queue nobody serves.
@@ -206,19 +217,19 @@ auto Balancer::steal_work(CpuNum const thief, CpuMask const &victims) -> usize {
     return 0;
 }
 
-auto Balancer::num_steal_looks(CpuNum const cpu) -> u64 {
+auto Scheduler::Balancer::num_steal_looks(CpuNum const cpu) -> u64 {
     return static_cast<u64>(SCHEDULE_STEAL_LOOKS.get(cpu));
 }
 
-auto Balancer::num_steals(CpuNum const cpu) -> u64 {
+auto Scheduler::Balancer::num_steals(CpuNum const cpu) -> u64 {
     return static_cast<u64>(SCHEDULE_STEALS.get(cpu));
 }
 
-auto Balancer::steal_nanoseconds(CpuNum const cpu) -> u64 {
+auto Scheduler::Balancer::steal_nanoseconds(CpuNum const cpu) -> u64 {
     return static_cast<u64>(SCHEDULE_STEAL_NS.get(cpu));
 }
 
-auto Balancer::longest_steal_nanoseconds(CpuNum const cpu) -> u64 {
+auto Scheduler::Balancer::longest_steal_nanoseconds(CpuNum const cpu) -> u64 {
     return static_cast<u64>(SCHEDULE_STEAL_MAX_NS.get(cpu));
 }
 } // namespace ours::task

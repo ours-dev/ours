@@ -4,17 +4,32 @@
 #define OURS_TASK_BALANCER_HPP 1
 
 #include <ours/cpu_mask.hpp>
+#include <ours/mm/cpu_local.hpp>
+#include <ours/task/scheduler.hpp>
 #include <ours/types.hpp>
 
 #include <ustl/option.hpp>
 
 namespace ours::task {
-class Thread;
-
-/// Decides which CPU a thread should be on. It reads the CPUs' counts and loads without their
-/// locks and owns no queue: a thread is moved by the Scheduler it asks.
-class Balancer {
+/// Decides which CPU a thread should be on, and when a busy CPU looks for more. It reads the
+/// CPUs' counts and loads without their locks and owns no queue: a thread is moved by the
+/// Scheduler it asks.
+///
+/// Its one state is, for each CPU, when that CPU next looks.
+class Scheduler::Balancer {
   public:
+    using Current = mm::CpuLocal::Current<Balancer>;
+
+    /// Takes waiting threads from a busier CPU (steal_work()) when StealPolicy::balance_period()
+    /// has passed since this CPU last did.
+    ///
+    /// Behavior: the end of every slice is a preemption, and there is no tick to do this from.
+    ///
+    /// Pre:
+    ///   - This object is the calling CPU's (Current::get()), called from a preemption with no run
+    ///     queue lock held.
+    auto balance_if_due() -> void;
+
     /// The CPU for |thread|, which is in no queue: the one its discipline prefers, else the one
     /// holding the fewest threads among the active CPUs |thread| may run on.
     ///
@@ -74,6 +89,10 @@ class Balancer {
     /// The nanoseconds of the longest look for |cpu|, counted as steal_nanoseconds() counts.
     [[nodiscard]]
     static auto longest_steal_nanoseconds(CpuNum cpu) -> u64;
+
+  private:
+    /// When this CPU next looks for a busier one. Read and written by this CPU alone.
+    TimePoint<> m_next_balance{};
 };
 } // namespace ours::task
 

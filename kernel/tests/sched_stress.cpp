@@ -659,7 +659,7 @@ namespace {
     auto total_steals() -> u64 {
         u64 total = 0;
         Cpu::online_mask().for_each(
-            [&](CpuNum const cpu) { total += task::Balancer::num_steals(cpu); });
+            [&](CpuNum const cpu) { total += Scheduler::Balancer::num_steals(cpu); });
         return total;
     }
 

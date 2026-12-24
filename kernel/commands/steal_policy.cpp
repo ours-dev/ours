@@ -27,7 +27,7 @@
 namespace ours {
 namespace {
     using sched_domain::Knob;
-    using task::Balancer;
+    using Balancer = task::Scheduler::Balancer;
     using task::Scheduler;
     using task::StealPolicy;
 

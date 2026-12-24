@@ -49,14 +49,18 @@
   discipline renews a spent slice in `update_thread()` (2026-12-23; not a change
   to each discipline's `set_next_thread()`, which would have meant editing
   `fair.cpp`).
-- Which CPU a thread should be on is `Balancer`'s to decide
-  (`select_target_cpu()`, `steal_work()`); taking a thread off one queue and
+- Which CPU a thread should be on is `Scheduler::Balancer`'s to decide
+  (`select_target_cpu()`, `steal_work()`), and it keeps each CPU's time of its
+  next look. It is nested in `Scheduler` as `Pi` is, and defined in
+  `balancer.hpp` for its callers outside; not a by-value member of
+  `Scheduler`, which would put its whole definition in `scheduler.hpp` (the
+  user's call of 2026-12-24). Taking a thread off one queue and
   onto another is `Scheduler`'s (`pull_queued()`), which alone knows which
   threads may move (2026-12-23; not a balancer that walks run queues itself,
   which would have to keep `on_cpu` and placement right a second time). Work
   stealing is a pull by a CPU for itself, made by its idle thread before it
-  halts (`Balancer::steal_work()`, called from `IdleThread::run()`; the user's
-  call of 2026-11-05) and callable by any CPU for any CPU, so that a load
+  halts (`Scheduler::Balancer::steal_work()`, from `IdleThread::run()`; the
+  user's call of 2026-11-05) and callable by any CPU for any CPU, so that a load
   balancer can make one CPU take work for another (the user's call of
   2026-11-06). It holds preemption off for the whole call, takes no lock on
   entry, and two calls at once for one thief are not serialised (repair item

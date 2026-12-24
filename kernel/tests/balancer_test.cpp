@@ -102,7 +102,7 @@ namespace {
 
         auto either = CpuMask::of(busy);
         either.set(idle);
-        auto const steals = task::Balancer::num_steals(idle);
+        auto const steals = task::Scheduler::Balancer::num_steals(idle);
         for (auto *const thread: threads) {
             if (thread != nullptr) {
                 thread->set_cpu_affinity_hard(either);
@@ -110,7 +110,7 @@ namespace {
         }
         // Nothing but the change of affinity tells |idle|. Short, as a timer may wake it later.
         _ = Thread::Current::sleep_for(TAKEN_WITHIN, task::Interruptible::No);
-        auto const taken = task::Balancer::num_steals(idle) - steals;
+        auto const taken = task::Scheduler::Balancer::num_steals(idle) - steals;
 
         STOP.store(true, std::memory_order_release);
         bool joined = true;
@@ -154,7 +154,7 @@ namespace {
             }
         }
 
-        auto const steals = task::Balancer::num_steals(other);
+        auto const steals = task::Scheduler::Balancer::num_steals(other);
         auto either = CpuMask::of(crowded);
         either.set(other);
         for (auto *const thread: extra) {
@@ -164,7 +164,7 @@ namespace {
         }
         // Both CPUs stay busy throughout, so no idle loop looks for them.
         auto _ = Thread::Current::sleep_for(WINDOW, task::Interruptible::No);
-        auto const taken = task::Balancer::num_steals(other) - steals;
+        auto const taken = task::Scheduler::Balancer::num_steals(other) - steals;
 
         STOP.store(true, std::memory_order_release);
         bool joined = true;

@@ -64,7 +64,7 @@
 namespace ours {
 namespace {
     using task::AutoPreemptDisabler;
-    using task::Balancer;
+    using Balancer = task::Scheduler::Balancer;
     using task::Scheduler;
     using task::StealPolicy;
     using task::Thread;
