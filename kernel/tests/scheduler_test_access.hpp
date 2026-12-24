@@ -13,6 +13,8 @@
 #include <ours/task/scheduler.hpp>
 #include <ours/task/thread.hpp>
 
+#include <arch/auto_interrupt_disabler.hpp>
+
 namespace ours::task {
 /// What the tests read of a CPU's scheduler and ask of it, each in one hold of its run queue lock.
 /// The scheduler's one friend among the tests, so it is defined once, here.
@@ -31,6 +33,12 @@ struct SchedulerTestAccess {
     /// What |thread| has been charged so far. Its own to read while it runs.
     static auto exec_runtime(Thread &thread) -> SchedDuration {
         return Scheduler::state_of(thread).exec_runtime();
+    }
+
+    /// The calling thread's switch counts, sampled without a preemption between them.
+    static auto current_switches() -> SchedulerState::Metrics {
+        arch::AutoInterruptDisabler const no_interrupts;
+        return Scheduler::state_of(*Thread::Current::get()).m_metrics;
     }
 
     /// Gives |thread|, which has not run yet, a slice of |slice| in place of the scheduling period,

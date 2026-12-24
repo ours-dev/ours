@@ -21,6 +21,14 @@ static auto exec_runtime(Thread &thread) -> SchedDuration;
 
 What |thread| has been charged so far. Its own to read while it runs.
 
+## ours::task::SchedulerTestAccess::current_switches
+
+```cpp
+static auto current_switches() -> SchedulerState::Metrics;
+```
+
+The calling thread's switch counts, sampled without a preemption between them.
+
 ## ours::task::SchedulerTestAccess::set_slice
 
 ```cpp

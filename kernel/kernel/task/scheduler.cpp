@@ -781,7 +781,6 @@ auto Scheduler::reschedule_common(Thread *curr, Mode mode) -> void {
     // Read once: a thread that blocks says so before it calls, under its PI lock, which it keeps.
     // A running one holds no lock of its own.
     auto const is_blocking = !curr->is_state_running();
-    auto const is_involuntary = !is_blocking;
     DEBUG_ASSERT(!is_blocking || curr->get_pi_lock().lock().is_held(),
                  "thread {} blocks without its PI lock", curr->name());
 
@@ -804,7 +803,7 @@ auto Scheduler::reschedule_common(Thread *curr, Mode mode) -> void {
             // |guard| release point.
             return;
         }
-    } else if (!is_involuntary) {
+    } else if (is_blocking) {
         // The |curr| is sleeping. It leaves the queue here, and its placement says so once it has
         // left the CPU (put_prev_thread()): not Migrating, which promises an imminent landing on
         // another CPU's runqueue and would make `activate_thread` mistake the eventual wakeup for
@@ -842,7 +841,7 @@ auto Scheduler::reschedule_common(Thread *curr, Mode mode) -> void {
         return;
     }
 
-    curr->scheduler_state().metric().inc_context_switch_count(is_involuntary);
+    curr->scheduler_state().record_context_switch(is_blocking);
     m_num_switches += 1;
 
     // Note `m_spinlock` (namely lock of runqueue) will be droped in Self::switch_context.

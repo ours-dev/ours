@@ -234,19 +234,6 @@ struct RrState {
     u64 ticket;
 };
 
-struct Metric {
-    auto inc_context_switch_count(bool is_involuntary) -> void {
-        if (is_involuntary) {
-            num_uneager_context_switch += 1;
-        } else {
-            num_eager_context_switch += 1;
-        }
-    }
-
-    usize num_eager_context_switch;
-    usize num_uneager_context_switch;
-};
-
 class Timeslice {
   public:
     constexpr static auto TIMESLICE_EXTENSION_BIT = 31_bit;
@@ -287,7 +274,7 @@ class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
         , m_runqueue_state()
         , m_runqueue_hook()
         , m_rr_hook()
-        , m_metric()
+        , m_metrics()
         , m_profile(profile)
         , m_schedule(find_schedule(profile.discipline))
         // Zero stands in for "not on a CPU yet" here and in m_placement, which readers test against
@@ -393,11 +380,6 @@ class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
         return m_profile.effective.weight;
     }
 
-    FORCE_INLINE
-    auto metric() -> Metric & {
-        return m_metric;
-    }
-
     /// The CPU this thread last ran on, or INVALID_CPU_NUM if it never has.
     /// Written when it leaves a CPU, in Scheduler::put_prev_thread().
     FORCE_INLINE
@@ -453,6 +435,23 @@ class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
     friend class task::OwnedWaitQueue;
     friend struct SchedulerTestAccess;
 
+    struct Metrics {
+        usize blocking = 0;
+        usize nonblocking = 0;
+    };
+
+    /// Counts a switch away from this thread under its run queue lock.
+    ///
+    /// Behavior: a yield that switches threads counts as nonblocking because the caller
+    /// stays runnable. Picking the same thread again counts neither way.
+    auto record_context_switch(bool const is_blocking) -> void {
+        if (is_blocking) {
+            ++m_metrics.blocking;
+        } else {
+            ++m_metrics.nonblocking;
+        }
+    }
+
     CpuAffinity m_affinity;
     RunQueueState m_runqueue_state;
     ustl::collections::intrusive::SetMemberHook<> m_runqueue_hook;
@@ -462,7 +461,7 @@ class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
     /// shape. A context is on at most one discipline's queue at a time.
     ustl::collections::intrusive::ListMemberHook<> m_rr_hook;
 
-    Metric m_metric;
+    Metrics m_metrics;
 
     Profile m_profile;
 
