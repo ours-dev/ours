@@ -68,8 +68,22 @@ nothing fails the run before anything runs.
 
 Flags: `--out out/<dir>` (configured automatically if new), `--no-build`,
 `--only dbg|rel`, `--timeout N`, `--no-tests` (skip the host and kernel tests,
-for a loop of boots only; never for the check before a commit). `SMP=1`,
-`NUMA=1` and the other `scripts/qemu_boot.py` variables pass through.
+for a loop of boots only; never for the check before a commit).
+
+`--repeat N` runs the tests, named or all of them, up to N times after one
+build and stops at the first run that fails, so the logs left are that run's.
+Use it for a flaky test instead of a shell loop:
+
+```bash
+./ours test 'Steal.*' --repeat 50
+./ours test --smp 1 --repeat 20
+```
+
+The booted machine is shaped by `--smp N`, `--mem MB`, `--numa [N]`,
+`--memless K`, `--slit` and `--disk FILE`, which set the
+`scripts/qemu_boot.py` variables of the same names; those variables still pass
+through by themselves. `--numa` also builds `out/numa.x86` with `mm_numa` when
+no other `--out` is named, and fails on a build that has it off.
 
 `NUMA=1` is what builds the four-node machine, and it decides the topology on
 its own: it is read from the environment by `scripts/qemu_boot.py` and nothing
@@ -81,10 +95,11 @@ that parse reads. Either one alone gives a single node, and so does forgetting
 it on the second of two commands: it has to be on `kshell_run.py` too, which
 passes the environment through rather than inferring it.
 
+`./ours test --numa` does both. `./ours ktest` takes no such flags, so a
+`*.test` command on that machine needs the variable and the directory:
+
 ```bash
-./ours configure bringup.x86 --out out/numa.x86 --args 'mm_numa=true'
-NUMA=1 ./ours test \
-  --out out/numa.x86
+./ours test --numa
 NUMA=1 ./ours ktest --out out/numa.x86 pmnode.test
 ```
 
@@ -367,10 +382,11 @@ address order. The walk follows frame pointers within the running thread's
 kernel stack, so it misses a leaf function's caller and stops at a stack it
 cannot see.
 
-To hunt an intermittent hang, loop `kshell_run.py` over the commands the hang
-was seen in, capped, stopping at the first run that fails: a run that hangs
-is NMI'd and leaves its report in the log. Each run writes over the last
-one's log, which is why the loop stops at the first failure.
+To hunt an intermittent hang in a ktest or a host program, use `./ours test
+NAME --repeat N`. For a `*.test` command, loop `kshell_run.py` over it, capped,
+stopping at the first run that fails. A run that hangs is NMI'd and leaves its
+report in the log; each run writes over the last one's log, which is why both
+stop at the first failure.
 
 ## Gotchas
 

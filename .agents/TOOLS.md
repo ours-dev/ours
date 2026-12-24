@@ -37,7 +37,8 @@ manual scans. Run any Python script with `--help` for exact flags.
 - `.agents/skills/verify/scripts/boot_check.py` — Standard verification:
   build, host tests, dual-image QEMU boot (`dbg` + `rel`), and `ktest all`.
   `./ours test NAME...` runs only the tests named (`Suite.Case` or a host
-  program's `//label`).
+  program's `//label`). `--repeat N` stops at the first failing run; `--smp`,
+  `--mem`, `--numa`, `--disk` shape the machine.
 - `./ours check [--fix] [--base REV]` — Format, clang-tidy, document and
   comment checks of the files you changed.
 - `ninja -C <out> verify` — Host tests, plain and under sanitizers, and

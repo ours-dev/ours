@@ -8,6 +8,8 @@
     ./ours test               host tests, both boots, kernel tests
     ./ours test 'Steal.*'     only the tests named: Suite.Case, or a host
                               program's //label; `*` may stand in either
+    ./ours test --repeat 20   up to 20 runs, stopping at the first that fails
+    ./ours test --smp 1       the machine: also --mem, --numa, --disk, ...
     ./ours test --all         every variant (`ninja verify`)
     ./ours test --full        that, and large memory and NUMA
     ./ours test --variant tsan --variant up
@@ -55,6 +57,16 @@ Runner = Callable[..., int]
 Query = Callable[[list], str]
 
 VERIFY = "//build/verify:"
+# What `./ours test --help` says of the flags boot_check.py takes.
+TEST_FLAGS = """\
+without --all, --full, --variant or --list, also:
+  NAME ...             only these tests: Suite.Case, or a host program's //label
+  --repeat N           up to N runs, stopping at the first that fails
+  --smp CPUS  --mem MB  --disk FILE
+  --numa [NODES]  --memless NODES  --slit
+  --only dbg|rel  --no-tests  --no-build  --timeout SECONDS
+"""
+
 # A variant is a step of //build/verify, named by what follows one of these.
 VARIANT_STEPS = ("host_tests_", "boot_")
 
@@ -256,7 +268,8 @@ def parse(argv: list[str]) -> argparse.Namespace:
     common.add_argument("--out", default=DEFAULT_OUT, help=f"build directory (default: {DEFAULT_OUT})")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("build", parents=[common], help="build the images")
-    test = commands.add_parser("test", parents=[common], help="run the tests")
+    test = commands.add_parser("test", parents=[common], help="run the tests",
+                               epilog=TEST_FLAGS, formatter_class=argparse.RawDescriptionHelpFormatter)
     wider = test.add_mutually_exclusive_group()
     wider.add_argument("--all", dest="scope", action="store_const", const="verify", default="")
     wider.add_argument("--full", dest="scope", action="store_const", const="verify_full")

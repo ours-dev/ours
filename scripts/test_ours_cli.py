@@ -97,6 +97,20 @@ class Tests(unittest.TestCase):
             sys.executable, "$/.agents/skills/verify/scripts/boot_check.py",
             "--out", "$/out/bringup.x86"]])
 
+    def test_flags_of_the_boot_check_keep_their_values_and_order(self):
+        self.run_cli("test", "--smp", "8", "Steal.*", "--repeat", "3")
+        self.assertEqual(self.ran[0][-5:], ["--smp", "8", "Steal.*", "--repeat", "3"])
+
+    def test_the_help_of_test_names_the_flags_it_hands_on(self):
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed), self.assertRaises(SystemExit):
+            ours.main(["test", "--help"], root=self.root)
+        check = Path(__file__).resolve().parent.parent / ".agents/skills/verify/scripts/boot_check.py"
+        flags = re.findall(r'add_argument\("(--[a-z-]+)"', check.read_text())
+        self.assertIn("--repeat", flags)
+        for flag in set(flags) - {"--out", "--product", "--no-host-tests", "--ktest-skip"}:
+            self.assertIn(flag, printed.getvalue())
+
     def test_check_alone_is_the_check_of_your_changes(self):
         self.assertEqual(ours.forwarded(["check", "--fix"]), ("scripts/check.py", ["--fix"]))
         self.assertEqual(ours.forwarded(["check", "docs"]), ("scripts/lint_docs.py", []))

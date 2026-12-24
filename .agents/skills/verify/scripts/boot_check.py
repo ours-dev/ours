@@ -62,6 +62,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from typing import Callable
 
 # The rule that finds the host tests is shared with scripts/cov_host.py.
 # .agents/skills/verify/scripts/boot_check.py -> repo root
@@ -200,6 +201,14 @@ KERNEL_STAGE = [name for name, _ in MILESTONES].index("kernel")
 HOST_TEST_JOBS = 4       # beside two QEMUs; all of them take about 10s at this
 HOST_TEST_TIMEOUT = 300  # seconds for one test binary
 
+DEFAULT_OUT = "out/bringup.x86"
+# Where --numa builds when no other directory is named: a machine with nodes
+# tests nothing of them on a kernel built with mm_numa off.
+NUMA_OUT = "out/numa.x86"
+# The flags that shape the booted machine, and the variables of
+# scripts/qemu_boot.py they set.
+MACHINE_FLAGS = ("smp", "mem", "numa", "memless", "slit", "disk")
+
 END_GRACE = 1.0    # seconds to keep reading after the end marker
 ERROR_GRACE = 3.0  # seconds to keep reading after an error, for the dump
 
@@ -214,10 +223,19 @@ def repo_root() -> Path:
         return Path(__file__).resolve().parents[4]
 
 
-def build(root: Path, out: Path, product: str) -> bool:
+def builds_numa(root: Path, out: Path) -> bool:
+    """Whether the kernel built in |out| knows of memory nodes."""
+    done = subprocess.run([str(root / "prebuilt/gn/gn"), "args", str(out), "--list=mm_numa",
+                           "--short"], cwd=root, capture_output=True, text=True)
+    return done.stdout.strip() == "mm_numa = true"
+
+
+def build(root: Path, out: Path, product: str, gn_args: list[str] | None = None) -> bool:
+    """Builds |out|, configuring it first, with |gn_args|, if it is new."""
     if not (out / "build.ninja").is_file():
         print(f"configure  {out} is not configured; running tools/set.py {product} --out {out}")
-        conf = subprocess.run([sys.executable, "tools/set.py", product, "--out", str(out)],
+        extra = [word for value in gn_args or [] for word in ("--args", value)]
+        conf = subprocess.run([sys.executable, "tools/set.py", product, "--out", str(out), *extra],
                               cwd=root, capture_output=True, text=True)
         if conf.returncode != 0:
             print(conf.stdout[-2000:] + conf.stderr[-2000:])
@@ -670,11 +688,39 @@ class Boot:
         return ok
 
 
+def repeated(times: int, run: Callable[[], bool]) -> int:
+    """|run| up to |times| times, stopping at the first that fails, so that the
+    logs left are that run's."""
+    for index in range(1, times + 1):
+        if times > 1:
+            print(f"{'run':<10} {index}/{times}", flush=True)
+        if not run():
+            if times > 1:
+                print(f"{'repeat':<10} FAIL  run {index} of {times} failed; its logs are kept")
+            return 1
+    if times > 1:
+        print(f"{'repeat':<10} PASS  {times} of {times} runs passed")
+    return 0
+
+
+def prepare(root: Path, out: Path, args: argparse.Namespace) -> bool:
+    """The build, unless --no-build, and that it is one the flags can use."""
+    gn_args = ["mm_numa=true"] if args.numa else []
+    if not args.no_build and not build(root, out, args.product, gn_args=gn_args):
+        return False
+    if args.numa and not builds_numa(root, out):
+        print(f"{'numa':<10} FAIL  {out} is built with mm_numa off, so its kernel would not see the "
+              "nodes; leave --out to --numa, or: ./ours configure "
+              f"{args.product} --out {out} --args 'mm_numa=true'")
+        return False
+    return True
+
+
 def run_named(root: Path, out: Path, args: argparse.Namespace) -> int:
     """Builds, then runs only the tests |args.names| mean. No image is booted
     for its own sake: QEMU starts only if a name means a kernel test."""
     with host_gate.build():
-        if not args.no_build and not build(root, out, args.product):
+        if not prepare(root, out, args):
             return 1
         try:
             chosen = named_tests.select(args.names,
@@ -682,31 +728,96 @@ def run_named(root: Path, out: Path, args: argparse.Namespace) -> int:
         except RuntimeError as error:
             print(f"{'select':<10} FAIL  {error}")
             return 1
-        # A misspelt name runs nothing, so that it cannot pass beside others.
-        if chosen.unmatched:
-            for name in chosen.unmatched:
-                print(f"{'select':<10} FAIL  no test matches '{name}'{chosen.hint(name)}")
-            return 1
-        for line in chosen.summary:
-            print(f"{'select':<10} {line}")
-        logdir = log_directory("ours-verify", out)
-        logdir.mkdir(parents=True, exist_ok=True)
-        tests = None
-        if chosen.programs:
-            tests = HostTests(root, out, logdir, chosen.programs)
-            tests.start()
-            tests.finish()
+    # A misspelt name runs nothing, so that it cannot pass beside others.
+    if chosen.unmatched:
+        for name in chosen.unmatched:
+            print(f"{'select':<10} FAIL  no test matches '{name}'{chosen.hint(name)}")
+        return 1
+    for line in chosen.summary:
+        print(f"{'select':<10} {line}")
+    logdir = log_directory("ours-verify", out)
+    logdir.mkdir(parents=True, exist_ok=True)
 
-    ok = tests is None or tests.report()
-    if chosen.commands:
-        ok = run_kernel_tests(root, out, logdir, args.timeout, [], commands=chosen.commands,
-                              expected=chosen.expected) and ok
-    return 0 if ok else 1
+    def once() -> bool:
+        ok = True
+        if chosen.programs:
+            with host_gate.build():
+                tests = HostTests(root, out, logdir, chosen.programs)
+                tests.start()
+                tests.finish()
+            ok = tests.report()
+        if chosen.commands:
+            ok = run_kernel_tests(root, out, logdir, args.timeout, [], commands=chosen.commands,
+                                  expected=chosen.expected) and ok
+        return ok
+
+    return repeated(args.repeat, once)
+
+
+def run_check(root: Path, out: Path, args: argparse.Namespace) -> int:
+    """The whole check: the host tests, both images, the kernel's tests."""
+    # The build slot covers the build and the host tests, both of them work
+    # for every core. The boots come after and take QEMU slots, so this script
+    # never holds one kind while it waits for the other.
+    with host_gate.build():
+        if not prepare(root, out, args):
+            return 1
+    logdir = log_directory("ours-verify", out)
+    logdir.mkdir(parents=True, exist_ok=True)
+
+    def once() -> bool:
+        boots = [Boot(tag, root, out, logdir, args.timeout)
+                 for tag in IMAGES if args.only in (None, tag)]
+        for b in boots:
+            if not b.image.is_file():
+                print(f"{b.tag:<10} FAIL  missing image {b.image}")
+                return False
+
+        tests = None
+        if not (args.no_tests or args.no_host_tests):
+            with host_gate.build():
+                tests = HostTests(root, out, logdir)
+                tests.start()
+                tests.finish()
+
+        # Both at once: two boots that each held one slot and waited for the
+        # other would wait for ever.
+        for b, slot in zip(boots, emu_instances.acquire(len(boots))):
+            b.slots = [slot]
+        for b in boots:
+            b.start()
+        pending = list(boots)
+        while pending:
+            pending = [b for b in pending if not b.poll()]
+            time.sleep(0.2)
+        for b in boots:
+            b.finish()
+
+        passed = {b.tag: b.report() for b in boots}
+        results = list(passed.values())
+        if tests is not None:
+            results.append(tests.report())
+        if "dbg" in passed and not args.no_tests:
+            if passed["dbg"]:
+                results.append(run_kernel_tests(root, out, logdir, args.timeout, args.ktest_skip))
+            else:
+                print(f"{'ktest':<10} SKIP  the dbg image did not boot")
+        print(f"logs       {logdir}/{{{','.join(b.tag for b in boots)}}}.log")
+        return all(results)
+
+    return repeated(args.repeat, once)
+
+
+def with_numa_counts(argv: list[str]) -> list[str]:
+    """|argv| with a bare --numa given its 1. argparse would otherwise take the
+    test name after it for the node count."""
+    return ["--numa=1" if word == "--numa" and not "".join(argv[i + 1:i + 2]).isdigit() else word
+            for i, word in enumerate(argv)]
 
 
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--out", default="out/bringup.x86", help="GN build directory (default: out/bringup.x86)")
+    parser.add_argument("--out", default=DEFAULT_OUT, help=f"GN build directory (default: {DEFAULT_OUT})")
     parser.add_argument("--product", default="bringup.x86", help="product.arch for tools/set.py if --out is unconfigured")
     parser.add_argument("--no-build", action="store_true", help="boot what is already built")
     parser.add_argument("--only", choices=sorted(IMAGES), help="boot one image instead of both")
@@ -716,64 +827,44 @@ def main(argv: list[str]) -> int:
                         help="skip only the host tests, for a caller that runs them itself")
     parser.add_argument("--ktest-skip", action="append", default=[], metavar="Suite.Name",
                         help="leave this kernel test out of the ktest run; repeat for several")
+    parser.add_argument("--repeat", type=int, default=1, metavar="N",
+                        help="run the tests up to N times, stopping at the first that fails")
+    machine = parser.add_argument_group("the booted machine (each sets the variable of "
+                                        "scripts/qemu_boot.py of the same name)")
+    machine.add_argument("--smp", type=int, metavar="CPUS")
+    machine.add_argument("--mem", type=int, metavar="MB")
+    machine.add_argument("--numa", type=int, nargs="?", const=1, metavar="NODES",
+                         help=f"memory nodes; alone, the designed four-node machine. Builds "
+                              f"{NUMA_OUT} with mm_numa unless --out names another")
+    machine.add_argument("--memless", type=int, metavar="NODES", help="nodes without memory; needs --numa 2+")
+    machine.add_argument("--slit", action="store_const", const=1, help="give distances; needs --numa 2+")
+    machine.add_argument("--disk", metavar="FILE", help="attach a raw file as a virtio-blk disk")
     parser.add_argument("names", nargs="*", metavar="NAME",
                         help="run only these tests: Suite.Case, or a host program's //label; "
                              "`*` may stand in either")
-    args = parser.parse_intermixed_args(argv)
+    args = parser.parse_intermixed_args(with_numa_counts(argv))
     if args.names and (args.only or args.no_tests or args.no_host_tests or args.ktest_skip):
         parser.error("test names do not mix with --only, --no-tests, --no-host-tests "
                      "or --ktest-skip")
+    if args.repeat < 1:
+        parser.error("--repeat takes a number of runs, 1 or more")
+    if (args.memless is not None or args.slit) and int(args.numa or os.environ.get("NUMA") or 0) < 2:
+        parser.error("--memless and --slit shape a generated machine: they need --numa NODES, 2 or more")
+    if args.disk:
+        disk = Path(args.disk).resolve()
+        if not disk.is_file():
+            parser.error(f"--disk: no file {disk}")
+        args.disk = str(disk)
+    for flag in MACHINE_FLAGS:
+        if (value := getattr(args, flag)) is not None:
+            os.environ[flag.upper()] = str(value)
 
     root = repo_root()
     out = (root / args.out).resolve()
-    if args.names:
-        return run_named(root, out, args)
-    skip_host = args.no_tests or args.no_host_tests
-    # The build slot covers the build and the host tests, both of them work
-    # for every core. The boots come after and take QEMU slots, so this script
-    # never holds one kind while it waits for the other.
-    with host_gate.build():
-        if not args.no_build and not build(root, out, args.product):
-            return 1
-
-        logdir = log_directory("ours-verify", out)
-        logdir.mkdir(parents=True, exist_ok=True)
-        boots = [Boot(tag, root, out, logdir, args.timeout)
-                 for tag in IMAGES if args.only in (None, tag)]
-        for b in boots:
-            if not b.image.is_file():
-                print(f"{b.tag:<10} FAIL  missing image {b.image}")
-                return 1
-
-        tests = None if skip_host else HostTests(root, out, logdir)
-        if tests is not None:
-            tests.start()
-            tests.finish()
-
-    # Both at once: two boots that each held one slot and waited for the other
-    # would wait for ever.
-    for b, slot in zip(boots, emu_instances.acquire(len(boots))):
-        b.slots = [slot]
-    for b in boots:
-        b.start()
-    pending = list(boots)
-    while pending:
-        pending = [b for b in pending if not b.poll()]
-        time.sleep(0.2)
-    for b in boots:
-        b.finish()
-
-    passed = {b.tag: b.report() for b in boots}
-    results = list(passed.values())
-    if tests is not None:
-        results.append(tests.report())
-    if "dbg" in passed and not args.no_tests:
-        if passed["dbg"]:
-            results.append(run_kernel_tests(root, out, logdir, args.timeout, args.ktest_skip))
-        else:
-            print(f"{'ktest':<10} SKIP  the dbg image did not boot")
-    print(f"logs       {logdir}/{{{','.join(b.tag for b in boots)}}}.log")
-    return 0 if all(results) else 1
+    if args.numa and out == (root / DEFAULT_OUT).resolve():
+        out = (root / NUMA_OUT).resolve()
+        print(f"{'numa':<10} building in {NUMA_OUT}, with mm_numa")
+    return (run_named if args.names else run_check)(root, out, args)
 
 
 if __name__ == "__main__":
