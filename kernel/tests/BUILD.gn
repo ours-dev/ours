@@ -317,7 +317,10 @@ kernel_test("mutex_handoff") {
 }
 
 kernel_test("chain_lock_transaction") {
-  sources = [ "chain_lock_transaction_test.cpp" ]
+  sources = [
+    "chain_lock_transaction_test.cpp",
+    "wait_queue_test_access.hpp",
+  ]
   deps = _HEADER_DEPS + [
            "//kernel/lib/arch:headers",
            "//kernel/lib/kconcurrent:headers",

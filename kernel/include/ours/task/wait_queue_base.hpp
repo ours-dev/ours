@@ -16,6 +16,8 @@
 #include <lockdep/lock_class.hpp>
 #include <ustl/collections/intrusive/set.hpp>
 #include <ustl/collections/intrusive/set_hook.hpp>
+#include <ustl/function/function.hpp>
+#include <ustl/option.hpp>
 
 namespace ours::task {
 /// Whether a waiter waits for what it waits for alone, or to share it with others that do.
@@ -137,6 +139,10 @@ using WaiterOrder = decltype([](WaiterState const &lhs, WaiterState const &rhs) 
     return lhs.queue_key() < rhs.queue_key();
 });
 
+/// What a park looks at before it parks, under the queue's lock: the status the wait ends with
+/// when there is nothing to wait for, or nothing.
+using ParkCheck = ustl::function::Function<auto()->ustl::Option<Status>>;
+
 /// Shared wait queue storage and operations for both concrete queue types.
 class WaitQueueBase {
     using Self = WaitQueueBase;
@@ -204,35 +210,30 @@ class WaitQueueBase {
 
     ~WaitQueueBase() = default;
 
-    /// Parks the current thread until a wake or the deadline.
+    /// Parks the current thread until a wake or the deadline, unless |check| finds nothing to wait
+    /// for.
     ///
-    /// Behavior: one transaction, which takes the thread's PI lock and then this queue's.
+    /// Behavior: one transaction, which takes the thread's PI lock and then this queue's. |check|
+    /// is called once, under both, and the thread is enqueued under the same hold, so a notify
+    /// that follows what |check| saw finds the thread queued. An empty |check| parks.
+    ///
+    /// Returns:
+    ///   - what |check| answered, without parking.
+    ///   - TimeOut, or the signal's status, when one of them stops the park before it starts.
+    ///   - otherwise the status the thread was woken with.
     ///
     /// Pre:
     ///   - the thread holds no chain lock.
+    ///   - |check| takes no chain lock and does not block: it runs in the finalized transaction,
+    ///     with interrupts and preemption off.
     auto park_thread(Thread *, time::Deadline = time::Deadline::infinite(),
-                     ThreadSignals = ThreadSignals::None, Interruptible = Interruptible::Yes)
-        -> Status;
+                     ThreadSignals = ThreadSignals::None, Interruptible = Interruptible::Yes,
+                     ParkCheck const &check = {}) -> Status;
 
-    /// The two halves of park_thread(), for a waiter that must look at the condition it is waiting
-    /// for under this queue's lock. park_thread() takes the queue lock only to enqueue, so a waiter
-    /// that checks its condition under the lock, releases it, then parks leaves a gap in which a
-    /// notify finds an empty queue and wakes nobody. Enqueue before the lock is let go, in one
-    /// attempt of a transaction that holds the thread's PI lock from before the queue's until the
-    /// park:
-    ///
-    ///     ChainGuard const pi_guard{thread->get_pi_lock().lock()};
-    ///     {
-    ///         ChainGuard queue_guard{queue.get_lock().lock(), ChainGuard::DEFER};
-    ///         if (!queue_guard.acquire_or_backoff()) { return Transaction::Action::Backoff; }
-    ///         Transaction::finalize();
-    ///         if (condition) { ...return; }
-    ///         status = queue.park_thread_preamble_locked(...);   // enqueued
-    ///     }
-    ///     status = queue.park_thread_postamble(...);             // parks
-    ///
-    /// A notify after the unlock finds the waiter queued, and the wake it issues waits on the
-    /// waiter's PI lock, which the waiter holds until it has actually parked.
+    /// The two halves of a park, for OwnedWaitQueue, which writes ownership edges between them.
+    /// The caller is in a transaction that holds the thread's PI lock, and this queue's for the
+    /// first half. A notify after the queue's lock goes finds the waiter queued, and its wake
+    /// waits on the PI lock, which the waiter holds until it has parked.
     ///
     /// |place| puts the waiter where an earlier park in this queue had it, not at the back.
     TA_REQUIRES(get_lock())
@@ -259,6 +260,7 @@ class WaitQueueBase {
   private:
     friend class WaitQueue;
     friend class OwnedWaitQueue;
+    friend struct WaitQueueTestAccess;
 
     explicit WaitQueueBase(Type type);
 

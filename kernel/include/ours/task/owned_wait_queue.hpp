@@ -312,10 +312,10 @@ class OwnedWaitQueue final: public WaitQueueBase {
     TA_NO_THREAD_SAFETY_ANALYSIS
     auto take_new_owner_locked(OwnerReplacement const &, bool owner_changes) -> void;
 
-    /// Counts park_and_assign_owner()'s attempts that found a lock held by an
-    /// older walk and gave everything back, and walks that met a thread a wake
-    /// had just taken off its queue. Read by the tests, which need to know
-    /// that the path they aimed at was the one taken.
+    /// Counts the times the park_and_assign_owner() that names an owner found a lock held by an
+    /// older walk and gave everything back, and walks that met a thread a wake had just taken off
+    /// its queue. Read by the tests, which need to know that the path they aimed at was the one
+    /// taken.
     static auto park_give_ways() -> u64;
 
     static auto walks_ended_by_a_wake() -> u64;

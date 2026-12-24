@@ -67,7 +67,7 @@ auto WaitQueueBase::as_owned(Self *const queue) -> OwnedWaitQueue * {
 
 TA_NO_THREAD_SAFETY_ANALYSIS
 auto WaitQueueBase::park_thread(Thread *thread, time::Deadline deadline, ThreadSignals sigmask,
-                                Interruptible interruptible) -> Status {
+                                Interruptible interruptible, ParkCheck const &check) -> Status {
     m_canary.verify<Self>();
 
     using Transaction = kconcurrent::ChainLockTransaction;
@@ -82,6 +82,14 @@ auto WaitQueueBase::park_thread(Thread *thread, time::Deadline deadline, ThreadS
             }
             Transaction::finalize();
 
+            if (check) {
+                if (auto const answer = check(); answer.is_some()) {
+                    return *answer;
+                }
+            }
+
+            // TimeOut here for a deadline already passed, before anything is queued: a wait
+            // with a past deadline is a poll.
             auto const status =
                 park_thread_preamble_locked(thread, deadline, sigmask, interruptible);
             if (Status::Ok != status) {

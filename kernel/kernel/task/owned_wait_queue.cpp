@@ -748,39 +748,13 @@ auto OwnedWaitQueue::walks_ended_by_a_wake() -> u64 {
     return WALKS_ENDED_BY_A_WAKE.load(std::memory_order_relaxed);
 }
 
-/// Parks |curr| and nothing more: its edge is not added and the owner is not
-/// touched, so a wake has nothing to take back but the thread itself. The
-/// tests park this way to build a chain whose edges they add by hand.
-///
-/// The locks are taken as park_and_assign_owner() above takes them, and for
-/// the same reason: |curr|'s PI lock held while the queue's is waited for
-/// alone is a site that never gives way, and an older walk that holds the
-/// queue and waits for that PI lock (|curr| owns a queue on its chain) would
-/// wait for ever.
-TA_NO_THREAD_SAFETY_ANALYSIS
+/// Parks |curr| and nothing more: its edge is not added and the owner is not touched, so a wake
+/// has nothing to take back but the thread itself. The tests park this way to build a chain whose
+/// edges they add by hand.
 auto OwnedWaitQueue::park_and_assign_owner(Thread *const curr, time::Deadline const &deadline,
                                            Interruptible interruptible) -> Status {
     verify_owned();
-    DEBUG_ASSERT(curr == Thread::Current::get());
-
-    auto const attempt = [&]() TA_NO_THREAD_SAFETY_ANALYSIS -> Transaction::Result<Status> {
-        ChainGuard const pi_guard{node_lock(*curr)};
-        ChainGuard queue_guard{node_lock(*this), ChainGuard::DEFER};
-        if (!queue_guard.acquire_or_backoff()) {
-            PARK_GIVE_WAYS.fetch_add(1, std::memory_order_relaxed);
-            return Transaction::Action::Backoff;
-        }
-        Transaction::finalize();
-
-        auto status =
-            park_thread_preamble_locked(curr, deadline, ThreadSignals::None, interruptible);
-        queue_guard.release();
-        if (status == Status::Ok) {
-            status = park_thread_postamble(curr, deadline);
-        }
-        return status;
-    };
-    return Transaction::until_done(lockdep::IrqSaveAndPreemptDisable{}, attempt);
+    return park_thread(curr, deadline, ThreadSignals::None, interruptible);
 }
 
 /// The two sums a propagation keeps, worked out from scratch, for the debug
