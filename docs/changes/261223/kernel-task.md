@@ -94,3 +94,54 @@ None.
 1. Why is a check of the Active mask without the target's lock not enough?
 2. Why must an inactive CPU accept some threads?
 3. Why can the retry loop not go round for ever?
+
+## A priority change waits for a move to end, however it is timed (2026-12-23)
+
+**Files**
+- `kernel/include/ours/task/scheduler_state.hpp`: `SchedulerState::is_settled_on()`; the transient state and the CPU number are atomics.
+- `kernel/kernel/task/scheduler_pi.cpp`: `Scheduler::Pi::common()` asks `is_settled_on()`.
+- `kernel/kernel/task/scheduler.cpp`: the writes of the CPU number; the comment on `steal_work_from()`.
+- `docs/repairs/261103/kernel-task-sched.md`: item 26 removed.
+
+**Symptom**
+`Assertion failed on ctx.curr_cpu() == m_run_queue.m_which_cpu`, once in 241 runs of `SchedStress.Mixed` on the Fair build.
+
+**Cause**
+`Pi::common()`, holding the run queue lock of the CPU the thread named, read the CPU and then whether the thread was migrating. A move by `deactivate()` or stealing that ended between the two left it with the old CPU and a thread no longer Migrating. That the panic seen came this way is inferred: its log has no backtrace, and widening the gap between the two reads gives the same assertion in the first run.
+
+**Change**
+The state is read first, then the CPU:
+
+```cpp
+// before
+if (context.curr_cpu() != which_cpu || rqs.is_transient_state_migrating()) { /* try again */ }
+// after
+return !m_runqueue_state.is_transient_state_migrating() && curr_cpu() == cpu;
+```
+
+An arrival writes the CPU under the new run queue lock and releases the state after it, so a state read as no longer Migrating carries the new CPU with it. A departure is written under the lock the reader holds, so none starts meanwhile.
+
+Rejected: every move of a queued thread holding its PI lock. `deactivate()` and stealing hold a run queue lock, inside which the PI lock can only be tried, so both would need a way back.
+
+**Reference**
+Linux's `__task_rq_lock()` asks the same two questions under the run queue lock; there the new CPU is written while the old lock is still held, which a move whose destination is chosen later cannot do.
+
+**Verification**
+- With 20000 turns of an empty loop between the two reads: before, the first run panicked; after, 12 of 12 passed.
+- `SchedStress.Mixed`: 500 runs in a row pass on the Fair build and 100 on the default one.
+- `ktest sel=all`: 3 runs of 3 pass on the Fair build.
+- `./ours test`: dbg and rel pass, 203 host tests. Of 8 runs of `ktest sel=all` on the default build, one failed `Steal.IdleCpuTakesQueuedThreadsByNodeAndAffinity`, a test that changes no priority.
+
+**Deliberately not done**
+The comment on the CPU number in `SchedulerState`'s constructor, about zero standing for no CPU, is as it was.
+
+**How it was found**
+By `SchedStress.Mixed`, in a long run of repeats.
+
+**The user's prediction**
+None.
+
+**Three questions you should be able to answer**
+1. Why does the run queue lock not keep a move from ending while it is held?
+2. Why can no move start while it is held?
+3. Why does reading the state first fix what reading it second did not?

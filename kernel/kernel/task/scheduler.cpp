@@ -261,7 +261,7 @@ auto Scheduler::init_first_thread(Thread *thread, CpuNum cpunum) -> void {
     // way on_thread_init() pins an idler, and recorded as having last run
     // there so that every later "where was it" question answers this CPU.
     context.m_affinity.set_affinity_hard(CpuMask::of(cpunum));
-    context.m_curr_cpu = cpunum;
+    context.m_curr_cpu.store(cpunum, std::memory_order_relaxed);
     context.m_last_cpu = cpunum;
 
     // The discipline is told of it exactly as on_thread_init() would tell it; a
@@ -543,7 +543,7 @@ auto Scheduler::set_next_thread(Thread *next) -> void {
     // at enqueue: a discipline takes the thread it is about to run *off* its
     // queue (RoundRobin::set_next_thread does), so "running here" is a state
     // enqueue_thread() never sees.
-    ctx.m_curr_cpu = m_run_queue.m_which_cpu;
+    ctx.m_curr_cpu.store(m_run_queue.m_which_cpu, std::memory_order_relaxed);
 
     ctx.schedule()->set_next_thread(m_run_queue, next);
 
@@ -875,7 +875,7 @@ auto Scheduler::enqueue_thread(Thread *thread, EnqueueOptions options) -> Status
     // |this| is not necessarily the running CPU -- do_unpark_thread() enqueues
     // into the target's queue from the waker -- which is exactly why the value
     // comes from m_run_queue and not from Cpu::id().
-    so.m_curr_cpu = m_run_queue.m_which_cpu;
+    so.m_curr_cpu.store(m_run_queue.m_which_cpu, std::memory_order_relaxed);
 
     if (!!(options & EnqueueOptions::Restore)) {
     }
@@ -1227,9 +1227,9 @@ auto Scheduler::Current::longest_steal_nanoseconds(CpuNum const cpu) -> u64 {
 /// kept out by it: set_cpu_affinity() installs a mask without any run queue
 /// lock, so a mask that excludes this CPU, installed after the walk below
 /// checked it, leaves the thread queued here; and the priority-inheritance walk
-/// (Scheduler::Pi::common()) takes the victim's lock by m_curr_cpu and does not
-/// ask whether the thread is queued there. Both are open for deactivate() too
-/// (items 25 and 26 of docs/repairs/261103/kernel-task-sched.md).
+/// (Scheduler::Pi::common()) asks is_settled_on() under the victim's lock and
+/// waits for the move to end. The hole in the affinity is open for deactivate()
+/// too (item 25 of docs/repairs/261103/kernel-task-sched.md).
 ///
 /// Two calls at once for one thief are not serialised: each takes the thief's
 /// load as it was before either took anything, so together they can take up to
