@@ -18,14 +18,6 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
 import ours  # noqa: E402
 
-# The boots as GN describes them.
-BOOTS = {
-    "boot_up": ["boot", "--stamp", "gen/up.stamp", "--env", "SMP=1"],
-    "boot_kernel_ubsan": ["nested", "--dir", "verify-ubsan"],
-}
-STEPS = (*BOOTS, "host_tests_asan", "host_tests_tsan", "coverage_host", "full", "verify")
-
-
 class Tests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -56,16 +48,9 @@ class Tests(unittest.TestCase):
                 self.directories.append(cwd)
             return self.status
 
-        def query(command: list[str]) -> str:
-            if command[1] == "ls":
-                return "".join(f"//build/verify:{step}\n" for step in STEPS)
-            label = command[3]
-            return json.dumps({label: {"args": BOOTS[label.split(":")[1]],
-                                       "script": "//build/verify/run.py"}})
-
         printed = io.StringIO()
         with contextlib.redirect_stdout(printed), contextlib.redirect_stderr(printed):
-            status = ours.main(list(argv), root=self.root, run=runner, query=query)
+            status = ours.main(list(argv), root=self.root, run=runner)
         return status, printed.getvalue()
 
     def ninja(self, *targets: str) -> list[str]:
@@ -119,14 +104,10 @@ class Tests(unittest.TestCase):
         self.run_cli("test", "Steal.*", "//kernel/mm/tests:address-smoke")
         self.assertEqual(self.ran[0][-2:], ["Steal.*", "//kernel/mm/tests:address-smoke"])
 
-    def test_the_wider_checks_are_gn_targets(self):
+    def test_coverage_is_a_gn_target(self):
         self.put("out/bringup.x86/build.ninja")
-        for argv, target in ((["test", "--all"], "verify"),
-                             (["test", "--full"], "verify_full"),
-                             (["coverage"], "coverage")):
-            self.ran = []
-            self.run_cli(*argv)
-            self.assertEqual(self.ran, [self.ninja(target)], argv)
+        self.run_cli("coverage")
+        self.assertEqual(self.ran, [self.ninja("coverage")])
 
     def test_a_failing_step_stops_and_gives_its_status(self):
         self.status = 3
@@ -214,52 +195,66 @@ class Tests(unittest.TestCase):
         self.run_cli("test", "--only", "dbg")
         self.assertEqual(self.ran[0][-2:], ["--only", "dbg"])
 
-    def test_the_variants_are_the_verify_steps_gn_names(self):
+    def declare(self):
+        self.put("build/profiles.json", json.dumps({
+            "profiles": [
+                {"name": "default", "why": "the usual", "run": ["host", "dbg"]},
+                {"name": "up", "smp": 1, "run": ["dbg"]},
+                {"name": "asan", "run": ["host-asan"]},
+                {"name": "tsan", "run": ["host-tsan"]},
+            ],
+            "sets": [{"name": "verify", "profiles": ["asan", "default", "up"]}]}))
         self.put("out/bringup.x86/build.ninja")
+
+    def boot_check(self, *rest: str) -> list[str]:
+        return [sys.executable, "$/.agents/skills/verify/scripts/boot_check.py",
+                "--out", "$/out/bringup.x86", *rest]
+
+    def test_list_names_the_profiles_and_the_sets(self):
+        self.declare()
         status, printed = self.run_cli("test", "--list")
         self.assertEqual(status, 0)
-        self.assertEqual(printed.split(), ["asan", "kernel-ubsan", "tsan", "up"])
+        for word in ("default", "the usual", "up", "tsan", "verify"):
+            self.assertIn(word, printed)
         self.assertEqual(self.ran, [])
 
-    def test_a_host_variant_is_its_step_alone(self):
-        self.put("out/bringup.x86/build.ninja")
-        self.assertEqual(self.run_cli("test", "--variant", "tsan")[0], 0)
+    def test_a_profile_goes_to_the_boot_check_with_its_flags(self):
+        self.declare()
+        self.run_cli("test", "--profile", "up", "--repeat", "3")
+        self.assertEqual(self.ran, [self.boot_check("--profile", "up", "--repeat", "3")])
+
+    def test_sanitized_host_tests_are_their_ninja_step(self):
+        self.declare()
+        self.assertEqual(self.run_cli("test", "--profile", "tsan")[0], 0)
         self.assertEqual(self.ran, [self.ninja("build/verify:host_tests_tsan")])
 
-    def test_a_boot_variant_runs_without_the_steps_before_it(self):
-        self.put("out/bringup.x86/build.ninja")
-        self.run_cli("test", "--variant", "up")
-        self.assertEqual(self.ran, [
-            self.ninja(),
-            [sys.executable, "$/build/verify/run.py", "boot", "--stamp", "gen/up.stamp",
-             "--env", "SMP=1"],
-        ])
-        self.assertEqual(self.directories, [self.out])
+    def test_a_set_is_its_ninja_group(self):
+        self.declare()
+        self.run_cli("test", "--profile", "verify")
+        self.assertEqual(self.ran, [self.ninja("build/verify:verify")])
 
-    def test_a_variant_with_its_own_build_needs_no_other(self):
-        self.put("out/bringup.x86/build.ninja")
-        self.run_cli("test", "--variant", "kernel-ubsan")
-        self.assertEqual(self.ran, [
-            [sys.executable, "$/build/verify/run.py", "nested", "--dir", "verify-ubsan"]])
-
-    def test_variants_run_in_order_until_one_fails(self):
-        self.put("out/bringup.x86/build.ninja")
+    def test_several_run_in_order_until_one_fails(self):
+        self.declare()
         self.status = 4
-        self.assertEqual(self.run_cli("test", "--variant", "asan", "--variant", "tsan")[0], 4)
+        self.assertEqual(self.run_cli("test", "--profile", "asan,tsan", "--profile", "up")[0], 4)
         self.assertEqual(self.ran, [self.ninja("build/verify:host_tests_asan")])
 
-    def test_an_unknown_variant_runs_nothing(self):
-        self.put("out/bringup.x86/build.ninja")
-        status, printed = self.run_cli("test", "--variant", "asan", "--variant", "msan")
+    def test_an_unknown_name_runs_nothing(self):
+        self.declare()
+        status, printed = self.run_cli("test", "--profile", "asan,msan")
         self.assertEqual(status, 2)
         self.assertIn("msan", printed)
-        self.assertIn("kernel-ubsan", printed)
+        self.assertIn("tsan", printed)
+        self.assertEqual(self.ran, [])
+
+    def test_a_set_and_a_sanitizer_profile_take_no_flags(self):
+        self.declare()
+        for argv in (["--profile", "verify", "--only", "dbg"], ["--profile", "tsan", "S.Case"]):
+            self.assertEqual(self.run_cli("test", *argv)[0], 2, argv)
         self.assertEqual(self.ran, [])
 
     def test_options_nobody_reads_are_refused(self):
-        for argv in (["build", "--nope"], ["test", "--all", "--only", "dbg"],
-                     ["test", "--all", "--variant", "up"],
-                     ["test", "--variant", "up", "--only", "dbg"]):
+        for argv in (["build", "--nope"], ["test", "--list", "--only", "dbg"]):
             with self.assertRaises(SystemExit, msg=argv):
                 self.run_cli(*argv)
         self.assertEqual(self.ran, [])

@@ -79,11 +79,25 @@ Use it for a flaky test instead of a shell loop:
 ./ours test --smp 1 --repeat 20
 ```
 
-The booted machine is shaped by `--smp N`, `--mem MB`, `--numa [N]`,
-`--memless K`, `--slit` and `--disk FILE`, which set the
-`scripts/qemu_boot.py` variables of the same names; those variables still pass
-through by themselves. `--numa` also builds `out/numa.x86` with `mm_numa` when
-no other `--out` is named, and fails on a build that has it off.
+`--profile NAME` picks a profile of `build/profiles.json`: the machine, the
+build and what is run there. `./ours test --list` names them; without it,
+`default`. `up`, `low-mem`, `high-mem`, `kernel-ubsan`, `numa` and
+`numa-truncated` boot, run directly and take the flags and names above; `asan`,
+`tsan`, `lsan` and `tysan` are sanitized host tests; the sets `verify` and
+`full` run several as ninja steps (below). Add a machine or a build there, not
+in a command or a CI file.
+
+```bash
+./ours test --profile up
+./ours test --profile numa 'Steal.*' --repeat 20
+./ours emu start --profile numa
+```
+
+A profile's machine wins over environment variables of `scripts/qemu_boot.py`,
+and a flag wins over both: `--smp N`, `--mem MB`, `--numa [N]`, `--memless K`,
+`--slit`, `--disk FILE`. A profile or flag that needs other build arguments
+builds in a directory of its own inside `--out`, such as
+`out/bringup.x86/verify-numa`.
 
 `NUMA=1` is what builds the four-node machine, and it decides the topology on
 its own: it is read from the environment by `scripts/qemu_boot.py` and nothing
@@ -95,12 +109,12 @@ that parse reads. Either one alone gives a single node, and so does forgetting
 it on the second of two commands: it has to be on `kshell_run.py` too, which
 passes the environment through rather than inferring it.
 
-`./ours test --numa` does both. `./ours ktest` takes no such flags, so a
-`*.test` command on that machine needs the variable and the directory:
+The `numa` profile does both. `./ours ktest` takes no profile, so a command on
+that machine needs the variable and the directory the profile built:
 
 ```bash
-./ours test --numa
-NUMA=1 ./ours ktest --out out/numa.x86 pmnode.test
+./ours test --profile numa
+NUMA=1 ./ours ktest --out out/bringup.x86/verify-numa 'ktest sel=PmNode.*'
 ```
 
 A four-node boot is the only way to exercise the fallback order, a node's hard
@@ -127,11 +141,12 @@ cheapest way to run the clamp in `srat.cpp`.
 the CPUs dealt out in blocks over every node. It is the only machine with a
 CPU on a proximity domain that owns no memory, the case
 `NodePlacement::seed_from_firmware()` in `kernel/mm/node_placement.cpp` (reached
-through `claim_unplaced_cpus()`) and the `pmnode.test` verdict "every CPU the
+through `claim_unplaced_cpus()`) and the `PmNode.MatchesTheMachineItRunsOn`
+verdict "every CPU the
 firmware placed on a node with no memory runs from one that exists" are for:
 
 ```bash
-NUMA=2 MEMLESS=1 ./ours ktest --out out/numa.x86 pmnode.test
+NUMA=2 MEMLESS=1 ./ours ktest --out out/bringup.x86/verify-numa 'ktest sel=PmNode.*'
 ```
 
 Run it with and without `SLIT=1`. With the existence check in
@@ -140,10 +155,10 @@ was claimed by node 1, which does not exist`) in both forms, while the rel
 image boots without a symptom: its assertions are compiled out, so only the
 dbg image can tell.
 
-All of these need the `mm_numa = true` build above. On the default build they
-boot, pass and test nothing, because `MAX_NODES` is 1 and the SRAT parse is not
-compiled in. A NUMA boot whose `dbg.log` has no `numa: the ACPI SRAT
-describes` line was not one.
+All of these need the `mm_numa = true` build of the `numa` profile. On the
+default build they boot, pass and test nothing, because `MAX_NODES` is 1 and
+the SRAT parse is not compiled in. A NUMA boot whose `dbg.log` has no
+`numa: the ACPI SRAT describes` line was not one.
 
 For C++ edits, `cpp-write-and-verify` (clang-format and clang-tidy) comes
 first; this skill checks behaviour, that one checks the source. `./ours check`
@@ -180,14 +195,15 @@ never use them. `OURS_GATE=0` skips the queue;
 prebuilt/ninja/ninja -C out/bringup.x86 verify
 ```
 
-runs, as build steps, the host tests (plain, under ASan with UBSan, under TSan
-and under LSan) and the dbg and rel boots with 4 CPUs, 1 CPU, 128 MiB and the
-kernel UBSan build. `verify_full` adds 3 GiB and the two NUMA machines. A step
-that passed is not run again until what it reads changes.
-`build/verify/BUILD.gn` is the list. One step of it
-runs alone as `./ours test --variant <name>` (`tsan`, `kernel-ubsan`, `up`;
-`./ours test --list` names them). It takes several boots, so it is for the
-end of a change; `boot_check.py` above stays the quick loop. `ninja -C <out>
+runs, as build steps, the profiles of the `verify` set: the host tests (plain,
+under ASan with UBSan, under TSan and under LSan) and the boots with 4 CPUs,
+1 CPU, 128 MiB and the kernel UBSan build. `./ours test --profile verify` is
+the same command; `full` (`verify_full`) adds 3 GiB and the two NUMA machines.
+A step that passed is not run again until what it reads changes.
+`build/verify/BUILD.gn` makes a step of each profile that boots, chained in the
+file's order, so a set's boots are the first of the file. It takes several
+boots, so it is for the end of a change; `./ours test` above stays the quick
+loop. `ninja -C <out>
 coverage` prints the line coverage of the host tests and of the kernel's
 tests. The sanitizer runtimes come from `scripts/fetch_llvm_runtimes.py --only
 asan --only ubsan --only tsan --only lsan --only tysan`.
@@ -383,10 +399,10 @@ kernel stack, so it misses a leaf function's caller and stops at a stack it
 cannot see.
 
 To hunt an intermittent hang in a ktest or a host program, use `./ours test
-NAME --repeat N`. For a `*.test` command, loop `kshell_run.py` over it, capped,
-stopping at the first run that fails. A run that hangs is NMI'd and leaves its
-report in the log; each run writes over the last one's log, which is why both
-stop at the first failure.
+NAME --repeat N`. For another kernel-shell command, loop `kshell_run.py` over
+it, capped, stopping at the first run that fails. A run that hangs is NMI'd
+and leaves its report in the log; each run writes over the last one's log,
+which is why both stop at the first failure.
 
 ## Gotchas
 

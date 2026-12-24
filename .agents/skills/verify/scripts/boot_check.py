@@ -44,8 +44,10 @@ quiet when its timeout comes is not killed until its silence has run its
 course. A lockup report the detector makes by itself, for a CPU that stopped
 taking its tick, is named in the verdict too.
 
-Environment variables such as SMP=1 or NUMA=1 pass straight through to
-scripts/qemu_boot.py.
+--profile picks a profile of build/profiles.json: the machine, the build and
+what is run (scripts/profiles.py). Its machine wins over environment variables
+such as SMP=1, which otherwise pass straight through to scripts/qemu_boot.py,
+and a flag wins over both.
 """
 
 # macOS still ships Python 3.9 as python3; this keeps the annotations lazy.
@@ -71,6 +73,8 @@ import emu_instances  # noqa: E402
 import host_gate  # noqa: E402
 import host_tests  # noqa: E402
 import named_tests  # noqa: E402
+import profiles  # noqa: E402
+import qemu_boot  # noqa: E402
 from boot_logdir import log_directory  # noqa: E402
 
 IMAGES = {
@@ -202,12 +206,9 @@ HOST_TEST_JOBS = 4       # beside two QEMUs; all of them take about 10s at this
 HOST_TEST_TIMEOUT = 300  # seconds for one test binary
 
 DEFAULT_OUT = "out/bringup.x86"
-# Where --numa builds when no other directory is named: a machine with nodes
-# tests nothing of them on a kernel built with mm_numa off.
-NUMA_OUT = "out/numa.x86"
-# The flags that shape the booted machine, and the variables of
-# scripts/qemu_boot.py they set.
-MACHINE_FLAGS = ("smp", "mem", "numa", "memless", "slit", "disk")
+# The flags that shape the booted machine: what a profile may say of it, and
+# the disk, which only a flag attaches.
+MACHINE_FLAGS = (*profiles.MACHINE, "disk")
 
 END_GRACE = 1.0    # seconds to keep reading after the end marker
 ERROR_GRACE = 3.0  # seconds to keep reading after an error, for the dump
@@ -230,20 +231,15 @@ def builds_numa(root: Path, out: Path) -> bool:
     return done.stdout.strip() == "mm_numa = true"
 
 
-def build(root: Path, out: Path, product: str, gn_args: list[str] | None = None) -> bool:
-    """Builds |out|, configuring it first, with |gn_args|, if it is new."""
-    if not (out / "build.ninja").is_file():
-        print(f"configure  {out} is not configured; running tools/set.py {product} --out {out}")
-        extra = [word for value in gn_args or [] for word in ("--args", value)]
-        conf = subprocess.run([sys.executable, "tools/set.py", product, "--out", str(out), *extra],
-                              cwd=root, capture_output=True, text=True)
-        if conf.returncode != 0:
-            print(conf.stdout[-2000:] + conf.stderr[-2000:])
-            print("configure  FAILED")
-            return False
+def build(root: Path, out: Path, product: str, gn_args: tuple[str, ...] = (),
+          targets: tuple[str, ...] = ()) -> bool:
+    """Builds |targets| of |out|, all of it with none, configuring it first
+    with |gn_args| as profiles.configure does."""
+    if not profiles.configure(root, out, product, gn_args):
+        return False
 
     start = time.monotonic()
-    with host_gate.ninja(root / "prebuilt/ninja/ninja", out) as command:
+    with host_gate.ninja(root / "prebuilt/ninja/ninja", out, *targets) as command:
         ninja = subprocess.run(command, cwd=root, capture_output=True, text=True)
     elapsed = time.monotonic() - start
     if ninja.returncode != 0:
@@ -704,14 +700,13 @@ def repeated(times: int, run: Callable[[], bool]) -> int:
 
 
 def prepare(root: Path, out: Path, args: argparse.Namespace) -> bool:
-    """The build, unless --no-build, and that it is one the flags can use."""
-    gn_args = ["mm_numa=true"] if args.numa else []
-    if not args.no_build and not build(root, out, args.product, gn_args=gn_args):
+    """The build, unless --no-build, and that it is one the machine can use."""
+    if not args.no_build and not build(root, out, args.product, gn_args=args.gn_args,
+                                       targets=args.targets):
         return False
     if args.numa and not builds_numa(root, out):
-        print(f"{'numa':<10} FAIL  {out} is built with mm_numa off, so its kernel would not see the "
-              "nodes; leave --out to --numa, or: ./ours configure "
-              f"{args.product} --out {out} --args 'mm_numa=true'")
+        print(f"{'numa':<10} FAIL  {out} is built with mm_numa off, so its kernel would not see "
+              "the nodes; run without --no-build")
         return False
     return True
 
@@ -766,15 +761,16 @@ def run_check(root: Path, out: Path, args: argparse.Namespace) -> int:
     logdir.mkdir(parents=True, exist_ok=True)
 
     def once() -> bool:
+        profile = args.chosen
         boots = [Boot(tag, root, out, logdir, args.timeout)
-                 for tag in IMAGES if args.only in (None, tag)]
+                 for tag in IMAGES if tag in profile.boots and args.only in (None, tag)]
         for b in boots:
             if not b.image.is_file():
                 print(f"{b.tag:<10} FAIL  missing image {b.image}")
                 return False
 
         tests = None
-        if not (args.no_tests or args.no_host_tests):
+        if "host" in profile.run and not (args.no_tests or args.no_host_tests):
             with host_gate.build():
                 tests = HostTests(root, out, logdir)
                 tests.start()
@@ -782,7 +778,7 @@ def run_check(root: Path, out: Path, args: argparse.Namespace) -> int:
 
         # Both at once: two boots that each held one slot and waited for the
         # other would wait for ever.
-        for b, slot in zip(boots, emu_instances.acquire(len(boots))):
+        for b, slot in zip(boots, emu_instances.acquire(len(boots)) if boots else []):
             b.slots = [slot]
         for b in boots:
             b.start()
@@ -797,12 +793,13 @@ def run_check(root: Path, out: Path, args: argparse.Namespace) -> int:
         results = list(passed.values())
         if tests is not None:
             results.append(tests.report())
-        if "dbg" in passed and not args.no_tests:
-            if passed["dbg"]:
-                results.append(run_kernel_tests(root, out, logdir, args.timeout, args.ktest_skip))
-            else:
+        if "dbg" in passed and "ktest" in profile.run and not args.no_tests:
+            if not passed["dbg"]:
                 print(f"{'ktest':<10} SKIP  the dbg image did not boot")
-        print(f"logs       {logdir}/{{{','.join(b.tag for b in boots)}}}.log")
+            else:
+                results.append(run_kernel_tests(root, out, logdir, args.timeout, args.ktest_skip))
+        if boots:
+            print(f"logs       {logdir}/{{{','.join(b.tag for b in boots)}}}.log")
         return all(results)
 
     return repeated(args.repeat, once)
@@ -827,6 +824,8 @@ def main(argv: list[str]) -> int:
                         help="skip only the host tests, for a caller that runs them itself")
     parser.add_argument("--ktest-skip", action="append", default=[], metavar="Suite.Name",
                         help="leave this kernel test out of the ktest run; repeat for several")
+    parser.add_argument("--profile", default="default", metavar="NAME",
+                        help="the machine, the build and what is run, from build/profiles.json")
     parser.add_argument("--repeat", type=int, default=1, metavar="N",
                         help="run the tests up to N times, stopping at the first that fails")
     machine = parser.add_argument_group("the booted machine (each sets the variable of "
@@ -834,8 +833,8 @@ def main(argv: list[str]) -> int:
     machine.add_argument("--smp", type=int, metavar="CPUS")
     machine.add_argument("--mem", type=int, metavar="MB")
     machine.add_argument("--numa", type=int, nargs="?", const=1, metavar="NODES",
-                         help=f"memory nodes; alone, the designed four-node machine. Builds "
-                              f"{NUMA_OUT} with mm_numa unless --out names another")
+                         help="memory nodes; alone, the designed four-node machine. Builds with "
+                              "mm_numa, in a directory of its own")
     machine.add_argument("--memless", type=int, metavar="NODES", help="nodes without memory; needs --numa 2+")
     machine.add_argument("--slit", action="store_const", const=1, help="give distances; needs --numa 2+")
     machine.add_argument("--disk", metavar="FILE", help="attach a raw file as a virtio-blk disk")
@@ -848,22 +847,49 @@ def main(argv: list[str]) -> int:
                      "or --ktest-skip")
     if args.repeat < 1:
         parser.error("--repeat takes a number of runs, 1 or more")
-    if (args.memless is not None or args.slit) and int(args.numa or os.environ.get("NUMA") or 0) < 2:
-        parser.error("--memless and --slit shape a generated machine: they need --numa NODES, 2 or more")
+
+    root = repo_root()
+    try:
+        declared = profiles.load(root)
+        args.chosen = profile = declared.get(args.profile)
+    except profiles.ProfileError as error:
+        parser.error(str(error))
+    if profile.sanitizers:
+        parser.error(f"profile {profile.name} is built and run by ninja: "
+                     f"./ours test --profile {profile.name}")
+    if args.only and args.only not in profile.boots:
+        parser.error(f"profile {profile.name} does not boot {args.only}")
+
+    machine = dict(profile.machine)
+    machine.update((flag, value) for flag in MACHINE_FLAGS
+                   if (value := getattr(args, flag)) is not None)
+    if (args.memless is not None or args.slit) \
+            and int(machine.get("numa") or os.environ.get("NUMA") or 0) < 2:
+        parser.error("--memless and --slit shape a generated machine: they need --numa NODES, "
+                     "2 or more")
     if args.disk:
         disk = Path(args.disk).resolve()
         if not disk.is_file():
             parser.error(f"--disk: no file {disk}")
-        args.disk = str(disk)
-    for flag in MACHINE_FLAGS:
-        if (value := getattr(args, flag)) is not None:
-            os.environ[flag.upper()] = str(value)
+        machine["disk"] = str(disk)
+    for flag, value in machine.items():
+        os.environ[flag.upper()] = str(value)
 
-    root = repo_root()
-    out = (root / args.out).resolve()
-    if args.numa and out == (root / DEFAULT_OUT).resolve():
-        out = (root / NUMA_OUT).resolve()
-        print(f"{'numa':<10} building in {NUMA_OUT}, with mm_numa")
+    # A machine with nodes tests nothing of them on a kernel built without them.
+    args.numa = machine.get("numa")
+    args.gn_args = profile.gn_args
+    if args.numa and profiles.NUMA_ARG not in args.gn_args:
+        args.gn_args += (profiles.NUMA_ARG,)
+    # A build of its own needs only what is booted, unless host tests run too.
+    args.targets = ()
+    if args.gn_args and "host" not in profile.run and not args.names:
+        name = args.product.split(".")[0]
+        args.targets = (f"products/{name}:{name}", qemu_boot.SHIM)
+
+    base = (root / args.out).resolve()
+    out = declared.build_dir(base, args.gn_args)
+    if out != base:
+        print(f"{'profile':<10} building in {os.path.relpath(out, root)}")
     return (run_named if args.names else run_check)(root, out, args)
 
 

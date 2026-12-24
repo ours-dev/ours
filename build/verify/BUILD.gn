@@ -1,14 +1,15 @@
 # The verification runs as build steps: `ninja -C <out> verify` or
-# `verify_full`. Each action writes a stamp when its run passes, so ninja runs
+# `verify_full`. The machines, the builds they need and the sets are
+# build/profiles.json's: a profile that boots is the step boot_<name>, and a set
+# is a group of its profiles' steps.
+#
+# Each action writes a stamp when its run passes, so ninja runs
 # again only what has not passed since its inputs changed.
 #
 # One QEMU runs at a time, and no compile beside it, since some kernel tests
 # count what other CPUs do in a window of time: the boots share a pool of one
 # and are a chain that starts after both host test runs. A failure stops the
 # boots after it.
-#
-# A `host_tests_*` or `boot_*` step is also a variant `./ours test --variant`
-# runs alone, under the rest of its name.
 #
 # Design: .agents/tasks/gn-verify/DESIGN.md.
 
@@ -54,13 +55,17 @@ template("verify_host_tests") {
   }
 }
 
-# Boots the images of this build directory with |env| given to QEMU.
+# Boots the images of this build directory as the profile |profile| says.
 template("verify_boot") {
   action(target_name) {
     testonly = true
     script = "run.py"
     pool = _qemu_pool
-    inputs = [ "//.agents/skills/verify/scripts/boot_check.py" ]
+    inputs = [
+      "//.agents/skills/verify/scripts/boot_check.py",
+      "//build/profiles.json",
+      "//scripts/profiles.py",
+    ]
     outputs = [ "$target_gen_dir/$target_name.stamp" ]
 
     # Names the images, which the runner knows: the product reaches the targets
@@ -74,24 +79,20 @@ template("verify_boot") {
            ] + invoker.after
     args = [
       "boot",
+      "--profile",
+      invoker.profile,
       "--stamp",
       rebase_path(outputs[0], root_build_dir),
       "--depfile",
       rebase_path(depfile, root_build_dir),
     ]
-    foreach(entry, invoker.env) {
-      args += [
-        "--env",
-        entry,
-      ]
-    }
   }
 }
 
-# Builds the images with |gn_args| in a build directory inside this one, and
-# boots them. GN cannot see that build's inputs, so the output named here is
-# never written and the step always runs; the runner skips the boot when the
-# images are the ones that passed.
+# Builds the images with the profile's gn_args in a build directory inside this
+# one, and boots them. GN cannot see that build's inputs, so the output named
+# here is never written and the step always runs; the runner skips the boot when
+# the images are the ones that passed.
 template("verify_nested") {
   action(target_name) {
     testonly = true
@@ -101,20 +102,11 @@ template("verify_nested") {
     deps = invoker.after
     args = [
       "nested",
-      "--dir",
-      rebase_path("$root_build_dir/verify-${invoker.build}", root_build_dir),
+      "--profile",
+      invoker.profile,
       "--product",
       "$ours_product.$current_cpu",
     ]
-    foreach(entry, invoker.gn_args) {
-      args += [ "--gn-arg=" + entry ]
-    }
-    foreach(entry, invoker.env) {
-      args += [
-        "--env",
-        entry,
-      ]
-    }
   }
 }
 
@@ -152,75 +144,68 @@ verify_host_tests("host_tests_tysan") {
   sanitize = [ "tysan" ]
 }
 
-verify_boot("boot_default") {
-  env = [
-    "SMP=4",
-    "MEM=512",
-  ]
-  after = [
-    ":host_tests_asan",
-    ":host_tests_lsan",
-    ":host_tests_plain",
-    ":host_tests_tsan",
-  ]
+_declared = read_file("//build/profiles.json", "json")
+
+# The boots are a chain in the file's order, behind the host test runs a change
+# is checked with.
+_after = [
+  ":host_tests_asan",
+  ":host_tests_lsan",
+  ":host_tests_plain",
+  ":host_tests_tsan",
+]
+foreach(declared, _declared.profiles) {
+  _boots = false
+  foreach(run, declared.run) {
+    if (run == "dbg" || run == "rel") {
+      _boots = true
+    }
+  }
+  if (_boots) {
+    _step = "boot_" + declared.name
+    if (defined(declared.gn_args)) {
+      verify_nested(_step) {
+        profile = declared.name
+        after = _after
+      }
+    } else {
+      verify_boot(_step) {
+        profile = declared.name
+        after = _after
+      }
+    }
+    _after = []
+    _after = [ ":$_step" ]
+  }
 }
 
-verify_boot("boot_up") {
-  env = [
-    "SMP=1",
-    "MEM=512",
-  ]
-  after = [ ":boot_default" ]
-}
-
-verify_boot("boot_low_mem") {
-  env = [
-    "SMP=2",
-    "MEM=128",
-  ]
-  after = [ ":boot_up" ]
-}
-
-verify_nested("boot_kernel_ubsan") {
-  build = "ubsan"
-  gn_args = [ "select_variant=[\"ubsan-trap\"]" ]
-  env = [
-    "SMP=4",
-    "MEM=512",
-  ]
-  after = [ ":boot_low_mem" ]
-}
-
-group("verify") {
-  testonly = true
-  deps = [ ":boot_kernel_ubsan" ]
-}
-
-# RAM above the 4 GiB PCI hole.
-verify_boot("boot_high_mem") {
-  env = [
-    "SMP=4",
-    "MEM=3072",
-  ]
-  after = [ ":boot_low_mem" ]
-}
-
-verify_nested("boot_numa") {
-  build = "numa"
-  gn_args = [ "mm_numa=true" ]
-  env = [ "NUMA=1" ]
-  after = [
-    ":boot_high_mem",
-    ":boot_kernel_ubsan",
-  ]
-}
-
-# More proximity domains than the kernel has nodes, and no SLIT.
-verify_nested("boot_numa_truncated") {
-  build = "numa"
-  gn_args = [ "mm_numa=true" ]
-  env = [ "NUMA=33" ]
-  after = [ ":boot_numa" ]
+foreach(named, _declared.sets) {
+  group(named.name) {
+    testonly = true
+    deps = []
+    foreach(wanted, named.profiles) {
+      foreach(declared, _declared.profiles) {
+        if (declared.name == wanted) {
+          _boots = false
+          foreach(run, declared.run) {
+            if (run == "dbg" || run == "rel") {
+              _boots = true
+            } else if (run == "host") {
+              deps += [ ":host_tests_plain" ]
+            } else {
+              _kind = string_replace(run, "host-", "")
+              if (_kind != run) {
+                deps += [ ":host_tests_$_kind" ]
+              }
+            }
+          }
+          if (_boots) {
+            deps += [ ":boot_" + wanted ]
+          }
+        }
+      }
+    }
+  }
 }
 
 # Coverage reports. Each script configures, builds and reports in a directory of
@@ -253,14 +238,5 @@ group("coverage") {
   deps = [
     ":coverage_host",
     ":coverage_kernel",
-  ]
-}
-
-group("full") {
-  testonly = true
-  deps = [
-    ":boot_high_mem",
-    ":boot_numa_truncated",
-    ":verify",
   ]
 }

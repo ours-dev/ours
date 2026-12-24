@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import os
 import sys
 import tempfile
@@ -19,6 +20,13 @@ import named_tests  # noqa: E402
 
 PROGRAM = "//a:t(//build/toolchain/ours:host)"
 KNOBS = ("SMP", "MEM", "NUMA", "MEMLESS", "SLIT", "DISK")
+PROFILES = [
+    {"name": "default", "run": ["host", "dbg", "rel", "ktest"]},
+    {"name": "small", "smp": 2, "mem": 128, "run": ["dbg", "rel"]},
+    {"name": "numa", "numa": 1, "gn_args": ["mm_numa=true"],
+     "run": ["dbg", "ktest"]},
+    {"name": "tsan", "run": ["host-tsan"]},
+]
 
 
 class Base(unittest.TestCase):
@@ -30,6 +38,9 @@ class Base(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.out = Path(temporary.name).resolve()
         self.ran = self.out / "ran"
+        (self.out / "build").mkdir()
+        (self.out / "build/profiles.json").write_text(json.dumps({"profiles": PROFILES,
+                                                                  "sets": []}))
         self.fail_on = self.out / "fail-on"
         program = self.out / "program"
         program.write_text(f"#!/bin/sh\necho run >> '{self.ran}'\n"
@@ -43,6 +54,7 @@ class Base(unittest.TestCase):
         found = ([(PROGRAM, "program")], {PROGRAM: ["S.Host"]}, ["S.Kernel"])
         for patch in (mock.patch.dict(os.environ, {"OURS_GATE": "0"}),
                       mock.patch.object(boot_check, "build", self.build),
+                      mock.patch.object(boot_check, "repo_root", return_value=self.out),
                       mock.patch.object(named_tests, "discover", return_value=found),
                       mock.patch.object(boot_check, "run_kernel_tests", self.kernel),
                       mock.patch.object(boot_check, "builds_numa", lambda *_: self.numa_build)):
@@ -123,13 +135,11 @@ class Machine(Base):
         status, said = self.main("--numa", "S.Kernel")
         self.assertEqual((status, self.seen), (0, [{"NUMA": "1"}]), said)
 
-    def test_numa_from_the_default_directory_uses_one_built_for_it(self):
-        with mock.patch.object(boot_check, "repo_root", return_value=self.out), \
-                contextlib.redirect_stdout(io.StringIO()):
-            boot_check.main(["--out", "out/bringup.x86", "--numa", "2", "--slit", "S.Kernel"])
+    def test_numa_builds_where_the_numa_profile_does(self):
+        self.main("S.Kernel", "--numa", "2", "--slit")
         (_, out, _), options = self.build.call_args
-        self.assertEqual(out, self.out / "out/numa.x86")
-        self.assertEqual(options["gn_args"], ["mm_numa=true"])
+        self.assertEqual(out, self.out / "verify-numa")
+        self.assertEqual(options["gn_args"], ("mm_numa=true",))
         self.assertEqual(self.seen, [{"NUMA": "2", "SLIT": "1"}])
 
     def test_numa_on_a_kernel_built_without_it_is_a_failure_not_a_pass(self):
@@ -147,6 +157,64 @@ class Machine(Base):
     def test_a_disk_that_is_not_there_is_refused(self):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             self.main("S.Kernel", "--disk", str(self.out / "absent.img"))
+
+
+class Profile(Base):
+    """What --profile boots, builds and runs. The images are not booted: Boot
+    records which would have been."""
+
+    def setUp(self):
+        super().setUp()
+        booted = self.booted = []
+
+        class Boot:
+            def __init__(self, tag, *_):
+                self.tag, self.image = tag, mock.Mock(is_file=lambda: True)
+
+            def start(self): booted.append((self.tag, os.environ.get("SMP")))
+            def poll(self): return True
+            def finish(self): pass
+            def report(self): return True
+
+        patch = mock.patch.object(boot_check, "Boot", Boot)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_it_boots_its_machine_and_runs_only_what_it_lists(self):
+        status, said = self.main("--profile", "small")
+        self.assertEqual((status, self.booted), (0, [("dbg", "2"), ("rel", "2")]), said)
+        self.assertEqual(self.seen, [])
+        self.assertFalse(self.ran.exists())
+        self.assertEqual(os.environ.get("MEM"), "128")
+
+    def test_it_wins_over_the_environment_and_a_flag_wins_over_it(self):
+        os.environ["SMP"] = "7"
+        self.main("--profile", "small", "--mem", "256")
+        self.assertEqual((os.environ["SMP"], os.environ["MEM"]), ("2", "256"))
+
+    def test_a_build_of_its_own(self):
+        status, said = self.main("--profile", "numa")
+        self.assertEqual(status, 0, said)
+        (_, out, _), options = self.build.call_args
+        self.assertEqual((out, options["gn_args"]), (self.out / "verify-numa", ("mm_numa=true",)))
+        # No host test in the list, so only what is booted is built.
+        self.assertIn("products/bringup:bringup", options["targets"])
+        self.assertEqual(self.kernel.call_count, 1)
+
+    def test_names_run_on_its_machine(self):
+        self.main("--profile", "numa", "S.Kernel")
+        self.assertEqual(self.seen, [{"NUMA": "1"}])
+
+    def test_sanitized_host_tests_are_ninjas_to_run(self):
+        with contextlib.redirect_stderr(io.StringIO()) as said, self.assertRaises(SystemExit):
+            self.main("--profile", "tsan")
+        self.assertIn("./ours test --profile tsan", said.getvalue())
+
+    def test_an_unknown_profile_runs_nothing(self):
+        with contextlib.redirect_stderr(io.StringIO()) as said, self.assertRaises(SystemExit):
+            self.main("--profile", "nope")
+        self.assertIn("small", said.getvalue())
+        self.build.assert_not_called()
 
 
 if __name__ == "__main__":
