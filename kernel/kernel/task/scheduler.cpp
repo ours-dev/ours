@@ -9,8 +9,8 @@
 /// The queueing layer. It reads no clock, which RunQueueGuard did on taking the
 /// lock. It delegates the actual insertion/removal to the thread's own discipline via
 /// its `enqueue_thread`/`dequeue_thread`, and -- only once the
-/// discipline reports Status::Ok -- maintains this scheduler's aggregate
-/// accounting, `m_run_queue.m_num_queued_threads` and `m_run_queue.m_total_weight`.
+/// discipline reports Status::Ok -- accounts for the change in the run queue's
+/// runnable count and total weight.
 ///
 /// The discipline's Status is returned verbatim, and any non-Ok result means
 /// nothing was accounted for. In particular Status::Delayed (see
@@ -664,7 +664,7 @@ auto Scheduler::pick_next_thread(Thread *curr) -> Thread * {
     auto &curr_state = curr->scheduler_state();
     if (curr_state.discipline() == Discipline::Normal) {
         auto const schedule = curr_state.schedule();
-        if (schedule->num_queued(m_run_queue) == m_run_queue.m_num_queued_threads) {
+        if (schedule->num_queued(m_run_queue) == num_runnable()) {
             if (auto *const next = schedule->evaluate_next_thread(m_run_queue, curr); next) {
                 return next;
             }
@@ -866,8 +866,7 @@ auto Scheduler::enqueue_thread(Thread *thread, EnqueueOptions options) -> Status
     if (!!(options & EnqueueOptions::Restore)) {
     }
 
-    m_run_queue.m_num_queued_threads += 1;
-    m_run_queue.m_total_weight += so.weight();
+    m_run_queue.account_enqueue(so.weight());
     return Status::Ok;
 }
 
@@ -892,11 +891,7 @@ auto Scheduler::dequeue_thread(Thread *thread, DequeueOptions options) -> Status
         m_run_queue.m_next_thread = nullptr;
     }
 
-    DEBUG_ASSERT(m_run_queue.m_num_queued_threads > 0,
-                 "Dequeueing thread {} from empty runqueue on CPU[{}]", thread->name(),
-                 m_run_queue.m_which_cpu);
-    m_run_queue.m_num_queued_threads -= 1;
-    m_run_queue.m_total_weight -= so.weight();
+    m_run_queue.account_dequeue(so.weight());
     return Status::Ok;
 }
 

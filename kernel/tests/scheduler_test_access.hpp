@@ -134,6 +134,26 @@ struct SchedulerTestAccess {
         return running_locked(scheduler, scheduler.m_run_queue.queue<Discipline::Normal>());
     }
 
+    /// Whether the count and weight agree with the waiting and running competitors on |cpu|.
+    static auto accounting_matches(CpuNum const cpu) -> bool {
+        auto &scheduler = Scheduler::Current::get(cpu);
+        Guard<sync::SpinLock, IrqSave> guard{scheduler.get_lock()};
+        auto &rq = scheduler.m_run_queue;
+        usize count = 0;
+        Weight total{};
+        rq.queue<Discipline::Normal>().for_each([&](SchedulerState &ctx) -> bool {
+            ++count;
+            total += ctx.weight();
+            return true;
+        });
+        auto &current = Scheduler::state_of(*rq.current_thread());
+        if (current.runqueue_state().is_active()) {
+            ++count;
+            total += current.weight();
+        }
+        return scheduler.num_runnable() == count && scheduler.load() == total;
+    }
+
     static auto snapshot(CpuNum const cpu) -> Snapshot {
         auto &scheduler = Scheduler::Current::get(cpu);
         Snapshot shot;

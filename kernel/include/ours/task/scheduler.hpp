@@ -179,30 +179,23 @@ class Scheduler {
     INIT_CODE
     auto init(CpuNum cpunum) -> void;
 
-    /// The Scheduler that owns |rq|.
+    /// The number of runnable threads on this CPU, including the running thread but not the idler.
     ///
-    /// A RunQueue is a member of exactly one Scheduler, so this is the same
-    /// member-to-owner recovery Thread::of(SchedulerState *) performs, and it is here
-    /// for the same reason: a discipline's entry point is handed the RunQueue as
-    /// its capability token and has no other honest way back to the scheduler
-    /// around it.
-    ///
-    /// The disciplines used to spell it `Scheduler::Current::get(cpunum)`,
-    /// which walks CPU_OFFSETS with a remote CPU number -- a load off an
-    /// unrelated cacheline on every enqueue, tick and context switch, and a
-    /// dependency on `which_cpu` being right for something the pointer
+    /// Behavior: exact under this CPU's run queue lock. Without the lock this is a hint and
+    /// may describe a different instant than load().
+    [[nodiscard]]
     FORCE_INLINE
     auto num_runnable() const -> usize {
-        return m_run_queue.m_num_queued_threads;
+        return m_run_queue.num_runnable();
     }
 
-    /// The weight of the threads this CPU holds, the one it runs counted:
-    /// num_runnable() weighed. Read from another CPU it is a hint, as the count
-    /// is, and exact under this CPU's run queue lock.
+    /// The combined weight of the threads counted by num_runnable().
+    ///
+    /// Behavior: exact under this CPU's run queue lock, an independent hint without it.
     [[nodiscard]]
     FORCE_INLINE
     auto load() const -> Weight {
-        return m_run_queue.m_total_weight;
+        return m_run_queue.total_weight();
     }
 
     FORCE_INLINE

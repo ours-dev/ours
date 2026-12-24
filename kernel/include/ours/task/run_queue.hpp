@@ -17,6 +17,8 @@
 #include <ours/task/scheduler_types.hpp>
 #include <ours/task/thread.hpp>
 
+#include <atomic>
+
 #include <gktl/canary.hpp>
 #include <lockdep/lock_class.hpp>
 #include <ustl/mem/container_of.hpp>
@@ -236,6 +238,30 @@ class RunQueue {
     }
 
   private:
+    [[nodiscard]]
+    auto num_runnable() const -> usize {
+        return m_num_runnable.load(std::memory_order_relaxed);
+    }
+
+    [[nodiscard]]
+    auto total_weight() const -> Weight {
+        return m_total_weight.load(std::memory_order_relaxed);
+    }
+
+    TA_REQUIRES(m_rqlock)
+    auto account_enqueue(Weight const weight) -> void {
+        m_num_runnable.store(num_runnable() + 1, std::memory_order_relaxed);
+        m_total_weight.store(total_weight() + weight, std::memory_order_relaxed);
+    }
+
+    TA_REQUIRES(m_rqlock)
+    auto account_dequeue(Weight const weight) -> void {
+        auto const count = num_runnable();
+        DEBUG_ASSERT(count > 0, "Dequeueing from empty runqueue on CPU[{}]", m_which_cpu);
+        m_num_runnable.store(count - 1, std::memory_order_relaxed);
+        m_total_weight.store(total_weight() - weight, std::memory_order_relaxed);
+    }
+
     /// Calls |visit| on every thread queued on this CPU, over every
     /// discipline's queue, until it answers false: the scheduler's view of
     /// what waits here, for a question no discipline orders by -- which
@@ -263,8 +289,13 @@ class RunQueue {
 
     SchedClock m_clock_source;
 
-    Weight m_total_weight;
-    usize m_num_queued_threads;
+    // The lock serializes writers. Unlocked readers need independent hints, not a snapshot
+    // or publication of the threads themselves.
+    std::atomic<Weight> m_total_weight{};
+    std::atomic<usize> m_num_runnable{};
+    static_assert(decltype(m_total_weight)::is_always_lock_free);
+    static_assert(decltype(m_num_runnable)::is_always_lock_free);
+
     Thread *m_prev_thread;
     Thread *m_curr_thread;
     Thread *m_next_thread;
