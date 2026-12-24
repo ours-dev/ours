@@ -40,3 +40,53 @@ None.
 
 **Three questions you should be able to answer**
 None.
+
+## A park takes the check that decides it (2026-12-24)
+
+**Files**
+- `kernel/include/ours/task/wait_queue_base.hpp`, `wait_queue_base.cpp` —
+  `ParkCheck`; `park_thread()` takes one.
+- `kernel/include/ours/task/wait_queue.hpp` — the two halves of a park are no
+  longer exported.
+- `kernel/kernel/sync/event.cpp`, `semaphore.cpp` — the waits are a check.
+- `kernel/kernel/task/owned_wait_queue.cpp` — the park that names no owner is
+  `park_thread()`.
+- `kernel/tests` — two tests of the check, and `WaitQueueTestAccess` for the one
+  test that stands between the halves.
+
+**Symptom**
+None. The blocking protocol (both locks, back off, finalize, enqueue, unlock,
+park) was written out four times.
+
+**Cause**
+`park_thread()` had no place for a waiter to look at its condition under the
+queue's lock, so each waiter with a condition ran the protocol itself, and had to
+know the lock order.
+
+**Change**
+`park_thread()` calls the check under both locks. What it answers ends the wait
+without a park; an empty answer parks. `Event` and `Semaphore` hold no lock code
+for a wait. No behaviour changes, except that the park naming no owner is no
+longer counted in `park_give_ways()`; no test read the count through it.
+
+**Reference**
+None.
+
+**Verification**
+`WaitQueue.AParkWhoseCheckAnswersDoesNotPark` and
+`WaitQueue.AParkWhoseCheckAnswersNothingParks`, which did not compile before the
+change. `./ours test` on the branch.
+
+**Deliberately not done**
+`Mutex` and `RwLock` keep their own attempts: they assign an owner between the
+check and the park. The other findings of
+`.agents/tasks/chain-lock-design-review/REVIEW.md`.
+
+**How it was found**
+That review, finding M1.
+
+**The user's prediction**
+None.
+
+**Three questions you should be able to answer**
+None.
