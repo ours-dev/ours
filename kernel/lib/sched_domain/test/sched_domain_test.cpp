@@ -2,6 +2,7 @@
 /// Copyright (c) 2026 ours Developers
 #include <sched_domain/sched_domain.hpp>
 
+#include <algorithm>
 #include <array>
 #include <vector>
 
@@ -370,7 +371,7 @@ TEST(Knob, EachKindOfTierHasItsOwnKnobs) {
     EXPECT_EQ(sched_domain::max_batch_knob(TierKind::OtherNode), Knob::MaxBatchOtherNode);
 }
 
-TEST(PullBudget, ACpuThatIsRunningSomethingMustFitEverythingItTakes) {
+TEST(PullBudget, ACpuThatIsRunningSomethingWithNoGapMustFitEverythingItTakes) {
     PullBudget<Load> budget{threads(1) / 2, 4, false};
     EXPECT_FALSE(budget.done());
     EXPECT_FALSE(budget.offer(threads(1))) << "more than is left, and the first has no claim";
@@ -384,6 +385,64 @@ TEST(PullBudget, ACpuThatIsRunningSomethingTakesNothingWhenNothingIsToMove) {
     EXPECT_TRUE(budget.done());
     EXPECT_FALSE(budget.offer(threads(1)));
     EXPECT_EQ(budget.taken(), 0u);
+}
+
+TEST(PullBudget, ACpuThatIsRunningSomethingTakesOneThreadThatLeavesTheOtherNoLighter) {
+    // 3, 1, 1, 1: half a thread short of the mean, two threads lighter than the victim.
+    PullBudget<Load> budget{threads(1) / 2, 4, false, threads(2)};
+    EXPECT_FALSE(budget.done());
+    EXPECT_FALSE(budget.offer(threads(2))) << "would leave the victim the lighter one";
+    EXPECT_FALSE(budget.done()) << "a lighter one may be behind it";
+    EXPECT_TRUE(budget.offer(threads(1)));
+    EXPECT_TRUE(budget.done());
+    EXPECT_FALSE(budget.offer(threads(1))) << "nothing is left to move";
+}
+
+TEST(PullBudget, ACpuThatIsRunningSomethingLeavesADifferenceOfOneThread) {
+    PullBudget<Load> budget{threads(0), 4, false, threads(1)};
+    EXPECT_FALSE(budget.offer(threads(1))) << "it would only change places with the victim";
+    EXPECT_EQ(budget.taken(), 0u);
+}
+
+TEST(PullBudget, BusyCpusEvenOutToWithinOneThreadFromEveryStart) {
+    // Every split of up to this many threads over four CPUs that all run one.
+    constexpr i64 MOST = 12;
+    for (i64 code = 0; code < MOST * MOST * MOST * MOST; ++code) {
+        std::array<i64, 4> loads{};
+        i64 rest = code;
+        i64 total = 0;
+        for (auto &load: loads) {
+            load = 1 + rest % MOST;
+            rest /= MOST;
+            total += load;
+        }
+        auto const mean = threads(total) / static_cast<i64>(loads.size());
+        // Each CPU looks in turn until a whole round moves nothing.
+        auto moved = true;
+        for (usize round = 0; moved; ++round) {
+            ASSERT_LT(round, static_cast<usize>(total)) << "threads go to and fro from " << code;
+            moved = false;
+            for (usize looker = 0; looker < loads.size(); ++looker) {
+                usize busiest = 0;
+                for (usize cpu = 1; cpu < loads.size(); ++cpu) {
+                    if (loads[cpu] > loads[busiest]) {
+                        busiest = cpu;
+                    }
+                }
+                auto const here = threads(loads[looker]);
+                auto const there = threads(loads[busiest]);
+                PullBudget<Load> budget{pull_amount(here, there, mean), 4, false,
+                                        here < there ? there - here : Load{}};
+                while (budget.offer(threads(1))) {
+                    loads[busiest] -= 1;
+                    loads[looker] += 1;
+                    moved = true;
+                }
+            }
+        }
+        auto const [least, most] = std::ranges::minmax(loads);
+        ASSERT_LE(most - least, 1) << "from " << code;
+    }
 }
 
 TEST(PullBudget, NothingIsDoneBeforeTheFirstOffer) {

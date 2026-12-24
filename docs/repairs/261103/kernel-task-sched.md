@@ -1,6 +1,6 @@
 # kernel-task-sched outstanding repairs
 
-Fair (`fair.hpp`, `fair.cpp`) is the author's, and off by default (`sched_normal_discipline` is `"rr"`). It was renamed onto the current framework on 2026-11-03, mechanically, and its two `deadline()` lines were then given the virtual-clock reading the author chose (`docs/changes/261103/kernel-task-sched.md`). The direction of the weights, the scale of the average, the clock the run queue reads, the queue's zero and its running thread were fixed on 2026-11-03 (`docs/changes/261103/kernel-task-sched.md`); their items 1, 2, 3, 5, 6, 15 and 16 are gone (item 5 is the three helpers that now take their `RunQueue`, item 15 the exact `WeightedTime` sum), and items 4 and 12, `FairRunQueue::for_each` and the preemption-timer block, were fixed on 2026-11-04. The numbers are not reused, because the change records cite them (so they are not contiguous, and items 13, 14 and 17, which those fixes left open (items 9 and 18, the request that every pick restarted and the lag that was not rescaled at a placement, were fixed on 2026-12-22, `docs/changes/261222/kernel-task-sched.md`), item 20, found while the Fair lane was brought up, and items 22 to 26, 30, 31 and 33 to 38, left by the idle-thread steal (item 27, the audit of the callers of `CpuLocal::access()`, was done and became items 28 to 33; items 28, 29 and 32 were fixed the same day in their own commits), are at the end; item 21, work stealing, was fixed on 2026-11-05). What is left is below. With `SCHED_NORMAL_DISCIPLINE_FAIR` on, `fair.cpp` and `scheduler.cpp` have no diagnostics: Fair compiles, links and boots in a lane built with `--args 'sched_normal_discipline="fair"'` (`tools/set.py bringup.x86 --out out/fair-on ...`). Items 7 to 11 compile; they are wrong or missing, or (item 8) a question for the author. Every claim below was read off the code, and the arithmetic was recomputed from the constants, except those marked observed, which were run in that lane.
+Fair (`fair.hpp`, `fair.cpp`) is the author's, and off by default (`sched_normal_discipline` is `"rr"`). It was renamed onto the current framework on 2026-11-03, mechanically, and its two `deadline()` lines were then given the virtual-clock reading the author chose (`docs/changes/261103/kernel-task-sched.md`). The direction of the weights, the scale of the average, the clock the run queue reads, the queue's zero and its running thread were fixed on 2026-11-03 (`docs/changes/261103/kernel-task-sched.md`); their items 1, 2, 3, 5, 6, 15 and 16 are gone (item 5 is the three helpers that now take their `RunQueue`, item 15 the exact `WeightedTime` sum), and items 4 and 12, `FairRunQueue::for_each` and the preemption-timer block, were fixed on 2026-11-04. The numbers are not reused, because the change records cite them (so they are not contiguous, and items 13, 14 and 17, which those fixes left open (items 9 and 18, the request that every pick restarted and the lag that was not rescaled at a placement, were fixed on 2026-12-22, `docs/changes/261222/kernel-task-sched.md`), item 20, found while the Fair lane was brought up, and items 23 to 26, 30, 31 and 33 to 39, left by the idle-thread steal and the looks of a busy CPU (item 27, the audit of the callers of `CpuLocal::access()`, was done and became items 28 to 33; items 28, 29 and 32 were fixed the same day in their own commits), are at the end; item 21, work stealing, was fixed on 2026-11-05, and item 22, a busy CPU short of the mean by less than a thread, on 2026-12-23). What is left is below. With `SCHED_NORMAL_DISCIPLINE_FAIR` on, `fair.cpp` and `scheduler.cpp` have no diagnostics: Fair compiles, links and boots in a lane built with `--args 'sched_normal_discipline="fair"'` (`tools/set.py bringup.x86 --out out/fair-on ...`). Items 7 to 11 compile; they are wrong or missing, or (item 8) a question for the author. Every claim below was read off the code, and the arithmetic was recomputed from the constants, except those marked observed, which were run in that lane.
 
 ## 7. A thread that was never enqueued has a slice of zero
 
@@ -161,26 +161,6 @@ None, this project's own design.
 
 **Acceptance**
 No reference to `SCHED_NOHZ` or `sched_nohz` outside the history.
-
-## 22. A busy CPU takes nothing when it is short of the mean by less than a thread
-
-**Severity**
-Medium: a difference of two threads between CPUs can stay for as long as they run; round-robin and Fair alike.
-
-**Symptom**
-A busy CPU looks for a busier one from a preemption, once in `kernel.sched.steal.balance-period-ms` (`Scheduler::balance_if_due()`), and takes only threads that fit in what it is short of the mean of the CPUs it looks at. With four CPUs holding 3, 1, 1 and 1 spinners the mean is 1.5, no thread fits in half a thread, and nothing moves. Observed on 2026-12-23 under Fair on four and on eight CPUs with every spinner allowed on every CPU: unchanged after a second. The mean counts CPUs that may not run the waiting threads as well, so affinity leaves larger splits: on eight CPUs, with five threads allowed on two of them and one thread on each, 5 and 1 stays, and `Balancer.ABusyCpuTakesFromABusierOne` fails.
-
-**Cause**
-`pull_amount()` and `PullBudget` were made for an idle CPU, whose first thread is taken whatever it weighs. A busy one has no such claim, so a small shortfall rounds down to nothing.
-
-**Change**
-The author's, with options to put to the user: let a busy CPU take one thread when the victim still holds at least as much as it does afterwards, which cannot send the thread back; or compare the two CPUs alone instead of the tier's mean.
-
-**Reference**
-Linux `sched_balance_rq()` (`kernel/sched/fair.c`); body not read for this item.
-
-**Acceptance**
-In `hotplug.test`, after `bring_cpu_online()` the spinner counts per online CPU differ by at most one within a second; `Balancer.ABusyCpuTakesFromABusierOne` passes on eight CPUs; `steal.test` still passes.
 
 ## 23. An idle CPU tries only the busiest CPU of a tier
 
@@ -361,3 +341,23 @@ None, this project's own test.
 
 **Acceptance**
 Either 100 runs on the four-node lane with stealing on and none hangs (and the item is closed as unreproduced, with the count), or a run hangs and the lockup report is read into this item's Cause.
+
+## 39. A look made from a preemption counts the thread whose wake caused it
+
+**Severity**
+Low: balance comes late, or not at all while the wake repeats; round-robin and Fair alike.
+
+**Symptom**
+A busy CPU looks for a busier one as it is preempted (`Scheduler::balance_if_due()`). On a CPU where a short thread wakes every few milliseconds, the preemption that finds the look due is that wake's, the waker is in the CPU's load, and a victim two threads heavier looks one heavier. Observed on 2026-12-23 under round-robin, on four CPUs after one came back online: a test thread that polled every 5 ms from that CPU held it at one spinner beside two CPUs with three, with a look every 32 ms and no take, for a second. With the polling thread on another CPU and asleep, the CPUs differ by at most one.
+
+**Cause**
+The load a look compares is the weight queued at that instant, and the instant is not independent of it: a wake is what preempts.
+
+**Change**
+The author's, with options to put to the user: look before the woken thread is counted, or compare a sampled load in place of the queue's weight (`Scheduler::load()` is the one place a look reads it).
+
+**Reference**
+Linux balances from the tick on a decayed average (`sched_balance_trigger()`, PELT), not from a wake's preemption; bodies not read for this item.
+
+**Acceptance**
+The observation above, with the polling thread left on the CPU that came back: the CPUs differ by at most one within a second.

@@ -169,10 +169,14 @@ otherwise go back to halt with a thread waiting on the victim, as a mean that is
 a fraction of one thread (many idle CPUs share the machine's load), or one
 raised by load that cannot be taken (a heavy thread elsewhere, pinned threads of
 a nearer tier), would make it. A CPU that is running something has no such
-claim: every thread it takes must fit. Every thread after the first fits what is
-left, so that a heavy thread is not carried past the mean for the sake of a
-light one behind it, and at most |max_batch| are taken in all (at least one: 0
-is read as 1).
+claim: its first thread fits the amount, or leaves the victim no lighter than
+the CPU itself, which is so when it weighs at most half of |gap|, what the
+victim holds above this CPU. Without the second rule a CPU short of the mean by
+less than a thread takes nothing, and a difference of two threads stays. It
+cannot send a thread to and fro: each such move lessens the sum of the squares
+of the two loads. Every thread after the first fits what is left, so that a
+heavy thread is not carried past the mean for the sake of a light one behind it,
+and at most |max_batch| are taken in all (at least one: 0 is read as 1).
 
 ## sched_domain::PullBudget::offer
 

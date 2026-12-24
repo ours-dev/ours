@@ -85,8 +85,12 @@
   holds above that mean (`sched_domain::pull_amount()`, after Linux's
   `calculate_imbalance()`), the first thread whatever it weighs for a CPU with
   nothing to run, and every thread while it fits for a CPU running something
-  (`sched_domain::PullBudget`). Load is the run queue's weight sum for now; the
-  calculation reads one `load()`, so a sampled load can replace it.
+  (`sched_domain::PullBudget`). A CPU running something may also take one that
+  does not fit if the victim still holds at least as much as it does afterwards
+  (2026-12-23, without which 3, 1, 1, 1 never evened out; not comparing the two
+  CPUs alone, which would drop the mean that sizes a batch). Load is the run
+  queue's weight sum for now; the calculation reads one `load()`, so a sampled
+  load can replace it.
 - Numerics follow Zircon: weights and times are `ffl::Fixed`
   (`SchedWeight` is `ffl::Fixed<int64_t, 10>`, a fraction in (0, 1]). No Linux
   integer weights, no `wmult` reciprocal table. Read

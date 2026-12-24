@@ -443,3 +443,39 @@ None: the user has paused predictions.
 1. Why is a turn that ends with its slice no answer to a request to give way?
 2. What a thread is owed is read as of its last charge. Which way is the figure wrong if the CPU stands still before the thread's first look?
 3. Why is a trial that cannot be told run again, and one that went wrong not?
+
+## A busy CPU takes a thread when the two differ by two (2026-12-23)
+
+**Files**
+- `sched_domain.hpp` — `PullBudget` takes the gap between the two loads; the first thread of a busy CPU may fill half of it
+- `balancer.cpp` — `steal_work()` hands the gap to the budget
+- `sched_domain_test.cpp`, `balancer_test.cpp`, `steal_test.cpp`
+
+**Symptom**
+With four busy CPUs holding 3, 1, 1 and 1 threads nothing moved. `Balancer.ABusyCpuTakesFromABusierOne` failed on eight CPUs and passed on four.
+
+**Cause**
+`pull_amount()` and `PullBudget` were made for an idle CPU, whose first thread is taken whatever it weighs. A busy one takes only what fits in what it is short of the mean, and a shortfall under one thread fits none. The mean also counts CPUs that may not run the waiting threads, so affinity left splits as wide as 5 and 1.
+
+**Change**
+Before, every thread of a busy CPU: `if (m_left < load) return false;`. After, the first may also be taken when `load <= gap - load`, that is, when the victim still holds at least as much as the taker after the move. Such a move lessens the sum of the squares of the two loads, so no thread goes to and fro. Not chosen: comparing the two CPUs alone, which would drop the mean that sizes a batch.
+
+**Reference**
+Linux `calculate_imbalance()`, as for `pull_amount()`; body not read for this change.
+
+**Verification**
+The new `Balancer.BusyCpusEvenOutADifferenceOfTwoThreads` failed on four CPUs before the change. After it, `./ours test` on both disciplines has no failure: ktest 224 passed (Fair) and 201 (round-robin), host 206. `ktest sel=all` passes on one and eight CPUs, and five rounds each of the scheduler tests on eight and of the balance and steal tests on four have no failure, on both. A host test evens every split of up to twelve threads over four busy CPUs to within one. clang-tidy: nothing on the changed lines.
+
+**Deliberately not done**
+The `Steal` round with a busy thief asserted that it takes none with more than two CPUs in view; it now asserts that it ends with exactly one. A look made from a preemption counts the thread whose wake caused it: repair item 39. The acceptance of item 22 named `hotplug.test`, which no longer exists; it was checked with a test that was not kept.
+
+**How it was found**
+The check after a hotplug first failed under round-robin. Printing each CPU's load over a second showed the CPU that came back looking every 32 ms and taking nothing, with a load of two threads whenever it could be read: the second was the polling test thread.
+
+**The user's prediction**
+None
+
+**Three questions you should be able to answer**
+1. Why can a move that leaves the victim no lighter than the taker not be undone by the next look?
+2. Why does the gap rule apply to the first thread only?
+3. Why did a test thread that sleeps most of the time change what every look on its CPU saw?

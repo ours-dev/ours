@@ -195,7 +195,8 @@ auto Balancer::steal_work(CpuNum const thief, CpuMask const &victims) -> usize {
                     return ustl::none();
                 }
                 auto const amount = sched_domain::pull_amount(terms.thief_load, load, terms.mean);
-                return Scheduler::PullBudget{amount, terms.max_batch, terms.thief_is_idle};
+                auto const gap = terms.thief_load < load ? load - terms.thief_load : Weight{};
+                return Scheduler::PullBudget{amount, terms.max_batch, terms.thief_is_idle, gap};
             });
         if (pulled) {
             SCHEDULE_STEALS.add(thief, static_cast<isize>(*pulled));

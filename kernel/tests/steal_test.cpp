@@ -491,7 +491,8 @@ namespace {
     /// another take work. Four rounds: the thief is idle and the victim is
     /// named; the mean is over the set the call may take from, not over the
     /// machine; the victim is not among the CPUs it may take from; the thief is
-    /// running something, and so must take no more than the mean leaves it.
+    /// running something, and so takes only what leaves the victim no lighter
+    /// than itself.
     auto remote_rounds(Pair const pair) -> void {
         auto const caller_cpu = third_cpu(pair);
         if (caller_cpu == INVALID_CPU_NUM) {
@@ -565,31 +566,20 @@ namespace {
         }
 
         {
-            // The thief runs a thread of its own, and every CPU is in view.
-            // Of four threads on two CPUs the mean is two and the thief is one
-            // short, so it takes one that fits. With more CPUs in view the
-            // mean is above the thief by less than one thread, and it takes
-            // none. An idle thief would take one in both.
+            // The thief runs a thread of its own, and every CPU is in view. It
+            // holds two fewer than the victim, so it takes one, however little
+            // the mean of the CPUs in view leaves it short; a second would make
+            // the victim the lighter one. The thief's own periodic look may get
+            // there before the call, so what counts is what moved in all.
             Round round{
                 .movable = 3, .on_thief = 1, .watch = NOT_TAKEN_FOR, .stop_at_first = false};
             round.look = Round::Look::Remote;
             run_round(pair, round);
-
-            usize cpus = 1;
-            for (auto const &domain: task::domains_of(pair.thief).view()) {
-                cpus += (domain.span & Cpu::online_mask()).count();
-                if (domain.span.test(pair.victim)) {
-                    break;
-                }
-            }
-            usize most = 0;
-            if (cpus == 2) {
-                most = 1;
-            }
-            log::info("steal: a busy thief with {} CPUs in view took {} of 3, at most {}", cpus,
-                      round.taken, most);
-            EXPECT_TRUE(round.taken <= most && round.looks >= 1,
-                        "a thief that is running something takes only what fits the mean");
+            log::info("steal: a busy thief took {} of 3, {} by the call", round.movable_seen_count,
+                      round.taken);
+            EXPECT_TRUE(round.movable_seen_count == 1 && round.taken <= 1 && round.looks >= 1,
+                        "a thief that is running something takes what evens the two out, "
+                        "and no more");
         }
     }
 

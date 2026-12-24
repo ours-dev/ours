@@ -181,6 +181,58 @@ namespace {
         EXPECT_TRUE(joined, "all finish");
     }
 
+    KTEST(Balancer, BusyCpusEvenOutADifferenceOfTwoThreads) {
+        CpuNum cpus[MAX_CPU];
+        usize num = 0;
+        Scheduler::peek_active_mask().for_each([&cpus, &num](CpuNum const c) { cpus[num++] = c; });
+        if (num < 3) {
+            KTEST_SKIP("with two CPUs the difference is a whole thread short of the mean");
+        }
+        auto const crowded = cpus[0];
+
+        STOP.store(false, std::memory_order_relaxed);
+        // Three threads on |crowded| and one on every other CPU: each of those is short of the
+        // mean by less than a thread, and none is idle.
+        Thread *held[MAX_CPU]{};
+        Thread *extra[2]{};
+        auto spawned = true;
+        for (usize i = 0; i < num; ++i) {
+            held[i] = spawn_with(CpuMask::of(cpus[i]));
+            spawned &= held[i] != nullptr;
+            if (held[i] != nullptr) {
+                auto _ = held[i]->resume();
+            }
+        }
+        for (auto *&thread: extra) {
+            thread = spawn_with(CpuMask::of(crowded));
+            spawned &= thread != nullptr;
+            if (thread != nullptr) {
+                auto _ = thread->resume();
+            }
+        }
+        for (auto *const thread: extra) {
+            if (thread != nullptr) {
+                thread->set_cpu_affinity_hard(cpu_all_mask());
+            }
+        }
+
+        auto _ = Thread::Current::sleep_for(WINDOW, task::Interruptible::No);
+        auto const left = Scheduler::Current::get(crowded).num_runnable();
+
+        STOP.store(true, std::memory_order_release);
+        bool joined = true;
+        for (usize i = 0; i < num; ++i) {
+            joined &= finish(held[i]);
+        }
+        for (auto *const thread: extra) {
+            joined &= finish(thread);
+        }
+
+        ASSERT_TRUE(spawned, "a spinner for each CPU and two to spare");
+        EXPECT_TRUE(left <= 2, "another CPU took one of the two to spare");
+        EXPECT_TRUE(joined, "all finish");
+    }
+
     KTEST(Balancer, AWokenThreadGoesToTheLeastLoadedCpuItMayUse) {
         // |busy| is the lower number, so a choice of the first CPU allowed is caught.
         auto busy = INVALID_CPU_NUM;

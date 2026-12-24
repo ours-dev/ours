@@ -111,7 +111,7 @@ Existing names are kept: Fair implements them, and `fair.cpp` is the user's. `ev
 
 ### Balancing and inheritance
 
-The Balancer takes `select_target_cpu`, `steal_work_from`, the domains and `StealPolicy`. Event driven, as there is no tick: an insert that makes a queue two deep while a CPU is idle wakes one (`wake_idle_cpu`, item 23); a periodic push among busy CPUs has a home here (item 22).
+The Balancer takes `select_target_cpu`, `steal_work_from`, the domains and `StealPolicy`. Event driven, as there is no tick: an insert that makes a queue two deep while a CPU is idle wakes one (`wake_idle_cpu`, item 23); a periodic push among busy CPUs has a home here.
 
 `InheritedProfile` gains a deadline part beside the weight sum when Deadline is built, and the effective discipline is Deadline if either the base or the inherited profile has one. Zircon's `InheritedProfileValues` carries weight, utilisation and minimum deadline (from memory, no checkout here).
 
