@@ -1,5 +1,6 @@
 /// SPDX-License-Identifier: MIT
 /// Copyright (c) 2026 ours Developers
+#include <loop/interrupt_source.hpp>
 #include <loop/loop.hpp>
 
 #include <array>
@@ -55,7 +56,11 @@ constexpr auto MESSAGES = Signals::Readable | Signals::PeerClosed;
 // (system/service/init/pools.hpp), so a byte added to a slot is paid that
 // many times; this fails if one is.
 static_assert(sizeof(void *) == 8);
-static_assert(sizeof(loop::Slot) == 24);
+static_assert(sizeof(loop::Slot) == 40);
+static_assert(std::is_trivially_destructible_v<loop::Slot>);
+// A slot's source is called through a reference into the slot itself, so a copy would share it.
+static_assert(!std::is_copy_constructible_v<loop::Slot> &&
+              !std::is_move_constructible_v<loop::Slot>);
 
 /// What a client's on_signals() answers.
 enum class Answer : u8 {
@@ -121,14 +126,16 @@ struct Client final: loop::Waiter {
             return Action::Close;
         }
         if (answer == Answer::Suspend) {
-            if ((signals & Signals::Readable) != Signals::None) {
+            if ((signals & Signals::Readable) != Signals::None && fake::kernel().is_open(handle)) {
                 auto _ = fake::kernel().read(handle);
             }
             return Action::Suspend;
         }
         if ((signals & Signals::Readable) != Signals::None) {
-            // One message per call (I4), whatever else is queued.
-            auto _ = fake::kernel().read(handle);
+            // One message per call (I4), whatever else is queued. |during| may have closed it.
+            if (fake::kernel().is_open(handle)) {
+                auto _ = fake::kernel().read(handle);
+            }
             return Action::Rearm;
         }
         return Action::Close;
@@ -150,6 +157,15 @@ auto user_packet(Key const key) -> ours::PortPacket {
     auto packet = ours::PortPacket{};
     packet.key = key.raw();
     packet.type = ours::PacketType::User;
+    packet.status = Status::Ok;
+    return packet;
+}
+
+/// A packet as the kernel queues it for an interrupt bound to the port under |key|.
+auto interrupt_packet(u64 const key) -> ours::PortPacket {
+    auto packet = ours::PortPacket{};
+    packet.key = key;
+    packet.type = ours::PacketType::Interrupt;
     packet.status = Status::Ok;
     return packet;
 }
@@ -1164,5 +1180,201 @@ TEST_F(LoopTest, RunServesRearmAndCloseWaitersAsBeforeBesideASuspendedSlot) {
     EXPECT_EQ(m_loop.run(0), Status::TimeOut);
     EXPECT_EQ(m_log, "srcrr");
     EXPECT_EQ(m_loop.resume(suspended_key), Status::Ok);
+}
+} // namespace
+
+namespace {
+// close() is the one way a slot goes by anyone but its own Waiter's answer.
+
+TEST_F(LoopTest, CloseFreesAnotherSlotAndItsQueuedPacketReachesNobody) {
+    Client a;
+    Client b;
+    auto const key = add(a, 'a');
+    add(b, 'b');
+    fake::kernel().write(a.handle, 1);
+
+    EXPECT_EQ(m_loop.close(key), Status::Ok);
+    EXPECT_FALSE(fake::kernel().is_open(a.handle));
+    EXPECT_TRUE(fake::kernel().is_open(b.handle));
+    EXPECT_EQ(m_loop.run(0), Status::TimeOut);
+    EXPECT_EQ(m_log, "");
+
+    Client c;
+    EXPECT_EQ(add(c, 'c'), (Key{key.index(), key.generation() + 1}));
+}
+
+TEST_F(LoopTest, CloseOfAKeyThatNamesNoSlotInUseIsNotFound) {
+    Client a;
+    auto const key = add(a, 'a');
+    EXPECT_EQ(m_loop.close(Key{static_cast<u32>(SLOTS), 0}), Status::NotFound);
+    EXPECT_EQ(m_loop.close(key), Status::Ok);
+    EXPECT_EQ(m_loop.close(key), Status::NotFound);
+    EXPECT_EQ(fake::kernel().closes().size(), 1U);
+}
+
+TEST_F(LoopTest, CloseFreesASuspendedSlot) {
+    Client a;
+    a.answer = Answer::Suspend;
+    auto const key = add(a, 'a');
+    fake::kernel().write(a.handle, 1);
+    EXPECT_EQ(m_loop.run(0), Status::TimeOut);
+
+    EXPECT_EQ(m_loop.close(key), Status::Ok);
+    EXPECT_FALSE(fake::kernel().is_open(a.handle));
+    EXPECT_EQ(m_loop.resume(key), Status::NotFound);
+}
+
+// The answer of a Waiter that closed its own slot is about a life that is over, so it must not reach
+// the slot's next one, which the same on_signals() may have started.
+TEST_F(LoopTest, RunIgnoresTheAnswerOfAWaiterThatClosedItsOwnSlot) {
+    for (auto const answer: {Answer::Serve, Answer::Close, Answer::Suspend}) {
+        Client a;
+        Client next;
+        a.answer = answer;
+        auto const key = add(a, 'a');
+        a.during = [&] {
+            EXPECT_EQ(m_loop.close(key), Status::Ok);
+            add(next, 'n');
+        };
+        fake::kernel().write(a.handle, 1);
+
+        EXPECT_EQ(m_loop.run(0), Status::TimeOut);
+        EXPECT_TRUE(a.rearm_failures.empty());
+        EXPECT_TRUE(fake::kernel().is_open(next.handle));
+        fake::kernel().write(next.handle, 1);
+        m_log.clear();
+        EXPECT_EQ(m_loop.run(0), Status::TimeOut);
+        EXPECT_EQ(m_log, "n");
+        EXPECT_EQ(m_loop.close(Key{key.index(), key.generation() + 1}), Status::Ok);
+    }
+}
+
+/// An interrupt's Waiter: it answers |answer| and keeps what it was told.
+struct Line final: loop::Waiter {
+    Action answer = Action::Rearm;
+    std::function<void()> during;
+    std::vector<Signals> observed;
+    std::vector<Status> failures;
+
+    auto on_signals(Signals const signals) -> Action override {
+        observed.push_back(signals);
+        if (during) {
+            during();
+        }
+        return answer;
+    }
+
+    auto on_rearm_failed(Status const cause) -> void override {
+        failures.push_back(cause);
+    }
+};
+
+auto add_line(loop::Loop &target, Uandle const interrupt, Line &line) -> Key {
+    return target.add(loop::InterruptSource{interrupt}, line).unwrap();
+}
+
+TEST_F(LoopTest, AnInterruptIsBoundUnderItsSlotsKeyAndAckedAfterTheAnswer) {
+    Line lines[2];
+    Uandle const handles[2] = {fake::kernel().make_interrupt(), fake::kernel().make_interrupt()};
+    lines[0].during = [] { EXPECT_TRUE(fake::kernel().acks().empty()); };
+    auto const first = add_line(m_loop, handles[0], lines[0]);
+    auto const second = add_line(m_loop, handles[1], lines[1]);
+    auto const &binds = fake::kernel().binds();
+    ASSERT_EQ(binds.size(), 2U);
+    EXPECT_EQ(binds[0].port, m_port);
+    EXPECT_EQ(binds[0].key, first.raw());
+    EXPECT_EQ(binds[1].key, second.raw());
+
+    fake::kernel().queue(m_port, interrupt_packet(first.raw()));
+    EXPECT_EQ(m_loop.run(0), Status::TimeOut);
+
+    EXPECT_EQ(lines[0].observed, (std::vector<Signals>{Signals::None}));
+    EXPECT_TRUE(lines[1].observed.empty());
+    EXPECT_EQ(fake::kernel().acks(), (std::vector<Uandle>{handles[0]}));
+    EXPECT_TRUE(fake::kernel().waits().empty());
+}
+
+TEST_F(LoopTest, ASuspendedInterruptIsNotAckedUntilResumed) {
+    Line line;
+    line.answer = Action::Suspend;
+    auto const handle = fake::kernel().make_interrupt();
+    auto const key = add_line(m_loop, handle, line);
+    fake::kernel().queue(m_port, interrupt_packet(key.raw()));
+    EXPECT_EQ(m_loop.run(0), Status::TimeOut);
+    EXPECT_TRUE(fake::kernel().acks().empty());
+
+    EXPECT_EQ(m_loop.resume(key), Status::Ok);
+    EXPECT_EQ(fake::kernel().acks(), (std::vector<Uandle>{handle}));
+}
+
+TEST_F(LoopTest, ClosingAnInterruptUnbindsAndClosesIt) {
+    for (auto const by_answer: {false, true}) {
+        Line line;
+        line.answer = Action::Close;
+        auto const handle = fake::kernel().make_interrupt();
+        auto const key = add_line(m_loop, handle, line);
+        if (by_answer) {
+            fake::kernel().queue(m_port, interrupt_packet(key.raw()));
+            EXPECT_EQ(m_loop.run(0), Status::TimeOut);
+        } else {
+            EXPECT_EQ(m_loop.close(key), Status::Ok);
+        }
+        EXPECT_EQ(fake::kernel().binds().back().options, ours::InterruptBindOptions::Unbind);
+        EXPECT_FALSE(fake::kernel().is_open(handle));
+        EXPECT_TRUE(fake::kernel().acks().empty());
+    }
+}
+
+TEST_F(LoopTest, ARefusedAckFreesTheSlotAndTellsTheWaiter) {
+    Line line;
+    auto const handle = fake::kernel().make_interrupt();
+    auto const key = add_line(m_loop, handle, line);
+    fake::kernel().fail_next_ack(Status::Cancelled);
+    fake::kernel().queue(m_port, interrupt_packet(key.raw()));
+
+    EXPECT_EQ(m_loop.run(0), Status::TimeOut);
+
+    EXPECT_EQ(line.failures, (std::vector<Status>{Status::Cancelled}));
+    EXPECT_FALSE(fake::kernel().is_open(handle));
+    EXPECT_EQ(m_loop.close(key), Status::NotFound);
+}
+
+TEST_F(LoopTest, ARefusedBindLeavesTheSlotFreeAndTheHandleWithTheCaller) {
+    Line line;
+    auto const handle = fake::kernel().make_interrupt();
+    fake::kernel().fail_next_bind(Status::AlreadyBound);
+    auto const added = m_loop.add(loop::InterruptSource{handle}, line);
+
+    ASSERT_TRUE(added.is_err());
+    EXPECT_EQ(added.unwrap_err(), Status::AlreadyBound);
+    EXPECT_TRUE(fake::kernel().is_open(handle));
+    EXPECT_EQ(add_line(m_loop, handle, line), (Key{0, 0}));
+}
+
+TEST_F(LoopTest, TheDestructorUnbindsAndClosesAnInterrupt) {
+    Line line;
+    auto const port = fake::kernel().make_port();
+    auto const handle = fake::kernel().make_interrupt();
+    {
+        std::array<loop::Slot, 1> slots;
+        loop::Loop target{port, slots};
+        add_line(target, handle, line);
+    }
+    EXPECT_EQ(fake::kernel().binds().back().options, ours::InterruptBindOptions::Unbind);
+    EXPECT_FALSE(fake::kernel().is_open(handle));
+    EXPECT_FALSE(fake::kernel().is_open(port));
+}
+
+TEST_F(LoopTest, APacketOfTheWrongKindForItsSlotReachesNobody) {
+    Line line;
+    Client client;
+    auto const interrupt = add_line(m_loop, fake::kernel().make_interrupt(), line);
+    auto const wait = add(client, 'c');
+    fake::kernel().queue(m_port, signal_packet(interrupt));
+    fake::kernel().queue(m_port, interrupt_packet(wait.raw()));
+
+    EXPECT_EQ(m_loop.run(0), Status::TimeOut);
+    EXPECT_TRUE(line.observed.empty());
+    EXPECT_TRUE(client.observed.empty());
 }
 } // namespace

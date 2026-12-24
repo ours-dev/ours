@@ -18,7 +18,11 @@ source_set("loop") {
 # declarations does not pull in the sources -- see
 # //build/cpp/cpp_interface.gni.
 cpp_interface("headers") {
-  public = [ "include/loop/loop.hpp" ]
+  public = [
+    "include/loop/interrupt_source.hpp",
+    "include/loop/loop.hpp",
+    "include/loop/source.hpp",
+  ]
   public_deps = [
     "//system/lib/ustl:headers",
     "//system/public",

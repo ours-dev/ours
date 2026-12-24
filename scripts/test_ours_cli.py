@@ -7,6 +7,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import re
 import sys
 import tempfile
@@ -36,6 +37,11 @@ class Tests(unittest.TestCase):
         self.ran: list[list[str]] = []
         self.status = 0
         self.directories: list[Path] = []
+        # The commands themselves, without the gate's job limit
+        # (test_the_gate_limits_a_build).
+        patch = mock.patch.dict(os.environ, {"OURS_GATE": "0"})
+        patch.start()
+        self.addCleanup(patch.stop)
 
     def put(self, relative: str, text: str = "x") -> Path:
         path = self.root / relative
@@ -64,6 +70,14 @@ class Tests(unittest.TestCase):
 
     def ninja(self, *targets: str) -> list[str]:
         return ["$/prebuilt/ninja/ninja", "-C", "$/out/bringup.x86", *targets]
+
+    def test_the_gate_limits_a_build(self):
+        self.put("out/bringup.x86/build.ninja")
+        environment = {"OURS_GATE": "1", "CI": "", "OURS_GATE_HELD": "",
+                       "OURS_GATE_DIR": str(self.root / "gate"), "OURS_BUILD_JOBS": "3"}
+        with mock.patch.dict(os.environ, environment):
+            self.assertEqual(self.run_cli("build")[0], 0)
+        self.assertEqual(self.ran, [[*self.ninja(), "-j", "3"]])
 
     def test_build_configures_a_new_directory_first(self):
         self.assertEqual(self.run_cli("build")[0], 0)

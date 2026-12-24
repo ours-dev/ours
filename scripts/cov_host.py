@@ -45,6 +45,7 @@ from typing import Optional
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import fetch_llvm_coverage as tools  # noqa: E402
+import host_gate  # noqa: E402
 import host_tests  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -87,8 +88,8 @@ def ensure_configured(root: Path, out: Path) -> None:
 
 def build(root: Path, out: Path, outputs: list[str]) -> float:
     start = time.monotonic()
-    result = subprocess.run([str(root / "prebuilt/ninja/ninja"), "-C", str(out), *outputs],
-                            cwd=root, capture_output=True, text=True)
+    with host_gate.ninja(root / "prebuilt/ninja/ninja", out, *outputs) as command:
+        result = subprocess.run(command, cwd=root, capture_output=True, text=True)
     if result.returncode != 0:
         lines = [l for l in (result.stdout + result.stderr).splitlines()
                  if "-lto_library" not in l]

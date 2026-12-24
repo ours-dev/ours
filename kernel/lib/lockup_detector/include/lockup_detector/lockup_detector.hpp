@@ -4,6 +4,7 @@
 #define LOCKUP_DETECTOR_LOCKUP_DETECTOR_HPP 1
 
 #include <arch/interrupt.hpp>
+#include <ours/types.hpp>
 
 /// The lockup detector: when a CPU has stopped taking timer interrupts, or
 /// the machine has stopped, every CPU's registers and backtrace, printed once
@@ -38,6 +39,13 @@ namespace lockup_detector {
 /// until it takes the IPI. While the checker is off there are no notes, and
 /// it says so and asks no CPU.
 auto log_status() -> void;
+
+/// The beats CPU |cpu| has had since the checker armed.
+///
+/// Returns:
+///   - 0: it has had none yet, or the checker is off.
+[[nodiscard]]
+auto heartbeat(ours::CpuNum cpu) -> u64;
 
 /// Takes one NMI, with the frame it interrupted. Called by the
 /// architecture's NMI vector, with %gs and the CPU's per-CPU data in place,

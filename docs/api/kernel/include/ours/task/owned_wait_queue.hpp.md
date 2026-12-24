@@ -41,15 +41,25 @@ directly or down a chain: the queue's weight would go round for ever.
  auto assign_owner_locked(Thread *new_owner) -> bool;
 ```
 
-Makes |new_owner|, the running thread, the owner of this queue, which has none,
-for a caller that holds the queue's lock under a token and writes something else
-under it too (a mutex its state word). False, with nothing changed, when an
-older walk holds a lock on the way: the caller lets go of the queue's lock and
-begins again under the same token.
+Makes |new_owner| the owner of this queue, which has none, under a queue lock
+the caller holds.
+
+**Behavior**
+
+for a caller that writes something else under the queue's lock too (a mutex its
+state word).
+
+**Returns**
+
+- true: |new_owner| owns the queue.
+- false: an older walk holds a lock on the way and nothing changed; the caller
+  lets go of the queue's lock and backs off.
 
 **Preconditions**
 
 - `TA_REQUIRES(get_lock())`
+- |new_owner| is the running thread.
+- the queue's lock is held in the active transaction.
 
 ## ours::task::OwnedWaitQueue::park_and_assign_owner
 
@@ -92,9 +102,12 @@ auto lock_for_park_and_assign_owner_locked(Thread *const curr, Thread *new_owner
     -> ustl::Option<ParkAndAssignOwner>;
 ```
 
-The same, for a caller that holds this queue's lock already, under the same
-token. None leaves this queue's lock and |curr|'s held: the caller lets go of
-both.
+lock_for_park_and_assign_owner_or_backoff() for a caller that holds this queue's
+lock already, in the same transaction.
+
+**Returns**
+
+- none leaves this queue's lock and |curr|'s held: the caller lets go of both.
 
 ## ours::task::OwnedWaitQueue::park_and_assign_owner_locked
 
@@ -136,24 +149,24 @@ auto lock_for_wake_operation_locked(usize max_wake, INotifyRequeueHook &)
     -> ustl::Option<UnparkThreads>;
 ```
 
-Takes the locks of a wake: the old owner's chain, then the PI locks of up to
-|max_wake| waiters from the front, as far as |hook| allows.
+The locking half of a wake: takes the old owner's chain and the PI locks of the
+waiters to wake, and writes nothing.
 
 **Behavior**
 
-the locking half, for a caller that has something to do under the queue's lock
-between choosing whom to wake and waking them (wake_threads_locked()). The
-queue's lock is taken by acquire_first_in_chain() with a token kept from one
-attempt to the next, and the chain under that token. A waiter's lock a younger
-walk holds is waited for only when the queue has no owner or its owner is the
-running thread.
+a caller with something to do under the queue's lock between choosing whom to
+wake and waking them (a mutex publishes the new owner) takes that lock first in
+its attempt, backs off on none, and calls wake_threads_locked() after finalize()
+and its own part. The locks go queue, owner's chain, then up to |max_wake|
+waiters from the front as far as |hook| allows, which stay in the queue. A
+waiter's lock is waited for only when the queue has no owner or its owner is the
+running thread; otherwise any holder sends the wake back (see the definition).
 
 **Returns**
 
-- Some: the threads to wake, none if nobody is, still in the queue, their locks
-  and the owner's chain held.
-- None: a lock on the way was held and everything taken is let go; the caller
-  lets go of the queue's lock and begins again under the same token.
+- the threads, none if nobody is to be woken, with their locks and the owner's
+  chain held.
+- none: a lock on the way was held, and everything taken here has been let go.
 
 **Preconditions**
 

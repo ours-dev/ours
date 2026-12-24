@@ -55,7 +55,11 @@ kernel_test("vma_phys") {
 }
 
 kernel_test("preempt") {
-  sources = [ "preempt_test.cpp" ]
+  sources = [
+    "preempt_test.cpp",
+    "scheduler_test_access.hpp",
+    "timer_queue_test_access.hpp",
+  ]
   deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
 }
 
@@ -151,7 +155,10 @@ kernel_test("large_page") {
 
 kernel_test("hotplug") {
   sources = [ "hotplug_test.cpp" ]
-  deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
+  deps = _HEADER_DEPS + [
+           "//kernel/lib/arch:headers",
+           "//kernel/lib/lockup_detector:headers",
+         ]
 }
 
 kernel_test("affinity") {
@@ -289,6 +296,14 @@ kernel_test("mutex_handoff") {
   deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
 }
 
+kernel_test("chain_lock_transaction") {
+  sources = [ "chain_lock_transaction_test.cpp" ]
+  deps = _HEADER_DEPS + [
+           "//kernel/lib/arch:headers",
+           "//kernel/lib/kconcurrent:headers",
+         ]
+}
+
 kernel_test("chain_spin_lock") {
   sources = [ "chain_spin_lock_test.cpp" ]
   deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
@@ -297,7 +312,17 @@ kernel_test("chain_spin_lock") {
 kernel_test("pi_chain") {
   sources = [
     "mutex_test_access.hpp",
+    "owned_wait_queue_test_access.hpp",
     "pi_chain_test.cpp",
+  ]
+  deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
+}
+
+kernel_test("pi_chain_stress") {
+  sources = [
+    "mutex_test_access.hpp",
+    "owned_wait_queue_test_access.hpp",
+    "pi_chain_stress_test.cpp",
   ]
   deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
 }
@@ -327,6 +352,7 @@ kernel_test("fair_pick") {
   sources = [
     "fair_pick_test.cpp",
     "scheduler_test_access.hpp",
+    "timer_queue_test_access.hpp",
   ]
   deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
 }
@@ -497,8 +523,10 @@ source_set("kernel.tests") {
     ":cpu_local",
     ":pin_lines",
     ":bti",
+    ":chain_lock_transaction",
     ":chain_spin_lock",
     ":pi_chain",
+    ":pi_chain_stress",
     ":hotplug",
     ":idle",
     ":interrupt",

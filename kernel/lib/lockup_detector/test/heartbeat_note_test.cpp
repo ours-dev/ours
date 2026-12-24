@@ -46,6 +46,24 @@ TEST(HeartbeatNote, OneBeatStartsTheCountOver) {
     EXPECT_TRUE(note.check(8, THRESHOLD));
 }
 
+// A target that keeps leaving before its timer beats has one beat for each
+// return. The checks of one stay count, and those of different stays do not
+// add up; one that comes back and then stops is found like any other.
+TEST(HeartbeatNote, ChecksOfDifferentStaysOnlineDoNotAddUp) {
+    auto note = HeartbeatNote{};
+    auto heartbeat = u64{1};
+    for (auto stay = u32{0}; stay < 3 * THRESHOLD; ++stay) {
+        ++heartbeat;
+        EXPECT_FALSE(note.check(heartbeat, THRESHOLD));
+        EXPECT_FALSE(note.check(heartbeat, THRESHOLD));
+        EXPECT_EQ(note.unchanged(), 1u);
+    }
+    for (auto check = u32{2}; check < THRESHOLD; ++check) {
+        EXPECT_FALSE(note.check(heartbeat, THRESHOLD));
+    }
+    EXPECT_TRUE(note.check(heartbeat, THRESHOLD));
+}
+
 TEST(HeartbeatNote, ATargetThatNeverBeatIsNotCounted) {
     auto note = HeartbeatNote{};
     for (auto check = u32{0}; check < 3 * THRESHOLD; ++check) {

@@ -14,6 +14,7 @@
 #include "scheduler_test_access.hpp"
 #include <arch/auto_interrupt_disabler.hpp>
 #include <arch/spin_hint.hpp>
+#include <kconcurrent/chain_lock_transaction.hpp>
 #include <ktest/ktest.hpp>
 
 namespace ours {
@@ -74,8 +75,10 @@ namespace {
             // Taken as a chain walk takes them, past lockdep, which knows no order between two
             // PI locks. Nobody else takes both.
             arch::AutoInterruptDisabler const no_interrupts;
-            spinner[0]->get_pi_lock().lock().acquire();
-            spinner[1]->get_pi_lock().lock().acquire();
+            kconcurrent::ChainLockTransaction transaction;
+            spinner[0]->get_pi_lock().lock().acquire_first_in_chain();
+            // Nobody else holds either, so the second is there to be had.
+            ASSERT(spinner[1]->get_pi_lock().lock().acquire_or_backoff(), "a spinner's lock");
             auto const before = SchedulerTestAccess::snapshot(there).switches;
             auto const give_up = time::SteadyClock::now() + HELD_AT_MOST;
             while (switches < 2 && time::SteadyClock::now() < give_up) {

@@ -135,6 +135,7 @@ class TimerQueue: public mm::CpuLocal::Current<TimerQueue> {
 
   private:
     friend class Timer;
+    friend struct TimerQueueTestAccess;
 
     /// One clock's worth of timers: the timers themselves plus the offset that maps this clock onto
     /// the monotonic time the tick device is programmed in.

@@ -10,7 +10,8 @@ Run from the repo root:
 
 The host tests are every executable the default build compiles in the host
 toolchain with testonly = true, asked of GN on each run (HostTests). They run
-while the images boot, and one failing fails the check like a failing boot.
+after the build and before the boots, under the same build slot
+(scripts/host_gate.py), and one failing fails the check like a failing boot.
 
 The kernel's tests are "ktest all", typed by scripts/kshell_run.py into one
 more boot of the dbg image, once the other boots are over and only if that
@@ -65,6 +66,8 @@ from pathlib import Path
 # The rule that finds the host tests is shared with scripts/cov_host.py.
 # .agents/skills/verify/scripts/boot_check.py -> repo root
 sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "scripts"))
+import emu_instances  # noqa: E402
+import host_gate  # noqa: E402
 import host_tests  # noqa: E402
 from boot_logdir import log_directory  # noqa: E402
 
@@ -94,7 +97,7 @@ END_MARKER = "--- end ---"  # the last line system/app/shell/shell.cpp prints
 # (.agents/tasks/archive/2610/microkernel-interrupts/PLAN.md, step 9); dbg_1
 # has no root, and its shell checks those resources itself. And the root starts
 # the PS/2 keyboard driver, which says when it holds the keyboard's line and
-# then logs each key KEYS types (step 12).
+# hands each key KEYS types to the shell.
 REQUIRED = {
     "dbg": [],
     "rel": [
@@ -105,16 +108,17 @@ REQUIRED = {
         "init: files exited with 0",
         "init: holding the IRQ and I/O port resources",
         "pc-ps2: ready",
-        "pc-ps2: key a",
-        "pc-ps2: key A",
+        # What the command KEYS types prints. The line as typed has two spaces, so only the
+        # command's own output matches: the keys reached the shell and it ran them.
+        "ps2 OK",
     ],
 }
 
-# Keys typed into an image once a line says its keyboard driver is ready:
+# Keys typed into an image once a line says its shell takes the keyboard:
 # that line, then each key as QEMU's `sendkey` names it. The monitor's
-# `sendkey` presses each key and releases it, a modifier first and last:
-# "a" is the driver's lower-case path, "shift-a" its shift state. Only dev
-# (rel) has the driver: it is a component of the root.
+# `sendkey` presses each key and releases it, a modifier first and last, so
+# "shift-o" is the driver's shift state. The keys spell `echo ps2  OK`. Only
+# dev (rel) has the driver: it is a component of the root.
 #
 # They go to a monitor of their own, on a socket (Boot.start), and not to
 # the one `-serial mon:stdio` puts behind Ctrl-A c (scripts/qemu_boot.py).
@@ -126,7 +130,8 @@ REQUIRED = {
 # would let a failing boot pass.
 KEYS = {
     "dbg": None,
-    "rel": ("pc-ps2: ready", ["a", "shift-a"]),
+    "rel": ("shell: keyboard ready",
+            ["e", "c", "h", "o", "spc", "p", "s", "2", "spc", "spc", "shift-o", "shift-k", "ret"]),
 }
 # Seconds of console silence, after the kernel's first line and before the
 # end marker, after which QEMU's monitor is sent `nmi`: the hang hunt's own
@@ -219,8 +224,8 @@ def build(root: Path, out: Path, product: str) -> bool:
             return False
 
     start = time.monotonic()
-    ninja = subprocess.run([str(root / "prebuilt/ninja/ninja"), "-C", str(out)],
-                           cwd=root, capture_output=True, text=True)
+    with host_gate.ninja(root / "prebuilt/ninja/ninja", out) as command:
+        ninja = subprocess.run(command, cwd=root, capture_output=True, text=True)
     elapsed = time.monotonic() - start
     if ninja.returncode != 0:
         lines = [l for l in (ninja.stdout + ninja.stderr).splitlines() if LTO_WARNING not in l]
@@ -341,11 +346,18 @@ def run_kernel_tests(root: Path, out: Path, logdir: Path, timeout: float,
     Its serial log is kept beside the boot logs as ktest.log. The tests in
     |skip| are left out, and the ktest line says how many."""
     started = time.monotonic()
+    # Waited for here, where the line saying so is seen: kshell_run.py's
+    # output is captured whole.
+    slots = emu_instances.acquire()
     done = subprocess.run(
         [sys.executable, str(root / "scripts/kshell_run.py"), "--out", str(out),
          "--boot-timeout", str(timeout), "--command-timeout", str(4 * timeout),
          ktest_command(skip)],
-        cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+        cwd=root, env=emu_instances.child_env(os.environ, slots),
+        pass_fds=[slot.fileno() for slot in slots],
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+    for slot in slots:
+        slot.close()
     elapsed = time.monotonic() - started
 
     serial = ""
@@ -414,6 +426,7 @@ class Boot:
         self.stop_after: float | None = None  # monotonic deadline once verdict is known
         self.timed_out = False
         self.proc: subprocess.Popen[bytes] | None = None
+        self.slots: list = []  # the QEMU slot, taken before start()
         self.reader: threading.Thread | None = None
 
     def start(self) -> None:
@@ -427,11 +440,14 @@ class Boot:
         self.monitor, far = socket.socketpair()
         qemu_args = ["-chardev", f"socket,id=monitor,fd={far.fileno()}",
                      "-monitor", "chardev:monitor"]
+        env = emu_instances.child_env(env, self.slots, log=self.log_path)
+        env["OURS_EMU_KIND"] = f"boot-{self.tag}"
         # qemu_boot.py execs QEMU, so this pid becomes QEMU itself, and the
         # inherited descriptor stays open across the exec.
         self.proc = subprocess.Popen([sys.executable, "scripts/qemu_boot.py", *qemu_args],
                                      cwd=self.root, env=env,
-                                     stdin=subprocess.DEVNULL, pass_fds=[far.fileno()],
+                                     stdin=subprocess.DEVNULL,
+                                     pass_fds=[far.fileno(), *(s.fileno() for s in self.slots)],
                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         # QEMU's alone from here, so its exit is the monitor's end of file.
         far.close()
@@ -568,6 +584,8 @@ class Boot:
     def finish(self) -> None:
         assert self.proc is not None and self.reader is not None
         self.proc.wait()
+        for slot in self.slots:
+            slot.close()
         self.reader.join(timeout=5)
         assert self.monitor is not None
         # QEMU is gone, so what its monitor answered ends here. It is kept
@@ -657,24 +675,32 @@ def main(argv: list[str]) -> int:
 
     root = repo_root()
     out = (root / args.out).resolve()
-    if not args.no_build and not build(root, out, args.product):
-        return 1
-
-    logdir = log_directory("ours-verify", out)
-    logdir.mkdir(parents=True, exist_ok=True)
-    boots = [Boot(tag, root, out, logdir, args.timeout)
-             for tag in IMAGES if args.only in (None, tag)]
-    for b in boots:
-        if not b.image.is_file():
-            print(f"{b.tag:<10} FAIL  missing image {b.image}")
+    skip_host = args.no_tests or args.no_host_tests
+    # The build slot covers the build and the host tests, both of them work
+    # for every core. The boots come after and take QEMU slots, so this script
+    # never holds one kind while it waits for the other.
+    with host_gate.build():
+        if not args.no_build and not build(root, out, args.product):
             return 1
 
-    # The host tests run beside the boots: they take seconds, a boot tens of
-    # them, so the check takes no longer for running both.
-    skip_host = args.no_tests or args.no_host_tests
-    tests = None if skip_host else HostTests(root, out, logdir)
-    if tests is not None:
-        tests.start()
+        logdir = log_directory("ours-verify", out)
+        logdir.mkdir(parents=True, exist_ok=True)
+        boots = [Boot(tag, root, out, logdir, args.timeout)
+                 for tag in IMAGES if args.only in (None, tag)]
+        for b in boots:
+            if not b.image.is_file():
+                print(f"{b.tag:<10} FAIL  missing image {b.image}")
+                return 1
+
+        tests = None if skip_host else HostTests(root, out, logdir)
+        if tests is not None:
+            tests.start()
+            tests.finish()
+
+    # Both at once: two boots that each held one slot and waited for the other
+    # would wait for ever.
+    for b, slot in zip(boots, emu_instances.acquire(len(boots))):
+        b.slots = [slot]
     for b in boots:
         b.start()
     pending = list(boots)
@@ -683,8 +709,6 @@ def main(argv: list[str]) -> int:
         time.sleep(0.2)
     for b in boots:
         b.finish()
-    if tests is not None:
-        tests.finish()
 
     passed = {b.tag: b.report() for b in boots}
     results = list(passed.values())

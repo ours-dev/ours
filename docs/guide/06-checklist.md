@@ -403,7 +403,7 @@ That is `examples/echo/echo_server.cpp:258-267`, explained at `examples/echo/ech
 
 - Rule: Put the server's decisions in code that makes no system calls, so a test can run it on the build machine.
 - Why: A host test is fast and can force cases a booted image reaches only with trouble, such as a full table or a failed write.
-- Where: Convention. The pattern is `ioservice::Server::dispatch()`, which takes one message and returns what to do (`system/lib/ioservice/README.md:12`), and the Loop's host test links a fake of exactly the three calls the Loop makes (`system/lib/loop/include/loop/loop.hpp:285-288`). [05-testing-and-debugging.md](05-testing-and-debugging.md) shows how.
+- Where: Convention. The pattern is `ioservice::Server::dispatch()`, which takes one message and returns what to do (`system/lib/ioservice/README.md:12`), and the Loop's host test links a fake of exactly the calls the Loop and its sources make (`system/lib/loop/include/loop/loop.hpp:285-288`). [05-testing-and-debugging.md](05-testing-and-debugging.md) shows how.
 
 ### T2. Test every refusal
 

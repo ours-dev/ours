@@ -47,6 +47,8 @@ user_executable("shell") {
 
   sources = [
     "shell.cpp",
+    "shell_input.cpp",
+    "shell_stats.cpp",
     "shell_tests.cpp",
   ]
 
@@ -60,6 +62,7 @@ user_executable("shell") {
   deps = [
     ":programs",
     "//system/lib/bootfs:headers",
+    "//system/lib/counters:client",
     "//system/lib/fsio",
     "//system/lib/protocols:client",
     "//system/lib/launch",
@@ -73,6 +76,7 @@ user_executable("shell") {
 # commands' programs are and which `ls` lists; fshost's tree at /vfs with
 # rx*, whose `boot` entry is that same directory mounted, which check_vfs()
 # reads through; and the built-in protocols in its /svc:
+# the counters service's tree at /counters with r*, which `stats` shows;
 # ours.process.Launcher, which runs those commands (fsio::spawn()), and
 # ours.resource.Debug, the only way the root hands out the Debug resource
 # the shell reads serial input with (D19); and ours.resource.Sampling and
@@ -91,6 +95,11 @@ component_manifest("shell.cm") {
         rights = [ "rx*" ]
       },
       {
+        directory = "counters"
+        path = "/counters"
+        rights = [ "r*" ]
+      },
+      {
         directory = "vfs"
         path = "/vfs"
         rights = [
@@ -106,6 +115,7 @@ component_manifest("shell.cm") {
           "ours.kernel.RootJob",
           "ours.nvme.Control",
           "ours.virtio.Control",
+          "ours.input.Keyboard",
         ]
       },
     ]

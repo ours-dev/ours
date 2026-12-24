@@ -100,13 +100,8 @@ namespace {
         if (waiter.takes_mutex) {
             key_case.mutex.acquire();
         }
-        {
-            // As the waiter of an event parks, its PI lock held across the park.
-            Guard<sync::ChainSpinLock, lockdep::IrqSaveAndPreemptDisable> const guard{
-                curr->get_pi_lock()};
-            auto _ = key_case.queue.park_thread(curr, time::Deadline::infinite(),
-                                                task::ThreadSignals::None, task::Interruptible::No);
-        }
+        auto _ = key_case.queue.park_thread(curr, time::Deadline::infinite(),
+                                            task::ThreadSignals::None, task::Interruptible::No);
         waiter.woke_as.store(key_case.woken.fetch_add(1, std::memory_order_acq_rel) + 1,
                              std::memory_order_release);
         if (waiter.takes_mutex) {

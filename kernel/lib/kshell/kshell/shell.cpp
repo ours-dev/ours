@@ -11,6 +11,8 @@
 #include <arch/x86/io.hpp>
 #include <gktl/command.hpp>
 #include <gktl/init_hook.hpp>
+#include <kshell/command_words.hpp>
+#include <kshell/line_buffer.hpp>
 #include <logz4/domain.hpp>
 #include <logz4/log.hpp>
 #include <ustl/fmt/format_to.hpp>
@@ -18,7 +20,6 @@
 namespace kshell {
 namespace {
     constexpr std::uint16_t COM1_PORT = 0x3F8;
-    constexpr std::size_t LINE_MAX = 128;
 
     auto serial_putc(char c) -> void {
         while ((arch::inb(COM1_PORT + 5) & 0x20) == 0) {
@@ -41,26 +42,15 @@ namespace {
     }
 
     auto dispatch(char *line) -> void {
-        char *argv[16] = {};
-        int argc = 0;
-        char *cursor = line;
-        while (*cursor != '\0' && argc < 16) {
-            while (*cursor == ' ' || *cursor == '\t') {
-                ++cursor;
-            }
-            if (*cursor == '\0') {
-                break;
-            }
-            argv[argc] = cursor;
-            ++argc;
-            while (*cursor != '\0' && *cursor != ' ' && *cursor != '\t') {
-                ++cursor;
-            }
-            if (*cursor != '\0') {
-                *cursor = '\0';
-                ++cursor;
-            }
+        auto words = CommandWords::split(line);
+        if (words.is_none()) {
+            // Error level: a script reading this console fails on it.
+            logz4::LogDomain<"kshell"> domain;
+            log::error("nothing ran: a command takes at most {} arguments", gktl::MAX_OPTIONS);
+            return;
         }
+        auto const argc = static_cast<int>(words.value().count());
+        auto *const argv = words.value().argv();
         if (argc != 0) {
             // The shell's own line, in the shell's domain. The scope closes before the command
             // runs: a LogDomain reaches every callee, and `prof: stopped` is prof talking, not
@@ -77,13 +67,25 @@ namespace {
         }
     }
 
+    auto end_line(LineBuffer &line) -> void {
+        auto const typed = line.typed();
+        auto const text = line.take();
+        if (text.is_none()) {
+            // Error level: a script reading this console fails on it.
+            logz4::LogDomain<"kshell"> domain;
+            log::error("nothing ran: the line has {} characters, and the shell takes at most {}",
+                       typed, LineBuffer::CAPACITY);
+            return;
+        }
+        dispatch(text.value());
+    }
+
     auto shell_main() -> i32 {
         serial_write("\n", 1);
         char prompt[] = "kshell> ";
         serial_write(prompt, sizeof(prompt) - 1);
 
-        char line[LINE_MAX] = {};
-        std::size_t length = 0;
+        LineBuffer line;
         for (;;) {
             if (!serial_read_ready()) {
                 auto _ = ours::task::Thread::Current::sleep_for(ours::Milliseconds(10),
@@ -94,24 +96,18 @@ namespace {
             char const c = serial_getc();
             if (c == '\r' || c == '\n') {
                 serial_write("\n", 1);
-                line[length] = '\0';
-                if (length != 0) {
-                    dispatch(line);
-                    length = 0;
-                }
+                end_line(line);
                 serial_write(prompt, sizeof(prompt) - 1);
                 continue;
             }
             if (c == 8 || c == 127) { // backspace / delete
-                if (length != 0) {
-                    --length;
+                if (line.pop()) {
                     serial_write("\b \b", 3);
                 }
                 continue;
             }
-            if (length + 1 < LINE_MAX && c >= 32 && c < 127) {
-                line[length] = c;
-                ++length;
+            if (c >= 32 && c < 127) {
+                line.push(c);
                 serial_putc(c);
             }
         }

@@ -26,10 +26,11 @@
 
 #include <atomic>
 
+#include "chain_spin_lock_test_access.hpp"
 #include <arch/auto_interrupt_disabler.hpp>
 #include <arch/spin_hint.hpp>
-#include <concurrent/chain_lock.hpp>
 #include <heap/new.hpp>
+#include <kconcurrent/chain_lock_transaction.hpp>
 #include <ktest/ktest.hpp>
 #include <logz4/log.hpp>
 
@@ -43,7 +44,7 @@ namespace {
     /// point of the call is what the lock answers to it.
     TA_NO_THREAD_SAFETY_ANALYSIS
     auto try_acquire_held(sync::ChainSpinLock &lock) -> bool {
-        return lock.try_acquire();
+        return lock.try_acquire() == sync::ChainSpinLock::Result::Ok;
     }
 
     KTEST(ChainSpinLock, AloneBehavesLikeASpinLock) {
@@ -71,12 +72,16 @@ namespace {
         EXPECT_FALSE(lock.lock().is_held(), "and has no holder");
         EXPECT_EQ(sync::SpinLock::num_held_cpu(), held_before, "and is no longer counted");
 
-        if (lock.lock().try_acquire()) {
-            EXPECT_TRUE(lock.lock().is_held(), "a try on a free lock takes it, as the holder");
-            EXPECT_EQ(sync::SpinLock::num_held_cpu(), held_before + 1, "and counts it");
-            lock.lock().release();
-        } else {
-            FAIL("a try on a free lock takes it");
+        {
+            kconcurrent::ChainLockTransaction transaction;
+            if (try_acquire_held(lock.lock())) {
+                lock.lock().assert_held();
+                EXPECT_TRUE(lock.lock().is_held(), "a try on a free lock takes it, as the holder");
+                EXPECT_EQ(sync::SpinLock::num_held_cpu(), held_before + 1, "and counts it");
+                lock.lock().release();
+            } else {
+                FAIL("a try on a free lock takes it");
+            }
         }
         EXPECT_EQ(sync::SpinLock::num_held_cpu(), held_before, "and its release uncounts it");
     }
@@ -154,12 +159,14 @@ namespace {
                   duration_cast<Microseconds>(elapsed).count());
     }
 
-    /// One CPU holds the lock under one token for a while; another takes it
-    /// as the first lock of a walk under the other.
+    /// One CPU holds the lock under a token for a while; another takes it as the
+    /// first lock of a transaction begun before that token was drawn, or after.
     struct FirstInChain {
         sync::ChainSpinLock lock;
-        sync::ChainSpinLock::Token holder_token{};
-        sync::ChainSpinLock::Token taker_token{};
+        /// Drawn by the holder, after the taker's transaction, if not drawn before it.
+        sync::ChainSpinLockTestAccess::Token holder_token{};
+        std::atomic<bool> holder_runs{false};
+        std::atomic<bool> taker_began{false};
         std::atomic<bool> held{false};
         std::atomic<bool> looked{false};
         std::atomic<usize> finished{0};
@@ -173,10 +180,18 @@ namespace {
 
     TA_NO_THREAD_SAFETY_ANALYSIS
     auto first_in_chain_holder(void *arg) -> i32 {
+        using Locks = sync::ChainSpinLockTestAccess;
         auto &state = *static_cast<FirstInChain *>(arg);
+        state.holder_runs.store(true, std::memory_order_release);
         {
             arch::AutoInterruptDisabler const no_interrupts;
-            state.lock.acquire_first_in_chain(state.holder_token);
+            while (!state.taker_began.load(std::memory_order_acquire)) {
+                arch::spin_hint();
+            }
+            if (!state.holder_token.is_valid()) {
+                state.holder_token = Locks::draw();
+            }
+            auto const taken = Locks::hold(state.lock, state.holder_token);
             state.held.store(true, std::memory_order_release);
             // Held on until the taker has looked at it, however late its
             // thread starts, and a while after, so that it waits.
@@ -189,7 +204,9 @@ namespace {
             while (time::SteadyClock::now() < until) {
                 arch::spin_hint();
             }
-            state.lock.release();
+            if (taken == Locks::Result::Ok) {
+                Locks::drop(state.lock);
+            }
         }
         state.finished.fetch_add(1, std::memory_order_release);
         return 0;
@@ -198,15 +215,22 @@ namespace {
     TA_NO_THREAD_SAFETY_ANALYSIS
     auto first_in_chain_taker(void *arg) -> i32 {
         auto &state = *static_cast<FirstInChain *>(arg);
-        while (!state.held.load(std::memory_order_acquire)) {
+        // Interrupts stay off from the transaction's start, so it starts once nothing this thread
+        // waits for needs this CPU.
+        while (!state.holder_runs.load(std::memory_order_acquire)) {
             arch::spin_hint();
         }
         {
             arch::AutoInterruptDisabler const no_interrupts;
+            kconcurrent::ChainLockTransaction transaction;
+            state.taker_began.store(true, std::memory_order_release);
+            while (!state.held.load(std::memory_order_acquire)) {
+                arch::spin_hint();
+            }
             state.found_held = state.lock.is_locked();
             state.looked.store(true, std::memory_order_release);
-            state.lock.acquire_first_in_chain(state.taker_token);
-            state.took = state.lock.held_token() == state.taker_token && state.lock.is_held();
+            state.lock.acquire_first_in_chain();
+            state.took = state.lock.is_held_by_transaction() && state.lock.is_held();
             state.lock.release();
         }
         state.finished.fetch_add(1, std::memory_order_release);
@@ -225,13 +249,8 @@ namespace {
         for (bool const holder_older: {true, false}) {
             auto *const state = new (mm::ALLOC_KERNEL) FirstInChain{};
             ASSERT_NONNULL(state, "allocate the state");
-            auto const first = concurrent::ChainLockTokenGenerator::next();
-            auto const second = concurrent::ChainLockTokenGenerator::next();
-            state->holder_token = second;
-            state->taker_token = first;
             if (holder_older) {
-                state->holder_token = first;
-                state->taker_token = second;
+                state->holder_token = sync::ChainSpinLockTestAccess::draw();
             }
 
             // The taker first: the holder spins with interrupts off until the

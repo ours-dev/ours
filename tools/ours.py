@@ -33,6 +33,7 @@ from typing import Callable
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
+import host_gate  # noqa: E402
 import qemu_boot  # noqa: E402
 
 SHIM = qemu_boot.SHIM
@@ -67,10 +68,8 @@ FORWARDS = {
     ("fuzz",): "scripts/fuzz_host.py",
     ("coverage", "host"): "scripts/cov_host.py",
     ("coverage", "kernel"): "scripts/cov_kernel.py",
-    ("run", "qemu"): "scripts/qemu_boot.py",
     ("run", "vmware"): "scripts/vmware_boot.py",
-    ("debug", "qemu"): "scripts/qemu_debug.py",
-    ("debug", "add-disk"): "scripts/qemu_device.py",
+    ("emu",): "scripts/emu.py",
     ("disk", "gpt"): "scripts/make_gpt_disk.py",
     ("disk", "volume-group"): "scripts/make_vg_disk.py",
     ("perf", "ab"): "scripts/bench_ab.py",
@@ -94,12 +93,17 @@ FORWARDS = {
 INTERNAL = (
     "scripts/boot_logdir.py",
     "scripts/claude_hook.py",
+    "scripts/emu_instances.py",
     "scripts/formatting.py",
     "scripts/gitdiff.py",
+    "scripts/host_gate.py",
     "scripts/host_tests.py",
     "scripts/lldb_mcp.py",
     "scripts/lldb_ours.py",
     "scripts/llvm_archive.py",
+    "scripts/qemu_boot.py",
+    "scripts/qemu_debug.py",
+    "scripts/qemu_device.py",
 )
 
 
@@ -165,7 +169,10 @@ class Cli:
 
     def ninja(self, *targets: str) -> None:
         self.configure()
-        self.step(self.root / "prebuilt/ninja/ninja", "-C", self.out, *targets)
+        # `ninja verify` holds the build slot for the whole matrix; its boots
+        # inherit that and take QEMU slots of their own.
+        with host_gate.ninja(self.root / "prebuilt/ninja/ninja", self.out, *targets) as command:
+            self.step(*command)
 
     def test_variants(self, names: list[str]) -> None:
         known = self.variants()

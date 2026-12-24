@@ -8,11 +8,10 @@
 #include <type_traits>
 #include <utility>
 
-#include <arch/auto_interrupt_disabler.hpp>
 #include <arch/spin_hint.hpp>
 #include <concurrent/chain_lock.hpp>
 #include <gktl/counter.hpp>
-#include <ustl/util/noncopyable.hpp>
+#include <kconcurrent/chain_lock_transaction.hpp>
 #include <ustl/util/tuple.hpp>
 
 using ours::task::BaseProfile;
@@ -22,6 +21,9 @@ using ustl::traits::IsSameV;
 
 namespace ours::task {
 namespace {
+    using Transaction = kconcurrent::ChainLockTransaction;
+    using ChainGuard = kconcurrent::ChainLockGuard<sync::ChainSpinLock>;
+
     GKTL_COUNTER(PI_PROMOTIONS, "kernel.pi.adjustment.promotions");
     GKTL_COUNTER(PI_DEMOTIONS, "kernel.pi.adjustment.demotions");
     GKTL_COUNTER(PI_BASE_PROFILE_OVERRIDED, "kernel.pi.adjustment.base_profile_overrided");
@@ -29,22 +31,6 @@ namespace {
     /// OwnedWaitQueue::park_give_ways() and walks_ended_by_a_wake().
     std::atomic<u64> PARK_GIVE_WAYS{0};
     std::atomic<u64> WALKS_ENDED_BY_A_WAKE{0};
-
-    /// Interrupts and preemption off for a scope, in the order a Guard taking
-    /// a lock IrqSaveAndPreemptDisable sets them and the reverse order back:
-    /// preemption comes back on first, so a reschedule it lets through runs
-    /// with interrupts still off. For a function that takes its locks by
-    /// hand, under a token it keeps, which a Guard cannot.
-    class IrqAndPreemptOff {
-      public:
-        IrqAndPreemptOff() = default;
-
-        USTL_NO_MOVEABLE_AND_COPYABLE(IrqAndPreemptOff);
-
-      private:
-        arch::AutoInterruptDisabler m_irq;
-        AutoPreemptDisabler m_preempt;
-    };
 
     /// The lock of a node of the chain: a thread's PI lock, a queue's lock.
     auto node_lock(Thread &thread) -> sync::ChainSpinLock & {
@@ -55,12 +41,11 @@ namespace {
         return queue.get_lock().lock();
     }
 
-    /// One attempt at |lock| under |token| that never waits: a lock anybody
-    /// holds, older or younger, is Backoff. See OwnedWaitQueue::Waiting.
-    auto take_without_waiting(sync::ChainSpinLock &lock, sync::ChainSpinLock::Token const token)
-        -> sync::ChainSpinLock::Result {
+    /// One attempt at |lock| that never waits: a lock anybody holds, older or
+    /// younger, is Backoff. See OwnedWaitQueue::Waiting.
+    auto take_without_waiting(sync::ChainSpinLock &lock) -> sync::ChainSpinLock::Result {
         using Result = sync::ChainSpinLock::Result;
-        auto const result = lock.try_acquire_in_chain(token);
+        auto const result = lock.try_acquire();
         if (result == Result::Retry) {
             return Result::Backoff;
         }
@@ -107,11 +92,9 @@ auto OwnedWaitQueue::default_wake_hook() -> INotifyRequeueHook & {
 /// and with preemption off its own CPU does not switch away from it. Then a
 /// waiter's lock is waited for if a younger walk holds it, which gives way,
 /// as every walk does; that is what lets the older side win when a wake and
-/// a walk from the waiter meet, whose own token is fresh at every attempt and
-/// so never grows older than the wake's. Otherwise a waiter's lock is taken
-/// without waiting. A context switch takes no PI lock
-/// (Scheduler::switch_context()), so no holder that needs this care is known
-/// on that path.
+/// a walk from the waiter meet. Otherwise a waiter's lock is taken without
+/// waiting. A context switch takes no PI lock (Scheduler::switch_context()), so
+/// no holder that needs this care is known on that path.
 template <typename UnparkThreads>
 TA_NO_THREAD_SAFETY_ANALYSIS auto
 OwnedWaitQueue::lock_for_wake_operation_locked(usize const max_wake, INotifyRequeueHook &hook)
@@ -120,7 +103,6 @@ OwnedWaitQueue::lock_for_wake_operation_locked(usize const max_wake, INotifyRequ
     verify_owned();
     auto &queue_lock = node_lock(*this);
     DEBUG_ASSERT(queue_lock.is_held(), "a wake is locked from the queue's lock");
-    auto const token = queue_lock.held_token();
 
     auto const chain = lock_pi_chain_common<LockingBehavior::StopAtCycle>(this);
     if (chain.result != Result::Ok) {
@@ -132,11 +114,11 @@ OwnedWaitQueue::lock_for_wake_operation_locked(usize const max_wake, INotifyRequ
     if (m_owner == nullptr || m_owner == Thread::Current::get()) {
         waiting = Waiting::ForYounger;
     }
-    auto const take = [token, waiting](sync::ChainSpinLock &lock) -> Result {
+    auto const take = [waiting](sync::ChainSpinLock &lock) -> Result {
         if (waiting == Waiting::Never) {
-            return take_without_waiting(lock, token);
+            return take_without_waiting(lock);
         }
-        return lock.acquire_in_chain(token);
+        return lock.acquire_in_chain();
     };
 
     UnparkThreads threads;
@@ -224,25 +206,20 @@ auto OwnedWaitQueue::wake_threads(usize const max_wake, INotifyRequeueHook &hook
     ASSERT(option != WakeOption::AssignOwner || max_wake <= 1,
            "a wake that assigns the owner wakes one thread");
 
-    IrqAndPreemptOff const off;
-    auto const token = concurrent::ChainLockTokenGenerator::next();
-    auto &queue_lock = node_lock(*this);
-    while (true) {
-        queue_lock.acquire_first_in_chain(token);
-        auto threads = lock_for_wake_operation_locked<Thread::UnparkList>(max_wake, hook);
-        if (!threads) {
-            // A lock on the way is held; its holder may be waiting for the
-            // queue's.
-            queue_lock.release();
-            arch::spin_hint();
-            continue;
-        }
+    return Transaction::until_done(
+        lockdep::IrqSaveAndPreemptDisable{},
+        [&]() TA_NO_THREAD_SAFETY_ANALYSIS -> Transaction::Result<usize> {
+            ChainGuard const queue_guard{node_lock(*this)};
+            auto threads = lock_for_wake_operation_locked<Thread::UnparkList>(max_wake, hook);
+            if (!threads) {
+                return Transaction::Action::Backoff;
+            }
+            Transaction::finalize();
 
-        auto const woken = threads->size();
-        auto _ = wake_threads_locked(ustl::move(*threads), hook, option);
-        queue_lock.release();
-        return woken;
-    }
+            auto const woken = threads->size();
+            wake_threads_locked(ustl::move(*threads), hook, option);
+            return woken;
+        });
 }
 
 template auto
@@ -285,45 +262,48 @@ auto OwnedWaitQueue::reset_owner() -> void {
 /// it would hand that dead pointer to the next propagation that walks through
 /// the queue.
 ///
-/// The PI lock is held across the whole drain rather than swapping the list
-/// out first. The swap was not just a lock-scope shortcut, it was wrong:
-/// reset_owner() unlinks the queue from `m_owner->m_owned_wait_queues`, but
-/// after a swap the queue is no longer on that list -- it is on the local one,
-/// and pop_front() had already unlinked it from there. The erase then ran
-/// against a list the node was not a member of. Holding the lock instead lets
-/// reset_owner() stay the single place that unlinks a queue, and the loop just
-/// re-reads the head until the list runs dry.
-///
-/// Lock order is the thread's PI lock first and the queue's lock underneath,
-/// the same direction WaitQueueBase::enqueue_waiter takes them; see the note
-/// there.
+/// One transaction a queue: the thread's PI lock, then the queue's, the
+/// direction a walk goes, and the queue's without waiting for an older holder,
+/// which may be a walk on its way to this thread. reset_owner() alone unlinks a
+/// queue, so each transaction reads the head of the list again; one that joins
+/// the list between two of them is disowned too.
 TA_NO_THREAD_SAFETY_ANALYSIS
 auto OwnedWaitQueue::disown_all_queues(Thread *thread) -> void {
-    // Both with interrupts off: each is taken by a timeout's callback, from
-    // interrupt context on whatever CPU it fires on. Nothing here
-    // wakes or re-queues a thread, so preemption can stay as it is.
-    Guard<sync::ChainSpinLock, IrqSave> guard{thread->get_pi_lock()};
+    // False once the thread owns nothing.
+    auto const disown_one = [thread]() TA_NO_THREAD_SAFETY_ANALYSIS -> Transaction::Result<bool> {
+        ChainGuard const guard{node_lock(*thread)};
+        if (thread->m_owned_wait_queues.empty()) {
+            return false;
+        }
 
-    while (!thread->m_owned_wait_queues.empty()) {
         auto &owq = *thread->m_owned_wait_queues.front();
-        Guard<sync::ChainSpinLock, IrqSave> queue_guard{owq.get_lock()};
+        ChainGuard queue_guard{node_lock(owq), ChainGuard::DEFER};
+        if (!queue_guard.acquire_or_backoff()) {
+            return Transaction::Action::Backoff;
+        }
+        Transaction::finalize();
+
         owq.reset_owner();
+        return true;
+    };
+
+    while (Transaction::until_done(lockdep::IrqSaveAndPreemptDisable{}, disown_one)) {
     }
 }
 
 auto OwnedWaitQueue::override_thread_base_profile(Thread *thread, BaseProfile const &profile)
     -> void {
-    while (true) {
-        // Preemption off as well as interrupts. A new base profile can make
-        // |thread| -- or whatever it now boosts through the queue it waits in
-        // -- outrank the running thread. The scheduler hook below recomputes
-        // the effective profile, places the thread again, and asks for that
-        // reschedule, which must be deferred until the PI lock is dropped, as
-        // it is for every other holder of a PI lock around a wake. Eager
-        // reschedules are not held off as well: this tree's lockdep has no
-        // eager-resched tag, and preemption is the part that matters to the
-        // local CPU.
-        Guard<sync::ChainSpinLock, IrqSaveAndPreemptDisable> guard{thread->get_pi_lock()};
+    // Preemption off as well as interrupts. A new base profile can make
+    // |thread| -- or whatever it now boosts through the queue it waits in
+    // -- outrank the running thread. The scheduler hook below recomputes
+    // the effective profile, places the thread again, and asks for that
+    // reschedule, which must be deferred until the PI lock is dropped, as
+    // it is for every other holder of a PI lock around a wake. Eager
+    // reschedules are not held off as well: this tree's lockdep has no
+    // eager-resched tag, and preemption is the part that matters to the
+    // local CPU.
+    auto const attempt = [&]() TA_NO_THREAD_SAFETY_ANALYSIS -> Transaction::Result<> {
+        ChainGuard const guard{node_lock(*thread)};
 
         // A thread parked in a wait queue is placed there by its weight, so the queue's lock is
         // held for the change, a plain queue's too: the chain is taken for any parked thread, and
@@ -340,10 +320,9 @@ auto OwnedWaitQueue::override_thread_base_profile(Thread *thread, BaseProfile co
             // Held before anything is written: backing off cannot undo a write.
             chain = lock_pi_chain_common<LockingBehavior::StopAtCycle>(thread);
             if (chain.result != sync::ChainSpinLock::Result::Ok) {
-                // A lock on the way is held by an older walk. Let go of this
-                // thread's, which that walk may be waiting for, and begin again.
-                arch::spin_hint();
-                continue;
+                // A lock on the way is held by an older walk, which may be
+                // waiting for this thread's.
+                return Transaction::Action::Backoff;
             }
 
             // A wake of an owned queue takes a waiter off it only under the
@@ -353,6 +332,8 @@ auto OwnedWaitQueue::override_thread_base_profile(Thread *thread, BaseProfile co
             DEBUG_ASSERT(!passes_on || waiter.wait_queue() == owq,
                          "a waiter leaves an owned queue only under its own PI lock");
         }
+
+        Transaction::finalize();
 
         auto &context = thread->scheduler_state();
         context.m_profile.base = profile;
@@ -370,14 +351,14 @@ auto OwnedWaitQueue::override_thread_base_profile(Thread *thread, BaseProfile co
         if (locks_chain) {
             unlock_pi_chain_common(thread, chain.stop_point());
         }
-
-        PI_BASE_PROFILE_OVERRIDED.add(1);
-        return;
-    }
+        return Transaction::Done{};
+    };
+    Transaction::until_done(lockdep::IrqSaveAndPreemptDisable{}, attempt);
+    PI_BASE_PROFILE_OVERRIDED.add(1);
 }
 
-/// One transaction: this queue's lock first, under a token kept from one
-/// attempt to the next, then every lock the change writes under.
+/// One transaction: this queue's lock first, then every lock the change writes
+/// under.
 ///
 /// Interrupts and preemption are off for the whole of it. The queue's lock is
 /// taken from interrupt context by a timeout, and the weight that moves can
@@ -388,34 +369,29 @@ auto OwnedWaitQueue::assign_owner(Thread *new_owner) -> Status {
     using Result = sync::ChainSpinLock::Result;
     verify_owned();
 
-    IrqAndPreemptOff const off;
-    auto const token = concurrent::ChainLockTokenGenerator::next();
-    auto &queue_lock = node_lock(*this);
-    while (true) {
-        queue_lock.acquire_first_in_chain(token);
-        if (m_owner == new_owner) {
-            queue_lock.release();
-            return Status::Ok;
-        }
-
-        auto locked = lock_for_owner_replacement(new_owner, nullptr, LoopingOwner::Refuse);
-        if (locked.is_err()) {
-            queue_lock.release();
-            if (locked.unwrap_err() == Result::Cycle) {
-                return Status::BadState;
+    return Transaction::until_done(
+        lockdep::IrqSaveAndPreemptDisable{},
+        [&]() TA_NO_THREAD_SAFETY_ANALYSIS -> Transaction::Result<Status> {
+            ChainGuard const queue_guard{node_lock(*this)};
+            if (m_owner == new_owner) {
+                return Status::Ok;
             }
-            // An older walk holds a lock on the way, and may be waiting for
-            // this queue's.
-            arch::spin_hint();
-            continue;
-        }
 
-        auto const &replacement = locked.unwrap();
-        drop_old_owner_locked(replacement, nullptr);
-        take_new_owner_locked(replacement, true);
-        queue_lock.release();
-        return Status::Ok;
-    }
+            auto locked = lock_for_owner_replacement(new_owner, nullptr, LoopingOwner::Refuse);
+            if (locked.is_err()) {
+                if (locked.unwrap_err() == Result::Cycle) {
+                    return Status::BadState;
+                }
+                // An older walk holds a lock on the way, and may be waiting for this queue's.
+                return Transaction::Action::Backoff;
+            }
+            Transaction::finalize();
+
+            auto const &replacement = locked.unwrap();
+            drop_old_owner_locked(replacement, nullptr);
+            take_new_owner_locked(replacement, true);
+            return Status::Ok;
+        });
 }
 
 TA_NO_THREAD_SAFETY_ANALYSIS
@@ -451,7 +427,7 @@ auto OwnedWaitQueue::assign_owner_locked(Thread *const new_owner) -> bool {
 ///    the owner waited, down a chain, on that thread. That is no loop once the
 ///    owner is gone, and the stop point is the thread.
 ///
-/// A lock the token already holds at the head of a chain is one the caller
+/// A lock the transaction already holds at the head of a chain is one the caller
 /// took: the old owner on the new owner's chain, or, nowhere else, a mistake.
 TA_NO_THREAD_SAFETY_ANALYSIS
 auto OwnedWaitQueue::lock_for_owner_replacement(Thread *const new_owner,
@@ -462,7 +438,6 @@ auto OwnedWaitQueue::lock_for_owner_replacement(Thread *const new_owner,
 
     auto &queue_lock = node_lock(*this);
     DEBUG_ASSERT(queue_lock.is_held(), "an owner is replaced under the queue's lock");
-    auto const token = queue_lock.held_token();
 
     OwnerReplacement replacement{new_owner, nullptr};
     Thread *const old_owner = m_owner;
@@ -479,7 +454,7 @@ auto OwnedWaitQueue::lock_for_owner_replacement(Thread *const new_owner,
         }
         DEBUG_ASSERT(!old_owner_parks, "an owner that parks is never kept");
 
-        auto const head = node_lock(*old_owner).acquire_in_chain(token);
+        auto const head = node_lock(*old_owner).acquire_in_chain();
         if (head == Result::Backoff) {
             return ustl::err(Result::Backoff);
         }
@@ -502,12 +477,12 @@ auto OwnedWaitQueue::lock_for_owner_replacement(Thread *const new_owner,
 
     if (replacement.new_owner != nullptr) {
         auto &head = *replacement.new_owner;
-        auto const head_result = node_lock(head).acquire_in_chain(token);
+        auto const head_result = node_lock(head).acquire_in_chain();
         if (head_result == Result::Backoff) {
             return ustl::err(Result::Backoff);
         }
 
-        // Its lock the token's already is the parking thread's, ruled out
+        // Its lock the transaction's already is the parking thread's, ruled out
         // above: a loop all the same.
         bool loops = head_result == Result::Cycle;
         if (!loops) {
@@ -543,7 +518,7 @@ auto OwnedWaitQueue::lock_for_owner_replacement(Thread *const new_owner,
             // the old owner or on its chain, and gives way to nobody. So the
             // old chain is taken without waiting: a lock anybody holds sends
             // the whole transaction back.
-            auto const old_head = take_without_waiting(node_lock(*old_owner), token);
+            auto const old_head = take_without_waiting(node_lock(*old_owner));
             if (old_head == Result::Backoff) {
                 unlock_chain_from(head, nullptr);
                 return ustl::err(Result::Backoff);
@@ -578,7 +553,7 @@ auto OwnedWaitQueue::lock_for_owner_replacement(Thread *const new_owner,
         return ustl::ok(replacement);
     }
 
-    auto const head = node_lock(*old_owner).acquire_in_chain(token);
+    auto const head = node_lock(*old_owner).acquire_in_chain();
     if (head == Result::Backoff) {
         return ustl::err(Result::Backoff);
     }
@@ -644,7 +619,7 @@ auto OwnedWaitQueue::lock_for_park_and_assign_owner_or_backoff(Thread *const cur
     auto &pi_lock = node_lock(*curr);
     DEBUG_ASSERT(pi_lock.is_held(), "the parking thread's PI lock is the transaction's first");
     auto &queue_lock = node_lock(*this);
-    auto const result = queue_lock.acquire_in_chain(pi_lock.held_token());
+    auto const result = queue_lock.acquire_in_chain();
     if (result != Result::Ok) {
         ASSERT(result == Result::Backoff, "a thread does not park in a queue it holds");
         return ustl::none();
@@ -662,8 +637,8 @@ auto OwnedWaitQueue::lock_for_park_and_assign_owner_locked(Thread *const curr,
                                                            Thread *const new_owner)
     -> ustl::Option<ParkAndAssignOwner> {
     verify_owned();
-    DEBUG_ASSERT(node_lock(*this).is_held() &&
-                     node_lock(*this).held_token() == node_lock(*curr).held_token(),
+    DEBUG_ASSERT(node_lock(*this).is_held_by_transaction() &&
+                     node_lock(*curr).is_held_by_transaction(),
                  "the queue's lock and the parking thread's are one transaction's");
 
     auto locked = lock_for_owner_replacement(new_owner, curr, LoopingOwner::NoOwner);
@@ -726,12 +701,9 @@ auto OwnedWaitQueue::cancel_park_and_assign_owner_locked(Thread *const curr,
     }
 }
 
-/// The whole park, with the transaction the two halves are written for. The
-/// thread's PI lock is taken by hand rather than through a Guard, because it
-/// is taken under a token kept from one attempt to the next, which a Guard
-/// does not do; interrupts and preemption are off around it as a Guard
-/// taking it IrqSaveAndPreemptDisable would leave them, since it is carried
-/// into reschedule_common().
+/// The whole park, as the one transaction the two halves are written for. The
+/// thread's PI lock is carried into reschedule_common(), for which interrupts
+/// and preemption are off.
 TA_NO_THREAD_SAFETY_ANALYSIS
 auto OwnedWaitQueue::park_and_assign_owner(Thread *const curr, Thread *const new_owner,
                                            time::Deadline const &deadline,
@@ -739,27 +711,20 @@ auto OwnedWaitQueue::park_and_assign_owner(Thread *const curr, Thread *const new
     verify_owned();
     DEBUG_ASSERT(curr == Thread::Current::get());
 
-    IrqAndPreemptOff const off;
-    auto const token = concurrent::ChainLockTokenGenerator::next();
-    auto &pi_lock = node_lock(*curr);
-    while (true) {
-        pi_lock.acquire_first_in_chain(token);
+    auto const attempt = [&]() TA_NO_THREAD_SAFETY_ANALYSIS -> Transaction::Result<Status> {
+        ChainGuard const pi_guard{node_lock(*curr)};
         auto const locked = lock_for_park_and_assign_owner_or_backoff(curr, new_owner);
-        if (locked) {
-            auto const status =
-                park_and_assign_owner_locked(curr, deadline, *locked, interruptible);
-            // Held again on the way back from the park, as a Guard's lock is.
-            pi_lock.release();
-            return status;
+        if (!locked) {
+            // An older walk holds a lock on the way and may be waiting for
+            // this thread's.
+            PARK_GIVE_WAYS.fetch_add(1, std::memory_order_relaxed);
+            return Transaction::Action::Backoff;
         }
+        Transaction::finalize();
 
-        // An older walk holds a lock on the way and may be waiting for this
-        // thread's: give it up, and begin again under the same token, which
-        // is older each time round.
-        pi_lock.release();
-        PARK_GIVE_WAYS.fetch_add(1, std::memory_order_relaxed);
-        arch::spin_hint();
-    }
+        return park_and_assign_owner_locked(curr, deadline, *locked, interruptible);
+    };
+    return Transaction::until_done(lockdep::IrqSaveAndPreemptDisable{}, attempt);
 }
 
 auto OwnedWaitQueue::park_give_ways() -> u64 {
@@ -785,30 +750,24 @@ auto OwnedWaitQueue::park_and_assign_owner(Thread *const curr, time::Deadline co
     verify_owned();
     DEBUG_ASSERT(curr == Thread::Current::get());
 
-    IrqAndPreemptOff const off;
-    auto const token = concurrent::ChainLockTokenGenerator::next();
-    auto &pi_lock = node_lock(*curr);
-    auto &queue_lock = node_lock(*this);
-    while (true) {
-        pi_lock.acquire_first_in_chain(token);
-        auto const result = queue_lock.acquire_in_chain(token);
-        if (result == sync::ChainSpinLock::Result::Ok) {
-            break;
+    auto const attempt = [&]() TA_NO_THREAD_SAFETY_ANALYSIS -> Transaction::Result<Status> {
+        ChainGuard const pi_guard{node_lock(*curr)};
+        ChainGuard queue_guard{node_lock(*this), ChainGuard::DEFER};
+        if (!queue_guard.acquire_or_backoff()) {
+            PARK_GIVE_WAYS.fetch_add(1, std::memory_order_relaxed);
+            return Transaction::Action::Backoff;
         }
-        ASSERT(result == sync::ChainSpinLock::Result::Backoff,
-               "a thread does not park in a queue it holds");
-        pi_lock.release();
-        PARK_GIVE_WAYS.fetch_add(1, std::memory_order_relaxed);
-        arch::spin_hint();
-    }
+        Transaction::finalize();
 
-    auto status = park_thread_preamble_locked(curr, deadline, ThreadSignals::None, interruptible);
-    queue_lock.release();
-    if (status == Status::Ok) {
-        status = park_thread_postamble(curr, deadline);
-    }
-    pi_lock.release();
-    return status;
+        auto status =
+            park_thread_preamble_locked(curr, deadline, ThreadSignals::None, interruptible);
+        queue_guard.release();
+        if (status == Status::Ok) {
+            status = park_thread_postamble(curr, deadline);
+        }
+        return status;
+    };
+    return Transaction::until_done(lockdep::IrqSaveAndPreemptDisable{}, attempt);
 }
 
 /// The two sums a propagation keeps, worked out from scratch, for the debug
@@ -999,7 +958,6 @@ TA_NO_THREAD_SAFETY_ANALYSIS auto OwnedWaitQueue::lock_pi_chain_common(Applicant
 
     auto &start_lock = node_lock(*start);
     DEBUG_ASSERT(start_lock.is_held(), "a chain is walked from a node whose lock is held");
-    auto const token = start_lock.held_token();
 
     // The node to take next. A thread and a queue alternate, so exactly one of
     // the two is set until the chain ends and neither is after. |waiter| is
@@ -1018,11 +976,11 @@ TA_NO_THREAD_SAFETY_ANALYSIS auto OwnedWaitQueue::lock_pi_chain_common(Applicant
     // to is one of them.
     usize taken = 0;
 
-    auto const take = [token, waiting](sync::ChainSpinLock &lock) -> Result {
+    auto const take = [waiting](sync::ChainSpinLock &lock) -> Result {
         if (waiting == Waiting::Never) {
-            return take_without_waiting(lock, token);
+            return take_without_waiting(lock);
         }
-        return lock.acquire_in_chain(token);
+        return lock.acquire_in_chain();
     };
 
     while (next_thread != nullptr || next_queue != nullptr) {
@@ -1133,7 +1091,6 @@ OwnedWaitQueue::unlock_pi_chain_common(Applicant *const start, void const *const
     -> void {
     auto &start_lock = node_lock(*start);
     DEBUG_ASSERT(start_lock.is_held(), "a chain is released from a node whose lock is held");
-    auto const token = start_lock.held_token();
 
     Thread *next_thread = nullptr;
     WaitQueueBase *next_queue = nullptr;
@@ -1149,7 +1106,7 @@ OwnedWaitQueue::unlock_pi_chain_common(Applicant *const start, void const *const
     // what ends a chain that loops back into itself.
     auto const is_ours = [&](void const *node, sync::ChainSpinLock &lock) -> bool {
         return node != stop_point && node != static_cast<void const *>(start) &&
-               lock.held_token() == token;
+               lock.is_held_by_transaction();
     };
 
     // The next node is read before this one is released, and checked before

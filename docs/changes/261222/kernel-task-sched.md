@@ -1184,3 +1184,105 @@ None
 1. Why did the skipped reading charge the wrong thread and not merely charge late?
 2. Why must `enqueue_thread()` not read the clock when a thread is re-placed after a weight change?
 3. Why is a yield made inside `reschedule_common()`?
+## Walks that do not park run as transactions, and a disown gives way (2026-12-22)
+
+**Files**
+- `kernel/include/ours/sync/chain_spin_lock.hpp` — the four forms `kconcurrent::ChainLockGuard` asks of a lock
+- `kernel/kernel/task/owned_wait_queue.cpp` — `disown_all_queues()`, `wake_threads()`, `assign_owner()` and `override_thread_base_profile()` run under `until_done()`
+- `kernel/kernel/task/thread.cpp` — `suspend_or_kill()` runs under `until_done()`
+- `kernel/kernel/task/wait_queue_base.cpp` — `handle_timeout()` runs under `until_done()`
+- `kernel/kernel/sync/mutex.cpp` — the contended release runs under `until_done()`
+- `kernel/kernel/sync/BUILD.gn`, `kernel/kernel/task/BUILD.gn` — the dependency on `kconcurrent`, and its stale comment
+- `kernel/tests/pi_chain_test.cpp` — `PiWake.ADisownGivesWayToAnOlderWalk`
+
+**Symptom**
+`disown_all_queues()` held the thread's PI lock and waited for each queue's lock with a Guard. An older walk holding the queue and wanting that PI lock waits for it, and both wait for ever. Latent: the function has no caller. Separately, `override_thread_base_profile()`, `suspend_or_kill()` and `handle_timeout()` drew a new token at every retry, so a retry never grew older than what it met.
+
+**Cause**
+Each site wrote its own retry loop, or none. A Guard cannot back off and cannot keep a token.
+
+**Change**
+Each site is one attempt given to `ChainLockTransaction::until_done()`, which keeps the token, saves and restores the CPU state, and waits between two attempts. A lock that is held by an older walk is `Action::Backoff`.
+
+```cpp
+// before
+Guard<sync::ChainSpinLock, IrqSave> guard{thread->get_pi_lock()};
+Guard<sync::ChainSpinLock, IrqSave> queue_guard{owq.get_lock()};
+// after, inside an attempt
+ChainGuard const guard{node_lock(*thread)};
+ChainGuard queue_guard{node_lock(owq), ChainGuard::DEFER};
+if (!queue_guard.acquire_or_backoff()) {
+    return Transaction::Action::Backoff;
+}
+```
+
+`disown_all_queues()` is one transaction a queue, so no attempt backs off after it has written.
+
+| option | why not |
+|---|---|
+| One transaction for the whole drain, with `restart()` after each queue | An attempt would back off after writing earlier queues, which `until_done()` does not allow |
+| Take every queue's lock before writing any | The list is what says which are held, and `reset_owner()` unlinks from it |
+
+**Reference**
+`zircon/kernel/kernel/owned_wait_queue.cc`, the transactions of `OwnedWaitQueue::WakeThreads()`, `AssignOwner()` and `DisownAllQueues()`.
+
+**Verification**
+- `PiWake.ADisownGivesWayToAnOlderWalk` failed before the change (the walk never got the PI lock in 2 s) and passes after it.
+- `./ours test`, both images: host tests 199 passed, `ktest` 177 passed, 41 skipped.
+- `ktest sel=all` with 8 CPUs: 177 passed, 41 skipped. With 1 CPU: 136 passed, 82 skipped. The boots also pass with 8 CPUs.
+- `clang-tidy` reports nothing on the changed lines.
+- Not measured: hardware, and the cost of saving the CPU state through the transaction.
+
+**Deliberately not done**
+- The two `park_and_assign_owner()` and `Mutex::take_or_park()` keep their own loops: a transaction has to be handed across a context switch first.
+- `disown_all_queues()` still has no caller (`docs/repairs/261215/kernel-sync.md` item 3).
+- The converted sites no longer tell lockdep about the locks they take, as the other walks already did not.
+- `finalize()` is not called in `suspend_or_kill()` and `handle_timeout()`, whose locks are completed inside `try_unpark_thread()`.
+
+**How it was found**
+The deadlock was on record with item 3 of the repair list; the test reproduces it.
+
+**The user's prediction**
+None: the user has paused predictions.
+
+**Three questions you should be able to answer**
+1. Why does the disown back off on the queue's lock and not on the thread's PI lock?
+2. What goes wrong if an attempt returns `Backoff` after it has written?
+3. Why must no attempt switch threads before the next step of this work?
+
+## The chain lock transaction meets `on_cpu` (2026-12-23)
+
+**Files**
+- `scheduler.cpp` — `switch_context()`, without `TransactionAcrossSwitch`
+- `chain_lock_transaction.hpp` of `kconcurrent` — `set_aside()`, `put_back()`
+- `chain_spin_lock.hpp`, `chain_spin_lock.cpp` — `sync_token()` removed
+- `handoff_test.cpp`, `chain_lock_transaction_test.cpp`, `steal_test.cpp`
+
+**Symptom**
+The baseline and this branch each replaced how a reschedule meets PI locks: the one handed two of them across the switch under a reserved token, the other held none.
+
+**Cause**
+The two were made side by side from one base.
+
+**Change**
+The switch holds no PI lock. A thread that blocks lets its own go, sets its transaction aside, and after the switch puts it back and takes the lock again under the same token.
+
+**Reference**
+`docs/design/261222/chain-lock-transaction.md`, "Across a context switch".
+
+**Verification**
+In the merge commit.
+
+**Deliberately not done**
+The reserved tokens stay in `system/lib/concurrent`, which has its own tests. `AWalkBacksOffFromAThreadThatIsSwitchingOut` is replaced by `AWalkTakesTheLockOfAParkedThread`, as no switch can be held in the middle by a PI lock.
+
+**How it was found**
+Merging the baseline.
+
+**The user's prediction**
+None
+
+**Three questions you should be able to answer**
+1. Why may a transaction be set aside only with no chain lock held?
+2. Why is it put back after the switch is completed, not before?
+3. Which token does the lock a woken thread takes again carry?

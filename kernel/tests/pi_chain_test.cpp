@@ -47,97 +47,27 @@
 
 #include <atomic>
 
+#include "chain_spin_lock_test_access.hpp"
 #include "mutex_test_access.hpp"
+#include "owned_wait_queue_test_access.hpp"
 #include "scheduler_test_access.hpp"
 #include <arch/auto_interrupt_disabler.hpp>
 #include <arch/spin_hint.hpp>
-#include <concurrent/chain_lock.hpp>
 #include <heap/new.hpp>
+#include <kconcurrent/chain_lock_transaction.hpp>
 #include <ktest/ktest.hpp>
 #include <logz4/log.hpp>
 
-namespace ours::task {
-/// Names what OwnedWaitQueue keeps private, for the tests in this file.
-struct OwnedWaitQueueTestAccess {
-    /// |thread|'s PI lock is taken for the call, as set_owner() asks.
-    static auto set_owner(OwnedWaitQueue &queue, Thread *thread) -> void {
-        Guard<sync::ChainSpinLock, lockdep::IrqSave> const guard{thread->get_pi_lock()};
-        queue.set_owner(thread);
-    }
-
-    static auto reset_owner(OwnedWaitQueue &queue) -> void {
-        auto *const owner = queue.m_owner;
-        if (owner == nullptr) {
-            return;
-        }
-        Guard<sync::ChainSpinLock, lockdep::IrqSave> const guard{owner->get_pi_lock()};
-        queue.reset_owner();
-    }
-
-    template <typename Node>
-    static auto lock_refusing_cycles(Node *start) {
-        return OwnedWaitQueue::lock_pi_chain_common<OwnedWaitQueue::LockingBehavior::RefuseCycle>(
-            start);
-    }
-
-    template <typename Node>
-    static auto lock_stopping_at_cycles(Node *start) {
-        return OwnedWaitQueue::lock_pi_chain_common<OwnedWaitQueue::LockingBehavior::StopAtCycle>(
-            start);
-    }
-
-    template <typename Node>
-    static auto unlock(Node *start, void const *stop_point) -> void {
-        OwnedWaitQueue::unlock_pi_chain_common(start, stop_point);
-    }
-
-    /// The edge from |upstream| to |downstream| is added or removed; the
-    /// caller holds the chain, and |cycle_at| is what its walk reported.
-    template <typename Upstream, typename Downstream>
-    static auto add_edge(Upstream &upstream, Downstream &downstream, void const *cycle_at) -> void {
-        OwnedWaitQueue::begin_propagate(upstream, downstream, OwnedWaitQueue::ADD_SINGLE_EDGE_OP,
-                                        cycle_at);
-    }
-
-    template <typename Upstream, typename Downstream>
-    static auto remove_edge(Upstream &upstream, Downstream &downstream, void const *cycle_at)
-        -> void {
-        OwnedWaitQueue::begin_propagate(upstream, downstream, OwnedWaitQueue::REMOVE_SINGLE_EDGE_OP,
-                                        cycle_at);
-    }
-
-    static auto ipv(OwnedWaitQueue &queue) -> Weight {
-        return queue.m_ipv.inherited_weight;
-    }
-
-    static auto profile_of(Thread &thread) -> Profile const & {
-        return OwnedWaitQueue::profile_of(thread);
-    }
-
-    /// Read by a test after it has seen the change it made under the queue's
-    /// lock, which orders the read after the write.
-    static auto owner(OwnedWaitQueue &queue) -> Thread * {
-        return queue.m_owner;
-    }
-
-    static auto park_give_ways() -> u64 {
-        return OwnedWaitQueue::park_give_ways();
-    }
-
-    static auto walks_ended_by_a_wake() -> u64 {
-        return OwnedWaitQueue::walks_ended_by_a_wake();
-    }
-};
-} // namespace ours::task
-
 namespace ours {
 namespace {
+    using Locks = sync::ChainSpinLockTestAccess;
+    using Transaction = kconcurrent::ChainLockTransaction;
     using sync::MutexTestAccess;
     using task::OwnedWaitQueue;
     using task::OwnedWaitQueueTestAccess;
     using task::SchedulerTestAccess;
     using task::Thread;
-    using Token = sync::ChainSpinLock::Token;
+    using Token = sync::ChainSpinLockTestAccess::Token;
     using Result = sync::ChainSpinLock::Result;
 
     using TimePoint = decltype(time::SteadyClock::now());
@@ -270,7 +200,7 @@ namespace {
     auto held_under(Fixture &fixture, Token token) -> usize {
         usize mask = 0;
         for (usize n = 0; n < NODES; ++n) {
-            if (node_lock(fixture, n).held_token() == token) {
+            if (Locks::token_of(node_lock(fixture, n)) == token) {
                 mask |= usize{1} << n;
             }
         }
@@ -282,8 +212,14 @@ namespace {
     constexpr usize T1 = 1u << 2;
 
     /// Takes the first lock of a walk, which a walk's caller holds already.
-    auto take_first(sync::ChainSpinLock &lock, Token token) -> bool {
-        return lock.acquire_in_chain(token) == Result::Ok;
+    TA_NO_THREAD_SAFETY_ANALYSIS
+    auto take_first(sync::ChainSpinLock &lock) -> bool {
+        return lock.acquire_in_chain() == Result::Ok;
+    }
+
+    TA_NO_THREAD_SAFETY_ANALYSIS
+    auto take_alone(sync::ChainSpinLock &lock) -> void {
+        lock.acquire_first_in_chain();
     }
 
     TA_NO_THREAD_SAFETY_ANALYSIS
@@ -298,7 +234,7 @@ namespace {
             FAIL("three threads park on three queues; leaking the fixture");
         }
 
-        auto const token = concurrent::ChainLockTokenGenerator::next();
+        Token token{};
         usize taken = 0;
         usize left = 0;
         bool first = false;
@@ -306,7 +242,9 @@ namespace {
         void const *cycle_at = &token;
         {
             arch::AutoInterruptDisabler const no_interrupts;
-            first = take_first(node_lock(*fixture, 0), token);
+            Transaction transaction;
+            token = transaction.token();
+            first = take_first(node_lock(*fixture, 0));
             if (first) {
                 auto const walk =
                     OwnedWaitQueueTestAccess::lock_refusing_cycles(fixture->thread[0]);
@@ -337,11 +275,13 @@ namespace {
             FAIL("three threads park on three queues; leaking the fixture");
         }
 
-        auto const token = concurrent::ChainLockTokenGenerator::next();
+        Token token{};
         usize taken = 0;
         {
             arch::AutoInterruptDisabler const no_interrupts;
-            if (take_first(node_lock(*fixture, 1), token)) {
+            Transaction transaction;
+            token = transaction.token();
+            if (take_first(node_lock(*fixture, 1))) {
                 auto const walk =
                     OwnedWaitQueueTestAccess::lock_refusing_cycles(&fixture->queue[0]);
                 EXPECT_TRUE(walk.result == Result::Ok, "the walk takes the chain");
@@ -366,12 +306,14 @@ namespace {
             FAIL("three threads park on three queues; leaking the fixture");
         }
 
-        auto const token = concurrent::ChainLockTokenGenerator::next();
+        Token token{};
         usize before_stop = 0;
         usize after_rest = 0;
         {
             arch::AutoInterruptDisabler const no_interrupts;
-            if (take_first(node_lock(*fixture, 0), token)) {
+            Transaction transaction;
+            token = transaction.token();
+            if (take_first(node_lock(*fixture, 0))) {
                 auto const walk =
                     OwnedWaitQueueTestAccess::lock_refusing_cycles(fixture->thread[0]);
                 EXPECT_TRUE(walk.result == Result::Ok, "the walk takes the chain");
@@ -417,13 +359,15 @@ namespace {
 
         // Refused: the walk holds nothing but the lock it was given.
         {
-            auto const token = concurrent::ChainLockTokenGenerator::next();
+            Token token{};
             Result result = Result::Ok;
             void const *cycle_at = fixture;
             usize left = 0;
             {
                 arch::AutoInterruptDisabler const no_interrupts;
-                if (take_first(node_lock(*fixture, 0), token)) {
+                Transaction transaction;
+                token = transaction.token();
+                if (take_first(node_lock(*fixture, 0))) {
                     auto const walk =
                         OwnedWaitQueueTestAccess::lock_refusing_cycles(fixture->thread[0]);
                     result = walk.result;
@@ -439,7 +383,7 @@ namespace {
 
         // Stopped at: everything is held, and the node it came back to is named.
         {
-            auto const token = concurrent::ChainLockTokenGenerator::next();
+            Token token{};
             Result result = Result::Backoff;
             void const *cycle_at = nullptr;
             bool walk_took = true;
@@ -447,7 +391,9 @@ namespace {
             usize left = 0;
             {
                 arch::AutoInterruptDisabler const no_interrupts;
-                if (take_first(node_lock(*fixture, 0), token)) {
+                Transaction transaction;
+                token = transaction.token();
+                if (take_first(node_lock(*fixture, 0))) {
                     auto const walk =
                         OwnedWaitQueueTestAccess::lock_stopping_at_cycles(fixture->thread[0]);
                     result = walk.result;
@@ -470,14 +416,16 @@ namespace {
         OwnedWaitQueueTestAccess::reset_owner(fixture->queue[LENGTH - 1]);
         close_loop(*fixture, fixture->thread[1]);
         {
-            auto const token = concurrent::ChainLockTokenGenerator::next();
+            Token token{};
             void const *cycle_at = nullptr;
             bool walk_took = false;
             usize taken = 0;
             usize left = 0;
             {
                 arch::AutoInterruptDisabler const no_interrupts;
-                if (take_first(node_lock(*fixture, 0), token)) {
+                Transaction transaction;
+                token = transaction.token();
+                if (take_first(node_lock(*fixture, 0))) {
                     auto const walk =
                         OwnedWaitQueueTestAccess::lock_stopping_at_cycles(fixture->thread[0]);
                     cycle_at = walk.cycle_at;
@@ -497,12 +445,14 @@ namespace {
         // Refused in the middle: what the walk took after the node the loop
         // closes on is its own too, and goes back with the rest.
         {
-            auto const token = concurrent::ChainLockTokenGenerator::next();
+            Token token{};
             Result result = Result::Ok;
             usize left = ALL;
             {
                 arch::AutoInterruptDisabler const no_interrupts;
-                if (take_first(node_lock(*fixture, 0), token)) {
+                Transaction transaction;
+                token = transaction.token();
+                if (take_first(node_lock(*fixture, 0))) {
                     auto const walk =
                         OwnedWaitQueueTestAccess::lock_refusing_cycles(fixture->thread[0]);
                     result = walk.result;
@@ -526,8 +476,8 @@ namespace {
         }
 
         // |older| is drawn first, so it outranks |walk|, and holds Q1.
-        auto const older = concurrent::ChainLockTokenGenerator::next();
-        auto const walk_token = concurrent::ChainLockTokenGenerator::next();
+        auto const older = Locks::draw();
+        Token walk_token{};
 
         Result result = Result::Ok;
         void const *cycle_at = fixture;
@@ -535,8 +485,10 @@ namespace {
         usize older_held = 0;
         {
             arch::AutoInterruptDisabler const no_interrupts;
-            if (take_first(node_lock(*fixture, 3), older) &&
-                take_first(node_lock(*fixture, 0), walk_token)) {
+            Transaction transaction;
+            walk_token = transaction.token();
+            if (Locks::hold(node_lock(*fixture, 3), older) == Result::Ok &&
+                take_first(node_lock(*fixture, 0))) {
                 auto const walk =
                     OwnedWaitQueueTestAccess::lock_refusing_cycles(fixture->thread[0]);
                 result = walk.result;
@@ -544,7 +496,7 @@ namespace {
                 walk_held = held_under(*fixture, walk_token);
                 older_held = held_under(*fixture, older);
                 release(node_lock(*fixture, 0));
-                release(node_lock(*fixture, 3));
+                Locks::drop(node_lock(*fixture, 3));
             }
         }
 
@@ -559,19 +511,18 @@ namespace {
 
     /// One walk of the chain the way it runs: T0 first. Gives way as often as
     /// it is told to and begins again under the same token.
+    TA_NO_THREAD_SAFETY_ANALYSIS
     auto walk_forward(Fixture &fixture) -> void {
-        auto const token = concurrent::ChainLockTokenGenerator::next();
-        while (true) {
-            arch::AutoInterruptDisabler const no_interrupts;
+        auto const attempt = [&]() TA_NO_THREAD_SAFETY_ANALYSIS -> Transaction::Result<> {
             // Nothing is held yet: giving way is only waiting.
-            if (!take_first(node_lock(fixture, 0), token)) {
-                continue;
+            if (!take_first(node_lock(fixture, 0))) {
+                return Transaction::Action::Backoff;
             }
             auto const walk = OwnedWaitQueueTestAccess::lock_refusing_cycles(fixture.thread[0]);
             if (walk.result != Result::Ok) {
                 release(node_lock(fixture, 0));
                 fixture.gave_way.fetch_add(1, std::memory_order_relaxed);
-                continue;
+                return Transaction::Action::Backoff;
             }
 
             auto const before = fixture.counter;
@@ -580,30 +531,30 @@ namespace {
 
             OwnedWaitQueueTestAccess::unlock(fixture.thread[0], nullptr);
             release(node_lock(fixture, 0));
-            return;
-        }
+            return Transaction::Done{};
+        };
+        Transaction::until_done(lockdep::IrqSave{}, attempt);
     }
 
     /// One walk the other way round at its start: Q0, then T0, then the chain
     /// after Q0.
+    TA_NO_THREAD_SAFETY_ANALYSIS
     auto walk_backward(Fixture &fixture) -> void {
-        auto const token = concurrent::ChainLockTokenGenerator::next();
-        while (true) {
-            arch::AutoInterruptDisabler const no_interrupts;
-            if (!take_first(node_lock(fixture, 1), token)) {
-                continue;
+        auto const attempt = [&]() TA_NO_THREAD_SAFETY_ANALYSIS -> Transaction::Result<> {
+            if (!take_first(node_lock(fixture, 1))) {
+                return Transaction::Action::Backoff;
             }
-            if (node_lock(fixture, 0).acquire_in_chain(token) != Result::Ok) {
+            if (node_lock(fixture, 0).acquire_in_chain() != Result::Ok) {
                 release(node_lock(fixture, 1));
                 fixture.gave_way.fetch_add(1, std::memory_order_relaxed);
-                continue;
+                return Transaction::Action::Backoff;
             }
             auto const walk = OwnedWaitQueueTestAccess::lock_refusing_cycles(&fixture.queue[0]);
             if (walk.result != Result::Ok) {
                 release(node_lock(fixture, 0));
                 release(node_lock(fixture, 1));
                 fixture.gave_way.fetch_add(1, std::memory_order_relaxed);
-                continue;
+                return Transaction::Action::Backoff;
             }
 
             auto const before = fixture.counter;
@@ -613,8 +564,9 @@ namespace {
             OwnedWaitQueueTestAccess::unlock(&fixture.queue[0], nullptr);
             release(node_lock(fixture, 0));
             release(node_lock(fixture, 1));
-            return;
-        }
+            return Transaction::Done{};
+        };
+        Transaction::until_done(lockdep::IrqSave{}, attempt);
     }
 
     struct WorkerArg {
@@ -761,86 +713,88 @@ namespace {
         return agrees;
     }
 
-    /// Takes |first| and then |second| under |token|. A CPU that switches to a thread, or reschedules
+    /// Takes |first| and then |second|, or neither. A CPU that switches to a thread, or reschedules
     /// the one it runs, holds the thread's PI lock for a moment, and an older holder answers "back
-    /// off". So this lets go of what it has and starts again under the same token, as the kernel's
-    /// transactions do.
+    /// off": the attempt then starts again under the same token, as the kernel's do.
     TA_NO_THREAD_SAFETY_ANALYSIS
-    auto take_both(sync::ChainSpinLock &first, sync::ChainSpinLock &second, Token const token)
-        -> void {
-        first.acquire_first_in_chain(token);
-        while (second.acquire_in_chain(token) != Result::Ok) {
+    auto take_both(sync::ChainSpinLock &first, sync::ChainSpinLock &second) -> bool {
+        first.acquire_first_in_chain();
+        if (second.acquire_in_chain() != Result::Ok) {
             first.release();
-            first.acquire_first_in_chain(token);
+            return false;
         }
+        return true;
     }
 
     /// Adds or removes the edge from thread |i| to the queue it waits in, with
     /// the chain after it held under the token of its lock, as the park path
     /// will hold it. False if the walk refused the chain.
     template <bool Add>
-    auto change_waiter_edge(Fixture &fixture, usize const i) -> bool {
-        auto const token = concurrent::ChainLockTokenGenerator::next();
-        arch::AutoInterruptDisabler const no_interrupts;
-        auto &start = node_lock(fixture, 2 * i);
-        start.acquire_first_in_chain(token);
-        auto walk = OwnedWaitQueueTestAccess::lock_stopping_at_cycles(fixture.thread[i]);
-        while (walk.result == Result::Backoff) {
-            release(start);
-            start.acquire_first_in_chain(token);
-            walk = OwnedWaitQueueTestAccess::lock_stopping_at_cycles(fixture.thread[i]);
-        }
-
-        bool const held = walk.result == Result::Ok;
-        if (held) {
-            if constexpr (Add) {
-                OwnedWaitQueueTestAccess::add_edge(*fixture.thread[i], fixture.queue[i],
-                                                   walk.cycle_at);
-            } else {
-                OwnedWaitQueueTestAccess::remove_edge(*fixture.thread[i], fixture.queue[i],
-                                                      walk.cycle_at);
+    TA_NO_THREAD_SAFETY_ANALYSIS auto change_waiter_edge(Fixture &fixture, usize const i) -> bool {
+        auto const attempt = [&]() TA_NO_THREAD_SAFETY_ANALYSIS -> Transaction::Result<bool> {
+            auto &start = node_lock(fixture, 2 * i);
+            start.acquire_first_in_chain();
+            auto walk = OwnedWaitQueueTestAccess::lock_stopping_at_cycles(fixture.thread[i]);
+            if (walk.result == Result::Backoff) {
+                release(start);
+                return Transaction::Action::Backoff;
             }
-            OwnedWaitQueueTestAccess::unlock(fixture.thread[i], nullptr);
-        }
-        release(start);
-        return held;
+
+            bool const held = walk.result == Result::Ok;
+            if (held) {
+                if constexpr (Add) {
+                    OwnedWaitQueueTestAccess::add_edge(*fixture.thread[i], fixture.queue[i],
+                                                       walk.cycle_at);
+                } else {
+                    OwnedWaitQueueTestAccess::remove_edge(*fixture.thread[i], fixture.queue[i],
+                                                          walk.cycle_at);
+                }
+                OwnedWaitQueueTestAccess::unlock(fixture.thread[i], nullptr);
+            }
+            release(start);
+            return held;
+        };
+        return Transaction::until_done(lockdep::IrqSave{}, attempt);
     }
 
     /// The same for the edge from queue |q| to its owner, thread |t|. The
     /// queue's lock is the caller's, then the owner's under the same token,
     /// then the chain after the owner.
     template <bool Add>
-    auto change_owner_edge(Fixture &fixture, usize const q, usize const t) -> bool {
-        auto const token = concurrent::ChainLockTokenGenerator::next();
-        arch::AutoInterruptDisabler const no_interrupts;
-        auto &queue_lock = node_lock(fixture, 2 * q + 1);
-        auto &owner_lock = node_lock(fixture, 2 * t);
-        take_both(queue_lock, owner_lock, token);
-        auto walk = OwnedWaitQueueTestAccess::lock_stopping_at_cycles(fixture.thread[t]);
-        while (walk.result == Result::Backoff) {
+    TA_NO_THREAD_SAFETY_ANALYSIS auto change_owner_edge(Fixture &fixture, usize const q,
+                                                        usize const t) -> bool {
+        auto const attempt = [&]() TA_NO_THREAD_SAFETY_ANALYSIS -> Transaction::Result<bool> {
+            auto &queue_lock = node_lock(fixture, 2 * q + 1);
+            auto &owner_lock = node_lock(fixture, 2 * t);
+            if (!take_both(queue_lock, owner_lock)) {
+                return Transaction::Action::Backoff;
+            }
+            auto walk = OwnedWaitQueueTestAccess::lock_stopping_at_cycles(fixture.thread[t]);
+            if (walk.result == Result::Backoff) {
+                release(owner_lock);
+                release(queue_lock);
+                return Transaction::Action::Backoff;
+            }
+
+            bool const held = walk.result == Result::Ok;
+            if (held) {
+                if constexpr (Add) {
+                    OwnedWaitQueueTestAccess::add_edge(fixture.queue[q], *fixture.thread[t],
+                                                       walk.cycle_at);
+                } else {
+                    OwnedWaitQueueTestAccess::remove_edge(fixture.queue[q], *fixture.thread[t],
+                                                          walk.cycle_at);
+                }
+                // A loop that closes on the queue the caller started from
+                // comes back to a lock the walk did not take, which the walk
+                // says, and which stays held.
+                OwnedWaitQueueTestAccess::unlock(fixture.thread[t], walk.stop_point());
+            }
             release(owner_lock);
             release(queue_lock);
-            take_both(queue_lock, owner_lock, token);
-            walk = OwnedWaitQueueTestAccess::lock_stopping_at_cycles(fixture.thread[t]);
-        }
-
-        bool const held = walk.result == Result::Ok;
-        if (held) {
-            if constexpr (Add) {
-                OwnedWaitQueueTestAccess::add_edge(fixture.queue[q], *fixture.thread[t],
-                                                   walk.cycle_at);
-            } else {
-                OwnedWaitQueueTestAccess::remove_edge(fixture.queue[q], *fixture.thread[t],
-                                                      walk.cycle_at);
-            }
-            // A loop that closes on the queue the caller started from
-            // comes back to a lock the walk did not take, which the walk
-            // says, and which stays held.
-            OwnedWaitQueueTestAccess::unlock(fixture.thread[t], walk.stop_point());
-        }
-        release(owner_lock);
-        release(queue_lock);
-        return held;
+            return held;
+        };
+        return Transaction::until_done(lockdep::IrqSave{}, attempt);
     }
 
     struct Step {
@@ -1094,19 +1048,21 @@ namespace {
         }
 
         // The runner owns the last queue: the whole chain's weight lands on it.
-        auto const token = concurrent::ChainLockTokenGenerator::next();
-        {
-            arch::AutoInterruptDisabler const no_interrupts;
-            auto &queue_lock = node_lock(*fixture, 2 * (LENGTH - 1) + 1);
-            auto &owner_lock = thread->get_pi_lock().lock();
-            take_both(queue_lock, owner_lock, token);
+        auto &last_queue_lock = node_lock(*fixture, 2 * (LENGTH - 1) + 1);
+        auto &runner_lock = thread->get_pi_lock().lock();
+        auto const take_runner = [&]() TA_NO_THREAD_SAFETY_ANALYSIS -> Transaction::Result<> {
+            if (!take_both(last_queue_lock, runner_lock)) {
+                return Transaction::Action::Backoff;
+            }
             auto const walk = OwnedWaitQueueTestAccess::lock_stopping_at_cycles(thread);
             EXPECT_TRUE(walk.result == Result::Ok, "a thread that waits for nobody ends the chain");
             OwnedWaitQueueTestAccess::add_edge(fixture->queue[LENGTH - 1], *thread, walk.cycle_at);
             OwnedWaitQueueTestAccess::unlock(thread, nullptr);
-            release(owner_lock);
-            release(queue_lock);
-        }
+            release(runner_lock);
+            release(last_queue_lock);
+            return Transaction::Done{};
+        };
+        Transaction::until_done(lockdep::IrqSave{}, take_runner);
 
         auto const want = worked_out(*fixture, edges);
         auto const &profile = OwnedWaitQueueTestAccess::profile_of(*thread);
@@ -1115,15 +1071,16 @@ namespace {
         EXPECT_TRUE(profile.effective.weight == profile.base.weight + want.ipv[LENGTH - 1],
                     "and runs at its own weight and that");
 
-        {
-            arch::AutoInterruptDisabler const no_interrupts;
-            auto &queue_lock = node_lock(*fixture, 2 * (LENGTH - 1) + 1);
-            auto &owner_lock = thread->get_pi_lock().lock();
-            take_both(queue_lock, owner_lock, token);
+        auto const let_runner_go = [&]() TA_NO_THREAD_SAFETY_ANALYSIS -> Transaction::Result<> {
+            if (!take_both(last_queue_lock, runner_lock)) {
+                return Transaction::Action::Backoff;
+            }
             OwnedWaitQueueTestAccess::remove_edge(fixture->queue[LENGTH - 1], *thread, nullptr);
-            release(owner_lock);
-            release(queue_lock);
-        }
+            release(runner_lock);
+            release(last_queue_lock);
+            return Transaction::Done{};
+        };
+        Transaction::until_done(lockdep::IrqSave{}, let_runner_go);
         EXPECT_TRUE(profile.inherited.inherited_weight == Weight{},
                     "the runner gives it back when the queue is let go");
         EXPECT_TRUE(profile.effective.weight == profile.base.weight, "and runs at its own again");
@@ -1166,6 +1123,7 @@ namespace {
         std::atomic<bool> parked_back{false};
 
         Token walk_token{};
+        std::atomic<bool> notifier_runs{false};
         std::atomic<bool> token_drawn{false};
         std::atomic<bool> queue_held{false};
         std::atomic<bool> walking{false};
@@ -1181,17 +1139,12 @@ namespace {
     /// walking.
     constexpr auto WAKE_DELAY = Milliseconds(100);
 
-    /// Parks in the plain queue as a waiter of an event does, its PI lock
-    /// held across the park.
+    /// Parks in the plain queue.
     auto plain_parked_routine(void *arg) -> i32 {
         auto &race = *static_cast<WakeRace *>(arg);
         auto *const curr = Thread::Current::get();
-        {
-            Guard<sync::ChainSpinLock, lockdep::IrqSaveAndPreemptDisable> const guard{
-                curr->get_pi_lock()};
-            auto _ = race.queue.park_thread(curr, time::Deadline::infinite(),
-                                            task::ThreadSignals::None, task::Interruptible::No);
-        }
+        auto _ = race.queue.park_thread(curr, time::Deadline::infinite(), task::ThreadSignals::None,
+                                        task::Interruptible::No);
 
         race.parked_back.store(true, std::memory_order_release);
         return 0;
@@ -1199,13 +1152,14 @@ namespace {
 
     auto race_notifier(void *arg) -> i32 {
         auto &race = *static_cast<WakeRace *>(arg);
+        race.notifier_runs.store(true, std::memory_order_release);
         while (!race.token_drawn.load(std::memory_order_acquire)) {
             arch::spin_hint();
         }
 
         ustl::Option<Thread::UnparkList> batch;
         {
-            // A lone acquisition draws its token now, after the walk's: the
+            // A lone acquisition's transaction begins now, after the walk's: the
             // walk is the older, and waits for this lock rather than giving
             // way.
             Guard<sync::ChainSpinLock, lockdep::IrqSave> guard{race.queue.get_lock()};
@@ -1230,23 +1184,31 @@ namespace {
         return 0;
     }
 
+    TA_NO_THREAD_SAFETY_ANALYSIS
     auto race_walker(void *arg) -> i32 {
         auto &race = *static_cast<WakeRace *>(arg);
-        race.walk_token = concurrent::ChainLockTokenGenerator::next();
-        race.token_drawn.store(true, std::memory_order_release);
-        while (!race.queue_held.load(std::memory_order_acquire)) {
+        // Interrupts stay off from the transaction's start, so it starts once nothing this thread
+        // waits for needs this CPU.
+        while (!race.notifier_runs.load(std::memory_order_acquire)) {
             arch::spin_hint();
         }
 
         {
             arch::AutoInterruptDisabler const no_interrupts;
+            Transaction transaction;
+            race.walk_token = transaction.token();
+            race.token_drawn.store(true, std::memory_order_release);
+            while (!race.queue_held.load(std::memory_order_acquire)) {
+                arch::spin_hint();
+            }
+
             auto &start = race.thread->get_pi_lock().lock();
-            start.acquire_first_in_chain(race.walk_token);
+            start.acquire_first_in_chain();
             race.walking.store(true, std::memory_order_release);
             auto const walk = OwnedWaitQueueTestAccess::lock_refusing_cycles(race.thread);
             race.result = walk.result;
             race.walk_holds_the_queue =
-                race.queue.get_lock().lock().held_token() == race.walk_token;
+                Locks::token_of(race.queue.get_lock().lock()) == race.walk_token;
             if (walk.result == Result::Ok) {
                 OwnedWaitQueueTestAccess::unlock(race.thread, walk.stop_point());
             }
@@ -1460,6 +1422,7 @@ namespace {
         {true, false, 0, "owner of Q0 removed"},
     };
 
+    TA_NO_THREAD_SAFETY_ANALYSIS
     auto weight_of(Thread &thread) -> Weight {
         return OwnedWaitQueueTestAccess::profile_of(thread).effective.weight;
     }
@@ -1661,7 +1624,7 @@ namespace {
         for (auto const &c: CASES) {
             EXPECT_EQ(queue.assign_owner(fixture->thread[c.old_owner]), Status::Ok, "{}", c.label);
 
-            auto const token = concurrent::ChainLockTokenGenerator::next();
+            Token token{};
             bool locked = false;
             Thread *new_owner = nullptr;
             void const *stop_point = nullptr;
@@ -1671,8 +1634,10 @@ namespace {
             {
                 arch::AutoInterruptDisabler const no_interrupts;
                 task::AutoPreemptDisabler const no_preemption;
+                Transaction transaction;
+                token = transaction.token();
                 auto &pi_lock = curr->get_pi_lock().lock();
-                pi_lock.acquire_first_in_chain(token);
+                take_alone(pi_lock);
                 auto const result = queue.lock_for_park_and_assign_owner_or_backoff(
                     curr, fixture->thread[c.new_owner]);
                 locked = result.is_some();
@@ -1682,7 +1647,7 @@ namespace {
                     held = held_under(*fixture, token);
                     queue.cancel_park_and_assign_owner_locked(curr, *result);
                     left = held_under(*fixture, token);
-                    queue_held = queue.get_lock().lock().held_token() == token;
+                    queue_held = Locks::token_of(queue.get_lock().lock()) == token;
                     release(queue.get_lock().lock());
                 }
                 release(pi_lock);
@@ -1713,7 +1678,6 @@ namespace {
     /// lock; the parking thread holds that lock and needs the queue.
     struct GiveWayRace {
         Outside outside;
-        Token older{};
         std::atomic<usize> finished{0};
         u64 give_ways_before = 0;
 
@@ -1724,13 +1688,16 @@ namespace {
 
     constexpr auto GIVE_WAY_PATIENCE = Seconds(2);
 
+    TA_NO_THREAD_SAFETY_ANALYSIS
     auto give_way_walker(void *arg) -> i32 {
         auto &race = *static_cast<GiveWayRace *>(arg);
         auto &parker = race.outside.parker[0];
         {
             arch::AutoInterruptDisabler const no_interrupts;
+            // Begun before the parker is let go, so this walk is the older.
+            Transaction transaction;
             auto &queue_lock = race.outside.queue.get_lock().lock();
-            queue_lock.acquire_first_in_chain(race.older);
+            queue_lock.acquire_first_in_chain();
 
             // The parker was spawned before this walker, on another CPU, and
             // is let go from here: nothing this walker waits for depends on
@@ -1756,7 +1723,7 @@ namespace {
                     thread = parker.self.load(std::memory_order_acquire);
                 }
                 auto &thread_lock = thread->get_pi_lock().lock();
-                race.thread_result = thread_lock.acquire_in_chain(race.older);
+                race.thread_result = thread_lock.acquire_in_chain();
                 if (race.thread_result == Result::Ok) {
                     release(thread_lock);
                 }
@@ -1779,8 +1746,6 @@ namespace {
         auto &parker = race->outside.parker[0];
         auto &queue = race->outside.queue;
 
-        // Drawn before the parker draws its own, so the walk is the older.
-        race->older = concurrent::ChainLockTokenGenerator::next();
         race->give_ways_before = OwnedWaitQueueTestAccess::park_give_ways();
 
         ASSERT_TRUE(spawn_parker(parker, queue, nullptr, task::DEFAULT_PRIORITY, 1),
@@ -1828,7 +1793,7 @@ namespace {
         Outside *outside = nullptr;
         /// The node of the old owner's chain (T2, Q2) the site holds.
         usize old_chain_node = 4;
-        Token transaction_token{};
+        std::atomic<bool> site_runs{false};
         std::atomic<bool> token_drawn{false};
         std::atomic<bool> old_owner_held{false};
         std::atomic<usize> finished{0};
@@ -1839,19 +1804,21 @@ namespace {
         usize transaction_attempts = 0;
     };
 
-    /// The site, with a token drawn after the transaction's, as a lone
-    /// acquisition's is: the younger, which the transaction would wait for.
+    /// The site, in a transaction begun after the one it races, as a lone
+    /// acquisition's is: the younger, which that one would wait for.
     TA_NO_THREAD_SAFETY_ANALYSIS
     auto stubborn_site(void *arg) -> i32 {
         auto &race = *static_cast<StubbornRace *>(arg);
         auto &fixture = *race.fixture;
+        race.site_runs.store(true, std::memory_order_release);
         while (!race.token_drawn.load(std::memory_order_acquire)) {
             arch::spin_hint();
         }
         {
             arch::AutoInterruptDisabler const no_interrupts;
+            Transaction transaction;
             auto &old_owner_lock = node_lock(fixture, race.old_chain_node);
-            old_owner_lock.acquire_first_in_chain(concurrent::ChainLockTokenGenerator::next());
+            old_owner_lock.acquire_first_in_chain();
             race.old_owner_held.store(true, std::memory_order_release);
 
             // Q0 ends the new owner's chain (T0, Q0). Asked for once the
@@ -1866,7 +1833,7 @@ namespace {
                 arch::spin_hint();
             }
             while (!race.site_took_queue && patient()) {
-                race.site_took_queue = queue_lock.try_acquire();
+                race.site_took_queue = queue_lock.try_acquire() == Result::Ok;
             }
             if (race.site_took_queue) {
                 queue_lock.release();
@@ -1885,32 +1852,36 @@ namespace {
         auto &fixture = *race.fixture;
         auto &queue = race.outside->queue;
         auto *const curr = Thread::Current::get();
-        race.transaction_token = concurrent::ChainLockTokenGenerator::next();
-        race.token_drawn.store(true, std::memory_order_release);
-        while (!race.old_owner_held.load(std::memory_order_acquire)) {
+        // Interrupts stay off from the transaction's start, so it starts once nothing this thread
+        // waits for needs this CPU.
+        while (!race.site_runs.load(std::memory_order_acquire)) {
             arch::spin_hint();
         }
-        {
-            arch::AutoInterruptDisabler const no_interrupts;
-            task::AutoPreemptDisabler const no_preemption;
-            auto &pi_lock = curr->get_pi_lock().lock();
-            auto const started = time::SteadyClock::now();
-            while (!timed_out(started)) {
-                ++race.transaction_attempts;
-                pi_lock.acquire_first_in_chain(race.transaction_token);
-                auto const locked =
-                    queue.lock_for_park_and_assign_owner_or_backoff(curr, fixture.thread[0]);
-                if (locked) {
-                    race.transaction_locked = true;
-                    queue.cancel_park_and_assign_owner_locked(curr, *locked);
-                    release(queue.get_lock().lock());
-                    release(pi_lock);
-                    break;
-                }
-                release(pi_lock);
+
+        auto const started = time::SteadyClock::now();
+        auto const attempt = [&]() TA_NO_THREAD_SAFETY_ANALYSIS -> Transaction::Result<> {
+            race.token_drawn.store(true, std::memory_order_release);
+            while (!race.old_owner_held.load(std::memory_order_acquire)) {
                 arch::spin_hint();
             }
-        }
+
+            ++race.transaction_attempts;
+            auto &pi_lock = curr->get_pi_lock().lock();
+            pi_lock.acquire_first_in_chain();
+            auto const locked =
+                queue.lock_for_park_and_assign_owner_or_backoff(curr, fixture.thread[0]);
+            if (locked) {
+                race.transaction_locked = true;
+                queue.cancel_park_and_assign_owner_locked(curr, *locked);
+                release(queue.get_lock().lock());
+            }
+            release(pi_lock);
+            if (!locked && !timed_out(started)) {
+                return Transaction::Action::Backoff;
+            }
+            return Transaction::Done{};
+        };
+        Transaction::until_done(lockdep::IrqSaveAndPreemptDisable{}, attempt);
         race.finished.fetch_add(1, std::memory_order_release);
         return 0;
     }
@@ -2114,6 +2085,112 @@ namespace {
             auto _ = Thread::Current::sleep_for(POLL_INTERVAL, task::Interruptible::No);
         }
         return nullptr;
+    }
+
+    /// An older walk that holds a queue and wants the PI lock of its owner,
+    /// while the owner disowns it.
+    struct DisownRace {
+        OwnedWaitQueue queue;
+        Thread *disowner = nullptr;
+        std::atomic<bool> locked{false};
+        std::atomic<bool> disowning{false};
+        std::atomic<bool> disowned{false};
+        std::atomic<bool> walked{false};
+
+        /// Written by the walker before |walked|, read after it.
+        bool walk_got_the_pi_lock = false;
+    };
+
+    /// How long the walker leaves the disowner to reach the PI lock, after the
+    /// disowner has said it is about to.
+    constexpr auto DISOWN_REACHES_THE_LOCK = Milliseconds(100);
+
+    auto disowning_routine(void *arg) -> i32 {
+        auto &race = *static_cast<DisownRace *>(arg);
+        while (!race.locked.load(std::memory_order_acquire)) {
+            arch::spin_hint();
+        }
+        race.disowning.store(true, std::memory_order_release);
+        OwnedWaitQueue::disown_all_queues(Thread::Current::get());
+        race.disowned.store(true, std::memory_order_release);
+        return 0;
+    }
+
+    /// The walk, from the queue to its owner. It takes the PI lock by tries,
+    /// for a bounded time: a disown that never gave way would otherwise hang
+    /// the test rather than fail it.
+    TA_NO_THREAD_SAFETY_ANALYSIS
+    auto walking_from_the_queue(void *arg) -> i32 {
+        auto &race = *static_cast<DisownRace *>(arg);
+        {
+            arch::AutoInterruptDisabler const no_interrupts;
+            Transaction transaction;
+            auto &queue_lock = race.queue.get_lock().lock();
+            queue_lock.acquire_first_in_chain();
+            race.locked.store(true, std::memory_order_release);
+
+            auto const started = time::SteadyClock::now();
+            while (!race.disowning.load(std::memory_order_acquire) &&
+                   time::SteadyClock::now() < started + GIVE_WAY_PATIENCE) {
+                arch::spin_hint();
+            }
+            auto const reached = time::SteadyClock::now() + DISOWN_REACHES_THE_LOCK;
+            while (time::SteadyClock::now() < reached) {
+                arch::spin_hint();
+            }
+
+            auto &pi_lock = race.disowner->get_pi_lock().lock();
+            while (!race.walk_got_the_pi_lock &&
+                   time::SteadyClock::now() < started + GIVE_WAY_PATIENCE) {
+                race.walk_got_the_pi_lock = pi_lock.try_acquire() == Result::Ok;
+                arch::spin_hint();
+            }
+            if (race.walk_got_the_pi_lock) {
+                pi_lock.release();
+            }
+            queue_lock.release();
+        }
+        race.walked.store(true, std::memory_order_release);
+        return 0;
+    }
+
+    KTEST(PiWake, ADisownGivesWayToAnOlderWalk) {
+        if (Cpu::num_online_cpus() < 2) {
+            KTEST_SKIP("needs at least two online CPUs");
+        }
+
+        auto *const race = new (mm::ALLOC_KERNEL) DisownRace{};
+        ASSERT_NONNULL(race, "allocate the race");
+
+        auto *const disowner =
+            Thread::spawn("pi-disown", disowning_routine, race, task::DEFAULT_PRIORITY);
+        auto *const walker =
+            Thread::spawn("pi-disown-walk", walking_from_the_queue, race, task::DEFAULT_PRIORITY);
+        ASSERT_NONNULL(disowner, "spawn the disowner");
+        ASSERT_NONNULL(walker, "spawn the walker");
+        race->disowner = disowner;
+        OwnedWaitQueueTestAccess::set_owner(race->queue, disowner);
+
+        disowner->set_cpu_affinity_hard(CpuMask::of(static_cast<CpuNum>(1)));
+        walker->set_cpu_affinity_hard(CpuMask::of(static_cast<CpuNum>(0)));
+        auto _ = disowner->detach();
+        auto _ = walker->detach();
+        auto _ = disowner->resume();
+        auto _ = walker->resume();
+
+        auto const started = time::SteadyClock::now();
+        while (!race->walked.load(std::memory_order_acquire) ||
+               !race->disowned.load(std::memory_order_acquire)) {
+            if (timed_out(started)) {
+                FAIL("the walk and the disown do not finish; leaking the race");
+            }
+            auto _ = Thread::Current::sleep_for(POLL_INTERVAL, task::Interruptible::No);
+        }
+
+        EXPECT_TRUE(race->walk_got_the_pi_lock, "the disown gave the PI lock up to the older walk");
+        EXPECT_TRUE(OwnedWaitQueueTestAccess::owner(race->queue) == nullptr,
+                    "and disowned the queue afterwards");
+        delete race;
     }
 
     /// A wake that assigns the owner takes the old one away, and gives the
@@ -2439,7 +2516,6 @@ namespace {
     /// needs the queue.
     struct MutexGiveWayRace {
         MutexCase mutex_case;
-        Token older{};
         std::atomic<usize> finished{0};
         u64 give_ways_before = 0;
 
@@ -2455,13 +2531,15 @@ namespace {
     /// transaction by then.
     constexpr auto INTO_THE_SLOW_PATH = Milliseconds(50);
 
+    TA_NO_THREAD_SAFETY_ANALYSIS
     auto mutex_give_way_walker(void *arg) -> i32 {
         auto &race = *static_cast<MutexGiveWayRace *>(arg);
         auto &contender = race.mutex_case.contender[0];
         {
             arch::AutoInterruptDisabler const no_interrupts;
+            Transaction transaction;
             auto &queue_lock = MutexTestAccess::queue(race.mutex_case.mutex).get_lock().lock();
-            queue_lock.acquire_first_in_chain(race.older);
+            queue_lock.acquire_first_in_chain();
 
             // The contender was spawned before this walker, on another CPU,
             // and is let go from here, as in the park's race.
@@ -2487,10 +2565,10 @@ namespace {
             // at a time, so that giving up is possible.
             auto &thread_lock = thread->get_pi_lock().lock();
             auto const give_up = time::SteadyClock::now() + GIVE_WAY_PATIENCE;
-            auto result = thread_lock.try_acquire_in_chain(race.older);
+            auto result = thread_lock.try_acquire();
             while (result == Result::Retry && time::SteadyClock::now() < give_up) {
                 arch::spin_hint();
-                result = thread_lock.try_acquire_in_chain(race.older);
+                result = thread_lock.try_acquire();
             }
             race.thread_result = result;
             if (result == Result::Ok) {
@@ -2523,7 +2601,6 @@ namespace {
 
         // Held by the test, so the contender takes the slow path.
         mutex.acquire();
-        race->older = concurrent::ChainLockTokenGenerator::next();
         race->give_ways_before = MutexTestAccess::give_ways();
         if (!spawn_contender(contender, mutex, task::DEFAULT_PRIORITY, 1)) {
             mutex.release();

@@ -83,6 +83,7 @@
 #include <arch/spin_hint.hpp>
 #include <gktl/counter.hpp>
 #include <heap/new.hpp>
+#include <kconcurrent/chain_lock_transaction.hpp>
 #include <ktl/rwonce.hpp>
 #include <sched_domain/sched_domain.hpp>
 
@@ -124,6 +125,8 @@ namespace {
     GKTL_COUNTER(SCHEDULE_PREEMPT_PAST, "schedule.preempt_past");
     GKTL_COUNTER(SCHEDULE_KEPT, "schedule.kept");
     GKTL_COUNTER(SCHEDULE_YIELD_PAST, "schedule.yield_past");
+    using Transaction = kconcurrent::ChainLockTransaction;
+
 } // namespace
 
 auto Scheduler::wait_until_off_cpu(Thread &thread) -> void {
@@ -716,14 +719,21 @@ auto Scheduler::switch_context(Thread *curr, Thread *next, bool const holds_pi_l
     if (holds_pi_lock) {
         curr->get_pi_lock().lock().release();
     }
+    // A thread that blocks does so inside its caller's chain lock transaction, which is the CPU's
+    // while it runs and goes with it. It holds no lock by now, so no walk can wait for this switch.
+    auto *const transaction = Transaction::set_aside();
     Thread::switch_thread(curr, next);
 
     // A parked thread can resume on a different CPU. Complete the switch
     // using the scheduler of that CPU. A thread running for the first
     // time reaches the same completion from trampoline_handoff().
     Self::complete_context_switch();
+    // After the completion, which may take locks of its own: a CPU has one transaction at a time.
+    Transaction::put_back(transaction);
     if (holds_pi_lock) {
-        curr->get_pi_lock().lock().acquire();
+        Transaction::restart();
+        curr->get_pi_lock().lock().acquire_first_in_chain();
+        Transaction::finalize();
     }
 }
 

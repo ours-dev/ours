@@ -1,0 +1,28 @@
+# Host-side tests. These link googletest and run on the build machine, so
+# they exercise the library's own logic rather than anything that needs a
+# booted kernel.
+
+# The line typed at the console: what it yields at its capacity and past it.
+executable("line_buffer") {
+  testonly = true
+  sources = [ "line_buffer_test.cpp" ]
+  deps = [
+    "//kernel/lib/kshell:line_buffer",
+    "//vendor/googletest:gtest",
+    "//vendor/googletest:gtest_main",
+  ]
+  visibility = [ "*" ]
+}
+
+# A command line cut into words: what it yields at the most a command takes
+# and past it.
+executable("command_words") {
+  testonly = true
+  sources = [ "command_words_test.cpp" ]
+  deps = [
+    "//kernel/lib/kshell:command_words",
+    "//vendor/googletest:gtest",
+    "//vendor/googletest:gtest_main",
+  ]
+  visibility = [ "*" ]
+}

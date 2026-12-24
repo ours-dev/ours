@@ -166,6 +166,15 @@ static auto split_node_from_pi_graph(Upstream &upstream, Target &target) -> void
 |upstream|, the node an edge was removed at, stops lending its weight to
 |target|, a node down the chain from it.
 
+## ours::task::Scheduler::peek_idle_mask
+
+```cpp
+FORCE_INLINE
+static auto peek_idle_mask() -> CpuMask;
+```
+
+The CPUs running their idle threads. A hint: one may have been given work since.
+
 ## ours::task::Scheduler::init
 
 ```cpp

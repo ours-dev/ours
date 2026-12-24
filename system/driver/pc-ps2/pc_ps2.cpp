@@ -3,6 +3,7 @@
 ///
 /// pc-ps2: the PS/2 keyboard driver, a component of dev's root. It reads the keyboard from user
 /// space: the kernel only hands it the interrupt line and the I/O ports, and knows nothing of keys.
+/// It serves the keys as ours.input.Keyboard (keyboard_server.hpp).
 ///
 /// The objects:
 ///   - the roots of the interrupt lines and of the I/O ports, which the root hands out
@@ -21,7 +22,7 @@
 ///     ack, and interrupts in between only fold into the next packet; on a level line
 ///     it masks it until the ack, which the loop handles too (it drains the
 ///     controller, then acks);
-///   - a port the interrupt is bound to, on which the one thread waits;
+///   - a port the interrupt is bound to, the one a loop::Loop waits on, for clients too;
 ///   - the decoder, which turns the bytes into keys (keymap.hpp).
 ///
 /// The events, for one key:
@@ -29,11 +30,14 @@
 ///      buffer and raises its line (ISA 1);
 ///   2. the kernel's handler on the line queues the interrupt object's one packet
 ///      on the port, and wakes this thread in port_wait;
-///   3. the driver reads the data port while the status says a byte waits, and logs
-///      each key pressed, as `pc-ps2: key a`;
+///   3. the driver reads the data port while the status says a byte waits, and writes each
+///      key pressed to the server, which logs it as `pc-ps2: key a` while nobody holds it;
 ///   4. interrupt_ack re-arms the object. A byte that came after the last read raised
 ///      the line in between, so the ack sends the next packet at once, and no byte
 ///      waits unread for an interrupt that already came.
+///
+/// The Loop binds, acks and unbinds the interrupt (loop::InterruptSource); the driver only reads the
+/// controller when called.
 ///
 /// Before it says `pc-ps2: ready` it checks what hands the line back when a driver dies: while an
 /// interrupt object holds the line, a second create answers AlreadyBound, and once the holder's
@@ -41,6 +45,7 @@
 /// that fails says so with FAILED in the line, which fails ours-verify's boot check.
 #include <ours/interrupt.hpp>
 #include <ours/port.hpp>
+#include <ours/process_args.hpp>
 #include <ours/signals.hpp>
 #include <ours/status.hpp>
 #include <ours/syscall.hpp>
@@ -52,14 +57,20 @@
 #include <string_view>
 
 #include "i8042.hpp"
-#include "keymap.hpp"
+#include "keyboard_server.hpp"
 #include <fsio/fsio.hpp>
+#include <ioservice/outgoing.hpp>
+#include <loop/interrupt_source.hpp>
+#include <loop/loop.hpp>
 #include <ort/debug.hpp>
 #include <ort/main.hpp>
+#include <ort/startup.hpp>
 #include <prot/acpi.hpp>
 #include <prot/acpi_client.hpp>
+#include <prot/input.hpp>
 #include <prot/resource.hpp>
 #include <prot/resource_client.hpp>
+#include <ustl/lazy_init.hpp>
 #include <ustl/result.hpp>
 #include <wire/wire.hpp>
 
@@ -67,17 +78,14 @@ namespace {
 using ours::Status;
 using ours::Uandle;
 
-/// The protocols its manifest uses, each at /svc/<name>: ours.resource.Irq,
-/// ours.resource.Ioport and ours.acpi.Route.
-
 /// The keyboard's ISA IRQ, the one number a PC's keyboard is known by. Only
 /// the route service is asked what it means on this machine; the kernel is
 /// never given it.
 constexpr auto ISA_KEYBOARD = u32{1};
 
-/// The key its interrupt's packets carry. Nothing else is bound to the
-/// port, so any value would do.
-constexpr auto KEYBOARD_KEY = u64{1};
+/// The connections, and one for the keyboard's line.
+constexpr auto SLOTS = ioservice::Outgoing::MAX_CONNECTIONS + pc_ps2::KeyboardServer::SLOTS + 1;
+static_assert(SLOTS <= ours::PORT_MAX_OBSERVERS);
 
 /// Says on the debug console that |what| answered |status|.
 auto report(std::string_view const what, Status const status) -> void {
@@ -186,36 +194,57 @@ auto take_line(Uandle const irq, u32 const domain, u32 const gsi) -> ustl::Resul
     return ustl::ok(line);
 }
 
-/// Takes every byte the controller holds, and logs the keys they press.
-auto read_keys(pc_ps2::Decoder &decoder) -> void {
-    for (auto byte = pc_ps2::i8042::read_byte(); byte.is_some();
-         byte = pc_ps2::i8042::read_byte()) {
-        if (auto const key = decoder.feed(*byte); key.is_some()) {
-            auto _ = ort::debug_line({"pc-ps2: key ", key->name()});
-        }
-    }
-}
+/// The keyboard's side of the driver: its interrupt line, the controller behind it, and the decoder
+/// that turns the bytes into the keys |server| hands out.
+class Keyboard final: public loop::Waiter {
+  public:
+    explicit Keyboard(pc_ps2::KeyboardServer &server) : m_server{&server} {}
 
-/// Waits on |port| for |interrupt|'s packets, reads the keyboard on each,
-/// then acks. Returns only when a wait or an ack fails, with why.
-auto serve(Uandle const port, Uandle const interrupt, pc_ps2::Decoder &decoder) -> Status {
-    for (;;) {
-        ours::PortPacket packet{};
-        if (auto const status = ours::port_wait(port, ours::INSTANT_INFINITE, &packet);
-            status != Status::Ok) {
-            report("port_wait", status);
-            return status;
+    /// Gives |line| to |loop|, then takes the bytes that came while nobody held it. A key pressed
+    /// then raised the line, and the edge is gone: its bytes would wait in the controller forever,
+    /// and keep any later key from raising the line.
+    [[nodiscard]]
+    auto start(loop::Loop &loop, Uandle const line) -> Status {
+        if (auto const added = loop.add(loop::InterruptSource{line}, *this); added.is_err()) {
+            return added.unwrap_err();
         }
-        if (packet.type != ours::PacketType::Interrupt || packet.key != KEYBOARD_KEY) {
-            continue;
-        }
-        read_keys(decoder);
-        if (auto const status = ours::interrupt_ack(interrupt); status != Status::Ok) {
-            report("interrupt_ack", status);
-            return status;
+        read_keys();
+        return Status::Ok;
+    }
+
+  private:
+    /// Takes every byte the controller holds, and hands on the keys they press.
+    auto read_keys() -> void {
+        for (auto byte = pc_ps2::i8042::read_byte(); byte.is_some();
+             byte = pc_ps2::i8042::read_byte()) {
+            if (auto const key = m_decoder.feed(*byte); key.is_some()) {
+                m_server->deliver(*key, m_decoder.modifiers());
+            }
         }
     }
-}
+
+    auto on_signals(ours::Signals) -> loop::Action override {
+        read_keys();
+        return loop::Action::Rearm;
+    }
+
+    // Without the ack no further key arrives, so a driver that cannot give it is of no use: it
+    // dies, which hands the line back.
+    auto on_rearm_failed(Status const cause) -> void override {
+        report("interrupt_ack", cause);
+        ours::process_exit(1);
+    }
+
+    pc_ps2::KeyboardServer *m_server;
+    pc_ps2::Decoder m_decoder;
+};
+
+// What the driver keeps, outside the stack: constinit, because nothing runs a user program's dynamic
+// initialisers, and the outgoing directory's storage has destructors, so it is built in main().
+constinit ustl::LazyInit<ioservice::Outgoing::Storage> OUTGOING_STORAGE;
+constinit ustl::LazyInit<pc_ps2::KeyboardServer> SERVER;
+constinit ustl::LazyInit<Keyboard> KEYBOARD;
+constinit std::array<loop::Slot, SLOTS> SLOT_STORAGE{};
 } // namespace
 
 auto main(int, char **) -> int {
@@ -273,22 +302,34 @@ auto main(int, char **) -> int {
         report("port_create", status);
         return 1;
     }
-    if (auto const status = ours::interrupt_bind(interrupt.unwrap(), port, KEYBOARD_KEY,
-                                                 ours::InterruptBindOptions::Bind);
-        status != Status::Ok) {
-        report("interrupt_bind", status);
+    // The server end of the outgoing directory, through which a client reaches the protocol.
+    auto const directory_request = ort::take_startup_handle(ours::HandleType::DirectoryRequest, 0);
+    if (directory_request == Uandle::Invalid) {
+        auto _ = ort::debug_line("pc-ps2: started without a DirectoryRequest handle");
         return 1;
     }
 
-    // A key pressed before the line was taken raised it while nobody held
-    // it, and the edge is gone: its bytes would wait in the controller
-    // forever, and keep any later key from raising the line. They are read
-    // now, with the line held; a byte that comes meanwhile sends a packet.
-    pc_ps2::Decoder decoder;
-    read_keys(decoder);
+    loop::Loop loop(port, SLOT_STORAGE);
+    ioservice::Outgoing outgoing(*OUTGOING_STORAGE.init(), loop);
+    auto &server = *SERVER.init(loop);
+    auto &keyboard = *KEYBOARD.init(server);
+    if (auto const status = keyboard.start(loop, interrupt.unwrap()); status != Status::Ok) {
+        report("watching the keyboard's line", status);
+        return 1;
+    }
+    if (auto const status = outgoing.add_protocol(prot::input::KEYBOARD_PROTOCOL, server);
+        status != Status::Ok) {
+        report("adding its protocol", status);
+        return 1;
+    }
+    if (auto const status = outgoing.serve(directory_request); status != Status::Ok) {
+        report("serving its outgoing directory", status);
+        return 1;
+    }
+
     auto _ = ort::debug_line("pc-ps2: ready");
 
-    // It returns only when a wait or an ack has failed, and has said so.
-    auto _ = serve(port, interrupt.unwrap(), decoder);
+    // It returns only when the port itself fails.
+    report("its Loop stopped", loop.run(ours::INSTANT_INFINITE));
     return 1;
 }
