@@ -4,25 +4,24 @@ report what each one printed.
 
 Run from the repo root, after a build:
 
-    python3 scripts/kshell_run.py --out out/mine vmosnapshot.test vmaseal.test usercopy.test
+    python3 scripts/kshell_run.py --out out/mine 'ktest sel=PmNode.*' 'log verb=show'
 
 Only the dbg image (the default) has a kernel shell on COM1. The rel image's
 belongs to the user shell (kernel.shell=false since the interactive user
 shell), so --image rel reaches no kernel command.
 
 The kernel shell (//kernel/lib/kshell) reads COM1 and runs registered console
-commands, the *.test commands of //kernel/commands among them. Nothing runs
-them at boot, which is what this is for. The commands are typed once the boot
-is over -- the user shell's closing "--- end ---" line -- one at a time, or
---delay seconds after it, for a command such as `lockup verb=status` whose answer
-means more the longer the machine has run. A
-command is done when the kernel
-shell prints its "kshell> " prompt again. The prompt ends no line, so the
-serial port is read in raw chunks rather than by line, or a quiet image would
-never show it. It is also written a byte at a time, outside the log's lock, so
-on the dbg image, whose other CPUs may log meanwhile, its bytes can land
-between theirs: there a test's verdict is the surer end, and a command that
-prints none may need a longer --command-timeout.
+commands (//kernel/commands, and `ktest`). Nothing runs them at boot, which
+is what this is for. The commands are typed once the boot is over -- the user
+shell's closing "--- end ---" line -- one at a time, or --delay seconds after
+it, for a command such as `lockup verb=status` whose answer means more the
+longer the machine has run. A command is done when the kernel shell prints its
+"kshell> " prompt again. The prompt ends no line, so the serial port is read
+in raw chunks rather than by line, or a quiet image would never show it. It is
+also written a byte at a time, outside the log's lock, so on the dbg image,
+whose other CPUs may log meanwhile, its bytes can land between theirs: there a
+`ktest` summary is the surer end, and a command that prints none may need a
+longer --command-timeout.
 
 A command longer than the kernel shell's line (kshell::LineBuffer::CAPACITY),
 or with more arguments than a command takes (gktl::MAX_OPTIONS), is refused
@@ -30,11 +29,10 @@ before anything boots: the shell would run nothing of it. Both limits are read
 from their declarations.
 
 A command fails if it prints a FAILED line or an error-level line, or if the
-prompt is not back within --command-timeout. A *.test command also fails
-unless it says "<name>: ok", as every test in //kernel/commands does when it
-passes: the kernel shell says nothing about a name it does not know, so a
-misspelt test would otherwise pass. Debug and trace lines are left out
-of what is printed unless --all is given; the whole serial log stays on disk.
+prompt is not back within --command-timeout. A name no command has is an
+error-level line of the shell's, so it fails at once. Debug and trace lines
+are left out of what is printed unless --all is given; the whole serial log
+stays on disk.
 Environment variables such as SMP=1 pass straight through to
 scripts/qemu_boot.py, as they do for the ours-verify skill's boot_check.py.
 
@@ -1056,7 +1054,6 @@ def main(argv: list[str]) -> int:
                 results.append(run_death_tests(console, command, args, out, logdir))
                 break
             name = command.split()[0]
-            test = name.endswith(".test")
             ktest = is_ktest(command)
             ktest_list = ktest and ktest_lists(command)
             ktest_run = ktest and not ktest_list
@@ -1069,9 +1066,6 @@ def main(argv: list[str]) -> int:
             if ends:
                 done = re.compile(re.escape(PANIC_BANNER) + r"[^\n]*\n[^\n]*\n")
                 awaited = f'"{PANIC_BANNER}" and the line after it'
-            elif test:
-                done = re.compile(re.escape(name) + r": (?:ok|FAILED)\b[^\n]*\n")
-                awaited = f'"{name}: ok" or FAILED line'
             elif ktest_run:
                 done = KTEST_END
                 awaited = '"ktest: SUMMARY" or "ktest: ERROR" line'
@@ -1109,7 +1103,7 @@ def main(argv: list[str]) -> int:
             console.type(command)
             ended = console.wait_for(
                 done, time.monotonic() + args.command_timeout,
-                through=test or ktest_run or ends or returns is not None)
+                through=ktest_run or ends or returns is not None)
             lines = show(command, console.kept(), args.all)
             if not ended:
                 if console.nmi_at is not None:
@@ -1135,7 +1129,7 @@ def main(argv: list[str]) -> int:
             else:
                 passed = judge(command, lines)
             results.append(passed)
-            if test or ktest:
+            if ktest:
                 console.drain(AFTER_VERDICT)
     finally:
         console.close()

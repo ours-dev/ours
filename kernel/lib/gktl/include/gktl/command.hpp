@@ -46,7 +46,12 @@ struct Command {
     Callback callback;
 };
 
-auto run_command(int argc, char **argv) -> void;
+/// Runs the command |argv[0]| names. False when no command of that name is
+/// registered, so nothing ran and the caller has to say so: the console
+/// would otherwise sit silent, which a script cannot tell from a hang. A
+/// command's own result is its handler's to report.
+[[nodiscard]]
+auto run_command(int argc, char **argv) -> bool;
 
 } // namespace gktl
 
