@@ -143,6 +143,13 @@ struct SchedulerTestAccess {
         return shot;
     }
 
+    /// How many times |cpu| has switched threads.
+    static auto num_switches(CpuNum const cpu) -> usize {
+        auto &scheduler = Scheduler::Current::get(cpu);
+        Guard<sync::SpinLock, IrqSave> guard{scheduler.get_lock()};
+        return scheduler.m_num_switches;
+    }
+
     static auto reschedule(CpuNum const cpu) -> void {
         Scheduler::reschedule_mask(CpuMask::of(cpu));
     }

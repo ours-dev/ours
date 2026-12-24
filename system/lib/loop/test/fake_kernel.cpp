@@ -3,6 +3,7 @@
 #include "fake_kernel.hpp"
 
 #include <algorithm>
+#include <utility>
 
 #include <ours/syscall.hpp>
 #include <ours/vdso.hpp>
@@ -32,6 +33,41 @@ auto Kernel::make_port() -> ours::Uandle {
 
 auto Kernel::make_object() -> ours::Uandle {
     return make(Kind::Channel);
+}
+
+auto Kernel::make_interrupt() -> ours::Uandle {
+    return make(Kind::Interrupt);
+}
+
+auto Kernel::fail_next_bind(ours::Status const status) -> void {
+    m_fail_bind = status;
+}
+
+auto Kernel::fail_next_ack(ours::Status const status) -> void {
+    m_fail_ack = status;
+}
+
+auto Kernel::binds() const -> std::vector<Bind> const & {
+    return m_binds;
+}
+
+auto Kernel::acks() const -> std::vector<ours::Uandle> const & {
+    return m_acks;
+}
+
+auto Kernel::interrupt_bind(ours::Uandle const interrupt, ours::Uandle const port, u64 const key,
+                            ours::InterruptBindOptions const options) -> ours::Status {
+    auto status = ours::Status::Ok;
+    if (options == ours::InterruptBindOptions::Bind) {
+        status = std::exchange(m_fail_bind, ours::Status::Ok);
+    }
+    m_binds.push_back(Bind{interrupt, port, key, options, status});
+    return status;
+}
+
+auto Kernel::interrupt_ack(ours::Uandle const interrupt) -> ours::Status {
+    m_acks.push_back(interrupt);
+    return std::exchange(m_fail_ack, ours::Status::Ok);
 }
 
 auto Kernel::signals_of(Object const &object) const -> ours::Signals {
@@ -222,4 +258,13 @@ auto ours::object_wait_async(Uandle const handle, Uandle const port, u64 const k
 
 auto ours::handle_close(Uandle const handle) -> Status {
     return fake::kernel().handle_close(handle);
+}
+
+auto ours::interrupt_bind(Uandle const interrupt, Uandle const port, u64 const key,
+                          InterruptBindOptions const options) -> Status {
+    return fake::kernel().interrupt_bind(interrupt, port, key, options);
+}
+
+auto ours::interrupt_ack(Uandle const interrupt) -> Status {
+    return fake::kernel().interrupt_ack(interrupt);
 }

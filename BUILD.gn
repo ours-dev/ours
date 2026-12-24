@@ -171,7 +171,7 @@ group("host_tests") {
     # decision over two token values and its state is one std::atomic, so the
     # whole protocol runs on the host; the concurrent half it cannot reach is
     # covered by the TLA+ model named in the header.
-    "//system/lib/concurrent:chain-lock-test($host_toolchain)",
+    "//system/lib/concurrent:tests($host_toolchain)",
 
     # //system/lib/profdata writes a program's coverage counters out in the
     # format llvm-profdata reads. Its tests dump the profile of a small
@@ -237,6 +237,11 @@ group("host_tests") {
     # The lockup detector's pure part: the note a CPU keeps of another CPU's
     # heartbeat, and the check that says when that CPU is stuck.
     "//kernel/lib/lockup_detector:tests",
+
+    # The kernel shell's command line: one too long to hold, or with more
+    # arguments than a command takes, yields nothing rather than a shorter
+    # command.
+    "//kernel/lib/kshell:tests($host_toolchain)",
 
     # The x86 idle states: each model's table of MWAIT states, cut to those
     # the CPU reports, and which may be entered.

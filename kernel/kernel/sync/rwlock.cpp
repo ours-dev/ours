@@ -10,15 +10,27 @@
 
 #include <arch/auto_interrupt_disabler.hpp>
 #include <arch/spin_hint.hpp>
+#include <kconcurrent/chain_lock_transaction.hpp>
 
 namespace ours::sync {
 using task::Interruptible;
 using task::Scheduler;
 using task::Thread;
 using task::ThreadSignals;
+using Transaction = kconcurrent::ChainLockTransaction;
+using ChainGuard = kconcurrent::ChainLockGuard<ChainSpinLock>;
+
+auto RwLock::waiter_bits(bool const has_writers, bool const has_readers) -> u64 {
+    if (has_writers) {
+        return HAS_WAITERS | WRITER_WAITING;
+    }
+    if (has_readers) {
+        return HAS_WAITERS;
+    }
+    return 0;
+}
 
 auto RwLock::waiter_bits_locked() -> u64 {
-    u64 bits = 0;
     bool has_writers = false;
     {
         Guard<sync::ChainSpinLock, IrqSave> q_guard{m_writer_waiters.get_lock()};
@@ -29,12 +41,7 @@ auto RwLock::waiter_bits_locked() -> u64 {
         Guard<sync::ChainSpinLock, IrqSave> q_guard{m_reader_waiters.get_lock()};
         has_readers = !m_reader_waiters.is_empty();
     }
-    if (has_writers) {
-        bits |= HAS_WAITERS | WRITER_WAITING;
-    } else if (has_readers) {
-        bits |= HAS_WAITERS;
-    }
-    return bits;
+    return waiter_bits(has_writers, has_readers);
 }
 
 auto RwLock::acquire() -> void {
@@ -51,25 +58,31 @@ auto RwLock::acquire() -> void {
 
 auto RwLock::acquire_exclusive_slowpath() -> void {
     auto *const curr = Thread::Current::get();
-    while (true) {
-        u64 fast = 0;
-        if (m_state.compare_exchange_strong(fast, WRITER_ACTIVE, std::memory_order_acquire,
-                                            std::memory_order_relaxed)) {
-            m_writer.store(curr, std::memory_order_relaxed);
-            return;
-        }
 
-        Guard<sync::ChainSpinLock, IrqSaveAndPreemptDisable> pi_guard{curr->get_pi_lock()};
+    // One look under the locks: true once the lock is taken, false after a park
+    // or when it could not park, and the caller looks again.
+    auto const attempt = [&]() TA_NO_THREAD_SAFETY_ANALYSIS -> Transaction::Result<bool> {
+        ChainGuard const pi_guard{curr->get_pi_lock().lock()};
         {
             Guard<SpinLock, IrqSave> slow_guard{m_slow_lock};
+
+            // Both queues, since the bits say who waits in either.
+            ChainGuard writers_guard{m_writer_waiters.get_lock().lock(), ChainGuard::DEFER};
+            ChainGuard readers_guard{m_reader_waiters.get_lock().lock(), ChainGuard::DEFER};
+            if (!writers_guard.acquire_or_backoff() || !readers_guard.acquire_or_backoff()) {
+                return Transaction::Action::Backoff;
+            }
+            Transaction::finalize();
+
             auto state = m_state.load(std::memory_order_relaxed);
             while (true) {
                 if ((state & (WRITER_ACTIVE | READER_MASK)) == 0) {
-                    auto const next = WRITER_ACTIVE | waiter_bits_locked();
+                    auto const next = WRITER_ACTIVE | waiter_bits(!m_writer_waiters.is_empty(),
+                                                                  !m_reader_waiters.is_empty());
                     if (m_state.compare_exchange_weak(state, next, std::memory_order_acquire,
                                                       std::memory_order_relaxed)) {
                         m_writer.store(curr, std::memory_order_relaxed);
-                        return;
+                        return true;
                     }
                     continue;
                 }
@@ -83,15 +96,27 @@ auto RwLock::acquire_exclusive_slowpath() -> void {
                 }
             }
 
-            Guard<sync::ChainSpinLock, IrqSave> q_guard{m_writer_waiters.get_lock()};
             auto const status = m_writer_waiters.park_thread_preamble_locked(
                 curr, time::Deadline::infinite(), ThreadSignals::None, Interruptible::No);
             if (Status::Ok != status) {
-                continue;
+                return false;
             }
         }
 
         auto _ = m_writer_waiters.park_thread_postamble(curr, time::Deadline::infinite());
+        return false;
+    };
+
+    while (true) {
+        u64 fast = 0;
+        if (m_state.compare_exchange_strong(fast, WRITER_ACTIVE, std::memory_order_acquire,
+                                            std::memory_order_relaxed)) {
+            m_writer.store(curr, std::memory_order_relaxed);
+            return;
+        }
+        if (Transaction::until_done(lockdep::IrqSaveAndPreemptDisable{}, attempt)) {
+            return;
+        }
     }
 }
 
@@ -127,36 +152,46 @@ auto RwLock::acquire_shared() -> void {
 
 auto RwLock::acquire_shared_slowpath() -> void {
     auto *const curr = Thread::Current::get();
-    Guard<sync::ChainSpinLock, IrqSaveAndPreemptDisable> pi_guard{curr->get_pi_lock()};
-    {
-        Guard<SpinLock, IrqSave> slow_guard{m_slow_lock};
-        auto state = m_state.load(std::memory_order_relaxed);
-        while (true) {
-            if ((state & (WRITER_ACTIVE | WRITER_WAITING)) == 0) {
-                if (m_state.compare_exchange_weak(state, state + 1, std::memory_order_acquire,
-                                                  std::memory_order_relaxed)) {
-                    return;
+    auto const attempt = [&]() TA_NO_THREAD_SAFETY_ANALYSIS -> Transaction::Result<> {
+        ChainGuard const pi_guard{curr->get_pi_lock().lock()};
+        {
+            Guard<SpinLock, IrqSave> slow_guard{m_slow_lock};
+            ChainGuard readers_guard{m_reader_waiters.get_lock().lock(), ChainGuard::DEFER};
+            if (!readers_guard.acquire_or_backoff()) {
+                return Transaction::Action::Backoff;
+            }
+            Transaction::finalize();
+
+            auto state = m_state.load(std::memory_order_relaxed);
+            while (true) {
+                if ((state & (WRITER_ACTIVE | WRITER_WAITING)) == 0) {
+                    if (m_state.compare_exchange_weak(state, state + 1, std::memory_order_acquire,
+                                                      std::memory_order_relaxed)) {
+                        return Transaction::Done{};
+                    }
+                    continue;
                 }
-                continue;
+                if ((state & HAS_WAITERS) != 0) {
+                    break;
+                }
+                if (m_state.compare_exchange_weak(state, state | HAS_WAITERS,
+                                                  std::memory_order_acq_rel,
+                                                  std::memory_order_relaxed)) {
+                    break;
+                }
             }
-            if ((state & HAS_WAITERS) != 0) {
-                break;
-            }
-            if (m_state.compare_exchange_weak(state, state | HAS_WAITERS, std::memory_order_acq_rel,
-                                              std::memory_order_relaxed)) {
-                break;
-            }
+
+            auto const status = m_reader_waiters.park_thread_preamble_locked(
+                curr, time::Deadline::infinite(), ThreadSignals::None, Interruptible::No);
+            ASSERT(Status::Ok == status, "a wait with no deadline failed to start");
         }
 
-        Guard<sync::ChainSpinLock, IrqSave> q_guard{m_reader_waiters.get_lock()};
-        auto const status = m_reader_waiters.park_thread_preamble_locked(
-            curr, time::Deadline::infinite(), ThreadSignals::None, Interruptible::No);
-        ASSERT(Status::Ok == status, "a wait with no deadline failed to start");
-    }
-
-    // Only release_wake_slowpath() ends this wait, and it has counted this
-    // reader among the holders.
-    auto _ = m_reader_waiters.park_thread_postamble(curr, time::Deadline::infinite());
+        // Only release_wake_slowpath() ends this wait, and it has counted this
+        // reader among the holders.
+        auto _ = m_reader_waiters.park_thread_postamble(curr, time::Deadline::infinite());
+        return Transaction::Done{};
+    };
+    Transaction::until_done(lockdep::IrqSaveAndPreemptDisable{}, attempt);
 }
 
 auto RwLock::release_shared() -> void {

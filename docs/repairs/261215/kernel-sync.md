@@ -1,25 +1,5 @@
 # kernel-sync outstanding repairs
 
-## 1. `concurrent::ChainLock::acquire_first_in_chain()` traps when the holder is older
-
-**Severity**
-Medium: not reached today (nothing calls it), and a certain trap the first time a walk's first lock is taken while another transaction holds it.
-
-**Symptom**
-Latent, cannot be triggered today. It fires the first time a transaction takes the first lock of its walk and finds it held, which is any contended lock: the token it draws is younger than every token already issued, so `try_acquire()` answers `Backoff`, and `acquire_first_in_chain()` requires `Retry` (`detail::require(result == Result::Retry)`), so it traps in the release kernel too. The unit test does not meet it because its lock is never held when it is taken.
-
-**Cause**
-The comment says back-off is impossible with nothing held, and the code takes that to mean the answer cannot be `Backoff`. It can: what is impossible is *backing off*, which has nothing to release, so the right answer to `Backoff` there is to wait. Zircon's `AcquireFirstInChain()` spins on both and asserts only against a cycle.
-
-**Change**
-Spin on `Retry` and on `Backoff`, trap on `Cycle`; add a test that takes the first lock of a walk while it is held under an older token. The library is the submodule `system/lib/concurrent`, so it is a commit there and a bump of the gitlink here. `ChainSpinLock::acquire()` does not call it for this reason, nor does `ChainSpinLock::acquire_first_in_chain()`, which waits on both answers in this tree's own code (entry of 2026-12-16 in `docs/changes/261216/kernel-sync.md`); the library's function stays wrong for any other caller.
-
-**Reference**
-`zircon/system/ulib/concurrent/include/lib/concurrent/chainlock.h`, `ChainLock::AcquireFirstInChain()`.
-
-**Acceptance**
-A host test that holds a lock under token 1, then calls `acquire_first_in_chain()` under token 2 on another thread, releases, and sees it return.
-
 ## 2. Every acquisition of a thread's PI lock draws a token from one shared counter
 
 **Severity**
@@ -32,7 +12,7 @@ A yield takes 43 more instructions than with a `SpinLock` for it (2282 to 2325 u
 `concurrent::ChainLockTokenGenerator` is one counter for the system, on purpose (two counters would be two orderings, and an edge between them could close a cycle). A lock taken alone has no use for the ordering, only for a unique token, since nothing it waits for can wait for it.
 
 **Change**
-Measure first, on hardware: the throughput of wakes and yields across all CPUs with the counter and without (a build whose `acquire()` uses a per-CPU value, which is fine for a lone lock and wrong for a chain). The candidates are a token a lone acquisition makes up from its CPU number and a per-CPU count, which is unique and ranked by nothing, so a chain walk that meets it must treat it as the oldest or youngest of all; and blocks of the global counter handed to each CPU, which keeps the order roughly by age and costs one atomic a block. Each needs the user's decision, as does whether to do it at all.
+Measure first, on hardware: the throughput of wakes and yields across all CPUs with the counter and without (a build whose `Guard` transaction takes a per-CPU value for its token, which is fine for a lone lock and wrong for a chain). The candidates are a token a lone `Guard` makes up from its CPU number and a per-CPU count, which is unique and ranked by nothing, so a chain walk that meets it must treat it as the oldest or youngest of all; and blocks of the global counter handed to each CPU, which keeps the order roughly by age and costs one atomic a block. Each needs the user's decision, as does whether to do it at all.
 
 **Reference**
 Zircon draws one token per transaction from a global counter and keeps a reserved range for the CPUs (`zircon/system/ulib/concurrent/include/lib/concurrent/chainlock_transaction_common.h`).
@@ -52,10 +32,30 @@ Reached only by a thread that exits holding a mutex another thread waits for, wh
 The exit path was written before anything assigned owners. Zircon marks a thread that may no longer own queues and disowns them on exit, and the owner replacement refuses such a thread.
 
 **Change**
-Call `disown_all_queues()` from the exit path before the thread's storage can go, and add a flag, under the thread's PI lock, that `lock_for_owner_replacement()` checks to refuse an exiting thread. `disown_all_queues()` holds the PI lock and waits for each queue's lock with a Guard, which never gives way: an older walk that holds the queue and waits for that PI lock deadlocks with it. It has to take its locks as a transaction, as the parks and the wakes do since the entry of 2026-12-16 ("A mutex lends its waiters' weight..."), before it has a caller.
+Call `disown_all_queues()` from the exit path before the thread's storage can go, and add a flag, under the thread's PI lock, that `lock_for_owner_replacement()` checks to refuse an exiting thread.
 
 **Reference**
 `zircon/kernel/kernel/thread.cc`, `Thread::Current::Exit()`; `zircon/kernel/kernel/owned_wait_queue.cc`, `OwnedWaitQueue::DisownAllQueues()` and the `can_own_wait_queues_` check in `LockForOwnerReplacement()`.
 
 **Acceptance**
 A test in which a thread exits while it owns a queue with a waiter: the queue has no owner afterwards, the waiter's weight is where its edges say, and a later `assign_owner()` on the queue works.
+
+## 4. `MutexPi.TheSlowPathGivesWayToAnOlderWalk` failed once with two CPUs
+
+**Severity**
+Low: a test that fails now and then hides a real failure of the same path.
+
+**Symptom**
+Seen once on 2026-12-23, in a `ktest sel=all` run with 2 CPUs: two of the test's checks failed. Which two was not kept. It did not fail again in 12 runs of the test alone, 5 runs of `sel=all` and 40 runs of `sel=MutexPi.*`, all with 2 CPUs.
+
+**Cause**
+Not known. The test depends on where two threads are at the same moment.
+
+**Change**
+Reproduce it first and keep the `ktest: FAIL` lines, which name the checks.
+
+**Reference**
+`kernel/tests/pi_chain_test.cpp`, `mutex_give_way_walker`.
+
+**Acceptance**
+The cause named, and the test passing 200 runs with 2 CPUs.

@@ -615,7 +615,7 @@ def main() -> int:
     heuristic = not args.no_heuristic
     sources = iter_sources(
         paths,
-        all_roots=args.all or args.changed,
+        all_roots=args.all,
         production=args.production,
     )
     if args.production:

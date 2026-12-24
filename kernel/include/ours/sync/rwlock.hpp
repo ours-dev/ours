@@ -85,6 +85,10 @@ class TA_CAPABILITY("RwLock") RwLock final {
     [[nodiscard]]
     TA_REQUIRES(m_slow_lock) auto waiter_bits_locked() -> u64;
 
+    /// The state word's bits for who waits.
+    [[nodiscard]]
+    static auto waiter_bits(bool has_writers, bool has_readers) -> u64;
+
     gktl::Canary m_canary{this};
     std::atomic<u64> m_state{0};
     std::atomic<task::Thread *> m_writer{nullptr};

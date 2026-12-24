@@ -47,6 +47,8 @@ import sys
 import time
 from pathlib import Path
 
+import emu_instances
+
 ROOT = Path(__file__).resolve().parent.parent
 SWITCH_SET = "//build/switch/set/"
 
@@ -321,11 +323,14 @@ def main(argv: list[str] | None = None) -> int:
     # -S halts the guest before its first instruction, which is what makes a
     # breakpoint on early boot possible at all: by the time a running kernel
     # could be attached to, start_kernel is long past.
+    # Waited for before the deadline for the gdbstub starts.
+    slots = emu_instances.acquire()
     qemu = subprocess.Popen(
         [sys.executable, str(ROOT / "scripts/qemu_boot.py"),
          "-S", "-gdb", f"tcp::{port}"],
         cwd=str(ROOT),
-        env=dict(os.environ, IMAGE=str(image), OUT=str(out)),
+        env=emu_instances.child_env(dict(os.environ, IMAGE=str(image), OUT=str(out)), slots),
+        pass_fds=[slot.fileno() for slot in slots],
     )
 
     def cleanup() -> None:

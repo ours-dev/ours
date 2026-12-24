@@ -24,6 +24,11 @@ on the dbg image, whose other CPUs may log meanwhile, its bytes can land
 between theirs: there a test's verdict is the surer end, and a command that
 prints none may need a longer --command-timeout.
 
+A command longer than the kernel shell's line (kshell::LineBuffer::CAPACITY),
+or with more arguments than a command takes (gktl::MAX_OPTIONS), is refused
+before anything boots: the shell would run nothing of it. Both limits are read
+from their declarations.
+
 A command fails if it prints a FAILED line or an error-level line, or if the
 prompt is not back within --command-timeout. A *.test command also fails
 unless it says "<name>: ok", as every test in //kernel/commands does when it
@@ -137,12 +142,19 @@ import threading
 import time
 from pathlib import Path
 
+import emu_instances
 from boot_logdir import log_directory
 
 ROOT = Path(__file__).resolve().parent.parent
 IMAGES = {"dbg": "kernel.dev.dbg_1.obi", "rel": "kernel.dev.obi"}
 END_MARKER = "--- end ---"  # the last line system/app/shell/shell.cpp prints
 PROMPT = "kshell> "  # what kernel/lib/kshell writes before it reads a line
+# Where the kernel declares how long a line its shell takes, and how many
+# arguments a command takes.
+LINE_BUFFER = ROOT / "kernel/lib/kshell/include/kshell/line_buffer.hpp"
+LINE_CAPACITY = re.compile(r"static constexpr usize CAPACITY = (\d+);")
+OPTIONS_HEADER = ROOT / "kernel/lib/gktl/include/gktl/options.hpp"
+MAX_OPTIONS = re.compile(r"inline constexpr usize MAX_OPTIONS = (\d+);")
 ANSI = re.compile(r"\x1b\[[0-9;=?]*[A-Za-z]")
 # The log-level tags, as boot_check.py reads them.
 LEVEL = r"\[(?:\d+ )?(?:cpu\d+ )?(?:{})\]"
@@ -215,6 +227,38 @@ REPORT_GRACE = 15.0
 QUIET = 2.0
 
 
+def declared(header: Path, constant: re.Pattern[str]) -> int:
+    """The value |header| declares where |constant| matches, so that a limit
+    kept here cannot disagree with the kernel's."""
+    found = constant.search(header.read_text())
+    if found is None:
+        raise RuntimeError(f"nothing matches /{constant.pattern}/ in {header}")
+    return int(found.group(1))
+
+
+def line_capacity() -> int:
+    """The longest line the kernel shell takes."""
+    return declared(LINE_BUFFER, LINE_CAPACITY)
+
+
+def max_arguments() -> int:
+    """The most arguments a command takes, its name not counted."""
+    return declared(OPTIONS_HEADER, MAX_OPTIONS)
+
+
+def refusal(line: str) -> str | None:
+    """Says why the kernel shell would run nothing of |line|, or None."""
+    length, limit = len(line.encode()), line_capacity()
+    if length > limit:
+        return (f"{line}: FAIL, {length} characters, and the kernel shell takes at most {limit} "
+                "(kshell::LineBuffer::CAPACITY); split the command")
+    arguments, limit = len(line.split()) - 1, max_arguments()
+    if arguments > limit:
+        return (f"{line}: FAIL, {arguments} arguments, and a command takes at most {limit} "
+                "(gktl::MAX_OPTIONS)")
+    return None
+
+
 class Console:
     """QEMU's COM1: what it says, as text, and a way to type into it; and
     QEMU's monitor, which is sent `nmi` once COM1 has been silent too long.
@@ -232,12 +276,16 @@ class Console:
         # echoes what is typed into it onto COM1, into the log's lines.
         self.monitor, far = socket.socketpair()
         # qemu_boot.py execs QEMU, so this pid becomes QEMU itself, and the
-        # inherited descriptor stays open across the exec.
+        # inherited descriptor stays open across the exec. The QEMU slot is
+        # waited for here, before any deadline for the boot is set.
+        self.slots = emu_instances.acquire()
+        env = emu_instances.child_env(env, self.slots, log=logdir / f"{tag}.log")
         self.proc = subprocess.Popen([sys.executable, "scripts/qemu_boot.py",
                                       "-chardev", f"socket,id=monitor,fd={far.fileno()}",
                                       "-monitor", "chardev:monitor"], cwd=ROOT, env=env,
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                     stderr=subprocess.STDOUT, pass_fds=[far.fileno()])
+                                     stderr=subprocess.STDOUT,
+                                     pass_fds=[far.fileno(), *(s.fileno() for s in self.slots)])
         far.close()
         self.monitor_log_path = logdir / f"{tag}.monitor.log"
         self.silence = silence
@@ -427,6 +475,8 @@ class Console:
                 return False
 
     def type(self, line: str) -> None:
+        if refused := refusal(line):
+            raise ValueError(refused)
         assert self.proc.stdin is not None
         self.proc.stdin.write((line + "\n").encode())
         self.proc.stdin.flush()
@@ -437,6 +487,8 @@ class Console:
         self.closed = True
         self.proc.kill()
         self.proc.wait()
+        for slot in self.slots:
+            slot.close()
         self.log.close()
         # QEMU is gone, so what its monitor answered ends here: an `nmi` it
         # refused says why in it.
@@ -962,6 +1014,11 @@ def main(argv: list[str]) -> int:
     enders = [i for i, c in enumerate(args.commands) if ends_machine(c)]
     if enders and enders[0] != len(args.commands) - 1:
         print(f"`{args.commands[enders[0]]}` ends the machine, so it can only be the last command")
+        return 1
+
+    refused = [why for why in map(refusal, args.commands) if why]
+    if refused:
+        print("\n".join(refused))
         return 1
 
     out = (ROOT / args.out).resolve()

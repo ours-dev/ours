@@ -96,40 +96,54 @@
   `zircon/kernel/lib/kconcurrent/docs/chainlock.md`). The
   `OwnedWaitQueue::lock_pi_chain_*` stubs are reserved for it, and the empty
   `system/lib/concurrent` exists to hold it.
+- A chain lock is taken and released only in the transaction active on the CPU
+  (`kconcurrent::ChainLockTransaction`), which gives it its token and counts
+  it, after Zircon (the user's decision of 2026-12-22, over call sites that pass
+  a token: a `Guard`'s lock was then accounted nowhere). Transactions do not
+  nest, so a second lock is never waited for without a way to give way; a
+  `Guard` is a transaction of its own lock. A call site writes one attempt for
+  `until_done()`, which owns the retry. A reschedule carries the transaction of
+  the thread's PI lock with it, under a reserved token older than any drawn, so
+  a walk backs off from a thread that is switching. Tests stand in for a second
+  holder through `concurrent::ChainLockTestAccess`, the only other draw of a
+  token. The design is
+  `docs/design/261222/chain-lock-transaction.md`.
 - `m_pi_lock` is a `ChainSpinLock` (`ours/sync/chain_spin_lock.hpp`, the
   user's decision of 2026-12-15, "follow Zircon with ChainLock"), wrapped in
   lockdep as before. A site that takes it with nothing else held uses the
-  ordinary `Guard`: the lock draws a token and waits, and never backs off. A
-  walk along a chain (`OwnedWaitQueue::lock_pi_chain_common()`) takes the locks
-  under one shared token (`acquire_in_chain()`) and backs off for an older
-  one. A wait queue's lock (`WaitQueueBase::m_lock`) is a `ChainSpinLock` too,
-  since a lock that cannot say "back off" deadlocks a walk (the user's
-  decision of 2026-12-15). The walk's locks bypass lockdep, which reports
-  same-class nesting as a cycle; the token order is what rules a cycle out.
-  No site may hold a PI lock and then wait for an owned queue's lock without
-  giving way, because an older walk that holds the queue and waits for that PI
-  lock deadlocks with it; the parks, the wakes and the `Mutex` slow paths take
-  their locks under a token and give way, and `disown_all_queues()`, which still
-  waits, has no caller. A plain `WaitQueue` (`Event`, `Semaphore`, `RwLock`)
-  ends every chain, so its sites are safe. The wake of one parked thread
-  (`handle_timeout()`, `suspend_or_kill()`, through `try_unpark_thread()`) walks
-  from the thread under the token its PI lock was taken under: the queue, then
-  for an owned queue the owner's chain, waiting for a younger holder; false
-  means an older one held a lock on the way, and the caller lets go of the PI
-  lock and begins again from looking at the thread. A cycle in the chain is
-  refused or stopped at, as the caller asks (`LockingBehavior`), and the walk
-  says whether it took the node the loop closes on itself or it is the caller's
-  (`PiChainLock::walk_took_cycle_node`, `stop_point()`), which decides who lets
-  go of it. A thread's blocking queue is set under the thread's PI lock and the
-  queue's. Every wake of an owned queue clears it with both held too, but a
-  plain queue's notify clears it under the queue's alone, so the walk reads it
-  again once it holds the queue, and a thread gone from it ends the chain (the
-  user's choice of 2026-12-16, over taking the PI lock before the dequeue).
+  ordinary `Guard`, which is a transaction of that one lock: it waits and
+  never backs off. A walk along a chain
+  (`OwnedWaitQueue::lock_pi_chain_common()`) takes the locks in the caller's
+  transaction (`acquire_in_chain()`) and backs off for an older one. A wait
+  queue's lock (`WaitQueueBase::m_lock`) is a `ChainSpinLock` too, since a
+  lock that cannot say "back off" deadlocks a walk (the user's decision of
+  2026-12-15). The walk's locks bypass lockdep, which reports same-class
+  nesting as a cycle; the token order is what rules a cycle out. No site may
+  hold a PI lock and then wait for an owned queue's lock without giving way,
+  because an older walk that holds the queue and waits for that PI lock
+  deadlocks with it; the parks, the wakes and the `Mutex` slow paths take
+  their locks in one transaction and give way, as does `disown_all_queues()`.
+  A plain `WaitQueue` (`Event`, `Semaphore`, `RwLock`) ends every chain, so
+  its sites are safe. The wake of one parked thread (`handle_timeout()`,
+  `suspend_or_kill()`, through `try_unpark_thread()`) walks from the thread in
+  the transaction that holds its PI lock: the queue, then for an owned queue
+  the owner's chain, waiting for a younger holder; false means an older one
+  held a lock on the way, and the caller lets go of the PI lock and begins
+  again from looking at the thread. A cycle in the chain is refused or stopped
+  at, as the caller asks (`LockingBehavior`), and the walk says whether it
+  took the node the loop closes on itself or it is the caller's
+  (`PiChainLock::walk_took_cycle_node`, `stop_point()`), which decides who
+  lets go of it. A thread's blocking queue is set under the thread's PI lock
+  and the queue's. Every wake of an owned queue clears it with both held too,
+  but a plain queue's notify clears it under the queue's alone, so the walk
+  reads it again once it holds the queue, and a thread gone from it ends the
+  chain (the user's choice of 2026-12-16, over taking the PI lock before the
+  dequeue).
 - Parking with an owner (`park_and_assign_owner(curr, new_owner, ...)` and
   its two halves, `lock_for_park_and_assign_owner_or_backoff()`/`_locked()`
   then `park_and_assign_owner_locked()` or
-  `cancel_park_and_assign_owner_locked()`) is one transaction under a token
-  kept across retries: the parking thread's PI lock first
+  `cancel_park_and_assign_owner_locked()`) is one transaction, its token kept
+  across retries: the parking thread's PI lock first
   (`ChainSpinLock::acquire_first_in_chain()`), then the queue's, then the new
   owner's chain, then the old owner's as far as it meets the new one or the
   parking thread (`lock_for_owner_replacement()`); on back-off everything goes
@@ -224,7 +238,7 @@
   priority every scheduling class maps to, and Zircon, whose key is a stored
   `finish_time` that a fair thread's weight does not move).
 - `Mutex` takes part in priority inheritance through its `OwnedWaitQueue`. A
-  contended acquire is one transaction under a kept token: its PI lock
+  contended acquire is one transaction: its PI lock
   (`acquire_first_in_chain()`), the queue's, Contended set in the state word
   under that lock, then `lock_for_park_and_assign_owner_locked()` naming the
   holder the state word names; Contended is set before the owner's chain is

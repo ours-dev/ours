@@ -1,0 +1,84 @@
+/// SPDX-License-Identifier: MIT
+/// Copyright (c) 2026 ours Developers
+#ifndef OURS_KERNEL_TESTS_OWNED_WAIT_QUEUE_TEST_ACCESS_HPP
+#define OURS_KERNEL_TESTS_OWNED_WAIT_QUEUE_TEST_ACCESS_HPP 1
+
+#include <ours/sync/chain_spin_lock.hpp>
+#include <ours/task/owned_wait_queue.hpp>
+#include <ours/task/thread.hpp>
+
+namespace ours::task {
+/// Names what OwnedWaitQueue keeps private, for the tests.
+struct OwnedWaitQueueTestAccess {
+    /// |thread|'s PI lock is taken for the call, as set_owner() asks.
+    static auto set_owner(OwnedWaitQueue &queue, Thread *thread) -> void {
+        Guard<sync::ChainSpinLock, lockdep::IrqSave> const guard{thread->get_pi_lock()};
+        queue.set_owner(thread);
+    }
+
+    static auto reset_owner(OwnedWaitQueue &queue) -> void {
+        auto *const owner = queue.m_owner;
+        if (owner == nullptr) {
+            return;
+        }
+        Guard<sync::ChainSpinLock, lockdep::IrqSave> const guard{owner->get_pi_lock()};
+        queue.reset_owner();
+    }
+
+    template <typename Node>
+    static auto lock_refusing_cycles(Node *start) {
+        return OwnedWaitQueue::lock_pi_chain_common<OwnedWaitQueue::LockingBehavior::RefuseCycle>(
+            start);
+    }
+
+    template <typename Node>
+    static auto lock_stopping_at_cycles(Node *start) {
+        return OwnedWaitQueue::lock_pi_chain_common<OwnedWaitQueue::LockingBehavior::StopAtCycle>(
+            start);
+    }
+
+    template <typename Node>
+    static auto unlock(Node *start, void const *stop_point) -> void {
+        OwnedWaitQueue::unlock_pi_chain_common(start, stop_point);
+    }
+
+    /// The edge from |upstream| to |downstream| is added or removed; the
+    /// caller holds the chain, and |cycle_at| is what its walk reported.
+    template <typename Upstream, typename Downstream>
+    static auto add_edge(Upstream &upstream, Downstream &downstream, void const *cycle_at) -> void {
+        OwnedWaitQueue::begin_propagate(upstream, downstream, OwnedWaitQueue::ADD_SINGLE_EDGE_OP,
+                                        cycle_at);
+    }
+
+    template <typename Upstream, typename Downstream>
+    static auto remove_edge(Upstream &upstream, Downstream &downstream, void const *cycle_at)
+        -> void {
+        OwnedWaitQueue::begin_propagate(upstream, downstream, OwnedWaitQueue::REMOVE_SINGLE_EDGE_OP,
+                                        cycle_at);
+    }
+
+    static auto ipv(OwnedWaitQueue &queue) -> Weight {
+        return queue.m_ipv.inherited_weight;
+    }
+
+    static auto profile_of(Thread &thread) -> Profile const & {
+        return OwnedWaitQueue::profile_of(thread);
+    }
+
+    /// Read by a test after it has seen the change it made under the queue's
+    /// lock, which orders the read after the write.
+    static auto owner(OwnedWaitQueue &queue) -> Thread * {
+        return queue.m_owner;
+    }
+
+    static auto park_give_ways() -> u64 {
+        return OwnedWaitQueue::park_give_ways();
+    }
+
+    static auto walks_ended_by_a_wake() -> u64 {
+        return OwnedWaitQueue::walks_ended_by_a_wake();
+    }
+};
+} // namespace ours::task
+
+#endif // #ifndef OURS_KERNEL_TESTS_OWNED_WAIT_QUEUE_TEST_ACCESS_HPP

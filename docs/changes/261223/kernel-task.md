@@ -161,7 +161,7 @@ None.
 The disciplines accepted any thread whose queue state was active, which is true of one queued or running on any CPU, and the pick switched to the nominated thread without asking where it was.
 
 **Change**
-The named thread is accepted only if it is settled on this CPU, queued and ready, read under its PI lock, which is tried and not waited for because the run queue lock is held. The caller itself is refused. A nomination is cleared when its thread leaves the queue other than for a moment (`DequeueOptions::Save`), so what the pick takes is queued here. Stealing already passed a nominated thread over.
+The named thread is accepted only if it is settled on this CPU, queued and ready, read under its PI lock, which is tried and not waited for because the run queue lock is held. That lock joins the chain lock transaction of the caller's PI lock, restarted for it and finalized again, as a reschedule does for the thread it switches to. The caller itself is refused. A nomination is cleared when its thread leaves the queue other than for a moment (`DequeueOptions::Save`), so what the pick takes is queued here. Stealing already passed a nominated thread over.
 
 Rejected: checking again at the pick. A thread gone elsewhere would have to be told from one still here without its PI lock.
 
