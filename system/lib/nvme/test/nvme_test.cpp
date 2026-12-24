@@ -45,6 +45,8 @@ class FakeEcam {
     auto place(usize const index, u16 const vendor, u16 const device, u32 const class_code,
                std::array<u32, 6> const &bars) -> void {
         word(index, 0, static_cast<u32>(vendor) | static_cast<u32>(device) << 16);
+        // As a reset leaves them: command clear, status naming a capabilities list.
+        word(index, 4, 0x0010'0000);
         word(index, 8, class_code << 8);
         for (auto i = usize{0}; i < 6; ++i) {
             word(index, 0x10 + i * 4, bars[i]);
@@ -306,7 +308,7 @@ TEST(NvmeProbe, ClaimsTheClassMatchAndKeepsItsBase) {
     EXPECT_EQ(found->index, 3u);
     EXPECT_EQ(std::to_underlying(found->bar0), 0x000F'0000u);
     // Nothing was assigned: the command register is untouched.
-    EXPECT_EQ(ecam.word(3, 4), 0xFFFF'FFFFu);
+    EXPECT_EQ(ecam.word(3, 4), 0x0010'0000u);
 }
 
 TEST(NvmeProbe, NotFoundOnAnEmptyBus) {
@@ -360,7 +362,7 @@ TEST(NvmeProbe, AssignsTheUnassigned) {
     EXPECT_EQ(ecam.word(5, 0x14), 0x0u); // the base's high half
     // The command register carries io + memory + master: the function
     // decodes and masters.
-    EXPECT_EQ(ecam.word(5, 4), 0x7u);
+    EXPECT_EQ(ecam.word(5, 4), 0x0010'0007u);
 }
 
 /// An arena with no room for the decode is the probe's failure, not a

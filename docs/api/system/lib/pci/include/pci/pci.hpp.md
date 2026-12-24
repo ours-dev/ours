@@ -74,6 +74,14 @@ ones and the function's own probe-mask entry names this word, the mask is what
 reads back -- the sizing hardware's answer, keyed per function like the table's
 writer seeds it.
 
+## pci::Config::write16
+
+```cpp
+auto write16(usize const index, usize const offset, u16 const value) -> void;
+```
+
+Writes the 16-bit register at |offset| of function |index|.
+
 ## pci::Config::write32
 
 ```cpp

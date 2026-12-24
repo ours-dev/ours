@@ -94,6 +94,11 @@ class Config final {
         return value;
     }
 
+    /// Writes the 16-bit register at |offset| of function |index|.
+    auto write16(usize const index, usize const offset, u16 const value) -> void {
+        register_at<u16>(index, offset) = value;
+    }
+
     /// Writes the 32-bit register at |offset| of function |index|.
     auto write32(usize index, usize offset, u32 value) -> void {
         register_at<u32>(index, offset) = value;
