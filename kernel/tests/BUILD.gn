@@ -251,6 +251,18 @@ kernel_test("mutex_stress") {
   deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
 }
 
+kernel_test("sched_stress") {
+  sources = [
+    "sched_stress.cpp",
+    "scheduler_test_access.hpp",
+  ]
+  deps = _HEADER_DEPS + [
+           "//kernel/lib/arch:headers",
+           "//kernel/lib/gktl:headers",
+           "//kernel/lib/sched_domain:headers",
+         ]
+}
+
 kernel_test("mutex_handoff") {
   sources = [
     "mutex_handoff_test.cpp",
@@ -457,6 +469,7 @@ source_set("kernel.tests") {
     ":ktest_fixture",
     ":ktest_param",
     ":sampler_claim",
+    ":sched_stress",
     ":yield_to",
     ":semaphore",
     ":sched_domain",

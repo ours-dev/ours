@@ -7,6 +7,7 @@
 #include <ours/cpu.hpp>
 #include <ours/cpu_mask.hpp>
 #include <ours/lockdep.hpp>
+#include <ours/sync/chain_spin_lock.hpp>
 #include <ours/sync/spin_lock.hpp>
 #include <ours/task/schedule.hpp>
 #include <ours/task/scheduler.hpp>
@@ -29,6 +30,27 @@ struct SchedulerTestAccess {
         auto &timeslice = Scheduler::state_of(thread).m_timeslice;
         timeslice.m_base = static_cast<u32>(slice.raw());
         timeslice.m_extension |= Timeslice::TIMESLICE_CUSTOM_BIT;
+    }
+
+    /// A thread's weights, and whether it is parked, read in one hold of its PI lock, under which
+    /// all of them are written.
+    struct Standing {
+        Weight base{};
+        Weight inherited{};
+        Weight effective{};
+        /// What it has added to the owned queue it waits in, zero if it waits in none.
+        Weight contribution{};
+        bool parked = false;
+    };
+
+    static auto standing(Thread &thread) -> Standing {
+        Guard<sync::ChainSpinLock, lockdep::IrqSave> const guard{thread.get_pi_lock()};
+        auto const &profile = Scheduler::state_of(thread).m_profile;
+        return {.base = profile.base.weight,
+                .inherited = profile.inherited.inherited_weight,
+                .effective = profile.effective.weight,
+                .contribution = thread.waiter_state().pi_contribution(),
+                .parked = thread.is_state_parked()};
     }
 
     /// The threads waiting in the CPU's queue, from the head, the thread running there, and how
