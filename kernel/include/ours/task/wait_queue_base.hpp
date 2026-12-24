@@ -18,6 +18,12 @@
 #include <ustl/collections/intrusive/set_hook.hpp>
 
 namespace ours::task {
+/// Whether a waiter waits for what it waits for alone, or to share it with others that do.
+enum class WaitMode : u8 {
+    Exclusive,
+    Shared,
+};
+
 class WaiterState {
     using Self = WaiterState;
 
@@ -37,6 +43,14 @@ class WaiterState {
     }
 
     auto sleep(Thread *, Interruptible, Status) -> void;
+
+    /// The mode of the last park in an owned queue, for whoever chooses whom to wake under that
+    /// queue's lock.
+    [[nodiscard]]
+    FORCE_INLINE
+    auto wait_mode() const -> WaitMode {
+        return m_wait_mode;
+    }
 
     /// Answers the CPU the thread was put on (Scheduler::unpark_thread()).
     auto unsleep(Thread *, Status status) -> CpuNum;
@@ -110,6 +124,7 @@ class WaiterState {
     /// When the thread parked, which a change of its weight re-keys it from.
     SchedTime m_arrived;
     Weight m_pi_contribution{};
+    WaitMode m_wait_mode = WaitMode::Exclusive;
     ustl::collections::intrusive::SetMemberHook<> m_managed_hook;
 
   public:

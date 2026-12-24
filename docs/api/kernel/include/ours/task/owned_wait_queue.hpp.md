@@ -12,6 +12,14 @@ enum class WakeOption
 What a wake does with the queue's owner. Either way the owner it had goes;
 AssignOwner makes the thread it wakes the new one, while others still wait.
 
+## ours::task::OwnedWaitQueue::WakeChoice
+
+```cpp
+enum class WakeChoice : u8
+```
+
+What a wake does with one waiter it looks at.
+
 ## ours::task::OwnedWaitQueue::INotifyRequeueHook
 
 ```cpp
@@ -114,20 +122,24 @@ lock already, in the same transaction.
 ```cpp
 auto park_and_assign_owner_locked(Thread *const curr, time::Deadline const &,
                                   ParkAndAssignOwner const &, Interruptible,
-                                  WaiterState::Place const *place = nullptr) -> Status;
+                                  WaiterState::Place const *place = nullptr,
+                                  WaitMode mode = WaitMode::Exclusive) -> Status;
 ```
 
-The rest of the park, with what the locking half holds: removes the old owner,
-enqueues |curr| and adds its edge, adds the new owner, lets go of everything but
-|curr|'s PI lock, and parks. |curr|'s PI lock is held on return, as a Guard's is
-after a park.
+Enqueues |curr|, makes the owner the locking half chose, and parks.
 
-If the thread cannot park (its deadline has passed, or a signal is pending on an
-interruptible wait), the owner is assigned all the same and the status says why
-it did not park.
+**Behavior**
 
-|place| is where |curr| stood when it was woken from this queue, to stand there
-again.
+removes the old owner, adds |curr|'s edge and the new owner's, and lets go of
+everything but |curr|'s PI lock, which is held on return, as a Guard's is after
+a park. |place| is where |curr| stood when it was woken from this queue, to
+stand there again. |mode| is what a wake's hook sees of this waiter.
+
+**Returns**
+
+- Ok: the thread parked and was woken.
+- an error: it could not park (its deadline had passed, or a signal was pending
+  on an interruptible wait), and the owner is assigned all the same.
 
 ## ours::task::OwnedWaitQueue::cancel_park_and_assign_owner_locked
 
@@ -157,8 +169,8 @@ waiters to wake, and writes nothing.
 a caller with something to do under the queue's lock between choosing whom to
 wake and waking them (a mutex publishes the new owner) takes that lock first in
 its attempt, backs off on none, and calls wake_threads_locked() after finalize()
-and its own part. The locks go queue, owner's chain, then up to |max_wake|
-waiters from the front as far as |hook| allows, which stay in the queue. A
+and its own part. The locks go queue, owner's chain, then up to |max_wake| of
+the waiters |hook| takes, looked at from the front, which stay in the queue. A
 waiter's lock is waited for only when the queue has no owner or its owner is the
 running thread; otherwise any holder sends the wake back (see the definition).
 
@@ -180,20 +192,30 @@ template <typename UnparkThreads>
 auto wake_threads_locked(UnparkThreads threads, INotifyRequeueHook &, WakeOption) -> CpuNum;
 ```
 
-The writing half, with what the locking half holds: takes the old owner away and
-lets go of its chain; then, for each thread, takes it off the queue and its edge
-back, makes it the owner when |option| says so and others still wait, wakes it,
-and lets go of its lock; WakeOption::AssignOwner wakes one thread at most. The
+The writing half of a wake, run with what the locking half holds.
+
+**Behavior**
+
+takes the old owner away and lets go of its chain; then, for each thread, takes
+it off the queue and its edge back, makes it the owner when |option| says so and
+others still wait (WakeOption::AssignOwner, for one thread at most), wakes it,
+and lets go of its lock. Each other CPU given threads is asked to reschedule
+once, with all of them on its run queue: asked for each, it starts the first and
+takes itself from it for the second, which preempts a reader while it holds. The
 queue's lock stays the caller's, and letting go of it is the last thing the
 caller may do to the queue: a thread woken here may own what the queue guards,
 and free it (see Mutex::~Mutex()).
 
-Answers the CPU the last of them was put on, INVALID_CPU_NUM if none was woken.
-The caller cannot ask the thread: it may have ended by now.
+**Returns**
+
+- the CPU the last of them was put on: the caller cannot ask the thread, which
+  may have ended already.
+- INVALID_CPU_NUM: none was woken.
 
 **Preconditions**
 
 - `TA_REQUIRES(get_lock())`
+- preemption is off, so that no switch happens here under the queue's lock.
 
 ## ours::task::OwnedWaitQueue::wake_threads
 

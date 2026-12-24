@@ -151,8 +151,15 @@
   because an older walk that holds the queue and waits for that PI lock
   deadlocks with it; the parks, the wakes and the `Mutex` slow paths take
   their locks in one transaction and give way, as does `disown_all_queues()`.
-  A plain `WaitQueue` (`Event`, `Semaphore`, `RwLock`) ends every chain, so
-  its sites are safe. The wake of one parked thread (`handle_timeout()`,
+  A plain `WaitQueue` (`Event`, `Semaphore`) ends every chain, so its sites
+  are safe. `RwLock` waits in one owned queue whose owner is the writer that
+  holds it, and hands the lock over before every wake: a woken writer left to
+  compete for it has no owner to boost until it has run, and could be
+  overtaken (the user's decision of 2026-12-23, `Mutex`'s choice against
+  convoys notwithstanding). A writer's release wakes every waiting reader, not
+  only those ahead of the first writer as Zircon's `BrwLockPi` does, which was
+  predicted to cost a third of a mixed load's reads.
+  The wake of one parked thread (`handle_timeout()`,
   `suspend_or_kill()`, through `try_unpark_thread()`) walks from the thread in
   the transaction that holds its PI lock: the queue, then for an owned queue
   the owner's chain, waiting for a younger holder; false means an older one

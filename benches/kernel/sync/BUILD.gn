@@ -1,0 +1,16 @@
+# `rwlock.bench`: what the waiters of a RwLock wait, under priority inversion
+# and under a load of readers and writers. Linked through
+# //benches/kernel:commands.
+source_set("rwlock-bench") {
+  sources = [ "rwlock_bench.cpp" ]
+  deps = [
+    "//benches/kernel:bench",
+    "//kernel/lib/arch:headers",
+    "//kernel/lib/gktl",
+    "//kernel/lib/heap:headers",
+    "//kernel/mm:headers",
+    "//kernel/object:headers",
+    "//system/lib/logz4:headers",
+  ]
+  visibility = [ "//benches/kernel:*" ]
+}

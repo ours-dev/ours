@@ -410,6 +410,14 @@ kernel_test("wait_queue_key") {
   deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
 }
 
+kernel_test("rwlock_pi") {
+  sources = [
+    "owned_wait_queue_test_access.hpp",
+    "rwlock_pi_test.cpp",
+  ]
+  deps = _HEADER_DEPS
+}
+
 kernel_test("rwlock_stress") {
   sources = [ "rwlock_stress.cpp" ]
   deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
@@ -579,6 +587,7 @@ source_set("kernel.tests") {
     ":pager",
     ":pm_node",
     ":port",
+    ":rwlock_pi",
     ":rwlock_stress",
     ":preempt",
     ":resource",
