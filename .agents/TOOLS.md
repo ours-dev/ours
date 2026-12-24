@@ -46,11 +46,12 @@ manual scans. Run any Python script with `--help` for exact flags.
 - `./ours ktest` — Boot a dev image in QEMU and run kernel
   shell or `ktest` commands; `./ours ktest-icount` runs the
   same under deterministic `-icount`.
-- `./ours run qemu` / `./ours run vmware` — Boot an image
-  under QEMU or VMware. `GUI=1` with `qemu_boot.py` opens a window, to type
-  on the PS/2 keyboard.
-- `./ours debug qemu` — Boot halted with gdbstub open for live
-  debugging; `./ours debug add-disk` hot-adds a block device via QMP.
+- `./ours emu` — The emulators, like Fuchsia's `ffx emu`: `start` (in the
+  background; `--console` for the serial line, `--debug` for a halted boot
+  with the gdbstub open, `--gui` for a window to type in), `list`, `show`,
+  `stop`, and `add-disk` to hot-plug a block device over QMP. Every worktree's
+  builds and boots queue for machine-wide slots (`scripts/host_gate.py`).
+- `./ours run vmware` — Boot an image under VMware.
 - `scripts/lldb_mcp.py` & `scripts/lldb_ours.py` — Live LLDB MCP server
   (configured in `.mcp.json`) and kernel-aware LLDB inspection commands.
 - `./ours disk gpt` / `./ours disk volume-group` — Build raw
