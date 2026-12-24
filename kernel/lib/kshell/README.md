@@ -9,12 +9,12 @@ and backspace) and dispatches them through `gktl::run_command`.
 
 - One thread (`kshell`), spawned at `gktl::InitLevel::Platform`, sleeping
   between polls so it does not pollute profiles.
-- No line editing beyond backspace, 16-argument cap, lines of at most
-  `LineBuffer::CAPACITY` (127) characters — bring-up scope by design. A
-  longer line runs nothing and logs an error saying so.
-- `scripts/kshell_run.py` reads that constant from
-  `include/kshell/line_buffer.hpp` and refuses a longer command before it
-  boots.
+- No line editing beyond backspace, at most `gktl::MAX_OPTIONS` (16)
+  arguments, lines of at most `LineBuffer::CAPACITY` (127) characters —
+  bring-up scope by design. A line past either limit runs nothing and logs
+  an error saying so.
+- `scripts/kshell_run.py` reads both constants from the headers that declare
+  them and refuses such a command before it boots.
 
 Drive it interactively over QEMU's serial console, or from scripts: a
 kernel test such as `vmosnapshot.test`, or `mutex.stress`.

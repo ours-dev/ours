@@ -238,9 +238,10 @@ group("host_tests") {
     # heartbeat, and the check that says when that CPU is stuck.
     "//kernel/lib/lockup_detector:tests",
 
-    # The kernel shell's command line: a line too long to hold yields no text,
-    # rather than a shorter command.
-    "//kernel/lib/kshell:tests",
+    # The kernel shell's command line: one too long to hold, or with more
+    # arguments than a command takes, yields nothing rather than a shorter
+    # command.
+    "//kernel/lib/kshell:tests($host_toolchain)",
 
     # The x86 idle states: each model's table of MWAIT states, cut to those
     # the CPU reports, and which may be entered.

@@ -11,42 +11,54 @@ cpp_interface("line_buffer") {
   visibility = [ "*" ]
 }
 
-# The console itself is kernel-only: its dependencies load in no other
-# toolchain, and the tests' group loads this file in the default one too.
-if (toolchain_environment == "kernel") {
-  source_set("kshell") {
-    sources = [ "kshell/shell.cpp" ]
+# A command line cut into words, as many as a command takes. Pure like the
+# line.
+cpp_interface("command_words") {
+  public = [ "include/kshell/command_words.hpp" ]
+  public_deps = [
+    "//kernel/lib/gktl:headers",
+    "//system/lib/ustl:headers",
+    "//system/public",
+  ]
+  visibility = [ "*" ]
+}
 
-    # Mirrors //kernel/kernel/task's include surface: Thread::spawn's header
-    # chain reaches ours/mm/init.hpp -> ours/phys/handoff.hpp, whose include
-    # dirs ride in on the mm/object headers targets.
-    public_deps = [
-      "//kernel/lib/gktl:headers",
-      "//kernel/mm:headers",
-      "//kernel/object:headers",
-      "//system/lib/lockdep",
-      "//system/lib/ustl:headers",
-      "//system/public",
-    ]
+source_set("kshell") {
+  sources = [ "kshell/shell.cpp" ]
 
-    # <ours/boot/options.hpp>, for `kernel.shell`: the header takes an
-    # obi::CommandLineView, and //kernel/phys:handoff is the target that carries
-    # obi's include dirs to kernel code (//kernel/lib/userabi reaches the boot
-    # package the same way). boot::options() itself is defined in //kernel/top,
-    # which depends on this library and so cannot be named here; it resolves at
-    # link time like userabi's boot::boot_package().
-    deps = [
-      ":line_buffer",
-      "//kernel/phys:handoff",
-    ]
-    visibility = [ "*" ]
-  }
+  # Mirrors //kernel/kernel/task's include surface: Thread::spawn's header
+  # chain reaches ours/mm/init.hpp -> ours/phys/handoff.hpp, whose include
+  # dirs ride in on the mm/object headers targets.
+  public_deps = [
+    "//kernel/lib/gktl:headers",
+    "//kernel/mm:headers",
+    "//kernel/object:headers",
+    "//system/lib/lockdep",
+    "//system/lib/ustl:headers",
+    "//system/public",
+  ]
+
+  # <ours/boot/options.hpp>, for `kernel.shell`: the header takes an
+  # obi::CommandLineView, and //kernel/phys:handoff is the target that carries
+  # obi's include dirs to kernel code (//kernel/lib/userabi reaches the boot
+  # package the same way). boot::options() itself is defined in //kernel/top,
+  # which depends on this library and so cannot be named here; it resolves at
+  # link time like userabi's boot::boot_package().
+  deps = [
+    ":command_words",
+    ":line_buffer",
+    "//kernel/phys:handoff",
+  ]
+  visibility = [ "*" ]
 }
 
 # Host unit tests; wired into //:default.
 group("tests") {
   testonly = true
-  public_deps = [ "test:line_buffer($host_toolchain)" ]
+  public_deps = [
+    "test:command_words($host_toolchain)",
+    "test:line_buffer($host_toolchain)",
+  ]
 }
 group("kernel-tests") {
 }

@@ -13,3 +13,16 @@ executable("line_buffer") {
   ]
   visibility = [ "*" ]
 }
+
+# A command line cut into words: what it yields at the most a command takes
+# and past it.
+executable("command_words") {
+  testonly = true
+  sources = [ "command_words_test.cpp" ]
+  deps = [
+    "//kernel/lib/kshell:command_words",
+    "//vendor/googletest:gtest",
+    "//vendor/googletest:gtest_main",
+  ]
+  visibility = [ "*" ]
+}

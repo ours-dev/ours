@@ -11,6 +11,7 @@
 #include <arch/x86/io.hpp>
 #include <gktl/command.hpp>
 #include <gktl/init_hook.hpp>
+#include <kshell/command_words.hpp>
 #include <kshell/line_buffer.hpp>
 #include <logz4/domain.hpp>
 #include <logz4/log.hpp>
@@ -41,26 +42,15 @@ namespace {
     }
 
     auto dispatch(char *line) -> void {
-        char *argv[16] = {};
-        int argc = 0;
-        char *cursor = line;
-        while (*cursor != '\0' && argc < 16) {
-            while (*cursor == ' ' || *cursor == '\t') {
-                ++cursor;
-            }
-            if (*cursor == '\0') {
-                break;
-            }
-            argv[argc] = cursor;
-            ++argc;
-            while (*cursor != '\0' && *cursor != ' ' && *cursor != '\t') {
-                ++cursor;
-            }
-            if (*cursor != '\0') {
-                *cursor = '\0';
-                ++cursor;
-            }
+        auto words = CommandWords::split(line);
+        if (words.is_none()) {
+            // Error level: a script reading this console fails on it.
+            logz4::LogDomain<"kshell"> domain;
+            log::error("nothing ran: a command takes at most {} arguments", gktl::MAX_OPTIONS);
+            return;
         }
+        auto const argc = static_cast<int>(words.value().count());
+        auto *const argv = words.value().argv();
         if (argc != 0) {
             // The shell's own line, in the shell's domain. The scope closes before the command
             // runs: a LogDomain reaches every callee, and `prof: stopped` is prof talking, not
