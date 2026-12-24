@@ -336,6 +336,8 @@ kernel_test("fair_debt") {
   sources = [
     "fair_debt_test.cpp",
     "scheduler_test_access.hpp",
+    "timer_queue_test_access.hpp",
+    "turn_log.hpp",
   ]
   deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
 }
@@ -361,6 +363,8 @@ kernel_test("fair_profile") {
   sources = [
     "fair_profile_test.cpp",
     "scheduler_test_access.hpp",
+    "timer_queue_test_access.hpp",
+    "turn_log.hpp",
   ]
   deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
 }
