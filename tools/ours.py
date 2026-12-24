@@ -6,6 +6,8 @@
 
     ./ours build              build the images
     ./ours test               host tests, both boots, kernel tests
+    ./ours test 'Steal.*'     only the tests named: Suite.Case, or a host
+                              program's //label; `*` may stand in either
     ./ours test --all         every variant (`ninja verify`)
     ./ours test --full        that, and large memory and NUMA
     ./ours test --variant tsan --variant up
@@ -101,6 +103,7 @@ INTERNAL = (
     "scripts/lldb_mcp.py",
     "scripts/lldb_ours.py",
     "scripts/llvm_archive.py",
+    "scripts/named_tests.py",
     "scripts/qemu_boot.py",
     "scripts/qemu_debug.py",
     "scripts/qemu_device.py",

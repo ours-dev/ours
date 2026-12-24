@@ -97,6 +97,10 @@ class Tests(unittest.TestCase):
             sys.executable, "$/.agents/skills/verify/scripts/boot_check.py",
             "--out", "$/out/bringup.x86"]])
 
+    def test_test_names_reach_the_boot_check(self):
+        self.run_cli("test", "Steal.*", "//kernel/mm/tests:address-smoke")
+        self.assertEqual(self.ran[0][-2:], ["Steal.*", "//kernel/mm/tests:address-smoke"])
+
     def test_the_wider_checks_are_gn_targets(self):
         self.put("out/bringup.x86/build.ninja")
         for argv, target in ((["test", "--all"], "verify"),
