@@ -912,7 +912,7 @@ auto Scheduler::Current::park_thread(Thread *curr) -> void {
 auto Scheduler::reschedule_targets(Thread &thread, CpuMask const &pending) -> CpuMask {
     auto const here = m_run_queue.m_which_cpu;
     auto *const curr = m_run_queue.m_curr_thread;
-    auto const preempt = preempt_if_needed(thread);
+    auto const preempt = evaluate_preempt(thread);
 
     CpuMask targets;
     if (preempt) {
@@ -932,11 +932,10 @@ auto Scheduler::reschedule_targets(Thread &thread, CpuMask const &pending) -> Cp
 /// later enumerator of Discipline outranking an earlier one, and one of a higher discipline never
 /// does.
 ///
-/// Within a discipline the answer is the discipline's (evaluate_preempt()), told whether the thread
-/// came or what weight it had: it is not worked out here from the weights, as what a weight means to
-/// the order of the queue, and what a reschedule does to the running thread, are its to say. With
-/// SCHED_UNPARK_PREEMPT off a thread that came is not asked about.
-auto Scheduler::preempt_if_needed(Thread &thread, ustl::Option<Weight> const old_weight) -> bool {
+/// Within a discipline, Schedule::evaluate_preempt() decides how an arrival or a change of
+/// weight affects the running thread. With SCHED_UNPARK_PREEMPT off, arrivals always
+/// request a new pick without consulting the discipline.
+auto Scheduler::evaluate_preempt(Thread &thread, ustl::Option<Weight> const old_weight) -> bool {
     auto *const curr = m_run_queue.m_curr_thread;
     auto const theirs = curr->scheduler_state().discipline();
     auto const ours = thread.scheduler_state().discipline();

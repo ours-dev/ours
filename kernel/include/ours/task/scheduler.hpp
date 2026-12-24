@@ -349,7 +349,7 @@ class Scheduler {
     /// is let go.
     TA_REQUIRES(get_lock())
     [[nodiscard]]
-    auto preempt_if_needed(Thread &thread, ustl::Option<Weight> old_weight = {}) -> bool;
+    auto evaluate_preempt(Thread &thread, ustl::Option<Weight> old_weight = {}) -> bool;
 
     /// Which thread should run next on this CPU. Pure selection: it reads the
     /// run queues and answers, and changes nothing about who owns the CPU.
@@ -386,7 +386,7 @@ class Scheduler {
     static auto finish_migration(Thread *thread, CpuMask &pending) -> void;
 
     /// The CPUs to interrupt now that |thread| has come to this CPU's queue: this one if it is to
-    /// pick again (preempt_if_needed()), and an idle one that could take the thread left waiting
+    /// pick again (evaluate_preempt()), and an idle one that could take the thread left waiting
     /// (Balancer::idle_cpu_for()), other than those in |pending|.
     ///
     /// Behavior: the thread left waiting is taken to be the running one when it gives way, and

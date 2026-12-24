@@ -63,11 +63,10 @@ class Scheduler::Pi {
 /// holds. A thread a wake has taken off its queue but not yet placed on a run queue is parked and
 /// in none, and has only its profile to recompute.
 ///
-/// Whether the change may change who runs on that CPU is preempt_if_needed()'s to answer, under
-/// the run queue lock, and a yes asks the CPU for a reschedule, so that a thread boosted to let go
-/// of what a heavier one waits for need not wait for the end of the running thread's slice. The
-/// request is sent once the run queue lock is gone, and is paid at the requesting CPU's next
-/// preemption point, after the PI locks its caller holds are let go.
+/// Under the run queue lock, evaluate_preempt() decides whether the weight change warrants
+/// a reschedule. The request is sent after unlocking so a boosted lock owner need not wait
+/// for the running thread's slice to expire. Local preemption waits until the caller releases
+/// its PI locks.
 template <typename Upstream, typename UpdateDynamicParams>
 auto Scheduler::Pi::common(Upstream &upstream, Thread &thread,
                            UpdateDynamicParams update_dynamic_params) -> void {
@@ -124,7 +123,7 @@ auto Scheduler::Pi::common(Upstream &upstream, Thread &thread,
         auto const enqueued = scheduler.enqueue_thread(&thread, EnqueueOptions::Restore);
         DEBUG_ASSERT(Status::Ok == enqueued);
 
-        if (scheduler.preempt_if_needed(thread, old_ep.weight)) {
+        if (scheduler.evaluate_preempt(thread, old_ep.weight)) {
             resched_cpu = scheduler.m_run_queue.which_cpu();
         }
     });
