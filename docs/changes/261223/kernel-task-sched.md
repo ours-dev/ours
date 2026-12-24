@@ -350,3 +350,96 @@ None: the user has paused predictions.
 1. Why is a turn late twice under Fair, and only once under round-robin?
 2. Why must a look read the deadline, the device and the counts with interrupts off?
 3. A spinner's slice is over and it runs on. What tells a fault from a CPU that is right?
+
+## The FairProfile and FairDebt tests count the CPU time a thread had, not the time that passed (2026-12-23)
+
+**Files**
+- `kernel/tests/turn_log.hpp` — new: `TurnLog`, the turns two spinners take on a CPU, written down by the spinners, and what the running one did about a request to give way
+- `kernel/tests/fair_profile_test.cpp`, `kernel/tests/fair_debt_test.cpp` — judge by it; a trial the machine spoilt is run again, and none may go wrong
+- `kernel/tests/BUILD.gn` — the new header
+
+**Symptom**
+On a busy host tests of the two groups failed now and then on a Fair build, `FairProfile.AWaitingThreadMadeHeavierRunsAtOnce` and `FairDebt.AnOwnerThatOwesRunsAtOnce` among them: a CPU that was asked to give way had not switched 4 ms later. With the emulator in the host's power-saving class seven of the ten did.
+
+**Cause**
+The tests were wrong, not the kernel. They asked from CPU 0, slept for 4 ms, and looked whether CPU 1 had switched. The clock went on where a CPU did not:
+
+1. CPU 1 stood still. In the trials that failed it was away for 16 ms in the median and 76 ms at most, and switched 0.06 ms after it had taken the interrupt.
+2. CPU 0 stood still, or its timer came late. A sleep of 4 ms can take 90 ms in the power-saving class. By then the debt that was to be read had been paid, and the turn that was to be watched was over.
+
+One spoilt trial was allowed for in four. A busy host spoils more, and a fault that shows in one trial of four would have passed.
+
+**Change**
+
+| | before | after |
+|---|---|---|
+| who watches CPU 1 | CPU 0, from time to time | the threads on CPU 1, all the while they run |
+| "within 4 ms" | the clock | CPU time the running thread had; a gap of more than 0.2 ms between two looks is not counted |
+| a switch at the end of the slice | an answer to the request | no answer: the trial cannot be told |
+| the start a trial needs | taken for granted once the turn has begun | checked for the moment the request was made |
+| trials that may go wrong | 1 of 4 | none; one that is not fit to be judged is run again, 32 times at most |
+
+`TurnLog::response()` tells three answers apart: the thread gave way with less than the limit used, it went on for as much as the limit, or neither can be said.
+
+What a thread is owed is read as of its last charge, which is the switch, and the first look comes later if the CPU stands still in between. So a bound is used where the exact figure cannot be had: a turn's debt counts from the last look of the turn before, what an owner owes as it comes to run is what it owed when asked less all the time since, and what it owes after its release has the time until the other thread's first look added.
+
+```cpp
+// before
+sleep_for(AT_ONCE);
+auto const after = SchedulerTestAccess::running(WORKERS_CPU);
+outcome.has_switched = after.switches != before.switches;
+// after
+auto const response = turns.response(before, after, AT_ONCE);   // GaveWay, WentOn or Unclear
+```
+
+Set aside:
+
+| Option | Why not |
+|---|---|
+| A longer limit | A CPU was away for 76 ms, longer than the slice of 64 ms, after which it switches anyway |
+| More spoilt trials allowed | A kernel that is wrong now and then would pass |
+| Only the count of reschedules sent | A reschedule that is sent and never arrives, or 10 ms late, would pass |
+
+**Reference**
+None, this project's own test.
+
+**Verification**
+Under QEMU with 4 CPUs, the new and the old tests in turn in the same boot. Runs of a test that failed, all ten tests together:
+
+| machine | new | old |
+|---|---|---|
+| five machines at once | 0 of 100 | 0 of 100 |
+| the same, the emulators in the host's power-saving class | 0 of 100 | 58 of 100 |
+
+- With 40 threads of the host's utility class beside five machines, a load of 60: of 240 runs of the new tests on four of them 1 failed, because only 1 of its 32 trials was fit to be judged. No trial that was judged went wrong. On the fifth, new and old in turn: 0 of 20 and 9 of 20.
+- Kernels with a fault put in on purpose, one run each. "Told" is by the tests that are about it:
+
+| fault | told by the new tests | by the old |
+|---|---|---|
+| the reschedule is counted and not sent | 4 | 4 |
+| it is sent 10 ms late | 4 | 2 |
+| a change of weight never asks for a pick | 4 | 4 |
+| it always does | 4 | 3 |
+| the waiter waits for its owner's debt | 3 | 3 |
+| the debt is forgotten at the release | 2 | 2 |
+| the debt set aside is not asked for | 1 | 1 |
+
+- `./ours test`, both images. Fair: host tests 206 passed, `ktest` 208 passed, 18 skipped. Round-robin: 206 passed, `ktest` 186 passed, 40 skipped, these two groups among them. `clang-tidy` reports nothing on the changed files.
+- Not measured: hardware.
+
+**Deliberately not done**
+- On a host busy enough, a run can end with too few trials fit to be judged, and fails. It says how many there were. Passing it would hide a kernel that never answers.
+- With the reschedule 10 ms late, the four tests say that too few trials could be told, not that the CPU was late: that fault holds up the CPU that asks as well.
+
+**How it was found**
+A ring in memory recorded when the reschedule was sent, taken and acted on. The whole delay was before the interrupt was taken.
+
+The new tests were then run on a host with a load of 60 to 180, and each trial that went wrong was looked into and not allowed for. Every one was the test's: the change made so late in the turn that the thread it was about was owed nothing any more; a waiter seen asleep before its weight had reached the owner; an owner that let go before anybody waited; a turn whose thread was put off the CPU before it had looked, so that the thread before it seemed to go on. The last one is told by the CPU's count of switches.
+
+**The user's prediction**
+None: the user has paused predictions.
+
+**Three questions you should be able to answer**
+1. Why is a turn that ends with its slice no answer to a request to give way?
+2. What a thread is owed is read as of its last charge. Which way is the figure wrong if the CPU stands still before the thread's first look?
+3. Why is a trial that cannot be told run again, and one that went wrong not?
