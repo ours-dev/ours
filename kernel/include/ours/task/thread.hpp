@@ -185,8 +185,6 @@ namespace task {
         /// Makes the thread runnable or running; paired with Thread::suspend.
         auto resume() -> Status;
 
-        auto detach_and_resume() -> Status;
-
         auto suspend() -> Status {
             return suspend_or_kill(SuspendOrKillOp::Suspend);
         }

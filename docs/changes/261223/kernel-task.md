@@ -185,3 +185,35 @@ None.
 1. Why is the queue state alone not enough to tell that a thread is queued here?
 2. Why is the PI lock tried rather than waited for?
 3. What takes a nominated thread off the queue between the call and the pick?
+
+## `Thread::detach_and_resume()` is gone (2026-12-23)
+
+**Files**
+`kernel/include/ours/task/thread.hpp`; the comments in the kernel tests that explained the two calls.
+
+**Symptom**
+A call did not link.
+
+**Cause**
+Declared and never defined.
+
+**Change**
+The declaration is deleted, as the user chose over defining it. `detach()` then `resume()` does it.
+
+**Reference**
+None, this project's own design.
+
+**Verification**
+`grep -rn detach_and_resume kernel` finds nothing, and the images build.
+
+**Deliberately not done**
+None.
+
+**How it was found**
+Writing `SchedStress.Mixed`, which did not link.
+
+**The user's prediction**
+None.
+
+**Three questions you should be able to answer**
+None.

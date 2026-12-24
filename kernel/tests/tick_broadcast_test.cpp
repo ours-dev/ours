@@ -209,8 +209,6 @@ namespace {
                 FAIL("spawn a worker; leaking the case");
             }
             thread->set_cpu_affinity_hard(CpuMask::of(member.cpu));
-            // detach() and resume() separately: detach_and_resume() is declared
-            // but has no definition yet.
             auto _ = thread->detach();
             auto _ = thread->resume();
         }
