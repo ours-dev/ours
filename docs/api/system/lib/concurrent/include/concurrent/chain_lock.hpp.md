@@ -9,12 +9,13 @@
 FORCE_INLINE constexpr auto require(bool condition) noexcept -> void;
 ```
 
-This library has to be usable from the host unit tests, so it cannot reach for
-anything that panics through the kernel's console. Cases that are a programming
-error rather than a state a caller can be in use DEBUG_ASSERT (which compiles
-away where KERNEL_DEBUG_LEVEL is not defined at all, host builds included); this
-covers the few that must hold even in a release kernel, where stopping now beats
-corrupting the wait graph.
+Traps unless |condition| holds, in every build.
+
+**Behavior**
+
+for a programming error that would corrupt the wait graph. It is a trap and not
+a panic because the library also builds on the host, where there is no kernel
+console and DEBUG_ASSERT compiles to nothing.
 
 ## concurrent::ChainLockToken
 

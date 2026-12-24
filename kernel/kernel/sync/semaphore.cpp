@@ -13,7 +13,6 @@ namespace ours::sync {
 using task::Scheduler;
 using task::Thread;
 using Transaction = kconcurrent::ChainLockTransaction;
-using ChainGuard = kconcurrent::ChainLockGuard<ChainSpinLock>;
 
 /// Every post either wakes one waiter or, if none is queued, adds one to the count: never both,
 /// never neither. That keeps "a thread waits only while the count is zero": a unit handed to a

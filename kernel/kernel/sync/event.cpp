@@ -11,7 +11,6 @@ namespace ours::sync {
 using task::Scheduler;
 using task::Thread;
 using Transaction = kconcurrent::ChainLockTransaction;
-using ChainGuard = kconcurrent::ChainLockGuard<ChainSpinLock>;
 
 /// Blocks until the event is signalled, or returns at once if it already is. An auto-unsignal event
 /// consumes the signal here, so only one waiter is released per signal; a manual-reset one leaves

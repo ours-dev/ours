@@ -25,7 +25,6 @@ namespace {
     std::atomic<u64> GIVE_WAYS{0};
 
     using Transaction = kconcurrent::ChainLockTransaction;
-    using ChainGuard = kconcurrent::ChainLockGuard<ChainSpinLock>;
 
     /// One attempt of a contended acquire or release found a lock held by an
     /// older walk.
@@ -440,7 +439,7 @@ auto Mutex::release_slowpath(Thread *current_thread, State old_mutex_state) -> v
     // woken thread, and the one this thread's lost weight may now let ahead of
     // it, from preempting it while it holds the locks.
     auto const attempt = [&]() TA_NO_THREAD_SAFETY_ANALYSIS -> Transaction::Result<> {
-        kconcurrent::ChainLockGuard<ChainSpinLock> const queue_guard{m_waiters.get_lock().lock()};
+        ChainGuard const queue_guard{m_waiters.get_lock().lock()};
         old_mutex_state = m_state.load(std::memory_order_relaxed);
         // Stable under the lock: only the woken waiter clears it, holding it.
         bool const on_its_way = !!(old_mutex_state & State::Woken);

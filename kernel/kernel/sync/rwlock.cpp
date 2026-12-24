@@ -17,7 +17,6 @@ using task::Thread;
 using task::WaiterState;
 using task::WaitMode;
 using Transaction = kconcurrent::ChainLockTransaction;
-using ChainGuard = kconcurrent::ChainLockGuard<ChainSpinLock>;
 
 // The state word keeps a holder's address without its low three bits.
 static_assert(alignof(Thread) >= 8);

@@ -142,7 +142,7 @@ two deadlock.
 ## ours::time::Timer::trylock_or_cancel
 
 ```cpp
-auto trylock_or_cancel(kconcurrent::ChainLockGuard<sync::ChainSpinLock> &guard) -> bool;
+auto trylock_or_cancel(sync::ChainGuard &guard) -> bool;
 ```
 
 For handlers: takes |guard|'s lock, or gives up because this timer is being
