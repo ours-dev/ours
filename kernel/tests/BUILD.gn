@@ -63,6 +63,11 @@ kernel_test("preempt") {
   deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
 }
 
+kernel_test("yield_to") {
+  sources = [ "yield_to_test.cpp" ]
+  deps = _HEADER_DEPS
+}
+
 kernel_test("sleep") {
   sources = [ "sleep_test.cpp" ]
   deps = _HEADER_DEPS
@@ -248,6 +253,18 @@ kernel_test("idle") {
 kernel_test("mutex_stress") {
   sources = [ "mutex_stress.cpp" ]
   deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
+}
+
+kernel_test("sched_stress") {
+  sources = [
+    "sched_stress.cpp",
+    "scheduler_test_access.hpp",
+  ]
+  deps = _HEADER_DEPS + [
+           "//kernel/lib/arch:headers",
+           "//kernel/lib/gktl:headers",
+           "//kernel/lib/sched_domain:headers",
+         ]
 }
 
 kernel_test("mutex_handoff") {
@@ -479,6 +496,8 @@ source_set("kernel.tests") {
     ":ktest_fixture",
     ":ktest_param",
     ":sampler_claim",
+    ":sched_stress",
+    ":yield_to",
     ":semaphore",
     ":sched_domain",
     ":steal_policy",

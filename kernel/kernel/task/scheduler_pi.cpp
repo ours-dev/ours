@@ -57,7 +57,8 @@ class Scheduler::Pi {
 /// left, so dequeuing it would take it off a queue it is not in and would leave the queue's count
 /// and weight one thread short. That window is the two locks of a move, which no thread waits for
 /// while it is in, so this waits for it to close, outside the lock, and reads where the thread is
-/// again.
+/// again. SchedulerState::is_settled_on() asks both questions, in the order that a move which ends
+/// between them cannot slip through.
 ///
 /// A thread that is on no queue and not running -- one that has not started, or is asleep -- has
 /// only its profile to recompute: its weight is read when it is enqueued, which is when it wakes.
@@ -107,8 +108,7 @@ auto Scheduler::Pi::common(Upstream &upstream, Thread &thread,
         auto &scheduler = Scheduler::Current::get(which_cpu);
         Guard<sync::SpinLock, IrqSave> guard{scheduler.get_lock()};
 
-        if (context.curr_cpu() != which_cpu ||
-            context.runqueue_state().is_transient_state_migrating()) {
+        if (!context.is_settled_on(which_cpu)) {
             arch::spin_hint();
             continue;
         }

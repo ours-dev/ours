@@ -244,26 +244,6 @@ Zircon `Scheduler::ChangeCpuAffinity` path (names from memory); Linux `__set_cpu
 **Acceptance**
 A test narrows the hard affinity of a queued spinner to another CPU and sees it run there and never again on the first, with `steal.test` and `hotplug.test` passing.
 
-## 26. The priority-inheritance walk does not ask whether the thread is queued where its CPU says
-
-**Severity**
-Medium: not reached today, since nothing calls `Scheduler::Pi::common()`.
-
-**Symptom**
-Latent, cannot be triggered today: nothing calls `Scheduler::Pi::common()`. (A drift in `m_num_queued_threads` or `m_total_weight` hurts more since `steal()`: they used to be written and not read to decide anything, and now choose a victim and an amount. The window is also up to `MAX_BATCH` threads wide, and a thread waits there for the ones before it to be queued on the thief.) It reads the thread's `curr_cpu()`, takes that CPU's run queue lock and, for a Ready thread, dequeues and re-enqueues it. A thread in the Migrating window (taken off a queue by `deactivate_thread()` and not yet queued again) still names its old CPU, and is Ready, so the walk would dequeue it from a queue it is not in: `Scheduler::dequeue_thread()` decrements `m_num_queued_threads` and `m_total_weight` without a membership test, and the re-enqueue would put the thread on the old CPU's queue while it is activated on another. Read off the code, not run. The window is `deactivate()`'s and `steal()`'s.
-
-**Cause**
-`assert_thread_in_scheduler()` checks the CPU, not the queue, and the Migrating transient state is not looked at.
-
-**Change**
-Look at the transient state under the lock (the thread's `RunQueueState`) and skip the dequeue and re-enqueue when it is Migrating, leaving the new priority to be read when the thread is activated.
-
-**Reference**
-None, this project's own design.
-
-**Acceptance**
-A test changes the priority of a thread while another CPU moves it (a stress with `steal()` running) and ends with the queue counts equal to the queues' contents.
-
 ## 30. `DpcRunner::enqueue()` resolves the CPU twice
 
 **Severity**

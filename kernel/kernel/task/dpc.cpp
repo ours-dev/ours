@@ -4,6 +4,7 @@
 #include <ours/lockdep.hpp>
 #include <ours/task/scheduler.hpp>
 #include <ours/task/thread.hpp>
+#include <ours/time/clock.hpp>
 
 #include <new>
 
@@ -19,6 +20,31 @@ namespace {
         "Normal",
         "High",
     };
+
+    /// How often a worker on its way out is looked at again.
+    constexpr auto EXIT_POLL = Microseconds(100);
+
+    /// Waits until |thread|, which has nothing left to do but exit, is Dead.
+    ///
+    /// Returns:
+    ///   - Ok: it is Dead.
+    ///   - TimeOut: |deadline| passed first.
+    auto wait_until_dead(task::Thread &thread, time::Deadline const deadline) -> Status {
+        while (true) {
+            {
+                Guard<sync::ChainSpinLock, lockdep::IrqSave> guard{thread.get_pi_lock()};
+                if (thread.is_state_dead()) {
+                    return Status::Ok;
+                }
+            }
+            if (time::SteadyClock::now() >= deadline.when()) {
+                return Status::TimeOut;
+            }
+            // Asleep, not spinning: the thread may be waiting for this CPU. The
+            // sleep is not interruptible, so it has no other answer than Ok.
+            auto _ = task::Thread::Current::sleep_for(EXIT_POLL, task::Interruptible::No);
+        }
+    }
 } // namespace
 
 auto DpcRunner::Queue::start(char const *name, CpuNum cpu) -> Status {
@@ -91,6 +117,12 @@ auto DpcRunner::Queue::stop(time::Deadline const deadline) -> Status {
         m_event.signal();
     }
     if (auto const status = m_stopped.wait(deadline); status != Status::Ok) {
+        return status;
+    }
+    // The signal comes from a worker that has still to exit, and one preempted
+    // on the way is queued on its CPU. Thread::Current::exit() turns preemption
+    // off before it sets Dead, so a Dead worker is never queued again.
+    if (auto const status = wait_until_dead(*m_thread, deadline); status != Status::Ok) {
         return status;
     }
     m_thread = nullptr;
@@ -183,12 +215,22 @@ auto DpcRunner::start_workers(CpuNum cpu) -> void {
     }
 }
 
-/// One level after another: a worker still in a long callback holds up the
-/// levels after it, each until |deadline|, and the first failure is kept.
+/// Normal first: a worker that exits queues the Dpc that frees it on its CPU's
+/// Normal queue, so with that queue's worker gone, no other is freed while its
+/// stop() still reads it. The rest follow one after another: one still in a long
+/// callback holds up those after it, and the first failure is kept.
 auto DpcRunner::stop_workers(CpuNum const cpu, time::Deadline const deadline) -> Status {
     auto &runner = Current::get(cpu);
-    auto status = Status::Ok;
+    auto &normal = runner.m_dpc_queues[static_cast<usize>(Level::Normal)];
+    auto status = normal.stop(deadline);
+    // Still there, it would free the others as they exit.
+    if (status == Status::TimeOut) {
+        return status;
+    }
     for (auto &queue: runner.m_dpc_queues) {
+        if (&queue == &normal) {
+            continue;
+        }
         if (auto const stopped = queue.stop(deadline);
             stopped != Status::Ok && status == Status::Ok) {
             status = stopped;

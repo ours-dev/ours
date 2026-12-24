@@ -175,10 +175,6 @@ auto RoundRobin::yield_thread(RunQueue &rq, Thread *curr) -> void {
 auto RoundRobin::yield_to_thread(RunQueue &rq, Thread *curr, Thread *next) -> Status {
     rq.queue<Discipline::Normal>().verify();
 
-    if (!next->scheduler_state().runqueue_state().is_active()) {
-        return Status::BadState;
-    }
-
     charge(rq, curr);
     rq.nominate_next_thread(next);
     return Status::Ok;

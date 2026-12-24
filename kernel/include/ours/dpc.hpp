@@ -115,16 +115,20 @@ class DpcRunner {
     /// thread pinned to a CPU cannot be placed until that CPU is online.
     static auto start_workers(CpuNum cpu) -> void;
 
-    /// Stops |cpu|'s worker threads so no thread pinned to |cpu| is left to run there, as taking
-    /// the CPU offline needs. Each worker leaves at its next Dpc boundary; a Dpc it has not started
-    /// stays queued, as does every one enqueued on |cpu| from now on, until start_workers() runs
-    /// again. Waits for each worker until |deadline|: TimeOut leaves the rest stopping, and a later
-    /// call waits for them again. BadState when |cpu| has no workers.
+    /// Stops |cpu|'s worker threads, as taking the CPU offline needs.
     ///
-    /// The workers are not joined: a thread's exit queues its reaping Dpc on its own CPU's Normal
-    /// queue, which that Normal worker would be waiting on; each worker frees itself through that
-    /// Dpc once the CPU has a Normal worker again. The caller serialises this with start_workers()
-    /// for the same CPU.
+    /// Behavior: Each worker leaves at its next Dpc boundary, the Normal one before the others, and
+    /// a Dpc not yet started stays queued, as does every one enqueued on |cpu| until
+    /// start_workers(). The workers are not joined: an exit queues the Dpc that frees the thread on
+    /// |cpu|'s Normal queue, so each is freed once that queue is served again.
+    ///
+    /// Returns:
+    ///   - Ok: every worker is Dead, so none is queued on |cpu| again.
+    ///   - TimeOut: one did not leave by |deadline|; a later call waits for the rest.
+    ///   - BadState: a worker was stopped already, or |cpu| has none; the rest are still waited for.
+    ///
+    /// Pre:
+    ///   - No start_workers() or stop_workers() for |cpu| runs at the same time.
     [[nodiscard]]
     static auto stop_workers(CpuNum cpu, time::Deadline deadline) -> Status;
 

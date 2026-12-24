@@ -185,8 +185,6 @@ namespace task {
         /// Makes the thread runnable or running; paired with Thread::suspend.
         auto resume() -> Status;
 
-        auto detach_and_resume() -> Status;
-
         auto suspend() -> Status {
             return suspend_or_kill(SuspendOrKillOp::Suspend);
         }
@@ -714,6 +712,16 @@ namespace task {
 
         static auto yield() -> void;
 
+        /// Gives the CPU to |next|, which is queued on this one.
+        ///
+        /// Behavior: |next| is picked at the reschedule this call makes, ahead
+        /// of what the discipline would choose. The caller stays queued. |next|
+        /// must stay a valid thread for the length of the call.
+        ///
+        /// Returns:
+        /// - Ok: |next| ran before the caller ran again.
+        /// - BadState: |next| is the caller, not queued on this CPU, of another
+        ///   discipline, or its PI lock is held elsewhere. Nothing was done.
         static auto yield_to(Self *next) -> Status;
 
         static auto migrate_to(CpuNum dest) -> void;
