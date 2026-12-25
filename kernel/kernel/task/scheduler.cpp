@@ -236,7 +236,7 @@ auto Scheduler::init_first_thread(Thread *thread, CpuNum cpunum) -> void {
     // it is the thread the CPU booted on, or was handed by task::init(). So it
     // is installed directly, with its slice clock started now, and named as
     // the idler this scheduler falls back to when it runs out of work -- the
-    // seat evaluate_next_thread() and put_prev_thread()/set_next_thread()
+    // seat prepare_next_thread() and put_prev_thread()/set_next_thread()
     // consult through m_idle_thread, which nothing else ever wrote.
     self.m_run_queue.m_curr_thread = thread;
     self.m_run_queue.m_curr_started_time = self.m_run_queue.m_clock_source.update_clock();
@@ -594,7 +594,7 @@ auto Scheduler::set_next_thread(Thread *next) -> void {
     set_slice_deadline(next);
 }
 
-auto Scheduler::evaluate_next_thread(Thread *curr, Mode const mode) -> Thread * {
+auto Scheduler::prepare_next_thread(Thread *curr, Mode const mode) -> Thread * {
     auto *const next = pick_next_thread(curr);
     // A thread that is on a stack is in no queue but the one of the CPU it is on, and this CPU is
     // past the switches it made, so a pick finds none.
@@ -795,7 +795,7 @@ auto Scheduler::reschedule_common(Thread *curr, Mode mode) -> void {
         m_run_queue.m_migrating_threads.push_back(*curr);
     }
 
-    auto const next = evaluate_next_thread(curr, mode);
+    auto const next = prepare_next_thread(curr, mode);
 
     // This reschedule is what a request for one on this CPU asked for, so it
     // is consumed here, whichever thread was chosen. Left set, it outlived

@@ -595,7 +595,7 @@ namespace task {
 
         /// Owned by the runqueue: the lock of the scheduler this thread is on
         /// (`Scheduler::of(curr_cpu()).get_lock()`) protects it. The scheduler reads
-        /// and writes it under that lock throughout (enqueue/dequeue, evaluate_next_thread,
+        /// and writes it under that lock throughout (enqueue/dequeue, prepare_next_thread,
         /// put_prev/set_next); the PI paths that touch the profile do so while the thread is off a
         /// runqueue or with the runqueue lock also held. Not TA_GUARDED, because the analysis needs
         /// a capability expression and "whichever runqueue this thread is on" is a value read out

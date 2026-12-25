@@ -440,7 +440,7 @@ class Scheduler {
     /// Returns:
     ///   - The thread to run, |curr| among them.
     TA_REQUIRES(get_lock())
-    auto evaluate_next_thread(Thread *curr, Mode mode) -> Thread *;
+    auto prepare_next_thread(Thread *curr, Mode mode) -> Thread *;
 
     /// Sets this CPU's preemption deadline to the end of |thread|'s slice, and none for the idle
     /// thread.

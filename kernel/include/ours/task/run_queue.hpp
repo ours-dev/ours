@@ -184,7 +184,7 @@ class RunQueue {
     ///
     /// Behavior: the nomination and the choice are two critical sections.
     /// Scheduler::yield_to_thread() records |next| and drops the lock;
-    /// reschedule_common() reads it. evaluate_next_thread() already returns
+    /// reschedule_common() reads it. prepare_next_thread() already returns
     /// the next thread, so this slot is the only write.
     FORCE_INLINE
     auto nominate_next_thread(Thread *next) -> void {
