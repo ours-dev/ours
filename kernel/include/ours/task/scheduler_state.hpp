@@ -80,6 +80,27 @@ class CpuAffinity {
         m_hard_affinity = &affinity_mask;
     }
 
+    /// The current hard-affinity mask.
+    [[nodiscard]]
+    FORCE_INLINE
+    auto hard_mask() const -> CpuMask {
+        return m_hard_affinity->load(std::memory_order_relaxed);
+    }
+
+    /// Whether the hard-affinity mask includes |cpu|.
+    [[nodiscard]]
+    FORCE_INLINE
+    auto hard_allows(CpuNum const cpu) const -> bool {
+        return hard_mask().test(cpu);
+    }
+
+    /// Whether the hard-affinity mask shares at least one CPU with |mask|.
+    [[nodiscard]]
+    FORCE_INLINE
+    auto hard_intersects(CpuMask const &mask) const -> bool {
+        return (hard_mask() & mask).any();
+    }
+
     [[nodiscard]]
     auto get_available_mask(CpuMask const &mask) const -> CpuMask {
         // Relaxed: this only narrows a candidate set, a CPU that joins between the two loads is

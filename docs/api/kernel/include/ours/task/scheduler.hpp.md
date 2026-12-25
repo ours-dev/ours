@@ -332,6 +332,7 @@ the former.
 ## ours::task::RunQueueGuard
 
 ```cpp
+template <typename Option>
 class RunQueueGuard
 ```
 

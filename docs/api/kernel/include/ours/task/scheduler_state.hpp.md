@@ -56,6 +56,36 @@ anything else wants the copying form. It is an atomic cell because secondaries
 publish themselves into Cpu's Online mask from their own bring-up path, so a
 plain reference would race.
 
+## ours::task::CpuAffinity::hard_mask
+
+```cpp
+[[nodiscard]]
+FORCE_INLINE
+auto hard_mask() const -> CpuMask;
+```
+
+The current hard-affinity mask.
+
+## ours::task::CpuAffinity::hard_allows
+
+```cpp
+[[nodiscard]]
+FORCE_INLINE
+auto hard_allows(CpuNum const cpu) const -> bool;
+```
+
+Whether the hard-affinity mask includes |cpu|.
+
+## ours::task::CpuAffinity::hard_intersects
+
+```cpp
+[[nodiscard]]
+FORCE_INLINE
+auto hard_intersects(CpuMask const &mask) const -> bool;
+```
+
+Whether the hard-affinity mask shares at least one CPU with |mask|.
+
 ## ours::task::Placement
 
 ```cpp

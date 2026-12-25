@@ -79,7 +79,7 @@ auto Scheduler::Pi::common(Upstream &upstream, Thread &thread,
     auto &context = thread.scheduler_state();
 
     auto resched_cpu = INVALID_CPU_NUM;
-    with_thread_rq(thread, [&](RunQueueGuard &guard) {
+    with_thread_rq(thread, [&](auto &guard) {
         auto &scheduler = guard.scheduler();
         scheduler.m_run_queue.m_rqlock.assert_held();
 

@@ -35,6 +35,7 @@ namespace ours::task {
 /// complete.
 auto fair_schedule() -> ustl::Ref<Schedule>;
 
+template <typename Option = IrqSave>
 class RunQueueGuard;
 
 /// The core scheduler per cpu.
@@ -45,7 +46,6 @@ class Scheduler {
     /// Scheduling mode.
     // [[=derive(Debug)]]
     enum class Mode {
-        Idle,
         Regular,
         Preempt,
         /// The caller gives the CPU up and stays runnable (Schedule's yield_thread).
@@ -263,6 +263,7 @@ class Scheduler {
 
   private:
     friend class Thread::Current;
+    template <typename>
     friend class RunQueueGuard;
     /// The tests' reading of a CPU's queue and placing of its threads, under its
     /// run queue lock (kernel/tests/scheduler_test_access.hpp).
@@ -326,10 +327,10 @@ class Scheduler {
     /// |f| takes a RunQueueGuard &, whose scheduler() is that CPU's. The analysis does not follow a
     /// lock into a lambda, so an |f| that needs the lock starts with
     /// m_run_queue.m_rqlock.assert_held().
-    template <typename F>
+    template <typename Option = IrqSave, typename F>
     static auto with_target_rq(Thread *thread, CpuNum first, F f) -> CpuNum;
 
-    template <typename F>
+    template <typename Option = sync::NoIrqSave, typename F>
     static auto with_thread_rq(Thread &thread, F f) -> void;
 
     /// Moves threads that wait in |source|'s queue to this one, as far as |budget_for| allows.
@@ -430,7 +431,7 @@ class Scheduler {
     /// Returns:
     ///   - Never null: the idle thread when nothing else is runnable, and for the transition.
     TA_REQUIRES(get_lock())
-    auto pick_next_thread(Thread *curr) -> Thread *;
+    auto pick_next_thread(Thread *curr, bool is_blocking) -> Thread *;
 
     /// Picks the next thread and, when it is not |curr|, hands the CPU over to it: |curr| is put
     /// back and the next one taken up.
@@ -476,7 +477,7 @@ class Scheduler {
     auto set_state(State state, bool on) -> void;
 
     TA_REQUIRES(get_lock())
-    auto put_prev_thread(Thread *thread) -> void;
+    auto put_prev_thread(Thread *thread, bool is_blocking) -> void;
 
     TA_REQUIRES(get_lock())
     auto set_next_thread(Thread *thread) -> void;
@@ -507,6 +508,7 @@ inline auto Scheduler::of(CpuNum cpu) -> Scheduler & {
 ///
 /// Every change to what a run queue holds or to its order is made under one of these, so the
 /// running thread is charged for what it ran before anything moves.
+template <typename Option>
 class TA_SCOPED_CAPABILITY RunQueueGuard {
   public:
     TA_NO_THREAD_SAFETY_ANALYSIS
@@ -531,17 +533,19 @@ class TA_SCOPED_CAPABILITY RunQueueGuard {
     USTL_NO_MOVEABLE_AND_COPYABLE(RunQueueGuard);
 
     Scheduler &m_scheduler;
-    Guard<sync::SpinLock, IrqSave> m_guard;
+    Guard<sync::SpinLock, Option> m_guard;
 };
 
-template <typename F>
+RunQueueGuard(Scheduler &) -> RunQueueGuard<IrqSave>;
+
+template <typename Option, typename F>
 auto Scheduler::with_thread_rq(Thread &thread, F f) -> void {
     auto &state = thread.scheduler_state();
     for (;;) {
         auto const cpu = state.curr_cpu();
         auto &self = of(cpu);
         {
-            RunQueueGuard guard{self};
+            RunQueueGuard<Option> guard{self};
             // A thread that is Migrating is on no queue and still names the CPU it left. That
             // window is the two locks of a move, which no thread waits for while it is in it.
             auto const at = state.placement();
