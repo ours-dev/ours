@@ -2,6 +2,9 @@
 """`./ours ticket` (.agents/tasks/ticket-system/DESIGN.md)."""
 from __future__ import annotations
 
+import contextlib
+import io
+import os
 import subprocess
 import sys
 import tempfile
@@ -9,10 +12,11 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from ours.common.gitdiff import git_env  # noqa: E402
-from ours.ticket import model, store  # noqa: E402
+from ours.ticket import model, run, store  # noqa: E402
 
 EXAMPLE = """\
 id: T-0001
@@ -138,6 +142,10 @@ class Transitions(unittest.TestCase):
     def test_a_refusal_says_who_holds_the_ticket(self):
         with self.assertRaisesRegex(model.Refused, "T-0001 is held by agents/codex/other"):
             model.claim(claimed(OTHER), ME, START + HOUR, worktree="~/w", branch="b")
+
+    def test_a_refusal_says_what_to_do_first(self):
+        with self.assertRaisesRegex(model.Refused, "claim` it first"):
+            model.block(opened(), ME, START, "which way?")
 
     def test_an_owner_is_agents_tool_session(self):
         for bad in ("claude", "agents/claude", "agents/claude/a b", "agents//x"):
@@ -277,6 +285,131 @@ class Storage(Repository):
         self.git("worktree", "add", "-q", str(self.base / "looking"), "tickets")
         with self.assertRaisesRegex(store.StoreError, "checked out.*looking"):
             store.Store(self.repo).transact(append)
+
+class Command(Repository):
+    def ticket(self, *argv, agent=ME, now=START, cwd=None):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), \
+                mock.patch.dict(os.environ, {"OURS_AGENT": agent}):
+            status = run.main(list(argv), now=now, cwd=cwd or self.repo)
+        return status, out.getvalue(), err.getvalue()
+
+    def ok(self, *argv, **options):
+        status, out, err = self.ticket(*argv, **options)
+        self.assertEqual((status, err), (0, ""), argv)
+        return out
+
+    def new(self, title="a title", severity="Medium", **options):
+        return self.ok("new", "--title", title, "--module", "mm", "--severity", severity, **options)
+
+    def stored(self, number=1):
+        path = f"T/{number:04d}.md"
+        return model.parse(store.Store(self.repo).read()[path], path)
+
+    def test_new_numbers_tickets_and_writes_the_board(self):
+        self.assertIn("T-0001", self.new("first | one", "High"))
+        self.assertIn("T-0002", self.new("second", cwd=self.other))
+        files = store.Store(self.repo).read()
+        self.assertEqual(sorted(files), ["BOARD.md", "NEXT", "T/0001.md", "T/0002.md"])
+        self.assertIn("| T-0001 | High | open | 2026-12-28 | - | mm | first \\| one |", files["BOARD.md"])
+        self.assertIn("| T-0002 |", files["BOARD.md"])
+
+    def test_claim_records_the_worktree_and_branch_it_runs_in(self):
+        self.new()
+        with mock.patch.dict(os.environ, {"HOME": str(self.base)}):
+            self.ok("claim", "T-0001", cwd=self.other)
+        ticket = self.stored()
+        self.assertEqual((ticket.owner, ticket.worktree, ticket.branch), (ME, "~/other", "side"))
+        self.assertIn("| T-0001 | Medium | claimed |", store.Store(self.repo).read()["BOARD.md"])
+
+    def test_a_detached_head_cannot_claim(self):
+        self.new()
+        self.git("switch", "-q", "--detach", cwd=self.other)
+        status, _, err = self.ticket("claim", "1", cwd=self.other)
+        self.assertEqual((status, self.stored().state), (1, "open"))
+        self.assertIn("detached", err)
+
+    def test_every_change_but_done_from_the_command_line(self):
+        self.new()
+        for argv, state in ((("claim", "T-0001"), "claimed"), (("note", "T-0001", "seen it"), "claimed"),
+                            (("release", "T-0001"), "open"), (("claim", "T-0001"), "claimed"),
+                            (("block", "T-0001", "which way?"), "blocked"),
+                            (("unblock", "T-0001", "left"), "open"),
+                            (("due", "T-0001", "2027-03-01", "--reason", "waits"), "open"),
+                            (("wontfix", "T-0001", "--reason", "not a fault"), "wontfix"),
+                            (("reopen", "T-0001", "--reason", "it is"), "open")):
+            self.ok(*argv)
+            self.assertEqual(self.stored().state, state, argv)
+        self.assertEqual(len(self.stored().log), 10)
+
+    def test_show_prints_the_record_and_its_marks(self):
+        self.new(severity="High")
+        self.ok("claim", "T-0001")
+        out = self.ok("show", "T-0001", now=START + 5 * DAY)
+        self.assertIn("id: T-0001\n", out)
+        self.assertIn("overdue", out)
+        self.assertIn("lapsed: no progress for 48 hours", out)
+
+    def test_detail_is_read_from_a_file(self):
+        (self.base / "detail.md").write_text("Symptom: it breaks.\n\n## Log\n\nquoted\n")
+        self.ok("new", "--title", "t", "--module", "mm", "--severity", "Low",
+                "--detail", str(self.base / "detail.md"))
+        self.assertEqual(self.stored().detail, "Symptom: it breaks.\n\n## Log\n\nquoted")
+
+    def test_list_puts_overdue_first_and_blocked_apart(self):
+        self.new("later", "Low")
+        self.new("urgent", "High")
+        self.new("asks", "Medium")
+        self.new("gone", "Medium")
+        self.new("very late", "Low")
+        self.ok("claim", "3")
+        self.ok("block", "3", "which way?")
+        self.ok("wontfix", "4", "--reason", "no")
+        self.ok("due", "5", "2026-12-24", "--reason", "promised")
+        out = self.ok("list")
+        lines = out.splitlines()
+        self.assertEqual([line.split()[0] for line in lines if line.startswith("T-")],
+                         ["T-0005", "T-0002", "T-0001", "T-0003"])
+        self.assertIn("overdue", lines[0])
+        self.assertLess(out.index("waiting on you"), out.index("T-0003"))
+        self.assertIn("which way?", out)
+        self.assertNotIn("T-0004", out)
+        self.assertIn("T-0004", self.ok("list", "--all"))
+
+    def test_an_empty_list_says_so(self):
+        self.assertIn("no open tickets", self.ok("list"))
+
+    def test_an_agent_must_be_named_to_change_anything(self):
+        status, _, err = self.ticket("new", "--title", "t", "--module", "m", "--severity", "Low", agent="")
+        self.assertEqual(status, 1)
+        self.assertIn("OURS_AGENT", err)
+        self.assertIn("no open tickets", self.ok("list", agent=""))
+
+    def test_a_ticket_that_is_not_there_is_refused(self):
+        for argv in (("show", "T-0009"), ("claim", "T-0009"), ("claim", "nine")):
+            status, _, err = self.ticket(*argv)
+            self.assertEqual(status, 1, argv)
+            self.assertIn("ticket", err)
+
+    def test_a_number_is_never_handed_out_again(self):
+        self.new()
+        store.Store(self.repo).transact(lambda files: ({"NEXT": "1\n"}, "by hand", None))
+        status, _, err = self.ticket("new", "--title", "t", "--module", "m", "--severity", "Low")
+        self.assertEqual(status, 1)
+        self.assertIn("T/0001.md", err)
+
+    def test_two_processes_claim_one_ticket(self):
+        self.new()
+        cli = Path(__file__).resolve().parents[1] / "cli.py"
+        claims = {agent: subprocess.Popen(
+            [sys.executable, str(cli), "ticket", "claim", "T-0001", "--agent", agent], cwd=tree,
+            env=git_env(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            for agent, tree in ((ME, self.repo), (OTHER, self.other))}
+        results = {agent: (*child.communicate(), child.returncode) for agent, child in claims.items()}
+        winner = self.stored().owner
+        loser = OTHER if winner == ME else ME
+        self.assertEqual((results[winner][2], results[loser][2]), (0, 1), results)
+        self.assertIn(f"held by {winner}", results[loser][1])
 
 if __name__ == "__main__":
     unittest.main()

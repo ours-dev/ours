@@ -159,6 +159,8 @@ def _require(ticket: Ticket, *states: str) -> None:
     if ticket.state not in states:
         hint = {"blocked": "; `unblock` it with the answer first",
                 "done": "; `reopen` it", "wontfix": "; `reopen` it"}.get(ticket.state, "")
+        if ticket.state == "open" and "claimed" in states:
+            hint = "; `claim` it first"
         raise Refused(f"{ticket.name} is {ticket.state}{hint}")
 
 
