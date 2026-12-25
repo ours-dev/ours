@@ -4,6 +4,7 @@
 // Keep.*: a reschedule that picks the running thread again leaves it where it is.
 #include <ours/cpu.hpp>
 #include <ours/cpu_mask.hpp>
+#include <ours/task/auto_preempt_disabler.hpp>
 #include <ours/task/scheduler.hpp>
 #include <ours/task/scheduler_common.hpp>
 #include <ours/task/thread.hpp>
@@ -12,6 +13,7 @@
 
 #include <atomic>
 
+#include "scheduler_test_access.hpp"
 #include <arch/spin_hint.hpp>
 #include <ktest/ktest.hpp>
 #include <logz4/log.hpp>
@@ -19,6 +21,7 @@
 namespace ours {
 namespace {
     using task::Scheduler;
+    using task::SchedulerTestAccess;
     using task::Thread;
 
     constexpr auto LOST_AFTER = Seconds(5);
@@ -35,18 +38,25 @@ namespace {
         return 0;
     }
 
+    KTEST(Scheduler, CurrentAndOfAgreeWhenPinned) {
+        task::AutoPreemptDisabler const no_preemption;
+        auto const here = Cpu::id();
+        EXPECT_TRUE(&Scheduler::current() == &Scheduler::of(here),
+                    "current() is this CPU's scheduler");
+    }
+
     KTEST(Keep, ARescheduleThatPicksTheRunningThreadLeavesItThere) {
         auto *const self = Thread::Current::get();
         auto const here = Cpu::id();
         self->set_cpu_affinity_hard(CpuMask::of(here));
 
-        auto const kept_before = Scheduler::Current::num_kept(here);
+        auto const kept_before = SchedulerTestAccess::num_kept(here);
         auto const start = time::SteadyClock::now();
         for (usize i = 0; i < RESCHEDULES; ++i) {
             Thread::Current::reschedule();
         }
         auto const took = Nanoseconds(time::SteadyClock::now() - start).count();
-        auto const kept = Scheduler::Current::num_kept(here) - kept_before;
+        auto const kept = SchedulerTestAccess::num_kept(here) - kept_before;
         self->set_cpu_affinity_hard(cpu_all_mask());
 
         log::info("keep: {} reschedules, {} kept the running thread, {} ns each", RESCHEDULES, kept,

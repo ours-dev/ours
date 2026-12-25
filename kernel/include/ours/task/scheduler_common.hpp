@@ -105,8 +105,7 @@ static_assert(
 /// then divide by it.
 static_assert(MIN_WEIGHT > Weight{0});
 
-/// The smallest slice a thread is meant to be given in a single round. A constant, since it never
-/// varied per CPU.
+/// The unit a scheduling period is counted in (SCHEDULING_PERIOD_GRANS). No slice is held to it.
 constexpr auto MIN_SCHED_GRANULARITY = Milliseconds(1);
 
 /// The targeted latency, which is the length of a turn (scheduling_period()). A smaller one gets

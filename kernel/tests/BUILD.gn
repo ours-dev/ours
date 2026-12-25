@@ -355,6 +355,17 @@ kernel_test("override_stress") {
   deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
 }
 
+kernel_test("block_weight") {
+  sources = [
+    "block_weight_test.cpp",
+    "scheduler_test_access.hpp",
+  ]
+  deps = _HEADER_DEPS + [
+           "//kernel/lib/arch:headers",
+           "//kernel/lib/kconcurrent:headers",
+         ]
+}
+
 kernel_test("fair_debt") {
   sources = [
     "fair_debt_test.cpp",
@@ -600,6 +611,7 @@ source_set("kernel.tests") {
     ":affinity",
     ":placement",
     ":balancer",
+    ":block_weight",
     ":keep",
     ":charge",
     ":handoff",

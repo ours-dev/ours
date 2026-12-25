@@ -85,9 +85,11 @@ class IdleThread {
     [[nodiscard]]
     static auto halted_time(CpuNum cpu, TimePoint<> now) -> Duration;
 
-    /// The CPU has halted since it was last started, after which nothing on
-    /// it runs until it is started again: it went offline, or arrived after
-    /// its start was withdrawn. What arch_deactivate_cpu() waits for.
+    /// Whether the CPU has halted since it was last started, after which nothing on it runs until
+    /// it is started again.
+    ///
+    /// Behavior: it went offline, or arrived after its start was withdrawn. take_cpu_offline()
+    /// waits for this before it resets the CPU.
     [[nodiscard]]
     auto has_halted() const -> bool {
         return m_halted.load(std::memory_order_acquire);

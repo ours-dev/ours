@@ -21,9 +21,13 @@ the branch go back.
    intended, and several conflict classes have a standing answer —
    append-only change records concatenate; a deleted file whose job a newer
    mechanism took stays deleted; both sides' enums union.
-2. **Verify the branch whole.** `./ours test`
-   -- both images and the host
-   tests, with the disk if the branch carries disk work (`DISK=<file>`) -- and
+2. **Verify the branch's changes.** `./ours commit --base baseline/20260824` --
+   the checks, the tools' tests if tools changed, the host tests, the boots,
+   and every kernel test suite covering the modules changed on the branch
+   (`build/test_scopes.json`), skipping images and suites that already passed
+   for the same artifact hashes. Full `ktest sel=all` runs in CI (or locally
+   with `--full` when desired). With the disk if the branch carries disk work
+   (`DISK=<file> ./ours commit --base baseline/20260824`, never skipped). Then
    boot the shape each new suite needs. A conflict resolution that compiles
    but changes a walk's semantics passes nothing; run the suites that name the
    resolved feature.

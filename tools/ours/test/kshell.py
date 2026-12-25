@@ -303,7 +303,7 @@ def main(argv: list[str]) -> int:
                 passed = judge(command, lines)
             results.append(passed)
             if ktest:
-                console.drain(AFTER_VERDICT)
+                console.settle()
     finally:
         console.close()
         print(f"log: {console.log_path}")

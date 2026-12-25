@@ -302,7 +302,7 @@ auto Fair::update_vlag(RunQueue &runtime, SchedulerState &object) -> void {
 /// what it does. Whether it then loses the CPU is for the reschedule that
 /// follows a wakeup to say.
 auto Fair::collect_debt(RunQueue &runtime) -> void {
-    auto &ctx = runtime.current_thread()->scheduler_state();
+    auto &ctx = runtime.current()->scheduler_state();
     if (ctx.discipline() != Discipline::Normal || !ctx.runqueue_state().is_active()) {
         return;
     }
@@ -367,7 +367,7 @@ auto Fair::dequeue_thread(RunQueue &runtime, Thread *thread, DequeueOptions opti
     auto &rq = runtime.queue<Discipline::Normal>();
     rq.verify();
 
-    auto const current_thread = runtime.current_thread();
+    auto const current_thread = runtime.current();
     auto const is_current_thread = thread == current_thread;
     update_thread(runtime, current_thread);
 
@@ -392,7 +392,7 @@ auto Fair::enqueue_thread(RunQueue &runtime, Thread *thread, EnqueueOptions opti
     auto &rq = runtime.queue<Discipline::Normal>();
     rq.verify();
 
-    auto const current_thread = runtime.current_thread();
+    auto const current_thread = runtime.current();
     auto const is_current_thread = thread == current_thread;
 
     auto &ctx = thread->scheduler_state();
@@ -451,7 +451,7 @@ auto Fair::on_thread_unpark(RunQueue &runtime, Thread *thread) -> void {
     // Where the wakeup landed. Nothing else records this, and it is what a
     // future select_target_cpu() needs to keep a woken thread near the cpu
     // that woke it rather than scattering it across the machine.
-    thread->scheduler_state().m_wake_cpu = runtime.which_cpu();
+    thread->scheduler_state().m_wake_cpu = runtime.cpu();
     thread->scheduler_state().m_fair.is_awaiting_first_run = true;
 }
 
@@ -569,7 +569,7 @@ auto Fair::slice_left(RunQueue &runtime, Thread *next) -> SchedDuration {
 
     auto &ctx = next->scheduler_state();
     // The thread switched to becomes the current one after this.
-    auto const had_the_cpu = next == runtime.current_thread();
+    auto const had_the_cpu = next == runtime.current();
 
     // Of those that count, the first to be owed service: among the ones that win as
     // soon as they are, and among the ones that also have to wait for |next| to owe.
@@ -651,7 +651,7 @@ auto Fair::yield_to_thread(RunQueue &runtime, Thread *curr, Thread *next) -> Sta
     runtime.queue<Discipline::Normal>().verify();
 
     update_thread(runtime, curr);
-    runtime.nominate_next_thread(next);
+    runtime.nominate(next);
     return Status::Ok;
 }
 

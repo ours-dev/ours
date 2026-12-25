@@ -23,6 +23,19 @@ namespace {
     using task::Scheduler;
     using task::Thread;
 
+    static_assert(
+        [] {
+            task::RunQueueState membership;
+            auto const initial = membership.is_active();
+            membership.on_enqueue();
+            auto const enqueued = membership.is_active();
+            membership.on_dequeue();
+            auto const removed = membership.is_active();
+            membership.on_enqueue();
+            return !initial && enqueued && !removed && membership.is_active();
+        }(),
+        "a thread competes from enqueue to dequeue and competes again after restore");
+
     constexpr auto LOST_AFTER = Seconds(5);
     constexpr auto POLL_INTERVAL = Milliseconds(1);
     constexpr auto NAP = Milliseconds(200);

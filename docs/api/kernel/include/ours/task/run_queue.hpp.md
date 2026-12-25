@@ -9,22 +9,15 @@
 class RunQueue
 ```
 
-Data required for executing the scheduler. The class is passed around to a
-function that will perform the scheduling work and acts as a capability token.
 One CPU's run queue: the lock, the CPU's identity, the scheduler clock, the
-discipline's queue, and the bookkeeping a scheduling decision is made from.
+discipline's queue, and the bookkeeping a scheduling decision is made from. A
+discipline is handed it, and the annotations of Schedule's methods name its
+lock.
 
-It is a class with private fields and exactly one friend, and the public surface
-below is the measured need -- nothing invented, nothing measured left out. It
-used to be a struct of fourteen public fields handed by reference to sixteen
-virtuals, so a discipline could write `rq.clock_source.update_clock()` (moving
-the clock past the one reading a run queue lock is held with, RunQueueGuard),
-`rq.total_weight -= w` (corrupting the generic Scheduler's accounting), or reach
-the whole Scheduler through `Scheduler::of()`.
-
-Deliberately NOT a friend of any discipline. C++ friendship is class-wide:
-`friend class Fair` would hand Fair every private member and make every claim
-above false.
+Its fields are private and Scheduler is the one friend, so that a discipline can
+neither move the clock past the one reading a run queue lock is held with
+(RunQueueGuard) nor change the Scheduler's accounting. C++ friendship is
+class-wide: `friend class Fair` would hand Fair every field.
 
 ## ours::task::RunQueue::mark_preempt_pending
 
@@ -32,17 +25,12 @@ above false.
 auto mark_preempt_pending() -> void;
 ```
 
-Records that this RunQueue's CPU should preempt what it is running.
+Requests preemption on the CPU that owns this queue.
 
-|m_which_cpu|, not add_pending()'s default. The default is the mask of the CPU
-*executing* the call, and a RunQueue is not always the running CPU's:
-Scheduler::do_unpark_thread() reaches into the target CPU's RunQueue from the
-waker, and every entry point of a discipline is handed a RunQueue that may be
-remote for the same reason. Left at the default, a cross-CPU wakeup marked the
-waker as needing to preempt and told the target nothing.
+**Behavior**
 
-This is the one place that rule is written down; callers say
-`mark_preempt_pending()` and the local case falls out of it.
+the queue may be another CPU's, whose running thread is charged by whoever takes
+its lock (RunQueueGuard). Nothing is sent to that CPU.
 
 ## ours::task::RunQueue::lock
 
@@ -50,60 +38,57 @@ This is the one place that rule is written down; callers say
 FORCE_INLINE auto lock() -> lockdep::Lock<sync::SpinLock> &;
 ```
 
-This CPU's run queue for |Disci|.
+The run queue lock, and the capability the annotations of Schedule's methods
+name.
 
-The queues live here, on the object a discipline is already handed, rather than
-on Scheduler. A discipline used to reach its own by recovering the whole
-Scheduler from this one -- `Scheduler::of(rq).rr_run_queue()`, a container_of
-round trip to fetch something that could have been in reach -- and that route is
-what let it reach anything else on the Scheduler too.
+**Behavior**
 
-Selected by the `Discipline` the caller is, which is the framework's own key: it
-is the template argument a discipline already supplies to `Schedule<Derived,
-Discipline>` and already registers under, so the mapping lives here rather than
-in a typedef each discipline writes for itself. The run-queue lock, and the one
-capability every annotation in this subsystem names.
-
-It has to stay publicly nameable even though the member is private: clang
-resolves a thread-safety attribute's argument *with access control on*, so
-`TA_REQUIRES(rq.m_rqlock)` in schedule.hpp would be a hard error rather than a
-warning. TA_RETURN_CAPABILITY makes this accessor and the member one capability
-to the analysis, the same construction `Scheduler::get_lock()` already uses.
-
-This is also the honest limit of the seal: a discipline can still call
-`rq.lock().acquire()`. No design that spells `TA_REQUIRES(param.x)` can close
-that, because the capability must be nameable to be named.
+public though the member is private, because clang checks access on the argument
+of a thread-safety attribute: `TA_REQUIRES(rq.m_rqlock)` in a discipline does
+not compile. Nothing stops a discipline from taking the lock itself.
 
 **Postconditions**
 
 - `TA_RETURN_CAPABILITY(m_rqlock)`
 
-## ours::task::RunQueue::which_cpu
+## ours::task::RunQueue::cpu
 
 ```cpp
 [[nodiscard]]
 FORCE_INLINE
-auto which_cpu() const -> CpuNum;
+auto cpu() const -> CpuNum;
 ```
 
-The CPU this run queue is -- never `Cpu::id()`.
+The CPU that owns this queue.
 
-A RunQueue handed to a discipline is not always the running CPU's:
-`Scheduler::do_unpark_thread()` runs on the waker and mutates the target's
-queue. Reading the executing CPU instead is the mistake this subsystem has
-already made once.
+**Behavior**
 
-## ours::task::RunQueue::current_thread
+this can differ from `Cpu::id()` when a waker updates a remote queue.
+
+## ours::task::RunQueue::current
 
 ```cpp
 [[nodiscard]]
 FORCE_INLINE
-auto current_thread() const -> Thread *;
+auto current() const -> Thread *;
 ```
 
-The thread running on `which_cpu()` -- not `Thread::Current::get()`, for the
-same reason. Read-only here: the writer is the context switch, which is
-Scheduler's.
+The thread running on this queue's CPU.
+
+**Behavior**
+
+not Thread::Current::get(), which names the calling CPU's thread. Read-only
+here: Scheduler writes it on the context switch.
+
+## ours::task::RunQueue::queue
+
+```cpp
+template <Discipline Disci>
+FORCE_INLINE
+auto queue() -> auto &;
+```
+
+This CPU's queue of the discipline |Disci|.
 
 ## ours::task::RunQueue::charge_current
 
@@ -113,21 +98,17 @@ FORCE_INLINE
 auto charge_current() -> SchedDuration;
 ```
 
-How long the running thread has been running since it was last charged,
-advancing the mark to now in the same step. Zero when the clock has not moved,
-and the mark does not move either in that case.
+The time the running thread has run since it was last charged, which counts as
+charged from here on.
 
-Read and write were always one operation, and both disciplines spelled it out by
-hand -- the same three lines in RoundRobin::charge() and in
-Fair::update_thread() -- so the two copies had already drifted apart: RR
-returned early at `elapsed <= 0`, Fair at `elapsed < 0`, meaning Fair charged a
-zero-length interval that RR did not. Factored out here, the boundary is settled
-once, for every discipline: `elapsed <= 0` charges nothing. The mark never moves
-backwards, and a zero-length interval is not an event.
+**Behavior**
 
-What to do with the answer stays with the discipline -- RR adds it to the
-thread's rq, Fair also weights it into a virtual rq -- which is why this returns
-the duration instead of applying it.
+the discipline applies the answer. Round-robin adds it to the thread's execution
+time, and Fair also scales it by the weight into its virtual time.
+
+**Returns**
+
+- Zero: the clock has not moved. The mark stays where it is.
 
 ## ours::task::RunQueue::restart_current_slice
 
@@ -143,23 +124,21 @@ takes the CPU, where the interval since the mark belongs to the thread being
 replaced and has already been charged to it; folding the two together would
 charge that interval twice, once to each.
 
-## ours::task::RunQueue::nominate_next_thread
+## ours::task::RunQueue::nominate
 
 ```cpp
 FORCE_INLINE
-auto nominate_next_thread(Thread *next) -> void;
+auto nominate(Thread *next) -> void;
 ```
 
-Ask that |next| be the thread chosen at the next reschedule.
+Asks that |next| be the thread chosen at the next reschedule.
 
-The directed-yield channel. It has to be a slot on the run queue rather than a
-return value because the nomination and the choice happen in two different
-critical sections -- Current::yield_to_thread() takes the lock, records this and
-drops it; reschedule_common() takes it again and reads it.
+**Behavior**
 
-Named rather than assigned so that the one legitimate write is the only write:
-evaluate_next_thread() already *returns* the next thread, and a discipline
-storing into the slot as well gave the same answer two ways out.
+the nomination and the choice are two critical sections.
+Scheduler::yield_to_thread() records |next| and drops the lock;
+reschedule_common() reads it. prepare_next_thread() already returns the next
+thread, so this slot is the only write.
 
 ## ours::task::RunQueue::set_preemption_deadline
 
@@ -168,18 +147,14 @@ FORCE_INLINE
 auto set_preemption_deadline(SchedDuration delta) -> void;
 ```
 
-Set this CPU's preemption deadline |delta| past the scheduler's last reading of
-the clock, which a pick has just taken: the end of the running thread's slice,
-kept in the CPU's timer queue (SchedClock::set_preemption_deadline()).
+Sets this CPU's preemption deadline |delta| past the last clock reading.
 
-Sets the deadline of the CPU *executing* this call, not of which_cpu():
-SchedClock::set_preemption_deadline() reaches TimerQueue::get(), which has no
-CpuNum parameter to give it. Every caller today is on the local reschedule path,
-so the two coincide -- but a RunQueue handed to a discipline is not always the
-running CPU's, and if this is ever reached from a remote one the timer lands on
-the wrong CPU with no diagnostic. The assertion below says so where it can; it
-is compiled out at KERNEL_DEBUG_LEVEL=0, so it is a tripwire for the debug
-image, not a guarantee.
+**Behavior**
+
+the deadline is the end of the running thread's slice, kept in the CPU's timer
+queue (SchedClock::set_preemption_deadline()). It applies to the CPU executing
+this call, not to cpu(): TimerQueue::get() has no CpuNum. A remote RunQueue
+would arm the wrong CPU; debug builds assert that cpu() is Cpu::id().
 
 ## ours::task::RunQueue::clear_preemption_deadline
 
@@ -188,5 +163,8 @@ FORCE_INLINE
 auto clear_preemption_deadline() -> void;
 ```
 
-No preemption deadline: this CPU runs its idle thread, which has no slice, so
-only its timers wake it. On this CPU, as set_preemption_deadline().
+Empties this CPU's preemption deadline: the idle thread has no slice.
+
+**Preconditions**
+
+- This is the executing CPU's queue.

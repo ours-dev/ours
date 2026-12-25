@@ -14,8 +14,8 @@ namespace ours::task {
 /// A deliberately plain round-robin discipline for bring-up: run the head of the FIFO for a fixed
 /// slice, which ends at the CPU's preemption deadline, then move it to the back. No weighting, lag
 /// or deadline. The Fair (EEVDF) discipline is the intended one; `sched_normal_discipline = "fair"`
-/// selects it for Discipline::Normal in its place. Only the parts of Schedule the generic Scheduler
-/// drives are implemented, and it keeps the RunQueue bookkeeping (curr_started_time) itself.
+/// selects it for Discipline::Normal in its place. Only the parts of Schedule the Scheduler drives
+/// do anything.
 class RoundRobin final {
     using Self = RoundRobin;
 

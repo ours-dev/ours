@@ -210,6 +210,9 @@ This pattern catches wrong assumptions early and gives reviewers a clear map of 
 
 ## Pre-Commit Hygiene
 
+In this repository `./ours commit -m MSG PATH...` does all of what follows;
+use it instead.
+
 Before every commit:
 
 ```bash

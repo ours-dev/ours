@@ -29,8 +29,8 @@
 //     call may take from, and a thief that is running something takes only what
 //     fits.
 //
-// The thief's own counts of looks and takes (Scheduler::Current::
-// num_steal_looks(), num_steals()) tell a thief that looked and declined from
+// The thief's own counts of looks and takes (Balancer::num_steal_looks(),
+// Balancer::num_steals()) tell a thief that looked and declined from
 // one that was never woken, which no thread's position can.
 //
 // Steal.IdleThreadPreemptedInItsLookLooksAgain: an idle thread that is preempted

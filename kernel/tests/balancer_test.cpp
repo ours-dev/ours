@@ -5,6 +5,8 @@
 // waits, and a busy CPU taking from a busier one. What one look takes is Steal.*'s.
 #include <ours/cpu.hpp>
 #include <ours/cpu_mask.hpp>
+#include <ours/mm/cpu_node_map.hpp>
+#include <ours/sync/event.hpp>
 #include <ours/task/balancer.hpp>
 #include <ours/task/scheduler.hpp>
 #include <ours/task/steal_policy.hpp>
@@ -52,6 +54,48 @@ namespace {
         return thread == nullptr ||
                thread->join(nullptr, time::Deadline::at(time::SteadyClock::now() + LOST_AFTER)) ==
                    Status::Ok;
+    }
+
+    KTEST(Balancer, RemoteAccountingIncludesPinnedWork) {
+        CpuNum cpus[2]{};
+        usize num = 0;
+        Scheduler::peek_active_mask().for_each([&](CpuNum const cpu) {
+            if (num < 2) {
+                cpus[num++] = cpu;
+            }
+        });
+        if (num < 2) {
+            KTEST_SKIP("needs a remote run queue");
+        }
+        auto *const self = Thread::Current::get();
+        self->set_cpu_affinity_hard(CpuMask::of(cpus[0]));
+        auto const remote = cpus[1];
+        STOP.store(false, std::memory_order_relaxed);
+        Thread *workers[2]{};
+        bool started = true;
+        for (auto *&worker: workers) {
+            worker = spawn_with(CpuMask::of(remote));
+            started &= worker != nullptr && worker->resume() == Status::Ok;
+        }
+
+        // Both spinners stay runnable until STOP. Other work can come and go between reads.
+        auto const &scheduler = Scheduler::of(remote);
+        auto const count = scheduler.num_runnable();
+        auto const load = scheduler.load();
+        auto const loaded = task::SchedulerTestAccess::accounting_matches(remote);
+        STOP.store(true, std::memory_order_release);
+        bool joined = true;
+        for (auto *const worker: workers) {
+            joined &= finish(worker);
+        }
+        auto const drained = task::SchedulerTestAccess::accounting_matches(remote);
+        self->set_cpu_affinity_hard(cpu_all_mask());
+
+        ASSERT_TRUE(started && joined, "both pinned threads ran and finished");
+        EXPECT_GE(count, 2u, "both threads count even when one runs");
+        constexpr auto WEIGHT = task::priority_to_weight(task::DEFAULT_PRIORITY);
+        EXPECT_TRUE(load >= WEIGHT + WEIGHT, "both weights visible to a remote reader");
+        EXPECT_TRUE(loaded && drained, "locked totals match membership before and after exit");
     }
 
     KTEST(Balancer, AThreadLetOntoAnIdleCpuIsTakenWithoutBeingProdded) {
@@ -217,7 +261,7 @@ namespace {
         }
 
         auto _ = Thread::Current::sleep_for(WINDOW, task::Interruptible::No);
-        auto const left = Scheduler::Current::get(crowded).num_runnable();
+        auto const left = Scheduler::of(crowded).num_runnable();
 
         STOP.store(true, std::memory_order_release);
         bool joined = true;
@@ -283,6 +327,252 @@ namespace {
         ASSERT_TRUE(thread != nullptr, "a thread to place");
         EXPECT_EQ(placed, quiet, "placed on the CPU that holds less");
         EXPECT_TRUE(joined, "all finish");
+    }
+
+    /// The active CPUs, lowest first. |num| is not zero.
+    struct ActiveCpus {
+        CpuNum at[MAX_CPU];
+        usize num = 0;
+
+        ActiveCpus() {
+            Scheduler::peek_active_mask().for_each([this](CpuNum const cpu) { at[num++] = cpu; });
+        }
+        auto first() const -> CpuNum {
+            return at[0];
+        }
+        auto last() const -> CpuNum {
+            return at[num - 1];
+        }
+    };
+
+    auto held_by(CpuNum const cpu) -> usize {
+        return Scheduler::of(cpu).num_runnable();
+    }
+
+    /// Stealing off and this thread on |cpu| while it lives, so that nothing moves but what a wake
+    /// places.
+    class Still {
+      public:
+        explicit Still(CpuNum const cpu)
+            : m_stealing(task::StealPolicy::get(sched_domain::Knob::Enabled)) {
+            auto _ = task::StealPolicy::set(sched_domain::Knob::Enabled, 0);
+            Thread::Current::get()->set_cpu_affinity_hard(CpuMask::of(cpu));
+        }
+        Still(Still const &) = delete;
+        auto operator=(Still const &) -> Still & = delete;
+        ~Still() {
+            Thread::Current::get()->set_cpu_affinity_hard(cpu_all_mask());
+            auto _ = task::StealPolicy::set(sched_domain::Knob::Enabled, m_stealing);
+        }
+
+      private:
+        usize m_stealing;
+    };
+
+    /// Spinning threads, each pinned to one CPU, ended when it goes.
+    class Spinners {
+      public:
+        Spinners() {
+            STOP.store(false, std::memory_order_relaxed);
+        }
+        Spinners(Spinners const &) = delete;
+        auto operator=(Spinners const &) -> Spinners & = delete;
+        ~Spinners() {
+            STOP.store(true, std::memory_order_release);
+            for (usize i = 0; i < m_num; ++i) {
+                auto _ = finish(m_threads[i]);
+            }
+        }
+
+        [[nodiscard]]
+        auto add(CpuNum const cpu) -> bool {
+            auto *const thread = spawn_with(CpuMask::of(cpu));
+            if (thread == nullptr) {
+                return false;
+            }
+            auto _ = thread->resume();
+            m_threads[m_num++] = thread;
+            return true;
+        }
+
+      private:
+        Thread *m_threads[3 * MAX_CPU]{};
+        usize m_num = 0;
+    };
+
+    // Static for the reason STOP is.
+    sync::Event WAKE;
+
+    auto wait_to_be_woken(void *) -> i32 {
+        auto _ = WAKE.wait();
+        return 0;
+    }
+
+    /// A thread that ran on |last|, waits to be woken, and may from then on go to any CPU.
+    class Sleeper {
+      public:
+        explicit Sleeper(CpuNum const last) {
+            WAKE.unsignal();
+            m_thread = Thread::spawn("sleeper", wait_to_be_woken, nullptr, task::DEFAULT_PRIORITY);
+            if (m_thread == nullptr) {
+                return;
+            }
+            m_thread->set_cpu_affinity_hard(CpuMask::of(last));
+            auto _ = m_thread->resume();
+            auto const deadline = time::SteadyClock::now() + LOST_AFTER;
+            while (!waits() && time::SteadyClock::now() < deadline) {
+                auto _ = Thread::Current::sleep_for(Milliseconds(1), task::Interruptible::No);
+            }
+            m_thread->set_cpu_affinity_hard(cpu_all_mask());
+        }
+        Sleeper(Sleeper const &) = delete;
+        auto operator=(Sleeper const &) -> Sleeper & = delete;
+        ~Sleeper() {
+            end();
+        }
+
+        [[nodiscard]]
+        auto waits() const -> bool {
+            return m_thread != nullptr && task::SchedulerTestAccess::placement(*m_thread).state ==
+                                              task::Placement::State::OffQueue;
+        }
+
+        /// The CPU it was put on. Only for one that waits().
+        [[nodiscard]]
+        auto wake() -> CpuNum {
+            WAKE.signal();
+            return task::SchedulerTestAccess::placement(*m_thread).cpu;
+        }
+
+        /// Wakes it if nothing did, and waits for it to be gone.
+        auto end() -> void {
+            WAKE.signal();
+            auto _ = finish(m_thread);
+            m_thread = nullptr;
+        }
+
+      private:
+        Thread *m_thread = nullptr;
+    };
+
+    /// The first active CPU in |cpu|'s tier of |kind|, or none.
+    auto active_peer(CpuNum const cpu, sched_domain::TierKind const kind) -> CpuNum {
+        auto peer = INVALID_CPU_NUM;
+        for (auto const &domain: Scheduler::Balancer::Current::get(cpu).domains().view()) {
+            if (domain.kind != kind) {
+                continue;
+            }
+            (domain.span & Scheduler::peek_active_mask()).for_each([&peer](CpuNum const other) {
+                if (peer == INVALID_CPU_NUM) {
+                    peer = other;
+                }
+            });
+        }
+        return peer;
+    }
+
+    /// The highest active CPU with an active one of its node, not the lowest, and one of another
+    /// node; or none.
+    auto cpu_between_peers(ActiveCpus const &cpus) -> CpuNum {
+        for (auto i = cpus.num; i > 0; --i) {
+            auto const cpu = cpus.at[i - 1];
+            auto const near = active_peer(cpu, sched_domain::TierKind::SameNode);
+            if (near != INVALID_CPU_NUM && near != cpus.first() &&
+                active_peer(cpu, sched_domain::TierKind::OtherNode) != INVALID_CPU_NUM) {
+                return cpu;
+            }
+        }
+        return INVALID_CPU_NUM;
+    }
+
+    KTEST(Balancer, AWokenThreadReturnsToTheIdleCpuItLastRanOn) {
+        ActiveCpus const cpus;
+        if (cpus.num < 3) {
+            KTEST_SKIP("it takes another idle CPU below the one the thread ran on");
+        }
+        Still const still{cpus.first()};
+        Sleeper sleeper{cpus.last()};
+        ASSERT_TRUE(sleeper.waits(), "a thread that ran and waits");
+        EXPECT_EQ(sleeper.wake(), cpus.last(), "back where it ran");
+    }
+
+    KTEST(Balancer, AWokenThreadStaysWhenEveryCpuHoldsAsMany) {
+        ActiveCpus const cpus;
+        if (cpus.num < 2) {
+            KTEST_SKIP("one active CPU, nothing to choose between");
+        }
+        Still const still{cpus.first()};
+        Sleeper sleeper{cpus.last()};
+        ASSERT_TRUE(sleeper.waits(), "a thread that ran and waits");
+        Spinners spinners;
+        for (usize i = 1; i < cpus.num; ++i) {
+            ASSERT_TRUE(spinners.add(cpus.at[i]), "a spinner for each other CPU");
+        }
+        for (usize i = 0; i < cpus.num; ++i) {
+            ASSERT_EQ(held_by(cpus.at[i]), usize{1}, "one thread on each CPU");
+        }
+        EXPECT_EQ(sleeper.wake(), cpus.last(), "no CPU holds fewer, so where it ran");
+    }
+
+    KTEST(Balancer, AWokenThreadTakesAnIdleCpuOfItsNodeBeforeAnother) {
+        ActiveCpus const cpus;
+        auto const last = cpu_between_peers(cpus);
+        if (last == INVALID_CPU_NUM) {
+            KTEST_SKIP("it takes two nodes, one of two CPUs that are not the lowest");
+        }
+        auto const near = active_peer(last, sched_domain::TierKind::SameNode);
+        Still const still{cpus.first()};
+        Sleeper sleeper{last};
+        ASSERT_TRUE(sleeper.waits(), "a thread that ran and waits");
+        Spinners spinners;
+        ASSERT_TRUE(spinners.add(last), "its CPU is taken");
+        EXPECT_EQ(sleeper.wake(), near, "the idle CPU of the node it ran on");
+    }
+
+    KTEST(Balancer, AWokenThreadLeavesItsNodeOnlyForTwoThreadsFewer) {
+        ActiveCpus const cpus;
+        auto const last = cpu_between_peers(cpus);
+        if (last == INVALID_CPU_NUM) {
+            KTEST_SKIP("it takes two nodes, one of two CPUs that are not the lowest");
+        }
+        auto const near = active_peer(last, sched_domain::TierKind::SameNode);
+        // Not this thread's CPU, so that what |far| holds is the spinners alone.
+        auto far = INVALID_CPU_NUM;
+        for (usize i = 1; i < cpus.num && far == INVALID_CPU_NUM; ++i) {
+            auto const other = cpus.at[i];
+            if (mm::CpuNodeMap::node_of(other) != mm::CpuNodeMap::node_of(last)) {
+                far = other;
+            }
+        }
+        if (far == INVALID_CPU_NUM) {
+            KTEST_SKIP("the only CPU of another node is this thread's");
+        }
+        Still const still{cpus.first()};
+        Spinners spinners;
+        // Two on every CPU, this thread counted on its own, and one on |far|.
+        for (usize i = 0; i < cpus.num; ++i) {
+            auto const cpu = cpus.at[i];
+            ASSERT_TRUE(spinners.add(cpu), "a spinner");
+            if (cpu != cpus.first() && cpu != far) {
+                ASSERT_TRUE(spinners.add(cpu), "a second spinner");
+            }
+        }
+        {
+            Sleeper sleeper{last};
+            ASSERT_TRUE(sleeper.waits(), "a thread that ran and waits");
+            ASSERT_EQ(held_by(last), usize{2}, "two on its CPU");
+            ASSERT_EQ(held_by(far), usize{1}, "one on the far CPU");
+            EXPECT_EQ(sleeper.wake(), last, "one thread fewer does not take it off its node");
+        }
+        (Scheduler::Balancer::Current::get(last).domains().view()[0].span &
+         Scheduler::peek_active_mask())
+            .for_each([&spinners](CpuNum const cpu) { auto _ = spinners.add(cpu); });
+        ASSERT_TRUE(spinners.add(last), "and a third on its CPU");
+        Sleeper sleeper{last};
+        ASSERT_TRUE(sleeper.waits(), "a thread that ran and waits");
+        ASSERT_EQ(held_by(last), usize{3}, "three on its CPU");
+        ASSERT_EQ(held_by(near), usize{3}, "and on the other of its node");
+        EXPECT_EQ(sleeper.wake(), far, "two threads fewer does");
     }
 } // namespace
 } // namespace ours

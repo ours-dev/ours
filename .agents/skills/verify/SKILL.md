@@ -1,15 +1,39 @@
 ---
 name: verify
-description: Build the ours kernel and boot both dev images in QEMU to prove a change works, and debug a boot that fails (breakpoints and backtraces through the lldb MCP server). Use after any change to kernel, phys, userboot, init, shell or build files, before every commit, whenever the user says verify, build and boot, "验证一下", "跑一下", "启动看看", or asks whether something still boots, and when a boot panics, asserts or hangs ("panic 了", "卡住了", "看下调用栈"). A clean compile is not verification in this repo.
+description: Build the ours kernel and boot both dev images in QEMU to prove a change works, and debug a boot that fails (breakpoints and backtraces through the lldb MCP server). Use after any change to kernel, phys, userboot, init, shell or build files, before every commit (`./ours commit`), whenever the user says verify, build and boot, "验证一下", "跑一下", "启动看看", or asks whether something still boots, and when a boot panics, asserts or hangs ("panic 了", "卡住了", "看下调用栈"). A clean compile is not verification in this repo.
 ---
 
 # Verify an ours change
 
-Done means it builds, the host tests pass, **both** images boot, the shell
-finishes its self-checks, and the kernel's tests pass. "It compiles" is not
-done, and neither is booting one image.
+A booted change is done when it builds, the host tests pass, **both** images
+boot, the shell finishes its self-checks, and the kernel's tests pass. "It
+compiles" is not done, and neither is booting one image. How much of that a
+commit has to run follows from what it changes.
 
-## Run it
+## What to run
+
+| When | Command |
+|---|---|
+| while changing code | `./ours test 'Steal.*'`: the tests by name |
+| to verify local changes | `./ours test`: scoped by changed files (or `smoke` when clean) |
+| to commit | `./ours commit -m MSG PATH...` |
+| before merging into the baseline | `./ours commit --base baseline/20260824` (full `ktest` runs in CI or with `--full`) |
+
+`./ours commit` runs `./ours check`, then only what the changed files call for
+(`build/test_scopes.json`): only the layout test for documents and comments,
+the unit tests for tools, host tests + boots + zero ktest for userspace-only
+changes, only the affected module's `ktest` suites for kernel module changes
+(including that module's slower tests), and the fast core `smoke` set for
+foundational or unmapped kernel changes. It repeats neither over content that
+has passed, and `./ours test` also skips unchanged `dbg`/`rel` images and
+already-passed ktest suites by artifact hash across worktrees. So do not run
+`./ours test` or `./ours check` just before it, and do not add `git add` or
+`git commit` after it. `--plan` says what it would run. Use `--full` (or
+`./ours test --all`) only when you explicitly want every kernel test locally;
+CI always runs `--all`. When adding a new `kernel_test`, add its suite to
+`build/test_scopes.json` (`test_scopes.py` enforces this).
+
+## The whole check
 
 From the repo root:
 
@@ -30,11 +54,17 @@ as it is in `//:default`. Each runs from the build directory and passes when
 it exits 0; one failing fails the check, with its last lines printed. All of
 their output is in `host-tests.log` beside the boot logs.
 
-Last, it boots the dbg image once more and runs `ktest sel=all` in it through
-`./ours ktest`, and prints a `ktest` line; the serial log of that boot
-is `ktest.log` beside the others. It runs after the other boots, not beside
-them, because some tests count what other CPUs do in a window of time. It is
-skipped when the dbg boot failed, and by `--only rel` and `--no-tests`.
+Last, it boots the dbg image once more and runs the selected kernel tests
+through `./ours ktest` — by default, only the suites covering your uncommitted
+changes from `build/test_scopes.json` (zero ktests for userspace-only changes,
+`smoke` on a clean tree), skipping suites that have already passed on the same
+`vmours.with-tests` ELF + bootshim hash across worktrees. Pass `--all` for
+`ktest sel=all` (what CI and `ninja verify` run), `--ktest Suite` to run
+specific suites after boots, `--no-ktest` to skip ktest, or `--force` to
+bypass artifact-hash skips. The serial log of that boot is `ktest.log` beside
+the others. It runs after the other boots, not beside them, because some tests
+count what other CPUs do in a window of time. It is skipped when the dbg boot
+failed, and by `--only rel` and `--no-tests`.
 
 On rel it also types keys: once the PS/2 keyboard driver logs `pc-ps2: ready`,
 it sends `sendkey a` and `sendkey shift-a` to a QEMU monitor on a socket of
@@ -53,7 +83,7 @@ under it and kept in the log (see "Reading a lockup report" below). A boot
 already quiet when its timeout comes is let run until it is NMI'd.
 
 Names after the flags run only those tests, for the loop while a change is
-being made; the check before a commit is the whole run, without names.
+being made; `./ours commit` decides what a commit needs.
 
 ```bash
 ./ours test 'Steal.*'                          # Suite.Case
@@ -68,7 +98,7 @@ nothing fails the run before anything runs.
 
 Flags: `--out out/<dir>` (configured automatically if new), `--no-build`,
 `--only dbg|rel`, `--timeout N`, `--no-tests` (skip the host and kernel tests,
-for a loop of boots only; never for the check before a commit).
+for a loop of boots only; a run with it is not remembered as a pass).
 
 `--repeat N` runs the tests, named or all of them, up to N times after one
 build and stops at the first run that fails, so the logs left are that run's.
