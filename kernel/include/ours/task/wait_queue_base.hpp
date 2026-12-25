@@ -16,7 +16,6 @@
 #include <lockdep/lock_class.hpp>
 #include <ustl/collections/intrusive/set.hpp>
 #include <ustl/collections/intrusive/set_hook.hpp>
-#include <ustl/function/function.hpp>
 #include <ustl/option.hpp>
 
 namespace ours::task {
@@ -144,10 +143,6 @@ using WaiterOrder = decltype([](WaiterState const &lhs, WaiterState const &rhs) 
     return lhs.queue_key() < rhs.queue_key();
 });
 
-/// What a park looks at before it parks, under the queue's lock: the status the wait ends with
-/// when there is nothing to wait for, or nothing.
-using ParkCheck = ustl::function::Function<auto()->ustl::Option<Status>>;
-
 /// Shared wait queue storage and operations for both concrete queue types.
 class WaitQueueBase {
     using Self = WaitQueueBase;
@@ -214,26 +209,6 @@ class WaitQueueBase {
     };
 
     ~WaitQueueBase() = default;
-
-    /// Parks the current thread until a wake or the deadline, unless |check| finds nothing to wait
-    /// for.
-    ///
-    /// Behavior: one transaction, which takes the thread's PI lock and then this queue's. |check|
-    /// is called once, under both, and the thread is enqueued under the same hold, so a notify
-    /// that follows what |check| saw finds the thread queued. An empty |check| parks.
-    ///
-    /// Returns:
-    ///   - what |check| answered, without parking.
-    ///   - TimeOut, or the signal's status, when one of them stops the park before it starts.
-    ///   - otherwise the status the thread was woken with.
-    ///
-    /// Pre:
-    ///   - the thread holds no chain lock.
-    ///   - |check| takes no chain lock and does not block: it runs in the finalized transaction,
-    ///     with interrupts and preemption off.
-    auto park_thread(Thread *, time::Deadline = time::Deadline::infinite(),
-                     ThreadSignals = ThreadSignals::None, Interruptible = Interruptible::Yes,
-                     ParkCheck const &check = {}) -> Status;
 
     /// Waits for what |attempt| queues the current thread for, holding nothing while it waits.
     ///
