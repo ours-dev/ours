@@ -248,17 +248,6 @@ class WaitQueueBase {
     auto park_thread_preamble_locked(Thread *, time::Deadline, ThreadSignals, Interruptible,
                                      WaiterState::Place const *place = nullptr) -> Status;
 
-    /// Removes the head waiter and returns its thread; notify_one/notify_all and the two-phase
-    /// lock_for_notify_* pair differ only in what they do after this.
-    TA_REQUIRES(get_lock())
-    auto dequeue_front_locked(Status status) -> Thread *;
-
-    /// Second half of a plain queue's wake: resumes the thread. Called with the queue lock dropped,
-    /// since it takes |thread|'s PI lock itself (the outer lock), and only for a thread this queue
-    /// dequeued. An owned queue wakes through OwnedWaitQueue::wake_threads_locked() instead, which
-    /// takes the edge back under the chain first.
-    auto wake_dequeued_thread(Thread *thread, Status status) -> void;
-
     auto verify_type(Type type) const -> void;
 
     static auto as_owned(Self *queue) -> OwnedWaitQueue *;
@@ -289,11 +278,10 @@ class WaitQueueBase {
     TA_REQUIRES(get_lock())
     auto dequeue_waiter_locked(WaiterState &waiter, Status status) -> bool;
 
-    /// wake_dequeued_thread() for a caller that already holds |thread|'s PI lock
-    /// (try_unpark_thread()); a lock taken alone does not nest, so that caller must not go through
-    /// the form that takes it. The hold has to give what wake_dequeued_thread()'s own does,
-    /// interrupts and preemption off: suspend_or_kill() takes it IrqSaveAndPreemptDisable, and
-    /// handle_timeout() runs in the timer interrupt.
+    /// Resumes a thread taken off this queue, for a caller that holds its PI lock:
+    /// try_unpark_thread() comes with it, and WaitQueue::wake_dequeued_thread() takes it. The hold
+    /// is with interrupts and preemption off: suspend_or_kill() takes it
+    /// IrqSaveAndPreemptDisable, and handle_timeout() runs in the timer interrupt.
     auto wake_dequeued_thread_locked(Thread *thread, Status status) -> void;
 
     /// Handler for time counted tasks.

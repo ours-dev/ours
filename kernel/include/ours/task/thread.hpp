@@ -523,6 +523,7 @@ namespace task {
         friend class object::ProcessDispatcher;
 
         friend WaitQueueBase;
+        friend WaitQueue;
         friend OwnedWaitQueue;
 
         [[noreturn]]

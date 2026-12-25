@@ -53,6 +53,16 @@ class WaitQueue final: public WaitQueueBase {
     auto notify_one(Status) -> void;
 
     auto notify_all(Status) -> void;
+
+  private:
+    /// Removes the head waiter and returns its thread; notify_one/notify_all and the two-phase
+    /// lock_for_notify_* pair differ only in what they do after this.
+    TA_REQUIRES(get_lock())
+    auto dequeue_front_locked(Status status) -> Thread *;
+
+    /// Second half of a wake: resumes a thread this queue has dequeued. Called with the queue lock
+    /// dropped, since it takes |thread|'s PI lock itself (the outer lock).
+    auto wake_dequeued_thread(Thread *thread, Status status) -> void;
 };
 
 } // namespace ours::task
