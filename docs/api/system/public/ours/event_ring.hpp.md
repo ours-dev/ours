@@ -756,6 +756,85 @@ auto detach_endpoint(Uandle const endpoint, u32 const correlation_id = 0) noexce
 
 Enqueues an `EndpointOp::DetachRing` detaching this ring from |endpoint|.
 
+## ours::EventRingView::send
+
+```cpp
+template <InlinePayload T>
+[[nodiscard]]
+auto send(Uandle const target, u64 const ordinal, u32 const correlation_id,
+          T const &value) noexcept -> std::expected<void, RingErr>;
+```
+
+Enqueues a two-way inline RPC targeting |target| with replies routed back to
+this ring.
+
+## ours::EventRingView::send_one_way
+
+```cpp
+template <InlinePayload T>
+[[nodiscard]]
+auto send_one_way(Uandle const target, u64 const ordinal, u32 const correlation_id,
+                  T const &value) noexcept -> std::expected<void, RingErr>;
+```
+
+Enqueues a one-way inline message targeting |target|.
+
+## ours::EventRingView::reply
+
+```cpp
+template <InlinePayload T>
+[[nodiscard]]
+auto reply(CompletionEntry const &request, T const &value) noexcept
+    -> std::expected<void, RingErr>;
+```
+
+Enqueues an inline RPC reply matching |request|'s reply handle, ordinal, and
+correlation ID.
+
+## ours::EventRingView::enter
+
+```cpp
+[[nodiscard]]
+auto enter(EventRingEnterOptions const options = EventRingEnterOptions::None,
+           Instant const deadline = INSTANT_INFINITE, u32 *const submitted_out = nullptr,
+           u32 *const cq_ready_out = nullptr) const -> Status;
+```
+
+Submits pending submission entries and optionally waits for send credits or
+completions.
+
+**Returns**
+
+- The status returned by `event_ring_enter`.
+
+## ours::EventRingView::flush
+
+```cpp
+[[nodiscard]]
+auto flush(u32 *const submitted_out = nullptr) const -> Status;
+```
+
+Submits all pending submission entries without blocking.
+
+**Returns**
+
+- The status returned by `event_ring_enter`.
+
+## ours::EventRingView::wait
+
+```cpp
+[[nodiscard]]
+auto wait(Instant const deadline = INSTANT_INFINITE, u32 *const submitted_out = nullptr,
+          u32 *const cq_ready_out = nullptr) const -> Status;
+```
+
+Submits all pending submission entries and waits until a completion arrives or
+|deadline| expires.
+
+**Returns**
+
+- The status returned by `event_ring_enter`.
+
 ## ours::EventRingView::submit
 
 ```cpp
@@ -776,6 +855,16 @@ auto drain_cq(usize const budget, Fn &&consume) noexcept -> std::expected<usize,
 ```
 
 Drains up to |budget| completion entries from this ring's completion queue.
+
+## ours::EventRingView::drain_cq
+
+```cpp
+template <typename Fn>
+[[nodiscard]]
+auto drain_cq(Fn &&consume) noexcept -> std::expected<usize, RingErr>;
+```
+
+Drains all currently ready completion entries from this ring's completion queue.
 
 ## ours::EventRingView::drain_completions
 
