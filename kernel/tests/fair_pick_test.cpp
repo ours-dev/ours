@@ -393,9 +393,6 @@ namespace {
     }
 
     KTEST(FairPick, TheRunningThreadKeepsTheCpuFromALaterDeadline) {
-        if constexpr (!SCHED_NORMAL_DISCIPLINE_FAIR) {
-            KTEST_SKIP("Fair only: round-robin has no virtual deadline");
-        }
         if (!can_run()) {
             KTEST_SKIP("needs a second CPU");
         }
@@ -406,9 +403,6 @@ namespace {
     }
 
     KTEST(FairPick, AThreadThatWaitsRunsOnceTheRunningOneOwes) {
-        if constexpr (!SCHED_NORMAL_DISCIPLINE_FAIR) {
-            KTEST_SKIP("Fair only: round-robin keeps no lag");
-        }
         if (!can_run()) {
             KTEST_SKIP("needs a second CPU");
         }
@@ -424,9 +418,6 @@ namespace {
     }
 
     KTEST(FairPick, AnEarlierDeadlineTakesTheCpu) {
-        if constexpr (!SCHED_NORMAL_DISCIPLINE_FAIR) {
-            KTEST_SKIP("Fair only: round-robin has no virtual deadline");
-        }
         if (!can_run()) {
             KTEST_SKIP("needs a second CPU");
         }
@@ -437,9 +428,6 @@ namespace {
     }
 
     KTEST(FairPick, AYieldGivesTheCpuUp) {
-        if constexpr (!SCHED_NORMAL_DISCIPLINE_FAIR) {
-            KTEST_SKIP("Fair only: under round-robin a yield is a rotation");
-        }
         if (!can_run()) {
             KTEST_SKIP("needs a second CPU");
         }

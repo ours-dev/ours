@@ -7,7 +7,6 @@
 #include <ours/mm/cpu_local.hpp>
 #include <ours/platform/timer.hpp>
 #include <ours/sync/spin_lock.hpp>
-#include <ours/task/rr.hpp>
 #include <ours/task/run_queue.hpp>
 #include <ours/task/schedule.hpp>
 #include <ours/task/scheduler_config.hpp>
@@ -32,11 +31,9 @@ class PullBudget;
 } // namespace sched_domain
 
 namespace ours::task {
-#if SCHED_NORMAL_DISCIPLINE_FAIR
 /// The reference to the Fair discipline, made in fair.cpp where the class is
 /// complete.
 auto fair_schedule() -> ustl::Ref<Schedule>;
-#endif
 
 class RunQueueGuard;
 

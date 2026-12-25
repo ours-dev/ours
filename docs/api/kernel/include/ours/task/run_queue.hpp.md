@@ -103,8 +103,8 @@ charged from here on.
 
 **Behavior**
 
-the discipline applies the answer. Round-robin adds it to the thread's execution
-time, and Fair also scales it by the weight into its virtual time.
+the discipline applies the answer: Fair adds it to the thread's execution time
+and scales it by the weight into its virtual time.
 
 **Returns**
 

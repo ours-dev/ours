@@ -108,7 +108,6 @@
         "Keep",
         "Placement",
         "Preempt",
-        "RrPlace",
         "SchedDomains",
         "SchedStress",
         "Scheduler",
