@@ -45,6 +45,7 @@ selected thread, and `cl <var>` follows a `thread select`.
 from __future__ import annotations
 
 import argparse
+import re
 import shlex
 from pathlib import Path
 
@@ -55,6 +56,7 @@ import lldb
 ROOT = Path(__file__).resolve().parents[3]
 
 MASK64 = (1 << 64) - 1
+FIXED = re.compile(r"Fixed<[^,<>]+,\s*(\d+)")
 
 # CPU_OFFSETS is std::array<isize, MAX_CPU>; isize is 64-bit on every target
 # this kernel builds for.
@@ -392,6 +394,39 @@ def _at(target: lldb.SBTarget, address: int, type_name: str) -> lldb.SBValue | N
         type_name.rsplit("::", 1)[-1], lldb.SBAddress(address, target), kind)
 
 
+def _word(value: lldb.SBValue) -> int | None:
+    """The integer in |value|'s bytes. For std::atomic and the one-field wrappers
+    around integers, which have no value of their own in a freestanding build."""
+    if not value.IsValid():
+        return None
+    # A pointer's load address is what it points at, not where it is kept.
+    if value.GetType().GetCanonicalType().IsPointerType():
+        return None if value.GetValue() is None else value.GetValueAsUnsigned()
+    address, size = value.GetLoadAddress(), value.GetByteSize()
+    if address == lldb.LLDB_INVALID_ADDRESS or not 0 < size <= 8:
+        return None
+    error = lldb.SBError()
+    raw = value.GetTarget().GetProcess().ReadMemory(address, size, error)
+    return None if error.Fail() else int.from_bytes(raw, "little")
+
+
+def _fixed(value: lldb.SBValue) -> float | None:
+    """An ffl::Fixed, such as task::Weight: an integer counting 2**-bits, with
+    bits its type's second argument."""
+    raw = _word(value)
+    bits = FIXED.search(value.GetType().GetCanonicalType().GetName() or "")
+    return None if raw is None or bits is None else raw / (1 << int(bits.group(1)))
+
+
+def _shown(number: int | None) -> str:
+    """A field that could not be read says so; it is never shown as zero."""
+    return "?" if number is None else str(number)
+
+
+def _hex(number: int | None) -> str:
+    return "?" if number is None else f"{number:#x}"
+
+
 def _percpu(target: lldb.SBTarget, symbol: str, offset: int) -> lldb.SBValue | None:
     """A CPU_LOCAL variable's copy for the CPU whose offset this is."""
     template = _find_global(target, symbol)
@@ -474,26 +509,21 @@ def cpus(debugger: lldb.SBDebugger, command: str, exe_ctx: lldb.SBExecutionConte
                 continue
             if bad:
                 notes.append(f"scheduler {bad}")
-            runtime = sched.GetChildMemberWithName("m_runtime")
-            if runtime.IsValid():
-                for field, into in (("num_queued_threads", "queued"),
-                                    ("total_weight", "weight")):
-                    child = runtime.GetChildMemberWithName(field)
-                    if child.IsValid():
-                        if into == "queued":
-                            queued = str(child.GetValueAsUnsigned())
-                        else:
-                            weight = str(child.GetValueAsUnsigned())
-                curr = runtime.GetChildMemberWithName("curr_thread")
-                if curr.IsValid():
-                    via_sched = curr.GetValueAsUnsigned()
-                which = runtime.GetChildMemberWithName("which_cpu")
-                # The scheduler records the CPU it belongs to. If that disagrees
-                # with the offset we used to reach it, the per-CPU offset table
-                # and the scheduler disagree about who this is -- worth more
-                # than anything else on the line.
-                if which.IsValid() and which.GetValueAsUnsigned() != cpu:
-                    notes.append(f"which_cpu={which.GetValueAsUnsigned()}")
+            queue = sched.GetChildMemberWithName("m_run_queue")
+            queued = _shown(_word(_child(queue, "m_normal_queue", "m_num_queued")))
+            total = _fixed(queue.GetChildMemberWithName("m_total_weight"))
+            weight = "?" if total is None else f"{total:.4f}"
+            current = _word(queue.GetChildMemberWithName("m_curr_thread"))
+            if current is None:
+                notes.append("curr_thread ?")
+            via_sched = current or 0
+            # The run queue records the CPU it belongs to. If that disagrees with
+            # the offset we used to reach it, the per-CPU offset table and the
+            # scheduler disagree about who this is -- worth more than anything
+            # else on the line.
+            which = _word(queue.GetChildMemberWithName("m_which_cpu"))
+            if which != cpu:
+                notes.append(f"which_cpu={_shown(which)}")
 
         # Two independent answers to "what is running": the per-CPU Thread*
         # and the scheduler's own curr_thread. They are updated separately, so
@@ -515,6 +545,26 @@ def cpus(debugger: lldb.SBDebugger, command: str, exe_ctx: lldb.SBExecutionConte
     result.AppendMessage("\n".join(lines))
 
 
+NODE_TABLE = "ours::mm::(anonymous namespace)::NODES"
+ZONE_TABLE = "ours::mm::PmZone::TABLE"
+PAGE_KIB = 4  # PAGE_SIZE; frames are counted in pages
+
+
+def _pointers(table: lldb.SBValue) -> list[int] | None:
+    """The pointers a (nested) std::array of them holds, read as memory."""
+    error = lldb.SBError()
+    raw = table.GetTarget().GetProcess().ReadMemory(table.GetLoadAddress(),
+                                                    table.GetByteSize(), error)
+    if error.Fail():
+        return None
+    return [int.from_bytes(raw[at:at + 8], "little") for at in range(0, len(raw), 8)]
+
+
+def _frames(owner: lldb.SBValue, name: str) -> str:
+    frames = _word(owner.GetChildMemberWithName(name))
+    return "?" if frames is None else f"{frames} ({frames * PAGE_KIB // 1024} MiB)"
+
+
 def nodes(debugger: lldb.SBDebugger, command: str, exe_ctx: lldb.SBExecutionContext,
           result: lldb.SBCommandReturnObject, _internal) -> None:
     """Physical memory nodes and their zones."""
@@ -523,34 +573,26 @@ def nodes(debugger: lldb.SBDebugger, command: str, exe_ctx: lldb.SBExecutionCont
         result.SetError("nodes: no target")
         return
 
-    table = _find_global(target, "ours::mm::PmNode::NODES")
-    count_value = _find_global(target, "ours::mm::PmNode::NUM_NODES")
-    if table is None or count_value is None:
-        result.SetError("nodes: cannot find ours::mm::PmNode::NODES / NUM_NODES")
+    node_table = target.FindFirstGlobalVariable(NODE_TABLE)
+    zone_table = target.FindFirstGlobalVariable(ZONE_TABLE)
+    missing = [name for name, table in ((NODE_TABLE, node_table), (ZONE_TABLE, zone_table))
+               if not table.IsValid()]
+    if missing:
+        result.SetError(f"nodes: cannot find {', '.join(missing)}")
         return
-
-    base = table.GetLoadAddress()
-    slots = table.GetType().GetByteSize() // 8
-    count = min(count_value.GetValueAsUnsigned(), slots)
-    if count == 0:
-        result.SetError("nodes: NUM_NODES is 0 -- mm has not come up yet")
+    registered, zones = _pointers(node_table), _pointers(zone_table)
+    if registered is None or zones is None:
+        result.SetError("nodes: the node or zone table is unreadable")
         return
-
-    process = target.GetProcess()
-    page_kib = 4  # PAGE_SIZE; frames are counted in pages everywhere below
+    if not any(registered):
+        result.SetError("nodes: no node is registered -- mm has not come up yet")
+        return
+    per_node = len(zones) // len(registered)
 
     lines = []
-    for nid in range(count):
-        error = lldb.SBError()
-        raw = process.ReadMemory(base + nid * 8, 8, error)
-        if error.Fail():
-            lines.append(f"node {nid}: unreadable ({error.GetCString()})")
-            continue
-        pointer = int.from_bytes(raw, "little")
+    for nid, pointer in enumerate(registered):
         if pointer == 0:
-            lines.append(f"node {nid}: null")
             continue
-
         node = _at(target, pointer, "ours::mm::PmNode")
         if node is None:
             lines.append(f"node {nid}: {pointer:#x} (no ours::mm::PmNode type)")
@@ -559,59 +601,21 @@ def nodes(debugger: lldb.SBDebugger, command: str, exe_ctx: lldb.SBExecutionCont
         if bad:
             lines.append(f"node {nid}: {pointer:#x} <{bad} -- not a PmNode>")
             continue
-
-        def frames(name: str) -> int:
-            child = node.GetChildMemberWithName(name)
-            if not child.IsValid():
-                return 0
-            inner = child.GetChildMemberWithName("value_")
-            return (inner if inner.IsValid() else child).GetValueAsUnsigned()
-
-        spanned, present = frames("m_spanned_frames"), frames("m_present_frames")
-        reserved = frames("m_reserved_frames")
-        start = node.GetChildMemberWithName("m_start_pfn")
-        lines.append(
-            f"node {nid} @ {pointer:#x}  start_pfn="
-            f"{start.GetValueAsUnsigned() if start.IsValid() else '?'}\n"
-            f"    spanned  {spanned:>8} frames  {spanned * page_kib // 1024:>6} MiB\n"
-            f"    present  {present:>8} frames  {present * page_kib // 1024:>6} MiB\n"
-            f"    reserved {reserved:>8} frames  {reserved * page_kib // 1024:>6} MiB")
-
-        # The zone queue is a fallback ordering, so the same zone appears more
-        # than once; list each zone once, in the order first seen.
-        queues = node.GetChildMemberWithName("m_zone_queues")
-        storage = queues.GetChildMemberWithName("queue_storage_") if queues.IsValid() else queues
-        if not storage.IsValid():
-            continue
-        zone_base = storage.GetLoadAddress()
-        zone_slots = storage.GetType().GetByteSize() // 8
-        shown = []
-        for slot in range(zone_slots):
-            raw = process.ReadMemory(zone_base + slot * 8, 8, error)
-            if error.Fail():
-                break
-            zone_pointer = int.from_bytes(raw, "little")
-            if zone_pointer == 0 or zone_pointer in shown:
+        lines.append(f"node {nid} @ {pointer:#x}  "
+                     f"start_pfn={_shown(_word(node.GetChildMemberWithName('m_start_pfn')))}"
+                     f"  spanned={_frames(node, 'm_spanned_frames')}")
+        for address in zones[nid * per_node:(nid + 1) * per_node]:
+            if address == 0:
                 continue
-            shown.append(zone_pointer)
-            zone = _at(target, zone_pointer, "ours::mm::PmZone")
+            zone = _at(target, address, "ours::mm::PmZone")
             if zone is None:
-                lines.append(f"    zone @ {zone_pointer:#x} (no ours::mm::PmZone type)")
+                lines.append(f"    zone @ {address:#x} (no ours::mm::PmZone type)")
                 continue
-
-            def atomic(name: str) -> str:
-                child = zone.GetChildMemberWithName(name)
-                if not child.IsValid():
-                    return "?"
-                # std::atomic<usize> has no formatter in a freestanding build;
-                # its single child is the stored value.
-                inner = child.GetChildAtIndex(0)
-                return str((inner if inner.IsValid() else child).GetValueAsUnsigned())
-
-            kind = zone.GetChildMemberWithName("m_type")
-            lines.append(f"    zone {kind.GetValue() or '?':<8} @ {zone_pointer:#x}  "
-                         f"present={atomic('m_present_frames')} "
-                         f"managed={atomic('m_managed_frames')}")
+            kind = zone.GetChildMemberWithName("m_type").GetValue() or "?"
+            lines.append(f"    zone {kind:<8} @ {address:#x}"
+                         f"  present={_frames(zone, 'm_present_frames')}"
+                         f"  free={_frames(zone, 'm_free_frames')}"
+                         f"  reserved={_frames(zone, 'm_reserved_frames')}")
 
     result.AppendMessage("\n".join(lines))
 
@@ -639,19 +643,38 @@ def _enum(value: lldb.SBValue) -> str:
 
 
 def _lock_holder(lock: lldb.SBValue) -> str:
-    """sync::SpinLock's word is 0 when free, else the holder's CPU number + 1.
+    """A lock's holder word is 0 when free, else the holder's CPU number + 1:
+    SpinLock's m_lockval (spin_lock.hpp), ChainSpinLock's m_holder
+    (chain_spin_lock.cpp). Both sit inside a lockdep::Lock.
 
-    That encoding (kernel/include/ours/sync/spin_lock.hpp) is the whole reason
-    this is worth printing: a chain of threads stuck behind each other names the
-    CPU to go and look at, which no other field does.
+    That is the whole reason this is worth printing: a chain of threads stuck
+    behind each other names the CPU to go and look at, which no other field does.
     """
-    word = _child(lock, "m_lockval", "value_")
+    inner = _child(lock, "m_lock")
+    word = _child(inner, "m_lockval")
     if not word.IsValid():
-        word = _child(lock, "m_lockval")
-    if not word.IsValid():
+        word = _child(inner, "m_holder")
+    raw = _word(word)
+    if raw is None:
         return "?"
-    raw = _u(word)
     return "free" if raw == 0 else f"held by cpu{raw - 1}"
+
+
+def _placement(target: lldb.SBTarget, state: lldb.SBValue) -> tuple[str, str]:
+    """(cpu, state) of SchedulerState::m_placement, an atomic pair."""
+    value = _child(state, "m_placement", "m_value")
+    kind = target.FindFirstType("ours::task::Placement::Value")
+    if not value.IsValid() or not kind.IsValid():
+        return "?", "?"
+    pair = target.CreateValueFromAddress(
+        "placement", lldb.SBAddress(value.GetLoadAddress(), target), kind)
+    return _shown(_word(_child(pair, "cpu"))), _enum(_child(pair, "state"))
+
+
+def _flag(value: lldb.SBValue, bit: int) -> str:
+    """Whether |bit| is set in a flags word, or ? if it cannot be read."""
+    word = _word(value)
+    return "?" if word is None else "yes" if word & bit else "no"
 
 
 def _thread_report(target: lldb.SBTarget, address: int, found_on: int | None) -> str:
@@ -670,32 +693,37 @@ def _thread_report(target: lldb.SBTarget, address: int, found_on: int | None) ->
     waiter = _child(thread, "m_waiter_state")
     stack = _child(thread, "m_stack")
 
-    curr_cpu = _u(_child(context, "m_curr_cpu"))
-    weight = _u(_child(context, "m_profile", "effective", "weight"))
+    on_cpu, placed = _placement(target, context)
+    effective = _child(context, "m_profile", "effective")
+    raw_weight = _word(_child(effective, "weight"))
+    weight = _fixed(_child(effective, "weight"))
+    idle = "Idle" in _enum(_child(thread, "m_flags"))
     queue = _child(waiter, "m_waitqueue")
-    queue_at = _u(queue)
+    queue_at = _word(queue)
 
-    base, size = _u(_child(stack, "m_base")), _u(_child(stack, "m_size"))
-    sp = _u(_child(thread, "m_arch_thread", "m_sp"))
+    base, size = _word(_child(stack, "m_base")), _word(_child(stack, "m_size"))
+    sp = _word(_child(thread, "m_arch_thread", "m_sp"))
+    aspace = _word(_child(thread, "m_aspace"))
+    stacked = base is not None and size is not None
 
     out = [
-        f"{label!r} tid={_u(_child(thread, 'm_tid'))} @ {address:#x}",
+        f"{label!r} tid={_shown(_word(_child(thread, 'm_tid')))} @ {address:#x}",
         f"  state    {state}   signals {_enum(_child(thread, 'm_signals'))}"
         f"   flags {_enum(_child(thread, 'm_flags'))}",
-        f"  cpu      curr={curr_cpu} last={_u(_child(context, 'm_last_cpu'))}"
-        f" wake={_u(_child(context, 'm_wake_cpu'))}",
-        f"  sched    weight={weight}"
-        f"  queue={_enum(_child(context, 'm_runqueue_state', 'm_queue_state'))}"
-        f"/{_enum(_child(context, 'm_runqueue_state', 'm_transient_state'))}"
-        f"  schedule={_u(_child(context, 'm_schedule')):#x}",
-        f"  blocked  waitqueue={queue_at:#x}"
+        f"  cpu      on={on_cpu} ({placed})"
+        f" last={_shown(_word(_child(context, 'm_last_cpu')))}"
+        f" wake={_shown(_word(_child(context, 'm_wake_cpu')))}",
+        f"  sched    weight={'?' if weight is None else f'{weight:.4f} (raw {raw_weight})'}"
+        f"  discipline={_enum(_child(effective, 'discipline'))}"
+        f"  active={_flag(_child(context, 'm_runqueue_state', 'm_flags'), 1)}",
+        f"  blocked  waitqueue={_hex(queue_at)}"
         f"  status={_enum(_child(waiter, 'm_blocked_status'))}"
         f"  interruptible={_enum(_child(waiter, 'm_interruptible'))}",
         f"  locks    resource={_lock_holder(_child(thread, 'm_resource_lock'))}"
         f"  pi={_lock_holder(_child(thread, 'm_pi_lock'))}",
-        f"  stack    [{base:#x}, {base + size:#x}) {size} bytes  sp={sp:#x}",
-        f"  aspace   {_u(_child(thread, 'm_aspace')):#x}"
-        f"{'  (kernel thread)' if _u(_child(thread, 'm_aspace')) == 0 else ''}",
+        f"  stack    [{_hex(base)}, {_hex(base + size if stacked else None)})"
+        f" {_shown(size)} bytes  sp={_hex(sp)}",
+        f"  aspace   {_hex(aspace)}{'  (kernel thread)' if aspace == 0 else ''}",
     ]
 
     # Only things that are actually wrong. The transient run-queue state is
@@ -706,22 +734,12 @@ def _thread_report(target: lldb.SBTarget, address: int, found_on: int | None) ->
     alarms = []
     if state == "Parked" and queue_at == 0:
         alarms.append("Parked with no wait queue -- nothing will wake this")
-    if weight == 0 and state in ("Running", "Ready"):
+    # An idle thread is never queued, so it weighs nothing and nothing divides by it.
+    if raw_weight == 0 and not idle and state in ("Running", "Ready"):
         alarms.append("effective weight is 0 -- avg_vruntime() divides by this")
-    if found_on is not None and curr_cpu != found_on:
-        # Distinguish "this thread is confused" from "nobody maintains these".
-        # m_curr_cpu/m_last_cpu are written only by Scheduler::init_first_thread
-        # and m_wake_cpu only by the Fair discipline, so on a tree running RR
-        # they are all still zero -- that is a gap in the scheduler, not a fact
-        # about this thread, and reporting it per thread would make the alarm
-        # wallpaper. When it is fixed, the real check below starts working.
-        if (curr_cpu, _u(_child(context, "m_last_cpu")),
-                _u(_child(context, "m_wake_cpu"))) == (0, 0, 0):
-            alarms.append("curr/last/wake_cpu all 0 -- nothing maintains them; "
-                          "see docs/repairs/260910/task-sched.md")
-        else:
-            alarms.append(f"running on cpu{found_on} but curr_cpu says {curr_cpu}")
-    if sp and size and not base <= sp <= base + size and state != "Running":
+    if found_on is not None and on_cpu != str(found_on):
+        alarms.append(f"running on cpu{found_on} but placed on cpu{on_cpu}")
+    if sp and stacked and size and not base <= sp <= base + size and state != "Running":
         alarms.append(f"sp {sp:#x} is outside its own kernel stack")
     for alarm in alarms:
         out.append(f"  !!       {alarm}")

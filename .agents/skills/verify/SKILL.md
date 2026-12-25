@@ -362,9 +362,13 @@ through the script's `nmi`, which is the test of that path.
 
 ## Reading a failure
 
+A failed kernel test or a panicked boot prints a `look:` line under it: the
+`./ours debug` command that stops at the failing check, or at the panic, on the
+same machine and build. Run it before reading logs.
+
 | Summary says | Meaning | Next step |
 |---|---|---|
-| `error-level line` | panic or failed ASSERT | read the printed context; for a backtrace, break on `vpanic` with the `lldb` MCP tool: [references/debugging.md](references/debugging.md) |
+| `error-level line` | panic or failed ASSERT | read the printed context; `./ours debug --break vpanic`, with `--type 'ktest sel=…'` for a kernel test; to step through it, the `lldb` MCP tool: [references/debugging.md](references/debugging.md) |
 | dbg FAIL, rel PASS | an assertion caught it; rel ran past it with assertions compiled out | fix the assertion's cause, not the assertion |
 | both FAIL at the same point | nothing is masked by an assertion | debug the shared stage shown in `reached:` |
 | `no "--- end ---" within Ns` | hang or livelock | `reached:` shows the last stage; rerun with `SMP=1` to test for an SMP race |

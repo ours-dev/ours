@@ -48,6 +48,7 @@ class Base(unittest.TestCase):
         program.chmod(0o755)
         self.seen: list[dict] = []  # the machine each kernel run was given
         self.kernel = mock.Mock(side_effect=self.ktest)
+        self.debugger = mock.Mock(return_value=True)
         self.build = mock.Mock(return_value=True)
         self.numa_build = True
         found = ([(PROGRAM, "program")], {PROGRAM: ["S.Host"]}, ["S.Kernel"])
@@ -56,6 +57,7 @@ class Base(unittest.TestCase):
                       mock.patch.object(test_run, "repo_root", return_value=self.out),
                       mock.patch.object(named_tests, "discover", return_value=found),
                       mock.patch.object(test_run, "run_kernel_tests", self.kernel),
+                      mock.patch.object(test_run, "run_debugger_check", self.debugger),
                       mock.patch.object(test_run, "builds_numa", lambda *_: self.numa_build)):
             patch.start()
             self.addCleanup(patch.stop)
@@ -198,7 +200,7 @@ class Profile(Base):
         self.assertEqual((out, options["gn_args"]), (self.out / "verify-numa", ("mm_numa=true",)))
         # No host test in the list, so only what is booted is built.
         self.assertIn("products/bringup:bringup", options["targets"])
-        self.assertEqual(self.kernel.call_count, 1)
+        self.assertEqual((self.kernel.call_count, self.debugger.call_count), (1, 1))
 
     def test_names_run_on_its_machine(self):
         self.main("--profile", "numa", "S.Kernel")
@@ -279,12 +281,14 @@ class ScopedAndArtifactCache(Base):
         self.assertEqual(self.booted, ["dbg", "rel"])
         self.assertEqual(len(self.ktest_calls), 1)
         self.assertEqual(self.ktest_calls[0]["suites"], ["Ktest", "Port"])
+        self.assertEqual(self.debugger.call_count, 1)
 
     def test_userspace_only_change_skips_ktest(self):
         self.changed = ["system/driver/pc-ps2/pc_ps2.cpp"]
         status, said = self.main("--no-host-tests")
         self.assertEqual(status, 0, said)
         self.assertEqual(self.ktest_calls, [])
+        self.assertEqual(self.debugger.call_count, 1)
         self.assertIn("userspace-only", said)
 
     def test_kernel_module_change_runs_only_module_suites(self):
@@ -300,12 +304,14 @@ class ScopedAndArtifactCache(Base):
         self.assertEqual(self.ktest_calls[0]["suites"], ["Port", "Resource"])
 
         # Same artifacts, same module: neither boot nor ktest runs again.
+        self.debugger.reset_mock()
         self.booted.clear()
         self.ktest_calls.clear()
         status, said = self.main("--no-host-tests")
         self.assertEqual(status, 0, said)
         self.assertEqual(self.booted, [])
         self.assertEqual(self.ktest_calls, [])
+        self.assertEqual(self.debugger.call_count, 0)
 
         # Same ELF, adding another module: only the uncovered suite runs.
         self.changed = ["kernel/object/port.cpp", "kernel/mm/vmo.cpp"]
@@ -323,6 +329,20 @@ class ScopedAndArtifactCache(Base):
         self.assertEqual(status, 0, said)
         self.assertEqual(self.booted, ["rel"])
         self.assertEqual(self.ktest_calls, [])
+
+    def test_the_debugger_check_is_redone_for_a_new_kernel_or_new_commands(self):
+        commands = self.out / "lldb_ours.py"
+        commands.write_text("v1")
+        with mock.patch.object(test_run, "DEBUGGER_SOURCES", (commands,)):
+            for expected in (1, 1):
+                self.assertEqual(self.main("--no-host-tests")[0], 0)
+                self.assertEqual(self.debugger.call_count, expected)
+            commands.write_text("v2")
+            self.assertEqual(self.main("--no-host-tests")[0], 0)
+            self.assertEqual(self.debugger.call_count, 2)
+            self.elf.write_bytes(b"elf-v2")
+            self.assertEqual(self.main("--no-host-tests")[0], 0)
+            self.assertEqual(self.debugger.call_count, 3)
 
     def test_all_and_force_bypass_artifact_skips(self):
         self.changed = ["kernel/object/port.cpp"]
