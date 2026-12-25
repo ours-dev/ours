@@ -1,0 +1,169 @@
+#!/usr/bin/env python3
+"""What a commit needs, in one command.
+
+    ./ours commit                      check and test what you changed
+    ./ours commit -m MSG [PATH...]     then stage the paths and commit
+    ./ours commit --full               everything, before merging
+    ./ours commit --plan               say what would run
+
+It runs `./ours check`, then what the changed files call for: only the layout
+test for documents and comments, the tools' unit tests for tools, and for
+anything a boot depends on `./ours test` without the slow kernel tests
+(build/profiles.json), but with those of the suites you changed. Neither the
+unit tests nor a boot run again over content that has passed them. --full
+leaves no test out.
+
+With -m or -F it stages the paths and commits the index; without paths the
+index as it is. Nothing is committed unless everything passed and no file a
+boot depends on changed meanwhile. What is tested is the working tree, so it
+names what is in it and not in the commit.
+
+Design: .agents/tasks/tiered-verify/DESIGN.md.
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import subprocess
+import sys
+from collections.abc import Callable
+from pathlib import Path
+
+from ours import ROOT, command
+from ours.common.gitdiff import git_env
+from ours.test import ledger, plan, profiles
+
+DEFAULT_OUT = "out/bringup.x86"
+UNITTEST = [sys.executable, "-m", "unittest", "discover", "-q", "-b", "-s", "tools/ours/tests", "-p"]
+TOOL_TESTS = [*UNITTEST, "test_*.py"]
+# It holds documents to the tools' layout, so any change can break it (1 s).
+LAYOUT_TEST = [*UNITTEST, "test_layout.py"]
+LISTED = 4  # paths named in the line about what is left out of a commit
+
+
+def say(text: str) -> None:
+    print(f"{'commit':<10} {text}", flush=True)
+
+
+def git(root: Path, *arguments: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", *arguments], cwd=root, capture_output=True, text=True,
+                          env=git_env())
+
+
+def slow_to_skip(root: Path, changes: list[str]) -> list[str]:
+    """The slow kernel tests, less those of the suites a changed file defines."""
+    changed = plan.suites_in(root, changes)
+    return [name for name in profiles.load(root).slow_ktests
+            if name.split(".")[0] not in changed]
+
+
+def tool_tests(root: Path, force: bool, run: Callable[[list[str]], int]) -> bool:
+    content = ledger.digest(root, documents=True)
+    name = content and f"tools-{content}"
+    passed = None if force else ledger.covered(name, [])
+    if passed:
+        say(f"tool tests not repeated: this tree passed them at {passed['when']} in {passed['root']}")
+        return True
+    ok = run(TOOL_TESTS) == 0
+    if ok and name and ledger.digest(root, documents=True) == content:
+        ledger.record(name, [], root)
+    return ok
+
+
+def boot(root: Path, out: str, skip: list[str], force: bool,
+         run: Callable[[list[str]], int]) -> bool:
+    name = ledger.key(ledger.digest(root), root, (root / out).resolve(), os.environ)
+    passed = None if force else ledger.covered(name, skip)
+    if passed:
+        say(f"boot not repeated: this content passed it at {passed['when']} in {passed['root']}")
+        return True
+    flags = [word for test in skip for word in ("--ktest-skip", test)]
+    return run(command("test", "--out", out, *flags, root=root)) == 0
+
+
+def commit(root: Path, messages: list[str], message_file: str | None, paths: list[str]) -> bool:
+    here = Path.cwd().resolve()
+    where = here if here.is_relative_to(root) else root  # relative paths mean what was typed
+    if paths:
+        added = git(where, "add", "--", *paths)
+        if added.returncode != 0:
+            say(f"FAIL  {added.stderr.strip()}")
+            return False
+    # "XY path": Y is what the working tree holds beyond the index.
+    left = [entry[3:] for entry in
+            git(root, "status", "--porcelain=v1", "-z", "--no-renames").stdout.split("\0")
+            if entry and entry[1] != " "]
+    if left:
+        more = f" and {len(left) - LISTED} more" if len(left) > LISTED else ""
+        say(f"tested with these, which are not in the commit: {', '.join(left[:LISTED])}{more}")
+    words = [word for message in messages for word in ("-m", message)]
+    if message_file:
+        words += ["-F", message_file]
+    done = git(where, "commit", "-q", *words)
+    if done.returncode != 0:
+        say(f"FAIL  git commit:\n{(done.stdout + done.stderr).strip()}")
+        return False
+    say(git(root, "log", "-1", "--format=%h %s").stdout.strip())
+    return True
+
+
+def main(argv: list[str], root: Path = ROOT,
+         run: Callable[[list[str]], int] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="ours commit", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("-m", dest="messages", action="append", default=[], metavar="MSG",
+                        help="commit with this message; again for another paragraph")
+    parser.add_argument("-F", dest="message_file", metavar="FILE", help="commit with this file's message")
+    parser.add_argument("--full", action="store_true", help="every test, whatever changed")
+    parser.add_argument("--plan", action="store_true", help="say what would run, run nothing")
+    parser.add_argument("--force", action="store_true", help="run even over content that passed")
+    parser.add_argument("--base", default="HEAD", metavar="REV", help="also what was committed since REV")
+    parser.add_argument("--out", default=DEFAULT_OUT, help=f"build directory (default: {DEFAULT_OUT})")
+    parser.add_argument("paths", nargs="*", metavar="PATH", help="what to stage and commit")
+    args = parser.parse_intermixed_args(argv)
+    run = run or (lambda words: subprocess.run(words, cwd=root).returncode)
+
+    committing = bool(args.messages or args.message_file)
+    if args.paths and not committing:
+        parser.error("paths are what to commit: give -m or -F with them")
+    if committing and not args.paths and git(root, "diff", "--cached", "--quiet").returncode == 0:
+        parser.error("nothing is staged: name the paths to commit")
+
+    changes = plan.changed_files(root, args.base)
+    if not changes and not args.full:
+        say("nothing changed; --base REV judges your commits, --full runs everything")
+        return 0
+    needed = plan.EVERYTHING if args.full else plan.make(root, changes, args.base)
+    skip = [] if args.full else slow_to_skip(root, changes)
+    steps = ["check"] if changes else []
+    if plan.TOOLS in needed:
+        steps.append("tool tests")
+    if plan.BOOT in needed:
+        kernel = f"kernel tests less {len(skip)} slow ones" if skip else "every kernel test"
+        steps.append(f"host tests, both boots, {kernel}")
+    say(f"{len(changes)} changed file(s): {'; '.join(steps)}")
+    if args.plan:
+        return 0
+
+    since = ["--base", args.base] if args.base != "HEAD" else []
+    tested = ledger.digest(root)
+    failed = None
+    if changes and run(command("check", "--out", args.out, *since, root=root)) != 0:
+        failed = "check"
+    elif plan.TOOLS in needed and not tool_tests(root, args.force, run):
+        failed = "tool tests"
+    elif plan.TOOLS not in needed and changes and run(LAYOUT_TEST) != 0:
+        failed = "layout test"
+    elif plan.BOOT in needed and not boot(root, args.out, skip, args.force, run):
+        failed = "test"
+    if failed:
+        say(f"FAIL  {failed} failed; nothing committed")
+        return 1
+    # Other sessions edit a shared folder while a boot runs, and what they wrote
+    # has been through none of this.
+    if committing and ledger.digest(root) != tested:
+        say("FAIL  the tree changed while it was being tested; nothing committed, run it again")
+        return 1
+    if committing and not commit(root, args.messages, args.message_file, args.paths):
+        return 1
+    return 0

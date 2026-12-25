@@ -165,5 +165,26 @@ class KernelVerdict(unittest.TestCase):
         self.assertFalse(self.verdict(3, 2))
 
 
+class AllBut(unittest.TestCase):
+    """What `--ktest-skip` types: the shell takes one short line, and an
+    exclusion cannot be split over two."""
+
+    def test_the_tests_that_are_left_are_named(self):
+        kernel = ["Aa.One", "Aa.Two", "Bb.Only", "Cc.Each/0", "Cc.Each/1", "Cc.Plain"]
+        lines, expected = named_tests.all_but(["Aa.Two", "Cc.Each"], kernel, 127)
+        self.assertEqual(lines, ["ktest sel=Aa.One:Bb.*:Cc.Plain"])
+        self.assertEqual(expected, 3)
+
+    def test_every_line_fits_and_nothing_is_lost(self):
+        slow = "Slow." + "x" * 90
+        kernel = [f"Suite{i}.Case" for i in range(60)] + [slow, "Slow.Quick"]
+        lines, expected = named_tests.all_but([slow], kernel, 127)
+        self.assertGreater(len(lines), 1)
+        self.assertTrue(all(len(line) <= 127 for line in lines))
+        patterns = [p for line in lines for p in line.removeprefix("ktest sel=").split(":")]
+        run = [test for test in kernel if any(named_tests.glob(p, test) for p in patterns)]
+        self.assertEqual((run, expected), ([t for t in kernel if t != slow], 61))
+
+
 if __name__ == "__main__":
     unittest.main()

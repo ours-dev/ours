@@ -37,7 +37,7 @@ from pathlib import Path
 
 from ours import ROOT, command
 from ours.emu import instances as emu_instances
-from ours.test.serial_log import ANSI, IMAGES, PANIC_BANNER, QUIET, RECENT_END, REPORT_GRACE
+from ours.test.serial_log import ANSI, IMAGES, PANIC_BANNER, PROMPT, QUIET, RECENT_END, REPORT_GRACE
 
 # Where the kernel declares how long a line its shell takes, and how many
 # arguments a command takes.
@@ -61,7 +61,7 @@ RECENT_START = re.compile(r"--- recent log: (?:the last (\d+) lines|every line k
 
 SETTLE = 1.0  # seconds between the end marker and the first command
 
-AFTER_VERDICT = 0.5  # seconds for a test to return from its verdict to the prompt
+AFTER_VERDICT = 0.5  # seconds at most for a test to return from its verdict to the prompt
 
 TAIL = 512  # characters searched again, for a match that straddles two reads
 
@@ -269,6 +269,15 @@ class Console:
         while time.monotonic() < until and not self.gone:
             parts.append(self._pump(0.2))
         return "".join(parts)
+
+    def settle(self) -> None:
+        """Takes in, and drops, what arrives until the shell asks for the next
+        command, which it does a moment after a verdict. AFTER_VERDICT at the
+        most, for a prompt another CPU's line cut in two."""
+        seen = self.after
+        until = time.monotonic() + AFTER_VERDICT
+        while PROMPT not in seen and not self.gone and time.monotonic() < until:
+            seen = seen[-len(PROMPT):] + self._pump(0.2)
 
     def drain(self, seconds: float) -> None:
         """Takes in, and drops, whatever arrives for |seconds|."""

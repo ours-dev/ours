@@ -30,7 +30,7 @@ from ours import ROOT
 from ours.common import host_gate
 from ours.emu import instances as emu_instances, qemu as qemu_boot
 from ours.emu.logdir import log_directory
-from ours.test import profiles, selection as named_tests
+from ours.test import ledger, profiles, selection as named_tests
 from ours.test.boot import Boot
 from ours.test.host import HostTests
 from ours.test.kernel import run_kernel_tests
@@ -282,4 +282,12 @@ def main(argv: list[str]) -> int:
     out = declared.build_dir(base, args.gn_args)
     if out != base:
         print(f"{'profile':<10} building in {os.path.relpath(out, root)}")
-    return (run_named if args.names else run_check)(root, out, args)
+    # A pass of the whole check is remembered for `./ours commit`, unless the
+    # tree changed under it: other sessions edit while it runs.
+    whole = not (args.names or args.only or args.no_tests or args.no_host_tests or args.no_build) \
+        and profile.name == "default"
+    before = ledger.digest(root) if whole else None
+    status = (run_named if args.names else run_check)(root, out, args)
+    if status == 0 and before and ledger.digest(root) == before:
+        ledger.record(ledger.key(before, root, out, os.environ), args.ktest_skip, root)
+    return status

@@ -16,6 +16,8 @@ from pathlib import Path
 
 from ours import command
 from ours.emu import instances as emu_instances
+from ours.test import selection as named_tests
+from ours.test.console import line_capacity
 from ours.test.serial_log import KTEST_SUMMARY
 
 
@@ -34,14 +36,6 @@ def test_output(serial: str, name: str, limit: int = 12) -> list[str]:
     return lines[:limit]
 
 
-def ktest_command(skip: list[str]) -> str:
-    """"ktest all", or every test but those in |skip| when there are any: the
-    runner's filter takes ":"-separated names and a leading "-" excludes."""
-    if not skip:
-        return "ktest all"
-    return "ktest sel=" + ":".join(f"-{name}" for name in skip)
-
-
 def run_kernel_tests(root: Path, out: Path, logdir: Path, timeout: float,
                      skip: list[str], commands: list[str] | None = None,
                      expected: int | None = None) -> bool:
@@ -49,6 +43,13 @@ def run_kernel_tests(root: Path, out: Path, logdir: Path, timeout: float,
     Its serial log is kept beside the boot logs as ktest.log. The tests in
     |skip| are left out, and the ktest line says how many. |commands| are typed
     in place of "ktest all", and between them must run |expected| tests."""
+    if skip:
+        try:
+            commands, expected = named_tests.all_but(
+                skip, named_tests.image_tests(root, out), line_capacity())
+        except RuntimeError as error:
+            print(f"{'ktest':<10} FAIL  {error}")
+            return False
     started = time.monotonic()
     # Waited for here, where the line saying so is seen: `./ours ktest`'s
     # output is captured whole.
@@ -56,7 +57,7 @@ def run_kernel_tests(root: Path, out: Path, logdir: Path, timeout: float,
     done = subprocess.run(
         [*command("ktest", root=root), "--out", str(out),
          "--boot-timeout", str(timeout), "--command-timeout", str(4 * timeout),
-         *(commands or [ktest_command(skip)])],
+         *(commands or ["ktest all"])],
         cwd=root, env=emu_instances.child_env(os.environ, slots),
         pass_fds=[slot.fileno() for slot in slots],
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")

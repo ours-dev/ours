@@ -65,6 +65,16 @@
       "run": ["host-tysan"]
     }
   ],
+  "slow_ktests": [
+    "PageQueues.FilesPagesByKindAndAgesThem",
+    "Steal.IdleCpuTakesQueuedThreadsByNodeAndAffinity",
+    "PiStress.ChainsSettleUnderTimeoutsSuspendsAndNewPriorities",
+    "Hotplug.TakesACpuOfflineAndBringsItBackTwice",
+    "MutexStress.AllWorkersFinishBeforeTheTimeout",
+    "MemoryPressure.TheGateTheSignalAndTheWatchdog",
+    "IrqRcu.GuardPointerAndSynchronize",
+    "FairLag.AChangeOfWeightCostsNobodyElse"
+  ],
   "sets": [
     {
       "name": "verify",
