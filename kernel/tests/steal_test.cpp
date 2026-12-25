@@ -76,10 +76,15 @@ namespace {
     constexpr auto SETTLE = Milliseconds(100);
 
     /// How soon a halted thief that a remote call woke must be running what it
-    /// took. Woken, it did in 1.5 ms on the emulator; left to its next timer it
-    /// took 13 to 72 ms. The poll's resolution is a millisecond and the
-    /// emulator's CPUs share the host's, so the bound is five times the first
-    /// and under the second.
+    /// took. Woken, it did in 0.3 to 2 ms on the emulator. Left to its next
+    /// timer it mostly took 13 to 200 ms; a thief with a timer due sooner passes
+    /// without the wakeup, which was one run in eight with the wakeup removed.
+    /// The emulator's CPUs share the host's, so the bound is four times the
+    /// worst woken time.
+    ///
+    /// The thread taken stamps the time itself. A time taken by the thread that
+    /// watches for it also holds how late that one's own sleeps end, which on a
+    /// slow host alone is more than the bound.
     constexpr auto REMOTE_WAKE = Milliseconds(8);
 
     /// How long a take that must not happen is waited for. The thief looks
@@ -127,6 +132,10 @@ namespace {
     struct Spinner {
         std::atomic<bool> const *stop = nullptr;
         std::atomic<u32> cpus_seen{0};
+        /// The CPU whose first run of this thread is timed, and when that was:
+        /// the clock's epoch until it happens. Only the spinner writes the time.
+        CpuNum thief = INVALID_CPU_NUM;
+        std::atomic<TimePoint<>> first_on_thief{};
     };
 
     /// What the spinners share. It is on the heap and freed only once every
@@ -136,9 +145,10 @@ namespace {
         std::atomic<bool> stop{false};
         Spinner spinners[MAX_SPINNERS];
 
-        State() {
+        explicit State(CpuNum const thief) {
             for (auto &spinner: spinners) {
                 spinner.stop = &stop;
+                spinner.thief = thief;
             }
         }
     };
@@ -149,7 +159,12 @@ namespace {
         auto &spinner = *static_cast<Spinner *>(arg);
         while (!spinner.stop->load(std::memory_order_acquire)) {
             arch::AutoInterruptDisabler const no_interrupts;
-            spinner.cpus_seen.fetch_or(u32{1} << Cpu::id(), std::memory_order_relaxed);
+            auto const cpu = Cpu::id();
+            spinner.cpus_seen.fetch_or(u32{1} << cpu, std::memory_order_relaxed);
+            if (cpu == spinner.thief &&
+                spinner.first_on_thief.load(std::memory_order_relaxed) == TimePoint<>{}) {
+                spinner.first_on_thief.store(time::SteadyClock::now(), std::memory_order_relaxed);
+            }
         }
         return 0;
     }
@@ -194,8 +209,11 @@ namespace {
 
         bool set_up = false;
         bool movable_seen_on_thief = false;
-        /// How long after the thief was asked to look the first movable one was
-        /// seen on it, to the poll's resolution; none until one is.
+        /// How long after the thief was asked to look the first movable one ran
+        /// on it, by that one's own clock; zero when none did.
+        Duration first_run = Duration::zero();
+        /// The same as the watching thread saw it, which adds how late that
+        /// thread woke from its own sleep: logged, never judged.
         Duration first_seen = Duration::zero();
         /// How many of the movable ones were seen on the thief by the end of
         /// the watch.
@@ -213,7 +231,7 @@ namespace {
         // the ones that run on it.
         auto const foreign = round.movable + round.pinned + round.heavy;
         auto const total = foreign + round.on_thief;
-        auto *const state = new (mm::ALLOC_KERNEL) State();
+        auto *const state = new (mm::ALLOC_KERNEL) State(pair.thief);
         if (state == nullptr) {
             log::error("steal: no memory for the test's state");
             FAIL("allocate the test's state");
@@ -270,6 +288,9 @@ namespace {
         // real wakeup would send.
         auto const looks_before = Balancer::num_steal_looks(pair.thief);
         auto const steals_before = Balancer::num_steals(pair.thief);
+        // Before the ask: a thief that is woken can run what it took before the
+        // call that woke it has returned.
+        auto const asked_at = time::SteadyClock::now();
         if (round.look == Round::Look::Ipi) {
             IpiService::send_resched(pair.thief);
         } else {
@@ -282,8 +303,7 @@ namespace {
             round.taken = Balancer::steal_work(pair.thief, round.victims);
         }
 
-        auto const asked_at = time::SteadyClock::now();
-        auto const give_up = asked_at + round.watch;
+        auto const give_up = time::SteadyClock::now() + round.watch;
         while (time::SteadyClock::now() < give_up) {
             for (usize i = 0; i < round.movable; ++i) {
                 round.movable_seen_on_thief |= seen_on(state->spinners[i], pair.thief);
@@ -297,8 +317,20 @@ namespace {
             auto _ = Thread::Current::sleep_for(POLL_INTERVAL, task::Interruptible::No);
         }
         for (usize i = 0; i < round.movable; ++i) {
-            if (seen_on(state->spinners[i], pair.thief)) {
-                round.movable_seen_count += 1;
+            auto const &spinner = state->spinners[i];
+            if (!seen_on(spinner, pair.thief)) {
+                continue;
+            }
+            round.movable_seen_count += 1;
+            // Seen there and not yet stamped: a watch that ends at the first
+            // sighting can read between the two.
+            auto const ran_at = spinner.first_on_thief.load(std::memory_order_relaxed);
+            if (ran_at == TimePoint<>{}) {
+                continue;
+            }
+            auto const ran_after = Duration(ran_at - asked_at);
+            if (round.first_run == Duration::zero() || ran_after < round.first_run) {
+                round.first_run = ran_after;
             }
         }
         for (usize i = round.movable; i < foreign; ++i) {
@@ -514,7 +546,8 @@ namespace {
             run_round(pair, round);
             EXPECT_TRUE(home.cpu() == INVALID_CPU_NUM || round.caller == home.cpu(),
                         "the call was made from a CPU outside the pair");
-            log::info("steal: first seen on the thief {} us after the call",
+            log::info("steal: ran on the thief {} us after the call, seen there after {} us",
+                      static_cast<i64>(round.first_run.count() / 1000),
                       static_cast<i64>(round.first_seen.count() / 1000));
             EXPECT_GE(round.taken, 1u, "a call on the thief's scheduler takes a thread");
             // The count kept for the thief, whoever made the call.
@@ -524,7 +557,7 @@ namespace {
                       "and the threads taken are the ones seen running on it");
             // A thief that is halted is woken by the call. One that is not
             // looks at its queue when its next timer fires.
-            EXPECT_TRUE(round.first_seen > Duration::zero() && round.first_seen < REMOTE_WAKE,
+            EXPECT_TRUE(round.first_run > Duration::zero() && round.first_run < REMOTE_WAKE,
                         "and the thief that was halted runs them at once");
         }
 
