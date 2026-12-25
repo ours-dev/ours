@@ -597,7 +597,7 @@ auto Scheduler::complete_context_switch() -> void {
     }
 }
 
-auto Scheduler::switch_context(Thread *curr, Thread *next, bool const holds_pi_lock) -> void {
+auto Scheduler::switch_context(Thread *curr, Thread *next) -> void {
     m_run_queue.m_prev_thread = curr;
     m_run_queue.m_curr_thread = next;
 
@@ -609,13 +609,14 @@ auto Scheduler::switch_context(Thread *curr, Thread *next, bool const holds_pi_l
     mm::VmAspace::switch_aspace(curr->aspace(), next->aspace());
 
     get_lock().lock().release();
-    // A blocking thread's PI lock goes before the switch: whoever takes it from here finds the
-    // thread blocked, and waits for on_cpu before doing anything that needs its stack.
+    // A block that came in holding its PI lock lets go of it before the switch: whoever takes it
+    // finds the thread blocked, and waits for on_cpu before doing anything that needs its stack.
+    auto const holds_pi_lock = curr->get_pi_lock().lock().is_held();
     if (holds_pi_lock) {
         curr->get_pi_lock().lock().release();
     }
-    // A thread that blocks does so inside its caller's chain lock transaction, which is the CPU's
-    // while it runs and goes with it. It holds no lock by now, so no walk can wait for this switch.
+    // Such a block is inside its caller's chain lock transaction, which is the CPU's while it runs
+    // and goes with it. It holds no lock by now, so no walk can wait for this switch.
     auto *const transaction = Transaction::set_aside();
     Thread::switch_thread(curr, next);
 
@@ -658,14 +659,15 @@ auto Scheduler::reschedule_common(Thread *curr, Mode mode) -> void {
         }
     }
 
-    // Read once: a thread that blocks says so before it calls, under its PI lock, which it keeps.
-    // A running one holds no lock of its own.
+    // Read once: a thread that blocks has said so before it calls, under its PI lock, and nobody
+    // writes it again until it is off this CPU. A running one holds no lock of its own.
     auto const is_blocking = !curr->is_state_running();
     DEBUG_ASSERT(is_blocking == (mode == Mode::Block),
                  "thread {} is {}blocking and came in as if not", curr->name(),
                  is_blocking ? "" : "not ");
-    DEBUG_ASSERT(!is_blocking || curr->get_pi_lock().lock().is_held(),
-                 "thread {} blocks without its PI lock", curr->name());
+    DEBUG_ASSERT(!is_blocking || curr->get_pi_lock().lock().is_held() ||
+                     Transaction::active() == nullptr,
+                 "thread {} blocks in a transaction that does not hold its PI lock", curr->name());
 
     // IrqSave over interrupts the entry assertion has already seen off, so it
     // saves and later restores "off". The saver belongs to this frame, not to
@@ -726,7 +728,7 @@ auto Scheduler::reschedule_common(Thread *curr, Mode mode) -> void {
     guard.unguard();
 
     // Everything be ok. Let's proceed the final context switch
-    switch_context(curr, next, is_blocking);
+    switch_context(curr, next);
 }
 
 auto Scheduler::enqueue_thread(Thread *thread, EnqueueOptions options) -> Status {

@@ -256,7 +256,7 @@ namespace {
             auto *const transaction = &ChainLockTransaction::active_ref();
             auto const token = transaction->token();
 
-            auto _ = task::WaitQueueTestAccess::park(park.queue, curr);
+            auto _ = task::WaitQueueTestAccess::park_locked(park.queue, curr);
 
             park.kept_its_transaction = ChainLockTransaction::active() == transaction;
             park.kept_its_token = transaction->token() == token;

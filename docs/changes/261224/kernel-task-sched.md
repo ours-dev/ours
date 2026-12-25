@@ -290,3 +290,40 @@ None
 1. Why does the enum keep `Normal` first although `Deadline` outranks it?
 2. What goes wrong if a discipline that ranks above another answers null while its thread runs?
 3. What would a new discipline have to change for the build to pass?
+
+## A block may come to the scheduler holding nothing (2026-12-24)
+
+**Files**
+- `wait_queue_base.hpp`, `wait_queue_base.cpp` — `park()`, and `park_queued()` for what it shares with the park that keeps its lock
+- `concurrent/chain_lock_transaction.hpp` — `until_done_under()`, in the `system/lib/concurrent` repository
+- `scheduler.cpp`, `scheduler.hpp` — `reschedule_common()` accepts a block with no transaction; `switch_context()` loses `holds_pi_lock` as a parameter and asks the lock
+- `wait_queue_test.cpp`, `chain_lock_transaction_test.cpp` (the library's) — the tests
+
+**Symptom**
+None
+
+**Cause**
+A thread that blocks kept its PI lock into the scheduler: `reschedule_common()` asserted it, and `switch_context()` took a flag to let go of the lock before the switch and take it back after. Nothing needs it since `Pi::common()` asks the run queue (`.agents/tasks/sched-block-unlocked/DESIGN.md`).
+
+**Change**
+`WaitQueueBase::park()` runs an attempt that queues the thread, and parks once the attempt has let go of everything, with interrupts and preemption off from that unlock to the switch. `until_done_under()` is what keeps them off: a transaction under state the caller has saved (`system/lib/concurrent`, a repository of its own). The scheduler accepts a block with no PI lock and no transaction, and `switch_context()` asks the lock whether there is one to let go of. Only the tests call `park()`: the waits move in the next step.
+
+**Reference**
+Linux: `__schedule()` takes the run queue lock alone, and `try_to_wake_up()` waits for `p->on_cpu`.
+
+**Verification**
+`WaitQueue.AWakeThatBeatsTheSwitchWaitsForIt` holds a thread between its unlock and its switch while another CPU wakes it. Before the scheduler change a park through `park()` panicked, "blocks without its PI lock". With the waker's wait for `on_cpu` taken out, the test fails on the thread being queued while a CPU runs it. The library's host test shows the saved state back between two attempts and still saved on return.
+
+**Deliberately not done**
+No wait uses `park()`. `holds_pi_lock`, `set_aside()` and `put_back()` stay for those that keep their lock. How long a block takes was not measured.
+
+**How it was found**
+Step 2 of the design.
+
+**The user's prediction**
+None
+
+**Three questions you should be able to answer**
+1. What would a wake raised on the blocking CPU do between the unlock and the switch, with interrupts on?
+2. Why does the waker not write the thread's state as soon as it has the PI lock?
+3. Why may `switch_context()` ask `is_held()` when another CPU may hold the same lock?

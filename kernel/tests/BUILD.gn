@@ -501,7 +501,10 @@ kernel_test("vma_undo") {
 }
 
 kernel_test("wait_queue") {
-  sources = [ "wait_queue_test.cpp" ]
+  sources = [
+    "wait_queue_test.cpp",
+    "wait_queue_test_access.hpp",
+  ]
   deps = _HEADER_DEPS
 }
 

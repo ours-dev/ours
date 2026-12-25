@@ -113,8 +113,9 @@ class Scheduler {
     ///
     /// Pre:
     ///   - |curr| is the caller, and has written itself Parked, Sleeping, Suspend or Dead.
-    ///   - Interrupts and preemption are off, and |curr| holds its PI lock and no other chain lock.
-    TA_REQUIRES(curr->get_pi_lock())
+    ///   - Interrupts and preemption are off.
+    ///   - |curr| holds its PI lock and no other chain lock, or holds none and is in no
+    ///     transaction.
     static auto park_thread(Thread *curr) -> void;
 
     /// Makes |thread| ready and returns the CPU it was queued on.
@@ -359,8 +360,8 @@ class Scheduler {
     /// Pre:
     ///   - Interrupts and preemption are off.
     ///   - |curr| is this CPU's running thread.
-    ///   - A |curr| that blocks, its state no longer Running, is held under its PI lock by the
-    ///     caller. One that is preempted or yields is not.
+    ///   - A |curr| that blocks, its state no longer Running, holds what park_thread() allows.
+    ///     One that is preempted or yields does not hold its PI lock.
     TA_EXCLUDES(get_lock())
     auto reschedule_common(Thread *curr, Mode mode) -> void;
 
@@ -373,13 +374,13 @@ class Scheduler {
     ///
     /// Behavior: no PI lock goes across the switch. |next| is kept from other CPUs by its on_cpu,
     /// which the pick set, and |curr| keeps its own until complete_context_switch() on the far
-    /// side. A blocking |curr|'s PI lock (|holds_pi_lock|) is let go of before the switch and
-    /// taken again when it runs, so that its caller has it on both sides.
+    /// side. A |curr| that holds its PI lock lets go of it before the switch and takes it again
+    /// when it runs, so that its caller has it on both sides.
     ///
     /// The runqueue lock is held on entry -- reschedule_common() took it with a Guard and
     /// unguard()ed that Guard so it will not release -- and is released here.
     TA_NO_THREAD_SAFETY_ANALYSIS
-    auto switch_context(Thread *curr, Thread *next, bool holds_pi_lock) -> void;
+    auto switch_context(Thread *curr, Thread *next) -> void;
 
     /// Until no CPU is on |thread|'s stack (SchedulerState::on_cpu()). Short: the rest of one
     /// switch, on a CPU that has interrupts off and takes no lock on the way.
