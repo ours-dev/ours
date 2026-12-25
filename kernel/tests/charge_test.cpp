@@ -133,5 +133,63 @@ namespace {
                          "charging an idle CPU does not mark its idle thread preempt-pending");
         });
     }
+
+    struct RemotePreemptProbe {
+        std::atomic<bool> running{false};
+        std::atomic<bool> marked{false};
+        std::atomic<bool> visible{false};
+    };
+
+    auto remote_preempt_worker(void *const arg) -> i32 {
+        auto &probe = *static_cast<RemotePreemptProbe *>(arg);
+        auto &self = *Thread::Current::get();
+        {
+            task::AutoPreemptDisabler const no_preemption;
+            probe.running.store(true, std::memory_order_release);
+            auto const until = time::SteadyClock::now() + LOST_AFTER;
+            while (!probe.marked.load(std::memory_order_acquire) &&
+                   time::SteadyClock::now() < until) {
+                arch::spin_hint();
+            }
+            probe.visible.store(self.preemption_state().has_preempt_request(),
+                                std::memory_order_release);
+        }
+        return 0;
+    }
+
+    KTEST(Charge, RemotePreemptMarkIsVisibleToRunningThread) {
+        auto const here = Cpu::id();
+        auto target = INVALID_CPU_NUM;
+        Cpu::online_mask().for_each([here, &target](CpuNum const cpu) {
+            if (cpu != here && target == INVALID_CPU_NUM) {
+                target = cpu;
+            }
+        });
+        if (target == INVALID_CPU_NUM) {
+            KTEST_SKIP("needs a second online CPU");
+        }
+
+        RemotePreemptProbe probe{};
+        auto *const worker = Thread::spawn("charge/remote-preempt", remote_preempt_worker, &probe,
+                                           task::DEFAULT_PRIORITY);
+        ASSERT_NONNULL(worker, "spawn remote worker");
+        worker->set_cpu_affinity_hard(CpuMask::of(target));
+        auto _ = worker->resume();
+
+        auto const wait_until = time::SteadyClock::now() + LOST_AFTER;
+        while (!probe.running.load(std::memory_order_acquire) &&
+               time::SteadyClock::now() < wait_until) {
+            arch::spin_hint();
+        }
+        ASSERT_TRUE(probe.running.load(std::memory_order_acquire), "worker is running on target");
+
+        SchedulerTestAccess::mark_preempt_pending(target);
+        probe.marked.store(true, std::memory_order_release);
+
+        auto const deadline = time::Deadline::at(time::SteadyClock::now() + LOST_AFTER);
+        EXPECT_EQ(worker->join(nullptr, deadline), Status::Ok, "worker finishes");
+        EXPECT_TRUE(probe.visible.load(std::memory_order_acquire),
+                    "remote mark_preempt_pending makes has_preempt_request() true on target CPU");
+    }
 } // namespace
 } // namespace ours

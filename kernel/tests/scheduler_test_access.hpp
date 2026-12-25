@@ -49,6 +49,14 @@ struct SchedulerTestAccess {
         task::RunQueueGuard guard{scheduler};
     }
 
+    /// Marks |cpu|'s running thread preempt-pending from the calling CPU under |cpu|'s run queue
+    /// lock.
+    static auto mark_preempt_pending(CpuNum const cpu) -> void {
+        auto &scheduler = Scheduler::of(cpu);
+        Guard<sync::SpinLock, IrqSave> guard{scheduler.get_lock()};
+        scheduler.m_run_queue.mark_preempt_pending();
+    }
+
     /// The calling thread's switch counts, sampled without a preemption between them.
     static auto current_switches() -> SchedulerState::Metrics {
         arch::AutoInterruptDisabler const no_interrupts;

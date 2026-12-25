@@ -3,6 +3,7 @@
 #ifndef OURS_TASK_RUN_QUEUE_HPP
 #define OURS_TASK_RUN_QUEUE_HPP 1
 
+#include <ours/mm/cpu_local.hpp>
 #include <ours/sync/spin_lock.hpp>
 #include <ours/task/fair.hpp>
 #include <ours/task/sched_clock.hpp>
@@ -34,8 +35,8 @@ class RunQueue {
     /// Behavior: the queue may be another CPU's, whose running thread is charged by whoever takes
     /// its lock (RunQueueGuard). Nothing is sent to that CPU.
     auto mark_preempt_pending() -> void {
-        // m_which_cpu, not add_pending()'s default, which is the mask of the CPU executing this.
-        m_curr_thread->preemption_state().add_pending(CpuMask::of(m_which_cpu));
+        // m_which_cpu, not add_pending()'s default, which is the CPU executing this call.
+        m_curr_thread->preemption_state().add_pending(m_which_cpu);
     }
 
     /// The run queue lock, and the capability the annotations of Schedule's methods name.
@@ -142,7 +143,7 @@ class RunQueue {
     /// assert that cpu() is Cpu::id().
     FORCE_INLINE
     auto set_preemption_deadline(SchedDuration delta) -> void {
-        DEBUG_ASSERT(m_which_cpu == CpuNum(Cpu::id()));
+        DEBUG_ASSERT(m_which_cpu == mm::CpuLocal::current_cpu());
         m_clock_source.set_preemption_deadline(delta);
     }
 
@@ -152,7 +153,7 @@ class RunQueue {
     ///   - This is the executing CPU's queue.
     FORCE_INLINE
     auto clear_preemption_deadline() -> void {
-        DEBUG_ASSERT(m_which_cpu == CpuNum(Cpu::id()));
+        DEBUG_ASSERT(m_which_cpu == mm::CpuLocal::current_cpu());
         m_clock_source.clear_preemption_deadline();
     }
 

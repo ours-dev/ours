@@ -21,6 +21,23 @@ static auto exec_runtime(Thread &thread) -> SchedDuration;
 
 What |thread| has been charged so far. Its own to read while it runs.
 
+## ours::task::SchedulerTestAccess::charge_cpu
+
+```cpp
+static auto charge_cpu(CpuNum const cpu) -> void;
+```
+
+Takes |cpu|'s run queue lock through RunQueueGuard, charging its running thread.
+
+## ours::task::SchedulerTestAccess::mark_preempt_pending
+
+```cpp
+static auto mark_preempt_pending(CpuNum const cpu) -> void;
+```
+
+Marks |cpu|'s running thread preempt-pending from the calling CPU under |cpu|'s
+run queue lock.
+
 ## ours::task::SchedulerTestAccess::current_switches
 
 ```cpp
@@ -74,8 +91,7 @@ struct Requests
 Where each thread that waits in a CPU's queue stands: its virtual time, and the
 virtual time its request ends at. A waiting thread is charged nothing, so both
 are what it left the CPU, or was placed, with. What it is owed moves with the
-thread that runs, and is as of the last time that one was charged. All zero
-under a discipline that keeps no virtual time.
+thread that runs, and is as of the last time that one was charged.
 
 ## ours::task::SchedulerTestAccess::Running
 
@@ -86,8 +102,7 @@ struct Running
 The thread running on a CPU as Fair's pick sees it: what it is owed, how much of
 its request is left, both in its own virtual time and as of the last time it was
 charged, and the weights of everything that wants to run there. |thread| is null
-if the CPU runs no thread that competes, or under a discipline that keeps no
-lag.
+if the CPU runs no thread that competes.
 
 ## ours::task::SchedulerTestAccess::accounting_matches
 
@@ -141,4 +156,4 @@ static auto place_waiting_again(CpuNum const cpu) -> Placements;
 
 Takes each waiting thread of |cpu| out of the queue and places it again, one
 after another. Nothing runs and nothing is charged in between, so a thread is
-owed the same before and after. Empty under a discipline that keeps no lag.
+owed the same before and after.

@@ -63,13 +63,19 @@ auto Scheduler::Balancer::first_of_tiers(CpuMask const &among, F ask) const
 }
 
 auto Scheduler::Balancer::balance_if_due() -> void {
+    if (!StealPolicy::enabled()) {
+        return;
+    }
     auto const period = StealPolicy::balance_period();
+    if (period.count() == 0) {
+        return;
+    }
     auto const now = time::SteadyClock::now();
-    if (period.count() == 0 || now < m_next_balance) {
+    if (now < m_next_balance) {
         return;
     }
     m_next_balance = now + period;
-    auto _ = steal_work(Cpu::id(), Cpu::online_mask());
+    auto _ = steal_work(mm::CpuLocal::current_cpu(), Cpu::online_mask());
 }
 
 auto Scheduler::Balancer::select_target_cpu(Thread *thread) -> CpuNum {
@@ -89,7 +95,7 @@ auto Scheduler::Balancer::select_target_cpu(Thread *thread) -> CpuNum {
 
     // Where the thread's caches are warmest. One that never ran has no such CPU, and its memory was
     // written by whoever is placing it.
-    auto const from = thread->is_state_initial() ? Cpu::id() : se.curr_cpu();
+    auto const from = thread->is_state_initial() ? mm::CpuLocal::current_cpu() : se.curr_cpu();
     auto &affinity = se.cpu_affinity();
 
     // The Active mask first: with_target_rq() selects again until it locks a scheduler that takes

@@ -96,16 +96,16 @@ auto IpiService::send_resched(CpuNum cpu) -> void {
 }
 
 auto IpiService::send_resched(CpuMask const &mask) -> void {
-    auto const local_cpu = Cpu::id();
+    auto const local_cpu = mm::CpuLocal::current_cpu();
 
     // The local CPU is never a target: a reschedule request for this CPU is a pending-preemption
     // bit, not an interrupt to itself, and every caller has already recorded that bit. Inactive
     // CPUs cannot take a reschedule either. What is left, |targets|, gets the IPI.
     auto targets = mask;
-    targets.set(local_cpu, 0);
+    targets.set(local_cpu, false);
     targets &= task::Scheduler::peek_active_mask();
 
-    if (!targets.count()) {
+    if (targets.none()) {
         return;
     }
 
@@ -119,7 +119,7 @@ auto IpiService::num_resched_sends(CpuNum const cpu) -> u64 {
 
 auto IpiService::suspend_others() -> void {
     auto targets = Cpu::online_mask();
-    targets.set(Cpu::id(), false);
+    targets.set(mm::CpuLocal::current_cpu(), false);
     if (targets.none()) {
         return;
     }
@@ -160,7 +160,7 @@ auto IpiService::sync_exec(CpuMask targets, SyncTask task, void *context) -> voi
     // take the other CPUs' requests: two CPUs each waiting on the other with interrupts off would
     // wait for ever.
     ::arch::AutoInterruptDisabler no_interrupts;
-    auto const self = Cpu::id();
+    auto const self = mm::CpuLocal::current_cpu();
     auto const run_here = targets.test(self);
 
     // Only CPUs that can take the interrupt: a CPU that is not online has no mailbox worth filling
@@ -216,7 +216,7 @@ auto IpiService::sync_exec(CpuMask targets, SyncTask task, void *context) -> voi
 
 auto IpiService::handle_generic() -> void {
     auto &mailbox = CurrentMailbox::get();
-    auto const self = Cpu::id();
+    auto const self = mm::CpuLocal::current_cpu();
 
     for (;;) {
         SyncCall *call = nullptr;
@@ -245,7 +245,7 @@ auto IpiService::handle_generic() -> void {
 auto IpiService::close_mailbox() -> void {
     DEBUG_ASSERT(arch::irqs_disabled());
     auto &mailbox = CurrentMailbox::get();
-    auto const self = Cpu::id();
+    auto const self = mm::CpuLocal::current_cpu();
 
     Guard<sync::SpinLock, IrqSave> guard{mailbox.lock};
     mailbox.closed = true;

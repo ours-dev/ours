@@ -13,12 +13,12 @@ auto PreemptionState::set_timeslice_extension(Duration duration) -> bool {
     }
 
     m_timeslice_extension.store(duration, std::memory_order_relaxed);
-    m_counter.set<Tag::TimesliceExtension>(true);
+    m_counter |= TIMESLICE_EXT_BIT;
     return true;
 }
 
 auto PreemptionState::cancel_timeslice_extension() -> void {
-    m_counter.set<Tag::TimesliceExtension>(false);
+    m_counter &= ~TIMESLICE_EXT_BIT;
     m_timeslice_extension.store(Duration::zero(), std::memory_order_relaxed);
 }
 
@@ -28,22 +28,16 @@ auto PreemptionState::flush_pending_local() -> void {
     }
 }
 
-auto PreemptionState::flush_pending_remote() -> void {
-    auto const this_cpu = Cpu::id();
-    auto const pending = m_pendings.load();
-
-    auto remote = pending;
-    remote.set(this_cpu, 0);
-    if (!remote.any()) {
+auto PreemptionState::flush_pending_remote_slow() -> void {
+    // Atomically clear remote bits while keeping any local bit intact for flush_pending_local().
+    auto const local_bit = u64{1} << mm::CpuLocal::current_cpu();
+    auto const old = m_pendings.fetch_and(local_bit, std::memory_order_relaxed);
+    auto const remote_bits = old & ~local_bit;
+    if (remote_bits == 0) {
         return;
     }
 
-    IpiService::send_resched(remote);
-
-    // Keep the local bit, drop only the remote ones: only the remote requests have just been paid,
-    // and a pending local reschedule is still owed a context switch, which flush_pending_local()
-    // pays.
-    m_pendings.store(pending & CpuMask::of(this_cpu));
+    IpiService::send_resched(CpuMask{remote_bits});
 }
 
 auto PreemptionState::flush_pending() -> void {

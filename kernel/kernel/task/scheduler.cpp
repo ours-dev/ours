@@ -216,8 +216,8 @@ auto Scheduler::with_target_rq(Thread *thread, CpuNum const first, F f) -> CpuNu
 auto Scheduler::place_woken_thread(Thread *thread, UnparkOptions const options, CpuMask &pending)
     -> CpuNum {
     wait_until_off_cpu(*thread);
-    auto const first =
-        !!(options & UnparkOptions::ThisCpu) ? Cpu::id() : Balancer::select_target_cpu(thread);
+    auto const first = !!(options & UnparkOptions::ThisCpu) ? mm::CpuLocal::current_cpu()
+                                                            : Balancer::select_target_cpu(thread);
     return with_target_rq<sync::NoIrqSave>(thread, first, [thread, &pending](auto &guard) {
         auto &target = guard.scheduler();
         target.m_run_queue.m_rqlock.assert_held();
@@ -255,19 +255,24 @@ auto Scheduler::unpark_thread(Thread::UnparkList threads, UnparkOptions const op
 }
 
 auto Scheduler::reschedule_mask(CpuMask const &mask) -> void {
-    auto const cpu = Cpu::id();
+    if (mask.none()) {
+        return;
+    }
+
+    auto const cpu = mm::CpuLocal::current_cpu();
     auto const need_preempt = mask.test(cpu);
 
-    auto const current_thread = Thread::Current::get();
+    auto *const current_thread = Thread::Current::get();
     current_thread->m_canary.verify<Thread>();
 
     auto &preemption_state = current_thread->preemption_state();
     if (preemption_state.eager_resched_disabled_count() == 0) {
-        // The eager reschedule is enabled, so let's trigger the remote scheduler
-        // to handle them.
-        IpiService::send_resched(mask);
+        auto remote = mask;
+        remote.set(cpu, false);
+        if (remote.any()) {
+            IpiService::send_resched(remote);
+        }
     } else {
-        // Disabled, delay it until reaching the nearest preemption occasion.
         preemption_state.add_pending(mask);
     }
 
@@ -278,7 +283,7 @@ auto Scheduler::reschedule_mask(CpuMask const &mask) -> void {
     // Only asked for here, never performed: a caller may hold a PI lock (Thread::resume()) or be a
     // timer's handler in interrupt context, and neither may switch. It is paid at the next
     // preemption point (enable_preemption()), and the idle loop looks at the run queue by itself.
-    preemption_state.add_pending();
+    preemption_state.add_pending(cpu);
 }
 
 INIT_CODE
@@ -340,7 +345,7 @@ auto Scheduler::set_cpu_affinity(Thread *thread, CpuMask const &affinity, CpuAff
 
     // The caller is running here and the request above sends this CPU no interrupt. Cpu::id() may
     // be stale by the time it is used, and then the reschedule finds nothing to move.
-    if (thread == Thread::Current::get() && is_misplaced(*thread, Cpu::id())) {
+    if (thread == Thread::Current::get() && is_misplaced(*thread, mm::CpuLocal::current_cpu())) {
         Thread::Current::reschedule();
     }
 }
@@ -405,7 +410,7 @@ auto Scheduler::kick_thread(Thread &thread) -> void {
             cpu = thread.curr_cpu();
         }
     });
-    if (cpu != INVALID_CPU_NUM && cpu != Cpu::id()) {
+    if (cpu != INVALID_CPU_NUM && cpu != mm::CpuLocal::current_cpu()) {
         IpiService::send_event(cpu, IpiEvent::Interrupt);
     }
 }
@@ -632,8 +637,8 @@ auto Scheduler::reschedule_common(Thread *curr, Mode mode) -> void {
     DEBUG_ASSERT(arch::irqs_disabled(), "Enter {} with IRQ enabled", __func__);
     DEBUG_ASSERT(curr->preemption_state().preemption_disabled_count() != 0,
                  "Enter {}() with preempt enabled", __func__);
-    DEBUG_ASSERT(m_run_queue.m_which_cpu == Cpu::id(), "Invoke {}() on mismatched CPU[{}]",
-                 __func__, Cpu::id());
+    DEBUG_ASSERT(m_run_queue.m_which_cpu == mm::CpuLocal::current_cpu(),
+                 "Invoke {}() on mismatched CPU[{}]", __func__, mm::CpuLocal::current_cpu());
     DEBUG_ASSERT(curr == m_run_queue.m_curr_thread);
 
     assert_thread_in_scheduler(curr);
@@ -768,7 +773,7 @@ auto Scheduler::park_thread(Thread *curr) -> void {
     auto &self = current();
     self.m_canary.verify<Self>();
 
-    DEBUG_ASSERT(self.m_run_queue.m_which_cpu == Cpu::id());
+    DEBUG_ASSERT(self.m_run_queue.m_which_cpu == mm::CpuLocal::current_cpu());
     DEBUG_ASSERT(curr == self.m_run_queue.m_curr_thread);
     DEBUG_ASSERT(curr->state() & (Thread::State::Special | Thread::State::Dead));
 
@@ -960,7 +965,7 @@ auto Scheduler::pull_queued(CpuNum const source, PullBudgetFor const &budget_for
 
     // A CPU that is halted looks at its queue when something wakes it. Nothing is asked of the
     // caller's own: if it was idle the caller is its idle loop, which acts on the count.
-    if (here != Cpu::id()) {
+    if (here != mm::CpuLocal::current_cpu()) {
         reschedule_mask(CpuMask::of(here));
     }
     return count;
