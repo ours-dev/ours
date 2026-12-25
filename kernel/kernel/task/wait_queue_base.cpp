@@ -302,11 +302,10 @@ auto WaitQueueBase::wake_dequeued_thread_locked(Thread *thread, Status status) -
 
 /// Wakes a waiter whose deadline has passed, with Status::TimeOut.
 ///
-/// The thread that armed this timer parked with its PI lock held, as
-/// park_thread_postamble() requires, and holds it again when it calls
-/// Timer::cancel() there. cancel() then spins until this handler has returned.
-/// If this handler simply took the PI lock it would spin on the parked thread,
-/// which spins on us: deadlock.
+/// A thread that parked keeping its PI lock (park_thread_postamble()) holds it
+/// again when it calls Timer::cancel(), which spins until this handler has
+/// returned. If this handler simply took the PI lock it would spin on that
+/// thread, which spins on us: deadlock.
 /// So the lock is only tried, and the attempt ends once cancel() has marked the
 /// timer -- there is nothing left to time out, the thread is already awake.
 ///

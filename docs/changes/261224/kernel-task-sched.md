@@ -327,3 +327,39 @@ None
 1. What would a wake raised on the blocking CPU do between the unlock and the switch, with interrupts on?
 2. Why does the waker not write the thread's state as soon as it has the PI lock?
 3. Why may `switch_context()` ask `is_held()` when another CPU may hold the same lock?
+
+## No wait keeps its PI lock into the scheduler (2026-12-25)
+
+**Files**
+- `wait_queue_base.cpp`, `owned_wait_queue.cpp`, `rwlock.cpp`, `mutex.cpp` — each attempt ends once the thread is queued, and `park()` does the rest; `park_and_assign_owner_locked()` is `enqueue_and_assign_owner_locked()`
+- `thread.cpp` — `sleep_etc()`, `do_suspend()` and `exit()` end their guard before `park_thread()`; `exit()` loses its second one
+- `wait_queue_base.hpp` — `WaiterState::sleep()` is `prepare_sleep()`, which writes and does not park
+
+**Symptom**
+None
+
+**Cause**
+Every block took its PI lock into `reschedule_common()`, and `switch_context()` let it go and took it back. Step 2 made room for a block that holds nothing.
+
+**Change**
+Each wait writes its state under the PI lock, lets every lock go, and parks, with interrupts and preemption off from the unlock to the switch. What a waiter does after a wake runs with nothing held: `Mutex` reads its holder there.
+
+**Reference**
+Linux: `__schedule()` takes the run queue lock alone.
+
+**Verification**
+With `reschedule_common()` made to refuse a block that holds a PI lock or is in a transaction, the boot panicked at its first block before these changes. After them the kernel's tests pass under that assertion, but for the tests that park keeping the lock on purpose. The assertion itself is step 4's.
+
+**Deliberately not done**
+The switch still asks whether there is a lock to let go of, for `park_thread_postamble()`. The two timer handlers still only try the PI lock. How long a block takes was not measured.
+
+**How it was found**
+Step 3 of the design.
+
+**The user's prediction**
+None
+
+**Three questions you should be able to answer**
+1. A timeout is armed before `sleep_etc()` writes its state: why can it not fire in between?
+2. Why may `exit()` take locks between its unlock and its park, when a waiter may not?
+3. A waker finds a suspending thread after its unlock and before its switch: what does it wait for?

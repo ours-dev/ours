@@ -264,16 +264,17 @@ class WaitQueueBase {
         return park_queued(curr, deadline);
     }
 
-    /// The two halves of a park, for OwnedWaitQueue, which writes ownership edges between them.
-    /// The caller is in a transaction that holds the thread's PI lock, and this queue's for the
-    /// first half. A notify after the queue's lock goes finds the waiter queued, and its wake
-    /// waits on the PI lock, which the waiter holds until it has parked.
+    /// Queues the thread: what a park() attempt does under its locks. The caller's transaction
+    /// holds the thread's PI lock and this queue's. A notify after those go finds the waiter
+    /// queued, and its wake waits for the waiter to be off its CPU.
     ///
     /// |place| puts the waiter where an earlier park in this queue had it, not at the back.
     TA_REQUIRES(get_lock())
     auto park_thread_preamble_locked(Thread *, time::Deadline, ThreadSignals, Interruptible,
                                      WaiterState::Place const *place = nullptr) -> Status;
 
+    /// Parks a queued thread that keeps its PI lock, in the caller's transaction. Only tests do
+    /// that, of the transaction that crosses a switch with it.
     auto park_thread_postamble(Thread *, time::Deadline) -> Status;
 
     /// Removes the head waiter and returns its thread; notify_one/notify_all and the two-phase

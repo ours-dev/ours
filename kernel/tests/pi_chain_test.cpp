@@ -149,9 +149,9 @@ namespace {
                 auto _ = Thread::Current::sleep_for(POLL_INTERVAL, task::Interruptible::No);
             }
 
-            // It is in the queue, and holds its PI lock until its CPU has switched to another
-            // thread. A walk that met the lock before then would be told to back off.
-            Guard<sync::ChainSpinLock, lockdep::IrqSave> const switched_out{
+            // It is in the queue, and holds its PI lock until the attempt that queued it ends.
+            // A walk that met the lock before then would be told to back off.
+            Guard<sync::ChainSpinLock, lockdep::IrqSave> const unlocked{
                 fixture.thread[i]->get_pi_lock()};
         }
 

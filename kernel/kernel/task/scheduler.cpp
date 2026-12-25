@@ -341,8 +341,8 @@ auto Scheduler::set_cpu_affinity(Thread *thread, CpuMask const &affinity, CpuAff
     DEBUG_ASSERT(CpuAffinity::Kind::Soft == kind || CpuAffinity::Kind::Hard == kind);
 
     {
-        // Holds off a wake and a block of |thread|, so that whether it is runnable does not change
-        // under enforce_affinity().
+        // Holds off a wake of |thread| and the write that begins a block of it, so that whether
+        // it is runnable does not change under enforce_affinity().
         Guard<sync::ChainSpinLock, lockdep::IrqSaveAndPreemptDisable> const guard{
             thread->get_pi_lock()};
 

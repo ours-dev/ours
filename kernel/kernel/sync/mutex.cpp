@@ -418,9 +418,10 @@ auto Mutex::try_release(Thread *current_thread) -> State {
 /// comes, carrying what the rest still waiting weigh, before it is woken.
 /// Otherwise the queue has no owner until the Mutex is taken.
 ///
-/// The woken thread is woken with its PI lock held, which is what keeps it
-/// from running before it is out of the queue in every figure; the queue's
-/// lock goes last, after which nothing here touches the mutex (see ~Mutex()).
+/// The woken thread is made runnable last, once it is out of the queue in every
+/// figure: it takes no lock back on waking, so nothing of it is written after
+/// that. The queue's lock goes last, after which nothing here touches the mutex
+/// (see ~Mutex()).
 TA_NO_THREAD_SAFETY_ANALYSIS
 auto Mutex::release_slowpath(Thread *current_thread, State old_mutex_state) -> void {
     DEBUG_ASSERT(get_holder_from(old_mutex_state) == current_thread,

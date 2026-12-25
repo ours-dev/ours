@@ -660,8 +660,8 @@ auto Thread::Current::sleep_etc(time::Deadline const &deadline, Interruptible in
 
             // The timeout wakes the thread under its PI lock, exactly as
             // WaitQueueBase::handle_timeout() does: unsleep() requires the lock, and
-            // trylock_or_cancel() gives the lock up as soon as cancel() has marked
-            // the timer, when there is nothing left to time out. Interrupts are off
+            // trylock_or_cancel() stops trying as soon as cancel() has marked the
+            // timer, when there is nothing left to time out. Interrupts are off
             // already: timer handlers run from the tick.
             timer.activate(deadline, [current_thread](Timer *timer) {
                 using Transaction = kconcurrent::ChainLockTransaction;
@@ -917,9 +917,8 @@ auto Thread::Current::exit(i32 retcode) -> void {
 
     auto ending = Ending::Zombie;
     {
-        // The disablers above already hold interrupts and preemption off, and
-        // this guard says the same of itself: it is carried into
-        // park_thread() on the Kept path, which needs both.
+        // Ends with this block: no lock goes into the scheduler. The disablers above keep
+        // interrupts and preemption off from here to the switch.
         Guard<sync::ChainSpinLock, lockdep::IrqSaveAndPreemptDisable> guard{
             current_thread->get_pi_lock()};
         current_thread->set_state_dead();
@@ -945,11 +944,13 @@ auto Thread::Current::exit(i32 retcode) -> void {
         // each joiner's PI lock inside this one, and nothing orders two PI
         // locks without a chain-lock backoff
         // (.agents/tasks/thread-join/DESIGN.md, option B).
+    }
 
-        if (ending == Ending::Kept) {
-            Scheduler::park_thread(current_thread);
-            unreachable();
-        }
+    // Nothing wakes a Dead thread, so nobody waits for this one to be off its CPU with a lock
+    // held: what follows may take any lock it needs.
+    if (ending == Ending::Kept) {
+        Scheduler::park_thread(current_thread);
+        unreachable();
     }
 
     // Captureless lambdas, so they convert to plain function pointers and
@@ -988,9 +989,7 @@ auto Thread::Current::exit(i32 retcode) -> void {
     DEBUG_ASSERT(Status::Ok == status);
 
     // Not through Thread::Current::reschedule(), which would only note a request here and return:
-    // preemption is off. park_thread() wants the PI lock, which the block above dropped.
-    Guard<sync::ChainSpinLock, lockdep::IrqSaveAndPreemptDisable> guard{
-        current_thread->get_pi_lock()};
+    // preemption is off.
     Scheduler::park_thread(current_thread);
     panic("Thread |{}| fell through exit()", current_thread->name());
 }
