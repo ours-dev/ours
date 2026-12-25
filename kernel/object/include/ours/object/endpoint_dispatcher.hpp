@@ -33,7 +33,6 @@ class EndpointDispatcher final: public EndpointDispatcherBase {
     using Self = EndpointDispatcher;
 
   public:
-    static constexpr auto TYPE_TAG = type_tag(ObjectType::Endpoint);
     static constexpr u32 MAX_WORKERS = 8;
 
     [[nodiscard]]

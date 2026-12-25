@@ -573,7 +573,7 @@ class VmCowPages: public ustl::RefCounted<VmCowPages, ustl::sync::ThreadSafePoli
     VmCowPages(Gaf alloc_flags, usize size, ustl::Arc<VmCowPages> parent, u64 parent_offset,
                u64 parent_limit, Flags flags, u64 lock_order);
 
-    ~VmCowPages() override;
+    ~VmCowPages();
 
     /// Whether alloc_pages() must zero-fill the allocated frame before
     /// returning it. Skip is reserved for callers that immediately overwrite

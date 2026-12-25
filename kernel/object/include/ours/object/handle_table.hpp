@@ -127,7 +127,7 @@ class HandleTable: public ustl::RefCounted<HandleTable, ustl::sync::ThreadSafePo
         if (handle == nullptr) {
             return Status::BadHandle;
         }
-        if (!handle->dispatcher().template downcast<T>()) {
+        if (!handle->dispatcher()->template is<T>()) {
             return Status::BadType;
         }
         *out = unlink_locked(handle);
@@ -153,18 +153,17 @@ class HandleTable: public ustl::RefCounted<HandleTable, ustl::sync::ThreadSafePo
     auto get_dispatcher_with_rights(ours::Uandle const value, Rights const required,
                                     ustl::Arc<T> *const out, Rights *const rights) -> Status {
         Guard guard{m_lock};
-        auto const *const handle = lookup_locked(value);
+        auto *const handle = lookup_locked(value);
         if (handle == nullptr) {
             return Status::BadHandle;
         }
-        auto typed = handle->dispatcher().template downcast<T>();
-        if (!typed) {
+        if (!handle->dispatcher()->template is<T>()) {
             return Status::BadType;
         }
         if (!handle->has_rights(required)) {
             return Status::AccessDenied;
         }
-        *out = ustl::move(typed);
+        *out = Dispatcher::downcast<T>(handle->dispatcher());
         *rights = handle->rights();
         return Status::Ok;
     }

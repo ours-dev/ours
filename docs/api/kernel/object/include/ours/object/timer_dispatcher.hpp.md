@@ -78,7 +78,7 @@ credit.
 ## ours::object::TimerDispatcher::on_zero_handles
 
 ```cpp
-auto on_zero_handles() -> void override;
+auto on_zero_handles() -> void;
 ```
 
 Marks the timer closed, cancels any armed timer, and releases any unconsumed

@@ -228,13 +228,14 @@ auto object_get_child(ours::Uandle const handle, KoId const koid, Rights const r
     }
 
     ustl::Arc<object::Dispatcher> child;
-    if (auto job = parent.downcast<object::JobDispatcher>(); job) {
+    if (auto *const job = parent->as_mut<object::JobDispatcher>(); job != nullptr) {
         auto process = job->lookup_process(koid);
         if (!process) {
             return Status::NotFound;
         }
         child = ustl::Arc<object::Dispatcher>(ustl::move(process));
-    } else if (auto process = parent.downcast<object::ProcessDispatcher>(); process) {
+    } else if (auto *const process = parent->as_mut<object::ProcessDispatcher>();
+               process != nullptr) {
         auto thread = process->lookup_thread(koid);
         if (!thread) {
             return Status::NotFound;

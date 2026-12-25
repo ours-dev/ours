@@ -559,7 +559,7 @@ auto EventBroker::resolve_endpoint(object::HandleTable &table, ours::Uandle cons
         status != Status::Ok) {
         return status;
     }
-    auto endpoint = named.downcast<object::EndpointDispatcher>();
+    auto endpoint = object::Dispatcher::downcast<object::EndpointDispatcher>(ustl::move(named));
     if (!endpoint) {
         return Status::BadType;
     }
@@ -964,27 +964,37 @@ auto EventBroker::commit_fast_inline_run(object::HandleTable &caller_table,
                 Status::Ok) {
                 return RouteOutcome::Rejected;
             }
-            if (auto ep_disp = named.downcast<object::EndpointDispatcher>(); ep_disp) {
-                endpoint = EndpointTarget{
-                    .handle = sqe.target,
-                    .endpoint = ustl::move(ep_disp),
-                    .badge = ustl::move(named_badge),
-                    .rights = held_rights,
-                };
-            } else if (auto irq_disp = named.downcast<object::InterruptDispatcher>();
-                       irq_disp && sqe.op == SubmissionOp::OneWay) {
-                *committed_out = 1u;
-                return route_interrupt_op(caller_table, *irq_disp, held_rights, sqe)
-                           ? RouteOutcome::Delivered
-                           : RouteOutcome::Rejected;
-            } else if (auto timer_disp = named.downcast<object::TimerDispatcher>();
-                       timer_disp && sqe.op == SubmissionOp::OneWay) {
-                *committed_out = 1u;
-                return route_timer_op(caller_table, *timer_disp, held_rights, sqe)
-                           ? RouteOutcome::Delivered
-                           : RouteOutcome::Rejected;
-            } else {
-                return RouteOutcome::Rejected;
+            switch (named->type()) {
+                case ObjectType::Endpoint:
+                    endpoint = EndpointTarget{
+                        .handle = sqe.target,
+                        .endpoint = object::Dispatcher::downcast<object::EndpointDispatcher>(
+                            ustl::move(named)),
+                        .badge = ustl::move(named_badge),
+                        .rights = held_rights,
+                    };
+                    break;
+                case ObjectType::Interrupt:
+                    if (sqe.op != SubmissionOp::OneWay) {
+                        return RouteOutcome::Rejected;
+                    }
+                    *committed_out = 1u;
+                    return route_interrupt_op(caller_table,
+                                              *named->as_mut<object::InterruptDispatcher>(),
+                                              held_rights, sqe)
+                               ? RouteOutcome::Delivered
+                               : RouteOutcome::Rejected;
+                case ObjectType::Timer:
+                    if (sqe.op != SubmissionOp::OneWay) {
+                        return RouteOutcome::Rejected;
+                    }
+                    *committed_out = 1u;
+                    return route_timer_op(caller_table, *named->as_mut<object::TimerDispatcher>(),
+                                          held_rights, sqe)
+                               ? RouteOutcome::Delivered
+                               : RouteOutcome::Rejected;
+                default:
+                    return RouteOutcome::Rejected;
             }
         }
         if (sqe.op == SubmissionOp::OneWay &&
@@ -2109,8 +2119,9 @@ auto EventBroker::prepare_delegated_payload(ustl::Arc<object::HandleTable> src_t
 
     for (u8 i = 0; i < xfer->count; ++i) {
         auto const final_rights = staged_objs[i]->rights();
-        if (auto ring_disp = staged_objs[i]->dispatcher().downcast<object::EventRingDispatcher>();
-            ring_disp && !!(final_rights & Rights::Read)) {
+        if (auto const *const ring_disp =
+                staged_objs[i]->dispatcher()->as<object::EventRingDispatcher>();
+            ring_disp != nullptr && !!(final_rights & Rights::Read)) {
             set_ring_receiver_table(unpack_ring_id(ring_disp->ring_id()), dst_table);
         }
         auto const new_h = dst_table->add(ustl::move(staged_objs[i]));

@@ -36,8 +36,6 @@ class ThreadDispatcher: public ThreadDispatcherBase {
     using Base = ThreadDispatcherBase;
 
   public:
-    static constexpr auto TYPE_TAG = type_tag(ObjectType::Thread);
-
     /// Guarded by get_lock().
     ///
     ///   Initial    created, and not started: there is no kernel thread yet, and the thread is
@@ -177,7 +175,7 @@ class ThreadDispatcher: public ThreadDispatcherBase {
     /// for its whole life (m_process, set by the constructor and never
     /// changed).
     [[nodiscard]]
-    auto related_koid() const -> KoId override;
+    auto related_koid() const -> KoId;
 
     /// This thread made a system call without going through the vDSO: the trap came from |ip|, with
     /// |number| in the call-number register. The process is killed for it (a PolicyError,
@@ -205,11 +203,12 @@ class ThreadDispatcher: public ThreadDispatcherBase {
     USTL_ENABLE_INNER_ENUM_BITMASK(Flags);
 
     friend class task::Thread;
+    friend class Dispatcher;
 
     static auto trampoline(Self *) -> i32;
 
     ThreadDispatcher(ustl::Arc<ProcessDispatcher> process, char const *name);
-    ~ThreadDispatcher() override;
+    ~ThreadDispatcher();
 
     auto on_exit() -> Status;
 

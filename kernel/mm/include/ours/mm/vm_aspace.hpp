@@ -199,7 +199,7 @@ class VmAspace final: public ustl::RefCounted<VmAspace, ustl::sync::ThreadSafePo
     friend class VmMapping;
 
     VmAspace(VirtAddr, usize, Kind, Flags, char const *);
-    ~VmAspace() override;
+    ~VmAspace();
 
     struct AslrConfig {
         u8 entropy_bits;

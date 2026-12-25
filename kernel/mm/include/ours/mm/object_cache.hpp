@@ -51,6 +51,12 @@ class MemCache final: public ustl::RefCounted<MemCache, ustl::sync::ThreadSafePo
     };
     USTL_ENABLE_INNER_ENUM_BITMASK(Options);
 
+    /// Storage reclaim for MemCache instances: returns the storage to the
+    /// self-cache (`SELF_CACHE->free`) after `~MemCache()` runs.
+    struct Disposer {
+        auto operator()(MemCache *pointer) const noexcept -> void;
+    };
+
     static auto init() -> Status;
 
     static auto create(char const *name, usize size, usize align, Options, ustl::Arc<Self> *)
@@ -80,11 +86,7 @@ class MemCache final: public ustl::RefCounted<MemCache, ustl::sync::ThreadSafePo
     friend class ustl::RefCounted<MemCache, ustl::sync::ThreadSafePolicy>;
 
     MemCache(char const *name, usize size, usize align, Options);
-    ~MemCache() override;
-
-    /// Storage reclaim for MemCache instances: return the storage to the
-    /// self-cache (`SELF_CACHE->free`). Set by the constructor.
-    static auto reclaim_storage(void *pointer) noexcept -> void;
+    ~MemCache();
 
     auto init_cache() -> Status;
 

@@ -32,8 +32,6 @@ class ResourceDispatcher: public ResourceDispatcherBase {
     USTL_DECLARE_HOOK_OPTION(Self, m_managed_hook, ManagedOption);
 
   public:
-    static constexpr auto TYPE_TAG = type_tag(ObjectType::Resource);
-
     using Kind = RsrcKind;
     using Flag = RsrcFlag;
     using Name = ktl::Name<MAX_NAME_LEN>;
@@ -113,6 +111,8 @@ class ResourceDispatcher: public ResourceDispatcherBase {
     auto get_info() const -> InfoResource;
 
   private:
+    friend class Dispatcher;
+
     ResourceDispatcher(Kind kind, u64 base, u64 size, Flag flags, Name const &);
     ~ResourceDispatcher() = default;
 

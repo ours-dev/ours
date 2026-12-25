@@ -40,8 +40,6 @@ class SamplerDispatcher final: public SamplerDispatcherBase {
     using Self = SamplerDispatcher;
 
   public:
-    static constexpr auto TYPE_TAG = type_tag(ObjectType::Sampler);
-
     /// A new session for |config|, which the caller has read from user
     /// memory but not checked.
     ///
@@ -68,7 +66,7 @@ class SamplerDispatcher final: public SamplerDispatcherBase {
 
     /// The last handle is gone: the session is released here rather than
     /// when the last reference drops, so that a create can succeed at once.
-    auto on_zero_handles() -> void final;
+    auto on_zero_handles() -> void;
 
   private:
     explicit SamplerDispatcher(ustl::Box<sampler::Session> session);

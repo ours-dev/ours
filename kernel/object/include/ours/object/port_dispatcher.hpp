@@ -196,8 +196,6 @@ class PortDispatcher final: public PortDispatcherBase {
     using Self = PortDispatcher;
 
   public:
-    static constexpr auto TYPE_TAG = type_tag(ObjectType::Port);
-
     /// Makes a port. |options| is None or BindToInterrupt; anything else is
     /// InvArgs.
     static auto create(PortCreateOptions options, KernelHandle<Self> *out, Rights *rights)
@@ -252,9 +250,9 @@ class PortDispatcher final: public PortDispatcherBase {
     [[nodiscard]]
     auto cancel_queued(QueuedPacket *packet) -> bool;
 
-    auto on_zero_handles() -> void override;
+    auto on_zero_handles() -> void;
 
-    ~PortDispatcher() override;
+    ~PortDispatcher();
 
     /// Since boot, across all ports: observers a closing port tore down, and
     /// callbacks (on_match(), on_cancel()) that found their observer already

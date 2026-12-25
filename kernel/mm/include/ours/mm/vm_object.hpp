@@ -386,7 +386,7 @@ class VmObject: public ustl::RefCounted<VmObject, ustl::sync::ThreadSafePolicy> 
     VmObject(u32 magic, Type type, Flags vmof, lockdep::Lock<sync::Mutex> &lock,
              LockOrder lock_order);
 
-    ~VmObject() override = default;
+    virtual ~VmObject() = default;
     USTL_NO_MOVEABLE_AND_COPYABLE(VmObject);
 
     /// Under the object's lock, because the mappings of one object can belong

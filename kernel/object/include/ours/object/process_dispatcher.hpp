@@ -34,8 +34,6 @@ class ProcessDispatcher: public ProcessDispatcherBase {
     using Base = ProcessDispatcherBase;
 
   public:
-    static constexpr auto TYPE_TAG = type_tag(ObjectType::Process);
-
     enum class State {
         Initial,
         Running,
@@ -148,7 +146,7 @@ class ProcessDispatcher: public ProcessDispatcherBase {
     /// not leave an address space -- with the vDSO already mapped in it --
     /// that nothing will ever destroy. Any other state is left alone: a
     /// running process is kept alive by its own threads, not by handles.
-    auto on_zero_handles() -> void override;
+    auto on_zero_handles() -> void;
 
     /// The calling thread's process ends with |retcode|, and the calling
     /// thread with it; see the definition. Called on a thread of this process.
@@ -215,7 +213,7 @@ class ProcessDispatcher: public ProcessDispatcherBase {
     /// The job's koid: a process is bound to the job it was created in for
     /// its whole life (m_job, set by the constructor and never changed).
     [[nodiscard]]
-    auto related_koid() const -> KoId override;
+    auto related_koid() const -> KoId;
 
     /// The job this process was created in, and belongs to for its whole
     /// life; see related_koid().
@@ -263,11 +261,12 @@ class ProcessDispatcher: public ProcessDispatcherBase {
   private:
     // The job keeps its list through m_job_hook.
     friend class JobDispatcher;
+    friend class Dispatcher;
 
     ProcessDispatcher(ustl::Arc<JobDispatcher> job, char const *name,
                       ustl::Arc<mm::VmAspace> aspace, ustl::Arc<HandleTable> handle_table,
                       ustl::Arc<HandleAccount> handle_account);
-    ~ProcessDispatcher() override;
+    ~ProcessDispatcher();
 
     /// The work of dying that must not run under the process lock; see the
     /// definition.

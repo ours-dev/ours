@@ -28,8 +28,6 @@ class SuspendTokenDispatcher final: public SuspendTokenDispatcherBase {
     using Self = SuspendTokenDispatcher;
 
   public:
-    static constexpr auto TYPE_TAG = type_tag(ObjectType::SuspendToken);
-
     /// Suspends |thread| and makes the token that holds it, into |out|.
     ///
     /// NotSupported when |thread| is the caller: suspending on the way out of
@@ -40,11 +38,13 @@ class SuspendTokenDispatcher final: public SuspendTokenDispatcherBase {
     static auto create(ustl::Arc<ThreadDispatcher> thread, KernelHandle<Self> *out) -> Status;
 
     /// The last handle is gone: the thread is resumed.
-    auto on_zero_handles() -> void override;
+    auto on_zero_handles() -> void;
 
   private:
+    friend class Dispatcher;
+
     SuspendTokenDispatcher();
-    ~SuspendTokenDispatcher() override;
+    ~SuspendTokenDispatcher();
 
     /// The thread held: set once it is suspended, and taken out by the one
     /// on_zero_handles(), so that it is resumed once.
