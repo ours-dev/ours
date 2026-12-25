@@ -46,6 +46,7 @@ A safe site says what makes it safe. Say what was not searched.
 
 ## 5. Decide what to do with them
 
-Fix what the task covers. Record the rest under `docs/repairs/`, following
-`docs/repairs/TEMPLATE.md`. When a type, a constraint or a lint can rule the
+Fix what the task covers. Open a ticket for each of the rest
+(`./ours ticket new`, its `--detail` with the fields of
+`docs/repairs/TEMPLATE.md`). When a type, a constraint or a lint can rule the
 whole class out, propose that over a list of sites.

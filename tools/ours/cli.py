@@ -19,6 +19,7 @@
                               the files you changed; `--base REV` for commits
     ./ours coverage           what the tests reach
     ./ours package            a Docker image that boots the system
+    ./ours ticket list        the open problems, and who is on each
 
 The other commands, listed below, each run one script with the arguments that
 follow, from the directory you are in; `--help` after one is the script's own.
@@ -113,6 +114,7 @@ FORWARDS = {
     ("commit",): ("commit", ()),
     ("docs",): ("check.api_docs", ()),
     ("worktree",): ("setup.worktree", ()),
+    ("ticket",): ("ticket.run", ()),
 }
 # The module `./ours test` runs.
 BUILTIN = ("test.run",)

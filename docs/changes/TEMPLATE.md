@@ -53,4 +53,5 @@ See the section "频率改用比值法，窗口拉长到 200 ms" (frequency by t
 ## Relation to `docs/repairs/`
 
 - `docs/changes/<YYMMDD>/<MODULE>.md` — what changed and why. **Append-only**; it is history.
-- `docs/repairs/<YYMMDD>/<MODULE>.md` — what is not fixed yet (template: `docs/repairs/TEMPLATE.md`). When an item is fixed, delete it from there and append an entry here.
+- A ticket (`./ours ticket`) — what is not fixed yet. An entry here names the ticket it closes (`T-NNNN`).
+- `docs/repairs/<YYMMDD>/<MODULE>.md` — problems recorded before tickets (template: `docs/repairs/TEMPLATE.md`). When an item is fixed, delete it from there and append an entry here.
