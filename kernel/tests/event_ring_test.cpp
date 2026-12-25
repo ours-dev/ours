@@ -63,25 +63,6 @@ namespace {
         u64 echoed_badge = 0;
     };
 
-    class ScopedDomainCleanup final {
-      public:
-        ScopedDomainCleanup(KoId const first, KoId const second) noexcept
-            : m_first(first), m_second(second) {}
-
-        ScopedDomainCleanup(ScopedDomainCleanup const &) = delete;
-        auto operator=(ScopedDomainCleanup const &) -> ScopedDomainCleanup & = delete;
-
-        ~ScopedDomainCleanup() {
-            auto &broker = EventBroker::global();
-            broker.reclaim_domain(m_first);
-            broker.reclaim_domain(m_second);
-        }
-
-      private:
-        KoId m_first;
-        KoId m_second;
-    };
-
     /// What a ring found on its completion queue.
     struct Answers {
         usize count = 0;
@@ -97,11 +78,20 @@ namespace {
         return got;
     }
 
-    /// Handle tables bound to `SERVER_DOMAIN` and `CLIENT_DOMAIN`, plus helpers for creating
-    /// rings, endpoints, and badged handles in kernel tests.
+    /// Handle tables for server and client test peers, plus helpers for creating rings,
+    /// endpoints, and badged handles in kernel tests.
     struct DomainTables {
         ustl::Arc<HandleTable> server;
         ustl::Arc<HandleTable> client;
+
+        ~DomainTables() {
+            if (client) {
+                auto _ = client->clean();
+            }
+            if (server) {
+                auto _ = server->clean();
+            }
+        }
 
         auto open() -> Status {
             server = ustl::Arc<HandleTable>::adopt(new (mm::ALLOC_KERNEL) HandleTable());
@@ -109,11 +99,12 @@ namespace {
             if (!server || !client) {
                 return Status::NoMemory;
             }
-            auto &broker = EventBroker::global();
-            if (auto const st = broker.bind_handle_table(SERVER_DOMAIN, server); st != Status::Ok) {
-                return st;
-            }
-            return broker.bind_handle_table(CLIENT_DOMAIN, client);
+            return Status::Ok;
+        }
+
+        [[nodiscard]]
+        auto table_arc_for(KoId const domain) -> ustl::Arc<HandleTable> const & {
+            return domain == SERVER_DOMAIN ? server : client;
         }
 
         [[nodiscard]]
@@ -127,8 +118,9 @@ namespace {
             -> Status {
             KernelHandle<EventRingDispatcher> ring_kh;
             Rights ring_rights = Rights::None;
-            if (auto const st = EventBroker::global().create_ring(
-                    domain, options, &ring_kh, &ring_rights, vmo_out, vmo_rights_out, page_out);
+            if (auto const st = EventBroker::global().create_ring(table_arc_for(domain), options,
+                                                                  &ring_kh, &ring_rights, vmo_out,
+                                                                  vmo_rights_out, page_out);
                 st != Status::Ok) {
                 return st;
             }
@@ -291,22 +283,22 @@ namespace {
         }
 
         /// Returns how many queued entries the kernel took.
-        static auto enter(KoId const domain, ours::Uandle const ring) -> u32 {
+        static auto enter(ustl::Arc<HandleTable> const &table, ours::Uandle const ring) -> u32 {
             u32 submitted = 0;
             u32 cq_ready = 0;
             auto _ = EventBroker::global().enter_ring(
-                domain, ring, EVENT_RING_CAPACITY, RingEnterOptions::None, &submitted, &cq_ready);
+                table, ring, EVENT_RING_CAPACITY, RingEnterOptions::None, &submitted, &cq_ready);
             return submitted;
         }
 
         [[nodiscard]]
         auto enter_server() const -> u32 {
-            return enter(SERVER_DOMAIN, server_cap);
+            return enter(tables.server, server_cap);
         }
 
         [[nodiscard]]
         auto enter_client() const -> u32 {
-            return enter(CLIENT_DOMAIN, client_cap);
+            return enter(tables.client, client_cap);
         }
     };
 
@@ -318,7 +310,6 @@ namespace {
     }
 
     KTEST(EventRing, PinnedSharedVmoAndCrossDomainBadgedRpc) {
-        ScopedDomainCleanup const cleanup{CLIENT_DOMAIN, SERVER_DOMAIN};
         auto &broker = EventBroker::global();
         DomainTables tables;
         ASSERT_OK(tables.open());
@@ -361,7 +352,7 @@ namespace {
         u32 submitted = 0;
         u32 cq_ready = 0;
         EXPECT_EQ(Status::BadType,
-                  broker.enter_ring(CLIENT_DOMAIN, client_send_cap, 0, RingEnterOptions::None,
+                  broker.enter_ring(tables.client, client_send_cap, 0, RingEnterOptions::None,
                                     &submitted, &cq_ready));
 
         ::event_ring::MappedRingEndpoint client_ep{*client_page, client_cap};
@@ -373,12 +364,12 @@ namespace {
                             /*ordinal=*/7, /*correlation_id=*/99, EchoReq{.lhs = 19, .rhs = 23}))
                         .has_value());
 
-        ASSERT_OK(broker.enter_ring(CLIENT_DOMAIN, client_cap, 16, RingEnterOptions::None,
+        ASSERT_OK(broker.enter_ring(tables.client, client_cap, 16, RingEnterOptions::None,
                                     &submitted, &cq_ready));
         EXPECT_EQ(1u, submitted);
         EXPECT_EQ(0u, cq_ready);
 
-        ASSERT_OK(broker.enter_ring(SERVER_DOMAIN, server_cap, 0, RingEnterOptions::None,
+        ASSERT_OK(broker.enter_ring(tables.server, server_cap, 0, RingEnterOptions::None,
                                     &submitted, &cq_ready));
         EXPECT_EQ(0u, submitted);
         EXPECT_EQ(1u, cq_ready);
@@ -412,7 +403,7 @@ namespace {
                             EchoResp{.sum = 999, .echoed_badge = 0}))
                         .has_value());
 
-        ASSERT_OK(broker.enter_ring(SERVER_DOMAIN, server_cap, 16, RingEnterOptions::None,
+        ASSERT_OK(broker.enter_ring(tables.server, server_cap, 16, RingEnterOptions::None,
                                     &submitted, &cq_ready));
         EXPECT_EQ(1u, submitted);
 
@@ -432,7 +423,6 @@ namespace {
     }
 
     KTEST(EventRing, ZeroCopyFrameSliceBorrowingAndSessionRevocation) {
-        ScopedDomainCleanup const cleanup{CLIENT_DOMAIN, SERVER_DOMAIN};
         auto &broker = EventBroker::global();
         DomainTables tables;
         ASSERT_OK(tables.open());
@@ -482,7 +472,7 @@ namespace {
 
         u32 submitted = 0;
         u32 cq_ready = 0;
-        ASSERT_OK(broker.enter_ring(CLIENT_DOMAIN, client_cap, 16, RingEnterOptions::None,
+        ASSERT_OK(broker.enter_ring(tables.client, client_cap, 16, RingEnterOptions::None,
                                     &submitted, &cq_ready));
         EXPECT_EQ(1u, submitted);
 
@@ -552,7 +542,7 @@ namespace {
                         .push_sq(::event_ring::SubmissionEntry::make_reply(
                             pending_reply, /*ordinal=*/11, /*correlation_id=*/501, u64{1}))
                         .has_value());
-        ASSERT_OK(broker.enter_ring(SERVER_DOMAIN, server_cap, 16, RingEnterOptions::None,
+        ASSERT_OK(broker.enter_ring(tables.server, server_cap, 16, RingEnterOptions::None,
                                     &submitted, &cq_ready));
         EXPECT_EQ(0u, submitted);
 
@@ -564,7 +554,6 @@ namespace {
     }
 
     KTEST(EventRing, UnifiedIrqDeliveryAndCorruptedRingDefense) {
-        ScopedDomainCleanup const cleanup{CLIENT_DOMAIN, SERVER_DOMAIN};
         auto &broker = EventBroker::global();
         DomainTables tables;
         ASSERT_OK(tables.open());
@@ -576,12 +565,12 @@ namespace {
         ASSERT_OK(tables.create_ring(SERVER_DOMAIN, RingCreateOptions::None, &ring_cap, &ring_vmo,
                                      &vmo_rights, &ring_page));
 
-        ASSERT_OK(broker.post_irq(SERVER_DOMAIN, ring_cap, /*irq_vector=*/42,
+        ASSERT_OK(broker.post_irq(*tables.server, ring_cap, /*irq_vector=*/42,
                                   /*timestamp=*/987'654'321ull));
 
         u32 submitted = 0;
         u32 cq_ready = 0;
-        ASSERT_OK(broker.enter_ring(SERVER_DOMAIN, ring_cap, 0, RingEnterOptions::None, &submitted,
+        ASSERT_OK(broker.enter_ring(tables.server, ring_cap, 0, RingEnterOptions::None, &submitted,
                                     &cq_ready));
         EXPECT_EQ(1u, cq_ready);
 
@@ -603,7 +592,7 @@ namespace {
         ring_page->sq_ctrl.tail.store(static_cast<u32>(EVENT_RING_CAPACITY + 5),
                                       std::memory_order_release);
         EXPECT_EQ(Status::BadState,
-                  broker.enter_ring(SERVER_DOMAIN, ring_cap, 16, RingEnterOptions::None, &submitted,
+                  broker.enter_ring(tables.server, ring_cap, 16, RingEnterOptions::None, &submitted,
                                     &cq_ready));
         ring_page->sq_ctrl.tail.store(saved_sq_head, std::memory_order_release);
 
@@ -611,19 +600,18 @@ namespace {
         auto const saved_cq_tail = ring_page->cq_ctrl.tail.load(std::memory_order_relaxed);
         ring_page->cq_ctrl.tail.store(saved_cq_tail + 7u, std::memory_order_release);
         EXPECT_EQ(Status::BadState,
-                  broker.enter_ring(SERVER_DOMAIN, ring_cap, 0, RingEnterOptions::None, &submitted,
+                  broker.enter_ring(tables.server, ring_cap, 0, RingEnterOptions::None, &submitted,
                                     &cq_ready));
-        EXPECT_EQ(Status::BadState, broker.post_irq(SERVER_DOMAIN, ring_cap, 43, 123ull));
+        EXPECT_EQ(Status::BadState, broker.post_irq(*tables.server, ring_cap, 43, 123ull));
         ring_page->cq_ctrl.tail.store(saved_cq_tail, std::memory_order_release);
 
-        ASSERT_OK(broker.enter_ring(SERVER_DOMAIN, ring_cap, 16, RingEnterOptions::None, &submitted,
+        ASSERT_OK(broker.enter_ring(tables.server, ring_cap, 16, RingEnterOptions::None, &submitted,
                                     &cq_ready));
         EXPECT_EQ(0u, submitted);
         EXPECT_EQ(0u, cq_ready);
     }
 
     KTEST(EventRing, InBandCapabilityTransferAndFullCqRollback) {
-        ScopedDomainCleanup const cleanup{CLIENT_DOMAIN, SERVER_DOMAIN};
         auto &broker = EventBroker::global();
         DomainTables tables;
         ASSERT_OK(tables.open());
@@ -680,7 +668,7 @@ namespace {
 
         u32 submitted = 0;
         u32 cq_ready = 0;
-        ASSERT_OK(broker.enter_ring(CLIENT_DOMAIN, client_cap, 16, RingEnterOptions::None,
+        ASSERT_OK(broker.enter_ring(tables.client, client_cap, 16, RingEnterOptions::None,
                                     &submitted, &cq_ready));
         EXPECT_EQ(1u, submitted);
 
@@ -708,9 +696,9 @@ namespace {
         // Fill client_ep's CQ as far as anything but the pending call's answer can: the slot kept
         // for that answer stays free.
         for (usize i = 0; i + 1u < EVENT_RING_CAPACITY; ++i) {
-            ASSERT_OK(broker.post_irq(CLIENT_DOMAIN, client_cap, 100u + i, 5000ull + i));
+            ASSERT_OK(broker.post_irq(*tables.client, client_cap, 100u + i, 5000ull + i));
         }
-        EXPECT_EQ(Status::ShouldWait, broker.post_irq(CLIENT_DOMAIN, client_cap, 200u, 5200ull));
+        EXPECT_EQ(Status::ShouldWait, broker.post_irq(*tables.client, client_cap, 200u, 5200ull));
 
         // A reply that cannot be delivered -- it transfers a handle that names nothing -- leaves
         // reply_tok as it was.
@@ -720,7 +708,7 @@ namespace {
                         .push_sq(::event_ring::SubmissionEntry::make_handle_transfer_reply(
                             reply_tok, nothing_desc, /*ordinal=*/300, /*correlation_id=*/77))
                         .has_value());
-        ASSERT_OK(broker.enter_ring(SERVER_DOMAIN, listener_cap, 16, RingEnterOptions::None,
+        ASSERT_OK(broker.enter_ring(tables.server, listener_cap, 16, RingEnterOptions::None,
                                     &submitted, &cq_ready));
         EXPECT_EQ(0u, submitted);
 
@@ -730,7 +718,7 @@ namespace {
                         .push_sq(::event_ring::SubmissionEntry::make_handle_transfer_reply(
                             reply_tok, session_reply_desc, /*ordinal=*/300, /*correlation_id=*/77))
                         .has_value());
-        ASSERT_OK(broker.enter_ring(SERVER_DOMAIN, listener_cap, 16, RingEnterOptions::None,
+        ASSERT_OK(broker.enter_ring(tables.server, listener_cap, 16, RingEnterOptions::None,
                                     &submitted, &cq_ready));
         EXPECT_EQ(1u, submitted);
 
@@ -758,7 +746,7 @@ namespace {
                             client_session_send, /*ordinal=*/301,
                             /*correlation_id=*/1, u64{777ull}))
                         .has_value());
-        ASSERT_OK(broker.enter_ring(CLIENT_DOMAIN, client_cap, 16, RingEnterOptions::None,
+        ASSERT_OK(broker.enter_ring(tables.client, client_cap, 16, RingEnterOptions::None,
                                     &submitted, &cq_ready));
         EXPECT_EQ(1u, submitted);
 
@@ -773,7 +761,7 @@ namespace {
     }
 
     struct WaiterArgs {
-        KoId domain = 0;
+        ustl::Arc<HandleTable> table{};
         ours::Uandle ring_cap = ours::Uandle::Invalid;
         sync::Event about_to_enter{};
         std::atomic<u32> cq_ready{0};
@@ -786,14 +774,13 @@ namespace {
         u32 ready = 0;
         w.about_to_enter.signal();
         auto const st = EventBroker::global().enter_ring(
-            w.domain, w.ring_cap, /*max_submit=*/0, RingEnterOptions::Wait, &submitted, &ready);
+            w.table, w.ring_cap, /*max_submit=*/0, RingEnterOptions::Wait, &submitted, &ready);
         w.cq_ready.store(ready, std::memory_order_relaxed);
         w.status.store(st, std::memory_order_release);
         return 0;
     }
 
     KTEST(EventRing, BlockingWaitWakeupAndTeardownCancellation) {
-        ScopedDomainCleanup const cleanup{CLIENT_DOMAIN, SERVER_DOMAIN};
         auto &broker = EventBroker::global();
         DomainTables tables;
         ASSERT_OK(tables.open());
@@ -817,7 +804,7 @@ namespace {
         ASSERT_NE(ours::Uandle::Invalid, client_send);
 
         // 1. Spawn a server thread blocking in enter_ring(RingEnterOptions::Wait) on an empty CQ.
-        WaiterArgs wake_case{.domain = SERVER_DOMAIN, .ring_cap = server_cap};
+        WaiterArgs wake_case{.table = tables.server, .ring_cap = server_cap};
         auto *const t1 =
             Thread::spawn("er-wait-wake", &ring_waiter_thread, &wake_case, task::DEFAULT_PRIORITY);
         ASSERT_NONNULL(t1);
@@ -835,7 +822,7 @@ namespace {
                         .has_value());
         u32 submitted = 0;
         u32 cq_ready = 0;
-        ASSERT_OK(broker.enter_ring(CLIENT_DOMAIN, client_cap, 16, RingEnterOptions::None,
+        ASSERT_OK(broker.enter_ring(tables.client, client_cap, 16, RingEnterOptions::None,
                                     &submitted, &cq_ready));
         EXPECT_EQ(1u, submitted);
 
@@ -848,7 +835,7 @@ namespace {
 
         // 2. Spawn a second waiter on an empty CQ, then close the last handle to server_cap and
         // confirm the parked thread wakes cleanly with Status::Cancelled!
-        WaiterArgs cancel_case{.domain = SERVER_DOMAIN, .ring_cap = server_cap};
+        WaiterArgs cancel_case{.table = tables.server, .ring_cap = server_cap};
         auto *const t2 = Thread::spawn("er-wait-cancel", &ring_waiter_thread, &cancel_case,
                                        task::DEFAULT_PRIORITY);
         ASSERT_NONNULL(t2);
@@ -862,7 +849,6 @@ namespace {
     }
 
     KTEST(EventRing, CapImportVmoAndRingBridge) {
-        ScopedDomainCleanup const cleanup{CLIENT_DOMAIN, SERVER_DOMAIN};
         auto &broker = EventBroker::global();
         DomainTables tables;
         ASSERT_OK(tables.open());
@@ -885,7 +871,7 @@ namespace {
                                                Rights::Duplicate | Rights::Mint,
                                            &worker_ring_h));
         auto const worker_ring_cap = tables.client->add(ustl::move(worker_ring_h));
-        ASSERT_OK(broker.enter_ring(CLIENT_DOMAIN, worker_ring_cap, 0, RingEnterOptions::None,
+        ASSERT_OK(broker.enter_ring(tables.client, worker_ring_cap, 0, RingEnterOptions::None,
                                     &submitted, &cq_ready));
 
         auto const server_send =
@@ -919,7 +905,7 @@ namespace {
                                 ours::Rights::Read, static_cast<u8>(0u)),
                             /*ordinal=*/55, /*correlation_id=*/1))
                         .has_value());
-        ASSERT_OK(broker.enter_ring(SERVER_DOMAIN, sup_ring_cap, 16, RingEnterOptions::None,
+        ASSERT_OK(broker.enter_ring(tables.server, sup_ring_cap, 16, RingEnterOptions::None,
                                     &submitted, &cq_ready));
         EXPECT_EQ(0u, submitted);
 
@@ -932,7 +918,7 @@ namespace {
                                 ours::Rights::Read | ours::Rights::Write, static_cast<u8>(0u)),
                             /*ordinal=*/56, /*correlation_id=*/2))
                         .has_value());
-        ASSERT_OK(broker.enter_ring(SERVER_DOMAIN, sup_ring_cap, 16, RingEnterOptions::None,
+        ASSERT_OK(broker.enter_ring(tables.server, sup_ring_cap, 16, RingEnterOptions::None,
                                     &submitted, &cq_ready));
         EXPECT_EQ(1u, submitted);
 
@@ -950,13 +936,12 @@ namespace {
                         .push_sq(::event_ring::SubmissionEntry::make_hw_bind(
                             worker_hw_slot, worker_ep.handle(), 0x99ull))
                         .has_value());
-        ASSERT_OK(broker.enter_ring(CLIENT_DOMAIN, worker_ring_cap, 16, RingEnterOptions::None,
+        ASSERT_OK(broker.enter_ring(tables.client, worker_ring_cap, 16, RingEnterOptions::None,
                                     &submitted, &cq_ready));
         EXPECT_EQ(1u, submitted);
     }
 
     KTEST(EventRing, PhysicalAndVirtualHwTokenSqeLifecycle) {
-        ScopedDomainCleanup const cleanup{CLIENT_DOMAIN, SERVER_DOMAIN};
         auto &broker = EventBroker::global();
         DomainTables tables;
         ASSERT_OK(tables.open());
@@ -982,7 +967,7 @@ namespace {
                 .has_value());
         u32 submitted = 0;
         u32 cq_ready = 0;
-        ASSERT_OK(broker.enter_ring(SERVER_DOMAIN, ring_cap, 16, RingEnterOptions::None, &submitted,
+        ASSERT_OK(broker.enter_ring(tables.server, ring_cap, 16, RingEnterOptions::None, &submitted,
                                     &cq_ready));
         EXPECT_EQ(2u, submitted);
         EXPECT_EQ(1u, cq_ready);
@@ -1002,13 +987,13 @@ namespace {
                         .has_value());
         ASSERT_TRUE(ep.push_sq(::event_ring::SubmissionEntry::make_hw_trigger(virt_slot, 3333ull))
                         .has_value());
-        ASSERT_OK(broker.enter_ring(SERVER_DOMAIN, ring_cap, 16, RingEnterOptions::None, &submitted,
+        ASSERT_OK(broker.enter_ring(tables.server, ring_cap, 16, RingEnterOptions::None, &submitted,
                                     &cq_ready));
         EXPECT_EQ(2u, submitted);
         EXPECT_EQ(0u, cq_ready);
 
         ASSERT_TRUE(ep.push_sq(::event_ring::SubmissionEntry::make_hw_ack(virt_slot)).has_value());
-        ASSERT_OK(broker.enter_ring(SERVER_DOMAIN, ring_cap, 16, RingEnterOptions::None, &submitted,
+        ASSERT_OK(broker.enter_ring(tables.server, ring_cap, 16, RingEnterOptions::None, &submitted,
                                     &cq_ready));
         EXPECT_EQ(1u, submitted);
         EXPECT_EQ(1u, cq_ready);
@@ -1019,7 +1004,7 @@ namespace {
         EXPECT_EQ(2222ull, seen_ts);
 
         ASSERT_TRUE(ep.push_sq(::event_ring::SubmissionEntry::make_hw_ack(virt_slot)).has_value());
-        ASSERT_OK(broker.enter_ring(SERVER_DOMAIN, ring_cap, 16, RingEnterOptions::None, &submitted,
+        ASSERT_OK(broker.enter_ring(tables.server, ring_cap, 16, RingEnterOptions::None, &submitted,
                                     &cq_ready));
         EXPECT_EQ(1u, submitted);
         EXPECT_EQ(0u, cq_ready);
@@ -1041,7 +1026,7 @@ namespace {
         ASSERT_TRUE(
             ep.push_sq(::event_ring::SubmissionEntry::make_hw_bind(phys_slot, ep.handle(), 0x33ull))
                 .has_value());
-        ASSERT_OK(broker.enter_ring(SERVER_DOMAIN, ring_cap, 16, RingEnterOptions::None, &submitted,
+        ASSERT_OK(broker.enter_ring(tables.server, ring_cap, 16, RingEnterOptions::None, &submitted,
                                     &cq_ready));
         EXPECT_EQ(1u, submitted);
         auto mask_state = irq::is_masked_for_test(free_line);
@@ -1071,7 +1056,7 @@ namespace {
 
         // First Ack flushes the coalesced interrupt and keeps the level line masked.
         ASSERT_TRUE(ep.push_sq(::event_ring::SubmissionEntry::make_hw_ack(phys_slot)).has_value());
-        ASSERT_OK(broker.enter_ring(SERVER_DOMAIN, ring_cap, 16, RingEnterOptions::None, &submitted,
+        ASSERT_OK(broker.enter_ring(tables.server, ring_cap, 16, RingEnterOptions::None, &submitted,
                                     &cq_ready));
         EXPECT_EQ(1u, submitted);
         EXPECT_EQ(1u, cq_ready);
@@ -1081,7 +1066,7 @@ namespace {
 
         // Second Ack with nothing pending calls finalize_oneshot and unmasks the physical line.
         ASSERT_TRUE(ep.push_sq(::event_ring::SubmissionEntry::make_hw_ack(phys_slot)).has_value());
-        ASSERT_OK(broker.enter_ring(SERVER_DOMAIN, ring_cap, 16, RingEnterOptions::None, &submitted,
+        ASSERT_OK(broker.enter_ring(tables.server, ring_cap, 16, RingEnterOptions::None, &submitted,
                                     &cq_ready));
         EXPECT_EQ(1u, submitted);
         mask_state = irq::is_masked_for_test(free_line);
@@ -1091,7 +1076,7 @@ namespace {
         // IRQ suites.
         ASSERT_TRUE(
             ep.push_sq(::event_ring::SubmissionEntry::make_hw_unbind(phys_slot)).has_value());
-        ASSERT_OK(broker.enter_ring(SERVER_DOMAIN, ring_cap, 16, RingEnterOptions::None, &submitted,
+        ASSERT_OK(broker.enter_ring(tables.server, ring_cap, 16, RingEnterOptions::None, &submitted,
                                     &cq_ready));
         EXPECT_EQ(1u, submitted);
         ASSERT_TRUE(static_cast<bool>(tables.server->close(phys_hw)));
@@ -1108,7 +1093,6 @@ namespace {
     }
 
     KTEST(EventRing, EndpointMpmcWorkersHotRebindAndMultiPageCapacity) {
-        ScopedDomainCleanup const cleanup{CLIENT_DOMAIN, SERVER_DOMAIN};
         auto &broker = EventBroker::global();
 
         DomainTables tables;
@@ -1154,7 +1138,7 @@ namespace {
                         .has_value());
         u32 submitted = 0;
         u32 cq_ready = 0;
-        ASSERT_OK(broker.enter_ring(SERVER_DOMAIN, w0_cap, 8, RingEnterOptions::None, &submitted,
+        ASSERT_OK(broker.enter_ring(tables.server, w0_cap, 8, RingEnterOptions::None, &submitted,
                                     &cq_ready));
         EXPECT_EQ(2u, submitted);
 
@@ -1176,7 +1160,7 @@ namespace {
                         /*ordinal=*/400, /*correlation_id=*/i + 1u, EchoReq{.lhs = i, .rhs = 100}))
                     .has_value());
         }
-        ASSERT_OK(broker.enter_ring(CLIENT_DOMAIN, client_cap, 32, RingEnterOptions::None,
+        ASSERT_OK(broker.enter_ring(tables.client, client_cap, 32, RingEnterOptions::None,
                                     &submitted, &cq_ready));
         EXPECT_EQ(20u, submitted);
 
@@ -1197,7 +1181,7 @@ namespace {
             ASSERT_TRUE(drained.has_value());
             u32 w_sub = 0;
             u32 w_rdy = 0;
-            ASSERT_OK(broker.enter_ring(SERVER_DOMAIN, w_cap, 32, RingEnterOptions::None, &w_sub,
+            ASSERT_OK(broker.enter_ring(tables.server, w_cap, 32, RingEnterOptions::None, &w_sub,
                                         &w_rdy));
             EXPECT_EQ(*drained, w_sub);
         };
@@ -1223,7 +1207,7 @@ namespace {
                         .push_sq(::event_ring::SubmissionEntry::make_endpoint_detach(
                             ep_slot, w1_ring.handle()))
                         .has_value());
-        ASSERT_OK(broker.enter_ring(SERVER_DOMAIN, w0_cap, 4, RingEnterOptions::None, &submitted,
+        ASSERT_OK(broker.enter_ring(tables.server, w0_cap, 4, RingEnterOptions::None, &submitted,
                                     &cq_ready));
         EXPECT_EQ(1u, submitted);
         ASSERT_TRUE(static_cast<bool>(tables.server->close(w0_cap)));
@@ -1239,7 +1223,7 @@ namespace {
                         .push_sq(::event_ring::SubmissionEntry::make_endpoint_attach(
                             ep_slot, w2_ep.handle()))
                         .has_value());
-        ASSERT_OK(broker.enter_ring(SERVER_DOMAIN, w2_cap, 4, RingEnterOptions::None, &submitted,
+        ASSERT_OK(broker.enter_ring(tables.server, w2_cap, 4, RingEnterOptions::None, &submitted,
                                     &cq_ready));
         EXPECT_EQ(1u, submitted);
 
@@ -1248,7 +1232,7 @@ namespace {
                                                                              /*correlation_id=*/99,
                                                                              u64{0xCAFEull}))
                         .has_value());
-        ASSERT_OK(broker.enter_ring(CLIENT_DOMAIN, client_cap, 4, RingEnterOptions::None,
+        ASSERT_OK(broker.enter_ring(tables.client, client_cap, 4, RingEnterOptions::None,
                                     &submitted, &cq_ready));
         EXPECT_EQ(1u, submitted);
 
@@ -1263,7 +1247,6 @@ namespace {
     }
 
     KTEST(EventRing, RevokingAnEndpointBadgeCancelsItsPendingCalls) {
-        ScopedDomainCleanup const cleanup{CLIENT_DOMAIN, SERVER_DOMAIN};
         CallPair pair;
         ASSERT_OK(pair.open());
         ours::Uandle endpoint = ours::Uandle::Invalid;
@@ -1319,7 +1302,6 @@ namespace {
     }
 
     KTEST(EventRing, ASendThroughAHandleNeedsAnEndpointAndWrite) {
-        ScopedDomainCleanup const cleanup{CLIENT_DOMAIN, SERVER_DOMAIN};
         CallPair pair;
         ASSERT_OK(pair.open());
         ours::Uandle endpoint = ours::Uandle::Invalid;
@@ -1350,7 +1332,7 @@ namespace {
     }
 
     struct WaitSendArgs {
-        KoId domain = 0;
+        ustl::Arc<HandleTable> table{};
         ours::Uandle ring_cap = ours::Uandle::Invalid;
         sync::Event started{};
         std::atomic<u32> submitted{0};
@@ -1362,7 +1344,7 @@ namespace {
         u32 sub = 0;
         u32 rdy = 0;
         w.started.signal();
-        auto const st = EventBroker::global().enter_ring(w.domain, w.ring_cap, /*max_submit=*/16,
+        auto const st = EventBroker::global().enter_ring(w.table, w.ring_cap, /*max_submit=*/16,
                                                          RingEnterOptions::WaitSend,
                                                          INSTANT_INFINITE, &sub, &rdy);
         w.submitted.store(sub, std::memory_order_relaxed);
@@ -1371,7 +1353,6 @@ namespace {
     }
 
     KTEST(EventRing, ReservedAsyncIrqUnderRpcFloodInPlaceBackpressureAndWaitSend) {
-        ScopedDomainCleanup const cleanup{CLIENT_DOMAIN, SERVER_DOMAIN};
         auto &broker = EventBroker::global();
         DomainTables tables;
         ASSERT_OK(tables.open());
@@ -1409,7 +1390,7 @@ namespace {
                         .has_value());
         u32 submitted = 0;
         u32 cq_ready = 0;
-        ASSERT_OK(broker.enter_ring(SERVER_DOMAIN, server_cap, 4, RingEnterOptions::None,
+        ASSERT_OK(broker.enter_ring(tables.server, server_cap, 4, RingEnterOptions::None,
                                     &submitted, &cq_ready));
         EXPECT_EQ(1u, submitted);
 
@@ -1417,7 +1398,7 @@ namespace {
         auto const past_deadline = static_cast<Instant>(
             (time::SteadyClock::now() + Milliseconds(2)).time_since_epoch().count());
         EXPECT_EQ(Status::TimeOut,
-                  broker.enter_ring(SERVER_DOMAIN, server_cap, 0, RingEnterOptions::Wait,
+                  broker.enter_ring(tables.server, server_cap, 0, RingEnterOptions::Wait,
                                     past_deadline, &submitted, &cq_ready));
 
         // Client floods all 16 SQ slots toward server_ring.
@@ -1428,7 +1409,7 @@ namespace {
                                 /*correlation_id=*/i + 1u, static_cast<u64>(i + 10u)))
                             .has_value());
         }
-        ASSERT_OK(broker.enter_ring(CLIENT_DOMAIN, client_cap, 16, RingEnterOptions::None,
+        ASSERT_OK(broker.enter_ring(tables.client, client_cap, 16, RingEnterOptions::None,
                                     &submitted, &cq_ready));
         // Exactly 15 user RPCs fit; the 16th remains intact in place at client sq_ctrl.head!
         EXPECT_EQ(15u, submitted);
@@ -1437,7 +1418,7 @@ namespace {
 
         // Non-blocking / immediate-deadline WaitSend times out while preserving the 16th SQE.
         EXPECT_EQ(Status::TimeOut,
-                  broker.enter_ring(CLIENT_DOMAIN, client_cap, 16, RingEnterOptions::WaitSend,
+                  broker.enter_ring(tables.client, client_cap, 16, RingEnterOptions::WaitSend,
                                     /*deadline=*/0, &submitted, &cq_ready));
         EXPECT_EQ(0u, submitted);
         EXPECT_EQ(15u, client_page->sq_ctrl.head.load(std::memory_order_acquire));
@@ -1448,13 +1429,13 @@ namespace {
             server_ep
                 .push_sq(::event_ring::SubmissionEntry::make_hw_trigger(hw_slot, 0x9999'1234ull))
                 .has_value());
-        ASSERT_OK(broker.enter_ring(SERVER_DOMAIN, server_cap, 4, RingEnterOptions::None,
+        ASSERT_OK(broker.enter_ring(tables.server, server_cap, 4, RingEnterOptions::None,
                                     &submitted, &cq_ready));
         EXPECT_EQ(1u, submitted);
         EXPECT_EQ(16u, cq_ready);
 
         // Spawn a sender thread blocked in WaitSend waiting for server CQ room.
-        WaitSendArgs ws{.domain = CLIENT_DOMAIN, .ring_cap = client_cap};
+        WaitSendArgs ws{.table = tables.client, .ring_cap = client_cap};
         auto *const sender =
             Thread::spawn("er-wait-send", &ring_wait_send_thread, &ws, task::DEFAULT_PRIORITY);
         ASSERT_NONNULL(sender);
@@ -1480,7 +1461,7 @@ namespace {
                         .has_value());
         EXPECT_EQ(15u, rpc_seen);
         EXPECT_EQ(1u, irq_seen);
-        ASSERT_OK(broker.enter_ring(SERVER_DOMAIN, server_cap, 0, RingEnterOptions::None,
+        ASSERT_OK(broker.enter_ring(tables.server, server_cap, 0, RingEnterOptions::None,
                                     &submitted, &cq_ready));
 
         i32 retcode = 0;
@@ -1501,7 +1482,6 @@ namespace {
     }
 
     KTEST(EventRing, TimerDispatcherAndAtomicSqeChain) {
-        ScopedDomainCleanup const cleanup{CLIENT_DOMAIN, SERVER_DOMAIN};
         auto &broker = EventBroker::global();
         DomainTables tables;
         ASSERT_OK(tables.open());
@@ -1546,7 +1526,7 @@ namespace {
                         .has_value());
         u32 submitted = 0;
         u32 cq_ready = 0;
-        ASSERT_OK(broker.enter_ring(SERVER_DOMAIN, server_cap, 4, RingEnterOptions::Wait,
+        ASSERT_OK(broker.enter_ring(tables.server, server_cap, 4, RingEnterOptions::Wait,
                                     wait_limit, &submitted, &cq_ready));
         EXPECT_EQ(1u, submitted);
         EXPECT_EQ(1u, cq_ready);
@@ -1574,7 +1554,7 @@ namespace {
                         .has_value());
         ASSERT_TRUE(server_ep.push_sq(::event_ring::SubmissionEntry::make_timer_cancel(timer_slot))
                         .has_value());
-        ASSERT_OK(broker.enter_ring(SERVER_DOMAIN, server_cap, 4, RingEnterOptions::None,
+        ASSERT_OK(broker.enter_ring(tables.server, server_cap, 4, RingEnterOptions::None,
                                     &submitted, &cq_ready));
         EXPECT_EQ(2u, submitted);
         EXPECT_EQ(0u, cq_ready);
@@ -1590,7 +1570,7 @@ namespace {
                         .push_sq(::event_ring::SubmissionEntry::make_timer_arm(
                             timer_slot, server_ep.handle(), 0x5152ull, far_future))
                         .has_value());
-        ASSERT_OK(broker.enter_ring(SERVER_DOMAIN, server_cap, 4, RingEnterOptions::None,
+        ASSERT_OK(broker.enter_ring(tables.server, server_cap, 4, RingEnterOptions::None,
                                     &submitted, &cq_ready));
         EXPECT_EQ(1u, submitted);
 
@@ -1600,7 +1580,7 @@ namespace {
                                 client_to_server, /*ordinal=*/1u, i, i))
                             .has_value());
         }
-        ASSERT_OK(broker.enter_ring(CLIENT_DOMAIN, client_cap, 16, RingEnterOptions::None,
+        ASSERT_OK(broker.enter_ring(tables.client, client_cap, 16, RingEnterOptions::None,
                                     &submitted, &cq_ready));
         EXPECT_EQ(15u, submitted);
 
@@ -1609,7 +1589,7 @@ namespace {
         closed_timer.reset();
         timer_ref.reset();
 
-        ASSERT_OK(broker.enter_ring(CLIENT_DOMAIN, client_cap, 16, RingEnterOptions::None,
+        ASSERT_OK(broker.enter_ring(tables.client, client_cap, 16, RingEnterOptions::None,
                                     &submitted, &cq_ready));
         EXPECT_EQ(1u, submitted);
 
@@ -1651,10 +1631,10 @@ namespace {
                                 /*tag=*/2),
                             /*ordinal=*/600, /*correlation_id=*/2))
                         .has_value());
-        ASSERT_OK(broker.enter_ring(CLIENT_DOMAIN, client_cap, 8, RingEnterOptions::None,
+        ASSERT_OK(broker.enter_ring(tables.client, client_cap, 8, RingEnterOptions::None,
                                     &submitted, &cq_ready));
         EXPECT_EQ(0u, submitted);
-        ASSERT_OK(broker.enter_ring(SERVER_DOMAIN, server_cap, 0, RingEnterOptions::None,
+        ASSERT_OK(broker.enter_ring(tables.server, server_cap, 0, RingEnterOptions::None,
                                     &submitted, &cq_ready));
         EXPECT_EQ(0u, cq_ready);
         ustl::Arc<VmoDispatcher> restored_vmo;
@@ -1679,7 +1659,7 @@ namespace {
                                 ours::Rights::Read | ours::Rights::Write, static_cast<u8>(22u)),
                             /*ordinal=*/601, /*correlation_id=*/22))
                         .has_value());
-        ASSERT_OK(broker.enter_ring(CLIENT_DOMAIN, client_cap, 8, RingEnterOptions::None,
+        ASSERT_OK(broker.enter_ring(tables.client, client_cap, 8, RingEnterOptions::None,
                                     &submitted, &cq_ready));
         EXPECT_EQ(2u, submitted);
         EXPECT_EQ(Status::BadHandle,
@@ -1702,7 +1682,6 @@ namespace {
     // Both sites here find the failure while looking at the reply slots of the ring the first send
     // minted on, so the rollback must not run with that ring's lock held.
     KTEST(EventRing, ClosingTheServerRingAnswersItsPendingCallsWithPeerClosed) {
-        ScopedDomainCleanup const cleanup{CLIENT_DOMAIN, SERVER_DOMAIN};
         CallPair pair;
         ASSERT_OK(pair.open());
         ASSERT_TRUE(pair.call(pair.send, 1));
@@ -1719,7 +1698,6 @@ namespace {
     }
 
     KTEST(EventRing, ClosingAReplyHandleAnswersTheCallWithCancelled) {
-        ScopedDomainCleanup const cleanup{CLIENT_DOMAIN, SERVER_DOMAIN};
         CallPair pair;
         ASSERT_OK(pair.open());
         ASSERT_TRUE(pair.call(pair.send, 7));
@@ -1728,7 +1706,8 @@ namespace {
         auto const request = take_answers(server);
         ASSERT_EQ(1u, request.count);
 
-        ASSERT_OK(EventBroker::global().cancel_reply_handle(SERVER_DOMAIN, request.at[0].reply));
+        ASSERT_OK(
+            EventBroker::global().cancel_reply_handle(*pair.tables.server, request.at[0].reply));
 
         auto client = pair.client();
         auto const got = take_answers(client);
@@ -1737,7 +1716,6 @@ namespace {
     }
 
     KTEST(EventRing, ARefusedSendStillAnswersTheCaller) {
-        ScopedDomainCleanup const cleanup{CLIENT_DOMAIN, SERVER_DOMAIN};
         CallPair pair;
         ASSERT_OK(pair.open());
         auto server = pair.server();
@@ -1773,7 +1751,6 @@ namespace {
     }
 
     KTEST(EventRing, CallsBeyondTheReplyRingsRoomStayQueued) {
-        ScopedDomainCleanup const cleanup{CLIENT_DOMAIN, SERVER_DOMAIN};
         auto &broker = EventBroker::global();
         CallPair pair;
         ASSERT_OK(pair.open());
@@ -1790,8 +1767,8 @@ namespace {
         ASSERT_EQ(EVENT_RING_CAPACITY - 1u, requests.count);
 
         // Nothing else can take the kept slots, so an answer is never held back.
-        ASSERT_OK(broker.post_irq(CLIENT_DOMAIN, pair.client_cap, 1, 1));
-        EXPECT_EQ(Status::ShouldWait, broker.post_irq(CLIENT_DOMAIN, pair.client_cap, 2, 2));
+        ASSERT_OK(broker.post_irq(*pair.tables.client, pair.client_cap, 1, 1));
+        EXPECT_EQ(Status::ShouldWait, broker.post_irq(*pair.tables.client, pair.client_cap, 2, 2));
         for (usize i = 0; i < requests.count; ++i) {
             ASSERT_TRUE(server
                             .push_sq(::event_ring::SubmissionEntry::make_reply(requests.at[i].reply,
@@ -1806,7 +1783,6 @@ namespace {
     }
 
     KTEST(EventRing, FailedChainRollsBackItsReplyHandlesWithoutDeadlock) {
-        ScopedDomainCleanup const cleanup{CLIENT_DOMAIN, SERVER_DOMAIN};
         auto &broker = EventBroker::global();
         DomainTables tables;
         ASSERT_OK(tables.open());
@@ -1848,7 +1824,7 @@ namespace {
 
         // The reply check: a ring sends to itself and then replies with a handle already used up.
         ASSERT_TRUE(server_ep.push_sq(request(server_self_send, server_cap, 1)).has_value());
-        ASSERT_OK(broker.enter_ring(SERVER_DOMAIN, server_cap, 8, RingEnterOptions::None,
+        ASSERT_OK(broker.enter_ring(tables.server, server_cap, 8, RingEnterOptions::None,
                                     &submitted, &cq_ready));
         ASSERT_EQ(1u, submitted);
         ours::Uandle spent = ours::Uandle::Invalid;
@@ -1857,7 +1833,7 @@ namespace {
                 .drain_cq(8, [&](::event_ring::CompletionEntry const &cqe) { spent = cqe.reply; })
                 .has_value());
         ASSERT_TRUE(server_ep.push_sq(response(spent)).has_value());
-        ASSERT_OK(broker.enter_ring(SERVER_DOMAIN, server_cap, 8, RingEnterOptions::None,
+        ASSERT_OK(broker.enter_ring(tables.server, server_cap, 8, RingEnterOptions::None,
                                     &submitted, &cq_ready));
         ASSERT_EQ(1u, submitted);
         ASSERT_TRUE(
@@ -1866,7 +1842,7 @@ namespace {
         ASSERT_TRUE(
             server_ep.push_sq(request(server_self_send, server_cap, 2).with_chain()).has_value());
         ASSERT_TRUE(server_ep.push_sq(response(spent)).has_value());
-        ASSERT_OK(broker.enter_ring(SERVER_DOMAIN, server_cap, 8, RingEnterOptions::None,
+        ASSERT_OK(broker.enter_ring(tables.server, server_cap, 8, RingEnterOptions::None,
                                     &submitted, &cq_ready));
         EXPECT_EQ(0u, submitted);
         // Only the refused chain's call comes back.
@@ -1879,7 +1855,7 @@ namespace {
         ours::Uandle held = ours::Uandle::Invalid;
         for (u32 sent = 0; sent < SLOTS - 1; ++sent) {
             ASSERT_TRUE(client_ep.push_sq(request(client_send, client_cap, sent)).has_value());
-            ASSERT_OK(broker.enter_ring(CLIENT_DOMAIN, client_cap, 1, RingEnterOptions::None,
+            ASSERT_OK(broker.enter_ring(tables.client, client_cap, 1, RingEnterOptions::None,
                                         &submitted, &cq_ready));
             ASSERT_EQ(1u, submitted);
             ASSERT_TRUE(
@@ -1891,22 +1867,21 @@ namespace {
         ASSERT_TRUE(
             client_ep.push_sq(request(client_send, client_cap, 100).with_chain()).has_value());
         ASSERT_TRUE(client_ep.push_sq(request(client_send, client_cap, 101)).has_value());
-        ASSERT_OK(broker.enter_ring(CLIENT_DOMAIN, client_cap, 8, RingEnterOptions::None,
+        ASSERT_OK(broker.enter_ring(tables.client, client_cap, 8, RingEnterOptions::None,
                                     &submitted, &cq_ready));
         EXPECT_EQ(0u, submitted);
 
         // One reply frees a second slot: the chain, still queued, now goes through whole.
         ASSERT_TRUE(server_ep.push_sq(response(held)).has_value());
-        ASSERT_OK(broker.enter_ring(SERVER_DOMAIN, server_cap, 8, RingEnterOptions::None,
+        ASSERT_OK(broker.enter_ring(tables.server, server_cap, 8, RingEnterOptions::None,
                                     &submitted, &cq_ready));
         ASSERT_EQ(1u, submitted);
-        ASSERT_OK(broker.enter_ring(CLIENT_DOMAIN, client_cap, 8, RingEnterOptions::None,
+        ASSERT_OK(broker.enter_ring(tables.client, client_cap, 8, RingEnterOptions::None,
                                     &submitted, &cq_ready));
         EXPECT_EQ(2u, submitted);
     }
 
     KTEST(EventRing, InterruptDispatcherRingBindingExcludesPortAndReleasesCredit) {
-        ScopedDomainCleanup const cleanup{CLIENT_DOMAIN, SERVER_DOMAIN};
         auto &broker = EventBroker::global();
         DomainTables tables;
         ASSERT_OK(tables.open());
@@ -1927,7 +1902,7 @@ namespace {
                 .has_value());
         u32 submitted = 0;
         u32 cq_ready = 0;
-        ASSERT_OK(broker.enter_ring(SERVER_DOMAIN, ring_cap, 4, RingEnterOptions::None, &submitted,
+        ASSERT_OK(broker.enter_ring(tables.server, ring_cap, 4, RingEnterOptions::None, &submitted,
                                     &cq_ready));
         EXPECT_EQ(1u, submitted);
 
@@ -1946,9 +1921,9 @@ namespace {
         // ring so all 16 CQ slots are available again.
         ASSERT_TRUE(static_cast<bool>(tables.server->close(irq_h)));
         for (u32 i = 0; i < EVENT_RING_CAPACITY; ++i) {
-            ASSERT_OK(broker.post_irq(SERVER_DOMAIN, ring_cap, i, i));
+            ASSERT_OK(broker.post_irq(*tables.server, ring_cap, i, i));
         }
-        EXPECT_EQ(Status::ShouldWait, broker.post_irq(SERVER_DOMAIN, ring_cap, 99, 99));
+        EXPECT_EQ(Status::ShouldWait, broker.post_irq(*tables.server, ring_cap, 99, 99));
 
         // Firing or destroying an interrupt whose bound ring has already closed is harmless.
         ours::Uandle irq2_h = ours::Uandle::Invalid;
@@ -1958,7 +1933,7 @@ namespace {
         ASSERT_TRUE(
             ep.push_sq(::event_ring::SubmissionEntry::make_hw_bind(irq2_h, ep.handle(), 0x43ull))
                 .has_value());
-        ASSERT_OK(broker.enter_ring(SERVER_DOMAIN, ring_cap, 4, RingEnterOptions::None, &submitted,
+        ASSERT_OK(broker.enter_ring(tables.server, ring_cap, 4, RingEnterOptions::None, &submitted,
                                     &cq_ready));
         EXPECT_EQ(1u, submitted);
         ASSERT_TRUE(static_cast<bool>(tables.server->close(ring_cap)));
@@ -1970,7 +1945,6 @@ namespace {
     }
 
     KTEST(EventRing, PhysicalHwTokenClaimsItsLineAtCreation) {
-        ScopedDomainCleanup const cleanup{CLIENT_DOMAIN, SERVER_DOMAIN};
         DomainTables tables;
         ASSERT_OK(tables.open());
 
@@ -1990,6 +1964,76 @@ namespace {
                                                InterruptOptions::ModeDefault, &hw2));
             ASSERT_TRUE(static_cast<bool>(tables.client->close(hw2)));
         }
+    }
+
+    KTEST(EventRing, MoreThanSixtyFourTablesCanUseEventRings) {
+        auto &broker = EventBroker::global();
+        auto server = ustl::Arc<HandleTable>::adopt(new (mm::ALLOC_KERNEL) HandleTable());
+        ASSERT_TRUE(static_cast<bool>(server));
+
+        KernelHandle<EventRingDispatcher> server_kh;
+        Rights server_rights = Rights::None;
+        KernelHandle<VmoDispatcher> server_vmo;
+        Rights vmo_rights = Rights::None;
+        EventBroker::SharedPage *server_page = nullptr;
+        ASSERT_OK(broker.create_ring(server, RingCreateOptions::None, &server_kh, &server_rights,
+                                     &server_vmo, &vmo_rights, &server_page));
+        auto server_h = Handle::make_uncharged(server_kh.release(), server_rights);
+        ASSERT_TRUE(static_cast<bool>(server_h));
+        auto const server_cap = server->add(ustl::move(server_h));
+        ::event_ring::MappedRingEndpoint server_ep{*server_page, server_cap};
+
+        // Keep 70 independent client tables alive simultaneously (> old MAX_DOMAINS = 64), each
+        // holding a duplicated ring handle and its own badged send handle, and verify every one can
+        // enter and send an RPC to the server ring.
+        KernelHandle<EventRingDispatcher> shared_client_kh;
+        Rights client_rights = Rights::None;
+        KernelHandle<VmoDispatcher> client_vmo;
+        EventBroker::SharedPage *client_page = nullptr;
+        ASSERT_OK(broker.create_ring(server, RingCreateOptions::None, &shared_client_kh,
+                                     &client_rights, &client_vmo, &vmo_rights, &client_page));
+        auto seed_client_h = Handle::make_uncharged(shared_client_kh.release(), client_rights);
+        ASSERT_TRUE(static_cast<bool>(seed_client_h));
+        auto const seed_client_cap = server->add(ustl::move(seed_client_h));
+
+        static constexpr usize NUM_CLIENTS = 70;
+        std::array<ustl::Arc<HandleTable>, NUM_CLIENTS> clients{};
+        for (usize i = 0; i < NUM_CLIENTS; ++i) {
+            clients[i] = ustl::Arc<HandleTable>::adopt(new (mm::ALLOC_KERNEL) HandleTable());
+            ASSERT_TRUE(static_cast<bool>(clients[i]));
+
+            ustl::Box<Handle> dup_ring;
+            ASSERT_OK(server->duplicate(seed_client_cap, Rights::SameRights, &dup_ring));
+            auto const client_cap = clients[i]->add(ustl::move(dup_ring));
+
+            ustl::Box<Handle> minted;
+            ASSERT_OK(server->mint(server_cap, Rights::Write, static_cast<u64>(i + 1u), &minted));
+            auto const send_h = clients[i]->add(ustl::move(minted));
+
+            ::event_ring::MappedRingEndpoint client_ep{*client_page, client_cap};
+            ASSERT_TRUE(client_ep
+                            .push_sq(::event_ring::SubmissionEntry::make_one_way(
+                                send_h, /*ordinal=*/1u, static_cast<u32>(i), static_cast<u64>(i)))
+                            .has_value());
+            u32 submitted = 0;
+            u32 cq_ready = 0;
+            ASSERT_OK(broker.enter_ring(clients[i], client_cap, 4, RingEnterOptions::None,
+                                        &submitted, &cq_ready));
+            EXPECT_EQ(1u, submitted);
+
+            u64 seen_badge = 0;
+            ASSERT_TRUE(server_ep
+                            .drain_cq(4,
+                                      [&](::event_ring::CompletionEntry const &cqe) {
+                                          seen_badge = cqe.sender_badge;
+                                      })
+                            .has_value());
+            EXPECT_EQ(static_cast<u64>(i + 1u), seen_badge);
+        }
+        for (auto &c: clients) {
+            auto _ = c->clean();
+        }
+        auto _ = server->clean();
     }
 } // namespace
 } // namespace ours

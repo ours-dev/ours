@@ -32,9 +32,17 @@ auto EventRingDispatcher::create(u64 const ring_id, ustl::Arc<EndpointDispatcher
     return Status::Ok;
 }
 
-auto EventRingDispatcher::on_zero_handles() -> void {
-    if (m_teardown != nullptr) {
+EventRingDispatcher::~EventRingDispatcher() {
+    teardown_once();
+}
+
+auto EventRingDispatcher::teardown_once() -> void {
+    if (!m_torn_down.exchange(true, std::memory_order_acq_rel) && m_teardown != nullptr) {
         m_teardown(m_context, m_ring_id);
     }
+}
+
+auto EventRingDispatcher::on_zero_handles() -> void {
+    teardown_once();
 }
 } // namespace ours::object

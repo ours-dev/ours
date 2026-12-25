@@ -98,8 +98,6 @@ namespace {
     constexpr usize PAYLOAD_4K_BYTES = CHANNEL_MAX_MSG_BYTES - 16u;
     constexpr usize PAYLOAD_4K_WORDS = PAYLOAD_4K_BYTES / sizeof(u64);
 
-    constexpr KoId BENCH_SERVER_DOMAIN = 0xEB00'0001ull;
-    constexpr KoId BENCH_CLIENT_DOMAIN = 0xEB00'0002ull;
     constexpr u64 BENCH_IRQ_KEY = 0x77ull;
 
     constexpr u64 ORD_ACCUMULATE = 0x1001ull;
@@ -273,23 +271,6 @@ namespace {
         mm::VmAspace *m_prev = nullptr;
         VirtAddr m_scratch_base = VirtAddr{0};
         bool m_attached = false;
-    };
-
-    class ScopedDomainCleanup final {
-      public:
-        ScopedDomainCleanup() = default;
-        ScopedDomainCleanup(ScopedDomainCleanup const &) = delete;
-        auto operator=(ScopedDomainCleanup const &) -> ScopedDomainCleanup & = delete;
-
-        ~ScopedDomainCleanup() {
-            reset();
-        }
-
-        auto reset() -> void {
-            auto &broker = EventBroker::global();
-            broker.reclaim_domain(BENCH_CLIENT_DOMAIN);
-            broker.reclaim_domain(BENCH_SERVER_DOMAIN);
-        }
     };
 
     struct SampleMetrics {
@@ -496,7 +477,6 @@ namespace {
     // =========================================================================
 
     struct KernelEventRingFixture {
-        ScopedDomainCleanup domain_guard{};
         ustl::Arc<HandleTable> server_table{};
         ustl::Arc<HandleTable> client_table{};
         ours::Uandle server_cap = ours::Uandle::Invalid;
@@ -510,9 +490,6 @@ namespace {
         VirtAddr client_ring_va = VirtAddr{0};
         VirtAddr client_frame_va = VirtAddr{0};
 
-        u64 server_sandbox_tok = 0;
-        u64 client_sandbox_tok = 0;
-
         std::array<ours::Uandle, FAN_IN_CLIENTS> server_session_caps{};
         std::array<ours::Uandle, FAN_IN_CLIENTS> client_send_caps{};
         std::array<u64, FAN_IN_CLIENTS> totals{};
@@ -521,6 +498,15 @@ namespace {
         svc_coro::CoroServiceHost<32, 512> coro_host{};
         u64 transitions = 0;
         u64 heap_allocs = 0;
+
+        ~KernelEventRingFixture() {
+            if (client_table) {
+                auto _ = client_table->clean();
+            }
+            if (server_table) {
+                auto _ = server_table->clean();
+            }
+        }
 
         auto unmap_all(ScopedBenchAspace &aspace) -> void {
             if (server_ring_va != VirtAddr{0}) {
@@ -535,19 +521,22 @@ namespace {
                 aspace.unmap_range(client_frame_va, PAYLOAD_FRAME_VMO_BYTES);
                 client_frame_va = VirtAddr{0};
             }
-            server_table.reset();
-            client_table.reset();
+            if (client_table) {
+                auto _ = client_table->clean();
+                client_table.reset();
+            }
+            if (server_table) {
+                auto _ = server_table->clean();
+                server_table.reset();
+            }
             server_vmo.reset(ustl::Arc<VmoDispatcher>());
             client_vmo.reset(ustl::Arc<VmoDispatcher>());
             frame_vmo.reset(ustl::Arc<VmoDispatcher>());
-            domain_guard.reset();
         }
 
         auto setup(ScopedBenchAspace &aspace, usize const clients, bool const with_frame,
                    bool const with_irq) -> Status {
             unmap_all(aspace);
-            server_sandbox_tok = 0;
-            client_sandbox_tok = 0;
             server_session_caps.fill(ours::Uandle::Invalid);
             client_send_caps.fill(ours::Uandle::Invalid);
             totals.fill(0);
@@ -558,21 +547,13 @@ namespace {
                 return Status::NoMemory;
             }
             auto &broker = EventBroker::global();
-            if (auto const st = broker.bind_handle_table(BENCH_SERVER_DOMAIN, server_table);
-                st != Status::Ok) {
-                return st;
-            }
-            if (auto const st = broker.bind_handle_table(BENCH_CLIENT_DOMAIN, client_table);
-                st != Status::Ok) {
-                return st;
-            }
 
             KernelHandle<object::EventRingDispatcher> server_ring;
             Rights server_ring_rights = Rights::None;
             Rights s_rights = Rights::None;
-            if (auto const st = broker.create_ring(BENCH_SERVER_DOMAIN, RingCreateOptions::None,
-                                                   &server_ring, &server_ring_rights, &server_vmo,
-                                                   &s_rights, nullptr, &server_sandbox_tok);
+            if (auto const st =
+                    broker.create_ring(server_table, RingCreateOptions::None, &server_ring,
+                                       &server_ring_rights, &server_vmo, &s_rights);
                 st != Status::Ok) {
                 return st;
             }
@@ -585,9 +566,9 @@ namespace {
             KernelHandle<object::EventRingDispatcher> client_ring;
             Rights client_ring_rights = Rights::None;
             Rights c_rights = Rights::None;
-            if (auto const st = broker.create_ring(BENCH_CLIENT_DOMAIN, RingCreateOptions::None,
-                                                   &client_ring, &client_ring_rights, &client_vmo,
-                                                   &c_rights, nullptr, &client_sandbox_tok);
+            if (auto const st =
+                    broker.create_ring(client_table, RingCreateOptions::None, &client_ring,
+                                       &client_ring_rights, &client_vmo, &c_rights);
                 st != Status::Ok) {
                 return st;
             }
@@ -673,9 +654,8 @@ namespace {
                     server_hw_cap, server_ep.handle(), BENCH_IRQ_KEY));
                 u32 sub = 0;
                 u32 rdy = 0;
-                if (auto const st =
-                        broker.enter_ring(BENCH_SERVER_DOMAIN, server_cap, 4,
-                                          RingEnterOptions::None, &sub, &rdy, &server_sandbox_tok);
+                if (auto const st = broker.enter_ring(server_table, server_cap, 4,
+                                                      RingEnterOptions::None, &sub, &rdy);
                     st != Status::Ok) {
                     return st;
                 }
@@ -690,18 +670,16 @@ namespace {
             ++transitions;
             u32 sub = 0;
             u32 rdy = 0;
-            return EventBroker::global().enter_ring(BENCH_CLIENT_DOMAIN, client_cap, max_submit,
-                                                    RingEnterOptions::None, &sub, &rdy,
-                                                    &client_sandbox_tok);
+            return EventBroker::global().enter_ring(client_table, client_cap, max_submit,
+                                                    RingEnterOptions::None, &sub, &rdy);
         }
 
         auto enter_server(u32 const max_submit) -> Status {
             ++transitions;
             u32 sub = 0;
             u32 rdy = 0;
-            return EventBroker::global().enter_ring(BENCH_SERVER_DOMAIN, server_cap, max_submit,
-                                                    RingEnterOptions::None, &sub, &rdy,
-                                                    &server_sandbox_tok);
+            return EventBroker::global().enter_ring(server_table, server_cap, max_submit,
+                                                    RingEnterOptions::None, &sub, &rdy);
         }
 
         auto pump_coroutines() -> void {
@@ -1572,9 +1550,8 @@ namespace {
             endpoint.endpoint, server_ep.handle()));
         u32 sub = 0;
         u32 rdy = 0;
-        if (auto const st =
-                broker.enter_ring(BENCH_SERVER_DOMAIN, fx.server_cap, 4, RingEnterOptions::None,
-                                  &sub, &rdy, &fx.server_sandbox_tok);
+        if (auto const st = broker.enter_ring(fx.server_table, fx.server_cap, 4,
+                                              RingEnterOptions::None, &sub, &rdy);
             st != Status::Ok) {
             return st;
         }
@@ -1735,9 +1712,9 @@ namespace {
         Rights w2_ring_rights = Rights::None;
         KernelHandle<VmoDispatcher> worker2_vmo{};
         Rights w2_rights = Rights::None;
-        if (auto const st = broker.create_ring(BENCH_SERVER_DOMAIN, RingCreateOptions::None,
-                                               &worker2_ring, &w2_ring_rights, &worker2_vmo,
-                                               &w2_rights, nullptr, &fx.server_sandbox_tok);
+        if (auto const st =
+                broker.create_ring(fx.server_table, RingCreateOptions::None, &worker2_ring,
+                                   &w2_ring_rights, &worker2_vmo, &w2_rights);
             st != Status::Ok) {
             return st;
         }
@@ -1765,9 +1742,8 @@ namespace {
             ::event_ring::SubmissionEntry::make_endpoint_attach(ep_slot, w1_ep.handle()));
         u32 sub = 0;
         u32 rdy = 0;
-        if (auto const st =
-                broker.enter_ring(BENCH_SERVER_DOMAIN, fx.server_cap, 4, RingEnterOptions::None,
-                                  &sub, &rdy, &fx.server_sandbox_tok);
+        if (auto const st = broker.enter_ring(fx.server_table, fx.server_cap, 4,
+                                              RingEnterOptions::None, &sub, &rdy);
             st != Status::Ok) {
             aspace.unmap_range(worker2_va, EVENT_RING_VMO_BYTES);
             return st;
@@ -1840,9 +1816,9 @@ namespace {
                 w1_page.cq_ctrl.head.load(std::memory_order_relaxed)) {
                 worker2_host->pump_protocol<BenchProtocol>(w1_ep, accum_handler, [](u64) {});
                 ++fx.transitions;
-                if (auto const st = broker.enter_ring(
-                        BENCH_SERVER_DOMAIN, worker2_cap, static_cast<u32>(BATCH_SIZE),
-                        RingEnterOptions::None, &sub, &rdy, &fx.server_sandbox_tok);
+                if (auto const st = broker.enter_ring(fx.server_table, worker2_cap,
+                                                      static_cast<u32>(BATCH_SIZE),
+                                                      RingEnterOptions::None, &sub, &rdy);
                     st != Status::Ok) {
                     aspace.unmap_range(worker2_va, EVENT_RING_VMO_BYTES);
                     return st;

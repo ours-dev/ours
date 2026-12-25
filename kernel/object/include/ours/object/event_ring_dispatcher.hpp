@@ -9,6 +9,8 @@
 #include <ours/object/handle.hpp>
 #include <ours/types.hpp>
 
+#include <atomic>
+
 #include <ustl/rc.hpp>
 
 namespace ours::object {
@@ -73,12 +75,16 @@ class EventRingDispatcher final: public EventRingDispatcherBase {
   private:
     EventRingDispatcher(u64 ring_id, ustl::Arc<EndpointDispatcher> endpoint,
                         ustl::Arc<mm::VmObject> vmo, TeardownFn teardown, void *context);
+    ~EventRingDispatcher() override;
+
+    auto teardown_once() -> void;
 
     u64 const m_ring_id;
     ustl::Arc<EndpointDispatcher> const m_endpoint;
     ustl::Arc<mm::VmObject> const m_vmo;
     TeardownFn const m_teardown;
     void *const m_context;
+    std::atomic<bool> m_torn_down{false};
 };
 } // namespace ours::object
 

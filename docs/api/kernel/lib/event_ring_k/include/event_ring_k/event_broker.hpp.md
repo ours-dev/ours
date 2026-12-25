@@ -9,35 +9,27 @@
 class EventBroker final
 ```
 
-The broker of event-ring IPC: it holds who may reach whom, and carries what they
-send to each other. Capabilities, logical endpoints and shared-memory EventRings
-stand behind one `ours::Uandle` + `ours::Rights` ABI.
+The kernel router for shared-memory `EventRing` IPC, logical endpoints, and
+bound asynchronous sources on top of `object::HandleTable`.
 
-Architectural invariants: 1. **Kernel-Private `Uandle` Tag Space & Unified
-Rights**: Userspace holds only `ours::Uandle` and `ours::Rights`. Inside the
-kernel, low two bits partition `0b00` (`Invalid`), `0b01` (lock-free
-`DomainCapSpace` capabilities), `0b10` (per-ring 12-bit one-shot `Reply`
-handles), and `0b11` (`HandleTable` kernel objects). 2. **Lock-Free Per-Domain
-Capability Space**: Each active domain (`KoId`, cached in O(1) on
-`ProcessDispatcher::sandbox_token()`) owns a lazily allocated,
-generation-recycled `DomainCapSpace` containing a wait-free generational SeqLock
-`CapTable`. Hot `enter_ring` submissions resolve capabilities with **zero global
-`m_lock` acquisitions**. 3. **Decoupled Logical Endpoints**:
-`object::EndpointDispatcher`, reached through the submitter's handle table,
-separates a service's identity from the physical SPSC `EventRing` buffers
-(`16..256` entries) that serve it. Its handles carry the badges callers are told
-apart by; a call records the badge it was made under, so that revoke_badge() can
-find it. 4. **Exact Reserved-Credit Lossless Flow Control**: Every armed
-asynchronous Oneshot kernel source (`object::InterruptDispatcher`,
+Architectural invariants: 1. **Single Capability Table**: Every ring, endpoint,
+VMO, interrupt, and timer is an `object::Dispatcher` reached through the
+caller's `object::HandleTable` (`0b11` handles). Only per-ring one-shot `Reply`
+handles (`0b10`) live in the broker. 2. **Decoupled Logical Endpoints**:
+`object::EndpointDispatcher` separates a service's identity from the physical
+SPSC `EventRing` buffers (`16..256` entries) that serve it. Badged handles carry
+`object::Badge` serials recorded on pending calls so `revoke_badge()` can fail
+them. 3. **Exact Reserved-Credit Lossless Flow Control**: Every armed
+asynchronous Oneshot source (`object::InterruptDispatcher`,
 `object::TimerDispatcher`) and every call awaiting its answer keeps one
 completion slot set aside on its `EventRing` (`unreserved_free = total_free -
 reserved_async_slots`), so no interrupt, timer, or answer is dropped under 100%
 RPC saturation. A Send the kernel consumes ends in exactly one `RpcResponse` on
-its reply ring: the server's, or one whose `status` says why there is none. 5.
+its reply ring: the server's, or one whose `status` says why there is none. 4.
 **Unified Deadlines, HandleTransfer, and Chained Transactions**: `enter_ring`
 enforces monotonic `Instant` deadlines across send backpressure and completion
-waits, while `SQE_FLAG_CHAIN` executes mixed capability + non-IPC object
-`HandleTransfer` delegations as all-or-nothing transactions.
+waits, while `SQE_FLAG_CHAIN` executes `FrameSlice` and `HandleTransfer`
+delegations atomically across `HandleTable`s.
 
 ## ours::event_ring_k::EventBroker::global
 
@@ -48,16 +40,6 @@ static auto global() noexcept -> EventBroker &;
 
 Returns the boot-initialized singleton broker.
 
-## ours::event_ring_k::EventBroker::bind_handle_table
-
-```cpp
-[[nodiscard]]
-auto bind_handle_table(KoId domain_koid, ustl::Arc<object::HandleTable> table) -> Status;
-```
-
-The table a submission's handles are decoded in, for a domain that is no
-process: a kernel test's. A process's domain takes its table when it is made.
-
 ## ours::event_ring_k::EventBroker::revoke_badge
 
 ```cpp
@@ -66,149 +48,52 @@ auto revoke_badge(object::RevocationTarget &target) -> Status;
 ```
 
 Revokes the badge of |target| and answers every call still pending under it with
-Cancelled. BadHandle when it is revoked already.
+`Status::Cancelled`.
+
+**Returns**
+
+- `Status::Ok` when the badge transitions to revoked and pending calls are
+  cancelled.
+- `Status::BadHandle` when the badge is already revoked.
 
 ## ours::event_ring_k::EventBroker::create_ring
 
 ```cpp
 [[nodiscard]]
-auto create_ring(KoId domain_koid, RingCreateOptions options,
+auto create_ring(ustl::Arc<object::HandleTable> owner_table, RingCreateOptions options,
                  object::KernelHandle<object::EventRingDispatcher> *ring_out,
                  Rights *ring_rights_out, object::KernelHandle<object::VmoDispatcher> *vmo_out,
-                 Rights *vmo_rights_out, SharedPage **page_out = nullptr,
-                 u64 *token_io = nullptr) -> Status;
+                 Rights *vmo_rights_out, SharedPage **page_out = nullptr) -> Status;
 ```
 
-Allocates a pinned shared-memory EventRing and its built-in EndpointDispatcher.
+Allocates a pinned shared-memory EventRing and its built-in EndpointDispatcher,
+recording |owner_table| as its initial receiving handle table.
 
 **Returns**
 
 - `Status::Ok` with the new ring and VMO kernel handles populated.
-- `Status::InvArgs` if |options| or an output pointer is invalid.
+- `Status::InvArgs` if |owner_table|, |options|, or an output pointer is
+  invalid.
 - `Status::NoResource` or `Status::NoMemory` if ring slots or backing pages are
   exhausted.
-
-## ours::event_ring_k::EventBroker::extract_cap_for_transfer
-
-```cpp
-[[nodiscard]]
-auto extract_cap_for_transfer(KoId domain_koid, ours::Uandle handle,
-                              ecs_cap::Capability *out_cap, bool *out_had_grant,
-                              u64 *token_io = nullptr) -> Status;
-```
-
-Atomically removes |handle| from |domain_koid|'s `CapTable` for cross-process
-transfer (such as `process_start`), recording whether it held `Rights::Transfer`
-in |out_had_grant| without closing the underlying entity yet.
-
-## ours::event_ring_k::EventBroker::install_extracted_cap
-
-```cpp
-[[nodiscard]]
-auto install_extracted_cap(KoId dst_domain_koid, ustl::Arc<object::HandleTable> dst_table,
-                           ecs_cap::Capability const &cap, ours::Uandle *out,
-                           u64 *dst_token_io = nullptr) -> Status;
-```
-
-Installs a previously extracted capability into |dst_domain_koid|'s
-`DomainCapSpace`.
-
-## ours::event_ring_k::EventBroker::release_extracted_cap
-
-```cpp
-auto release_extracted_cap(ecs_cap::Capability const &cap) noexcept -> void;
-```
-
-Releases an extracted capability whose transfer failed prior to installation.
-
-## ours::event_ring_k::EventBroker::duplicate_cap
-
-```cpp
-[[nodiscard]]
-auto duplicate_cap(KoId domain_koid, ours::Uandle src_handle, Rights rights, ours::Uandle *out,
-                   u64 *token_io = nullptr) -> Status;
-```
-
-Duplicates a `0b01` capability-backed `Uandle` inside |domain_koid| following
-`HandleTable::duplicate` precedence (`BadHandle > AccessDenied > InvArgs >
-NoResource`).
-
-## ours::event_ring_k::EventBroker::close_cap_handle
-
-```cpp
-[[nodiscard]]
-auto close_cap_handle(KoId domain_koid, ours::Uandle target_handle, u64 *token_io = nullptr)
-    -> Status;
-```
-
-Closes a `0b01` capability-backed `Uandle` inside |domain_koid| (`uandle_close`
-path).
 
 ## ours::event_ring_k::EventBroker::cancel_reply_handle
 
 ```cpp
 [[nodiscard]]
-auto cancel_reply_handle(KoId domain_koid, ours::Uandle reply_handle, u64 *token_io = nullptr)
+auto cancel_reply_handle(object::HandleTable const &caller_table, ours::Uandle reply_handle)
     -> Status;
 ```
 
-Cancels a `0b10` one-shot `Reply` `Uandle` owned by |domain_koid|
+Cancels a `0b10` one-shot `Reply` `Uandle` owned by |caller_table|
 (`uandle_close` path).
-
-## ours::event_ring_k::EventBroker::precheck_mint
-
-```cpp
-[[nodiscard]]
-auto precheck_mint(KoId domain_koid, ours::Uandle src_handle, Rights rights_mask, u64 badge,
-                   u64 *token_io = nullptr) -> Status;
-```
-
-Checks whether |src_handle| in |domain_koid| exists and permits derivation via
-`uandle_mint` with |rights_mask| and |badge| (`BadHandle > AccessDenied >
-InvArgs`).
-
-## ours::event_ring_k::EventBroker::mint_handle
-
-```cpp
-[[nodiscard]]
-auto mint_handle(KoId domain_koid, ours::Uandle src_handle, Rights rights_mask, u64 badge,
-                 ours::Uandle *out, u64 *token_io = nullptr) -> Status;
-```
-
-Derives a narrower or badged handle from |src_handle| inside |domain_koid|,
-binding a dedicated child quota node whenever a non-zero sender |badge| is
-stamped.
-
-## ours::event_ring_k::EventBroker::grant_cap
-
-```cpp
-[[nodiscard]]
-auto grant_cap(KoId src_domain_koid, ours::Uandle src_handle, Rights rights_mask, u64 badge,
-               KoId dst_domain_koid, ours::Uandle *out_dst, u64 *src_token_io = nullptr,
-               u64 *dst_token_io = nullptr) -> Status;
-```
-
-Attenuates |src_handle| from |src_domain_koid| (requiring `Rights::Transfer`
-across distinct domains) and installs the derived handle into
-|dst_domain_koid|'s capability table.
-
-## ours::event_ring_k::EventBroker::revoke_handle
-
-```cpp
-[[nodiscard]]
-auto revoke_handle(KoId domain_koid, ours::Uandle target_handle,
-                   object::EventRingDispatcher const *notify_ring = nullptr,
-                   u64 *token_io = nullptr) -> Status;
-```
-
-Revokes a `0b01` capability handle |target_handle| in |domain_koid| and
-optionally posts a `BadgeRevoked` completion onto |notify_ring|.
 
 **Returns**
 
-- `Status::Ok` on revocation (and notification if requested).
-- `Status::BadHandle` if |target_handle| or |notify_ring| is not live.
-- `Status::ShouldWait` if |notify_ring|'s completion queue is full.
+- `Status::Ok` when the pending reply was claimed and answered with
+  `Status::Cancelled`.
+- `Status::BadHandle` if |reply_handle| is invalid, stale, or owned by another
+  table.
 
 ## ours::event_ring_k::EventBroker::post_badge_revoked
 
@@ -229,20 +114,22 @@ Posts a `BadgeRevoked` completion for |badge| onto |notify_ring|.
 
 ```cpp
 [[nodiscard]]
-auto enter_ring(KoId domain_koid, object::EventRingDispatcher const &ring,
-                ours::Uandle ring_handle, u32 max_submit, RingEnterOptions options,
-                Instant deadline, u32 *submitted_out, u32 *cq_ready_out,
-                u64 *token_io = nullptr) -> Status;
+auto enter_ring(ustl::Arc<object::HandleTable> caller_table,
+                object::EventRingDispatcher const &ring, ours::Uandle ring_handle,
+                u32 max_submit, RingEnterOptions options, Instant deadline, u32 *submitted_out,
+                u32 *cq_ready_out) -> Status;
 ```
 
-Commits up to |max_submit| SQ entries from |ring| and optionally waits for send
-credits or completions up to |deadline|.
+Commits up to |max_submit| SQ entries from |ring| using |caller_table| to
+resolve target handles, and optionally waits for send credits or completions up
+to |deadline|.
 
 **Returns**
 
 - `Status::Ok` with delivered and ready counts written to |submitted_out| and
   |cq_ready_out|.
-- `Status::InvArgs` on unknown |options| or null output pointers.
+- `Status::InvArgs` on null |caller_table|, unknown |options|, or null output
+  pointers.
 - `Status::BadHandle`, `Status::BadState`, `Status::TimeOut`,
   `Status::ShouldWait`, `Status::PeerClosed`, or `Status::Cancelled` on ring
   errors, timeouts, or teardown.
@@ -251,12 +138,12 @@ credits or completions up to |deadline|.
 
 ```cpp
 [[nodiscard]]
-auto enter_ring(KoId domain_koid, ours::Uandle ring_handle, u32 max_submit,
-                RingEnterOptions options, Instant deadline, u32 *submitted_out,
-                u32 *cq_ready_out, u64 *token_io = nullptr) -> Status;
+auto enter_ring(ustl::Arc<object::HandleTable> caller_table, ours::Uandle ring_handle,
+                u32 max_submit, RingEnterOptions options, Instant deadline, u32 *submitted_out,
+                u32 *cq_ready_out) -> Status;
 ```
 
-Resolves |ring_handle| in |domain_koid|'s handle table and enters it.
+Resolves |ring_handle| in |caller_table| and enters it.
 
 **Returns**
 
@@ -269,9 +156,9 @@ Resolves |ring_handle| in |domain_koid|'s handle table and enters it.
 ```cpp
 [[nodiscard]]
 FORCE_INLINE
-auto enter_ring(KoId const domain_koid, ours::Uandle const ring_handle, u32 const max_submit,
-                RingEnterOptions const options, u32 *const submitted_out,
-                u32 *const cq_ready_out, u64 *const token_io = nullptr) -> Status;
+auto enter_ring(ustl::Arc<object::HandleTable> caller_table, ours::Uandle const ring_handle,
+                u32 const max_submit, RingEnterOptions const options, u32 *const submitted_out,
+                u32 *const cq_ready_out) -> Status;
 ```
 
 Convenience overload waiting without a deadline (`INSTANT_INFINITE`).
@@ -280,19 +167,18 @@ Convenience overload waiting without a deadline (`INSTANT_INFINITE`).
 
 ```cpp
 [[nodiscard]]
-auto post_irq(KoId domain_koid, ours::Uandle ring_handle, u64 irq_vector, u64 timestamp,
-              u64 *token_io = nullptr) -> Status;
+auto post_irq(object::HandleTable &caller_table, ours::Uandle ring_handle, u64 irq_vector,
+              u64 timestamp) -> Status;
 ```
 
-Delivers a hardware or synthetic IRQ completion directly onto |ring_handle| in
-|domain_koid| and wakes any thread sleeping in `enter_ring(...,
+Delivers a synthetic IRQ completion directly onto |ring_handle| in
+|caller_table| and wakes any thread sleeping in `enter_ring(...,
 RingEnterOptions::Wait)`.
 
-## ours::event_ring_k::EventBroker::reclaim_domain
+**Returns**
 
-```cpp
-auto reclaim_domain(KoId domain_koid, u64 sandbox_token = 0) -> void;
-```
-
-Revokes a domain's root quota node and reclaims all remaining capabilities and
-pending replies owned by |domain_koid|.
+- `Status::Ok` when the completion was queued.
+- `Status::BadHandle`, `Status::BadType`, or `Status::AccessDenied` if
+  |ring_handle| is not a readable live ring.
+- `Status::ShouldWait` or `Status::BadState` if the completion queue is full or
+  corrupt.

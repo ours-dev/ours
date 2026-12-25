@@ -105,24 +105,6 @@ class ProcessDispatcher: public ProcessDispatcherBase {
         return m_exceptionate;
     }
 
-    using SandboxTeardownFn = auto (*)(KoId process_koid, u64 sandbox_token) noexcept -> void;
-
-    /// Registers an optional subsystem teardown hook run once in `finish_dead_transition()`
-    /// after the handle table closes and before `Signals::Terminated` is raised.
-    static auto set_sandbox_teardown_hook(SandboxTeardownFn hook) noexcept -> void;
-
-    /// Opaque capability-sandbox token cached directly on the process for O(1) lookup.
-    [[nodiscard]]
-    FORCE_INLINE
-    auto sandbox_token() const noexcept -> u64 {
-        return m_sandbox_token.load(std::memory_order_acquire);
-    }
-
-    FORCE_INLINE
-    auto set_sandbox_token(u64 const token) noexcept -> void {
-        m_sandbox_token.store(token, std::memory_order_release);
-    }
-
     /// Starts this process: |thread|, which must be one of its own and not
     /// started, becomes its first thread and runs at |entry| with |stack|,
     /// |arg1| in the first argument register as a handle value, and |arg2|
@@ -142,11 +124,6 @@ class ProcessDispatcher: public ProcessDispatcherBase {
     /// is not started. Anything thread.start() answers otherwise.
     auto start(ThreadDispatcher &thread, VirtAddr entry, VirtAddr stack, ustl::Box<Handle> arg1,
                usize arg2) -> Status;
-
-    /// Starts this process passing a pre-installed `0b01` capability `Uandle` directly in the
-    /// first argument register without inserting into `HandleTable`.
-    auto start_with_raw_arg1(ThreadDispatcher &thread, VirtAddr entry, VirtAddr stack,
-                             ours::Uandle raw_arg1, usize arg2) -> Status;
 
     /// Makes |thread| one of this process's running threads, starting at
     /// |entry|: the first one, which takes the process from Initial to
@@ -339,9 +316,6 @@ class ProcessDispatcher: public ProcessDispatcherBase {
     /// See exceptionate(). Shut down first as the process dies
     /// (finish_dead_transition()).
     Exceptionate m_exceptionate;
-
-    /// Opaque capability-domain token cleared and reclaimed in `finish_dead_transition()`.
-    std::atomic<u64> m_sandbox_token{0};
 
     /// On its job's list of processes (JobDispatcher::add_process()) from the
     /// end of create() until it dies or is destroyed. Under the job's lock.

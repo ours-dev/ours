@@ -2,7 +2,6 @@
 /// Copyright (c) 2026 ours Developers
 #include <ours/mm/alloc_flags.hpp>
 #include <ours/mm/physmap.hpp>
-#include <ours/object/process_dispatcher.hpp>
 #include <ours/syscall.hpp>
 #include <ours/time/clock.hpp>
 #include <ours/time/types.hpp>
@@ -14,7 +13,6 @@
 
 #include <event_ring_k/event_broker.hpp>
 #include <gktl/init_hook.hpp>
-#include <heap/new.hpp>
 #include <ustl/lazy_init.hpp>
 
 namespace ours::event_ring_k {
@@ -33,22 +31,6 @@ namespace {
             return time::Deadline::infinite();
         }
         return time::Deadline::at(TimePoint<>(Nanoseconds(deadline)));
-    }
-
-    [[nodiscard]]
-    constexpr auto to_status(ecs_cap::Err const err) noexcept -> Status {
-        switch (err) {
-            case ecs_cap::Err::InvalidId:
-            case ecs_cap::Err::InvalidCap:
-            case ecs_cap::Err::Revoked:
-                return Status::BadHandle;
-            case ecs_cap::Err::AccessDenied:
-                return Status::AccessDenied;
-            case ecs_cap::Err::QuotaExhausted:
-            case ecs_cap::Err::PoolFull:
-                return Status::NoResource;
-        }
-        return Status::InternalError;
     }
 
     [[nodiscard]]
@@ -87,14 +69,8 @@ namespace {
 
     ustl::LazyInit<EventBroker> GLOBAL_BROKER;
 
-    auto on_process_dead_teardown(KoId const process_koid, u64 const sandbox_token) noexcept
-        -> void {
-        GLOBAL_BROKER->reclaim_domain(process_koid, sandbox_token);
-    }
-
     auto init_event_broker() -> void {
         GLOBAL_BROKER.init();
-        object::ProcessDispatcher::set_sandbox_teardown_hook(&on_process_dead_teardown);
     }
 } // namespace
 
@@ -105,74 +81,15 @@ auto EventBroker::global() noexcept -> EventBroker & {
 }
 
 // =============================================================================
-// Lock-Free Domain Lookup & Async Credit Conservation
+// Async Credit Conservation & Pending-Call Failure
 // =============================================================================
-
-auto EventBroker::resolve_domain_fast(KoId const domain_koid, u64 *const token_io,
-                                      DomainId *const id_out) const noexcept -> DomainCapSpace * {
-    if (domain_koid == 0) {
-        return nullptr;
-    }
-    if (token_io != nullptr && *token_io != 0u) {
-        auto const id = unpack_domain_token(*token_io);
-        if (id.alive() && id.index < MAX_DOMAINS) {
-            auto *const space = m_domain_spaces[id.index].load(std::memory_order_acquire);
-            if (space != nullptr &&
-                space->live_generation.load(std::memory_order_acquire) == id.generation &&
-                space->koid.load(std::memory_order_relaxed) == domain_koid) {
-                if (id_out != nullptr) {
-                    *id_out = id;
-                }
-                return space;
-            }
-        }
-    }
-
-    if (m_live_domains.load(std::memory_order_acquire) == 0u) {
-        return nullptr;
-    }
-    for (u32 i = 0; i < MAX_DOMAINS; ++i) {
-        auto *const space = m_domain_spaces[i].load(std::memory_order_acquire);
-        if (space == nullptr) {
-            continue;
-        }
-        auto const gen = space->live_generation.load(std::memory_order_acquire);
-        if ((gen & 1u) == 0u) {
-            continue;
-        }
-        if (space->koid.load(std::memory_order_relaxed) == domain_koid &&
-            space->live_generation.load(std::memory_order_acquire) == gen) {
-            DomainId const found{.index = i, .generation = gen};
-            if (token_io != nullptr) {
-                *token_io = pack_domain_token(found);
-            }
-            if (id_out != nullptr) {
-                *id_out = found;
-            }
-            return space;
-        }
-    }
-    return nullptr;
-}
-
-auto EventBroker::resolve_domain_by_id_fast(DomainId const id) const noexcept -> DomainCapSpace * {
-    if (!id.alive() || id.index >= MAX_DOMAINS) {
-        return nullptr;
-    }
-    auto *const space = m_domain_spaces[id.index].load(std::memory_order_acquire);
-    if (space == nullptr ||
-        space->live_generation.load(std::memory_order_acquire) != id.generation) {
-        return nullptr;
-    }
-    return space;
-}
 
 auto EventBroker::reserve_async_slot(RingId const ring_id) noexcept -> bool {
     return reserve_async_slots(ring_id, 1u) == 1u;
 }
 
 auto EventBroker::reserve_async_slots(RingId const ring_id, u32 const want) noexcept -> u32 {
-    if (!ring_id.alive() || ring_id.index >= MAX_RINGS) {
+    if (!ring_id.alive() || ring_id.index >= MAX_RINGS || want == 0u) {
         return 0u;
     }
     auto &rt = m_ring_runtimes[ring_id.index];
@@ -181,19 +98,11 @@ auto EventBroker::reserve_async_slots(RingId const ring_id, u32 const want) noex
         return 0u;
     }
     auto const cap = rt.view.capacity();
-    auto const user_head = rt.view.cq_ctrl().head.load(std::memory_order_acquire);
-    auto const used = rt.kernel_cq_tail - user_head;
-    if (used > cap || rt.reserved_async_slots + 1u >= cap ||
-        (cap - used) <= rt.reserved_async_slots) {
+    if (cap <= 1u || rt.reserved_async_slots >= cap - 1u) {
         return 0u;
     }
-    u32 granted = want;
-    if (auto const spare = cap - used - rt.reserved_async_slots; granted > spare) {
-        granted = spare;
-    }
-    if (auto const below_limit = cap - 1u - rt.reserved_async_slots; granted > below_limit) {
-        granted = below_limit;
-    }
+    auto const room = (cap - 1u) - rt.reserved_async_slots;
+    auto const granted = want < room ? want : room;
     rt.reserved_async_slots += granted;
     return granted;
 }
@@ -205,14 +114,14 @@ auto EventBroker::release_async_slots(RingId const ring_id, u32 const count) noe
     auto &rt = m_ring_runtimes[ring_id.index];
     bool wake_senders = false;
     {
-        Guard<sync::SpinLock, IrqSave> const guard{rt.cq_lock};
-        if (rt.live_generation == ring_id.generation && rt.reserved_async_slots > 0u) {
-            if (count < rt.reserved_async_slots) {
+        Guard<sync::SpinLock, IrqSaveAndPreemptDisable> const guard{rt.cq_lock};
+        if (rt.live_generation == ring_id.generation) {
+            if (rt.reserved_async_slots > count) {
                 rt.reserved_async_slots -= count;
             } else {
                 rt.reserved_async_slots = 0u;
             }
-            wake_senders = rt.space_waiters.load(std::memory_order_acquire) > 0u;
+            wake_senders = (rt.space_waiters.load(std::memory_order_acquire) > 0u);
         }
     }
     if (wake_senders) {
@@ -241,7 +150,7 @@ auto EventBroker::fail_call(LocalReplyEntry const &call, Status const why) noexc
 
 auto EventBroker::claim_reply(RingId const server, u32 const slot, u32 const gen,
                               LocalReplyEntry *const call_out) noexcept -> bool {
-    if (!server.alive() || server.index >= MAX_RINGS) {
+    if (!server.alive() || server.index >= MAX_RINGS || slot >= LOCAL_REPLIES_PER_RING) {
         return false;
     }
     auto &rt = m_ring_runtimes[server.index];
@@ -252,7 +161,7 @@ auto EventBroker::claim_reply(RingId const server, u32 const slot, u32 const gen
         return false;
     }
     rt.reply_used_mask &= ~bit;
-    rt.reply_gens[slot] = (gen + 1u) & CAP_GENERATION_MASK;
+    rt.reply_gens[slot] = (gen + 1u) & REPLY_GENERATION_MASK;
     if (call_out != nullptr) {
         *call_out = rt.reply_entries[slot];
     }
@@ -260,6 +169,9 @@ auto EventBroker::claim_reply(RingId const server, u32 const slot, u32 const gen
 }
 
 auto EventBroker::fail_revoked_replies_locked(u64 const revoked_badge) noexcept -> void {
+    if (revoked_badge == 0u) {
+        return;
+    }
     for (u32 r = 0; r < MAX_RINGS; ++r) {
         auto &rt = m_ring_runtimes[r];
         if (rt.fast_generation.load(std::memory_order_acquire) == 0u) {
@@ -273,13 +185,10 @@ auto EventBroker::fail_revoked_replies_locked(u64 const revoked_badge) noexcept 
                 Guard<sync::SpinLock, IrqSave> const guard{rt.cq_lock};
                 for (u64 bits = rt.reply_used_mask; bits != 0u && !found; bits &= (bits - 1u)) {
                     auto const s = static_cast<u32>(std::countr_zero(bits));
-                    auto const &entry = rt.reply_entries[s];
-                    bool const under_badge =
-                        revoked_badge != 0u && entry.badge_serial == revoked_badge;
-                    if (under_badge || !m_quotas.is_active(entry.quota)) {
+                    if (rt.reply_entries[s].badge_serial == revoked_badge) {
                         call = rt.reply_entries[s];
                         rt.reply_used_mask &= ~(u64{1} << s);
-                        rt.reply_gens[s] = (rt.reply_gens[s] + 1u) & CAP_GENERATION_MASK;
+                        rt.reply_gens[s] = (rt.reply_gens[s] + 1u) & REPLY_GENERATION_MASK;
                         found = true;
                     }
                 }
@@ -292,37 +201,27 @@ auto EventBroker::fail_revoked_replies_locked(u64 const revoked_badge) noexcept 
     }
 }
 
-auto EventBroker::refusal_of(DomainCapSpace &sender_space, ours::Uandle const source_ring_handle,
-                             ::event_ring::SubmissionEntry const &sqe, bool const chained) noexcept
-    -> Status {
-    if (is_object_uandle(sqe.target)) {
-        EndpointTarget target;
-        if (auto const status = resolve_endpoint(sender_space, sqe.target, &target);
-            status != Status::Ok) {
-            return status;
-        }
-        if (!target.has(Rights::Write)) {
-            return Status::AccessDenied;
-        }
-        if (!endpoint_has_live_worker(*target.endpoint)) {
-            return Status::PeerClosed;
-        }
-    } else if (is_cap_uandle(sqe.target)) {
-        auto const target =
-            sender_space.caps.resolve(cap_uandle_to_slot(sqe.target), ecs_cap::Rights::None);
-        if (!target.has_value()) {
-            return to_status(target.error());
-        }
-        if (!m_quotas.is_active(target->quota)) {
-            return Status::Cancelled;
-        }
-        return Status::BadType;
-    } else {
+auto EventBroker::refusal_of(object::HandleTable &caller_table,
+                             ours::Uandle const source_ring_handle,
+                             ::event_ring::SubmissionEntry const &sqe,
+                             bool const chained) const noexcept -> Status {
+    if (!is_object_uandle(sqe.target)) {
         return Status::BadHandle;
+    }
+    EndpointTarget target;
+    if (auto const status = resolve_endpoint(caller_table, sqe.target, &target);
+        status != Status::Ok) {
+        return status;
+    }
+    if (!target.has(Rights::Write)) {
+        return Status::AccessDenied;
+    }
+    if (!endpoint_has_live_worker(*target.endpoint)) {
+        return Status::PeerClosed;
     }
     if (sqe.aux != source_ring_handle) {
         RingId reply{};
-        if (resolve_ring(sender_space, sqe.aux, &reply) != Status::Ok) {
+        if (resolve_ring(caller_table, sqe.aux, &reply) != Status::Ok) {
             return Status::BadHandle;
         }
     }
@@ -333,7 +232,7 @@ auto EventBroker::refusal_of(DomainCapSpace &sender_space, ours::Uandle const so
     return Status::InvArgs;
 }
 
-auto EventBroker::fail_refused_sends(DomainCapSpace &sender_space, RingId const source_ring,
+auto EventBroker::fail_refused_sends(object::HandleTable &caller_table, RingId const source_ring,
                                      ours::Uandle const source_ring_handle,
                                      std::span<::event_ring::SubmissionEntry const> const refused,
                                      u32 const answered, RingId *const blocked_ring_out) noexcept
@@ -354,7 +253,7 @@ auto EventBroker::fail_refused_sends(DomainCapSpace &sender_space, RingId const 
         RingId reply_ring = source_ring;
         if (sqe.aux != source_ring_handle) {
             RingId resolved{};
-            if (resolve_ring(sender_space, sqe.aux, &resolved) == Status::Ok) {
+            if (resolve_ring(caller_table, sqe.aux, &resolved) == Status::Ok) {
                 reply_ring = resolved;
             }
         }
@@ -371,7 +270,7 @@ auto EventBroker::fail_refused_sends(DomainCapSpace &sender_space, RingId const 
             .client_reply_ring = reply_ring,
             .correlation_id = sqe.correlation_id,
         };
-        why[count] = refusal_of(sender_space, source_ring_handle, sqe, chained);
+        why[count] = refusal_of(caller_table, source_ring_handle, sqe, chained);
         ++count;
     }
     for (usize i = 0; i < count; ++i) {
@@ -408,9 +307,8 @@ auto EventBroker::push_cqe_to_ring(RingId const ring_id, ::event_ring::Completio
     auto &rt = m_ring_runtimes[ring_id.index];
     Guard<sync::SpinLock, IrqSaveAndPreemptDisable> const guard{rt.cq_lock};
     if (rt.live_generation != ring_id.generation || !rt.view.valid()) {
-        return Status::BadHandle;
+        return Status::PeerClosed;
     }
-
     auto const cap = rt.view.capacity();
     auto &cq_ctrl = rt.view.cq_ctrl();
     if (cq_ctrl.capacity != cap) {
@@ -431,7 +329,8 @@ auto EventBroker::push_cqe_to_ring(RingId const ring_id, ::event_ring::Completio
         return Status::ShouldWait;
     }
 
-    rt.view.cq_entries()[tail & (cap - 1u)] = cqe;
+    auto const entries = rt.view.cq_entries();
+    entries[tail & (cap - 1u)] = cqe;
     rt.kernel_cq_tail = tail + 1u;
     cq_ctrl.tail.store(tail + 1u, std::memory_order_release);
     if (consume_reserved_async && rt.reserved_async_slots > 0u) {
@@ -488,7 +387,7 @@ auto EventBroker::release_ring_timer_credit(void *const context, u64 const ring_
 }
 
 // =============================================================================
-// Runtime Lifecycle Activation & Teardown
+// Ring Lifecycle Activation & Teardown
 // =============================================================================
 
 auto EventBroker::on_ring_zero_handles(void *const context, u64 const ring_id) -> void {
@@ -497,13 +396,12 @@ auto EventBroker::on_ring_zero_handles(void *const context, u64 const ring_id) -
     }
 }
 
-auto EventBroker::allocate_ring_slot_locked(DomainId const owner) noexcept -> ustl::Option<RingId> {
+auto EventBroker::allocate_ring_slot_locked() noexcept -> ustl::Option<RingId> {
     for (u32 i = 0; i < MAX_RINGS; ++i) {
         auto &slot = m_ring_slots[i];
         if (!slot.occupied) {
             slot.occupied = true;
-            slot.generation = (slot.generation & CAP_GENERATION_MASK) | 1u;
-            slot.owner = owner;
+            slot.generation = (slot.generation & REPLY_GENERATION_MASK) | 1u;
             return ustl::some(RingId{.index = i, .generation = slot.generation});
         }
     }
@@ -513,6 +411,37 @@ auto EventBroker::allocate_ring_slot_locked(DomainId const owner) noexcept -> us
 auto EventBroker::ring_slot_live_locked(RingId const ring_id) const noexcept -> bool {
     return ring_id.alive() && ring_id.index < MAX_RINGS && m_ring_slots[ring_id.index].occupied &&
            m_ring_slots[ring_id.index].generation == ring_id.generation;
+}
+
+auto EventBroker::set_ring_receiver_table(RingId const ring_id,
+                                          ustl::Arc<object::HandleTable> table) noexcept -> void {
+    if (!ring_id.alive() || ring_id.index >= MAX_RINGS || !table) {
+        return;
+    }
+    ustl::Arc<object::HandleTable> old_table{};
+    {
+        Guard guard{m_lock};
+        if (!ring_slot_live_locked(ring_id)) {
+            return;
+        }
+        auto &rt = m_ring_runtimes[ring_id.index];
+        auto const koid = table->koid();
+        old_table = ustl::move(rt.receiver_table);
+        rt.receiver_table = ustl::move(table);
+        rt.receiver_table_koid.store(koid, std::memory_order_release);
+    }
+}
+
+auto EventBroker::ring_receiver_table(RingId const ring_id) noexcept
+    -> ustl::Arc<object::HandleTable> {
+    if (!ring_id.alive() || ring_id.index >= MAX_RINGS) {
+        return {};
+    }
+    Guard guard{m_lock};
+    if (!ring_slot_live_locked(ring_id)) {
+        return {};
+    }
+    return m_ring_runtimes[ring_id.index].receiver_table;
 }
 
 auto EventBroker::destroy_ring(u64 const packed_ring_id) noexcept -> void {
@@ -529,20 +458,24 @@ auto EventBroker::destroy_ring(u64 const packed_ring_id) noexcept -> void {
         rt.sq_base = nullptr;
         rt.sq_capacity = 0;
     }
-    Guard guard{m_lock};
-    if (!ring_slot_live_locked(ring_id)) {
-        return;
+    ustl::Arc<object::HandleTable> dropped_table{};
+    {
+        Guard guard{m_lock};
+        if (!ring_slot_live_locked(ring_id)) {
+            return;
+        }
+        dropped_table = ustl::move(rt.receiver_table);
+        rt.receiver_table_koid.store(0u, std::memory_order_release);
+        teardown_ring_runtime(ring_id.index);
+        drop_replies_for_ring_locked(ring_id);
+        auto &slot = m_ring_slots[ring_id.index];
+        slot.occupied = false;
+        slot.generation = ((slot.generation + 2u) & REPLY_GENERATION_MASK) | 1u;
     }
-    teardown_ring_runtime(ring_id.index);
-    drop_replies_for_ring_locked(ring_id);
-    auto &slot = m_ring_slots[ring_id.index];
-    slot.occupied = false;
-    slot.owner = {};
-    slot.generation = ((slot.generation + 2u) & CAP_GENERATION_MASK) | 1u;
 }
 
-auto EventBroker::activate_ring_runtime(RingId const ring_id, DomainId const owner,
-                                        void *const base, u32 const capacity) noexcept -> void {
+auto EventBroker::activate_ring_runtime(RingId const ring_id, void *const base,
+                                        u32 const capacity) noexcept -> void {
     auto &rt = m_ring_runtimes[ring_id.index];
     {
         Guard sq_guard{rt.sq_lock};
@@ -559,11 +492,10 @@ auto EventBroker::activate_ring_runtime(RingId const ring_id, DomainId const own
         rt.reply_used_mask = 0;
         for (auto &g: rt.reply_gens) {
             if ((g & 1u) != 0u) {
-                g = (g + 1u) & CAP_GENERATION_MASK;
+                g = (g + 1u) & REPLY_GENERATION_MASK;
             }
         }
     }
-    rt.packed_consumer_domain.store(pack_domain_token(owner), std::memory_order_release);
     rt.space_waiters.store(0u, std::memory_order_release);
     rt.wake_event.unsignal();
     rt.space_wake_event.unsignal();
@@ -587,7 +519,7 @@ auto EventBroker::teardown_ring_runtime(u32 const ring_index) noexcept -> void {
         rt.reply_used_mask = 0;
         for (auto &g: rt.reply_gens) {
             if ((g & 1u) != 0u) {
-                g = (g + 1u) & CAP_GENERATION_MASK;
+                g = (g + 1u) & REPLY_GENERATION_MASK;
             }
         }
         rt.wake_event.signal();
@@ -608,61 +540,25 @@ auto EventBroker::teardown_ring_runtime(u32 const ring_index) noexcept -> void {
 }
 
 // =============================================================================
-// Primitive Creation & Coexistence Bridge Imports
+// Ring Creation, Handle Resolution, Reply Cancellation, and Badge Revocation
 // =============================================================================
 
-auto EventBroker::bind_handle_table(KoId const domain_koid, ustl::Arc<object::HandleTable> table)
-    -> Status {
-    if (domain_koid == 0 || !table) {
-        return Status::InvArgs;
-    }
-    Guard guard{m_lock};
-    auto const domain_id = ensure_domain_locked(domain_koid, nullptr, ustl::move(table));
-    if (!domain_id.has_value()) {
-        return domain_id.error();
-    }
-    return Status::Ok;
-}
-
 auto EventBroker::revoke_badge(object::RevocationTarget &target) -> Status {
-    // The flag first. A call is recorded, after the flag is checked, under a ring's cq_lock, which
-    // the pass below takes later: each ring either shows the call to this pass or refused it.
+    auto const serial = target.badge->serial();
     if (auto const status = target.revoke(); status != Status::Ok) {
         return status;
     }
     Guard guard{m_lock};
-    fail_revoked_replies_locked(target.badge->serial());
+    fail_revoked_replies_locked(serial);
     return Status::Ok;
 }
 
-auto EventBroker::submitter_table(DomainCapSpace const &sender_space) noexcept
-    -> ustl::Arc<object::HandleTable> {
-    // A process submitting on its own ring, without the broker's lock.
-    if (auto *const cur = object::ProcessDispatcher::current();
-        cur != nullptr && cur->koid() == sender_space.koid.load(std::memory_order_acquire)) {
-        return cur->handle_table_arc();
-    }
-    Guard guard{m_lock};
-    auto const meta = m_domains.column<DomainMeta>(DomainId{
-        .index = sender_space.slot_index,
-        .generation = sender_space.live_generation.load(std::memory_order_acquire),
-    });
-    if (!meta.has_value()) {
-        return {};
-    }
-    return (*meta)->handle_table;
-}
-
-auto EventBroker::resolve_endpoint(DomainCapSpace const &sender_space, ours::Uandle const handle,
-                                   EndpointTarget *const out) noexcept -> Status {
-    auto table = submitter_table(sender_space);
-    if (!table) {
-        return Status::BadHandle;
-    }
+auto EventBroker::resolve_endpoint(object::HandleTable &table, ours::Uandle const handle,
+                                   EndpointTarget *const out) const noexcept -> Status {
     ustl::Arc<object::Dispatcher> named;
     Rights rights = Rights::None;
     ustl::Arc<object::Badge> badge;
-    if (auto const status = table->get_untyped(handle, &named, &rights, &badge);
+    if (auto const status = table.get_untyped(handle, &named, &rights, &badge);
         status != Status::Ok) {
         return status;
     }
@@ -679,22 +575,17 @@ auto EventBroker::resolve_endpoint(DomainCapSpace const &sender_space, ours::Uan
     return Status::Ok;
 }
 
-auto EventBroker::resolve_ring(DomainCapSpace const &sender_space, ours::Uandle const handle,
-                               RingId *const out) noexcept -> Status {
-    auto table = submitter_table(sender_space);
-    if (!table) {
+auto EventBroker::resolve_ring(object::HandleTable &table, ours::Uandle const handle,
+                               RingId *const out) const noexcept -> Status {
+    ustl::Arc<object::EventRingDispatcher> ring_disp;
+    if (auto const st = table.get_dispatcher(handle, Rights::Read, &ring_disp); st != Status::Ok) {
+        return st;
+    }
+    auto const id = unpack_ring_id(ring_disp->ring_id());
+    if (!ring_is_live(id)) {
         return Status::BadHandle;
     }
-    ustl::Arc<object::EventRingDispatcher> ring;
-    if (auto const status = table->get_dispatcher(handle, Rights::Read, &ring);
-        status != Status::Ok) {
-        return status;
-    }
-    auto const ring_id = unpack_ring_id(ring->ring_id());
-    if (!ring_is_live(ring_id)) {
-        return Status::BadHandle;
-    }
-    *out = ring_id;
+    *out = id;
     return Status::Ok;
 }
 
@@ -718,14 +609,14 @@ auto EventBroker::ring_is_live(RingId const ring_id) const noexcept -> bool {
                ring_id.generation;
 }
 
-auto EventBroker::create_ring(KoId const domain_koid, RingCreateOptions const options,
+auto EventBroker::create_ring(ustl::Arc<object::HandleTable> owner_table,
+                              RingCreateOptions const options,
                               object::KernelHandle<object::EventRingDispatcher> *const ring_out,
                               Rights *const ring_rights_out,
                               object::KernelHandle<object::VmoDispatcher> *const vmo_out,
-                              Rights *const vmo_rights_out, SharedPage **const page_out,
-                              u64 *const token_io) -> Status {
+                              Rights *const vmo_rights_out, SharedPage **const page_out) -> Status {
     auto const capacity = ring_capacity_from_options(options);
-    if (capacity == 0u || domain_koid == 0 || ring_out == nullptr || ring_rights_out == nullptr ||
+    if (!owner_table || capacity == 0u || ring_out == nullptr || ring_rights_out == nullptr ||
         vmo_out == nullptr || vmo_rights_out == nullptr) {
         return Status::InvArgs;
     }
@@ -765,24 +656,22 @@ auto EventBroker::create_ring(KoId const domain_koid, RingCreateOptions const op
     }
     auto endpoint = endpoint_kh.release();
 
-    DomainId domain_id{};
     RingId ring_id{};
     {
         Guard guard{m_lock};
-        auto const ensured = ensure_domain_locked(domain_koid, token_io);
-        if (!ensured.has_value()) {
-            return ensured.error();
-        }
-        domain_id = *ensured;
-        auto const allocated = allocate_ring_slot_locked(domain_id);
+        auto const allocated = allocate_ring_slot_locked();
         if (allocated.is_none()) {
             return Status::NoResource;
         }
         ring_id = *allocated;
+        auto &rt = m_ring_runtimes[ring_id.index];
+        auto const koid = owner_table->koid();
+        rt.receiver_table = ustl::move(owner_table);
+        rt.receiver_table_koid.store(koid, std::memory_order_release);
     }
 
     // Activate outside m_lock to preserve `sq_lock -> m_lock -> cq_lock`.
-    activate_ring_runtime(ring_id, domain_id, shared_base, static_cast<u32>(capacity));
+    activate_ring_runtime(ring_id, shared_base, static_cast<u32>(capacity));
     auto const packed_ring = pack_ring_id(ring_id);
     if (!endpoint->attach(packed_ring, [this](u64 const raw) noexcept -> bool {
             return ring_is_live(unpack_ring_id(raw));
@@ -811,82 +700,8 @@ auto EventBroker::create_ring(KoId const domain_koid, RingCreateOptions const op
     return Status::Ok;
 }
 
-// =============================================================================
-// Capability Duplication, Minting, Grant, Frame VMO, Closing, and Revocation
-// =============================================================================
-
-auto EventBroker::retain_manage_ref_locked(ecs_cap::Capability const & /*cap*/) noexcept -> bool {
-    return false;
-}
-
-auto EventBroker::release_manage_ref_locked(ecs_cap::Capability const & /*cap*/,
-                                            bool const /*force_destroy*/,
-                                            DoomedObjects & /*doomed*/) noexcept -> void {}
-
-auto EventBroker::duplicate_cap(KoId const domain_koid, ours::Uandle const src_handle,
-                                Rights const rights, ours::Uandle *const out, u64 *const token_io)
-    -> Status {
-    if (!is_cap_uandle(src_handle) || out == nullptr) {
-        return Status::BadHandle;
-    }
-    auto *const space = resolve_domain_fast(domain_koid, token_io);
-    if (space == nullptr) {
-        return Status::BadHandle;
-    }
-    auto const base = space->caps.resolve(cap_uandle_to_slot(src_handle), ecs_cap::Rights::None);
-    if (!base.has_value()) {
-        return to_status(base.error());
-    }
-    if (!m_quotas.is_active(base->quota)) {
-        return Status::BadHandle;
-    }
-
-    {
-        Guard guard{m_lock};
-        if (!is_live_entity_locked(*base)) {
-            return Status::BadHandle;
-        }
-    }
-
-    if (!ecs_cap::has_all(base->rights, ecs_cap::Rights::Duplicate)) {
-        return Status::AccessDenied;
-    }
-    auto const held_user = ecs_to_user_rights(base->rights);
-    if (rights != Rights::SameRights &&
-        (std::to_underlying(rights) & ~std::to_underlying(held_user)) != 0u) {
-        return Status::InvArgs;
-    }
-
-    ecs_cap::Capability derived = *base;
-    if (rights != Rights::SameRights) {
-        derived.rights = base->rights & user_rights_to_ecs_for_kind(base->kind, rights);
-    }
-
-    bool const retain_manage =
-        derived.badge == 0u && ecs_cap::has_all(derived.rights, ecs_cap::Rights::Manage);
-    if (retain_manage) {
-        Guard guard{m_lock};
-        if (!retain_manage_ref_locked(derived)) {
-            return Status::BadHandle;
-        }
-    }
-
-    auto const installed = space->caps.insert_reclaiming(derived, m_quotas);
-    if (!installed.has_value()) {
-        if (retain_manage) {
-            DoomedObjects doomed{};
-            Guard guard{m_lock};
-            release_manage_ref_locked(derived, /*force_destroy=*/false, doomed);
-        }
-        return to_status(installed.error());
-    }
-
-    *out = slot_to_cap_uandle(*installed);
-    return Status::Ok;
-}
-
-auto EventBroker::cancel_reply_handle(KoId const domain_koid, ours::Uandle const reply_handle,
-                                      u64 *const token_io) -> Status {
+auto EventBroker::cancel_reply_handle(object::HandleTable const &caller_table,
+                                      ours::Uandle const reply_handle) -> Status {
     u32 ring_idx = 0;
     u32 slot_idx = 0;
     u32 expected_gen = 0;
@@ -894,13 +709,8 @@ auto EventBroker::cancel_reply_handle(KoId const domain_koid, ours::Uandle const
         ring_idx >= MAX_RINGS || slot_idx >= LOCAL_REPLIES_PER_RING) {
         return Status::BadHandle;
     }
-    DomainId domain_id{};
-    if (resolve_domain_fast(domain_koid, token_io, &domain_id) == nullptr) {
-        return Status::BadHandle;
-    }
     auto &rt = m_ring_runtimes[ring_idx];
-    if (unpack_domain_token(rt.packed_consumer_domain.load(std::memory_order_acquire)) !=
-        domain_id) {
+    if (rt.receiver_table_koid.load(std::memory_order_acquire) != caller_table.koid()) {
         return Status::BadHandle;
     }
     LocalReplyEntry call{};
@@ -913,167 +723,9 @@ auto EventBroker::cancel_reply_handle(KoId const domain_koid, ours::Uandle const
         }
         call = rt.reply_entries[slot_idx];
         rt.reply_used_mask &= ~bit;
-        rt.reply_gens[slot_idx] = (expected_gen + 1u) & CAP_GENERATION_MASK;
+        rt.reply_gens[slot_idx] = (expected_gen + 1u) & REPLY_GENERATION_MASK;
     }
     fail_call(call, Status::Cancelled);
-    return Status::Ok;
-}
-
-auto EventBroker::close_cap_handle(KoId const domain_koid, ours::Uandle const target_handle,
-                                   u64 *const token_io) -> Status {
-    if (!is_cap_uandle(target_handle)) {
-        return Status::BadHandle;
-    }
-    if (auto *const fast_space = resolve_domain_fast(domain_koid, token_io);
-        fast_space != nullptr) {
-        auto const slot = cap_uandle_to_slot(target_handle);
-        auto const peeked = fast_space->caps.resolve(slot, ecs_cap::Rights::None);
-        if (peeked.has_value()) {
-            if (peeked->badge != 0u || !ecs_cap::has_all(peeked->rights, ecs_cap::Rights::Manage)) {
-                auto const removed = fast_space->caps.remove(slot);
-                return removed.has_value() ? Status::Ok : to_status(removed.error());
-            }
-        }
-    }
-
-    DoomedObjects doomed{};
-    {
-        Guard guard{m_lock};
-        auto const domain_id = find_domain_locked(domain_koid, token_io);
-        if (domain_id.is_none()) {
-            return Status::BadHandle;
-        }
-        auto *const space = m_domain_spaces[domain_id->index].load(std::memory_order_relaxed);
-        if (space == nullptr) {
-            return Status::BadHandle;
-        }
-        auto const removed = space->caps.remove(cap_uandle_to_slot(target_handle));
-        if (!removed.has_value()) {
-            return to_status(removed.error());
-        }
-        if (removed->badge == 0u && ecs_cap::has_all(removed->rights, ecs_cap::Rights::Manage)) {
-            release_manage_ref_locked(*removed, /*force_destroy=*/false, doomed);
-        }
-    }
-    return Status::Ok;
-}
-
-auto EventBroker::precheck_mint(KoId const domain_koid, ours::Uandle const src_handle,
-                                Rights const rights_mask, u64 const badge, u64 *const token_io)
-    -> Status {
-    if (!is_cap_uandle(src_handle)) {
-        return Status::BadHandle;
-    }
-    auto *const space = resolve_domain_fast(domain_koid, token_io);
-    if (space == nullptr) {
-        return Status::BadHandle;
-    }
-    auto const base = space->caps.resolve(cap_uandle_to_slot(src_handle), ecs_cap::Rights::None);
-    if (!base.has_value()) {
-        return to_status(base.error());
-    }
-    if (!m_quotas.is_active(base->quota)) {
-        return Status::BadHandle;
-    }
-    {
-        Guard guard{m_lock};
-        if (!is_live_entity_locked(*base)) {
-            return Status::BadHandle;
-        }
-    }
-    auto const derived =
-        base->attenuate(user_rights_to_ecs_for_kind(base->kind, rights_mask), badge);
-    if (!derived.has_value()) {
-        return to_status(derived.error());
-    }
-    if (has_unknown_cap_user_rights(rights_mask)) {
-        return Status::InvArgs;
-    }
-    return Status::Ok;
-}
-
-auto EventBroker::mint_handle(KoId const domain_koid, ours::Uandle const src_handle,
-                              Rights const rights_mask, u64 const badge, ours::Uandle *const out,
-                              u64 *const token_io) -> Status {
-    return grant_cap(domain_koid, src_handle, rights_mask, badge, domain_koid, out, token_io,
-                     token_io);
-}
-
-auto EventBroker::grant_cap(KoId const src_domain_koid, ours::Uandle const src_handle,
-                            Rights const rights_mask, u64 const badge, KoId const dst_domain_koid,
-                            ours::Uandle *const out_dst, u64 *const src_token_io,
-                            u64 *const dst_token_io) -> Status {
-    if (!is_cap_uandle(src_handle)) {
-        return Status::BadHandle;
-    }
-    DoomedObjects doomed{};
-    Guard guard{m_lock};
-    auto const src_domain = find_domain_locked(src_domain_koid, src_token_io);
-    if (src_domain.is_none()) {
-        return Status::BadHandle;
-    }
-    auto *const src_space = m_domain_spaces[src_domain->index].load(std::memory_order_relaxed);
-    if (src_space == nullptr) {
-        return Status::BadHandle;
-    }
-
-    auto const required =
-        (src_domain_koid == dst_domain_koid) ? ecs_cap::Rights::None : ecs_cap::Rights::Grant;
-    auto const base = src_space->caps.resolve(cap_uandle_to_slot(src_handle), required);
-    if (!base.has_value()) {
-        return to_status(base.error());
-    }
-    if (!m_quotas.is_active(base->quota) || !is_live_entity_locked(*base)) {
-        return Status::BadHandle;
-    }
-    auto derived = base->attenuate(user_rights_to_ecs_for_kind(base->kind, rights_mask), badge);
-    if (!derived.has_value()) {
-        return to_status(derived.error());
-    }
-    if (has_unknown_cap_user_rights(rights_mask) || dst_domain_koid == 0 || out_dst == nullptr) {
-        return Status::InvArgs;
-    }
-
-    auto const dst_domain = (src_domain_koid == dst_domain_koid)
-                                ? std::expected<DomainId, Status>{*src_domain}
-                                : ensure_domain_locked(dst_domain_koid, dst_token_io);
-    if (!dst_domain.has_value()) {
-        return dst_domain.error();
-    }
-    auto *const dst_space = m_domain_spaces[dst_domain->index].load(std::memory_order_relaxed);
-    if (dst_space == nullptr) {
-        return Status::InternalError;
-    }
-
-    ecs_cap::QuotaId minted_session_quota{};
-    if (badge != 0) {
-        auto const session_q = derive_session_quota_locked(base->quota);
-        if (!session_q.has_value()) {
-            return session_q.error();
-        }
-        minted_session_quota = *session_q;
-        derived->quota = minted_session_quota;
-    }
-
-    bool const retain_manage =
-        derived->badge == 0u && ecs_cap::has_all(derived->rights, ecs_cap::Rights::Manage);
-    if (retain_manage && !retain_manage_ref_locked(*derived)) {
-        return Status::BadHandle;
-    }
-
-    auto const installed = dst_space->caps.insert_reclaiming(*derived, m_quotas);
-    if (!installed.has_value()) {
-        if (retain_manage) {
-            release_manage_ref_locked(*derived, /*force_destroy=*/false, doomed);
-        }
-        if (minted_session_quota.alive()) {
-            auto _ = m_quotas.revoke(minted_session_quota);
-            auto _ = m_quotas.reclaim_inactive();
-        }
-        return to_status(installed.error());
-    }
-
-    *out_dst = slot_to_cap_uandle(*installed);
     return Status::Ok;
 }
 
@@ -1100,88 +752,8 @@ auto EventBroker::post_badge_revoked(object::EventRingDispatcher const &notify_r
     return push_badge_revoked(ring_id, badge);
 }
 
-auto EventBroker::revoke_handle(KoId const domain_koid, ours::Uandle const target_handle,
-                                object::EventRingDispatcher const *const notify_ring,
-                                u64 *const token_io) -> Status {
-    if (!is_cap_uandle(target_handle)) {
-        return Status::BadHandle;
-    }
-    // Fast lock-free path for releasing a temporary unmanaged borrowed handle without
-    // touching the broker's global mutex.
-    if (notify_ring == nullptr) {
-        if (auto *const fast_space = resolve_domain_fast(domain_koid, token_io);
-            fast_space != nullptr) {
-            auto const slot = cap_uandle_to_slot(target_handle);
-            auto const peeked = fast_space->caps.resolve(slot, ecs_cap::Rights::None);
-            if (peeked.has_value() && peeked->badge == 0u) {
-                if (!ecs_cap::has_all(peeked->rights, ecs_cap::Rights::Manage)) {
-                    auto const removed = fast_space->caps.remove(slot);
-                    return removed.has_value() ? Status::Ok : to_status(removed.error());
-                }
-            }
-        }
-    }
-
-    DoomedObjects doomed{};
-    {
-        Guard guard{m_lock};
-        auto const domain_id = find_domain_locked(domain_koid, token_io);
-        if (domain_id.is_none()) {
-            return Status::BadHandle;
-        }
-        auto *const space = m_domain_spaces[domain_id->index].load(std::memory_order_relaxed);
-        if (space == nullptr) {
-            return Status::BadHandle;
-        }
-        auto &caps = space->caps;
-        auto const target_slot = cap_uandle_to_slot(target_handle);
-        auto const target = caps.resolve(target_slot, ecs_cap::Rights::None);
-        if (!target.has_value()) {
-            return to_status(target.error());
-        }
-
-        RingId notify_ring_id{};
-        if (notify_ring != nullptr) {
-            notify_ring_id = unpack_ring_id(notify_ring->ring_id());
-            if (!ring_slot_live_locked(notify_ring_id)) {
-                return Status::BadHandle;
-            }
-        }
-
-        if (target->badge != 0) {
-            auto const revoked_badge = target->badge;
-            auto const session_quota = target->quota;
-            if (!m_quotas.revoke(session_quota).has_value()) {
-                return Status::BadHandle;
-            }
-            auto _ = caps.remove(target_slot);
-            if (!m_quotas.has_children(session_quota) && m_quotas.used(session_quota) == 0u) {
-                auto _ = m_quotas.try_reclaim_leaf(session_quota);
-                // Nothing else to sweep, but calls made under the badge may still be waiting.
-                fail_revoked_replies_locked();
-            } else {
-                sweep_all_locked(doomed);
-            }
-
-            if (notify_ring_id.alive() && ring_slot_live_locked(notify_ring_id)) {
-                return push_badge_revoked(notify_ring_id, revoked_badge);
-            }
-            return Status::Ok;
-        }
-
-        auto const removed = caps.remove(target_slot);
-        if (!removed.has_value()) {
-            return to_status(removed.error());
-        }
-        if (ecs_cap::has_all(removed->rights, ecs_cap::Rights::Manage)) {
-            release_manage_ref_locked(*removed, /*force_destroy=*/true, doomed);
-        }
-    }
-    return Status::Ok;
-}
-
 // =============================================================================
-// Lock-Free Hot Path: Endpoint Selection and Coalesced Routing
+// Hot-Path Endpoint Selection & Coalesced Inline Run Commits
 // =============================================================================
 
 auto EventBroker::select_endpoint_worker_fast(object::EndpointDispatcher &endpoint, u64 const badge,
@@ -1229,8 +801,7 @@ auto EventBroker::select_endpoint_worker_fast(object::EndpointDispatcher &endpoi
     return std::unexpected(RouteOutcome::Backpressured);
 }
 
-auto EventBroker::commit_fast_inline_run(DomainCapSpace &sender_space,
-                                         ecs_cap::QuotaId const sender_quota,
+auto EventBroker::commit_fast_inline_run(object::HandleTable &caller_table,
                                          RingId const source_ring,
                                          ours::Uandle const source_ring_handle,
                                          std::span<::event_ring::SubmissionEntry const> const sqes,
@@ -1252,8 +823,6 @@ auto EventBroker::commit_fast_inline_run(DomainCapSpace &sender_space,
         auto *const run = reinterpret_cast<::event_ring::CompletionEntry *>(raw_run);
         usize run_len = 0;
         RingId common_dst{};
-        LocalReplyEntry revoked{};
-        bool has_revoked = false;
         auto &src_rt = m_ring_runtimes[source_ring.index];
 
         {
@@ -1282,18 +851,12 @@ auto EventBroker::commit_fast_inline_run(DomainCapSpace &sender_space,
                     break;
                 }
                 auto const entry = src_rt.reply_entries[slot_idx];
-                bool const is_revoked = !m_quotas.is_active(entry.quota);
-                if (run_len != 0u && (is_revoked || entry.client_reply_ring != common_dst)) {
+                if (run_len != 0u && entry.client_reply_ring != common_dst) {
                     break;
                 }
                 src_rt.reply_used_mask &= ~bit;
                 src_rt.reply_gens[slot_idx] =
-                    (src_rt.reply_gens[slot_idx] + 1u) & CAP_GENERATION_MASK;
-                if (is_revoked) {
-                    revoked = entry;
-                    has_revoked = true;
-                    break;
-                }
+                    (src_rt.reply_gens[slot_idx] + 1u) & REPLY_GENERATION_MASK;
                 common_dst = entry.client_reply_ring;
                 run[run_len++] = ::event_ring::CompletionEntry{
                     .kind = ::event_ring::CompletionKind::RpcResponse,
@@ -1309,10 +872,6 @@ auto EventBroker::commit_fast_inline_run(DomainCapSpace &sender_space,
             }
         }
 
-        if (has_revoked) {
-            fail_call(revoked, Status::Cancelled);
-            return RouteOutcome::Rejected;
-        }
         if (run_len == 0u) {
             return RouteOutcome::Rejected;
         }
@@ -1356,11 +915,11 @@ auto EventBroker::commit_fast_inline_run(DomainCapSpace &sender_space,
     }
 
     // Fast Sub-Path B: Coalesced run of Inline `Send` / `OneWay` targeting the same destination
-    // `RingRuntime` (via direct `EventRing` capabilities or `Endpoint` capabilities).
+    // `RingRuntime` via an `EndpointDispatcher` handle, or a local actor command on an
+    // `InterruptDispatcher` or `TimerDispatcher` handle.
     struct PendingSend {
         bool needs_reply = false;
         RingId reply_ring{};
-        ecs_cap::QuotaId reply_quota{};
         u64 badge_serial = 0;
         /// The badge of the handle it was sent through, kept alive by the run's EndpointTarget.
         object::Badge const *badge = nullptr;
@@ -1392,94 +951,84 @@ auto EventBroker::commit_fast_inline_run(DomainCapSpace &sender_space,
              sqe.op != ::event_ring::SubmissionOp::OneWay)) {
             break;
         }
-        RingId dst_ring{};
-        u64 sender_badge = 0;
-        object::Badge const *badge = nullptr;
-        u64 badge_serial = 0;
-        // A badged capability's calls are counted against its session, others against the sender.
-        auto call_quota = sender_quota;
-
-        if (is_object_uandle(sqe.target)) {
-            if (sqe.target != endpoint.handle) {
-                // Entries already collected point at the badge |endpoint| holds, so it is never
-                // replaced under them: a second handle starts the next run.
-                if (send_len > 0u) {
-                    break;
-                }
-                auto table = submitter_table(sender_space);
-                if (!table) {
-                    return RouteOutcome::Rejected;
-                }
-                ustl::Arc<object::Dispatcher> named;
-                Rights held_rights = Rights::None;
-                ustl::Arc<object::Badge> named_badge;
-                if (table->get_untyped(sqe.target, &named, &held_rights, &named_badge) !=
-                    Status::Ok) {
-                    return RouteOutcome::Rejected;
-                }
-                if (auto ep_disp = named.downcast<object::EndpointDispatcher>(); ep_disp) {
-                    endpoint = EndpointTarget{
-                        .handle = sqe.target,
-                        .endpoint = ustl::move(ep_disp),
-                        .badge = ustl::move(named_badge),
-                        .rights = held_rights,
-                    };
-                } else if (auto irq_disp = named.downcast<object::InterruptDispatcher>();
-                           irq_disp && sqe.op == ::event_ring::SubmissionOp::OneWay) {
-                    *committed_out = 1u;
-                    return route_interrupt_op(sender_space, *irq_disp, held_rights, sqe)
-                               ? RouteOutcome::Delivered
-                               : RouteOutcome::Rejected;
-                } else if (auto timer_disp = named.downcast<object::TimerDispatcher>();
-                           timer_disp && sqe.op == ::event_ring::SubmissionOp::OneWay) {
-                    *committed_out = 1u;
-                    return route_timer_op(sender_space, *timer_disp, held_rights, sqe)
-                               ? RouteOutcome::Delivered
-                               : RouteOutcome::Rejected;
-                } else {
-                    return RouteOutcome::Rejected;
-                }
-            }
-            if (sqe.op == ::event_ring::SubmissionOp::OneWay &&
-                (sqe.ordinal == static_cast<u64>(::event_ring::EndpointOp::AttachRing) ||
-                 sqe.ordinal == static_cast<u64>(::event_ring::EndpointOp::DetachRing)) &&
-                endpoint.has(Rights::Read | Rights::Destroy)) {
-                if (send_len > 0u) {
-                    break;
-                }
-                *committed_out = 1u;
-                return route_endpoint_op(sender_space, *endpoint.endpoint, sqe)
-                           ? RouteOutcome::Delivered
-                           : RouteOutcome::Rejected;
-            }
-            if (!endpoint.has(Rights::Write)) {
-                if (send_len == 0u) {
-                    return RouteOutcome::Rejected;
-                }
-                break;
-            }
-            sender_badge = endpoint.badge_value();
-            badge = endpoint.badge.as_ptr();
-            badge_serial = endpoint.badge_serial();
-            RingId wait_ring{};
-            auto const chosen =
-                select_endpoint_worker_fast(*endpoint.endpoint, sender_badge, &wait_ring);
-            if (!chosen.has_value()) {
-                if (send_len > 0u) {
-                    break;
-                }
-                if (blocked_ring_out != nullptr) {
-                    *blocked_ring_out = wait_ring;
-                }
-                return chosen.error();
-            }
-            dst_ring = *chosen;
-        } else {
+        if (!is_object_uandle(sqe.target)) {
             if (send_len == 0u) {
                 return RouteOutcome::Rejected;
             }
             break;
         }
+
+        if (sqe.target != endpoint.handle) {
+            // Entries already collected point at the badge |endpoint| holds, so it is never
+            // replaced under them: a second handle starts the next run.
+            if (send_len > 0u) {
+                break;
+            }
+            ustl::Arc<object::Dispatcher> named;
+            Rights held_rights = Rights::None;
+            ustl::Arc<object::Badge> named_badge;
+            if (caller_table.get_untyped(sqe.target, &named, &held_rights, &named_badge) !=
+                Status::Ok) {
+                return RouteOutcome::Rejected;
+            }
+            if (auto ep_disp = named.downcast<object::EndpointDispatcher>(); ep_disp) {
+                endpoint = EndpointTarget{
+                    .handle = sqe.target,
+                    .endpoint = ustl::move(ep_disp),
+                    .badge = ustl::move(named_badge),
+                    .rights = held_rights,
+                };
+            } else if (auto irq_disp = named.downcast<object::InterruptDispatcher>();
+                       irq_disp && sqe.op == ::event_ring::SubmissionOp::OneWay) {
+                *committed_out = 1u;
+                return route_interrupt_op(caller_table, *irq_disp, held_rights, sqe)
+                           ? RouteOutcome::Delivered
+                           : RouteOutcome::Rejected;
+            } else if (auto timer_disp = named.downcast<object::TimerDispatcher>();
+                       timer_disp && sqe.op == ::event_ring::SubmissionOp::OneWay) {
+                *committed_out = 1u;
+                return route_timer_op(caller_table, *timer_disp, held_rights, sqe)
+                           ? RouteOutcome::Delivered
+                           : RouteOutcome::Rejected;
+            } else {
+                return RouteOutcome::Rejected;
+            }
+        }
+        if (sqe.op == ::event_ring::SubmissionOp::OneWay &&
+            (sqe.ordinal == static_cast<u64>(::event_ring::EndpointOp::AttachRing) ||
+             sqe.ordinal == static_cast<u64>(::event_ring::EndpointOp::DetachRing)) &&
+            endpoint.has(Rights::Read | Rights::Destroy)) {
+            if (send_len > 0u) {
+                break;
+            }
+            *committed_out = 1u;
+            return route_endpoint_op(caller_table, *endpoint.endpoint, sqe)
+                       ? RouteOutcome::Delivered
+                       : RouteOutcome::Rejected;
+        }
+        if (!endpoint.has(Rights::Write)) {
+            if (send_len == 0u) {
+                return RouteOutcome::Rejected;
+            }
+            break;
+        }
+
+        u64 const sender_badge = endpoint.badge_value();
+        object::Badge const *const badge = endpoint.badge.as_ptr();
+        u64 const badge_serial = endpoint.badge_serial();
+        RingId wait_ring{};
+        auto const chosen =
+            select_endpoint_worker_fast(*endpoint.endpoint, sender_badge, &wait_ring);
+        if (!chosen.has_value()) {
+            if (send_len > 0u) {
+                break;
+            }
+            if (blocked_ring_out != nullptr) {
+                *blocked_ring_out = wait_ring;
+            }
+            return chosen.error();
+        }
+        RingId const dst_ring = *chosen;
 
         if (send_len == 0u) {
             common_dst = dst_ring;
@@ -1488,13 +1037,12 @@ auto EventBroker::commit_fast_inline_run(DomainCapSpace &sender_space,
         }
 
         RingId reply_ring{};
-        ecs_cap::QuotaId reply_quota{};
         bool const is_send = (sqe.op == ::event_ring::SubmissionOp::Send);
         if (is_send) {
             if (cached_reply_handle != ours::Uandle::Invalid && sqe.aux == cached_reply_handle) {
                 reply_ring = cached_reply_ring;
             } else {
-                if (resolve_ring(sender_space, sqe.aux, &reply_ring) != Status::Ok) {
+                if (resolve_ring(caller_table, sqe.aux, &reply_ring) != Status::Ok) {
                     if (send_len == 0u) {
                         return RouteOutcome::Rejected;
                     }
@@ -1503,7 +1051,6 @@ auto EventBroker::commit_fast_inline_run(DomainCapSpace &sender_space,
                 cached_reply_handle = sqe.aux;
                 cached_reply_ring = reply_ring;
             }
-            reply_quota = call_quota;
             if (calls != 0u && reply_ring != common_reply) {
                 break;
             }
@@ -1514,7 +1061,6 @@ auto EventBroker::commit_fast_inline_run(DomainCapSpace &sender_space,
         sends[send_len++] = PendingSend{
             .needs_reply = is_send,
             .reply_ring = reply_ring,
-            .reply_quota = reply_quota,
             .badge_serial = badge_serial,
             .badge = badge,
             .cqe =
@@ -1566,7 +1112,7 @@ auto EventBroker::commit_fast_inline_run(DomainCapSpace &sender_space,
     // Calls whose request reached the server, each now holding one of those slots.
     u32 placed = 0;
     auto const outcome = [&]() noexcept -> RouteOutcome {
-        // Single coalesced lock hold on `common_dst`: mints all local reply handles + commits all CQEs!
+        // Single coalesced lock hold on `common_dst`: mints all local reply handles + commits CQEs.
         auto &dst_rt = m_ring_runtimes[common_dst.index];
         Guard<sync::SpinLock, IrqSaveAndPreemptDisable> const dst_guard{dst_rt.cq_lock};
         if (dst_rt.live_generation != common_dst.generation || !dst_rt.view.valid()) {
@@ -1618,11 +1164,10 @@ auto EventBroker::commit_fast_inline_run(DomainCapSpace &sender_space,
                 }
                 auto const r_slot = static_cast<u32>(std::countr_zero(free_replies));
                 dst_rt.reply_used_mask |= (u64{1} << r_slot);
-                auto const odd_gen = (dst_rt.reply_gens[r_slot] + 1u) & CAP_GENERATION_MASK;
+                auto const odd_gen = (dst_rt.reply_gens[r_slot] + 1u) & REPLY_GENERATION_MASK;
                 dst_rt.reply_gens[r_slot] = odd_gen;
                 dst_rt.reply_entries[r_slot] = LocalReplyEntry{
                     .client_reply_ring = item.reply_ring,
-                    .quota = item.reply_quota,
                     .correlation_id = item.cqe.correlation_id,
                     .badge_serial = item.badge_serial,
                 };
@@ -1656,14 +1201,14 @@ auto EventBroker::commit_fast_inline_run(DomainCapSpace &sender_space,
 }
 
 // =============================================================================
-// Actor Operations (EndpointOp, HwTokenOp, TimerOp, SignalOp)
+// Actor Operations (EndpointOp, HwTokenOp, TimerOp)
 // =============================================================================
 
-auto EventBroker::route_endpoint_op(DomainCapSpace &sender_space,
+auto EventBroker::route_endpoint_op(object::HandleTable &caller_table,
                                     object::EndpointDispatcher &endpoint,
                                     ::event_ring::SubmissionEntry const &sqe) noexcept -> bool {
     RingId worker_id{};
-    if (resolve_ring(sender_space, sqe.aux, &worker_id) != Status::Ok) {
+    if (resolve_ring(caller_table, sqe.aux, &worker_id) != Status::Ok) {
         return false;
     }
     auto const packed = pack_ring_id(worker_id);
@@ -1675,7 +1220,7 @@ auto EventBroker::route_endpoint_op(DomainCapSpace &sender_space,
     return endpoint.detach(packed);
 }
 
-auto EventBroker::route_interrupt_op(DomainCapSpace &sender_space,
+auto EventBroker::route_interrupt_op(object::HandleTable &caller_table,
                                      object::InterruptDispatcher &irq_disp,
                                      Rights const held_rights,
                                      ::event_ring::SubmissionEntry const &sqe) noexcept -> bool {
@@ -1693,7 +1238,7 @@ auto EventBroker::route_interrupt_op(DomainCapSpace &sender_space,
                 return false;
             }
             RingId target_ring{};
-            if (resolve_ring(sender_space, sqe.aux, &target_ring) != Status::Ok) {
+            if (resolve_ring(caller_table, sqe.aux, &target_ring) != Status::Ok) {
                 return false;
             }
             if (!reserve_async_slot(target_ring)) {
@@ -1738,8 +1283,8 @@ auto EventBroker::route_interrupt_op(DomainCapSpace &sender_space,
     return false;
 }
 
-auto EventBroker::route_timer_op(DomainCapSpace &sender_space, object::TimerDispatcher &timer_disp,
-                                 Rights const held_rights,
+auto EventBroker::route_timer_op(object::HandleTable &caller_table,
+                                 object::TimerDispatcher &timer_disp, Rights const held_rights,
                                  ::event_ring::SubmissionEntry const &sqe) noexcept -> bool {
     if (sqe.op != ::event_ring::SubmissionOp::OneWay || !(held_rights & Rights::Read)) {
         return false;
@@ -1757,7 +1302,7 @@ auto EventBroker::route_timer_op(DomainCapSpace &sender_space, object::TimerDisp
             return false;
         }
         RingId target_ring{};
-        if (resolve_ring(sender_space, sqe.aux, &target_ring) != Status::Ok) {
+        if (resolve_ring(caller_table, sqe.aux, &target_ring) != Status::Ok) {
             return false;
         }
 
@@ -1784,12 +1329,12 @@ auto EventBroker::route_timer_op(DomainCapSpace &sender_space, object::TimerDisp
 }
 
 // =============================================================================
-// Chained & Delegated-Capability Transactions (`FrameSlice`, `HandleTransfer`, `SQE_FLAG_CHAIN`)
+// Chained & Delegated-Handle Transactions (`FrameSlice`, `HandleTransfer`, `SQE_FLAG_CHAIN`)
 // =============================================================================
 
 auto EventBroker::commit_chain_transaction(
-    DomainId const sender_domain, DomainCapSpace &sender_space, ecs_cap::QuotaId const sender_quota,
-    RingId const source_ring, ours::Uandle const source_ring_handle,
+    ustl::Arc<object::HandleTable> caller_table, RingId const source_ring,
+    ours::Uandle const source_ring_handle,
     std::span<::event_ring::SubmissionEntry const> const chain, RingId *const blocked_ring_out,
     u32 *const answered_out) noexcept -> RouteOutcome {
     *answered_out = 0u;
@@ -1798,7 +1343,6 @@ auto EventBroker::commit_chain_transaction(
         bool is_reply = false;
         RingId dst_ring{};
         RingId reply_ring{};
-        ecs_cap::QuotaId reply_quota{};
         u32 consumed_local_slot = 0;
         u32 consumed_gen = 0;
         u32 minted_local_slot = 0;
@@ -1806,7 +1350,7 @@ auto EventBroker::commit_chain_transaction(
         bool has_minted_reply = false;
         bool has_credit = false;
         ::event_ring::CompletionEntry cqe{};
-        DelegatedCapCleanup cleanup{};
+        DelegatedPayloadCleanup cleanup{};
     };
     std::array<PreparedStep, ::event_ring::MAX_CHAIN_LENGTH> steps{};
     usize prepared = 0;
@@ -1882,13 +1426,6 @@ auto EventBroker::commit_chain_transaction(
                     pending = true;
                 }
             }
-            if (pending && !m_quotas.is_active(entry.quota)) {
-                rollback_steps(prepared);
-                if (claim_reply(source_ring, slot_idx, expected_gen, nullptr)) {
-                    fail_call(entry, Status::Cancelled);
-                }
-                return RouteOutcome::Rejected;
-            }
             if (!pending || !entry.client_reply_ring.alive() ||
                 entry.client_reply_ring.index >= MAX_RINGS ||
                 m_ring_runtimes[entry.client_reply_ring.index].fast_generation.load(
@@ -1914,14 +1451,12 @@ auto EventBroker::commit_chain_transaction(
         } else if (sqe.op == ::event_ring::SubmissionOp::Send ||
                    sqe.op == ::event_ring::SubmissionOp::OneWay) {
             if (chain.size() == 1u && sqe.mode == ::event_ring::PayloadMode::Inline) {
-                // Single-element inline actor/message should already take commit_fast_inline_run;
-                // support fallback cleanly if reached.
                 u32 one = 0;
-                return commit_fast_inline_run(sender_space, sender_quota, source_ring,
-                                              source_ring_handle, chain, &one, blocked_ring_out);
+                return commit_fast_inline_run(*caller_table, source_ring, source_ring_handle, chain,
+                                              &one, blocked_ring_out);
             }
             if (!is_object_uandle(sqe.target) ||
-                resolve_endpoint(sender_space, sqe.target, &endpoint) != Status::Ok ||
+                resolve_endpoint(*caller_table, sqe.target, &endpoint) != Status::Ok ||
                 !endpoint.has(Rights::Write)) {
                 rollback_steps(prepared);
                 return RouteOutcome::Rejected;
@@ -1946,12 +1481,11 @@ auto EventBroker::commit_chain_transaction(
             if (sqe.op == ::event_ring::SubmissionOp::Send) {
                 if (sqe.aux == source_ring_handle) {
                     step.reply_ring = source_ring;
-                } else if (resolve_ring(sender_space, sqe.aux, &step.reply_ring) != Status::Ok) {
+                } else if (resolve_ring(*caller_table, sqe.aux, &step.reply_ring) != Status::Ok) {
                     rollback_steps(prepared);
                     return RouteOutcome::Rejected;
                 }
                 step.is_send = true;
-                step.reply_quota = sender_quota;
                 if (!reserve_async_slot(step.reply_ring)) {
                     rollback_steps(prepared);
                     if (blocked_ring_out != nullptr) {
@@ -2010,11 +1544,10 @@ auto EventBroker::commit_chain_transaction(
                 } else {
                     auto const r_slot = static_cast<u32>(std::countr_zero(free_replies));
                     dst_rt.reply_used_mask |= (u64{1} << r_slot);
-                    auto const odd_gen = (dst_rt.reply_gens[r_slot] + 1u) & CAP_GENERATION_MASK;
+                    auto const odd_gen = (dst_rt.reply_gens[r_slot] + 1u) & REPLY_GENERATION_MASK;
                     dst_rt.reply_gens[r_slot] = odd_gen;
                     dst_rt.reply_entries[r_slot] = LocalReplyEntry{
                         .client_reply_ring = step.reply_ring,
-                        .quota = step.reply_quota,
                         .correlation_id = step.cqe.correlation_id,
                         .badge_serial = endpoint.badge_serial(),
                     };
@@ -2036,23 +1569,9 @@ auto EventBroker::commit_chain_transaction(
 
         // Prepare the delegated payload (`FrameSlice` or `HandleTransfer`) if non-inline.
         if (sqe.mode != ::event_ring::PayloadMode::Inline) {
-            auto dst_domain = unpack_domain_token(
-                m_ring_runtimes[step.dst_ring.index].packed_consumer_domain.load(
-                    std::memory_order_acquire));
-            bool domain_ok = true;
-            {
-                Guard guard{m_lock};
-                if (!ring_slot_live_locked(step.dst_ring)) {
-                    domain_ok = false;
-                } else if (!m_domains.column<DomainMeta>(dst_domain).has_value()) {
-                    dst_domain = m_ring_slots[step.dst_ring.index].owner;
-                }
-            }
-            if (domain_ok) {
-                domain_ok = prepare_delegated_payload(sender_domain, sender_space, dst_domain, sqe,
-                                                      step.cqe, step.cleanup);
-            }
-            if (!domain_ok) {
+            auto dst_table = ring_receiver_table(step.dst_ring);
+            if (!dst_table ||
+                !prepare_delegated_payload(caller_table, dst_table, sqe, step.cqe, step.cleanup)) {
                 if (!unwind_step(step)) {
                     *answered_out |= 1u << prepared;
                 }
@@ -2107,61 +1626,33 @@ auto EventBroker::commit_chain_transaction(
 }
 
 // =============================================================================
-// Main `enter_ring` Entry Point (Lock-Free Hot Path + In-Place Backpressure + Deadlines)
+// Main `enter_ring` Entry Point & Synthetic IRQ Posting
 // =============================================================================
 
-auto EventBroker::enter_ring(KoId const domain_koid, ours::Uandle const ring_handle,
-                             u32 const max_submit, RingEnterOptions const options,
-                             Instant const deadline, u32 *const submitted_out,
-                             u32 *const cq_ready_out, u64 *const token_io) -> Status {
-    DomainId domain_id{};
-    auto *sender_space = resolve_domain_fast(domain_koid, token_io, &domain_id);
-    if (sender_space == nullptr) {
-        Guard guard{m_lock};
-        auto const dom = ensure_domain_locked(domain_koid, token_io);
-        if (!dom.has_value()) {
-            return dom.error();
-        }
-        domain_id = *dom;
-        sender_space = m_domain_spaces[domain_id.index].load(std::memory_order_relaxed);
-        if (sender_space == nullptr) {
-            return Status::BadHandle;
-        }
-    }
-    auto table = submitter_table(*sender_space);
-    if (!table) {
-        return Status::BadHandle;
+auto EventBroker::enter_ring(ustl::Arc<object::HandleTable> caller_table,
+                             ours::Uandle const ring_handle, u32 const max_submit,
+                             RingEnterOptions const options, Instant const deadline,
+                             u32 *const submitted_out, u32 *const cq_ready_out) -> Status {
+    if (!caller_table) {
+        return Status::InvArgs;
     }
     ustl::Arc<object::EventRingDispatcher> ring_disp;
-    if (auto const st = table->get_dispatcher(ring_handle, Rights::Read, &ring_disp);
+    if (auto const st = caller_table->get_dispatcher(ring_handle, Rights::Read, &ring_disp);
         st != Status::Ok) {
         return st;
     }
-    return enter_ring(domain_koid, *ring_disp, ring_handle, max_submit, options, deadline,
-                      submitted_out, cq_ready_out, token_io);
+    return enter_ring(ustl::move(caller_table), *ring_disp, ring_handle, max_submit, options,
+                      deadline, submitted_out, cq_ready_out);
 }
 
-auto EventBroker::enter_ring(KoId const domain_koid, object::EventRingDispatcher const &ring,
+auto EventBroker::enter_ring(ustl::Arc<object::HandleTable> caller_table,
+                             object::EventRingDispatcher const &ring,
                              ours::Uandle const ring_handle, u32 const max_submit,
                              RingEnterOptions const options, Instant const deadline,
-                             u32 *const submitted_out, u32 *const cq_ready_out, u64 *const token_io)
-    -> Status {
-    if (has_unknown_enter_options(options) || submitted_out == nullptr || cq_ready_out == nullptr) {
+                             u32 *const submitted_out, u32 *const cq_ready_out) -> Status {
+    if (!caller_table || has_unknown_enter_options(options) || submitted_out == nullptr ||
+        cq_ready_out == nullptr) {
         return Status::InvArgs;
-    }
-    DomainId domain_id{};
-    auto *sender_space = resolve_domain_fast(domain_koid, token_io, &domain_id);
-    if (sender_space == nullptr) {
-        Guard guard{m_lock};
-        auto const dom = ensure_domain_locked(domain_koid, token_io);
-        if (!dom.has_value()) {
-            return dom.error();
-        }
-        domain_id = *dom;
-        sender_space = m_domain_spaces[domain_id.index].load(std::memory_order_relaxed);
-        if (sender_space == nullptr) {
-            return Status::BadHandle;
-        }
     }
 
     RingId const ring_id = unpack_ring_id(ring.ring_id());
@@ -2173,9 +1664,8 @@ auto EventBroker::enter_ring(KoId const domain_koid, object::EventRingDispatcher
         return Status::BadHandle;
     }
 
-    auto const packed_self_dom = pack_domain_token(domain_id);
-    if (rt.packed_consumer_domain.load(std::memory_order_relaxed) != packed_self_dom) {
-        rt.packed_consumer_domain.store(packed_self_dom, std::memory_order_release);
+    if (rt.receiver_table_koid.load(std::memory_order_acquire) != caller_table->koid()) {
+        set_ring_receiver_table(ring_id, caller_table);
     }
     // If any sender was parked in WaitSend waiting for us to drain CQ entries in user space, wake
     // them immediately now that user space has re-entered the kernel.
@@ -2183,8 +1673,6 @@ auto EventBroker::enter_ring(KoId const domain_koid, object::EventRingDispatcher
         rt.space_wake_event.signal();
     }
 
-    auto const sender_quota =
-        unpack_quota_id(sender_space->packed_root_quota.load(std::memory_order_acquire));
     auto const wait_deadline = to_kernel_deadline(deadline);
     bool const wait_send = !!(options & RingEnterOptions::WaitSend);
 
@@ -2237,11 +1725,11 @@ auto EventBroker::enter_ring(KoId const domain_koid, object::EventRingDispatcher
 
                     if (is_fast_inline) {
                         u32 committed = 0;
-                        auto const outcome = commit_fast_inline_run(
-                            *sender_space, sender_quota, ring_id, ring_handle,
-                            std::span<::event_ring::SubmissionEntry const>{snapshot + cursor,
-                                                                           limit - cursor},
-                            &committed, &blocked_dst);
+                        auto const outcome =
+                            commit_fast_inline_run(*caller_table, ring_id, ring_handle,
+                                                   std::span<::event_ring::SubmissionEntry const>{
+                                                       snapshot + cursor, limit - cursor},
+                                                   &committed, &blocked_dst);
                         if (outcome == RouteOutcome::Backpressured) {
                             hit_backpressure = true;
                             break;
@@ -2252,7 +1740,7 @@ auto EventBroker::enter_ring(KoId const domain_koid, object::EventRingDispatcher
                         }
                         if (outcome == RouteOutcome::Rejected) {
                             auto const skipped = committed > 0u ? committed : 1u;
-                            if (!fail_refused_sends(*sender_space, ring_id, ring_handle,
+                            if (!fail_refused_sends(*caller_table, ring_id, ring_handle,
                                                     {snapshot + cursor, skipped}, 0u,
                                                     &blocked_dst)) {
                                 out_of_reply_slots = true;
@@ -2296,7 +1784,7 @@ auto EventBroker::enter_ring(KoId const domain_koid, object::EventRingDispatcher
                                 break;
                             }
                         }
-                        if (!fail_refused_sends(*sender_space, ring_id, ring_handle,
+                        if (!fail_refused_sends(*caller_table, ring_id, ring_handle,
                                                 {snapshot + cursor, end - cursor}, 0u,
                                                 &blocked_dst)) {
                             out_of_reply_slots = true;
@@ -2310,18 +1798,18 @@ auto EventBroker::enter_ring(KoId const domain_koid, object::EventRingDispatcher
                     }
 
                     u32 answered = 0;
-                    auto const outcome = commit_chain_transaction(
-                        domain_id, *sender_space, sender_quota, ring_id, ring_handle,
-                        std::span<::event_ring::SubmissionEntry const>{snapshot + cursor,
-                                                                       chain_len},
-                        &blocked_dst, &answered);
+                    auto const outcome =
+                        commit_chain_transaction(caller_table, ring_id, ring_handle,
+                                                 std::span<::event_ring::SubmissionEntry const>{
+                                                     snapshot + cursor, chain_len},
+                                                 &blocked_dst, &answered);
                     if (outcome == RouteOutcome::Backpressured) {
                         hit_backpressure = true;
                         break;
                     }
                     if (outcome == RouteOutcome::NoReplyCredit ||
                         (outcome == RouteOutcome::Rejected &&
-                         !fail_refused_sends(*sender_space, ring_id, ring_handle,
+                         !fail_refused_sends(*caller_table, ring_id, ring_handle,
                                              {snapshot + cursor, chain_len}, answered,
                                              &blocked_dst))) {
                         out_of_reply_slots = true;
@@ -2440,15 +1928,10 @@ auto EventBroker::enter_ring(KoId const domain_koid, object::EventRingDispatcher
     }
 }
 
-auto EventBroker::post_irq(KoId const domain_koid, ours::Uandle const ring_handle,
-                           u64 const irq_vector, u64 const timestamp, u64 *const token_io)
-    -> Status {
-    auto *const space = resolve_domain_fast(domain_koid, token_io);
-    if (space == nullptr) {
-        return Status::BadHandle;
-    }
+auto EventBroker::post_irq(object::HandleTable &caller_table, ours::Uandle const ring_handle,
+                           u64 const irq_vector, u64 const timestamp) -> Status {
     RingId ring_id{};
-    if (auto const st = resolve_ring(*space, ring_handle, &ring_id); st != Status::Ok) {
+    if (auto const st = resolve_ring(caller_table, ring_handle, &ring_id); st != Status::Ok) {
         return st;
     }
     // No slot was set aside for this one, so it takes none of the slots set aside for others.
@@ -2456,254 +1939,53 @@ auto EventBroker::post_irq(KoId const domain_koid, ours::Uandle const ring_handl
 }
 
 // =============================================================================
-// Cold-Path Domain Management, Payload Delegation, and Cascading Sweeps
+// Delegated Payload Transfer (`FrameSlice`, `HandleTransfer`) & Reply Cleanup
 // =============================================================================
 
-auto EventBroker::reclaim_domain(KoId const domain_koid, u64 sandbox_token) -> void {
-    if (domain_koid == 0 || m_live_domains.load(std::memory_order_acquire) == 0u) {
+auto EventBroker::rollback_delegated_payload(DelegatedPayloadCleanup &cleanup) noexcept -> void {
+    if (cleanup.obj_count == 0u || !cleanup.dst_table) {
         return;
     }
-    DoomedObjects doomed{};
-    {
-        Guard guard{m_lock};
-        auto const domain_id = find_domain_locked(domain_koid, &sandbox_token);
-        if (domain_id.is_none()) {
-            return;
-        }
-        auto const meta = m_domains.column<DomainMeta>(*domain_id);
-        if (!meta.has_value()) {
-            return;
-        }
-        auto const root_quota = (*meta)->root_quota;
-        if ((*meta)->handle_table) {
-            doomed.push_table(ustl::move((*meta)->handle_table));
-        }
-        if (auto *const space = m_domain_spaces[domain_id->index].load(std::memory_order_relaxed);
-            space != nullptr) {
-            space->live_generation.store(domain_id->generation + 1u, std::memory_order_release);
-            space->koid.store(0u, std::memory_order_relaxed);
-            space->packed_root_quota.store(0u, std::memory_order_relaxed);
-            auto _ = space->caps.drain_all([](ecs_cap::Capability const &) {});
-        }
-        auto _ = m_quotas.revoke(root_quota);
-        sweep_all_locked(doomed);
-    }
-}
-
-auto EventBroker::find_domain_locked(KoId const domain_koid, u64 *const token_io) const noexcept
-    -> ustl::Option<DomainId> {
-    if (domain_koid == 0) {
-        return ustl::none();
-    }
-    if (token_io != nullptr && *token_io != 0) {
-        auto const fast_id = unpack_domain_token(*token_io);
-        if (auto const meta = m_domains.column<DomainMeta>(fast_id);
-            meta.has_value() && (*meta)->koid == domain_koid) {
-            return ustl::some(fast_id);
-        }
-    }
-
-    std::array<DomainId, MAX_DOMAINS> live{};
-    usize live_count = 0;
-    m_domains.for_each_live([&](DomainId const id) { live[live_count++] = id; });
-    for (usize i = 0; i < live_count; ++i) {
-        if (auto const meta = m_domains.column<DomainMeta>(live[i]);
-            meta.has_value() && (*meta)->koid == domain_koid) {
-            if (token_io != nullptr) {
-                *token_io = pack_domain_token(live[i]);
-            }
-            return ustl::some(live[i]);
-        }
-    }
-    return ustl::none();
-}
-
-auto EventBroker::ensure_domain_locked(KoId const domain_koid, u64 *const token_io,
-                                       ustl::Arc<object::HandleTable> explicit_table) noexcept
-    -> std::expected<DomainId, Status> {
-    if (!explicit_table) {
-        if (auto *const cur = object::ProcessDispatcher::current();
-            cur != nullptr && cur->koid() == domain_koid) {
-            explicit_table = cur->handle_table_arc();
-        }
-    }
-    if (auto const existing = find_domain_locked(domain_koid, token_io); existing.is_some()) {
-        if (explicit_table) {
-            if (auto const meta = m_domains.column<DomainMeta>(*existing);
-                meta.has_value() && !(*meta)->handle_table) {
-                (*meta)->handle_table = ustl::move(explicit_table);
-            }
-        }
-        return *existing;
-    }
-    auto root_quota = m_quotas.create_root(DOMAIN_QUOTA_LIMIT);
-    if (!root_quota.has_value()) {
-        auto _ = m_quotas.reclaim_inactive();
-        root_quota = m_quotas.create_root(DOMAIN_QUOTA_LIMIT);
-        if (!root_quota.has_value()) {
-            return std::unexpected(to_status(root_quota.error()));
-        }
-    }
-    auto const allocated = m_domains.allocate(m_quotas, *root_quota,
-                                              DomainMeta{
-                                                  .koid = domain_koid,
-                                                  .root_quota = *root_quota,
-                                                  .handle_table = ustl::move(explicit_table),
-                                              });
-    if (!allocated.has_value()) {
-        auto _ = m_quotas.revoke(*root_quota);
-        auto _ = m_quotas.reclaim_inactive();
-        return std::unexpected(to_status(allocated.error()));
-    }
-
-    auto *space = m_domain_spaces[allocated->index].load(std::memory_order_relaxed);
-    if (space == nullptr) {
-        space = new (mm::ALLOC_KERNEL) DomainCapSpace{};
-        if (space == nullptr) {
-            auto _ = m_domains.destroy(m_quotas, *allocated);
-            auto _ = m_quotas.revoke(*root_quota);
-            auto _ = m_quotas.reclaim_inactive();
-            return std::unexpected(Status::NoMemory);
-        }
-        space->slot_index = allocated->index;
-        m_domain_spaces[allocated->index].store(space, std::memory_order_release);
-    }
-    auto _ = space->caps.sweep_revoked(m_quotas);
-    space->koid.store(domain_koid, std::memory_order_relaxed);
-    space->packed_root_quota.store(pack_quota_id(*root_quota), std::memory_order_relaxed);
-    space->live_generation.store(allocated->generation, std::memory_order_release);
-
-    m_live_domains.fetch_add(1u, std::memory_order_release);
-    if (token_io != nullptr) {
-        *token_io = pack_domain_token(*allocated);
-    }
-    return *allocated;
-}
-
-auto EventBroker::derive_session_quota_locked(ecs_cap::QuotaId const parent) noexcept
-    -> std::expected<ecs_cap::QuotaId, Status> {
-    auto derived = m_quotas.derive(parent, SESSION_QUOTA_LIMIT);
-    if (!derived.has_value() && derived.error() == ecs_cap::Err::PoolFull) {
-        auto _ = m_quotas.reclaim_inactive();
-        derived = m_quotas.derive(parent, SESSION_QUOTA_LIMIT);
-    }
-    if (!derived.has_value()) {
-        return std::unexpected(to_status(derived.error()));
-    }
-    return *derived;
-}
-
-auto EventBroker::is_live_entity_locked(ecs_cap::Capability const & /*cap*/) const noexcept
-    -> bool {
-    return false;
-}
-
-auto EventBroker::rollback_delegated_payload(DelegatedCapCleanup &cleanup) noexcept -> void {
-    if (cleanup.obj_count > 0u && cleanup.dst_table) {
-        for (u8 i = 0; i < cleanup.obj_count; ++i) {
-            if (cleanup.dst_obj_handles[i] != ours::Uandle::Invalid) {
-                // close(), not remove(): a handle revoked in between still goes back.
-                auto removed = cleanup.dst_table->close(cleanup.dst_obj_handles[i]);
-                if (cleanup.was_move && cleanup.src_table) {
-                    if (cleanup.moved_orig_objs[i]) {
-                        auto _ = cleanup.src_table->add(ustl::move(cleanup.moved_orig_objs[i]));
-                    } else if (removed) {
-                        auto _ = cleanup.src_table->add(ustl::move(removed));
-                    }
+    for (u8 i = 0; i < cleanup.obj_count; ++i) {
+        if (cleanup.dst_obj_handles[i] != ours::Uandle::Invalid) {
+            // close(), not remove(): a handle revoked in between still goes back.
+            auto removed = cleanup.dst_table->close(cleanup.dst_obj_handles[i]);
+            if (cleanup.was_move && cleanup.src_table) {
+                if (cleanup.moved_orig_objs[i]) {
+                    auto _ = cleanup.src_table->add(ustl::move(cleanup.moved_orig_objs[i]));
+                } else if (removed) {
+                    auto _ = cleanup.src_table->add(ustl::move(removed));
                 }
-            } else if (cleanup.was_move && cleanup.src_table && cleanup.moved_orig_objs[i]) {
-                auto _ = cleanup.src_table->add(ustl::move(cleanup.moved_orig_objs[i]));
             }
-        }
-        cleanup.obj_count = 0u;
-    }
-
-    if (cleanup.cap_count == 0u && !cleanup.minted_quota.alive()) {
-        return;
-    }
-
-    DoomedObjects doomed{};
-    Guard guard{m_lock};
-    auto *const dst_space =
-        cleanup.dst_domain.index < MAX_DOMAINS
-            ? m_domain_spaces[cleanup.dst_domain.index].load(std::memory_order_relaxed)
-            : nullptr;
-    auto *const src_space =
-        cleanup.src_domain.index < MAX_DOMAINS
-            ? m_domain_spaces[cleanup.src_domain.index].load(std::memory_order_relaxed)
-            : nullptr;
-
-    for (u8 i = 0; i < cleanup.cap_count; ++i) {
-        if (cleanup.installed_slots[i].alive() && dst_space != nullptr) {
-            auto _ = dst_space->caps.remove(cleanup.installed_slots[i]);
-        }
-        if (cleanup.has_retained_manage[i]) {
-            release_manage_ref_locked(cleanup.retained_manage_caps[i], /*force_destroy=*/false,
-                                      doomed);
-        }
-        if (cleanup.was_move && cleanup.moved_caps[i].kind != ecs_cap::PrimitiveKind::None) {
-            if (src_space != nullptr) {
-                auto _ = src_space->caps.insert_reclaiming(cleanup.moved_caps[i], m_quotas);
-            } else if (ecs_cap::has_all(cleanup.moved_caps[i].rights, ecs_cap::Rights::Manage)) {
-                release_manage_ref_locked(cleanup.moved_caps[i], /*force_destroy=*/false, doomed);
-            }
+        } else if (cleanup.was_move && cleanup.src_table && cleanup.moved_orig_objs[i]) {
+            auto _ = cleanup.src_table->add(ustl::move(cleanup.moved_orig_objs[i]));
         }
     }
-    if (cleanup.minted_quota.alive()) {
-        auto _ = m_quotas.revoke(cleanup.minted_quota);
-        auto _ = m_quotas.reclaim_inactive();
-    }
-    cleanup.cap_count = 0u;
-    cleanup.minted_quota = {};
+    cleanup.obj_count = 0u;
 }
 
-auto EventBroker::prepare_delegated_payload(DomainId const sender_domain,
-                                            DomainCapSpace &sender_space, DomainId const dst_domain,
+auto EventBroker::prepare_delegated_payload(ustl::Arc<object::HandleTable> src_table,
+                                            ustl::Arc<object::HandleTable> dst_table,
                                             ::event_ring::SubmissionEntry const &sqe,
                                             ::event_ring::CompletionEntry &cqe,
-                                            DelegatedCapCleanup &cleanup) noexcept -> bool {
+                                            DelegatedPayloadCleanup &cleanup) noexcept -> bool {
     if (sqe.mode == ::event_ring::PayloadMode::Inline) {
         return true;
     }
-
-    auto resolve_domain_tables =
-        [&](ustl::Arc<object::HandleTable> *const src_out,
-            ustl::Arc<object::HandleTable> *const dst_out) noexcept -> bool {
-        {
-            Guard guard{m_lock};
-            auto const src_meta = m_domains.column<DomainMeta>(sender_domain);
-            auto const dst_meta = m_domains.column<DomainMeta>(dst_domain);
-            if (!src_meta.has_value() || !dst_meta.has_value()) {
-                return false;
-            }
-            *src_out = (*src_meta)->handle_table;
-            *dst_out = (*dst_meta)->handle_table;
-        }
-        if (!*src_out) {
-            if (auto *const cur = object::ProcessDispatcher::current();
-                cur != nullptr &&
-                cur->koid() == sender_space.koid.load(std::memory_order_acquire)) {
-                *src_out = cur->handle_table_arc();
-            }
-        }
-        return static_cast<bool>(*src_out) && static_cast<bool>(*dst_out);
-    };
+    if (!src_table || !dst_table) {
+        return false;
+    }
+    bool const same_table = (src_table.as_ptr() == dst_table.as_ptr());
 
     if (sqe.mode == ::event_ring::PayloadMode::FrameSlice) {
         auto const slice = sqe.read_frame_slice();
         if (!slice.has_value() || !is_object_uandle(slice->frame)) {
             return false;
         }
-        ustl::Arc<object::HandleTable> src_table{};
-        ustl::Arc<object::HandleTable> dst_table{};
-        if (!resolve_domain_tables(&src_table, &dst_table)) {
-            return false;
-        }
         ustl::Arc<object::VmoDispatcher> vmo_disp{};
         Rights held_rights = Rights::None;
-        auto const required = (sender_domain == dst_domain)
-                                  ? (Rights::Read | Rights::Duplicate)
-                                  : (Rights::Read | Rights::Duplicate | Rights::Transfer);
+        auto const required = same_table ? (Rights::Read | Rights::Duplicate)
+                                         : (Rights::Read | Rights::Duplicate | Rights::Transfer);
         if (src_table->get_dispatcher_with_rights(slice->frame, required, &vmo_disp,
                                                   &held_rights) != Status::Ok) {
             return false;
@@ -2718,14 +2000,11 @@ auto EventBroker::prepare_delegated_payload(DomainId const sender_domain,
             return false;
         }
         auto const dst_h = dst_table->add(ustl::move(borrowed));
-        cleanup = DelegatedCapCleanup{
-            .src_domain = sender_domain,
-            .dst_domain = dst_domain,
-            .cap_count = 0,
-            .was_move = false,
-            .src_table = ustl::move(src_table),
-            .dst_table = ustl::move(dst_table),
+        cleanup = DelegatedPayloadCleanup{
+            .src_table = src_table,
+            .dst_table = dst_table,
             .obj_count = 1,
+            .was_move = false,
         };
         cleanup.dst_obj_handles[0] = dst_h;
         ::event_ring::FrameSliceDesc delivered = *slice;
@@ -2758,37 +2037,17 @@ auto EventBroker::prepare_delegated_payload(DomainId const sender_domain,
         return false;
     }
 
-    bool has_any_obj = false;
-    bool has_any_cap = false;
     for (u8 i = 0; i < xfer->count; ++i) {
-        auto const h = xfer->handles[i];
-        if (h == ours::Uandle::Invalid || is_reply_uandle(h)) {
+        if (!is_object_uandle(xfer->handles[i])) {
             return false;
         }
-        if (is_cap_uandle(h)) {
-            if (frame_slice) {
-                return false;
-            }
-            has_any_cap = true;
-        } else {
-            has_any_obj = true;
-        }
     }
 
-    ustl::Arc<object::HandleTable> src_table{};
-    ustl::Arc<object::HandleTable> dst_table{};
-    if (has_any_obj && !resolve_domain_tables(&src_table, &dst_table)) {
-        return false;
-    }
-
-    cleanup = DelegatedCapCleanup{
-        .src_domain = sender_domain,
-        .dst_domain = dst_domain,
-        .cap_count = 0,
-        .was_move = is_move,
+    cleanup = DelegatedPayloadCleanup{
         .src_table = src_table,
         .dst_table = dst_table,
         .obj_count = 0,
+        .was_move = is_move,
     };
     ::event_ring::HandleTransferDesc delivered = *xfer;
 
@@ -2803,209 +2062,80 @@ auto EventBroker::prepare_delegated_payload(DomainId const sender_domain,
         return false;
     };
 
-    if (has_any_obj) {
-        auto const req_rights = xfer->rights_mask;
-        if (is_move) {
-            std::array<ours::Uandle, ::event_ring::HANDLE_XFER_MAX> obj_vals{};
-            std::array<u8, ::event_ring::HANDLE_XFER_MAX> obj_slots{};
-            u32 obj_n = 0;
-            for (u8 i = 0; i < xfer->count; ++i) {
-                if (!is_cap_uandle(xfer->handles[i])) {
-                    obj_vals[obj_n] = xfer->handles[i];
-                    obj_slots[obj_n] = i;
-                    ++obj_n;
-                }
+    auto const req_rights = xfer->rights_mask;
+    if (is_move) {
+        std::array<ustl::Box<object::Handle>, ::event_ring::HANDLE_XFER_MAX> taken{};
+        auto const rm_st = src_table->remove_for_transfer(xfer->handles.data(), xfer->count,
+                                                          nullptr, taken.data());
+        for (u8 i = 0; i < xfer->count; ++i) {
+            if (taken[i]) {
+                cleanup.moved_orig_objs[i] = ustl::move(taken[i]);
+                cleanup.obj_count = i + 1u;
             }
-            std::array<ustl::Box<object::Handle>, ::event_ring::HANDLE_XFER_MAX> taken{};
-            auto const rm_st =
-                src_table->remove_for_transfer(obj_vals.data(), obj_n, nullptr, taken.data());
-            for (u32 k = 0; k < obj_n; ++k) {
-                auto const i = obj_slots[k];
-                if (taken[k]) {
-                    cleanup.moved_orig_objs[i] = ustl::move(taken[k]);
-                    if (i + 1u > cleanup.obj_count) {
-                        cleanup.obj_count = i + 1u;
-                    }
-                }
-            }
-            if (rm_st != Status::Ok) {
+        }
+        if (rm_st != Status::Ok) {
+            return rollback_all();
+        }
+        for (u8 i = 0; i < xfer->count; ++i) {
+            auto &orig = cleanup.moved_orig_objs[i];
+            auto const type = orig->dispatcher()->type();
+            auto const held_rights = orig->rights();
+            if (type == ObjectType::Channel || type == ObjectType::Port ||
+                (frame_slice && (type != ObjectType::Vmo || !(held_rights & Rights::Read))) ||
+                (req_rights != Rights::SameRights &&
+                 (std::to_underlying(req_rights) & ~std::to_underlying(held_rights)) != 0u)) {
                 return rollback_all();
             }
-            for (u32 k = 0; k < obj_n; ++k) {
-                auto const i = obj_slots[k];
-                auto &orig = cleanup.moved_orig_objs[i];
-                auto const type = orig->dispatcher()->type();
-                auto const held_rights = orig->rights();
-                if (type == ObjectType::Channel || type == ObjectType::Port ||
-                    (frame_slice && (type != ObjectType::Vmo || !(held_rights & Rights::Read))) ||
-                    (req_rights != Rights::SameRights &&
-                     (std::to_underlying(req_rights) & ~std::to_underlying(held_rights)) != 0u)) {
+            if (req_rights != Rights::SameRights && req_rights != held_rights) {
+                auto narrowed = object::Handle::clone(orig.as_ptr_mut(), req_rights);
+                if (!narrowed) {
                     return rollback_all();
                 }
-                if (req_rights != Rights::SameRights && req_rights != held_rights) {
-                    auto narrowed = object::Handle::clone(orig.as_ptr_mut(), req_rights);
-                    if (!narrowed) {
-                        return rollback_all();
-                    }
-                    staged_objs[i] = ustl::move(narrowed);
-                } else {
-                    staged_objs[i] = ustl::move(orig);
-                }
-            }
-        } else {
-            for (u8 i = 0; i < xfer->count; ++i) {
-                auto const src_h = xfer->handles[i];
-                if (is_cap_uandle(src_h)) {
-                    continue;
-                }
-                ustl::Arc<object::Dispatcher> disp{};
-                Rights held_rights = Rights::None;
-                if (src_table->get_untyped(src_h, &disp, &held_rights) != Status::Ok ||
-                    (disp->type() == ObjectType::Channel || disp->type() == ObjectType::Port) ||
-                    (frame_slice &&
-                     (disp->type() != ObjectType::Vmo || !(held_rights & Rights::Read))) ||
-                    (sender_domain != dst_domain && !(held_rights & Rights::Transfer))) {
-                    return rollback_all();
-                }
-                if (mint_badge) {
-                    ustl::Box<object::Handle> minted{};
-                    if (src_table->mint(src_h, req_rights, xfer->aux_badge, &minted) !=
-                        Status::Ok) {
-                        return rollback_all();
-                    }
-                    staged_objs[i] = ustl::move(minted);
-                } else {
-                    ustl::Box<object::Handle> dup{};
-                    if (src_table->duplicate(src_h, req_rights, &dup) != Status::Ok) {
-                        return rollback_all();
-                    }
-                    staged_objs[i] = ustl::move(dup);
-                }
+                staged_objs[i] = ustl::move(narrowed);
+            } else {
+                staged_objs[i] = ustl::move(orig);
             }
         }
-    }
-
-    if (has_any_cap) {
-        if (has_unknown_cap_user_rights(xfer->rights_mask)) {
-            return rollback_all();
-        }
-
-        bool caps_ok = true;
-        {
-            Guard guard{m_lock};
-            auto *const dst_space = resolve_domain_by_id_fast(dst_domain);
-            if (dst_space == nullptr) {
-                caps_ok = false;
-            }
-
-            for (u8 i = 0; caps_ok && i < xfer->count; ++i) {
-                auto const src_h = xfer->handles[i];
-                if (!is_cap_uandle(src_h)) {
-                    continue;
-                }
-                auto const src_slot = cap_uandle_to_slot(src_h);
-                auto required =
-                    (sender_domain == dst_domain) ? ecs_cap::Rights::None : ecs_cap::Rights::Grant;
-                if (!is_move && !mint_badge) {
-                    required = required | ecs_cap::Rights::Duplicate;
-                }
-                auto const src_cap = sender_space.caps.resolve(src_slot, required);
-                if (!src_cap.has_value() || !m_quotas.is_active(src_cap->quota) ||
-                    !is_live_entity_locked(*src_cap)) {
-                    caps_ok = false;
-                    break;
-                }
-                if (!mint_badge && xfer->rights_mask != Rights::SameRights) {
-                    auto const held = ecs_to_user_rights(src_cap->rights);
-                    if ((std::to_underlying(xfer->rights_mask) & ~std::to_underlying(held)) != 0u) {
-                        caps_ok = false;
-                        break;
-                    }
-                }
-                auto const ecs_mask = user_rights_to_ecs_for_kind(src_cap->kind, xfer->rights_mask);
-                auto const new_badge = mint_badge ? xfer->aux_badge : u64{0};
-                auto derived = src_cap->attenuate(ecs_mask, new_badge);
-                if (!derived.has_value()) {
-                    caps_ok = false;
-                    break;
-                }
-
-                if (is_move) {
-                    auto const removed = sender_space.caps.remove(src_slot);
-                    if (!removed.has_value()) {
-                        caps_ok = false;
-                        break;
-                    }
-                    cleanup.moved_caps[i] = *removed;
-                    cleanup.cap_count = i + 1u;
-                    if (removed->badge == 0u &&
-                        ecs_cap::has_all(removed->rights, ecs_cap::Rights::Manage) &&
-                        !ecs_cap::has_all(derived->rights, ecs_cap::Rights::Manage)) {
-                        caps_ok = false;
-                        break;
-                    }
-                } else {
-                    if (new_badge != 0u) {
-                        auto const session_q = derive_session_quota_locked(src_cap->quota);
-                        if (!session_q.has_value()) {
-                            caps_ok = false;
-                            break;
-                        }
-                        cleanup.minted_quota = *session_q;
-                        derived->quota = *session_q;
-                    }
-                    if (derived->badge == 0u &&
-                        ecs_cap::has_all(derived->rights, ecs_cap::Rights::Manage)) {
-                        if (!retain_manage_ref_locked(*derived)) {
-                            caps_ok = false;
-                            break;
-                        }
-                        cleanup.retained_manage_caps[i] = *derived;
-                        cleanup.has_retained_manage[i] = true;
-                        cleanup.cap_count = i + 1u;
-                    }
-                }
-
-                auto const installed = dst_space->caps.insert_reclaiming(*derived, m_quotas);
-                if (!installed.has_value()) {
-                    caps_ok = false;
-                    break;
-                }
-                cleanup.installed_slots[i] = *installed;
-                cleanup.cap_count = i + 1u;
-                delivered.handles[i] = slot_to_cap_uandle(*installed);
-                if (xfer->count == 1u) {
-                    delivered.rights_mask = ecs_to_user_rights(derived->rights);
-                }
-            }
-        }
-
-        if (!caps_ok) {
-            return rollback_all();
-        }
-    }
-
-    if (has_any_obj) {
+    } else {
         for (u8 i = 0; i < xfer->count; ++i) {
-            if (!is_cap_uandle(xfer->handles[i]) && staged_objs[i]) {
-                auto const final_rights = staged_objs[i]->rights();
-                if (auto ring_disp =
-                        staged_objs[i]->dispatcher().downcast<object::EventRingDispatcher>();
-                    ring_disp && !!(final_rights & Rights::Read)) {
-                    auto const ring_id = unpack_ring_id(ring_disp->ring_id());
-                    if (ring_is_live(ring_id)) {
-                        m_ring_runtimes[ring_id.index].packed_consumer_domain.store(
-                            pack_domain_token(dst_domain), std::memory_order_release);
-                    }
-                }
-                auto const new_h = dst_table->add(ustl::move(staged_objs[i]));
-                cleanup.dst_obj_handles[i] = new_h;
-                cleanup.obj_count = i + 1u;
-                delivered.handles[i] = new_h;
-                if (xfer->count == 1u) {
-                    delivered.rights_mask = final_rights;
-                }
+            auto const src_h = xfer->handles[i];
+            ustl::Arc<object::Dispatcher> disp{};
+            Rights held_rights = Rights::None;
+            if (src_table->get_untyped(src_h, &disp, &held_rights) != Status::Ok ||
+                (disp->type() == ObjectType::Channel || disp->type() == ObjectType::Port) ||
+                (frame_slice &&
+                 (disp->type() != ObjectType::Vmo || !(held_rights & Rights::Read))) ||
+                (!same_table && !(held_rights & Rights::Transfer))) {
+                return rollback_all();
             }
+            if (mint_badge) {
+                ustl::Box<object::Handle> minted{};
+                if (src_table->mint(src_h, req_rights, xfer->aux_badge, &minted) != Status::Ok) {
+                    return rollback_all();
+                }
+                staged_objs[i] = ustl::move(minted);
+            } else {
+                ustl::Box<object::Handle> dup{};
+                if (src_table->duplicate(src_h, req_rights, &dup) != Status::Ok) {
+                    return rollback_all();
+                }
+                staged_objs[i] = ustl::move(dup);
+            }
+        }
+    }
+
+    for (u8 i = 0; i < xfer->count; ++i) {
+        auto const final_rights = staged_objs[i]->rights();
+        if (auto ring_disp = staged_objs[i]->dispatcher().downcast<object::EventRingDispatcher>();
+            ring_disp && !!(final_rights & Rights::Read)) {
+            set_ring_receiver_table(unpack_ring_id(ring_disp->ring_id()), dst_table);
+        }
+        auto const new_h = dst_table->add(ustl::move(staged_objs[i]));
+        cleanup.dst_obj_handles[i] = new_h;
+        cleanup.obj_count = i + 1u;
+        delivered.handles[i] = new_h;
+        if (xfer->count == 1u) {
+            delivered.rights_mask = final_rights;
         }
     }
 
@@ -3026,111 +2156,10 @@ auto EventBroker::drop_replies_for_ring_locked(RingId const dead_ring) noexcept 
             bits &= (bits - 1u);
             if (rt.reply_entries[s].client_reply_ring == dead_ring) {
                 rt.reply_used_mask &= ~(u64{1} << s);
-                rt.reply_gens[s] = (rt.reply_gens[s] + 1u) & CAP_GENERATION_MASK;
+                rt.reply_gens[s] = (rt.reply_gens[s] + 1u) & REPLY_GENERATION_MASK;
             }
         }
     }
-}
-
-auto EventBroker::sweep_all_locked(DoomedObjects &doomed) noexcept -> void {
-    for (u32 d = 0; d < MAX_DOMAINS; ++d) {
-        if (auto *const space = m_domain_spaces[d].load(std::memory_order_relaxed);
-            space != nullptr) {
-            auto _ = space->caps.sweep_revoked(m_quotas);
-        }
-    }
-
-    fail_revoked_replies_locked();
-
-    auto &scratch = m_sweep_scratch;
-
-    usize nr_live_doms = 0;
-    m_domains.for_each_live([&](DomainId const id) { scratch.doms[nr_live_doms++] = id; });
-    for (usize i = 0; i < nr_live_doms; ++i) {
-        if (auto const meta = m_domains.column<DomainMeta>(scratch.doms[i]);
-            meta.has_value() && !m_quotas.is_active((*meta)->root_quota) && (*meta)->handle_table) {
-            doomed.push_table(ustl::move((*meta)->handle_table));
-        }
-    }
-
-    u32 reclaimed_domains = 0;
-    auto _ = m_domains.sweep_revoked(m_quotas, [&](u32 const idx) {
-        if (auto *const space = m_domain_spaces[idx].load(std::memory_order_relaxed);
-            space != nullptr) {
-            auto const cur = space->live_generation.load(std::memory_order_relaxed);
-            if ((cur & 1u) != 0u) {
-                space->live_generation.store(cur + 1u, std::memory_order_release);
-            }
-            space->koid.store(0u, std::memory_order_relaxed);
-            space->packed_root_quota.store(0u, std::memory_order_relaxed);
-        }
-        ++reclaimed_domains;
-    });
-    if (reclaimed_domains > 0u) {
-        m_live_domains.fetch_sub(reclaimed_domains, std::memory_order_release);
-    }
-    auto _ = m_quotas.reclaim_inactive();
-}
-
-// =============================================================================
-// Capability Transfer and HandleTransfer
-// =============================================================================
-
-auto EventBroker::extract_cap_for_transfer(KoId const domain_koid, ours::Uandle const handle,
-                                           ecs_cap::Capability *const out_cap,
-                                           bool *const out_had_grant, u64 *const token_io)
-    -> Status {
-    if (!is_cap_uandle(handle)) {
-        return Status::BadHandle;
-    }
-    auto *const space = resolve_domain_fast(domain_koid, token_io);
-    if (space == nullptr) {
-        return Status::BadHandle;
-    }
-    auto const removed = space->caps.remove(cap_uandle_to_slot(handle));
-    if (!removed.has_value()) {
-        return to_status(removed.error());
-    }
-    if (!m_quotas.is_active(removed->quota)) {
-        return Status::BadHandle;
-    }
-    *out_had_grant = ecs_cap::has_all(removed->rights, ecs_cap::Rights::Grant);
-    *out_cap = *removed;
-    return Status::Ok;
-}
-
-auto EventBroker::install_extracted_cap(KoId const dst_domain_koid,
-                                        ustl::Arc<object::HandleTable> dst_table,
-                                        ecs_cap::Capability const &cap, ours::Uandle *const out,
-                                        u64 *const dst_token_io) -> Status {
-    auto *dst_space = resolve_domain_fast(dst_domain_koid, dst_token_io);
-    if (dst_space == nullptr) {
-        Guard guard{m_lock};
-        auto const dom = ensure_domain_locked(dst_domain_koid, dst_token_io, ustl::move(dst_table));
-        if (!dom.has_value()) {
-            return dom.error();
-        }
-        dst_space = m_domain_spaces[dom->index].load(std::memory_order_relaxed);
-    }
-    if (dst_space == nullptr) {
-        return Status::InternalError;
-    }
-
-    auto const slot = dst_space->caps.insert_reclaiming(cap, m_quotas);
-    if (!slot.has_value()) {
-        return to_status(slot.error());
-    }
-    *out = slot_to_cap_uandle(*slot);
-    return Status::Ok;
-}
-
-auto EventBroker::release_extracted_cap(ecs_cap::Capability const &cap) noexcept -> void {
-    if (cap.badge != 0u || !ecs_cap::has_all(cap.rights, ecs_cap::Rights::Manage)) {
-        return;
-    }
-    DoomedObjects doomed{};
-    Guard guard{m_lock};
-    release_manage_ref_locked(cap, /*force_destroy=*/false, doomed);
 }
 
 } // namespace ours::event_ring_k

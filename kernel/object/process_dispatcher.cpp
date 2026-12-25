@@ -31,9 +31,6 @@ constexpr auto SHARED_ASPACE_BASE = PRIVATE_ASPACE_BASE + PRIVATE_ASPACE_SIZE + 
 [[maybe_unused]]
 constexpr auto SHARED_ASPACE_SIZE = ours::USER_ASPACE_SIZE - ours::USER_ASPACE_RESTRICTED_SIZE;
 
-constinit std::atomic<ours::object::ProcessDispatcher::SandboxTeardownFn> SANDBOX_TEARDOWN_HOOK{
-    nullptr};
-
 } // namespace
 
 namespace ours::object {
@@ -138,10 +135,6 @@ auto ProcessDispatcher::current() -> Self * {
     return &thread->process();
 }
 
-auto ProcessDispatcher::set_sandbox_teardown_hook(SandboxTeardownFn const hook) noexcept -> void {
-    SANDBOX_TEARDOWN_HOOK.store(hook, std::memory_order_release);
-}
-
 /// The order the steps are in is the whole of it. The handle goes into the
 /// table before the thread starts, because a thread that is runnable can run
 /// this instant, on another CPU, and its first act may be to use the value it
@@ -192,19 +185,6 @@ auto ProcessDispatcher::start(ThreadDispatcher &thread, VirtAddr const entry, Vi
         auto _ = m_handle_table->remove(arg1_value);
     }
     return status;
-}
-
-auto ProcessDispatcher::start_with_raw_arg1(ThreadDispatcher &thread, VirtAddr const entry,
-                                            VirtAddr const stack, ours::Uandle const raw_arg1,
-                                            usize const arg2) -> Status {
-    m_canary.verify<Self>();
-    DEBUG_ASSERT(&thread.process() == this, "a process starts one of its own threads");
-
-    if (!m_aspace->has_vdso()) {
-        return Status::BadState;
-    }
-    return thread.start(
-        {.entry = entry, .stack = stack, .arg1 = std::to_underlying(raw_arg1), .arg2 = arg2}, true);
 }
 
 /// Makes |thread| one of this process's running threads.
@@ -452,10 +432,6 @@ auto ProcessDispatcher::finish_dead_transition() -> void {
     auto _ = m_aspace->destroy();
 
     auto const closed = m_handle_table->clean();
-    auto const sandbox = m_sandbox_token.exchange(0, std::memory_order_acq_rel);
-    if (auto const hook = SANDBOX_TEARDOWN_HOOK.load(std::memory_order_acquire); hook != nullptr) {
-        hook(koid(), sandbox);
-    }
     log::debug("object: process '{}' (koid {}) dead, {} handles closed", name(), koid(), closed);
 
     // TERMINATED last, once everything above is done: a waiter woken by it may

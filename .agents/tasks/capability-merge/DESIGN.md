@@ -178,6 +178,13 @@ A VMO and not a Channel is first (decided 2026-12-22). A channel handle carries 
 - `event_source_create(Uandle::Invalid, EVENT_SOURCE_TIMER, ...)` now creates a `TimerDispatcher` handle directly in the process's `HandleTable` without touching `EventBroker`; passing any object handle returns `Status::BadType`.
 - `commit_fast_inline_run` routes `TimerOp::{ArmAbsolute, Cancel}` directly on `object::TimerDispatcher` handles (`Rights::Read`), leaving zero `0b01` capability types in `EventBroker`. Updated `shell_tests` to wait for `gen1_proc` termination via `object_wait_one`, and updated `EventRing.TimerDispatcherAndAtomicSqeChain` to verify timer expiry, signal assertion, cancel, and credit release on `on_zero_handles()`.
 
+### Step 5, as built (2026-12-25)
+
+- Removed all remaining `CapTable`, `DomainCapSpace`, `QuotaLedger`, `MAX_DOMAINS = 64`, `is_cap_uandle` (`0b01`), and `ecs_cap` dependencies from `EventBroker`, `cap_uandle.hpp`, `kernel/lib/event_ring_k/BUILD.gn`, and `kernel/lib/syscall/src/{handle,process,event_ring}.cpp`.
+- Removed `ProcessDispatcher::sandbox_token()`, `set_sandbox_teardown_hook()`, `m_sandbox_token`, and `start_with_raw_arg1()` from `kernel/object/process_dispatcher.{hpp,cpp}`; process exit now tears down all EventRing resources purely through `m_handle_table->clean()` and `EventRingDispatcher::on_zero_handles()`.
+- `RingRuntime` now stores its receiving `ustl::Arc<object::HandleTable>` (with an atomic `receiver_table_koid` fast check) directly, eliminating the 64-process domain ceiling; `EventRingDispatcher::~EventRingDispatcher()` also guards `teardown_once()` so even failed creation before handle insertion releases its ring slot.
+- Updated `event_ring_test.cpp` (adding `MoreThanSixtyFourTablesCanUseEventRings`) and `ipc_bench.cpp` to pass `HandleTable` directly without synthetic domains or `reclaim_domain`.
+
 ### Counterparts
 A badge on a shared receiving end is seL4's `seL4_CNode_Mint`, and revoking it is `seL4_CNode_Revoke`. Zircon has neither: a server holds one channel per client and closes it. This is a departure from Zircon, to be recorded in the layering reference if accepted.
 

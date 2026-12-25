@@ -4,9 +4,6 @@
 
 #include <algorithm>
 
-#include <event_ring_k/cap_uandle.hpp>
-#include <event_ring_k/event_broker.hpp>
-#include <ours/event_ring.hpp>
 #include <ours/object/handle.hpp>
 #include <ours/object/handle_table.hpp>
 #include <ours/object/job_dispatcher.hpp>
@@ -130,66 +127,6 @@ auto process_start(ours::Uandle const process, ours::Uandle const thread, VirtAd
     ustl::Arc<object::ThreadDispatcher> first;
     auto const process_status = table.get_dispatcher(process, Rights::Write, &target);
     auto const thread_status = table.get_dispatcher(thread, Rights::Write, &first);
-
-    if (event_ring_k::is_cap_uandle(arg1)) {
-        auto &broker = event_ring_k::EventBroker::global();
-        auto const before_tok = caller->sandbox_token();
-        auto caller_tok = before_tok;
-        ecs_cap::Capability extracted{};
-        bool had_grant = false;
-        auto const took = broker.extract_cap_for_transfer(caller->koid(), arg1, &extracted,
-                                                          &had_grant, &caller_tok);
-        if (caller_tok != 0 && caller_tok != before_tok) {
-            caller->set_sandbox_token(caller_tok);
-        }
-        auto discard_extracted = [&]() noexcept {
-            if (took == Status::Ok) {
-                broker.release_extracted_cap(extracted);
-            }
-        };
-
-        if (process_status != Status::Ok) {
-            discard_extracted();
-            return process_status;
-        }
-        if (thread_status != Status::Ok) {
-            discard_extracted();
-            return thread_status;
-        }
-        if (took != Status::Ok) {
-            return Status::BadHandle;
-        }
-        if (&first->process() != target.as_ptr()) {
-            discard_extracted();
-            return Status::AccessDenied;
-        }
-        if (!had_grant) {
-            discard_extracted();
-            return Status::AccessDenied;
-        }
-        if (!target->has_vdso()) {
-            discard_extracted();
-            return Status::BadState;
-        }
-
-        auto target_tok = target->sandbox_token();
-        ours::Uandle installed = ours::Uandle::Invalid;
-        if (auto const st = broker.install_extracted_cap(target->koid(), target->handle_table_arc(),
-                                                         extracted, &installed, &target_tok);
-            st != Status::Ok) {
-            discard_extracted();
-            return st;
-        }
-        if (target_tok != 0) {
-            target->set_sandbox_token(target_tok);
-        }
-        auto const target_arg1 = installed;
-        auto const started = target->start_with_raw_arg1(*first, entry, stack, target_arg1, arg2);
-        if (started != Status::Ok) {
-            auto _ = broker.close_cap_handle(target->koid(), installed, &target_tok);
-        }
-        return started;
-    }
 
     ustl::Box<object::Handle> handed;
     if (arg1 != ours::Uandle::Invalid) {
