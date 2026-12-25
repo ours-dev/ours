@@ -7,4 +7,4 @@ Written by `./ours ticket`; do not edit.
 | T-0001 | Low | done | 2027-02-23 | agents/claude/fadcc1d8 | tools/check | The tasks template names Status values the document lint refuses |
 | T-0002 | Medium | open | 2027-01-08 | - | system/lib/eftl | Fix 6 bitrotted eftl host tests and re-enable in //:host_tests |
 | T-0003 | Medium | open | 2027-01-08 | - | system/lib/metrics | Fix metrics::MetricArena protected constructor compile error and wire //system/lib/metrics:tests |
-| T-0004 | Low | open | 2027-02-23 | - | docs | kernel-design task.md describes a discipline dispatch that no longer exists |
+| T-0004 | Low | claimed | 2027-02-23 | agents/claude/425451573994 | docs | kernel-design task.md describes a discipline dispatch that no longer exists |
