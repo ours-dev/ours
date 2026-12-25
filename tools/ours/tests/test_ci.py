@@ -214,6 +214,7 @@ class VerifyTest(unittest.TestCase):
         skipped = [command[i + 1] for i, word in enumerate(command) if word == "--ktest-skip"]
         self.assertEqual(skipped, list(ci.KTEST_SKIPPED))
         self.assertIn("Timer.ForwardLatenessHoldOffAndRestartCancel", skipped)
+        self.assertIn("--all", command)
 
 
 class NightlyTest(unittest.TestCase):
@@ -233,7 +234,9 @@ class NightlyTest(unittest.TestCase):
         self.assertEqual(status, 0)
         self.assertEqual(list(boots), ["high-mem", "numa"])
         self.assertIn("--no-tests", boots["high-mem"])
+        self.assertNotIn("--all", boots["high-mem"])
         self.assertNotIn("--no-tests", boots["numa"])
+        self.assertIn("--all", boots["numa"])
         skipped = [boots["numa"][i + 1] for i, word in enumerate(boots["numa"])
                    if word == "--ktest-skip"]
         self.assertEqual(skipped, list(ci.KTEST_SKIPPED))

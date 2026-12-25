@@ -227,10 +227,11 @@ def check(base: str) -> bool:
 
 
 def runner_test(out: str, timeout: float, *flags: str) -> list[str]:
-    """`./ours test` as a CI runner runs it: without KTEST_SKIPPED."""
+    """`./ours test` as a CI runner runs it: full ktest without KTEST_SKIPPED."""
+    extra = () if "--no-tests" in flags else ("--all",)
     skip = [flag for name in KTEST_SKIPPED for flag in ("--ktest-skip", name)]
     return [*command("test"), "--out", out, "--product", PRODUCT,
-            "--timeout", str(timeout), *skip, *flags]
+            "--timeout", str(timeout), *extra, *skip, *flags]
 
 
 def verify(out: str, timeout: float) -> bool:

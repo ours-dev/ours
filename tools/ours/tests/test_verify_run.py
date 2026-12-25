@@ -64,6 +64,7 @@ class Tests(unittest.TestCase):
             run.boot(self.out, "up", self.stamp)
         command, _, env, _ = ran.call_args[0]
         self.assertIn("up", command[command.index("--profile") + 1:][:1])
+        self.assertIn("--all", command)
         self.assertEqual((env.get("SMP"), env.get("NUMA"), env.get("HOME")), (None, None, "/h"))
 
     def test_unchanged_images_are_not_booted_again(self):

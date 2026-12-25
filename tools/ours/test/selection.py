@@ -90,6 +90,27 @@ def all_but(skip: list[str], kernel: list[str], limit: int) -> tuple[list[str], 
     return ["ktest sel=" + ":".join(group) for group in groups], len(left)
 
 
+def only_suites(wanted: list[str], skip: list[str], kernel: list[str],
+                limit: int) -> tuple[list[str], int]:
+    """The `ktest sel=` lines of |limit| characters that run the tests matching
+    |wanted| (bare suite names like 'Port' or patterns like 'Port.Case*') minus
+    |skip|, and how many they run."""
+    wanted_patterns = [name if "." in name else f"{name}.*" for name in wanted]
+    selected = [
+        test for test in kernel
+        if any(glob(pat, test) or glob(pat + "/*", test) for pat in wanted_patterns)
+        and not any(glob(name, test) or glob(name + "/*", test) for name in skip)
+    ]
+    if not selected:
+        return [], 0
+    selected_set = set(selected)
+    partial = {test.split(".")[0] for test in kernel if test not in selected_set}
+    patterns = [test if (suite := test.split(".")[0]) in partial else f"{suite}.*"
+                for test in selected]
+    groups = ktest_lines(list(dict.fromkeys(patterns)), limit)
+    return ["ktest sel=" + ":".join(group) for group in groups], len(selected)
+
+
 def select(names: list[str], host: list[tuple[str, str]], cases: dict[str, list[str]],
            kernel: list[str], line_limit: int | None = None) -> Selection:
     """What |names| mean among the host programs |host| (label, file), the

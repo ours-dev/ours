@@ -122,8 +122,8 @@ def boot(out: Path, profile: str, stamp: Path) -> bool:
     machine is: what the shell running ninja has set for it is dropped."""
     machine = {name.upper() for name in profiles.MACHINE}
     env = {name: value for name, value in os.environ.items() if name not in machine}
-    test = command("test", "--out", out, "--profile", profile, "--no-build", "--no-host-tests",
-                   "--timeout", "90")
+    test = command("test", "--out", out, "--profile", profile, "--all", "--no-build",
+                   "--no-host-tests", "--timeout", "90")
     return run_command(test, stamp, env, ROOT)
 
 
