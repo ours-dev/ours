@@ -95,7 +95,7 @@ auto make_bootfs_launcher(Uandle const bootfs, Uandle const vmex, Uandle const v
     // answers, so it is given a duplicate:
     // the caller keeps |bootfs|.
     Uandle copy = ours::Uandle::Invalid;
-    if (auto const status = ours::handle_duplicate(bootfs, ours::Rights::SameRights, &copy);
+    if (auto const status = ours::uandle_duplicate(bootfs, ours::Rights::SameRights, &copy);
         status != Status::Ok) {
         return ustl::err(unmapped("duplicating the BootFS", status));
     }
@@ -136,7 +136,7 @@ auto launch_from_bootfs(BootfsLauncher const &launcher, Uandle const job,
     if (status != Status::Ok) {
         // start() would have consumed it; a launch that never got that far
         // consumes it here, so that the caller's rule is the same either way.
-        auto _ = ours::handle_close(bootstrap);
+        auto _ = ours::uandle_close(bootstrap);
         return ustl::err(status);
     }
 
@@ -151,7 +151,7 @@ auto launch_from_bootfs(BootfsLauncher const &launcher, Uandle const job,
             ours::vmo_create_child(launcher.executable, ours::VmoChildOptions::Slice,
                                    entry.data_offset, entry.data_size, &file);
         sliced != Status::Ok) {
-        auto _ = ours::handle_close(bootstrap);
+        auto _ = ours::uandle_close(bootstrap);
         return ustl::err(failed(diagnostics, "slicing the program out of the BootFS", sliced));
     }
     auto started = start({
@@ -167,7 +167,7 @@ auto launch_from_bootfs(BootfsLauncher const &launcher, Uandle const job,
     });
     // The mappings of the program's code hold the file's VMO; this handle is
     // not needed for them.
-    auto _ = ours::handle_close(file);
+    auto _ = ours::uandle_close(file);
     return started;
 }
 } // namespace launch

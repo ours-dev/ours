@@ -59,7 +59,7 @@ namespace {
 
         ~Owned() {
             if (m_value != ours::Uandle::Invalid) {
-                auto _ = ours::handle_close(m_value);
+                auto _ = ours::uandle_close(m_value);
             }
         }
 

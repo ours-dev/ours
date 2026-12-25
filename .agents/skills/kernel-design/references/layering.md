@@ -21,6 +21,26 @@
   dispatcher is the work to do. For new syscalls, first identify and plan the
   service objects they need, broadly: objects, interfaces and tests.
 
+## Badges and revocation on handles
+
+A departure from the reference system, which cuts a client off only by closing
+the server's end of its channel (user decision, 2026-12-22,
+`.agents/tasks/capability-merge/DESIGN.md`).
+
+- A badged mint stamps a handle; duplicates and transfers keep the badge, and
+  a badged handle is never badged again. So a revocation is one flag.
+- A revoked handle answers `BadHandle` to every use and can still be closed.
+  `HandleTable::lookup_locked` refuses it, so a new path is safe by default;
+  only paths that take a handle away use `lookup_any_locked`.
+- Code that makes a handle from another one must carry the badge
+  (`Handle::clone`, `Handle::replace`), never `Handle::make` on its object:
+  that would hand a revoked holder a fresh handle.
+- An endpoint is a dispatcher that holds numbers its attachers chose and knows
+  nothing of rings; a dead worker is skipped on selection and pruned on attach.
+- Whatever outlives the lookup keeps the badge's serial, and records it under
+  the lock the revoker's pass takes, after checking the flag there
+  (`EventBroker::revoke_badge`).
+
 ## Syscalls only through the vDSO
 
 - No user program contains a `syscall` instruction; the vDSO is the only code

@@ -57,6 +57,10 @@ _user_programs = [
   # it; the shell's namespace carries both controls.
   "//system/app/pci-rescan",
 
+  # Standalone EventRing + svc_coro capability-actor service exercised across
+  # processes by check_kv_vault_multiprocess() in shell_tests.cpp.
+  "//system/service/kv_vault",
+
   # The logical volume layer (the LVM round): it scans the block devices
   # routed to it for PV headers, assembles the volume group, and serves
   # the group's logical volume as ours.block.Block for the filesystem.

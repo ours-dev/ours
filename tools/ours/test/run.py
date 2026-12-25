@@ -32,6 +32,7 @@ from ours.emu import instances as emu_instances, qemu as qemu_boot
 from ours.emu.logdir import log_directory
 from ours.test import ledger, plan, profiles, scopes, selection as named_tests
 from ours.test.boot import Boot
+from ours.test.debugger import SOURCES as DEBUGGER_SOURCES, run_debugger_check
 from ours.test.host import HostTests
 from ours.test.kernel import run_kernel_tests
 from ours.test.serial_log import IMAGES
@@ -255,6 +256,19 @@ def run_check(root: Path, out: Path, args: argparse.Namespace) -> int:
                     results.append(ok)
                     if ok and not args.ktest_skip:
                         ledger.record_ktest(k_key, None, root)
+        # The debugger's commands read the kernel's own structures. Which
+        # kernel tests are run says nothing about them, so their check is
+        # remembered on its own: a new kernel or new commands run it again.
+        if passed.get("dbg") and "ktest" in profile.run and not args.no_tests:
+            d_key = ledger.artifact_key(
+                "debugger", [out / named_tests.KERNEL_ELF, shim, *DEBUGGER_SOURCES], os.environ)
+            if use_cache and ledger.boot_passed(d_key):
+                print(f"{'debugger':<10} SKIP  unchanged kernel and commands already passed")
+            else:
+                ok = run_debugger_check(root, out, logdir, args.timeout)
+                results.append(ok)
+                if ok:
+                    ledger.record_boot(d_key, root)
         if to_boot:
             print(f"logs       {logdir}/{{{','.join(b.tag for b, _ in to_boot)}}}.log")
         return all(results)

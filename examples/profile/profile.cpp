@@ -91,7 +91,7 @@ auto kernel_work() -> void {
     for (auto i = 0; i < 10'000 / ROUNDS; ++i) {
         auto vmo = ours::Uandle::Invalid;
         if (ours::vmo_create(4096, ours::VmoOptions::None, &vmo) == ours::Status::Ok) {
-            auto _ = ours::handle_close(vmo);
+            auto _ = ours::uandle_close(vmo);
         }
     }
 }
@@ -255,7 +255,7 @@ auto describe_listed(ours::Uandle const job) -> ours::Status {
         if (ours::object_get_child(job, koid, ours::Rights::SameRights, &child) ==
             ours::Status::Ok) {
             note_process(child, koid);
-            auto _ = ours::handle_close(child);
+            auto _ = ours::uandle_close(child);
         }
     }
     return ours::Status::Ok;
@@ -295,10 +295,10 @@ auto answer_starts(ours::Uandle const debugger, ours::KoId const until) -> bool 
         auto process = ours::Uandle::Invalid;
         if (ours::exception_get_process(exception, &process) == Status::Ok) {
             note_process(process, info.pid);
-            auto _ = ours::handle_close(process);
+            auto _ = ours::uandle_close(process);
         }
         // Whatever it is closed with, the process goes on starting.
-        auto _ = ours::handle_close(exception);
+        auto _ = ours::uandle_close(exception);
         if (until != 0 && info.pid == until) {
             return true;
         }
@@ -460,7 +460,7 @@ auto main(int argc, char **argv) -> int {
     }
     // Nothing waits on it from here on: closing it unbinds it, and a start
     // sent to it after is not held.
-    auto _ = ours::handle_close(debugger);
+    auto _ = ours::uandle_close(debugger);
 
     usize actual = 0;
     if (auto const status = ours::sampler_read(sampler, DUMP, sizeof(DUMP), &actual);
@@ -470,12 +470,12 @@ auto main(int argc, char **argv) -> int {
     }
     // The session's work is done; closing its handle ends it, so another
     // program may create one.
-    auto _ = ours::handle_close(sampler);
+    auto _ = ours::uandle_close(sampler);
 
     auto const self = koid_of(ort::process_self());
     auto const worker_koid = koid_of(worker);
-    auto _ = ours::handle_close(worker);
-    auto _ = ours::handle_close(root_job);
+    auto _ = ours::uandle_close(worker);
+    auto _ = ours::uandle_close(root_job);
     auto const *const described_self = find_process(self);
     auto const *const described_worker = find_process(worker_koid);
     if (described_self == nullptr || described_worker == nullptr) {

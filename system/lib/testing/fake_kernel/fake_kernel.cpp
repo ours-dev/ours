@@ -118,7 +118,7 @@ auto Kernel::channel_write(ours::Uandle const channel, void const *const bytes, 
     if (peer == ours::Uandle::Invalid) {
         // The handles are consumed whatever the outcome.
         for (auto const handle: message.handles) {
-            auto _ = handle_close(handle);
+            auto _ = uandle_close(handle);
         }
         return ours::Status::PeerClosed;
     }
@@ -155,7 +155,7 @@ auto Kernel::channel_read(ours::Uandle const channel, void *const bytes,
     return ours::Status::Ok;
 }
 
-auto Kernel::handle_close(ours::Uandle const handle) -> ours::Status {
+auto Kernel::uandle_close(ours::Uandle const handle) -> ours::Status {
     m_closed.push_back(handle);
     if (handle == ours::Uandle::Invalid) {
         return ours::Status::Ok;
@@ -258,13 +258,13 @@ auto ours::channel_read(Uandle const channel, ChannelReadOptions, void *const by
                                        actual_bytes, actual_handles);
 }
 
-auto ours::handle_close(Uandle const handle) -> Status {
-    return fake::kernel().handle_close(handle);
+auto ours::uandle_close(Uandle const handle) -> Status {
+    return fake::kernel().uandle_close(handle);
 }
 
 // The tree holds no file, so GetBackingMemory never reaches it; the server
 // still takes its address.
-auto ours::handle_duplicate(Uandle, Rights, Uandle *) -> Status {
+auto ours::uandle_duplicate(Uandle, Rights, Uandle *) -> Status {
     return Status::NotSupported;
 }
 

@@ -28,16 +28,16 @@ namespace {
     // start() below appends them in.
     static_assert(launch::ProcessLauncherState::MAX_HANDLES + launch::LAUNCHER_HANDLE_INFO.size() ==
                   ours::CHANNEL_MAX_MSG_HANDLES);
-    static_assert(launch::LAUNCHER_HANDLE_INFO[0] == ours::handle_info(HandleType::VmaRoot, 0));
-    static_assert(launch::LAUNCHER_HANDLE_INFO[1] == ours::handle_info(HandleType::VmoVdso, 0));
-    static_assert(launch::LAUNCHER_HANDLE_INFO[2] == ours::handle_info(HandleType::ProcSelf, 0));
+    static_assert(launch::LAUNCHER_HANDLE_INFO[0] == ours::uandle_info(HandleType::VmaRoot, 0));
+    static_assert(launch::LAUNCHER_HANDLE_INFO[1] == ours::uandle_info(HandleType::VmoVdso, 0));
+    static_assert(launch::LAUNCHER_HANDLE_INFO[2] == ours::uandle_info(HandleType::ProcSelf, 0));
 
     /// Closes every handle of |handles|.
     auto close_all(std::span<Uandle const> const handles) -> void {
         for (auto const handle: handles) {
             // Each was this process's; nothing can be done about a close
             // that fails.
-            auto _ = ours::handle_close(handle);
+            auto _ = ours::uandle_close(handle);
         }
     }
 } // namespace
@@ -57,7 +57,7 @@ auto LauncherConnection::start(launch::Startup const &startup) -> ustl::Result<U
 auto LauncherConnection::close(Uandle const handle) -> void {
     // A handle the state held and passes on to nobody; nothing to tell if
     // its close fails.
-    auto _ = ours::handle_close(handle);
+    auto _ = ours::uandle_close(handle);
 }
 
 LauncherServer::LauncherServer(Storage &storage, loop::Loop &loop, Environment const &environment,
@@ -152,7 +152,7 @@ auto LauncherServer::handle(LauncherConnection &connection, Signals const observ
         // either form. Were it to, the client would wait for good, so its
         // connection goes, and the process with it.
         if (received.reply.process != Uandle::Invalid) {
-            auto _ = ours::handle_close(received.reply.process);
+            auto _ = ours::uandle_close(received.reply.process);
         }
         release(connection);
         return loop::Action::Close;
@@ -189,7 +189,7 @@ auto LauncherServer::start(launch::Startup const &startup) -> ustl::Result<Uandl
     // nothing.
     auto vdso = Uandle::Invalid;
     if (auto const status =
-            ours::handle_duplicate(m_environment.vdso, ours::Rights::SameRights, &vdso);
+            ours::uandle_duplicate(m_environment.vdso, ours::Rights::SameRights, &vdso);
         status != Status::Ok) {
         return fail(status);
     }
@@ -197,7 +197,7 @@ auto LauncherServer::start(launch::Startup const &startup) -> ustl::Result<Uandl
     auto there = Uandle::Invalid;
     if (auto const status = ours::channel_create(ours::ChannelCreateOptions::None, &here, &there);
         status != Status::Ok) {
-        auto _ = ours::handle_close(vdso);
+        auto _ = ours::uandle_close(vdso);
         return fail(status);
     }
     // The client's VMO, mapped with Execute into the root while it is read,
@@ -216,8 +216,8 @@ auto LauncherServer::start(launch::Startup const &startup) -> ustl::Result<Uandl
         .diagnostics = m_diagnostics,
     });
     if (started.is_err()) {
-        auto _ = ours::handle_close(here);
-        auto _ = ours::handle_close(vdso);
+        auto _ = ours::uandle_close(here);
+        auto _ = ours::uandle_close(vdso);
         return fail(started.unwrap_err());
     }
 
@@ -226,12 +226,12 @@ auto LauncherServer::start(launch::Startup const &startup) -> ustl::Result<Uandl
     // the process waiting for its processargs; closing |here| ends it.
     auto self = Uandle::Invalid;
     if (auto const status =
-            ours::handle_duplicate(started->process, ours::Rights::SameRights, &self);
+            ours::uandle_duplicate(started->process, ours::Rights::SameRights, &self);
         status != Status::Ok) {
-        auto _ = ours::handle_close(here);
-        auto _ = ours::handle_close(vdso);
-        auto _ = ours::handle_close(started->root_vma);
-        auto _ = ours::handle_close(started->process);
+        auto _ = ours::uandle_close(here);
+        auto _ = ours::uandle_close(vdso);
+        auto _ = ours::uandle_close(started->root_vma);
+        auto _ = ours::uandle_close(started->process);
         return fail(status);
     }
 
@@ -245,11 +245,11 @@ auto LauncherServer::start(launch::Startup const &startup) -> ustl::Result<Uandl
                             static_cast<u32>(startup.process_args.size()), handles.data(),
                             static_cast<u32>(count + launch::LAUNCHER_HANDLE_INFO.size()));
     // The write took the handles, whatever it answered.
-    auto _ = ours::handle_close(here);
+    auto _ = ours::uandle_close(here);
     if (written != Status::Ok) {
         // The runtime finds the bootstrap channel closed with nothing on it
         // and exits; nobody gets its process.
-        auto _ = ours::handle_close(started->process);
+        auto _ = ours::uandle_close(started->process);
         return ustl::err(written);
     }
     return ustl::ok(started->process);

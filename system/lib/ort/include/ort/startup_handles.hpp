@@ -9,7 +9,7 @@
 #include <ours/types.hpp>
 
 namespace ort {
-/// The handles a process was started with, each tagged with its handle_info,
+/// The handles a process was started with, each tagged with its uandle_info,
 /// waiting to be claimed.
 ///
 /// Claiming is taking: take() hands the handle over and forgets it, so each
@@ -31,7 +31,7 @@ class StartupHandles {
     /// length.
     StartupHandles(std::span<ours::Uandle> handles, std::span<u32> infos);
 
-    /// Takes the first handle whose handle_info is exactly (|type|, |arg|):
+    /// Takes the first handle whose uandle_info is exactly (|type|, |arg|):
     /// both have to match. Uandle::Invalid when there is none, or it was
     /// taken already.
     [[nodiscard]]

@@ -110,8 +110,8 @@ class Console:
     Everything still goes to the log file."""
 
     def __init__(self, out: Path, tag: str, logdir: Path, silence: float,
-                 qemu_args: tuple[str, ...] = ()) -> None:
-        env = dict(os.environ, OUT=str(out), IMAGE=str(out / IMAGES[tag]),
+                 qemu_args: tuple[str, ...] = (), image: Path | None = None) -> None:
+        env = dict(os.environ, OUT=str(out), IMAGE=str(image or out / IMAGES[tag]),
                    WORK=str(logdir / f"esp-{tag}"))
         # The monitor is one end of a socket pair that QEMU inherits, as in
         # `./ours test`, and not the one behind Ctrl-A c on COM1: that one

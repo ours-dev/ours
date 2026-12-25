@@ -168,7 +168,7 @@ TEST_F(KeyboardServerTest, ClosingTheHolderGivesTheKeyboardUpAndDropsWhatItDidNo
     press('a');
     take(holder);
     press('b');
-    EXPECT_EQ(fake::kernel().handle_close(holder), Status::Ok);
+    EXPECT_EQ(fake::kernel().uandle_close(holder), Status::Ok);
     pump();
     auto const next = hold();
     read(next);
@@ -194,7 +194,7 @@ TEST_F(KeyboardServerTest, ASecondReadWhileOneWaitsClosesTheConnection) {
 TEST_F(KeyboardServerTest, AReaderThatCannotBeAnsweredIsClosedAtOnce) {
     auto const client = hold();
     read(client);
-    EXPECT_EQ(fake::kernel().handle_close(client), Status::Ok);
+    EXPECT_EQ(fake::kernel().uandle_close(client), Status::Ok);
     auto const before = fake::kernel().closed().size();
     press('a');
     EXPECT_EQ(fake::kernel().closed().size(), before + 1);

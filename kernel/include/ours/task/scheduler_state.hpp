@@ -16,7 +16,6 @@
 
 #include <gktl/mixin/comparable.hpp>
 #include <ustl/chrono/duration.hpp>
-#include <ustl/collections/intrusive/list_hook.hpp>
 #include <ustl/collections/intrusive/set_hook.hpp>
 #include <ustl/util/enum_bits.hpp>
 
@@ -227,7 +226,6 @@ class Timeslice {
   private:
     friend class Scheduler;
     friend class Fair;
-    friend class RoundRobin;
     friend struct SchedulerTestAccess;
 
     u32 m_base;
@@ -243,7 +241,6 @@ class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
         : m_affinity()
         , m_runqueue_state()
         , m_runqueue_hook()
-        , m_rr_hook()
         , m_metrics()
         , m_profile(profile)
         , m_schedule(find_schedule(profile.discipline))
@@ -254,9 +251,7 @@ class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
         , m_wake_cpu()
         , m_on_cpu()
         , m_exec_runtime()
-        , m_slice_start_runtime()
         , m_fair()
-        , m_rr()
         , m_timeslice() {}
 
     FORCE_INLINE
@@ -347,8 +342,6 @@ class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
   private:
     friend class Scheduler;
     friend class Fair;
-    friend class RoundRobin;
-    friend class RrRunQueue;
     friend class task::OwnedWaitQueue;
     friend struct SchedulerTestAccess;
 
@@ -400,12 +393,6 @@ class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
         bool has_yielded;
     };
 
-    struct RrState {
-        /// Arrival order in the FIFO. RrRunQueue::restore() keeps the thread's place
-        /// when a profile change takes it out and puts it back.
-        u64 ticket;
-    };
-
     /// Counts a switch away from this thread under its run queue lock.
     ///
     /// Behavior: a yield that switches threads counts as nonblocking because the caller
@@ -422,11 +409,6 @@ class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
     RunQueueState m_runqueue_state;
     ustl::collections::intrusive::SetMemberHook<> m_runqueue_hook;
 
-    /// The round-robin discipline's FIFO membership: a second hook rather than m_runqueue_hook,
-    /// which is a set node for Fair's ordered RunQueue, since a list and a set do not share a node
-    /// shape. A context is on at most one discipline's queue at a time.
-    ustl::collections::intrusive::ListMemberHook<> m_rr_hook;
-
     Metrics m_metrics;
 
     Profile m_profile;
@@ -442,20 +424,16 @@ class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
 
     /// Total real CPU time charged across all disciplines.
     SchedDuration m_exec_runtime;
-    /// Value of m_exec_runtime at the start of the current round-robin slice.
-    SchedDuration m_slice_start_runtime;
 
     /// One sub-struct per discipline that has private per-thread state. The queue hooks stay out of
     /// them: an intrusive container needs a pointer-to-member, which cannot reach into a nested
     /// struct.
     FairState m_fair;
-    RrState m_rr;
 
     Timeslice m_timeslice;
 
   public:
     USTL_DECLARE_HOOK_OPTION(Self, m_runqueue_hook, RunQueueOption);
-    USTL_DECLARE_HOOK_OPTION(Self, m_rr_hook, RrQueueOption);
 
     template <typename = void>
     using RunQueueTraits =

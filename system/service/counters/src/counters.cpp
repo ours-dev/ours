@@ -73,8 +73,8 @@ auto map(Uandle const vma, Uandle const vmo) -> ustl::Result<std::span<std::byte
 }
 
 auto close_handles(prot::counters::Handles const handles) -> void {
-    auto _ = ours::handle_close(handles.names);
-    auto _ = ours::handle_close(handles.counts);
+    auto _ = ours::uandle_close(handles.names);
+    auto _ = ours::uandle_close(handles.counts);
 }
 
 /// Maps the two VMOs, checks the table, and builds the Index and the Reader from them.
@@ -125,7 +125,7 @@ auto prepare(Uandle const vma) -> ustl::Result<prot::counters::Handles, Status> 
 
 auto duplicate_readonly_vmo(Uandle const source) -> ustl::Result<Uandle, Status> {
     auto dup = Uandle::Invalid;
-    if (auto const status = ours::handle_duplicate(source, ours::Rights::SameRights, &dup);
+    if (auto const status = ours::uandle_duplicate(source, ours::Rights::SameRights, &dup);
         status != Status::Ok) {
         return ustl::err(status);
     }
@@ -168,7 +168,7 @@ auto main(int, char **) -> int {
     }
     if (auto const status = outgoing.serve(directory_request.unwrap()); status != Status::Ok) {
         report("cannot serve its outgoing directory", status);
-        auto _ = ours::handle_close(directory_request.unwrap());
+        auto _ = ours::uandle_close(directory_request.unwrap());
         return 1;
     }
 

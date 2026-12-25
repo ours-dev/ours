@@ -74,7 +74,7 @@ namespace {
                 if (m_handles[index] != Uandle::Invalid) {
                     // Nothing claimed it, and nothing can be done if the
                     // close fails: the handle is gone either way.
-                    auto _ = ours::handle_close(m_handles[index]);
+                    auto _ = ours::uandle_close(m_handles[index]);
                 }
             }
         }
@@ -221,7 +221,7 @@ namespace {
             if (m_handle != Uandle::Invalid) {
                 // Nothing to tell anyone if the close fails: the handle was
                 // this call's alone.
-                auto _ = ours::handle_close(m_handle);
+                auto _ = ours::uandle_close(m_handle);
             }
         }
 
@@ -244,7 +244,7 @@ namespace {
     /// A handle duplicated from |handle| with the same rights, owned.
     auto duplicate(Uandle const handle) -> ustl::Result<Uandle, Status> {
         auto copy = Uandle::Invalid;
-        if (auto const status = ours::handle_duplicate(handle, ours::Rights::SameRights, &copy);
+        if (auto const status = ours::uandle_duplicate(handle, ours::Rights::SameRights, &copy);
             status != Status::Ok) {
             return ustl::err(status);
         }
@@ -275,7 +275,7 @@ namespace {
         for (auto const &entry: entries) {
             // Each was this call's own; a close that fails has no one to
             // tell.
-            auto _ = ours::handle_close(entry.directory);
+            auto _ = ours::uandle_close(entry.directory);
         }
     }
 
@@ -295,7 +295,7 @@ namespace {
     auto bind_startup_directories() -> Status {
         auto index = u32{0};
         for (auto const name: ort::process_args().names()) {
-            // A handle_info's arg is 16 bits, so no handle names a later name.
+            // A uandle_info's arg is 16 bits, so no handle names a later name.
             // A 4 KiB message holds fewer strings than that anyway.
             if (index > std::numeric_limits<u16>::max()) {
                 break;
@@ -308,7 +308,7 @@ namespace {
             }
             if (auto const status = INSTALLED.bind(name, directory); status != Status::Ok) {
                 // The namespace did not take it, and nothing else will.
-                auto _ = ours::handle_close(directory);
+                auto _ = ours::uandle_close(directory);
                 return status;
             }
         }
@@ -366,7 +366,7 @@ auto open(std::string_view const path, Flags const flags, Uandle const object) -
     // Consumed on every path, as the write below consumes it: a caller never
     // has to work out whether it still owns |object|.
     auto const refuse = [object](Status const status) {
-        auto _ = ours::handle_close(object);
+        auto _ = ours::uandle_close(object);
         return status;
     };
 
@@ -389,7 +389,7 @@ auto open(std::string_view const path, Flags const flags, Uandle const object) -
         }
         // The working directory's server is gone; the handle names nothing
         // now, and the next chdir() sets a fresh one.
-        auto _ = ours::handle_close(CWD_DIRECTORY);
+        auto _ = ours::uandle_close(CWD_DIRECTORY);
         CWD_DIRECTORY = Uandle::Invalid;
         return Status::PeerClosed;
     }
@@ -425,7 +425,7 @@ auto open(std::string_view const path, Flags const flags) -> ustl::Result<Uandle
         return ustl::err(status);
     }
     if (auto const status = open(path, flags, server); status != Status::Ok) {
-        auto _ = ours::handle_close(client);
+        auto _ = ours::uandle_close(client);
         return ustl::err(status);
     }
     return ustl::ok(client);
@@ -459,7 +459,7 @@ auto open(Uandle const dir, std::string_view const path, Flags const flags)
         // The directory handle itself is gone; nobody will ever serve the
         // client end this call made, so it closes here rather than coming
         // back as a handle to nothing.
-        auto _ = ours::handle_close(client);
+        auto _ = ours::uandle_close(client);
         return ustl::err(written);
     }
     return ustl::ok(client);
@@ -498,7 +498,7 @@ auto export_namespace(std::span<ExportedEntry> const out) -> ustl::Result<usize,
         auto const encoded =
             prot::io::encode_clone(bytes, handles, prot::io::CloneRequest{.request = server});
         if (encoded.is_err()) {
-            auto _ = ours::handle_close(server);
+            auto _ = ours::uandle_close(server);
             return fail(encoded.unwrap_err());
         }
         auto const message = encoded.unwrap();
@@ -542,7 +542,7 @@ auto spawn(Uandle const job, std::string_view const path,
     auto const vmo =
         get_backing_memory(file.unwrap(), prot::io::VmoFlags::Read | prot::io::VmoFlags::Execute |
                                               prot::io::VmoFlags::PrivateClone);
-    auto _ = ours::handle_close(file.unwrap());
+    auto _ = ours::uandle_close(file.unwrap());
     if (vmo.is_err()) {
         return ustl::err(vmo.unwrap_err());
     }
@@ -581,7 +581,7 @@ auto spawn(Uandle const job, std::string_view const path,
     Owned job_handle(job_default.unwrap());
     auto const infos = std::array{prot::process::HandleInfo{
         .handle = job_handle.get(),
-        .id = ours::handle_info(ours::HandleType::JobDefault, 0),
+        .id = ours::uandle_info(ours::HandleType::JobDefault, 0),
     }};
     auto const added = prot::process::encode_add_handles(bytes, handles, infos);
     if (added.is_err()) {
@@ -748,24 +748,24 @@ auto unlink(std::string_view const path) -> ours::Status {
     auto const request =
         prot::io::encode_unlink(bytes, prot::io::UnlinkRequest{.txid = txid, .path = name});
     if (request.is_err()) {
-        auto _ = ours::handle_close(parent.unwrap());
+        auto _ = ours::uandle_close(parent.unwrap());
         return request.unwrap_err();
     }
     Incoming reply;
     if (auto const status = call(parent.unwrap(), request.unwrap(), reply); status != Status::Ok) {
-        auto _ = ours::handle_close(parent.unwrap());
+        auto _ = ours::uandle_close(parent.unwrap());
         return status;
     }
     if (auto const closed = epitaph_of(reply.message()); closed.is_some()) {
-        auto _ = ours::handle_close(parent.unwrap());
+        auto _ = ours::uandle_close(parent.unwrap());
         return *closed;
     }
     auto const decoded = wire::decode_reply_status(reply.message(), prot::io::UNLINK, txid);
     if (decoded.is_err()) {
-        auto _ = ours::handle_close(parent.unwrap());
+        auto _ = ours::uandle_close(parent.unwrap());
         return Status::InvArgs;
     }
-    auto _ = ours::handle_close(parent.unwrap());
+    auto _ = ours::uandle_close(parent.unwrap());
     return decoded.unwrap();
 }
 
@@ -804,7 +804,7 @@ auto chdir(std::string_view const path, prot::io::Flags const flags) -> Status {
         return opened.unwrap_err();
     }
     if (CWD_DIRECTORY != Uandle::Invalid) {
-        auto _ = ours::handle_close(CWD_DIRECTORY);
+        auto _ = ours::uandle_close(CWD_DIRECTORY);
     }
     CWD_DIRECTORY = opened.unwrap();
     return Status::Ok;
@@ -851,7 +851,7 @@ auto list(std::string_view const path, std::span<u8> const out) -> ustl::Result<
     while (!done) {
         auto const read = read_dirents(dir.unwrap(), page);
         if (read.is_err()) {
-            auto _ = ours::handle_close(dir.unwrap());
+            auto _ = ours::uandle_close(dir.unwrap());
             return ustl::err(read.unwrap_err());
         }
         if (read.unwrap() == 0) {
@@ -861,7 +861,7 @@ auto list(std::string_view const path, std::span<u8> const out) -> ustl::Result<
         while (!done) {
             auto const entry = reader.next();
             if (entry.is_err()) {
-                auto _ = ours::handle_close(dir.unwrap());
+                auto _ = ours::uandle_close(dir.unwrap());
                 return ustl::err(entry.unwrap_err());
             }
             if (entry->is_none()) {
@@ -874,12 +874,12 @@ auto list(std::string_view const path, std::span<u8> const out) -> ustl::Result<
             if (writer.append(
                     {.ino = (*entry)->ino, .type = (*entry)->type, .name = (*entry)->name}) !=
                 Status::Ok) {
-                auto _ = ours::handle_close(dir.unwrap());
+                auto _ = ours::uandle_close(dir.unwrap());
                 return ustl::err(Status::BufferTooSmall);
             }
         }
     }
-    auto _ = ours::handle_close(dir.unwrap());
+    auto _ = ours::uandle_close(dir.unwrap());
     return ustl::ok(writer.written().size());
 }
 
@@ -933,7 +933,7 @@ auto close(Uandle const node) -> Status {
     }();
     // The connection is over whatever the server said, and the handle with
     // it; a failure to close a handle the caller gave up has no one to tell.
-    auto _ = ours::handle_close(node);
+    auto _ = ours::uandle_close(node);
     return answer;
 }
 } // namespace fsio

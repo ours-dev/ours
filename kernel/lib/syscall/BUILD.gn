@@ -33,6 +33,8 @@ source_set("syscall") {
     "src/channel.cpp",
     "src/command.cpp",
     "src/debug.cpp",
+    "src/event_ring.cpp",
+    "src/event_ring_bridge.cpp",
     "src/exception.cpp",
     "src/handle.cpp",
     "src/interrupt.cpp",
@@ -64,6 +66,7 @@ source_set("syscall") {
     # the records and copies text out, and deliberately does not call
     # gktl::run_command() -- running kernel code on argv that came from ring 3
     # is a much larger question than listing names.
+    "//kernel/lib/event_ring_k",
     "//kernel/lib/gktl",
     "//kernel/lib/logz4",
     "//kernel/mm",

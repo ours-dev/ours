@@ -92,7 +92,7 @@ namespace {
         auto status = ours::channel_read(bootstrap, ours::ChannelReadOptions::None, MESSAGE,
                                          HANDLES, sizeof(MESSAGE), ours::CHANNEL_MAX_MSG_HANDLES,
                                          &num_bytes, &num_handles);
-        auto _ = ours::handle_close(bootstrap);
+        auto _ = ours::uandle_close(bootstrap);
         if (status != ours::Status::Ok) {
             fail("no processargs message on the bootstrap channel: ", status);
         }
@@ -105,7 +105,7 @@ namespace {
         // A copy of the handle_infos the table can clear as handles are
         // taken; the message itself stays as it arrived.
         for (u32 i = 0; i < num_handles; ++i) {
-            INFOS[i] = STARTUP_ARGS.handle_info(i);
+            INFOS[i] = STARTUP_ARGS.uandle_info(i);
         }
         STARTUP_HANDLES = StartupHandles({HANDLES, num_handles}, {INFOS, num_handles});
 

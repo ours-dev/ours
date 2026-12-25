@@ -174,7 +174,7 @@ auto make_file(std::string_view const text) -> ustl::Result<ioservice::VmoFile, 
     }
     if (auto const status = ours::vmo_write(vmo, text.data(), 0, text.size());
         status != Status::Ok) {
-        auto _ = ours::handle_close(vmo);
+        auto _ = ours::uandle_close(vmo);
         return ustl::err(status);
     }
     return ustl::ok(ioservice::VmoFile{
@@ -195,7 +195,7 @@ auto add_file(ioservice::Tree &tree, ioservice::NodeId const parent, std::string
     auto const added = tree.add_file(parent, name, file.unwrap());
     if (added.is_err()) {
         // The node was refused, so nothing serves the VMO: it goes with it.
-        auto _ = ours::handle_close(file.unwrap().vmo);
+        auto _ = ours::uandle_close(file.unwrap().vmo);
         return added.unwrap_err();
     }
     return Status::Ok;
@@ -245,7 +245,7 @@ class DocsTree final: public ioservice::SubtreeHandler, private ioservice::LoopS
     DocsTree(DocsStorage &storage, loop::Loop &loop)
         : m_storage(&storage)
         , m_tree(storage.nodes)
-        , m_server(m_tree, loop, ioservice::Syscalls{.handle_duplicate = ours::handle_duplicate},
+        , m_server(m_tree, loop, ioservice::Syscalls{.uandle_duplicate = ours::uandle_duplicate},
                    ioservice::LoopServer::Memory{
                        .connections = storage.connections,
                        .bindings = storage.bindings,
@@ -299,8 +299,8 @@ class DocsTree final: public ioservice::SubtreeHandler, private ioservice::LoopS
             return status;
         }
         if (auto const status = m_server.serve(there, docs, ROOT_RIGHTS); status != Status::Ok) {
-            auto _ = ours::handle_close(here);
-            auto _ = ours::handle_close(there);
+            auto _ = ours::uandle_close(here);
+            auto _ = ours::uandle_close(there);
             return status;
         }
         m_forward = here;
@@ -319,7 +319,7 @@ class DocsTree final: public ioservice::SubtreeHandler, private ioservice::LoopS
             // A rest the outgoing directory handed over is a valid path, which
             // fits a message, so this is the buffer's own bug.
             report("cannot encode an Open to forward", encoded.unwrap_err());
-            auto _ = ours::handle_close(channel);
+            auto _ = ours::uandle_close(channel);
             return;
         }
         auto const message = encoded.unwrap();
@@ -394,8 +394,8 @@ class SlowDocs final: public ioservice::NodeHandler, private loop::Waiter {
         }
         auto const added = loop.add(m_wake, WAKE_SIGNALS, *this);
         if (added.is_err()) {
-            auto _ = ours::handle_close(m_post);
-            auto _ = ours::handle_close(m_wake);
+            auto _ = ours::uandle_close(m_post);
+            auto _ = ours::uandle_close(m_wake);
             return added.unwrap_err();
         }
         return Status::Ok;
@@ -602,7 +602,7 @@ auto main(int, char **) -> int {
     }
     if (auto const status = outgoing.serve(directory_request); status != Status::Ok) {
         report("cannot serve its outgoing directory", status);
-        auto _ = ours::handle_close(directory_request);
+        auto _ = ours::uandle_close(directory_request);
         return 1;
     }
 

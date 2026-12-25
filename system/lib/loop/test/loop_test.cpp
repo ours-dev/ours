@@ -100,7 +100,7 @@ struct Client final: loop::Waiter {
     std::vector<Status> rearm_failures;
 
     /// What the fake kernel showed when on_rearm_failed() ran: whether the
-    /// client's handle was still open, and how many handle_close calls had
+    /// client's handle was still open, and how many uandle_close calls had
     /// been made. The Loop is to have closed the handle by then.
     bool open_when_told = true;
     usize closes_when_told = 0;

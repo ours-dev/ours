@@ -245,15 +245,15 @@ class OursBlockClient: public testing::Test {
                                               epitaph->bytes.data(),
                                               static_cast<u32>(epitaph->bytes.size()), nullptr, 0),
                           Status::Ok);
-                EXPECT_EQ(ours::handle_close(m_ends[1]), Status::Ok);
+                EXPECT_EQ(ours::uandle_close(m_ends[1]), Status::Ok);
                 return;
             }
             case Mode::Silent:
-                EXPECT_EQ(ours::handle_close(m_ends[1]), Status::Ok);
+                EXPECT_EQ(ours::uandle_close(m_ends[1]), Status::Ok);
                 return;
             case Mode::GetInfoSilent:
             case Mode::WriteSilent:
-                EXPECT_EQ(ours::handle_close(m_ends[1]), Status::Ok);
+                EXPECT_EQ(ours::uandle_close(m_ends[1]), Status::Ok);
                 return;
             case Mode::WriteGarbage: {
                 // Bytes that are not a message: the header's magic is wrong.

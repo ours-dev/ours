@@ -249,12 +249,12 @@ auto unpack_bootfs(ours::Uandle const image, ours::Uandle const vma)
     }
     auto readonly = ours::Uandle::Invalid;
     if (status == Status::Ok) {
-        status = ours::handle_duplicate(writable, BOOTFS_RIGHTS, &readonly);
+        status = ours::uandle_duplicate(writable, BOOTFS_RIGHTS, &readonly);
         if (status != Status::Ok) {
             report("userboot: dropping Write from the BootFS = ", status);
         }
     }
-    auto _ = ours::handle_close(writable);
+    auto _ = ours::uandle_close(writable);
     if (status != Status::Ok) {
         return ustl::err(status);
     }
@@ -292,7 +292,7 @@ auto print_launch_error(void *, elfload::Report const &report) -> void {
 /// message, and channel_write takes every handle it sends out of this
 /// process, so written first it would leave nothing to launch under. The
 /// other way round costs nothing -- the runtime waits for READABLE before
-/// it reads -- and saves a handle_duplicate that would only leave userboot
+/// it reads -- and saves a uandle_duplicate that would only leave userboot
 /// holding a second root job handle it has no use for.
 ///
 /// On success the handles have left this process. On failure to launch they
@@ -304,12 +304,12 @@ auto start_next(launch::BootfsLauncher const &launcher, HandedHandles const &han
     using ours::Status;
 
     // The child's root VMA and its handle to itself first, filled in once the launcher has made the
-    // child and handed both back; their handle_info is known already, so the message can be encoded
+    // child and handed both back; their uandle_info is known already, so the message can be encoded
     // before. Room for them and every handle |handed| holds.
     ours::Uandle handles[16] = {ours::Uandle::Invalid, ours::Uandle::Invalid, handed.job};
-    u32 infos[16] = {ours::handle_info(ours::HandleType::VmaRoot, 0),
-                     ours::handle_info(ours::HandleType::ProcSelf, 0),
-                     ours::handle_info(ours::HandleType::JobDefault, 0)};
+    u32 infos[16] = {ours::uandle_info(ours::HandleType::VmaRoot, 0),
+                     ours::uandle_info(ours::HandleType::ProcSelf, 0),
+                     ours::uandle_info(ours::HandleType::JobDefault, 0)};
     u32 count = 3;
     auto const add = [&](ours::Uandle const handle, u32 const info) {
         if (handle != ours::Uandle::Invalid) {
@@ -317,36 +317,36 @@ auto start_next(launch::BootfsLauncher const &launcher, HandedHandles const &han
             infos[count++] = info;
         }
     };
-    add(handed.bootfs, ours::handle_info(ours::HandleType::VmoBootfs, 0));
+    add(handed.bootfs, ours::uandle_info(ours::HandleType::VmoBootfs, 0));
     // The vDSO's VMO: the next program starts processes too, and maps the
     // vDSO into them (K23).
-    add(handed.vdso, ours::handle_info(ours::HandleType::VmoVdso, 0));
+    add(handed.vdso, ours::uandle_info(ours::HandleType::VmoVdso, 0));
     // The clock page: the next program maps it for a trap-free monotonic
     // read, as this one was given it.
-    add(handed.clock_page, ours::handle_info(ours::HandleType::VmoClockPage, 0));
+    add(handed.clock_page, ours::uandle_info(ours::HandleType::VmoClockPage, 0));
     // Handed on after this program's own use of it, the BootFS's executable
     // copy: the next program makes its own (design D3).
     add(handed.vmex,
-        ours::handle_info(ours::HandleType::SystemResource, u16(ours::RSRC_SYSTEM_VMEX_BASE)));
+        ours::uandle_info(ours::HandleType::SystemResource, u16(ours::RSRC_SYSTEM_VMEX_BASE)));
     add(handed.debug,
-        ours::handle_info(ours::HandleType::SystemResource, u16(ours::RSRC_SYSTEM_DEBUG_BASE)));
+        ours::uandle_info(ours::HandleType::SystemResource, u16(ours::RSRC_SYSTEM_DEBUG_BASE)));
     add(handed.sampling,
-        ours::handle_info(ours::HandleType::SystemResource, u16(ours::RSRC_SYSTEM_SAMPLING_BASE)));
+        ours::uandle_info(ours::HandleType::SystemResource, u16(ours::RSRC_SYSTEM_SAMPLING_BASE)));
     add(handed.iommu,
-        ours::handle_info(ours::HandleType::SystemResource, u16(ours::RSRC_SYSTEM_IOMMU_BASE)));
+        ours::uandle_info(ours::HandleType::SystemResource, u16(ours::RSRC_SYSTEM_IOMMU_BASE)));
     // The roots of the interrupt lines, the I/O ports and the physical address
     // space, which this program has no use for: the next decides which driver
     // gets which line, port and range.
-    add(handed.irq, ours::handle_info(ours::HandleType::IrqResource, 0));
-    add(handed.ioport, ours::handle_info(ours::HandleType::IoportResource, 0));
-    add(handed.mmio, ours::handle_info(ours::HandleType::MmioResource, 0));
+    add(handed.irq, ours::uandle_info(ours::HandleType::IrqResource, 0));
+    add(handed.ioport, ours::uandle_info(ours::HandleType::IoportResource, 0));
+    add(handed.mmio, ours::uandle_info(ours::HandleType::MmioResource, 0));
     // The ACPI tables, read only, which this program has no use for: the next
     // serves them on as ours.boot.Acpi. Absent on a platform that read none.
-    add(handed.acpi, ours::handle_info(ours::HandleType::VmoAcpi, 0));
+    add(handed.acpi, ours::uandle_info(ours::HandleType::VmoAcpi, 0));
     // The kernel's counters and what names them, read only, which this program has no use for:
     // the next holds them and serves them on once the manifests route them.
-    add(handed.counters, ours::handle_info(ours::HandleType::VmoCounters, 0));
-    add(handed.counter_names, ours::handle_info(ours::HandleType::VmoCounterNames, 0));
+    add(handed.counters, ours::uandle_info(ours::HandleType::VmoCounters, 0));
+    add(handed.counter_names, ours::uandle_info(ours::HandleType::VmoCounterNames, 0));
 
     // The header, as many handle_infos as |infos| holds, a name of at most
     // 63 bytes and its NUL -- the kernel keeps program names in 64 -- and the
@@ -375,7 +375,7 @@ auto start_next(launch::BootfsLauncher const &launcher, HandedHandles const &han
     auto const started = launch::launch_from_bootfs(
         launcher, handed.job, name, there, {.report = print_launch_error, .context = nullptr});
     if (started.is_err()) {
-        auto _ = ours::handle_close(here);
+        auto _ = ours::uandle_close(here);
         return started.unwrap_err();
     }
     handles[0] = started.unwrap().root_vma;
@@ -386,7 +386,7 @@ auto start_next(launch::BootfsLauncher const &launcher, HandedHandles const &han
     handles[1] = started.unwrap().process;
     auto const written =
         ours::channel_write(here, ours::ChannelWriteOptions::None, message, length, handles, count);
-    auto _ = ours::handle_close(here);
+    auto _ = ours::uandle_close(here);
     return written;
 }
 } // namespace
@@ -407,7 +407,7 @@ auto report_crashlog() -> void {
         line = line.substr(0, line.find_first_of(std::string_view("\n\0", 2)));
         auto _ = ort::debug_line({"userboot: the previous boot's crash record: ", line});
     }
-    auto _ = ours::handle_close(crashlog);
+    auto _ = ours::uandle_close(crashlog);
 }
 
 auto main(int, char **) -> int {
@@ -493,7 +493,7 @@ auto main(int, char **) -> int {
     auto const unpacked = unpack_bootfs(image, vma);
     // Read once; the BootFS is the next program's, the rest of the image
     // nobody's.
-    auto _ = ours::handle_close(image);
+    auto _ = ours::uandle_close(image);
     if (unpacked.is_err()) {
         return 1;
     }
@@ -532,7 +532,7 @@ auto main(int, char **) -> int {
     auto const status = start_next(launcher, handed, next, handed_on);
     // The executable copy was only for the launch; the next program makes
     // its own from the BootFS handed on.
-    auto _ = ours::handle_close(launcher.executable);
+    auto _ = ours::uandle_close(launcher.executable);
     if (status != ours::Status::Ok) {
         report("userboot: starting the next program = ", status);
         return 1;

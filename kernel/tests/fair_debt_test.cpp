@@ -506,9 +506,6 @@ namespace {
     }
 
     KTEST(FairDebt, AnOwnerThatOwesRunsAtOnce) {
-        if constexpr (!SCHED_NORMAL_DISCIPLINE_FAIR) {
-            KTEST_SKIP("Fair only: round-robin keeps no debt");
-        }
         if (!can_run()) {
             KTEST_SKIP("needs a second CPU");
         }
@@ -523,9 +520,6 @@ namespace {
     }
 
     KTEST(FairDebt, TheOwnerPaysOnceItLetsGo) {
-        if constexpr (!SCHED_NORMAL_DISCIPLINE_FAIR) {
-            KTEST_SKIP("Fair only: round-robin keeps no debt");
-        }
         if (!can_run()) {
             KTEST_SKIP("needs a second CPU");
         }
@@ -542,9 +536,6 @@ namespace {
     }
 
     KTEST(FairDebt, TheOwnerPaysAWaiterOfItsCpu) {
-        if constexpr (!SCHED_NORMAL_DISCIPLINE_FAIR) {
-            KTEST_SKIP("Fair only: round-robin keeps no debt");
-        }
         if (!can_run()) {
             KTEST_SKIP("needs a second CPU");
         }
@@ -559,9 +550,6 @@ namespace {
     }
 
     KTEST(FairDebt, AnOwnerThatWakesOwingRunsAtOnce) {
-        if constexpr (!SCHED_NORMAL_DISCIPLINE_FAIR) {
-            KTEST_SKIP("Fair only: round-robin keeps no debt");
-        }
         if (!can_run()) {
             KTEST_SKIP("needs a second CPU");
         }

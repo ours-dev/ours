@@ -156,15 +156,8 @@ namespace {
 
     constexpr u64 SEED = 0x9e3779b97f4a7c15ULL;
 
-    /// Which discipline this kernel was built with, for the line that starts
-    /// a run: the numbers mean different things under each.
-    constexpr char const *DISCIPLINE = [] {
-        if constexpr (SCHED_NORMAL_DISCIPLINE_FAIR) {
-            return "fair";
-        } else {
-            return "rr";
-        }
-    }();
+    /// The discipline this kernel uses, for the line that starts a run.
+    constexpr char const *DISCIPLINE = "fair";
 
     /// The metrics, in the order a sample prints them.
     constexpr char const *METRICS[] = {"h wait",   "l delay",   "l stretch", "h handoff",

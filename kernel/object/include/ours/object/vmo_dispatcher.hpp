@@ -14,9 +14,10 @@
 
 namespace ours::object {
 /// Rights a freshly created VMO handle carries. Execute is not among them: mapping a VMO executable
-/// takes a handle that was granted it separately.
-constexpr auto RIGHTS_DEFAULT_VMO =
-    Rights::Basic | Rights::Io | Rights::Property | Rights::Map | Rights::Signal;
+/// takes a handle that was granted it separately. Mint and Destroy let the first holder stamp a
+/// badge on a copy and revoke it.
+constexpr auto RIGHTS_DEFAULT_VMO = Rights::Basic | Rights::Io | Rights::Property | Rights::Map |
+                                    Rights::Signal | Rights::Mint | Rights::Destroy;
 
 using VmoDispatcherBase = SoloDispatcher<VmoDispatcher, RIGHTS_DEFAULT_VMO, Signals::None>;
 

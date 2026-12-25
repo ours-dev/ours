@@ -138,6 +138,44 @@ class InterruptDispatcher: public InterruptDispatcherBase {
     [[nodiscard]]
     auto unbind(ustl::Arc<PortDispatcher> const &port) -> Status;
 
+    /// Opaque EventRing delivery target bound to this interrupt instead of a PortDispatcher.
+    /// `deliver` runs under m_spinlock (L2, interrupt context); `release` returns the ring's
+    /// reserved async completion slot on unbind or destroy.
+    struct RingSink {
+        using DeliverFn = auto (*)(void *context, u64 ring_id, u64 key, Instant timestamp) -> bool;
+        using ReleaseFn = auto (*)(void *context, u64 ring_id) -> void;
+
+        DeliverFn deliver = nullptr;
+        ReleaseFn release = nullptr;
+        void *context = nullptr;
+        u64 ring_id = 0;
+        u64 key = 0;
+
+        [[nodiscard]]
+        auto bound() const noexcept -> bool {
+            return deliver != nullptr;
+        }
+    };
+
+    /// Binds the interrupt to an EventRing through |sink|, delivering interrupts via
+    /// `sink.deliver` until `unbind_ring()` or `destroy()`.
+    ///
+    /// Returns:
+    /// - `Status::Ok` on bind (delivering any already-pending interrupt immediately).
+    /// - `Status::InvArgs` if `sink.deliver` is null.
+    /// - `Status::Cancelled` if destroyed; `Status::BadState` if a waiter is parked;
+    ///   `Status::AlreadyBound` if already bound to a port or ring.
+    [[nodiscard]]
+    auto bind_ring(RingSink sink) -> Status;
+
+    /// Unbinds the interrupt from its EventRing and releases the ring's reserved slot.
+    ///
+    /// Returns:
+    /// - `Status::Ok` on unbind.
+    /// - `Status::NotFound` if not bound to a ring; `Status::Cancelled` if destroyed.
+    [[nodiscard]]
+    auto unbind_ring() -> Status;
+
     /// Acknowledges the packet the interrupt sent. An interrupt that arrived
     /// since the packet went out is sent at once as the next packet, which is
     /// owed an ack in turn, and a line masked until now stays masked for it;
@@ -328,6 +366,11 @@ class InterruptDispatcher: public InterruptDispatcherBase {
     TA_REQUIRES(m_spinlock)
     auto send_packet_locked() -> bool;
 
+    /// Sends the pending interrupt to the bound EventRing through m_ring_sink and clears the
+    /// pending time on success.
+    TA_REQUIRES(m_spinlock)
+    auto deliver_ring_locked() -> bool;
+
     sync::Event m_event;
     lockdep::Lock<sync::SpinLock> m_spinlock{lockdep::lock_class<struct InterruptDispatcherLock>()};
     /// Fixed when the object is made, so read without m_spinlock.
@@ -344,6 +387,7 @@ class InterruptDispatcher: public InterruptDispatcherBase {
     /// is unbound or freed.
     ustl::Arc<PortDispatcher> m_port TA_GUARDED(m_spinlock);
     PortInterruptPacket m_port_packet;
+    RingSink m_ring_sink TA_GUARDED(m_spinlock){};
 };
 
 } // namespace ours::object

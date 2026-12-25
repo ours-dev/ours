@@ -2757,8 +2757,6 @@ namespace {
 
     /// Waits until the running spinner is owed OWED_AT_THE_START.
     ///
-    /// Behavior: a discipline that keeps no lag has nothing to wait for.
-    ///
     /// Returns:
     ///   - true: |running| holds what ran on the spinners' CPU then.
     ///   - false: no such moment came in time.
@@ -2766,8 +2764,7 @@ namespace {
         auto const started = time::SteadyClock::now();
         while (!timed_out(started)) {
             running = SchedulerTestAccess::running(SPINNERS_CPU);
-            if (!SCHED_NORMAL_DISCIPLINE_FAIR ||
-                task::to_real_time(running.lag, running.weight) >= OWED_AT_THE_START) {
+            if (task::to_real_time(running.lag, running.weight) >= OWED_AT_THE_START) {
                 return true;
             }
             auto _ = Thread::Current::sleep_for(POLL_INTERVAL, task::Interruptible::No);
@@ -2776,14 +2773,14 @@ namespace {
     }
 
     /// Whether a change of priority reschedules is the discipline's to say, and
-    /// each says no to every one here.
+    /// Fair says no to every one here.
     ///
     /// Behavior: two threads share a CPU, one running and one waiting its turn, and
-    /// another CPU makes each of them heavier and lighter. Round-robin always says
-    /// no, and Fair does while the running thread is owed service, as no weight then
-    /// puts the waiting one ahead. A rule of the caller's own, such as a reschedule
-    /// for every ready thread that got heavier, shows as one sent. When Fair says
-    /// yes is FairProfile's to check (fair_profile_test.cpp).
+    /// another CPU makes each of them heavier and lighter. Fair says no while the
+    /// running thread is owed service, as no weight then puts the waiting one ahead.
+    /// A rule of the caller's own, such as a reschedule for every ready thread that
+    /// got heavier, shows as one sent. When Fair says yes is FairProfile's to check
+    /// (fair_profile_test.cpp).
     KTEST(PiResched, OnlyADisciplineThatAsksGetsAReschedule) {
         if (Cpu::num_online_cpus() < 2 || !Cpu::is_online(SPINNERS_CPU)) {
             KTEST_SKIP("needs the spinners' CPU and another online");

@@ -31,14 +31,14 @@ using ours::Status;
 constexpr u8 GOLDEN[] = {
     0x4f, 0x50, 0x41, 0x52, // protocol, "OPAR"
     0x01, 0x00, 0x00, 0x00, // version
-    0x24, 0x00, 0x00, 0x00, // handle_info_off
+    0x24, 0x00, 0x00, 0x00, // uandle_info_off
     0x30, 0x00, 0x00, 0x00, // args_off
     0x03, 0x00, 0x00, 0x00, // args_num
     0x3f, 0x00, 0x00, 0x00, // environ_off
     0x01, 0x00, 0x00, 0x00, // environ_num
     0x47, 0x00, 0x00, 0x00, // names_off
     0x02, 0x00, 0x00, 0x00, // names_num
-    0xf1, 0x00, 0x34, 0x12, // handle_info: User1, 0x1234
+    0xf1, 0x00, 0x34, 0x12, // uandle_info: User1, 0x1234
     0x20, 0x00, 0x00, 0x00, //              NsDir, 0
     0x20, 0x00, 0x01, 0x00, //              NsDir, 1
     'a',  'r',  'g',  '1',  0,   'a', 'r', 'g', '2', 0,   'a', 'r', 'g', '3', 0,   'F', 'O',
@@ -46,9 +46,9 @@ constexpr u8 GOLDEN[] = {
 };
 
 constexpr u32 GOLDEN_INFO[] = {
-    ours::handle_info(HandleType::User1, 0x1234),
-    ours::handle_info(HandleType::NsDir, 0),
-    ours::handle_info(HandleType::NsDir, 1),
+    ours::uandle_info(HandleType::User1, 0x1234),
+    ours::uandle_info(HandleType::NsDir, 0),
+    ours::uandle_info(HandleType::NsDir, 1),
 };
 constexpr std::string_view GOLDEN_ARGS[] = {"arg1", "arg2", "arg3"};
 constexpr std::string_view GOLDEN_ENVIRON[] = {"FOO=BAR"};
@@ -104,10 +104,10 @@ auto parses(std::span<u8 const> const message, u32 const num_handles) -> Status 
 }
 
 TEST(HandleInfo, PacksTypeLowAndArgHigh) {
-    constexpr auto INFO = ours::handle_info(HandleType::NsDir, 0xbeef);
+    constexpr auto INFO = ours::uandle_info(HandleType::NsDir, 0xbeef);
     static_assert(INFO == 0xbeef'0020);
-    static_assert(ours::handle_info_type(INFO) == HandleType::NsDir);
-    static_assert(ours::handle_info_arg(INFO) == 0xbeef);
+    static_assert(ours::uandle_info_type(INFO) == HandleType::NsDir);
+    static_assert(ours::uandle_info_arg(INFO) == 0xbeef);
 }
 
 TEST(Encode, WritesZirconsLayoutByteForByte) {
@@ -149,7 +149,7 @@ TEST(Encode, RefusesWhatNoChannelMessageCouldCarry) {
     u32 length = 0;
 
     std::vector<u32> infos(ours::CHANNEL_MAX_MSG_HANDLES + 1,
-                           ours::handle_info(HandleType::User0, 0));
+                           ours::uandle_info(HandleType::User0, 0));
     EXPECT_EQ(refused<2 * ours::CHANNEL_MAX_MSG_BYTES>(infos, {}), Status::OutOfRange);
     infos.pop_back();
     EXPECT_EQ(ours::encode_process_args(buffer, infos, {}, {}, {}, &length), Status::Ok);
@@ -179,7 +179,7 @@ TEST(Parse, ReadsBackWhatWasWritten) {
     ASSERT_EQ(ort::ProcessArgs::parse(GOLDEN, 3, &view), Status::Ok);
     ASSERT_EQ(view.num_handles(), 3u);
     for (u32 i = 0; i < 3; ++i) {
-        EXPECT_EQ(view.handle_info(i), GOLDEN_INFO[i]) << "handle " << i;
+        EXPECT_EQ(view.uandle_info(i), GOLDEN_INFO[i]) << "handle " << i;
     }
     EXPECT_EQ(strings(view.args()), (std::vector<std::string_view>{"arg1", "arg2", "arg3"}));
     EXPECT_EQ(strings(view.environ()), (std::vector<std::string_view>{"FOO=BAR"}));
@@ -228,11 +228,11 @@ TEST(Parse, NeedsOurProtocolAndVersion) {
 
 TEST(Parse, BoundsTheHandleInfoArray) {
     auto message = golden();
-    put_u32(message, offsetof(ours::ProcArgs, handle_info_off), sizeof(ours::ProcArgs) - 4);
+    put_u32(message, offsetof(ours::ProcArgs, uandle_info_off), sizeof(ours::ProcArgs) - 4);
     EXPECT_EQ(parses(message, 3), Status::InvArgs) << "inside the header";
 
     message = golden();
-    put_u32(message, offsetof(ours::ProcArgs, handle_info_off), sizeof(ours::ProcArgs) + 1);
+    put_u32(message, offsetof(ours::ProcArgs, uandle_info_off), sizeof(ours::ProcArgs) + 1);
     EXPECT_EQ(parses(message, 3), Status::InvArgs) << "not on a 4-byte boundary";
 
     // Past the end, on a 4-byte boundary so that the alignment check is not
@@ -240,7 +240,7 @@ TEST(Parse, BoundsTheHandleInfoArray) {
     // is read from beyond the message.
     for (u32 const past: {84u, 0x1000u}) {
         message = golden();
-        put_u32(message, offsetof(ours::ProcArgs, handle_info_off), past);
+        put_u32(message, offsetof(ours::ProcArgs, uandle_info_off), past);
         EXPECT_EQ(parses(message, 3), Status::InvArgs) << "past the end at " << past;
     }
 
@@ -249,12 +249,12 @@ TEST(Parse, BoundsTheHandleInfoArray) {
     // so bound the message itself instead.
     std::array<u8, sizeof(ours::ProcArgs) + 4> small{};
     u32 length = 0;
-    constexpr u32 ONE[] = {ours::handle_info(HandleType::User0, 0)};
+    constexpr u32 ONE[] = {ours::uandle_info(HandleType::User0, 0)};
     ASSERT_EQ(ours::encode_process_args(small, ONE, {}, {}, {}, &length), Status::Ok);
     EXPECT_EQ(parses(small, 1), Status::Ok);
     EXPECT_EQ(parses(small, 2), Status::InvArgs);
     // The case a bound that subtracts the offset in words from the size in
-    // bytes lets through: 40 bytes, handle_info at 36, five handles claimed.
+    // bytes lets through: 40 bytes, uandle_info at 36, five handles claimed.
     EXPECT_EQ(parses(small, 5), Status::InvArgs);
 }
 

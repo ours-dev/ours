@@ -164,7 +164,7 @@ The answer of `on_signals()` is `loop::Action::Rearm` (wait again for the same s
 
 - Rule: A callback never closes its own handle (it answers Close), never closes another slot's handle, and never arms a wait (it answers Rearm, and the Loop arms; if the Loop cannot, it tells the waiter, see W9); it may `add()` new slots.
 - Why: The Loop closes a slot's handle only after the callback returns, when the slot's one wait has fired and its packet is taken, so nothing of the slot is left on the port; the Loop cannot withdraw a packet that is already queued, and it keeps at most one live wait per slot.
-- Where: Convention (nothing stops a callback from calling `handle_close`). Stated at `system/lib/loop/include/loop/loop.hpp:50-53` and `system/lib/loop/include/loop/loop.hpp:232-233`, with the reasons at `system/lib/loop/include/loop/loop.hpp:289-294` and `system/lib/loop/include/loop/loop.hpp:299-310`.
+- Where: Convention (nothing stops a callback from calling `uandle_close`). Stated at `system/lib/loop/include/loop/loop.hpp:50-53` and `system/lib/loop/include/loop/loop.hpp:232-233`, with the reasons at `system/lib/loop/include/loop/loop.hpp:289-294` and `system/lib/loop/include/loop/loop.hpp:299-310`.
 
 ### W6. Answer Rearm only after reading
 
@@ -241,7 +241,7 @@ That is `examples/echo/echo_server.cpp:171-176`; `examples/echo/echo_server.cpp:
 
 ```cpp
         for (auto const handle: message.handles) {
-            auto _ = ours::handle_close(handle);
+            auto _ = ours::uandle_close(handle);
         }
         return release(client);
 ```

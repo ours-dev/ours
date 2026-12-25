@@ -101,7 +101,7 @@ auto vmo_read(ours::Uandle const vmo, user_copy::UserOutPtr<u8> const buffer, u6
 ///
 /// A slice's rights are the parent handle's, unchanged: never Write added, nor SetProperty (design
 /// §10). A slice writes the parent's own pages, so a slice of a read-only BootFS is read-only,
-/// which GetBackingMemory relies on alongside its own handle_duplicate.
+/// which GetBackingMemory relies on alongside its own uandle_duplicate.
 ///
 /// A snapshot's are the parent handle's with Write added and Execute taken away. Write, because a
 /// snapshot is made to be written (a program's data segment cloned from a read-only file) and a
@@ -149,7 +149,7 @@ auto vmo_create_child(ours::Uandle const vmo, VmoChildOptions const options, u64
 ///      VMEX slot, or ours::Uandle::Invalid, which is AccessDenied (no ambient Execute).
 ///   2. |vmo| is taken out of the table. From here it is gone, whether or not the
 ///      call succeeds; a caller that wants to keep a copy duplicates it first
-///      (handle_duplicate). BadHandle when it names nothing or something that is
+///      (uandle_duplicate). BadHandle when it names nothing or something that is
 ///      not a VMO.
 ///   3. vmex's answer, now.
 ///   4. The new handle: the old rights less Write, plus Execute. Write is dropped (D3)
@@ -178,7 +178,7 @@ auto vmo_replace_as_executable(ours::Uandle const vmo, ours::Uandle const vmex,
     }
 
     auto const rights = (original->rights() & ~Rights::Write) | Rights::Execute;
-    auto handle = object::Handle::make(original->dispatcher(), rights);
+    auto handle = object::Handle::replace(original.as_ptr_mut(), rights);
     if (!handle) {
         return Status::NoResource;
     }

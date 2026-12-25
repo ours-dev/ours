@@ -71,7 +71,6 @@ USTL_ENABLE_ENUM_BITMASK(UnparkOptions);
 class RunQueue;
 class Scheduler;
 class Fair;
-class RoundRobin;
 
 struct BaseProfile;
 

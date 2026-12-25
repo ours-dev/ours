@@ -10,7 +10,7 @@
 # //kernel/lib/syscall/src/handle.cpp.
 ours_syscalls_handle = [
   {
-    name = "handle_close"
+    name = "uandle_close"
     brief = "Closes |handle|."
     doc = [
       "Uandle::Invalid is accepted and ignored; any other value that names",
@@ -30,7 +30,7 @@ ours_syscalls_handle = [
     category = "handle"
   },
   {
-    name = "handle_duplicate"
+    name = "uandle_duplicate"
     brief = "Makes a second handle to the object |handle| names, with |rights|."
     doc = [
       "|handle| needs Duplicate (AccessDenied). |rights| is SameRights for",

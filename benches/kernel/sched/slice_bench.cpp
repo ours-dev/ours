@@ -83,13 +83,7 @@ namespace {
     constexpr usize DEFAULT_ROUNDS = 6;
     constexpr usize MAX_ROUNDS = 1000;
 
-    constexpr char const *DISCIPLINE = [] {
-        if constexpr (SCHED_NORMAL_DISCIPLINE_FAIR) {
-            return "fair";
-        } else {
-            return "rr";
-        }
-    }();
+    constexpr char const *DISCIPLINE = "fair";
 
     struct Config {
         char const *name;

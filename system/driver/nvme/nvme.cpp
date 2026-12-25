@@ -203,7 +203,7 @@ class ControlConnection final: public loop::Waiter {
         auto added = m_loop->add(channel, ours::Signals::Readable | ours::Signals::PeerClosed,
                                  *static_cast<loop::Waiter *>(this));
         if (added.is_err()) {
-            auto _ = ours::handle_close(channel);
+            auto _ = ours::uandle_close(channel);
             return added.unwrap_err();
         }
         m_channel = channel;
@@ -251,7 +251,7 @@ class Control final: public ioservice::Handler {
             }
             return;
         }
-        auto _ = ours::handle_close(channel);
+        auto _ = ours::uandle_close(channel);
     }
 
   private:
@@ -449,10 +449,10 @@ class Driver final {
                                                    &registry_client, &registry_server);
             made != Status::Ok) {
             {
-                auto _ = ours::handle_close(mount_server);
+                auto _ = ours::uandle_close(mount_server);
             }
             {
-                auto _ = ours::handle_close(mount);
+                auto _ = ours::uandle_close(mount);
             }
             return made;
         }
@@ -517,7 +517,7 @@ auto ControlConnection::on_signals(ours::Signals const observed) -> loop::Action
         m_channel, ours::ChannelReadOptions::None, bytes.data(), handles.data(),
         static_cast<u32>(bytes.size()), static_cast<u32>(handles.size()), &num_bytes, &num_handles);
     for (auto index = u32{0}; index < num_handles; ++index) {
-        auto _ = ours::handle_close(handles[index]);
+        auto _ = ours::uandle_close(handles[index]);
     }
     if (read != Status::Ok) {
         return close();

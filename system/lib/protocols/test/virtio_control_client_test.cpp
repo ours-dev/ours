@@ -88,7 +88,7 @@ class VirtioControlClientTest: public testing::Test {
 
     auto pump() -> void {
         if (silent_) {
-            auto _ = ours::handle_close(ends_[1]);
+            auto _ = ours::uandle_close(ends_[1]);
             ends_[1] = Uandle::Invalid;
             return;
         }
@@ -115,7 +115,7 @@ class VirtioControlClientTest: public testing::Test {
                                           epitaph->bytes.data(),
                                           static_cast<u32>(epitaph->bytes.size()), nullptr, 0),
                       Status::Ok);
-            auto _ = ours::handle_close(ends_[1]);
+            auto _ = ours::uandle_close(ends_[1]);
             ends_[1] = Uandle::Invalid;
             return;
         }

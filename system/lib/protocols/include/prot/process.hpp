@@ -90,7 +90,7 @@ inline constexpr auto LAUNCH =
 static_assert(wire::all_distinct(ADD_ARGS, ADD_HANDLES, ADD_NAMES, LAUNCH),
               "two ours.process methods have the same ordinal");
 
-/// One startup handle and what it is for: |id| is a handle_info of
+/// One startup handle and what it is for: |id| is a uandle_info of
 /// <ours/process_args.hpp>, the type in bits 0-7 and its argument in bits
 /// 16-31.
 struct HandleInfo {

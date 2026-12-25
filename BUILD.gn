@@ -359,6 +359,18 @@ group("host_tests") {
     "//system/lib/ffl:tests",
     "//system/lib/time:tests",
 
+    # Zero-legacy ECS object pools, hierarchical quota revocation, and badged
+    # 32-byte capabilities.
+    "//kernel/lib/ecs_cap:tests",
+
+    # Unified shared-memory EventRing, badged multi-client routing, one-shot
+    # ReplyTokens, and zero-copy FrameObject slice delivery.
+    "//system/lib/event_ring:tests",
+
+    # Zero-legacy coroutine service host, fixed slab frame allocator, and
+    # pointer-free StateVault crash-reattach store.
+    "//system/lib/svc_coro:tests",
+
     # Zero-dependency host property-based and model-based testing library.
     "//system/lib/testing/pbt:tests",
 

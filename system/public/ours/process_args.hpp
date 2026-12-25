@@ -13,12 +13,12 @@
 //
 // The layout, and the handle types' numbers, are ABI and never change:
 //
-//   [ProcArgs][u32 handle_info x num_handles][args][environ][names]
+//   [ProcArgs][u32 uandle_info x num_handles][args][environ][names]
 //
 // Every *_off counts bytes from the start of the message. Each string section
 // is |*_num| NUL-terminated strings back to back, with no length prefix and
 // no padding anywhere. The message's i-th handle is described by the i-th
-// handle_info. The protocol word (PROCARGS_PROTOCOL) comes first, and the
+// uandle_info. The protocol word (PROCARGS_PROTOCOL) comes first, and the
 // decoder refuses a message that does not start with it, so that nothing
 // else that arrives on the channel is read as processargs.
 //
@@ -46,9 +46,9 @@ struct ProcArgs {
     /// PROCARGS_VERSION.
     u32 version;
 
-    /// Where the handle_info array starts. Its length is the number of handles
+    /// Where the uandle_info array starts. Its length is the number of handles
     /// the message carries, which the message itself does not repeat.
-    u32 handle_info_off;
+    u32 uandle_info_off;
 
     /// The command line, argv[0] first.
     u32 args_off;
@@ -65,7 +65,7 @@ struct ProcArgs {
 };
 static_assert(sizeof(ProcArgs) == 36);
 static_assert(alignof(ProcArgs) == 4);
-static_assert(offsetof(ProcArgs, handle_info_off) == 8);
+static_assert(offsetof(ProcArgs, uandle_info_off) == 8);
 static_assert(offsetof(ProcArgs, args_off) == 12);
 static_assert(offsetof(ProcArgs, environ_off) == 20);
 static_assert(offsetof(ProcArgs, names_off) == 28);
@@ -132,25 +132,25 @@ enum class HandleType : u8 {
     User2 = 0xf2,
 };
 
-/// A handle_info: the type in bits 0-7, a type-specific argument in bits
+/// A uandle_info: the type in bits 0-7, a type-specific argument in bits
 /// 16-31 (an index into names for NsDir, a file descriptor number for Fd,
 /// usually 0).
 [[nodiscard]]
-constexpr auto handle_info(HandleType const type, u16 const arg) -> u32 {
+constexpr auto uandle_info(HandleType const type, u16 const arg) -> u32 {
     return u32(type) | u32(arg) << 16;
 }
 
 [[nodiscard]]
-constexpr auto handle_info_type(u32 const info) -> HandleType {
+constexpr auto uandle_info_type(u32 const info) -> HandleType {
     return static_cast<HandleType>(info & 0xff);
 }
 
 [[nodiscard]]
-constexpr auto handle_info_arg(u32 const info) -> u16 {
+constexpr auto uandle_info_arg(u32 const info) -> u16 {
     return static_cast<u16>(info >> 16);
 }
 
-/// Bits 8-15 of a handle_info, which are unused and must be zero. The
+/// Bits 8-15 of a uandle_info, which are unused and must be zero. The
 /// encoder and the decoder both refuse a value that sets any, rather than
 /// masking them off.
 inline constexpr auto HANDLE_INFO_RESERVED = u32{0xff00};
@@ -205,30 +205,30 @@ namespace process_args_detail {
 
 /// Writes a processargs message into |out| and its length into |length|.
 ///
-/// |handle_info| describes the handles the caller will send alongside, in the
+/// |uandle_info| describes the handles the caller will send alongside, in the
 /// same order; this writes only the bytes, and the caller passes the handles
 /// to channel_write itself. Nothing is allocated, so the kernel can use this
 /// on a buffer of its own as well as a program can.
 ///
-///   InvArgs         a string contains a NUL, or a handle_info sets reserved
+///   InvArgs         a string contains a NUL, or a uandle_info sets reserved
 ///                   bits;
 ///   OutOfRange      more handles, or more bytes, than one channel message
 ///                   may carry -- a message that could never be sent;
 ///   BufferTooSmall  it would fit a message but not |out|.
 ///
 /// Nothing is written unless the answer is Ok. The layout: the header, the
-/// handle_info array straight after it, then args, environ and names, with
+/// uandle_info array straight after it, then args, environ and names, with
 /// no padding; an empty section's offset is where it would have started.
 [[nodiscard]]
-inline auto encode_process_args(std::span<u8> const out, std::span<u32 const> const handle_info,
+inline auto encode_process_args(std::span<u8> const out, std::span<u32 const> const uandle_info,
                                 std::span<std::string_view const> const args,
                                 std::span<std::string_view const> const environ,
                                 std::span<std::string_view const> const names, u32 *const length)
     -> Status {
-    if (handle_info.size() > CHANNEL_MAX_MSG_HANDLES) {
+    if (uandle_info.size() > CHANNEL_MAX_MSG_HANDLES) {
         return Status::OutOfRange;
     }
-    for (auto const info: handle_info) {
+    for (auto const info: uandle_info) {
         if ((info & HANDLE_INFO_RESERVED) != 0) {
             return Status::InvArgs;
         }
@@ -238,8 +238,8 @@ inline auto encode_process_args(std::span<u8> const out, std::span<u32 const> co
     // untouched. Every sum stays below CHANNEL_MAX_MSG_BYTES, which is what
     // makes the narrowing to u32 below exact.
     auto size = usize{sizeof(ProcArgs)};
-    auto const handle_info_off = size;
-    size += handle_info.size() * sizeof(u32);
+    auto const uandle_info_off = size;
+    size += uandle_info.size() * sizeof(u32);
     auto const args_off = size;
     if (auto const status = process_args_detail::add_strings(args, size); status != Status::Ok) {
         return status;
@@ -262,7 +262,7 @@ inline auto encode_process_args(std::span<u8> const out, std::span<u32 const> co
     auto const header = ProcArgs{
         .protocol = PROCARGS_PROTOCOL,
         .version = PROCARGS_VERSION,
-        .handle_info_off = static_cast<u32>(handle_info_off),
+        .uandle_info_off = static_cast<u32>(uandle_info_off),
         .args_off = static_cast<u32>(args_off),
         .args_num = static_cast<u32>(args.size()),
         .environ_off = static_cast<u32>(environ_off),
@@ -271,9 +271,9 @@ inline auto encode_process_args(std::span<u8> const out, std::span<u32 const> co
         .names_num = static_cast<u32>(names.size()),
     };
     std::memcpy(out.data(), &header, sizeof(header));
-    if (!handle_info.empty()) {
-        std::memcpy(out.data() + handle_info_off, handle_info.data(),
-                    handle_info.size() * sizeof(u32));
+    if (!uandle_info.empty()) {
+        std::memcpy(out.data() + uandle_info_off, uandle_info.data(),
+                    uandle_info.size() * sizeof(u32));
     }
     auto at = args_off;
     process_args_detail::put_strings(out.data(), at, args);

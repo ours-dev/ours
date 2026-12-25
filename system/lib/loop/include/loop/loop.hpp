@@ -259,7 +259,7 @@ class Slot final {
 ///
 /// Invariants it keeps (the design's "Concurrency" section):
 ///   - I1: it blocks only in port_wait, and makes no other system call of
-///     its own than the handle_close of its port: the rest are those of
+///     its own than the uandle_close of its port: the rest are those of
 ///     its slots' sources. on_rearm_failed() adds none. resume() makes the
 ///     same ones and no more.
 ///   - I3: a slot's handle is closed only by its source's disarm(): in

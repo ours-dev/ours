@@ -14,6 +14,8 @@
 #include <ours/syscall.hpp>
 #include <ours/task/thread.hpp>
 
+#include <atomic>
+
 #include <ktl/name.hpp>
 #include <ktl/vec.hpp>
 #include <ustl/collections/intrusive/list.hpp>
@@ -71,6 +73,20 @@ class ProcessDispatcher: public ProcessDispatcherBase {
     FORCE_INLINE
     auto handle_table() -> HandleTable & {
         return m_handle_table.as_ref_mut();
+    }
+
+    /// Shared reference to this process's handle table for cross-domain handle delegation.
+    [[nodiscard]]
+    FORCE_INLINE
+    auto handle_table_arc() const -> ustl::Arc<HandleTable> {
+        return m_handle_table;
+    }
+
+    /// Whether a vDSO mapping has been registered in this process's address space.
+    [[nodiscard]]
+    FORCE_INLINE
+    auto has_vdso() const -> bool {
+        return m_aspace->has_vdso();
     }
 
     /// The account every handle this process creates is charged to
