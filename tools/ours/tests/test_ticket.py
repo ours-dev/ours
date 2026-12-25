@@ -143,6 +143,11 @@ class Transitions(unittest.TestCase):
         with self.assertRaisesRegex(model.Refused, "T-0001 is held by agents/codex/other"):
             model.claim(claimed(OTHER), ME, START + HOUR, worktree="~/w", branch="b")
 
+    def test_a_title_or_module_that_reads_as_absent_is_refused(self):
+        for title, module in ((model.ABSENT, "mm"), ("t", f" {model.ABSENT} ")):
+            with self.subTest(title=title, module=module), self.assertRaises(model.Refused):
+                model.open_ticket(1, title, module, "Low", "", None, ME, START)
+
     def test_a_refusal_says_what_to_do_first(self):
         with self.assertRaisesRegex(model.Refused, "claim` it first"):
             model.block(opened(), ME, START, "which way?")
@@ -379,6 +384,11 @@ class Command(CommandLine):
         self.assertIn("which way?", out)
         self.assertNotIn("T-0004", out)
         self.assertIn("T-0004", self.ok("list", "--all"))
+
+    def test_outside_a_repository_is_an_error_not_an_empty_list(self):
+        status, out, err = self.ticket("list", cwd=self.base)
+        self.assertEqual((status, out), (1, ""))
+        self.assertIn("not a git repository", err)
 
     def test_an_empty_list_says_so(self):
         self.assertIn("no open tickets", self.ok("list"))

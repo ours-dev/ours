@@ -91,7 +91,8 @@ CHANGES = {
 
 def git(*args: str, cwd: Path) -> str:
     """What git prints, or "" when it fails."""
-    done = subprocess.run(["git", *args], cwd=cwd, env=git_env(), capture_output=True, text=True)
+    done = subprocess.run(["git", *args], cwd=cwd, env=git_env(), capture_output=True,
+                          encoding="utf-8", errors="replace")
     return done.stdout.strip() if done.returncode == 0 else ""
 
 
@@ -99,7 +100,9 @@ def checkout(cwd: Path) -> dict[str, str]:
     """Where a claim is being worked on: the worktree of |cwd| and its branch."""
     top = git("rev-parse", "--show-toplevel", cwd=cwd)
     branch = git("symbolic-ref", "--quiet", "--short", "HEAD", cwd=cwd)
-    if not top or not branch:
+    if not top:
+        raise model.Refused("a claim is made from the worktree the fix is in")
+    if not branch:
         raise model.Refused("a claim names a branch, and HEAD here is detached: "
                             "switch to the branch you will fix it on")
     # From ~, so that a pushed tickets branch carries no user name.
@@ -185,7 +188,7 @@ def take_item(args: argparse.Namespace) -> tuple[str, str]:
     path = next((p.resolve() for p in (top / name, args.cwd / name) if p.is_file()), None)
     if path is None or not path.is_relative_to(top / repairs.DIRECTORY):
         raise model.Refused(f"{name} is not a file under {repairs.DIRECTORY}")
-    found = repairs.find(path.read_text(), key)
+    found = repairs.find(path.read_text(encoding="utf-8"), key)
     if len(found) != 1:
         titles = "".join(f"\n    {item.title}" for item in found)
         raise model.Refused(f"{key} names {len(found)} items in {name}"
@@ -215,7 +218,7 @@ def new(tree: store.Store, args: argparse.Namespace) -> None:
         if unsaid:
             raise model.Refused(f"a new ticket needs {', '.join(unsaid)}, or --from")
     if args.detail:
-        detail = Path(args.detail).read_text()
+        detail = Path(args.detail).read_text(encoding="utf-8")
 
     def change(files):
         number = int(files.get("NEXT", "1"))
@@ -255,9 +258,10 @@ def marks(ticket: model.Ticket, now: datetime) -> str:
     return ",".join(found)
 
 
-def rows(shown: list[model.Ticket], now: datetime, landed: dict[int, str] = {}) -> list[str]:
+def rows(shown: list[model.Ticket], now: datetime,
+         landed: dict[int, str] | None = None) -> list[str]:
     table = [(t.name, t.severity, t.state, str(t.due),
-              landed.get(t.number) or marks(t, now) or model.ABSENT,
+              (landed or {}).get(t.number) or marks(t, now) or model.ABSENT,
               t.owner or model.ABSENT, t.module, t.title) for t in shown]
     widths = [max(map(len, column)) for column in zip(*table)]
     return ["  ".join(cell.ljust(width) for cell, width in zip(row, widths)).rstrip()
@@ -287,7 +291,7 @@ def show_list(tree: store.Store, args: argparse.Namespace) -> None:
     if not live and not blocked and not waiting and not closed:
         print("no open tickets")
         return
-    for line in rows(live, args.now) if live else []:
+    for line in rows(live, args.now):
         print(line)
     if blocked:
         print("waiting on you:")

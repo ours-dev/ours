@@ -51,7 +51,11 @@ class Store:
 
     def _tip(self) -> str:
         """The branch's commit, or "" before the first write."""
-        return self._out("rev-parse", "--verify", "--quiet", BRANCH, check=False)
+        found = self._git("rev-parse", "--verify", "--quiet", BRANCH, check=False)
+        # 1 is "no such ref"; anything else must not read as an empty branch.
+        if found.returncode not in (0, 1):
+            raise StoreError(found.stderr.decode(errors="replace").strip())
+        return found.stdout.decode().strip()
 
     def _files(self, commit: str) -> dict[str, str]:
         if not commit:

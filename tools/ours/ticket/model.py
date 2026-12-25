@@ -207,7 +207,8 @@ def open_ticket(number: int, title: str, module: str, severity: str, detail: str
                 source: str | None, agent: str, now: datetime) -> Ticket:
     if severity not in SEVERITIES:
         raise Refused(f"severity is one of {', '.join(SEVERITIES)}, not {severity!r}")
-    if not _one_line(title) or not _one_line(module):
+    # ABSENT would read back as no value at all.
+    if _one_line(title) in ("", ABSENT) or _one_line(module) in ("", ABSENT):
         raise Refused("a ticket needs a title and a module")
     ticket = Ticket(number=number, title=_one_line(title), module=_one_line(module),
                     severity=severity, state="open", opened=now,
