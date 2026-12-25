@@ -6,7 +6,7 @@
 Medium: a regression in how late timers fire would not turn CI red, though it still turns a local `boot_check.py` red.
 
 **Symptom**
-`scripts/ci.py` runs `ktest` without `Timer.ForwardLatenessHoldOffAndRestartCancel` (`KTEST_SKIPPED`), and the `ktest` line of a CI run says `1 left out`. On a CI runner, timers fire a median of 4189 us late (maximum 6758 us), against 281 us on a developer's machine.
+`scripts/ci.py` runs `ktest` without `Timer.ForwardLatenessHoldOffAndRestartCancel` (`KTEST_SKIPPED`), and the `ktest` line of a CI run says `1 left out`. The nightly run (`./ours ci nightly`) leaves it out too. On a CI runner, timers fire a median of 4189 us late (maximum 6758 us), against 281 us on a developer's machine.
 
 **Cause**
 The test judges lateness against a fixed bound, which is how a one-shot timer is told from a periodic one (a 5 ms tick, whose median lateness is about 5 ms). A runner about fifteen times slower puts a one-shot timer's median at 4.2 ms, so no bound separates the two, and loosening it only makes the test unable to fail. Nothing is wrong in the kernel; the measurement does not carry to that machine. The test fails on every run there.

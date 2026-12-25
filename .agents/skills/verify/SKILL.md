@@ -264,6 +264,10 @@ check. `check`, `verify` and `artifacts` also run on their own. Every run
 uploads the images, the boot shim and the logs as an artifact; a failed run
 also uploads the unstripped ELFs.
 
+`.github/workflows/nightly.yaml` runs `./ours ci nightly` once a day on the
+default branch: the `high-mem` boot and the `numa` boot with its kernel tests,
+leaving out what `ci` leaves out.
+
 A new machine gets `prebuilt/` with `./ours setup prebuilt`: it
 downloads exactly the versions pinned in `build/prebuilt.json`, checks their
 sha256, and leaves alone a tool directory it did not install. `--check` only
