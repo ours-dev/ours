@@ -1,7 +1,7 @@
 # sched-hotpath: performance report
 
 **Date**: 2026-12-25
-**Status**: Optimizing
+**Status**: Done
 
 ## Question
 
@@ -410,6 +410,91 @@ Raw samples in `docs/perf/261225/sched-hotpath/baseline-*.csv` at `b1646b64`:
 
 - **Did it hold**: yes. Replacing `ustl::Ref<Schedule>` with closed-enum static dispatch and inlining `Fair::put_prev_thread`, `Fair::set_next_thread`, `Fair::on_thread_unpark`, `Fair::yield_to_thread`, and `Fair::evaluate_preempt` cuts **another 69 guest instructions per `yield()`** across both modes (`min: 1773 -> 1704`, `max: 2215 -> 2146`, **`median = 1705`, `-41.6%` / `1.71x` vs baseline `2920`**) and **another 151 ns/switch (-2.9%)** on `preemptdeadline.bench`'s deterministic hand-off (`stddev = 0`), reaching **`5070` ns/switch (-1034 ns / -16.9% / 1.20x vs baseline `6104` ns)**. `switch.bench`'s `-icount` minimum drops to **`1728` ns (`3.23x` below baseline's `5573` ns)**.
 
+### Stage 6: `SchedClock` retirement, user-only FS/GS switch, inline aspace guard, and timer clock pass-through (`754febc5`)
+
+- **Commit**: `754febc5` (`perf(sched,time,x86): retire SchedClock, skip kernel FS/GS switch, and pass clock reading`).
+- **Decision and prediction**: approved by the user (`"ok"`, 2026-12-25) for Decisions D3 (`Yes`), D4 (`Yes`), and the user's Stage 6 addition to retire `SchedClock` directly into `RunQueue::m_clock`; no numerical prediction was set.
+- **Statistics** (`stage-6-insns.csv`, `stage-6-switch-icount.csv`, `stage-6-preemptdeadline-icount.csv`, `stage-6-codesize.csv`):
+
+| case | metric | unit | n | min | median | p90 | p99 | max | mean | stddev |
+|---|---|---|---|---|---|---|---|---|---|---|
+| fair | insns | insns | 30 | 1664 | 1690 | 1865 | 1865 | 1865 | 1735 | 88.6 |
+
+| case | metric | unit | n | min | median | p90 | p99 | max | mean | stddev |
+|---|---|---|---|---|---|---|---|---|---|---|
+| fair | yield | ns | 50 | 3462 | 3483 | 3515 | 3582 | 3585 | 3492 | 25.6 |
+
+| case | metric | unit | n | min | median | p90 | p99 | max | mean | stddev |
+|---|---|---|---|---|---|---|---|---|---|---|
+| hand-off | deadline sets | per switch | 10 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 0 |
+| hand-off | device writes | per switch | 10 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 0 |
+| hand-off | time | ns/switch | 10 | 4776 | 4776 | 4776 | 4776 | 4776 | 4776 | 0.0105 |
+| now() | time | ns/call | 100 | 242.0 | 242.0 | 242.0 | 242.0 | 242.0 | 242.0 | 0 |
+| lock | time | ns/call | 100 | 131.0 | 131.0 | 131.0 | 131.0 | 131.0 | 131.0 | 0 |
+| set same | time | ns/call | 100 | 242.0 | 242.0 | 242.0 | 242.0 | 242.0 | 242.0 | 0 |
+| set new | time | ns/call | 100 | 688.0 | 688.0 | 688.0 | 688.0 | 688.0 | 688.0 | 0 |
+
+- **Code size** (`dbg.0`, `stage-6-codesize.csv`): `SchedClock::update_clock`, `SchedClock::set_preemption_deadline`, and `SchedClock::clear_preemption_deadline` disappear completely (`28 -> 26` functions in `yield`, `27 -> 25` in `park`, `12 -> 11` in `unpark`), `unpark` shrinks from `4700` B to `4671` B (`-29` B), `preempt` shrinks from `14098` B to `13994` B (`-104` B), and indirect calls remain `0` on `yield`, `park`, and `unpark`.
+
+- **Gain over Stage 5**, `insns`:
+
+| case | metric | unit | median before | median after | ratio | change |
+|---|---|---|---|---|---|---|
+| fair | insns | insns | 1705 | 1690 | 1.01x (within noise) | -0.9% |
+
+- **Gain over the baseline**, `insns`:
+
+| case | metric | unit | median before | median after | ratio | change |
+|---|---|---|---|---|---|---|
+| fair | insns | insns | 2920 | 1690 | 1.73x | -42.2% |
+
+- **Gain over Stage 5**, `switch-icount`:
+
+| case | metric | unit | median before | median after | ratio | change |
+|---|---|---|---|---|---|---|
+| fair | yield | ns | 8736 | 3483 | 2.51x | -60.1% |
+
+- **Gain over the baseline**, `switch-icount`:
+
+| case | metric | unit | median before | median after | ratio | change |
+|---|---|---|---|---|---|---|
+| fair | yield | ns | 8657 | 3483 | 2.49x | -59.8% |
+
+- **Gain over Stage 5**, `preemptdeadline-icount`:
+
+| case | metric | unit | median before | median after | ratio | change |
+|---|---|---|---|---|---|---|
+| hand-off | deadline sets | per switch | 1.00 | 1.00 | 1.00x (within noise) | +0.0% |
+| hand-off | device writes | per switch | 1.00 | 1.00 | 1.00x (within noise) | +0.0% |
+| hand-off | time | ns/switch | 5070 | 4776 | 1.06x | -5.8% |
+| now() | time | ns/call | 242.0 | 242.0 | 1.00x (within noise) | +0.0% |
+| lock | time | ns/call | 131.0 | 131.0 | 1.00x (within noise) | +0.0% |
+| set same | time | ns/call | 239.0 | 242.0 | 0.99x | +1.3% |
+| set new | time | ns/call | 681.0 | 688.0 | 0.99x | +1.0% |
+
+- **Gain over the baseline**, `preemptdeadline-icount`:
+
+| case | metric | unit | median before | median after | ratio | change |
+|---|---|---|---|---|---|---|
+| hand-off | deadline sets | per switch | 1.00 | 1.00 | 1.00x (within noise) | +0.0% |
+| hand-off | device writes | per switch | 1.00 | 1.00 | 1.00x (within noise) | +0.0% |
+| hand-off | time | ns/switch | 6104 | 4776 | 1.28x | -21.8% |
+| now() | time | ns/call | 242.0 | 242.0 | 1.00x (within noise) | +0.0% |
+| lock | time | ns/call | 131.0 | 131.0 | 1.00x (within noise) | +0.0% |
+| set same | time | ns/call | 239.0 | 242.0 | 0.99x | +1.3% |
+| set new | time | ns/call | 681.0 | 688.0 | 0.99x | +1.0% |
+
+- **Did it hold**: yes. Passing `RunQueue::m_clock` directly into `TimerQueue::set_preemption_deadline()` (eliminating the second `242` ns `SteadyClock::now()` hardware read per switch), folding `SchedClock` into `RunQueue`, skipping `VmAspace::switch_aspace()` inline on equal address spaces, and skipping FS/GS MSR/`fsgsbase` saves and restores on kernel threads cuts **another 294 ns/switch (-5.8%)** on `preemptdeadline.bench`'s deterministic hand-off, **2.51x (-60.1%)** on `switch.bench` under `-icount` (collapsing `stddev` from `3020` ns to `25.6` ns once per-switch MSR and duplicate HPET I/O serialization vanished), and brings single-stepped `yield()` down to **`1664`–`1865` guest instructions (`min -40`, `max -281` vs Stage 5)**.
+
 ## Conclusion
 
-None
+- **Total end-to-end gain across Stages 1–6** (`b1646b64` -> `754febc5`):
+  - **Guest instructions per `Thread::Current::yield()`** (`step-count`, `n = 30`): median **`2920 -> 1690` (`1.73x`, `-42.2%`, `-1230` insns)**; minimum **`2561 -> 1664` (`1.54x`, `-35.0%`, `-897` insns)**; p90/max **`3003 -> 1865` (`1.61x`, `-37.9%`, `-1138` insns)**.
+  - **`switch.bench` under QEMU `-icount`** (`n = 50`): median **`8657 -> 3483` ns (`2.49x`, `-59.8%`)**, minimum **`5573 -> 3462` ns**, `stddev` **`2867 -> 25.6` ns**.
+  - **`preemptdeadline.bench` block+wake `hand-off` under QEMU `-icount`** (`4000` switches across `10` runs, `stddev = 0.01`): **`6104 -> 4776` ns/switch (`1.28x`, `-21.8%`, `-1328` ns/switch)**, with `1.00` deadline set and `1.00` device write per switch.
+  - **Indirect calls, divisions, and per-thread footprint**: `0` `__divti3` `128`-bit software divisions on hot EEVDF paths (`Fair::slice_left` shrank `-910` B); `0` indirect calls inside `ours::task::` on `yield` (from `18`), `park` (from `12`), and `unpark` (from `5`); `-16` bytes per `Thread` (`SchedulerState::m_schedule` retired); `SchedClock` (`sched_clock.hpp`/`.cpp`) retired into `RunQueue::m_clock`.
+- **What was deliberately not done**:
+  - `Discipline::Deadline` remains in `enum class Discipline` and `DISCIPLINES_BY_RANK`, enforced by `static_assert` in `Schedule` so a future deadline scheduler plugs into the closed-enum switch in `schedule.hpp`.
+  - `PullBudgetFor` (`ustl::function::Function`) on the cold cross-CPU work-stealing path (`Scheduler::pull_queued`) was kept as-is (`2` indirect calls on `preempt` only when periodic balance fires).
+  - Timer hardware reprogramming (`1.00` device write per switch when a newly picked thread's slice deadline differs from the previous armed deadline) was not coalesced with slack/hysteresis, because coalescing changes slice-preemption timing semantics (`docs/repairs/261013/kernel-time.md` item 1) and belongs to a separate policy decision measured on bare-metal APIC/TSC-deadline hardware.
+- **Next bottleneck**: of the remaining `4776` icount-ns in a full semaphore block+wake ping-pong (`2388` ns per one-way park+unpark+switch), `set new` (`TimerQueue` lock + `ClockEventDevice` tick reprogramming) accounts for `688` ns, `SteadyClock::now()` on `RunQueueGuard` entry accounts for `242` ns (one read per lock hold: once in `unpark_thread` and once in `reschedule_common`), and the rest is `WaitQueue`/`Semaphore` park+wake locking, RB-tree enqueue/dequeue in `FairRunQueue`, and `x86_switch_context`. Further hardware gains should target bare-metal `IA32_TSC_DEADLINE` programming and slack-bounded preemption deadline reprogramming.

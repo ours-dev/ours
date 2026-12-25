@@ -1,7 +1,7 @@
 # sched-hotpath: six-stage rollout of scheduling hot-path optimizations
 
 **Date**: 2026-12-25
-**Status**: Accepted
+**Status**: Done
 
 ## Request
 
@@ -13,7 +13,7 @@ Eliminate unnecessary code, redundant `if` checks, repeated charging/loads, `128
 |---|---|---|---|---|
 | D1. Discipline dispatch on the hot path | 5A: Closed-enum direct dispatch; 5B: Keep `ustl::Ref<Schedule>` | 5A | None | 5A (2026-12-25) |
 | D2. Real/virtual time conversion & `ffl::Fixed` arithmetic | 2A: Exact rational `(real * MID) / W`; 2B: Cached reciprocal; 2C: Re-anchor `MID_WEIGHT = Weight{1}`, enrich `ffl::Fixed`, and retire `to_*_time` | 2C | None | 2C (2026-12-25) |
-| D3. `TimerQueue::set_preemption_deadline()` clock pass-through + `NoIrqSave` | Yes; No | Yes | None | Yes (2026-12-25) |
+| D3. `TimerQueue::set_preemption_deadline()` clock pass-through + `NoIrqSave` + `SchedClock` retirement | Yes (fold `SchedClock` into `RunQueue::m_clock`); No | Yes | None | Yes + retire `SchedClock` (2026-12-25) |
 | D4. `X86Thread::switch_thread()` user-only FS/GS save/restore | Yes; Conservative | Yes | None | Yes (2026-12-25) |
 
 ## Steps
