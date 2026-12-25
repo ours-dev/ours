@@ -114,11 +114,6 @@ class OwnedWaitQueue final: public WaitQueueBase {
 
     using WaitQueueBase::park;
 
-    /// Parks |curr| without adding its edge and without touching the owner, for tests that build a
-    /// chain by hand. It takes its locks as the park above does and gives way to an older walk the
-    /// same way.
-    auto park_and_assign_owner(Thread *const, time::Deadline const &, Interruptible) -> Status;
-
     /// What a replacement of the queue's owner holds once it has every lock it
     /// writes under.
     struct OwnerReplacement {
@@ -317,9 +312,8 @@ class OwnedWaitQueue final: public WaitQueueBase {
     TA_NO_THREAD_SAFETY_ANALYSIS
     auto take_new_owner_locked(OwnerReplacement const &, bool owner_changes) -> void;
 
-    /// Counts the times the park_and_assign_owner() that names an owner found a lock held by an
-    /// older walk and gave everything back, and walks that met a thread a wake had just taken off
-    /// its queue. Read by the tests, which need to know that the path they aimed at was the one
+    /// Counts the times park_and_assign_owner() found a lock held by an older walk and gave
+    /// everything back, and walks that met a thread a wake had just taken off its queue. Read by the tests, which need to know that the path they aimed at was the one
     /// taken.
     static auto park_give_ways() -> u64;
 

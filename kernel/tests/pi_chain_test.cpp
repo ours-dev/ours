@@ -106,8 +106,9 @@ namespace {
     auto parked_routine(void *arg) -> i32 {
         auto &slot = *static_cast<Slot *>(arg);
         auto &fixture = *slot.fixture;
-        auto _ = fixture.queue[slot.index].park_and_assign_owner(
-            Thread::Current::get(), time::Deadline::infinite(), task::Interruptible::No);
+        auto _ = OwnedWaitQueueTestAccess::park_without_edge(
+            fixture.queue[slot.index], Thread::Current::get(), time::Deadline::infinite(),
+            task::Interruptible::No);
 
         fixture.woken.fetch_add(1, std::memory_order_release);
         return 0;

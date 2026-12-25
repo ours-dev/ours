@@ -16,7 +16,6 @@
 #include <lockdep/lock_class.hpp>
 #include <ustl/collections/intrusive/set.hpp>
 #include <ustl/collections/intrusive/set_hook.hpp>
-#include <ustl/function/function.hpp>
 #include <ustl/option.hpp>
 
 namespace ours::task {
@@ -144,10 +143,6 @@ using WaiterOrder = decltype([](WaiterState const &lhs, WaiterState const &rhs) 
     return lhs.queue_key() < rhs.queue_key();
 });
 
-/// What a park looks at before it parks, under the queue's lock: the status the wait ends with
-/// when there is nothing to wait for, or nothing.
-using ParkCheck = ustl::function::Function<auto()->ustl::Option<Status>>;
-
 /// Shared wait queue storage and operations for both concrete queue types.
 class WaitQueueBase {
     using Self = WaitQueueBase;
@@ -194,11 +189,6 @@ class WaitQueueBase {
         return m_waiters.empty();
     }
 
-    FORCE_INLINE
-    auto peek() -> Thread * {
-        return nullptr;
-    }
-
     /// TA_RETURN_CAPABILITY lets `TA_REQUIRES(get_lock())` on a method be satisfied by a
     /// `Guard<sync::ChainSpinLock, IrqSave> guard{m_lock}` in its caller: the analysis matches
     /// capabilities by expression.
@@ -214,26 +204,6 @@ class WaitQueueBase {
     };
 
     ~WaitQueueBase() = default;
-
-    /// Parks the current thread until a wake or the deadline, unless |check| finds nothing to wait
-    /// for.
-    ///
-    /// Behavior: one transaction, which takes the thread's PI lock and then this queue's. |check|
-    /// is called once, under both, and the thread is enqueued under the same hold, so a notify
-    /// that follows what |check| saw finds the thread queued. An empty |check| parks.
-    ///
-    /// Returns:
-    ///   - what |check| answered, without parking.
-    ///   - TimeOut, or the signal's status, when one of them stops the park before it starts.
-    ///   - otherwise the status the thread was woken with.
-    ///
-    /// Pre:
-    ///   - the thread holds no chain lock.
-    ///   - |check| takes no chain lock and does not block: it runs in the finalized transaction,
-    ///     with interrupts and preemption off.
-    auto park_thread(Thread *, time::Deadline = time::Deadline::infinite(),
-                     ThreadSignals = ThreadSignals::None, Interruptible = Interruptible::Yes,
-                     ParkCheck const &check = {}) -> Status;
 
     /// Waits for what |attempt| queues the current thread for, holding nothing while it waits.
     ///
@@ -273,17 +243,6 @@ class WaitQueueBase {
     auto park_thread_preamble_locked(Thread *, time::Deadline, ThreadSignals, Interruptible,
                                      WaiterState::Place const *place = nullptr) -> Status;
 
-    /// Removes the head waiter and returns its thread; notify_one/notify_all and the two-phase
-    /// lock_for_notify_* pair differ only in what they do after this.
-    TA_REQUIRES(get_lock())
-    auto dequeue_front_locked(Status status) -> Thread *;
-
-    /// Second half of a plain queue's wake: resumes the thread. Called with the queue lock dropped,
-    /// since it takes |thread|'s PI lock itself (the outer lock), and only for a thread this queue
-    /// dequeued. An owned queue wakes through OwnedWaitQueue::wake_threads_locked() instead, which
-    /// takes the edge back under the chain first.
-    auto wake_dequeued_thread(Thread *thread, Status status) -> void;
-
     auto verify_type(Type type) const -> void;
 
     static auto as_owned(Self *queue) -> OwnedWaitQueue *;
@@ -314,11 +273,10 @@ class WaitQueueBase {
     TA_REQUIRES(get_lock())
     auto dequeue_waiter_locked(WaiterState &waiter, Status status) -> bool;
 
-    /// wake_dequeued_thread() for a caller that already holds |thread|'s PI lock
-    /// (try_unpark_thread()); a lock taken alone does not nest, so that caller must not go through
-    /// the form that takes it. The hold has to give what wake_dequeued_thread()'s own does,
-    /// interrupts and preemption off: suspend_or_kill() takes it IrqSaveAndPreemptDisable, and
-    /// handle_timeout() runs in the timer interrupt.
+    /// Resumes a thread taken off this queue, for a caller that holds its PI lock:
+    /// try_unpark_thread() comes with it, and WaitQueue::wake_dequeued_thread() takes it. The hold
+    /// is with interrupts and preemption off: suspend_or_kill() takes it
+    /// IrqSaveAndPreemptDisable, and handle_timeout() runs in the timer interrupt.
     auto wake_dequeued_thread_locked(Thread *thread, Status status) -> void;
 
     /// Handler for time counted tasks.

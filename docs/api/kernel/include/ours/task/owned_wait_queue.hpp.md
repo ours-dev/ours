@@ -84,16 +84,6 @@ down a chain, on |curr| would close a loop, so the queue is left without an
 owner instead; so for a |new_owner| that is |curr|. The park itself never fails
 for it.
 
-## ours::task::OwnedWaitQueue::park_and_assign_owner
-
-```cpp
-auto park_and_assign_owner(Thread *const, time::Deadline const &, Interruptible) -> Status;
-```
-
-Parks |curr| without adding its edge and without touching the owner, for tests
-that build a chain by hand. It takes its locks as the park above does and gives
-way to an older walk the same way.
-
 ## ours::task::OwnedWaitQueue::OwnerReplacement
 
 ```cpp
