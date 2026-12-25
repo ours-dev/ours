@@ -106,6 +106,82 @@ Raw samples in `docs/perf/261225/sched-hotpath/baseline-*.csv` at `b1646b64`:
 
 - **Did it hold**: yes. Removing `3` redundant `Fair::update_thread()` calls per `yield()`, skipping `to_virtual_time()` when `elapsed == 0`, and dropping `Fair::yield_thread()`'s self-cancelling `mark_preempt_pending()` (`Cpu::id()` + `xchgq` on `m_pendings`, plus the matching `xchgq` in `take_pending_local()`) cuts **562 guest instructions per `yield()` (-19.3%, 1.24x)** and **206 ns/switch (-3.4%)** on `preemptdeadline.bench`'s noise-free semaphore hand-off. On `switch.bench` under `SMP=2 --icount`, the minimum drops from `5573` ns to `4937` ns (`-11.4%`), while the median sits within the `3432` ns TCG dual-CPU round-robin spread.
 
+### Stage 2: `MID_WEIGHT == 1.0`, `ffl::Fixed` `64`-bit arithmetic, and `FairRunQueue` loop hoisting (`22d8059d`)
+
+- **Commit**: `22d8059d` (`perf(ffl,fair): anchor MID_WEIGHT at 1.0, retire to_*_time, and hoist runqueue sums`).
+- **Decision and prediction**: revised by the user (`"ok"` after asking to replace `to_*_time` with general library primitives, `D2 = 2C`, 2026-12-25); no numerical prediction was set.
+- **Statistics** (`stage-2-insns.csv`, `stage-2-switch-icount.csv`, `stage-2-preemptdeadline-icount.csv`, `stage-2-codesize.csv`):
+
+| case | metric | unit | n | min | median | p90 | p99 | max | mean | stddev |
+|---|---|---|---|---|---|---|---|---|---|---|
+| fair | insns | insns | 30 | 1868 | 2309 | 2341 | 2342 | 2342 | 2141 | 224.1 |
+
+| case | metric | unit | n | min | median | p90 | p99 | max | mean | stddev |
+|---|---|---|---|---|---|---|---|---|---|---|
+| fair | yield | ns | 50 | 2348 | 12116 | 12340 | 15913 | 17998 | 11044 | 2569 |
+
+| case | metric | unit | n | min | median | p90 | p99 | max | mean | stddev |
+|---|---|---|---|---|---|---|---|---|---|---|
+| hand-off | deadline sets | per switch | 10 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 0 |
+| hand-off | device writes | per switch | 10 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 0 |
+| hand-off | time | ns/switch | 10 | 5325 | 5325 | 5325 | 5325 | 5325 | 5325 | 0 |
+| now() | time | ns/call | 100 | 242.0 | 242.0 | 242.0 | 242.0 | 242.0 | 242.0 | 0 |
+| lock | time | ns/call | 100 | 131.0 | 131.0 | 131.0 | 131.0 | 131.0 | 131.0 | 0 |
+| set same | time | ns/call | 100 | 239.0 | 239.0 | 239.0 | 239.0 | 239.0 | 239.0 | 0 |
+| set new | time | ns/call | 100 | 681.0 | 681.0 | 681.0 | 681.0 | 682.0 | 681.0 | 0.1 |
+
+- **Code size** (`dbg.0`, `stage-2-codesize.csv`): `Scheduler`'s direct closure is unchanged (`yield = 8357` B, `preempt = 8194` B, `park = 4733` B, `unpark = 2210` B) because `Fair` still sits behind `Schedule`'s indirect dispatch until Stage 5, while `Fair` itself shrinks dramatically: `Fair::slice_left` drops from `2938` B to `2014` B (`-924` B, `-31.4%`, `0` `__divti3` sites vs `7`), `Fair::update_thread` drops from `644` B to `511` B (`-133` B vs Stage 1, `-224` B vs baseline), `Fair::enqueue_thread` drops from `580` B to `442` B (`-138` B), and `Fair::dequeue_thread` drops from `476` B to `339` B (`-137` B).
+
+- **Gain over Stage 1**, `insns`:
+
+| case | metric | unit | median before | median after | ratio | change |
+|---|---|---|---|---|---|---|
+| fair | insns | insns | 2358 | 2309 | 1.02x (within noise) | -2.1% |
+
+- **Gain over the baseline**, `insns`:
+
+| case | metric | unit | median before | median after | ratio | change |
+|---|---|---|---|---|---|---|
+| fair | insns | insns | 2920 | 2309 | 1.26x | -20.9% |
+
+- **Gain over Stage 1**, `switch-icount`:
+
+| case | metric | unit | median before | median after | ratio | change |
+|---|---|---|---|---|---|---|
+| fair | yield | ns | 8744 | 12116 | 0.72x (within noise) | +38.6% |
+
+- **Gain over the baseline**, `switch-icount`:
+
+| case | metric | unit | median before | median after | ratio | change |
+|---|---|---|---|---|---|---|
+| fair | yield | ns | 8657 | 12116 | 0.71x (within noise) | +40.0% |
+
+- **Gain over Stage 1**, `preemptdeadline-icount`:
+
+| case | metric | unit | median before | median after | ratio | change |
+|---|---|---|---|---|---|---|
+| hand-off | deadline sets | per switch | 1.00 | 1.00 | 1.00x (within noise) | +0.0% |
+| hand-off | device writes | per switch | 1.00 | 1.00 | 1.00x (within noise) | +0.0% |
+| hand-off | time | ns/switch | 5898 | 5325 | 1.11x | -9.7% |
+| now() | time | ns/call | 242.0 | 242.0 | 1.00x (within noise) | +0.0% |
+| lock | time | ns/call | 131.0 | 131.0 | 1.00x (within noise) | +0.0% |
+| set same | time | ns/call | 239.0 | 239.0 | 1.00x (within noise) | +0.0% |
+| set new | time | ns/call | 681.0 | 681.0 | 1.00x (within noise) | +0.0% |
+
+- **Gain over the baseline**, `preemptdeadline-icount`:
+
+| case | metric | unit | median before | median after | ratio | change |
+|---|---|---|---|---|---|---|
+| hand-off | deadline sets | per switch | 1.00 | 1.00 | 1.00x (within noise) | +0.0% |
+| hand-off | device writes | per switch | 1.00 | 1.00 | 1.00x (within noise) | +0.0% |
+| hand-off | time | ns/switch | 6104 | 5325 | 1.15x | -12.8% |
+| now() | time | ns/call | 242.0 | 242.0 | 1.00x (within noise) | +0.0% |
+| lock | time | ns/call | 131.0 | 131.0 | 1.00x (within noise) | +0.0% |
+| set same | time | ns/call | 239.0 | 239.0 | 1.00x (within noise) | +0.0% |
+| set new | time | ns/call | 681.0 | 681.0 | 1.00x (within noise) | +0.0% |
+
+- **Did it hold**: yes. Eliminating all runtime `128`-bit `__divti3` divisions through `ffl::Fixed` (`operator/` `64`-bit `idivq` fast path, `mul_ceil` `>> 16` shift, `div_floor`/`div_ceil`) and hoisting `FairRunQueue::sums()` cuts **another 573 ns/switch (-9.7%, 1.11x)** on `preemptdeadline.bench`'s deterministic hand-off (`stddev = 0`, cumulative **-779 ns/switch, -12.8%** vs baseline). In `step-count`, both bimodal modes of `switch.bench` drop by **352 to 383 guest instructions per `yield()`** (`min: 2251 -> 1868`, `p90/max: 2694 -> 2342`, `mean: 2410 -> 2141`; cumulative `min -693` insns / `-27.1%`, `median 2920 -> 2309` / `-20.9%`), and `switch.bench`'s `-icount` minimum drops from `4937` ns to `2348` ns (`2.37x` below baseline's `5573` ns, while its dual-CPU TCG median remains noisy).
+
 ## Conclusion
 
 None
