@@ -768,6 +768,8 @@ auto Scheduler::enqueue_thread(Thread *thread, EnqueueOptions options) -> Status
     m_canary.verify<Self>();
 
     auto &so = thread->scheduler_state();
+    DEBUG_ASSERT(!so.runqueue_state().is_active(), "Enqueueing thread {} again on CPU[{}]",
+                 thread->name(), m_run_queue.m_which_cpu);
     auto const status = so.schedule()->enqueue_thread(m_run_queue, thread, options);
     if (Status::Ok != status) {
         return status;

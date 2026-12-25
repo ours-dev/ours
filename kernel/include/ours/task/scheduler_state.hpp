@@ -336,11 +336,16 @@ class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
     }
 
     /// Works the effective profile out again and takes the schedule of the discipline it comes out
-    /// as: the base profile can name another discipline (Thread::override_base_profile()), and the
-    /// thread has to be called through the new one from then on. Called with the thread off its run
-    /// queue, if it was on one: a queue holds a thread by its weight and is the discipline's.
+    /// as.
+    ///
+    /// Behavior: the base profile can name another discipline (Thread::override_base_profile()),
+    /// and the thread is called through the new one from then on.
+    ///
+    /// Pre:
+    ///   - The thread is not enqueued: a queue is one discipline's and holds a thread by its weight.
     FORCE_INLINE
     auto recompute_profile() -> void {
+        DEBUG_ASSERT(!m_runqueue_state.is_active(), "new profile for an enqueued thread");
         m_profile.recompute_effective_profile();
         m_schedule = find_schedule(discipline());
     }

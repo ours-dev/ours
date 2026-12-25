@@ -180,3 +180,39 @@ None
 1. Why does a comment that tells the history of a fix go stale sooner than one that gives the reason?
 2. Why may `num_runnable()` be trusted under the CPU's run queue lock, and not without it?
 3. Why does a thread pinned to a CPU that is going offline still get queued there?
+
+## A thread already enqueued is neither given a new profile nor enqueued again (2026-12-24)
+
+**Files**
+- `scheduler_state.hpp` — `SchedulerState::recompute_profile()` asserts, and its comment states the precondition
+- `scheduler.cpp` — `Scheduler::enqueue_thread()` asserts
+- `docs/repairs/261103/kernel-task-sched.md` — item 17
+
+**Symptom**
+None. Both rules were kept by the callers alone.
+
+**Cause**
+A run queue's count and weight are added at enqueue and taken off at dequeue, by the thread's weight then. A second enqueue counts a thread twice, and a profile worked out while it is enqueued leaves the total off by the difference. `dequeue_thread()` asserted its half; the other two had a comment or nothing.
+
+**Change**
+Both assert `!is_active()`, so release images carry neither check.
+
+**Reference**
+The assertion `Scheduler::dequeue_thread()` has had.
+
+**Verification**
+Each assertion was made to fail on purpose, by one added line in `Pi::common()` run under Fair with `BlockWeight.*`: a second `recompute_profile()` before the dequeue, and a second `enqueue_thread()` after the first. Each panicked with its message, and the lines were removed. With them in, `./ours test` passes on both disciplines and every kernel test passes on the four-node machine; clang-tidy reports nothing on the changed lines.
+
+**Deliberately not done**
+No test keeps either assertion honest: a test that trips one ends the machine. With `sched_delay_dequeue` on, the wake of a delayed sleeper would trip the second, which is item 17 (b); that build does not boot with or without this change.
+
+**How it was found**
+A review of the scheduler's classes: the rule of `recompute_profile()` was only a comment.
+
+**The user's prediction**
+None
+
+**Three questions you should be able to answer**
+1. The running thread is in no queue. Why is it still enqueued, and why must `Pi::common()` dequeue it before a new profile?
+2. Why does `Pi::common()` dequeue with `Save` before it works the profile out?
+3. Why would a delayed dequeue break the second assertion but not the first?
