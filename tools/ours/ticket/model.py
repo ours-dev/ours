@@ -4,7 +4,7 @@
 """The ticket record and what may be done to it. Pure: nothing here reads a
 file or runs git, and the current time is an argument.
 
-Design: .agents/tasks/ticket-system/DESIGN.md.
+Design: docs/design/261225/ticket-system.md.
 """
 from __future__ import annotations
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""`./ours ticket` (.agents/tasks/ticket-system/DESIGN.md)."""
+"""`./ours ticket` (docs/design/261225/ticket-system.md)."""
 from __future__ import annotations
 
 import contextlib

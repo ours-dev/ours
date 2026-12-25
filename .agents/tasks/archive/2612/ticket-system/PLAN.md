@@ -5,7 +5,7 @@
 
 ## Request
 
-A ticket system as `DESIGN.md` describes it: a number per problem that only
+A ticket system as `docs/design/261225/ticket-system.md` describes it: a number per problem that only
 grows, a summary, module, severity, deadline, owner, worktree, branch, the times
 taken and finished, and a readable record of progress.
 
@@ -20,7 +20,7 @@ baseline.
 
 ## Decisions
 
-The nine design decisions are settled in `DESIGN.md`. These four came up while
+The nine design decisions are settled in the design. These four came up while
 planning.
 
 | Decision | Options | Recommendation | User's prediction | Decided |
@@ -56,7 +56,7 @@ The commands, for reference. Every command that writes takes
 
 2. **The record.** `model.py`: a ticket, parsed from and written to its file.
    First, because everything else passes it around.
-   - Failing test: the example in `DESIGN.md` reads and writes back unchanged; a
+   - Failing test: the example in the design reads and writes back unchanged; a
      missing field and an unknown severity are refused.
    - Commit: `feat(tools): ticket record format`.
 

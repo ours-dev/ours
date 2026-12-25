@@ -1,10 +1,12 @@
-# ticket-system: `./ours ticket` is built on feat/ticket-system, not merged
+# ticket-system: `./ours ticket` is on the baseline
 
 **Date**: 2026-12-25
 
 ## Delivered
 
-On `feat/ticket-system`, from `6da6fe1d1`:
+Built on `feat/ticket-system` from `6da6fe1d1`, and merged into
+`baseline/20260824` as `68973e7ed`. The design is
+`docs/design/261225/ticket-system.md`.
 
 | Commit | What |
 |---|---|
@@ -30,7 +32,9 @@ On `feat/ticket-system`, from `6da6fe1d1`:
   `show` and `BOARD.md`.
 - All 241 items of `docs/repairs/` can be named by number or title; 53 state no
   severity and need `--severity`.
-- `git merge-tree` against `baseline/20260824` at `42e641109`: no conflicts.
+- Before merging back, `baseline/20260824` at `3865bae80` was merged into the
+  branch without conflicts and the result verified: 554 tool tests, 213 host
+  tests and both boots passed. `68973e7ed` has that tree unchanged.
 
 Not verified: whether agents follow the rule in `AGENTS.md`; the tests on the CI
 runner.
@@ -56,15 +60,14 @@ runner.
 
 ## Found along the way
 
-None.
+`.agents/tasks/TEMPLATE.md` lists other `**Status**` values for DESIGN and PLAN
+than `tools/ours/check/docs.py` accepts: the lint refused `In Progress`. Not
+fixed, and no ticket yet, since the first one waits for the user.
 
 ## Not done
 
 - No ticket has been opened in this repository. The first `new` creates the
   `tickets` branch and a number is permanent, so it waits for the user.
-- Not merged into the baseline, as the user asked. Other worktrees get the
-  command and the rule when they take it.
+- Other worktrees get the command and the rule when they take the baseline.
 - `tickets` is not pushed to `origin`.
-- The design moves to `docs/design/261225/` and this directory is archived once
-  the branch is merged.
 - Numbers are unique in one clone only.

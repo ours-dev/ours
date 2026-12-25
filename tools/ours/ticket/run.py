@@ -28,7 +28,7 @@ it deletes it there. --from takes the title, the severity and the text from the
 item, and the module from the file's name; the options override them.
 
 The tickets are files on the `tickets` branch, which nobody checks out.
-Design: .agents/tasks/ticket-system/DESIGN.md.
+Design: docs/design/261225/ticket-system.md.
 """
 from __future__ import annotations
 
