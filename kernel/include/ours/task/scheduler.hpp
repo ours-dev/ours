@@ -21,7 +21,6 @@
 #include <arch/spin_hint.hpp>
 #include <gktl/canary.hpp>
 #include <ustl/chrono/duration.hpp>
-#include <ustl/dyn.hpp>
 #include <ustl/function/function.hpp>
 #include <ustl/option.hpp>
 
@@ -31,10 +30,6 @@ class PullBudget;
 } // namespace sched_domain
 
 namespace ours::task {
-/// The reference to the Fair discipline, made in fair.cpp where the class is
-/// complete.
-auto fair_schedule() -> ustl::Ref<Schedule>;
-
 template <typename Option = IrqSave>
 class RunQueueGuard;
 

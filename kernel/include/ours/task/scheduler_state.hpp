@@ -7,7 +7,6 @@
 #include <ours/cpu.hpp>
 #include <ours/cpu_mask.hpp>
 #include <ours/sync/types.hpp>
-#include <ours/task/schedule.hpp>
 #include <ours/task/scheduler_common.hpp>
 #include <ours/task/scheduler_profiles.hpp>
 #include <ours/task/scheduler_types.hpp>
@@ -264,7 +263,6 @@ class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
         , m_runqueue_hook()
         , m_metrics()
         , m_profile(profile)
-        , m_schedule(find_schedule(profile.discipline))
         // Zero, which is also a CPU's number: a thread never placed is told by its Initial state
         // (Balancer::select_target_cpu()), not by these fields.
         , m_last_cpu()
@@ -367,20 +365,6 @@ class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
     friend class task::OwnedWaitQueue;
     friend struct SchedulerTestAccess;
 
-    /// Dispatch requires an implementation of the effective discipline.
-    FORCE_INLINE
-    auto required_schedule() const -> ustl::Ref<Schedule> {
-        DEBUG_ASSERT(m_schedule, "No schedule for discipline[{}]",
-                     std::to_underlying(discipline()));
-        return m_schedule;
-    }
-
-    /// Placement and runtime accounting can skip an unimplemented discipline.
-    FORCE_INLINE
-    auto schedule_or_null() const -> ustl::Ref<Schedule> {
-        return m_schedule;
-    }
-
     /// Recompute off the run queue: both the weight and the discipline can change.
     ///
     /// Pre:
@@ -389,7 +373,6 @@ class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
     auto recompute_profile() -> void {
         DEBUG_ASSERT(!m_runqueue_state.is_active(), "new profile for an enqueued thread");
         m_profile.recompute_effective_profile();
-        m_schedule = find_schedule(discipline());
     }
 
     struct Metrics {
@@ -435,8 +418,6 @@ class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
 
     Profile m_profile;
 
-    /// Cached implementation of the effective discipline, refreshed by recompute_profile().
-    ustl::Ref<Schedule> m_schedule;
     CpuNum m_last_cpu;
     Placement m_placement;
     CpuNum m_wake_cpu;

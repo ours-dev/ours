@@ -86,70 +86,6 @@ auto FairRunQueue::avg_vruntime() -> SchedDuration {
     return zero_vruntime_;
 }
 
-/// Stateless: implements the EEVDF algorithm only. All per-CPU state lives
-/// in FairRunQueue (fair.hpp), held by the per-CPU RunQueue -- one shared Fair
-/// instance serves every CPU, fetching the queue from the RunQueue it is handed.
-class Fair final {
-    using Self = Fair;
-
-  public:
-    auto enqueue_thread(RunQueue &, Thread *, EnqueueOptions) -> Status;
-    auto dequeue_thread(RunQueue &, Thread *, DequeueOptions) -> Status;
-
-    auto yield_thread(RunQueue &, Thread *) -> void;
-    auto yield_to_thread(RunQueue &, Thread *, Thread *) -> Status;
-
-    auto evaluate_next_thread(RunQueue &, Thread *) -> Thread *;
-    auto put_prev_thread(RunQueue &, Thread *) -> void;
-    auto set_next_thread(RunQueue &, Thread *) -> void;
-    auto slice_left(RunQueue &, Thread *) -> SchedDuration;
-
-    auto update_thread(RunQueue &, Thread *curr, SchedDuration elapsed) -> void;
-
-    auto on_thread_init(RunQueue &, Thread *) -> void;
-    auto on_thread_dead(RunQueue &, Thread *) -> void;
-    auto on_thread_unpark(RunQueue &, Thread *) -> void;
-    auto on_thread_tick(RunQueue &, Thread *, bool queued) -> void;
-
-    [[nodiscard]]
-    auto evaluate_preempt(RunQueue &, Thread *curr, Thread *thread, ustl::Option<Weight> old_weight)
-        -> bool;
-
-    /// Not the migrate_thread/select_target_cpu of the Schedule interface --
-    /// Fair's versions need the per-CPU RunQueue that only this discipline's
-    /// callers have on hand. Signatures differ, so the Scheduler uses the
-    /// interface defaults; Fair's migrate/select_target are for in-discipline
-    /// callers only.
-    auto migrate_thread(RunQueue &, Thread *, CpuNum) -> Status;
-    auto select_target_cpu(RunQueue &, Thread *) -> CpuNum;
-
-    auto override_thread_base_profile(RunQueue &, Thread *, BaseProfile const &) -> Status;
-
-    [[nodiscard]]
-    auto num_queued(RunQueue &runtime) const -> usize {
-        return runtime.queue<Discipline::Normal>().num_queued();
-    }
-
-  private:
-    auto try_to_delay_dequeue(RunQueue &, SchedulerState &, DequeueOptions) -> bool;
-
-    auto adjust_vlag(RunQueue &runtime, SchedulerState &object, EnqueueOptions) -> void;
-
-    auto update_vlag(RunQueue &runtime, SchedulerState &object) -> void;
-
-    auto set_next_object(RunQueue &runtime, SchedulerState &object) -> void;
-
-    static auto start_request(SchedulerState &object) -> void;
-
-    static auto resume_request(SchedulerState &object) -> void;
-
-    static auto owed_limit(SchedulerState const &object) -> WeightedTime;
-
-    static auto take_owed(SchedulerState &object, bool is_alone) -> WeightedTime;
-
-    auto collect_debt(RunQueue &runtime) -> void;
-};
-
 /// Starts a request of |object| where its virtual time stands now: one slice of
 /// service, due when the virtual time has advanced by as much. A request starts
 /// when the thread is placed in the queue, unless it was taken out only to be
@@ -358,41 +294,6 @@ auto Fair::enqueue_thread(RunQueue &runtime, Thread *thread, EnqueueOptions opti
     return Status::Ok;
 }
 
-auto Fair::on_thread_tick(RunQueue &runtime, Thread *curr, bool queued) -> void {
-    runtime.queue<Discipline::Normal>().verify();
-    DEBUG_ASSERT(runtime.is_current_charged());
-
-    if (queued) {
-        curr->preemption_state().add_pending();
-    }
-}
-
-auto Fair::on_thread_init(RunQueue &runtime, Thread *thread) -> void {
-    runtime.queue<Discipline::Normal>().verify();
-    [[maybe_unused]]
-    auto &ctx = thread->scheduler_state();
-}
-
-auto Fair::on_thread_dead(RunQueue &runtime, Thread *thread) -> void {
-    runtime.queue<Discipline::Normal>().verify();
-    [[maybe_unused]]
-    auto &ctx = thread->scheduler_state();
-}
-
-/// The thread has just been made runnable again. By the time this runs
-/// Scheduler::unpark() has already enqueued it, so placement -- the vlag
-/// compensation in adjust_vlag() -- is done; what is left is the bookkeeping
-/// that only the wakeup path knows.
-auto Fair::on_thread_unpark(RunQueue &runtime, Thread *thread) -> void {
-    runtime.queue<Discipline::Normal>().verify();
-
-    // Where the wakeup landed. Nothing else records this, and it is what a
-    // future select_target_cpu() needs to keep a woken thread near the cpu
-    // that woke it rather than scattering it across the machine.
-    thread->scheduler_state().m_wake_cpu = runtime.cpu();
-    thread->scheduler_state().m_fair.is_awaiting_first_run = true;
-}
-
 /// In order to provide latency guarantees for different request sizes
 /// EEVDF selects the best runnable task from two criteria:
 ///  (1) the task must be eligible (must be owed service)
@@ -436,41 +337,6 @@ auto Fair::evaluate_next_thread(RunQueue &runtime, Thread *curr) -> Thread * {
         return curr;
     }
     return Thread::of(&*iter);
-}
-
-auto Fair::put_prev_thread(RunQueue &runtime, Thread *prev) -> void {
-    auto &rq = runtime.queue<Discipline::Normal>();
-    rq.verify();
-    DEBUG_ASSERT(runtime.is_current_charged());
-
-    rq.clear_current();
-    auto &ctx = prev->scheduler_state();
-    if (ctx.runqueue_state().is_active()) {
-        rq.enqueue_object(ctx);
-    }
-}
-
-auto Fair::set_next_object(RunQueue &runtime, SchedulerState &ctx) -> void {
-    auto &rq = runtime.queue<Discipline::Normal>();
-    rq.verify();
-
-    // Dequeue only when still marked active so set_next_object() cannot dequeue twice.
-    if (ctx.runqueue_state().is_active()) {
-        rq.dequeue_object(ctx);
-    }
-    rq.set_current(ctx);
-    ctx.m_fair.is_awaiting_first_run = false;
-    ctx.m_fair.has_yielded = false;
-}
-
-/// The preemption deadline that ends the slice is set by the scheduler after
-/// this, from slice_left() (Scheduler::set_next_thread()), so Fair arms no timer
-/// of its own.
-auto Fair::set_next_thread(RunQueue &runtime, Thread *next) -> void {
-    runtime.queue<Discipline::Normal>().verify();
-
-    auto &ctx = next->scheduler_state();
-    set_next_object(runtime, ctx);
 }
 
 /// Until the request of |next| is spent, or sooner, until a waiting thread would
@@ -573,100 +439,6 @@ auto Fair::yield_thread(RunQueue &runtime, Thread *curr) -> void {
     auto &ctx = curr->scheduler_state();
     start_request(ctx);
     ctx.m_fair.has_yielded = true;
-}
-
-auto Fair::yield_to_thread(RunQueue &runtime, Thread *curr, Thread *next) -> Status {
-    runtime.queue<Discipline::Normal>().verify();
-    DEBUG_ASSERT(curr == runtime.current());
-    DEBUG_ASSERT(runtime.is_current_charged());
-
-    runtime.nominate(next);
-    return Status::Ok;
-}
-
-/// Yes for a thread that came: the pick is how this CPU learns of a new waiter, which moves the
-/// time the running thread has to give way (slice_left()).
-///
-/// By the pick made now, for a change that can put a waiting thread ahead: of a
-/// waiting thread that got heavier, if it is the one picked, and of the running
-/// thread when it got lighter, if another one is. A thread's deadline comes
-/// nearer when it gets heavier and moves away when it gets lighter, and what it
-/// is owed changes only as others begin or cease to wait for it (take_owed()).
-///
-/// For a change the other way the pick is not asked, as it could still name a
-/// waiting thread. A running thread goes on after it has come to owe service, to
-/// the end of its request, while others that are owed some wait for their turn
-/// (slice_left()). A pick in the middle of that ends the turn, whatever the
-/// change was, and the owner of a lock would lose the CPU by being hurried on.
-///
-/// The change moves the mean as well, which can make a third thread the pick.
-/// That one waits for the next reschedule.
-auto Fair::evaluate_preempt(RunQueue &runtime, Thread *curr, Thread *thread,
-                            ustl::Option<Weight> const old_weight) -> bool {
-    if (!old_weight) {
-        return true;
-    }
-    auto const weight = thread->scheduler_state().weight();
-    if (thread == curr) {
-        return weight < *old_weight && evaluate_next_thread(runtime, curr) != curr;
-    }
-    return weight > *old_weight && evaluate_next_thread(runtime, curr) == thread;
-}
-/// Changes |thread|'s base profile.
-///
-/// A queued thread's position depends on its weight, so the weight cannot be
-/// changed in place: the thread comes off the runqueue, the profile changes,
-/// and it goes back on. That is the same dance Scheduler::Pi::common() does
-/// around a priority-inheritance change, for the same reason.
-///
-/// TODO(SmallHuaZi): fold the new base into the effective profile through
-/// EffectiveProfile::notify_base_profile_overrided(), which is still empty, so
-/// this path reorders the thread before the weight changes. Profile::
-/// recompute_effective_profile() is declared without a definition; wire that
-/// before switching this call site to it.
-auto Fair::override_thread_base_profile(RunQueue &runtime, Thread *thread,
-                                        BaseProfile const &profile) -> Status {
-    if (profile.discipline != Discipline::Normal) {
-        // A different discipline is a different schedule's thread; moving it
-        // is the Scheduler's job, not ours.
-        return Status::Unsupported;
-    }
-
-    auto &rq = runtime.queue<Discipline::Normal>();
-    rq.verify();
-    DEBUG_ASSERT(runtime.is_current_charged());
-
-    auto &ctx = thread->scheduler_state();
-    auto const queued = ctx.runqueue_state().is_active();
-    if (queued) {
-        update_vlag(runtime, ctx);
-        rq.dequeue_object(ctx);
-        rq.dec_queued();
-    }
-
-    ctx.m_profile.base = profile;
-    ctx.m_profile.effective.notify_base_profile_overrided();
-
-    if (queued) {
-        // Re-place it: adjust_vlag() recomputes vruntime and vdeadline from the
-        // weight it now has, which is the whole point of the round trip.
-        adjust_vlag(runtime, ctx, EnqueueOptions::Restore);
-        rq.enqueue_object(ctx);
-        rq.inc_queued();
-    }
-
-    return Status::Ok;
-}
-
-/// The one object of the discipline, and the reference the Scheduler is given to
-/// it. Fair is defined in this file, so the reference is made here, where the
-/// class is complete (Scheduler::schedule_of()).
-namespace {
-    constinit Fair FAIR_SCHEDULE;
-} // namespace
-
-auto fair_schedule() -> ustl::Ref<Schedule> {
-    return ustl::Ref<Schedule>{FAIR_SCHEDULE};
 }
 
 } // namespace ours::task
