@@ -4,7 +4,7 @@
 // WakePlace.*: where a woken thread is queued when the CPU chosen for it has
 // stopped taking threads by the time its run queue lock is held, as a CPU
 // going offline does between the choice and the insert
-// (Scheduler::Current::deactivate()).
+// (Scheduler::deactivate()).
 //
 // The window is a few instructions wide, so it is not raced for: the test
 // clears its own CPU's Active bit and wakes a thread with
@@ -58,14 +58,14 @@ namespace {
             thread.set_cpu_affinity_hard(CpuMask::of(here));
         }
 
-        Scheduler::Current::set_active(false);
+        Scheduler::set_active(false);
         CpuNum queued_on = INVALID_CPU_NUM;
         {
             Guard<sync::ChainSpinLock, lockdep::IrqSaveAndPreemptDisable> const guard{
                 thread.get_pi_lock()};
             queued_on = Scheduler::unpark_thread(&thread, UnparkOptions::ThisCpu);
         }
-        Scheduler::Current::set_active(true);
+        Scheduler::set_active(true);
         return {.here = here, .queued_on = queued_on};
     }
 
@@ -126,13 +126,13 @@ namespace {
             arch::AutoInterruptDisabler const no_interrupts;
             auto const here = Cpu::id();
             pinned->set_cpu_affinity_hard(CpuMask::of(here));
-            Scheduler::Current::set_active(false);
+            Scheduler::set_active(false);
             Scheduler::unpark_thread(std::move(batch), UnparkOptions::ThisCpu);
             // Read before the local CPU can take work again. Even a thread that
             // already finished retains its last CPU in its placement.
             stayed = pinned->curr_cpu() == here;
             moved = movable->curr_cpu() != here;
-            Scheduler::Current::set_active(true);
+            Scheduler::set_active(true);
         }
         EXPECT_TRUE(stayed, "the pinned thread waits here");
         EXPECT_TRUE(moved, "the next thread is queued elsewhere");

@@ -594,7 +594,7 @@ namespace task {
                                 lockdep::ValidationOptions::ActiveListDisabled>()};
 
         /// Owned by the runqueue: the lock of the scheduler this thread is on
-        /// (`Scheduler::get_lock()` on `Current::get(curr_cpu())`) protects it. The scheduler reads
+        /// (`Scheduler::of(curr_cpu()).get_lock()`) protects it. The scheduler reads
         /// and writes it under that lock throughout (enqueue/dequeue, evaluate_next_thread,
         /// put_prev/set_next); the PI paths that touch the profile do so while the thread is off a
         /// runqueue or with the runqueue lock also held. Not TA_GUARDED, because the analysis needs

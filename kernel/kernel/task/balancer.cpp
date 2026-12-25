@@ -96,7 +96,7 @@ auto Scheduler::Balancer::select_target_cpu(Thread *thread) -> CpuNum {
         // The incumbent's count is carried, not read again: each read pulls in a cacheline its
         // owner dirties on every enqueue and dequeue.
         candidates.for_each([&best_cpu, &best_load](CpuNum cpunum) {
-            auto const load = Scheduler::Current::get(cpunum).num_runnable();
+            auto const load = Scheduler::of(cpunum).num_runnable();
             if (best_cpu == INVALID_CPU_NUM || load < best_load) {
                 best_cpu = cpunum;
                 best_load = load;
@@ -132,7 +132,7 @@ auto Scheduler::Balancer::idle_cpu_for(Thread &waiter, CpuNum const busy, CpuMas
     if (idle.none()) {
         return ustl::none();
     }
-    auto const num_runnable = Scheduler::Current::get(busy).num_runnable();
+    auto const num_runnable = Scheduler::of(busy).num_runnable();
     return Current::get(busy).first_of_tiers(
         idle, [&](sched_domain::TierKind const kind, CpuMask const &tier) -> ustl::Option<CpuNum> {
             ustl::Option<CpuNum> found;
@@ -141,7 +141,7 @@ auto Scheduler::Balancer::idle_cpu_for(Thread &waiter, CpuNum const busy, CpuMas
             }
             tier.for_each([&](CpuNum const cpu) {
                 // Idle and not yet given a thread: one placed there is about to run.
-                if (!found && !except.test(cpu) && !Scheduler::Current::get(cpu).num_runnable()) {
+                if (!found && !except.test(cpu) && !Scheduler::of(cpu).num_runnable()) {
                     found = cpu;
                 }
             });
@@ -150,7 +150,7 @@ auto Scheduler::Balancer::idle_cpu_for(Thread &waiter, CpuNum const busy, CpuMas
 }
 
 auto Scheduler::Balancer::steal_work(CpuNum const thief, CpuMask const &victims) -> usize {
-    auto &here = Scheduler::Current::get(thief);
+    auto &here = Scheduler::of(thief);
     // A CPU that is not active takes nothing: it is going offline, or has not started, and what it
     // took would wait on a queue nobody serves.
     if (!StealPolicy::enabled() || !here.is_state_active()) {
@@ -186,7 +186,7 @@ auto Scheduler::Balancer::steal_work(CpuNum const thief, CpuMask const &victims)
             auto victim_cpu = INVALID_CPU_NUM;
             Weight busiest{};
             (tier & Scheduler::peek_active_mask()).for_each([&](CpuNum const cpu) {
-                auto const &other = Scheduler::Current::get(cpu);
+                auto const &other = Scheduler::of(cpu);
                 auto const load = other.load();
                 total += load;
                 cpus += 1;

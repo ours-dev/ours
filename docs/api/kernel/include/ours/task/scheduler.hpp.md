@@ -20,6 +20,34 @@ class Scheduler
 
 The core scheduler per cpu.
 
+## ours::task::Scheduler::current
+
+```cpp
+[[nodiscard]]
+static auto current() -> Scheduler &;
+```
+
+The scheduler of the calling CPU.
+
+**Behavior**
+
+the same per-CPU slot as of(). The lookup neither locks the queue nor pins the
+caller.
+
+## ours::task::Scheduler::of
+
+```cpp
+[[nodiscard]]
+static auto of(CpuNum cpu) -> Scheduler &;
+```
+
+The scheduler of |cpu|.
+
+**Behavior**
+
+the same per-CPU slot as current(). The lookup neither locks the queue nor pins
+the caller.
+
 ## ours::task::Scheduler::trampoline_handoff
 
 ```cpp
@@ -53,6 +81,18 @@ context on the BSP, each CPU's idler once task::init() has built it -- has to be
 installed by hand, or m_run_queue.m_curr_thread stays null until something
 dereferences it. This pins the thread to its CPU, binds it to its discipline and
 makes it the run queue's current thread.
+
+## ours::task::Scheduler::park_thread
+
+```cpp
+static auto park_thread(Thread *curr) -> void;
+```
+
+Gives up the CPU for |curr|, which is already blocked.
+
+**Preconditions**
+
+- `TA_REQUIRES(curr->get_pi_lock())`
 
 ## ours::task::Scheduler::unpark_thread
 
@@ -100,6 +140,21 @@ lock orders a queued thread's next dispatch after the signal update.
 
 - `TA_REQUIRES(thread.get_pi_lock())`
 - The caller holds |thread|'s PI lock, with preemption off.
+
+## ours::task::Scheduler::on_preemption_deadline
+
+```cpp
+static auto on_preemption_deadline() -> void;
+```
+
+Asks for a reschedule because this CPU's preemption deadline, the end of the
+running thread's slice, has passed.
+
+**Behavior**
+
+the request is paid at the exit of the timer interrupt this is called from
+(TimerQueue::run_expired_timers()), where the pick sets the next deadline
+(set_slice_deadline()).
 
 ## ours::task::Scheduler::set_cpu_affinity
 
@@ -165,6 +220,42 @@ static auto peek_idle_mask() -> CpuMask;
 
 The CPUs running their idle threads. A hint: one may have been given work since.
 
+## ours::task::Scheduler::set_active
+
+```cpp
+static auto set_active(bool on) -> void;
+```
+
+Marks this CPU as taking threads, or not.
+
+## ours::task::Scheduler::deactivate
+
+```cpp
+static auto deactivate() -> void;
+```
+
+Stops this CPU taking threads and moves those that can run elsewhere.
+
+**Behavior**
+
+the idle thread, running here with interrupts off, clears Active under the run
+queue lock, then walks the queue (RunQueue::for_each_thread()) and moves each
+thread that may run on another active CPU. A thread that may run only here stays
+queued until the CPU is back. A wake while Active is clear has nowhere to go,
+and selection asserts.
+
+## ours::task::Scheduler::reactivate
+
+```cpp
+static auto reactivate() -> void;
+```
+
+Marks this CPU Active again under its run queue lock.
+
+**Preconditions**
+
+- Called on this CPU, with interrupts off.
+
 ## ours::task::Scheduler::init
 
 ```cpp
@@ -220,112 +311,6 @@ the former.
 **Postconditions**
 
 - `TA_RETURN_CAPABILITY(m_run_queue.m_rqlock)`
-
-## ours::task::Scheduler::Current
-
-```cpp
-class Scheduler::Current: public mm::CpuLocal::Current<Scheduler>
-```
-
-This helper class was designed for conviencies and securities.
-
-## ours::task::Scheduler::Current::idle
-
-```cpp
-static auto idle(Thread *curr) -> void;
-```
-
-Reschedule at IDLE mode
-
-## ours::task::Scheduler::Current::preempt
-
-```cpp
-static auto preempt(Thread *curr) -> void;
-```
-
-Reschedule at Preempt mode
-
-## ours::task::Scheduler::Current::reschedule
-
-```cpp
-static auto reschedule(Thread *curr) -> void;
-```
-
-Reschedule at Regular mode
-
-## ours::task::Scheduler::Current::park_thread
-
-```cpp
-static auto park_thread(Thread *curr) -> void;
-```
-
-Called when a thread is forced to wait, e.g. waiting for a mutex or a signal.
-Mainly used by WaitQueue.
-
-**Preconditions**
-
-- `TA_REQUIRES(curr->get_pi_lock())`
-
-## ours::task::Scheduler::Current::on_preemption_deadline
-
-```cpp
-static auto on_preemption_deadline() -> void;
-```
-
-Asks for a reschedule because this CPU's preemption deadline, the end of the
-running thread's slice, has passed.
-
-**Behavior**
-
-the request is paid at the exit of the timer interrupt this is called from
-(TimerQueue::run_expired_timers()), where the pick sets the next deadline
-(set_slice_deadline()).
-
-## ours::task::Scheduler::Current::deactivate
-
-```cpp
-static auto deactivate() -> void;
-```
-
-This CPU is going offline. Called by its idle thread, the running thread, with
-interrupts off: clears the CPU's Active bit, under its run queue lock, so that
-no thread is placed here from now on, then moves every queued thread that may
-run on another active CPU to one. A thread that may run only here stays queued
-until the CPU is back; one that wakes meanwhile has nowhere to go, and selection
-asserts.
-
-The threads are found by walking the run queue (RunQueue::for_each_thread()) and
-moved through their discipline's dequeue, so a thread that stays is never
-touched.
-
-## ours::task::Scheduler::Current::reactivate
-
-```cpp
-static auto reactivate() -> void;
-```
-
-The CPU is back: Active again, under its run queue lock. On the CPU, interrupts
-off.
-
-## ours::task::Scheduler::Current::num_kept
-
-```cpp
-[[nodiscard]]
-static auto num_kept(CpuNum cpu) -> u64;
-```
-
-The number of picks on |cpu| that have left the running thread where it was.
-
-## ours::task::Scheduler::Current::num_profile_reschedules
-
-```cpp
-[[nodiscard]]
-static auto num_profile_reschedules(CpuNum cpu) -> u64;
-```
-
-How many reschedules a change of profile has sent |cpu|
-(Scheduler::Pi::common()), for a test to see whether changes of the profiles of
-threads on |cpu| asked for any. Read while |cpu| may be counting.
 
 ## ours::task::RunQueueGuard
 

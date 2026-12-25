@@ -136,7 +136,7 @@ auto Scheduler::wait_until_off_cpu(Thread &thread) -> void {
 }
 
 auto Scheduler::trampoline_handoff() -> void {
-    auto &self = Scheduler::Current::get();
+    auto &self = current();
     self.m_canary.verify<Self>();
 
     // The switch to this thread is completed *before* interrupts come back on: the thread before
@@ -203,7 +203,7 @@ auto Scheduler::on_thread_init(Thread *thread, BaseProfile const &profile, CpuNu
             context.m_affinity.set_affinity_hard(CpuMask::of(target_cpu));
         }
 
-        auto &self = Scheduler::Current::get(target_cpu);
+        auto &self = of(target_cpu);
         self.m_canary.verify<Self>();
 
         thread->scheduler_state().required_schedule()->on_thread_init(self.m_run_queue, thread);
@@ -213,7 +213,7 @@ auto Scheduler::on_thread_init(Thread *thread, BaseProfile const &profile, CpuNu
 auto Scheduler::init_first_thread(Thread *thread, CpuNum cpunum) -> void {
     DEBUG_ASSERT(thread);
 
-    auto &self = Scheduler::Current::get(cpunum);
+    auto &self = of(cpunum);
     self.m_canary.verify<Self>();
 
     auto &context = thread->scheduler_state();
@@ -254,7 +254,7 @@ auto Scheduler::on_thread_dead(Thread *thread) -> void {
 template <typename F>
 auto Scheduler::with_target_rq(Thread *thread, CpuNum const first, F f) -> CpuNum {
     for (auto cpu = first;; cpu = Balancer::select_target_cpu(thread)) {
-        auto &self = Current::get(cpu);
+        auto &self = of(cpu);
         self.m_canary.verify<Self>();
 
         RunQueueGuard guard{self};
@@ -349,7 +349,7 @@ auto Scheduler::reschedule_mask(CpuMask const &mask) -> void {
 /// exist. Asking the running CPU there answered 0 for all of them.
 ///
 /// which_cpu is not bookkeeping. It is the bit set_state() flips, so every
-/// AP's Scheduler::Current::set_active(true) was setting CPU 0's bit in the
+/// AP's Scheduler::set_active(true) was setting CPU 0's bit in the
 /// Active mask and leaving its own clear -- select_target_cpu() consults that
 /// mask first, so no AP could ever be handed a thread. And it is what
 /// reschedule_common() checks itself against, which is where the boot
@@ -671,7 +671,7 @@ auto Scheduler::pick_next_thread(Thread *curr) -> Thread * {
 }
 
 auto Scheduler::complete_context_switch() -> void {
-    Self &self = Scheduler::Current::get();
+    Self &self = current();
 
     auto *const prev_thread = std::exchange(self.m_run_queue.m_prev_thread, nullptr);
 
@@ -898,8 +898,8 @@ auto Scheduler::deactivate_thread(Thread *thread) -> void {
     DEBUG_ASSERT(Status::Ok == status, "a dequeue for a migration was delayed");
 }
 
-auto Scheduler::Current::park_thread(Thread *curr) -> void {
-    auto &self = Scheduler::Current::get();
+auto Scheduler::park_thread(Thread *curr) -> void {
+    auto &self = current();
     self.m_canary.verify<Self>();
 
     DEBUG_ASSERT(self.m_run_queue.m_which_cpu == Cpu::id());
@@ -964,9 +964,9 @@ auto Scheduler::evaluate_preempt(Thread &thread, ustl::Option<Weight> const old_
 /// the target's run queue lock, and holding two run queue locks at once is
 /// what two CPUs moving threads at each other would deadlock on. The thread
 /// is Migrating between the two locks.
-auto Scheduler::Current::deactivate() -> void {
+auto Scheduler::deactivate() -> void {
     DEBUG_ASSERT(arch::irqs_disabled());
-    auto &self = get();
+    auto &self = current();
     self.m_canary.verify<Self>();
     DEBUG_ASSERT(self.m_run_queue.m_curr_thread == self.m_idle_thread,
                  "a CPU is taken offline by its idle thread");
@@ -1030,7 +1030,7 @@ auto Scheduler::pull_queued(CpuNum const source, PullBudgetFor const &budget_for
     std::array<Thread *, sched_domain::MAX_BATCH> batch{};
     usize count = 0;
     {
-        auto &victim = Current::get(source);
+        auto &victim = of(source);
         RunQueueGuard guard{victim};
         if (!victim.is_state_active()) {
             return ustl::none();
@@ -1108,19 +1108,19 @@ auto Scheduler::pull_queued(CpuNum const source, PullBudgetFor const &budget_for
     return count;
 }
 
-auto Scheduler::Current::num_kept(CpuNum const cpu) -> u64 {
+auto Scheduler::num_kept(CpuNum const cpu) -> u64 {
     return static_cast<u64>(SCHEDULE_KEPT.get(cpu));
 }
 
-auto Scheduler::Current::reactivate() -> void {
+auto Scheduler::reactivate() -> void {
     DEBUG_ASSERT(arch::irqs_disabled());
-    auto &self = get();
+    auto &self = current();
     Guard<SpinLock, IrqSave> guard{self.get_lock()};
     self.set_state(State::Active, true);
 }
 
-auto Scheduler::Current::preempt(Thread *curr) -> void {
-    auto &self = Scheduler::Current::get();
+auto Scheduler::preempt(Thread *curr) -> void {
+    auto &self = current();
     self.m_canary.verify<Self>();
     DEBUG_ASSERT(curr == self.m_run_queue.m_curr_thread);
 
@@ -1131,43 +1131,34 @@ auto Scheduler::Current::preempt(Thread *curr) -> void {
     return self.reschedule_common(curr, Mode::Preempt);
 }
 
-auto Scheduler::Current::reschedule(Thread *curr) -> void {
-    auto &self = Scheduler::Current::get();
+auto Scheduler::reschedule(Thread *curr) -> void {
+    auto &self = current();
     self.m_canary.verify<Self>();
     DEBUG_ASSERT(curr == self.m_run_queue.m_curr_thread);
 
-    // No preemptibility check here any more: the caller's guard has already
-    // disabled interrupts and preemption by the time this runs, so the check
-    // could only ever fail. Thread::Current::reschedule() makes it first.
+    // Thread::Current::reschedule() already recorded a pending request when
+    // this context could not give up the CPU.
     return self.reschedule_common(curr, Mode::Regular);
 }
 
-auto Scheduler::Current::idle(Thread *curr) -> void {
-    auto &self = Scheduler::Current::get();
+auto Scheduler::yield_thread(Thread *curr) -> void {
+    auto &self = current();
     self.m_canary.verify<Self>();
+
     DEBUG_ASSERT(curr == self.m_run_queue.m_curr_thread);
 
-    return self.reschedule_common(curr, Mode::Idle);
-}
-
-auto Scheduler::Current::yield_thread(Thread *current) -> void {
-    auto &self = Scheduler::Current::get();
-    self.m_canary.verify<Self>();
-
-    DEBUG_ASSERT(current == self.m_run_queue.m_curr_thread);
-
     // One taking of the lock, so the yield and the pick it leads to see one charge.
-    self.reschedule_common(current, Mode::Yield);
+    self.reschedule_common(curr, Mode::Yield);
 }
 
-auto Scheduler::Current::yield_to_thread(Thread *curr, Thread *thread) -> Status {
-    auto &self = Scheduler::Current::get();
+auto Scheduler::yield_to_thread(Thread *curr, Thread *next) -> Status {
+    auto &self = current();
     self.m_canary.verify<Self>();
 
     DEBUG_ASSERT(curr == self.m_run_queue.m_curr_thread);
 
     auto &curr_so = curr->scheduler_state();
-    auto &next_so = thread->scheduler_state();
+    auto &next_so = next->scheduler_state();
 
     Status yielded = Status::BadState;
     {
@@ -1179,9 +1170,9 @@ auto Scheduler::Current::yield_to_thread(Thread *curr, Thread *thread) -> Status
         auto const at = next_so.placement();
         auto const queued_here = at.state == Placement::State::Queued &&
                                  at.cpu == self.m_run_queue.m_which_cpu &&
-                                 next_so.runqueue_state().is_active() && thread->is_state_ready();
+                                 next_so.runqueue_state().is_active() && next->is_state_ready();
         if (queued_here && curr_so.discipline() == next_so.discipline()) {
-            yielded = curr_so.required_schedule()->yield_to_thread(self.m_run_queue, curr, thread);
+            yielded = curr_so.required_schedule()->yield_to_thread(self.m_run_queue, curr, next);
         }
 
         if (Status::Ok == yielded) {
@@ -1198,7 +1189,7 @@ auto Scheduler::Current::yield_to_thread(Thread *curr, Thread *thread) -> Status
 
 /// Nothing to charge here: the reschedule this asks for charges the thread
 /// as it takes the lock (RunQueueGuard).
-auto Scheduler::Current::on_preemption_deadline() -> void {
+auto Scheduler::on_preemption_deadline() -> void {
     Thread::Current::preemption_state().add_pending();
 }
 

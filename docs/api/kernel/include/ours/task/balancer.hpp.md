@@ -59,8 +59,8 @@ the end of every slice is a preemption, and there is no tick to do this from.
 
 **Preconditions**
 
-- This object is the calling CPU's (Current::get()), called from a preemption
-  with no run queue lock held.
+- This object is the calling CPU's (Balancer::Current::get()), called from a
+  preemption with no run queue lock held.
 
 ## ours::task::Scheduler::Balancer::select_target_cpu
 

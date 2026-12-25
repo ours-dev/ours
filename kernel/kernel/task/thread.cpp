@@ -553,7 +553,7 @@ auto Thread::Current::preempt() -> void {
     // the state it requires. No lock: a running thread stays running.
     arch::AutoInterruptDisabler const no_interrupts;
     AutoPreemptDisabler const no_preemption;
-    Scheduler::Current::preempt(current_thread);
+    Scheduler::preempt(current_thread);
 }
 
 auto Thread::Current::reschedule() -> void {
@@ -563,7 +563,7 @@ auto Thread::Current::reschedule() -> void {
     // Whether this context may give up the CPU is decided *before* the guard
     // below changes it: the guard disables interrupts and preemption, so a
     // check made after it would always say "no". It used to live inside
-    // Scheduler::Current::reschedule(), behind the guard, and once the guard
+    // Scheduler::reschedule(), behind the guard, and once the guard
     // really disabled interrupts the idle loop asked to reschedule forever
     // and was refused forever. A caller that is not preemptible gets the
     // request recorded instead, to be paid when it enables preemption.
@@ -575,7 +575,7 @@ auto Thread::Current::reschedule() -> void {
 
     arch::AutoInterruptDisabler const no_interrupts;
     AutoPreemptDisabler const no_preemption;
-    Scheduler::Current::reschedule(current_thread);
+    Scheduler::reschedule(current_thread);
 }
 
 auto Thread::Current::yield() -> void {
@@ -584,7 +584,7 @@ auto Thread::Current::yield() -> void {
 
     arch::AutoInterruptDisabler const no_interrupts;
     AutoPreemptDisabler const no_preemption;
-    Scheduler::Current::yield_thread(current_thread);
+    Scheduler::yield_thread(current_thread);
 }
 
 auto Thread::Current::yield_to(Self *next) -> Status {
@@ -593,7 +593,7 @@ auto Thread::Current::yield_to(Self *next) -> Status {
 
     arch::AutoInterruptDisabler const no_interrupts;
     AutoPreemptDisabler const no_preemption;
-    return Scheduler::Current::yield_to_thread(current_thread, next);
+    return Scheduler::yield_to_thread(current_thread, next);
 }
 
 auto Thread::Current::migrate_to(CpuNum dest) -> void {
@@ -614,7 +614,7 @@ auto Thread::Current::become_idle() -> void {
     // boot CPU. Formatting a second, differently-spelled name ("Idle[{}]" over
     // "Idle/{}") on the way into the idle loop overwrote a correct name with an
     // equivalent one and gave the convention two spellings to keep in sync.
-    Scheduler::Current::set_idling(true);
+    Scheduler::set_idling(true);
 
     current_thread->preemption_state().add_pending();
 
@@ -723,7 +723,7 @@ auto Thread::Current::do_suspend() -> void {
     auto need_exit = false;
     {
         // Interrupts and preemption both off: the guard is carried into
-        // reschedule_common() through Scheduler::Current::reschedule() below,
+        // reschedule_common() through Scheduler::reschedule() below,
         // and that is the state it requires, exactly as for
         // Thread::Current::reschedule() and yield(). When this thread is
         // resumed, reschedule() returns with the PI lock held again, and the
@@ -741,7 +741,7 @@ auto Thread::Current::do_suspend() -> void {
 
             current_thread->set_state_suspend();
 
-            Scheduler::Current::reschedule(current_thread);
+            Scheduler::reschedule(current_thread);
 
             if (current_thread->check_kill_signal()) {
                 need_exit = true;
@@ -944,7 +944,7 @@ auto Thread::Current::exit(i32 retcode) -> void {
         // (.agents/tasks/thread-join/DESIGN.md, option B).
 
         if (ending == Ending::Kept) {
-            Scheduler::Current::reschedule(current_thread);
+            Scheduler::reschedule(current_thread);
             unreachable();
         }
     }
@@ -992,7 +992,7 @@ auto Thread::Current::exit(i32 retcode) -> void {
     // and preemption disabled -- so a dying thread returned from it and ran
     // straight into the unreachable() below. Nothing may follow this call:
     // the thread is already Dead, its Dpc is queued, and there is no state
-    // left for it to run on. Scheduler::Current::reschedule() is the
+    // left for it to run on. Scheduler::reschedule() is the
     // unconditional counterpart, and reschedule_common()'s preconditions
     // (interrupts off, preemption off, PI lock held, curr == curr_thread) are
     // exactly what this scope has -- the lock is taken here because the block
@@ -1003,7 +1003,7 @@ auto Thread::Current::exit(i32 retcode) -> void {
     // to find.
     Guard<sync::ChainSpinLock, lockdep::IrqSaveAndPreemptDisable> guard{
         current_thread->get_pi_lock()};
-    Scheduler::Current::reschedule(current_thread);
+    Scheduler::reschedule(current_thread);
     panic("Thread |{}| fell through exit()", current_thread->name());
 }
 

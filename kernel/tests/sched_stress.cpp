@@ -601,7 +601,7 @@ namespace {
             if (cpu == boot) {
                 continue;
             }
-            auto const busy = Scheduler::Current::get(cpu).num_runnable() > 0;
+            auto const busy = Scheduler::of(cpu).num_runnable() > 0;
             auto const taken = task::take_cpu_offline(cpu, deadline_after(OFFLINE_WITHIN));
             if (taken == Status::NotSupported) {
                 cycles.supported = false;
@@ -615,10 +615,10 @@ namespace {
 
             // Every worker may also run on the boot CPU, so none has a reason
             // to be queued here, when the CPU goes or at any time after.
-            cycles.stranded += Scheduler::Current::get(cpu).num_runnable();
+            cycles.stranded += Scheduler::of(cpu).num_runnable();
             auto const down = Microseconds(ktest::next_random(random) % MAX_DOWN_US);
             auto _ = Thread::Current::sleep_for(down, task::Interruptible::No);
-            cycles.stranded += Scheduler::Current::get(cpu).num_runnable();
+            cycles.stranded += Scheduler::of(cpu).num_runnable();
 
             if (auto const back = task::bring_cpu_online(cpu); back != Status::Ok) {
                 log::error("schedstress: CPU {} did not come back: {}", cpu, to_string(back));
@@ -637,7 +637,7 @@ namespace {
     auto is_drained(CpuNum const cpu) -> bool {
         AutoPreemptDisabler const no_preemption;
         auto const expected = cpu == Cpu::id() ? usize{1} : usize{0};
-        return Scheduler::Current::get(cpu).num_runnable() == expected;
+        return Scheduler::of(cpu).num_runnable() == expected;
     }
 
     /// Polls until every online CPU has been seen drained. Each is asked for

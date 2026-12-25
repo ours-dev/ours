@@ -189,7 +189,7 @@ auto IdleThread::init(CpuNum cpunum) -> void {
 auto IdleThread::run() -> void {
     // The idler is Running from the moment it runs: a state machine left at {Booting, Running}
     // would have the loop reschedule on every iteration with interrupts and preemption disabled,
-    // where Scheduler::Current::reschedule() only records a pending request, so the CPU would spin
+    // where Thread::Current::reschedule() only records a pending request, so the CPU would spin
     // with interrupts off and no tick could arrive.
     m_states.store({.current = State::Running, .target = State::Running},
                    std::memory_order_release);
@@ -197,7 +197,7 @@ auto IdleThread::run() -> void {
 }
 
 auto IdleThread::loop() -> void {
-    auto &scheduler = Scheduler::Current::get();
+    auto &scheduler = Scheduler::current();
     for (;;) {
         // Whether there is work is decided with interrupts off, so a wakeup cannot land between the
         // check and the halt and be slept through: idle() re-enables interrupts only as part of the
@@ -239,7 +239,7 @@ auto IdleThread::loop() -> void {
         }
 
         // Something is runnable. Reschedule with interrupts and preemption enabled, since
-        // Scheduler::Current::reschedule() only records a pending request from a non-preemptible
+        // Thread::Current::reschedule() only records a pending request from a non-preemptible
         // context; we are back here when it is our turn again.
         Thread::Current::reschedule();
     }
@@ -314,7 +314,7 @@ auto IdleThread::go_offline_and_halt() -> void {
     DEBUG_ASSERT(arch::irqs_disabled());
     DEBUG_ASSERT(Cpu::id() == m_cpu);
 
-    Scheduler::Current::deactivate();
+    Scheduler::deactivate();
     Cpu::set_state(Cpu::State::Online, false);
     run_offline_hooks();
     m_states.store({.current = State::Offline, .target = State::Offline},
@@ -344,7 +344,7 @@ auto IdleThread::come_back() -> void {
     }
     run_online_hooks();
     Cpu::set_state(Cpu::State::Online, true);
-    Scheduler::Current::reactivate();
+    Scheduler::reactivate();
     m_states.store({.current = State::Running, .target = State::Running},
                    std::memory_order_release);
     log::info("CPU[{}] is online", m_cpu);

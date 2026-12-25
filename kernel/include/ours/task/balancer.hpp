@@ -46,8 +46,8 @@ class Scheduler::Balancer {
     /// Behavior: the end of every slice is a preemption, and there is no tick to do this from.
     ///
     /// Pre:
-    ///   - This object is the calling CPU's (Current::get()), called from a preemption with no run
-    ///     queue lock held.
+    ///   - This object is the calling CPU's (Balancer::Current::get()), called from a preemption
+    ///     with no run queue lock held.
     auto balance_if_due() -> void;
 
     /// The CPU for |thread|, which is in no queue: the one its discipline prefers, else the one

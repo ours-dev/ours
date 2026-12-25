@@ -66,7 +66,20 @@ class Scheduler {
     class Pi;
     /// Where threads should be (balancer.hpp).
     class Balancer;
-    class Current;
+
+    /// The scheduler of the calling CPU.
+    ///
+    /// Behavior: the same per-CPU slot as of(). The lookup neither locks the
+    /// queue nor pins the caller.
+    [[nodiscard]]
+    static auto current() -> Scheduler &;
+
+    /// The scheduler of |cpu|.
+    ///
+    /// Behavior: the same per-CPU slot as current(). The lookup neither locks
+    /// the queue nor pins the caller.
+    [[nodiscard]]
+    static auto of(CpuNum cpu) -> Scheduler &;
 
     /// First thing a freshly spawned thread must do: the far end of the switch to it
     /// (switch_context()), and interrupts on.
@@ -91,6 +104,10 @@ class Scheduler {
 
     static auto on_thread_dead(Thread *thread) -> void;
 
+    /// Gives up the CPU for |curr|, which is already blocked.
+    TA_REQUIRES(curr->get_pi_lock())
+    static auto park_thread(Thread *curr) -> void;
+
     /// Makes |thread| ready and returns the CPU it was queued on.
     ///
     /// Behavior: the caller keeps the PI lock. Another CPU may take the thread
@@ -112,6 +129,14 @@ class Scheduler {
     /// - The caller holds |thread|'s PI lock, with preemption off.
     TA_REQUIRES(thread.get_pi_lock())
     static auto kick_thread(Thread &thread) -> void;
+
+    /// Asks for a reschedule because this CPU's preemption deadline, the end of the running
+    /// thread's slice, has passed.
+    ///
+    /// Behavior: the request is paid at the exit of the timer interrupt this is called from
+    /// (TimerQueue::run_expired_timers()), where the pick sets the next deadline
+    /// (set_slice_deadline()).
+    static auto on_preemption_deadline() -> void;
 
     /// Installs |affinity| and moves |thread| off an excluded CPU if another can run it.
     ///
@@ -158,6 +183,29 @@ class Scheduler {
     static auto peek_idle_mask() -> CpuMask {
         return STATES[usize(State::Idling)].load(std::memory_order_relaxed);
     }
+
+    /// Marks this CPU as taking threads, or not.
+    static auto set_active(bool on) -> void {
+        auto &self = current();
+        self.m_canary.verify<Self>();
+        self.set_state(State::Active, on);
+    }
+
+    /// Stops this CPU taking threads and moves those that can run elsewhere.
+    ///
+    /// Behavior: the idle thread, running here with interrupts off, clears
+    /// Active under the run queue lock, then walks the queue
+    /// (RunQueue::for_each_thread()) and moves each thread that may run on
+    /// another active CPU. A thread that may run only here stays queued until
+    /// the CPU is back. A wake while Active is clear has nowhere to go, and
+    /// selection asserts.
+    static auto deactivate() -> void;
+
+    /// Marks this CPU Active again under its run queue lock.
+    ///
+    /// Pre:
+    ///   - Called on this CPU, with interrupts off.
+    static auto reactivate() -> void;
 
     /// |cpunum| is the CPU this scheduler belongs to, which is not the CPU
     /// running this; see the definition for why it cannot be Cpu::id().
@@ -208,10 +256,33 @@ class Scheduler {
         ustl::function::Function<ustl::Option<PullBudget>(usize num_runnable, Weight load)>;
 
   private:
+    friend class Thread::Current;
     friend class RunQueueGuard;
     /// The tests' reading of a CPU's queue and placing of its threads, under its
     /// run queue lock (kernel/tests/scheduler_test_access.hpp).
     friend struct SchedulerTestAccess;
+
+    static auto preempt(Thread *curr) -> void;
+    static auto reschedule(Thread *curr) -> void;
+    static auto yield_thread(Thread *curr) -> void;
+    static auto yield_to_thread(Thread *curr, Thread *next) -> Status;
+
+    static auto set_idling(bool on) -> void {
+        auto &self = current();
+        self.m_canary.verify<Self>();
+        self.set_state(State::Idling, on);
+    }
+
+    /// The number of picks on |cpu| that have left the running thread where it was.
+    [[nodiscard]]
+    static auto num_kept(CpuNum cpu) -> u64;
+
+    /// How many reschedules a change of profile has sent |cpu|
+    /// (Scheduler::Pi::common()), for a test to see whether
+    /// changes of the profiles of threads on |cpu| asked for any. Read while
+    /// |cpu| may be counting.
+    [[nodiscard]]
+    static auto num_profile_reschedules(CpuNum cpu) -> u64;
 
     /// The thread a run queue entry belongs to, and a thread's entry, for
     /// SchedulerTestAccess, which is a friend of this class and not of Thread.
@@ -286,7 +357,7 @@ class Scheduler {
     /// The caller must *not* hold this scheduler's runqueue lock,
     /// because step 1 takes it here and step 3 hands it to switch_context().
     /// This used to read TA_REQUIRE(get_lock()), the exact opposite of step 1,
-    /// and that inverted contract is what let Current::yield_thread() call in
+    /// and that inverted contract is what let yield_thread() call in
     /// with the runqueue lock already held -- a self-deadlock on a
     /// non-reentrant SpinLock that the analysis could not report while it
     /// was being told the lock was supposed to be held.
@@ -398,7 +469,7 @@ class Scheduler {
     /// and every CPU updates its own bit in the same word, so this CPU's
     /// runqueue lock could never have protected it -- the TA_REQUIRES(get_lock())
     /// it used to carry promised an exclusion that did not exist, and made
-    /// Current::set_state() take the lock for nothing.
+    /// set_active() take the lock for nothing.
     auto set_state(State state, bool on) -> void;
 
     TA_REQUIRES(get_lock())
@@ -417,81 +488,17 @@ class Scheduler {
     static inline std::array<std::atomic<CpuMask>, NUM_STATE> STATES{};
 };
 
-/// This helper class was designed for conviencies and securities.
-class Scheduler::Current: public mm::CpuLocal::Current<Scheduler> {
-  public:
-    /// Reschedule at IDLE mode
-    static auto idle(Thread *curr) -> void;
+[[nodiscard]]
+FORCE_INLINE
+inline auto Scheduler::current() -> Scheduler & {
+    return mm::CpuLocal::Current<Scheduler>::get();
+}
 
-    /// Reschedule at Preempt mode
-    static auto preempt(Thread *curr) -> void;
-
-    /// Reschedule at Regular mode
-    static auto reschedule(Thread *curr) -> void;
-
-    static auto yield_thread(Thread *curr) -> void;
-
-    static auto yield_to_thread(Thread *curr, Thread *next) -> Status;
-
-    /// Called when a thread is forced to wait, e.g. waiting for a mutex or a signal.
-    /// Mainly used by WaitQueue.
-    ///
-    TA_REQUIRES(curr->get_pi_lock())
-    static auto park_thread(Thread *curr) -> void;
-
-    /// Asks for a reschedule because this CPU's preemption deadline, the end of the running
-    /// thread's slice, has passed.
-    ///
-    /// Behavior: the request is paid at the exit of the timer interrupt this is called from
-    /// (TimerQueue::run_expired_timers()), where the pick sets the next deadline
-    /// (set_slice_deadline()).
-    static auto on_preemption_deadline() -> void;
-
-    static auto set_active(bool on) -> void {
-        Current::set_state(State::Active, on);
-    }
-
-    /// This CPU is going offline. Called by its idle thread, the running
-    /// thread, with interrupts off: clears the CPU's Active bit, under its
-    /// run queue lock, so that no thread is placed here from now on, then
-    /// moves every queued thread that may run on another active CPU to one.
-    /// A thread that may run only here stays queued until the CPU is back;
-    /// one that wakes meanwhile has nowhere to go, and selection asserts.
-    ///
-    /// The threads are found by walking the run queue
-    /// (RunQueue::for_each_thread()) and moved through their discipline's
-    /// dequeue, so a thread that stays is never touched.
-    static auto deactivate() -> void;
-
-    /// The CPU is back: Active again, under its run queue lock. On the CPU,
-    /// interrupts off.
-    static auto reactivate() -> void;
-
-    /// The number of picks on |cpu| that have left the running thread where it was.
-    [[nodiscard]]
-    static auto num_kept(CpuNum cpu) -> u64;
-
-    /// How many reschedules a change of profile has sent |cpu|
-    /// (Scheduler::Pi::common()), for a test to see whether
-    /// changes of the profiles of threads on |cpu| asked for any. Read while
-    /// |cpu| may be counting.
-    [[nodiscard]]
-    static auto num_profile_reschedules(CpuNum cpu) -> u64;
-
-  private:
-    friend class Thread;
-    friend class Thread::Current;
-
-    static auto set_idling(bool on) -> void {
-        Current::set_state(State::Idling, on);
-    }
-
-    static auto set_state(State state, bool on) -> void {
-        auto &self = Scheduler::Current::get();
-        self.m_canary.verify<Self>();
-        self.set_state(state, on);
-    }
-};
+[[nodiscard]]
+FORCE_INLINE
+inline auto Scheduler::of(CpuNum cpu) -> Scheduler & {
+    return mm::CpuLocal::Current<Scheduler>::get(cpu);
+}
 
 /// One change to a run queue: holds its lock, and charges its running thread on taking it.
 ///
@@ -529,7 +536,7 @@ auto Scheduler::with_thread_rq(Thread &thread, F f) -> void {
     auto &state = thread.scheduler_state();
     for (;;) {
         auto const cpu = state.curr_cpu();
-        auto &self = Current::get(cpu);
+        auto &self = of(cpu);
         {
             RunQueueGuard guard{self};
             // A thread that is Migrating is on no queue and still names the CPU it left. That

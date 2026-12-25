@@ -145,14 +145,12 @@ auto nominate_next_thread(Thread *next) -> void;
 
 Ask that |next| be the thread chosen at the next reschedule.
 
-The directed-yield channel. It has to be a slot on the run queue rather than a
-return value because the nomination and the choice happen in two different
-critical sections -- Current::yield_to_thread() takes the lock, records this and
-drops it; reschedule_common() takes it again and reads it.
+**Behavior**
 
-Named rather than assigned so that the one legitimate write is the only write:
-evaluate_next_thread() already *returns* the next thread, and a discipline
-storing into the slot as well gave the same answer two ways out.
+the nomination and the choice are two critical sections.
+Scheduler::yield_to_thread() records |next| and drops the lock;
+reschedule_common() reads it. evaluate_next_thread() already returns the next
+thread, so this slot is the only write.
 
 ## ours::task::RunQueue::set_preemption_deadline
 

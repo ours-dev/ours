@@ -7,7 +7,7 @@
 namespace ours::task {
 namespace {
     /// The reschedules a change of profile sent, kept by the CPU each was sent
-    /// to (Scheduler::Current::num_profile_reschedules()).
+    /// to (Scheduler::num_profile_reschedules()).
     GKTL_COUNTER(SCHEDULE_PROFILE_RESCHEDULES, "schedule.profile_reschedules");
 } // namespace
 
@@ -187,7 +187,7 @@ template auto Scheduler::split_node_from_pi_graph(Thread &, Thread &) -> void;
 template auto Scheduler::split_node_from_pi_graph(OwnedWaitQueue &, Thread &) -> void;
 template auto Scheduler::split_node_from_pi_graph(Thread &, OwnedWaitQueue &) -> void;
 
-auto Scheduler::Current::num_profile_reschedules(CpuNum const cpu) -> u64 {
+auto Scheduler::num_profile_reschedules(CpuNum const cpu) -> u64 {
     return static_cast<u64>(SCHEDULE_PROFILE_RESCHEDULES.get(cpu));
 }
 } // namespace ours::task

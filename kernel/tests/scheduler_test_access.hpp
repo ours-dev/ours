@@ -104,7 +104,7 @@ struct SchedulerTestAccess {
     };
 
     static auto waiting_requests(CpuNum const cpu) -> Requests {
-        auto &scheduler = Scheduler::Current::get(cpu);
+        auto &scheduler = Scheduler::of(cpu);
         Requests requests;
         Guard<sync::SpinLock, IrqSave> guard{scheduler.get_lock()};
         auto &queue = scheduler.m_run_queue.queue<Discipline::Normal>();
@@ -137,14 +137,14 @@ struct SchedulerTestAccess {
     };
 
     static auto running(CpuNum const cpu) -> Running {
-        auto &scheduler = Scheduler::Current::get(cpu);
+        auto &scheduler = Scheduler::of(cpu);
         Guard<sync::SpinLock, IrqSave> guard{scheduler.get_lock()};
         return running_locked(scheduler, scheduler.m_run_queue.queue<Discipline::Normal>());
     }
 
     /// Whether the count and weight agree with the waiting and running competitors on |cpu|.
     static auto accounting_matches(CpuNum const cpu) -> bool {
-        auto &scheduler = Scheduler::Current::get(cpu);
+        auto &scheduler = Scheduler::of(cpu);
         Guard<sync::SpinLock, IrqSave> guard{scheduler.get_lock()};
         auto &rq = scheduler.m_run_queue;
         usize count = 0;
@@ -163,7 +163,7 @@ struct SchedulerTestAccess {
     }
 
     static auto snapshot(CpuNum const cpu) -> Snapshot {
-        auto &scheduler = Scheduler::Current::get(cpu);
+        auto &scheduler = Scheduler::of(cpu);
         Snapshot shot;
         Guard<sync::SpinLock, IrqSave> guard{scheduler.get_lock()};
         shot.switches = scheduler.m_num_switches;
@@ -182,7 +182,7 @@ struct SchedulerTestAccess {
 
     /// How many times |cpu| has switched threads.
     static auto num_switches(CpuNum const cpu) -> usize {
-        auto &scheduler = Scheduler::Current::get(cpu);
+        auto &scheduler = Scheduler::of(cpu);
         Guard<sync::SpinLock, IrqSave> guard{scheduler.get_lock()};
         return scheduler.m_num_switches;
     }
@@ -191,11 +191,29 @@ struct SchedulerTestAccess {
         Scheduler::reschedule_mask(CpuMask::of(cpu));
     }
 
+    /// The local reschedule while the caller already holds |curr|'s PI lock.
+    /// Thread::Current::reschedule() would only record a pending request.
+    static auto reschedule(Thread *curr) -> void {
+        Scheduler::reschedule(curr);
+    }
+
+    /// The number of picks on |cpu| that have left the running thread where it was.
+    [[nodiscard]]
+    static auto num_kept(CpuNum const cpu) -> u64 {
+        return Scheduler::num_kept(cpu);
+    }
+
+    /// How many reschedules a change of profile has sent |cpu|.
+    [[nodiscard]]
+    static auto num_profile_reschedules(CpuNum const cpu) -> u64 {
+        return Scheduler::num_profile_reschedules(cpu);
+    }
+
     /// Takes each waiting thread of |cpu| out of the queue and places it again, one after another.
     /// Nothing runs and nothing is charged in between, so a thread is owed the same before and
     /// after. Empty under a discipline that keeps no lag.
     static auto place_waiting_again(CpuNum const cpu) -> Placements {
-        auto &scheduler = Scheduler::Current::get(cpu);
+        auto &scheduler = Scheduler::of(cpu);
         task::RunQueueGuard guard{scheduler};
         return place_again_locked(scheduler, scheduler.m_run_queue.queue<Discipline::Normal>());
     }

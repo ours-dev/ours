@@ -77,7 +77,7 @@ namespace {
         }
 
         // Both spinners stay runnable until STOP. Other work can come and go between reads.
-        auto const &scheduler = Scheduler::Current::get(remote);
+        auto const &scheduler = Scheduler::of(remote);
         auto const count = scheduler.num_runnable();
         auto const load = scheduler.load();
         auto const loaded = task::SchedulerTestAccess::accounting_matches(remote);
@@ -259,7 +259,7 @@ namespace {
         }
 
         auto _ = Thread::Current::sleep_for(WINDOW, task::Interruptible::No);
-        auto const left = Scheduler::Current::get(crowded).num_runnable();
+        auto const left = Scheduler::of(crowded).num_runnable();
 
         STOP.store(true, std::memory_order_release);
         bool joined = true;

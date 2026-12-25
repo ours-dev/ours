@@ -192,12 +192,12 @@ namespace {
     auto change(TurnLog const &turns, usize const index, Turn const kind, Thread &thread,
                 usize const priority) -> ustl::Option<Outcome> {
         Outcome outcome;
-        auto const sent = task::Scheduler::Current::num_profile_reschedules(WORKERS_CPU);
+        auto const sent = SchedulerTestAccess::num_profile_reschedules(WORKERS_CPU);
         auto const before = turns.mark();
         thread.override_base_profile(task::BaseProfile(static_cast<i32>(priority)));
         auto const changed = SchedulerTestAccess::running(WORKERS_CPU);
         auto const after = turns.mark();
-        outcome.reschedules = task::Scheduler::Current::num_profile_reschedules(WORKERS_CPU) - sent;
+        outcome.reschedules = SchedulerTestAccess::num_profile_reschedules(WORKERS_CPU) - sent;
         if (before.turn != index) {
             return ustl::NONE;
         }
