@@ -77,7 +77,6 @@ class EventBroker final {
     static constexpr usize MAX_DOMAINS = 64;
     static constexpr usize MAX_QUOTAS = 1024;
     static constexpr usize MAX_RINGS = 64;
-    static constexpr usize MAX_FRAMES = 128;
     static constexpr usize MAX_HW_TOKENS = 64;
     static constexpr usize MAX_TIMERS = 64;
     static constexpr usize MAX_SIGNALS = 128;
@@ -120,29 +119,6 @@ class EventBroker final {
                      Rights *ring_rights_out, object::KernelHandle<object::VmoDispatcher> *vmo_out,
                      Rights *vmo_rights_out, SharedPage **page_out = nullptr,
                      u64 *token_io = nullptr) -> Status;
-
-    /// Checks whether |vmo| with |handle_rights| may be imported as a `FrameObject` with
-    /// |rights_mask|.
-    ///
-    /// Returns:
-    /// - `Status::Ok` when the rights check passes.
-    /// - `Status::BadHandle` if |vmo| is null.
-    /// - `Status::AccessDenied` if |handle_rights| lacks `Rights::Read` or |rights_mask| exceeds
-    ///   what |handle_rights| allows.
-    [[nodiscard]]
-    auto precheck_import_vmo(ustl::Arc<mm::VmObject> const &vmo, Rights handle_rights,
-                             Rights rights_mask) -> Status;
-
-    /// Imports |vmo| into |domain_koid| as a `FrameObject` handle bounded by |handle_rights|.
-    ///
-    /// Returns:
-    /// - `Status::Ok` with the imported capability handle written to |out|.
-    /// - `Status::InvArgs` if an argument or rights bit is invalid.
-    /// - `Status::AccessDenied` if |handle_rights| does not cover |rights_mask|.
-    /// - `Status::NoResource` if the frame pool or capability table is full.
-    [[nodiscard]]
-    auto import_vmo(KoId domain_koid, ustl::Arc<mm::VmObject> vmo, Rights handle_rights,
-                    Rights rights_mask, ours::Uandle *out, u64 *token_io = nullptr) -> Status;
 
     /// Allocates a virtual `HwToken` source handle in |domain_koid| controlled via SQEs (`Bind`,
     /// `Ack`, `Unbind`, `Trigger`).
@@ -224,18 +200,6 @@ class EventBroker final {
                    KoId dst_domain_koid, ours::Uandle *out_dst, u64 *src_token_io = nullptr,
                    u64 *dst_token_io = nullptr) -> Status;
 
-    /// Wraps an existing `VmObject` as a `FrameObject` handle in |domain_koid|.
-    [[nodiscard]]
-    auto register_frame_vmo(KoId domain_koid, ustl::Arc<mm::VmObject> vmo, Rights rights,
-                            ours::Uandle *out, u64 *token_io = nullptr) -> Status;
-
-    /// Resolves a `FrameObject` handle in |domain_koid| requiring |required| rights and returns its
-    /// backing `VmObject` reference and attenuated `Rights` mask.
-    [[nodiscard]]
-    auto resolve_frame_vmo(KoId domain_koid, ours::Uandle frame_handle, Rights required,
-                           ustl::Arc<mm::VmObject> *vmo_out, Rights *rights_out = nullptr,
-                           u64 *token_io = nullptr) -> Status;
-
     /// Revokes a `0b01` capability handle |target_handle| in |domain_koid| and optionally posts a
     /// `BadgeRevoked` completion onto |notify_ring|.
     ///
@@ -306,39 +270,23 @@ class EventBroker final {
   private:
     struct DomainTag {};
     struct RingTag {};
-    struct FrameTag {};
     struct HwTokenTag {};
     struct TimerTag {};
     struct SignalTag {};
 
     using DomainId = ecs_cap::EntityId<DomainTag>;
     using RingId = ecs_cap::EntityId<RingTag>;
-    using FrameId = ecs_cap::EntityId<FrameTag>;
     using HwTokenId = ecs_cap::EntityId<HwTokenTag>;
     using TimerId = ecs_cap::EntityId<TimerTag>;
     using SignalId = ecs_cap::EntityId<SignalTag>;
 
     struct DoomedObjects {
-        std::array<ustl::Arc<mm::VmObject>, 16> inline_vmos{};
-        usize vmo_count = 0;
-        ktl::Vec<ustl::Arc<mm::VmObject>> extra_vmos{};
         std::array<ustl::Arc<object::Dispatcher>, 16> inline_disps{};
         usize disp_count = 0;
         ktl::Vec<ustl::Arc<object::Dispatcher>> extra_disps{};
         std::array<ustl::Arc<object::HandleTable>, 4> inline_tables{};
         usize table_count = 0;
         ktl::Vec<ustl::Arc<object::HandleTable>> extra_tables{};
-
-        auto push_vmo(ustl::Arc<mm::VmObject> v) noexcept -> void {
-            if (!v) {
-                return;
-            }
-            if (vmo_count < inline_vmos.size()) {
-                inline_vmos[vmo_count++] = ustl::move(v);
-            } else {
-                auto _ = extra_vmos.push_back(ustl::move(v));
-            }
-        }
 
         auto push_disp(ustl::Arc<object::Dispatcher> d) noexcept -> void {
             if (!d) {
@@ -383,12 +331,6 @@ class EventBroker final {
         bool occupied = false;
         u32 generation = 1;
         DomainId owner{};
-    };
-
-    struct FrameMeta {
-        DomainId owner{};
-        u64 size_bytes = 0;
-        u32 manage_refs = 1;
     };
 
     struct HwTokenMeta {
@@ -804,7 +746,6 @@ class EventBroker final {
         std::array<u32, MAX_HW_TOKENS> hw{};
         std::array<u32, MAX_TIMERS> tm{};
         std::array<u32, MAX_SIGNALS> sig{};
-        std::array<u32, MAX_FRAMES> frames{};
         std::array<DomainId, MAX_DOMAINS> doms{};
     };
 
@@ -823,8 +764,6 @@ class EventBroker final {
     ecs_cap::QuotaLedger<MAX_QUOTAS> m_quotas{};
     ecs_cap::SoaObjectPool<DomainTag, MAX_DOMAINS, DomainMeta> m_domains TA_GUARDED(m_lock){};
     std::array<RingSlot, MAX_RINGS> m_ring_slots TA_GUARDED(m_lock){};
-    ecs_cap::SoaObjectPool<FrameTag, MAX_FRAMES, FrameMeta> m_frames TA_GUARDED(m_lock){};
-    std::array<ustl::Arc<mm::VmObject>, MAX_FRAMES> m_frame_vmos TA_GUARDED(m_lock){};
     ecs_cap::SoaObjectPool<HwTokenTag, MAX_HW_TOKENS, HwTokenMeta> m_hw_tokens TA_GUARDED(m_lock){};
     ecs_cap::SoaObjectPool<TimerTag, MAX_TIMERS, TimerMeta> m_timers TA_GUARDED(m_lock){};
     ecs_cap::SoaObjectPool<SignalTag, MAX_SIGNALS, SignalMeta> m_signals TA_GUARDED(m_lock){};

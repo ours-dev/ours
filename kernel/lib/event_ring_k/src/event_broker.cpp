@@ -42,21 +42,6 @@ namespace {
     }
 
     [[nodiscard]]
-    constexpr auto max_frame_rights_for_handle(Rights const handle_rights) noexcept -> Rights {
-        Rights mask = Rights::Transfer | Rights::Duplicate | Rights::Destroy;
-        if (!!(handle_rights & Rights::Read)) {
-            mask |= Rights::Read;
-        }
-        if (!!(handle_rights & Rights::Write)) {
-            mask |= Rights::Write;
-        }
-        if (!!(handle_rights & Rights::Execute)) {
-            mask |= Rights::Execute;
-        }
-        return mask;
-    }
-
-    [[nodiscard]]
     constexpr auto check_requested_source_rights(Rights const requested, Rights const max_allowed,
                                                  Rights *const effective_out) noexcept -> Status {
         if (requested == Rights::SameRights) {
@@ -1074,82 +1059,6 @@ auto EventBroker::create_ring(KoId const domain_koid, RingCreateOptions const op
     return Status::Ok;
 }
 
-auto EventBroker::precheck_import_vmo(ustl::Arc<mm::VmObject> const &vmo,
-                                      Rights const handle_rights, Rights const rights_mask)
-    -> Status {
-    if (!vmo) {
-        return Status::BadHandle;
-    }
-    auto const allowed_frame = max_frame_rights_for_handle(handle_rights);
-    if (!(handle_rights & Rights::Read)) {
-        return Status::AccessDenied;
-    }
-    if (rights_mask != Rights::SameRights) {
-        auto const known = rights_mask & VALID_CAP_USER_RIGHTS;
-        if ((std::to_underlying(known) & ~std::to_underlying(allowed_frame)) != 0u) {
-            return Status::AccessDenied;
-        }
-    }
-    return Status::Ok;
-}
-
-auto EventBroker::import_vmo(KoId const domain_koid, ustl::Arc<mm::VmObject> vmo,
-                             Rights const handle_rights, Rights const rights_mask,
-                             ours::Uandle *const out, u64 *const token_io) -> Status {
-    if (domain_koid == 0 || !vmo || has_unknown_cap_user_rights(rights_mask) || out == nullptr) {
-        return Status::InvArgs;
-    }
-
-    ustl::Arc<mm::VmObject> doomed_vmo;
-    {
-        Guard guard{m_lock};
-        auto const allowed_frame = max_frame_rights_for_handle(handle_rights);
-        if (!(handle_rights & Rights::Read)) {
-            return Status::AccessDenied;
-        }
-        Rights effective = allowed_frame;
-        if (rights_mask != Rights::SameRights) {
-            if ((std::to_underlying(rights_mask) & ~std::to_underlying(allowed_frame)) != 0u) {
-                return Status::AccessDenied;
-            }
-            effective = rights_mask;
-        }
-
-        auto const domain_id = ensure_domain_locked(domain_koid, token_io);
-        if (!domain_id.has_value()) {
-            return domain_id.error();
-        }
-        auto *const space = m_domain_spaces[domain_id->index].load(std::memory_order_relaxed);
-        auto const domain_meta = m_domains.column<DomainMeta>(*domain_id);
-        if (space == nullptr || !domain_meta.has_value()) {
-            return Status::InternalError;
-        }
-        auto const quota = (*domain_meta)->root_quota;
-        auto const size_bytes = vmo->size();
-
-        auto const frame_id = m_frames.allocate(
-            m_quotas, quota,
-            FrameMeta{.owner = *domain_id, .size_bytes = size_bytes, .manage_refs = 1});
-        if (!frame_id.has_value()) {
-            return to_status(frame_id.error());
-        }
-        m_frame_vmos[frame_id->index] = ustl::move(vmo);
-
-        auto const ecs_rights =
-            user_rights_to_ecs_for_kind(ecs_cap::PrimitiveKind::FrameObject, effective);
-        auto const cap = ecs_cap::Capability::make(ecs_cap::PrimitiveKind::FrameObject, ecs_rights,
-                                                   frame_id->index, frame_id->generation, quota, 0);
-        auto const slot = space->caps.insert_reclaiming(cap, m_quotas);
-        if (!slot.has_value()) {
-            doomed_vmo = std::move(m_frame_vmos[frame_id->index]);
-            auto _ = m_frames.destroy(m_quotas, *frame_id);
-            return to_status(slot.error());
-        }
-        *out = slot_to_cap_uandle(*slot);
-    }
-    return Status::Ok;
-}
-
 auto EventBroker::create_virtual_hw_token(KoId const domain_koid, Rights const rights,
                                           ours::Uandle *const out, u64 *const token_io) -> Status {
     return create_hw_token_impl(domain_koid, /*is_virtual=*/true, VIrqNum::Invalid, rights, out,
@@ -1383,15 +1292,6 @@ auto EventBroker::create_signal_token(KoId const domain_koid, ustl::Arc<object::
 
 auto EventBroker::retain_manage_ref_locked(ecs_cap::Capability const &cap) noexcept -> bool {
     switch (cap.kind) {
-        case ecs_cap::PrimitiveKind::FrameObject: {
-            auto const meta = m_frames.column<FrameMeta>(
-                FrameId{.index = cap.entity_index, .generation = cap.entity_generation});
-            if (!meta.has_value()) {
-                return false;
-            }
-            ++(*meta)->manage_refs;
-            return true;
-        }
         case ecs_cap::PrimitiveKind::HwToken: {
             auto const meta = m_hw_tokens.column<HwTokenMeta>(
                 HwTokenId{.index = cap.entity_index, .generation = cap.entity_generation});
@@ -1428,21 +1328,6 @@ auto EventBroker::release_manage_ref_locked(ecs_cap::Capability const &cap,
                                             bool const force_destroy,
                                             DoomedObjects &doomed) noexcept -> void {
     switch (cap.kind) {
-        case ecs_cap::PrimitiveKind::FrameObject: {
-            FrameId const frame_id{.index = cap.entity_index, .generation = cap.entity_generation};
-            if (auto const meta = m_frames.column<FrameMeta>(frame_id); meta.has_value()) {
-                if (!force_destroy && (*meta)->manage_refs > 1u) {
-                    --(*meta)->manage_refs;
-                    return;
-                }
-                (*meta)->manage_refs = 0u;
-                if (m_frames.destroy(m_quotas, frame_id).has_value() &&
-                    m_frame_vmos[frame_id.index]) {
-                    doomed.push_vmo(std::move(m_frame_vmos[frame_id.index]));
-                }
-            }
-            break;
-        }
         case ecs_cap::PrimitiveKind::HwToken: {
             HwTokenId const hw_id{.index = cap.entity_index, .generation = cap.entity_generation};
             if (auto const meta = m_hw_tokens.column<HwTokenMeta>(hw_id); meta.has_value()) {
@@ -1741,94 +1626,6 @@ auto EventBroker::grant_cap(KoId const src_domain_koid, ours::Uandle const src_h
     }
 
     *out_dst = slot_to_cap_uandle(*installed);
-    return Status::Ok;
-}
-
-auto EventBroker::register_frame_vmo(KoId const domain_koid, ustl::Arc<mm::VmObject> vmo,
-                                     Rights const rights, ours::Uandle *const out,
-                                     u64 *const token_io) -> Status {
-    if (domain_koid == 0 || !vmo || has_unknown_cap_user_rights(rights) || out == nullptr) {
-        return Status::InvArgs;
-    }
-    auto const size_bytes = vmo->size();
-
-    ustl::Arc<mm::VmObject> doomed_vmo;
-    {
-        Guard guard{m_lock};
-        auto const domain_id = ensure_domain_locked(domain_koid, token_io);
-        if (!domain_id.has_value()) {
-            return domain_id.error();
-        }
-        auto *const space = m_domain_spaces[domain_id->index].load(std::memory_order_relaxed);
-        auto const domain_meta = m_domains.column<DomainMeta>(*domain_id);
-        if (space == nullptr || !domain_meta.has_value()) {
-            return Status::InternalError;
-        }
-        auto const quota = (*domain_meta)->root_quota;
-
-        auto const frame_id = m_frames.allocate(
-            m_quotas, quota,
-            FrameMeta{.owner = *domain_id, .size_bytes = size_bytes, .manage_refs = 1});
-        if (!frame_id.has_value()) {
-            return to_status(frame_id.error());
-        }
-        m_frame_vmos[frame_id->index] = ustl::move(vmo);
-
-        auto const cap = ecs_cap::Capability::make(
-            ecs_cap::PrimitiveKind::FrameObject,
-            user_rights_to_ecs_for_kind(ecs_cap::PrimitiveKind::FrameObject, rights),
-            frame_id->index, frame_id->generation, quota, /*badge=*/0);
-        auto const slot = space->caps.insert_reclaiming(cap, m_quotas);
-        if (!slot.has_value()) {
-            doomed_vmo = std::move(m_frame_vmos[frame_id->index]);
-            auto _ = m_frames.destroy(m_quotas, *frame_id);
-            return to_status(slot.error());
-        }
-        *out = slot_to_cap_uandle(*slot);
-    }
-    return Status::Ok;
-}
-
-auto EventBroker::resolve_frame_vmo(KoId const domain_koid, ours::Uandle const frame_handle,
-                                    Rights const required, ustl::Arc<mm::VmObject> *const vmo_out,
-                                    Rights *const rights_out, u64 *const token_io) -> Status {
-    if (has_unknown_cap_user_rights(required) || vmo_out == nullptr) {
-        return Status::InvArgs;
-    }
-    if (!is_cap_uandle(frame_handle)) {
-        return Status::BadHandle;
-    }
-
-    auto *const space = resolve_domain_fast(domain_koid, token_io);
-    if (space == nullptr) {
-        return Status::BadHandle;
-    }
-    auto const resolved =
-        space->caps.resolve(cap_uandle_to_slot(frame_handle), ecs_cap::Rights::None);
-    if (!resolved.has_value()) {
-        return to_status(resolved.error());
-    }
-    if (!m_quotas.is_active(resolved->quota)) {
-        return Status::BadHandle;
-    }
-    if (resolved->kind != ecs_cap::PrimitiveKind::FrameObject) {
-        return Status::BadType;
-    }
-    auto const req_ecs = user_rights_to_ecs_for_kind(ecs_cap::PrimitiveKind::FrameObject, required);
-    if (!ecs_cap::has_all(resolved->rights, req_ecs)) {
-        return Status::AccessDenied;
-    }
-
-    Guard guard{m_lock};
-    FrameId const frame_id{.index = resolved->entity_index,
-                           .generation = resolved->entity_generation};
-    if (!m_frames.column<FrameMeta>(frame_id).has_value() || !m_frame_vmos[frame_id.index]) {
-        return Status::BadHandle;
-    }
-    *vmo_out = m_frame_vmos[frame_id.index];
-    if (rights_out != nullptr) {
-        *rights_out = ecs_to_user_rights(resolved->rights);
-    }
     return Status::Ok;
 }
 
@@ -3628,11 +3425,6 @@ auto EventBroker::derive_session_quota_locked(ecs_cap::QuotaId const parent) noe
 
 auto EventBroker::is_live_entity_locked(ecs_cap::Capability const &cap) const noexcept -> bool {
     switch (cap.kind) {
-        case ecs_cap::PrimitiveKind::FrameObject:
-            return m_frames
-                .column<FrameMeta>(
-                    FrameId{.index = cap.entity_index, .generation = cap.entity_generation})
-                .has_value();
         case ecs_cap::PrimitiveKind::HwToken:
             return m_hw_tokens
                 .column<HwTokenMeta>(
@@ -3721,51 +3513,70 @@ auto EventBroker::prepare_delegated_payload(DomainId const sender_domain,
         return true;
     }
 
+    auto resolve_domain_tables =
+        [&](ustl::Arc<object::HandleTable> *const src_out,
+            ustl::Arc<object::HandleTable> *const dst_out) noexcept -> bool {
+        {
+            Guard guard{m_lock};
+            auto const src_meta = m_domains.column<DomainMeta>(sender_domain);
+            auto const dst_meta = m_domains.column<DomainMeta>(dst_domain);
+            if (!src_meta.has_value() || !dst_meta.has_value()) {
+                return false;
+            }
+            *src_out = (*src_meta)->handle_table;
+            *dst_out = (*dst_meta)->handle_table;
+        }
+        if (!*src_out) {
+            if (auto *const cur = object::ProcessDispatcher::current();
+                cur != nullptr &&
+                cur->koid() == sender_space.koid.load(std::memory_order_acquire)) {
+                *src_out = cur->handle_table_arc();
+            }
+        }
+        return static_cast<bool>(*src_out) && static_cast<bool>(*dst_out);
+    };
+
     if (sqe.mode == ::event_ring::PayloadMode::FrameSlice) {
         auto const slice = sqe.read_frame_slice();
-        if (!slice.has_value() || !is_cap_uandle(slice->frame)) {
+        if (!slice.has_value() || !is_object_uandle(slice->frame)) {
             return false;
         }
-        Guard guard{m_lock};
-        auto *const dst_space = resolve_domain_by_id_fast(dst_domain);
-        if (dst_space == nullptr) {
+        ustl::Arc<object::HandleTable> src_table{};
+        ustl::Arc<object::HandleTable> dst_table{};
+        if (!resolve_domain_tables(&src_table, &dst_table)) {
             return false;
         }
+        ustl::Arc<object::VmoDispatcher> vmo_disp{};
+        Rights held_rights = Rights::None;
         auto const required = (sender_domain == dst_domain)
-                                  ? ecs_cap::Rights::Read
-                                  : (ecs_cap::Rights::Read | ecs_cap::Rights::Grant);
-        auto const src_frame =
-            sender_space.caps.resolve(cap_uandle_to_slot(slice->frame), required);
-        if (!src_frame.has_value() || src_frame->kind != ecs_cap::PrimitiveKind::FrameObject ||
-            !m_quotas.is_active(src_frame->quota)) {
+                                  ? (Rights::Read | Rights::Duplicate)
+                                  : (Rights::Read | Rights::Duplicate | Rights::Transfer);
+        if (src_table->get_dispatcher_with_rights(slice->frame, required, &vmo_disp,
+                                                  &held_rights) != Status::Ok) {
             return false;
         }
-        FrameId const frame_id{
-            .index = src_frame->entity_index,
-            .generation = src_frame->entity_generation,
-        };
-        auto const frame_meta = m_frames.column<FrameMeta>(frame_id);
-        if (!frame_meta.has_value() || slice->length > (*frame_meta)->size_bytes ||
-            slice->offset > (*frame_meta)->size_bytes - slice->length) {
+        auto const size_bytes = vmo_disp->size();
+        if (slice->length > size_bytes || slice->offset > size_bytes - slice->length) {
             return false;
         }
-        auto ro_frame = src_frame->attenuate(ecs_cap::Rights::Read, /*new_badge=*/0);
-        if (!ro_frame.has_value()) {
+        auto const ro_rights = Rights::Read | (held_rights & Rights::Map);
+        ustl::Box<object::Handle> borrowed{};
+        if (src_table->duplicate(slice->frame, ro_rights, &borrowed) != Status::Ok) {
             return false;
         }
-        auto const installed = dst_space->caps.insert_reclaiming(*ro_frame, m_quotas);
-        if (!installed.has_value()) {
-            return false;
-        }
+        auto const dst_h = dst_table->add(ustl::move(borrowed));
         cleanup = DelegatedCapCleanup{
             .src_domain = sender_domain,
             .dst_domain = dst_domain,
-            .cap_count = 1,
+            .cap_count = 0,
             .was_move = false,
-            .installed_slots = {*installed},
+            .src_table = ustl::move(src_table),
+            .dst_table = ustl::move(dst_table),
+            .obj_count = 1,
         };
+        cleanup.dst_obj_handles[0] = dst_h;
         ::event_ring::FrameSliceDesc delivered = *slice;
-        delivered.frame = slot_to_cap_uandle(*installed);
+        delivered.frame = dst_h;
         std::memcpy(cqe.payload.data(), &delivered, sizeof(delivered));
         return true;
     }
@@ -3802,36 +3613,19 @@ auto EventBroker::prepare_delegated_payload(DomainId const sender_domain,
             return false;
         }
         if (is_cap_uandle(h)) {
-            has_any_cap = true;
-        } else {
             if (frame_slice) {
                 return false;
             }
+            has_any_cap = true;
+        } else {
             has_any_obj = true;
         }
     }
 
     ustl::Arc<object::HandleTable> src_table{};
     ustl::Arc<object::HandleTable> dst_table{};
-    if (has_any_obj) {
-        {
-            Guard guard{m_lock};
-            auto const src_meta = m_domains.column<DomainMeta>(sender_domain);
-            auto const dst_meta = m_domains.column<DomainMeta>(dst_domain);
-            if (!src_meta.has_value() || !dst_meta.has_value()) {
-                return false;
-            }
-            src_table = (*src_meta)->handle_table;
-            dst_table = (*dst_meta)->handle_table;
-        }
-        if (!src_table) {
-            if (auto *const cur = object::ProcessDispatcher::current(); cur != nullptr) {
-                src_table = cur->handle_table_arc();
-            }
-        }
-        if (!src_table || !dst_table) {
-            return false;
-        }
+    if (has_any_obj && !resolve_domain_tables(&src_table, &dst_table)) {
+        return false;
     }
 
     cleanup = DelegatedCapCleanup{
@@ -3846,77 +3640,103 @@ auto EventBroker::prepare_delegated_payload(DomainId const sender_domain,
     ::event_ring::HandleTransferDesc delivered = *xfer;
 
     std::array<ustl::Box<object::Handle>, ::event_ring::HANDLE_XFER_MAX> staged_objs{};
+    auto rollback_all = [&]() noexcept -> bool {
+        for (u8 i = 0; i < xfer->count; ++i) {
+            if (is_move && staged_objs[i] && !cleanup.moved_orig_objs[i]) {
+                cleanup.moved_orig_objs[i] = ustl::move(staged_objs[i]);
+            }
+        }
+        rollback_delegated_payload(cleanup);
+        return false;
+    };
+
     if (has_any_obj) {
         auto const req_rights = xfer->rights_mask;
-        for (u8 i = 0; i < xfer->count; ++i) {
-            auto const src_h = xfer->handles[i];
-            if (is_cap_uandle(src_h)) {
-                continue;
+        if (is_move) {
+            std::array<ours::Uandle, ::event_ring::HANDLE_XFER_MAX> obj_vals{};
+            std::array<u8, ::event_ring::HANDLE_XFER_MAX> obj_slots{};
+            u32 obj_n = 0;
+            for (u8 i = 0; i < xfer->count; ++i) {
+                if (!is_cap_uandle(xfer->handles[i])) {
+                    obj_vals[obj_n] = xfer->handles[i];
+                    obj_slots[obj_n] = i;
+                    ++obj_n;
+                }
             }
-            ustl::Arc<object::Dispatcher> disp{};
-            Rights held_rights = Rights::None;
-            if (src_table->get_untyped(src_h, &disp, &held_rights) != Status::Ok ||
-                (disp->type() == ObjectType::Channel || disp->type() == ObjectType::Port ||
-                 disp->type() == ObjectType::Interrupt)) {
-                rollback_delegated_payload(cleanup);
-                return false;
+            std::array<ustl::Box<object::Handle>, ::event_ring::HANDLE_XFER_MAX> taken{};
+            auto const rm_st =
+                src_table->remove_for_transfer(obj_vals.data(), obj_n, nullptr, taken.data());
+            for (u32 k = 0; k < obj_n; ++k) {
+                auto const i = obj_slots[k];
+                if (taken[k]) {
+                    cleanup.moved_orig_objs[i] = ustl::move(taken[k]);
+                    if (i + 1u > cleanup.obj_count) {
+                        cleanup.obj_count = i + 1u;
+                    }
+                }
             }
-            if (is_move) {
-                if (!(held_rights & Rights::Transfer) ||
+            if (rm_st != Status::Ok) {
+                return rollback_all();
+            }
+            for (u32 k = 0; k < obj_n; ++k) {
+                auto const i = obj_slots[k];
+                auto &orig = cleanup.moved_orig_objs[i];
+                auto const type = orig->dispatcher()->type();
+                auto const held_rights = orig->rights();
+                if (type == ObjectType::Channel || type == ObjectType::Port ||
+                    type == ObjectType::Interrupt ||
+                    (frame_slice && (type != ObjectType::Vmo || !(held_rights & Rights::Read))) ||
                     (req_rights != Rights::SameRights &&
                      (std::to_underlying(req_rights) & ~std::to_underlying(held_rights)) != 0u)) {
-                    rollback_delegated_payload(cleanup);
-                    return false;
-                }
-                auto removed = src_table->remove(src_h);
-                if (!removed) {
-                    rollback_delegated_payload(cleanup);
-                    return false;
+                    return rollback_all();
                 }
                 if (req_rights != Rights::SameRights && req_rights != held_rights) {
-                    auto narrowed = object::Handle::clone(removed.as_ptr_mut(), req_rights);
+                    auto narrowed = object::Handle::clone(orig.as_ptr_mut(), req_rights);
                     if (!narrowed) {
-                        auto _ = src_table->add(ustl::move(removed));
-                        rollback_delegated_payload(cleanup);
-                        return false;
+                        return rollback_all();
                     }
-                    cleanup.moved_orig_objs[i] = ustl::move(removed);
                     staged_objs[i] = ustl::move(narrowed);
                 } else {
-                    staged_objs[i] = ustl::move(removed);
+                    staged_objs[i] = ustl::move(orig);
                 }
-                cleanup.obj_count = i + 1u;
-            } else if (mint_badge) {
-                if (sender_domain != dst_domain && !(held_rights & Rights::Transfer)) {
-                    rollback_delegated_payload(cleanup);
-                    return false;
+            }
+        } else {
+            for (u8 i = 0; i < xfer->count; ++i) {
+                auto const src_h = xfer->handles[i];
+                if (is_cap_uandle(src_h)) {
+                    continue;
                 }
-                ustl::Box<object::Handle> minted{};
-                if (src_table->mint(src_h, req_rights, xfer->aux_badge, &minted) != Status::Ok) {
-                    rollback_delegated_payload(cleanup);
-                    return false;
+                ustl::Arc<object::Dispatcher> disp{};
+                Rights held_rights = Rights::None;
+                if (src_table->get_untyped(src_h, &disp, &held_rights) != Status::Ok ||
+                    (disp->type() == ObjectType::Channel || disp->type() == ObjectType::Port ||
+                     disp->type() == ObjectType::Interrupt) ||
+                    (frame_slice &&
+                     (disp->type() != ObjectType::Vmo || !(held_rights & Rights::Read))) ||
+                    (sender_domain != dst_domain && !(held_rights & Rights::Transfer))) {
+                    return rollback_all();
                 }
-                staged_objs[i] = ustl::move(minted);
-            } else {
-                ustl::Box<object::Handle> dup{};
-                if (src_table->duplicate(src_h, req_rights, &dup) != Status::Ok) {
-                    rollback_delegated_payload(cleanup);
-                    return false;
+                if (mint_badge) {
+                    ustl::Box<object::Handle> minted{};
+                    if (src_table->mint(src_h, req_rights, xfer->aux_badge, &minted) !=
+                        Status::Ok) {
+                        return rollback_all();
+                    }
+                    staged_objs[i] = ustl::move(minted);
+                } else {
+                    ustl::Box<object::Handle> dup{};
+                    if (src_table->duplicate(src_h, req_rights, &dup) != Status::Ok) {
+                        return rollback_all();
+                    }
+                    staged_objs[i] = ustl::move(dup);
                 }
-                staged_objs[i] = ustl::move(dup);
             }
         }
     }
 
     if (has_any_cap) {
         if (has_unknown_cap_user_rights(xfer->rights_mask)) {
-            for (u8 i = 0; i < xfer->count; ++i) {
-                if (is_move && staged_objs[i] && !cleanup.moved_orig_objs[i]) {
-                    cleanup.moved_orig_objs[i] = ustl::move(staged_objs[i]);
-                }
-            }
-            rollback_delegated_payload(cleanup);
-            return false;
+            return rollback_all();
         }
 
         bool caps_ok = true;
@@ -3941,11 +3761,6 @@ auto EventBroker::prepare_delegated_payload(DomainId const sender_domain,
                 auto const src_cap = sender_space.caps.resolve(src_slot, required);
                 if (!src_cap.has_value() || !m_quotas.is_active(src_cap->quota) ||
                     !is_live_entity_locked(*src_cap)) {
-                    caps_ok = false;
-                    break;
-                }
-                if (frame_slice && (src_cap->kind != ecs_cap::PrimitiveKind::FrameObject ||
-                                    !ecs_cap::has_all(src_cap->rights, ecs_cap::Rights::Read))) {
                     caps_ok = false;
                     break;
                 }
@@ -4015,13 +3830,7 @@ auto EventBroker::prepare_delegated_payload(DomainId const sender_domain,
         }
 
         if (!caps_ok) {
-            for (u8 i = 0; i < xfer->count; ++i) {
-                if (is_move && staged_objs[i] && !cleanup.moved_orig_objs[i]) {
-                    cleanup.moved_orig_objs[i] = ustl::move(staged_objs[i]);
-                }
-            }
-            rollback_delegated_payload(cleanup);
-            return false;
+            return rollback_all();
         }
     }
 
@@ -4162,16 +3971,6 @@ auto EventBroker::sweep_all_locked(DoomedObjects &doomed) noexcept -> void {
     auto _ = m_signals.sweep_revoked(m_quotas, [&](u32 const idx) { scratch.sig[nr_sig++] = idx; });
     for (usize i = 0; i < nr_sig; ++i) {
         teardown_signal_runtime(scratch.sig[i], doomed);
-    }
-
-    usize nr_frames = 0;
-    auto _ =
-        m_frames.sweep_revoked(m_quotas, [&](u32 const idx) { scratch.frames[nr_frames++] = idx; });
-    for (usize i = 0; i < nr_frames; ++i) {
-        auto const idx = scratch.frames[i];
-        if (m_frame_vmos[idx]) {
-            doomed.push_vmo(std::move(m_frame_vmos[idx]));
-        }
     }
 
     usize nr_live_doms = 0;

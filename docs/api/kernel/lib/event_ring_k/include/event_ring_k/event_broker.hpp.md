@@ -88,42 +88,6 @@ Allocates a pinned shared-memory EventRing and its built-in EndpointDispatcher.
 - `Status::NoResource` or `Status::NoMemory` if ring slots or backing pages are
   exhausted.
 
-## ours::event_ring_k::EventBroker::precheck_import_vmo
-
-```cpp
-[[nodiscard]]
-auto precheck_import_vmo(ustl::Arc<mm::VmObject> const &vmo, Rights handle_rights,
-                         Rights rights_mask) -> Status;
-```
-
-Checks whether |vmo| with |handle_rights| may be imported as a `FrameObject`
-with |rights_mask|.
-
-**Returns**
-
-- `Status::Ok` when the rights check passes.
-- `Status::BadHandle` if |vmo| is null.
-- `Status::AccessDenied` if |handle_rights| lacks `Rights::Read` or
-  |rights_mask| exceeds what |handle_rights| allows.
-
-## ours::event_ring_k::EventBroker::import_vmo
-
-```cpp
-[[nodiscard]]
-auto import_vmo(KoId domain_koid, ustl::Arc<mm::VmObject> vmo, Rights handle_rights,
-                Rights rights_mask, ours::Uandle *out, u64 *token_io = nullptr) -> Status;
-```
-
-Imports |vmo| into |domain_koid| as a `FrameObject` handle bounded by
-|handle_rights|.
-
-**Returns**
-
-- `Status::Ok` with the imported capability handle written to |out|.
-- `Status::InvArgs` if an argument or rights bit is invalid.
-- `Status::AccessDenied` if |handle_rights| does not cover |rights_mask|.
-- `Status::NoResource` if the frame pool or capability table is full.
-
 ## ours::event_ring_k::EventBroker::create_virtual_hw_token
 
 ```cpp
@@ -276,28 +240,6 @@ auto grant_cap(KoId src_domain_koid, ours::Uandle src_handle, Rights rights_mask
 Attenuates |src_handle| from |src_domain_koid| (requiring `Rights::Transfer`
 across distinct domains) and installs the derived handle into
 |dst_domain_koid|'s capability table.
-
-## ours::event_ring_k::EventBroker::register_frame_vmo
-
-```cpp
-[[nodiscard]]
-auto register_frame_vmo(KoId domain_koid, ustl::Arc<mm::VmObject> vmo, Rights rights,
-                        ours::Uandle *out, u64 *token_io = nullptr) -> Status;
-```
-
-Wraps an existing `VmObject` as a `FrameObject` handle in |domain_koid|.
-
-## ours::event_ring_k::EventBroker::resolve_frame_vmo
-
-```cpp
-[[nodiscard]]
-auto resolve_frame_vmo(KoId domain_koid, ours::Uandle frame_handle, Rights required,
-                       ustl::Arc<mm::VmObject> *vmo_out, Rights *rights_out = nullptr,
-                       u64 *token_io = nullptr) -> Status;
-```
-
-Resolves a `FrameObject` handle in |domain_koid| requiring |required| rights and
-returns its backing `VmObject` reference and attenuated `Rights` mask.
 
 ## ours::event_ring_k::EventBroker::revoke_handle
 

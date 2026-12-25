@@ -641,21 +641,17 @@ namespace {
                     st != Status::Ok) {
                     return st;
                 }
-                if (auto const st = aspace.map_prefaulted(frame_vmo.dispatcher()->vmo(),
-                                                          PAYLOAD_FRAME_VMO_BYTES,
-                                                          /*writable=*/true, &client_frame_va);
+                if (auto const st =
+                        aspace.map_prefaulted(backing_frame_vmo, PAYLOAD_FRAME_VMO_BYTES,
+                                              /*writable=*/true, &client_frame_va);
                     st != Status::Ok) {
                     return st;
                 }
-                if (auto const st = broker.register_frame_vmo(
-                        BENCH_CLIENT_DOMAIN, frame_vmo.dispatcher()->vmo(),
-                        ours::Rights::Read | ours::Rights::Write |
-                            (ours::Rights::Transfer | ours::Rights::Duplicate) |
-                            ours::Rights::Destroy,
-                        &client_frame_cap, &client_sandbox_tok);
-                    st != Status::Ok) {
-                    return st;
+                auto frame_h = Handle::make_uncharged(frame_vmo.release(), f_rights);
+                if (!frame_h) {
+                    return Status::NoResource;
                 }
+                client_frame_cap = client_table->add(ustl::move(frame_h));
             }
 
             if (with_irq) {
@@ -718,13 +714,12 @@ namespace {
                 [this](svc_coro::MethodTag<BenchBulkDigest>, svc_coro::HandlerContext & /*ctx*/,
                        u64 const badge,
                        ::event_ring::FrameSliceDesc const slice) -> svc_coro::SlabTask<BenchResp> {
-                    auto &broker = EventBroker::global();
                     auto const ro_cap = slice.frame;
-                    ustl::Arc<mm::VmObject> borrowed_vmo;
+                    ustl::Arc<VmoDispatcher> borrowed_vmo_disp;
                     u64 digest = 0;
-                    if (broker.resolve_frame_vmo(BENCH_SERVER_DOMAIN, ro_cap, ours::Rights::Read,
-                                                 &borrowed_vmo, nullptr,
-                                                 &server_sandbox_tok) == Status::Ok) {
+                    if (server_table->get_dispatcher(ro_cap, ours::Rights::Read,
+                                                     &borrowed_vmo_disp) == Status::Ok) {
+                        auto borrowed_vmo = borrowed_vmo_disp->vmo();
                         PhysAddr phys{};
                         if (borrowed_vmo->lookup_contiguous(slice.offset, PAYLOAD_FRAME_VMO_BYTES,
                                                             &phys) == Status::Ok) {
@@ -735,9 +730,8 @@ namespace {
                             digest = fold_words_4k(server_read_words.data());
                         }
                     }
-                    ++transitions; // uandle_close releasing temporary read-only FrameObject slot
-                    auto _ = broker.revoke_handle(BENCH_SERVER_DOMAIN, ro_cap, nullptr,
-                                                  &server_sandbox_tok);
+                    ++transitions; // uandle_close releasing temporary read-only VMO handle
+                    auto _ = server_table->close(ro_cap);
                     auto const idx = static_cast<usize>(badge - 1u);
                     totals[idx] ^= digest;
                     co_return BenchResp{.result = digest, .echoed_badge = badge};

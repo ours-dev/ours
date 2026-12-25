@@ -100,10 +100,6 @@ inline constexpr ecs_cap::Rights ALL_ECS_RIGHTS =
     ecs_cap::Rights::Send | ecs_cap::Rights::Receive | ecs_cap::Rights::Grant |
     ecs_cap::Rights::Mint | ecs_cap::Rights::Manage | ecs_cap::Rights::Duplicate;
 
-inline constexpr ecs_cap::Rights FRAME_ECS_RIGHTS_MASK =
-    ecs_cap::Rights::Read | ecs_cap::Rights::Write | ecs_cap::Rights::Execute |
-    ecs_cap::Rights::Grant | ecs_cap::Rights::Manage | ecs_cap::Rights::Duplicate;
-
 inline constexpr ecs_cap::Rights IPC_ECS_RIGHTS_MASK =
     ecs_cap::Rights::Send | ecs_cap::Rights::Receive | ecs_cap::Rights::Grant |
     ecs_cap::Rights::Mint | ecs_cap::Rights::Manage | ecs_cap::Rights::Duplicate;
@@ -147,11 +143,9 @@ constexpr auto user_rights_to_ecs(Rights const rights) noexcept -> ecs_cap::Righ
 }
 
 [[nodiscard]]
-constexpr auto user_rights_to_ecs_for_kind(ecs_cap::PrimitiveKind const kind,
+constexpr auto user_rights_to_ecs_for_kind(ecs_cap::PrimitiveKind const /*kind*/,
                                            Rights const rights) noexcept -> ecs_cap::Rights {
-    auto const mapped = user_rights_to_ecs(rights);
-    return kind == ecs_cap::PrimitiveKind::FrameObject ? (mapped & FRAME_ECS_RIGHTS_MASK)
-                                                       : (mapped & IPC_ECS_RIGHTS_MASK);
+    return user_rights_to_ecs(rights) & IPC_ECS_RIGHTS_MASK;
 }
 
 [[nodiscard]]

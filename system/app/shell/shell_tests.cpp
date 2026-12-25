@@ -8249,6 +8249,68 @@ auto check_event_ring_service(ours::Uandle const vma) -> void {
             ok &= drained.has_value() && *drained == 3u && alice_after == 42ull &&
                   alice_queried == 42ull && bob_after == 100ull && gen_seen == 2u;
 
+            // Ring-3 FrameSlice delivers a real read-only mappable VMO handle (no FrameObject
+            // import needed).
+            constexpr u64 SLICE_MAGIC = 0x511C'E000'BEEF'CAFEull;
+            constexpr u64 SLICE_OFF = 64u;
+            Uandle slice_src_vmo = Uandle::Invalid;
+            if (expect("shell: vmo_create(frame slice) = ",
+                       ours::vmo_create(PAGE, ours::VmoOptions::None, &slice_src_vmo),
+                       Status::Ok)) {
+                ok &= ours::vmo_write(slice_src_vmo, &SLICE_MAGIC, SLICE_OFF,
+                                      sizeof(SLICE_MAGIC)) == Status::Ok;
+                ok &= client_ep
+                          .push_sq(event_ring::SubmissionEntry::make_frame_slice_send(
+                              alice_send, client_ep.handle(), slice_src_vmo, SLICE_OFF,
+                              sizeof(SLICE_MAGIC), /*ordinal=*/99, /*correlation_id=*/77))
+                          .has_value();
+                ok &= ours::ring_enter(client_cap, 4, RingEnterOptions::None, &submitted,
+                                       &cq_ready) == Status::Ok &&
+                      submitted == 1u;
+                Uandle borrowed_vmo = Uandle::Invalid;
+                Uandle slice_reply = Uandle::Invalid;
+                auto const slice_drained =
+                    server_ep.drain_cq(4, [&](event_ring::CompletionEntry const &cqe) {
+                        if (cqe.mode == event_ring::PayloadMode::FrameSlice) {
+                            if (auto const s = cqe.read_frame_slice(); s.has_value()) {
+                                borrowed_vmo = s->frame;
+                                slice_reply = cqe.reply;
+                            }
+                        }
+                    });
+                ok &= slice_drained.has_value() && *slice_drained == 1u &&
+                      borrowed_vmo != Uandle::Invalid;
+                if (borrowed_vmo != Uandle::Invalid) {
+                    u64 read_back = 0;
+                    ok &= ours::vmo_read(borrowed_vmo, &read_back, SLICE_OFF, sizeof(read_back)) ==
+                              Status::Ok &&
+                          read_back == SLICE_MAGIC;
+                    ok &= expect(
+                        "shell: vmo_write(borrowed read-only slice) = ",
+                        ours::vmo_write(borrowed_vmo, &read_back, SLICE_OFF, sizeof(read_back)),
+                        Status::AccessDenied);
+                    ours::VirtAddr ro_addr{};
+                    ok &= expect(
+                        "shell: vma_map(borrowed FrameSlice VMO, PermRead) = ",
+                        ours::vma_map(vma, VmOptions::PermRead, 0, borrowed_vmo, 0, PAGE, &ro_addr),
+                        Status::Ok);
+                    if (ro_addr != ours::VirtAddr{0}) {
+                        auto const mapped_val =
+                            *reinterpret_cast<u64 const *>(std::to_underlying(ro_addr) + SLICE_OFF);
+                        ok &= mapped_val == SLICE_MAGIC;
+                        ok &= ours::vma_unmap(vma, ro_addr, PAGE) == Status::Ok;
+                    }
+                    ok &= ours::uandle_close(borrowed_vmo) == Status::Ok;
+                }
+                if (slice_reply != Uandle::Invalid) {
+                    ok &= ours::uandle_close(slice_reply) == Status::Ok;
+                    auto _ = client_ep.drain_cq(4, [](event_ring::CompletionEntry const &) {});
+                }
+                ok &= ours::uandle_close(slice_src_vmo) == Status::Ok;
+            } else {
+                ok = false;
+            }
+
             // Revoke Bob's badged session handle and notify server_ring.
             ok &= expect("shell: uandle_revoke(bob badge, notify server_ring) = ",
                          ours::uandle_revoke(bob_send, server_cap), Status::Ok);
@@ -8621,16 +8683,9 @@ auto check_kv_vault_multiprocess(shell::tests::Inputs const &inputs) -> void {
         return;
     }
 
-    ok &= expect("shell: event_source_create(vmo, non-zero aux) = ",
-                 ours::event_source_create(vault_vmo, 7, Rights::Read, &bad_cap), Status::InvArgs);
-
-    Uandle imported_frame = Uandle::Invalid;
-    ok &= expect(
-        "shell: event_source_create(vault VMO as FrameObject) = ",
-        ours::event_source_create(vault_vmo, 0, Rights::Read | Rights::Write, &imported_frame),
-        Status::Ok);
-    ok &= expect("shell: uandle_close(imported FrameObject) = ", ours::uandle_close(imported_frame),
-                 Status::Ok);
+    ok &= expect("shell: event_source_create(vmo rejected without FrameObject) = ",
+                 ours::event_source_create(vault_vmo, 0, Rights::Read | Rights::Write, &bad_cap),
+                 Status::BadType);
 
     Uandle virt_hw_cap = Uandle::Invalid;
     ok &= expect("shell: event_source_create(EVENT_SOURCE_VIRTUAL_IRQ) = ",

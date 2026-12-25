@@ -415,7 +415,7 @@ namespace {
                                                  BOB_BADGE, *tables.client, &server_session_cap);
         ASSERT_NE(ours::Uandle::Invalid, client_send_cap);
 
-        // Allocate a bulk payload VMO in CLIENT_DOMAIN and register it as an ECS FrameObject.
+        // Allocate a bulk payload VMO in CLIENT_DOMAIN directly as a HandleTable object handle.
         KernelHandle<VmoDispatcher> bulk_vmo_disp;
         Rights bulk_rights = Rights::None;
         ASSERT_OK(VmoDispatcher::create_resident(EVENT_RING_VMO_BYTES, bulk_vmo_disp, bulk_rights));
@@ -423,20 +423,16 @@ namespace {
         constexpr u64 SLICE_OFFSET = 128;
         ASSERT_OK(
             bulk_vmo_disp.dispatcher()->write(&MAGIC_PAYLOAD, SLICE_OFFSET, sizeof(MAGIC_PAYLOAD)));
-
-        ours::Uandle client_frame_cap = ours::Uandle::Invalid;
-        ASSERT_OK(broker.register_frame_vmo(CLIENT_DOMAIN, bulk_vmo_disp.dispatcher()->vmo(),
-                                            ours::Rights::Read | ours::Rights::Write |
-                                                (ours::Rights::Transfer | ours::Rights::Duplicate) |
-                                                ours::Rights::Destroy,
-                                            &client_frame_cap));
+        auto bulk_vmo_handle = Handle::make_uncharged(bulk_vmo_disp.release(), bulk_rights);
+        ASSERT_TRUE(static_cast<bool>(bulk_vmo_handle));
+        auto const client_vmo_h = tables.client->add(ustl::move(bulk_vmo_handle));
 
         ::event_ring::MappedRingEndpoint client_ep{*client_page, client_cap};
         ::event_ring::MappedRingEndpoint server_ep{*server_page, server_cap};
 
         ASSERT_TRUE(client_ep
                         .push_sq(::event_ring::SubmissionEntry::make_frame_slice_send(
-                            client_send_cap, client_ep.handle(), client_frame_cap, SLICE_OFFSET,
+                            client_send_cap, client_ep.handle(), client_vmo_h, SLICE_OFFSET,
                             sizeof(MAGIC_PAYLOAD), /*ordinal=*/11, /*correlation_id=*/501))
                         .has_value());
 
@@ -462,22 +458,24 @@ namespace {
         ASSERT_TRUE(drained.has_value());
         EXPECT_EQ(1u, *drained);
 
-        // Server reads the exact physical VMO bytes zero-copy, but Write and Grant are denied.
-        ustl::Arc<mm::VmObject> borrowed_vmo;
+        // Server receives a real read-only VmoDispatcher handle (Read|Map), with Write, Transfer,
+        // and Duplicate stripped.
+        ustl::Arc<VmoDispatcher> borrowed_vmo;
         ours::Rights granted_rights = ours::Rights::None;
-        ASSERT_OK(broker.resolve_frame_vmo(SERVER_DOMAIN, borrowed_ro_cap, ours::Rights::Read,
-                                           &borrowed_vmo, &granted_rights));
-        EXPECT_EQ(ours::Rights::Read, granted_rights);
+        ASSERT_OK(tables.server->get_dispatcher_with_rights(borrowed_ro_cap, ours::Rights::Read,
+                                                            &borrowed_vmo, &granted_rights));
+        EXPECT_EQ(ours::Rights::Read | ours::Rights::Map, granted_rights);
         u64 observed_payload = 0;
         ASSERT_OK(borrowed_vmo->read(&observed_payload, SLICE_OFFSET, sizeof(observed_payload)));
         EXPECT_EQ(MAGIC_PAYLOAD, observed_payload);
-        EXPECT_EQ(Status::AccessDenied,
-                  broker.resolve_frame_vmo(SERVER_DOMAIN, borrowed_ro_cap, ours::Rights::Write,
-                                           &borrowed_vmo));
-        EXPECT_EQ(Status::AccessDenied,
-                  broker.resolve_frame_vmo(SERVER_DOMAIN, borrowed_ro_cap,
-                                           (ours::Rights::Transfer | ours::Rights::Duplicate),
-                                           &borrowed_vmo));
+        EXPECT_EQ(Status::AccessDenied, tables.server->get_dispatcher(
+                                            borrowed_ro_cap, ours::Rights::Write, &borrowed_vmo));
+        EXPECT_EQ(
+            Status::AccessDenied,
+            tables.server->get_dispatcher(borrowed_ro_cap, ours::Rights::Transfer, &borrowed_vmo));
+        EXPECT_EQ(
+            Status::AccessDenied,
+            tables.server->get_dispatcher(borrowed_ro_cap, ours::Rights::Duplicate, &borrowed_vmo));
 
         // Revoking the badged session handle invalidates client_send_cap, cancels the pending
         // one-shot reply handle, and posts BadgeRevoked onto server_ring.
@@ -514,12 +512,11 @@ namespace {
                                     &submitted, &cq_ready));
         EXPECT_EQ(0u, submitted);
 
-        // Reclaiming CLIENT_DOMAIN revokes its root quota and sweeps borrowed_ro_cap in
-        // SERVER_DOMAIN as well.
+        // Closing the borrowed VMO handle drops it cleanly from SERVER_DOMAIN's table.
         borrowed_vmo.reset();
-        broker.reclaim_domain(CLIENT_DOMAIN);
-        EXPECT_EQ(Status::BadHandle, broker.resolve_frame_vmo(SERVER_DOMAIN, borrowed_ro_cap,
-                                                              ours::Rights::Read, &borrowed_vmo));
+        ASSERT_TRUE(static_cast<bool>(tables.server->close(borrowed_ro_cap)));
+        EXPECT_EQ(Status::BadHandle, tables.server->get_dispatcher(
+                                         borrowed_ro_cap, ours::Rights::Read, &borrowed_vmo));
     }
 
     KTEST(EventRing, UnifiedIrqDeliveryAndCorruptedRingDefense) {
@@ -612,19 +609,17 @@ namespace {
             tables.give(*tables.server, listener_cap, Rights::Write, 0xCA11ull, *tables.client);
         ASSERT_NE(ours::Uandle::Invalid, client_to_listener);
 
-        // Client registers a FrameObject and transfers Read+Write authority in-band to SERVER_DOMAIN.
+        // Client creates a VMO handle and transfers Read+Write authority in-band to SERVER_DOMAIN.
         KernelHandle<VmoDispatcher> payload_vmo;
         Rights payload_rights = Rights::None;
         ASSERT_OK(
             VmoDispatcher::create_resident(EVENT_RING_VMO_BYTES, payload_vmo, payload_rights));
         constexpr u64 SEED = 0x1122'3344'5566'7788ull;
         ASSERT_OK(payload_vmo.dispatcher()->write(&SEED, 0, sizeof(SEED)));
-
-        ours::Uandle client_frame_cap = ours::Uandle::Invalid;
-        ASSERT_OK(broker.register_frame_vmo(CLIENT_DOMAIN, payload_vmo.dispatcher()->vmo(),
-                                            ours::Rights::Read | ours::Rights::Write |
-                                                (ours::Rights::Transfer | ours::Rights::Duplicate),
-                                            &client_frame_cap));
+        auto payload_vmo_arc = payload_vmo.dispatcher();
+        auto client_vmo_h_box = Handle::make_uncharged(payload_vmo.release(), payload_rights);
+        ASSERT_TRUE(static_cast<bool>(client_vmo_h_box));
+        auto const client_vmo_h = tables.client->add(ustl::move(client_vmo_h_box));
 
         ::event_ring::MappedRingEndpoint client_ep{*client_page, client_cap};
         ::event_ring::MappedRingEndpoint listener_ep{*listener_page, listener_cap};
@@ -634,7 +629,7 @@ namespace {
                         .push_sq(::event_ring::SubmissionEntry::make_handle_transfer_send(
                             client_to_listener, client_ep.handle(),
                             ::event_ring::HandleTransferDesc::single(
-                                client_frame_cap, ::event_ring::HandleTransferOp::Duplicate,
+                                client_vmo_h, ::event_ring::HandleTransferOp::Duplicate,
                                 ours::Rights::Read | ours::Rights::Write, static_cast<u8>(0x42u)),
                             /*ordinal=*/300, /*correlation_id=*/77))
                         .has_value());
@@ -646,7 +641,7 @@ namespace {
         EXPECT_EQ(1u, submitted);
 
         ours::Uandle reply_tok = ours::Uandle::Invalid;
-        ours::Uandle server_rw_frame = ours::Uandle::Invalid;
+        ours::Uandle server_rw_vmo = ours::Uandle::Invalid;
         auto const req_drained =
             listener_ep.drain_cq(16, [&](::event_ring::CompletionEntry const &cqe) {
                 EXPECT_EQ(::event_ring::PayloadMode::HandleTransfer, cqe.mode);
@@ -654,16 +649,15 @@ namespace {
                 auto const xfer = cqe.read_handle_transfer();
                 ASSERT_TRUE(xfer.has_value());
                 EXPECT_EQ(0x42u, xfer->user_tag);
-                server_rw_frame = xfer->handles[0];
+                server_rw_vmo = xfer->handles[0];
             });
         ASSERT_TRUE(req_drained.has_value());
         EXPECT_EQ(1u, *req_drained);
 
-        // Server resolves the transferred Read+Write FrameObject and mutates it in place.
-        ustl::Arc<mm::VmObject> resolved_vmo;
-        ASSERT_OK(broker.resolve_frame_vmo(SERVER_DOMAIN, server_rw_frame,
-                                           ours::Rights::Read | ours::Rights::Write,
-                                           &resolved_vmo));
+        // Server resolves the transferred Read+Write VmoDispatcher handle and mutates it in place.
+        ustl::Arc<VmoDispatcher> resolved_vmo;
+        ASSERT_OK(tables.server->get_dispatcher(
+            server_rw_vmo, ours::Rights::Read | ours::Rights::Write, &resolved_vmo));
         constexpr u64 UPDATED = 0x99AA'BBCC'DDEE'FF00ull;
         ASSERT_OK(resolved_vmo->write(&UPDATED, 0, sizeof(UPDATED)));
 
@@ -711,7 +705,7 @@ namespace {
         ASSERT_NE(ours::Uandle::Invalid, client_session_send);
 
         u64 observed_vmo_word = 0;
-        ASSERT_OK(payload_vmo.dispatcher()->read(&observed_vmo_word, 0, sizeof(observed_vmo_word)));
+        ASSERT_OK(payload_vmo_arc->read(&observed_vmo_word, 0, sizeof(observed_vmo_word)));
         EXPECT_EQ(UPDATED, observed_vmo_word);
 
         // Send a one-way message over the in-band delegated session capability!
@@ -836,42 +830,11 @@ namespace {
         ASSERT_OK(tables.create_ring(SERVER_DOMAIN, RingCreateOptions::None, &server_cap,
                                      &server_vmo, &server_rights, &server_page));
 
-        // D8: importing a ring's backing VMO produces a regular FrameObject, never a ring handle.
-        ours::Uandle imported_ring_vmo = ours::Uandle::Invalid;
-        ASSERT_OK(broker.import_vmo(CLIENT_DOMAIN, server_vmo.dispatcher()->vmo(), server_rights,
-                                    Rights::Read, &imported_ring_vmo));
-        u32 submitted = 0;
-        u32 cq_ready = 0;
-        EXPECT_EQ(Status::BadHandle,
-                  broker.enter_ring(CLIENT_DOMAIN, imported_ring_vmo, 0, RingEnterOptions::None,
-                                    &submitted, &cq_ready));
-
-        // Non-ring VMOs import as FrameObject capabilities bounded by the handle's Read/Write/Exec.
-        KernelHandle<VmoDispatcher> vault_vmo;
-        Rights vault_rights = Rights::None;
-        ASSERT_OK(VmoDispatcher::create_resident(EVENT_RING_VMO_BYTES, vault_vmo, vault_rights));
-        EXPECT_EQ(Status::AccessDenied,
-                  broker.precheck_import_vmo(vault_vmo.dispatcher()->vmo(), Rights::Read,
-                                             ours::Rights::Read | ours::Rights::Write));
-
-        ours::Uandle imported_frame = ours::Uandle::Invalid;
-        ASSERT_OK(broker.import_vmo(CLIENT_DOMAIN, vault_vmo.dispatcher()->vmo(),
-                                    Rights::Read | Rights::Write,
-                                    ours::Rights::Read | ours::Rights::Write |
-                                        (ours::Rights::Transfer | ours::Rights::Duplicate),
-                                    &imported_frame));
-        ustl::Arc<mm::VmObject> resolved;
-        ours::Rights resolved_rights = ours::Rights::None;
-        ASSERT_OK(broker.resolve_frame_vmo(CLIENT_DOMAIN, imported_frame,
-                                           ours::Rights::Read | ours::Rights::Write, &resolved,
-                                           &resolved_rights));
-        EXPECT_EQ(ours::Rights::Read | ours::Rights::Write |
-                      (ours::Rights::Transfer | ours::Rights::Duplicate),
-                  resolved_rights);
-
         // Passing a duplicate of the ring handle (without Destroy) to CLIENT_DOMAIN makes
         // CLIENT_DOMAIN the active receiver once it enters the ring (D4/D8), so in-band
         // HandleTransfer sent by SERVER_DOMAIN lands in CLIENT_DOMAIN (and requires Grant).
+        u32 submitted = 0;
+        u32 cq_ready = 0;
         ustl::Box<Handle> worker_ring_h;
         ASSERT_OK(tables.server->duplicate(server_cap,
                                            Rights::Read | Rights::Write | Rights::Transfer |
@@ -1614,7 +1577,7 @@ namespace {
         EXPECT_EQ(0u, sig_payload.canceled);
         EXPECT_EQ(static_cast<i64>(watched_koid), sig_payload.aux_code);
 
-        // 3. SQE_FLAG_CHAIN: all-or-nothing multi-capability transaction.
+        // 3. SQE_FLAG_CHAIN: all-or-nothing multi-handle transaction (including Move rollback).
         auto const client_to_server =
             tables.give(*tables.server, server_cap, Rights::Write, 0xCA77ull, *tables.client);
         ASSERT_NE(ours::Uandle::Invalid, client_to_server);
@@ -1625,23 +1588,20 @@ namespace {
         Rights r2 = Rights::None;
         ASSERT_OK(VmoDispatcher::create_resident(EVENT_RING_VMO_BYTES, vmo1, r1));
         ASSERT_OK(VmoDispatcher::create_resident(EVENT_RING_VMO_BYTES, vmo2, r2));
-        ours::Uandle f1 = ours::Uandle::Invalid;
-        ours::Uandle f2 = ours::Uandle::Invalid;
-        ASSERT_OK(broker.register_frame_vmo(CLIENT_DOMAIN, vmo1.dispatcher()->vmo(),
-                                            ours::Rights::Read | ours::Rights::Write |
-                                                (ours::Rights::Transfer | ours::Rights::Duplicate),
-                                            &f1));
-        ASSERT_OK(broker.register_frame_vmo(CLIENT_DOMAIN, vmo2.dispatcher()->vmo(),
-                                            ours::Rights::Read | ours::Rights::Write |
-                                                (ours::Rights::Transfer | ours::Rights::Duplicate),
-                                            &f2));
+        auto h1 = Handle::make_uncharged(vmo1.release(), r1);
+        auto h2 = Handle::make_uncharged(vmo2.release(), r2);
+        ASSERT_TRUE(static_cast<bool>(h1));
+        ASSERT_TRUE(static_cast<bool>(h2));
+        auto const f1 = tables.client->add(ustl::move(h1));
+        auto const f2 = tables.client->add(ustl::move(h2));
 
-        // Chain [good f1 (CHAIN), bogus slot]: entire transaction MUST roll back (0 CQEs!).
+        // Chain [Move(f1) (CHAIN), bogus handle]: entire transaction MUST roll back (0 CQEs!)
+        // and return f1 intact to CLIENT_DOMAIN's handle table.
         ASSERT_TRUE(client_ep
                         .push_sq(::event_ring::SubmissionEntry::make_handle_transfer_one_way(
                                      client_to_server,
                                      ::event_ring::HandleTransferDesc::single(
-                                         f1, ::event_ring::HandleTransferOp::Duplicate,
+                                         f1, ::event_ring::HandleTransferOp::Move,
                                          ours::Rights::Read, static_cast<u8>(1u)),
                                      /*ordinal=*/600, /*correlation_id=*/1)
                                      .with_chain())
@@ -1650,9 +1610,8 @@ namespace {
                         .push_sq(::event_ring::SubmissionEntry::make_handle_transfer_one_way(
                             client_to_server,
                             ::event_ring::HandleTransferDesc::single(
-                                ::ours::event_ring_k::slot_to_cap_uandle(
-                                    ecs_cap::CapSlotId{.index = 99, .generation = 99}),
-                                ::event_ring::HandleTransferOp::Duplicate, ours::Rights::Read,
+                                ours::Uandle::Invalid, ::event_ring::HandleTransferOp::Move,
+                                ours::Rights::Read,
                                 /*tag=*/2),
                             /*ordinal=*/600, /*correlation_id=*/2))
                         .has_value());
@@ -1662,13 +1621,16 @@ namespace {
         ASSERT_OK(broker.enter_ring(SERVER_DOMAIN, server_cap, 0, RingEnterOptions::None,
                                     &submitted, &cq_ready));
         EXPECT_EQ(0u, cq_ready);
+        ustl::Arc<VmoDispatcher> restored_vmo;
+        ASSERT_OK(tables.client->get_dispatcher(f1, Rights::Read | Rights::Write, &restored_vmo));
+        restored_vmo.reset();
 
-        // Chain [good f1 (CHAIN), good f2]: both commit atomically in order!
+        // Chain [Move(f1) (CHAIN), Duplicate(f2)]: both commit atomically in order!
         ASSERT_TRUE(client_ep
                         .push_sq(::event_ring::SubmissionEntry::make_handle_transfer_one_way(
                                      client_to_server,
                                      ::event_ring::HandleTransferDesc::single(
-                                         f1, ::event_ring::HandleTransferOp::Duplicate,
+                                         f1, ::event_ring::HandleTransferOp::Move,
                                          ours::Rights::Read, static_cast<u8>(11u)),
                                      /*ordinal=*/601, /*correlation_id=*/11)
                                      .with_chain())
@@ -1684,6 +1646,9 @@ namespace {
         ASSERT_OK(broker.enter_ring(CLIENT_DOMAIN, client_cap, 8, RingEnterOptions::None,
                                     &submitted, &cq_ready));
         EXPECT_EQ(2u, submitted);
+        EXPECT_EQ(Status::BadHandle,
+                  tables.client->get_dispatcher(f1, Rights::Read, &restored_vmo));
+        ASSERT_OK(tables.client->get_dispatcher(f2, Rights::Read, &restored_vmo));
 
         u32 xfer_tags = 0;
         ASSERT_TRUE(server_ep

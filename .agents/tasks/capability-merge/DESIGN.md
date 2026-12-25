@@ -158,6 +158,12 @@ A VMO and not a Channel is first (decided 2026-12-22). A channel handle carries 
 - `EventBroker` drops `m_rings`, `m_ring_vmos`, `RingMeta`, `find_ring_by_vmo_locked`, `validate_enter_cap`, and ring VMO import via `event_source_create` (D8). `kv_vault` now receives its duplicated `EventRingDispatcher` handle directly as `HandleType::User2`, and `EventBroker::enter_ring` lazily initializes `DomainCapSpace` on cold entry. `HandleTransfer` with `HANDLE_XFER_MINT_BADGE` now works on object handles via `HandleTable::mint()`.
 - The `EventRing` and `HandleRevoke` kernel tests, `shell` checks (`dbg` and `rel`), and `ipc.bench` are updated; `ipc.bench` measurements can follow in a dedicated benchmark pass.
 
+### Step 3, as built (2026-12-25)
+
+- Removed `FrameObject` from `EventBroker` and `syscall::event_source_create`: deleted `MAX_FRAMES`, `FrameTag`, `FrameId`, `FrameMeta`, `m_frames`, `m_frame_vmos`, `precheck_import_vmo`, `import_vmo`, `register_frame_vmo`, `resolve_frame_vmo`, `FRAME_ECS_RIGHTS_MASK`, and `DoomedObjects::push_vmo`. Passing a VMO handle to `event_source_create` now returns `Status::BadType`.
+- `PayloadMode::FrameSlice` now takes a real `VmoDispatcher` handle directly from the sender's `HandleTable` (requiring `Read | Duplicate`, plus `Transfer` across domains), validates slice bounds against `VmoDispatcher::size()`, and installs a duplicated read-only handle (`Rights::Read | (held & Rights::Map)`) in the receiver's `HandleTable`, making received slices directly mappable with `vma_map`.
+- `PayloadMode::HandleTransfer` `Move` on object handles now uses `HandleTable::remove_for_transfer()` for atomic single-lock extraction with full rollback on failure (including multi-handle and `SQE_FLAG_CHAIN` rollbacks), supports `HANDLE_XFER_FRAME_SLICE` on `VmoDispatcher` handles, and requires `Rights::Transfer` for cross-domain `Duplicate`.
+
 ### Counterparts
 A badge on a shared receiving end is seL4's `seL4_CNode_Mint`, and revoking it is `seL4_CNode_Revoke`. Zircon has neither: a server holds one channel per client and closes it. This is a departure from Zircon, to be recorded in the layering reference if accepted.
 
