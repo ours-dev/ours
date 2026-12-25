@@ -84,8 +84,8 @@ namespace {
     /// starts with about 32 ms owed, and less is left of it the later the owner is asked.
     constexpr SchedDuration OWED_AT_LEAST{Nanoseconds(Milliseconds(10)).count()};
 
-    constexpr SchedDuration REQUEST = task::to_virtual_time(
-        SchedulerTestAccess::LONG_SLICE, task::priority_to_weight(task::DEFAULT_PRIORITY));
+    constexpr SchedDuration REQUEST =
+        SchedulerTestAccess::LONG_SLICE / task::priority_to_weight(task::DEFAULT_PRIORITY);
 
     /// What the running thread is owed when its turn starts.
     enum class Turn : u8 {
@@ -281,8 +281,8 @@ namespace {
         if (turn.waiting != waiter_of(c, index).thread) {
             return SchedDuration{0};
         }
-        return task::to_real_time(SchedDuration{0} - turn.waiting_lag,
-                                  task::priority_to_weight(task::DEFAULT_PRIORITY));
+        return (SchedDuration{0} - turn.waiting_lag)
+            .mul_ceil(task::priority_to_weight(task::DEFAULT_PRIORITY));
     }
 
     auto ask_for_the_mutex_of(Case &c, Worker &owner) -> bool {

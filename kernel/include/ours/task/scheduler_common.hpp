@@ -29,24 +29,33 @@ constexpr usize NUM_PRIORITIES = 32;
 constexpr std::array<Weight, NUM_PRIORITIES> PRIORITY_TO_WEIGHT_MAP = [] {
     using Accumulator = ffl::Wider<i64>;
 
-    // Guard digits carried below the stored format while stepping down the table: rounding to the
-    // stored sixteen bits at every step would compound, worst at the bottom where one unit in the
-    // last place is nearly a percent. Forty-eight spare bits put the per-step error far below the
-    // final rounding; the widest intermediate is 70 bits, inside the 128-bit accumulator.
+    // Guard digits carried below the stored format while stepping away from the middle anchor:
+    // rounding to sixteen fractional bits at every step would compound, worst at the bottom.
+    // Forty-eight spare bits keep the per-step error far below the final rounding, and the widest
+    // intermediate (~74 bits) fits comfortably inside the 128-bit accumulator.
     constexpr usize GUARD_BITS = 48;
     constexpr Accumulator GUARD_HALF = Accumulator{1} << (GUARD_BITS - 1);
 
     std::array<Weight, NUM_PRIORITIES> map{};
 
-    // Built downward from exactly 1.0, never upward from the smallest weight: the top is the value
-    // every other entry is a fraction of, so it must be exact.
-    auto accumulator = Accumulator{Weight::Format::ONE} << GUARD_BITS;
-    map[NUM_PRIORITIES - 1] = Weight::from_raw(Weight::Format::ONE);
+    // Anchored at exactly 1.0 on MID_WEIGHT, the priority whose virtual clock runs at real time,
+    // so `real / weight` and `virtual_time.mul_ceil(weight)` convert directly without rescaling.
+    constexpr usize MID_PRIORITY = NUM_PRIORITIES / 2;
+    constexpr Accumulator ONE_SCALED = Accumulator{Weight::Format::ONE} << GUARD_BITS;
+    map[MID_PRIORITY] = Weight::from_raw(Weight::Format::ONE);
 
-    for (usize i = NUM_PRIORITIES - 1; i > 0; --i) {
-        accumulator = (accumulator * WEIGHT_RATIO_DENOMINATOR + WEIGHT_RATIO_NUMERATOR / 2) /
-                      WEIGHT_RATIO_NUMERATOR;
-        map[i - 1] = Weight::from_raw(static_cast<i64>((accumulator + GUARD_HALF) >> GUARD_BITS));
+    auto down = ONE_SCALED;
+    for (usize i = MID_PRIORITY; i > 0; --i) {
+        down =
+            (down * WEIGHT_RATIO_DENOMINATOR + WEIGHT_RATIO_NUMERATOR / 2) / WEIGHT_RATIO_NUMERATOR;
+        map[i - 1] = Weight::from_raw(static_cast<i64>((down + GUARD_HALF) >> GUARD_BITS));
+    }
+
+    auto up = ONE_SCALED;
+    for (usize i = MID_PRIORITY; i + 1 < NUM_PRIORITIES; ++i) {
+        up =
+            (up * WEIGHT_RATIO_NUMERATOR + WEIGHT_RATIO_DENOMINATOR / 2) / WEIGHT_RATIO_DENOMINATOR;
+        map[i + 1] = Weight::from_raw(static_cast<i64>((up + GUARD_HALF) >> GUARD_BITS));
     }
 
     return map;
@@ -65,9 +74,8 @@ constexpr usize HIGHEST_PRIORITY = NUM_PRIORITIES - 1;
 constexpr usize DEFAULT_PRIORITY = HIGHEST_PRIORITY >> 1;
 constexpr usize IDLE_PRIORITY = DEFAULT_PRIORITY >> 1;
 
-/// The top of the range is exactly 1.0; everything that reads a weight as "a fraction of the
-/// heaviest thread" depends on it.
-static_assert(MAX_WEIGHT == Weight{1});
+/// MID_WEIGHT is 1.0, the weight whose virtual clock runs at real time.
+static_assert(MID_WEIGHT == Weight{1});
 
 /// Adjacent entries stand in the declared ratio, within one rounding of the numerator: `map[i - 1]`
 /// is `map[i] * DEN / NUM` carried at extra precision and rounded once, so the error does not drift
@@ -135,58 +143,28 @@ constexpr auto priority_to_weight(usize priority) -> Weight {
     return PRIORITY_TO_WEIGHT_MAP[priority];
 }
 
-/// The virtual time a thread of |weight| is charged for |real| of CPU time. The Fair discipline
-/// hands out equal virtual time, and virtual time is real time divided by weight: a heavier
-/// thread's clock runs slower, so equal clocks mean it was given more real time. The scale is
-/// anchored at MID_WEIGHT, the weight whose clock reads real time; DEFAULT_PRIORITY is one step
-/// below it, so a default thread's clock runs 1.225 times as fast as the wall clock. Divides where
-/// `weighted_offset()` multiplies; they are not interchangeable.
-[[nodiscard]]
-FORCE_INLINE
-constexpr auto to_virtual_time(SchedDuration const real, Weight const weight) -> SchedDuration {
-    DEBUG_ASSERT(weight > Weight{0});
-    if (weight == MID_WEIGHT) {
-        return real;
-    }
-
-    return real / (weight / MID_WEIGHT);
-}
-
-/// The CPU time a thread of |weight| has to be charged for its virtual time to advance by
-/// |virtual_time|: the least that does, so a request timed with it is spent when the time is up.
-/// The inverse of `to_virtual_time()`, through the same ratio, up to about 39 hours of CPU time.
-[[nodiscard]]
-FORCE_INLINE
-constexpr auto to_real_time(SchedDuration const virtual_time, Weight const weight)
-    -> SchedDuration {
-    DEBUG_ASSERT(weight > Weight{0});
-    if (weight == MID_WEIGHT) {
-        return virtual_time;
-    }
-
-    return SchedDuration((WeightedTime(virtual_time) * (weight / MID_WEIGHT)).ceiling());
-}
-
-/// A thread's term in the run queue's weighted sum: |offset|, how far its virtual time stands from
-/// the queue's zero, times its weight. The sum over the queue divided by the sum of the weights is
-/// the weighted mean offset, which decides eligibility. The unit is weight times time, never
-/// converted back with `to_virtual_time()`; the product is exact, so a term can be taken out of the
-/// sum, or the sum moved to another zero, without a remainder.
+/// A thread's term in the run queue's weighted sum: |offset| from the queue's zero times
+/// |weight|.
+///
+/// Behavior: the unit is weight times virtual time, and the product is exact so a term can be
+/// removed from the sum or shifted to another zero without remainder.
 [[nodiscard]]
 FORCE_INLINE
 constexpr auto weighted_offset(SchedDuration const offset, Weight const weight) -> WeightedTime {
-    return WeightedTime(offset) * weight;
+    return weight * offset;
 }
 
-/// The weighted mean of the offsets whose weighted sum is |sum| and whose weights add up to
-/// |weight_sum|, rounded down to a nanosecond: down, so a thread placed at the mean passes the
-/// eligibility test, which compares against the exact mean.
+/// The weighted mean of the offsets whose weighted sum is |sum| and whose weights total
+/// |weight_sum|, rounded down to a nanosecond.
+///
+/// Behavior: rounding down ensures a thread placed at the mean passes the eligibility test,
+/// which compares against the exact mean.
 [[nodiscard]]
 FORCE_INLINE
 constexpr auto weighted_mean_offset(WeightedTime const sum, Weight const weight_sum)
     -> SchedDuration {
     DEBUG_ASSERT(weight_sum > Weight{0});
-    return SchedDuration((sum / weight_sum).floor());
+    return SchedDuration{sum.div_floor(weight_sum)};
 }
 
 /// The lag to place a thread of |weight| with, among threads whose weights add up to |present|, for
@@ -236,8 +214,8 @@ constexpr auto time_until_eligible(WeightedTime const sum, Weight const weight_s
     if (offset_is_eligible(sum, weight_sum, offset)) {
         return SchedDuration{0};
     }
-    auto const lacking = (weighted_offset(offset, weight_sum) - sum) / running;
-    return to_real_time(SchedDuration(lacking.floor() + 1), running);
+    auto const lacking = (weighted_offset(offset, weight_sum) - sum).div_floor(running) + 1;
+    return SchedDuration{lacking}.mul_ceil(running);
 }
 
 /// The CPU time the running thread, of |running| weight and at |offset|, has to be charged before it
@@ -253,17 +231,17 @@ constexpr auto time_until_ineligible(WeightedTime const sum, Weight const weight
     if (!offset_is_eligible(sum, weight_sum, offset)) {
         return SchedDuration{0};
     }
-    auto const owed = (sum - weighted_offset(offset, weight_sum)) / (weight_sum - running);
-    return to_real_time(SchedDuration(owed.floor() + 1), running);
+    auto const owed =
+        (sum - weighted_offset(offset, weight_sum)).div_floor(weight_sum - running) + 1;
+    return SchedDuration{owed}.mul_ceil(running);
 }
 
 /// MID_WEIGHT's clock reads real time.
-static_assert(to_virtual_time(SchedDuration{1'000'000}, MID_WEIGHT) == SchedDuration{1'000'000});
+static_assert(SchedDuration{1'000'000} / MID_WEIGHT == SchedDuration{1'000'000});
 
 /// A clock runs inversely to its weight, at every priority and for a millisecond and for a thousand
-/// seconds: virtual time times weight is the same for the same real time, up to the conversion's
-/// error (the rate kept in sixteen fractional bits, 1/2539 of itself at worst, and the quotient's
-/// truncation). Multiplying instead of dividing fails it by the square of `weight / MID_WEIGHT`.
+/// seconds: virtual time times weight is the same for the same real time, up to the quotient's
+/// truncation. Multiplying instead of dividing fails it by the square of the weight.
 static_assert(
     [] {
         constexpr SchedDuration REALS[] = {
@@ -274,7 +252,7 @@ static_assert(
             auto const expected = weighted_offset(real, MID_WEIGHT);
             for (usize i = 0; i < NUM_PRIORITIES; ++i) {
                 auto const weight = PRIORITY_TO_WEIGHT_MAP[i];
-                auto const virtual_time = to_virtual_time(real, weight);
+                auto const virtual_time = real / weight;
                 auto const deviation = weighted_offset(virtual_time, weight) - expected;
                 if (deviation.absolute() > expected / i64{2048} + WeightedTime(SchedDuration{1})) {
                     return false;
@@ -287,43 +265,42 @@ static_assert(
 
 /// The heaviest thread's clock runs about 21 times slower than MID_WEIGHT's and the lightest's
 /// about 26 times faster: the whole span of the table seen from its middle.
-static_assert(to_virtual_time(SchedDuration{1'000'000}, MAX_WEIGHT) < SchedDuration{50'000});
-static_assert(to_virtual_time(SchedDuration{1'000'000}, MAX_WEIGHT) > SchedDuration{45'000});
-static_assert(to_virtual_time(SchedDuration{1'000'000}, MIN_WEIGHT) > SchedDuration{25'000'000});
-static_assert(to_virtual_time(SchedDuration{1'000'000}, MIN_WEIGHT) < SchedDuration{26'000'000});
-static_assert(to_virtual_time(SchedDuration{1'000'000}, priority_to_weight(DEFAULT_PRIORITY)) >
+static_assert(SchedDuration{1'000'000} / MAX_WEIGHT < SchedDuration{50'000});
+static_assert(SchedDuration{1'000'000} / MAX_WEIGHT > SchedDuration{45'000});
+static_assert(SchedDuration{1'000'000} / MIN_WEIGHT > SchedDuration{25'000'000});
+static_assert(SchedDuration{1'000'000} / MIN_WEIGHT < SchedDuration{26'000'000});
+static_assert(SchedDuration{1'000'000} / priority_to_weight(DEFAULT_PRIORITY) >
               SchedDuration{1'200'000});
-static_assert(to_virtual_time(SchedDuration{1'000'000}, priority_to_weight(DEFAULT_PRIORITY)) <
+static_assert(SchedDuration{1'000'000} / priority_to_weight(DEFAULT_PRIORITY) <
               SchedDuration{1'250'000});
 
 /// The same over eleven days, which a conversion that narrows its intermediate
 /// to 64 bits gets wrong.
-static_assert(to_virtual_time(SchedDuration{1'000'000'000'000'000}, MAX_WEIGHT) <
+static_assert(SchedDuration{1'000'000'000'000'000} / MAX_WEIGHT <
               SchedDuration{50'000'000'000'000});
-static_assert(to_virtual_time(SchedDuration{1'000'000'000'000'000}, MAX_WEIGHT) >
+static_assert(SchedDuration{1'000'000'000'000'000} / MAX_WEIGHT >
               SchedDuration{45'000'000'000'000});
-static_assert(to_virtual_time(SchedDuration{1'000'000'000'000'000}, MIN_WEIGHT) >
+static_assert(SchedDuration{1'000'000'000'000'000} / MIN_WEIGHT >
               SchedDuration{25'000'000'000'000'000});
-static_assert(to_virtual_time(SchedDuration{1'000'000'000'000'000}, MIN_WEIGHT) <
+static_assert(SchedDuration{1'000'000'000'000'000} / MIN_WEIGHT <
               SchedDuration{26'000'000'000'000'000});
 
-/// `to_real_time()` is the least CPU time that is enough, at every priority, up to an hour of
+/// `mul_ceil()` is the least CPU time that is enough, at every priority, up to an hour of
 /// virtual time.
 static_assert(
     [] {
         for (auto const weight: PRIORITY_TO_WEIGHT_MAP) {
             for (auto const span: {SchedDuration{1}, SchedDuration{1'000},
                                    SchedDuration{78'387'949}, SchedDuration{3'600'000'000'000}}) {
-                auto const real = to_real_time(span, weight);
-                if (to_virtual_time(real, weight) < span ||
-                    to_virtual_time(real - SchedDuration{1}, weight) >= span) {
+                auto const real = span.mul_ceil(weight);
+                if (real / weight < span || (real - SchedDuration{1}) / weight >= span) {
                     return false;
                 }
             }
         }
         return true;
     }(),
-    "to_real_time() is not the inverse of to_virtual_time()");
+    "mul_ceil() is not the inverse of operator/");
 
 /// A term is exact: half of 3 is 1.5, not 1 or 2.
 static_assert(weighted_offset(SchedDuration{3}, Weight::from_ratio(1, 2)) ==
@@ -356,10 +333,13 @@ static_assert(
         constexpr auto SUM = weighted_offset(SchedDuration{1}, MAX_WEIGHT);
         constexpr auto WEIGHT_SUM = MAX_WEIGHT + MAX_WEIGHT;
         constexpr auto NEGATIVE_SUM = weighted_offset(SchedDuration{-1}, MAX_WEIGHT);
+        constexpr auto SUB_UNIT_NEG = WeightedTime::from_raw(-1);
         return weighted_mean_offset(SUM, WEIGHT_SUM) == SchedDuration{0} &&
                offset_is_eligible(SUM, WEIGHT_SUM, SchedDuration{0}) &&
                weighted_mean_offset(NEGATIVE_SUM, WEIGHT_SUM) == SchedDuration{-1} &&
-               offset_is_eligible(NEGATIVE_SUM, WEIGHT_SUM, SchedDuration{-1});
+               offset_is_eligible(NEGATIVE_SUM, WEIGHT_SUM, SchedDuration{-1}) &&
+               weighted_mean_offset(SUB_UNIT_NEG, WEIGHT_SUM) == SchedDuration{-1} &&
+               offset_is_eligible(SUB_UNIT_NEG, WEIGHT_SUM, SchedDuration{-1});
     }(),
     "the weighted mean is not rounded down");
 
@@ -409,7 +389,7 @@ static_assert(
             for (auto const waiting: WEIGHTS) {
                 auto const sum_after = [&](SchedDuration const ran) {
                     return weighted_offset(AHEAD, waiting) +
-                           weighted_offset(to_virtual_time(ran, running), running);
+                           weighted_offset(ran / running, running);
                 };
                 auto const weights = running + waiting;
                 auto const wait =
@@ -435,7 +415,7 @@ static_assert(
             for (auto const waiting: WEIGHTS) {
                 auto const weights = running + waiting;
                 auto const is_owed_after = [&](SchedDuration const ran) {
-                    auto const offset = BEHIND + to_virtual_time(ran, running);
+                    auto const offset = BEHIND + ran / running;
                     return offset_is_eligible(weighted_offset(offset, running), weights, offset);
                 };
                 auto const wait = time_until_ineligible(weighted_offset(BEHIND, running), weights,

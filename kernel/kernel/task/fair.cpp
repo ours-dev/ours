@@ -37,10 +37,6 @@ class Observer {
 // FairRunQueue itself -- all of Fair's per-CPU state -- is declared in
 // fair.hpp and held directly by the per-CPU RunQueue.
 
-auto FairRunQueue::term_of(SchedulerState &object) const -> WeightedTime {
-    return weighted_offset(object.vruntime() - zero_vruntime_, object.weight());
-}
-
 auto FairRunQueue::dequeue_object(SchedulerState &object) -> void {
     (void)queue_.erase(queue_.iterator_to(object));
 
@@ -53,15 +49,6 @@ auto FairRunQueue::enqueue_object(SchedulerState &object) -> void {
 
     weight_sum_ += object.weight();
     total_vruntime_ += term_of(object);
-}
-
-auto FairRunQueue::sums() const -> Sums {
-    auto terms = Sums{total_vruntime_, weight_sum_};
-    if (current_ && current_->runqueue_state().is_active()) {
-        terms.total += term_of(*current_);
-        terms.weight += current_->weight();
-    }
-    return terms;
 }
 
 /// RelativeWeightedOwnedVirtualTime(i) = Weight(i) * (OwnedVirtualTime(i) - ZeroVirtualTime);
@@ -97,30 +84,6 @@ auto FairRunQueue::recenter() -> void {
 auto FairRunQueue::avg_vruntime() -> SchedDuration {
     recenter();
     return zero_vruntime_;
-}
-
-/// First, `IdealServiceVirtualTime` is same to all task.
-///
-/// Lag(i) = IdealServiceTime - OwnedServiceTime(i)
-///        = Weight(i) * (IdealServiceVirtualTime - OwnedServiceVirtualTime(i))
-///
-/// Out of \Sum Lag(i) = \Sum Weight(i) * (`IdealServiceVirtualTime` - OwnedServiceVirtualTime(i))
-///                    = \Sum Weight(i) * (`IdealServiceVirtualTime` - OwnedServiceVirtualTime(i))
-///                    = TotalWeight * `IdealServiceVirtualTime` - \Sum Weight(i) * OwnedServiceVirtualTime(i)
-///                    = TotalWeight * `IdealServiceVirtualTime` - WeightedOwnedVirtualTimeSum
-///                    = 0
-/// ctx `IdealServiceVirtualTime` = WeightedOwnedVirtualTimeSum / TotalWeight
-///                              = WeightedAverageOwnedVirtualTime
-///
-/// When the lag of a task is greater than or equal to zero, it is eligible,
-/// otherwise ineligible.
-///
-/// The code tests it as `WeightedOwnedVirtualTimeSum >= Weight * (OwnedVirtualTime(i)
-/// - ZeroVirtualTime)` with TotalWeight in the place of Weight, the running thread
-/// counted in the sum and in the weight, without the division.
-auto FairRunQueue::is_eligible(SchedulerState const &object) const -> bool {
-    auto const terms = sums();
-    return offset_is_eligible(terms.total, terms.weight, object.vruntime() - zero_vruntime_);
 }
 
 /// Stateless: implements the EEVDF algorithm only. All per-CPU state lives
@@ -197,7 +160,7 @@ class Fair final {
 FORCE_INLINE
 auto Fair::start_request(SchedulerState &object) -> void {
     object.m_fair.vdeadline =
-        object.m_fair.vruntime + to_virtual_time(object.m_timeslice.length(), object.weight());
+        object.m_fair.vruntime + object.m_timeslice.length() / object.weight();
 }
 
 /// Goes on with the request |object| had when it left the queue, from where its
@@ -206,19 +169,18 @@ auto Fair::start_request(SchedulerState &object) -> void {
 /// up to a nanosecond: a request that is not spent does not end by being moved.
 FORCE_INLINE
 auto Fair::resume_request(SchedulerState &object) -> void {
-    auto const left = SchedDuration((object.m_fair.request_left / object.weight()).ceiling());
+    auto const left = SchedDuration{object.m_fair.request_left.div_ceil(object.weight())};
     object.m_fair.vdeadline = object.m_fair.vruntime + left;
 }
 
 /// How many of its own requests a thread may be owed, or owe, when it is placed.
 constexpr i64 MAX_LAG_REQUESTS = 2;
 
-/// The most service |object| may be owed, or owe, when it is placed. A request is
-/// one slice of service at every weight, and MID_WEIGHT's lag for it is the slice
-/// itself.
+/// The most service |object| may be owed, or owe, when it is placed: two slices of
+/// service at MID_WEIGHT.
 FORCE_INLINE
 auto Fair::owed_limit(SchedulerState const &object) -> WeightedTime {
-    return weighted_offset(object.m_timeslice.length() * MAX_LAG_REQUESTS, MID_WEIGHT);
+    return WeightedTime{object.m_timeslice.length() * MAX_LAG_REQUESTS};
 }
 
 /// The service |object| is owed as it is placed, given what it left the queue
@@ -321,7 +283,7 @@ auto Fair::update_thread(RunQueue &runtime, Thread *curr, SchedDuration const el
 
     auto &ctx = curr->scheduler_state();
     if (elapsed > SchedDuration{0}) {
-        ctx.m_fair.vruntime += to_virtual_time(elapsed, ctx.weight());
+        ctx.m_fair.vruntime += elapsed / ctx.weight();
     }
 
     // Compare on the virtual clock: vdeadline is vruntime plus at least one request,
@@ -450,10 +412,14 @@ auto Fair::evaluate_next_thread(RunQueue &runtime, Thread *curr) -> Thread * {
     auto &curr_entity = curr->scheduler_state();
     auto const wants_to_run_on =
         curr_entity.discipline() == Discipline::Normal && curr_entity.runqueue_state().is_active();
+    if (rq.empty()) {
+        return wants_to_run_on ? curr : nullptr;
+    }
 
+    auto const terms = rq.sums();
     auto iter = rq.begin();
     for (auto const last = rq.end(); iter != last; ++iter) {
-        if (rq.is_eligible(*iter)) {
+        if (rq.is_eligible(*iter, terms)) {
             break;
         }
     }
@@ -465,7 +431,7 @@ auto Fair::evaluate_next_thread(RunQueue &runtime, Thread *curr) -> Thread * {
         return nullptr;
     }
 
-    if (wants_to_run_on && !curr_entity.m_fair.has_yielded && rq.is_eligible(curr_entity) &&
+    if (wants_to_run_on && !curr_entity.m_fair.has_yielded && rq.is_eligible(curr_entity, terms) &&
         curr_entity.virtual_deadline() <= iter->virtual_deadline()) {
         return curr;
     }
@@ -532,8 +498,14 @@ auto Fair::slice_left(RunQueue &runtime, Thread *next) -> SchedDuration {
     rq.verify();
 
     auto &ctx = next->scheduler_state();
+    auto left = (ctx.m_fair.vdeadline - ctx.m_fair.vruntime).mul_ceil(ctx.weight());
+    if (rq.empty()) {
+        return left;
+    }
+
     // The thread switched to becomes the current one after this.
     auto const had_the_cpu = next == runtime.current();
+    auto const terms = rq.sums();
 
     // Of those that count, the first to be owed service: among the ones that win as
     // soon as they are, and among the ones that also have to wait for |next| to owe.
@@ -546,7 +518,7 @@ auto Fair::slice_left(RunQueue &runtime, Thread *next) -> SchedDuration {
         return first;
     };
     for (auto const &waiting: rq) {
-        auto const is_owed = rq.is_eligible(waiting);
+        auto const is_owed = rq.is_eligible(waiting, terms);
         if (had_the_cpu || (waiting.m_fair.is_awaiting_first_run && !is_owed)) {
             if (waiting.virtual_deadline() < ctx.virtual_deadline()) {
                 earlier = first_of(earlier, waiting);
@@ -559,19 +531,17 @@ auto Fair::slice_left(RunQueue &runtime, Thread *next) -> SchedDuration {
         }
     }
 
-    auto const sum = rq.total_vruntime();
-    auto const weights = rq.total_weight();
+    auto const zero = rq.zero_vruntime();
     auto const until_owed = [&](SchedulerState const &waiting) {
-        return time_until_eligible(sum, weights, waiting.vruntime() - rq.zero_vruntime(),
+        return time_until_eligible(terms.total, terms.weight, waiting.vruntime() - zero,
                                    ctx.weight());
     };
-    auto left = to_real_time(ctx.m_fair.vdeadline - ctx.m_fair.vruntime, ctx.weight());
     if (earlier != nullptr) {
         left = std::min(left, until_owed(*earlier));
     }
     if (later != nullptr) {
         auto const until_next_owes =
-            time_until_ineligible(sum, weights, ctx.vruntime() - rq.zero_vruntime(), ctx.weight());
+            time_until_ineligible(terms.total, terms.weight, ctx.vruntime() - zero, ctx.weight());
         left = std::min(left, std::max(until_owed(*later), until_next_owes));
     }
     return left;

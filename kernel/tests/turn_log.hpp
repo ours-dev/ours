@@ -157,7 +157,7 @@ class TurnLog {
     /// over its share. What the one that waits owes is the same.
     auto owed_at(Mark const &mark) const -> SchedDuration {
         auto const &turn = this->turn(mark.turn);
-        return to_real_time(turn.lag, priority_to_weight(DEFAULT_PRIORITY)) -
+        return turn.lag.mul_ceil(priority_to_weight(DEFAULT_PRIORITY)) -
                to_sched_duration(mark.at - turn.last_ended) / 2;
     }
 

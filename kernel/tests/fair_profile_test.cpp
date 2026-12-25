@@ -83,8 +83,8 @@ namespace {
     /// would be a sixth, 2.6 ms.
     constexpr SchedDuration DEBT_AT_THE_OLD_WEIGHT{Nanoseconds(INTO_THE_TURN).count() * 7 / 16};
 
-    constexpr SchedDuration REQUEST = task::to_virtual_time(
-        SchedulerTestAccess::LONG_SLICE, task::priority_to_weight(task::DEFAULT_PRIORITY));
+    constexpr SchedDuration REQUEST =
+        SchedulerTestAccess::LONG_SLICE / task::priority_to_weight(task::DEFAULT_PRIORITY);
 
     /// What the running thread is owed when its turn starts.
     enum class Turn : u8 {
@@ -209,8 +209,8 @@ namespace {
         auto const &turn = turns.turn(index);
         if (changed.thread == turn.thread) {
             outcome.debt_added =
-                task::to_real_time(turn.lag, task::priority_to_weight(task::DEFAULT_PRIORITY)) -
-                task::to_real_time(changed.lag, changed.weight);
+                turn.lag.mul_ceil(task::priority_to_weight(task::DEFAULT_PRIORITY)) -
+                changed.lag.mul_ceil(changed.weight);
         }
         auto _ = poll_until([&turns, &before, &after, &outcome] {
             auto const response = turns.response(before, after, AT_ONCE);

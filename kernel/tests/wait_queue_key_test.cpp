@@ -4,7 +4,7 @@
 // WaitKey: the order a wait queue wakes its waiters in, which is the order of
 // their keys (WaiterState::QueueKey), and what moves a waiter in it while it is
 // parked. The key is the time a thread parked plus a virtual period at its
-// weight (`to_virtual_time()`), so:
+// weight (`scheduling_period() / weight`), so:
 //
 //   WaitKey.EqualWeightsKeepArrivalOrder: waiters of one weight wake in the
 //   order they parked.
@@ -54,9 +54,8 @@ namespace {
     static_assert(RAISED_PRIORITY <= task::HIGHEST_PRIORITY);
 
     constexpr task::SchedDuration KEY_GAP =
-        task::to_virtual_time(task::scheduling_period(),
-                              task::priority_to_weight(WAITER_PRIORITY)) -
-        task::to_virtual_time(task::scheduling_period(), task::priority_to_weight(RAISED_PRIORITY));
+        task::scheduling_period() / task::priority_to_weight(WAITER_PRIORITY) -
+        task::scheduling_period() / task::priority_to_weight(RAISED_PRIORITY);
     static_assert(KEY_GAP >= task::to_sched_duration(Milliseconds(30)),
                   "the later waiter may arrive too late to pass the first");
 

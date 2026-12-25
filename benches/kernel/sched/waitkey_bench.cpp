@@ -89,7 +89,6 @@ namespace {
     using task::scheduling_period;
     using task::Thread;
     using task::to_sched_time;
-    using task::to_virtual_time;
     using time::SteadyClock;
 
     /// Every thread but the high one and the heavy ones is of the default priority. Those are
@@ -651,8 +650,7 @@ namespace {
         auto const key_start = SteadyClock::now();
         for (usize i = 0; i < KEY_CALLS; ++i) {
             auto const arrived = to_sched_time(SteadyClock::now());
-            sink = (arrived + to_virtual_time(scheduling_period(), priority_to_weight(priority)))
-                       .raw();
+            sink = (arrived + scheduling_period() / priority_to_weight(priority)).raw();
         }
         auto const key_ns = (SteadyClock::now() - key_start).count();
 

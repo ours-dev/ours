@@ -181,6 +181,20 @@ class Fixed {
         return from_raw(mul_shr_round<Integer>(m_raw, rhs.raw(), OtherFractionalBits));
     }
 
+    /// The product rescaled to this format, rounded down.
+    template <usize OtherFractionalBits>
+    [[nodiscard]]
+    constexpr auto mul_floor(Fixed<Integer, OtherFractionalBits> rhs) const -> Self {
+        return from_raw(mul_shr<Integer>(m_raw, rhs.raw(), OtherFractionalBits));
+    }
+
+    /// The product rescaled to this format, rounded up.
+    template <usize OtherFractionalBits>
+    [[nodiscard]]
+    constexpr auto mul_ceil(Fixed<Integer, OtherFractionalBits> rhs) const -> Self {
+        return from_raw(mul_shr_ceil<Integer>(m_raw, rhs.raw(), OtherFractionalBits));
+    }
+
     /// Scales by a whole number, with no rescaling: the scale factor of the
     /// operand is 1, so the product is already in this format.
     constexpr auto operator*(Integer scalar) const -> Self {
@@ -194,16 +208,106 @@ class Fixed {
     ///
     /// The two scale factors cancel, so the numerator has to be shifted up by
     /// the divisor's f2 first or the fraction is lost -- the mirror of
-    /// from_ratio(), and the same reason the shift happens in the wider type.
+    /// from_ratio(), and the same reason the overflow fallback shifts in the
+    /// wider type.
     template <usize OtherFractionalBits>
     constexpr auto operator/(Fixed<Integer, OtherFractionalBits> rhs) const -> Self {
-        if (rhs.raw() == Integer{0}) [[unlikely]] {
-            return from_raw(m_raw < Integer{0} ? Format::MIN : Format::MAX);
+        auto const den = rhs.raw();
+        if (den == Integer{0}) [[unlikely]] {
+            if constexpr (Format::IS_SIGNED) {
+                if (m_raw < Integer{0}) {
+                    return from_raw(Format::MIN);
+                }
+            }
+            return from_raw(Format::MAX);
+        }
+
+        if constexpr (OtherFractionalBits == 0) {
+            if constexpr (Format::IS_SIGNED) {
+                if (m_raw == Format::MIN && den == Integer{-1}) [[unlikely]] {
+                    return from_raw(Format::MAX);
+                }
+            }
+            return from_raw(static_cast<Integer>(m_raw / den));
+        } else {
+            using OtherFormat = ffl::Format<Integer, OtherFractionalBits>;
+            Integer scaled{};
+            if (!__builtin_mul_overflow(m_raw, OtherFormat::ONE, &scaled)) [[likely]] {
+                if constexpr (Format::IS_SIGNED) {
+                    if (scaled != Format::MIN) [[likely]] {
+                        return from_raw(static_cast<Integer>(scaled / den));
+                    }
+                } else {
+                    return from_raw(static_cast<Integer>(scaled / den));
+                }
+            }
         }
 
         auto const scaled = static_cast<Wider<Integer>>(m_raw)
                             << static_cast<Wider<Integer>>(OtherFractionalBits);
-        return from_raw(clamping_cast<Integer>(scaled / static_cast<Wider<Integer>>(rhs.raw())));
+        return from_raw(clamping_cast<Integer>(scaled / static_cast<Wider<Integer>>(den)));
+    }
+
+    /// The whole-number quotient `*this / rhs`, rounded down.
+    ///
+    /// Behavior: saturates to Format::MIN or Format::MAX when |rhs| is zero or the quotient
+    /// overflows.
+    [[nodiscard]]
+    constexpr auto div_floor(Self rhs) const -> Integer {
+        auto const den = rhs.raw();
+        if (den == Integer{0}) [[unlikely]] {
+            if constexpr (Format::IS_SIGNED) {
+                if (m_raw < Integer{0}) {
+                    return Format::MIN;
+                }
+            }
+            return Format::MAX;
+        }
+        if constexpr (Format::IS_SIGNED) {
+            if (m_raw == Format::MIN && den == Integer{-1}) [[unlikely]] {
+                return Format::MAX;
+            }
+        }
+        auto const q = static_cast<Integer>(m_raw / den);
+        if constexpr (Format::IS_SIGNED) {
+            auto const r = static_cast<Integer>(m_raw % den);
+            if (r != Integer{0} && ((m_raw < Integer{0}) != (den < Integer{0}))) {
+                return static_cast<Integer>(q - Integer{1});
+            }
+        }
+        return q;
+    }
+
+    /// The whole-number quotient `*this / rhs`, rounded up.
+    ///
+    /// Behavior: saturates to Format::MIN or Format::MAX when |rhs| is zero or the quotient
+    /// overflows.
+    [[nodiscard]]
+    constexpr auto div_ceil(Self rhs) const -> Integer {
+        auto const den = rhs.raw();
+        if (den == Integer{0}) [[unlikely]] {
+            if constexpr (Format::IS_SIGNED) {
+                if (m_raw < Integer{0}) {
+                    return Format::MIN;
+                }
+            }
+            return Format::MAX;
+        }
+        if constexpr (Format::IS_SIGNED) {
+            if (m_raw == Format::MIN && den == Integer{-1}) [[unlikely]] {
+                return Format::MAX;
+            }
+        }
+        auto const q = static_cast<Integer>(m_raw / den);
+        auto const r = static_cast<Integer>(m_raw % den);
+        if constexpr (Format::IS_SIGNED) {
+            if (r != Integer{0} && ((m_raw < Integer{0}) == (den < Integer{0}))) {
+                return static_cast<Integer>(q + Integer{1});
+            }
+        } else if (r != Integer{0}) {
+            return static_cast<Integer>(q + Integer{1});
+        }
+        return q;
     }
 
     constexpr auto operator+=(Self rhs) -> Self & {

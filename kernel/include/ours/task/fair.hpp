@@ -4,6 +4,7 @@
 #define OURS_TASK_FAIR_HPP 1
 
 #include <ours/compiler.hpp>
+#include <ours/task/scheduler_common.hpp>
 #include <ours/task/scheduler_state.hpp>
 #include <ours/task/scheduler_types.hpp>
 
@@ -70,12 +71,48 @@ class FairRunQueue {
         return avg_vruntime() - object.vruntime();
     }
 
+    /// The weighted sum and combined weight of what is in the mean: the tree and any active
+    /// running thread.
+    struct Sums {
+        WeightedTime total;
+        Weight weight;
+    };
+
+    /// Whether no thread waits in the tree.
+    [[nodiscard]]
+    FORCE_INLINE
+    auto empty() const -> bool {
+        return queue_.empty();
+    }
+
+    /// The weighted sum and combined weight of the tree and any active running thread.
+    [[nodiscard]]
+    FORCE_INLINE
+    auto sums() const -> Sums {
+        auto terms = Sums{total_vruntime_, weight_sum_};
+        if (current_ != nullptr && current_->runqueue_state().is_active()) {
+            terms.total += term_of(*current_);
+            terms.weight += current_->weight();
+        }
+        return terms;
+    }
+
+    /// Whether |object| is owed service against a precomputed |terms| snapshot.
+    [[nodiscard]]
+    FORCE_INLINE
+    auto is_eligible(SchedulerState const &object, Sums const &terms) const -> bool {
+        return offset_is_eligible(terms.total, terms.weight, object.vruntime() - zero_vruntime_);
+    }
+
     /// Whether |object| is owed service: its lag is not negative.
     ///
-    /// The sum and the weights it is tested against are `sums()`, the same pair
-    /// `avg_vruntime()` uses, so the running thread is in both.
+    /// Behavior: compares against `sums()`, the same pair `avg_vruntime()` uses, so the running
+    /// thread is included in both.
     [[nodiscard]]
-    auto is_eligible(SchedulerState const &object) const -> bool;
+    FORCE_INLINE
+    auto is_eligible(SchedulerState const &object) const -> bool {
+        return is_eligible(object, sums());
+    }
 
     /// The weights of what is in the mean: the tree and the running thread.
     FORCE_INLINE
@@ -142,17 +179,12 @@ class FairRunQueue {
     }
 
   private:
-    /// The weighted sum and the weights of what is in the mean: the tree, and
-    /// the running thread while it is active.
-    struct Sums {
-        WeightedTime total;
-        Weight weight;
-    };
-    [[nodiscard]]
-    auto sums() const -> Sums;
-
     /// |object|'s term in the weighted sum, see weighted_offset().
-    auto term_of(SchedulerState &object) const -> WeightedTime;
+    [[nodiscard]]
+    FORCE_INLINE
+    auto term_of(SchedulerState const &object) const -> WeightedTime {
+        return weighted_offset(object.vruntime() - zero_vruntime_, object.weight());
+    }
 
     /// Moves the zero by |delta|, and the sum of the tree with it.
     auto update_zero_vruntime(SchedDuration const delta) -> void;

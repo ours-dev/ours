@@ -12,7 +12,7 @@ Eliminate unnecessary code, redundant `if` checks, repeated charging/loads, `128
 | Decision | Options | Recommendation | User's prediction | Decided |
 |---|---|---|---|---|
 | D1. Discipline dispatch on the hot path | 5A: Closed-enum direct dispatch; 5B: Keep `ustl::Ref<Schedule>` | 5A | None | 5A (2026-12-25) |
-| D2. `to_virtual_time()` implementation | 2A: Exact rational `(real * MID) / W`; 2B: Cached reciprocal in `EffectiveProfile` | 2A | None | 2A (2026-12-25) |
+| D2. Real/virtual time conversion & `ffl::Fixed` arithmetic | 2A: Exact rational `(real * MID) / W`; 2B: Cached reciprocal; 2C: Re-anchor `MID_WEIGHT = Weight{1}`, enrich `ffl::Fixed`, and retire `to_*_time` | 2C | None | 2C (2026-12-25) |
 | D3. `TimerQueue::set_preemption_deadline()` clock pass-through + `NoIrqSave` | Yes; No | Yes | None | Yes (2026-12-25) |
 | D4. `X86Thread::switch_thread()` user-only FS/GS save/restore | Yes; Conservative | Yes | None | Yes (2026-12-25) |
 
@@ -24,11 +24,11 @@ Eliminate unnecessary code, redundant `if` checks, repeated charging/loads, `128
    - Verification: `./ours check`, `./ours test 'Charge.*'`, `./ours test`, and Stage 1 `step-count` / `icount` / `code-size` measurements in `docs/perf/261225/sched-hotpath.md`.
    - Commit: `perf(sched): centralize slice charging in RunQueueGuard and skip Fair for idle`.
 
-2. **Stage 2 (P2) — Exact rational EEVDF arithmetic & `FairRunQueue` loop hoisting**:
-   - Why second: removes all `128`-bit `__divti3` software divisions across `to_virtual_time()`, `to_real_time()`, `weighted_mean_offset()`, `time_until_eligible()`, and `time_until_ineligible()`, simplifies `weighted_offset()` to `weight * offset.raw()`, hoists `FairRunQueue::sums()` out of `evaluate_next_thread()` and `slice_left()` loops, and adds `rq.empty()` fast paths.
-   - Failing test / check first: compile-time `static_assert` in `scheduler_common.hpp` verifying negative sub-unit `weighted_mean_offset` eligibility (`sum = WeightedTime::from_raw(-1), weight_sum = MAX_WEIGHT + MAX_WEIGHT` must floor to `-1`, which `ffl` intermediate truncation fails today by returning `0`) plus `11`-day and inverse checks.
+2. **Stage 2 (P2) — `ffl::Fixed` 64-bit arithmetic, `MID_WEIGHT = Weight{1}` re-anchoring & `FairRunQueue` loop hoisting**:
+   - Why second: enriches `ffl::Fixed` (`operator/` `64`-bit `idivq` fast path, `mul_floor`/`mul_ceil`, `div_floor`/`div_ceil`), re-anchors `PRIORITY_TO_WEIGHT_MAP` at `MID_WEIGHT = Weight{1}` so `to_virtual_time` and `to_real_time` disappear in favor of `real / weight` and `virt.mul_ceil(weight)`, removes all `128`-bit `__divti3` software divisions across EEVDF arithmetic, hoists `FairRunQueue::sums()` out of `evaluate_next_thread()` and `slice_left()` loops, and adds `rq.empty()` fast paths.
+   - Failing test / check first: host unit tests in `system/lib/ffl/test/fixed_test.cpp` and compile-time `static_assert` in `scheduler_common.hpp` verifying negative sub-unit `div_floor` / `weighted_mean_offset` eligibility (`WeightedTime::from_raw(-1)` must floor to `-1`) plus `11`-day and inverse checks.
    - Verification: `./ours check`, `./ours test`, and Stage 2 `step-count` / `icount` / `code-size` measurements.
-   - Commit: `perf(fair): eliminate __divti3 in EEVDF arithmetic and hoist runqueue sums`.
+   - Commit: `perf(ffl,fair): anchor MID_WEIGHT at 1.0, retire to_*_time, and hoist runqueue sums`.
 
 3. **Stage 3 (P3) — Scheduler control-flow, affinity fast path & `NoIrqSave` guards**:
    - Why third: eliminates dead `HpTick` / `Mode::Idle` / `Save` / `Restore` checks, `5` repeated `read_once(m_state)` loads, `m_soft_affinity` loads in `is_misplaced()`, redundant `IrqSave` `pushfq`/`popfq` in `RunQueueGuard` where interrupts are already disabled, `CPU_OFFSETS` lookup for local `IdleThread`, unconditional `m_next_thread` zeroing, and triple `%gs` reads + exit `flush_pending_local()` in `Thread::Current::yield/preempt/reschedule`.

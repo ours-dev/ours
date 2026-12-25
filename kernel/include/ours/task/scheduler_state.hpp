@@ -265,11 +265,11 @@ class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
         return m_fair.vdeadline;
     }
 
-    /// This thread's virtual clock, the one Fair's run queue measures its average, lag and
-    /// eligibility on: the real time it has been charged, scaled by its weight
-    /// (`to_virtual_time()`), from the queue's average less its `placement_lag()` when it was
-    /// last placed (`Fair::adjust_vlag()`). An accessor because `FairRunQueue` is not a friend. Not
-    /// comparable with `exec_runtime()`: that starts at zero and is not scaled by the weight.
+    /// The virtual clock on which Fair's run queue measures average, lag and eligibility.
+    ///
+    /// Behavior: advances by real execution time divided by weight, starting from the queue's
+    /// average less `placement_lag()` when placed (`Fair::adjust_vlag()`). Not comparable with
+    /// `exec_runtime()`, which starts at zero and is unscaled.
     [[nodiscard]]
     FORCE_INLINE
     auto vruntime() const -> SchedDuration {
@@ -284,8 +284,9 @@ class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
         return m_exec_runtime;
     }
 
+    [[nodiscard]]
     FORCE_INLINE
-    auto weight() -> Weight {
+    auto weight() const -> Weight {
         return m_profile.effective.weight;
     }
 
