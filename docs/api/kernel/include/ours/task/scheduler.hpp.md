@@ -83,20 +83,18 @@ Makes each thread ready and requests rescheduling once for the batch.
 
 takes and releases each thread's PI lock separately.
 
-## ours::task::Scheduler::interrupt_if_running
+## ours::task::Scheduler::kick_thread
 
 ```cpp
-static auto interrupt_if_running(Thread &thread) -> void;
+static auto kick_thread(Thread &thread) -> void;
 ```
 
-Interrupts the CPU |thread| runs on, for the sake of the interrupt's way back to
-ring 3, where a thread meets its signals.
+Prompts |thread| to check pending signals before returning to user space.
 
 **Behavior**
 
-nothing is sent for a thread that waits to run, or that runs on this CPU. A
-signal set before the call is met either way: the run queue lock taken here is
-the one the thread runs again under.
+sends an interrupt only if |thread| is running on another CPU. The run queue
+lock orders a queued thread's next dispatch after the signal update.
 
 **Preconditions**
 

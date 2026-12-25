@@ -479,7 +479,7 @@ auto Scheduler::enforce_affinity(Thread *thread) -> void {
     reschedule_mask(pending);
 }
 
-auto Scheduler::interrupt_if_running(Thread &thread) -> void {
+auto Scheduler::kick_thread(Thread &thread) -> void {
     auto cpu = INVALID_CPU_NUM;
     with_thread_rq(thread, [&thread, &cpu](RunQueueGuard &) {
         if (thread.is_state_running()) {

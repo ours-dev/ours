@@ -103,17 +103,15 @@ class Scheduler {
     /// Behavior: takes and releases each thread's PI lock separately.
     static auto unpark_thread(Thread::UnparkList, UnparkOptions = UnparkOptions::None) -> void;
 
-    /// Interrupts the CPU |thread| runs on, for the sake of the interrupt's way back to ring 3,
-    /// where a thread meets its signals.
+    /// Prompts |thread| to check pending signals before returning to user space.
     ///
-    /// Behavior: nothing is sent for a thread that waits to run, or that runs on this CPU. A signal
-    /// set before the call is met either way: the run queue lock taken here is the one the thread
-    /// runs again under.
+    /// Behavior: sends an interrupt only if |thread| is running on another CPU.
+    /// The run queue lock orders a queued thread's next dispatch after the signal update.
     ///
     /// Pre:
     /// - The caller holds |thread|'s PI lock, with preemption off.
     TA_REQUIRES(thread.get_pi_lock())
-    static auto interrupt_if_running(Thread &thread) -> void;
+    static auto kick_thread(Thread &thread) -> void;
 
     /// Installs |affinity| and moves |thread| off an excluded CPU if another can run it.
     ///

@@ -305,7 +305,7 @@ auto Thread::try_suspend_or_kill(SuspendOrKillOp op) -> bool {
             // out, or moved, at any time: where it runs is the scheduler's to
             // say. A Ready thread is asked about too, as it may be Running by
             // now.
-            Scheduler::interrupt_if_running(*this);
+            Scheduler::kick_thread(*this);
             break;
         }
         case State::Suspend: {
