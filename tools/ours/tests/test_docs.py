@@ -1,6 +1,7 @@
 import contextlib
 import io
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -204,6 +205,16 @@ class TaskDocuments(unittest.TestCase):
         self.assertEqual(rules(lint(self.PATH, self.design(header=["**Status**: Proposed"]))), ["header"])
         self.assertEqual(rules(lint(self.PATH, self.design(header=["**Date**: 2026-09-28", "**Status**: Maybe"]))), ["header"])
 
+    def test_every_status_the_tasks_template_names_is_accepted(self):
+        template = (lint_docs.ROOT / lint_docs.TASKS_TEMPLATE).read_text(encoding="utf-8")
+        named = {value for line in template.splitlines() if "**Status**" in line
+                 for value in re.findall(r"`([A-Z][A-Za-z ]*)`", line)}
+        self.assertTrue(named)
+        for value in sorted(named):
+            with self.subTest(status=value):
+                header = ["**Date**: 2026-09-28", f"**Status**: {value}"]
+                self.assertEqual(lint(self.PATH, self.design(header=header)), [])
+
     def test_result_needs_no_status(self):
         headings = STD.task_headings["RESULT"]
         text = "\n".join(["# vmalloc: delivered", "", "**Date**: 2026-09-28", "", *[f"## {h}\nText.\n" for h in headings]])
@@ -233,6 +244,7 @@ class TemplatesAreTheSourceOfTruth(unittest.TestCase):
         self.assertEqual(sorted(STD.task_headings), ["DESIGN", "PLAN", "RESULT", "REVIEW"])
         self.assertEqual(STD.task_headings["DESIGN"][0], "Problem")
         self.assertIn("Teaching opportunities", STD.task_headings["REVIEW"])
+        self.assertEqual(STD.task_statuses, ["Proposed", "Accepted", "Implemented", "Abandoned"])
 
     def test_templates_follow_their_own_rules(self):
         for rel in sorted(lint_docs.TEMPLATES):
