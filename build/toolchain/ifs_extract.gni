@@ -11,7 +11,6 @@
 # PROVENANCE: adapted from Fuchsia //build/toolchain/ifs_extract.gni
 # (Copyright 2023 The Fuchsia Authors, BSD-style license).
 
-import("//build/config/compiler/clang.gni")
 import("//build/config/compiler/ifs.gni")
 import("//build/toolchain/c_utils.gni")
 

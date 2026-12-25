@@ -3,9 +3,9 @@
 # found in the LICENSE file.
 
 import("//build/obi/kernel_cmdline.gni")
+import("//build/obi/kernel_image.gni")
+import("//build/obi/kernel_package.gni")
 import("//build/obi/obi_input.gni")
-import("//kernel/kernel_image.gni")
-import("//kernel/kernel_package.gni")
 
 # product() — 声明式产品装配引擎。
 #
@@ -176,8 +176,8 @@ template("product") {
         testonly = _testonly
         prefix = "ours"
         deps = [
-          "//kernel/products/image:common_package_items",
           "${_entry.package}($_switchset_toolchain)",
+          "//kernel/products/image:common_package_items",
         ]
       }
 
@@ -193,8 +193,8 @@ template("product") {
       # 每个迭代先清空再追加（不能直接对非空列表重新赋值）。
       _image_deps = []
       _image_deps += [
-        ":$_pkg_target",
         ":$_cmdline_target",
+        ":$_pkg_target",
       ]
       _image_deps += _extra_deps
       if (_bootfs != []) {

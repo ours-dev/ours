@@ -135,11 +135,11 @@ template("code_patching_hermetic_alternative") {
     # conflict with the hermetic linker script's explicit section checks.
     configs = []
     configs = default_executable_configs - [
-                "//build/config:build_id",
-                "//build/config:default_linker_gc",
-                "//build/config:executable_config",
-                "//build/config:icf",
-              ] + [ "//build/config:hermetic_code_blob" ]
+                "//build/config/link:build_id",
+                "//build/config/link:linker_gc",
+                "//build/config/link:executable_config",
+                "//build/config/link:icf",
+              ] + [ "//kernel/lib/code_patching:hermetic_code_blob" ]
     if (defined(invoker.add_configs)) {
       configs += invoker.add_configs
     }

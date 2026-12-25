@@ -32,6 +32,18 @@ config("public.config") {
   include_dirs = [ "." ]
 }
 
+# Global C++ integer/type aliases (<ours/prelude.hpp>) relied on by
+# system/public/ours/* headers across host, user, kernel, and phys builds.
+# Applied via cflags_cc so C translation units compile untouched.
+config("prelude.cc") {
+  visibility = [ "*" ]
+  inputs = [ "//kernel/include/ours/prelude.hpp" ]
+  cflags_cc = [
+    "-include",
+    rebase_path(inputs[0], root_build_dir),
+  ]
+}
+
 # The system-call ABI, generated from one description (design 4.7).
 #
 # The outputs do not depend on the toolchain that asks for them, so they are

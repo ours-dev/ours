@@ -51,6 +51,7 @@
 
 #include <atomic>
 
+#include "owned_wait_queue_test_access.hpp"
 #include "wait_queue_test_access.hpp"
 #include <arch/auto_interrupt_disabler.hpp>
 #include <arch/spin_hint.hpp>
@@ -147,7 +148,8 @@ namespace {
         task::OwnedWaitQueue queue;
         auto *const current = task::Thread::Current::get();
         auto const deadline = time::Deadline::at(time::SteadyClock::now() + TIMEOUT);
-        auto const status = queue.park_and_assign_owner(current, deadline, task::Interruptible::No);
+        auto const status = task::OwnedWaitQueueTestAccess::park_without_edge(
+            queue, current, deadline, task::Interruptible::No);
 
         EXPECT_EQ(status, Status::TimeOut, "the owned wait ends at its deadline");
         EXPECT_TRUE(current->waiter_state().wait_queue() == nullptr, "the back-pointer is clear");
@@ -292,8 +294,8 @@ namespace {
             deadline = time::Deadline::at(time::SteadyClock::now() + TIMED_WAIT);
             interruptible = task::Interruptible::No;
         }
-        c.woken_status =
-            c.queue.park_and_assign_owner(task::Thread::Current::get(), deadline, interruptible);
+        c.woken_status = task::OwnedWaitQueueTestAccess::park_without_edge(
+            c.queue, task::Thread::Current::get(), deadline, interruptible);
         c.woken.store(true, std::memory_order_release);
 
         // Not interruptible, as in suspended_waiter(): the Suspend signal is

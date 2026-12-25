@@ -53,6 +53,11 @@ template("rust_artifact") {
 
   target(invoker.output_type, target_name) {
     forward_variables_from(invoker,
+                           [
+                             "testonly",
+                             "visibility",
+                           ])
+    forward_variables_from(invoker,
                            "*",
                            [
                              "crate_name",

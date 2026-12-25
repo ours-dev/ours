@@ -2,29 +2,124 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
+import("//build/config/ours/variants.gni")
 import("//build/toolchain/ours/ours_toolchain.gni")
-import("//build/toolchain/variant_toolchain_suite.gni")
+import("//build/toolchain/toolchain_tags.gni")
+import("//build/toolchain/variant_tags.gni")
 
-# Instantiates the base Ours toolchain and every named variant selected by
-# the global select_variant list, as a thin wrapper around
-# variant_toolchain_suite() with toolchain_template = "ours_toolchain".
+# Instantiates a base ours_toolchain() (named $target_name) plus one
+# `${target_name}-${variant}` toolchain for every compatible variant selected
+# by `select_variant` (or force-included via `enable_variants`).
 #
-# All variant semantics (enable_variants, with_shared, exclude-tag merging,
-# selector validation) live in variant_toolchain_suite.gni; this template
-# only fixes the toolchain template.
-#
-# PROVENANCE: local file; mirrors Fuchsia's clang_toolchain_suite.gni
-# (Copyright 2020 The Fuchsia Authors, BSD-style license) with the
-# clang-specific pieces replaced by ours_toolchain().
+# Parameters:
+#   tags (optional)                 — toolchain tags validated against
+#                                     all_toolchain_tags.
+#   exclude_variant_tags (optional) — variant tags incompatible with this suite.
+#   enable_variants (optional)      — variant names always instantiated.
+#   All other parameters are forwarded to ours_toolchain().
 template("ours_toolchain_suite") {
-  variant_toolchain_suite(target_name) {
-    toolchain_template = "ours_toolchain"
-    forward_variables_from(invoker, "*", [ "toolchain_template" ])
-  }
-}
+  assert(in_default_toolchain,
+         "ours_toolchain_suite() is only valid in the default toolchain")
 
-set_defaults("ours_toolchain_suite") {
-  # Kernel toolchains do not build shared libraries for the kernel; keep
-  # the -shared companions off by default.
-  with_shared = false
+  _exclude_tags = []
+  if (defined(invoker.exclude_variant_tags)) {
+    _exclude_tags = invoker.exclude_variant_tags
+    _unknown_exclude = _exclude_tags + all_variant_tags - all_variant_tags
+    assert(
+        _unknown_exclude == [],
+        "Unknown exclude_variant_tags ${_unknown_exclude} in toolchain suite ${target_name}")
+  }
+
+  _toolchain_tags = []
+  if (defined(invoker.tags)) {
+    _toolchain_tags = invoker.tags
+    _unknown_tags = _toolchain_tags + all_toolchain_tags - all_toolchain_tags
+    assert(_unknown_tags == [],
+           "Unknown tags ${_unknown_tags} in toolchain suite ${target_name}")
+  }
+
+  _is_kernel_suite =
+      _toolchain_tags + [ "kernel" ] - [ "kernel" ] != _toolchain_tags
+  if (_is_kernel_suite) {
+    _kernel_exclude = [ "kernel-excluded" ]
+  } else {
+    _kernel_exclude = [ "kernel-only" ]
+  }
+  _exclude_tags += _kernel_exclude
+  _exclude_tags -= _kernel_exclude
+  _exclude_tags += _kernel_exclude
+
+  _variants = [
+    {
+      name = ""
+      suffix = ""
+      configs = []
+      tags = []
+    },
+  ]
+  foreach(_known, ours_known_variants) {
+    _variants += [
+      {
+        name = _known.name
+        suffix = "-${_known.name}"
+        configs = []
+        tags = []
+        if (defined(_known.configs)) {
+          configs += _known.configs
+        }
+        if (defined(_known.tags)) {
+          tags += _known.tags
+        }
+      },
+    ]
+  }
+
+  _enabled_names = []
+  if (defined(invoker.enable_variants) && invoker.enable_variants != []) {
+    _all_names = []
+    foreach(_v, _variants) {
+      _all_names += [ _v.name ]
+    }
+    _enabled_names = invoker.enable_variants
+    _unknown_enabled = invoker.enable_variants + _all_names - _all_names
+    assert(_unknown_enabled == [],
+           "Unknown variant names in enable_variants: $_unknown_enabled")
+  }
+
+  foreach(_variant, _variants) {
+    _variant_used = _variant.name == ""
+    if (!_variant_used) {
+      foreach(_selector, ours_variant_selectors) {
+        _is_host_selector = defined(_selector.host) && _selector.host
+        if (!_is_host_selector && _selector.variant == _variant.name) {
+          if (_variant.tags + _exclude_tags - _exclude_tags == _variant.tags) {
+            _variant_used = true
+          }
+        }
+      }
+    }
+    if (_enabled_names + [ _variant.name ] - [ _variant.name ] !=
+        _enabled_names) {
+      _variant_used = true
+    }
+
+    if (_variant_used) {
+      ours_toolchain("${target_name}${_variant.suffix}") {
+        forward_variables_from(invoker,
+                               "*",
+                               [
+                                 "configs",
+                                 "enable_variants",
+                                 "exclude_variant_tags",
+                                 "tags",
+                               ])
+        configs = []
+        tags = _toolchain_tags + _variant.tags
+        if (defined(invoker.configs)) {
+          configs += invoker.configs
+        }
+        configs += _variant.configs
+      }
+    }
+  }
 }

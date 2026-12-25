@@ -1,24 +1,16 @@
+# Copyright 2026 The Ours Authors. All rights reserved.
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
 import("//build/config/ours/standard.gni")
 import("//build/toolchain/ours/ours_toolchain_suite.gni")
 
-# Creates a suite of kernel toolchains for a named compile-time policy — one
-# per supported CPU.  Toolchain definitions are cheap GN metadata; GN only
-# loads BUILD files into a toolchain when a dependency edge reaches it.
-#
-# `target_cpu` (set via `./ours configure <arch>` or `gn args`) selects which
-# architecture the build graph targets, but all toolchains remain available
-# for cross-compile validation and multi-arch CI checks.
+# Creates a suite of early-boot phys toolchains for a named compile-time
+# policy — one per supported CPU.
 #
 # Parameters:
-#
-#   debug_level (required)
-#     Integer debug policy in the range 0..2.  It maps to Ours' local
-#     kernel_debug_level toolchain argument, which reaches source as
-#     KERNEL_DEBUG_LEVEL -- the switch DEBUG_ASSERT and logz4's verbose levels
-#     both follow.
-#
-#   unit_tests_enabled (required)
-#     Whether UNITTESTS_ENABLED is defined for targets in this switchset.
+#   debug_level (required)        — integer 0..2 mapped to kernel_debug_level.
+#   unit_tests_enabled (required) — mapped to kernel_unit_tests_enabled.
 template("phys_switchset") {
   assert(in_default_toolchain,
          "phys_switchset() is only valid in the default toolchain")
@@ -48,9 +40,6 @@ template("phys_switchset") {
       cpu = cpu
       os = target_os
       environment = "kernel.phys"
-
-      # Link with ld.lld directly via elf_link.py rather than through the
-      # Clang driver, which would invoke the host linker for ELF triples.
       elf_linker = true
       tool_dir = clang_tool_dir
       strip = ours_strip_phys_binaries
@@ -61,17 +50,7 @@ template("phys_switchset") {
         "standalone",
       ]
       exclude_variant_tags = [ "instrumentation-runtime" ]
-
-      configs = [
-        "//build/config:frame_pointers",
-        "//kernel/products:kernel.config",
-        "//kernel/phys:phys.config",
-      ]
-      if (cpu == "x86") {
-        # Keep section GC explicit for the x86 kernel even when a variant
-        # replaces the common default config wrapper.
-        configs += [ "//build/config:linker_gc" ]
-      }
+      configs = [ "//kernel/phys:phys.config" ]
       toolchain_args = {
         kernel_debug_level = _debug_level
         kernel_unit_tests_enabled = invoker.unit_tests_enabled

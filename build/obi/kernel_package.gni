@@ -6,13 +6,8 @@ import("//build/obi/obi_input.gni")
 
 # kernel_package() — convenience wrapper around obi_input for kernel storage.
 #
-# Collects kernel ELF and support files from deps, emits obi_input_args so
+# Collects kernel ELF and support files from deps and emits obi_input_args so
 # the parent obi() includes them as a STORAGE_KERNEL item (compressed BootFS).
-#
-# It holds what the kernel boots from: the kernel image and its support
-# files, physboot, userboot and the vDSO. What user space gets is a separate
-# StorageBootFs item (//kernel/user_bootfs.gni), which userboot unpacks
-# itself, so nothing in this package is ever handed to user space.
 #
 # Parameters:
 #   deps (required)     — kernel executable + support files.

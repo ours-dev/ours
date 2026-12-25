@@ -96,8 +96,6 @@ declare_args() {
   # toolchain_args to select variant-specific configs (sanitizers, LTO, etc.).
   toolchain_variant = {
     base = ""
-    name = ""
-    suffix = ""
     configs = []
     prefix_configs = []
     executable_configs = []
@@ -105,13 +103,8 @@ declare_args() {
     remove_executable_configs = []
     remove_shared_configs = []
     is_pic_default = false
-    with_shared = false
-    instrumented = false
     tags = []
-    exclude_variant_tags = []
-    deps = []
     source_deps = []
-    link_deps = []
   }
 
   # Identifies non-host Ours ELF toolchains (kernel, kernel.phys, user).
@@ -169,8 +162,8 @@ set_default_toolchain("//build/toolchain/ours:default")
 default_common_binary_configs = toolchain_variant.prefix_configs + [
                                   "//build/config:language",
                                   "//build/config:compiler",
-                                  "//build/config:default_optimize",
-                                  "//build/config:default_debuginfo",
+                                  "//build/config:optimize_moderate",
+                                  "//build/config:debuginfo_debug",
                                   "//build/config:default_warnings",
                                   "//build/config:relative_paths",
                                   "//build/config:default_frame_pointers",
@@ -180,16 +173,16 @@ default_common_binary_configs = toolchain_variant.prefix_configs + [
                                   "//build/config:cpu_baseline",
                                 ]
 
-# Kernel and phys freestanding additions.
+# Kernel and phys freestanding additions (generic build/config/* only; kernel
+# and phys domain headers/policies live in their own toolchain configs).
 if (is_freestanding_kernel) {
   default_common_binary_configs += [
-    "//build/config:default_linker_gc",
+    "//build/config/link:linker_gc",
     "//build/config:no_exceptions",
     "//build/config:no_rtti",
-    "//build/config:kernel",
-    "//build/config:icf",
+    "//build/config:no_stack_protector",
+    "//build/config/link:icf",
     "//build/config:thread_safety_annotations",
-    "//system/public:public.config",
   ]
 }
 
@@ -198,17 +191,9 @@ if (is_freestanding_kernel) {
 default_common_binary_configs -= toolchain_variant.remove_common_configs
 default_common_binary_configs += toolchain_variant.configs
 
-# Host C++ (e.g. obit) includes kernel headers (system/public/ours/*) that
-# rely on the global integer aliases from prelude.hpp — force the same
-# prelude the kernel toolchains get via //kernel/products:headers.  Only
-# applies inside the host toolchain (cflags_cc, so C compiles untouched).
+# macOS host sysroot (no-op everywhere except macOS host).
 if (is_host_toolchain) {
-  default_common_binary_configs += [ "//kernel/products:host-prelude" ]
-
-  # See //build/config:mac_host_sysroot: a no-op everywhere except a macOS
-  # host, where the vendored Clang has no sysroot of its own to fall back
-  # on.
-  default_common_binary_configs += [ "//build/config:mac_host_sysroot" ]
+  default_common_binary_configs += [ "//build/config/mac:mac_host_sysroot" ]
 }
 
 # Warnings-as-errors: applied after variant configs so variants can
@@ -218,23 +203,17 @@ if (deny_warnings) {
 }
 
 # Executable configs = common + runtime-environment-specific link policy.
-# Host executables use the native compiler driver's startup files and runtime;
-# freestanding kernel and phys executables provide every symbol themselves.
 default_executable_configs = default_common_binary_configs
 if (is_freestanding_kernel) {
   default_executable_configs += [
-    "//build/config:build_id",
-    "//build/config:executable_config",
-    "//build/config:default_libs",
+    "//build/config/link:build_id",
+    "//build/config/link:executable_config",
   ]
 }
 
-# See //build/config:mac_host_libcxx: a macOS host executable links the C++
-# runtime of the same libc++ release as the headers it compiled with.
-# Executables only, because the config also stops the executable exporting
-# symbols, which a shared library exists to do.
+# macOS host executables link the compiler's own static libc++ runtime.
 if (is_host_toolchain) {
-  default_executable_configs += [ "//build/config:mac_host_libcxx" ]
+  default_executable_configs += [ "//build/config/mac:mac_host_libcxx" ]
 }
 default_executable_configs -= toolchain_variant.remove_executable_configs
 default_executable_configs += toolchain_variant.executable_configs

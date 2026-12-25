@@ -1,29 +1,24 @@
 import("//build/config/link_config.gni")
-import("//build/config/ours/standard.gni")
 import("//build/cpp/cpp_interface.gni")
 import("//build/ours/cpu.gni")
-import("//build/toolchain/ours/ours_toolchain_suite.gni")
-
-import("//kernel/kernel_package.gni")
 import("kernel_elf_interp.gni")
 import("phys_executable.gni")
 import("physload_module.gni")
 
-declare_args() {
-  # Expand this phys boot-test rollup for every supported Ours CPU.  The
-  # targets remain structural until the boot-test runner is implemented.
-  all_cpu_phys_boot_tests = false
-}
-
 config("phys.config") {
   configs = [
+    "//kernel/products:headers",
     "//kernel/products:standalone",
+    "//kernel/products:debug-only-unwind-tables",
+    "//kernel/products:kernel_debug",
     "//kernel/products:warnings",
     "//kernel/arch/$ours_cpu:abi",
   ]
 
-  # KERNEL_DEBUG_LEVEL comes from //kernel/products:kernel.config (the
-  # switchset-selected level); this config adds only the phys identity.
+  # physload is linked as an ET_DYN image placed at runtime by boot-shim, so
+  # every library compiled in the phys toolchain (ccrt, logz4, acpi, libc)
+  # must emit position-independent code.
+  cflags = [ "-fpie" ]
   defines = [ "PHYS_ENVIRONMENT=1" ]
 }
 

@@ -6,7 +6,3 @@ if (toolchain_environment == "kernel") {
   group("hypervisor") {
   }
 }
-
-group("kernel-tests") {
-  testonly = true
-}

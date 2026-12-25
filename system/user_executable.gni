@@ -2,7 +2,7 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-import("//kernel/phys/kernel_elf_binary.gni")
+import("//build/elf/elf_binary.gni")
 
 # The BootFS directory user programs install to unless given an install_name
 # of their own, and the one the root of the component tree makes executable
@@ -98,7 +98,7 @@ template("user_executable") {
   _vdso_label = "//kernel/lib/userabi/vdso:vdso.binary"
   _vdso_file = get_label_info(_vdso_label, "target_out_dir") + "/vdso"
 
-  kernel_elf_binary(target_name) {
+  elf_binary(target_name) {
     forward_variables_from(invoker,
                            "*",
                            [
@@ -116,14 +116,8 @@ template("user_executable") {
       metadata = invoker.metadata
     }
 
-    # A user program has no kernel text to patch; asking for the section would
-    # only add an empty `<name>/code-patches` file to the package. With patches
-    # off, kernel_elf_image() installs the ELF as one bare file rather than a
-    # `<name>/` subtree, which is what the loader looks up by name.
-    has_patches = false
-
     # Cleared first because GN refuses to replace one non-empty list with
-    # another, and kernel_elf_binary()'s own set_defaults() has already put
+    # another, and elf_binary()'s own set_defaults() has already put
     # default_executable_configs here.
     configs = []
     configs = invoker.configs

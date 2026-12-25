@@ -1,0 +1,58 @@
+# Copyright 2026 The Ours Authors. All rights reserved.
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+import("//build/config/compiler/clang.gni")
+
+# Strips an ELF image with llvm-objcopy and writes a Ninja depfile.
+#
+# Parameters:
+#   deps (required)
+#     Must reach the linker target producing `elf`.
+#   elf (required)
+#     Path to the input unstripped ELF.
+#   output (required)
+#     Path to the stripped ELF output.
+#   mode (optional)
+#     "sections" (--strip-sections, default) or "debug" (--strip-debug,
+#     preserving section headers for loaders that inspect them).
+#   testonly, visibility (optional)
+template("elf_strip") {
+  assert(defined(invoker.deps), "elf_strip($target_name) requires deps")
+  assert(defined(invoker.elf), "elf_strip($target_name) requires elf")
+  assert(defined(invoker.output), "elf_strip($target_name) requires output")
+
+  _mode = "sections"
+  if (defined(invoker.mode)) {
+    _mode = invoker.mode
+  }
+  assert(_mode == "sections" || _mode == "debug",
+         "elf_strip($target_name): mode must be \"sections\" or \"debug\"")
+
+  _depfile = "${invoker.output}.d"
+
+  action(target_name) {
+    forward_variables_from(invoker,
+                           [
+                             "deps",
+                             "testonly",
+                             "visibility",
+                           ])
+    script = "//build/elf/strip_elf.py"
+    sources = [ invoker.elf ]
+    outputs = [ invoker.output ]
+    depfile = _depfile
+    args = [
+      "--objcopy",
+      rebase_path("$clang_tool_dir/llvm-objcopy", root_build_dir),
+      "--mode",
+      _mode,
+      "--input",
+      rebase_path(invoker.elf, root_build_dir),
+      "--output",
+      rebase_path(invoker.output, root_build_dir),
+      "--depfile",
+      rebase_path(_depfile, root_build_dir),
+    ]
+  }
+}

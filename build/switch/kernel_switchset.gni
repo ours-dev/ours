@@ -1,24 +1,16 @@
+# Copyright 2026 The Ours Authors. All rights reserved.
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
 import("//build/config/ours/standard.gni")
 import("//build/toolchain/ours/ours_toolchain_suite.gni")
 
 # Creates a suite of kernel toolchains for a named compile-time policy — one
-# per supported CPU.  Toolchain definitions are cheap GN metadata; GN only
-# loads BUILD files into a toolchain when a dependency edge reaches it.
-#
-# `target_cpu` (set via `./ours configure <arch>` or `gn args`) selects which
-# architecture the build graph targets, but all toolchains remain available
-# for cross-compile validation and multi-arch CI checks.
+# per supported CPU.
 #
 # Parameters:
-#
-#   lk_debug_level (required)
-#     Integer debug policy in the range 0..2.  It maps to Ours' local
-#     kernel_debug_level toolchain argument, which reaches source as
-#     KERNEL_DEBUG_LEVEL -- the switch DEBUG_ASSERT and logz4's verbose levels
-#     both follow.
-#
-#   unit_tests_enabled (required)
-#     Whether UNITTESTS_ENABLED is defined for targets in this switchset.
+#   lk_debug_level (required)     — integer 0..2 mapped to kernel_debug_level.
+#   unit_tests_enabled (required) — mapped to kernel_unit_tests_enabled.
 template("kernel_switchset") {
   assert(in_default_toolchain,
          "kernel_switchset() is only valid in the default toolchain")
@@ -50,81 +42,16 @@ template("kernel_switchset") {
       os = target_os
       environment = "kernel"
       tool_dir = clang_tool_dir
-
-      # Same reason as the phys toolchains: the kernel ELF is freestanding
-      # and must not be linked through the host compiler driver.
       elf_linker = true
+      strip = ours_strip_kernel_binaries
       tags = [
         "kernel",
         "custom-abi",
         "no-floating-point",
         "standalone",
       ]
-
-      strip = ours_strip_kernel_binaries
-      remove_common_configs = [ "//build/config:default_frame_pointers" ]
-      prefix_configs = [
-        "//kernel/lib/arch:headers.config",
-
-        # gktl::Canary needed by all classes
-        "//kernel/lib/gktl:headers.config",
-
-        "//kernel/arch/$cpu:headers.config",
-        "//kernel/arch/$cpu/kernel:headers.config",
-
-        "//kernel/mm:headers.config",
-        "//kernel/platform:headers.config",
-
-        "//system/lib/ustl:headers.config",
-
-        # <ffl/*.hpp> holds the scheduler's fixed-point and reciprocal
-        # arithmetic, and it is reached from ours/task/scheduler_common.hpp --
-        # a header pulled in through Thread by most of kernel-proper, not
-        # just by the scheduler's own source_set.
-        "//system/lib/ffl:headers.config",
-
-        # ours/sync/spin_lock.hpp includes <lockdep/state_saver.hpp> directly,
-        # and spin-lock.hpp is itself reached from mutex.hpp/wait_queue.hpp --
-        # broadly-included kernel headers, not just the few source_sets that
-        # declare an explicit lockdep dependency.
-        "//system/lib/lockdep:lockdep.config",
-
-        # ours/sync/chain_spin_lock.hpp includes <concurrent/chain_lock.hpp>
-        # directly, and it is reached from ours/task/thread.hpp, which holds a
-        # thread's PI lock in it: the same broad reach as lockdep above.
-        "//system/lib/concurrent:headers.config",
-
-        # The Guards of that lock are chain lock transactions, so its header
-        # includes <kconcurrent/chain_lock_transaction.hpp>: the same reach.
-        "//kernel/lib/kconcurrent:headers.config",
-
-        # <logz4/log.hpp> is reached from unrelated corners of kernel-proper
-        # (kernel/lib/ktl, kernel/kernel/task, ...) that don't otherwise
-        # depend on each other, the same shape as gktl/lockdep above.
-        "//system/lib/logz4:headers.config",
-
-        # ktl (Result, XArray, kmalloc, ...) and mtl (Ratio, Scale) are both
-        # reached the same broad, unrelated way -- kernel/kernel/task/sched,
-        # kernel/kernel/time, kernel/arch/x86/apic, ...
-        "//kernel/lib/ktl:headers.config",
-        "//kernel/lib/mtl:headers.config",
-      ]
-      configs = [
-        "//build/config:frame_pointers",
-        "//kernel/products:kernel.config",
-        "//kernel/products:unwind-tables",
-      ]
-      if (cpu == "x86") {
-        # Keep section GC explicit for the x86 kernel even when a variant
-        # replaces the common default config wrapper.
-        configs += [ "//build/config:linker_gc" ]
-
-        # ours/arch/x86/page_table.hpp, reached through the address space
-        # from most of kernel-proper, derives from the walks' base in this
-        # library: the same broad reach as the headers above.
-        prefix_configs +=
-            [ "//kernel/arch/x86/lib/page_tables:page_tables.config" ]
-      }
+      prefix_configs = [ "//kernel/products:kernel.headers" ]
+      configs = [ "//kernel/products:kernel.config" ]
       toolchain_args = {
         kernel_debug_level = _debug_level
         kernel_unit_tests_enabled = invoker.unit_tests_enabled

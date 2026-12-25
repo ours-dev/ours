@@ -18,8 +18,8 @@
 # stays useful: a failure here is in phys, a failure there is in the kernel.
 
 import("//build/obi/kernel_cmdline.gni")
-import("//kernel/kernel_image.gni")
-import("//kernel/kernel_package.gni")
+import("//build/obi/kernel_image.gni")
+import("//build/obi/kernel_package.gni")
 
 # The kernel storage block.  prefix = "" for the same reason as the dev
 # image: BootFS is a flat namespace and the GN target name is not a path

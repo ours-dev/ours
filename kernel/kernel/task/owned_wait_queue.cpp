@@ -746,15 +746,6 @@ auto OwnedWaitQueue::walks_ended_by_a_wake() -> u64 {
     return WALKS_ENDED_BY_A_WAKE.load(std::memory_order_relaxed);
 }
 
-/// Parks |curr| and nothing more: its edge is not added and the owner is not touched, so a wake
-/// has nothing to take back but the thread itself. The tests park this way to build a chain whose
-/// edges they add by hand.
-auto OwnedWaitQueue::park_and_assign_owner(Thread *const curr, time::Deadline const &deadline,
-                                           Interruptible interruptible) -> Status {
-    verify_owned();
-    return park_thread(curr, deadline, ThreadSignals::None, interruptible);
-}
-
 /// The two sums a propagation keeps, worked out from scratch, for the debug
 /// build to hold the running totals to: every node it writes is checked
 /// against what its inputs add up to, which finds a figure that has drifted

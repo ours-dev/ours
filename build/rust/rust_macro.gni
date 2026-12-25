@@ -16,6 +16,17 @@ import("rust_artifact.gni")
 template("rust_macro") {
   rust_artifact(target_name) {
     output_type = "rust_proc_macro"
-    forward_variables_from(invoker, "*", [ "output_type" ])
+    forward_variables_from(invoker,
+                           [
+                             "testonly",
+                             "visibility",
+                           ])
+    forward_variables_from(invoker,
+                           "*",
+                           [
+                             "output_type",
+                             "testonly",
+                             "visibility",
+                           ])
   }
 }

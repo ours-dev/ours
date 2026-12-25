@@ -14,6 +14,17 @@ import("rust_artifact.gni")
 template("rust_executable") {
   rust_artifact(target_name) {
     output_type = "executable"
-    forward_variables_from(invoker, "*", [ "output_type" ])
+    forward_variables_from(invoker,
+                           [
+                             "testonly",
+                             "visibility",
+                           ])
+    forward_variables_from(invoker,
+                           "*",
+                           [
+                             "output_type",
+                             "testonly",
+                             "visibility",
+                           ])
   }
 }

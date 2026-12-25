@@ -11,7 +11,3 @@ if (toolchain_environment == "kernel.phys") {
 cpp_interface("headers") {
   public = []
 }
-
-group("tests") {
-  testonly = true
-}

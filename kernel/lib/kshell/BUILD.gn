@@ -60,9 +60,3 @@ group("tests") {
     "test:line_buffer($host_toolchain)",
   ]
 }
-group("kernel-tests") {
-}
-group("phys-tests") {
-}
-group("boot_tests") {
-}

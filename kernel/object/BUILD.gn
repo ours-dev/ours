@@ -58,8 +58,8 @@ cpp_interface("headers") {
     "include/ours/object/event_ring_dispatcher.hpp",
     "include/ours/object/exception_dispatcher.hpp",
     "include/ours/object/exceptionate.hpp",
-    "include/ours/object/handle_table.hpp",
     "include/ours/object/handle.hpp",
+    "include/ours/object/handle_table.hpp",
     "include/ours/object/interrupt_dispatcher.hpp",
     "include/ours/object/interrupt_event_dispatcher.hpp",
     "include/ours/object/iommu_dispatcher.hpp",
@@ -84,15 +84,11 @@ cpp_interface("headers") {
   ]
   public_deps = [
     "//kernel/lib/gktl:headers",
+    "//kernel/lib/ktl:headers",
     "//kernel/lib/sampler:headers",
     "//kernel/lib/user_copy:headers",
-    "//kernel/lib/ktl:headers",
     "//kernel/mm:headers",
     "//system/lib/ustl:headers",
     "//system/public",
   ]
-}
-
-group("kernel-tests") {
-  testonly = true
 }

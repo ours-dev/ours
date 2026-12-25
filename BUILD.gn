@@ -23,6 +23,7 @@ group("default") {
     "//tests/dist-smoke:with_rename",
     "//tests/hermetic-smoke:extract_ifs($user_toolchain)",
     "//tests/hermetic-smoke:hermetic($user_toolchain)",
+    "//tests/hermetic-smoke:ifs-stub.stub($user_toolchain)",
 
     # C++-free smoke of the product() assembly engine; exercises the
     # product-level cmdline/bootfs injection + product_info.json that the
@@ -90,9 +91,9 @@ group("host_tests") {
     public_deps = [ ":host_tests($host_toolchain)" ]
   } else {
     deps = [
-      # Rust-free-optional smoke of the rustc toolchain wiring (rust_bin tool
-      # of the host toolchain); keeps the Rust contract exercised on every
-      # default build.
+      # Rust smoke tests (rust_bin + rust_rlib + rust_test --test harness) in
+      # the host toolchain; keep the Rust GN contract exercised on every build.
+      "//build/rust:rust-smoke-unit($host_toolchain)",
       "//build/rust:rust-toolchain-smoke-test($host_toolchain)",
 
       # Host-toolchain smoke of the C++ side (see
