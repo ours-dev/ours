@@ -298,6 +298,13 @@
   `p->on_cpu`, not Zircon's chain-lock hand-off (2026-12-23, model in
   `.agents/tasks/sched-core/model.py`): the hand-off put a PI lock on every
   preemption and a lock-order inversion into the pick.
+- The two timeout handlers (`handle_timeout()` and the one `sleep_etc()` arms)
+  only try the thread's PI lock (`Timer::trylock_or_cancel()`), so that a
+  thread woken by someone else, spinning in `Timer::cancel()`, never waits for
+  whoever holds its lock: a chain walk through it has no length limit, and the
+  wait queue path cancels with interrupts off. Not for a deadlock: no thread
+  holds a chain lock when it cancels, so a plain lock would be safe and a few
+  lines shorter (the user's decision of 2026-12-25).
 - `Thread`'s two locks follow Linux's `task_struct`, not Zircon:
   `m_pi_lock` is `p->pi_lock` (PI edges, state transitions, wakeup
   serialisation; nests outside the run-queue lock), and `m_resource_lock` is

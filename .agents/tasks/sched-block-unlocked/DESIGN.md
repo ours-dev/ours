@@ -128,7 +128,7 @@ From the unlock to the clear the blocking CPU takes two locks: its timer queue's
 3. The sites, one commit each. **Done 2026-12-25**: no wait keeps a PI lock. `park_thread_postamble()` went: only tests park keeping theirs now, through `park_queued()`, until step 4.
 4. `switch_context()`, `set_aside()`, `put_back()` and the assertions. **Done 2026-12-25**.
 
-The four comments that leant on the lock being held to the switch are rewritten. No thread cancels its timer holding its PI lock now, so the two timer handlers could simply take it. They still only try it (`trylock_or_cancel()`): a woken thread spins in `cancel()` until the handler returns, and the try lets the handler give up rather than wait for whoever holds that thread's lock.
+The four comments that leant on the lock being held to the switch are rewritten. No thread cancels its timer holding its PI lock now, so the two timer handlers could simply take it. They still only try it (`trylock_or_cancel()`): a woken thread spins in `cancel()` until the handler returns, and the try lets the handler give up rather than wait for whoever holds that thread's lock. The user decided on 2026-12-25 to keep it so.
 
 With step 4, "a block holds its PI lock from the reason to the switch" and the entry on `set_aside()` in `kernel-design` (`references/task.md`, both of 2026-12-23), and "The park happens inside the attempt" and "Across a context switch" in `docs/design/261222/chain-lock-transaction.md`, are rewritten.
 

@@ -58,8 +58,8 @@ auto Timer::forward(Duration interval) -> u64 {
 auto Timer::cancel() -> bool {
     m_canary.verify<Self>();
 
-    // First, before any lock: a handler spinning in trylock_or_cancel() on
-    // the other side of a lock we hold is waiting to see exactly this.
+    // First, before any lock: a handler spinning in trylock_or_cancel() is
+    // waiting to see exactly this.
     m_cancelled.store(true, std::memory_order_release);
 
     // Cancelling from inside our own handler: we cannot wait for the handler to finish, we are it,
