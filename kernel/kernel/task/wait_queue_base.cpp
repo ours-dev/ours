@@ -73,32 +73,30 @@ auto WaitQueueBase::park_thread(Thread *thread, time::Deadline deadline, ThreadS
     using Transaction = kconcurrent::ChainLockTransaction;
     using sync::ChainGuard;
 
-    auto const attempt = [&]() TA_NO_THREAD_SAFETY_ANALYSIS -> Transaction::Result<Status> {
+    auto const attempt =
+        [&]() TA_NO_THREAD_SAFETY_ANALYSIS -> Transaction::Result<ustl::Option<Status>> {
         ChainGuard const pi_guard{thread->get_pi_lock().lock()};
-        {
-            ChainGuard queue_guard{m_lock.lock(), ChainGuard::DEFER};
-            if (!queue_guard.acquire_or_backoff()) {
-                return Transaction::Action::Backoff;
-            }
-            Transaction::finalize();
+        ChainGuard queue_guard{m_lock.lock(), ChainGuard::DEFER};
+        if (!queue_guard.acquire_or_backoff()) {
+            return Transaction::Action::Backoff;
+        }
+        Transaction::finalize();
 
-            if (check) {
-                if (auto const answer = check(); answer.is_some()) {
-                    return *answer;
-                }
-            }
-
-            // TimeOut here for a deadline already passed, before anything is queued: a wait
-            // with a past deadline is a poll.
-            auto const status =
-                park_thread_preamble_locked(thread, deadline, sigmask, interruptible);
-            if (Status::Ok != status) {
-                return status;
+        if (check) {
+            if (auto const answer = check(); answer.is_some()) {
+                return ustl::some(*answer);
             }
         }
-        return park_thread_postamble(thread, deadline);
+
+        // TimeOut here for a deadline already passed, before anything is queued: a wait
+        // with a past deadline is a poll.
+        auto const status = park_thread_preamble_locked(thread, deadline, sigmask, interruptible);
+        if (Status::Ok != status) {
+            return ustl::some(status);
+        }
+        return ustl::none();
     };
-    return Transaction::until_done(lockdep::IrqSaveAndPreemptDisable{}, attempt);
+    return park(thread, deadline, attempt);
 }
 
 auto WaitQueueBase::park_thread_preamble_locked(Thread *thread, time::Deadline deadline,
