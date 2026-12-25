@@ -1,7 +1,7 @@
 /// Placing a thread on a scheduler goes through two layers, both of which
 /// require this scheduler's runqueue lock (`get_lock()`) to be held:
 ///
-///     activate_thread / deactivate_thread  -- residency: which CPU owns it
+///     attach_thread / detach_thread  -- residency: which CPU owns it
 ///     enqueue_thread  / dequeue_thread     -- queueing:  where it sits there
 ///
 /// [enqueue_thread / dequeue_thread]
@@ -28,37 +28,37 @@
 /// effective profile changed by pairing `Save` with `Restore` (see
 /// scheduler-pi.cpp).
 ///
-/// [activate_thread / deactivate_thread]
+/// [attach_thread / detach_thread]
 ///
 /// The residency layer: the above, plus the thread's Placement, which says which
 /// CPU it is at and whether it is between runqueues.
 ///
-///     deactivate_thread  marks the thread Migrating, then dequeues it. Once it
-///                        returns, the thread is on no runqueue and this
-///                        scheduler's lock may be dropped.
-///     activate_thread    sees a thread that arrives still marked Migrating and
-///                        adds EnqueueOptions::Migrated, so the discipline can
-///                        distinguish a completed migration from a fresh
-///                        wakeup; then enqueues it and marks it Queued here.
+///     detach_thread  marks the thread Migrating, then dequeues it. Once it
+///                    returns, the thread is on no runqueue and this
+///                    scheduler's lock may be dropped.
+///     attach_thread  sees a thread that arrives still marked Migrating and
+///                    adds EnqueueOptions::Migrated, so the discipline can
+///                    distinguish a completed migration from a fresh
+///                    wakeup; then enqueues it and marks it Queued here.
 ///
-/// A move deactivates under the source queue's lock and activates under the
+/// A move detaches under the source queue's lock and attaches under the
 /// destination's, never holding both. enforce_affinity() moves a waiting thread
 /// directly. A running thread must switch off its stack before
-/// complete_context_switch() can finish the move. A wake uses activate_thread()
+/// complete_context_switch() can finish the move. A wake uses attach_thread()
 /// alone.
 ///
 /// Migrating therefore means "runnable, in flight between runqueues", never
 /// merely "off the runqueue" -- a blocking thread leaves via the plain
 /// dequeue_thread path in reschedule_common and becomes OffQueue, not Migrating.
 /// Marking a sleeper Migrating would both promise observers an arrival that
-/// never comes, and make the later activate_thread tag a plain wakeup with
-/// EnqueueOptions::Migrated. deactivate_thread asserts this distinction with
+/// never comes, and make the later attach_thread tag a plain wakeup with
+/// EnqueueOptions::Migrated. detach_thread asserts this distinction with
 /// `DEBUG_ASSERT(thread->is_state_sleeping() == false)`.
 ///
 /// Both return void, and assert in a debug build that the Status underneath
 /// them is Ok. No schedule refuses an enqueue. A dequeue is delayed
 /// (Status::Delayed) only for a sleeper, with DequeueOptions::Sleep, and
-/// deactivate_thread never passes it: a delayed one would leave a
+/// detach_thread never passes it: a delayed one would leave a
 /// thread marked Migrating while it is in fact still queued.
 
 #include <ours/cpu.hpp>
@@ -284,7 +284,7 @@ auto Scheduler::place_woken_thread(Thread *thread, UnparkOptions const options, 
         DEBUG_ASSERT(thread->state() & (Initial | Suspend | Parked | Sleeping));
 
         thread->set_state_ready();
-        target.activate_thread(thread, EnqueueOptions::WakeUp);
+        target.attach_thread(thread, EnqueueOptions::WakeUp);
         pending |= target.reschedule_targets(*thread, pending);
         thread->scheduler_state().required_schedule()->on_thread_unpark(target.m_run_queue, thread);
     });
@@ -463,7 +463,7 @@ auto Scheduler::enforce_affinity(Thread *thread) -> void {
             state.runqueue_state().is_active()) {
             // It may have just been preempted here, with this CPU still on its stack.
             wait_until_off_cpu(*thread);
-            from.deactivate_thread(thread);
+            from.detach_thread(thread);
             was_queued = true;
         } else {
             // It runs there, and leaves at a reschedule of that CPU.
@@ -513,7 +513,7 @@ auto Scheduler::finish_migration(Thread *thread, CpuMask &pending) -> void {
         auto &target = guard.scheduler();
         target.m_run_queue.m_rqlock.assert_held();
         DEBUG_ASSERT(thread->scheduler_state().placement().state == Placement::State::Migrating);
-        target.activate_thread(thread, EnqueueOptions::None);
+        target.attach_thread(thread, EnqueueOptions::None);
         pending |= target.reschedule_targets(*thread, pending);
     });
 }
@@ -777,7 +777,7 @@ auto Scheduler::reschedule_common(Thread *curr, Mode mode) -> void {
     } else if (is_blocking) {
         // The |curr| is sleeping. It leaves the queue here, and its placement says so once it has
         // left the CPU (put_prev_thread()): not Migrating, which promises an imminent landing on
-        // another CPU's runqueue and would make `activate_thread` mistake the eventual wakeup for
+        // another CPU's runqueue and would make `attach_thread` mistake the eventual wakeup for
         // a completed migration (see this file's header comment).
         // A delayed dequeue leaves it in the queue, which put_prev_thread() reads from the
         // discipline, so the Status says nothing needed here.
@@ -790,7 +790,7 @@ auto Scheduler::reschedule_common(Thread *curr, Mode mode) -> void {
     // on, where another CPU may take it and make it Migrating itself.
     if (curr != m_idle_thread && curr->is_state_running() &&
         is_misplaced(*curr, m_run_queue.m_which_cpu)) {
-        deactivate_thread(curr);
+        detach_thread(curr);
         Guard<SpinLock, IrqSave> const list_guard{m_run_queue.m_migrating_threads_lock};
         m_run_queue.m_migrating_threads.push_back(*curr);
     }
@@ -865,7 +865,7 @@ auto Scheduler::dequeue_thread(Thread *thread, DequeueOptions options) -> Status
     return Status::Ok;
 }
 
-auto Scheduler::activate_thread(Thread *thread, EnqueueOptions options) -> void {
+auto Scheduler::attach_thread(Thread *thread, EnqueueOptions options) -> void {
     DEBUG_ASSERT(thread);
 
     m_canary.verify<Self>();
@@ -883,7 +883,7 @@ auto Scheduler::activate_thread(Thread *thread, EnqueueOptions options) -> void 
     placement.mark_queued(m_run_queue.m_which_cpu);
 }
 
-auto Scheduler::deactivate_thread(Thread *thread) -> void {
+auto Scheduler::detach_thread(Thread *thread) -> void {
     DEBUG_ASSERT(thread->is_state_sleeping() == false);
 
     m_canary.verify<Self>();
@@ -1006,7 +1006,7 @@ auto Scheduler::deactivate() -> void {
             }
             // Queued on the CPU that is running this, which is past every switch it made.
             DEBUG_ASSERT(!thread->scheduler_state().on_cpu());
-            self.deactivate_thread(thread);
+            self.detach_thread(thread);
         }
         finish_migration(thread, moved_to);
     }
@@ -1071,7 +1071,7 @@ auto Scheduler::pull_queued(CpuNum const source, PullBudgetFor const &budget_for
 
         // Off the queue after the walk, not during it.
         for (usize i = 0; i < count; ++i) {
-            victim.deactivate_thread(batch[i]);
+            victim.detach_thread(batch[i]);
         }
     }
     if (count == 0) {
@@ -1085,7 +1085,7 @@ auto Scheduler::pull_queued(CpuNum const source, PullBudgetFor const &budget_for
         // that went offline would not run.
         if (is_state_active()) {
             for (usize i = 0; i < count; ++i) {
-                activate_thread(batch[i], EnqueueOptions::None);
+                attach_thread(batch[i], EnqueueOptions::None);
             }
             queued_here = true;
         }

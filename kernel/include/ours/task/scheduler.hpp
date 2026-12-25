@@ -395,13 +395,13 @@ class Scheduler {
     TA_REQUIRES(get_lock())
     auto dequeue_thread(Thread *thread, DequeueOptions options) -> Status;
 
-    /// Enqueues a runnable thread and publishes its new CPU.
+    /// Makes |thread| resident on this CPU and queued here.
     TA_REQUIRES(get_lock())
-    auto activate_thread(Thread *thread, EnqueueOptions options) -> void;
+    auto attach_thread(Thread *thread, EnqueueOptions options) -> void;
 
     /// Marks |thread| Migrating and removes it from this queue without delay.
     TA_REQUIRES(get_lock())
-    auto deactivate_thread(Thread *thread) -> void;
+    auto detach_thread(Thread *thread) -> void;
 
     /// Places |thread| on a validated destination and adds reschedule requests to |pending|.
     TA_REQUIRES(thread->get_pi_lock())
