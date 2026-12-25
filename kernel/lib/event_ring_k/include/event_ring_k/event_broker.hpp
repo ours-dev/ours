@@ -90,7 +90,7 @@ class EventBroker final {
     /// - `Status::InvArgs` if |owner_table|, |options|, or an output pointer is invalid.
     /// - `Status::NoResource` or `Status::NoMemory` if ring slots or backing pages are exhausted.
     [[nodiscard]]
-    auto create_ring(ustl::Arc<object::HandleTable> owner_table, RingCreateOptions options,
+    auto create_ring(ustl::Arc<object::HandleTable> owner_table, EventRingCreateOptions options,
                      object::KernelHandle<object::EventRingDispatcher> *ring_out,
                      Rights *ring_rights_out, object::KernelHandle<object::VmoDispatcher> *vmo_out,
                      Rights *vmo_rights_out, SharedPage **page_out = nullptr) -> Status;
@@ -125,8 +125,8 @@ class EventBroker final {
     [[nodiscard]]
     auto enter_ring(ustl::Arc<object::HandleTable> caller_table,
                     object::EventRingDispatcher const &ring, ours::Uandle ring_handle,
-                    u32 max_submit, RingEnterOptions options, Instant deadline, u32 *submitted_out,
-                    u32 *cq_ready_out) -> Status;
+                    u32 max_submit, EventRingEnterOptions options, Instant deadline,
+                    u32 *submitted_out, u32 *cq_ready_out) -> Status;
 
     /// Resolves |ring_handle| in |caller_table| and enters it.
     ///
@@ -136,21 +136,21 @@ class EventBroker final {
     /// - Otherwise the result of entering the resolved ring.
     [[nodiscard]]
     auto enter_ring(ustl::Arc<object::HandleTable> caller_table, ours::Uandle ring_handle,
-                    u32 max_submit, RingEnterOptions options, Instant deadline, u32 *submitted_out,
-                    u32 *cq_ready_out) -> Status;
+                    u32 max_submit, EventRingEnterOptions options, Instant deadline,
+                    u32 *submitted_out, u32 *cq_ready_out) -> Status;
 
     /// Convenience overload waiting without a deadline (`INSTANT_INFINITE`).
     [[nodiscard]]
     FORCE_INLINE
     auto enter_ring(ustl::Arc<object::HandleTable> caller_table, ours::Uandle const ring_handle,
-                    u32 const max_submit, RingEnterOptions const options, u32 *const submitted_out,
-                    u32 *const cq_ready_out) -> Status {
+                    u32 const max_submit, EventRingEnterOptions const options,
+                    u32 *const submitted_out, u32 *const cq_ready_out) -> Status {
         return enter_ring(ustl::move(caller_table), ring_handle, max_submit, options,
                           INSTANT_INFINITE, submitted_out, cq_ready_out);
     }
 
     /// Delivers a synthetic IRQ completion directly onto |ring_handle| in |caller_table| and wakes
-    /// any thread sleeping in `enter_ring(..., RingEnterOptions::Wait)`.
+    /// any thread sleeping in `enter_ring(..., EventRingEnterOptions::Wait)`.
     ///
     /// Returns:
     /// - `Status::Ok` when the completion was queued.

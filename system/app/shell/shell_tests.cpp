@@ -2105,8 +2105,9 @@ auto check_object_badge(ours::Uandle const vma) -> void {
     auto ok =
         expect("shell: vmo_create(badge) = ", ours::vmo_create(4096, ours::VmoOptions::None, &vmo),
                Status::Ok);
-    ok &= expect("shell: ring_create(badge notices) = ",
-                 ours::ring_create(ours::RingCreateOptions::None, &ring, &ring_vmo), Status::Ok);
+    ok &= expect("shell: event_ring_create(badge notices) = ",
+                 ours::event_ring_create(ours::EventRingCreateOptions::None, &ring, &ring_vmo),
+                 Status::Ok);
     ok &= expect("shell: vma_map(badge notices) = ",
                  ours::vma_map(vma, RW, 0, ring_vmo, 0, PAGE, &ring_addr), Status::Ok);
 
@@ -8013,9 +8014,9 @@ using KvVault = svc_coro::StateVault<"ours.kv.StateVault", VaultCounterState>;
 /// capability attenuation, cascading session revocation, stackless C++20 coroutine dispatch,
 /// and crash-only StateVault hot-reattachment without client reconnection.
 auto check_event_ring_service(ours::Uandle const vma) -> void {
+    using ours::EventRingCreateOptions;
+    using ours::EventRingEnterOptions;
     using ours::Rights;
-    using ours::RingCreateOptions;
-    using ours::RingEnterOptions;
     using ours::Status;
     using ours::Uandle;
     using ours::VmOptions;
@@ -8037,24 +8038,27 @@ auto check_event_ring_service(ours::Uandle const vma) -> void {
     u32 cq_ready = 0;
 
     // Error precedence and rollback checks (design 4.1 & 4.5).
-    ok &= expect("shell: ring_create(unknown option) = ",
-                 ours::ring_create(static_cast<RingCreateOptions>(1u << 7), &bad_cap, &bad_vmo),
+    ok &= expect(
+        "shell: event_ring_create(unknown option) = ",
+        ours::event_ring_create(static_cast<EventRingCreateOptions>(1u << 7), &bad_cap, &bad_vmo),
+        Status::InvArgs);
+    ok &=
+        expect("shell: event_ring_create(invalid capacity selector) = ",
+               ours::event_ring_create(static_cast<EventRingCreateOptions>(5u), &bad_cap, &bad_vmo),
+               Status::InvArgs);
+    ok &= expect("shell: event_ring_create(ring_out = kernel half) = ",
+                 ours::event_ring_create(EventRingCreateOptions::None,
+                                         reinterpret_cast<Uandle *>(KERNEL), &bad_vmo),
                  Status::InvArgs);
-    ok &= expect("shell: ring_create(invalid capacity selector) = ",
-                 ours::ring_create(static_cast<RingCreateOptions>(5u), &bad_cap, &bad_vmo),
+    ok &= expect("shell: event_ring_create(vmo_out = unmapped) = ",
+                 ours::event_ring_create(EventRingCreateOptions::None, &bad_cap,
+                                         reinterpret_cast<Uandle *>(UNMAPPED)),
                  Status::InvArgs);
     ok &= expect(
-        "shell: ring_create(ring_out = kernel half) = ",
-        ours::ring_create(RingCreateOptions::None, reinterpret_cast<Uandle *>(KERNEL), &bad_vmo),
-        Status::InvArgs);
-    ok &= expect(
-        "shell: ring_create(vmo_out = unmapped) = ",
-        ours::ring_create(RingCreateOptions::None, &bad_cap, reinterpret_cast<Uandle *>(UNMAPPED)),
-        Status::InvArgs);
-    ok &= expect("shell: ring_enter(Uandle::Invalid, bad options/ptrs) = ",
-                 ours::ring_enter(Uandle::Invalid, 16, static_cast<RingEnterOptions>(1u << 7),
-                                  reinterpret_cast<u32 *>(KERNEL), reinterpret_cast<u32 *>(KERNEL)),
-                 Status::BadHandle);
+        "shell: event_ring_enter(Uandle::Invalid, bad options/ptrs) = ",
+        ours::event_ring_enter(Uandle::Invalid, 16, static_cast<EventRingEnterOptions>(1u << 7),
+                               reinterpret_cast<u32 *>(KERNEL), reinterpret_cast<u32 *>(KERNEL)),
+        Status::BadHandle);
     ok &= expect("shell: uandle_mint(Uandle::Invalid, bad mask/ptr) = ",
                  ours::uandle_mint(Uandle::Invalid, static_cast<Rights>(1u << 27), 1,
                                    reinterpret_cast<Uandle *>(KERNEL)),
@@ -8065,10 +8069,12 @@ auto check_event_ring_service(ours::Uandle const vma) -> void {
     Uandle client_cap = Uandle::Invalid;
     Uandle client_vmo = Uandle::Invalid;
     Uandle vault_vmo = Uandle::Invalid;
-    if (!expect("shell: ring_create(server) = ",
-                ours::ring_create(RingCreateOptions::None, &server_cap, &server_vmo), Status::Ok) ||
-        !expect("shell: ring_create(client) = ",
-                ours::ring_create(RingCreateOptions::None, &client_cap, &client_vmo), Status::Ok) ||
+    if (!expect("shell: event_ring_create(server) = ",
+                ours::event_ring_create(EventRingCreateOptions::None, &server_cap, &server_vmo),
+                Status::Ok) ||
+        !expect("shell: event_ring_create(client) = ",
+                ours::event_ring_create(EventRingCreateOptions::None, &client_cap, &client_vmo),
+                Status::Ok) ||
         !expect("shell: vmo_create(vault) = ",
                 ours::vmo_create(PAGE, ours::VmoOptions::None, &vault_vmo), Status::Ok)) {
         auto _ = ort::debug_line("shell: event_ring service checks FAILED");
@@ -8111,13 +8117,14 @@ auto check_event_ring_service(ours::Uandle const vma) -> void {
                  ours::uandle_revoke(server_cap, Uandle::Invalid), Status::InvArgs);
     ok &= expect("shell: uandle_revoke(alice without Destroy) = ",
                  ours::uandle_revoke(alice_send, Uandle::Invalid), Status::AccessDenied);
-    ok &= expect("shell: ring_enter(Send-only endpoint, bad ptrs) = ",
-                 ours::ring_enter(alice_send, 16, static_cast<RingEnterOptions>(1u << 7),
-                                  reinterpret_cast<u32 *>(KERNEL), reinterpret_cast<u32 *>(KERNEL)),
+    ok &= expect("shell: event_ring_enter(Send-only endpoint, bad ptrs) = ",
+                 ours::event_ring_enter(alice_send, 16, static_cast<EventRingEnterOptions>(1u << 7),
+                                        reinterpret_cast<u32 *>(KERNEL),
+                                        reinterpret_cast<u32 *>(KERNEL)),
                  Status::BadType);
-    ok &= expect("shell: ring_enter(server_cap, unknown option) = ",
-                 ours::ring_enter(server_cap, 0, static_cast<RingEnterOptions>(1u << 7), &submitted,
-                                  &cq_ready),
+    ok &= expect("shell: event_ring_enter(server_cap, unknown option) = ",
+                 ours::event_ring_enter(server_cap, 0, static_cast<EventRingEnterOptions>(1u << 7),
+                                        &submitted, &cq_ready),
                  Status::InvArgs);
 
     if (ok && server_addr != ours::VirtAddr{0} && client_addr != ours::VirtAddr{0} &&
@@ -8170,18 +8177,18 @@ auto check_event_ring_service(ours::Uandle const vma) -> void {
                           alice_send, client_ep.handle(), KvAccumulate::ORDINAL,
                           /*correlation_id=*/1, AccumReq{.delta = 40}))
                       .has_value();
-            ok &= ours::ring_enter(client_cap, 16, RingEnterOptions::None, &submitted, &cq_ready) ==
-                      Status::Ok &&
+            ok &= ours::event_ring_enter(client_cap, 16, EventRingEnterOptions::None, &submitted,
+                                         &cq_ready) == Status::Ok &&
                   submitted == 1u;
-            ok &= ours::ring_enter(server_cap, 0, RingEnterOptions::Wait, &submitted, &cq_ready) ==
-                      Status::Ok &&
+            ok &= ours::event_ring_enter(server_cap, 0, EventRingEnterOptions::Wait, &submitted,
+                                         &cq_ready) == Status::Ok &&
                   cq_ready == 1u;
 
             if (vault_v1.has_value()) {
                 host_v1.pump_protocol<KvProtocol>(server_ep, make_handlers(*vault_v1), [](u64) {});
             }
-            ok &= ours::ring_enter(server_cap, 16, RingEnterOptions::None, &submitted, &cq_ready) ==
-                      Status::Ok &&
+            ok &= ours::event_ring_enter(server_cap, 16, EventRingEnterOptions::None, &submitted,
+                                         &cq_ready) == Status::Ok &&
                   submitted == 1u;
 
             AccumResp got{};
@@ -8218,15 +8225,15 @@ auto check_event_ring_service(ours::Uandle const vma) -> void {
                           alice_send, client_ep.handle(), KvReadTotal::ORDINAL,
                           /*correlation_id=*/9, u32{0}))
                       .has_value();
-            ok &= ours::ring_enter(client_cap, 16, RingEnterOptions::None, &submitted, &cq_ready) ==
-                      Status::Ok &&
+            ok &= ours::event_ring_enter(client_cap, 16, EventRingEnterOptions::None, &submitted,
+                                         &cq_ready) == Status::Ok &&
                   submitted == 3u;
 
             if (vault_v2.has_value()) {
                 host_v2.pump_protocol<KvProtocol>(server_ep, make_handlers(*vault_v2), [](u64) {});
             }
-            ok &= ours::ring_enter(server_cap, 16, RingEnterOptions::None, &submitted, &cq_ready) ==
-                      Status::Ok &&
+            ok &= ours::event_ring_enter(server_cap, 16, EventRingEnterOptions::None, &submitted,
+                                         &cq_ready) == Status::Ok &&
                   submitted == 3u;
 
             u64 alice_after = 0;
@@ -8264,8 +8271,8 @@ auto check_event_ring_service(ours::Uandle const vma) -> void {
                               alice_send, client_ep.handle(), slice_src_vmo, SLICE_OFF,
                               sizeof(SLICE_MAGIC), /*ordinal=*/99, /*correlation_id=*/77))
                           .has_value();
-                ok &= ours::ring_enter(client_cap, 4, RingEnterOptions::None, &submitted,
-                                       &cq_ready) == Status::Ok &&
+                ok &= ours::event_ring_enter(client_cap, 4, EventRingEnterOptions::None, &submitted,
+                                             &cq_ready) == Status::Ok &&
                       submitted == 1u;
                 Uandle borrowed_vmo = Uandle::Invalid;
                 Uandle slice_reply = Uandle::Invalid;
@@ -8314,8 +8321,8 @@ auto check_event_ring_service(ours::Uandle const vma) -> void {
             // Revoke Bob's badged session handle and notify server_ring.
             ok &= expect("shell: uandle_revoke(bob badge, notify server_ring) = ",
                          ours::uandle_revoke(bob_send, server_cap), Status::Ok);
-            ok &= ours::ring_enter(server_cap, 0, RingEnterOptions::Wait, &submitted, &cq_ready) ==
-                      Status::Ok &&
+            ok &= ours::event_ring_enter(server_cap, 0, EventRingEnterOptions::Wait, &submitted,
+                                         &cq_ready) == Status::Ok &&
                   cq_ready == 1u;
 
             u64 revoked_badge = 0;
@@ -8338,8 +8345,8 @@ auto check_event_ring_service(ours::Uandle const vma) -> void {
                           bob_send, client_ep.handle(), KvAccumulate::ORDINAL,
                           /*correlation_id=*/4, AccumReq{.delta = 5}))
                       .has_value();
-            ok &= ours::ring_enter(client_cap, 16, RingEnterOptions::None, &submitted, &cq_ready) ==
-                      Status::Ok &&
+            ok &= ours::event_ring_enter(client_cap, 16, EventRingEnterOptions::None, &submitted,
+                                         &cq_ready) == Status::Ok &&
                   submitted == 0u;
         }
     }
@@ -8594,14 +8601,14 @@ auto spawn_kv_vault_process(shell::tests::Inputs const &inputs, ours::Uandle con
     return ustl::ok(process);
 }
 
-/// End-to-end multi-process Ring-3 verification of `event_source_create`, `kv_vault` running in an
-/// isolated child process, blocking `RingEnterOptions::Wait`, bidirectional in-band `HandleTransfer`, SQE
-/// `HwToken` coroutine suspension (`co_await wait_and_ack_irq`) concurrent with non-blocking RPCs,
-/// asynchronous `task_kill` O(1) domain teardown, and Generation-2 crash-only hot-respawn.
+/// End-to-end multi-process Ring-3 verification of `timer_create`, `kv_vault` running in an
+/// isolated child process, blocking `EventRingEnterOptions::Wait`, bidirectional in-band
+/// `HandleTransfer`, SQE interrupt coroutine suspension (`co_await wait_and_ack_irq`) concurrent
+/// with non-blocking RPCs, asynchronous `task_kill` teardown, and Generation-2 hot-respawn.
 auto check_kv_vault_multiprocess(shell::tests::Inputs const &inputs) -> void {
+    using ours::EventRingCreateOptions;
+    using ours::EventRingEnterOptions;
     using ours::Rights;
-    using ours::RingCreateOptions;
-    using ours::RingEnterOptions;
     using ours::Status;
     using ours::Uandle;
     using ours::VmOptions;
@@ -8620,32 +8627,16 @@ auto check_kv_vault_multiprocess(shell::tests::Inputs const &inputs) -> void {
     auto ok = true;
     Uandle bad_cap = Uandle::Invalid;
 
-    // 1. event_source_create error precedence (BadHandle > BadType > AccessDenied > InvArgs).
-    ok &= expect("shell: event_source_create(Uandle::Invalid, aux=0) = ",
-                 ours::event_source_create(Uandle::Invalid, 0, Rights::Read,
-                                           reinterpret_cast<Uandle *>(KERNEL)),
-                 Status::BadHandle);
-
-    Uandle ch_a = Uandle::Invalid;
-    Uandle ch_b = Uandle::Invalid;
-    if (expect("shell: kv_vault channel_create = ",
-               ours::channel_create(ours::ChannelCreateOptions::None, &ch_a, &ch_b), Status::Ok)) {
-        ok &= expect(
-            "shell: event_source_create(a channel, bad out) = ",
-            ours::event_source_create(ch_a, 0, Rights::Read, reinterpret_cast<Uandle *>(KERNEL)),
-            Status::BadType);
-        ok &= ours::uandle_close(ch_a) == Status::Ok && ours::uandle_close(ch_b) == Status::Ok;
-    } else {
-        ok = false;
-    }
+    // 1. timer_create argument validation and physical interrupt creation checks.
+    ok &= expect("shell: timer_create(unknown option) = ",
+                 ours::timer_create(static_cast<ours::TimerCreateOptions>(1), &bad_cap),
+                 Status::InvArgs);
+    ok &= expect(
+        "shell: timer_create(out = kernel half) = ",
+        ours::timer_create(ours::TimerCreateOptions::None, reinterpret_cast<Uandle *>(KERNEL)),
+        Status::InvArgs);
 
     if (!inputs.component && inputs.irq != Uandle::Invalid && inputs.ioport != Uandle::Invalid) {
-        ok &= expect("shell: event_source_create(ioport resource) = ",
-                     ours::event_source_create(inputs.ioport, 0, Rights::Read, &bad_cap),
-                     Status::BadType);
-        ok &= expect("shell: event_source_create(irq resource rejected) = ",
-                     ours::event_source_create(inputs.irq, 0, Rights::Read, &bad_cap),
-                     Status::BadType);
         u32 free_line = 0;
         if (expect("shell: kv_vault interrupt_map(GSI 3) = ",
                    ours::interrupt_map(inputs.irq, ours::ROOT_INTERRUPT_DOMAIN, 3, &free_line),
@@ -8671,19 +8662,17 @@ auto check_kv_vault_multiprocess(shell::tests::Inputs const &inputs) -> void {
     Uandle client_cap = Uandle::Invalid;
     Uandle client_vmo = Uandle::Invalid;
     Uandle vault_vmo = Uandle::Invalid;
-    if (!expect("shell: kv_vault ring_create(server) = ",
-                ours::ring_create(RingCreateOptions::None, &server_cap, &server_vmo), Status::Ok) ||
-        !expect("shell: kv_vault ring_create(client) = ",
-                ours::ring_create(RingCreateOptions::None, &client_cap, &client_vmo), Status::Ok) ||
+    if (!expect("shell: kv_vault event_ring_create(server) = ",
+                ours::event_ring_create(EventRingCreateOptions::None, &server_cap, &server_vmo),
+                Status::Ok) ||
+        !expect("shell: kv_vault event_ring_create(client) = ",
+                ours::event_ring_create(EventRingCreateOptions::None, &client_cap, &client_vmo),
+                Status::Ok) ||
         !expect("shell: kv_vault vmo_create(vault) = ",
                 ours::vmo_create(PAGE, ours::VmoOptions::None, &vault_vmo), Status::Ok)) {
         auto _ = ort::debug_line("shell: kv_vault multiprocess checks FAILED");
         return;
     }
-
-    ok &= expect("shell: event_source_create(vmo rejected without FrameObject) = ",
-                 ours::event_source_create(vault_vmo, 0, Rights::Read | Rights::Write, &bad_cap),
-                 Status::BadType);
 
     Uandle virt_hw_cap = Uandle::Invalid;
     ok &= expect(
@@ -8726,8 +8715,8 @@ auto check_kv_vault_multiprocess(shell::tests::Inputs const &inputs) -> void {
                           alice_send, client_ep.handle(), kv_vault::KvAccumulate::ORDINAL,
                           /*correlation_id=*/1, kv_vault::AccumReq{.delta = 40}))
                       .has_value();
-            ok &= ours::ring_enter(client_cap, 16, RingEnterOptions::Wait, &submitted, &cq_ready) ==
-                      Status::Ok &&
+            ok &= ours::event_ring_enter(client_cap, 16, EventRingEnterOptions::Wait, &submitted,
+                                         &cq_ready) == Status::Ok &&
                   submitted == 1u && cq_ready == 1u;
             kv_vault::AccumResp accum1{};
             auto drained = client_ep.drain_cq(16, [&](event_ring::CompletionEntry const &cqe) {
@@ -8744,8 +8733,8 @@ auto check_kv_vault_multiprocess(shell::tests::Inputs const &inputs) -> void {
                           alice_send, client_ep.handle(), kv_vault::KvMintSubSession::ORDINAL,
                           /*correlation_id=*/2, u32{3}))
                       .has_value();
-            ok &= ours::ring_enter(client_cap, 16, RingEnterOptions::Wait, &submitted, &cq_ready) ==
-                      Status::Ok &&
+            ok &= ours::event_ring_enter(client_cap, 16, EventRingEnterOptions::Wait, &submitted,
+                                         &cq_ready) == Status::Ok &&
                   submitted == 1u && cq_ready == 1u;
             drained = client_ep.drain_cq(16, [&](event_ring::CompletionEntry const &cqe) {
                 if (cqe.correlation_id == 2u &&
@@ -8763,8 +8752,8 @@ auto check_kv_vault_multiprocess(shell::tests::Inputs const &inputs) -> void {
                           alice_sub_send, client_ep.handle(), kv_vault::KvAccumulate::ORDINAL,
                           /*correlation_id=*/3, kv_vault::AccumReq{.delta = 7}))
                       .has_value();
-            ok &= ours::ring_enter(client_cap, 16, RingEnterOptions::Wait, &submitted, &cq_ready) ==
-                      Status::Ok &&
+            ok &= ours::event_ring_enter(client_cap, 16, EventRingEnterOptions::Wait, &submitted,
+                                         &cq_ready) == Status::Ok &&
                   submitted == 1u && cq_ready == 1u;
             kv_vault::AccumResp sub_accum{};
             drained = client_ep.drain_cq(16, [&](event_ring::CompletionEntry const &cqe) {
@@ -8786,8 +8775,8 @@ auto check_kv_vault_multiprocess(shell::tests::Inputs const &inputs) -> void {
                               Rights::Read | Rights::Write, static_cast<u8>(IRQ_TAG)),
                           kv_vault::KvBindIrq::ORDINAL, /*correlation_id=*/4))
                       .has_value();
-            ok &= ours::ring_enter(client_cap, 16, RingEnterOptions::Wait, &submitted, &cq_ready) ==
-                      Status::Ok &&
+            ok &= ours::event_ring_enter(client_cap, 16, EventRingEnterOptions::Wait, &submitted,
+                                         &cq_ready) == Status::Ok &&
                   submitted == 1u && cq_ready == 1u;
             u32 bind_ack = 0;
             drained = client_ep.drain_cq(16, [&](event_ring::CompletionEntry const &cqe) {
@@ -8808,8 +8797,8 @@ auto check_kv_vault_multiprocess(shell::tests::Inputs const &inputs) -> void {
                           bob_send, client_ep.handle(), kv_vault::KvAccumulate::ORDINAL,
                           /*correlation_id=*/6, kv_vault::AccumReq{.delta = 100}))
                       .has_value();
-            ok &= ours::ring_enter(client_cap, 16, RingEnterOptions::Wait, &submitted, &cq_ready) ==
-                      Status::Ok &&
+            ok &= ours::event_ring_enter(client_cap, 16, EventRingEnterOptions::Wait, &submitted,
+                                         &cq_ready) == Status::Ok &&
                   submitted == 2u && cq_ready == 1u;
             kv_vault::AccumResp bob_accum{};
             drained = client_ep.drain_cq(16, [&](event_ring::CompletionEntry const &cqe) {
@@ -8827,8 +8816,8 @@ auto check_kv_vault_multiprocess(shell::tests::Inputs const &inputs) -> void {
                       .push_sq(
                           event_ring::SubmissionEntry::make_hw_trigger(virt_hw_cap, SYNTH_IRQ_TS))
                       .has_value();
-            ok &= ours::ring_enter(client_cap, 16, RingEnterOptions::Wait, &submitted, &cq_ready) ==
-                      Status::Ok &&
+            ok &= ours::event_ring_enter(client_cap, 16, EventRingEnterOptions::Wait, &submitted,
+                                         &cq_ready) == Status::Ok &&
                   submitted == 1u && cq_ready == 1u;
             kv_vault::IrqWaitResp irq_resp{};
             drained = client_ep.drain_cq(16, [&](event_ring::CompletionEntry const &cqe) {
@@ -8848,8 +8837,8 @@ auto check_kv_vault_multiprocess(shell::tests::Inputs const &inputs) -> void {
                           alice_send, client_ep.handle(), kv_vault::KvSnapshot::ORDINAL,
                           /*correlation_id=*/7, u32{0}))
                       .has_value();
-            ok &= ours::ring_enter(client_cap, 16, RingEnterOptions::Wait, &submitted, &cq_ready) ==
-                      Status::Ok &&
+            ok &= ours::event_ring_enter(client_cap, 16, EventRingEnterOptions::Wait, &submitted,
+                                         &cq_ready) == Status::Ok &&
                   submitted == 1u && cq_ready == 1u;
             kv_vault::SnapshotResp snap1{};
             drained = client_ep.drain_cq(16, [&](event_ring::CompletionEntry const &cqe) {
@@ -8881,15 +8870,15 @@ auto check_kv_vault_multiprocess(shell::tests::Inputs const &inputs) -> void {
                 client_ep
                     .push_sq(event_ring::SubmissionEntry::make_endpoint_attach(ep_cap, server_cap))
                     .has_value();
-            ok &= ours::ring_enter(client_cap, 4, RingEnterOptions::None, &submitted, &cq_ready) ==
-                      Status::Ok &&
+            ok &= ours::event_ring_enter(client_cap, 4, EventRingEnterOptions::None, &submitted,
+                                         &cq_ready) == Status::Ok &&
                   submitted == 1u;
             ok &= expect("shell: uandle_mint(endpoint alice) = ",
                          ours::uandle_mint(ep_cap, Rights::Write, ALICE_BADGE, &ep_alice_send),
                          Status::Ok);
             {
                 auto owned_client =
-                    event_ring::OwnedRingClient::create(inputs.vma, RingCreateOptions::Cap32);
+                    event_ring::OwnedRingClient::create(inputs.vma, EventRingCreateOptions::Cap32);
                 ok &= owned_client.has_value();
                 if (owned_client.has_value()) {
                     auto const ep_snap =
@@ -8899,24 +8888,23 @@ auto check_kv_vault_multiprocess(shell::tests::Inputs const &inputs) -> void {
                 }
             }
 
-            // Deadline timeout on empty client CQ + EVENT_SOURCE_TIMER oneshot CQE.
-            ok &= expect("shell: ring_enter(Wait, immediate deadline 0) = ",
-                         ours::ring_enter(client_cap, 0, RingEnterOptions::Wait, /*deadline=*/0,
-                                          &submitted, &cq_ready),
+            // Deadline timeout on empty client CQ + TimerDispatcher oneshot CQE.
+            ok &= expect("shell: event_ring_enter(Wait, immediate deadline 0) = ",
+                         ours::event_ring_enter(client_cap, 0, EventRingEnterOptions::Wait,
+                                                /*deadline=*/0, &submitted, &cq_ready),
                          Status::TimeOut);
             Uandle timer_cap = Uandle::Invalid;
-            ok &= expect("shell: event_source_create(EVENT_SOURCE_TIMER) = ",
-                         ours::event_source_create(Uandle::Invalid, ours::EVENT_SOURCE_TIMER,
-                                                   ours::EVENT_SOURCE_DEFAULT_RIGHTS, &timer_cap),
-                         Status::Ok);
+            ok &=
+                expect("shell: timer_create = ",
+                       ours::timer_create(ours::TimerCreateOptions::None, &timer_cap), Status::Ok);
             auto const fire_at = ours::clock_get_monotonic() + 2'000'000;
             ok &= client_ep
                       .push_sq(event_ring::SubmissionEntry::make_timer_arm(
                           timer_cap, client_ep.handle(), 0x71AEull, fire_at))
                       .has_value();
-            ok &= ours::ring_enter(client_cap, 4, RingEnterOptions::Wait,
-                                   ours::clock_get_monotonic() + 2'000'000'000, &submitted,
-                                   &cq_ready) == Status::Ok &&
+            ok &= ours::event_ring_enter(client_cap, 4, EventRingEnterOptions::Wait,
+                                         ours::clock_get_monotonic() + 2'000'000'000, &submitted,
+                                         &cq_ready) == Status::Ok &&
                   submitted == 1u && cq_ready == 1u;
             u64 timer_badge_seen = 0;
             drained = client_ep.drain_cq(4, [&](event_ring::CompletionEntry const &cqe) {
@@ -8927,13 +8915,8 @@ auto check_kv_vault_multiprocess(shell::tests::Inputs const &inputs) -> void {
             ok &= drained.has_value() && *drained == 1u && timer_badge_seen == 0x71AEull;
             ok &= ours::uandle_close(timer_cap) == Status::Ok;
 
-            // 3. Supervise child ProcessDispatcher exit via object_wait_one (SignalToken removed),
-            // kill Generation 1 while parked in ring_enter(Wait), and verify handle teardown.
-            ok &= expect("shell: event_source_create(gen1_proc rejected without SignalToken) = ",
-                         ours::event_source_create(gen1_proc,
-                                                   std::to_underlying(ours::Signals::Terminated),
-                                                   ours::EVENT_SOURCE_DEFAULT_RIGHTS, &bad_cap),
-                         Status::BadType);
+            // 3. Supervise child ProcessDispatcher exit via object_wait_one, kill Generation 1
+            // while parked in event_ring_enter(Wait), and verify handle teardown.
             ok &= expect("shell: task_kill(kv_vault gen1) = ", ours::task_kill(gen1_proc),
                          Status::Ok);
             ours::Signals gen1_observed = ours::Signals::None;
@@ -8977,8 +8960,8 @@ auto check_kv_vault_multiprocess(shell::tests::Inputs const &inputs) -> void {
                 kv_vault::SnapshotResp snap2{};
                 u32 to_submit = 16;
                 while (collected < 2u) {
-                    if (ours::ring_enter(client_cap, to_submit, RingEnterOptions::Wait, &submitted,
-                                         &cq_ready) != Status::Ok) {
+                    if (ours::event_ring_enter(client_cap, to_submit, EventRingEnterOptions::Wait,
+                                               &submitted, &cq_ready) != Status::Ok) {
                         ok = false;
                         break;
                     }

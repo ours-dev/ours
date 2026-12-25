@@ -34,7 +34,6 @@ source_set("syscall") {
     "src/command.cpp",
     "src/debug.cpp",
     "src/event_ring.cpp",
-    "src/event_ring_bridge.cpp",
     "src/exception.cpp",
     "src/handle.cpp",
     "src/interrupt.cpp",

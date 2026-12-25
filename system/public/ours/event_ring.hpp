@@ -14,24 +14,27 @@
 
 namespace ours {
 /// Default rights granted on newly created `EventRing` and logical `Endpoint` handles.
-inline constexpr Rights RING_DEFAULT_RIGHTS = Rights::Read | Rights::Write | Rights::Transfer |
-                                              Rights::Duplicate | Rights::Mint | Rights::Destroy;
+inline constexpr Rights EVENT_RING_DEFAULT_RIGHTS = Rights::Read | Rights::Write |
+                                                    Rights::Transfer | Rights::Duplicate |
+                                                    Rights::Mint | Rights::Destroy;
 
-/// Default rights requested for monotonic timer handles created via `event_source_create`.
-inline constexpr Rights EVENT_SOURCE_DEFAULT_RIGHTS =
-    Rights::Read | Rights::Transfer | Rights::Duplicate | Rights::Destroy;
-
-/// Options accepted by endpoint_create.
+/// Options accepted by `endpoint_create`.
 enum class EndpointCreateOptions : u32 {
     None = 0,
 };
 USTL_ENABLE_ENUM_BITMASK(EndpointCreateOptions);
 
-/// Options accepted by ring_create.
+/// Options accepted by `timer_create`.
+enum class TimerCreateOptions : u32 {
+    None = 0,
+};
+USTL_ENABLE_ENUM_BITMASK(TimerCreateOptions);
+
+/// Options accepted by `event_ring_create`.
 ///
 /// Low three bits select the power-of-two submission/completion descriptor capacity (`None` = 16,
 /// `Cap32` = 32, `Cap64` = 64, `Cap128` = 128, `Cap256` = 256).
-enum class RingCreateOptions : u32 {
+enum class EventRingCreateOptions : u32 {
     None = 0,
     Cap32 = 1u,
     Cap64 = 2u,
@@ -39,10 +42,10 @@ enum class RingCreateOptions : u32 {
     Cap256 = 4u,
     CapacityMask = 0x7u,
 };
-USTL_ENABLE_ENUM_BITMASK(RingCreateOptions);
+USTL_ENABLE_ENUM_BITMASK(EventRingCreateOptions);
 
-/// Options accepted by ring_enter.
-enum class RingEnterOptions : u32 {
+/// Options accepted by `event_ring_enter`.
+enum class EventRingEnterOptions : u32 {
     None = 0,
     /// Blocks interruptibly after draining submissions until at least one completion entry is
     /// ready on the ring's completion queue, |deadline| expires, or the ring is torn down.
@@ -52,7 +55,7 @@ enum class RingEnterOptions : u32 {
     /// place at the submission head rather than returning immediately on backpressure.
     WaitSend = 1u << 1,
 };
-USTL_ENABLE_ENUM_BITMASK(RingEnterOptions);
+USTL_ENABLE_ENUM_BITMASK(EventRingEnterOptions);
 
 /// Default descriptor count per submission and completion ring inside a 1-page EventRing.
 inline constexpr usize EVENT_RING_CAPACITY = 16;
@@ -65,12 +68,13 @@ inline constexpr usize EVENT_RING_VMO_BYTES = 4096;
 
 /// Decodes the requested ring capacity from |options|, or returns 0 when unknown bits are set.
 [[nodiscard]]
-constexpr auto ring_capacity_from_options(RingCreateOptions const options) noexcept -> usize {
+constexpr auto event_ring_capacity_from_options(EventRingCreateOptions const options) noexcept
+    -> usize {
     auto const raw = std::to_underlying(options);
-    if ((raw & ~std::to_underlying(RingCreateOptions::CapacityMask)) != 0u) {
+    if ((raw & ~std::to_underlying(EventRingCreateOptions::CapacityMask)) != 0u) {
         return 0;
     }
-    switch (raw & std::to_underlying(RingCreateOptions::CapacityMask)) {
+    switch (raw & std::to_underlying(EventRingCreateOptions::CapacityMask)) {
         case 0u:
             return 16;
         case 1u:
@@ -89,22 +93,23 @@ constexpr auto ring_capacity_from_options(RingCreateOptions const options) noexc
 /// Computes the page-aligned contiguous VMO byte size required for an EventRing of |capacity|
 /// submission and |capacity| completion descriptors (`512` bytes of control blocks + `128 * cap`).
 [[nodiscard]]
-constexpr auto ring_vmo_bytes_for_capacity(usize const capacity) noexcept -> usize {
+constexpr auto event_ring_vmo_bytes_for_capacity(usize const capacity) noexcept -> usize {
     usize const raw_bytes = 512u + capacity * 128u;
     return (raw_bytes + 4095u) & ~usize{4095u};
 }
 
-/// Auxiliary selector passed to `event_source_create(Uandle::Invalid, EVENT_SOURCE_TIMER, ...)` to
-/// mint a monotonic timer source handle armed and cancelled via SQEs.
-inline constexpr u64 EVENT_SOURCE_TIMER = 0xFFFF'FFFF'FFFF'FFFEull;
-
 // Generated vDSO entry declarations from //system/public/ours/syscalls/event_ring.gni.
 #include <ours/vdso_decls/event_ring.inc>
 
-/// Convenience overload for `ring_enter` waiting without a timeout (`INSTANT_INFINITE`).
-inline auto ring_enter(Uandle const ring, u32 const max_submit, RingEnterOptions const options,
-                       u32 *const submitted_out, u32 *const cq_ready_out) -> Status {
-    return ring_enter(ring, max_submit, options, INSTANT_INFINITE, submitted_out, cq_ready_out);
+/// Convenience overload for `event_ring_enter` waiting without a timeout (`INSTANT_INFINITE`).
+///
+/// Returns:
+/// - The status returned by `event_ring_enter(..., INSTANT_INFINITE, ...)`.
+inline auto event_ring_enter(Uandle const ring, u32 const max_submit,
+                             EventRingEnterOptions const options, u32 *const submitted_out,
+                             u32 *const cq_ready_out) -> Status {
+    return event_ring_enter(ring, max_submit, options, INSTANT_INFINITE, submitted_out,
+                            cq_ready_out);
 }
 } // namespace ours
 

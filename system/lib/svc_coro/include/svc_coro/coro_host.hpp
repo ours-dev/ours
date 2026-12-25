@@ -511,7 +511,8 @@ class HandlerContext final {
     }
 
     /// Suspends on |irq_vector| and automatically pushes an HwTokenOp::Ack SQE for |irq_source| upon
-    /// wakeup so the acknowledgement batches into the same ring_enter call as the handler's reply.
+    /// wakeup so the acknowledgement batches into the same event_ring_enter call as the handler's
+    /// reply.
     [[nodiscard]]
     constexpr auto wait_and_ack_irq(ours::Uandle const irq_source, u64 const irq_vector) noexcept
         -> IrqAwaiter {

@@ -668,7 +668,7 @@ struct EchoMethod {
 
 TEST(EventRingV2Spec, DynamicRingViewAndRingClientFilterStaleResponsesAndEnforceDeadline) {
     constexpr u32 CAP = 32;
-    alignas(64) std::array<std::byte, ours::ring_vmo_bytes_for_capacity(CAP)> raw_storage{};
+    alignas(64) std::array<std::byte, ours::event_ring_vmo_bytes_for_capacity(CAP)> raw_storage{};
     event_ring::DynamicRingView dyn_view{raw_storage.data(), CAP};
     dyn_view.reset();
 
@@ -679,7 +679,7 @@ TEST(EventRingV2Spec, DynamicRingViewAndRingClientFilterStaleResponsesAndEnforce
     bool simulate_timeout = false;
     bool simulate_refusal = false;
     auto fake_enter = [&](ours::Uandle const /*ring*/, u32 const max_submit,
-                          ours::RingEnterOptions const /*opts*/, ours::Instant const deadline,
+                          ours::EventRingEnterOptions const /*opts*/, ours::Instant const deadline,
                           u32 *const sub_out, u32 *const cq_out) noexcept -> ours::Status {
         if (simulate_timeout && deadline != ours::INSTANT_INFINITE) {
             *sub_out = 0;

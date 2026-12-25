@@ -158,7 +158,7 @@ constexpr auto VIRTIO_IRQ_KEY = u64{1};
 /// PCI INTx is level-triggered and active low, and virtio::Device::submit
 /// reads the ISR register to clear the device's level immediately after
 /// park() returns. Therefore wait() keeps the kernel Oneshot line masked on
-/// return and fuses HwTokenOp::Ack into the subsequent ring_enter wait.
+/// return and fuses HwTokenOp::Ack into the subsequent event_ring_enter wait.
 class IrqRing final {
   public:
     IrqRing(event_ring::SharedRingPage<ours::EVENT_RING_CAPACITY> &page, Uandle const ring_handle,
@@ -169,8 +169,8 @@ class IrqRing final {
     static auto bind(Uandle const vma, Uandle const irq_source) -> ustl::Result<IrqRing, Status> {
         auto ring_handle = Uandle::Invalid;
         auto ring_vmo = Uandle::Invalid;
-        if (auto const status =
-                ours::ring_create(ours::RingCreateOptions::None, &ring_handle, &ring_vmo);
+        if (auto const status = ours::event_ring_create(ours::EventRingCreateOptions::None,
+                                                        &ring_handle, &ring_vmo);
             status != Status::Ok) {
             return ustl::err(status);
         }
@@ -196,8 +196,8 @@ class IrqRing final {
         }
         u32 submitted = 0;
         u32 ready = 0;
-        if (auto const status =
-                ours::ring_enter(ring_handle, 1, ours::RingEnterOptions::None, &submitted, &ready);
+        if (auto const status = ours::event_ring_enter(
+                ring_handle, 1, ours::EventRingEnterOptions::None, &submitted, &ready);
             status != Status::Ok || submitted != 1) {
             auto _ = ours::uandle_close(ring_handle);
             return ustl::err(status != Status::Ok ? status : Status::BadState);
@@ -218,9 +218,9 @@ class IrqRing final {
         for (;;) {
             u32 submitted = 0;
             u32 ready = 0;
-            if (auto const status =
-                    ours::ring_enter(m_ring.handle(), pending_submit, ours::RingEnterOptions::Wait,
-                                     ours::INSTANT_INFINITE, &submitted, &ready);
+            if (auto const status = ours::event_ring_enter(
+                    m_ring.handle(), pending_submit, ours::EventRingEnterOptions::Wait,
+                    ours::INSTANT_INFINITE, &submitted, &ready);
                 status != Status::Ok) {
                 return status;
             }

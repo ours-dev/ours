@@ -9,54 +9,68 @@
 enum class EndpointCreateOptions : u32
 ```
 
-Options accepted by endpoint_create.
+Options accepted by `endpoint_create`.
 
-## ours::RingCreateOptions
+## ours::TimerCreateOptions
 
 ```cpp
-enum class RingCreateOptions : u32
+enum class TimerCreateOptions : u32
 ```
 
-Options accepted by ring_create.
+Options accepted by `timer_create`.
+
+## ours::EventRingCreateOptions
+
+```cpp
+enum class EventRingCreateOptions : u32
+```
+
+Options accepted by `event_ring_create`.
 
 Low three bits select the power-of-two submission/completion descriptor capacity
 (`None` = 16, `Cap32` = 32, `Cap64` = 64, `Cap128` = 128, `Cap256` = 256).
 
-## ours::RingEnterOptions
+## ours::EventRingEnterOptions
 
 ```cpp
-enum class RingEnterOptions : u32
+enum class EventRingEnterOptions : u32
 ```
 
-Options accepted by ring_enter.
+Options accepted by `event_ring_enter`.
 
-## ours::ring_capacity_from_options
+## ours::event_ring_capacity_from_options
 
 ```cpp
 [[nodiscard]]
-constexpr auto ring_capacity_from_options(RingCreateOptions const options) noexcept -> usize;
+constexpr auto event_ring_capacity_from_options(EventRingCreateOptions const options) noexcept
+    -> usize;
 ```
 
 Decodes the requested ring capacity from |options|, or returns 0 when unknown
 bits are set.
 
-## ours::ring_vmo_bytes_for_capacity
+## ours::event_ring_vmo_bytes_for_capacity
 
 ```cpp
 [[nodiscard]]
-constexpr auto ring_vmo_bytes_for_capacity(usize const capacity) noexcept -> usize;
+constexpr auto event_ring_vmo_bytes_for_capacity(usize const capacity) noexcept -> usize;
 ```
 
 Computes the page-aligned contiguous VMO byte size required for an EventRing of
 |capacity| submission and |capacity| completion descriptors (`512` bytes of
 control blocks + `128 * cap`).
 
-## ours::ring_enter
+## ours::event_ring_enter
 
 ```cpp
-inline auto ring_enter(Uandle const ring, u32 const max_submit, RingEnterOptions const options,
-                       u32 *const submitted_out, u32 *const cq_ready_out) -> Status;
+inline auto event_ring_enter(Uandle const ring, u32 const max_submit,
+                             EventRingEnterOptions const options, u32 *const submitted_out,
+                             u32 *const cq_ready_out) -> Status;
 ```
 
-Convenience overload for `ring_enter` waiting without a timeout
+Convenience overload for `event_ring_enter` waiting without a timeout
 (`INSTANT_INFINITE`).
+
+**Returns**
+
+- The status returned by `event_ring_enter(..., INSTANT_INFINITE, ...)`.

@@ -41,6 +41,27 @@ the server's end of its channel (user decision, 2026-12-22,
   the lock the revoker's pass takes, after checking the flag there
   (`EventBroker::revoke_badge`).
 
+## Channel + Port vs EventRing
+
+Settled division of labor (user decision, 2026-12-25): the two mechanisms are
+complementary and do not replace each other. Both share one `HandleTable`, one
+`Uandle`/`Rights`/`Badge` model, and the same underlying dispatchers
+(`VmoDispatcher`, `InterruptDispatcher`, `TimerDispatcher`).
+
+- **`Channel` + `Port` (`loop`, `ioservice`, `rpc`)** is the control-plane and
+  general-service IPC layer: service discovery, component bring-up,
+  filesystem/control protocols, exception delivery, pager requests, and
+  variable-length peer-to-peer messages (up to 4 KiB + 64 handles) with no
+  pinned-page footprint or system-wide ring limit. Do not migrate `init`,
+  `loop::Loop`, `ioservice`, or low-rate control services onto `EventRing`.
+- **`EventRing` + `Endpoint` (`event_ring_create`, `event_ring_enter`,
+  `endpoint_create`, `timer_create`)** is the batched high-rate data-plane and
+  async interrupt/timer mechanism: fixed 64-byte SQ/CQ descriptors paired with
+  `FrameSlice` VMO zero-copy transfers, single-trap batching of IRQ ack +
+  submission + wait, and multi-client fan-in distinguished by handle badges. Do
+  not rebuild variable-length channel semantics or general `Port` handle waits
+  inside `EventRing`.
+
 ## Syscalls only through the vDSO
 
 - No user program contains a `syscall` instruction; the vDSO is the only code

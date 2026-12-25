@@ -69,18 +69,18 @@ namespace detail {
     struct VdsoRingEnter {
         [[nodiscard]]
         auto operator()(ours::Uandle const ring, u32 const max_submit,
-                        ours::RingEnterOptions const options, ours::Instant const deadline,
+                        ours::EventRingEnterOptions const options, ours::Instant const deadline,
                         u32 *const submitted_out, u32 *const cq_ready_out) const noexcept
             -> ours::Status {
-            return ours::ring_enter(ring, max_submit, options, deadline, submitted_out,
-                                    cq_ready_out);
+            return ours::event_ring_enter(ring, max_submit, options, deadline, submitted_out,
+                                          cq_ready_out);
         }
     };
 } // namespace detail
 
 /// Ergonomic typed synchronous RPC client operating over any mapped EventRing (`DynamicMappedRing`
 /// or `MappedRingEndpoint<Capacity>`), collapsing submission + completion wait into a single
-/// deadline-bounded `ring_enter` transition.
+/// deadline-bounded `event_ring_enter` transition.
 template <typename Ring = DynamicMappedRing, typename EnterFn = detail::VdsoRingEnter>
 class RingClient final {
   public:
@@ -123,8 +123,9 @@ class RingClient final {
             u32 submitted = 0;
             u32 cq_ready = 0;
             auto const opts =
-                to_submit > 0u ? (ours::RingEnterOptions::WaitSend | ours::RingEnterOptions::Wait)
-                               : ours::RingEnterOptions::Wait;
+                to_submit > 0u
+                    ? (ours::EventRingEnterOptions::WaitSend | ours::EventRingEnterOptions::Wait)
+                    : ours::EventRingEnterOptions::Wait;
             auto const st =
                 m_enter(m_ring.handle(), to_submit, opts, deadline, &submitted, &cq_ready);
             if (submitted >= to_submit) {
@@ -178,8 +179,8 @@ class RingClient final {
         }
         u32 submitted = 0;
         u32 cq_ready = 0;
-        auto const st = m_enter(m_ring.handle(), 1u, ours::RingEnterOptions::WaitSend, deadline,
-                                &submitted, &cq_ready);
+        auto const st = m_enter(m_ring.handle(), 1u, ours::EventRingEnterOptions::WaitSend,
+                                deadline, &submitted, &cq_ready);
         if (st != ours::Status::Ok) {
             return st;
         }
@@ -239,16 +240,16 @@ class OwnedRingClient final {
     [[nodiscard]]
     static auto
     create(ours::Uandle const vma_root,
-           ours::RingCreateOptions const options = ours::RingCreateOptions::None) noexcept
+           ours::EventRingCreateOptions const options = ours::EventRingCreateOptions::None) noexcept
         -> std::expected<OwnedRingClient, ours::Status> {
-        auto const cap_count = ours::ring_capacity_from_options(options);
+        auto const cap_count = ours::event_ring_capacity_from_options(options);
         if (cap_count == 0u || vma_root == ours::Uandle::Invalid) {
             return std::unexpected(ours::Status::InvArgs);
         }
-        auto const map_bytes = ours::ring_vmo_bytes_for_capacity(cap_count);
+        auto const map_bytes = ours::event_ring_vmo_bytes_for_capacity(cap_count);
         ours::Uandle ring = ours::Uandle::Invalid;
         ours::Uandle ring_vmo = ours::Uandle::Invalid;
-        auto const st = ours::ring_create(options, &ring, &ring_vmo);
+        auto const st = ours::event_ring_create(options, &ring, &ring_vmo);
         if (st != ours::Status::Ok) {
             return std::unexpected(st);
         }

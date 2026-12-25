@@ -17,11 +17,11 @@
 
 namespace ours::event_ring_k {
 namespace {
-    constexpr u32 VALID_RING_ENTER_OPTIONS =
-        std::to_underlying(RingEnterOptions::Wait) | std::to_underlying(RingEnterOptions::WaitSend);
+    constexpr u32 VALID_RING_ENTER_OPTIONS = std::to_underlying(EventRingEnterOptions::Wait) |
+                                             std::to_underlying(EventRingEnterOptions::WaitSend);
 
     [[nodiscard]]
-    constexpr auto has_unknown_enter_options(RingEnterOptions const options) noexcept -> bool {
+    constexpr auto has_unknown_enter_options(EventRingEnterOptions const options) noexcept -> bool {
         return (std::to_underlying(options) & ~VALID_RING_ENTER_OPTIONS) != 0u;
     }
 
@@ -610,17 +610,17 @@ auto EventBroker::ring_is_live(RingId const ring_id) const noexcept -> bool {
 }
 
 auto EventBroker::create_ring(ustl::Arc<object::HandleTable> owner_table,
-                              RingCreateOptions const options,
+                              EventRingCreateOptions const options,
                               object::KernelHandle<object::EventRingDispatcher> *const ring_out,
                               Rights *const ring_rights_out,
                               object::KernelHandle<object::VmoDispatcher> *const vmo_out,
                               Rights *const vmo_rights_out, SharedPage **const page_out) -> Status {
-    auto const capacity = ring_capacity_from_options(options);
+    auto const capacity = event_ring_capacity_from_options(options);
     if (!owner_table || capacity == 0u || ring_out == nullptr || ring_rights_out == nullptr ||
         vmo_out == nullptr || vmo_rights_out == nullptr) {
         return Status::InvArgs;
     }
-    auto const vmo_bytes = ring_vmo_bytes_for_capacity(capacity);
+    auto const vmo_bytes = event_ring_vmo_bytes_for_capacity(capacity);
 
     object::KernelHandle<object::VmoDispatcher> vmo_disp;
     Rights vmo_rights = Rights::None;
@@ -1631,7 +1631,7 @@ auto EventBroker::commit_chain_transaction(
 
 auto EventBroker::enter_ring(ustl::Arc<object::HandleTable> caller_table,
                              ours::Uandle const ring_handle, u32 const max_submit,
-                             RingEnterOptions const options, Instant const deadline,
+                             EventRingEnterOptions const options, Instant const deadline,
                              u32 *const submitted_out, u32 *const cq_ready_out) -> Status {
     if (!caller_table) {
         return Status::InvArgs;
@@ -1648,7 +1648,7 @@ auto EventBroker::enter_ring(ustl::Arc<object::HandleTable> caller_table,
 auto EventBroker::enter_ring(ustl::Arc<object::HandleTable> caller_table,
                              object::EventRingDispatcher const &ring,
                              ours::Uandle const ring_handle, u32 const max_submit,
-                             RingEnterOptions const options, Instant const deadline,
+                             EventRingEnterOptions const options, Instant const deadline,
                              u32 *const submitted_out, u32 *const cq_ready_out) -> Status {
     if (!caller_table || has_unknown_enter_options(options) || submitted_out == nullptr ||
         cq_ready_out == nullptr) {
@@ -1674,7 +1674,7 @@ auto EventBroker::enter_ring(ustl::Arc<object::HandleTable> caller_table,
     }
 
     auto const wait_deadline = to_kernel_deadline(deadline);
-    bool const wait_send = !!(options & RingEnterOptions::WaitSend);
+    bool const wait_send = !!(options & EventRingEnterOptions::WaitSend);
 
     u32 total_delivered = 0;
     u32 remaining_budget = max_submit;
@@ -1880,8 +1880,8 @@ auto EventBroker::enter_ring(ustl::Arc<object::HandleTable> caller_table,
 
     // A caller held back for want of a slot on another ring would wait here for a completion that
     // does not free one, so it is not made to wait.
-    bool const wait_cq =
-        !!(options & RingEnterOptions::Wait) && (!out_of_reply_slots || blocked_dst == ring_id);
+    bool const wait_cq = !!(options & EventRingEnterOptions::Wait) &&
+                         (!out_of_reply_slots || blocked_dst == ring_id);
     for (;;) {
         {
             Guard<sync::SpinLock, IrqSave> const cq_guard{rt.cq_lock};
