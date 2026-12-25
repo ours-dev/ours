@@ -2,46 +2,6 @@
 
 Fair (`fair.hpp`, `fair.cpp`) is the author's, and off by default (`sched_normal_discipline` is `"rr"`). It was renamed onto the current framework on 2026-11-03, mechanically, and its two `deadline()` lines were then given the virtual-clock reading the author chose (`docs/changes/261103/kernel-task-sched.md`). The direction of the weights, the scale of the average, the clock the run queue reads, the queue's zero and its running thread were fixed on 2026-11-03 (`docs/changes/261103/kernel-task-sched.md`); their items 1, 2, 3, 5, 6, 15 and 16 are gone (item 5 is the three helpers that now take their `RunQueue`, item 15 the exact `WeightedTime` sum), and items 4 and 12, `FairRunQueue::for_each` and the preemption-timer block, were fixed on 2026-11-04. The numbers are not reused, because the change records cite them (so they are not contiguous, and items 13, 14 and 17, which those fixes left open (items 9 and 18, the request that every pick restarted and the lag that was not rescaled at a placement, were fixed on 2026-12-22, `docs/changes/261222/kernel-task-sched.md`), item 20, found while the Fair lane was brought up, and items 23, 24, 30, 33 to 37, 39 and 40, left by the idle-thread steal and the looks of a busy CPU (item 27, the audit of the callers of `CpuLocal::access()`, was done and became items 28 to 33; items 28, 29 and 32 were fixed the same day in their own commits), are at the end; item 21, work stealing, was fixed on 2026-11-05, and item 22, a busy CPU short of the mean by less than a thread, on 2026-12-23). What is left is below. With `SCHED_NORMAL_DISCIPLINE_FAIR` on, `fair.cpp` and `scheduler.cpp` have no diagnostics: Fair compiles, links and boots in a lane built with `--args 'sched_normal_discipline="fair"'` (`tools/set.py bringup.x86 --out out/fair-on ...`). Items 7 to 11 compile; they are wrong or missing, or (item 8) a question for the author. Every claim below was read off the code, and the arithmetic was recomputed from the constants, except those marked observed, which were run in that lane.
 
-## 7. A thread that was never enqueued has a slice of zero
-
-**Severity**
-Low to Medium: the deadline test is true on every charge for it, so it is marked preempt-pending each time.
-
-**Symptom**
-`Timeslice::m_base` is set only in `adjust_vlag()`, which runs from `Fair::enqueue_thread()`; `Fair::on_thread_init()` is empty. A thread the scheduler never enqueues, such as an idle thread made by `init_first_thread()`, has a request of zero: `vdeadline` equals `vruntime`, so `vruntime >= vdeadline` always holds and `update_thread()` calls `mark_preempt_pending()` on every charge of it. The framework does not use the zero slice for an idler (`Scheduler::set_next_thread()` clears the preemption deadline for `m_idle_thread`), so a deadline in the past would arise only for a non-idle thread that is picked without ever being enqueued, which does not happen today.
-
-**Cause**
-`RoundRobin::on_thread_init()` sets the slice (`rr.cpp`) and Fair's was left empty.
-
-**Change**
-Set the slice in `on_thread_init()`, or give `Timeslice` a default.
-
-**Reference**
-`rr.cpp`, `RoundRobin::on_thread_init()`.
-
-**Acceptance**
-A boot with Fair on in which the idle threads are not marked preempt-pending on every charge.
-
-## 8. Fair's charging runs from a tick that nothing delivers
-
-**Severity**
-Low: it compiles and works, and is a question of design under the tickless scheduler.
-
-**Symptom**
-Nothing calls `Fair::on_thread_tick()` (`RoundRobin`'s is empty), so `update_thread()` and its deadline test run only from `enqueue_thread()`, `dequeue_thread()`, `put_prev_thread()`, `yield_thread()`, `yield_to_thread()` and, since 2026-11-04, `evaluate_next_thread()` (and from `override_thread_base_profile()`, which nothing calls). `UpdateThread`, `OverrideThreadBaseProfile` and `MigrateThread` of the interface also have no caller, and `OnThreadDead`'s call is commented out. At the end of a slice the deadline test fires in the charge at the pick (`evaluate_next_thread()`), where the replenish is what matters and `mark_preempt_pending()` is redundant (the pending bit is consumed in `reschedule_common()` by `take_pending_local()` right after the pick); the charge in `put_prev_thread()` that follows adds nothing when the pick went through `Fair::evaluate_next_thread()`, because the scheduler clock is not read again between the pick and the hand-over (a pick that returns early, for an idle transition or a `yield_to` nomination, makes that charge the first).
-
-**Cause**
-A slice now ends at the CPU's preemption deadline, a slot in its `TimerQueue`, and nothing ticks (`kernel-design`, references/task.md, Time). Fair was written for a tick that charged the running thread and asked for preemption. `on_thread_tick()` also calls `add_pending()` with its default, which names the executing CPU rather than the run queue's (`run_queue.hpp`: say `mark_preempt_pending()`).
-
-**Change**
-The author decides how Fair ends a slice: from the deadline the framework sets, charged at the pick and at the hand-over as it is now, or by charging at another point.
-
-**Reference**
-Linux EEVDF, `pick_task_fair()` calls `update_curr()` before the pick (`kernel/sched/fair.c`, local checkout).
-
-**Acceptance**
-`Fair::on_thread_tick()` and the interface entries with no caller are removed or called from somewhere, any `add_pending()` that stays in them is `mark_preempt_pending()`, and `preempt.test` still passes on the Fair lane (it does since 2026-11-04).
-
 ## 10. The queue count drifts
 
 **Severity**
@@ -62,26 +22,6 @@ None, this project's own design.
 **Acceptance**
 A host-style test of `FairRunQueue`.
 
-## 11. `override_thread_base_profile()` charges the wrong thread
-
-**Severity**
-Low: nothing calls it yet.
-
-**Symptom**
-It calls `update_thread(runtime, thread)` on a queued thread; `RunQueue::charge_current()` returns the interval of the CPU's running thread, so the running thread loses that charge for good and the queued one is charged for time it did not run. If the thread is the running one, `dequeue_object()` is then called on a thread that is not in the tree.
-
-**Cause**
-`update_thread()` charges "the current thread" whatever it is passed.
-
-**Change**
-Charge the running thread, or skip the charge for a queued one; take the running thread off the tree by the same rule as `dequeue_thread()`.
-
-**Reference**
-None, this project's own design.
-
-**Acceptance**
-A host-style test of a profile change on a queued thread and on the running one.
-
 ## 13. No test shows that CPU shares follow the weights
 
 **Severity**
@@ -101,26 +41,6 @@ None, this project's own test.
 
 **Acceptance**
 The test is in `//:default` and passes.
-
-## 14. The real-to-virtual conversion calls `__divti3` on every charge
-
-**Severity**
-Low: a cost read off the code and the generated assembly, not measured, and Fair is off by default.
-
-**Symptom**
-`to_virtual_time()` (`common.hpp`) evaluates `real / (weight / MID_WEIGHT)`. `ffl::Fixed::operator/` shifts the numerator into an `__int128` and divides by an `__int128`. At `-O2` with the kernel's flags a function that calls it contains exactly one `__divti3`, for `real / rate`: clang turns the division by the constant `MID_WEIGHT` into multiplies. `mul_shr.hpp` says such a call is a software loop costing "tens to hundreds of cycles". It runs at every charge (`update_thread()`), pick (`set_next_object()`) and placement (`adjust_vlag()`), and in the replenish and the yield, and no thread skips it: the fast path for `weight == MID_WEIGHT` is taken only by a priority-16 thread, and the spawn sites use `DEFAULT_PRIORITY` (15). The factor `weight / MID_WEIGHT` depends on the weight alone, so it is recomputed with the same answer for a thread's every call.
-
-**Cause**
-It was written in the plainest form with the library's operators and nothing was optimised, on purpose.
-
-**Change**
-Performance work goes through the author, in depth. Measure first: cycles per call of `to_virtual_time()` in a bench under `benches/`; the function is header-only, so it needs no Fair lane. Then weigh the candidates. A table of rates per priority, computed at compile time like the weight table, saves the multiplies and keeps the `__divti3`. Only a reciprocal removes it, and a reciprocal table is the `wmult` table that `kernel-design` excludes and that this project built and removed (3e0f49ce), so it is a departure for the author to decide. Not decided.
-
-**Reference**
-Linux `calc_delta_fair()` and `__calc_delta()` replace the division with a multiply by a precomputed reciprocal (from memory, not checked).
-
-**Acceptance**
-A report in `docs/perf/` with the raw samples of the baseline and of each stage.
 
 ## 17. Tree membership is taken from `is_active()`
 
@@ -221,26 +141,6 @@ None, this project's own design.
 
 **Acceptance**
 `enqueue()` does not depend on its caller's context; `dpc.test` passes.
-
-## 33. A remote write of a CPU's preemption state is not atomic
-
-**Severity**
-Low: speculative, Fair lane only as far as the reviewer found, and a few instructions wide.
-
-**Symptom**
-In the Fair lane, `Fair::dequeue_thread()` calls `update_thread()` on the victim's running thread, whose deadline test can call `RunQueue::mark_preempt_pending()`, which calls `PreemptionState::add_pending()` on that thread: a load, an or and a store with no atomic read-modify-write (`preemption_state.hpp`). The thread's own CPU, outside the run queue lock, can be doing the same on another bit (a remote wakeup that requests an IPI); the interleaving loses one bit, and a lost bit is a reschedule request that is never sent, so a woken thread waits for the next interrupt. Needs the Fair lane, another CPU taking the run queue lock of one that is idle or whose running thread has spent its request, and a remote wakeup by that thread in the same few instructions. A reviewer's reading, not run; round-robin never calls `mark_preempt_pending()` from a dequeue. Every `RunQueueGuard` taken on another CPU does the same, as it charges the thread running there: a wake, and since 2026-12-24 a change of a parked thread's weight (`Scheduler::Pi::common()`), which took no run queue lock before. An idle thread has no slice, so each such charge of an idle CPU makes the write.
-
-**Cause**
-`add_pending()` was written for the CPU that owns the state. The existing remote callers (`unpark_preempt()` on a waker's behalf) use the same function.
-
-**Change**
-The author's: make `add_pending()` an atomic read-modify-write (`fetch_or`) if the state may be written from another CPU, or keep the remote write off the running thread's state.
-
-**Reference**
-None, this project's own design.
-
-**Acceptance**
-`add_pending()` is a single atomic operation, and a stress of remote wakeups against steals in the Fair lane loses no request.
 
 ## 35. The scheduling domains are built once and do not follow a CPU that moves to another node
 

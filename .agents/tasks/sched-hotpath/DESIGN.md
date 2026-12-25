@@ -1,7 +1,7 @@
 # sched-hotpath: eliminate redundant branches, arithmetic and cross-layer costs on the scheduling path
 
 **Date**: 2026-12-25
-**Status**: Accepted
+**Status**: Implemented
 
 ## Problem
 

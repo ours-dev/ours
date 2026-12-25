@@ -1,7 +1,7 @@
 # sched-hotpath: six-stage rollout of scheduling hot-path optimizations
 
 **Date**: 2026-12-25
-**Status**: Done
+**Status**: Implemented
 
 ## Request
 
