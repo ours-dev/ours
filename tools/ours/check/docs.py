@@ -8,7 +8,8 @@ for which fields and headings a document must have:
 
     docs/changes/TEMPLATE.md   fields of a change record entry
     docs/repairs/TEMPLATE.md   fields of a repair item
-    .agents/tasks/TEMPLATE.md  headings of DESIGN, PLAN, RESULT and REVIEW
+    .agents/tasks/TEMPLATE.md  headings of DESIGN, PLAN, RESULT and REVIEW, and
+                               the Status values of DESIGN and PLAN
     docs/perf/TEMPLATE.md      headings of a performance report
 
 Usage:
@@ -77,7 +78,6 @@ BAD_DATE = re.compile(r"\b\d{4}/\d{1,2}/\d{1,2}\b|\b\d{4}\.\d{2}\.\d{2}\b")
 PLACEHOLDER = re.compile(r"YYYY-MM-DD|<MODULE>|<YYMMDD>|<topic>")
 ENTRY_TITLE = re.compile(r"^## .+ \((\d{4}-\d{2}-\d{2})\)$")
 SEVERITIES = ("High", "Medium", "Low")
-STATUSES = ("Proposed", "Accepted", "Implemented", "Abandoned")
 PERF_STATUSES = ("Measuring", "Optimizing", "Done")
 
 
@@ -131,6 +131,13 @@ def task_skeletons(template_text: str) -> dict[str, list[str]]:
     return skeletons
 
 
+def task_statuses(template_text: str) -> list[str]:
+    """The values the tasks template allows on a `**Status**` line."""
+    lines = template_text.split("\n")
+    line = next((x for x in lines if x.startswith("`**Status**` is one of ")), "")
+    return re.findall(r"`(\w+)`", line)
+
+
 def skeleton_headings(template_text: str) -> list[str]:
     """The H2 headings of the template's first skeleton, in order."""
     blocks = fenced_blocks(template_text)
@@ -144,6 +151,7 @@ class Standard:
     change_labels: list[str]
     repair_labels: list[str]
     task_headings: dict[str, list[str]]
+    task_statuses: list[str]
     perf_headings: list[str]
 
     @classmethod
@@ -152,8 +160,9 @@ class Standard:
             p = root / rel
             return p.read_text(encoding="utf-8") if p.is_file() else ""
 
+        tasks = read(TASKS_TEMPLATE)
         return cls(entry_labels(read(CHANGES_TEMPLATE)), entry_labels(read(REPAIRS_TEMPLATE)),
-                   task_skeletons(read(TASKS_TEMPLATE)), skeleton_headings(read(PERF_TEMPLATE)))
+                   task_skeletons(tasks), task_statuses(tasks), skeleton_headings(read(PERF_TEMPLATE)))
 
 
 # ------------------------------------------------------------------ parsing
@@ -380,8 +389,8 @@ def check_family(path, p, added, is_new, std, add, wanted) -> None:
             add(1, "header", "the first lines need '**Date**: YYYY-MM-DD'")
         if kind in ("DESIGN", "PLAN"):
             st = next((re.match(r"^\*\*Status\*\*: (.+)$", x) for x in head if x.startswith("**Status**")), None)
-            if not st or st.group(1) not in STATUSES:
-                add(1, "header", "the first lines need '**Status**: " + " | ".join(STATUSES) + "'")
+            if not st or st.group(1) not in std.task_statuses:
+                add(1, "header", "the first lines need '**Status**: " + " | ".join(std.task_statuses) + "'")
         found = [t for _, _, t in sections(p, 2)]
         missing = [x for x in std.task_headings[kind] if x not in found]
         if missing:
