@@ -723,24 +723,32 @@ auto Thread::Current::do_suspend() -> void {
 
     auto need_exit = false;
     {
-        // Interrupts and preemption off, as park_thread() requires. It returns with the PI lock
-        // held, and the guard's release turns both back on, which exit() below asserts.
-        Guard<sync::ChainSpinLock, lockdep::IrqSaveAndPreemptDisable> guard{
-            current_thread->get_pi_lock()};
+        // Off from before the PI lock goes until the switch, as park_thread() requires, and back
+        // on by the end of this block, which exit() below asserts.
+        arch::AutoInterruptDisabler const no_interrupts;
+        AutoPreemptDisabler const no_preemption;
 
-        if (current_thread->check_kill_signal()) {
-            need_exit = true;
-        } else if (!!(current_thread->signals() & ThreadSignals::Suspend)) {
-            ktl::write_once(current_thread->m_signals,
-                            current_thread->m_signals & ~ThreadSignals::Suspend);
-
-            current_thread->set_state_suspend();
-
-            Scheduler::park_thread(current_thread);
+        auto parks = false;
+        {
+            Guard<sync::ChainSpinLock, lockdep::IrqSaveAndPreemptDisable> const guard{
+                current_thread->get_pi_lock()};
 
             if (current_thread->check_kill_signal()) {
                 need_exit = true;
+            } else if (!!(current_thread->signals() & ThreadSignals::Suspend)) {
+                ktl::write_once(current_thread->m_signals,
+                                current_thread->m_signals & ~ThreadSignals::Suspend);
+                current_thread->set_state_suspend();
+                parks = true;
             }
+        }
+
+        if (parks) {
+            Scheduler::park_thread(current_thread);
+
+            Guard<sync::ChainSpinLock, lockdep::IrqSaveAndPreemptDisable> const guard{
+                current_thread->get_pi_lock()};
+            need_exit = current_thread->check_kill_signal();
         }
     }
 
