@@ -1,7 +1,7 @@
 # ticket-system: build `./ours ticket` in eight test-first steps
 
 **Date**: 2026-12-25
-**Status**: Accepted
+**Status**: Implemented
 
 ## Request
 

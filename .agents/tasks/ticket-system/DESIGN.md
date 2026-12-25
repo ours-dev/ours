@@ -1,7 +1,7 @@
 # ticket-system: numbered, claimable problem tickets shared by all worktrees
 
 **Date**: 2026-12-25
-**Status**: Accepted
+**Status**: Implemented
 
 ## Problem
 
@@ -158,7 +158,8 @@ fall behind and a commit there could undo tickets.
 `Ticket: T-0001`. `list` shows whether the newest `baseline/*` branch has a
 commit with that line. Searching for the line, not the hash, survives a rebase or
 a cherry-pick. A reopened ticket counts only commits authored after its last
-`reopen`, so the first fix does not count again.
+`reopen`, and `done` refuses an earlier one, so the first fix does not count
+again.
 
 ### Relation to `docs/repairs/`
 
@@ -166,9 +167,11 @@ New problems are opened as tickets, and `docs/repairs/` only drains. An old item
 becomes a ticket when someone takes it:
 `new --from docs/repairs/<date>/<module>.md#<n>`. `<n>` is the item number, or
 the start of its title when the number is missing or used twice. `source`
-records the file and the whole heading, and the command refuses one that already
-has a ticket, so two agents cannot import one item. The commit that fixes it deletes the item from `docs/repairs/`. About 53
-of the 241 items state no severity; `--severity` supplies it.
+records the file and the whole heading. The command refuses an item that already
+has a ticket, matching by file and title, so two agents cannot import one item
+and renumbering a file does not matter. The commit that fixes it deletes the item
+from `docs/repairs/`. About 53 of the 241 items state no severity; `--severity`
+supplies it.
 
 ### Code
 
@@ -177,6 +180,7 @@ of the 241 items state no severity; `--severity` supplies it.
 | `tools/ours/ticket/store.py` | the branch and the compare-and-swap loop |
 | `tools/ours/ticket/model.py` | the record, the transitions, the marks |
 | `tools/ours/ticket/run.py` | arguments and printing |
+| `tools/ours/ticket/repairs.py` | reading an item of `docs/repairs/` |
 | `tools/ours/cli.py` | forwards `./ours ticket` |
 | `AGENTS.md` | run `./ours ticket list` before starting; open and close |
 
