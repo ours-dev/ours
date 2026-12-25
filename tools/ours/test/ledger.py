@@ -12,7 +12,7 @@ import hashlib
 import json
 import os
 import subprocess
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from ours.test import plan
@@ -91,20 +91,101 @@ def read(name: str) -> dict | None:
         return None
 
 
-def covered(name: str | None, skipped: list[str]) -> dict | None:
-    """The record of a pass that ran everything a run leaving out |skipped|
-    would."""
-    record_ = read(name) if name else None
-    return record_ if record_ and set(record_["skipped"]) <= set(skipped) else None
+def covered_plan(name: str | None, mode: str, suites: Sequence[str] = ()) -> dict | None:
+    """Whether a tree-level pass under |name| covers running |mode| ('none',
+    'suites', or 'all') with |suites|."""
+    prior = read(name) if name else None
+    if not prior:
+        return None
+    if prior.get("all") or ("skipped" in prior and not prior["skipped"]):
+        return prior
+    if mode == "all":
+        return None
+    if mode == "none":
+        return prior if ("mode" in prior or "suites" in prior) else None
+    done = set(prior.get("suites", ()))
+    return prior if set(suites) <= done else None
 
 
-def record(name: str | None, skipped: list[str], root: Path) -> None:
-    """Remembers a pass that left out the kernel tests |skipped|, unless one
-    that left out no more is remembered already."""
-    if name is None or covered(name, skipped):
+def record_plan(name: str | None, mode: str, suites: Sequence[str], root: Path) -> None:
+    """Remembers a tree-level pass for |mode| ('none', 'suites', 'all') and
+    |suites|, merging suites monotonically without downgrading an 'all' pass."""
+    if name is None:
         return
+    prior = read(name)
+    if prior and (prior.get("all") or ("skipped" in prior and not prior["skipped"])):
+        return
+    if mode == "all":
+        _write(name, {"mode": "all", "all": True, "suites": [], "root": str(root), "when": _now()})
+        return
+    prev_suites = set(prior.get("suites", ())) if prior else set()
+    merged = sorted(prev_suites | (set(suites) if mode == "suites" else set()))
+    final_mode = "suites" if merged else "none"
+    _write(name, {"mode": final_mode, "all": False, "suites": merged,
+                  "root": str(root), "when": _now()})
+
+
+def _now() -> str:
+    return datetime.datetime.now().isoformat(" ", "minutes")
+
+
+def _write(name: str, payload: dict) -> None:
     directory().mkdir(parents=True, exist_ok=True)
     partial = directory() / f"{name}.{os.getpid()}"
-    partial.write_text(json.dumps({"skipped": sorted(skipped), "root": str(root),
-                                   "when": datetime.datetime.now().isoformat(" ", "minutes")}))
+    partial.write_text(json.dumps(payload))
     os.replace(partial, directory() / f"{name}.json")
+
+
+def artifact_key(kind: str, files: Sequence[Path], env: Mapping[str, str]) -> str | None:
+    """Key for a boot or ktest pass over the exact bytes of |files| and the
+    machine environment |env|. None when a disk is attached or a file is absent."""
+    if any(env.get(name) for name in DISK_ENV):
+        return None
+    digests = []
+    for path in files:
+        if not isinstance(path, Path):
+            return None
+        try:
+            digests.append([path.name, hashlib.sha256(path.read_bytes()).hexdigest()])
+        except OSError:
+            return None
+    machine = {name: env[name] for name in MACHINE_ENV if env.get(name)}
+    described = json.dumps([kind, digests, machine], sort_keys=True)
+    return f"artifact-{kind}-{hashlib.sha256(described.encode()).hexdigest()}"
+
+
+def boot_passed(name: str | None) -> dict | None:
+    return read(name) if name else None
+
+
+def record_boot(name: str | None, root: Path) -> None:
+    if name is None or boot_passed(name):
+        return
+    _write(name, {"kind": "boot", "root": str(root), "when": _now()})
+
+
+def ktest_missing(name: str | None, suites: Sequence[str] | None) -> list[str] | None:
+    """Which entries of |suites| have not yet passed under artifact key |name|.
+    Returns [] when already covered, None when |suites| is None (full run) and
+    no full pass is recorded."""
+    prior = read(name) if name else None
+    if prior and prior.get("all"):
+        return []
+    if suites is None:
+        return None
+    done = set(prior.get("suites", ())) if prior else set()
+    return [suite for suite in suites if suite not in done]
+
+
+def record_ktest(name: str | None, suites: Sequence[str] | None, root: Path) -> None:
+    """Records a ktest pass for |suites| (or all suites when None) under |name|."""
+    if name is None:
+        return
+    prior = read(name)
+    if prior and prior.get("all"):
+        return
+    if suites is None:
+        _write(name, {"all": True, "root": str(root), "when": _now()})
+        return
+    merged = sorted(set(prior.get("suites", ())) | set(suites)) if prior else sorted(set(suites))
+    _write(name, {"all": False, "suites": merged, "root": str(root), "when": _now()})
