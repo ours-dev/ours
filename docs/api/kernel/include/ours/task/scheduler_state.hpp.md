@@ -96,40 +96,21 @@ Keeps the CPU, which is where the thread was last.
 class RunQueueState
 ```
 
-Whether a thread competes for a CPU, as its discipline records it. Not where it
-is, which is Placement's: this stays true for the running thread.
+A thread's membership in its scheduling discipline, protected by the run queue
+lock.
 
 ## ours::task::RunQueueState::is_active
 
 ```cpp
-auto is_active() const -> bool;
+[[nodiscard]]
+constexpr auto is_active() const -> bool;
 ```
 
-Whether the thread is enqueued, which it stays while it runs.
+Whether the thread competes for the CPU, including while it runs.
 
-## ours::task::FairState
+**Behavior**
 
-```cpp
-struct FairState
-```
-
-The Fair discipline's private per-thread state, owned by the discipline that
-reads it. Nothing outside `fair.*` reads these except through two accessors:
-`virtual_deadline()` (Fair's run-queue comparator) and `vruntime()` (Fair's run
-queue). SchedulerState holds one such sub-struct per discipline that has private
-per-thread state.
-
-## ours::task::RrState
-
-```cpp
-struct RrState
-```
-
-The round-robin discipline's per-thread state: where the thread stands in its
-CPU's FIFO. Owned by RrRunQueue, which stamps a thread as it joins the back of
-the queue and keeps the queue in the order of the stamps, so that a thread taken
-out only to be placed again (DequeueOptions::Save, then EnqueueOptions::Restore)
-goes back where it was rather than to the back.
+a profile change can remove and restore membership without changing Placement.
 
 ## ours::task::SchedulerState::SchedulerState
 
@@ -140,50 +121,6 @@ SchedulerState(BaseProfile profile);
 Every member, in declaration order, so a fresh context carries no indeterminate
 values.
 
-## ours::task::SchedulerState::schedule
-
-```cpp
-FORCE_INLINE
-auto schedule() const -> ustl::Ref<Schedule>;
-```
-
-The schedule of this thread's discipline, to call through. Held here, not looked
-up from discipline() at each call, since the lookup is a function in another
-translation unit when the discipline is Fair. It is always the schedule of
-discipline(): both are set where the effective profile is, the constructor and
-recompute_profile(). Empty for a discipline nothing implements (Deadline), and a
-call through an empty one traps, which the assertion here says in words first.
-
-## ours::task::SchedulerState::schedule_if_any
-
-```cpp
-FORCE_INLINE
-auto schedule_if_any() const -> ustl::Ref<Schedule>;
-```
-
-The same, for a caller that has an answer for a discipline nothing implements:
-the reference is empty then, and is tested before it is called.
-
-## ours::task::SchedulerState::recompute_profile
-
-```cpp
-FORCE_INLINE
-auto recompute_profile() -> void;
-```
-
-Works the effective profile out again and takes the schedule of the discipline
-it comes out as.
-
-**Behavior**
-
-the base profile can name another discipline (Thread::override_base_profile()),
-and the thread is called through the new one from then on.
-
-**Preconditions**
-
-- The thread is not enqueued: a queue is one discipline's and holds a thread by
-  its weight.
-
 ## ours::task::SchedulerState::virtual_deadline
 
 ```cpp
@@ -191,15 +128,7 @@ FORCE_INLINE
 auto virtual_deadline() const -> SchedTime;
 ```
 
-The virtual deadline this thread is ordered by in Fair's run queue.
-
-**Behavior**
-
-an accessor because `FairRunQueue`, whose comparator reads it, is not a friend.
-It returns `vdeadline`, which Fair maintains, not `deadline`, which has no
-accessor: it is the field a future Deadline discipline would want, and belongs
-in that discipline's state. A wait queue does not read it: its key is in a unit
-every discipline shares (WaiterState::QueueKey).
+The virtual deadline that orders this thread in Fair's run queue.
 
 ## ours::task::SchedulerState::vruntime
 
@@ -227,23 +156,6 @@ Execution time charged to this thread so far: real time on a CPU, not any
 discipline's virtual time. Not comparable with Fair's `vruntime()`, the same
 quantity in virtual time: this one starts at zero and is not scaled by the
 weight.
-
-## ours::task::SchedulerState::remaining_slice
-
-```cpp
-[[nodiscard]]
-FORCE_INLINE
-auto remaining_slice() const -> SchedDuration;
-```
-
-The length of the running slice less the time charged since it started, never
-below zero.
-
-**Behavior**
-
-for a discipline that starts a slice by moving m_prev_exec_runtime, as
-round-robin does; Fair's slice is a request, kept across picks in its virtual
-deadline (Fair::slice_left()).
 
 ## ours::task::SchedulerState::last_cpu
 

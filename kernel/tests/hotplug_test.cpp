@@ -369,8 +369,8 @@ namespace {
     constexpr auto MOVED_RUNS_WITHIN = Milliseconds(50);
 
     /// A thread running on the target, free to run on one other CPU, which is
-    /// idle, is moved there as the target goes offline (Scheduler::Current::
-    /// deactivate()). With no tick, an idle CPU sleeps until something wakes
+    /// idle, is moved there as the target goes offline (Scheduler::deactivate()).
+    /// With no tick, an idle CPU sleeps until something wakes
     /// it, so the move has to.
     auto check_moved_to_idle(CpuNum const target) -> void {
         auto helper = INVALID_CPU_NUM;

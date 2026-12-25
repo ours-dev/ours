@@ -1,0 +1,81 @@
+{
+  "profiles": [
+    {
+      "name": "default",
+      "why": "What `./ours test` runs, on the boot script's own machine.",
+      "run": ["host", "dbg", "rel", "ktest"]
+    },
+    {
+      "name": "up",
+      "why": "One CPU, to tell an SMP race from any other failure.",
+      "smp": 1,
+      "run": ["dbg", "rel", "ktest"]
+    },
+    {
+      "name": "low-mem",
+      "why": "Little memory.",
+      "smp": 2,
+      "mem": 128,
+      "run": ["dbg", "rel", "ktest"]
+    },
+    {
+      "name": "kernel-ubsan",
+      "why": "The kernel built to trap on undefined behaviour.",
+      "gn_args": ["select_variant=[\"ubsan-trap\"]"],
+      "run": ["dbg", "rel", "ktest"]
+    },
+    {
+      "name": "high-mem",
+      "why": "RAM above the 4 GiB PCI hole.",
+      "mem": 3072,
+      "run": ["dbg", "rel", "ktest"]
+    },
+    {
+      "name": "numa",
+      "why": "Four memory nodes.",
+      "numa": 1,
+      "gn_args": ["mm_numa=true"],
+      "run": ["dbg", "rel", "ktest"]
+    },
+    {
+      "name": "numa-truncated",
+      "why": "More proximity domains than the kernel has nodes, and no SLIT.",
+      "numa": 33,
+      "gn_args": ["mm_numa=true"],
+      "run": ["dbg", "rel", "ktest"]
+    },
+    {
+      "name": "asan",
+      "why": "Host tests under AddressSanitizer and UBSan.",
+      "run": ["host-asan"]
+    },
+    {
+      "name": "tsan",
+      "why": "Host tests under ThreadSanitizer.",
+      "run": ["host-tsan"]
+    },
+    {
+      "name": "lsan",
+      "why": "Host tests under LeakSanitizer.",
+      "run": ["host-lsan"]
+    },
+    {
+      "name": "tysan",
+      "why": "Host tests under TypeSanitizer. Experimental and in no set: it reports inside libc++ and gtest and crashes on some tests.",
+      "run": ["host-tysan"]
+    }
+  ],
+  "sets": [
+    {
+      "name": "verify",
+      "profiles": ["asan", "tsan", "lsan", "default", "up", "low-mem", "kernel-ubsan"]
+    },
+    {
+      "name": "full",
+      "profiles": [
+        "asan", "tsan", "lsan", "default", "up", "low-mem", "kernel-ubsan",
+        "high-mem", "numa", "numa-truncated"
+      ]
+    }
+  ]
+}

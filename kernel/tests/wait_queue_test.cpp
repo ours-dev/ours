@@ -87,6 +87,55 @@ namespace {
         EXPECT_TRUE(elapsed >= TIMEOUT, "and not before its deadline");
     }
 
+    /// What a park's check saw when it ran.
+    struct CheckSeen {
+        task::WaitQueue &queue;
+        task::Thread &current;
+        usize runs = 0;
+        bool under_both_locks = false;
+    };
+
+    TA_NO_THREAD_SAFETY_ANALYSIS
+    auto look(CheckSeen &seen) -> void {
+        ++seen.runs;
+        seen.under_both_locks =
+            seen.queue.get_lock().lock().is_held() && seen.current.get_pi_lock().lock().is_held();
+    }
+
+    KTEST(WaitQueue, AParkWhoseCheckAnswersDoesNotPark) {
+        task::WaitQueue queue;
+        auto *const current = task::Thread::Current::get();
+        CheckSeen seen{queue, *current};
+        auto const status =
+            queue.park_thread(current, time::Deadline::infinite(), task::ThreadSignals::None,
+                              task::Interruptible::No, [&seen]() -> ustl::Option<Status> {
+                                  look(seen);
+                                  return ustl::some(Status::ShouldWait);
+                              });
+
+        EXPECT_EQ(status, Status::ShouldWait, "the wait ends with what the check answered");
+        EXPECT_EQ(seen.runs, 1u);
+        EXPECT_TRUE(seen.under_both_locks, "the check runs under both locks");
+        EXPECT_TRUE(current->waiter_state().wait_queue() == nullptr, "nothing was queued");
+    }
+
+    KTEST(WaitQueue, AParkWhoseCheckAnswersNothingParks) {
+        task::WaitQueue queue;
+        auto *const current = task::Thread::Current::get();
+        CheckSeen seen{queue, *current};
+        auto const deadline = time::Deadline::at(time::SteadyClock::now() + TIMEOUT);
+        auto const status =
+            queue.park_thread(current, deadline, task::ThreadSignals::None, task::Interruptible::No,
+                              [&seen]() -> ustl::Option<Status> {
+                                  look(seen);
+                                  return ustl::none();
+                              });
+
+        EXPECT_EQ(status, Status::TimeOut, "the wait ends at its deadline");
+        EXPECT_EQ(seen.runs, 1u);
+        EXPECT_TRUE(current->waiter_state().wait_queue() == nullptr, "the back-pointer is clear");
+    }
+
     KTEST(WaitQueue, OwnedWaitTimesOut) {
         task::OwnedWaitQueue queue;
         auto *const current = task::Thread::Current::get();

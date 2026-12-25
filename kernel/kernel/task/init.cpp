@@ -46,7 +46,7 @@ auto init_early() -> void {
 }
 
 /// Declares the running CPU ready to be scheduled on. Both statements reach through
-/// Scheduler::Current and Thread::Current, so they land on the CPU that executes them: they are not
+/// Scheduler::current() and Thread::Current, so they land on the CPU that executes them: they are not
 /// part of init()'s loop over cpu_possible_mask(), and each secondary runs them for itself on its
 /// way in. Without set_active() the CPU stays out of the scheduler's Active mask, which
 /// select_target_cpu() consults first, and would be handed only threads no active CPU may run. The
@@ -55,7 +55,7 @@ auto init_early() -> void {
 /// counter and never be preemptible again.
 INIT_CODE
 auto init_percpu() -> void {
-    Scheduler::Current::set_active(true);
+    Scheduler::set_active(true);
     Thread::Current::preemption_state().disable_preemption();
 }
 
@@ -68,7 +68,7 @@ auto init() -> void {
     Thread::Current::get()->set_aspace(mm::VmAspace::kernel_aspace());
 
     cpu_possible_mask().for_each([](CpuNum cpu) {
-        auto &scheduler = Scheduler::Current::get(cpu);
+        auto &scheduler = Scheduler::of(cpu);
         scheduler.init(cpu);
 
         init_idle_task_percpu(cpu);

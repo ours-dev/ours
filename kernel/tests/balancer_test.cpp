@@ -56,6 +56,48 @@ namespace {
                    Status::Ok;
     }
 
+    KTEST(Balancer, RemoteAccountingIncludesPinnedWork) {
+        CpuNum cpus[2]{};
+        usize num = 0;
+        Scheduler::peek_active_mask().for_each([&](CpuNum const cpu) {
+            if (num < 2) {
+                cpus[num++] = cpu;
+            }
+        });
+        if (num < 2) {
+            KTEST_SKIP("needs a remote run queue");
+        }
+        auto *const self = Thread::Current::get();
+        self->set_cpu_affinity_hard(CpuMask::of(cpus[0]));
+        auto const remote = cpus[1];
+        STOP.store(false, std::memory_order_relaxed);
+        Thread *workers[2]{};
+        bool started = true;
+        for (auto *&worker: workers) {
+            worker = spawn_with(CpuMask::of(remote));
+            started &= worker != nullptr && worker->resume() == Status::Ok;
+        }
+
+        // Both spinners stay runnable until STOP. Other work can come and go between reads.
+        auto const &scheduler = Scheduler::of(remote);
+        auto const count = scheduler.num_runnable();
+        auto const load = scheduler.load();
+        auto const loaded = task::SchedulerTestAccess::accounting_matches(remote);
+        STOP.store(true, std::memory_order_release);
+        bool joined = true;
+        for (auto *const worker: workers) {
+            joined &= finish(worker);
+        }
+        auto const drained = task::SchedulerTestAccess::accounting_matches(remote);
+        self->set_cpu_affinity_hard(cpu_all_mask());
+
+        ASSERT_TRUE(started && joined, "both pinned threads ran and finished");
+        EXPECT_GE(count, 2u, "both threads count even when one runs");
+        constexpr auto WEIGHT = task::priority_to_weight(task::DEFAULT_PRIORITY);
+        EXPECT_TRUE(load >= WEIGHT + WEIGHT, "both weights visible to a remote reader");
+        EXPECT_TRUE(loaded && drained, "locked totals match membership before and after exit");
+    }
+
     KTEST(Balancer, AThreadLetOntoAnIdleCpuIsTakenWithoutBeingProdded) {
         CpuNum cpu[3]{};
         usize num = 0;
@@ -219,7 +261,7 @@ namespace {
         }
 
         auto _ = Thread::Current::sleep_for(WINDOW, task::Interruptible::No);
-        auto const left = Scheduler::Current::get(crowded).num_runnable();
+        auto const left = Scheduler::of(crowded).num_runnable();
 
         STOP.store(true, std::memory_order_release);
         bool joined = true;
@@ -304,7 +346,7 @@ namespace {
     };
 
     auto held_by(CpuNum const cpu) -> usize {
-        return Scheduler::Current::get(cpu).num_runnable();
+        return Scheduler::of(cpu).num_runnable();
     }
 
     /// Stealing off and this thread on |cpu| while it lives, so that nothing moves but what a wake

@@ -47,6 +47,15 @@ inline auto write_command(Config &config, usize const index, u16 const value) ->
 Writes the command register of function |index|, and not the status register
 above it.
 
+## pci::AutoDecodeDisabler
+
+```cpp
+class AutoDecodeDisabler final
+```
+
+Keeps function |index| from answering at any of its BARs, memory and I/O, while
+it lives.
+
 ## pci::size_bar
 
 ```cpp

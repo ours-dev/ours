@@ -7,13 +7,10 @@
 #include <ours/task/thread.hpp>
 
 #include <arch/auto_interrupt_disabler.hpp>
-#include <kconcurrent/chain_lock_transaction.hpp>
 
 namespace ours::sync {
 using task::Scheduler;
 using task::Thread;
-using Transaction = kconcurrent::ChainLockTransaction;
-using ChainGuard = kconcurrent::ChainLockGuard<ChainSpinLock>;
 
 /// Every post either wakes one waiter or, if none is queued, adds one to the count: never both,
 /// never neither. That keeps "a thread waits only while the count is zero": a unit handed to a
@@ -49,45 +46,24 @@ auto Semaphore::post() -> void {
     Scheduler::unpark_thread(ustl::move(*woken));
 }
 
-/// The check and the enqueue happen under one hold of the queue lock, as in Event::wait_etc(): a
-/// post that lands before the check is seen by it, and one that lands after finds this thread
-/// queued. The PI lock is taken first and held across the park, as Event::wait_etc() does:
-/// park_thread_postamble() requires it, interrupts and preemption have to be off by then, and the
-/// PI lock is the outer one.
+/// The park looks at the count under the queue's lock, the one it enqueues under: a post that lands
+/// before the look is seen by it, and one that lands after finds this thread queued.
 auto Semaphore::wait_etc(time::Deadline const deadline, task::Interruptible const interruptible)
     -> Status {
     m_canary.verify<Self>();
 
-    auto const current_thread = Thread::Current::get();
-    auto const attempt = [&]() TA_NO_THREAD_SAFETY_ANALYSIS -> Transaction::Result<Status> {
-        ChainGuard const pi_guard{current_thread->get_pi_lock().lock()};
-        {
-            ChainGuard queue_guard{m_wq.get_lock().lock(), ChainGuard::DEFER};
-            if (!queue_guard.acquire_or_backoff()) {
-                return Transaction::Action::Backoff;
-            }
-            Transaction::finalize();
-
-            if (m_count > 0) {
-                m_count -= 1;
-                return Status::Ok;
-            }
-
-            // TimeOut here for a deadline already passed, before anything is queued: a wait with a
-            // past deadline is a poll.
-            auto const status = m_wq.park_thread_preamble_locked(
-                current_thread, deadline, task::ThreadSignals::None, interruptible);
-            if (Status::Ok != status) {
-                return status;
-            }
+    auto const take = [this]() TA_REQUIRES(m_wq.get_lock()) -> ustl::Option<Status> {
+        if (m_count == 0) {
+            return ustl::none();
         }
-
-        // Ok means a post() handed this thread its unit, which never went through the count;
-        // anything else (TimeOut, a kill, a suspend) means the thread took itself off the queue and
-        // got no unit.
-        return m_wq.park_thread_postamble(current_thread, deadline);
+        m_count -= 1;
+        return ustl::some(Status::Ok);
     };
-    return Transaction::until_done(lockdep::IrqSaveAndPreemptDisable{}, attempt);
+    // Ok from a wake means a post() handed this thread its unit, which never went through the
+    // count; anything else (TimeOut, a kill, a suspend) means the thread took itself off the queue
+    // and got no unit.
+    return m_wq.park_thread(Thread::Current::get(), deadline, task::ThreadSignals::None,
+                            interruptible, take);
 }
 
 auto Semaphore::count() -> u64 {

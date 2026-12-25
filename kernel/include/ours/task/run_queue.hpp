@@ -17,6 +17,8 @@
 #include <ours/task/scheduler_types.hpp>
 #include <ours/task/thread.hpp>
 
+#include <atomic>
+
 #include <gktl/canary.hpp>
 #include <lockdep/lock_class.hpp>
 #include <ustl/mem/container_of.hpp>
@@ -42,7 +44,7 @@ class RunQueue {
     friend class Scheduler;
 
   public:
-    /// Records that this queue's CPU is to preempt what it runs.
+    /// Requests preemption on the CPU that owns this queue.
     ///
     /// Behavior: the queue may be another CPU's, whose running thread is charged by whoever takes
     /// its lock (RunQueueGuard). Nothing is sent to that CPU.
@@ -60,20 +62,22 @@ class RunQueue {
         return m_rqlock;
     }
 
-    /// The CPU this run queue is, which need not be `Cpu::id()`: Scheduler::do_unpark_thread() runs
-    /// on the waker and changes the target's queue.
+    /// The CPU that owns this queue.
+    ///
+    /// Behavior: this can differ from `Cpu::id()` when a waker updates a remote queue.
     [[nodiscard]]
     FORCE_INLINE
-    auto which_cpu() const -> CpuNum {
+    auto cpu() const -> CpuNum {
         return m_which_cpu;
     }
 
-    /// The thread running on `which_cpu()` -- not `Thread::Current::get()`,
-    /// for the same reason. Read-only here: the writer is the context switch,
-    /// which is Scheduler's.
+    /// The thread running on this queue's CPU.
+    ///
+    /// Behavior: not Thread::Current::get(), which names the calling CPU's
+    /// thread. Read-only here: Scheduler writes it on the context switch.
     [[nodiscard]]
     FORCE_INLINE
-    auto current_thread() const -> Thread * {
+    auto current() const -> Thread * {
         return m_curr_thread;
     }
 
@@ -128,21 +132,22 @@ class RunQueue {
 
     /// Asks that |next| be the thread chosen at the next reschedule.
     ///
-    /// Behavior: for a directed yield only; a discipline's own choice is what
-    /// evaluate_next_thread() returns. A slot on the run queue and not a return value, because
-    /// Current::yield_to_thread() records this under the lock and drops it, and reschedule_common()
-    /// takes the lock again and reads it.
+    /// Behavior: the nomination and the choice are two critical sections.
+    /// Scheduler::yield_to_thread() records |next| and drops the lock;
+    /// reschedule_common() reads it. prepare_next_thread() already returns
+    /// the next thread, so this slot is the only write.
     FORCE_INLINE
-    auto nominate_next_thread(Thread *next) -> void {
+    auto nominate(Thread *next) -> void {
         m_next_thread = next;
     }
 
-    /// Sets this CPU's preemption deadline |delta| past the scheduler's last reading of the clock,
-    /// taken with the run queue lock (RunQueueGuard): the end of the running thread's slice.
+    /// Sets this CPU's preemption deadline |delta| past the last clock reading.
     ///
-    /// Pre:
-    ///   - This is the executing CPU's queue. A CPU can arm only its own timer device
-    ///     (TimerQueue::set_preemption_deadline()).
+    /// Behavior: the deadline is the end of the running thread's slice, kept
+    /// in the CPU's timer queue (SchedClock::set_preemption_deadline()). It
+    /// applies to the CPU executing this call, not to cpu(): TimerQueue::get()
+    /// has no CpuNum. A remote RunQueue would arm the wrong CPU; debug builds
+    /// assert that cpu() is Cpu::id().
     FORCE_INLINE
     auto set_preemption_deadline(SchedDuration delta) -> void {
         DEBUG_ASSERT(m_which_cpu == CpuNum(Cpu::id()));
@@ -160,11 +165,35 @@ class RunQueue {
     }
 
   private:
+    [[nodiscard]]
+    auto num_runnable() const -> usize {
+        return m_num_runnable.load(std::memory_order_relaxed);
+    }
+
+    [[nodiscard]]
+    auto total_weight() const -> Weight {
+        return m_total_weight.load(std::memory_order_relaxed);
+    }
+
+    TA_REQUIRES(m_rqlock)
+    auto account_enqueue(Weight const weight) -> void {
+        m_num_runnable.store(num_runnable() + 1, std::memory_order_relaxed);
+        m_total_weight.store(total_weight() + weight, std::memory_order_relaxed);
+    }
+
+    TA_REQUIRES(m_rqlock)
+    auto account_dequeue(Weight const weight) -> void {
+        auto const count = num_runnable();
+        DEBUG_ASSERT(count > 0, "Dequeueing from empty runqueue on CPU[{}]", m_which_cpu);
+        m_num_runnable.store(count - 1, std::memory_order_relaxed);
+        m_total_weight.store(total_weight() - weight, std::memory_order_relaxed);
+    }
+
     /// Calls |visit| on every thread queued on this CPU, over every
     /// discipline's queue, until it answers false: the scheduler's view of
     /// what waits here, for a question no discipline orders by -- which
     /// threads may run on another CPU, as this one goes offline
-    /// (Scheduler::Current::deactivate()). The running thread is not queued
+    /// (Scheduler::deactivate()). The running thread is not queued
     /// and is not visited. Each discipline's queue type supplies its part of
     /// the walk (for_each()).
     ///
@@ -187,8 +216,13 @@ class RunQueue {
 
     SchedClock m_clock_source;
 
-    Weight m_total_weight;
-    usize m_num_queued_threads;
+    // The lock serializes writers. Unlocked readers need independent hints, not a snapshot
+    // or publication of the threads themselves.
+    std::atomic<Weight> m_total_weight{};
+    std::atomic<usize> m_num_runnable{};
+    static_assert(decltype(m_total_weight)::is_always_lock_free);
+    static_assert(decltype(m_num_runnable)::is_always_lock_free);
+
     Thread *m_prev_thread;
     Thread *m_curr_thread;
     Thread *m_next_thread;

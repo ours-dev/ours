@@ -34,6 +34,7 @@
 // inside at once lose an increment, and a walk that never gave way, or never
 // stopped giving way, is a thread that does not finish.
 #include <ours/cpu.hpp>
+#include <ours/ipi_service.hpp>
 #include <ours/lockdep.hpp>
 #include <ours/mm/alloc_flags.hpp>
 #include <ours/sync/chain_spin_lock.hpp>
@@ -1410,6 +1411,29 @@ namespace {
         Parker parker[2];
     };
 
+    /// A wake of two threads onto another CPU, and what its CPU sent for it.
+    struct BatchWake {
+        OwnedWaitQueue queue;
+        Parker parker[2];
+        u64 sends = 0;
+        std::atomic<bool> done{false};
+    };
+
+    auto batch_waking_routine(void *arg) -> i32 {
+        auto &wake = *static_cast<BatchWake *>(arg);
+        {
+            // Nothing else on this CPU sends between the two counts.
+            task::AutoPreemptDisabler const no_preemption;
+            arch::AutoInterruptDisabler const no_interrupts;
+            auto const before = IpiService::num_resched_sends(Cpu::id());
+            auto _ = wake.queue.wake_threads(2, OwnedWaitQueue::default_wake_hook(),
+                                             OwnedWaitQueue::WakeOption::None);
+            wake.sends = IpiService::num_resched_sends(Cpu::id()) - before;
+        }
+        wake.done.store(true, std::memory_order_release);
+        return 0;
+    }
+
     constexpr Step LINK_ALL[] = {
         {true, true, 0, "owner of Q0 added"}, {true, true, 1, "owner of Q1 added"},
         {false, true, 0, "T0 waits"},         {false, true, 1, "T1 waits"},
@@ -2195,6 +2219,44 @@ namespace {
 
     /// A wake that assigns the owner takes the old one away, and gives the
     /// queue to the thread it wakes, carrying what the rest weigh.
+    /// Asked for each thread, a CPU starts the first and takes itself from it for the
+    /// second.
+    KTEST(PiWake, AWakeOfSeveralThreadsAsksTheirCpuOnce) {
+        if (Cpu::num_online_cpus() < 2) {
+            KTEST_SKIP("needs at least two online CPUs");
+        }
+
+        auto *const wake = new (mm::ALLOC_KERNEL) BatchWake{};
+        ASSERT_NONNULL(wake, "allocate the wake");
+        for (auto &parker: wake->parker) {
+            ASSERT_TRUE(spawn_parker(parker, wake->queue, nullptr, task::DEFAULT_PRIORITY, 1),
+                        "spawn a parker");
+            if (!park(parker)) {
+                FAIL("a parker parks; leaking the wake");
+            }
+        }
+
+        auto *const waker =
+            Thread::spawn("pi-wake", batch_waking_routine, wake, task::DEFAULT_PRIORITY);
+        ASSERT_NONNULL(waker, "spawn the waker");
+        waker->set_cpu_affinity_hard(CpuMask::of(static_cast<CpuNum>(0)));
+        auto _ = waker->detach();
+        auto _ = waker->resume();
+
+        auto const started = time::SteadyClock::now();
+        while (!wake->done.load(std::memory_order_acquire)) {
+            if (timed_out(started)) {
+                FAIL("the waker finishes; leaking the wake");
+            }
+            auto _ = Thread::Current::sleep_for(POLL_INTERVAL, task::Interruptible::No);
+        }
+        if (!parkers_back(wake->parker, 2)) {
+            FAIL("both parkers come back; leaking the wake");
+        }
+        EXPECT_EQ(wake->sends, 1u, "the wake sends its reschedule requests once");
+        delete wake;
+    }
+
     KTEST(PiWake, AHandOffMakesTheWokenThreadTheOwner) {
         auto *const fixture = new (mm::ALLOC_KERNEL) Fixture{};
         ASSERT_NONNULL(fixture, "allocate the fixture");
@@ -2754,7 +2816,7 @@ namespace {
                 break;
             }
             // Nothing else sends this CPU one while the spinners keep it busy.
-            auto const before = task::Scheduler::Current::num_profile_reschedules(SPINNERS_CPU);
+            auto const before = SchedulerTestAccess::num_profile_reschedules(SPINNERS_CPU);
             for (usize i = 0; i < 2 * PROFILE_CHANGES; ++i) {
                 auto priority = task::DEFAULT_PRIORITY;
                 // Ends raised, so that the last change of each is seen in its
@@ -2765,8 +2827,7 @@ namespace {
                 c->spinner[i % 2].thread->override_base_profile(
                     task::BaseProfile(static_cast<i32>(priority)));
             }
-            auto const sent =
-                task::Scheduler::Current::num_profile_reschedules(SPINNERS_CPU) - before;
+            auto const sent = SchedulerTestAccess::num_profile_reschedules(SPINNERS_CPU) - before;
             auto const end = SchedulerTestAccess::running(SPINNERS_CPU);
             // The round waits for nothing the spinners' CPU does, so it is judged as well if the
             // host lets that CPU stand still.

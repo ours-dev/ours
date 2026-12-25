@@ -25,7 +25,7 @@ class-wide: `friend class Fair` would hand Fair every field.
 auto mark_preempt_pending() -> void;
 ```
 
-Records that this queue's CPU is to preempt what it runs.
+Requests preemption on the CPU that owns this queue.
 
 **Behavior**
 
@@ -51,28 +51,34 @@ not compile. Nothing stops a discipline from taking the lock itself.
 
 - `TA_RETURN_CAPABILITY(m_rqlock)`
 
-## ours::task::RunQueue::which_cpu
+## ours::task::RunQueue::cpu
 
 ```cpp
 [[nodiscard]]
 FORCE_INLINE
-auto which_cpu() const -> CpuNum;
+auto cpu() const -> CpuNum;
 ```
 
-The CPU this run queue is, which need not be `Cpu::id()`:
-Scheduler::do_unpark_thread() runs on the waker and changes the target's queue.
+The CPU that owns this queue.
 
-## ours::task::RunQueue::current_thread
+**Behavior**
+
+this can differ from `Cpu::id()` when a waker updates a remote queue.
+
+## ours::task::RunQueue::current
 
 ```cpp
 [[nodiscard]]
 FORCE_INLINE
-auto current_thread() const -> Thread *;
+auto current() const -> Thread *;
 ```
 
-The thread running on `which_cpu()` -- not `Thread::Current::get()`, for the
-same reason. Read-only here: the writer is the context switch, which is
-Scheduler's.
+The thread running on this queue's CPU.
+
+**Behavior**
+
+not Thread::Current::get(), which names the calling CPU's thread. Read-only
+here: Scheduler writes it on the context switch.
 
 ## ours::task::RunQueue::queue
 
@@ -118,21 +124,21 @@ takes the CPU, where the interval since the mark belongs to the thread being
 replaced and has already been charged to it; folding the two together would
 charge that interval twice, once to each.
 
-## ours::task::RunQueue::nominate_next_thread
+## ours::task::RunQueue::nominate
 
 ```cpp
 FORCE_INLINE
-auto nominate_next_thread(Thread *next) -> void;
+auto nominate(Thread *next) -> void;
 ```
 
 Asks that |next| be the thread chosen at the next reschedule.
 
 **Behavior**
 
-for a directed yield only; a discipline's own choice is what
-evaluate_next_thread() returns. A slot on the run queue and not a return value,
-because Current::yield_to_thread() records this under the lock and drops it, and
-reschedule_common() takes the lock again and reads it.
+the nomination and the choice are two critical sections.
+Scheduler::yield_to_thread() records |next| and drops the lock;
+reschedule_common() reads it. prepare_next_thread() already returns the next
+thread, so this slot is the only write.
 
 ## ours::task::RunQueue::set_preemption_deadline
 
@@ -141,14 +147,14 @@ FORCE_INLINE
 auto set_preemption_deadline(SchedDuration delta) -> void;
 ```
 
-Sets this CPU's preemption deadline |delta| past the scheduler's last reading of
-the clock, taken with the run queue lock (RunQueueGuard): the end of the running
-thread's slice.
+Sets this CPU's preemption deadline |delta| past the last clock reading.
 
-**Preconditions**
+**Behavior**
 
-- This is the executing CPU's queue. A CPU can arm only its own timer device
-  (TimerQueue::set_preemption_deadline()).
+the deadline is the end of the running thread's slice, kept in the CPU's timer
+queue (SchedClock::set_preemption_deadline()). It applies to the CPU executing
+this call, not to cpu(): TimerQueue::get() has no CpuNum. A remote RunQueue
+would arm the wrong CPU; debug builds assert that cpu() is Cpu::id().
 
 ## ours::task::RunQueue::clear_preemption_deadline
 

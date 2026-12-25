@@ -30,12 +30,18 @@ manual scans. Run any Python script with `--help` for exact flags.
 
 ## Boot, Test & Debug
 
-- `./ours` — The one command line: `build`, `test` (`--all`, `--full`,
-  `--variant NAME` for one sanitizer or machine, `--list` for their names),
+- `./ours` — The one command line: `build`, `test` (`--profile NAME` for a
+  machine, build or set of `build/profiles.json`, `--list` for their names),
   `coverage`, `package`, and the commands that run one script, listed by
   `./ours --help`. A new script gets a command there.
 - `.agents/skills/verify/scripts/boot_check.py` — Standard verification:
   build, host tests, dual-image QEMU boot (`dbg` + `rel`), and `ktest all`.
+  `./ours test NAME...` runs only the tests named (`Suite.Case` or a host
+  program's `//label`). `--repeat N` stops at the first failing run;
+  `--profile NAME` picks a machine and build of `build/profiles.json`, and
+  `--smp`, `--mem`, `--numa`, `--disk` override the machine.
+- `./ours check [--fix] [--base REV]` — Format, clang-tidy, document and
+  comment checks of the files you changed.
 - `ninja -C <out> verify` — Host tests, plain and under sanitizers, and
   the boot matrix as build steps (`build/verify/BUILD.gn`); `verify_full` adds
   large memory and NUMA. `ninja -C <out> coverage` reports coverage.

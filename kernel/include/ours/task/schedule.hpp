@@ -22,7 +22,7 @@ enum class EnqueueOptions {
     /// Paired with DequeueOptions::Sleep. Make thread runnable.
     WakeUp = 1_bit,
 
-    /// The thread comes from another run queue. Scheduler::activate_thread() adds it for one that
+    /// The thread comes from another run queue. Scheduler::attach_thread() adds it for one that
     /// is Migrating.
     Migrated = 2_bit,
 
@@ -51,7 +51,7 @@ enum class DequeueOptions {
     /// Paired with EnqueueOptions::WakeUp. Make thread no longer runnable.
     Sleep = 1_bit,
 
-    /// The thread leaves for another run queue. Passed by no caller: Scheduler::deactivate_thread()
+    /// The thread leaves for another run queue. Passed by no caller: Scheduler::detach_thread()
     /// is called with None.
     Migrating = 2_bit,
 
@@ -115,7 +115,9 @@ USTL_DYN_MEMBER(SliceLeft, slice_left, TA_REQUIRES(first.lock()));
 /// Behavior: called by nobody, as a slice ends at the CPU's preemption deadline.
 USTL_DYN_MEMBER(OnThreadTick, on_thread_tick, TA_REQUIRES(first.lock()));
 
-/// [Required] The number of threads queued on |rq|'s CPU for this discipline.
+/// [Required] Number of threads queued on |rq|'s CPU for this discipline.
+///
+/// Behavior: a wake can query a remote queue, so the count is for |rq|, not the waker's CPU.
 USTL_DYN_MEMBER(NumQueued, num_queued, TA_REQUIRES(first.lock()));
 
 /// [Optional, does nothing] |curr| yields the CPU.
@@ -203,14 +205,10 @@ using Schedule = ustl::Dyn<
     ustl::Method<SelectTargetCpu, auto(Thread *, CpuMask const &)->CpuNum>,
     ustl::Method<MigrateThread, auto(Thread *, CpuNum)->Status>>;
 
-/// The schedule that implements |discipline|, or an empty reference when none
-/// does -- Deadline has none today. It is the one place that knows which class
-/// each discipline is; a thread's SchedulerState holds the answer for its own
-/// discipline (SchedulerState::schedule()), so a call on a thread does not ask
-/// again.
+/// The implementation of |discipline|, or an empty reference for an unsupported discipline.
 ///
-/// Defined in scheduler.cpp, where the choice of the normal discipline is made
-/// at build time (`sched_normal_discipline`).
+/// Behavior: `sched_normal_discipline` selects the Normal implementation at build time.
+/// SchedulerState caches the result until the effective profile changes.
 auto find_schedule(Discipline discipline) -> ustl::Ref<Schedule>;
 
 } // namespace ours::task

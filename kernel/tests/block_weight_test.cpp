@@ -31,6 +31,7 @@
 #include <atomic>
 
 #include "scheduler_test_access.hpp"
+#include "wait_queue_test_access.hpp"
 #include <arch/auto_interrupt_disabler.hpp>
 #include <arch/spin_hint.hpp>
 #include <heap/new.hpp>
@@ -111,8 +112,6 @@ namespace {
     auto sleeper_routine(void *arg) -> i32 {
         auto &sleeper = *static_cast<Sleeper *>(arg);
         auto *const curr = Thread::Current::get();
-        auto const deadline = time::Deadline::infinite();
-
         sleeper.mutex.acquire();
         {
             // What a CPU keeps from here to the switch: an interrupt that found the thread asleep
@@ -128,8 +127,7 @@ namespace {
                     return ChainLockTransaction::Action::Backoff;
                 }
                 ChainLockTransaction::finalize();
-                auto _ = sleeper.queue.park_thread_preamble_locked(
-                    curr, deadline, task::ThreadSignals::None, task::Interruptible::No);
+                auto _ = task::WaitQueueTestAccess::enqueue_locked(sleeper.queue, curr);
                 return ChainLockTransaction::Done{};
             };
             ChainLockTransaction::until_done(lockdep::IrqSaveAndPreemptDisable{}, fall_asleep);
@@ -143,7 +141,7 @@ namespace {
 
             Guard<sync::ChainSpinLock, lockdep::IrqSaveAndPreemptDisable> const guard{
                 curr->get_pi_lock()};
-            auto _ = sleeper.queue.park_thread_postamble(curr, deadline);
+            auto _ = task::WaitQueueTestAccess::park(sleeper.queue, curr);
         }
         sleeper.mutex.release();
         return 0;

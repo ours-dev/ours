@@ -1,0 +1,158 @@
+# As stage1.csv, one boot of 4 rounds, with task::AutoEagerReschedDisabler held over serve_waiters()'s transaction (an experiment, not in the tree).
+case,metric,unit,value
+read-alone,h wait,ms,105.128
+read-1-medium,h wait,ms,116.512
+read-1-medium,stretch,x,1.255
+read-2-medium,h wait,ms,131.963
+read-2-medium,stretch,x,1.405
+read-2-medium-boosted,h wait,ms,118.763
+read-2-medium-boosted,stretch,x,1.285
+write-alone,h wait,ms,99.335
+write-1-medium,h wait,ms,113.722
+write-1-medium,stretch,x,1.213
+write-2-medium,h wait,ms,129.858
+write-2-medium,stretch,x,1.405
+write-2-medium-boosted,h wait,ms,115.963
+write-2-medium-boosted,stretch,x,1.259
+read-alone,h wait,ms,102.949
+read-1-medium,h wait,ms,122.628
+read-1-medium,stretch,x,1.311
+read-2-medium,h wait,ms,130.903
+read-2-medium,stretch,x,1.420
+read-2-medium-boosted,h wait,ms,114.378
+read-2-medium-boosted,stretch,x,1.240
+write-alone,h wait,ms,103.590
+write-1-medium,h wait,ms,116.043
+write-1-medium,stretch,x,1.261
+write-2-medium,h wait,ms,131.021
+write-2-medium,stretch,x,1.418
+write-2-medium-boosted,h wait,ms,117.997
+write-2-medium-boosted,stretch,x,1.286
+read-alone,h wait,ms,103.379
+read-1-medium,h wait,ms,119.309
+read-1-medium,stretch,x,1.298
+read-2-medium,h wait,ms,131.307
+read-2-medium,stretch,x,1.425
+read-2-medium-boosted,h wait,ms,118.147
+read-2-medium-boosted,stretch,x,1.288
+write-alone,h wait,ms,104.523
+write-1-medium,h wait,ms,118.953
+write-1-medium,stretch,x,1.298
+write-2-medium,h wait,ms,130.978
+write-2-medium,stretch,x,1.404
+write-2-medium-boosted,h wait,ms,116.212
+write-2-medium-boosted,stretch,x,1.276
+3r-1w,writes,1/s,911.011
+3r-1w,w wait mean,us,555.063
+3r-1w,w wait longest,us,650.000
+3r-1w,w release,us,18.789
+3r-1w,w wake,us,44.596
+3r-1w,reads,1/s,2727.055
+3r-1w,together,readers,3.000
+3r-1w,r wait mean,us,566.448
+3r-1w,r wait longest,us,702.000
+3r-1w,r wake,us,41.667
+2r-2w,writes,1/s,923.429
+2r-2w,w wait mean,us,1624.257
+2r-2w,w wait longest,us,1732.000
+2r-2w,w release,us,16.008
+2r-2w,least,%,49.892
+2r-2w,w wake,us,36.359
+2r-2w,reads,1/s,1846.858
+2r-2w,together,readers,2.000
+2r-2w,r wait mean,us,549.651
+2r-2w,r wait longest,us,631.000
+2r-2w,r wake,us,39.101
+6r-2w,writes,1/s,605.665
+6r-2w,w wait mean,us,2191.496
+6r-2w,w wait longest,us,2443.000
+6r-2w,w release,us,588.848
+6r-2w,least,%,50.000
+6r-2w,w wake,us,39.062
+6r-2w,reads,1/s,3630.009
+6r-2w,together,readers,4.000
+6r-2w,r wait mean,us,1123.284
+6r-2w,r wait longest,us,1401.000
+6r-2w,r wake,us,44.032
+0r-2w,writes,1/s,1849.789
+0r-2w,w wait mean,us,567.691
+0r-2w,w wait longest,us,750.000
+0r-2w,w release,us,11.189
+0r-2w,least,%,49.946
+0r-2w,w wake,us,40.082
+3r-1w,writes,1/s,907.810
+3r-1w,w wait mean,us,556.958
+3r-1w,w wait longest,us,755.000
+3r-1w,w release,us,19.608
+3r-1w,w wake,us,46.909
+3r-1w,reads,1/s,2723.431
+3r-1w,together,readers,3.000
+3r-1w,r wait mean,us,569.353
+3r-1w,r wait longest,us,918.000
+3r-1w,r wake,us,42.054
+2r-2w,writes,1/s,907.830
+2r-2w,w wait mean,us,1656.832
+2r-2w,w wait longest,us,2067.000
+2r-2w,w release,us,20.978
+2r-2w,least,%,49.890
+2r-2w,w wake,us,45.406
+2r-2w,reads,1/s,1815.660
+2r-2w,together,readers,2.000
+2r-2w,r wait mean,us,566.959
+2r-2w,r wait longest,us,873.000
+2r-2w,r wake,us,46.791
+6r-2w,writes,1/s,603.597
+6r-2w,w wait mean,us,2197.372
+6r-2w,w wait longest,us,2622.000
+6r-2w,w release,us,591.825
+6r-2w,least,%,49.834
+6r-2w,w wake,us,39.359
+6r-2w,reads,1/s,3621.586
+6r-2w,together,readers,4.000
+6r-2w,r wait mean,us,1127.259
+6r-2w,r wait longest,us,1446.000
+6r-2w,r wake,us,44.491
+0r-2w,writes,1/s,1775.274
+0r-2w,w wait mean,us,601.793
+0r-2w,w wait longest,us,1501.000
+0r-2w,w release,us,20.819
+0r-2w,least,%,50.000
+0r-2w,w wake,us,61.961
+3r-1w,writes,1/s,873.787
+3r-1w,w wait mean,us,588.212
+3r-1w,w wait longest,us,936.000
+3r-1w,w release,us,25.221
+3r-1w,w wake,us,65.519
+3r-1w,reads,1/s,2623.357
+3r-1w,together,readers,3.000
+3r-1w,r wait mean,us,605.104
+3r-1w,r wait longest,us,1008.000
+3r-1w,r wake,us,52.623
+2r-2w,writes,1/s,895.930
+2r-2w,w wait mean,us,1682.282
+2r-2w,w wait longest,us,2112.000
+2r-2w,w release,us,23.044
+2r-2w,least,%,49.888
+2r-2w,w wake,us,55.277
+2r-2w,reads,1/s,1795.851
+2r-2w,together,readers,2.000
+2r-2w,r wait mean,us,577.203
+2r-2w,r wait longest,us,990.000
+2r-2w,r wake,us,49.022
+6r-2w,writes,1/s,575.747
+6r-2w,w wait mean,us,2312.840
+6r-2w,w wait longest,us,2931.000
+6r-2w,w release,us,634.896
+6r-2w,least,%,49.826
+6r-2w,w wake,us,60.506
+6r-2w,reads,1/s,3450.501
+6r-2w,together,readers,3.996
+6r-2w,r wait mean,us,1201.978
+6r-2w,r wait longest,us,1846.000
+6r-2w,r wake,us,66.128
+0r-2w,writes,1/s,1732.465
+0r-2w,w wait mean,us,623.836
+0r-2w,w wait longest,us,931.000
+0r-2w,w release,us,26.312
+0r-2w,least,%,50.000
+0r-2w,w wake,us,75.570

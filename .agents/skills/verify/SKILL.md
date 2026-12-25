@@ -52,10 +52,52 @@ the end, so QEMU was sent nmi: lockup report, ...`, with the report printed
 under it and kept in the log (see "Reading a lockup report" below). A boot
 already quiet when its timeout comes is let run until it is NMI'd.
 
+Names after the flags run only those tests, for the loop while a change is
+being made; the check before a commit is the whole run, without names.
+
+```bash
+./ours test 'Steal.*'                          # Suite.Case
+./ours test //kernel/mm/tests:address-smoke    # a host program, by its label
+```
+
+A `Suite.Case` name is looked for among the kernel's tests and the gtest cases
+of the host programs; a host program with its own `main` is named by label
+only. Quote a name with `*` in it. It builds first, boots QEMU only when a name
+means a kernel test (the dbg image alone, for `ktest`), and a name that matches
+nothing fails the run before anything runs.
+
 Flags: `--out out/<dir>` (configured automatically if new), `--no-build`,
 `--only dbg|rel`, `--timeout N`, `--no-tests` (skip the host and kernel tests,
-for a loop of boots only; never for the check before a commit). `SMP=1`,
-`NUMA=1` and the other `scripts/qemu_boot.py` variables pass through.
+for a loop of boots only; never for the check before a commit).
+
+`--repeat N` runs the tests, named or all of them, up to N times after one
+build and stops at the first run that fails, so the logs left are that run's.
+Use it for a flaky test instead of a shell loop:
+
+```bash
+./ours test 'Steal.*' --repeat 50
+./ours test --smp 1 --repeat 20
+```
+
+`--profile NAME` picks a profile of `build/profiles.json`: the machine, the
+build and what is run there. `./ours test --list` names them; without it,
+`default`. `up`, `low-mem`, `high-mem`, `kernel-ubsan`, `numa` and
+`numa-truncated` boot, run directly and take the flags and names above; `asan`,
+`tsan`, `lsan` and `tysan` are sanitized host tests; the sets `verify` and
+`full` run several as ninja steps (below). Add a machine or a build there, not
+in a command or a CI file.
+
+```bash
+./ours test --profile up
+./ours test --profile numa 'Steal.*' --repeat 20
+./ours emu start --profile numa
+```
+
+A profile's machine wins over environment variables of `scripts/qemu_boot.py`,
+and a flag wins over both: `--smp N`, `--mem MB`, `--numa [N]`, `--memless K`,
+`--slit`, `--disk FILE`. A profile or flag that needs other build arguments
+builds in a directory of its own inside `--out`, such as
+`out/bringup.x86/verify-numa`.
 
 `NUMA=1` is what builds the four-node machine, and it decides the topology on
 its own: it is read from the environment by `scripts/qemu_boot.py` and nothing
@@ -67,11 +109,12 @@ that parse reads. Either one alone gives a single node, and so does forgetting
 it on the second of two commands: it has to be on `kshell_run.py` too, which
 passes the environment through rather than inferring it.
 
+The `numa` profile does both. `./ours ktest` takes no profile, so a command on
+that machine needs the variable and the directory the profile built:
+
 ```bash
-./ours configure bringup.x86 --out out/numa.x86 --args 'mm_numa=true'
-NUMA=1 ./ours test \
-  --out out/numa.x86
-NUMA=1 ./ours ktest --out out/numa.x86 pmnode.test
+./ours test --profile numa
+NUMA=1 ./ours ktest --out out/bringup.x86/verify-numa 'ktest sel=PmNode.*'
 ```
 
 A four-node boot is the only way to exercise the fallback order, a node's hard
@@ -98,11 +141,12 @@ cheapest way to run the clamp in `srat.cpp`.
 the CPUs dealt out in blocks over every node. It is the only machine with a
 CPU on a proximity domain that owns no memory, the case
 `NodePlacement::seed_from_firmware()` in `kernel/mm/node_placement.cpp` (reached
-through `claim_unplaced_cpus()`) and the `pmnode.test` verdict "every CPU the
+through `claim_unplaced_cpus()`) and the `PmNode.MatchesTheMachineItRunsOn`
+verdict "every CPU the
 firmware placed on a node with no memory runs from one that exists" are for:
 
 ```bash
-NUMA=2 MEMLESS=1 ./ours ktest --out out/numa.x86 pmnode.test
+NUMA=2 MEMLESS=1 ./ours ktest --out out/bringup.x86/verify-numa 'ktest sel=PmNode.*'
 ```
 
 Run it with and without `SLIT=1`. With the existence check in
@@ -111,13 +155,15 @@ was claimed by node 1, which does not exist`) in both forms, while the rel
 image boots without a symptom: its assertions are compiled out, so only the
 dbg image can tell.
 
-All of these need the `mm_numa = true` build above. On the default build they
-boot, pass and test nothing, because `MAX_NODES` is 1 and the SRAT parse is not
-compiled in. A NUMA boot whose `dbg.log` has no `numa: the ACPI SRAT
-describes` line was not one.
+All of these need the `mm_numa = true` build of the `numa` profile. On the
+default build they boot, pass and test nothing, because `MAX_NODES` is 1 and
+the SRAT parse is not compiled in. A NUMA boot whose `dbg.log` has no
+`numa: the ACPI SRAT describes` line was not one.
 
 For C++ edits, `cpp-write-and-verify` (clang-format and clang-tidy) comes
-first; this skill checks behaviour, that one checks the source.
+first; this skill checks behaviour, that one checks the source. `./ours check`
+runs those, the document and comment checks over everything you changed;
+`--fix` rewrites layout, `--base REV` also takes your commits since REV.
 
 ## One machine, many sessions
 
@@ -149,14 +195,15 @@ never use them. `OURS_GATE=0` skips the queue;
 prebuilt/ninja/ninja -C out/bringup.x86 verify
 ```
 
-runs, as build steps, the host tests (plain, under ASan with UBSan, under TSan
-and under LSan) and the dbg and rel boots with 4 CPUs, 1 CPU, 128 MiB and the
-kernel UBSan build. `verify_full` adds 3 GiB and the two NUMA machines. A step
-that passed is not run again until what it reads changes.
-`build/verify/BUILD.gn` is the list. One step of it
-runs alone as `./ours test --variant <name>` (`tsan`, `kernel-ubsan`, `up`;
-`./ours test --list` names them). It takes several boots, so it is for the
-end of a change; `boot_check.py` above stays the quick loop. `ninja -C <out>
+runs, as build steps, the profiles of the `verify` set: the host tests (plain,
+under ASan with UBSan, under TSan and under LSan) and the boots with 4 CPUs,
+1 CPU, 128 MiB and the kernel UBSan build. `./ours test --profile verify` is
+the same command; `full` (`verify_full`) adds 3 GiB and the two NUMA machines.
+A step that passed is not run again until what it reads changes.
+`build/verify/BUILD.gn` makes a step of each profile that boots, chained in the
+file's order, so a set's boots are the first of the file. It takes several
+boots, so it is for the end of a change; `./ours test` above stays the quick
+loop. `ninja -C <out>
 coverage` prints the line coverage of the host tests and of the kernel's
 tests. The sanitizer runtimes come from `scripts/fetch_llvm_runtimes.py --only
 asan --only ubsan --only tsan --only lsan --only tysan`.
@@ -236,34 +283,27 @@ executables link the compiler's own static libc++
 
 ## Kernel tests
 
-The kernel's `*.test` commands (`//kernel/commands`) do not run at boot.
-After a change to what one covers, run it on the dbg image, after the build:
-
-```bash
-./ours ktest --out out/<dir> vmosnapshot.test
-```
-
-Only the dbg image has a kernel shell. Since the interactive user shell
-(`ead5d12f`), the rel image's COM1 belongs to the user shell
-(`kernel.shell=false`), which takes `vmosnapshot.test` for a program in
-`bin/` and answers "no such program". dbg is also the image with the
-assertions a test relies on.
-
-It boots the image in `--out` without building it, types the commands once
-the boot ends, and exits 0 if every one passed: no FAILED or error line, and
-a test's own `<name>: ok` line. A misspelt test name is a FAIL, after
-`--command-timeout`. Logs go to `$TMPDIR/ours-kshell-<out>-<hash>/`, where
-the hash is of the build directory's full path, so worktrees that all build
-into `out/bringup.x86` do not share one; the run prints the path.
-
-The kernel test interface (`//kernel/lib/ktest`) is run the same way, with
-the same script; nothing about the image or the console changes:
+The kernel's tests (`KTEST`, `//kernel/lib/ktest`) do not run at boot. After
+a change to what one covers, run it on the dbg image, after the build:
 
 ```bash
 ./ours ktest --out out/<dir> 'ktest sel=list'
 ./ours ktest --out out/<dir> 'ktest sel=all'
 ./ours ktest --out out/<dir> 'ktest sel=Sched.*:-Sched.Slow'
 ```
+
+Only the dbg image has a kernel shell. Since the interactive user shell
+(`ead5d12f`), the rel image's COM1 belongs to the user shell
+(`kernel.shell=false`), which takes `ktest` for a program in `bin/` and
+answers "no such program". dbg is also the image with the assertions a test
+relies on.
+
+It boots the image in `--out` without building it, types the commands once
+the boot ends, and exits 0 if every one passed. A command fails on a FAILED or
+error line, and the shell logs one for a name it does not know. Logs go to
+`$TMPDIR/ours-kshell-<out>-<hash>/`, where the hash is of the build
+directory's full path, so worktrees that all build into `out/bringup.x86` do
+not share one; the run prints the path.
 
 The script knows that grammar: a run ends at its `ktest: SUMMARY` line and
 passes only if the summary is present, `failed=0` and at least one test ran;
@@ -351,10 +391,11 @@ address order. The walk follows frame pointers within the running thread's
 kernel stack, so it misses a leaf function's caller and stops at a stack it
 cannot see.
 
-To hunt an intermittent hang, loop `kshell_run.py` over the commands the hang
-was seen in, capped, stopping at the first run that fails: a run that hangs
-is NMI'd and leaves its report in the log. Each run writes over the last
-one's log, which is why the loop stops at the first failure.
+To hunt an intermittent hang in a ktest or a host program, use `./ours test
+NAME --repeat N`. For another kernel-shell command, loop `kshell_run.py` over
+it, capped, stopping at the first run that fails. A run that hangs is NMI'd
+and leaves its report in the log; each run writes over the last one's log,
+which is why both stop at the first failure.
 
 ## Gotchas
 

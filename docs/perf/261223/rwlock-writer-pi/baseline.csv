@@ -1,0 +1,1560 @@
+# dbg image (kernel.dev.dbg_1.obi), bringup product, QEMU TCG with 4 CPUs, Fair, lockdep off; not hardware numbers.
+# 4da916d58 plus rwlock.bench with the writers-only case: sync::RwLock unchanged.
+# Command of every boot: SMP=4 python3 scripts/kshell_run.py --out out/rwlock-fair --command-timeout 900 'log verb=level level=info' 'rwlock.bench csv rounds=11'
+# Three boots, in order; the warm-up round of each is not here.
+case,metric,unit,value
+read-alone,h wait,ms,102.539
+read-1-medium,h wait,ms,591.902
+read-1-medium,stretch,x,6.025
+read-2-medium,h wait,ms,1127.998
+read-2-medium,stretch,x,11.425
+read-2-medium-boosted,h wait,ms,146.054
+read-2-medium-boosted,stretch,x,1.430
+write-alone,h wait,ms,102.102
+write-1-medium,h wait,ms,593.754
+write-1-medium,stretch,x,6.044
+write-2-medium,h wait,ms,1143.544
+write-2-medium,stretch,x,11.427
+write-2-medium-boosted,h wait,ms,149.953
+write-2-medium-boosted,stretch,x,1.439
+read-alone,h wait,ms,102.147
+read-1-medium,h wait,ms,594.916
+read-1-medium,stretch,x,6.027
+read-2-medium,h wait,ms,1105.948
+read-2-medium,stretch,x,11.157
+read-2-medium-boosted,h wait,ms,150.179
+read-2-medium-boosted,stretch,x,1.468
+write-alone,h wait,ms,102.287
+write-1-medium,h wait,ms,599.461
+write-1-medium,stretch,x,6.095
+write-2-medium,h wait,ms,1160.792
+write-2-medium,stretch,x,11.671
+write-2-medium-boosted,h wait,ms,144.373
+write-2-medium-boosted,stretch,x,1.416
+read-alone,h wait,ms,102.633
+read-1-medium,h wait,ms,595.354
+read-1-medium,stretch,x,6.008
+read-2-medium,h wait,ms,1141.449
+read-2-medium,stretch,x,11.385
+read-2-medium-boosted,h wait,ms,153.734
+read-2-medium-boosted,stretch,x,1.501
+write-alone,h wait,ms,103.467
+write-1-medium,h wait,ms,608.887
+write-1-medium,stretch,x,6.121
+write-2-medium,h wait,ms,1135.945
+write-2-medium,stretch,x,11.513
+write-2-medium-boosted,h wait,ms,150.005
+write-2-medium-boosted,stretch,x,1.482
+read-alone,h wait,ms,102.944
+read-1-medium,h wait,ms,604.872
+read-1-medium,stretch,x,6.060
+read-2-medium,h wait,ms,1125.591
+read-2-medium,stretch,x,11.361
+read-2-medium-boosted,h wait,ms,144.089
+read-2-medium-boosted,stretch,x,1.418
+write-alone,h wait,ms,102.873
+write-1-medium,h wait,ms,600.123
+write-1-medium,stretch,x,6.091
+write-2-medium,h wait,ms,1141.697
+write-2-medium,stretch,x,11.444
+write-2-medium-boosted,h wait,ms,149.100
+write-2-medium-boosted,stretch,x,1.473
+read-alone,h wait,ms,106.954
+read-1-medium,h wait,ms,602.499
+read-1-medium,stretch,x,6.097
+read-2-medium,h wait,ms,1133.500
+read-2-medium,stretch,x,11.412
+read-2-medium-boosted,h wait,ms,148.191
+read-2-medium-boosted,stretch,x,1.482
+write-alone,h wait,ms,103.877
+write-1-medium,h wait,ms,598.404
+write-1-medium,stretch,x,5.856
+write-2-medium,h wait,ms,1101.914
+write-2-medium,stretch,x,10.965
+write-2-medium-boosted,h wait,ms,146.410
+write-2-medium-boosted,stretch,x,1.440
+read-alone,h wait,ms,107.959
+read-1-medium,h wait,ms,591.700
+read-1-medium,stretch,x,5.920
+read-2-medium,h wait,ms,1146.696
+read-2-medium,stretch,x,11.427
+read-2-medium-boosted,h wait,ms,146.405
+read-2-medium-boosted,stretch,x,1.429
+write-alone,h wait,ms,103.846
+write-1-medium,h wait,ms,595.069
+write-1-medium,stretch,x,5.935
+write-2-medium,h wait,ms,1084.314
+write-2-medium,stretch,x,10.830
+write-2-medium-boosted,h wait,ms,145.602
+write-2-medium-boosted,stretch,x,1.425
+read-alone,h wait,ms,104.054
+read-1-medium,h wait,ms,601.379
+read-1-medium,stretch,x,6.005
+read-2-medium,h wait,ms,1094.369
+read-2-medium,stretch,x,10.830
+read-2-medium-boosted,h wait,ms,148.610
+read-2-medium-boosted,stretch,x,1.455
+write-alone,h wait,ms,103.401
+write-1-medium,h wait,ms,598.600
+write-1-medium,stretch,x,5.995
+write-2-medium,h wait,ms,1197.659
+write-2-medium,stretch,x,11.960
+write-2-medium-boosted,h wait,ms,149.751
+write-2-medium-boosted,stretch,x,1.468
+read-alone,h wait,ms,103.532
+read-1-medium,h wait,ms,598.899
+read-1-medium,stretch,x,5.945
+read-2-medium,h wait,ms,1126.911
+read-2-medium,stretch,x,11.310
+read-2-medium-boosted,h wait,ms,143.884
+read-2-medium-boosted,stretch,x,1.416
+write-alone,h wait,ms,102.572
+write-1-medium,h wait,ms,595.991
+write-1-medium,stretch,x,6.091
+write-2-medium,h wait,ms,1099.000
+write-2-medium,stretch,x,10.957
+write-2-medium-boosted,h wait,ms,149.966
+write-2-medium-boosted,stretch,x,1.480
+read-alone,h wait,ms,102.158
+read-1-medium,h wait,ms,602.397
+read-1-medium,stretch,x,6.160
+read-2-medium,h wait,ms,1123.936
+read-2-medium,stretch,x,11.260
+read-2-medium-boosted,h wait,ms,145.857
+read-2-medium-boosted,stretch,x,1.446
+write-alone,h wait,ms,102.085
+write-1-medium,h wait,ms,599.670
+write-1-medium,stretch,x,6.066
+write-2-medium,h wait,ms,1117.244
+write-2-medium,stretch,x,11.346
+write-2-medium-boosted,h wait,ms,146.754
+write-2-medium-boosted,stretch,x,1.470
+read-alone,h wait,ms,102.415
+read-1-medium,h wait,ms,595.128
+read-1-medium,stretch,x,6.066
+read-2-medium,h wait,ms,1152.182
+read-2-medium,stretch,x,11.351
+read-2-medium-boosted,h wait,ms,150.035
+read-2-medium-boosted,stretch,x,1.485
+write-alone,h wait,ms,103.065
+write-1-medium,h wait,ms,618.540
+write-1-medium,stretch,x,6.281
+write-2-medium,h wait,ms,1159.716
+write-2-medium,stretch,x,11.567
+write-2-medium-boosted,h wait,ms,147.692
+write-2-medium-boosted,stretch,x,1.441
+3r-1w,writes,1/s,880.533
+3r-1w,w wait mean,us,580.374
+3r-1w,w wait longest,us,1716.000
+3r-1w,w release,us,22.217
+3r-1w,w wake,us,51.640
+3r-1w,reads,1/s,2639.602
+3r-1w,together,readers,3.000
+3r-1w,r wait mean,us,595.478
+3r-1w,r wait longest,us,1432.000
+3r-1w,r wake,us,57.292
+2r-2w,writes,1/s,914.308
+2r-2w,w wait mean,us,1641.019
+2r-2w,w wait longest,us,1836.000
+2r-2w,w release,us,18.137
+2r-2w,least,%,49.891
+2r-2w,w wake,us,40.100
+2r-2w,reads,1/s,1832.599
+2r-2w,together,readers,2.000
+2r-2w,r wait mean,us,556.883
+2r-2w,r wait longest,us,734.000
+2r-2w,r wake,us,42.671
+6r-2w,writes,1/s,591.198
+6r-2w,w wait mean,us,2814.063
+6r-2w,w wait longest,us,3490.000
+6r-2w,w release,us,35.562
+6r-2w,least,%,49.831
+6r-2w,w wake,us,42.546
+6r-2w,reads,1/s,3551.174
+6r-2w,together,readers,4.000
+6r-2w,r wait mean,us,1154.373
+6r-2w,r wait longest,us,1675.000
+6r-2w,r wake,us,65.313
+0r-2w,writes,1/s,1940.312
+0r-2w,w wait mean,us,2.261
+0r-2w,w wait longest,us,21.000
+0r-2w,w release,us,10.453
+0r-2w,least,%,0.000
+3r-1w,writes,1/s,894.061
+3r-1w,w wait mean,us,567.258
+3r-1w,w wait longest,us,764.000
+3r-1w,w release,us,20.254
+3r-1w,w wake,us,44.859
+3r-1w,reads,1/s,2680.189
+3r-1w,together,readers,3.000
+3r-1w,r wait mean,us,582.121
+3r-1w,r wait longest,us,898.000
+3r-1w,r wake,us,49.415
+2r-2w,writes,1/s,899.494
+2r-2w,w wait mean,us,1676.556
+2r-2w,w wait longest,us,2898.000
+2r-2w,w release,us,20.476
+2r-2w,least,%,49.889
+2r-2w,w wake,us,48.312
+2r-2w,reads,1/s,1798.988
+2r-2w,together,readers,2.000
+2r-2w,r wait mean,us,571.793
+2r-2w,r wait longest,us,1199.000
+2r-2w,r wake,us,48.172
+6r-2w,writes,1/s,558.577
+6r-2w,w wait mean,us,2988.117
+6r-2w,w wait longest,us,3815.000
+6r-2w,w release,us,55.682
+6r-2w,least,%,50.000
+6r-2w,w wake,us,73.369
+6r-2w,reads,1/s,3351.467
+6r-2w,together,readers,4.000
+6r-2w,r wait mean,us,1244.717
+6r-2w,r wait longest,us,2006.000
+6r-2w,r wake,us,95.653
+0r-2w,writes,1/s,1923.387
+0r-2w,w wait mean,us,220.648
+0r-2w,w wait longest,us,84652.000
+0r-2w,w release,us,13.511
+0r-2w,least,%,20.850
+0r-2w,w wake,us,75.750
+3r-1w,writes,1/s,897.606
+3r-1w,w wait mean,us,563.180
+3r-1w,w wait longest,us,742.000
+3r-1w,w release,us,21.115
+3r-1w,w wake,us,45.351
+3r-1w,reads,1/s,2692.820
+3r-1w,together,readers,3.000
+3r-1w,r wait mean,us,578.549
+3r-1w,r wait longest,us,831.000
+3r-1w,r wake,us,47.308
+2r-2w,writes,1/s,914.763
+2r-2w,w wait mean,us,1640.782
+2r-2w,w wait longest,us,1930.000
+2r-2w,w release,us,18.058
+2r-2w,least,%,49.891
+2r-2w,w wake,us,39.882
+2r-2w,reads,1/s,1833.513
+2r-2w,together,readers,2.000
+2r-2w,r wait mean,us,557.014
+2r-2w,r wait longest,us,833.000
+2r-2w,r wake,us,42.342
+6r-2w,writes,1/s,598.466
+6r-2w,w wait mean,us,2773.630
+6r-2w,w wait longest,us,3007.000
+6r-2w,w release,us,34.196
+6r-2w,least,%,50.000
+6r-2w,w wake,us,38.478
+6r-2w,reads,1/s,3602.769
+6r-2w,together,readers,4.000
+6r-2w,r wait mean,us,1136.231
+6r-2w,r wait longest,us,1361.000
+6r-2w,r wake,us,58.983
+0r-2w,writes,1/s,1935.729
+0r-2w,w wait mean,us,468.132
+0r-2w,w wait longest,us,451677.000
+0r-2w,w release,us,11.025
+0r-2w,least,%,19.896
+0r-2w,w wake,us,32.000
+3r-1w,writes,1/s,890.743
+3r-1w,w wait mean,us,570.277
+3r-1w,w wait longest,us,1056.000
+3r-1w,w release,us,21.706
+3r-1w,w wake,us,46.690
+3r-1w,reads,1/s,2666.252
+3r-1w,together,readers,3.000
+3r-1w,r wait mean,us,587.709
+3r-1w,r wait longest,us,1485.000
+3r-1w,r wake,us,51.053
+2r-2w,writes,1/s,916.973
+2r-2w,w wait mean,us,1637.958
+2r-2w,w wait longest,us,2017.000
+2r-2w,w release,us,17.581
+2r-2w,least,%,49.891
+2r-2w,w wake,us,38.668
+2r-2w,reads,1/s,1833.946
+2r-2w,together,readers,2.000
+2r-2w,r wait mean,us,556.392
+2r-2w,r wait longest,us,941.000
+2r-2w,r wake,us,41.418
+6r-2w,writes,1/s,595.538
+6r-2w,w wait mean,us,2801.444
+6r-2w,w wait longest,us,3258.000
+6r-2w,w release,us,33.103
+6r-2w,least,%,49.832
+6r-2w,w wake,us,39.280
+6r-2w,reads,1/s,3565.261
+6r-2w,together,readers,3.989
+6r-2w,r wait mean,us,1147.307
+6r-2w,r wait longest,us,2014.000
+6r-2w,r wake,us,59.886
+0r-2w,writes,1/s,1937.911
+0r-2w,w wait mean,us,244.906
+0r-2w,w wait longest,us,96483.000
+0r-2w,w release,us,11.162
+0r-2w,least,%,29.351
+0r-2w,w wake,us,51.000
+3r-1w,writes,1/s,896.482
+3r-1w,w wait mean,us,565.404
+3r-1w,w wait longest,us,785.000
+3r-1w,w release,us,20.740
+3r-1w,w wake,us,45.015
+3r-1w,reads,1/s,2683.470
+3r-1w,together,readers,3.000
+3r-1w,r wait mean,us,579.789
+3r-1w,r wait longest,us,818.000
+3r-1w,r wake,us,47.273
+2r-2w,writes,1/s,919.222
+2r-2w,w wait mean,us,1634.665
+2r-2w,w wait longest,us,1816.000
+2r-2w,w release,us,17.950
+2r-2w,least,%,50.000
+2r-2w,w wake,us,38.562
+2r-2w,reads,1/s,1834.448
+2r-2w,together,readers,2.000
+2r-2w,r wait mean,us,553.965
+2r-2w,r wait longest,us,708.000
+2r-2w,r wake,us,40.863
+6r-2w,writes,1/s,598.600
+6r-2w,w wait mean,us,2781.630
+6r-2w,w wait longest,us,3248.000
+6r-2w,w release,us,31.926
+6r-2w,least,%,50.000
+6r-2w,w wake,us,35.906
+6r-2w,reads,1/s,3591.602
+6r-2w,together,readers,4.000
+6r-2w,r wait mean,us,1138.381
+6r-2w,r wait longest,us,1568.000
+6r-2w,r wake,us,57.796
+0r-2w,writes,1/s,1935.604
+0r-2w,w wait mean,us,493.174
+0r-2w,w wait longest,us,248771.000
+0r-2w,w release,us,11.108
+0r-2w,least,%,33.573
+0r-2w,w wake,us,38.000
+3r-1w,writes,1/s,897.784
+3r-1w,w wait mean,us,563.317
+3r-1w,w wait longest,us,877.000
+3r-1w,w release,us,19.608
+3r-1w,w wake,us,42.944
+3r-1w,reads,1/s,2699.338
+3r-1w,together,readers,3.000
+3r-1w,r wait mean,us,576.566
+3r-1w,r wait longest,us,1227.000
+3r-1w,r wake,us,47.082
+2r-2w,writes,1/s,898.692
+2r-2w,w wait mean,us,1680.157
+2r-2w,w wait longest,us,5350.000
+2r-2w,w release,us,19.873
+2r-2w,least,%,50.000
+2r-2w,w wake,us,47.909
+2r-2w,reads,1/s,1793.408
+2r-2w,together,readers,2.000
+2r-2w,r wait mean,us,570.906
+2r-2w,r wait longest,us,2815.000
+2r-2w,r wake,us,47.659
+6r-2w,writes,1/s,594.023
+6r-2w,w wait mean,us,2798.825
+6r-2w,w wait longest,us,4080.000
+6r-2w,w release,us,33.298
+6r-2w,least,%,50.000
+6r-2w,w wake,us,40.885
+6r-2w,reads,1/s,3564.138
+6r-2w,together,readers,4.000
+6r-2w,r wait mean,us,1148.722
+6r-2w,r wait longest,us,2404.000
+6r-2w,r wake,us,62.587
+0r-2w,writes,1/s,1914.305
+0r-2w,w wait mean,us,475.973
+0r-2w,w wait longest,us,108773.000
+0r-2w,w release,us,14.642
+0r-2w,least,%,42.752
+0r-2w,w wake,us,47.333
+3r-1w,writes,1/s,897.421
+3r-1w,w wait mean,us,564.396
+3r-1w,w wait longest,us,772.000
+3r-1w,w release,us,20.447
+3r-1w,w wake,us,46.028
+3r-1w,reads,1/s,2692.264
+3r-1w,together,readers,3.000
+3r-1w,r wait mean,us,578.585
+3r-1w,r wait longest,us,864.000
+3r-1w,r wake,us,47.305
+2r-2w,writes,1/s,905.690
+2r-2w,w wait mean,us,1661.311
+2r-2w,w wait longest,us,2058.000
+2r-2w,w release,us,20.364
+2r-2w,least,%,49.889
+2r-2w,w wake,us,44.538
+2r-2w,reads,1/s,1813.379
+2r-2w,together,readers,2.000
+2r-2w,r wait mean,us,567.868
+2r-2w,r wait longest,us,835.000
+2r-2w,r wake,us,47.582
+6r-2w,writes,1/s,588.952
+6r-2w,w wait mean,us,2823.483
+6r-2w,w wait longest,us,4009.000
+6r-2w,w release,us,35.527
+6r-2w,least,%,50.000
+6r-2w,w wake,us,43.773
+6r-2w,reads,1/s,3541.675
+6r-2w,together,readers,4.000
+6r-2w,r wait mean,us,1156.579
+6r-2w,r wait longest,us,2301.000
+6r-2w,r wake,us,67.162
+0r-2w,writes,1/s,1936.565
+0r-2w,w wait mean,us,419.543
+0r-2w,w wait longest,us,271442.000
+0r-2w,w release,us,11.199
+0r-2w,least,%,16.580
+0r-2w,w wake,us,40.000
+3r-1w,writes,1/s,901.727
+3r-1w,w wait mean,us,558.841
+3r-1w,w wait longest,us,872.000
+3r-1w,w release,us,19.571
+3r-1w,w wake,us,40.068
+3r-1w,reads,1/s,2711.154
+3r-1w,together,readers,3.000
+3r-1w,r wait mean,us,573.223
+3r-1w,r wait longest,us,929.000
+3r-1w,r wake,us,46.196
+2r-2w,writes,1/s,909.629
+2r-2w,w wait mean,us,1654.732
+2r-2w,w wait longest,us,2429.000
+2r-2w,w release,us,18.730
+2r-2w,least,%,50.000
+2r-2w,w wake,us,45.153
+2r-2w,reads,1/s,1819.259
+2r-2w,together,readers,2.000
+2r-2w,r wait mean,us,563.445
+2r-2w,r wait longest,us,1327.000
+2r-2w,r wake,us,43.625
+6r-2w,writes,1/s,596.860
+6r-2w,w wait mean,us,2796.293
+6r-2w,w wait longest,us,3413.000
+6r-2w,w release,us,32.453
+6r-2w,least,%,50.000
+6r-2w,w wake,us,37.243
+6r-2w,reads,1/s,3571.215
+6r-2w,together,readers,4.000
+6r-2w,r wait mean,us,1141.906
+6r-2w,r wait longest,us,1686.000
+6r-2w,r wake,us,58.663
+0r-2w,writes,1/s,1938.231
+0r-2w,w wait mean,us,161.183
+0r-2w,w wait longest,us,154596.000
+0r-2w,w release,us,10.889
+0r-2w,least,%,20.576
+0r-2w,w wake,us,35.000
+3r-1w,writes,1/s,894.145
+3r-1w,w wait mean,us,568.127
+3r-1w,w wait longest,us,896.000
+3r-1w,w release,us,21.022
+3r-1w,w wake,us,46.665
+3r-1w,reads,1/s,2682.436
+3r-1w,together,readers,3.000
+3r-1w,r wait mean,us,582.344
+3r-1w,r wait longest,us,947.000
+3r-1w,r wake,us,47.667
+2r-2w,writes,1/s,918.835
+2r-2w,w wait mean,us,1633.657
+2r-2w,w wait longest,us,1938.000
+2r-2w,w release,us,17.433
+2r-2w,least,%,49.891
+2r-2w,w wake,us,37.826
+2r-2w,reads,1/s,1837.671
+2r-2w,together,readers,2.000
+2r-2w,r wait mean,us,553.426
+2r-2w,r wait longest,us,770.000
+2r-2w,r wake,us,41.911
+6r-2w,writes,1/s,598.515
+6r-2w,w wait mean,us,2778.696
+6r-2w,w wait longest,us,4033.000
+6r-2w,w release,us,31.970
+6r-2w,least,%,50.000
+6r-2w,w wake,us,37.740
+6r-2w,reads,1/s,3591.094
+6r-2w,together,readers,4.000
+6r-2w,r wait mean,us,1136.048
+6r-2w,r wait longest,us,1915.000
+6r-2w,r wake,us,56.796
+0r-2w,writes,1/s,1933.308
+0r-2w,w wait mean,us,480.918
+0r-2w,w wait longest,us,463022.000
+0r-2w,w release,us,11.293
+0r-2w,least,%,17.665
+0r-2w,w wake,us,49.000
+3r-1w,writes,1/s,890.070
+3r-1w,w wait mean,us,571.697
+3r-1w,w wait longest,us,1941.000
+3r-1w,w release,us,20.869
+3r-1w,w wake,us,47.609
+3r-1w,reads,1/s,2670.210
+3r-1w,together,readers,3.000
+3r-1w,r wait mean,us,585.151
+3r-1w,r wait longest,us,1619.000
+3r-1w,r wake,us,48.957
+2r-2w,writes,1/s,923.081
+2r-2w,w wait mean,us,1626.034
+2r-2w,w wait longest,us,2037.000
+2r-2w,w release,us,16.781
+2r-2w,least,%,49.892
+2r-2w,w wake,us,36.574
+2r-2w,reads,1/s,1846.162
+2r-2w,together,readers,2.000
+2r-2w,r wait mean,us,549.012
+2r-2w,r wait longest,us,890.000
+2r-2w,r wake,us,39.066
+6r-2w,writes,1/s,600.709
+6r-2w,w wait mean,us,2771.142
+6r-2w,w wait longest,us,3237.000
+6r-2w,w release,us,30.305
+6r-2w,least,%,49.833
+6r-2w,w wake,us,35.156
+6r-2w,reads,1/s,3604.258
+6r-2w,together,readers,4.000
+6r-2w,r wait mean,us,1131.325
+6r-2w,r wait longest,us,1522.000
+6r-2w,r wake,us,55.013
+0r-2w,writes,1/s,1910.080
+0r-2w,w wait mean,us,396.389
+0r-2w,w wait longest,us,290252.000
+0r-2w,w release,us,15.462
+0r-2w,least,%,7.507
+0r-2w,w wake,us,65.750
+read-alone,h wait,ms,107.802
+read-1-medium,h wait,ms,596.253
+read-1-medium,stretch,x,6.116
+read-2-medium,h wait,ms,1149.011
+read-2-medium,stretch,x,11.734
+read-2-medium-boosted,h wait,ms,143.442
+read-2-medium-boosted,stretch,x,1.474
+write-alone,h wait,ms,106.640
+write-1-medium,h wait,ms,558.782
+write-1-medium,stretch,x,5.745
+write-2-medium,h wait,ms,1088.282
+write-2-medium,stretch,x,11.041
+write-2-medium-boosted,h wait,ms,141.331
+write-2-medium-boosted,stretch,x,1.416
+read-alone,h wait,ms,102.318
+read-1-medium,h wait,ms,596.179
+read-1-medium,stretch,x,5.988
+read-2-medium,h wait,ms,1092.991
+read-2-medium,stretch,x,11.183
+read-2-medium-boosted,h wait,ms,143.373
+read-2-medium-boosted,stretch,x,1.479
+write-alone,h wait,ms,108.950
+write-1-medium,h wait,ms,588.859
+write-1-medium,stretch,x,6.082
+write-2-medium,h wait,ms,1061.145
+write-2-medium,stretch,x,10.903
+write-2-medium-boosted,h wait,ms,137.655
+write-2-medium-boosted,stretch,x,1.421
+read-alone,h wait,ms,108.866
+read-1-medium,h wait,ms,601.872
+read-1-medium,stretch,x,5.951
+read-2-medium,h wait,ms,1112.847
+read-2-medium,stretch,x,10.975
+read-2-medium-boosted,h wait,ms,146.243
+read-2-medium-boosted,stretch,x,1.446
+write-alone,h wait,ms,100.711
+write-1-medium,h wait,ms,602.941
+write-1-medium,stretch,x,5.956
+write-2-medium,h wait,ms,1055.294
+write-2-medium,stretch,x,10.718
+write-2-medium-boosted,h wait,ms,136.849
+write-2-medium-boosted,stretch,x,1.417
+read-alone,h wait,ms,109.838
+read-1-medium,h wait,ms,563.779
+read-1-medium,stretch,x,5.829
+read-2-medium,h wait,ms,1023.454
+read-2-medium,stretch,x,10.563
+read-2-medium-boosted,h wait,ms,135.491
+read-2-medium-boosted,stretch,x,1.418
+write-alone,h wait,ms,105.758
+write-1-medium,h wait,ms,590.399
+write-1-medium,stretch,x,6.042
+write-2-medium,h wait,ms,1125.858
+write-2-medium,stretch,x,11.316
+write-2-medium-boosted,h wait,ms,146.649
+write-2-medium-boosted,stretch,x,1.471
+read-alone,h wait,ms,108.261
+read-1-medium,h wait,ms,557.353
+read-1-medium,stretch,x,5.737
+read-2-medium,h wait,ms,1021.197
+read-2-medium,stretch,x,10.457
+read-2-medium-boosted,h wait,ms,134.660
+read-2-medium-boosted,stretch,x,1.402
+write-alone,h wait,ms,109.553
+write-1-medium,h wait,ms,589.581
+write-1-medium,stretch,x,6.057
+write-2-medium,h wait,ms,1008.441
+write-2-medium,stretch,x,10.394
+write-2-medium-boosted,h wait,ms,135.074
+write-2-medium-boosted,stretch,x,1.421
+read-alone,h wait,ms,108.266
+read-1-medium,h wait,ms,543.524
+read-1-medium,stretch,x,5.776
+read-2-medium,h wait,ms,999.057
+read-2-medium,stretch,x,10.422
+read-2-medium-boosted,h wait,ms,139.491
+read-2-medium-boosted,stretch,x,1.475
+write-alone,h wait,ms,108.828
+write-1-medium,h wait,ms,543.122
+write-1-medium,stretch,x,5.698
+write-2-medium,h wait,ms,1114.378
+write-2-medium,stretch,x,11.030
+write-2-medium-boosted,h wait,ms,143.784
+write-2-medium-boosted,stretch,x,1.420
+read-alone,h wait,ms,109.143
+read-1-medium,h wait,ms,549.735
+read-1-medium,stretch,x,5.769
+read-2-medium,h wait,ms,1027.135
+read-2-medium,stretch,x,10.875
+read-2-medium-boosted,h wait,ms,139.023
+read-2-medium-boosted,stretch,x,1.483
+write-alone,h wait,ms,108.476
+write-1-medium,h wait,ms,548.836
+write-1-medium,stretch,x,5.840
+write-2-medium,h wait,ms,1039.110
+write-2-medium,stretch,x,11.014
+write-2-medium-boosted,h wait,ms,134.211
+write-2-medium-boosted,stretch,x,1.424
+read-alone,h wait,ms,108.997
+read-1-medium,h wait,ms,551.606
+read-1-medium,stretch,x,5.845
+read-2-medium,h wait,ms,1045.828
+read-2-medium,stretch,x,11.167
+read-2-medium-boosted,h wait,ms,134.240
+read-2-medium-boosted,stretch,x,1.421
+write-alone,h wait,ms,107.883
+write-1-medium,h wait,ms,547.729
+write-1-medium,stretch,x,5.851
+write-2-medium,h wait,ms,1019.510
+write-2-medium,stretch,x,10.908
+write-2-medium-boosted,h wait,ms,130.557
+write-2-medium-boosted,stretch,x,1.398
+read-alone,h wait,ms,107.029
+read-1-medium,h wait,ms,550.167
+read-1-medium,stretch,x,5.863
+read-2-medium,h wait,ms,1035.334
+read-2-medium,stretch,x,11.010
+read-2-medium-boosted,h wait,ms,138.181
+read-2-medium-boosted,stretch,x,1.484
+write-alone,h wait,ms,107.898
+write-1-medium,h wait,ms,550.131
+write-1-medium,stretch,x,5.890
+write-2-medium,h wait,ms,1033.251
+write-2-medium,stretch,x,11.036
+write-2-medium-boosted,h wait,ms,138.050
+write-2-medium-boosted,stretch,x,1.483
+read-alone,h wait,ms,107.027
+read-1-medium,h wait,ms,556.818
+read-1-medium,stretch,x,5.957
+read-2-medium,h wait,ms,1016.595
+read-2-medium,stretch,x,10.735
+read-2-medium-boosted,h wait,ms,141.118
+read-2-medium-boosted,stretch,x,1.494
+write-alone,h wait,ms,107.353
+write-1-medium,h wait,ms,545.652
+write-1-medium,stretch,x,5.845
+write-2-medium,h wait,ms,1001.139
+write-2-medium,stretch,x,10.590
+write-2-medium-boosted,h wait,ms,136.873
+write-2-medium-boosted,stretch,x,1.468
+3r-1w,writes,1/s,925.167
+3r-1w,w wait mean,us,541.460
+3r-1w,w wait longest,us,569.000
+3r-1w,w release,us,15.453
+3r-1w,w wake,us,32.142
+3r-1w,reads,1/s,2775.502
+3r-1w,together,readers,3.000
+3r-1w,r wait mean,us,549.856
+3r-1w,r wait longest,us,587.000
+3r-1w,r wake,us,38.414
+2r-2w,writes,1/s,934.775
+2r-2w,w wait mean,us,1605.812
+2r-2w,w wait longest,us,1642.000
+2r-2w,w release,us,12.447
+2r-2w,least,%,49.893
+2r-2w,w wake,us,28.914
+2r-2w,reads,1/s,1865.563
+2r-2w,together,readers,2.000
+2r-2w,r wait mean,us,539.397
+2r-2w,r wait longest,us,573.000
+2r-2w,r wake,us,34.987
+6r-2w,writes,1/s,612.828
+6r-2w,w wait mean,us,2716.674
+6r-2w,w wait longest,us,2903.000
+6r-2w,w release,us,24.192
+6r-2w,least,%,49.837
+6r-2w,w wake,us,29.143
+6r-2w,reads,1/s,3676.969
+6r-2w,together,readers,4.000
+6r-2w,r wait mean,us,1103.774
+6r-2w,r wait longest,us,1296.000
+6r-2w,r wake,us,46.719
+0r-2w,writes,1/s,1948.160
+0r-2w,w wait mean,us,2.071
+0r-2w,w wait longest,us,9.000
+0r-2w,w release,us,8.372
+0r-2w,least,%,0.000
+3r-1w,writes,1/s,923.904
+3r-1w,w wait mean,us,541.107
+3r-1w,w wait longest,us,574.000
+3r-1w,w release,us,15.676
+3r-1w,w wake,us,31.719
+3r-1w,reads,1/s,2777.700
+3r-1w,together,readers,3.000
+3r-1w,r wait mean,us,550.239
+3r-1w,r wait longest,us,603.000
+3r-1w,r wake,us,38.457
+2r-2w,writes,1/s,932.833
+2r-2w,w wait mean,us,1607.982
+2r-2w,w wait longest,us,1662.000
+2r-2w,w release,us,12.598
+2r-2w,least,%,50.000
+2r-2w,w wake,us,29.976
+2r-2w,reads,1/s,1865.667
+2r-2w,together,readers,2.000
+2r-2w,r wait mean,us,540.271
+2r-2w,r wait longest,us,588.000
+2r-2w,r wake,us,35.267
+6r-2w,writes,1/s,609.418
+6r-2w,w wait mean,us,2729.565
+6r-2w,w wait longest,us,2985.000
+6r-2w,w release,us,26.140
+6r-2w,least,%,50.000
+6r-2w,w wake,us,30.715
+6r-2w,reads,1/s,3656.511
+6r-2w,together,readers,4.000
+6r-2w,r wait mean,us,1111.455
+6r-2w,r wait longest,us,1341.000
+6r-2w,r wake,us,50.333
+0r-2w,writes,1/s,1934.433
+0r-2w,w wait mean,us,568.366
+0r-2w,w wait longest,us,449254.000
+0r-2w,w release,us,11.454
+0r-2w,least,%,19.421
+0r-2w,w wake,us,41.500
+3r-1w,writes,1/s,891.302
+3r-1w,w wait mean,us,572.651
+3r-1w,w wait longest,us,2891.000
+3r-1w,w release,us,21.420
+3r-1w,w wake,us,44.838
+3r-1w,reads,1/s,2673.908
+3r-1w,together,readers,2.997
+3r-1w,r wait mean,us,584.498
+3r-1w,r wait longest,us,3702.000
+3r-1w,r wake,us,52.868
+2r-2w,writes,1/s,919.876
+2r-2w,w wait mean,us,1634.409
+2r-2w,w wait longest,us,2746.000
+2r-2w,w release,us,15.555
+2r-2w,least,%,49.891
+2r-2w,w wake,us,34.780
+2r-2w,reads,1/s,1839.753
+2r-2w,together,readers,2.000
+2r-2w,r wait mean,us,554.175
+2r-2w,r wait longest,us,1464.000
+2r-2w,r wake,us,43.180
+6r-2w,writes,1/s,613.384
+6r-2w,w wait mean,us,2713.573
+6r-2w,w wait longest,us,2774.000
+6r-2w,w release,us,23.416
+6r-2w,least,%,49.837
+6r-2w,w wake,us,29.866
+6r-2w,reads,1/s,3680.304
+6r-2w,together,readers,4.000
+6r-2w,r wait mean,us,1102.490
+6r-2w,r wait longest,us,1177.000
+6r-2w,r wake,us,46.429
+0r-2w,writes,1/s,1933.812
+0r-2w,w wait mean,us,421.867
+0r-2w,w wait longest,us,229221.000
+0r-2w,w release,us,10.496
+0r-2w,least,%,35.530
+0r-2w,w wake,us,30.500
+3r-1w,writes,1/s,869.959
+3r-1w,w wait mean,us,586.282
+3r-1w,w wait longest,us,1238.000
+3r-1w,w release,us,27.922
+3r-1w,w wake,us,57.655
+3r-1w,reads,1/s,2609.877
+3r-1w,together,readers,3.000
+3r-1w,r wait mean,us,609.097
+3r-1w,r wait longest,us,1111.000
+3r-1w,r wake,us,63.846
+2r-2w,writes,1/s,896.151
+2r-2w,w wait mean,us,1680.846
+2r-2w,w wait longest,us,2374.000
+2r-2w,w release,us,21.973
+2r-2w,least,%,50.000
+2r-2w,w wake,us,48.908
+2r-2w,reads,1/s,1792.303
+2r-2w,together,readers,2.000
+2r-2w,r wait mean,us,578.578
+2r-2w,r wait longest,us,1301.000
+2r-2w,r wake,us,54.357
+6r-2w,writes,1/s,582.648
+6r-2w,w wait mean,us,2855.965
+6r-2w,w wait longest,us,3447.000
+6r-2w,w release,us,39.431
+6r-2w,least,%,50.000
+6r-2w,w wake,us,45.082
+6r-2w,reads,1/s,3503.871
+6r-2w,together,readers,4.000
+6r-2w,r wait mean,us,1175.904
+6r-2w,r wait longest,us,1743.000
+6r-2w,r wake,us,72.417
+0r-2w,writes,1/s,1930.217
+0r-2w,w wait mean,us,542.231
+0r-2w,w wait longest,us,478740.000
+0r-2w,w release,us,11.759
+0r-2w,least,%,9.587
+0r-2w,w wake,us,54.333
+3r-1w,writes,1/s,890.397
+3r-1w,w wait mean,us,570.035
+3r-1w,w wait longest,us,948.000
+3r-1w,w release,us,21.577
+3r-1w,w wake,us,46.904
+3r-1w,reads,1/s,2677.168
+3r-1w,together,readers,3.000
+3r-1w,r wait mean,us,585.135
+3r-1w,r wait longest,us,1001.000
+3r-1w,r wake,us,50.326
+2r-2w,writes,1/s,905.322
+2r-2w,w wait mean,us,1661.156
+2r-2w,w wait longest,us,2081.000
+2r-2w,w release,us,20.101
+2r-2w,least,%,49.889
+2r-2w,w wake,us,44.653
+2r-2w,reads,1/s,1810.645
+2r-2w,together,readers,2.000
+2r-2w,r wait mean,us,568.394
+2r-2w,r wait longest,us,1002.000
+2r-2w,r wake,us,47.629
+6r-2w,writes,1/s,580.273
+6r-2w,w wait mean,us,2865.494
+6r-2w,w wait longest,us,3340.000
+6r-2w,w release,us,44.223
+6r-2w,least,%,49.828
+6r-2w,w wake,us,53.326
+6r-2w,reads,1/s,3489.614
+6r-2w,together,readers,4.000
+6r-2w,r wait mean,us,1182.710
+6r-2w,r wait longest,us,1643.000
+6r-2w,r wake,us,75.164
+0r-2w,writes,1/s,1933.016
+0r-2w,w wait mean,us,171.812
+0r-2w,w wait longest,us,164072.000
+0r-2w,w release,us,11.825
+0r-2w,least,%,22.703
+0r-2w,w wake,us,44.000
+3r-1w,writes,1/s,884.046
+3r-1w,w wait mean,us,574.397
+3r-1w,w wait longest,us,1206.000
+3r-1w,w release,us,23.636
+3r-1w,w wake,us,49.390
+3r-1w,reads,1/s,2652.138
+3r-1w,together,readers,3.000
+3r-1w,r wait mean,us,591.374
+3r-1w,r wait longest,us,1177.000
+3r-1w,r wake,us,54.417
+2r-2w,writes,1/s,912.703
+2r-2w,w wait mean,us,1645.150
+2r-2w,w wait longest,us,2140.000
+2r-2w,w release,us,18.978
+2r-2w,least,%,49.890
+2r-2w,w wake,us,41.314
+2r-2w,reads,1/s,1829.402
+2r-2w,together,readers,2.000
+2r-2w,r wait mean,us,560.229
+2r-2w,r wait longest,us,1074.000
+2r-2w,r wake,us,43.214
+6r-2w,writes,1/s,587.382
+6r-2w,w wait mean,us,2832.684
+6r-2w,w wait longest,us,3645.000
+6r-2w,w release,us,38.098
+6r-2w,least,%,49.830
+6r-2w,w wake,us,42.786
+6r-2w,reads,1/s,3530.269
+6r-2w,together,readers,4.000
+6r-2w,r wait mean,us,1164.164
+6r-2w,r wait longest,us,1888.000
+6r-2w,r wake,us,68.461
+0r-2w,writes,1/s,1935.414
+0r-2w,w wait mean,us,288.315
+0r-2w,w wait longest,us,124363.000
+0r-2w,w release,us,11.747
+0r-2w,least,%,19.195
+0r-2w,w wake,us,68.000
+3r-1w,writes,1/s,888.175
+3r-1w,w wait mean,us,573.858
+3r-1w,w wait longest,us,1129.000
+3r-1w,w release,us,21.230
+3r-1w,w wake,us,47.006
+3r-1w,reads,1/s,2670.500
+3r-1w,together,readers,3.000
+3r-1w,r wait mean,us,586.662
+3r-1w,r wait longest,us,963.000
+3r-1w,r wake,us,50.437
+2r-2w,writes,1/s,906.297
+2r-2w,w wait mean,us,1661.766
+2r-2w,w wait longest,us,2276.000
+2r-2w,w release,us,19.524
+2r-2w,least,%,50.000
+2r-2w,w wake,us,45.090
+2r-2w,reads,1/s,1812.595
+2r-2w,together,readers,2.000
+2r-2w,r wait mean,us,567.595
+2r-2w,r wait longest,us,1133.000
+2r-2w,r wake,us,45.396
+6r-2w,writes,1/s,601.358
+6r-2w,w wait mean,us,2769.602
+6r-2w,w wait longest,us,3478.000
+6r-2w,w release,us,34.701
+6r-2w,least,%,50.000
+6r-2w,w wake,us,36.571
+6r-2w,reads,1/s,3604.170
+6r-2w,together,readers,4.000
+6r-2w,r wait mean,us,1134.866
+6r-2w,r wait longest,us,1798.000
+6r-2w,r wake,us,57.355
+0r-2w,writes,1/s,1925.585
+0r-2w,w wait mean,us,404.024
+0r-2w,w wait longest,us,304908.000
+0r-2w,w release,us,12.910
+0r-2w,least,%,38.986
+0r-2w,w wake,us,77.000
+3r-1w,writes,1/s,875.229
+3r-1w,w wait mean,us,582.400
+3r-1w,w wait longest,us,898.000
+3r-1w,w release,us,24.157
+3r-1w,w wake,us,55.100
+3r-1w,reads,1/s,2625.687
+3r-1w,together,readers,3.000
+3r-1w,r wait mean,us,604.454
+3r-1w,r wait longest,us,1114.000
+3r-1w,r wake,us,58.100
+2r-2w,writes,1/s,900.861
+2r-2w,w wait mean,us,1672.729
+2r-2w,w wait longest,us,1980.000
+2r-2w,w release,us,21.558
+2r-2w,least,%,49.889
+2r-2w,w wake,us,48.314
+2r-2w,reads,1/s,1801.722
+2r-2w,together,readers,2.000
+2r-2w,r wait mean,us,573.064
+2r-2w,r wait longest,us,932.000
+2r-2w,r wake,us,49.270
+6r-2w,writes,1/s,588.792
+6r-2w,w wait mean,us,2827.833
+6r-2w,w wait longest,us,4366.000
+6r-2w,w release,us,36.938
+6r-2w,least,%,49.830
+6r-2w,w wake,us,41.528
+6r-2w,reads,1/s,3540.741
+6r-2w,together,readers,4.000
+6r-2w,r wait mean,us,1158.816
+6r-2w,r wait longest,us,2671.000
+6r-2w,r wake,us,63.098
+0r-2w,writes,1/s,1925.928
+0r-2w,w wait mean,us,532.320
+0r-2w,w wait longest,us,510983.000
+0r-2w,w release,us,12.929
+0r-2w,least,%,8.082
+0r-2w,w wake,us,45.000
+3r-1w,writes,1/s,890.079
+3r-1w,w wait mean,us,570.307
+3r-1w,w wait longest,us,1016.000
+3r-1w,w release,us,22.354
+3r-1w,w wake,us,46.991
+3r-1w,reads,1/s,2664.250
+3r-1w,together,readers,3.000
+3r-1w,r wait mean,us,588.017
+3r-1w,r wait longest,us,1479.000
+3r-1w,r wake,us,50.966
+2r-2w,writes,1/s,911.109
+2r-2w,w wait mean,us,1649.917
+2r-2w,w wait longest,us,2005.000
+2r-2w,w release,us,19.788
+2r-2w,least,%,50.000
+2r-2w,w wake,us,43.676
+2r-2w,reads,1/s,1822.218
+2r-2w,together,readers,2.000
+2r-2w,r wait mean,us,562.425
+2r-2w,r wait longest,us,927.000
+2r-2w,r wake,us,45.111
+6r-2w,writes,1/s,585.858
+6r-2w,w wait mean,us,2848.350
+6r-2w,w wait longest,us,3621.000
+6r-2w,w release,us,38.122
+6r-2w,least,%,50.000
+6r-2w,w wake,us,44.177
+6r-2w,reads,1/s,3511.163
+6r-2w,together,readers,3.993
+6r-2w,r wait mean,us,1170.789
+6r-2w,r wait longest,us,1888.000
+6r-2w,r wake,us,66.557
+0r-2w,writes,1/s,1925.744
+0r-2w,w wait mean,us,482.280
+0r-2w,w wait longest,us,315019.000
+0r-2w,w release,us,12.989
+0r-2w,least,%,29.948
+0r-2w,w wake,us,65.000
+3r-1w,writes,1/s,877.107
+3r-1w,w wait mean,us,582.040
+3r-1w,w wait longest,us,858.000
+3r-1w,w release,us,24.293
+3r-1w,w wake,us,52.906
+3r-1w,reads,1/s,2631.321
+3r-1w,together,readers,3.000
+3r-1w,r wait mean,us,601.620
+3r-1w,r wait longest,us,913.000
+3r-1w,r wake,us,57.152
+2r-2w,writes,1/s,910.726
+2r-2w,w wait mean,us,1654.146
+2r-2w,w wait longest,us,2010.000
+2r-2w,w release,us,19.692
+2r-2w,least,%,50.000
+2r-2w,w wake,us,43.164
+2r-2w,reads,1/s,1817.459
+2r-2w,together,readers,2.000
+2r-2w,r wait mean,us,564.802
+2r-2w,r wait longest,us,826.000
+2r-2w,r wake,us,45.800
+6r-2w,writes,1/s,592.190
+6r-2w,w wait mean,us,2812.309
+6r-2w,w wait longest,us,3260.000
+6r-2w,w release,us,37.373
+6r-2w,least,%,49.831
+6r-2w,w wake,us,44.489
+6r-2w,reads,1/s,3547.159
+6r-2w,together,readers,4.000
+6r-2w,r wait mean,us,1155.898
+6r-2w,r wait longest,us,1554.000
+6r-2w,r wake,us,64.491
+0r-2w,writes,1/s,1936.635
+0r-2w,w wait mean,us,247.879
+0r-2w,w wait longest,us,179971.000
+0r-2w,w release,us,10.920
+0r-2w,least,%,11.637
+0r-2w,w wake,us,71.000
+read-alone,h wait,ms,98.518
+read-1-medium,h wait,ms,595.336
+read-1-medium,stretch,x,6.030
+read-2-medium,h wait,ms,1109.877
+read-2-medium,stretch,x,11.197
+read-2-medium-boosted,h wait,ms,138.396
+read-2-medium-boosted,stretch,x,1.422
+write-alone,h wait,ms,98.569
+write-1-medium,h wait,ms,585.280
+write-1-medium,stretch,x,5.922
+write-2-medium,h wait,ms,1111.817
+write-2-medium,stretch,x,11.077
+write-2-medium-boosted,h wait,ms,140.846
+write-2-medium-boosted,stretch,x,1.432
+read-alone,h wait,ms,98.088
+read-1-medium,h wait,ms,599.174
+read-1-medium,stretch,x,6.049
+read-2-medium,h wait,ms,1066.308
+read-2-medium,stretch,x,10.685
+read-2-medium-boosted,h wait,ms,139.817
+read-2-medium-boosted,stretch,x,1.419
+write-alone,h wait,ms,98.408
+write-1-medium,h wait,ms,595.165
+write-1-medium,stretch,x,6.089
+write-2-medium,h wait,ms,1096.820
+write-2-medium,stretch,x,11.131
+write-2-medium-boosted,h wait,ms,140.137
+write-2-medium-boosted,stretch,x,1.418
+read-alone,h wait,ms,98.521
+read-1-medium,h wait,ms,585.914
+read-1-medium,stretch,x,6.005
+read-2-medium,h wait,ms,1139.208
+read-2-medium,stretch,x,11.485
+read-2-medium-boosted,h wait,ms,148.397
+read-2-medium-boosted,stretch,x,1.443
+write-alone,h wait,ms,99.528
+write-1-medium,h wait,ms,598.716
+write-1-medium,stretch,x,6.062
+write-2-medium,h wait,ms,1086.724
+write-2-medium,stretch,x,11.032
+write-2-medium-boosted,h wait,ms,146.192
+write-2-medium-boosted,stretch,x,1.482
+read-alone,h wait,ms,98.595
+read-1-medium,h wait,ms,593.096
+read-1-medium,stretch,x,6.007
+read-2-medium,h wait,ms,1098.321
+read-2-medium,stretch,x,11.027
+read-2-medium-boosted,h wait,ms,143.977
+read-2-medium-boosted,stretch,x,1.448
+write-alone,h wait,ms,98.573
+write-1-medium,h wait,ms,559.777
+write-1-medium,stretch,x,5.706
+write-2-medium,h wait,ms,1106.656
+write-2-medium,stretch,x,11.052
+write-2-medium-boosted,h wait,ms,145.175
+write-2-medium-boosted,stretch,x,1.460
+read-alone,h wait,ms,98.534
+read-1-medium,h wait,ms,593.856
+read-1-medium,stretch,x,6.141
+read-2-medium,h wait,ms,1021.055
+read-2-medium,stretch,x,10.569
+read-2-medium-boosted,h wait,ms,134.826
+read-2-medium-boosted,stretch,x,1.420
+write-alone,h wait,ms,107.277
+write-1-medium,h wait,ms,552.076
+write-1-medium,stretch,x,5.812
+write-2-medium,h wait,ms,1018.108
+write-2-medium,stretch,x,10.728
+write-2-medium-boosted,h wait,ms,137.779
+write-2-medium-boosted,stretch,x,1.461
+read-alone,h wait,ms,106.279
+read-1-medium,h wait,ms,542.838
+read-1-medium,stretch,x,5.764
+read-2-medium,h wait,ms,1010.942
+read-2-medium,stretch,x,10.693
+read-2-medium-boosted,h wait,ms,133.786
+read-2-medium-boosted,stretch,x,1.427
+write-alone,h wait,ms,106.524
+write-1-medium,h wait,ms,547.303
+write-1-medium,stretch,x,5.797
+write-2-medium,h wait,ms,1016.718
+write-2-medium,stretch,x,10.757
+write-2-medium-boosted,h wait,ms,135.525
+write-2-medium-boosted,stretch,x,1.454
+read-alone,h wait,ms,106.380
+read-1-medium,h wait,ms,541.604
+read-1-medium,stretch,x,5.794
+read-2-medium,h wait,ms,1044.898
+read-2-medium,stretch,x,11.167
+read-2-medium-boosted,h wait,ms,135.192
+read-2-medium-boosted,stretch,x,1.454
+write-alone,h wait,ms,107.052
+write-1-medium,h wait,ms,543.441
+write-1-medium,stretch,x,5.829
+write-2-medium,h wait,ms,1031.450
+write-2-medium,stretch,x,11.065
+write-2-medium-boosted,h wait,ms,133.855
+write-2-medium-boosted,stretch,x,1.446
+read-alone,h wait,ms,105.898
+read-1-medium,h wait,ms,549.974
+read-1-medium,stretch,x,5.911
+read-2-medium,h wait,ms,1013.987
+read-2-medium,stretch,x,10.851
+read-2-medium-boosted,h wait,ms,137.360
+read-2-medium-boosted,stretch,x,1.482
+write-alone,h wait,ms,105.804
+write-1-medium,h wait,ms,554.781
+write-1-medium,stretch,x,5.973
+write-2-medium,h wait,ms,1008.612
+write-2-medium,stretch,x,10.780
+write-2-medium-boosted,h wait,ms,131.490
+write-2-medium-boosted,stretch,x,1.423
+read-alone,h wait,ms,105.584
+read-1-medium,h wait,ms,549.335
+read-1-medium,stretch,x,5.941
+read-2-medium,h wait,ms,1013.761
+read-2-medium,stretch,x,10.826
+read-2-medium-boosted,h wait,ms,129.230
+read-2-medium-boosted,stretch,x,1.408
+write-alone,h wait,ms,106.181
+write-1-medium,h wait,ms,542.899
+write-1-medium,stretch,x,5.833
+write-2-medium,h wait,ms,990.949
+write-2-medium,stretch,x,10.627
+write-2-medium-boosted,h wait,ms,135.085
+write-2-medium-boosted,stretch,x,1.477
+read-alone,h wait,ms,105.950
+read-1-medium,h wait,ms,549.157
+read-1-medium,stretch,x,5.981
+read-2-medium,h wait,ms,1016.436
+read-2-medium,stretch,x,10.829
+read-2-medium-boosted,h wait,ms,135.621
+read-2-medium-boosted,stretch,x,1.477
+write-alone,h wait,ms,106.024
+write-1-medium,h wait,ms,547.545
+write-1-medium,stretch,x,5.953
+write-2-medium,h wait,ms,1050.073
+write-2-medium,stretch,x,11.228
+write-2-medium-boosted,h wait,ms,137.566
+write-2-medium-boosted,stretch,x,1.494
+3r-1w,writes,1/s,923.886
+3r-1w,w wait mean,us,541.153
+3r-1w,w wait longest,us,674.000
+3r-1w,w release,us,16.190
+3r-1w,w wake,us,31.876
+3r-1w,reads,1/s,2771.658
+3r-1w,together,readers,3.000
+3r-1w,r wait mean,us,550.913
+3r-1w,r wait longest,us,712.000
+3r-1w,r wake,us,38.699
+2r-2w,writes,1/s,938.129
+2r-2w,w wait mean,us,1599.477
+2r-2w,w wait longest,us,1634.000
+2r-2w,w release,us,13.006
+2r-2w,least,%,49.893
+2r-2w,w wake,us,27.636
+2r-2w,reads,1/s,1872.274
+2r-2w,together,readers,2.000
+2r-2w,r wait mean,us,537.831
+2r-2w,r wait longest,us,582.000
+2r-2w,r wake,us,34.912
+6r-2w,writes,1/s,613.858
+6r-2w,w wait mean,us,2706.889
+6r-2w,w wait longest,us,2799.000
+6r-2w,w release,us,23.957
+6r-2w,least,%,50.000
+6r-2w,w wake,us,28.090
+6r-2w,reads,1/s,3691.125
+6r-2w,together,readers,4.000
+6r-2w,r wait mean,us,1099.647
+6r-2w,r wait longest,us,1168.000
+6r-2w,r wake,us,46.181
+0r-2w,writes,1/s,1946.204
+0r-2w,w wait mean,us,371.292
+0r-2w,w wait longest,us,359972.000
+0r-2w,w release,us,8.750
+0r-2w,least,%,38.051
+0r-2w,w wake,us,31.000
+3r-1w,writes,1/s,927.601
+3r-1w,w wait mean,us,539.683
+3r-1w,w wait longest,us,566.000
+3r-1w,w release,us,16.193
+3r-1w,w wake,us,31.394
+3r-1w,reads,1/s,2776.819
+3r-1w,together,readers,3.000
+3r-1w,r wait mean,us,549.771
+3r-1w,r wait longest,us,586.000
+3r-1w,r wake,us,38.410
+2r-2w,writes,1/s,934.557
+2r-2w,w wait mean,us,1600.455
+2r-2w,w wait longest,us,1662.000
+2r-2w,w release,us,13.164
+2r-2w,least,%,50.000
+2r-2w,w wake,us,28.153
+2r-2w,reads,1/s,1873.107
+2r-2w,together,readers,2.000
+2r-2w,r wait mean,us,538.461
+2r-2w,r wait longest,us,590.000
+2r-2w,r wake,us,34.807
+6r-2w,writes,1/s,614.124
+6r-2w,w wait mean,us,2706.652
+6r-2w,w wait longest,us,2868.000
+6r-2w,w release,us,24.110
+6r-2w,least,%,50.000
+6r-2w,w wake,us,27.974
+6r-2w,reads,1/s,3684.746
+6r-2w,together,readers,4.000
+6r-2w,r wait mean,us,1099.386
+6r-2w,r wait longest,us,1350.000
+6r-2w,r wake,us,45.850
+0r-2w,writes,1/s,1947.839
+0r-2w,w wait mean,us,422.862
+0r-2w,w wait longest,us,410675.000
+0r-2w,w release,us,8.710
+0r-2w,least,%,26.229
+0r-2w,w wake,us,26.000
+3r-1w,writes,1/s,924.873
+3r-1w,w wait mean,us,539.734
+3r-1w,w wait longest,us,573.000
+3r-1w,w release,us,15.853
+3r-1w,w wake,us,31.744
+3r-1w,reads,1/s,2780.601
+3r-1w,together,readers,3.000
+3r-1w,r wait mean,us,549.189
+3r-1w,r wait longest,us,603.000
+3r-1w,r wake,us,37.579
+2r-2w,writes,1/s,936.947
+2r-2w,w wait mean,us,1598.761
+2r-2w,w wait longest,us,1633.000
+2r-2w,w release,us,12.776
+2r-2w,least,%,50.000
+2r-2w,w wake,us,27.502
+2r-2w,reads,1/s,1873.894
+2r-2w,together,readers,2.000
+2r-2w,r wait mean,us,537.282
+2r-2w,r wait longest,us,574.000
+2r-2w,r wake,us,34.829
+6r-2w,writes,1/s,615.497
+6r-2w,w wait mean,us,2704.470
+6r-2w,w wait longest,us,2760.000
+6r-2w,w release,us,22.581
+6r-2w,least,%,50.000
+6r-2w,w wake,us,27.266
+6r-2w,reads,1/s,3684.993
+6r-2w,together,readers,4.000
+6r-2w,r wait mean,us,1097.766
+6r-2w,r wait longest,us,1156.000
+6r-2w,r wake,us,44.996
+0r-2w,writes,1/s,1945.474
+0r-2w,w wait mean,us,2.073
+0r-2w,w wait longest,us,12.000
+0r-2w,w release,us,8.798
+0r-2w,least,%,0.000
+3r-1w,writes,1/s,925.697
+3r-1w,w wait mean,us,539.791
+3r-1w,w wait longest,us,579.000
+3r-1w,w release,us,15.984
+3r-1w,w wake,us,31.440
+3r-1w,reads,1/s,2777.092
+3r-1w,together,readers,3.000
+3r-1w,r wait mean,us,549.587
+3r-1w,r wait longest,us,599.000
+3r-1w,r wake,us,38.120
+2r-2w,writes,1/s,934.724
+2r-2w,w wait mean,us,1599.415
+2r-2w,w wait longest,us,1651.000
+2r-2w,w release,us,13.021
+2r-2w,least,%,49.893
+2r-2w,w wake,us,27.702
+2r-2w,reads,1/s,1873.435
+2r-2w,together,readers,2.000
+2r-2w,r wait mean,us,537.761
+2r-2w,r wait longest,us,582.000
+2r-2w,r wake,us,34.805
+6r-2w,writes,1/s,614.443
+6r-2w,w wait mean,us,2704.305
+6r-2w,w wait longest,us,2809.000
+6r-2w,w release,us,23.292
+6r-2w,least,%,50.000
+6r-2w,w wake,us,27.909
+6r-2w,reads,1/s,3694.637
+6r-2w,together,readers,4.000
+6r-2w,r wait mean,us,1098.091
+6r-2w,r wait longest,us,1211.000
+6r-2w,r wake,us,45.428
+0r-2w,writes,1/s,1939.817
+0r-2w,w wait mean,us,424.218
+0r-2w,w wait longest,us,410950.000
+0r-2w,w release,us,9.968
+0r-2w,least,%,28.336
+0r-2w,w wake,us,34.000
+3r-1w,writes,1/s,914.663
+3r-1w,w wait mean,us,547.753
+3r-1w,w wait longest,us,826.000
+3r-1w,w release,us,17.579
+3r-1w,w wake,us,35.271
+3r-1w,reads,1/s,2749.968
+3r-1w,together,readers,3.000
+3r-1w,r wait mean,us,558.865
+3r-1w,r wait longest,us,885.000
+3r-1w,r wake,us,41.629
+2r-2w,writes,1/s,934.404
+2r-2w,w wait mean,us,1605.965
+2r-2w,w wait longest,us,1831.000
+2r-2w,w release,us,14.240
+2r-2w,least,%,50.000
+2r-2w,w wake,us,29.603
+2r-2w,reads,1/s,1864.833
+2r-2w,together,readers,2.000
+2r-2w,r wait mean,us,540.679
+2r-2w,r wait longest,us,683.000
+2r-2w,r wake,us,36.540
+6r-2w,writes,1/s,608.799
+6r-2w,w wait mean,us,2729.472
+6r-2w,w wait longest,us,3035.000
+6r-2w,w release,us,28.495
+6r-2w,least,%,49.836
+6r-2w,w wake,us,31.501
+6r-2w,reads,1/s,3652.796
+6r-2w,together,readers,4.000
+6r-2w,r wait mean,us,1113.210
+6r-2w,r wait longest,us,1410.000
+6r-2w,r wake,us,52.091
+0r-2w,writes,1/s,1947.058
+0r-2w,w wait mean,us,2.087
+0r-2w,w wait longest,us,13.000
+0r-2w,w release,us,8.991
+0r-2w,least,%,0.000
+3r-1w,writes,1/s,889.850
+3r-1w,w wait mean,us,570.206
+3r-1w,w wait longest,us,3465.000
+3r-1w,w release,us,24.049
+3r-1w,w wake,us,49.621
+3r-1w,reads,1/s,2675.535
+3r-1w,together,readers,2.997
+3r-1w,r wait mean,us,583.544
+3r-1w,r wait longest,us,3317.000
+3r-1w,r wake,us,52.190
+2r-2w,writes,1/s,878.136
+2r-2w,w wait mean,us,1728.140
+2r-2w,w wait longest,us,9033.000
+2r-2w,w release,us,24.582
+2r-2w,least,%,49.886
+2r-2w,w wake,us,63.193
+2r-2w,reads,1/s,1752.289
+2r-2w,together,readers,1.997
+2r-2w,r wait mean,us,592.998
+2r-2w,r wait longest,us,7490.000
+2r-2w,r wake,us,54.471
+6r-2w,writes,1/s,609.201
+6r-2w,w wait mean,us,2731.996
+6r-2w,w wait longest,us,3083.000
+6r-2w,w release,us,27.403
+6r-2w,least,%,49.836
+6r-2w,w wake,us,32.322
+6r-2w,reads,1/s,3651.216
+6r-2w,together,readers,4.000
+6r-2w,r wait mean,us,1113.712
+6r-2w,r wait longest,us,1481.000
+6r-2w,r wake,us,50.993
+0r-2w,writes,1/s,1946.553
+0r-2w,w wait mean,us,537.894
+0r-2w,w wait longest,us,522905.000
+0r-2w,w release,us,8.945
+0r-2w,least,%,5.942
+0r-2w,w wake,us,30.000
+3r-1w,writes,1/s,922.920
+3r-1w,w wait mean,us,542.318
+3r-1w,w wait longest,us,644.000
+3r-1w,w release,us,16.753
+3r-1w,w wake,us,32.876
+3r-1w,reads,1/s,2768.760
+3r-1w,together,readers,3.000
+3r-1w,r wait mean,us,552.890
+3r-1w,r wait longest,us,694.000
+3r-1w,r wake,us,39.647
+2r-2w,writes,1/s,928.464
+2r-2w,w wait mean,us,1613.175
+2r-2w,w wait longest,us,2033.000
+2r-2w,w release,us,14.725
+2r-2w,least,%,50.000
+2r-2w,w wake,us,31.922
+2r-2w,reads,1/s,1860.913
+2r-2w,together,readers,2.000
+2r-2w,r wait mean,us,544.475
+2r-2w,r wait longest,us,788.000
+2r-2w,r wake,us,37.178
+6r-2w,writes,1/s,593.477
+6r-2w,w wait mean,us,2803.516
+6r-2w,w wait longest,us,6185.000
+6r-2w,w release,us,33.567
+6r-2w,least,%,50.000
+6r-2w,w wake,us,37.620
+6r-2w,reads,1/s,3554.891
+6r-2w,together,readers,3.993
+6r-2w,r wait mean,us,1143.186
+6r-2w,r wait longest,us,4363.000
+6r-2w,r wake,us,59.567
+0r-2w,writes,1/s,1846.002
+0r-2w,w wait mean,us,572.874
+0r-2w,w wait longest,us,450749.000
+0r-2w,w release,us,31.445
+0r-2w,least,%,14.826
+0r-2w,w wake,us,54.500
+3r-1w,writes,1/s,855.365
+3r-1w,w wait mean,us,599.857
+3r-1w,w wait longest,us,1488.000
+3r-1w,w release,us,33.403
+3r-1w,w wake,us,67.799
+3r-1w,reads,1/s,2566.096
+3r-1w,together,readers,3.000
+3r-1w,r wait mean,us,625.076
+3r-1w,r wait longest,us,1507.000
+3r-1w,r wake,us,69.435
+2r-2w,writes,1/s,914.631
+2r-2w,w wait mean,us,1643.941
+2r-2w,w wait longest,us,2090.000
+2r-2w,w release,us,19.017
+2r-2w,least,%,50.000
+2r-2w,w wake,us,39.844
+2r-2w,reads,1/s,1825.269
+2r-2w,together,readers,2.000
+2r-2w,r wait mean,us,559.954
+2r-2w,r wait longest,us,1025.000
+2r-2w,r wake,us,44.458
+6r-2w,writes,1/s,610.970
+6r-2w,w wait mean,us,2726.960
+6r-2w,w wait longest,us,3629.000
+6r-2w,w release,us,26.231
+6r-2w,least,%,49.837
+6r-2w,w wake,us,29.866
+6r-2w,reads,1/s,3653.884
+6r-2w,together,readers,4.000
+6r-2w,r wait mean,us,1111.470
+6r-2w,r wait longest,us,1997.000
+6r-2w,r wake,us,50.954
+0r-2w,writes,1/s,1940.752
+0r-2w,w wait mean,us,2.528
+0r-2w,w wait longest,us,18.000
+0r-2w,w release,us,9.500
+0r-2w,least,%,0.000
+3r-1w,writes,1/s,889.372
+3r-1w,w wait mean,us,570.887
+3r-1w,w wait longest,us,1977.000
+3r-1w,w release,us,21.298
+3r-1w,w wake,us,44.699
+3r-1w,reads,1/s,2670.112
+3r-1w,together,readers,2.995
+3r-1w,r wait mean,us,584.917
+3r-1w,r wait longest,us,2594.000
+3r-1w,r wake,us,50.345
+2r-2w,writes,1/s,928.383
+2r-2w,w wait mean,us,1616.834
+2r-2w,w wait longest,us,1798.000
+2r-2w,w release,us,16.208
+2r-2w,least,%,50.000
+2r-2w,w wake,us,33.509
+2r-2w,reads,1/s,1852.781
+2r-2w,together,readers,2.000
+2r-2w,r wait mean,us,546.452
+2r-2w,r wait longest,us,697.000
+2r-2w,r wake,us,38.242
+6r-2w,writes,1/s,593.166
+6r-2w,w wait mean,us,2795.521
+6r-2w,w wait longest,us,3181.000
+6r-2w,w release,us,39.350
+6r-2w,least,%,49.831
+6r-2w,w wake,us,41.755
+6r-2w,reads,1/s,3564.987
+6r-2w,together,readers,4.000
+6r-2w,r wait mean,us,1150.260
+6r-2w,r wait longest,us,1632.000
+6r-2w,r wake,us,65.595
+0r-2w,writes,1/s,1934.293
+0r-2w,w wait mean,us,433.087
+0r-2w,w wait longest,us,416612.000
+0r-2w,w release,us,10.699
+0r-2w,least,%,26.962
+0r-2w,w wake,us,46.000
+3r-1w,writes,1/s,903.729
+3r-1w,w wait mean,us,557.902
+3r-1w,w wait longest,us,1054.000
+3r-1w,w release,us,20.843
+3r-1w,w wake,us,41.141
+3r-1w,reads,1/s,2709.194
+3r-1w,together,readers,3.000
+3r-1w,r wait mean,us,572.370
+3r-1w,r wait longest,us,1048.000
+3r-1w,r wake,us,46.971
+2r-2w,writes,1/s,906.430
+2r-2w,w wait mean,us,1656.892
+2r-2w,w wait longest,us,2107.000
+2r-2w,w release,us,21.402
+2r-2w,least,%,49.890
+2r-2w,w wake,us,43.826
+2r-2w,reads,1/s,1812.860
+2r-2w,together,readers,2.000
+2r-2w,r wait mean,us,567.297
+2r-2w,r wait longest,us,1027.000
+2r-2w,r wake,us,48.118
+6r-2w,writes,1/s,584.745
+6r-2w,w wait mean,us,2842.686
+6r-2w,w wait longest,us,6482.000
+6r-2w,w release,us,43.177
+6r-2w,least,%,49.829
+6r-2w,w wake,us,48.591
+6r-2w,reads,1/s,3512.462
+6r-2w,together,readers,4.000
+6r-2w,r wait mean,us,1167.329
+6r-2w,r wait longest,us,4827.000
+6r-2w,r wake,us,70.508
+0r-2w,writes,1/s,1945.319
+0r-2w,w wait mean,us,240.563
+0r-2w,w wait longest,us,231829.000
+0r-2w,w release,us,8.825
+0r-2w,least,%,36.176
+0r-2w,w wake,us,36.000

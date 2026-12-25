@@ -4,6 +4,7 @@ that run or wait to (scripts/emu_instances.py). No QEMU is started: a stand-in
 takes qemu_boot.py's place."""
 from __future__ import annotations
 
+import argparse
 import contextlib
 import io
 import os
@@ -140,6 +141,33 @@ class Emu(unittest.TestCase):
         register.assert_called_once()
         self.assertTrue(execve.call_args.args[0].endswith("qemu-system-x86_64"),
                         execve.call_args.args[1][:4])
+
+
+class Profiles(unittest.TestCase):
+    """What `emu start --profile` hands the boot script."""
+
+    def env(self, **given) -> tuple[dict, Path]:
+        args = argparse.Namespace(**{"out": None, "image": None, "gui": False, "name": None,
+                                     "profile": None, **given})
+        return emu.boot_env(args)
+
+    def test_the_profiles_machine_and_build(self):
+        with mock.patch.dict(os.environ, {"SMP": "7"}):
+            env, out = self.env(profile="numa")
+        self.assertEqual((env["NUMA"], env["SMP"]), ("1", "7"))  # numa says nothing of SMP
+        self.assertEqual(out.name, "verify-numa")
+        self.assertEqual(env["IMAGE"], str(out / "kernel.dev.obi"))
+
+    def test_without_a_profile_nothing_changes(self):
+        env, out = self.env()
+        self.assertEqual(out, emu.ROOT / "out/bringup.x86")
+        self.assertNotIn("IMAGE", env)
+
+    def test_a_profile_with_no_machine_to_boot_is_refused(self):
+        for name in ("tsan", "nope"):
+            with self.assertRaises(SystemExit, msg=name), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                emu.main(["start", "--profile", name])
 
 
 if __name__ == "__main__":

@@ -1,0 +1,906 @@
+# dbg image (kernel.dev.dbg_1.obi), bringup product, QEMU TCG with 4 CPUs, Fair, lockdep off; not hardware numbers.
+# d419648e5 plus rwlock.bench: sync::RwLock unchanged.
+# Command of every boot: SMP=4 python3 scripts/kshell_run.py --out out/rwlock-fair --command-timeout 900 'log verb=level level=info' 'rwlock.bench csv rounds=11'
+# Three boots, in order; the warm-up round of each is not here.
+# The first run, measured as the report's prediction section had it; not the baseline.
+case,metric,unit,value
+read-alone,h wait,ms,129.500
+read-1-medium,h wait,ms,769.952
+read-2-medium,h wait,ms,1408.497
+read-2-medium-boosted,h wait,ms,181.792
+write-alone,h wait,ms,128.802
+write-1-medium,h wait,ms,738.339
+write-2-medium,h wait,ms,1342.718
+write-2-medium-boosted,h wait,ms,176.913
+read-alone,h wait,ms,124.924
+read-1-medium,h wait,ms,769.376
+read-2-medium,h wait,ms,1371.902
+read-2-medium-boosted,h wait,ms,183.890
+write-alone,h wait,ms,138.247
+write-1-medium,h wait,ms,766.887
+write-2-medium,h wait,ms,1382.753
+write-2-medium-boosted,h wait,ms,183.449
+read-alone,h wait,ms,134.356
+read-1-medium,h wait,ms,738.015
+read-2-medium,h wait,ms,1355.422
+read-2-medium-boosted,h wait,ms,177.156
+write-alone,h wait,ms,123.398
+write-1-medium,h wait,ms,731.680
+write-2-medium,h wait,ms,1364.894
+write-2-medium-boosted,h wait,ms,177.887
+read-alone,h wait,ms,135.676
+read-1-medium,h wait,ms,765.817
+read-2-medium,h wait,ms,1349.487
+read-2-medium-boosted,h wait,ms,177.852
+write-alone,h wait,ms,135.290
+write-1-medium,h wait,ms,721.305
+write-2-medium,h wait,ms,1442.421
+write-2-medium-boosted,h wait,ms,177.727
+read-alone,h wait,ms,134.364
+read-1-medium,h wait,ms,727.523
+read-2-medium,h wait,ms,1339.967
+read-2-medium-boosted,h wait,ms,180.615
+write-alone,h wait,ms,135.808
+write-1-medium,h wait,ms,721.130
+write-2-medium,h wait,ms,1343.281
+write-2-medium-boosted,h wait,ms,177.504
+read-alone,h wait,ms,135.465
+read-1-medium,h wait,ms,719.926
+read-2-medium,h wait,ms,1373.505
+read-2-medium-boosted,h wait,ms,173.631
+write-alone,h wait,ms,134.398
+write-1-medium,h wait,ms,728.094
+write-2-medium,h wait,ms,1336.556
+write-2-medium-boosted,h wait,ms,177.388
+read-alone,h wait,ms,135.372
+read-1-medium,h wait,ms,730.577
+read-2-medium,h wait,ms,1346.480
+read-2-medium-boosted,h wait,ms,177.170
+write-alone,h wait,ms,129.599
+write-1-medium,h wait,ms,760.573
+write-2-medium,h wait,ms,1344.078
+write-2-medium-boosted,h wait,ms,177.830
+read-alone,h wait,ms,135.376
+read-1-medium,h wait,ms,753.835
+read-2-medium,h wait,ms,1382.611
+read-2-medium-boosted,h wait,ms,195.431
+write-alone,h wait,ms,134.424
+write-1-medium,h wait,ms,724.615
+write-2-medium,h wait,ms,1450.558
+write-2-medium-boosted,h wait,ms,177.593
+read-alone,h wait,ms,140.008
+read-1-medium,h wait,ms,730.591
+read-2-medium,h wait,ms,1373.281
+read-2-medium-boosted,h wait,ms,178.111
+write-alone,h wait,ms,135.969
+write-1-medium,h wait,ms,765.662
+write-2-medium,h wait,ms,1347.883
+write-2-medium-boosted,h wait,ms,183.766
+read-alone,h wait,ms,139.813
+read-1-medium,h wait,ms,728.273
+read-2-medium,h wait,ms,1345.276
+read-2-medium-boosted,h wait,ms,176.307
+write-alone,h wait,ms,136.813
+write-1-medium,h wait,ms,718.811
+write-2-medium,h wait,ms,1331.657
+write-2-medium-boosted,h wait,ms,172.224
+hand-off,latency,us,81.800
+3r-1w,reads,1/s,2766.456
+3r-1w,writes,1/s,922.152
+3r-1w,together,readers,3.000
+3r-1w,r wait mean,us,553.445
+3r-1w,r wait longest,us,747.000
+3r-1w,w wait mean,us,543.900
+3r-1w,w wait longest,us,677.000
+2r-2w,reads,1/s,1868.444
+2r-2w,writes,1/s,936.213
+2r-2w,together,readers,2.000
+2r-2w,r wait mean,us,539.656
+2r-2w,r wait longest,us,617.000
+2r-2w,w wait mean,us,1603.812
+2r-2w,w wait longest,us,1692.000
+6r-2w,reads,1/s,3677.202
+6r-2w,writes,1/s,613.531
+6r-2w,together,readers,4.000
+6r-2w,r wait mean,us,1105.135
+6r-2w,r wait longest,us,1188.000
+6r-2w,w wait mean,us,2718.519
+6r-2w,w wait longest,us,2814.000
+hand-off,latency,us,78.470
+3r-1w,reads,1/s,2773.003
+3r-1w,writes,1/s,924.334
+3r-1w,together,readers,3.000
+3r-1w,r wait mean,us,551.835
+3r-1w,r wait longest,us,640.000
+3r-1w,w wait mean,us,542.224
+3r-1w,w wait longest,us,603.000
+2r-2w,reads,1/s,1865.865
+2r-2w,writes,1/s,932.932
+2r-2w,together,readers,2.000
+2r-2w,r wait mean,us,541.006
+2r-2w,r wait longest,us,641.000
+2r-2w,w wait mean,us,1606.581
+2r-2w,w wait longest,us,1729.000
+6r-2w,reads,1/s,3603.711
+6r-2w,writes,1/s,601.947
+6r-2w,together,readers,4.000
+6r-2w,r wait mean,us,1133.279
+6r-2w,r wait longest,us,3370.000
+6r-2w,w wait mean,us,2770.761
+6r-2w,w wait longest,us,4857.000
+hand-off,latency,us,76.670
+3r-1w,reads,1/s,2762.260
+3r-1w,writes,1/s,920.753
+3r-1w,together,readers,3.000
+3r-1w,r wait mean,us,554.686
+3r-1w,r wait longest,us,843.000
+3r-1w,w wait mean,us,545.030
+3r-1w,w wait longest,us,806.000
+2r-2w,reads,1/s,1845.982
+2r-2w,writes,1/s,920.997
+2r-2w,together,readers,2.000
+2r-2w,r wait mean,us,549.382
+2r-2w,r wait longest,us,804.000
+2r-2w,w wait mean,us,1628.932
+2r-2w,w wait longest,us,2867.000
+6r-2w,reads,1/s,3641.207
+6r-2w,writes,1/s,608.197
+6r-2w,together,readers,4.000
+6r-2w,r wait mean,us,1117.579
+6r-2w,r wait longest,us,1513.000
+6r-2w,w wait mean,us,2740.629
+6r-2w,w wait longest,us,3189.000
+hand-off,latency,us,85.600
+3r-1w,reads,1/s,2776.741
+3r-1w,writes,1/s,925.580
+3r-1w,together,readers,3.000
+3r-1w,r wait mean,us,551.010
+3r-1w,r wait longest,us,607.000
+3r-1w,w wait mean,us,541.400
+3r-1w,w wait longest,us,593.000
+2r-2w,reads,1/s,1872.251
+2r-2w,writes,1/s,934.129
+2r-2w,together,readers,2.000
+2r-2w,r wait mean,us,539.860
+2r-2w,r wait longest,us,580.000
+2r-2w,w wait mean,us,1604.850
+2r-2w,w wait longest,us,1649.000
+6r-2w,reads,1/s,3668.168
+6r-2w,writes,1/s,611.361
+6r-2w,together,readers,4.000
+6r-2w,r wait mean,us,1105.953
+6r-2w,r wait longest,us,1343.000
+6r-2w,w wait mean,us,2720.644
+6r-2w,w wait longest,us,2966.000
+hand-off,latency,us,80.800
+3r-1w,reads,1/s,2755.935
+3r-1w,writes,1/s,918.645
+3r-1w,together,readers,3.000
+3r-1w,r wait mean,us,557.667
+3r-1w,r wait longest,us,927.000
+3r-1w,w wait mean,us,547.895
+3r-1w,w wait longest,us,794.000
+2r-2w,reads,1/s,1866.309
+2r-2w,writes,1/s,935.152
+2r-2w,together,readers,2.000
+2r-2w,r wait mean,us,539.715
+2r-2w,r wait longest,us,713.000
+2r-2w,w wait mean,us,1604.318
+2r-2w,w wait longest,us,1813.000
+6r-2w,reads,1/s,3670.543
+6r-2w,writes,1/s,611.757
+6r-2w,together,readers,4.000
+6r-2w,r wait mean,us,1105.673
+6r-2w,r wait longest,us,1269.000
+6r-2w,w wait mean,us,2718.635
+6r-2w,w wait longest,us,2878.000
+hand-off,latency,us,86.690
+3r-1w,reads,1/s,2721.851
+3r-1w,writes,1/s,905.294
+3r-1w,together,readers,3.000
+3r-1w,r wait mean,us,569.315
+3r-1w,r wait longest,us,1084.000
+3r-1w,w wait mean,us,556.698
+3r-1w,w wait longest,us,961.000
+2r-2w,reads,1/s,1867.208
+2r-2w,writes,1/s,935.599
+2r-2w,together,readers,2.000
+2r-2w,r wait mean,us,539.192
+2r-2w,r wait longest,us,575.000
+2r-2w,w wait mean,us,1603.605
+2r-2w,w wait longest,us,1638.000
+6r-2w,reads,1/s,3675.446
+6r-2w,writes,1/s,612.574
+6r-2w,together,readers,4.000
+6r-2w,r wait mean,us,1104.916
+6r-2w,r wait longest,us,1584.000
+6r-2w,w wait mean,us,2717.282
+6r-2w,w wait longest,us,3212.000
+hand-off,latency,us,84.700
+3r-1w,reads,1/s,2775.368
+3r-1w,writes,1/s,923.133
+3r-1w,together,readers,3.000
+3r-1w,r wait mean,us,551.634
+3r-1w,r wait longest,us,613.000
+3r-1w,w wait mean,us,542.153
+3r-1w,w wait longest,us,587.000
+2r-2w,reads,1/s,1852.705
+2r-2w,writes,1/s,924.356
+2r-2w,together,readers,2.000
+2r-2w,r wait mean,us,548.960
+2r-2w,r wait longest,us,837.000
+2r-2w,w wait mean,us,1622.293
+2r-2w,w wait longest,us,1913.000
+6r-2w,reads,1/s,3681.260
+6r-2w,writes,1/s,613.543
+6r-2w,together,readers,4.000
+6r-2w,r wait mean,us,1102.016
+6r-2w,r wait longest,us,1230.000
+6r-2w,w wait mean,us,2712.311
+6r-2w,w wait longest,us,2839.000
+hand-off,latency,us,77.360
+3r-1w,reads,1/s,2778.437
+3r-1w,writes,1/s,924.149
+3r-1w,together,readers,3.000
+3r-1w,r wait mean,us,550.506
+3r-1w,r wait longest,us,605.000
+3r-1w,w wait mean,us,541.485
+3r-1w,w wait longest,us,579.000
+2r-2w,reads,1/s,1795.946
+2r-2w,writes,1/s,897.973
+2r-2w,together,readers,2.000
+2r-2w,r wait mean,us,572.294
+2r-2w,r wait longest,us,846.000
+2r-2w,w wait mean,us,1674.638
+2r-2w,w wait longest,us,2045.000
+6r-2w,reads,1/s,3557.092
+6r-2w,writes,1/s,592.848
+6r-2w,together,readers,4.000
+6r-2w,r wait mean,us,1151.325
+6r-2w,r wait longest,us,1281.000
+6r-2w,w wait mean,us,2809.225
+6r-2w,w wait longest,us,2935.000
+hand-off,latency,us,50.200
+3r-1w,reads,1/s,2723.748
+3r-1w,writes,1/s,907.916
+3r-1w,together,readers,3.000
+3r-1w,r wait mean,us,566.987
+3r-1w,r wait longest,us,822.000
+3r-1w,w wait mean,us,550.631
+3r-1w,w wait longest,us,664.000
+2r-2w,reads,1/s,1850.581
+2r-2w,writes,1/s,927.284
+2r-2w,together,readers,2.000
+2r-2w,r wait mean,us,547.132
+2r-2w,r wait longest,us,900.000
+2r-2w,w wait mean,us,1617.318
+2r-2w,w wait longest,us,1983.000
+6r-2w,reads,1/s,3602.223
+6r-2w,writes,1/s,600.370
+6r-2w,together,readers,4.000
+6r-2w,r wait mean,us,1133.209
+6r-2w,r wait longest,us,1622.000
+6r-2w,w wait mean,us,2771.119
+6r-2w,w wait longest,us,3360.000
+hand-off,latency,us,37.130
+3r-1w,reads,1/s,2747.016
+3r-1w,writes,1/s,915.672
+3r-1w,together,readers,3.000
+3r-1w,r wait mean,us,559.880
+3r-1w,r wait longest,us,762.000
+3r-1w,w wait mean,us,547.803
+3r-1w,w wait longest,us,686.000
+2r-2w,reads,1/s,1853.401
+2r-2w,writes,1/s,926.700
+2r-2w,together,readers,2.000
+2r-2w,r wait mean,us,547.725
+2r-2w,r wait longest,us,770.000
+2r-2w,w wait mean,us,1619.135
+2r-2w,w wait longest,us,1920.000
+6r-2w,reads,1/s,3645.302
+6r-2w,writes,1/s,607.550
+6r-2w,together,readers,4.000
+6r-2w,r wait mean,us,1118.208
+6r-2w,r wait longest,us,2325.000
+6r-2w,w wait mean,us,2740.069
+6r-2w,w wait longest,us,4070.000
+read-alone,h wait,ms,114.595
+read-1-medium,h wait,ms,655.713
+read-2-medium,h wait,ms,1105.512
+read-2-medium-boosted,h wait,ms,149.803
+write-alone,h wait,ms,101.158
+write-1-medium,h wait,ms,609.252
+write-2-medium,h wait,ms,1160.067
+write-2-medium-boosted,h wait,ms,146.061
+read-alone,h wait,ms,101.445
+read-1-medium,h wait,ms,580.320
+read-2-medium,h wait,ms,1125.705
+read-2-medium-boosted,h wait,ms,143.230
+write-alone,h wait,ms,99.336
+write-1-medium,h wait,ms,600.775
+write-2-medium,h wait,ms,1154.248
+write-2-medium-boosted,h wait,ms,151.787
+read-alone,h wait,ms,108.133
+read-1-medium,h wait,ms,612.407
+read-2-medium,h wait,ms,1178.418
+read-2-medium-boosted,h wait,ms,148.298
+write-alone,h wait,ms,104.232
+write-1-medium,h wait,ms,609.561
+write-2-medium,h wait,ms,1110.374
+write-2-medium-boosted,h wait,ms,154.034
+read-alone,h wait,ms,104.169
+read-1-medium,h wait,ms,607.973
+read-2-medium,h wait,ms,1242.297
+read-2-medium-boosted,h wait,ms,137.897
+write-alone,h wait,ms,100.852
+write-1-medium,h wait,ms,588.588
+write-2-medium,h wait,ms,1146.526
+write-2-medium-boosted,h wait,ms,149.568
+read-alone,h wait,ms,104.549
+read-1-medium,h wait,ms,641.723
+read-2-medium,h wait,ms,1122.648
+read-2-medium-boosted,h wait,ms,150.702
+write-alone,h wait,ms,105.526
+write-1-medium,h wait,ms,633.429
+write-2-medium,h wait,ms,1131.268
+write-2-medium-boosted,h wait,ms,155.217
+read-alone,h wait,ms,105.098
+read-1-medium,h wait,ms,602.372
+read-2-medium,h wait,ms,1142.221
+read-2-medium-boosted,h wait,ms,150.027
+write-alone,h wait,ms,101.418
+write-1-medium,h wait,ms,612.974
+write-2-medium,h wait,ms,1189.194
+write-2-medium-boosted,h wait,ms,142.894
+read-alone,h wait,ms,101.215
+read-1-medium,h wait,ms,585.144
+read-2-medium,h wait,ms,1114.977
+read-2-medium-boosted,h wait,ms,142.957
+write-alone,h wait,ms,103.915
+write-1-medium,h wait,ms,652.442
+write-2-medium,h wait,ms,1241.779
+write-2-medium-boosted,h wait,ms,144.053
+read-alone,h wait,ms,98.506
+read-1-medium,h wait,ms,626.104
+read-2-medium,h wait,ms,1086.134
+read-2-medium-boosted,h wait,ms,150.697
+write-alone,h wait,ms,101.671
+write-1-medium,h wait,ms,639.494
+write-2-medium,h wait,ms,1231.238
+write-2-medium-boosted,h wait,ms,155.802
+read-alone,h wait,ms,106.465
+read-1-medium,h wait,ms,635.175
+read-2-medium,h wait,ms,1162.136
+read-2-medium-boosted,h wait,ms,149.811
+write-alone,h wait,ms,106.950
+write-1-medium,h wait,ms,654.500
+write-2-medium,h wait,ms,1117.366
+write-2-medium-boosted,h wait,ms,151.504
+read-alone,h wait,ms,114.037
+read-1-medium,h wait,ms,633.002
+read-2-medium,h wait,ms,1183.290
+read-2-medium-boosted,h wait,ms,155.819
+write-alone,h wait,ms,106.195
+write-1-medium,h wait,ms,648.171
+write-2-medium,h wait,ms,1171.241
+write-2-medium-boosted,h wait,ms,154.967
+hand-off,latency,us,64.410
+3r-1w,reads,1/s,2008.433
+3r-1w,writes,1/s,669.477
+3r-1w,together,readers,2.955
+3r-1w,r wait mean,us,859.045
+3r-1w,r wait longest,us,2913.000
+3r-1w,w wait mean,us,829.567
+3r-1w,w wait longest,us,2741.000
+2r-2w,reads,1/s,1400.311
+2r-2w,writes,1/s,699.160
+2r-2w,together,readers,1.977
+2r-2w,r wait mean,us,820.082
+2r-2w,r wait longest,us,5095.000
+2r-2w,w wait mean,us,2243.732
+2r-2w,w wait longest,us,7020.000
+6r-2w,reads,1/s,3276.930
+6r-2w,writes,1/s,548.148
+6r-2w,together,readers,3.996
+6r-2w,r wait mean,us,1285.052
+6r-2w,r wait longest,us,2061.000
+6r-2w,w wait mean,us,3058.734
+6r-2w,w wait longest,us,4313.000
+hand-off,latency,us,99.930
+3r-1w,reads,1/s,2559.890
+3r-1w,writes,1/s,853.296
+3r-1w,together,readers,3.000
+3r-1w,r wait mean,us,624.789
+3r-1w,r wait longest,us,1099.000
+3r-1w,w wait mean,us,606.490
+3r-1w,w wait longest,us,1150.000
+2r-2w,reads,1/s,1717.867
+2r-2w,writes,1/s,860.926
+2r-2w,together,readers,1.995
+2r-2w,r wait mean,us,618.798
+2r-2w,r wait longest,us,2276.000
+2r-2w,w wait mean,us,1767.828
+2r-2w,w wait longest,us,4351.000
+6r-2w,reads,1/s,3377.258
+6r-2w,writes,1/s,560.880
+6r-2w,together,readers,4.000
+6r-2w,r wait mean,us,1234.974
+6r-2w,r wait longest,us,1656.000
+6r-2w,w wait mean,us,2965.302
+6r-2w,w wait longest,us,3341.000
+hand-off,latency,us,64.690
+3r-1w,reads,1/s,2526.953
+3r-1w,writes,1/s,843.650
+3r-1w,together,readers,3.000
+3r-1w,r wait mean,us,638.509
+3r-1w,r wait longest,us,897.000
+3r-1w,w wait mean,us,618.696
+3r-1w,w wait longest,us,806.000
+2r-2w,reads,1/s,1749.770
+2r-2w,writes,1/s,876.878
+2r-2w,together,readers,2.000
+2r-2w,r wait mean,us,600.124
+2r-2w,r wait longest,us,809.000
+2r-2w,w wait mean,us,1730.061
+2r-2w,w wait longest,us,2233.000
+6r-2w,reads,1/s,3394.507
+6r-2w,writes,1/s,565.085
+6r-2w,together,readers,4.000
+6r-2w,r wait mean,us,1225.183
+6r-2w,r wait longest,us,1577.000
+6r-2w,w wait mean,us,2950.795
+6r-2w,w wait longest,us,3256.000
+hand-off,latency,us,74.160
+3r-1w,reads,1/s,2551.010
+3r-1w,writes,1/s,851.669
+3r-1w,together,readers,2.997
+3r-1w,r wait mean,us,631.199
+3r-1w,r wait longest,us,2396.000
+3r-1w,w wait mean,us,610.206
+3r-1w,w wait longest,us,2401.000
+2r-2w,reads,1/s,1684.370
+2r-2w,writes,1/s,841.188
+2r-2w,together,readers,2.000
+2r-2w,r wait mean,us,638.416
+2r-2w,r wait longest,us,1388.000
+2r-2w,w wait mean,us,1809.327
+2r-2w,w wait longest,us,3945.000
+6r-2w,reads,1/s,3364.181
+6r-2w,writes,1/s,562.692
+6r-2w,together,readers,4.000
+6r-2w,r wait mean,us,1237.319
+6r-2w,r wait longest,us,1859.000
+6r-2w,w wait mean,us,2974.283
+6r-2w,w wait longest,us,3720.000
+hand-off,latency,us,55.320
+3r-1w,reads,1/s,2539.496
+3r-1w,writes,1/s,846.498
+3r-1w,together,readers,2.995
+3r-1w,r wait mean,us,632.363
+3r-1w,r wait longest,us,1914.000
+3r-1w,w wait mean,us,613.355
+3r-1w,w wait longest,us,2841.000
+2r-2w,reads,1/s,1751.763
+2r-2w,writes,1/s,877.872
+2r-2w,together,readers,2.000
+2r-2w,r wait mean,us,599.434
+2r-2w,r wait longest,us,1345.000
+2r-2w,w wait mean,us,1726.204
+2r-2w,w wait longest,us,2499.000
+6r-2w,reads,1/s,3409.547
+6r-2w,writes,1/s,568.920
+6r-2w,together,readers,4.000
+6r-2w,r wait mean,us,1219.697
+6r-2w,r wait longest,us,1621.000
+6r-2w,w wait mean,us,2934.692
+6r-2w,w wait longest,us,3255.000
+hand-off,latency,us,61.160
+3r-1w,reads,1/s,2531.287
+3r-1w,writes,1/s,843.762
+3r-1w,together,readers,3.000
+3r-1w,r wait mean,us,636.956
+3r-1w,r wait longest,us,802.000
+3r-1w,w wait mean,us,615.891
+3r-1w,w wait longest,us,744.000
+2r-2w,reads,1/s,1793.775
+2r-2w,writes,1/s,894.894
+2r-2w,together,readers,2.000
+2r-2w,r wait mean,us,581.050
+2r-2w,r wait longest,us,1026.000
+2r-2w,w wait mean,us,1686.939
+2r-2w,w wait longest,us,2154.000
+6r-2w,reads,1/s,3489.248
+6r-2w,writes,1/s,582.867
+6r-2w,together,readers,3.996
+6r-2w,r wait mean,us,1176.371
+6r-2w,r wait longest,us,1836.000
+6r-2w,w wait mean,us,2871.928
+6r-2w,w wait longest,us,3552.000
+hand-off,latency,us,80.980
+3r-1w,reads,1/s,2540.963
+3r-1w,writes,1/s,847.654
+3r-1w,together,readers,3.000
+3r-1w,r wait mean,us,634.536
+3r-1w,r wait longest,us,879.000
+3r-1w,w wait mean,us,611.125
+3r-1w,w wait longest,us,853.000
+2r-2w,reads,1/s,1796.465
+2r-2w,writes,1/s,898.232
+2r-2w,together,readers,2.000
+2r-2w,r wait mean,us,577.740
+2r-2w,r wait longest,us,726.000
+2r-2w,w wait mean,us,1679.920
+2r-2w,w wait longest,us,1867.000
+6r-2w,reads,1/s,3435.733
+6r-2w,writes,1/s,570.958
+6r-2w,together,readers,4.000
+6r-2w,r wait mean,us,1209.100
+6r-2w,r wait longest,us,1435.000
+6r-2w,w wait mean,us,2919.884
+6r-2w,w wait longest,us,3242.000
+hand-off,latency,us,57.140
+3r-1w,reads,1/s,2507.605
+3r-1w,writes,1/s,835.868
+3r-1w,together,readers,3.000
+3r-1w,r wait mean,us,647.954
+3r-1w,r wait longest,us,1073.000
+3r-1w,w wait mean,us,620.498
+3r-1w,w wait longest,us,956.000
+2r-2w,reads,1/s,1826.769
+2r-2w,writes,1/s,914.380
+2r-2w,together,readers,2.000
+2r-2w,r wait mean,us,559.429
+2r-2w,r wait longest,us,720.000
+2r-2w,w wait mean,us,1645.148
+2r-2w,w wait longest,us,1818.000
+6r-2w,reads,1/s,3443.949
+6r-2w,writes,1/s,573.325
+6r-2w,together,readers,4.000
+6r-2w,r wait mean,us,1188.181
+6r-2w,r wait longest,us,2149.000
+6r-2w,w wait mean,us,2920.560
+6r-2w,w wait longest,us,3828.000
+hand-off,latency,us,78.100
+3r-1w,reads,1/s,2306.507
+3r-1w,writes,1/s,766.839
+3r-1w,together,readers,2.994
+3r-1w,r wait mean,us,724.348
+3r-1w,r wait longest,us,2883.000
+3r-1w,w wait mean,us,710.721
+3r-1w,w wait longest,us,2733.000
+2r-2w,reads,1/s,1654.589
+2r-2w,writes,1/s,829.288
+2r-2w,together,readers,1.997
+2r-2w,r wait mean,us,650.908
+2r-2w,r wait longest,us,1369.000
+2r-2w,w wait mean,us,1842.721
+2r-2w,w wait longest,us,2485.000
+6r-2w,reads,1/s,3215.607
+6r-2w,writes,1/s,536.599
+6r-2w,together,readers,3.996
+6r-2w,r wait mean,us,1308.418
+6r-2w,r wait longest,us,2495.000
+6r-2w,w wait mean,us,3121.828
+6r-2w,w wait longest,us,4210.000
+hand-off,latency,us,147.330
+3r-1w,reads,1/s,1991.249
+3r-1w,writes,1/s,663.749
+3r-1w,together,readers,2.939
+3r-1w,r wait mean,us,888.652
+3r-1w,r wait longest,us,6461.000
+3r-1w,w wait mean,us,881.384
+3r-1w,w wait longest,us,5059.000
+2r-2w,reads,1/s,1637.720
+2r-2w,writes,1/s,820.857
+2r-2w,together,readers,1.995
+2r-2w,r wait mean,us,669.519
+2r-2w,r wait longest,us,5607.000
+2r-2w,w wait mean,us,1870.038
+2r-2w,w wait longest,us,10173.000
+6r-2w,reads,1/s,3142.386
+6r-2w,writes,1/s,525.395
+6r-2w,together,readers,3.992
+6r-2w,r wait mean,us,1336.074
+6r-2w,r wait longest,us,19542.000
+6r-2w,w wait mean,us,3183.863
+6r-2w,w wait longest,us,22140.000
+read-alone,h wait,ms,93.450
+read-1-medium,h wait,ms,591.783
+read-2-medium,h wait,ms,1147.167
+read-2-medium-boosted,h wait,ms,142.475
+write-alone,h wait,ms,95.481
+write-1-medium,h wait,ms,569.685
+write-2-medium,h wait,ms,1161.953
+write-2-medium-boosted,h wait,ms,145.456
+read-alone,h wait,ms,94.465
+read-1-medium,h wait,ms,591.479
+read-2-medium,h wait,ms,1050.645
+read-2-medium-boosted,h wait,ms,142.397
+write-alone,h wait,ms,99.823
+write-1-medium,h wait,ms,614.178
+write-2-medium,h wait,ms,1114.763
+write-2-medium-boosted,h wait,ms,142.191
+read-alone,h wait,ms,98.121
+read-1-medium,h wait,ms,564.557
+read-2-medium,h wait,ms,1136.479
+read-2-medium-boosted,h wait,ms,142.182
+write-alone,h wait,ms,90.485
+write-1-medium,h wait,ms,589.548
+write-2-medium,h wait,ms,1145.815
+write-2-medium-boosted,h wait,ms,140.479
+read-alone,h wait,ms,97.388
+read-1-medium,h wait,ms,599.680
+read-2-medium,h wait,ms,1079.893
+read-2-medium-boosted,h wait,ms,149.677
+write-alone,h wait,ms,99.803
+write-1-medium,h wait,ms,603.487
+write-2-medium,h wait,ms,1004.814
+write-2-medium-boosted,h wait,ms,146.237
+read-alone,h wait,ms,101.472
+read-1-medium,h wait,ms,601.421
+read-2-medium,h wait,ms,1019.354
+read-2-medium-boosted,h wait,ms,136.856
+write-alone,h wait,ms,99.340
+write-1-medium,h wait,ms,605.942
+write-2-medium,h wait,ms,1134.239
+write-2-medium-boosted,h wait,ms,149.178
+read-alone,h wait,ms,101.145
+read-1-medium,h wait,ms,596.671
+read-2-medium,h wait,ms,1202.942
+read-2-medium-boosted,h wait,ms,145.278
+write-alone,h wait,ms,101.302
+write-1-medium,h wait,ms,623.917
+write-2-medium,h wait,ms,1147.116
+write-2-medium-boosted,h wait,ms,145.811
+read-alone,h wait,ms,100.857
+read-1-medium,h wait,ms,585.496
+read-2-medium,h wait,ms,1113.913
+read-2-medium-boosted,h wait,ms,147.013
+write-alone,h wait,ms,104.014
+write-1-medium,h wait,ms,612.036
+write-2-medium,h wait,ms,1097.868
+write-2-medium-boosted,h wait,ms,146.186
+read-alone,h wait,ms,103.581
+read-1-medium,h wait,ms,630.089
+read-2-medium,h wait,ms,1125.611
+read-2-medium-boosted,h wait,ms,150.943
+write-alone,h wait,ms,100.131
+write-1-medium,h wait,ms,603.565
+write-2-medium,h wait,ms,1104.059
+write-2-medium-boosted,h wait,ms,145.817
+read-alone,h wait,ms,108.036
+read-1-medium,h wait,ms,629.710
+read-2-medium,h wait,ms,1124.463
+read-2-medium-boosted,h wait,ms,150.417
+write-alone,h wait,ms,103.039
+write-1-medium,h wait,ms,639.884
+write-2-medium,h wait,ms,1093.402
+write-2-medium-boosted,h wait,ms,147.500
+read-alone,h wait,ms,105.920
+read-1-medium,h wait,ms,610.941
+read-2-medium,h wait,ms,1095.795
+read-2-medium-boosted,h wait,ms,148.531
+write-alone,h wait,ms,103.656
+write-1-medium,h wait,ms,601.968
+write-2-medium,h wait,ms,1231.272
+write-2-medium-boosted,h wait,ms,162.333
+hand-off,latency,us,102.350
+3r-1w,reads,1/s,2426.263
+3r-1w,writes,1/s,810.751
+3r-1w,together,readers,3.000
+3r-1w,r wait mean,us,686.100
+3r-1w,r wait longest,us,1417.000
+3r-1w,w wait mean,us,649.342
+3r-1w,w wait longest,us,1206.000
+2r-2w,reads,1/s,1573.391
+2r-2w,writes,1/s,788.687
+2r-2w,together,readers,1.992
+2r-2w,r wait mean,us,711.463
+2r-2w,r wait longest,us,1943.000
+2r-2w,w wait mean,us,1955.404
+2r-2w,w wait longest,us,3926.000
+6r-2w,reads,1/s,3027.559
+6r-2w,writes,1/s,504.593
+6r-2w,together,readers,3.960
+6r-2w,r wait mean,us,1413.775
+6r-2w,r wait longest,us,3667.000
+6r-2w,w wait mean,us,3341.237
+6r-2w,w wait longest,us,6466.000
+hand-off,latency,us,237.280
+3r-1w,reads,1/s,1857.262
+3r-1w,writes,1/s,619.087
+3r-1w,together,readers,2.941
+3r-1w,r wait mean,us,985.380
+3r-1w,r wait longest,us,11040.000
+3r-1w,w wait mean,us,913.025
+3r-1w,w wait longest,us,3798.000
+2r-2w,reads,1/s,1566.033
+2r-2w,writes,1/s,783.016
+2r-2w,together,readers,1.994
+2r-2w,r wait mean,us,712.882
+2r-2w,r wait longest,us,2293.000
+2r-2w,w wait mean,us,1966.526
+2r-2w,w wait longest,us,5040.000
+6r-2w,reads,1/s,3221.022
+6r-2w,writes,1/s,538.165
+6r-2w,together,readers,3.985
+6r-2w,r wait mean,us,1310.381
+6r-2w,r wait longest,us,3252.000
+6r-2w,w wait mean,us,3113.074
+6r-2w,w wait longest,us,5815.000
+hand-off,latency,us,131.580
+3r-1w,reads,1/s,2210.098
+3r-1w,writes,1/s,736.699
+3r-1w,together,readers,2.981
+3r-1w,r wait mean,us,784.407
+3r-1w,r wait longest,us,11446.000
+3r-1w,w wait mean,us,768.675
+3r-1w,w wait longest,us,8483.000
+2r-2w,reads,1/s,1627.595
+2r-2w,writes,1/s,813.797
+2r-2w,together,readers,2.000
+2r-2w,r wait mean,us,677.671
+2r-2w,r wait longest,us,1573.000
+2r-2w,w wait mean,us,1878.803
+2r-2w,w wait longest,us,2902.000
+6r-2w,reads,1/s,3185.361
+6r-2w,writes,1/s,532.889
+6r-2w,together,readers,3.985
+6r-2w,r wait mean,us,1320.164
+6r-2w,r wait longest,us,3930.000
+6r-2w,w wait mean,us,3158.014
+6r-2w,w wait longest,us,6137.000
+hand-off,latency,us,125.050
+3r-1w,reads,1/s,2434.720
+3r-1w,writes,1/s,811.573
+3r-1w,together,readers,3.000
+3r-1w,r wait mean,us,678.038
+3r-1w,r wait longest,us,1762.000
+3r-1w,w wait mean,us,654.319
+3r-1w,w wait longest,us,1692.000
+2r-2w,reads,1/s,1695.522
+2r-2w,writes,1/s,845.771
+2r-2w,together,readers,2.000
+2r-2w,r wait mean,us,635.928
+2r-2w,r wait longest,us,931.000
+2r-2w,w wait mean,us,1796.084
+2r-2w,w wait longest,us,2053.000
+6r-2w,reads,1/s,3288.661
+6r-2w,writes,1/s,547.446
+6r-2w,together,readers,4.000
+6r-2w,r wait mean,us,1270.726
+6r-2w,r wait longest,us,2485.000
+6r-2w,w wait mean,us,3051.709
+6r-2w,w wait longest,us,4370.000
+hand-off,latency,us,125.390
+3r-1w,reads,1/s,2431.783
+3r-1w,writes,1/s,812.590
+3r-1w,together,readers,3.000
+3r-1w,r wait mean,us,681.215
+3r-1w,r wait longest,us,1223.000
+3r-1w,w wait mean,us,650.800
+3r-1w,w wait longest,us,1182.000
+2r-2w,reads,1/s,1654.378
+2r-2w,writes,1/s,827.189
+2r-2w,together,readers,2.000
+2r-2w,r wait mean,us,658.445
+2r-2w,r wait longest,us,1702.000
+2r-2w,w wait mean,us,1845.161
+2r-2w,w wait longest,us,3037.000
+6r-2w,reads,1/s,3273.106
+6r-2w,writes,1/s,544.852
+6r-2w,together,readers,4.000
+6r-2w,r wait mean,us,1284.941
+6r-2w,r wait longest,us,1983.000
+6r-2w,w wait mean,us,3064.351
+6r-2w,w wait longest,us,4130.000
+hand-off,latency,us,114.510
+3r-1w,reads,1/s,2419.203
+3r-1w,writes,1/s,805.072
+3r-1w,together,readers,3.000
+3r-1w,r wait mean,us,688.906
+3r-1w,r wait longest,us,1688.000
+3r-1w,w wait mean,us,658.051
+3r-1w,w wait longest,us,1342.000
+2r-2w,reads,1/s,1647.128
+2r-2w,writes,1/s,822.568
+2r-2w,together,readers,2.000
+2r-2w,r wait mean,us,667.702
+2r-2w,r wait longest,us,1063.000
+2r-2w,w wait mean,us,1858.295
+2r-2w,w wait longest,us,2202.000
+6r-2w,reads,1/s,3248.699
+6r-2w,writes,1/s,543.447
+6r-2w,together,readers,3.985
+6r-2w,r wait mean,us,1296.950
+6r-2w,r wait longest,us,3995.000
+6r-2w,w wait mean,us,3101.841
+6r-2w,w wait longest,us,6057.000
+hand-off,latency,us,61.860
+3r-1w,reads,1/s,2643.726
+3r-1w,writes,1/s,881.242
+3r-1w,together,readers,3.000
+3r-1w,r wait mean,us,592.419
+3r-1w,r wait longest,us,1808.000
+3r-1w,w wait mean,us,582.734
+3r-1w,w wait longest,us,1617.000
+2r-2w,reads,1/s,1864.868
+2r-2w,writes,1/s,930.441
+2r-2w,together,readers,2.000
+2r-2w,r wait mean,us,541.726
+2r-2w,r wait longest,us,683.000
+2r-2w,w wait mean,us,1609.460
+2r-2w,w wait longest,us,1785.000
+6r-2w,reads,1/s,3548.192
+6r-2w,writes,1/s,590.368
+6r-2w,together,readers,4.000
+6r-2w,r wait mean,us,1155.317
+6r-2w,r wait longest,us,1904.000
+6r-2w,w wait mean,us,2813.888
+6r-2w,w wait longest,us,3544.000
+hand-off,latency,us,67.420
+3r-1w,reads,1/s,2595.331
+3r-1w,writes,1/s,863.117
+3r-1w,together,readers,3.000
+3r-1w,r wait mean,us,612.402
+3r-1w,r wait longest,us,1345.000
+3r-1w,w wait mean,us,596.401
+3r-1w,w wait longest,us,1278.000
+2r-2w,reads,1/s,1787.501
+2r-2w,writes,1/s,892.751
+2r-2w,together,readers,2.000
+2r-2w,r wait mean,us,578.721
+2r-2w,r wait longest,us,1048.000
+2r-2w,w wait mean,us,1686.832
+2r-2w,w wait longest,us,2141.000
+6r-2w,reads,1/s,3633.140
+6r-2w,writes,1/s,605.523
+6r-2w,together,readers,4.000
+6r-2w,r wait mean,us,1120.615
+6r-2w,r wait longest,us,1599.000
+6r-2w,w wait mean,us,2746.907
+6r-2w,w wait longest,us,3242.000
+hand-off,latency,us,32.810
+3r-1w,reads,1/s,2748.265
+3r-1w,writes,1/s,914.759
+3r-1w,together,readers,3.000
+3r-1w,r wait mean,us,560.029
+3r-1w,r wait longest,us,728.000
+3r-1w,w wait mean,us,548.522
+3r-1w,w wait longest,us,659.000
+2r-2w,reads,1/s,1870.051
+2r-2w,writes,1/s,933.036
+2r-2w,together,readers,2.000
+2r-2w,r wait mean,us,539.173
+2r-2w,r wait longest,us,728.000
+2r-2w,w wait mean,us,1605.012
+2r-2w,w wait longest,us,1819.000
+6r-2w,reads,1/s,3633.187
+6r-2w,writes,1/s,604.201
+6r-2w,together,readers,4.000
+6r-2w,r wait mean,us,1123.603
+6r-2w,r wait longest,us,1341.000
+6r-2w,w wait mean,us,2754.231
+6r-2w,w wait longest,us,2985.000
+hand-off,latency,us,53.170
+3r-1w,reads,1/s,2773.629
+3r-1w,writes,1/s,923.213
+3r-1w,together,readers,3.000
+3r-1w,r wait mean,us,551.777
+3r-1w,r wait longest,us,630.000
+3r-1w,w wait mean,us,542.777
+3r-1w,w wait longest,us,624.000
+2r-2w,reads,1/s,1868.883
+2r-2w,writes,1/s,934.441
+2r-2w,together,readers,2.000
+2r-2w,r wait mean,us,539.672
+2r-2w,r wait longest,us,630.000
+2r-2w,w wait mean,us,1605.602
+2r-2w,w wait longest,us,1707.000
+6r-2w,reads,1/s,3663.581
+6r-2w,writes,1/s,612.592
+6r-2w,together,readers,4.000
+6r-2w,r wait mean,us,1107.578
+6r-2w,r wait longest,us,1369.000
+6r-2w,w wait mean,us,2722.156
+6r-2w,w wait longest,us,2959.000

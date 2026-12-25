@@ -274,7 +274,7 @@ auto Thread::try_suspend_or_kill(SuspendOrKillOp op) -> bool {
     // The caller's transaction has interrupts and preemption off for as long as the PI lock is
     // held, as for any spin lock that interrupt context takes: a sleep's timeout takes the
     // sleeper's.
-    kconcurrent::ChainLockGuard<sync::ChainSpinLock> const thread_guard{get_pi_lock().lock()};
+    sync::ChainGuard const thread_guard{get_pi_lock().lock()};
     auto const curr_state = state();
 
     if (curr_state == State::Dead) {
@@ -305,7 +305,7 @@ auto Thread::try_suspend_or_kill(SuspendOrKillOp op) -> bool {
             // out, or moved, at any time: where it runs is the scheduler's to
             // say. A Ready thread is asked about too, as it may be Running by
             // now.
-            Scheduler::interrupt_if_running(*this);
+            Scheduler::kick_thread(*this);
             break;
         }
         case State::Suspend: {
@@ -553,7 +553,7 @@ auto Thread::Current::preempt() -> void {
     // the state it requires. No lock: a running thread stays running.
     arch::AutoInterruptDisabler const no_interrupts;
     AutoPreemptDisabler const no_preemption;
-    Scheduler::Current::preempt(current_thread);
+    Scheduler::preempt(current_thread);
 }
 
 auto Thread::Current::reschedule() -> void {
@@ -563,7 +563,7 @@ auto Thread::Current::reschedule() -> void {
     // Whether this context may give up the CPU is decided *before* the guard
     // below changes it: the guard disables interrupts and preemption, so a
     // check made after it would always say "no". It used to live inside
-    // Scheduler::Current::reschedule(), behind the guard, and once the guard
+    // Scheduler::reschedule(), behind the guard, and once the guard
     // really disabled interrupts the idle loop asked to reschedule forever
     // and was refused forever. A caller that is not preemptible gets the
     // request recorded instead, to be paid when it enables preemption.
@@ -575,7 +575,7 @@ auto Thread::Current::reschedule() -> void {
 
     arch::AutoInterruptDisabler const no_interrupts;
     AutoPreemptDisabler const no_preemption;
-    Scheduler::Current::reschedule(current_thread);
+    Scheduler::reschedule(current_thread);
 }
 
 auto Thread::Current::yield() -> void {
@@ -584,7 +584,7 @@ auto Thread::Current::yield() -> void {
 
     arch::AutoInterruptDisabler const no_interrupts;
     AutoPreemptDisabler const no_preemption;
-    Scheduler::Current::yield_thread(current_thread);
+    Scheduler::yield_thread(current_thread);
 }
 
 auto Thread::Current::yield_to(Self *next) -> Status {
@@ -593,7 +593,7 @@ auto Thread::Current::yield_to(Self *next) -> Status {
 
     arch::AutoInterruptDisabler const no_interrupts;
     AutoPreemptDisabler const no_preemption;
-    return Scheduler::Current::yield_to_thread(current_thread, next);
+    return Scheduler::yield_to_thread(current_thread, next);
 }
 
 auto Thread::Current::migrate_to(CpuNum dest) -> void {
@@ -614,7 +614,7 @@ auto Thread::Current::become_idle() -> void {
     // boot CPU. Formatting a second, differently-spelled name ("Idle[{}]" over
     // "Idle/{}") on the way into the idle loop overwrote a correct name with an
     // equivalent one and gave the convention two spellings to keep in sync.
-    Scheduler::Current::set_idling(true);
+    Scheduler::set_idling(true);
 
     current_thread->preemption_state().add_pending();
 
@@ -668,7 +668,7 @@ auto Thread::Current::sleep_etc(time::Deadline const &deadline, Interruptible in
         // off already: timer handlers run from the tick.
         timer.activate(deadline, [current_thread](Timer *timer) {
             using Transaction = kconcurrent::ChainLockTransaction;
-            using ChainGuard = kconcurrent::ChainLockGuard<sync::ChainSpinLock>;
+            using sync::ChainGuard;
 
             auto const attempt = [&]() TA_NO_THREAD_SAFETY_ANALYSIS -> Transaction::Result<> {
                 ChainGuard pi_guard{current_thread->get_pi_lock().lock(), ChainGuard::DEFER};
@@ -735,7 +735,7 @@ auto Thread::Current::do_suspend() -> void {
 
             current_thread->set_state_suspend();
 
-            Scheduler::Current::park_thread(current_thread);
+            Scheduler::park_thread(current_thread);
 
             if (current_thread->check_kill_signal()) {
                 need_exit = true;
@@ -938,7 +938,7 @@ auto Thread::Current::exit(i32 retcode) -> void {
         // (.agents/tasks/thread-join/DESIGN.md, option B).
 
         if (ending == Ending::Kept) {
-            Scheduler::Current::park_thread(current_thread);
+            Scheduler::park_thread(current_thread);
             unreachable();
         }
     }
@@ -982,7 +982,7 @@ auto Thread::Current::exit(i32 retcode) -> void {
     // preemption is off. park_thread() wants the PI lock, which the block above dropped.
     Guard<sync::ChainSpinLock, lockdep::IrqSaveAndPreemptDisable> guard{
         current_thread->get_pi_lock()};
-    Scheduler::Current::park_thread(current_thread);
+    Scheduler::park_thread(current_thread);
     panic("Thread |{}| fell through exit()", current_thread->name());
 }
 

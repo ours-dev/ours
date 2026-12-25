@@ -7,7 +7,7 @@
 namespace ours::task {
 namespace {
     /// The reschedules a change of profile sent, kept by the CPU each was sent
-    /// to (Scheduler::Current::num_profile_reschedules()).
+    /// to (Scheduler::num_profile_reschedules()).
     GKTL_COUNTER(SCHEDULE_PROFILE_RESCHEDULES, "schedule.profile_reschedules");
 } // namespace
 
@@ -69,12 +69,10 @@ class Scheduler::Pi {
 /// in both. One that a wake has just taken off its wait queue is in no wait queue any more, and the
 /// run queue is asked of it as of any other.
 ///
-/// Whether the change may change who runs on that CPU is preempt_if_needed()'s to answer, under the
-/// run queue lock, and a yes asks the CPU for a reschedule, so that a thread boosted to let go of
-/// what a heavier one waits for need not wait for the end of the running thread's slice. The
-/// request is sent once the run queue lock is gone. Another CPU is interrupted at once, or at the
-/// end of the interrupt this runs in; this CPU's own request waits for its next preemption point,
-/// after the PI locks its caller holds are let go.
+/// Under the run queue lock, evaluate_preempt() decides whether the weight change warrants
+/// a reschedule. The request is sent after unlocking so a boosted lock owner need not wait
+/// for the running thread's slice to expire. Local preemption waits until the caller releases
+/// its PI locks.
 template <typename Upstream, typename UpdateDynamicParams>
 auto Scheduler::Pi::common(Upstream &upstream, Thread &thread,
                            UpdateDynamicParams update_dynamic_params) -> void {
@@ -109,8 +107,8 @@ auto Scheduler::Pi::common(Upstream &upstream, Thread &thread,
         DEBUG_ASSERT(Status::Ok == enqueued);
 
         // One that is on its way to sleep gives the CPU up by itself, and never asks for one.
-        if (thread.is_state_runnable() && scheduler.preempt_if_needed(thread, old_ep.weight)) {
-            resched_cpu = scheduler.m_run_queue.which_cpu();
+        if (thread.is_state_runnable() && scheduler.evaluate_preempt(thread, old_ep.weight)) {
+            resched_cpu = scheduler.m_run_queue.cpu();
         }
     });
 
@@ -178,7 +176,7 @@ template auto Scheduler::split_node_from_pi_graph(Thread &, Thread &) -> void;
 template auto Scheduler::split_node_from_pi_graph(OwnedWaitQueue &, Thread &) -> void;
 template auto Scheduler::split_node_from_pi_graph(Thread &, OwnedWaitQueue &) -> void;
 
-auto Scheduler::Current::num_profile_reschedules(CpuNum const cpu) -> u64 {
+auto Scheduler::num_profile_reschedules(CpuNum const cpu) -> u64 {
     return static_cast<u64>(SCHEDULE_PROFILE_RESCHEDULES.get(cpu));
 }
 } // namespace ours::task

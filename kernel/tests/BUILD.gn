@@ -317,7 +317,10 @@ kernel_test("mutex_handoff") {
 }
 
 kernel_test("chain_lock_transaction") {
-  sources = [ "chain_lock_transaction_test.cpp" ]
+  sources = [
+    "chain_lock_transaction_test.cpp",
+    "wait_queue_test_access.hpp",
+  ]
   deps = _HEADER_DEPS + [
            "//kernel/lib/arch:headers",
            "//kernel/lib/kconcurrent:headers",
@@ -419,6 +422,14 @@ kernel_test("rr_place") {
 kernel_test("wait_queue_key") {
   sources = [ "wait_queue_key_test.cpp" ]
   deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
+}
+
+kernel_test("rwlock_pi") {
+  sources = [
+    "owned_wait_queue_test_access.hpp",
+    "rwlock_pi_test.cpp",
+  ]
+  deps = _HEADER_DEPS
 }
 
 kernel_test("rwlock_stress") {
@@ -590,6 +601,7 @@ source_set("kernel.tests") {
     ":pager",
     ":pm_node",
     ":port",
+    ":rwlock_pi",
     ":rwlock_stress",
     ":preempt",
     ":resource",

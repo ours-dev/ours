@@ -5,11 +5,8 @@
 #include <ours/task/thread.hpp>
 
 namespace ours::task {
-namespace {
-} // namespace
 
-/// A member and not a file-local helper: RoundRobin is a friend of SchedulerState and Thread, and a
-/// free function is not.
+/// charge_current() advances the accounting clock even when the thread keeps the CPU.
 auto RoundRobin::charge(RunQueue &rq, Thread *curr) -> void {
     auto const elapsed = rq.charge_current();
     if (elapsed == SchedDuration{0}) [[unlikely]] {
@@ -23,9 +20,9 @@ auto RoundRobin::charge(RunQueue &rq, Thread *curr) -> void {
 // here: left spent, it would end the next deadline as soon as it is set, over and over.
 auto RoundRobin::update_thread(RunQueue &rq, Thread *curr) -> void {
     charge(rq, curr);
-    auto &ctx = curr->scheduler_state();
-    if (ctx.remaining_slice() == SchedDuration{0}) {
-        ctx.m_prev_exec_runtime = ctx.m_exec_runtime;
+    if (slice_left(rq, curr) == SchedDuration{0}) {
+        auto &ctx = curr->scheduler_state();
+        ctx.m_slice_start_runtime = ctx.m_exec_runtime;
     }
 }
 
@@ -75,7 +72,7 @@ auto RoundRobin::enqueue_thread(RunQueue &rq, Thread *thread, EnqueueOptions opt
     // active, because put_prev_thread() re-queues a thread only if it is, and a running thread
     // dequeued for a profile change (Scheduler::Pi::common()) and enqueued again
     // would otherwise be dropped from the FIFO at its next switch.
-    if (thread == rq.current_thread()) {
+    if (thread == rq.current()) {
         ctx.runqueue_state().on_enqueue();
         return Status::Ok;
     }
@@ -99,7 +96,7 @@ auto RoundRobin::dequeue_thread(RunQueue &rq, Thread *thread, DequeueOptions) ->
 
     // The running thread left the FIFO at set_next_thread(), so only its time and its state are
     // recorded.
-    if (thread == rq.current_thread()) {
+    if (thread == rq.current()) {
         charge(rq, thread);
     } else if (ctx.runqueue_state().is_active()) {
         queue.dequeue(ctx);
@@ -134,11 +131,7 @@ auto RoundRobin::put_prev_thread(RunQueue &rq, Thread *prev) -> void {
     queue.enqueue(ctx);
 }
 
-/// |next| is about to run. It leaves the FIFO (the running thread is not a member, see
-/// enqueue_thread()) and its slice starts now: m_prev_exec_runtime is the baseline
-/// SchedulerState::remaining_slice() measures from, so the whole slice is left and the scheduler
-/// sets this CPU's preemption deadline a slice from now; restart_current_slice() sets where
-/// charge() measures from.
+/// The running thread leaves the FIFO and starts a full slice.
 auto RoundRobin::set_next_thread(RunQueue &rq, Thread *next) -> void {
     auto &queue = rq.queue<Discipline::Normal>();
     queue.verify();
@@ -148,13 +141,16 @@ auto RoundRobin::set_next_thread(RunQueue &rq, Thread *next) -> void {
         queue.dequeue(ctx);
     }
 
-    ctx.m_prev_exec_runtime = ctx.m_exec_runtime;
+    ctx.m_slice_start_runtime = ctx.m_exec_runtime;
     rq.restart_current_slice();
 }
 
-/// What is left of the running slice: whoever waits has its turn when it is over, and not before.
-auto RoundRobin::slice_left(RunQueue &, Thread *const next) const -> SchedDuration {
-    return next->scheduler_state().remaining_slice();
+/// A late charge can exceed the slice. Report it as spent, never as negative time.
+auto RoundRobin::slice_left(RunQueue &, Thread *const thread) const -> SchedDuration {
+    auto const &ctx = thread->scheduler_state();
+    auto const spent = ctx.m_exec_runtime - ctx.m_slice_start_runtime;
+    auto const left = ctx.m_timeslice.length() - spent;
+    return left <= SchedDuration{0} ? SchedDuration{0} : left;
 }
 
 auto RoundRobin::evaluate_preempt(RunQueue &, Thread *, Thread *,
@@ -180,7 +176,7 @@ auto RoundRobin::yield_to_thread(RunQueue &rq, Thread *curr, Thread *next) -> St
     rq.queue<Discipline::Normal>().verify();
 
     charge(rq, curr);
-    rq.nominate_next_thread(next);
+    rq.nominate(next);
     return Status::Ok;
 }
 

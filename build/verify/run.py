@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import dataclasses
 import hashlib
 import json
 import os
@@ -25,6 +26,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 import fetch_llvm_runtimes as runtimes  # noqa: E402
 import host_tests  # noqa: E402
+import profiles  # noqa: E402
 
 TEST_TIMEOUT = 300
 IMAGES = ("kernel.dev.dbg_1.obi", "kernel.dev.obi")
@@ -94,9 +96,10 @@ def run_tests(out: Path, tests: list[tuple[str, str]], stamp: Path, depfile: Pat
 
 
 def run_command(command: list[str], stamp: Path, env: dict[str, str], cwd: Path) -> bool:
+    """Runs |command| in the environment |env|; it passing writes |stamp|."""
     stamp.unlink(missing_ok=True)
     sys.stdout.flush()
-    if subprocess.run(command, cwd=cwd, env={**os.environ, **env}).returncode != 0:
+    if subprocess.run(command, cwd=cwd, env=env).returncode != 0:
         return False
     stamp.write_text("passed\n")
     return True
@@ -107,50 +110,49 @@ def digest(images: list[Path]) -> str:
                    for image in images)
 
 
-def already_passed(record: Path, images: list[Path]) -> bool:
-    return record.is_file() and record.read_text() == digest(images)
+def already_passed(record: Path, images: list[Path], definition: str = "") -> bool:
+    return record.is_file() and record.read_text() == digest(images) + definition
 
 
-def record_pass(record: Path, images: list[Path]) -> None:
-    record.write_text(digest(images))
+def record_pass(record: Path, images: list[Path], definition: str = "") -> None:
+    record.write_text(digest(images) + definition)
 
 
-def boot(out: Path, env: dict[str, str], stamp: Path) -> bool:
-    command = [sys.executable, str(ROOT / BOOT_CHECK), "--out", str(out), "--no-build",
-               "--no-host-tests", "--timeout", "90"]
+def boot(out: Path, profile: str, stamp: Path) -> bool:
+    """Boots the profile's images under |out|. The profile alone says what the
+    machine is: what the shell running ninja has set for it is dropped."""
+    machine = {name.upper() for name in profiles.MACHINE}
+    env = {name: value for name, value in os.environ.items() if name not in machine}
+    command = [sys.executable, str(ROOT / BOOT_CHECK), "--out", str(out), "--profile", profile,
+               "--no-build", "--no-host-tests", "--timeout", "90"]
     return run_command(command, stamp, env, ROOT)
 
 
-def nested(out: Path, product: str, gn_args: list[str], env: dict[str, str]) -> bool:
-    """Builds the images in `out`, a build directory of their own, and boots
-    them unless these very images passed this boot before."""
-    configured = out / "verify_args.json"
-    wanted = json.dumps([product, gn_args])
-    if not (out / "build.ninja").is_file() or not configured.is_file() \
-            or configured.read_text() != wanted:
-        command = [sys.executable, "tools/set.py", product, "--out", str(out)]
-        for arg in gn_args:
-            command += ["--args", arg]
-        if subprocess.run(command, cwd=ROOT).returncode != 0:
-            return False
-        configured.write_text(wanted)
+def nested(out: Path, product: str, name: str) -> bool:
+    """Builds the images of the profile |name| in its build directory inside
+    `out`, and boots them unless these very images passed it before."""
+    declared = profiles.load(ROOT)
+    profile = declared.get(name)
+    directory = declared.build_dir(out, profile.gn_args)
+    if not profiles.configure(ROOT, directory, product, profile.gn_args):
+        return False
     # Only what is booted: the rest of //:default is the outer build's to check.
-    name = product.split(".")[0]
-    ninja = [str(ROOT / "prebuilt/ninja/ninja"), "-C", str(out), "--quiet",
-             f"products/{name}:{name}", SHIM]
+    target = product.split(".")[0]
+    ninja = [str(ROOT / "prebuilt/ninja/ninja"), "-C", str(directory), "--quiet",
+             f"products/{target}:{target}", SHIM]
     sys.stdout.flush()
     if subprocess.run(ninja, cwd=ROOT).returncode != 0:
         return False
-    images = [out / name for name in BOOTED]
-    name = "-".join(f"{key}{value}" for key, value in sorted(env.items()))
-    record = out / f"verify_passed.{name}"
-    if already_passed(record, images):
+    images = [directory / image for image in BOOTED]
+    definition = json.dumps(dataclasses.asdict(profile), sort_keys=True)
+    record = directory / f"verify_passed.{name}"
+    if already_passed(record, images, definition):
         print("unchanged since it last passed: not booted again")
         return True
     record.unlink(missing_ok=True)
-    if not boot(out, env, out / f"verify_stamp.{name}"):
+    if not boot(out, name, directory / f"verify_stamp.{name}"):
         return False
-    record_pass(record, images)
+    record_pass(record, images, definition)
     return True
 
 
@@ -163,19 +165,17 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--toolchain", help="the host toolchain they are built in")
     parser.add_argument("--sanitize", action="append", default=[], metavar="KIND",
                         help="a sanitizer runtime the tests are built with")
-    parser.add_argument("--env", action="append", default=[], metavar="NAME=VALUE")
-    parser.add_argument("--dir", type=Path, help="the build directory of a nested build")
-    parser.add_argument("--product")
-    parser.add_argument("--gn-arg", action="append", default=[])
+    parser.add_argument("--profile", help="the profile to boot (build/profiles.json)")
+    parser.add_argument("--product", help="product.arch of a build of its own")
     args = parser.parse_args(argv)
     out = Path.cwd()
-    env = dict(entry.split("=", 1) for entry in args.env)
+    env: dict[str, str] = {}
 
     if args.mode == "boot":
         write_depfile(out, args.stamp.resolve(), args.depfile, list(BOOTED))
-        return 0 if boot(out, env, args.stamp.resolve()) else 1
+        return 0 if boot(out, args.profile, args.stamp.resolve()) else 1
     if args.mode == "nested":
-        return 0 if nested(args.dir.resolve(), args.product, args.gn_arg, env) else 1
+        return 0 if nested(out, args.product, args.profile) else 1
     if args.sanitize:
         if missing := missing_runtimes(args.sanitize):
             print("missing host sanitizer runtimes:", *missing,

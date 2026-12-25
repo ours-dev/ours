@@ -188,7 +188,7 @@ auto IdleThread::run() -> void {
 }
 
 auto IdleThread::loop() -> void {
-    auto &scheduler = Scheduler::Current::get();
+    auto &scheduler = Scheduler::current();
     for (;;) {
         // Whether there is work is decided with interrupts off, so a wakeup cannot land between the
         // check and the halt and be slept through: idle() re-enables interrupts only as part of the
@@ -305,7 +305,7 @@ auto IdleThread::go_offline_and_halt() -> void {
     DEBUG_ASSERT(arch::irqs_disabled());
     DEBUG_ASSERT(Cpu::id() == m_cpu);
 
-    Scheduler::Current::deactivate();
+    Scheduler::deactivate();
     Cpu::set_state(Cpu::State::Online, false);
     run_offline_hooks();
     m_states.store({.current = State::Offline, .target = State::Offline},
@@ -335,7 +335,7 @@ auto IdleThread::come_back() -> void {
     }
     run_online_hooks();
     Cpu::set_state(Cpu::State::Online, true);
-    Scheduler::Current::reactivate();
+    Scheduler::reactivate();
     m_states.store({.current = State::Running, .target = State::Running},
                    std::memory_order_release);
     log::info("CPU[{}] is online", m_cpu);

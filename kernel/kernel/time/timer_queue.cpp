@@ -378,7 +378,7 @@ auto TimerQueue::run_expired_timers() -> usize {
     }
     if (slice_over) {
         TIMER_QUEUE_PREEMPTION_DEADLINES_PASSED.add(1);
-        task::Scheduler::Current::on_preemption_deadline();
+        task::Scheduler::on_preemption_deadline();
     }
 
     usize num_expired = 0;

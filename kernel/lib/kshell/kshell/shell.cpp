@@ -57,13 +57,16 @@ namespace {
             // kshell, nor should `log level kshell warn` silence it.
             //
             // Debug, not info: one line per command is noise at the prompt. It earns its place when
-            // a command seems to do nothing, since gktl::run_command() says nothing about a name it
-            // does not know: this line shows what the shell parsed and handed over.
+            // a command seems to do nothing: this line shows what the shell parsed and handed over.
             {
                 logz4::LogDomain<"kshell"> domain;
                 log::debug("run '{}' with {} argument(s)", argv[0], argc - 1);
             }
-            gktl::run_command(argc, argv);
+            if (!gktl::run_command(argc, argv)) {
+                // Error level: a script reading this console fails on it.
+                logz4::LogDomain<"kshell"> domain;
+                log::error("nothing ran: no command is named '{}'", argv[0]);
+            }
         }
     }
 

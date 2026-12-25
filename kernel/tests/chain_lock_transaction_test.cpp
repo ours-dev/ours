@@ -26,6 +26,8 @@
 #include <atomic>
 
 #include "chain_spin_lock_test_access.hpp"
+#include "scheduler_test_access.hpp"
+#include "wait_queue_test_access.hpp"
 #include <arch/auto_interrupt_disabler.hpp>
 #include <arch/interrupt.hpp>
 #include <arch/spin_hint.hpp>
@@ -159,14 +161,14 @@ namespace {
         back_off_once<sync::NoIrqSave>(false);
     }
 
+    using sync::ChainGuard;
     using task::Scheduler;
     using task::Thread;
-    using ChainGuard = kconcurrent::ChainLockGuard<sync::ChainSpinLock>;
     using Result = sync::ChainSpinLock::Result;
 
     TA_NO_THREAD_SAFETY_ANALYSIS
     auto reschedule_under_its_own_lock(Thread *curr) -> void {
-        Scheduler::Current::reschedule(curr);
+        task::SchedulerTestAccess::reschedule(curr);
     }
 
     KTEST(ChainLockTransaction, AChainLockCountsItselfInTheTransaction) {
@@ -249,14 +251,12 @@ namespace {
                 }
                 // What a reschedule asks of its caller: the set is complete.
                 ChainLockTransaction::finalize();
-                auto _ = park.queue.park_thread_preamble_locked(curr, time::Deadline::infinite(),
-                                                                task::ThreadSignals::None,
-                                                                task::Interruptible::No);
+                auto _ = task::WaitQueueTestAccess::enqueue_locked(park.queue, curr);
             }
             auto *const transaction = &ChainLockTransaction::active_ref();
             auto const token = transaction->token();
 
-            auto _ = park.queue.park_thread_postamble(curr, time::Deadline::infinite());
+            auto _ = task::WaitQueueTestAccess::park(park.queue, curr);
 
             park.kept_its_transaction = ChainLockTransaction::active() == transaction;
             park.kept_its_token = transaction->token() == token;

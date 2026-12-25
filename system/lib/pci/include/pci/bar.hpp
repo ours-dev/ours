@@ -76,6 +76,27 @@ inline auto write_command(Config &config, usize const index, u16 const value) ->
     config.write16(index, 0x4, value);
 }
 
+/// Keeps function |index| from answering at any of its BARs, memory and I/O, while it lives.
+class AutoDecodeDisabler final {
+  public:
+    AutoDecodeDisabler(Config &config, usize const index)
+        : m_config(config), m_index(index), m_command(read_command(config, index)) {
+        write_command(config, index, static_cast<u16>(m_command & ~(COMMAND_IO | COMMAND_MEMORY)));
+    }
+
+    AutoDecodeDisabler(AutoDecodeDisabler const &) = delete;
+    auto operator=(AutoDecodeDisabler const &) -> AutoDecodeDisabler & = delete;
+
+    ~AutoDecodeDisabler() {
+        write_command(m_config, m_index, m_command);
+    }
+
+  private:
+    Config &m_config;
+    usize m_index;
+    u16 m_command;
+};
+
 /// Sizes the BAR |index| of function |index|: disables decode, stores all
 /// ones, reads the size mask back, restores, and computes the size. Returns
 /// the Bar and, for a 64-bit memory BAR, that the NEXT register is its high
@@ -86,6 +107,8 @@ inline auto size_bar(Config &config, usize const index, usize const bar)
     if (index >= pci::FUNCTIONS_PER_BUS || bar >= 6) {
         return ustl::err(ours::Status::InvArgs);
     }
+    // Past every return below: decode comes back only once the BAR holds its base again.
+    auto const no_decode = AutoDecodeDisabler{config, index};
     auto const original_low = read_bar(config, index, bar);
     if ((original_low & 0x1) != 0) {
         // An I/O BAR: 2 low bits (space + reserved), the rest the size.
@@ -102,10 +125,6 @@ inline auto size_bar(Config &config, usize const index, usize const bar)
     auto const high_reg = bar < 5 && is64 ? bar + 1 : bar;
     auto const original_high = is64 ? read_bar(config, index, high_reg) : 0;
 
-    // Disable memory decode (the command register's bit 1) for the probe.
-    auto const command = read_command(config, index);
-    write_command(config, index, static_cast<u16>(command & ~COMMAND_MEMORY));
-
     write_bar(config, index, bar, 0xFFFF'FFFF);
     auto const raw = read_bar(config, index, bar);
     auto const mask = raw & 0xFFFF'FFF0;
@@ -121,7 +140,6 @@ inline auto size_bar(Config &config, usize const index, usize const bar)
     if (is64 && bar < 5) {
         write_bar(config, index, high_reg, original_high);
     }
-    write_command(config, index, command);
 
     // The size is the lowest set bit of the size mask (the mask's complement-plus-one, without the
     // width traps the complement carries): computed at 32 bits it caps a 64-bit BAR's decode at 4

@@ -35,6 +35,7 @@ group("commands") {
     "sched:steal-bench",
     "sched:switch-bench",
     "sched:waitkey-bench",
+    "sync:rwlock-bench",
     "time:preemption-deadline-bench",
   ]
   visibility = [ "//kernel/top:*" ]

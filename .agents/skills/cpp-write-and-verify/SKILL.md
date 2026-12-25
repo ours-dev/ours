@@ -51,6 +51,14 @@ container, even if it is already running: the user has refused its use for
 verification. Say plainly that formatting and lint could not be run, and never
 report a host-side approximation as a clang-format/clang-tidy pass.
 
+## Both at once
+
+`./ours check` runs both steps below over everything you changed, and the
+document and comment checks with them. It gives clang-tidy the changed lines,
+checks a header inside a source that includes it, and names what this build
+does not compile; `--fix` applies the formatting. The steps below say how to
+read what it reports and how to run one tool on one file.
+
 ## Step 1 — clang-format
 
 Formatting is automatic and covers only the lines you changed. In Claude Code

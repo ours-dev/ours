@@ -40,7 +40,7 @@ auto WaiterState::sleep(Thread *thread, Interruptible interruptible, Status stat
     thread->get_pi_lock().assert_held();
     m_blocked_status = status;
     m_interruptible = interruptible;
-    Scheduler::Current::park_thread(thread);
+    Scheduler::park_thread(thread);
 }
 
 auto WaiterState::unsleep(Thread *thread, Status status) -> CpuNum {
@@ -67,11 +67,11 @@ auto WaitQueueBase::as_owned(Self *const queue) -> OwnedWaitQueue * {
 
 TA_NO_THREAD_SAFETY_ANALYSIS
 auto WaitQueueBase::park_thread(Thread *thread, time::Deadline deadline, ThreadSignals sigmask,
-                                Interruptible interruptible) -> Status {
+                                Interruptible interruptible, ParkCheck const &check) -> Status {
     m_canary.verify<Self>();
 
     using Transaction = kconcurrent::ChainLockTransaction;
-    using ChainGuard = kconcurrent::ChainLockGuard<sync::ChainSpinLock>;
+    using sync::ChainGuard;
 
     auto const attempt = [&]() TA_NO_THREAD_SAFETY_ANALYSIS -> Transaction::Result<Status> {
         ChainGuard const pi_guard{thread->get_pi_lock().lock()};
@@ -82,6 +82,14 @@ auto WaitQueueBase::park_thread(Thread *thread, time::Deadline deadline, ThreadS
             }
             Transaction::finalize();
 
+            if (check) {
+                if (auto const answer = check(); answer.is_some()) {
+                    return *answer;
+                }
+            }
+
+            // TimeOut here for a deadline already passed, before anything is queued: a wait
+            // with a past deadline is a poll.
             auto const status =
                 park_thread_preamble_locked(thread, deadline, sigmask, interruptible);
             if (Status::Ok != status) {
@@ -136,7 +144,7 @@ auto WaitQueueBase::park_thread_postamble(Thread *thread, time::Deadline deadlin
 
     // See WaiterState::sleep() for why this is an assert and not TA_REQUIRES.
     thread->get_pi_lock().assert_held();
-    Scheduler::Current::park_thread(thread);
+    Scheduler::park_thread(thread);
 
     if (use_timer) {
         timer.cancel();
@@ -292,11 +300,11 @@ auto WaitQueueBase::wake_dequeued_thread_locked(Thread *thread, Status status) -
 
 /// Wakes a waiter whose deadline has passed, with Status::TimeOut.
 ///
-/// The thread that armed this timer parks with its PI lock held
-/// (Event::wait_etc() takes it around park_thread()) and, once woken for
-/// any other reason, calls Timer::cancel() still holding it. cancel() then
-/// spins until this handler has returned. If this handler simply took the
-/// PI lock it would spin on the parked thread, which spins on us: deadlock.
+/// The thread that armed this timer parked with its PI lock held, as
+/// park_thread_postamble() requires, and holds it again when it calls
+/// Timer::cancel() there. cancel() then spins until this handler has returned.
+/// If this handler simply took the PI lock it would spin on the parked thread,
+/// which spins on us: deadlock.
 /// So the lock is only tried, and the attempt ends once cancel() has marked the
 /// timer -- there is nothing left to time out, the thread is already awake.
 ///
@@ -314,7 +322,7 @@ auto WaitQueueBase::wake_dequeued_thread_locked(Thread *thread, Status status) -
 /// Interrupts are off already: timer handlers run from the tick.
 auto WaitQueueBase::handle_timeout(time::Timer *timer, Thread *thread) -> void {
     using Transaction = kconcurrent::ChainLockTransaction;
-    using ChainGuard = kconcurrent::ChainLockGuard<sync::ChainSpinLock>;
+    using sync::ChainGuard;
 
     auto const attempt = [&]() TA_NO_THREAD_SAFETY_ANALYSIS -> Transaction::Result<> {
         ChainGuard pi_guard{thread->get_pi_lock().lock(), ChainGuard::DEFER};
