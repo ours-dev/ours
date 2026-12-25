@@ -154,7 +154,7 @@ struct SchedulerTestAccess {
             total += ctx.weight();
             return true;
         });
-        auto &current = Scheduler::state_of(*rq.current_thread());
+        auto &current = Scheduler::state_of(*rq.current());
         if (current.runqueue_state().is_active()) {
             ++count;
             total += current.weight();
@@ -167,7 +167,7 @@ struct SchedulerTestAccess {
         Snapshot shot;
         Guard<sync::SpinLock, IrqSave> guard{scheduler.get_lock()};
         shot.switches = scheduler.m_num_switches;
-        shot.current = scheduler.m_run_queue.current_thread();
+        shot.current = scheduler.m_run_queue.current();
         scheduler.m_run_queue.queue<Discipline::Normal>().for_each(
             [&shot](SchedulerState &ctx) -> bool {
                 if (shot.num_queued == Snapshot::CAPACITY) {
@@ -233,7 +233,7 @@ struct SchedulerTestAccess {
     static auto running_locked(Scheduler &scheduler, Queue &queue) -> Running {
         Running running;
         if constexpr (requires(SchedulerState &ctx) { queue.lag_of(ctx); }) {
-            auto *const thread = scheduler.m_run_queue.current_thread();
+            auto *const thread = scheduler.m_run_queue.current();
             auto &ctx = Scheduler::state_of(*thread);
             if (ctx.discipline() == Discipline::Normal && ctx.runqueue_state().is_active()) {
                 running = {.thread = thread,

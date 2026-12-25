@@ -111,16 +111,17 @@ class RunQueue {
     /// Behavior: this can differ from `Cpu::id()` when a waker updates a remote queue.
     [[nodiscard]]
     FORCE_INLINE
-    auto which_cpu() const -> CpuNum {
+    auto cpu() const -> CpuNum {
         return m_which_cpu;
     }
 
-    /// The thread running on `which_cpu()` -- not `Thread::Current::get()`,
-    /// for the same reason. Read-only here: the writer is the context switch,
-    /// which is Scheduler's.
+    /// The thread running on this queue's CPU.
+    ///
+    /// Behavior: not Thread::Current::get(), which names the calling CPU's
+    /// thread. Read-only here: Scheduler writes it on the context switch.
     [[nodiscard]]
     FORCE_INLINE
-    auto current_thread() const -> Thread * {
+    auto current() const -> Thread * {
         return m_curr_thread;
     }
 
@@ -187,24 +188,17 @@ class RunQueue {
     /// reschedule_common() reads it. prepare_next_thread() already returns
     /// the next thread, so this slot is the only write.
     FORCE_INLINE
-    auto nominate_next_thread(Thread *next) -> void {
+    auto nominate(Thread *next) -> void {
         m_next_thread = next;
     }
 
-    /// Set this CPU's preemption deadline |delta| past the scheduler's last
-    /// reading of the clock, which a pick has just taken: the end of the
-    /// running thread's slice, kept in the CPU's timer queue
-    /// (SchedClock::set_preemption_deadline()).
+    /// Sets this CPU's preemption deadline |delta| past the last clock reading.
     ///
-    /// Sets the deadline of the CPU *executing* this call, not of
-    /// which_cpu(): SchedClock::set_preemption_deadline() reaches TimerQueue::get(),
-    /// which has no CpuNum parameter to give it. Every caller today is on the
-    /// local reschedule path, so the two coincide -- but a RunQueue handed to a
-    /// discipline is not always the running CPU's, and if this is ever reached
-    /// from a remote one the timer lands on the wrong CPU with no diagnostic.
-    /// The assertion below says so where it can; it is compiled out at
-    /// KERNEL_DEBUG_LEVEL=0, so it is a tripwire for the debug image, not a
-    /// guarantee.
+    /// Behavior: the deadline is the end of the running thread's slice, kept
+    /// in the CPU's timer queue (SchedClock::set_preemption_deadline()). It
+    /// applies to the CPU executing this call, not to cpu(): TimerQueue::get()
+    /// has no CpuNum. A remote RunQueue would arm the wrong CPU; debug builds
+    /// assert that cpu() is Cpu::id().
     FORCE_INLINE
     auto set_preemption_deadline(SchedDuration delta) -> void {
         DEBUG_ASSERT(m_which_cpu == CpuNum(Cpu::id()));

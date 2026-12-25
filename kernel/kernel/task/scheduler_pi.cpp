@@ -124,7 +124,7 @@ auto Scheduler::Pi::common(Upstream &upstream, Thread &thread,
         DEBUG_ASSERT(Status::Ok == enqueued);
 
         if (scheduler.evaluate_preempt(thread, old_ep.weight)) {
-            resched_cpu = scheduler.m_run_queue.which_cpu();
+            resched_cpu = scheduler.m_run_queue.cpu();
         }
     });
 

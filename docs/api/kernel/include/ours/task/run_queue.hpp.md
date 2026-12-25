@@ -72,12 +72,12 @@ that, because the capability must be nameable to be named.
 
 - `TA_RETURN_CAPABILITY(m_rqlock)`
 
-## ours::task::RunQueue::which_cpu
+## ours::task::RunQueue::cpu
 
 ```cpp
 [[nodiscard]]
 FORCE_INLINE
-auto which_cpu() const -> CpuNum;
+auto cpu() const -> CpuNum;
 ```
 
 The CPU that owns this queue.
@@ -86,17 +86,20 @@ The CPU that owns this queue.
 
 this can differ from `Cpu::id()` when a waker updates a remote queue.
 
-## ours::task::RunQueue::current_thread
+## ours::task::RunQueue::current
 
 ```cpp
 [[nodiscard]]
 FORCE_INLINE
-auto current_thread() const -> Thread *;
+auto current() const -> Thread *;
 ```
 
-The thread running on `which_cpu()` -- not `Thread::Current::get()`, for the
-same reason. Read-only here: the writer is the context switch, which is
-Scheduler's.
+The thread running on this queue's CPU.
+
+**Behavior**
+
+not Thread::Current::get(), which names the calling CPU's thread. Read-only
+here: Scheduler writes it on the context switch.
 
 ## ours::task::RunQueue::charge_current
 
@@ -136,11 +139,11 @@ takes the CPU, where the interval since the mark belongs to the thread being
 replaced and has already been charged to it; folding the two together would
 charge that interval twice, once to each.
 
-## ours::task::RunQueue::nominate_next_thread
+## ours::task::RunQueue::nominate
 
 ```cpp
 FORCE_INLINE
-auto nominate_next_thread(Thread *next) -> void;
+auto nominate(Thread *next) -> void;
 ```
 
 Ask that |next| be the thread chosen at the next reschedule.
@@ -159,18 +162,14 @@ FORCE_INLINE
 auto set_preemption_deadline(SchedDuration delta) -> void;
 ```
 
-Set this CPU's preemption deadline |delta| past the scheduler's last reading of
-the clock, which a pick has just taken: the end of the running thread's slice,
-kept in the CPU's timer queue (SchedClock::set_preemption_deadline()).
+Sets this CPU's preemption deadline |delta| past the last clock reading.
 
-Sets the deadline of the CPU *executing* this call, not of which_cpu():
-SchedClock::set_preemption_deadline() reaches TimerQueue::get(), which has no
-CpuNum parameter to give it. Every caller today is on the local reschedule path,
-so the two coincide -- but a RunQueue handed to a discipline is not always the
-running CPU's, and if this is ever reached from a remote one the timer lands on
-the wrong CPU with no diagnostic. The assertion below says so where it can; it
-is compiled out at KERNEL_DEBUG_LEVEL=0, so it is a tripwire for the debug
-image, not a guarantee.
+**Behavior**
+
+the deadline is the end of the running thread's slice, kept in the CPU's timer
+queue (SchedClock::set_preemption_deadline()). It applies to the CPU executing
+this call, not to cpu(): TimerQueue::get() has no CpuNum. A remote RunQueue
+would arm the wrong CPU; debug builds assert that cpu() is Cpu::id().
 
 ## ours::task::RunQueue::clear_preemption_deadline
 

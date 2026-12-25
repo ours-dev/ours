@@ -72,7 +72,7 @@ auto RoundRobin::enqueue_thread(RunQueue &rq, Thread *thread, EnqueueOptions opt
     // active, because put_prev_thread() re-queues a thread only if it is, and a running thread
     // dequeued for a profile change (Scheduler::Pi::common()) and enqueued again
     // would otherwise be dropped from the FIFO at its next switch.
-    if (thread == rq.current_thread()) {
+    if (thread == rq.current()) {
         ctx.runqueue_state().on_enqueue();
         return Status::Ok;
     }
@@ -96,7 +96,7 @@ auto RoundRobin::dequeue_thread(RunQueue &rq, Thread *thread, DequeueOptions) ->
 
     // As enqueue: the running thread already left the FIFO at set_next_thread(), so the only thing
     // to record is that it is no longer queueable. Charging it first keeps its rq honest.
-    if (thread == rq.current_thread()) {
+    if (thread == rq.current()) {
         charge(rq, thread);
     } else if (ctx.runqueue_state().is_active()) {
         queue.dequeue(ctx);
@@ -175,7 +175,7 @@ auto RoundRobin::yield_to_thread(RunQueue &rq, Thread *curr, Thread *next) -> St
     rq.queue<Discipline::Normal>().verify();
 
     charge(rq, curr);
-    rq.nominate_next_thread(next);
+    rq.nominate(next);
     return Status::Ok;
 }
 
