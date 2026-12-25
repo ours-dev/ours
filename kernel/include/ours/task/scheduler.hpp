@@ -219,7 +219,7 @@ class Scheduler {
     [[nodiscard]]
     FORCE_INLINE
     auto num_runnable() const -> usize {
-        return m_run_queue.num_runnable();
+        return m_num_runnable.load(std::memory_order_relaxed);
     }
 
     /// The combined weight of the threads counted by num_runnable().
@@ -228,7 +228,7 @@ class Scheduler {
     [[nodiscard]]
     FORCE_INLINE
     auto load() const -> Weight {
-        return m_run_queue.total_weight();
+        return m_total_weight.load(std::memory_order_relaxed);
     }
 
     FORCE_INLINE
@@ -446,8 +446,20 @@ class Scheduler {
     TA_REQUIRES(get_lock())
     auto set_slice_deadline(Thread *thread) -> void;
 
+    TA_REQUIRES(get_lock())
+    auto set_preemption_deadline(SchedDuration delta) -> void;
+
+    TA_REQUIRES(get_lock())
+    auto clear_preemption_deadline() -> void;
+
+    TA_REQUIRES(get_lock())
+    auto account_enqueue(Weight weight) -> void;
+
+    TA_REQUIRES(get_lock())
+    auto account_dequeue(Weight weight) -> void;
+
     /// Finishes moves deferred until the previous thread is off its stack.
-    TA_EXCLUDES(m_run_queue.m_migrating_threads_lock)
+    TA_EXCLUDES(m_migrating_threads_lock)
     auto drain_migrations() -> void;
 
     /// Selects and locks a destination after the source lock has been released.
@@ -479,9 +491,23 @@ class Scheduler {
 
     gktl::Canary m_canary{this};
     RunQueue m_run_queue;
+
+    // The run queue lock serializes writers. Unlocked readers (Balancer) need independent hints.
+    std::atomic<Weight> m_total_weight{};
+    std::atomic<usize> m_num_runnable{};
+    static_assert(decltype(m_total_weight)::is_always_lock_free);
+    static_assert(decltype(m_num_runnable)::is_always_lock_free);
+
+    Thread *m_prev_thread;
     usize m_num_switches;
 
     Thread *m_idle_thread;
+
+    /// Held with interrupts off, like m_rqlock. Guards running threads that left this CPU and wait
+    /// until switch_context() switches off their stacks before drain_migrations() re-places them.
+    lockdep::Lock<sync::SpinLock> m_migrating_threads_lock{
+        lockdep::lock_class<struct MigratingThreadsLock>()};
+    Thread::MigratingList m_migrating_threads;
 
     static constexpr auto NUM_STATE = std::to_underlying(State::Count);
     static inline std::array<std::atomic<CpuMask>, NUM_STATE> STATES{};

@@ -9,19 +9,19 @@
 class RunQueue
 ```
 
-One CPU's run queue: the lock, the CPU's identity, the scheduler clock, the
-discipline's queue, and the bookkeeping a scheduling decision is made from. A
-discipline is handed it, and the annotations of Schedule's methods name its
-lock.
+The per-CPU capability view handed to a scheduling discipline: the queue lock,
+the owning CPU, the sampled queue clock, the running thread, the directed-yield
+nomination slot, and each discipline's own queue.
 
-Its fields are private and Scheduler is the one friend, so that a discipline can
-neither move the clock past the one reading a run queue lock is held with
-(RunQueueGuard) nor change the Scheduler's accounting. C++ friendship is
-class-wide: `friend class Fair` would hand Fair every field.
+Fields are private and `Scheduler` is the sole friend so a discipline cannot
+advance the clock behind `RunQueueGuard`, double-charge the running thread,
+alter cross-discipline load counters, or touch context-switch and migration
+state.
 
 ## ours::task::RunQueue::mark_preempt_pending
 
 ```cpp
+FORCE_INLINE
 auto mark_preempt_pending() -> void;
 ```
 
@@ -29,8 +29,8 @@ Requests preemption on the CPU that owns this queue.
 
 **Behavior**
 
-the queue may be another CPU's, whose running thread is charged by whoever takes
-its lock (RunQueueGuard). Nothing is sent to that CPU.
+the queue may belong to another CPU whose running thread is charged under its
+`RunQueueGuard`. Sends no IPI on its own.
 
 ## ours::task::RunQueue::lock
 
@@ -38,14 +38,8 @@ its lock (RunQueueGuard). Nothing is sent to that CPU.
 FORCE_INLINE auto lock() -> lockdep::Lock<sync::SpinLock> &;
 ```
 
-The run queue lock, and the capability the annotations of Schedule's methods
-name.
-
-**Behavior**
-
-public though the member is private, because clang checks access on the argument
-of a thread-safety attribute: `TA_REQUIRES(rq.m_rqlock)` in a discipline does
-not compile. Nothing stops a discipline from taking the lock itself.
+Returns the run queue lock capability named by `Schedule`'s `TA_REQUIRES`
+annotations.
 
 **Postconditions**
 
@@ -59,11 +53,8 @@ FORCE_INLINE
 auto cpu() const -> CpuNum;
 ```
 
-The CPU that owns this queue.
-
-**Behavior**
-
-this can differ from `Cpu::id()` when a waker updates a remote queue.
+Returns the CPU that owns this queue, which differs from the executing CPU on
+remote wakes.
 
 ## ours::task::RunQueue::current
 
@@ -73,12 +64,7 @@ FORCE_INLINE
 auto current() const -> Thread *;
 ```
 
-The thread running on this queue's CPU.
-
-**Behavior**
-
-not Thread::Current::get(), which names the calling CPU's thread. Read-only
-here: Scheduler writes it on the context switch.
+Returns the thread currently running on this queue's CPU.
 
 ## ours::task::RunQueue::queue
 
@@ -88,7 +74,18 @@ FORCE_INLINE
 auto queue() -> auto &;
 ```
 
-This CPU's queue of the discipline |Disci|.
+Returns this CPU's queue for discipline |Disci|.
+
+## ours::task::RunQueue::clock
+
+```cpp
+[[nodiscard]]
+FORCE_INLINE
+auto clock() const -> SchedTime;
+```
+
+Returns the monotonic queue clock sampled when `RunQueueGuard` acquired
+`lock()`.
 
 ## ours::task::RunQueue::is_current_charged
 
@@ -98,41 +95,7 @@ FORCE_INLINE
 auto is_current_charged() const -> bool;
 ```
 
-Whether the running thread has been charged up to the last clock reading.
-
-## ours::task::RunQueue::charge_current
-
-```cpp
-[[nodiscard]]
-FORCE_INLINE
-auto charge_current() -> SchedDuration;
-```
-
-The time the running thread has run since it was last charged, which counts as
-charged from here on.
-
-**Behavior**
-
-Scheduler::update_runtime() adds the answer to the running thread's execution
-time and passes it to a non-idle thread's discipline.
-
-**Returns**
-
-- Zero: the clock has not moved. The mark stays where it is.
-
-## ours::task::RunQueue::restart_current_slice
-
-```cpp
-FORCE_INLINE
-auto restart_current_slice() -> void;
-```
-
-Start the running thread's slice at now, charging nobody for what came before.
-
-Distinct from charge_current() on purpose. It is called when a *new* thread
-takes the CPU, where the interval since the mark belongs to the thread being
-replaced and has already been charged to it; folding the two together would
-charge that interval twice, once to each.
+Reports whether the running thread has been charged up to `clock()`.
 
 ## ours::task::RunQueue::nominate
 
@@ -141,42 +104,4 @@ FORCE_INLINE
 auto nominate(Thread *next) -> void;
 ```
 
-Asks that |next| be the thread chosen at the next reschedule.
-
-**Behavior**
-
-the nomination and the choice are two critical sections.
-Scheduler::yield_to_thread() records |next| and drops the lock;
-reschedule_common() reads it. prepare_next_thread() already returns the next
-thread, so this slot is the only write.
-
-## ours::task::RunQueue::set_preemption_deadline
-
-```cpp
-FORCE_INLINE
-auto set_preemption_deadline(SchedDuration const delta) -> void;
-```
-
-Sets this CPU's preemption deadline |delta| past the last clock reading.
-
-**Behavior**
-
-forwards both the deadline and `m_clock` to the local `TimerQueue` so device
-programming reuses the run queue's clock sample.
-
-**Preconditions**
-
-- Called on the CPU that owns this queue with interrupts disabled.
-
-## ours::task::RunQueue::clear_preemption_deadline
-
-```cpp
-FORCE_INLINE
-auto clear_preemption_deadline() -> void;
-```
-
-Clears this CPU's preemption deadline while the idle thread runs.
-
-**Preconditions**
-
-- Called on the CPU that owns this queue with interrupts disabled.
+Nominates |next| to be chosen at the upcoming reschedule on this queue's CPU.

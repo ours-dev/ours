@@ -399,8 +399,8 @@ auto Scheduler::kick_thread(Thread &thread) -> void {
 auto Scheduler::drain_migrations() -> void {
     Thread::MigratingList migrating_threads;
     {
-        Guard<SpinLock, sync::NoIrqSave> guard{m_run_queue.m_migrating_threads_lock};
-        m_run_queue.m_migrating_threads.swap(migrating_threads);
+        Guard<SpinLock, sync::NoIrqSave> guard{m_migrating_threads_lock};
+        m_migrating_threads.swap(migrating_threads);
     }
 
     CpuMask pending;
@@ -458,14 +458,43 @@ auto Scheduler::put_prev_thread(Thread *prev, bool const is_blocking) -> void {
 }
 
 FORCE_INLINE
+auto Scheduler::set_preemption_deadline(SchedDuration const delta) -> void {
+    DEBUG_ASSERT(m_run_queue.m_which_cpu == mm::CpuLocal::current_cpu());
+    auto const reading = m_run_queue.clock();
+    time::TimerQueue::get().set_preemption_deadline(to_time_point(reading + delta),
+                                                    to_time_point(reading));
+}
+
+FORCE_INLINE
+auto Scheduler::clear_preemption_deadline() -> void {
+    DEBUG_ASSERT(m_run_queue.m_which_cpu == mm::CpuLocal::current_cpu());
+    time::TimerQueue::get().set_preemption_deadline(INFINITE_TIME,
+                                                    to_time_point(m_run_queue.clock()));
+}
+
+FORCE_INLINE
+auto Scheduler::account_enqueue(Weight const weight) -> void {
+    m_num_runnable.store(num_runnable() + 1, std::memory_order_relaxed);
+    m_total_weight.store(load() + weight, std::memory_order_relaxed);
+}
+
+FORCE_INLINE
+auto Scheduler::account_dequeue(Weight const weight) -> void {
+    auto const count = num_runnable();
+    DEBUG_ASSERT(count > 0, "Dequeueing from empty runqueue on CPU[{}]", m_run_queue.m_which_cpu);
+    m_num_runnable.store(count - 1, std::memory_order_relaxed);
+    m_total_weight.store(load() - weight, std::memory_order_relaxed);
+}
+
+FORCE_INLINE
 auto Scheduler::set_slice_deadline(Thread *thread) -> void {
     // The discipline says how long |thread| may run, and that ends at this CPU's preemption
     // deadline, so it is set on every pick, the running thread kept included. The idle thread has
     // no slice.
     if (thread == m_idle_thread) {
-        m_run_queue.clear_preemption_deadline();
+        clear_preemption_deadline();
     } else {
-        m_run_queue.set_preemption_deadline(
+        set_preemption_deadline(
             Schedule::slice_left(thread->scheduler_state().discipline(), m_run_queue, thread));
     }
 }
@@ -477,7 +506,7 @@ auto Scheduler::set_next_thread(Thread *next) -> void {
         next->set_state_running();
         ctx.m_placement.mark_running(m_run_queue.m_which_cpu);
         ctx.m_on_cpu.store(true, std::memory_order_relaxed);
-        m_run_queue.clear_preemption_deadline();
+        clear_preemption_deadline();
         return;
     }
 
@@ -493,7 +522,7 @@ auto Scheduler::set_next_thread(Thread *next) -> void {
 
     auto const discipline = ctx.discipline();
     Schedule::set_next_thread(discipline, m_run_queue, next);
-    m_run_queue.set_preemption_deadline(Schedule::slice_left(discipline, m_run_queue, next));
+    set_preemption_deadline(Schedule::slice_left(discipline, m_run_queue, next));
 }
 
 auto Scheduler::prepare_next_thread(Thread *curr, Mode const mode) -> Thread * {
@@ -551,7 +580,7 @@ auto Scheduler::pick_next_thread(Thread *curr, bool const is_blocking) -> Thread
 auto Scheduler::complete_context_switch() -> void {
     Self &self = current();
 
-    auto *const prev_thread = std::exchange(self.m_run_queue.m_prev_thread, nullptr);
+    auto *const prev_thread = std::exchange(self.m_prev_thread, nullptr);
 
     // First, and before anything that takes a lock: a CPU may be waiting for this with locks held.
     // From here on |prev_thread| may run on another CPU, or be freed, unless it is in the list
@@ -561,13 +590,13 @@ auto Scheduler::complete_context_switch() -> void {
     // What reschedule_common() took off this CPU is off its stack now and may be queued where
     // another CPU can run it. Only this CPU adds to the list, with interrupts off, so it is read
     // without the lock.
-    if (!self.m_run_queue.m_migrating_threads.empty()) [[unlikely]] {
+    if (!self.m_migrating_threads.empty()) [[unlikely]] {
         self.drain_migrations();
     }
 }
 
 auto Scheduler::switch_context(Thread *curr, Thread *next) -> void {
-    m_run_queue.m_prev_thread = curr;
+    m_prev_thread = curr;
     m_run_queue.m_curr_thread = next;
 
     // Skip the cross-TU call when both threads share the same address space (including null for
@@ -644,8 +673,8 @@ auto Scheduler::reschedule_common(Thread *curr, Mode mode) -> void {
     if (!is_blocking && curr != m_idle_thread && is_misplaced(*curr, m_run_queue.m_which_cpu))
         [[unlikely]] {
         detach_thread(curr);
-        Guard<SpinLock, sync::NoIrqSave> const list_guard{m_run_queue.m_migrating_threads_lock};
-        m_run_queue.m_migrating_threads.push_back(*curr);
+        Guard<SpinLock, sync::NoIrqSave> const list_guard{m_migrating_threads_lock};
+        m_migrating_threads.push_back(*curr);
     }
 
     auto const next = prepare_next_thread(curr, mode);
@@ -681,7 +710,7 @@ auto Scheduler::enqueue_thread(Thread *thread, EnqueueOptions options) -> Status
         return status;
     }
 
-    m_run_queue.account_enqueue(so.weight());
+    account_enqueue(so.weight());
     return Status::Ok;
 }
 
@@ -703,7 +732,7 @@ auto Scheduler::dequeue_thread(Thread *thread, DequeueOptions options) -> Status
         m_run_queue.m_next_thread = nullptr;
     }
 
-    m_run_queue.account_dequeue(so.weight());
+    account_dequeue(so.weight());
     return Status::Ok;
 }
 
