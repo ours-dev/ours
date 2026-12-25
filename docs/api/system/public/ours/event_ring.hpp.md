@@ -60,6 +60,550 @@ Computes the page-aligned contiguous VMO byte size required for an EventRing of
 |capacity| submission and |capacity| completion descriptors (`512` bytes of
 control blocks + `128 * cap`).
 
+## ours::RingErr
+
+```cpp
+enum class RingErr : u8
+```
+
+Error reported by shared-memory EventRing view and descriptor helpers.
+
+## ours::SubmissionOp
+
+```cpp
+enum class SubmissionOp : u8
+```
+
+Kind of operation encoded in a `SubmissionEntry`.
+
+## ours::PayloadMode
+
+```cpp
+enum class PayloadMode : u8
+```
+
+Payload encoding carried by a `SubmissionEntry` or `CompletionEntry`.
+
+## ours::CompletionKind
+
+```cpp
+enum class CompletionKind : u8
+```
+
+Kind of completion delivered in a `CompletionEntry`.
+
+## ours::FrameSliceDesc
+
+```cpp
+struct FrameSliceDesc
+```
+
+Zero-copy read-only frame window carried in the 32-byte payload slot when
+`PayloadMode::FrameSlice` is selected.
+
+## ours::HandleTransferOp
+
+```cpp
+enum class HandleTransferOp : u8
+```
+
+Operation performed on each source handle in `HandleTransferDesc`.
+
+## ours::HandleTransferDesc
+
+```cpp
+struct HandleTransferDesc
+```
+
+Unified in-band handle delegation descriptor carried in the 32-byte payload slot
+when `PayloadMode::HandleTransfer` is selected.
+
+Transfers `1..4` `Uandle`s of any kind (EventRing, Endpoint, event sources, Vmo,
+Vma, Process, Thread, Job, Resource, Iommu, Bti, Pmt, Sampler), rejecting
+Channel, Port, and Interrupt handles.
+
+## ours::HandleTransferDesc::single
+
+```cpp
+[[nodiscard]]
+static constexpr auto single(Uandle const handle,
+                             HandleTransferOp const xfer_op = HandleTransferOp::Duplicate,
+                             Rights const mask = Rights::SameRights, u8 const tag = 0,
+                             u8 const extra_flags = 0, u64 const aux = 0) noexcept
+    -> HandleTransferDesc;
+```
+
+Builds a single-handle transfer descriptor for |handle|.
+
+## ours::HandleTransferDesc::mint_badged
+
+```cpp
+[[nodiscard]]
+static constexpr auto mint_badged(Uandle const handle, Rights const mask, u64 const badge,
+                                  u8 const tag = 0) noexcept -> HandleTransferDesc;
+```
+
+Builds a single-handle duplicate descriptor that mints |badge| onto |handle|.
+
+## ours::EndpointOp
+
+```cpp
+enum class EndpointOp : u64
+```
+
+Operations dispatched when a `SubmissionEntry` targets a logical `Endpoint`
+handle.
+
+## ours::InterruptOp
+
+```cpp
+enum class InterruptOp : u64
+```
+
+Operations dispatched when a `SubmissionEntry` targets an `Interrupt` handle.
+
+## ours::InterruptBindPayload
+
+```cpp
+struct InterruptBindPayload
+```
+
+Inline payload for `InterruptOp::Bind` descriptors.
+
+## ours::TimerOp
+
+```cpp
+enum class TimerOp : u64
+```
+
+Operations dispatched when a `SubmissionEntry` targets a monotonic `Timer`
+handle.
+
+## ours::TimerArmPayload
+
+```cpp
+struct TimerArmPayload
+```
+
+Inline payload for `TimerOp::ArmAbsolute` descriptors.
+
+## ours::SignalOp
+
+```cpp
+enum class SignalOp : u64
+```
+
+Operations dispatched when a `SubmissionEntry` targets a signal observer handle.
+
+## ours::SignalBindPayload
+
+```cpp
+struct SignalBindPayload
+```
+
+Inline payload for `SignalOp::Bind` descriptors.
+
+## ours::SignalObservedPayload
+
+```cpp
+struct SignalObservedPayload
+```
+
+Inline payload delivered in `CompletionKind::SignalObserved` completion
+descriptors.
+
+## ours::alignas
+
+```cpp
+struct alignas(64) SubmissionEntry
+```
+
+64-byte cache-line-aligned submission descriptor placed by a producer into its
+submission ring.
+
+## ours::alignas::with_chain
+
+```cpp
+[[nodiscard]]
+constexpr auto with_chain() const noexcept -> SubmissionEntry;
+```
+
+Returns a copy of this descriptor with `SQE_FLAG_CHAIN` set.
+
+## ours::alignas::make_send
+
+```cpp
+template <InlinePayload T>
+[[nodiscard]]
+static auto make_send(Uandle const target_handle, Uandle const reply_ring, u64 const ordinal,
+                      u32 const correlation_id, T const &value) noexcept -> SubmissionEntry;
+```
+
+Builds a two-way inline RPC submission targeting |target_handle|.
+
+## ours::alignas::make_one_way
+
+```cpp
+template <InlinePayload T>
+[[nodiscard]]
+static auto make_one_way(Uandle const target_handle, u64 const ordinal,
+                         u32 const correlation_id, T const &value) noexcept -> SubmissionEntry;
+```
+
+Builds a one-way inline submission targeting |target_handle|.
+
+## ours::alignas::make_reply
+
+```cpp
+template <InlinePayload T>
+[[nodiscard]]
+static auto make_reply(Uandle const reply_handle, u64 const ordinal, u32 const correlation_id,
+                       T const &value) noexcept -> SubmissionEntry;
+```
+
+Builds an inline RPC reply submission for one-shot |reply_handle|.
+
+## ours::alignas::make_frame_slice_send
+
+```cpp
+[[nodiscard]]
+static auto make_frame_slice_send(Uandle const target_handle, Uandle const reply_ring,
+                                  Uandle const frame_handle, u64 const offset, u64 const length,
+                                  u64 const ordinal, u32 const correlation_id) noexcept
+    -> SubmissionEntry;
+```
+
+Builds a two-way frame-slice delegation submission.
+
+## ours::alignas::make_handle_transfer_send
+
+```cpp
+[[nodiscard]]
+static auto make_handle_transfer_send(Uandle const target_handle, Uandle const reply_ring,
+                                      HandleTransferDesc const &xfer, u64 const ordinal,
+                                      u32 const correlation_id) noexcept -> SubmissionEntry;
+```
+
+Builds a two-way handle-transfer submission.
+
+## ours::alignas::make_handle_transfer_one_way
+
+```cpp
+[[nodiscard]]
+static auto make_handle_transfer_one_way(Uandle const target_handle,
+                                         HandleTransferDesc const &xfer, u64 const ordinal,
+                                         u32 const correlation_id) noexcept -> SubmissionEntry;
+```
+
+Builds a one-way handle-transfer submission.
+
+## ours::alignas::make_handle_transfer_reply
+
+```cpp
+[[nodiscard]]
+static auto make_handle_transfer_reply(Uandle const reply_handle,
+                                       HandleTransferDesc const &xfer, u64 const ordinal,
+                                       u32 const correlation_id) noexcept -> SubmissionEntry;
+```
+
+Builds a handle-transfer reply submission for one-shot |reply_handle|.
+
+## ours::alignas::make_endpoint_attach
+
+```cpp
+[[nodiscard]]
+static auto make_endpoint_attach(Uandle const endpoint, Uandle const worker_ring,
+                                 u32 const correlation_id = 0) noexcept -> SubmissionEntry;
+```
+
+Builds a submission attaching |worker_ring| to logical |endpoint|.
+
+## ours::alignas::make_endpoint_detach
+
+```cpp
+[[nodiscard]]
+static auto make_endpoint_detach(Uandle const endpoint, Uandle const worker_ring,
+                                 u32 const correlation_id = 0) noexcept -> SubmissionEntry;
+```
+
+Builds a submission detaching |worker_ring| from logical |endpoint|.
+
+## ours::alignas::make_interrupt_bind
+
+```cpp
+[[nodiscard]]
+static auto make_interrupt_bind(Uandle const irq_source, Uandle const target_ring,
+                                u64 const vector_badge, u32 const line_options = 0,
+                                u32 const correlation_id = 0) noexcept -> SubmissionEntry;
+```
+
+Builds a submission binding |irq_source| onto |target_ring| with |vector_badge|.
+
+## ours::alignas::make_interrupt_ack
+
+```cpp
+[[nodiscard]]
+static auto make_interrupt_ack(Uandle const irq_source, u32 const correlation_id = 0) noexcept
+    -> SubmissionEntry;
+```
+
+Builds a submission acknowledging and re-arming |irq_source|.
+
+## ours::alignas::make_interrupt_unbind
+
+```cpp
+[[nodiscard]]
+static auto make_interrupt_unbind(Uandle const irq_source,
+                                  u32 const correlation_id = 0) noexcept -> SubmissionEntry;
+```
+
+Builds a submission unbinding |irq_source| from its EventRing.
+
+## ours::alignas::make_interrupt_trigger
+
+```cpp
+[[nodiscard]]
+static auto make_interrupt_trigger(Uandle const irq_source, u64 const timestamp,
+                                   u32 const correlation_id = 0) noexcept -> SubmissionEntry;
+```
+
+Builds a submission triggering virtual |irq_source| with |timestamp|.
+
+## ours::alignas::make_timer_arm
+
+```cpp
+[[nodiscard]]
+static auto make_timer_arm(Uandle const timer_source, Uandle const target_ring,
+                           u64 const timer_badge, Instant const deadline,
+                           u32 const correlation_id = 0) noexcept -> SubmissionEntry;
+```
+
+Builds a submission arming |timer_source| onto |target_ring| for |deadline|.
+
+## ours::alignas::make_timer_cancel
+
+```cpp
+[[nodiscard]]
+static auto make_timer_cancel(Uandle const timer_source, u32 const correlation_id = 0) noexcept
+    -> SubmissionEntry;
+```
+
+Builds a submission canceling |timer_source|.
+
+## ours::alignas::make_signal_bind
+
+```cpp
+[[nodiscard]]
+static auto make_signal_bind(Uandle const signal_source, Uandle const target_ring,
+                             u64 const signal_badge, u32 const trigger_signals = 0,
+                             u32 const correlation_id = 0) noexcept -> SubmissionEntry;
+```
+
+Builds a submission binding |signal_source| onto |target_ring|.
+
+## ours::alignas::make_signal_unbind
+
+```cpp
+[[nodiscard]]
+static auto make_signal_unbind(Uandle const signal_source,
+                               u32 const correlation_id = 0) noexcept -> SubmissionEntry;
+```
+
+Builds a submission unbinding |signal_source|.
+
+## ours::alignas::read_inline
+
+```cpp
+template <InlinePayload T>
+[[nodiscard]]
+auto read_inline() const noexcept -> std::expected<T, RingErr>;
+```
+
+Decodes an inline payload of type `T`.
+
+## ours::alignas::read_frame_slice
+
+```cpp
+[[nodiscard]]
+auto read_frame_slice() const noexcept -> std::expected<FrameSliceDesc, RingErr>;
+```
+
+Decodes a `FrameSliceDesc` payload.
+
+## ours::alignas::read_handle_transfer
+
+```cpp
+[[nodiscard]]
+auto read_handle_transfer() const noexcept -> std::expected<HandleTransferDesc, RingErr>;
+```
+
+Decodes a `HandleTransferDesc` payload.
+
+## ours::alignas
+
+```cpp
+struct alignas(64) CompletionEntry
+```
+
+64-byte cache-line-aligned completion descriptor delivered into a consumer's
+completion ring.
+
+## ours::alignas::read_inline
+
+```cpp
+template <InlinePayload T>
+[[nodiscard]]
+auto read_inline() const noexcept -> std::expected<T, RingErr>;
+```
+
+Decodes an inline payload of type `T`.
+
+## ours::alignas::read_frame_slice
+
+```cpp
+[[nodiscard]]
+auto read_frame_slice() const noexcept -> std::expected<FrameSliceDesc, RingErr>;
+```
+
+Decodes a `FrameSliceDesc` payload.
+
+## ours::alignas::read_handle_transfer
+
+```cpp
+[[nodiscard]]
+auto read_handle_transfer() const noexcept -> std::expected<HandleTransferDesc, RingErr>;
+```
+
+Decodes a `HandleTransferDesc` payload.
+
+## ours::alignas
+
+```cpp
+struct alignas(64) RingControl
+```
+
+Cache-line-isolated shared-memory ring indices.
+
+The producer advances `tail` and the consumer advances `head`. Every step checks
+that `tail - head <= capacity` before indexing into the ring array.
+
+## ours::alignas
+
+```cpp
+template <usize Capacity = EVENT_RING_CAPACITY>
+struct alignas(64) SharedRingPage
+```
+
+Compile-time-sized shared-memory layout holding one EventRing's submission and
+completion rings.
+
+Byte-for-byte identical to `DynamicRingView` for every power-of-two `Capacity`:
+
+- `[0, 256)`: `sq_ctrl`
+- `[256, 512)`: `cq_ctrl`
+- `[512, 512 + Capacity * 64)`: `sq_entries`
+- `[512 + Capacity * 64, 512 + Capacity * 128)`: `cq_entries`
+
+## ours::alignas::reset
+
+```cpp
+auto reset() noexcept -> void;
+```
+
+Resets submission and completion ring indices to empty.
+
+## ours::DynamicRingView
+
+```cpp
+class DynamicRingView final
+```
+
+Runtime-capacity shared-memory view over a contiguous mapped EventRing buffer
+(`16..256` entries), sharing the exact binary layout of
+`SharedRingPage<Capacity>`.
+
+## ours::DynamicRingView::valid
+
+```cpp
+[[nodiscard]]
+constexpr auto valid() const noexcept -> bool;
+```
+
+Reports whether the view points to a non-null buffer with a power-of-two
+capacity.
+
+## ours::DynamicRingView::capacity
+
+```cpp
+[[nodiscard]]
+constexpr auto capacity() const noexcept -> u32;
+```
+
+Returns the number of slots in each of the submission and completion rings.
+
+## ours::DynamicRingView::sq_ctrl
+
+```cpp
+[[nodiscard]]
+auto sq_ctrl() const noexcept -> RingControl &;
+```
+
+Returns the submission ring control block.
+
+## ours::DynamicRingView::cq_ctrl
+
+```cpp
+[[nodiscard]]
+auto cq_ctrl() const noexcept -> RingControl &;
+```
+
+Returns the completion ring control block.
+
+## ours::DynamicRingView::sq_entries
+
+```cpp
+[[nodiscard]]
+auto sq_entries() const noexcept -> std::span<SubmissionEntry>;
+```
+
+Returns the submission descriptor array.
+
+## ours::DynamicRingView::cq_entries
+
+```cpp
+[[nodiscard]]
+auto cq_entries() const noexcept -> std::span<CompletionEntry>;
+```
+
+Returns the completion descriptor array.
+
+## ours::DynamicRingView::sq_view
+
+```cpp
+[[nodiscard]]
+auto sq_view() const noexcept -> SpscRingView<SubmissionEntry>;
+```
+
+Returns an `SpscRingView` over the submission queue.
+
+## ours::DynamicRingView::cq_view
+
+```cpp
+[[nodiscard]]
+auto cq_view() const noexcept -> SpscRingView<CompletionEntry>;
+```
+
+Returns an `SpscRingView` over the completion queue.
+
+## ours::DynamicRingView::reset
+
+```cpp
+auto reset() const noexcept -> void;
+```
+
+Initializes both ring control blocks and zeroes all submission and completion
+descriptors.
+
 ## ours::event_ring_enter
 
 ```cpp
@@ -74,3 +618,261 @@ Convenience overload for `event_ring_enter` waiting without a timeout
 **Returns**
 
 - The status returned by `event_ring_enter(..., INSTANT_INFINITE, ...)`.
+
+## ours::EventRingView
+
+```cpp
+class EventRingView final
+```
+
+Direct-mapped view of an `EventRing` (`16..256` entries) paired with its handle.
+
+Exposes intent-level submission helpers for interrupts, timers, and logical
+endpoints alongside low-level `push_sq` / `drain_cq` access and the `submit` /
+`drain_completions` adapter methods expected by `svc_coro::CoroServiceHost`.
+
+## ours::EventRingView::valid
+
+```cpp
+[[nodiscard]]
+constexpr auto valid() const noexcept -> bool;
+```
+
+Reports whether both the mapped buffer view and ring handle are valid.
+
+## ours::EventRingView::handle
+
+```cpp
+[[nodiscard]]
+constexpr auto handle() const noexcept -> Uandle;
+```
+
+Returns the `EventRing` handle associated with this mapping.
+
+## ours::EventRingView::capacity
+
+```cpp
+[[nodiscard]]
+constexpr auto capacity() const noexcept -> u32;
+```
+
+Returns the capacity of each submission and completion queue.
+
+## ours::EventRingView::view
+
+```cpp
+[[nodiscard]]
+constexpr auto view() const noexcept -> DynamicRingView;
+```
+
+Returns the underlying `DynamicRingView`.
+
+## ours::EventRingView::push_sq
+
+```cpp
+[[nodiscard]]
+auto push_sq(SubmissionEntry const &sqe) noexcept -> std::expected<void, RingErr>;
+```
+
+Enqueues a submission descriptor onto this ring's submission queue.
+
+## ours::EventRingView::bind_interrupt
+
+```cpp
+[[nodiscard]]
+auto bind_interrupt(Uandle const irq, u64 const key, u32 const line_options = 0,
+                    u32 const correlation_id = 0) noexcept -> std::expected<void, RingErr>;
+```
+
+Enqueues an `InterruptOp::Bind` targeting this ring.
+
+## ours::EventRingView::ack_interrupt
+
+```cpp
+[[nodiscard]]
+auto ack_interrupt(Uandle const irq, u32 const correlation_id = 0) noexcept
+    -> std::expected<void, RingErr>;
+```
+
+Enqueues an `InterruptOp::Ack` for |irq|.
+
+## ours::EventRingView::unbind_interrupt
+
+```cpp
+[[nodiscard]]
+auto unbind_interrupt(Uandle const irq, u32 const correlation_id = 0) noexcept
+    -> std::expected<void, RingErr>;
+```
+
+Enqueues an `InterruptOp::Unbind` for |irq|.
+
+## ours::EventRingView::trigger_interrupt
+
+```cpp
+[[nodiscard]]
+auto trigger_interrupt(Uandle const irq, u64 const timestamp,
+                       u32 const correlation_id = 0) noexcept -> std::expected<void, RingErr>;
+```
+
+Enqueues an `InterruptOp::Trigger` for virtual |irq| with |timestamp|.
+
+## ours::EventRingView::arm_timer
+
+```cpp
+[[nodiscard]]
+auto arm_timer(Uandle const timer, u64 const key, Instant const deadline,
+               u32 const correlation_id = 0) noexcept -> std::expected<void, RingErr>;
+```
+
+Enqueues a `TimerOp::ArmAbsolute` targeting this ring.
+
+## ours::EventRingView::cancel_timer
+
+```cpp
+[[nodiscard]]
+auto cancel_timer(Uandle const timer, u32 const correlation_id = 0) noexcept
+    -> std::expected<void, RingErr>;
+```
+
+Enqueues a `TimerOp::Cancel` for |timer|.
+
+## ours::EventRingView::attach_endpoint
+
+```cpp
+[[nodiscard]]
+auto attach_endpoint(Uandle const endpoint, u32 const correlation_id = 0) noexcept
+    -> std::expected<void, RingErr>;
+```
+
+Enqueues an `EndpointOp::AttachRing` attaching this ring to |endpoint|.
+
+## ours::EventRingView::detach_endpoint
+
+```cpp
+[[nodiscard]]
+auto detach_endpoint(Uandle const endpoint, u32 const correlation_id = 0) noexcept
+    -> std::expected<void, RingErr>;
+```
+
+Enqueues an `EndpointOp::DetachRing` detaching this ring from |endpoint|.
+
+## ours::EventRingView::send
+
+```cpp
+template <InlinePayload T>
+[[nodiscard]]
+auto send(Uandle const target, u64 const ordinal, u32 const correlation_id,
+          T const &value) noexcept -> std::expected<void, RingErr>;
+```
+
+Enqueues a two-way inline RPC targeting |target| with replies routed back to
+this ring.
+
+## ours::EventRingView::send_one_way
+
+```cpp
+template <InlinePayload T>
+[[nodiscard]]
+auto send_one_way(Uandle const target, u64 const ordinal, u32 const correlation_id,
+                  T const &value) noexcept -> std::expected<void, RingErr>;
+```
+
+Enqueues a one-way inline message targeting |target|.
+
+## ours::EventRingView::reply
+
+```cpp
+template <InlinePayload T>
+[[nodiscard]]
+auto reply(CompletionEntry const &request, T const &value) noexcept
+    -> std::expected<void, RingErr>;
+```
+
+Enqueues an inline RPC reply matching |request|'s reply handle, ordinal, and
+correlation ID.
+
+## ours::EventRingView::enter
+
+```cpp
+[[nodiscard]]
+auto enter(EventRingEnterOptions const options = EventRingEnterOptions::None,
+           Instant const deadline = INSTANT_INFINITE, u32 *const submitted_out = nullptr,
+           u32 *const cq_ready_out = nullptr) const -> Status;
+```
+
+Submits pending submission entries and optionally waits for send credits or
+completions.
+
+**Returns**
+
+- The status returned by `event_ring_enter`.
+
+## ours::EventRingView::flush
+
+```cpp
+[[nodiscard]]
+auto flush(u32 *const submitted_out = nullptr) const -> Status;
+```
+
+Submits all pending submission entries without blocking.
+
+**Returns**
+
+- The status returned by `event_ring_enter`.
+
+## ours::EventRingView::wait
+
+```cpp
+[[nodiscard]]
+auto wait(Instant const deadline = INSTANT_INFINITE, u32 *const submitted_out = nullptr,
+          u32 *const cq_ready_out = nullptr) const -> Status;
+```
+
+Submits all pending submission entries and waits until a completion arrives or
+|deadline| expires.
+
+**Returns**
+
+- The status returned by `event_ring_enter`.
+
+## ours::EventRingView::submit
+
+```cpp
+template <typename Sb, typename Ep>
+[[nodiscard]]
+auto submit(Sb const , Ep const , SubmissionEntry const &sqe) noexcept
+    -> std::expected<void, RingErr>;
+```
+
+Adapter conforming to `svc_coro::CoroServiceHost::pump_protocol`.
+
+## ours::EventRingView::drain_cq
+
+```cpp
+template <typename Fn>
+[[nodiscard]]
+auto drain_cq(usize const budget, Fn &&consume) noexcept -> std::expected<usize, RingErr>;
+```
+
+Drains up to |budget| completion entries from this ring's completion queue.
+
+## ours::EventRingView::drain_cq
+
+```cpp
+template <typename Fn>
+[[nodiscard]]
+auto drain_cq(Fn &&consume) noexcept -> std::expected<usize, RingErr>;
+```
+
+Drains all currently ready completion entries from this ring's completion queue.
+
+## ours::EventRingView::drain_completions
+
+```cpp
+template <typename Ep, typename Fn>
+[[nodiscard]]
+auto drain_completions(Ep const , usize const budget, Fn &&consume) noexcept
+    -> std::expected<usize, RingErr>;
+```
+
+Adapter conforming to `svc_coro::CoroServiceHost::pump_protocol`.

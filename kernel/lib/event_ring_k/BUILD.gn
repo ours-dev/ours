@@ -12,7 +12,6 @@ cpp_interface("headers") {
   public_deps = [
     "//kernel/mm:headers",
     "//kernel/object:headers",
-    "//system/lib/event_ring:headers",
     "//system/lib/ustl:headers",
     "//system/public",
   ]

@@ -13,8 +13,6 @@
 
 #include <cstddef>
 
-#include <event_ring/descriptor.hpp>
-#include <event_ring/mapped_ring.hpp>
 #include <kv_vault/protocol.hpp>
 #include <ort/startup.hpp>
 #include <svc_coro/contract.hpp>
@@ -50,9 +48,8 @@ extern "C" auto main(int /*argc*/, char ** /*argv*/) -> int {
     auto _ = ours::uandle_close(ring_vmo);
     auto _ = ours::uandle_close(vault_vmo);
 
-    auto *const ring_page =
-        reinterpret_cast<event_ring::SharedRingPage<ours::EVENT_RING_CAPACITY> *>(
-            std::to_underlying(ring_addr));
+    auto *const ring_page = reinterpret_cast<ours::SharedRingPage<ours::EVENT_RING_CAPACITY> *>(
+        std::to_underlying(ring_addr));
     std::span<std::byte> const vault_span{
         reinterpret_cast<std::byte *>(std::to_underlying(vault_addr)), PAGE};
 
@@ -61,7 +58,7 @@ extern "C" auto main(int /*argc*/, char ** /*argv*/) -> int {
         return 5;
     }
 
-    event_ring::MappedRingEndpoint<ours::EVENT_RING_CAPACITY> endpoint{*ring_page, service_ring};
+    ours::EventRingView ring{*ring_page, service_ring};
     svc_coro::CoroServiceHost<8, 512> host{};
     Uandle active_irq = Uandle::Invalid;
 
@@ -101,11 +98,10 @@ extern "C" auto main(int /*argc*/, char ** /*argv*/) -> int {
             };
         },
         [&](svc_coro::MethodTag<kv_vault::KvBindIrq>, svc_coro::HandlerContext &ctx,
-            u64 const /*badge*/,
-            event_ring::HandleTransferDesc const xfer) -> svc_coro::SlabTask<u32> {
+            u64 const /*badge*/, ours::HandleTransferDesc const xfer) -> svc_coro::SlabTask<u32> {
             active_irq = xfer.handles[0];
-            auto const ok = ctx.submit_one_way(event_ring::SubmissionEntry::make_hw_bind(
-                active_irq, endpoint.handle(), static_cast<u64>(xfer.user_tag)));
+            auto const ok = ctx.submit_one_way(ours::SubmissionEntry::make_interrupt_bind(
+                active_irq, ring.handle(), static_cast<u64>(xfer.user_tag)));
             co_return ok ? 1u : 0u;
         },
         [&](svc_coro::MethodTag<kv_vault::KvAwaitIrq>, svc_coro::HandlerContext &ctx,
@@ -121,13 +117,12 @@ extern "C" auto main(int /*argc*/, char ** /*argv*/) -> int {
             };
         },
         [&](svc_coro::MethodTag<kv_vault::KvMintSubSession>, svc_coro::HandlerContext & /*ctx*/,
-            u64 const badge,
-            u32 const sub_index) -> svc_coro::SlabTask<event_ring::HandleTransferDesc> {
+            u64 const badge, u32 const sub_index) -> svc_coro::SlabTask<ours::HandleTransferDesc> {
             auto &st = vault->state();
             ++st.sub_sessions_minted;
             auto const sub_badge = (badge << 8u) | static_cast<u64>((sub_index & 0xFFu) | 1u);
-            co_return event_ring::HandleTransferDesc::mint_badged(
-                endpoint.handle(), Rights::Write, sub_badge, static_cast<u8>(sub_index & 0xFFu));
+            co_return ours::HandleTransferDesc::mint_badged(ring.handle(), Rights::Write, sub_badge,
+                                                            static_cast<u8>(sub_index & 0xFFu));
         },
     };
 
@@ -135,16 +130,12 @@ extern "C" auto main(int /*argc*/, char ** /*argv*/) -> int {
         vault->state().erase_badge(dead_badge);
     };
 
-    // Single-syscall batched actor loop: flushes all outbound replies and HwToken Bind/Ack SQEs
+    // Single-syscall batched actor loop: flushes all outbound replies and Interrupt Bind/Ack SQEs
     // produced on the previous turn, then blocks interruptibly until new CQ completions arrive.
     for (;;) {
-        u32 submitted = 0;
-        u32 cq_ready = 0;
-        auto const st = ours::event_ring_enter(service_ring, 16, EventRingEnterOptions::Wait,
-                                               &submitted, &cq_ready);
-        if (st != Status::Ok) {
+        if (ring.wait() != Status::Ok) {
             return 0;
         }
-        host.pump_protocol<kv_vault::KvServiceProtocol>(endpoint, handlers, on_revoked);
+        host.pump_protocol<kv_vault::KvServiceProtocol>(ring, handlers, on_revoked);
     }
 }

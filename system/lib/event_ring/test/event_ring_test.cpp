@@ -1,5 +1,7 @@
 /// SPDX-License-Identifier: MIT
 /// Copyright (c) 2026 ours Developers
+#include <ours/event_ring.hpp>
+
 #include <array>
 #include <type_traits>
 
@@ -7,9 +9,6 @@
 
 #include <ecs_cap/capability.hpp>
 #include <ecs_cap/quota_pool.hpp>
-#include <event_ring/descriptor.hpp>
-#include <event_ring/mapped_ring.hpp>
-#include <event_ring/ring_buffer.hpp>
 #include <event_ring/ring_client.hpp>
 #include <event_ring/router.hpp>
 #include <gtest/gtest.h>
@@ -18,18 +17,18 @@ namespace {
 using ecs_cap::Capability;
 using ecs_cap::PrimitiveKind;
 using ecs_cap::Rights;
-using event_ring::CompletionEntry;
-using event_ring::CompletionKind;
-using event_ring::FrameSliceDesc;
-using event_ring::HandleTransferDesc;
-using event_ring::HandleTransferOp;
-using event_ring::PayloadMode;
-using event_ring::RingControl;
-using event_ring::RingErr;
 using event_ring::RingRouter;
-using event_ring::SpscRingView;
-using event_ring::SubmissionEntry;
-using event_ring::SubmissionOp;
+using ours::CompletionEntry;
+using ours::CompletionKind;
+using ours::FrameSliceDesc;
+using ours::HandleTransferDesc;
+using ours::HandleTransferOp;
+using ours::PayloadMode;
+using ours::RingControl;
+using ours::RingErr;
+using ours::SpscRingView;
+using ours::SubmissionEntry;
+using ours::SubmissionOp;
 
 struct ReadBlockReq {
     u64 lba = 0;
@@ -669,12 +668,12 @@ struct EchoMethod {
 TEST(EventRingV2Spec, DynamicRingViewAndRingClientFilterStaleResponsesAndEnforceDeadline) {
     constexpr u32 CAP = 32;
     alignas(64) std::array<std::byte, ours::event_ring_vmo_bytes_for_capacity(CAP)> raw_storage{};
-    event_ring::DynamicRingView dyn_view{raw_storage.data(), CAP};
+    ours::DynamicRingView dyn_view{raw_storage.data(), CAP};
     dyn_view.reset();
 
     auto const ring_tok = RingRouter<>::slot_to_uandle({.index = 3, .generation = 1});
     auto const target_tok = RingRouter<>::slot_to_uandle({.index = 9, .generation = 1});
-    event_ring::DynamicMappedRing mapped{raw_storage.data(), CAP, ring_tok};
+    ours::EventRingView mapped{raw_storage.data(), CAP, ring_tok};
 
     bool simulate_timeout = false;
     bool simulate_refusal = false;
@@ -741,7 +740,7 @@ TEST(EventRingV2Spec, DynamicRingViewAndRingClientFilterStaleResponsesAndEnforce
 
     CompletionEntry const failed{.kind = CompletionKind::RpcResponse,
                                  .status = static_cast<u8>(ours::Status::Cancelled)};
-    EXPECT_EQ(failed.read_inline<u64>().error(), event_ring::RingErr::CallFailed);
+    EXPECT_EQ(failed.read_inline<u64>().error(), ours::RingErr::CallFailed);
 
     simulate_timeout = true;
     auto const timed_out = client.call<EchoMethod>(target_tok, 7ull, /*deadline=*/5000);
@@ -784,7 +783,7 @@ TEST(EventRingV2Spec, UnifiedUandleTagSpaceRoundTripAndDescriptors) {
     EXPECT_EQ(table.drain_all([](Capability const &) {}), 1u);
     EXPECT_EQ(table.live_count(), 0u);
 
-    event_ring::HandleTransferDesc const hxfer{
+    ours::HandleTransferDesc const hxfer{
         .op = HandleTransferOp::Duplicate,
         .count = 2,
         .flags = 0,
@@ -799,5 +798,99 @@ TEST(EventRingV2Spec, UnifiedUandleTagSpaceRoundTripAndDescriptors) {
         /*correlation_id=*/12);
     ASSERT_TRUE(hx_sqe.read_handle_transfer().has_value());
     EXPECT_EQ(*hx_sqe.read_handle_transfer(), hxfer);
+}
+
+// NOLINTNEXTLINE(modernize-use-trailing-return-type): TEST expands to the definition.
+TEST(EventRingV2Spec, EventRingViewErgonomicHelpersEncodeAndDrain) {
+    ours::SharedRingPage<16> page{};
+    auto const ring_handle = RingRouter<>::slot_to_uandle({.index = 4, .generation = 1});
+    auto const target = RingRouter<>::slot_to_uandle({.index = 8, .generation = 1});
+    auto const irq = RingRouter<>::slot_to_uandle({.index = 10, .generation = 1});
+    auto const timer = RingRouter<>::slot_to_uandle({.index = 11, .generation = 1});
+    auto const endpoint = RingRouter<>::slot_to_uandle({.index = 12, .generation = 1});
+    auto const reply_h = RingRouter<>::reply_to_uandle({.index = 5, .generation = 1});
+
+    ours::EventRingView ring{page, ring_handle};
+    ASSERT_TRUE(ring.valid());
+    EXPECT_EQ(ring.capacity(), 16u);
+    EXPECT_EQ(ring.handle(), ring_handle);
+
+    ASSERT_TRUE(ring.bind_interrupt(irq, 0x55ull).has_value());
+    ASSERT_TRUE(ring.ack_interrupt(irq).has_value());
+    ASSERT_TRUE(ring.unbind_interrupt(irq).has_value());
+    ASSERT_TRUE(ring.trigger_interrupt(irq, 1234ull).has_value());
+    ASSERT_TRUE(ring.arm_timer(timer, 0x77ull, 9999).has_value());
+    ASSERT_TRUE(ring.cancel_timer(timer).has_value());
+    ASSERT_TRUE(ring.attach_endpoint(endpoint).has_value());
+    ASSERT_TRUE(ring.detach_endpoint(endpoint).has_value());
+    ASSERT_TRUE(ring.send(target, 0xAAull, 7u, u64{42}).has_value());
+    ASSERT_TRUE(ring.send_one_way(target, 0xBBull, 8u, u64{99}).has_value());
+
+    CompletionEntry const req{
+        .kind = CompletionKind::RpcRequest,
+        .mode = PayloadMode::Inline,
+        .inline_size = sizeof(u64),
+        .correlation_id = 19u,
+        .reply = reply_h,
+        .ordinal = 0xCCull,
+    };
+    ASSERT_TRUE(ring.reply(req, u64{777}).has_value());
+
+    std::array<SubmissionEntry, 16> sqes{};
+    usize sq_count = 0;
+    auto const sq_drained = ring.view().sq_view().drain(
+        16, [&](SubmissionEntry const &sqe) { sqes[sq_count++] = sqe; });
+    ASSERT_TRUE(sq_drained.has_value());
+    ASSERT_EQ(sq_count, 11u);
+
+    EXPECT_EQ(sqes[0].target, irq);
+    EXPECT_EQ(sqes[0].aux, ring_handle);
+    EXPECT_EQ(sqes[0].ordinal, static_cast<u64>(ours::InterruptOp::Bind));
+    EXPECT_EQ(sqes[0].read_inline<ours::InterruptBindPayload>()->vector_badge, 0x55ull);
+
+    EXPECT_EQ(sqes[1].ordinal, static_cast<u64>(ours::InterruptOp::Ack));
+    EXPECT_EQ(sqes[2].ordinal, static_cast<u64>(ours::InterruptOp::Unbind));
+    EXPECT_EQ(sqes[3].ordinal, static_cast<u64>(ours::InterruptOp::Trigger));
+    EXPECT_EQ(*sqes[3].read_inline<u64>(), 1234ull);
+
+    EXPECT_EQ(sqes[4].target, timer);
+    EXPECT_EQ(sqes[4].aux, ring_handle);
+    EXPECT_EQ(sqes[4].ordinal, static_cast<u64>(ours::TimerOp::ArmAbsolute));
+    EXPECT_EQ(sqes[4].read_inline<ours::TimerArmPayload>()->timer_badge, 0x77ull);
+    EXPECT_EQ(sqes[4].read_inline<ours::TimerArmPayload>()->deadline, 9999);
+    EXPECT_EQ(sqes[5].ordinal, static_cast<u64>(ours::TimerOp::Cancel));
+
+    EXPECT_EQ(sqes[6].target, endpoint);
+    EXPECT_EQ(sqes[6].aux, ring_handle);
+    EXPECT_EQ(sqes[6].ordinal, static_cast<u64>(ours::EndpointOp::AttachRing));
+    EXPECT_EQ(sqes[7].ordinal, static_cast<u64>(ours::EndpointOp::DetachRing));
+
+    EXPECT_EQ(sqes[8].op, SubmissionOp::Send);
+    EXPECT_EQ(sqes[8].target, target);
+    EXPECT_EQ(sqes[8].aux, ring_handle);
+    EXPECT_EQ(sqes[8].ordinal, 0xAAull);
+    EXPECT_EQ(sqes[8].correlation_id, 7u);
+    EXPECT_EQ(*sqes[8].read_inline<u64>(), 42ull);
+
+    EXPECT_EQ(sqes[9].op, SubmissionOp::OneWay);
+    EXPECT_EQ(sqes[9].target, target);
+    EXPECT_EQ(*sqes[9].read_inline<u64>(), 99ull);
+
+    EXPECT_EQ(sqes[10].op, SubmissionOp::Reply);
+    EXPECT_EQ(sqes[10].target, reply_h);
+    EXPECT_EQ(sqes[10].ordinal, 0xCCull);
+    EXPECT_EQ(sqes[10].correlation_id, 19u);
+    EXPECT_EQ(*sqes[10].read_inline<u64>(), 777ull);
+
+    // Default 1-arg drain_cq drains all queued completions up to capacity.
+    ASSERT_TRUE(ring.view().cq_view().try_push(req).has_value());
+    usize cq_seen = 0;
+    auto const cq_drained = ring.drain_cq([&](CompletionEntry const &cqe) {
+        ++cq_seen;
+        EXPECT_EQ(cqe.correlation_id, 19u);
+    });
+    ASSERT_TRUE(cq_drained.has_value());
+    EXPECT_EQ(*cq_drained, 1u);
+    EXPECT_EQ(cq_seen, 1u);
 }
 } // namespace

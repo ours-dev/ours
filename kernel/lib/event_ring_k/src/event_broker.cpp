@@ -34,11 +34,10 @@ namespace {
     }
 
     [[nodiscard]]
-    auto make_irq_cqe(u64 const vector_badge, u64 const timestamp) noexcept
-        -> ::event_ring::CompletionEntry {
-        ::event_ring::CompletionEntry cqe{
-            .kind = ::event_ring::CompletionKind::IrqFired,
-            .mode = ::event_ring::PayloadMode::Inline,
+    auto make_irq_cqe(u64 const vector_badge, u64 const timestamp) noexcept -> CompletionEntry {
+        CompletionEntry cqe{
+            .kind = CompletionKind::IrqFired,
+            .mode = PayloadMode::Inline,
             .inline_size = sizeof(u64),
             .status = 0,
             .correlation_id = 0,
@@ -51,11 +50,10 @@ namespace {
     }
 
     [[nodiscard]]
-    auto make_timer_cqe(u64 const timer_badge, u64 const timestamp) noexcept
-        -> ::event_ring::CompletionEntry {
-        ::event_ring::CompletionEntry cqe{
-            .kind = ::event_ring::CompletionKind::TimerExpired,
-            .mode = ::event_ring::PayloadMode::Inline,
+    auto make_timer_cqe(u64 const timer_badge, u64 const timestamp) noexcept -> CompletionEntry {
+        CompletionEntry cqe{
+            .kind = CompletionKind::TimerExpired,
+            .mode = PayloadMode::Inline,
             .inline_size = sizeof(u64),
             .status = 0,
             .correlation_id = 0,
@@ -130,9 +128,9 @@ auto EventBroker::release_async_slots(RingId const ring_id, u32 const count) noe
 }
 
 auto EventBroker::fail_call(LocalReplyEntry const &call, Status const why) noexcept -> void {
-    ::event_ring::CompletionEntry const failure{
-        .kind = ::event_ring::CompletionKind::RpcResponse,
-        .mode = ::event_ring::PayloadMode::Inline,
+    CompletionEntry const failure{
+        .kind = CompletionKind::RpcResponse,
+        .mode = PayloadMode::Inline,
         .inline_size = 0,
         .status = static_cast<u8>(why),
         .correlation_id = call.correlation_id,
@@ -202,8 +200,7 @@ auto EventBroker::fail_revoked_replies_locked(u64 const revoked_badge) noexcept 
 }
 
 auto EventBroker::refusal_of(object::HandleTable &caller_table,
-                             ours::Uandle const source_ring_handle,
-                             ::event_ring::SubmissionEntry const &sqe,
+                             ours::Uandle const source_ring_handle, SubmissionEntry const &sqe,
                              bool const chained) const noexcept -> Status {
     if (!is_object_uandle(sqe.target)) {
         return Status::BadHandle;
@@ -234,18 +231,18 @@ auto EventBroker::refusal_of(object::HandleTable &caller_table,
 
 auto EventBroker::fail_refused_sends(object::HandleTable &caller_table, RingId const source_ring,
                                      ours::Uandle const source_ring_handle,
-                                     std::span<::event_ring::SubmissionEntry const> const refused,
+                                     std::span<SubmissionEntry const> const refused,
                                      u32 const answered, RingId *const blocked_ring_out) noexcept
     -> bool {
-    std::array<LocalReplyEntry, ::event_ring::MAX_CHAIN_LENGTH> calls{};
-    std::array<Status, ::event_ring::MAX_CHAIN_LENGTH> why{};
+    std::array<LocalReplyEntry, MAX_CHAIN_LENGTH> calls{};
+    std::array<Status, MAX_CHAIN_LENGTH> why{};
     usize count = 0;
     bool const chained = refused.size() > 1u;
     // A malformed chain can be longer than any chain; only as many calls as one may hold are
     // answered, so that the slots asked for always fit on a ring.
-    for (usize i = 0; i < refused.size() && i < ::event_ring::MAX_CHAIN_LENGTH; ++i) {
+    for (usize i = 0; i < refused.size() && i < MAX_CHAIN_LENGTH; ++i) {
         auto const &sqe = refused[i];
-        if (sqe.op != ::event_ring::SubmissionOp::Send || (answered & (1u << i)) != 0u) {
+        if (sqe.op != SubmissionOp::Send || (answered & (1u << i)) != 0u) {
             continue;
         }
         // The ring the call asked to be answered on, if its sender may name it; else the one it
@@ -298,7 +295,7 @@ auto EventBroker::ring_unreserved_free(RingId const ring_id) const noexcept -> u
     return total_free > rt.reserved_async_slots ? (total_free - rt.reserved_async_slots) : 0u;
 }
 
-auto EventBroker::push_cqe_to_ring(RingId const ring_id, ::event_ring::CompletionEntry const &cqe,
+auto EventBroker::push_cqe_to_ring(RingId const ring_id, CompletionEntry const &cqe,
                                    bool const use_reserved_async,
                                    bool const consume_reserved_async) noexcept -> Status {
     if (!ring_id.alive() || ring_id.index >= MAX_RINGS) {
@@ -485,7 +482,7 @@ auto EventBroker::activate_ring_runtime(RingId const ring_id, void *const base,
     {
         Guard<sync::SpinLock, IrqSave> const guard{rt.cq_lock};
         rt.live_generation = ring_id.generation;
-        rt.view = ::event_ring::DynamicRingView{base, capacity};
+        rt.view = DynamicRingView{base, capacity};
         rt.kernel_cq_tail = 0;
         rt.reserved_async_slots = 0;
         rt.cq_waiters = 0;
@@ -512,7 +509,7 @@ auto EventBroker::teardown_ring_runtime(u32 const ring_index) noexcept -> void {
     {
         Guard<sync::SpinLock, IrqSaveAndPreemptDisable> const guard{rt.cq_lock};
         rt.live_generation = 0;
-        rt.view = ::event_ring::DynamicRingView{};
+        rt.view = DynamicRingView{};
         rt.kernel_cq_tail = 0;
         rt.reserved_async_slots = 0;
         orphaned = rt.reply_used_mask;
@@ -646,7 +643,7 @@ auto EventBroker::create_ring(ustl::Arc<object::HandleTable> owner_table,
     if (shared_base == nullptr) {
         return Status::InternalError;
     }
-    ::event_ring::DynamicRingView{shared_base, static_cast<u32>(capacity)}.reset();
+    DynamicRingView{shared_base, static_cast<u32>(capacity)}.reset();
 
     object::KernelHandle<object::EndpointDispatcher> endpoint_kh;
     Rights endpoint_rights = Rights::None;
@@ -730,9 +727,9 @@ auto EventBroker::cancel_reply_handle(object::HandleTable const &caller_table,
 }
 
 auto EventBroker::push_badge_revoked(RingId const ring_id, u64 const badge) -> Status {
-    ::event_ring::CompletionEntry const notice{
-        .kind = ::event_ring::CompletionKind::BadgeRevoked,
-        .mode = ::event_ring::PayloadMode::Inline,
+    CompletionEntry const notice{
+        .kind = CompletionKind::BadgeRevoked,
+        .mode = PayloadMode::Inline,
         .inline_size = 0,
         .status = 0,
         .correlation_id = 0,
@@ -804,7 +801,7 @@ auto EventBroker::select_endpoint_worker_fast(object::EndpointDispatcher &endpoi
 auto EventBroker::commit_fast_inline_run(object::HandleTable &caller_table,
                                          RingId const source_ring,
                                          ours::Uandle const source_ring_handle,
-                                         std::span<::event_ring::SubmissionEntry const> const sqes,
+                                         std::span<SubmissionEntry const> const sqes,
                                          u32 *const committed_out,
                                          RingId *const blocked_ring_out) noexcept -> RouteOutcome {
     *committed_out = 0u;
@@ -816,11 +813,10 @@ auto EventBroker::commit_fast_inline_run(object::HandleTable &caller_table,
     // Fast Sub-Path A: Coalesced run of Inline `Reply` descriptors from `source_ring`. A call is
     // claimed as it is read -- from then on this run owes it its completion -- and the answers go
     // into the slots their Sends set aside, so a reply is never held back.
-    if (first.op == ::event_ring::SubmissionOp::Reply) {
+    if (first.op == SubmissionOp::Reply) {
         static constexpr usize MAX_REPLY_RUN = 16;
-        alignas(::event_ring::CompletionEntry)
-            std::byte raw_run[MAX_REPLY_RUN * sizeof(::event_ring::CompletionEntry)];
-        auto *const run = reinterpret_cast<::event_ring::CompletionEntry *>(raw_run);
+        alignas(CompletionEntry) std::byte raw_run[MAX_REPLY_RUN * sizeof(CompletionEntry)];
+        auto *const run = reinterpret_cast<CompletionEntry *>(raw_run);
         usize run_len = 0;
         RingId common_dst{};
         auto &src_rt = m_ring_runtimes[source_ring.index];
@@ -833,9 +829,8 @@ auto EventBroker::commit_fast_inline_run(object::HandleTable &caller_table,
             auto const max_scan = sqes.size() < MAX_REPLY_RUN ? sqes.size() : MAX_REPLY_RUN;
             for (usize i = 0; i < max_scan; ++i) {
                 auto const &sqe = sqes[i];
-                if ((sqe.flags & ::event_ring::SQE_FLAG_CHAIN) != 0u ||
-                    sqe.op != ::event_ring::SubmissionOp::Reply ||
-                    sqe.mode != ::event_ring::PayloadMode::Inline) {
+                if ((sqe.flags & SQE_FLAG_CHAIN) != 0u || sqe.op != SubmissionOp::Reply ||
+                    sqe.mode != PayloadMode::Inline) {
                     break;
                 }
                 u32 ring_idx = 0;
@@ -858,9 +853,9 @@ auto EventBroker::commit_fast_inline_run(object::HandleTable &caller_table,
                 src_rt.reply_gens[slot_idx] =
                     (src_rt.reply_gens[slot_idx] + 1u) & REPLY_GENERATION_MASK;
                 common_dst = entry.client_reply_ring;
-                run[run_len++] = ::event_ring::CompletionEntry{
-                    .kind = ::event_ring::CompletionKind::RpcResponse,
-                    .mode = ::event_ring::PayloadMode::Inline,
+                run[run_len++] = CompletionEntry{
+                    .kind = CompletionKind::RpcResponse,
+                    .mode = PayloadMode::Inline,
                     .inline_size = sqe.inline_size,
                     .status = 0,
                     .correlation_id = entry.correlation_id,
@@ -923,7 +918,7 @@ auto EventBroker::commit_fast_inline_run(object::HandleTable &caller_table,
         u64 badge_serial = 0;
         /// The badge of the handle it was sent through, kept alive by the run's EndpointTarget.
         object::Badge const *badge = nullptr;
-        ::event_ring::CompletionEntry cqe{};
+        CompletionEntry cqe{};
     };
     static constexpr usize MAX_SEND_RUN = 16;
     alignas(PendingSend) std::byte raw_sends[MAX_SEND_RUN * sizeof(PendingSend)];
@@ -945,10 +940,8 @@ auto EventBroker::commit_fast_inline_run(object::HandleTable &caller_table,
     auto const max_scan = sqes.size() < MAX_SEND_RUN ? sqes.size() : MAX_SEND_RUN;
     for (usize i = 0; i < max_scan; ++i) {
         auto const &sqe = sqes[i];
-        if ((sqe.flags & ::event_ring::SQE_FLAG_CHAIN) != 0u ||
-            sqe.mode != ::event_ring::PayloadMode::Inline ||
-            (sqe.op != ::event_ring::SubmissionOp::Send &&
-             sqe.op != ::event_ring::SubmissionOp::OneWay)) {
+        if ((sqe.flags & SQE_FLAG_CHAIN) != 0u || sqe.mode != PayloadMode::Inline ||
+            (sqe.op != SubmissionOp::Send && sqe.op != SubmissionOp::OneWay)) {
             break;
         }
         if (!is_object_uandle(sqe.target)) {
@@ -979,13 +972,13 @@ auto EventBroker::commit_fast_inline_run(object::HandleTable &caller_table,
                     .rights = held_rights,
                 };
             } else if (auto irq_disp = named.downcast<object::InterruptDispatcher>();
-                       irq_disp && sqe.op == ::event_ring::SubmissionOp::OneWay) {
+                       irq_disp && sqe.op == SubmissionOp::OneWay) {
                 *committed_out = 1u;
                 return route_interrupt_op(caller_table, *irq_disp, held_rights, sqe)
                            ? RouteOutcome::Delivered
                            : RouteOutcome::Rejected;
             } else if (auto timer_disp = named.downcast<object::TimerDispatcher>();
-                       timer_disp && sqe.op == ::event_ring::SubmissionOp::OneWay) {
+                       timer_disp && sqe.op == SubmissionOp::OneWay) {
                 *committed_out = 1u;
                 return route_timer_op(caller_table, *timer_disp, held_rights, sqe)
                            ? RouteOutcome::Delivered
@@ -994,9 +987,9 @@ auto EventBroker::commit_fast_inline_run(object::HandleTable &caller_table,
                 return RouteOutcome::Rejected;
             }
         }
-        if (sqe.op == ::event_ring::SubmissionOp::OneWay &&
-            (sqe.ordinal == static_cast<u64>(::event_ring::EndpointOp::AttachRing) ||
-             sqe.ordinal == static_cast<u64>(::event_ring::EndpointOp::DetachRing)) &&
+        if (sqe.op == SubmissionOp::OneWay &&
+            (sqe.ordinal == static_cast<u64>(EndpointOp::AttachRing) ||
+             sqe.ordinal == static_cast<u64>(EndpointOp::DetachRing)) &&
             endpoint.has(Rights::Read | Rights::Destroy)) {
             if (send_len > 0u) {
                 break;
@@ -1037,7 +1030,7 @@ auto EventBroker::commit_fast_inline_run(object::HandleTable &caller_table,
         }
 
         RingId reply_ring{};
-        bool const is_send = (sqe.op == ::event_ring::SubmissionOp::Send);
+        bool const is_send = (sqe.op == SubmissionOp::Send);
         if (is_send) {
             if (cached_reply_handle != ours::Uandle::Invalid && sqe.aux == cached_reply_handle) {
                 reply_ring = cached_reply_ring;
@@ -1064,10 +1057,9 @@ auto EventBroker::commit_fast_inline_run(object::HandleTable &caller_table,
             .badge_serial = badge_serial,
             .badge = badge,
             .cqe =
-                ::event_ring::CompletionEntry{
-                    .kind = is_send ? ::event_ring::CompletionKind::RpcRequest
-                                    : ::event_ring::CompletionKind::OneWayMessage,
-                    .mode = ::event_ring::PayloadMode::Inline,
+                CompletionEntry{
+                    .kind = is_send ? CompletionKind::RpcRequest : CompletionKind::OneWayMessage,
+                    .mode = PayloadMode::Inline,
                     .inline_size = sqe.inline_size,
                     .status = 0,
                     .correlation_id = sqe.correlation_id,
@@ -1201,18 +1193,18 @@ auto EventBroker::commit_fast_inline_run(object::HandleTable &caller_table,
 }
 
 // =============================================================================
-// Actor Operations (EndpointOp, HwTokenOp, TimerOp)
+// Actor Operations (EndpointOp, InterruptOp, TimerOp)
 // =============================================================================
 
 auto EventBroker::route_endpoint_op(object::HandleTable &caller_table,
                                     object::EndpointDispatcher &endpoint,
-                                    ::event_ring::SubmissionEntry const &sqe) noexcept -> bool {
+                                    SubmissionEntry const &sqe) noexcept -> bool {
     RingId worker_id{};
     if (resolve_ring(caller_table, sqe.aux, &worker_id) != Status::Ok) {
         return false;
     }
     auto const packed = pack_ring_id(worker_id);
-    if (sqe.ordinal == static_cast<u64>(::event_ring::EndpointOp::AttachRing)) {
+    if (sqe.ordinal == static_cast<u64>(EndpointOp::AttachRing)) {
         return endpoint.attach(packed, [this](u64 const raw) noexcept -> bool {
             return ring_is_live(unpack_ring_id(raw));
         });
@@ -1222,18 +1214,18 @@ auto EventBroker::route_endpoint_op(object::HandleTable &caller_table,
 
 auto EventBroker::route_interrupt_op(object::HandleTable &caller_table,
                                      object::InterruptDispatcher &irq_disp,
-                                     Rights const held_rights,
-                                     ::event_ring::SubmissionEntry const &sqe) noexcept -> bool {
-    if (sqe.op != ::event_ring::SubmissionOp::OneWay) {
+                                     Rights const held_rights, SubmissionEntry const &sqe) noexcept
+    -> bool {
+    if (sqe.op != SubmissionOp::OneWay) {
         return false;
     }
-    auto const op = static_cast<::event_ring::HwTokenOp>(sqe.ordinal);
+    auto const op = static_cast<InterruptOp>(sqe.ordinal);
     switch (op) {
-        case ::event_ring::HwTokenOp::Bind: {
+        case InterruptOp::Bind: {
             if (!(held_rights & Rights::Read)) {
                 return false;
             }
-            auto const bind_req = sqe.read_inline<::event_ring::HwBindPayload>();
+            auto const bind_req = sqe.read_inline<InterruptBindPayload>();
             if (!bind_req.has_value() || bind_req->reserved != 0u || bind_req->line_options != 0u) {
                 return false;
             }
@@ -1257,19 +1249,19 @@ auto EventBroker::route_interrupt_op(object::HandleTable &caller_table,
             }
             return true;
         }
-        case ::event_ring::HwTokenOp::Ack: {
+        case InterruptOp::Ack: {
             if (!(held_rights & Rights::Write)) {
                 return false;
             }
             return irq_disp.ack() == Status::Ok;
         }
-        case ::event_ring::HwTokenOp::Unbind: {
+        case InterruptOp::Unbind: {
             if (!(held_rights & Rights::Read)) {
                 return false;
             }
             return irq_disp.unbind_ring() == Status::Ok;
         }
-        case ::event_ring::HwTokenOp::Trigger: {
+        case InterruptOp::Trigger: {
             if (!(held_rights & Rights::Signal)) {
                 return false;
             }
@@ -1285,19 +1277,19 @@ auto EventBroker::route_interrupt_op(object::HandleTable &caller_table,
 
 auto EventBroker::route_timer_op(object::HandleTable &caller_table,
                                  object::TimerDispatcher &timer_disp, Rights const held_rights,
-                                 ::event_ring::SubmissionEntry const &sqe) noexcept -> bool {
-    if (sqe.op != ::event_ring::SubmissionOp::OneWay || !(held_rights & Rights::Read)) {
+                                 SubmissionEntry const &sqe) noexcept -> bool {
+    if (sqe.op != SubmissionOp::OneWay || !(held_rights & Rights::Read)) {
         return false;
     }
-    auto const op = static_cast<::event_ring::TimerOp>(sqe.ordinal);
+    auto const op = static_cast<TimerOp>(sqe.ordinal);
 
-    if (op == ::event_ring::TimerOp::Cancel) {
+    if (op == TimerOp::Cancel) {
         timer_disp.cancel();
         return true;
     }
 
-    if (op == ::event_ring::TimerOp::ArmAbsolute) {
-        auto const arm_req = sqe.read_inline<::event_ring::TimerArmPayload>();
+    if (op == TimerOp::ArmAbsolute) {
+        auto const arm_req = sqe.read_inline<TimerArmPayload>();
         if (!arm_req.has_value()) {
             return false;
         }
@@ -1332,11 +1324,12 @@ auto EventBroker::route_timer_op(object::HandleTable &caller_table,
 // Chained & Delegated-Handle Transactions (`FrameSlice`, `HandleTransfer`, `SQE_FLAG_CHAIN`)
 // =============================================================================
 
-auto EventBroker::commit_chain_transaction(
-    ustl::Arc<object::HandleTable> caller_table, RingId const source_ring,
-    ours::Uandle const source_ring_handle,
-    std::span<::event_ring::SubmissionEntry const> const chain, RingId *const blocked_ring_out,
-    u32 *const answered_out) noexcept -> RouteOutcome {
+auto EventBroker::commit_chain_transaction(ustl::Arc<object::HandleTable> caller_table,
+                                           RingId const source_ring,
+                                           ours::Uandle const source_ring_handle,
+                                           std::span<SubmissionEntry const> const chain,
+                                           RingId *const blocked_ring_out,
+                                           u32 *const answered_out) noexcept -> RouteOutcome {
     *answered_out = 0u;
     struct PreparedStep {
         bool is_send = false;
@@ -1349,10 +1342,10 @@ auto EventBroker::commit_chain_transaction(
         u32 minted_gen = 0;
         bool has_minted_reply = false;
         bool has_credit = false;
-        ::event_ring::CompletionEntry cqe{};
+        CompletionEntry cqe{};
         DelegatedPayloadCleanup cleanup{};
     };
-    std::array<PreparedStep, ::event_ring::MAX_CHAIN_LENGTH> steps{};
+    std::array<PreparedStep, MAX_CHAIN_LENGTH> steps{};
     usize prepared = 0;
 
     // Takes the cq_lock of the ring a step minted on -- which may be the source ring or the ring
@@ -1399,7 +1392,7 @@ auto EventBroker::commit_chain_transaction(
         EndpointTarget endpoint{};
         u64 sender_badge = 0;
 
-        if (sqe.op == ::event_ring::SubmissionOp::Reply) {
+        if (sqe.op == SubmissionOp::Reply) {
             u32 ring_idx = 0;
             u32 slot_idx = 0;
             u32 expected_gen = 0;
@@ -1437,8 +1430,8 @@ auto EventBroker::commit_chain_transaction(
             step.dst_ring = entry.client_reply_ring;
             step.consumed_local_slot = slot_idx;
             step.consumed_gen = expected_gen;
-            step.cqe = ::event_ring::CompletionEntry{
-                .kind = ::event_ring::CompletionKind::RpcResponse,
+            step.cqe = CompletionEntry{
+                .kind = CompletionKind::RpcResponse,
                 .mode = sqe.mode,
                 .inline_size = sqe.inline_size,
                 .status = 0,
@@ -1448,9 +1441,8 @@ auto EventBroker::commit_chain_transaction(
                 .ordinal = sqe.ordinal,
                 .payload = sqe.payload,
             };
-        } else if (sqe.op == ::event_ring::SubmissionOp::Send ||
-                   sqe.op == ::event_ring::SubmissionOp::OneWay) {
-            if (chain.size() == 1u && sqe.mode == ::event_ring::PayloadMode::Inline) {
+        } else if (sqe.op == SubmissionOp::Send || sqe.op == SubmissionOp::OneWay) {
+            if (chain.size() == 1u && sqe.mode == PayloadMode::Inline) {
                 u32 one = 0;
                 return commit_fast_inline_run(*caller_table, source_ring, source_ring_handle, chain,
                                               &one, blocked_ring_out);
@@ -1478,7 +1470,7 @@ auto EventBroker::commit_chain_transaction(
                 return RouteOutcome::Rejected;
             }
 
-            if (sqe.op == ::event_ring::SubmissionOp::Send) {
+            if (sqe.op == SubmissionOp::Send) {
                 if (sqe.aux == source_ring_handle) {
                     step.reply_ring = source_ring;
                 } else if (resolve_ring(*caller_table, sqe.aux, &step.reply_ring) != Status::Ok) {
@@ -1496,9 +1488,8 @@ auto EventBroker::commit_chain_transaction(
                 step.has_credit = true;
             }
 
-            step.cqe = ::event_ring::CompletionEntry{
-                .kind = step.is_send ? ::event_ring::CompletionKind::RpcRequest
-                                     : ::event_ring::CompletionKind::OneWayMessage,
+            step.cqe = CompletionEntry{
+                .kind = step.is_send ? CompletionKind::RpcRequest : CompletionKind::OneWayMessage,
                 .mode = sqe.mode,
                 .inline_size = sqe.inline_size,
                 .status = 0,
@@ -1568,7 +1559,7 @@ auto EventBroker::commit_chain_transaction(
         }
 
         // Prepare the delegated payload (`FrameSlice` or `HandleTransfer`) if non-inline.
-        if (sqe.mode != ::event_ring::PayloadMode::Inline) {
+        if (sqe.mode != PayloadMode::Inline) {
             auto dst_table = ring_receiver_table(step.dst_ring);
             if (!dst_table ||
                 !prepare_delegated_payload(caller_table, dst_table, sqe, step.cqe, step.cleanup)) {
@@ -1690,13 +1681,12 @@ auto EventBroker::enter_ring(ustl::Arc<object::HandleTable> caller_table,
                 rt.sq_base == nullptr || rt.sq_capacity == 0u) {
                 return Status::BadHandle;
             }
-            ::event_ring::DynamicRingView const sq_dyn{rt.sq_base, rt.sq_capacity};
+            DynamicRingView const sq_dyn{rt.sq_base, rt.sq_capacity};
             auto sq = sq_dyn.sq_view();
             static constexpr u32 SQ_WINDOW = 16;
-            alignas(::event_ring::SubmissionEntry)
-                std::byte raw_window[(SQ_WINDOW + ::event_ring::MAX_CHAIN_LENGTH) *
-                                     sizeof(::event_ring::SubmissionEntry)];
-            auto *const snapshot = reinterpret_cast<::event_ring::SubmissionEntry *>(raw_window);
+            alignas(SubmissionEntry)
+                std::byte raw_window[(SQ_WINDOW + MAX_CHAIN_LENGTH) * sizeof(SubmissionEntry)];
+            auto *const snapshot = reinterpret_cast<SubmissionEntry *>(raw_window);
 
             while (remaining_budget > 0u) {
                 auto const avail_res = sq.available();
@@ -1709,8 +1699,7 @@ auto EventBroker::enter_ring(ustl::Arc<object::HandleTable> caller_table,
                 auto const chunk_budget =
                     remaining_budget < SQ_WINDOW ? remaining_budget : SQ_WINDOW;
                 auto const limit = *avail_res < chunk_budget ? *avail_res : chunk_budget;
-                auto const peek_cap =
-                    chunk_budget + static_cast<u32>(::event_ring::MAX_CHAIN_LENGTH);
+                auto const peek_cap = chunk_budget + static_cast<u32>(MAX_CHAIN_LENGTH);
                 auto const peek_count = *avail_res < peek_cap ? *avail_res : peek_cap;
                 for (u32 i = 0; i < peek_count; ++i) {
                     snapshot[i] = sq.peek_at(i);
@@ -1719,17 +1708,15 @@ auto EventBroker::enter_ring(ustl::Arc<object::HandleTable> caller_table,
                 u32 cursor = 0;
                 while (cursor < limit) {
                     auto const &head_sqe = snapshot[cursor];
-                    bool const is_fast_inline =
-                        (head_sqe.flags & ::event_ring::SQE_FLAG_CHAIN) == 0u &&
-                        head_sqe.mode == ::event_ring::PayloadMode::Inline;
+                    bool const is_fast_inline = (head_sqe.flags & SQE_FLAG_CHAIN) == 0u &&
+                                                head_sqe.mode == PayloadMode::Inline;
 
                     if (is_fast_inline) {
                         u32 committed = 0;
-                        auto const outcome =
-                            commit_fast_inline_run(*caller_table, ring_id, ring_handle,
-                                                   std::span<::event_ring::SubmissionEntry const>{
-                                                       snapshot + cursor, limit - cursor},
-                                                   &committed, &blocked_dst);
+                        auto const outcome = commit_fast_inline_run(
+                            *caller_table, ring_id, ring_handle,
+                            std::span<SubmissionEntry const>{snapshot + cursor, limit - cursor},
+                            &committed, &blocked_dst);
                         if (outcome == RouteOutcome::Backpressured) {
                             hit_backpressure = true;
                             break;
@@ -1763,13 +1750,13 @@ auto EventBroker::enter_ring(ustl::Arc<object::HandleTable> caller_table,
                             malformed = !incomplete;
                             break;
                         }
-                        if (chain_len >= ::event_ring::MAX_CHAIN_LENGTH) {
+                        if (chain_len >= MAX_CHAIN_LENGTH) {
                             malformed = true;
                             break;
                         }
                         auto const &e = snapshot[cursor + chain_len];
                         ++chain_len;
-                        if ((e.flags & ::event_ring::SQE_FLAG_CHAIN) == 0u) {
+                        if ((e.flags & SQE_FLAG_CHAIN) == 0u) {
                             break;
                         }
                     }
@@ -1780,7 +1767,7 @@ auto EventBroker::enter_ring(ustl::Arc<object::HandleTable> caller_table,
                         u32 end = cursor;
                         while (end < peek_count) {
                             auto const &skipped = snapshot[end++];
-                            if ((skipped.flags & ::event_ring::SQE_FLAG_CHAIN) == 0u) {
+                            if ((skipped.flags & SQE_FLAG_CHAIN) == 0u) {
                                 break;
                             }
                         }
@@ -1798,11 +1785,10 @@ auto EventBroker::enter_ring(ustl::Arc<object::HandleTable> caller_table,
                     }
 
                     u32 answered = 0;
-                    auto const outcome =
-                        commit_chain_transaction(caller_table, ring_id, ring_handle,
-                                                 std::span<::event_ring::SubmissionEntry const>{
-                                                     snapshot + cursor, chain_len},
-                                                 &blocked_dst, &answered);
+                    auto const outcome = commit_chain_transaction(
+                        caller_table, ring_id, ring_handle,
+                        std::span<SubmissionEntry const>{snapshot + cursor, chain_len},
+                        &blocked_dst, &answered);
                     if (outcome == RouteOutcome::Backpressured) {
                         hit_backpressure = true;
                         break;
@@ -1966,10 +1952,9 @@ auto EventBroker::rollback_delegated_payload(DelegatedPayloadCleanup &cleanup) n
 
 auto EventBroker::prepare_delegated_payload(ustl::Arc<object::HandleTable> src_table,
                                             ustl::Arc<object::HandleTable> dst_table,
-                                            ::event_ring::SubmissionEntry const &sqe,
-                                            ::event_ring::CompletionEntry &cqe,
+                                            SubmissionEntry const &sqe, CompletionEntry &cqe,
                                             DelegatedPayloadCleanup &cleanup) noexcept -> bool {
-    if (sqe.mode == ::event_ring::PayloadMode::Inline) {
+    if (sqe.mode == PayloadMode::Inline) {
         return true;
     }
     if (!src_table || !dst_table) {
@@ -1977,7 +1962,7 @@ auto EventBroker::prepare_delegated_payload(ustl::Arc<object::HandleTable> src_t
     }
     bool const same_table = (src_table.as_ptr() == dst_table.as_ptr());
 
-    if (sqe.mode == ::event_ring::PayloadMode::FrameSlice) {
+    if (sqe.mode == PayloadMode::FrameSlice) {
         auto const slice = sqe.read_frame_slice();
         if (!slice.has_value() || !is_object_uandle(slice->frame)) {
             return false;
@@ -2007,29 +1992,27 @@ auto EventBroker::prepare_delegated_payload(ustl::Arc<object::HandleTable> src_t
             .was_move = false,
         };
         cleanup.dst_obj_handles[0] = dst_h;
-        ::event_ring::FrameSliceDesc delivered = *slice;
+        FrameSliceDesc delivered = *slice;
         delivered.frame = dst_h;
         std::memcpy(cqe.payload.data(), &delivered, sizeof(delivered));
         return true;
     }
 
-    if (sqe.mode != ::event_ring::PayloadMode::HandleTransfer) {
+    if (sqe.mode != PayloadMode::HandleTransfer) {
         return false;
     }
 
     auto const xfer = sqe.read_handle_transfer();
-    constexpr u8 KNOWN_XFER_FLAGS =
-        ::event_ring::HANDLE_XFER_MINT_BADGE | ::event_ring::HANDLE_XFER_FRAME_SLICE;
-    if (!xfer.has_value() || xfer->count == 0u || xfer->count > ::event_ring::HANDLE_XFER_MAX ||
+    constexpr u8 KNOWN_XFER_FLAGS = HANDLE_XFER_MINT_BADGE | HANDLE_XFER_FRAME_SLICE;
+    if (!xfer.has_value() || xfer->count == 0u || xfer->count > HANDLE_XFER_MAX ||
         (xfer->flags & ~KNOWN_XFER_FLAGS) != 0u ||
-        (xfer->op != ::event_ring::HandleTransferOp::Move &&
-         xfer->op != ::event_ring::HandleTransferOp::Duplicate)) {
+        (xfer->op != HandleTransferOp::Move && xfer->op != HandleTransferOp::Duplicate)) {
         return false;
     }
 
-    bool const is_move = (xfer->op == ::event_ring::HandleTransferOp::Move);
-    bool const mint_badge = (xfer->flags & ::event_ring::HANDLE_XFER_MINT_BADGE) != 0u;
-    bool const frame_slice = (xfer->flags & ::event_ring::HANDLE_XFER_FRAME_SLICE) != 0u;
+    bool const is_move = (xfer->op == HandleTransferOp::Move);
+    bool const mint_badge = (xfer->flags & HANDLE_XFER_MINT_BADGE) != 0u;
+    bool const frame_slice = (xfer->flags & HANDLE_XFER_FRAME_SLICE) != 0u;
     if (mint_badge && (is_move || frame_slice || xfer->count != 1u || xfer->aux_badge == 0u)) {
         return false;
     }
@@ -2049,9 +2032,9 @@ auto EventBroker::prepare_delegated_payload(ustl::Arc<object::HandleTable> src_t
         .obj_count = 0,
         .was_move = is_move,
     };
-    ::event_ring::HandleTransferDesc delivered = *xfer;
+    HandleTransferDesc delivered = *xfer;
 
-    std::array<ustl::Box<object::Handle>, ::event_ring::HANDLE_XFER_MAX> staged_objs{};
+    std::array<ustl::Box<object::Handle>, HANDLE_XFER_MAX> staged_objs{};
     auto rollback_all = [&]() noexcept -> bool {
         for (u8 i = 0; i < xfer->count; ++i) {
             if (is_move && staged_objs[i] && !cleanup.moved_orig_objs[i]) {
@@ -2064,7 +2047,7 @@ auto EventBroker::prepare_delegated_payload(ustl::Arc<object::HandleTable> src_t
 
     auto const req_rights = xfer->rights_mask;
     if (is_move) {
-        std::array<ustl::Box<object::Handle>, ::event_ring::HANDLE_XFER_MAX> taken{};
+        std::array<ustl::Box<object::Handle>, HANDLE_XFER_MAX> taken{};
         auto const rm_st = src_table->remove_for_transfer(xfer->handles.data(), xfer->count,
                                                           nullptr, taken.data());
         for (u8 i = 0; i < xfer->count; ++i) {

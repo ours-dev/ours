@@ -27,9 +27,6 @@
 #include <expected>
 #include <span>
 
-#include <event_ring/descriptor.hpp>
-#include <event_ring/mapped_ring.hpp>
-#include <event_ring/ring_buffer.hpp>
 #include <event_ring_k/cap_uandle.hpp>
 #include <ustl/box.hpp>
 #include <ustl/option.hpp>
@@ -62,7 +59,7 @@ class EventBroker final {
     static constexpr usize LOCAL_REPLIES_PER_RING = 64;
     static constexpr usize RING_CAPACITY = EVENT_RING_CAPACITY;
 
-    using SharedPage = ::event_ring::SharedRingPage<RING_CAPACITY>;
+    using SharedPage = SharedRingPage<RING_CAPACITY>;
 
     EventBroker() = default;
 
@@ -226,7 +223,7 @@ class EventBroker final {
         mutable lockdep::Lock<sync::SpinLock> cq_lock{
             lockdep::lock_class<struct EventRingCqSpinLock>()};
         u32 live_generation TA_GUARDED(cq_lock) = 0;
-        ::event_ring::DynamicRingView view TA_GUARDED(cq_lock){};
+        DynamicRingView view TA_GUARDED(cq_lock){};
         u32 kernel_cq_tail TA_GUARDED(cq_lock) = 0;
         /// Slots set aside for completions that come later: one for each armed InterruptDispatcher
         /// or TimerDispatcher bound here, and one for each call awaiting its answer here.
@@ -245,8 +242,8 @@ class EventBroker final {
         ustl::Arc<object::HandleTable> dst_table{};
         u8 obj_count = 0;
         bool was_move = false;
-        std::array<ours::Uandle, ::event_ring::HANDLE_XFER_MAX> dst_obj_handles{};
-        std::array<ustl::Box<object::Handle>, ::event_ring::HANDLE_XFER_MAX> moved_orig_objs{};
+        std::array<ours::Uandle, HANDLE_XFER_MAX> dst_obj_handles{};
+        std::array<ustl::Box<object::Handle>, HANDLE_XFER_MAX> moved_orig_objs{};
     };
 
     enum class RouteOutcome : u8 {
@@ -345,8 +342,7 @@ class EventBroker final {
     /// Why the Send |sqe| was not delivered.
     [[nodiscard]]
     auto refusal_of(object::HandleTable &caller_table, ours::Uandle source_ring_handle,
-                    ::event_ring::SubmissionEntry const &sqe, bool chained) const noexcept
-        -> Status;
+                    SubmissionEntry const &sqe, bool chained) const noexcept -> Status;
 
     /// Answers with a failure every Send among |refused|, entries the kernel consumes without
     /// delivering them; |answered| has a bit for each that already has its completion. False,
@@ -354,11 +350,11 @@ class EventBroker final {
     [[nodiscard]]
     auto fail_refused_sends(object::HandleTable &caller_table, RingId source_ring,
                             ours::Uandle source_ring_handle,
-                            std::span<::event_ring::SubmissionEntry const> refused, u32 answered,
+                            std::span<SubmissionEntry const> refused, u32 answered,
                             RingId *blocked_ring_out) noexcept -> bool;
 
     [[nodiscard]]
-    auto push_cqe_to_ring(RingId ring_id, ::event_ring::CompletionEntry const &cqe,
+    auto push_cqe_to_ring(RingId ring_id, CompletionEntry const &cqe,
                           bool use_reserved_async = false,
                           bool consume_reserved_async = false) noexcept -> Status;
 
@@ -373,36 +369,32 @@ class EventBroker final {
     [[nodiscard]]
     auto route_interrupt_op(object::HandleTable &caller_table,
                             object::InterruptDispatcher &irq_disp, Rights held_rights,
-                            ::event_ring::SubmissionEntry const &sqe) noexcept -> bool;
+                            SubmissionEntry const &sqe) noexcept -> bool;
 
     [[nodiscard]]
     auto route_timer_op(object::HandleTable &caller_table, object::TimerDispatcher &timer_disp,
-                        Rights held_rights, ::event_ring::SubmissionEntry const &sqe) noexcept
-        -> bool;
+                        Rights held_rights, SubmissionEntry const &sqe) noexcept -> bool;
 
     [[nodiscard]]
     auto route_endpoint_op(object::HandleTable &caller_table, object::EndpointDispatcher &endpoint,
-                           ::event_ring::SubmissionEntry const &sqe) noexcept -> bool;
+                           SubmissionEntry const &sqe) noexcept -> bool;
 
     [[nodiscard]]
     auto commit_fast_inline_run(object::HandleTable &caller_table, RingId source_ring,
                                 ours::Uandle source_ring_handle,
-                                std::span<::event_ring::SubmissionEntry const> sqes,
-                                u32 *committed_out, RingId *blocked_ring_out) noexcept
-        -> RouteOutcome;
+                                std::span<SubmissionEntry const> sqes, u32 *committed_out,
+                                RingId *blocked_ring_out) noexcept -> RouteOutcome;
 
     [[nodiscard]]
     auto commit_chain_transaction(ustl::Arc<object::HandleTable> caller_table, RingId source_ring,
                                   ours::Uandle source_ring_handle,
-                                  std::span<::event_ring::SubmissionEntry const> chain,
-                                  RingId *blocked_ring_out, u32 *answered_out) noexcept
-        -> RouteOutcome;
+                                  std::span<SubmissionEntry const> chain, RingId *blocked_ring_out,
+                                  u32 *answered_out) noexcept -> RouteOutcome;
 
     [[nodiscard]]
     auto prepare_delegated_payload(ustl::Arc<object::HandleTable> src_table,
                                    ustl::Arc<object::HandleTable> dst_table,
-                                   ::event_ring::SubmissionEntry const &sqe,
-                                   ::event_ring::CompletionEntry &cqe,
+                                   SubmissionEntry const &sqe, CompletionEntry &cqe,
                                    DelegatedPayloadCleanup &cleanup) noexcept -> bool;
 
     auto rollback_delegated_payload(DelegatedPayloadCleanup &cleanup) noexcept -> void;
