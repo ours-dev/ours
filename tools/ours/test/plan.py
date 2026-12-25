@@ -23,7 +23,8 @@ INERT = ("docs/", ".agents/", ".claude/", ".vscode/", "LICENSE", ".gitignore")
 INERT_SUFFIXES = (".md", ".code-workspace")
 # Nothing on the way from a source to a boot's verdict goes through these.
 TOOLS_ONLY = ("tools/ours/check/", "tools/ours/coverage/", "tools/ours/perf/",
-              "tools/ours/setup/", "tools/ours/tests/", "tools/ours/ci.py",
+              "tools/ours/setup/", "tools/ours/tests/", "tools/ours/ticket/",
+              "tools/ours/ci.py",
               "tools/ours/commit.py", ".github/", ".githooks/", ".mcp.json", ".lldbinit",
               ".clang-format", ".clang-tidy", ".clangd")
 # A build or a boot does go through the rest of the tools, so a unit test of
