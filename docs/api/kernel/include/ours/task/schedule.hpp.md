@@ -57,6 +57,13 @@ USTL_DYN_MEMBER(EvaluateNextThread, evaluate_next_thread,);
 [Required] The thread that should run next on |rq|'s CPU, or null if this
 discipline has none.
 
+**Behavior**
+
+the disciplines are asked in order of rank (DISCIPLINES_BY_RANK), and the first
+answer is taken. A discipline that ranks above another answers |curr|, the
+running thread, while that is its own and can run on; after a null the CPU may
+go to a lower one.
+
 **Preconditions**
 
 - `TA_REQUIRES(first.lock())`

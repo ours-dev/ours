@@ -48,7 +48,7 @@ Linux EEVDF, `pick_task_fair()` calls `update_curr()` before the pick (`kernel/s
 Low to Medium: older than the adaptation.
 
 **Symptom**
-`FairRunQueue::m_num_queued` gains one for every park of a running thread: a woken thread does `inc_queued()`; `set_next_object()` takes the running one off the tree without `dec_queued()`; when it parks, `Fair::dequeue_thread()` sees it is current and skips `dec_queued()`, but `Scheduler::dequeue_thread()` still subtracts one. `num_queued()` and the scheduler's count then differ, so the fast path in `pick_next_thread()` goes false. The guard in `yield_thread()` (`!rq.num_queued()`) is unreliable for a second reason: `m_num_queued` counts the running thread, which `RoundRobin`'s count does not, so for an enqueued running thread the guard cannot mean "nothing else is queued".
+`FairRunQueue::m_num_queued` gains one for every park of a running thread: a woken thread does `inc_queued()`; `set_next_object()` takes the running one off the tree without `dec_queued()`; when it parks, `Fair::dequeue_thread()` sees it is current and skips `dec_queued()`, but `Scheduler::dequeue_thread()` still subtracts one. `num_queued()` and the scheduler's count then differ. A shortcut in `pick_next_thread()` compared the two; it was removed on 2026-12-24. The guard in `yield_thread()` (`!rq.num_queued()`) is unreliable for a second reason: `m_num_queued` counts the running thread, which `RoundRobin`'s count does not, so for an enqueued running thread the guard cannot mean "nothing else is queued".
 
 **Cause**
 The count is kept in two places that the dequeue path updates unequally.
@@ -381,3 +381,29 @@ None, this project's own test.
 
 **Acceptance**
 No test calls `reschedule()` with a chain lock held.
+
+## 42. A second discipline would find the scheduler taking there to be one
+
+**Severity**
+Low: nothing implements Deadline, so none of this can happen today.
+
+**Symptom**
+Read on 2026-12-24, not run.
+- A thread nominated by a directed yield is picked before any rank is asked, and that pick also answers the request a higher thread raised.
+- A running thread moved to a lower discipline is compared with itself by `preempt_if_needed()`, so a higher thread that waits is not looked for.
+- A running thread that changes discipline is never taken off the old one's notion of the running thread, and is enqueued with `Restore` in one that saved nothing for it.
+- `Fair::enqueue_thread()` and `dequeue_thread()` charge the running thread whatever its discipline.
+- `RunQueue::for_each_thread()` walks the Normal queue only, so taking a CPU offline and stealing pass the others by, while stealing chooses its victim by a load that counts them.
+- A wait queue is ordered without rank.
+
+**Cause**
+Each was written with one discipline in the build.
+
+**Change**
+To be settled by the design of the second discipline. Priority inheritance across disciplines is F6 in `.agents/tasks/sched-core/DESIGN.md`.
+
+**Reference**
+None looked up.
+
+**Acceptance**
+Tests with a running and a waiting thread of each discipline, for each operation above.

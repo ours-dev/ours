@@ -7,12 +7,38 @@
 #include <ours/task/scheduler_common.hpp>
 #include <ours/task/scheduler_types.hpp>
 
+#include <array>
+#include <utility>
+
 namespace ours::task {
+/// The classes of thread, each scheduled its own way, in ascending order of rank.
 enum class Discipline {
     Normal,
     Deadline,
     Count,
 };
+
+/// Whether discipline |a| ranks above |b|, which the pick and the preemption check both go by.
+constexpr auto outranks(Discipline const a, Discipline const b) -> bool {
+    return std::to_underlying(a) > std::to_underlying(b);
+}
+
+/// Every discipline, the highest rank first: the order in which a pick asks them.
+inline constexpr std::array DISCIPLINES_BY_RANK{Discipline::Deadline, Discipline::Normal};
+
+static_assert(
+    [] {
+        // Each below the one before, the first below Count, and as many as there are.
+        auto above = Discipline::Count;
+        for (auto const discipline: DISCIPLINES_BY_RANK) {
+            if (!outranks(above, discipline)) {
+                return false;
+            }
+            above = discipline;
+        }
+        return DISCIPLINES_BY_RANK.size() == std::to_underlying(Discipline::Count);
+    }(),
+    "a pick asks every discipline, in the order preemption ranks them");
 
 struct BaseProfile {
     /// The priority is what the caller has and the weight is what the scheduler computes with, so

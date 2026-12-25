@@ -374,8 +374,9 @@ class Scheduler {
     /// The thread to run next on this CPU, from this CPU's queue alone.
     ///
     /// Behavior: changes nothing about who owns the CPU. A pending power transition of the CPU
-    /// comes first, then a nominated thread, whose nomination is used up. Threads of other CPUs are
-    /// not looked at: Balancer::steal_work() takes those before a pick.
+    /// comes first, then a nominated thread, whose nomination is used up, then the disciplines in
+    /// order of rank (DISCIPLINES_BY_RANK). Threads of other CPUs are not looked at:
+    /// Balancer::steal_work() takes those before a pick.
     ///
     /// Returns:
     ///   - Never null: the idle thread when nothing else is runnable, and for the transition.

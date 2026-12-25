@@ -253,3 +253,40 @@ None
 1. Which states does a thread write before `park_thread()`, and which of them is never woken?
 2. Why could `exit()` not call `Thread::Current::reschedule()`?
 3. What would the assertion catch if a thread were preempted after it wrote itself Parked?
+
+## The pick and the preemption check rank disciplines the same way (2026-12-24)
+
+**Files**
+- `scheduler_profiles.hpp` — `outranks()`, `DISCIPLINES_BY_RANK` and a compile-time check of the two
+- `scheduler.cpp` — `pick_next_thread()` walks the table and has no shortcut past it; `preempt_if_needed()` asks `outranks()`
+- `schedule.hpp` — what `evaluate_next_thread()` of a higher discipline has to answer
+- `scheduler.hpp` — `pick_next_thread()` says in what order it asks
+
+**Symptom**
+None yet. A woken Deadline thread would have preempted a Normal one, and the pick that followed could have taken a Normal one.
+
+**Cause**
+`preempt_if_needed()` took a later enumerator to outrank an earlier one, which is the settled rule. `pick_next_thread()` walked the enumerators from the first, and before that asked a running Normal thread's discipline alone when its count of queued threads equalled the run queue's. Under Fair the count drifts (repair item 10), so the equality can hold with a thread of another discipline waiting. Deadline has no implementation, so nothing ran into either.
+
+**Change**
+The rank is written once, as `outranks()`. The pick walks `DISCIPLINES_BY_RANK` and nothing else, and a static assertion holds that the table names every discipline, each outranking the next. The shortcut is gone rather than repaired: what it saved is one call that finds no schedule, and a check that no higher discipline has a thread would cost as much.
+
+**Reference**
+None looked up.
+
+**Verification**
+With the table in the order the pick used to walk, the build failed on the static assertion. So did a table of `{Count, Deadline}`, which has the right length and leaves Normal out. With it corrected, `./ours test` passes on both disciplines and every kernel test passes on the four-node machine; clang-tidy reports nothing on the changed lines. No test can show the difference at run time until Deadline exists.
+
+**Deliberately not done**
+A thread nominated by a directed yield still wins the pick without a look at rank. That and the other places that take there to be one discipline are repair item 42. The cost of a reschedule without the shortcut was not measured.
+
+**How it was found**
+A review of the scheduler's classes.
+
+**The user's prediction**
+None
+
+**Three questions you should be able to answer**
+1. Why does the enum keep `Normal` first although `Deadline` outranks it?
+2. What goes wrong if a discipline that ranks above another answers null while its thread runs?
+3. What would a new discipline have to change for the build to pass?

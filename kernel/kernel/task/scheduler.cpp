@@ -581,21 +581,9 @@ auto Scheduler::pick_next_thread(Thread *curr) -> Thread * {
         return nominated;
     }
 
-    auto &curr_state = curr->scheduler_state();
-    if (curr_state.discipline() == Discipline::Normal) {
-        auto const schedule = curr_state.schedule();
-        if (schedule->num_queued(m_run_queue) == m_run_queue.m_num_queued_threads) {
-            if (auto *const next = schedule->evaluate_next_thread(m_run_queue, curr); next) {
-                return next;
-            }
-        }
-    }
-
-    // Every discipline in turn, in the order of Discipline. One that nothing implements (Deadline)
-    // has an empty schedule and is skipped: a call through it would trap.
-    constexpr auto NUM_DISCIPLINE = std::to_underlying(Discipline::Count);
-    for (auto index = usize{0}; index < NUM_DISCIPLINE; ++index) {
-        auto const discipline = static_cast<Discipline>(index);
+    // Every discipline in turn, the highest rank first. One that nothing implements (Deadline) has
+    // an empty schedule and is skipped: a call through it would trap.
+    for (auto const discipline: DISCIPLINES_BY_RANK) {
         auto const schedule = find_schedule(discipline);
         if (!schedule) {
             continue;
@@ -902,9 +890,8 @@ auto Scheduler::cpus_to_tell(Thread &thread, CpuMask const &told) -> CpuMask {
 /// Runs on whichever CPU made the change and reads the *target* CPU's running thread under that
 /// CPU's run queue lock.
 ///
-/// An idle CPU always picks again. So does one whose running thread is of a lower discipline, a
-/// later enumerator of Discipline outranking an earlier one, and one of a higher discipline never
-/// does.
+/// An idle CPU always picks again. So does one running a thread whose discipline |thread|'s
+/// outranks (outranks()), and one running a thread whose discipline outranks |thread|'s never does.
 ///
 /// Within a discipline the answer is the discipline's (evaluate_preempt()), told whether the thread
 /// came or what weight it had: it is not worked out here from the weights, as what a weight means to
@@ -914,10 +901,10 @@ auto Scheduler::preempt_if_needed(Thread &thread, ustl::Option<Weight> const old
     auto *const curr = m_run_queue.m_curr_thread;
     auto const theirs = curr->scheduler_state().discipline();
     auto const ours = thread.scheduler_state().discipline();
-    if (curr->is_idle_thread() || ours > theirs) {
+    if (curr->is_idle_thread() || outranks(ours, theirs)) {
         return true;
     }
-    if (ours < theirs) {
+    if (outranks(theirs, ours)) {
         return false;
     }
     if constexpr (!SCHED_UNPARK_PREEMPT) {
