@@ -298,6 +298,18 @@ def numa_args(mem: int, nodes: int, smp: int, designed: bool, memless: int = 0,
     return args
 
 
+def take_console(env) -> str | None:
+    """Puts the named pipe OURS_EMU_CONSOLE, if it is set, on standard input,
+    which `-serial mon:stdio` reads: `./ours emu console` types into it. Opened
+    for writing too, so there is no end of file when a client leaves."""
+    path = env.get("OURS_EMU_CONSOLE")
+    if path:
+        pipe = os.open(path, os.O_RDWR)
+        os.dup2(pipe, 0)
+        os.close(pipe)
+    return path
+
+
 def main(argv: list[str]) -> int:
     out = Path(os.environ.get("OUT") or ROOT / "out/bringup.x86")
     image = Path(os.environ.get("IMAGE") or out / "kernel.dev.obi")
@@ -399,8 +411,10 @@ def main(argv: list[str]) -> int:
     # long as it runs.
     for slot in emu_instances.acquire():
         os.set_inheritable(slot.fileno(), True)
+    # Last, so that the programs run above did not read what was typed for the guest.
+    console = take_console(env)
     try:
-        emu_instances.register(env, image=str(image), smp=smp, mem=mem)
+        emu_instances.register(env, image=str(image), smp=smp, mem=mem, console=console)
     except emu_instances.NameTaken as taken:
         die(f"an emulator called {taken} is already there; see ./ours emu list")
 

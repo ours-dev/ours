@@ -8,10 +8,13 @@ import argparse
 import contextlib
 import io
 import os
+import pty
+import select
 import signal
 import subprocess
 import sys
 import tempfile
+import termios
 import threading
 import time
 import unittest
@@ -20,22 +23,25 @@ from unittest import mock
 
 SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from ours import command  # noqa: E402
 from ours.emu import manage as emu  # noqa: E402
 from ours.emu import instances as emu_instances  # noqa: E402
 from ours.common import host_gate  # noqa: E402
 from ours.emu import qemu as qemu_boot  # noqa: E402
 
-# What `./ours qemu` does, without QEMU: takes a slot unless one is held,
-# records itself, prints the end of a boot and stays.
+# What `./ours qemu` does, without QEMU: takes a slot unless one is held, takes
+# the console's pipe, records itself, prints the end of a boot and then, like a
+# shell at the serial line, echoes what it reads.
 STAND_IN = f"""
 import os, sys
 sys.path.insert(0, {str(Path(__file__).resolve().parents[2])!r})
-from ours.emu import instances as emu_instances
+from ours.emu import instances as emu_instances, qemu
 for slot in emu_instances.acquire():
     os.set_inheritable(slot.fileno(), True)
-emu_instances.register(os.environ, image="stand-in.obi", smp=4, mem=512)
+console = qemu.take_console(os.environ)
+emu_instances.register(os.environ, image="stand-in.obi", smp=4, mem=512, console=console)
 print({emu.END_MARKER!r}, flush=True)
-os.execv("/bin/sleep", ["sleep", "60"])
+os.execv("/bin/cat", ["cat"])
 """
 
 
@@ -49,7 +55,8 @@ class Emu(unittest.TestCase):
         patch.start()
         self.addCleanup(patch.stop)
         for name in ("OURS_GATE", "OURS_GATE_HELD", "CI",
-                     "OURS_EMU_NAME", "OURS_EMU_KIND", "OURS_EMU_WHAT", "OURS_EMU_LOG"):
+                     "OURS_EMU_NAME", "OURS_EMU_KIND", "OURS_EMU_WHAT", "OURS_EMU_LOG",
+                     "OURS_EMU_CONSOLE"):
             os.environ.pop(name, None)
         launcher = mock.patch.object(emu, "LAUNCHER", [sys.executable, "-c", STAND_IN])
         launcher.start()
@@ -132,6 +139,100 @@ class Emu(unittest.TestCase):
         self.assertEqual(len(got), 1)
         self.assertEqual(self.names(), [])
         got[0].close()
+
+    def attach(self, *argv: str, stdin=subprocess.PIPE) -> subprocess.Popen:
+        client = subprocess.Popen(command("emu", "console", *argv), stdin=stdin,
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0)
+        self.addCleanup(client.wait)
+        self.addCleanup(client.kill)
+        self.addCleanup(client.stdout.close)
+        if client.stdin:
+            self.addCleanup(client.stdin.close)
+        return client
+
+    def read_until(self, client: subprocess.Popen, wanted: str) -> str:
+        seen, deadline = b"", time.monotonic() + 10
+        while wanted.encode() not in seen and time.monotonic() < deadline:
+            if select.select([client.stdout], [], [], 0.1)[0]:
+                more = os.read(client.stdout.fileno(), 4096)
+                if not more:
+                    break
+                seen += more
+        self.assertIn(wanted.encode(), seen)
+        return seen.decode(errors="replace")
+
+    def test_a_background_emulator_is_attached_to_and_left_running(self):
+        status, printed = self.run_emu("start", "--name", "demo")
+        self.assertEqual(status, 0, printed)
+        self.assertIn("emu console demo", printed)
+        for words in ("first", "second"):  # and again, once detached
+            client = self.attach("demo")
+            self.read_until(client, emu.END_MARKER)  # what was printed before
+            client.stdin.write(f"{words}\n".encode())
+            self.read_until(client, words)
+            client.stdin.write(b"\x1d")
+            self.read_until(client, "still running")
+            self.assertEqual(client.wait(10), 0)
+            self.assertEqual(self.names(), [("demo", "active")])
+
+    def test_one_client_at_a_time(self):
+        self.assertEqual(self.run_emu("start", "--name", "demo")[0], 0)
+        self.read_until(self.attach("demo"), emu.END_MARKER)
+        second = self.attach("demo")
+        self.read_until(second, "already attached")
+        self.assertEqual(second.wait(10), 1)
+
+    def test_the_client_ends_with_the_emulator(self):
+        self.assertEqual(self.run_emu("start", "--name", "demo")[0], 0)
+        client = self.attach()  # the only one of this tree needs no name
+        self.read_until(client, emu.END_MARKER)
+        self.assertEqual(self.run_emu("stop", "demo")[0], 0)
+        self.read_until(client, "ended")
+        self.assertEqual(client.wait(10), 0)
+
+    def test_a_terminal_is_given_back_as_it_was(self):
+        self.assertEqual(self.run_emu("start", "--name", "demo")[0], 0)
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        before = termios.tcgetattr(slave)
+        client = self.attach("demo", stdin=slave)
+        self.read_until(client, emu.END_MARKER)
+        local = termios.tcgetattr(slave)[3]
+        self.assertFalse(local & (termios.ICANON | termios.ECHO | termios.ISIG))
+        os.write(master, b"\x1d")
+        self.assertEqual(client.wait(10), 0)
+        after = termios.tcgetattr(slave)
+        after[3] &= ~termios.PENDIN  # macOS sets it itself on going back to line editing
+        self.assertEqual(after, before)
+
+    def test_what_has_no_console_is_refused(self):
+        status, printed = self.run_emu("console", "demo")
+        self.assertEqual(status, 1)
+        self.assertIn("no emulator called demo", printed)
+        record = emu_instances.publish("ktest-1", emu_instances._fields(
+            {"OURS_EMU_NAME": "ktest-1"}, "active"))
+        self.addCleanup(record.path.unlink)
+        status, printed = self.run_emu("console", "ktest-1")
+        self.assertEqual(status, 1)
+        self.assertIn("no console", printed)
+
+    def test_the_boot_script_takes_the_pipe_as_qemus_input(self):
+        files = {name: self.directory / name for name in ("shim", "image")}
+        for path in files.values():
+            path.write_text("x")
+        environment = {"SHIM": str(files["shim"]), "IMAGE": str(files["image"]),
+                       "WORK": str(self.directory)}
+        with mock.patch.dict(os.environ, environment), \
+                mock.patch.object(qemu_boot, "build_esp", return_value=files["image"]), \
+                mock.patch.object(qemu_boot.shutil, "copy2"), \
+                mock.patch.object(qemu_boot.emu_instances, "acquire", return_value=[]), \
+                mock.patch.object(qemu_boot.emu_instances, "register") as register, \
+                mock.patch.object(qemu_boot, "take_console", return_value="/a/pipe") as take, \
+                mock.patch.object(qemu_boot.os, "execve"):
+            qemu_boot.main([])
+        take.assert_called_once()
+        self.assertEqual(register.call_args.kwargs["console"], "/a/pipe")
 
     def test_every_qemu_is_counted_and_listed_as_it_starts(self):
         files = {name: self.directory / name for name in ("shim", "image")}

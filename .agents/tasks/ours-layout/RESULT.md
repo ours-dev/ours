@@ -6,7 +6,7 @@
 `tools/ours/` as in DESIGN.md; `scripts/`, the skill's `scripts/` and the flat
 `tools/*.py` are gone, with no shims. Variants are one program each (`check
 comments`, `fmt`, `disk`, `setup`, `ktest --icount`). The four GN scripts under
-`build/` with hyphens now have underscores. Not committed.
+`build/` with hyphens now have underscores. Commit `e64cadeb`.
 
 ## Verification
 - `./ours check`: all five checks pass.

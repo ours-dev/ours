@@ -179,10 +179,15 @@ ninja, which queues for nothing.
 
 ```bash
 ./ours emu start --name <lane>   # boots in the background, returns at the shell
+./ours emu console <lane>        # type at it; Ctrl-] detaches and leaves it running
 ./ours emu list                  # every worktree's, running and queued
 ./ours emu show <lane>           # image, CPUs, memory, serial log
 ./ours emu stop <lane>
 ```
+
+`console` is for a person at a terminal: it takes one client at a time, shows
+the last lines printed, then what comes. `--image dbg` at `start` gives the
+kernel shell, the default rel image the user shell.
 
 A started emulator holds a slot until it is stopped, so stop what you start,
 by name. `stop --all` and another session's names end other sessions' runs:

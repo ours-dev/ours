@@ -4,6 +4,8 @@
     ./ours emu start [--name N] [--image dbg|rel] [--out DIR] [-s SECONDS] [--gui]
         boots in the background and returns once the shell has finished
     ./ours emu start --console    the serial line on this terminal
+    ./ours emu console [NAME]     type at one that runs in the background;
+                                  Ctrl-] detaches and leaves it running
     ./ours emu start --debug [product arch switchset]
         halted at the first instruction with the gdbstub open (`./ours debug`)
     ./ours emu list               every worktree's, running and queued
@@ -21,6 +23,7 @@ from __future__ import annotations
 from ours.emu import device as qemu_device
 from ours.emu import debug as qemu_debug
 from ours import ROOT, command
+from ours.emu import attach
 import argparse
 import os
 import re
@@ -85,6 +88,11 @@ def start(args: argparse.Namespace, qemu_args: list[str]) -> int:
     env = emu_instances.child_env(env, slots, log=log)
     env["OURS_EMU_WHAT"] = f"emu start --name {name}"
     env["WORK"] = str(logdir / f"esp-{name}")
+    # What `emu console` types into; QEMU reads it as its input (emu/attach.py).
+    pipe = logdir / f"{name}.console"
+    pipe.unlink(missing_ok=True)
+    os.mkfifo(pipe, 0o600)
+    env["OURS_EMU_CONSOLE"] = str(pipe)
     with open(log, "wb") as serial:
         proc = subprocess.Popen([*LAUNCHER, *qemu_args], cwd=ROOT, env=env,
                                 stdin=subprocess.DEVNULL, stdout=serial, stderr=subprocess.STDOUT,
@@ -106,10 +114,12 @@ def start(args: argparse.Namespace, qemu_args: list[str]) -> int:
             return 1
         if time.monotonic() >= deadline:
             print(f"emu: {name} has not finished booting in {args.startup_timeout:.0f}s and is "
-                  f"still running; `./ours emu stop {name}` ends it. log {log}", file=sys.stderr)
+                  f"still running; `./ours emu console {name}` attaches and "
+                  f"`./ours emu stop {name}` ends it. log {log}", file=sys.stderr)
             return 1
         time.sleep(0.1)
     print(f"{name}: started, pid {proc.pid}, log {log}")
+    print(f"`./ours emu console {name}` types at it")
     return 0
 
 
@@ -135,14 +145,13 @@ def listing() -> int:
 
 
 def show(name: str) -> int:
-    for instance in emu_instances.instances():
-        if instance["name"] == name:
-            for key, value in instance.items():
-                if value is not None:
-                    print(f"{key:<8} {age(time.time() - value) + ' ago' if key == 'started' else value}")
-            return 0
-    print(f"emu: no emulator called {name}", file=sys.stderr)
-    return 1
+    instance = one_of(name)
+    if instance is None:
+        return 1
+    for key, value in instance.items():
+        if value is not None:
+            print(f"{key:<8} {age(time.time() - value) + ' ago' if key == 'started' else value}")
+    return 0
 
 
 def end(instance: dict) -> None:
@@ -160,23 +169,34 @@ def end(instance: dict) -> None:
     print(f"emu: {instance['name']} (pid {instance['pid']}) did not end", file=sys.stderr)
 
 
-def stop(name: str | None, everything: bool) -> int:
+def one_of(name: str | None) -> dict | None:
+    """The emulator called |name|, or without a name the only one of this tree.
+    None, having said why, when there is no such one."""
     found = emu_instances.instances()
     if name:
-        targets = [i for i in found if i["name"] == name]
-        if not targets:
-            print(f"emu: no emulator called {name}", file=sys.stderr)
-            return 1
-    elif everything:
-        targets = found
+        for instance in found:
+            if instance["name"] == name:
+                return instance
+        print(f"emu: no emulator called {name}", file=sys.stderr)
+        return None
+    # Only this tree's: the others are other sessions' runs.
+    own = [i for i in found if i["tree"] == str(ROOT)]
+    if len(own) == 1:
+        return own[0]
+    print(f"emu: {len(own)} emulators of this tree; name one", file=sys.stderr)
+    for instance in own:
+        print(line(instance), file=sys.stderr)
+    return None
+
+
+def stop(name: str | None, everything: bool) -> int:
+    if everything and not name:
+        targets = emu_instances.instances()
     else:
-        # Only this tree's: the others are other sessions' runs.
-        targets = [i for i in found if i["tree"] == str(ROOT)]
-        if len(targets) != 1:
-            print(f"emu: {len(targets)} emulators of this tree; name one", file=sys.stderr)
-            for instance in targets:
-                print(line(instance), file=sys.stderr)
+        instance = one_of(name)
+        if instance is None:
             return 1
+        targets = [instance]
     for instance in targets:
         end(instance)
     return 0
@@ -207,6 +227,8 @@ def main(argv: list[str]) -> int:
                           help="seconds to wait for the boot to finish; 0: do not wait")
     commands.add_parser("list", help="the emulators running and queued")
     commands.add_parser("add-disk", help="hot-plug a disk")  # handled above, listed here
+    typing = commands.add_parser("console", help="type at one running in the background")
+    typing.add_argument("name", nargs="?")
     showing = commands.add_parser("show", help="one emulator's details")
     showing.add_argument("name")
     stopping = commands.add_parser("stop", help="end an emulator")
@@ -236,5 +258,8 @@ def main(argv: list[str]) -> int:
         return listing()
     if args.command == "show":
         return show(args.name)
+    if args.command == "console":
+        instance = one_of(args.name)
+        return 1 if instance is None else attach.attach(instance)
     return stop(args.name, args.all)
 
