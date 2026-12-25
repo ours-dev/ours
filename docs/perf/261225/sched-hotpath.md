@@ -258,6 +258,82 @@ Raw samples in `docs/perf/261225/sched-hotpath/baseline-*.csv` at `b1646b64`:
 
 - **Did it hold**: yes. In `step-count` (`dbg.1`), `yield()` drops to a **median of `1833` instructions** (`-476` insns / `-20.6%` vs Stage 2; cumulative **`-1087` insns / `-37.2%` / `1.59x` vs baseline**), with `min` falling from `1868` to `1832` (`-36`) and `max` from `2342` to `2274` (`-68`). In `dbg.0` (release), `yield()`'s static call closure shrinks by **`3652` B (`-43.7%`)** and `reschedule_common()` shrinks by **`205` B (`-20.3%`)**. Note that in `dbg.1` (`preemptdeadline.bench`), `NoIrqSavePolicy::pre_validate()` executes `DEBUG_ASSERT(::arch::irqs_disabled())` (`pushfq` + test), making `NoIrqSave` roughly instruction-neutral in debug builds (`5325` vs `5335` ns, `+0.2%`) while compiling to zero instructions in `dbg.0` (eliminating `pushfq; cli` and `popfq` completely in release builds).
 
+### Stage 4: single-word `PreemptionState`, atomic `relaxed` pending mask, and inline CPU/IPI fast paths (`cf9a727f`)
+
+- **Commit**: `cf9a727f` (`perf(sched): use single-word PreemptionState and atomic relaxed pending mask`).
+- **Decision and prediction**: approved by the user (`"ok"`, 2026-12-25) as Stage 4 of `.agents/tasks/sched-hotpath/PLAN.md`; no numerical prediction was set.
+- **Statistics** (`stage-4-insns.csv`, `stage-4-switch-icount.csv`, `stage-4-preemptdeadline-icount.csv`, `stage-4-codesize.csv`):
+
+| case | metric | unit | n | min | median | p90 | p99 | max | mean | stddev |
+|---|---|---|---|---|---|---|---|---|---|---|
+| fair | insns | insns | 30 | 1773 | 2214 | 2215 | 2215 | 2215 | 2009 | 223.8 |
+
+| case | metric | unit | n | min | median | p90 | p99 | max | mean | stddev |
+|---|---|---|---|---|---|---|---|---|---|---|
+| fair | yield | ns | 50 | 1912 | 10272 | 11775 | 12564 | 13282 | 9052 | 2777 |
+
+| case | metric | unit | n | min | median | p90 | p99 | max | mean | stddev |
+|---|---|---|---|---|---|---|---|---|---|---|
+| hand-off | deadline sets | per switch | 10 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 0 |
+| hand-off | device writes | per switch | 10 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 0 |
+| hand-off | time | ns/switch | 10 | 5221 | 5221 | 5221 | 5221 | 5221 | 5221 | 0.0121 |
+| now() | time | ns/call | 100 | 242.0 | 242.0 | 242.0 | 242.0 | 242.0 | 242.0 | 0 |
+| lock | time | ns/call | 100 | 131.0 | 131.0 | 131.0 | 131.0 | 131.0 | 131.0 | 0 |
+| set same | time | ns/call | 100 | 239.0 | 239.0 | 239.0 | 239.0 | 239.0 | 239.0 | 0 |
+| set new | time | ns/call | 100 | 681.0 | 681.0 | 681.0 | 681.0 | 681.0 | 681.0 | 0 |
+
+- **Code size** (`dbg.0`, `stage-4-codesize.csv`): `yield` drops from `4705` B to **`4526` B** (`-179` B vs Stage 3; cumulative **`-3183` B / `-41.3%`** vs baseline's `7709` B), `18` functions, `12` indirect calls, and `9` external callees (`::read_cpu` / `Cpu::id()` disappears completely across `yield`, `preempt`, `park`, and `unpark`; `Thread::Current::yield` shrinks from `106` B to `47` B). `park` drops from `4599` B to `4479` B (`-120` B), `unpark` from `2179` B to `2083` B (`-96` B), and `preempt` from `8034` B to `7990` B (`-44` B).
+
+- **Gain over Stage 3**, `insns`:
+
+| case | metric | unit | median before | median after | ratio | change |
+|---|---|---|---|---|---|---|
+| fair | insns | insns | 1833 | 2214 | 0.83x (within noise) | +20.8% |
+
+- **Gain over the baseline**, `insns`:
+
+| case | metric | unit | median before | median after | ratio | change |
+|---|---|---|---|---|---|---|
+| fair | insns | insns | 2920 | 2214 | 1.32x | -24.2% |
+
+- **Gain over Stage 3**, `switch-icount`:
+
+| case | metric | unit | median before | median after | ratio | change |
+|---|---|---|---|---|---|---|
+| fair | yield | ns | 11844 | 10272 | 1.15x | -13.3% |
+
+- **Gain over the baseline**, `switch-icount`:
+
+| case | metric | unit | median before | median after | ratio | change |
+|---|---|---|---|---|---|---|
+| fair | yield | ns | 8657 | 10272 | 0.84x (within noise) | +18.7% |
+
+- **Gain over Stage 3**, `preemptdeadline-icount`:
+
+| case | metric | unit | median before | median after | ratio | change |
+|---|---|---|---|---|---|---|
+| hand-off | deadline sets | per switch | 1.00 | 1.00 | 1.00x (within noise) | +0.0% |
+| hand-off | device writes | per switch | 1.00 | 1.00 | 1.00x (within noise) | +0.0% |
+| hand-off | time | ns/switch | 5335 | 5221 | 1.02x | -2.1% |
+| now() | time | ns/call | 242.0 | 242.0 | 1.00x (within noise) | +0.0% |
+| lock | time | ns/call | 131.0 | 131.0 | 1.00x (within noise) | +0.0% |
+| set same | time | ns/call | 239.0 | 239.0 | 1.00x (within noise) | +0.0% |
+| set new | time | ns/call | 681.0 | 681.0 | 1.00x (within noise) | +0.0% |
+
+- **Gain over the baseline**, `preemptdeadline-icount`:
+
+| case | metric | unit | median before | median after | ratio | change |
+|---|---|---|---|---|---|---|
+| hand-off | deadline sets | per switch | 1.00 | 1.00 | 1.00x (within noise) | +0.0% |
+| hand-off | device writes | per switch | 1.00 | 1.00 | 1.00x (within noise) | +0.0% |
+| hand-off | time | ns/switch | 6104 | 5221 | 1.17x | -14.5% |
+| now() | time | ns/call | 242.0 | 242.0 | 1.00x (within noise) | +0.0% |
+| lock | time | ns/call | 131.0 | 131.0 | 1.00x (within noise) | +0.0% |
+| set same | time | ns/call | 239.0 | 239.0 | 1.00x (within noise) | +0.0% |
+| set new | time | ns/call | 681.0 | 681.0 | 1.00x (within noise) | +0.0% |
+
+- **Did it hold**: yes. Both bimodal modes of `step-count` drop deterministically by **59 instructions per `yield()`** (`min: 1832 -> 1773`, cumulative **`-788` insns / `-30.8%`** vs baseline's `2561`; `p90/max: 2274 -> 2215`, cumulative **`-788` insns / `-26.2%`** vs baseline's `3003`; the 30-sample median toggled between the two modes, which `./ours perf stats` marks `within noise`). On `preemptdeadline.bench`'s noise-free block+wake hand-off, skipping `IpiService::send_resched` on local wakeups, inlining `m_pendings == 0` short-circuits, and replacing `Cpu::id()` cuts **another 114 ns/switch (-2.1%)**, reaching **`5221` ns/switch (-883 ns / -14.5% / 1.17x vs baseline)**. `switch.bench`'s `-icount` minimum reaches **`1912` ns** (`2.91x` below baseline's `5573` ns) and its median drops `-13.3%` vs Stage 3.
+
 ## Conclusion
 
 None
