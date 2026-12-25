@@ -4,6 +4,7 @@ import("//build/cpp/cpp_interface.gni")
 # implementation lands; these targets keep the supported `riscv` identifier
 # structurally complete in the GN graph.
 config("abi") {
+  defines = [ "ARCH_RISCV" ]
   configs = [
     ":abi.integer-register",
     ":abi.percpu",
@@ -26,7 +27,6 @@ config("abi.percpu") {
 }
 
 config("kernel") {
-  defines = [ "ARCH_RISCV" ]
   include_dirs = [ "include" ]
 }
 

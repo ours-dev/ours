@@ -2,8 +2,8 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-import("//build/config/compiler/clang.gni")
 import("//build/elf/elf_build_id.gni")
+import("//build/elf/elf_strip.gni")
 
 # Defines a phys module: an image physload loads at run time, out of the
 # kernel package.
@@ -80,7 +80,7 @@ template("physload_module") {
     # loadable_module's own defaults are the same list.
     configs = []
     configs = invoker.configs + [
-                "//build/config:build_id",
+                "//build/config/link:build_id",
                 "//kernel/phys:phys-module",
               ]
 
@@ -100,8 +100,8 @@ template("physload_module") {
     # logz4: headers only — the module's log calls bind to physload's
     # exported global-logger symbols at load time.
     deps += [
-      ":physload.interp",
       "//kernel/lib/libc:format-glue",
+      "//kernel/phys:physload.interp",
       "//system/lib/logz4:headers",
     ]
 
@@ -120,21 +120,13 @@ template("physload_module") {
   # --strip-debug, not --strip-sections: the loader reads .phys.module and
   # .init_array out of the section table, so the section headers have to
   # survive.  Debug information does not.
-  action(_package_target) {
+  elf_strip(_package_target) {
     visibility = [ ":*" ]
     forward_variables_from(invoker, [ "testonly" ])
     deps = [ ":$_module_target" ]
-    sources = [ _module_path ]
-    outputs = [ _package_path ]
-    script = "//kernel/phys/strip-phys-module.py"
-    args = [
-      "--objcopy",
-      rebase_path("$clang_tool_dir/llvm-objcopy", root_build_dir),
-      "--input",
-      rebase_path(_module_path, root_build_dir),
-      "--output",
-      rebase_path(_package_path, root_build_dir),
-    ]
+    elf = _module_path
+    output = _package_path
+    mode = "debug"
   }
 
   group(_main_target) {

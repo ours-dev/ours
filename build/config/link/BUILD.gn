@@ -1,0 +1,84 @@
+# Copyright 2026 The Ours Authors. All rights reserved.
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+# Linker, freestanding ELF, and hermetic-link configs.
+
+# --- Dead code elimination ---
+
+config("linker_gc") {
+  configs = [ ":linker_gc_compile" ]
+  ldflags = [ "-Wl,--gc-sections" ]
+}
+
+config("linker_gc_compile") {
+  cflags = [
+    "-fdata-sections",
+    "-ffunction-sections",
+  ]
+  ldflags = cflags
+}
+
+# --- Executable linking ---
+
+config("executable_config") {
+  ldflags = [
+    "-nostartfiles",
+    "-nolibc",
+    "-Wl,--no-dynamic-linker",
+  ]
+  if (is_clang) {
+    # The Clang driver needs an explicit opt-out from its default C++
+    # standard library; GCC links none unless asked.
+    ldflags += [ "-nostdlib++" ]
+  }
+}
+
+# Content-derived ELF identity used by symbol and artifact indexing tools.
+config("build_id") {
+  ldflags = [ "-Wl,--build-id=sha1" ]
+}
+
+# --- Identical Code Folding ---
+
+config("icf") {
+  # --icf is lld-only; GNU ld has no equivalent.
+  if (is_clang) {
+    ldflags = [ "-Wl,--icf=all" ]
+  }
+}
+
+# --- Freestanding & relocation model ---
+
+config("freestanding") {
+  cflags = [ "-ffreestanding" ]
+  ldflags = cflags
+}
+
+config("no-pie-link") {
+  ldflags = [ "-Wl,--no-pie" ]
+}
+
+# Relocatable image: lld emits an ET_DYN with R_*_RELATIVE relocations for
+# every absolute pointer, applied at boot by physboot or the ELF loader.
+config("pie-link") {
+  ldflags = [ "-Wl,--pie" ]
+}
+
+config("static-link") {
+  ldflags = [ "-static" ]
+}
+
+# --- Hermetic link support ---
+
+# Reject undefined symbols at link time (used by hermetic_source_set).
+config("symbol_no_undefined") {
+  ldflags = [ "-Wl,--no-undefined" ]
+}
+
+config("ifs-as-needed") {
+  # Directory holding no-link-input stub files for ifs_shared_library()
+  # `.as-needed` subtargets (see //build/toolchain/ifs_shared_library.gni).
+  lib_dirs = [ get_label_info(".($default_toolchain)", "root_gen_dir") +
+               "/ifs-as-needed" ]
+}

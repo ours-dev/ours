@@ -3,7 +3,7 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-"""Produce a section-header-free ELF image for a kernel package."""
+"""Strip an ELF image with llvm-objcopy and emit a Ninja depfile."""
 
 import argparse
 import pathlib
@@ -12,17 +12,17 @@ import subprocess
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("objcopy")
-    parser.add_argument("input")
-    parser.add_argument("output")
-    parser.add_argument("depfile")
+    parser.add_argument("--objcopy", required=True)
+    parser.add_argument("--mode", choices=("sections", "debug"), default="sections")
+    parser.add_argument("--input", required=True)
+    parser.add_argument("--output", required=True)
+    parser.add_argument("--depfile", required=True)
     args = parser.parse_args()
 
+    flag = "--strip-sections" if args.mode == "sections" else "--strip-debug"
     output = pathlib.Path(args.output)
     output.parent.mkdir(parents=True, exist_ok=True)
-    subprocess.run(
-        [args.objcopy, "--strip-sections", args.input, args.output], check=True
-    )
+    subprocess.run([args.objcopy, flag, args.input, args.output], check=True)
 
     depfile = pathlib.Path(args.depfile)
     depfile.parent.mkdir(parents=True, exist_ok=True)

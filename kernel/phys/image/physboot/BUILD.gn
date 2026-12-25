@@ -1,4 +1,4 @@
-import("//kernel/kernel_package.gni")
+import("//build/obi/kernel_package.gni")
 
 kernel_package("physboot") {
   # 产品的镜像配方（product() 的 extra_deps）把 physboot

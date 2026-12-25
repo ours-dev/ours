@@ -40,26 +40,20 @@ config("user.config") {
     "//build/config:no_rtti",
     "//build/config:no_stack_protector",
 
-    # kernel_elf_binary() extracts a GNU build ID from every image it
-    # packages (build/elf/extract_build_id.py errors out when it finds none),
-    # and BUILDCONFIG.gn only puts //build/config:build_id in
-    # default_executable_configs for is_kernel toolchains.
-    "//build/config:build_id",
+    # elf_binary() extracts a GNU build ID from every image it packages, and
+    # BUILDCONFIG.gn only puts //build/config/link:build_id in
+    # default_executable_configs for freestanding kernel/phys toolchains.
+    "//build/config/link:build_id",
   ]
 }
 
 # What a user program needs in order to say anything about the system it runs
-# on: the public headers (//system/public), and the prelude that defines the
-# global integer aliases they are written in.
-#
-# The prelude lives under //kernel/include, which reads oddly from here, and
-# is nonetheless the right file: system/public/ours/types.hpp spells `usize`
-# and `u32` unqualified, so *any* toolchain that includes a public header
-# needs those aliases in scope. //kernel/products:host-prelude force-includes
-# this very file into host builds for exactly the same reason.
+# on: the public headers (//system/public), the shared C++ prelude, and the
+# freestanding libc++/libc header seam.
 config("user.headers") {
   configs = [
     "//system/public:public.config",
+    "//system/public:prelude.cc",
 
     # rights.hpp and signals.hpp name their bitmask operators through ustl's
     # USTL_ENABLE_ENUM_BITMASK (<type_traits> and <utility>, nothing else).
@@ -68,22 +62,11 @@ config("user.headers") {
 
     # A user program is as freestanding as the kernel is: no host libc++, and
     # the host's own headers stop with `#error "No thread API"` as soon as the
-    # prelude below includes <cstddef>.
+    # prelude includes <cstddef>.
     "//build/config:freestanding_libcxx_include",
 
-    # And the freestanding C declarations libc++ delegates to, after it (its
-    # wrapper headers reach these with include_next). Without them the first
-    # <utility> a user program sees -- ustl's enum_bits.hpp, through
-    # <ours/signals.hpp> -- stops on libc++'s `using ::memcpy` in <cstring>.
-    # The same config the kernel toolchains apply, beside the headers it
-    # names. Declarations only: the definitions are //system/lib/libc itself,
-    # which user_executable() links (//system/user_executable.gni).
+    # Freestanding C declarations libc++ delegates to via #include_next.
     "//system/lib/libc:headers.after",
-  ]
-  inputs = [ "//kernel/include/ours/prelude.hpp" ]
-  cflags_cc = [
-    "-include",
-    rebase_path(inputs[0], root_build_dir),
   ]
 }
 
@@ -96,7 +79,7 @@ config("user.headers") {
 # linked at all. What is left is what a static PIE and a shared object can
 # both carry; :user.executable and :user.shared below add the rest.
 config("user.standalone") {
-  configs = [ "//build/config:freestanding" ]
+  configs = [ "//build/config/link:freestanding" ]
 
   # Position-independent code, for every ring-3 target and not only for the
   # executables. The kernel picks the load address, so nothing here may bake
@@ -156,8 +139,8 @@ config("user.standalone") {
 # executables only (//build/toolchain/ours/BUILD.gn).
 config("user.executable") {
   configs = [
-    "//build/config:static-link",
-    "//build/config:pie-link",
+    "//build/config/link:static-link",
+    "//build/config/link:pie-link",
   ]
 }
 
@@ -174,7 +157,7 @@ config("user.executable") {
 # binds the imports applies the image's own R_X86_64_RELATIVE entries in the
 # same sweep.
 config("user.program") {
-  configs = [ "//build/config:pie-link" ]
+  configs = [ "//build/config/link:pie-link" ]
 
   # The compilation model -- -fpie, -fno-plt -- is not here: it belongs to
   # every ring-3 target, including the libraries a program links, and lives in

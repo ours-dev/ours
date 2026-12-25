@@ -1,0 +1,132 @@
+# Copyright 2026 The Ours Authors. All rights reserved.
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+import("//build/elf/elf_binary.gni")
+import("//kernel/lib/code_patching/code_patching.gni")
+
+# Kernel-specific wrapper around elf_binary() that optionally extracts
+# `.code-patches` and packs hermetic alternatives into the "$install_name/"
+# BootFS subtree.
+#
+# Parameters:
+#   has_patches (optional)
+#     Whether to package code-patching payloads alongside the stripped ELF.
+#     Defaults to true.
+#   All other parameters are forwarded to //build/elf/elf_binary.gni.
+template("kernel_elf_binary") {
+  _main_target = target_name
+  _binary_target = "$target_name.binary"
+  _has_patches = !defined(invoker.has_patches) || invoker.has_patches
+
+  if (defined(invoker.install_name)) {
+    _install_name = invoker.install_name
+  } else {
+    _install_name = _main_target
+  }
+
+  _debug_suffix = ""
+  if (ours_toolchain != false) {
+    _debug_suffix = ours_toolchain.link_output_suffix
+  }
+  _debug_path = "$target_out_dir/$_main_target$_debug_suffix"
+
+  _extra_data_deps = []
+  _extra_entries = []
+  _extra_images = []
+
+  if (_has_patches) {
+    _code_patches_target = "_kernel_elf_binary.$_main_target.code-patches"
+    _code_patches_path = "$target_out_dir/$_main_target.code-patches.bin"
+    code_patches(_code_patches_target) {
+      visibility = [ ":*" ]
+      forward_variables_from(invoker, [ "testonly" ])
+      deps = [ ":$_binary_target" ]
+      elf = _debug_path
+      output = _code_patches_path
+    }
+
+    _code_patch_alts_target =
+        "_kernel_elf_binary.$_main_target.code-patch-alternatives"
+    _code_patch_alts_path =
+        "$target_out_dir/$_main_target.code-patch-alternatives.bin"
+    code_patch_alternatives(_code_patch_alts_target) {
+      visibility = [ ":*" ]
+      forward_variables_from(invoker, [ "testonly" ])
+      deps = [ ":$_binary_target" ]
+      output = _code_patch_alts_path
+    }
+
+    _extra_data_deps += [
+      ":$_code_patch_alts_target",
+      ":$_code_patches_target",
+    ]
+    _extra_entries += [
+      {
+        destination = "$_install_name/code-patches"
+        source = rebase_path(_code_patches_path, root_build_dir)
+        label = get_label_info(":$_main_target", "label_with_toolchain")
+      },
+      {
+        destination = "$_install_name/code-patch-alternatives"
+        source = rebase_path(_code_patch_alts_path, root_build_dir)
+        label = get_label_info(":$_main_target", "label_with_toolchain")
+      },
+    ]
+    _extra_images += [
+      {
+        type = "code-patches"
+        elf = rebase_path(_debug_path, root_build_dir)
+        label = get_label_info(":$_main_target", "label_with_toolchain")
+        path = rebase_path(_code_patches_path, root_build_dir)
+        destination = "$_install_name/code-patches"
+      },
+    ]
+  }
+
+  elf_binary(_main_target) {
+    forward_variables_from(invoker,
+                           "*",
+                           [
+                             "data_deps",
+                             "has_patches",
+                             "metadata",
+                             "package_entries",
+                             "testonly",
+                             "visibility",
+                           ])
+    forward_variables_from(invoker,
+                           [
+                             "testonly",
+                             "visibility",
+                           ])
+    install_as_subtree = _has_patches
+
+    data_deps = _extra_data_deps
+    if (defined(invoker.data_deps)) {
+      data_deps += invoker.data_deps
+    }
+
+    package_entries = _extra_entries
+    if (defined(invoker.package_entries)) {
+      package_entries += invoker.package_entries
+    }
+
+    if (_extra_images != [] || defined(invoker.metadata)) {
+      metadata = {
+        images = _extra_images
+        if (defined(invoker.metadata)) {
+          _invoker_metadata = invoker.metadata
+          forward_variables_from(_invoker_metadata, "*", [ "images" ])
+          if (defined(_invoker_metadata.images)) {
+            images += _invoker_metadata.images
+          }
+        }
+      }
+    }
+  }
+}
+
+set_defaults("kernel_elf_binary") {
+  configs = default_executable_configs
+}

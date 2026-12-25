@@ -7,13 +7,18 @@ import("physload_module.gni")
 
 config("phys.config") {
   configs = [
+    "//kernel/products:headers",
     "//kernel/products:standalone",
+    "//kernel/products:debug-only-unwind-tables",
+    "//kernel/products:kernel_debug",
     "//kernel/products:warnings",
     "//kernel/arch/$ours_cpu:abi",
   ]
 
-  # KERNEL_DEBUG_LEVEL comes from //kernel/products:kernel.config (the
-  # switchset-selected level); this config adds only the phys identity.
+  # physload is linked as an ET_DYN image placed at runtime by boot-shim, so
+  # every library compiled in the phys toolchain (ccrt, logz4, acpi, libc)
+  # must emit position-independent code.
+  cflags = [ "-fpie" ]
   defines = [ "PHYS_ENVIRONMENT=1" ]
 }
 

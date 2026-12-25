@@ -2,6 +2,7 @@ import("//build/cpp/cpp_interface.gni")
 
 # AArch64 architecture configuration under Ours' `arm` identifier.
 config("abi") {
+  defines = [ "ARCH_ARM" ]
   configs = [
     ":abi.integer-register",
     ":abi.percpu",
@@ -29,7 +30,6 @@ config("abi.thread-pointer") {
 }
 
 config("kernel") {
-  defines = [ "ARCH_ARM" ]
   include_dirs = [ "include" ]
 }
 

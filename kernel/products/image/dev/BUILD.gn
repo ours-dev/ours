@@ -14,11 +14,11 @@
 
 import("//build/config/ours/variants.gni")
 import("//build/obi/kernel_cmdline.gni")
+import("//build/obi/kernel_image.gni")
+import("//build/obi/kernel_package.gni")
+import("//build/obi/user_bootfs.gni")
 import("//build/product/ours_args.gni")
-import("//kernel/kernel_image.gni")
-import("//kernel/kernel_package.gni")
 import("//kernel/kernel_params.gni")
-import("//kernel/user_bootfs.gni")
 import("//system/component_manifest.gni")
 
 # The user programs this image carries: its boot flow first, then whatever

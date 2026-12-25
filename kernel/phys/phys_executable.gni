@@ -5,6 +5,7 @@
 import("//build/config/compiler/clang.gni")
 import("//build/elf/elf_build_id.gni")
 import("//build/elf/elf_raw_image.gni")
+import("//build/elf/elf_strip.gni")
 import("//build/ours/cpu.gni")
 
 # Defines a public raw phys image, its underlying `.binary` ELF linker target,
@@ -129,11 +130,13 @@ template("phys_executable") {
   _link_pass_exclusions = [
     "configs",
     "data_deps",
+    "embed_in_obi",
     "emulator_support_aib",
     "export_table",
     "images_metadata",
     "link_config",
     "metadata",
+    "obi_executable_item",
     "output_dir",
     "output_extension",
     "output_name",
@@ -241,25 +244,13 @@ template("phys_executable") {
   if (_obi_executable_item) {
     # The ELF distributed as the container's item 0.  --strip-sections
     # keeps the program headers (all the boot shim needs to load the
-    # image) while dropping the section-header table.  NOTE: the GNU
-    # build-id note is not covered by a PT_NOTE segment today, so it does
-    # NOT survive this strip; a future loader/module pairing check must
-    # revisit before relying on it (deferred, see
-    # .agents/tasks/phys-module-and-obi-tree).
-    action(_elf_item_target) {
+    # image) while dropping the section-header table.
+    elf_strip(_elf_item_target) {
       visibility = [ ":*" ]
       forward_variables_from(invoker, [ "testonly" ])
       deps = [ ":$_binary_target" ]
-      sources = [ _debug_path ]
-      outputs = [ _elf_item_path ]
-      depfile = "$_elf_item_path.d"
-      script = "//kernel/phys/strip-kernel-elf.py"
-      args = [
-        rebase_path("$clang_tool_dir/llvm-objcopy", root_build_dir),
-        rebase_path(_debug_path, root_build_dir),
-        rebase_path(_elf_item_path, root_build_dir),
-        rebase_path("$_elf_item_path.d", root_build_dir),
-      ]
+      elf = _debug_path
+      output = _elf_item_path
     }
   }
 

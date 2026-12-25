@@ -62,7 +62,7 @@ ours_toolchain("host") {
   environment = "host"
   host = true
   tool_dir = clang_tool_dir
-  configs = _host_variant_configs
+  configs = [ "//system/public:prelude.cc" ] + _host_variant_configs
   tags = _host_variant_tags
 }
 
@@ -104,7 +104,7 @@ foreach(sanitized, _sanitized_hosts) {
     environment = "host"
     host = true
     tool_dir = clang_tool_dir
-    configs = _configs
+    configs = [ "//system/public:prelude.cc" ] + _configs
     tags = _tags
   }
 }

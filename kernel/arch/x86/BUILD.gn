@@ -1,6 +1,7 @@
 import("//build/cpp/cpp_interface.gni")
 import("//build/toolchain/toolchain_environment.gni")
 config("abi") {
+  defines = [ "ARCH_X86" ]
   configs = [
     ":abi.integer-register",
     ":abi.stack-pointer",
@@ -42,7 +43,6 @@ config("abi.stack-pointer") {
 }
 
 config("kernel") {
-  defines = [ "ARCH_X86" ]
 }
 
 # The x86-specific implementation of //kernel/lib/arch (headers only; see

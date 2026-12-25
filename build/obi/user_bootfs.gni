@@ -1,0 +1,28 @@
+# Copyright 2026 The Ours Authors. All rights reserved.
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+import("//build/obi/obi_input.gni")
+
+# user_bootfs() — the BootFS userspace boots from, as a StorageBootFs item.
+#
+# Every file of everything in deps goes in at the path its distribution
+# entries name, with no prefix, LZ4-compressed.
+#
+# Parameters:
+#   deps (required)     — the user programs and files, in the user toolchain.
+#   testonly, visibility
+template("user_bootfs") {
+  assert(defined(invoker.deps), "user_bootfs($target_name) requires `deps`")
+
+  obi_input(target_name) {
+    forward_variables_from(invoker,
+                           [
+                             "deps",
+                             "testonly",
+                             "visibility",
+                           ])
+    prefix = ""
+    compressed = "lz4"
+  }
+}

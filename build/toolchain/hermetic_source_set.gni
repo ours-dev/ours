@@ -275,7 +275,7 @@ template("hermetic_source_set") {
     # -r links.  Until that's fixed, there is a linker feature, a separate
     # check is added below.
     if (undefined_symbols == true) {
-      configs -= [ "//build/config:symbol_no_undefined" ]
+      configs -= [ "//build/config/link:symbol_no_undefined" ]
     } else if (linker == "" && undefined_symbols != false) {  # Presumed BFD.
       # TODO(https://fxbug.dev/343794592): LLD doesn't have this switch yet.
       # Nor does Gold, only BFD.  When LLD gets the switch (if Gold still
@@ -287,7 +287,7 @@ template("hermetic_source_set") {
 
     # Don't link in any ET_DYN files, which aren't allowed with ld -r.
     # This will be handled via libs_target instead.
-    configs += [ "//build/config:ifs-as-needed" ]
+    configs += [ "//build/config/link:ifs-as-needed" ]
 
     # Let this override everything earlier, including this target's ldflags.
     configs += [ "//build/config/hermetic:hermetic_source_set.config" ]
@@ -428,11 +428,11 @@ template("hermetic_source_set") {
 _add_configs = [
   "//build/config/hermetic:no-synthetic-sections",
   "//build/config/hermetic:static-libc++",
-  "//build/config:symbol_no_undefined",
+  "//build/config/link:symbol_no_undefined",
 ]
 _remove_configs = [
   # --icf is not compatible with -r.  ICF will be done in the outer link.
-  "//build/config:icf",
+  "//build/config/link:icf",
 ]
 
 # NOTE(ours): there is no gold-linker branch: //build/config/linker.gni never

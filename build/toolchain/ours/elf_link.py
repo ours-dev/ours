@@ -252,6 +252,7 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--linker", required=True)
     parser.add_argument("--flavor", choices=["lld", "gnu"], default="gnu")
+    parser.add_argument("--check-init-rodata", action="store_true")
     parsed, linker_arguments = parser.parse_known_args()
 
     linker = shutil.which(parsed.linker)
@@ -264,21 +265,20 @@ def main() -> int:
 
     arguments = normalized_arguments(linker_arguments, parsed.flavor)
 
-    violations = check_init_rodata(_link_inputs(arguments))
-    if violations:
-        print(
-            "error: writable data with no relocations in .init.rodata -- the\n"
-            "       declaration is missing `const` (INIT_RODATA only names the\n"
-            "       section; see kernel/include/ours/init.hpp):",
-            file=sys.stderr,
-        )
-        for violation in violations:
-            print(f"       {violation}", file=sys.stderr)
-        return 1
+    if parsed.check_init_rodata:
+        violations = check_init_rodata(_link_inputs(arguments))
+        if violations:
+            print(
+                "error: writable data with no relocations in .init.rodata -- the\n"
+                "       declaration is missing `const` (INIT_RODATA only names the\n"
+                "       section; see kernel/include/ours/init.hpp):",
+                file=sys.stderr,
+            )
+            for violation in violations:
+                print(f"       {violation}", file=sys.stderr)
+            return 1
 
-    os.execv(
-        linker, [linker, *normalized_arguments(linker_arguments, parsed.flavor)]
-    )
+    os.execv(linker, [linker, *arguments])
     return 127
 
 

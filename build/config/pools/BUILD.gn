@@ -1,0 +1,14 @@
+# Copyright 2026 The Ours Authors. All rights reserved.
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+# Ninja concurrency pools, defined once in the default toolchain.
+if (current_toolchain == default_toolchain) {
+  import("//build/toolchain/default_concurrent_jobs.gni")
+
+  # Throttles memory-intensive link actions (especially LTO) independently of
+  # compiles based on host RAM measured at `gn gen` time.
+  pool("highmem") {
+    depth = default_concurrent_jobs.highmem
+  }
+}

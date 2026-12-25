@@ -23,15 +23,14 @@ if (toolchain_environment == "kernel.phys") {
     # `-mabi=lp64d` as an emulation name. The assembler still gets the
     # integer ABI from :abi below.
     configs -= [
-      "//kernel/products:kernel.config",
       "//kernel/phys:phys.config",
       "//build/config:cpu_baseline",
     ]
     configs += [
       "//kernel/arch/riscv:abi",
-      "//build/config:freestanding",
-      "//build/config:static-link",
-      "//build/config:no-pie-link",
+      "//build/config/link:freestanding",
+      "//build/config/link:static-link",
+      "//build/config/link:no-pie-link",
       ":entry.link",
     ]
     ldflags = [ "-nostdlib" ]
