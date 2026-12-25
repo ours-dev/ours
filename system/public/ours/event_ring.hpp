@@ -17,8 +17,7 @@ namespace ours {
 inline constexpr Rights RING_DEFAULT_RIGHTS = Rights::Read | Rights::Write | Rights::Transfer |
                                               Rights::Duplicate | Rights::Mint | Rights::Destroy;
 
-/// Default rights granted on physical IRQ, timer, and signal observer handles minted via
-/// `event_source_create`.
+/// Default rights requested for monotonic timer handles created via `event_source_create`.
 inline constexpr Rights EVENT_SOURCE_DEFAULT_RIGHTS =
     Rights::Read | Rights::Transfer | Rights::Duplicate | Rights::Destroy;
 

@@ -4,7 +4,6 @@
 #include <ours/interrupt.hpp>
 #include <ours/irq/mod.hpp>
 #include <ours/mm/alloc_flags.hpp>
-#include <ours/object/channel_dispatcher.hpp>
 #include <ours/object/endpoint_dispatcher.hpp>
 #include <ours/object/event_ring_dispatcher.hpp>
 #include <ours/object/handle.hpp>
@@ -12,6 +11,7 @@
 #include <ours/object/interrupt_dispatcher.hpp>
 #include <ours/object/interrupt_event_dispatcher.hpp>
 #include <ours/object/port_dispatcher.hpp>
+#include <ours/object/timer_dispatcher.hpp>
 #include <ours/object/virtual_interrupt_dispatcher.hpp>
 #include <ours/object/vmo_dispatcher.hpp>
 #include <ours/platform/isa.hpp>
@@ -1500,7 +1500,7 @@ namespace {
         EXPECT_EQ(25ull, last_val);
     }
 
-    KTEST(EventRing, TimerTokenSignalTokenAndAtomicSqeChain) {
+    KTEST(EventRing, TimerDispatcherAndAtomicSqeChain) {
         ScopedDomainCleanup const cleanup{CLIENT_DOMAIN, SERVER_DOMAIN};
         auto &broker = EventBroker::global();
         DomainTables tables;
@@ -1523,11 +1523,18 @@ namespace {
         ::event_ring::MappedRingEndpoint server_ep{*server_page, server_cap};
         ::event_ring::MappedRingEndpoint client_ep{*client_page, client_cap};
 
-        // 1. TimerToken: ArmAbsolute fires CompletionKind::TimerExpired; Arm + Cancel disarms.
-        ours::Uandle timer_cap = ours::Uandle::Invalid;
-        ASSERT_OK(broker.create_timer_token(
-            SERVER_DOMAIN, ours::Rights::Read | ours::Rights::Destroy, &timer_cap));
-        auto const timer_slot = timer_cap;
+        // 1. TimerDispatcher: ArmAbsolute fires CompletionKind::TimerExpired and asserts
+        // Signals::Signaled; Arm + Cancel disarms; closing the last handle while armed cancels
+        // and releases its reserved ring credit.
+        KernelHandle<object::TimerDispatcher> timer_kh;
+        Rights timer_rights = Rights::None;
+        ASSERT_OK(object::TimerDispatcher::create(&timer_kh, &timer_rights));
+        auto timer_ref = timer_kh.dispatcher();
+        auto timer_handle = Handle::make_uncharged(timer_kh.release(), timer_rights);
+        ASSERT_TRUE(static_cast<bool>(timer_handle));
+        auto const timer_slot = tables.server->add(ustl::move(timer_handle));
+        ASSERT_NE(ours::Uandle::Invalid, timer_slot);
+
         auto const fire_at = static_cast<Instant>(
             (time::SteadyClock::now() + Milliseconds(4)).time_since_epoch().count());
         auto const wait_limit = static_cast<Instant>(
@@ -1543,6 +1550,7 @@ namespace {
                                     wait_limit, &submitted, &cq_ready));
         EXPECT_EQ(1u, submitted);
         EXPECT_EQ(1u, cq_ready);
+        EXPECT_NE(Signals::None, timer_ref->signals() & Signals::Signaled);
 
         u64 timer_badge_seen = 0;
         u64 timer_ts_seen = 0;
@@ -1570,53 +1578,45 @@ namespace {
                                     &submitted, &cq_ready));
         EXPECT_EQ(2u, submitted);
         EXPECT_EQ(0u, cq_ready);
+        EXPECT_EQ(Signals::None, timer_ref->signals() & Signals::Signaled);
 
-        // 2. SignalToken: watch a live Dispatcher for Signals::PeerClosed -> SignalObserved CQE.
-        KernelHandle<object::ChannelDispatcher> ch_a;
-        KernelHandle<object::ChannelDispatcher> ch_b;
-        Rights ch_rights = Rights::None;
-        ASSERT_OK(object::ChannelDispatcher::create(&ch_a, &ch_b, &ch_rights));
-        auto const watched_koid = ch_b.dispatcher()->koid();
+        // 2. Arm timer on the 16-slot ring, saturate the 15 unreserved slots, verify the 16th is
+        // backpressured, then close the last timer handle and confirm credit is immediately freed.
+        auto const client_to_server =
+            tables.give(*tables.server, server_cap, Rights::Write, 0xCA77ull, *tables.client);
+        ASSERT_NE(ours::Uandle::Invalid, client_to_server);
 
-        ours::Uandle sig_cap = ours::Uandle::Invalid;
-        ASSERT_OK(broker.create_signal_token(SERVER_DOMAIN, ch_b.dispatcher(), Signals::PeerClosed,
-                                             ours::Rights::Read | ours::Rights::Destroy, &sig_cap));
-        auto const sig_slot = sig_cap;
         ASSERT_TRUE(server_ep
-                        .push_sq(::event_ring::SubmissionEntry::make_signal_bind(
-                            sig_slot, server_ep.handle(), /*signal_badge=*/0xDEAD'0001ull))
+                        .push_sq(::event_ring::SubmissionEntry::make_timer_arm(
+                            timer_slot, server_ep.handle(), 0x5152ull, far_future))
                         .has_value());
         ASSERT_OK(broker.enter_ring(SERVER_DOMAIN, server_cap, 4, RingEnterOptions::None,
                                     &submitted, &cq_ready));
         EXPECT_EQ(1u, submitted);
-        EXPECT_EQ(0u, cq_ready);
 
-        // Simulate peer handle closure -> raises Signals::PeerClosed on ch_b -> posts SignalObserved!
-        ch_a.dispatcher()->on_zero_handles();
-        ch_a.reset(ustl::Arc<object::ChannelDispatcher>());
+        for (u32 i = 0; i < 16u; ++i) {
+            ASSERT_TRUE(client_ep
+                            .push_sq(::event_ring::SubmissionEntry::make_one_way(
+                                client_to_server, /*ordinal=*/1u, i, i))
+                            .has_value());
+        }
+        ASSERT_OK(broker.enter_ring(CLIENT_DOMAIN, client_cap, 16, RingEnterOptions::None,
+                                    &submitted, &cq_ready));
+        EXPECT_EQ(15u, submitted);
 
-        ::event_ring::SignalObservedPayload sig_payload{};
-        u64 sig_badge_seen = 0;
+        auto closed_timer = tables.server->close(timer_slot);
+        ASSERT_TRUE(static_cast<bool>(closed_timer));
+        closed_timer.reset();
+        timer_ref.reset();
+
+        ASSERT_OK(broker.enter_ring(CLIENT_DOMAIN, client_cap, 16, RingEnterOptions::None,
+                                    &submitted, &cq_ready));
+        EXPECT_EQ(1u, submitted);
+
         ASSERT_TRUE(
-            server_ep
-                .drain_cq(4,
-                          [&](::event_ring::CompletionEntry const &cqe) {
-                              EXPECT_EQ(::event_ring::CompletionKind::SignalObserved, cqe.kind);
-                              sig_badge_seen = cqe.sender_badge;
-                              sig_payload =
-                                  cqe.read_inline<::event_ring::SignalObservedPayload>().value_or(
-                                      ::event_ring::SignalObservedPayload{});
-                          })
-                .has_value());
-        EXPECT_EQ(0xDEAD'0001ull, sig_badge_seen);
-        EXPECT_NE(0u, sig_payload.asserted_signals & std::to_underlying(Signals::PeerClosed));
-        EXPECT_EQ(0u, sig_payload.canceled);
-        EXPECT_EQ(static_cast<i64>(watched_koid), sig_payload.aux_code);
+            server_ep.drain_cq(16, [](::event_ring::CompletionEntry const &) {}).has_value());
 
         // 3. SQE_FLAG_CHAIN: all-or-nothing multi-handle transaction (including Move rollback).
-        auto const client_to_server =
-            tables.give(*tables.server, server_cap, Rights::Write, 0xCA77ull, *tables.client);
-        ASSERT_NE(ours::Uandle::Invalid, client_to_server);
 
         KernelHandle<VmoDispatcher> vmo1;
         KernelHandle<VmoDispatcher> vmo2;

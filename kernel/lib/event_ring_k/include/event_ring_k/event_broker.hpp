@@ -12,8 +12,8 @@
 #include <ours/object/handle.hpp>
 #include <ours/object/handle_table.hpp>
 #include <ours/object/interrupt_dispatcher.hpp>
-#include <ours/object/observer.hpp>
 #include <ours/object/process_dispatcher.hpp>
+#include <ours/object/timer_dispatcher.hpp>
 #include <ours/object/vmo_dispatcher.hpp>
 #include <ours/rights.hpp>
 #include <ours/signals.hpp>
@@ -22,7 +22,6 @@
 #include <ours/sync/mutex.hpp>
 #include <ours/sync/spin_lock.hpp>
 #include <ours/syscall.hpp>
-#include <ours/time/timer.hpp>
 #include <ours/types.hpp>
 
 #include <array>
@@ -62,10 +61,10 @@ namespace ours::event_ring_k {
 ///    buffers (`16..256` entries) that serve it. Its handles carry the badges callers are told
 ///    apart by; a call records the badge it was made under, so that revoke_badge() can find it.
 /// 4. **Exact Reserved-Credit Lossless Flow Control**: Every armed asynchronous Oneshot kernel
-///    source (`object::InterruptDispatcher`, `TimerToken`, `SignalToken`) and every call awaiting its answer keeps one
-///    completion slot set aside on its `EventRing`
-///    (`unreserved_free = total_free - reserved_async_slots`), so no interrupt, timer, signal or
-///    answer is dropped under 100% RPC saturation. A Send the kernel consumes ends in exactly one
+///    source (`object::InterruptDispatcher`, `object::TimerDispatcher`) and every call awaiting
+///    its answer keeps one completion slot set aside on its `EventRing`
+///    (`unreserved_free = total_free - reserved_async_slots`), so no interrupt, timer, or answer
+///    is dropped under 100% RPC saturation. A Send the kernel consumes ends in exactly one
 ///    `RpcResponse` on its reply ring: the server's, or one whose `status` says why there is none.
 /// 5. **Unified Deadlines, HandleTransfer, and Chained Transactions**: `enter_ring` enforces
 ///    monotonic `Instant` deadlines across send backpressure and completion waits, while
@@ -76,8 +75,6 @@ class EventBroker final {
     static constexpr usize MAX_DOMAINS = 64;
     static constexpr usize MAX_QUOTAS = 1024;
     static constexpr usize MAX_RINGS = 64;
-    static constexpr usize MAX_TIMERS = 64;
-    static constexpr usize MAX_SIGNALS = 128;
     static constexpr usize LOCAL_REPLIES_PER_RING = 64;
     static constexpr usize DOMAIN_CAP_SLOTS = 1024;
     static constexpr u32 DOMAIN_QUOTA_LIMIT = 1024;
@@ -117,20 +114,6 @@ class EventBroker final {
                      Rights *ring_rights_out, object::KernelHandle<object::VmoDispatcher> *vmo_out,
                      Rights *vmo_rights_out, SharedPage **page_out = nullptr,
                      u64 *token_io = nullptr) -> Status;
-
-    /// Allocates a monotonic `TimerToken` source handle in |domain_koid| armed and cancelled via
-    /// `TimerOp::{ArmAbsolute, Cancel}` SQEs.
-    [[nodiscard]]
-    auto create_timer_token(KoId domain_koid, Rights rights, ours::Uandle *out,
-                            u64 *token_io = nullptr) -> Status;
-
-    /// Allocates a oneshot `SignalToken` source handle watching |watched| (such as a child
-    /// `ProcessDispatcher` for `Signals::Terminated`) via `object::SignalObserver` upon
-    /// `SignalOp::Bind`.
-    [[nodiscard]]
-    auto create_signal_token(KoId domain_koid, ustl::Arc<object::Dispatcher> watched,
-                             Signals default_signals, Rights rights, ours::Uandle *out,
-                             u64 *token_io = nullptr) -> Status;
 
     /// Atomically removes |handle| from |domain_koid|'s `CapTable` for cross-process transfer
     /// (such as `process_start`), recording whether it held `Rights::Transfer` in |out_had_grant|
@@ -247,39 +230,21 @@ class EventBroker final {
     auto post_irq(KoId domain_koid, ours::Uandle ring_handle, u64 irq_vector, u64 timestamp,
                   u64 *token_io = nullptr) -> Status;
 
-    /// Revokes a domain's root quota node and reclaims all remaining capabilities, timers,
-    /// signals, and pending replies owned by |domain_koid|.
+    /// Revokes a domain's root quota node and reclaims all remaining capabilities and pending
+    /// replies owned by |domain_koid|.
     auto reclaim_domain(KoId domain_koid, u64 sandbox_token = 0) -> void;
 
   private:
     struct DomainTag {};
     struct RingTag {};
-    struct TimerTag {};
-    struct SignalTag {};
 
     using DomainId = ecs_cap::EntityId<DomainTag>;
     using RingId = ecs_cap::EntityId<RingTag>;
-    using TimerId = ecs_cap::EntityId<TimerTag>;
-    using SignalId = ecs_cap::EntityId<SignalTag>;
 
     struct DoomedObjects {
-        std::array<ustl::Arc<object::Dispatcher>, 16> inline_disps{};
-        usize disp_count = 0;
-        ktl::Vec<ustl::Arc<object::Dispatcher>> extra_disps{};
         std::array<ustl::Arc<object::HandleTable>, 4> inline_tables{};
         usize table_count = 0;
         ktl::Vec<ustl::Arc<object::HandleTable>> extra_tables{};
-
-        auto push_disp(ustl::Arc<object::Dispatcher> d) noexcept -> void {
-            if (!d) {
-                return;
-            }
-            if (disp_count < inline_disps.size()) {
-                inline_disps[disp_count++] = ustl::move(d);
-            } else {
-                auto _ = extra_disps.push_back(ustl::move(d));
-            }
-        }
 
         auto push_table(ustl::Arc<object::HandleTable> t) noexcept -> void {
             if (!t) {
@@ -313,16 +278,6 @@ class EventBroker final {
         bool occupied = false;
         u32 generation = 1;
         DomainId owner{};
-    };
-
-    struct TimerMeta {
-        DomainId owner{};
-        u32 manage_refs = 1;
-    };
-
-    struct SignalMeta {
-        DomainId owner{};
-        u32 manage_refs = 1;
     };
 
     struct LocalReplyEntry {
@@ -374,8 +329,8 @@ class EventBroker final {
         u32 live_generation TA_GUARDED(cq_lock) = 0;
         ::event_ring::DynamicRingView view TA_GUARDED(cq_lock){};
         u32 kernel_cq_tail TA_GUARDED(cq_lock) = 0;
-        /// Slots set aside for completions that come later: one for each armed InterruptDispatcher,
-        /// TimerToken or SignalToken bound here, and one for each call awaiting its answer here.
+        /// Slots set aside for completions that come later: one for each armed InterruptDispatcher
+        /// or TimerDispatcher bound here, and one for each call awaiting its answer here.
         u32 reserved_async_slots TA_GUARDED(cq_lock) = 0;
         u32 cq_waiters TA_GUARDED(cq_lock) = 0;
         u64 reply_used_mask TA_GUARDED(cq_lock) = 0;
@@ -384,51 +339,6 @@ class EventBroker final {
 
         sync::Event wake_event{};
         sync::Event space_wake_event{};
-    };
-
-    /// Address-stable monotonic timer actor state (`op_lock` serializes thread-context arm/cancel
-    /// so `timer.cancel()` runs with `state_lock` dropped, preventing timer callback deadlocks).
-    struct TimerRuntime {
-        TimerRuntime() = default;
-        TimerRuntime(TimerRuntime const &) = delete;
-        auto operator=(TimerRuntime const &) -> TimerRuntime & = delete;
-
-        mutable lockdep::Lock<sync::Mutex> op_lock{
-            lockdep::lock_class<struct EventRingTimerOpMutex>()};
-        mutable lockdep::Lock<sync::SpinLock> state_lock{
-            lockdep::lock_class<struct EventRingTimerSpinLock>()};
-        EventBroker *broker = nullptr;
-        std::atomic<u32> fast_generation{0};
-        u32 live_generation TA_GUARDED(state_lock) = 0;
-        RingId bound_ring TA_GUARDED(state_lock){};
-        u64 timer_badge TA_GUARDED(state_lock) = 0;
-        bool credit_reserved TA_GUARDED(state_lock) = false;
-        time::Timer timer{time::ClockId::Monotonic};
-    };
-
-    /// Address-stable generic kernel-object signal actor implementing `object::SignalObserver`.
-    struct SignalRuntime final: public object::SignalObserver {
-        SignalRuntime() = default;
-        SignalRuntime(SignalRuntime const &) = delete;
-        auto operator=(SignalRuntime const &) -> SignalRuntime & = delete;
-
-        auto on_match(Signals signals) -> void override;
-        auto on_cancel(Signals signals) -> void override;
-
-        mutable lockdep::Lock<sync::Mutex> op_lock{
-            lockdep::lock_class<struct EventRingSignalOpMutex>()};
-        mutable lockdep::Lock<sync::SpinLock> state_lock{
-            lockdep::lock_class<struct EventRingSignalSpinLock>()};
-        EventBroker *broker = nullptr;
-        std::atomic<u32> fast_generation{0};
-        u32 live_generation TA_GUARDED(state_lock) = 0;
-        KoId watched_koid = 0;
-        Signals default_signals = Signals::None;
-        ustl::Arc<object::Dispatcher> watched TA_GUARDED(op_lock){};
-        bool attached TA_GUARDED(op_lock) = false;
-        RingId bound_ring TA_GUARDED(state_lock){};
-        u64 signal_badge TA_GUARDED(state_lock) = 0;
-        bool credit_reserved TA_GUARDED(state_lock) = false;
     };
 
     struct DelegatedCapCleanup {
@@ -500,10 +410,8 @@ class EventBroker final {
     [[nodiscard]]
     static auto deliver_ring_irq(void *context, u64 ring_id, u64 key, Instant timestamp) -> bool;
     static auto release_ring_irq_credit(void *context, u64 ring_id) -> void;
-    static auto on_timer_expired(TimerRuntime *rt, time::Timer *timer)
-        -> time::Timer::HandlerResult;
-
-    auto deliver_signal_event(SignalRuntime &sig, Signals signals, bool canceled) noexcept -> void;
+    static auto deliver_ring_timer(void *context, u64 ring_id, u64 key, Instant now) -> void;
+    static auto release_ring_timer_credit(void *context, u64 ring_id) -> void;
 
     [[nodiscard]]
     auto resolve_domain_fast(KoId domain_koid, u64 *token_io,
@@ -527,8 +435,6 @@ class EventBroker final {
     auto activate_ring_runtime(RingId ring_id, DomainId owner, void *base, u32 capacity) noexcept
         -> void;
     auto teardown_ring_runtime(u32 ring_index) noexcept -> void;
-    auto teardown_timer_runtime(u32 timer_index) noexcept -> void;
-    auto teardown_signal_runtime(u32 signal_index, DoomedObjects &doomed) noexcept -> void;
 
     [[nodiscard]]
     auto reserve_async_slot(RingId ring_id) noexcept -> bool;
@@ -613,12 +519,9 @@ class EventBroker final {
         -> bool;
 
     [[nodiscard]]
-    auto route_timer_op(DomainCapSpace &sender_space, ecs_cap::Capability const &timer_cap,
-                        ::event_ring::SubmissionEntry const &sqe) noexcept -> bool;
-
-    [[nodiscard]]
-    auto route_signal_op(DomainCapSpace &sender_space, ecs_cap::Capability const &sig_cap,
-                         ::event_ring::SubmissionEntry const &sqe) noexcept -> bool;
+    auto route_timer_op(DomainCapSpace &sender_space, object::TimerDispatcher &timer_disp,
+                        Rights held_rights, ::event_ring::SubmissionEntry const &sqe) noexcept
+        -> bool;
 
     [[nodiscard]]
     auto route_endpoint_op(DomainCapSpace &sender_space, object::EndpointDispatcher &endpoint,
@@ -656,9 +559,6 @@ class EventBroker final {
                                    DoomedObjects &doomed) noexcept -> void;
 
     TA_REQUIRES(m_lock)
-    auto unbind_actors_for_ring_locked(RingId dead_ring) noexcept -> void;
-
-    TA_REQUIRES(m_lock)
     auto drop_replies_for_ring_locked(RingId dead_ring) noexcept -> void;
 
     TA_REQUIRES(m_lock)
@@ -681,16 +581,12 @@ class EventBroker final {
     auto sweep_all_locked(DoomedObjects &doomed) noexcept -> void;
 
     struct SweepScratch {
-        std::array<u32, MAX_TIMERS> tm{};
-        std::array<u32, MAX_SIGNALS> sig{};
         std::array<DomainId, MAX_DOMAINS> doms{};
     };
 
     std::atomic<u32> m_live_domains{0};
     std::array<std::atomic<DomainCapSpace *>, MAX_DOMAINS> m_domain_spaces{};
     std::array<RingRuntime, MAX_RINGS> m_ring_runtimes{};
-    std::array<TimerRuntime, MAX_TIMERS> m_timer_runtimes{};
-    std::array<SignalRuntime, MAX_SIGNALS> m_signal_runtimes{};
     mutable lockdep::Lock<sync::Mutex> m_lock{lockdep::lock_class<struct EventBrokerLock>()};
 
     // Used exclusively inside sweep_all_locked (under m_lock) so kernel stacks remain small.
@@ -700,8 +596,6 @@ class EventBroker final {
     ecs_cap::QuotaLedger<MAX_QUOTAS> m_quotas{};
     ecs_cap::SoaObjectPool<DomainTag, MAX_DOMAINS, DomainMeta> m_domains TA_GUARDED(m_lock){};
     std::array<RingSlot, MAX_RINGS> m_ring_slots TA_GUARDED(m_lock){};
-    ecs_cap::SoaObjectPool<TimerTag, MAX_TIMERS, TimerMeta> m_timers TA_GUARDED(m_lock){};
-    ecs_cap::SoaObjectPool<SignalTag, MAX_SIGNALS, SignalMeta> m_signals TA_GUARDED(m_lock){};
 };
 } // namespace ours::event_ring_k
 

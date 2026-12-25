@@ -171,6 +171,13 @@ A VMO and not a Channel is first (decided 2026-12-22). A channel handle carries 
 - `commit_fast_inline_run` now routes `HwTokenOp::{Bind, Unbind, Ack, Trigger}` directly on `object::InterruptDispatcher` handles (`Rights::Read` for Bind/Unbind, `Rights::Write` for Ack, `Rights::Signal` for virtual Trigger), and `HandleTransfer` accepts `ObjectType::Interrupt` so servers can delegate interrupt handles with stripped rights (e.g. `Read | Write` without `Signal`).
 - Switched `ddk::irq::take` (`virtio-blk`), `routing_checks`, `shell_tests` (`kv_vault`), `event_ring_test`, and `ipc_bench` to `ours::interrupt_create` / `InterruptDispatcher` handles directly.
 
+### Step 4b, as built (2026-12-25)
+
+- Added `object::TimerDispatcher` in `kernel/object` (`ObjectType::Timer = 66`, default rights `Basic | Read | Write | Destroy`), wrapping `time::Timer` with an opaque `RingSink` delivery target, asserting `Signals::Signaled` on expiry, serializing arm/cancel/teardown on `m_op_lock` with `m_timer.cancel()` outside `m_state_lock`, and releasing any unconsumed ring credit in `cancel()` and `on_zero_handles()`.
+- Removed `TimerToken` and `SignalToken` completely from `EventBroker` and `syscall::event_source_create`: deleted `MAX_TIMERS`, `MAX_SIGNALS`, `TimerRuntime`, `SignalRuntime`, `m_timers`, `m_signals`, `m_timer_runtimes`, `m_signal_runtimes`, `create_timer_token`, `create_signal_token`, `teardown_timer_runtime`, `teardown_signal_runtime`, `route_signal_op`, `deliver_signal_event`, `unbind_actors_for_ring_locked`, and `DoomedObjects::push_disp`.
+- `event_source_create(Uandle::Invalid, EVENT_SOURCE_TIMER, ...)` now creates a `TimerDispatcher` handle directly in the process's `HandleTable` without touching `EventBroker`; passing any object handle returns `Status::BadType`.
+- `commit_fast_inline_run` routes `TimerOp::{ArmAbsolute, Cancel}` directly on `object::TimerDispatcher` handles (`Rights::Read`), leaving zero `0b01` capability types in `EventBroker`. Updated `shell_tests` to wait for `gen1_proc` termination via `object_wait_one`, and updated `EventRing.TimerDispatcherAndAtomicSqeChain` to verify timer expiry, signal assertion, cancel, and credit release on `on_zero_handles()`.
+
 ### Counterparts
 A badge on a shared receiving end is seL4's `seL4_CNode_Mint`, and revoking it is `seL4_CNode_Revoke`. Zircon has neither: a server holds one channel per client and closes it. This is a departure from Zircon, to be recorded in the layering reference if accepted.
 

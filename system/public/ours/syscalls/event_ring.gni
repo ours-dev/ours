@@ -177,12 +177,10 @@ ours_syscalls_event_ring = [
   },
   {
     name = "event_source_create"
-    brief = "Creates an EventRing-bindable timer or signal source handle from |source| and |aux|."
+    brief = "Creates an EventRing-bindable monotonic timer handle from |source| and |aux|."
     doc = [
-      "Mints an EventRing-compatible Uandle from Uandle::Invalid +",
-      "EVENT_SOURCE_TIMER as a monotonic timer source handle, or a waitable",
-      "task handle carrying Rights::Wait (with default signal mask |aux|) as a",
-      "oneshot signal observer handle.",
+      "Creates a monotonic timer handle when |source| is Uandle::Invalid and",
+      "|aux| is EVENT_SOURCE_TIMER.",
     ]
     args = [
       {

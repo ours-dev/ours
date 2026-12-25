@@ -19,8 +19,6 @@
 
 namespace ours::event_ring_k {
 namespace {
-    constexpr Rights ASYNC_SOURCE_MAX_RIGHTS = EVENT_SOURCE_DEFAULT_RIGHTS;
-
     constexpr u32 VALID_RING_ENTER_OPTIONS =
         std::to_underlying(RingEnterOptions::Wait) | std::to_underlying(RingEnterOptions::WaitSend);
 
@@ -35,24 +33,6 @@ namespace {
             return time::Deadline::infinite();
         }
         return time::Deadline::at(TimePoint<>(Nanoseconds(deadline)));
-    }
-
-    [[nodiscard]]
-    constexpr auto check_requested_source_rights(Rights const requested, Rights const max_allowed,
-                                                 Rights *const effective_out) noexcept -> Status {
-        if (requested == Rights::SameRights) {
-            *effective_out = max_allowed;
-            return Status::Ok;
-        }
-        auto const known = requested & VALID_CAP_USER_RIGHTS;
-        if ((std::to_underlying(known) & ~std::to_underlying(max_allowed)) != 0u) {
-            return Status::AccessDenied;
-        }
-        if (has_unknown_cap_user_rights(requested)) {
-            return Status::InvArgs;
-        }
-        *effective_out = requested;
-        return Status::Ok;
     }
 
     [[nodiscard]]
@@ -102,28 +82,6 @@ namespace {
             .ordinal = 0,
         };
         std::memcpy(cqe.payload.data(), &timestamp, sizeof(timestamp));
-        return cqe;
-    }
-
-    [[nodiscard]]
-    auto make_signal_cqe(u64 const signal_badge, Signals const signals, bool const canceled,
-                         KoId const koid) noexcept -> ::event_ring::CompletionEntry {
-        ::event_ring::SignalObservedPayload const payload{
-            .asserted_signals = std::to_underlying(signals),
-            .canceled = canceled ? 1u : 0u,
-            .aux_code = static_cast<i64>(koid),
-        };
-        ::event_ring::CompletionEntry cqe{
-            .kind = ::event_ring::CompletionKind::SignalObserved,
-            .mode = ::event_ring::PayloadMode::Inline,
-            .inline_size = sizeof(payload),
-            .status = 0,
-            .correlation_id = 0,
-            .sender_badge = signal_badge,
-            .reply = ours::Uandle::Invalid,
-            .ordinal = 0,
-        };
-        std::memcpy(cqe.payload.data(), &payload, sizeof(payload));
         return cqe;
     }
 
@@ -486,7 +444,7 @@ auto EventBroker::push_cqe_to_ring(RingId const ring_id, ::event_ring::Completio
 }
 
 // =============================================================================
-// Asynchronous Actor Callbacks (InterruptDispatcher, TimerToken, SignalToken)
+// Asynchronous Actor Callbacks (InterruptDispatcher, TimerDispatcher)
 // =============================================================================
 
 auto EventBroker::deliver_ring_irq(void *const context, u64 const ring_id, u64 const key,
@@ -507,66 +465,26 @@ auto EventBroker::release_ring_irq_credit(void *const context, u64 const ring_id
     static_cast<EventBroker *>(context)->release_async_slots(unpack_ring_id(ring_id));
 }
 
-auto EventBroker::on_timer_expired(TimerRuntime *const rt, time::Timer *const /*timer*/)
-    -> time::Timer::HandlerResult {
-    if (rt == nullptr || rt->broker == nullptr) {
-        return time::Timer::HandlerResult::Handled;
+auto EventBroker::deliver_ring_timer(void *const context, u64 const ring_id, u64 const key,
+                                     Instant const now) -> void {
+    if (context == nullptr) {
+        return;
     }
-    RingId target_ring{};
-    u64 badge = 0;
-    {
-        Guard<sync::SpinLock, IrqSaveAndPreemptDisable> const guard{rt->state_lock};
-        if (rt->live_generation == 0 || !rt->credit_reserved || !rt->bound_ring.alive()) {
-            return time::Timer::HandlerResult::Handled;
-        }
-        target_ring = rt->bound_ring;
-        badge = rt->timer_badge;
-        rt->credit_reserved = false;
-        rt->bound_ring = {};
-    }
-    auto const now = static_cast<u64>(time::SteadyClock::now().time_since_epoch().count());
+    auto *const broker = static_cast<EventBroker *>(context);
+    auto const target_ring = unpack_ring_id(ring_id);
     auto const st =
-        rt->broker->push_cqe_to_ring(target_ring, make_timer_cqe(badge, now),
-                                     /*use_reserved_async=*/true, /*consume_reserved_async=*/true);
+        broker->push_cqe_to_ring(target_ring, make_timer_cqe(key, static_cast<u64>(now)),
+                                 /*use_reserved_async=*/true, /*consume_reserved_async=*/true);
     if (st != Status::Ok) {
-        rt->broker->release_async_slots(target_ring);
-    }
-    return time::Timer::HandlerResult::Handled;
-}
-
-auto EventBroker::SignalRuntime::on_match(Signals const signals) -> void {
-    if (broker != nullptr) {
-        broker->deliver_signal_event(*this, signals, /*canceled=*/false);
+        broker->release_async_slots(target_ring);
     }
 }
 
-auto EventBroker::SignalRuntime::on_cancel(Signals const signals) -> void {
-    if (broker != nullptr) {
-        broker->deliver_signal_event(*this, signals, /*canceled=*/true);
+auto EventBroker::release_ring_timer_credit(void *const context, u64 const ring_id) -> void {
+    if (context == nullptr) {
+        return;
     }
-}
-
-auto EventBroker::deliver_signal_event(SignalRuntime &sig, Signals const signals,
-                                       bool const canceled) noexcept -> void {
-    RingId target_ring{};
-    u64 badge = 0;
-    KoId koid = sig.watched_koid;
-    {
-        Guard<sync::SpinLock, IrqSaveAndPreemptDisable> const guard{sig.state_lock};
-        if (sig.live_generation == 0 || !sig.credit_reserved || !sig.bound_ring.alive()) {
-            return;
-        }
-        target_ring = sig.bound_ring;
-        badge = sig.signal_badge;
-        sig.credit_reserved = false;
-        sig.bound_ring = {};
-    }
-    auto const cqe = make_signal_cqe(badge, signals, canceled, koid);
-    auto const st = push_cqe_to_ring(target_ring, cqe, /*use_reserved_async=*/true,
-                                     /*consume_reserved_async=*/true);
-    if (st != Status::Ok) {
-        release_async_slots(target_ring);
-    }
+    static_cast<EventBroker *>(context)->release_async_slots(unpack_ring_id(ring_id));
 }
 
 // =============================================================================
@@ -616,7 +534,6 @@ auto EventBroker::destroy_ring(u64 const packed_ring_id) noexcept -> void {
         return;
     }
     teardown_ring_runtime(ring_id.index);
-    unbind_actors_for_ring_locked(ring_id);
     drop_replies_for_ring_locked(ring_id);
     auto &slot = m_ring_slots[ring_id.index];
     slot.occupied = false;
@@ -687,61 +604,6 @@ auto EventBroker::teardown_ring_runtime(u32 const ring_index) noexcept -> void {
             call = rt.reply_entries[static_cast<u32>(std::countr_zero(orphaned))];
         }
         fail_call(call, Status::PeerClosed);
-    }
-}
-
-auto EventBroker::teardown_timer_runtime(u32 const timer_index) noexcept -> void {
-    if (timer_index >= MAX_TIMERS) {
-        return;
-    }
-    auto &tm = m_timer_runtimes[timer_index];
-    tm.fast_generation.store(0u, std::memory_order_release);
-    Guard op_guard{tm.op_lock};
-    auto _ = tm.timer.cancel();
-    RingId old_ring{};
-    bool had_credit = false;
-    {
-        Guard<sync::SpinLock, IrqSave> const guard{tm.state_lock};
-        old_ring = tm.bound_ring;
-        had_credit = tm.credit_reserved;
-        tm.live_generation = 0;
-        tm.bound_ring = {};
-        tm.timer_badge = 0;
-        tm.credit_reserved = false;
-    }
-    if (had_credit && old_ring.alive()) {
-        release_async_slots(old_ring);
-    }
-}
-
-auto EventBroker::teardown_signal_runtime(u32 const signal_index, DoomedObjects &doomed) noexcept
-    -> void {
-    if (signal_index >= MAX_SIGNALS) {
-        return;
-    }
-    auto &sig = m_signal_runtimes[signal_index];
-    sig.fast_generation.store(0u, std::memory_order_release);
-    Guard op_guard{sig.op_lock};
-    if (sig.attached && sig.watched) {
-        auto _ = sig.watched->detach_observer(&sig, nullptr);
-        sig.attached = false;
-    }
-    RingId old_ring{};
-    bool had_credit = false;
-    {
-        Guard<sync::SpinLock, IrqSave> const guard{sig.state_lock};
-        old_ring = sig.bound_ring;
-        had_credit = sig.credit_reserved;
-        sig.live_generation = 0;
-        sig.bound_ring = {};
-        sig.signal_badge = 0;
-        sig.credit_reserved = false;
-    }
-    if (had_credit && old_ring.alive()) {
-        release_async_slots(old_ring);
-    }
-    if (sig.watched) {
-        doomed.push_disp(ustl::move(sig.watched));
     }
 }
 
@@ -949,188 +811,17 @@ auto EventBroker::create_ring(KoId const domain_koid, RingCreateOptions const op
     return Status::Ok;
 }
 
-auto EventBroker::create_timer_token(KoId const domain_koid, Rights const rights,
-                                     ours::Uandle *const out, u64 *const token_io) -> Status {
-    if (domain_koid == 0 || out == nullptr) {
-        return Status::InvArgs;
-    }
-    Rights effective = Rights::None;
-    if (auto const st = check_requested_source_rights(rights, ASYNC_SOURCE_MAX_RIGHTS, &effective);
-        st != Status::Ok) {
-        return st;
-    }
-
-    Guard guard{m_lock};
-    auto const domain_id = ensure_domain_locked(domain_koid, token_io);
-    if (!domain_id.has_value()) {
-        return domain_id.error();
-    }
-    auto *const space = m_domain_spaces[domain_id->index].load(std::memory_order_relaxed);
-    auto const domain_meta = m_domains.column<DomainMeta>(*domain_id);
-    if (space == nullptr || !domain_meta.has_value()) {
-        return Status::InternalError;
-    }
-    auto const quota = (*domain_meta)->root_quota;
-
-    auto const tm_id =
-        m_timers.allocate(m_quotas, quota, TimerMeta{.owner = *domain_id, .manage_refs = 1});
-    if (!tm_id.has_value()) {
-        return to_status(tm_id.error());
-    }
-    {
-        auto &tm = m_timer_runtimes[tm_id->index];
-        Guard<sync::SpinLock, IrqSave> const st_guard{tm.state_lock};
-        tm.broker = this;
-        tm.live_generation = tm_id->generation;
-        tm.bound_ring = {};
-        tm.timer_badge = 0;
-        tm.credit_reserved = false;
-        tm.fast_generation.store(tm_id->generation, std::memory_order_release);
-    }
-
-    auto const cap = ecs_cap::Capability::make(
-        ecs_cap::PrimitiveKind::TimerToken,
-        user_rights_to_ecs_for_kind(ecs_cap::PrimitiveKind::TimerToken, effective), tm_id->index,
-        tm_id->generation, quota, /*badge=*/0);
-    auto const slot = space->caps.insert_reclaiming(cap, m_quotas);
-    if (!slot.has_value()) {
-        teardown_timer_runtime(tm_id->index);
-        auto _ = m_timers.destroy(m_quotas, *tm_id);
-        return to_status(slot.error());
-    }
-    *out = slot_to_cap_uandle(*slot);
-    return Status::Ok;
-}
-
-auto EventBroker::create_signal_token(KoId const domain_koid, ustl::Arc<object::Dispatcher> watched,
-                                      Signals const default_signals, Rights const rights,
-                                      ours::Uandle *const out, u64 *const token_io) -> Status {
-    if (domain_koid == 0 || !watched || out == nullptr) {
-        return Status::InvArgs;
-    }
-    Rights effective = Rights::None;
-    if (auto const st = check_requested_source_rights(rights, ASYNC_SOURCE_MAX_RIGHTS, &effective);
-        st != Status::Ok) {
-        return st;
-    }
-
-    DoomedObjects doomed{};
-    {
-        Guard guard{m_lock};
-        auto const domain_id = ensure_domain_locked(domain_koid, token_io);
-        if (!domain_id.has_value()) {
-            return domain_id.error();
-        }
-        auto *const space = m_domain_spaces[domain_id->index].load(std::memory_order_relaxed);
-        auto const domain_meta = m_domains.column<DomainMeta>(*domain_id);
-        if (space == nullptr || !domain_meta.has_value()) {
-            return Status::InternalError;
-        }
-        auto const quota = (*domain_meta)->root_quota;
-
-        auto const sig_id =
-            m_signals.allocate(m_quotas, quota, SignalMeta{.owner = *domain_id, .manage_refs = 1});
-        if (!sig_id.has_value()) {
-            return to_status(sig_id.error());
-        }
-        {
-            auto &sig = m_signal_runtimes[sig_id->index];
-            Guard op_guard{sig.op_lock};
-            sig.broker = this;
-            sig.watched_koid = watched->koid();
-            sig.default_signals = default_signals;
-            sig.watched = ustl::move(watched);
-            sig.attached = false;
-            {
-                Guard<sync::SpinLock, IrqSave> const st_guard{sig.state_lock};
-                sig.live_generation = sig_id->generation;
-                sig.bound_ring = {};
-                sig.signal_badge = 0;
-                sig.credit_reserved = false;
-            }
-            sig.fast_generation.store(sig_id->generation, std::memory_order_release);
-        }
-
-        auto const cap = ecs_cap::Capability::make(
-            ecs_cap::PrimitiveKind::SignalToken,
-            user_rights_to_ecs_for_kind(ecs_cap::PrimitiveKind::SignalToken, effective),
-            sig_id->index, sig_id->generation, quota, /*badge=*/0);
-        auto const slot = space->caps.insert_reclaiming(cap, m_quotas);
-        if (!slot.has_value()) {
-            teardown_signal_runtime(sig_id->index, doomed);
-            auto _ = m_signals.destroy(m_quotas, *sig_id);
-            return to_status(slot.error());
-        }
-        *out = slot_to_cap_uandle(*slot);
-    }
-    return Status::Ok;
-}
-
 // =============================================================================
 // Capability Duplication, Minting, Grant, Frame VMO, Closing, and Revocation
 // =============================================================================
 
-auto EventBroker::retain_manage_ref_locked(ecs_cap::Capability const &cap) noexcept -> bool {
-    switch (cap.kind) {
-        case ecs_cap::PrimitiveKind::TimerToken: {
-            auto const meta = m_timers.column<TimerMeta>(
-                TimerId{.index = cap.entity_index, .generation = cap.entity_generation});
-            if (!meta.has_value()) {
-                return false;
-            }
-            ++(*meta)->manage_refs;
-            return true;
-        }
-        case ecs_cap::PrimitiveKind::SignalToken: {
-            auto const meta = m_signals.column<SignalMeta>(
-                SignalId{.index = cap.entity_index, .generation = cap.entity_generation});
-            if (!meta.has_value()) {
-                return false;
-            }
-            ++(*meta)->manage_refs;
-            return true;
-        }
-        default:
-            return false;
-    }
+auto EventBroker::retain_manage_ref_locked(ecs_cap::Capability const & /*cap*/) noexcept -> bool {
+    return false;
 }
 
-auto EventBroker::release_manage_ref_locked(ecs_cap::Capability const &cap,
-                                            bool const force_destroy,
-                                            DoomedObjects &doomed) noexcept -> void {
-    switch (cap.kind) {
-        case ecs_cap::PrimitiveKind::TimerToken: {
-            TimerId const tm_id{.index = cap.entity_index, .generation = cap.entity_generation};
-            if (auto const meta = m_timers.column<TimerMeta>(tm_id); meta.has_value()) {
-                if (!force_destroy && (*meta)->manage_refs > 1u) {
-                    --(*meta)->manage_refs;
-                    return;
-                }
-                (*meta)->manage_refs = 0u;
-                if (m_timers.destroy(m_quotas, tm_id).has_value()) {
-                    teardown_timer_runtime(tm_id.index);
-                }
-            }
-            break;
-        }
-        case ecs_cap::PrimitiveKind::SignalToken: {
-            SignalId const sig_id{.index = cap.entity_index, .generation = cap.entity_generation};
-            if (auto const meta = m_signals.column<SignalMeta>(sig_id); meta.has_value()) {
-                if (!force_destroy && (*meta)->manage_refs > 1u) {
-                    --(*meta)->manage_refs;
-                    return;
-                }
-                (*meta)->manage_refs = 0u;
-                if (m_signals.destroy(m_quotas, sig_id).has_value()) {
-                    teardown_signal_runtime(sig_id.index, doomed);
-                }
-            }
-            break;
-        }
-        default:
-            break;
-    }
-}
+auto EventBroker::release_manage_ref_locked(ecs_cap::Capability const & /*cap*/,
+                                            bool const /*force_destroy*/,
+                                            DoomedObjects & /*doomed*/) noexcept -> void {}
 
 auto EventBroker::duplicate_cap(KoId const domain_koid, ours::Uandle const src_handle,
                                 Rights const rights, ours::Uandle *const out, u64 *const token_io)
@@ -1739,6 +1430,12 @@ auto EventBroker::commit_fast_inline_run(DomainCapSpace &sender_space,
                     return route_interrupt_op(sender_space, *irq_disp, held_rights, sqe)
                                ? RouteOutcome::Delivered
                                : RouteOutcome::Rejected;
+                } else if (auto timer_disp = named.downcast<object::TimerDispatcher>();
+                           timer_disp && sqe.op == ::event_ring::SubmissionOp::OneWay) {
+                    *committed_out = 1u;
+                    return route_timer_op(sender_space, *timer_disp, held_rights, sqe)
+                               ? RouteOutcome::Delivered
+                               : RouteOutcome::Rejected;
                 } else {
                     return RouteOutcome::Rejected;
                 }
@@ -1778,32 +1475,6 @@ auto EventBroker::commit_fast_inline_run(DomainCapSpace &sender_space,
             }
             dst_ring = *chosen;
         } else {
-            auto const target_any =
-                sender_space.caps.resolve(cap_uandle_to_slot(sqe.target), ecs_cap::Rights::None);
-            if (!target_any.has_value() || !m_quotas.is_active(target_any->quota)) {
-                if (send_len == 0u) {
-                    return RouteOutcome::Rejected;
-                }
-                break;
-            }
-
-            // Dispatch local actor commands (TimerToken, SignalToken).
-            if (target_any->kind == ecs_cap::PrimitiveKind::TimerToken) {
-                if (send_len > 0u) {
-                    break;
-                }
-                *committed_out = 1u;
-                return route_timer_op(sender_space, *target_any, sqe) ? RouteOutcome::Delivered
-                                                                      : RouteOutcome::Rejected;
-            }
-            if (target_any->kind == ecs_cap::PrimitiveKind::SignalToken) {
-                if (send_len > 0u) {
-                    break;
-                }
-                *committed_out = 1u;
-                return route_signal_op(sender_space, *target_any, sqe) ? RouteOutcome::Delivered
-                                                                       : RouteOutcome::Rejected;
-            }
             if (send_len == 0u) {
                 return RouteOutcome::Rejected;
             }
@@ -2067,39 +1738,16 @@ auto EventBroker::route_interrupt_op(DomainCapSpace &sender_space,
     return false;
 }
 
-auto EventBroker::route_timer_op(DomainCapSpace &sender_space, ecs_cap::Capability const &timer_cap,
+auto EventBroker::route_timer_op(DomainCapSpace &sender_space, object::TimerDispatcher &timer_disp,
+                                 Rights const held_rights,
                                  ::event_ring::SubmissionEntry const &sqe) noexcept -> bool {
-    if (sqe.op != ::event_ring::SubmissionOp::OneWay ||
-        !ecs_cap::has_all(timer_cap.rights, ecs_cap::Rights::Receive) ||
-        !m_quotas.is_active(timer_cap.quota) || timer_cap.entity_index >= MAX_TIMERS) {
-        return false;
-    }
-    auto &tm = m_timer_runtimes[timer_cap.entity_index];
-    if (tm.fast_generation.load(std::memory_order_acquire) != timer_cap.entity_generation) {
+    if (sqe.op != ::event_ring::SubmissionOp::OneWay || !(held_rights & Rights::Read)) {
         return false;
     }
     auto const op = static_cast<::event_ring::TimerOp>(sqe.ordinal);
 
-    Guard op_guard{tm.op_lock};
-    if (tm.fast_generation.load(std::memory_order_acquire) != timer_cap.entity_generation) {
-        return false;
-    }
-
     if (op == ::event_ring::TimerOp::Cancel) {
-        auto _ = tm.timer.cancel();
-        RingId old_ring{};
-        bool had_credit = false;
-        {
-            Guard<sync::SpinLock, IrqSave> const guard{tm.state_lock};
-            old_ring = tm.bound_ring;
-            had_credit = tm.credit_reserved;
-            tm.bound_ring = {};
-            tm.timer_badge = 0;
-            tm.credit_reserved = false;
-        }
-        if (had_credit && old_ring.alive()) {
-            release_async_slots(old_ring);
-        }
+        timer_disp.cancel();
         return true;
     }
 
@@ -2113,142 +1761,23 @@ auto EventBroker::route_timer_op(DomainCapSpace &sender_space, ecs_cap::Capabili
             return false;
         }
 
-        // Cancel any previous arming with state_lock dropped before reserving the new credit.
-        auto _ = tm.timer.cancel();
-        RingId old_ring{};
-        bool had_credit = false;
-        {
-            Guard<sync::SpinLock, IrqSave> const guard{tm.state_lock};
-            old_ring = tm.bound_ring;
-            had_credit = tm.credit_reserved;
-            tm.bound_ring = {};
-            tm.credit_reserved = false;
-        }
-        if (had_credit && old_ring.alive()) {
-            release_async_slots(old_ring);
-        }
-
+        // Cancel any previous arming first so re-arming on a full ring releases its old slot
+        // before reserving the new credit.
+        timer_disp.cancel();
         if (!reserve_async_slot(target_ring)) {
             return false;
         }
-        {
-            Guard<sync::SpinLock, IrqSave> const guard{tm.state_lock};
-            if (tm.live_generation != timer_cap.entity_generation) {
-                release_async_slots(target_ring);
-                return false;
-            }
-            tm.bound_ring = target_ring;
-            tm.timer_badge = arm_req->timer_badge;
-            tm.credit_reserved = true;
-        }
-        tm.timer.activate(to_kernel_deadline(arm_req->deadline), &EventBroker::on_timer_expired,
-                          &tm);
-        return true;
-    }
-    return false;
-}
-
-auto EventBroker::route_signal_op(DomainCapSpace &sender_space, ecs_cap::Capability const &sig_cap,
-                                  ::event_ring::SubmissionEntry const &sqe) noexcept -> bool {
-    if (sqe.op != ::event_ring::SubmissionOp::OneWay ||
-        !ecs_cap::has_all(sig_cap.rights, ecs_cap::Rights::Receive) ||
-        !m_quotas.is_active(sig_cap.quota) || sig_cap.entity_index >= MAX_SIGNALS) {
-        return false;
-    }
-    auto &sig = m_signal_runtimes[sig_cap.entity_index];
-    if (sig.fast_generation.load(std::memory_order_acquire) != sig_cap.entity_generation) {
-        return false;
-    }
-    auto const op = static_cast<::event_ring::SignalOp>(sqe.ordinal);
-
-    Guard op_guard{sig.op_lock};
-    if (sig.fast_generation.load(std::memory_order_acquire) != sig_cap.entity_generation ||
-        !sig.watched) {
-        return false;
-    }
-
-    if (op == ::event_ring::SignalOp::Unbind) {
-        if (sig.attached) {
-            auto _ = sig.watched->detach_observer(&sig, nullptr);
-            sig.attached = false;
-        }
-        RingId old_ring{};
-        bool had_credit = false;
-        {
-            Guard<sync::SpinLock, IrqSave> const guard{sig.state_lock};
-            old_ring = sig.bound_ring;
-            had_credit = sig.credit_reserved;
-            sig.bound_ring = {};
-            sig.signal_badge = 0;
-            sig.credit_reserved = false;
-        }
-        if (had_credit && old_ring.alive()) {
-            release_async_slots(old_ring);
-        }
-        return true;
-    }
-
-    if (op == ::event_ring::SignalOp::Bind) {
-        auto const bind_req = sqe.read_inline<::event_ring::SignalBindPayload>();
-        if (!bind_req.has_value() || bind_req->reserved != 0u) {
+        object::TimerDispatcher::RingSink const sink{
+            .deliver = &EventBroker::deliver_ring_timer,
+            .release = &EventBroker::release_ring_timer_credit,
+            .context = this,
+            .ring_id = pack_ring_id(target_ring),
+            .key = arm_req->timer_badge,
+        };
+        if (timer_disp.arm_ring(to_kernel_deadline(arm_req->deadline), sink) != Status::Ok) {
+            release_async_slots(target_ring);
             return false;
         }
-        RingId target_ring{};
-        if (resolve_ring(sender_space, sqe.aux, &target_ring) != Status::Ok) {
-            return false;
-        }
-
-        Signals const mask = bind_req->trigger_signals != 0u
-                                 ? static_cast<Signals>(bind_req->trigger_signals)
-                                 : sig.default_signals;
-        if (mask == Signals::None) {
-            return false;
-        }
-
-        if (sig.attached) {
-            auto _ = sig.watched->detach_observer(&sig, nullptr);
-            sig.attached = false;
-        }
-        RingId old_ring{};
-        bool had_credit = false;
-        {
-            Guard<sync::SpinLock, IrqSave> const guard{sig.state_lock};
-            old_ring = sig.bound_ring;
-            had_credit = sig.credit_reserved;
-            sig.bound_ring = {};
-            sig.credit_reserved = false;
-        }
-        if (had_credit && old_ring.alive()) {
-            release_async_slots(old_ring);
-        }
-
-        if (!reserve_async_slot(target_ring)) {
-            return false;
-        }
-        {
-            Guard<sync::SpinLock, IrqSave> const guard{sig.state_lock};
-            if (sig.live_generation != sig_cap.entity_generation) {
-                release_async_slots(target_ring);
-                return false;
-            }
-            sig.bound_ring = target_ring;
-            sig.signal_badge = bind_req->signal_badge;
-            sig.credit_reserved = true;
-        }
-        if (sig.watched->attach_observer(&sig, &sig, mask) != Status::Ok) {
-            bool release = false;
-            {
-                Guard<sync::SpinLock, IrqSave> const guard{sig.state_lock};
-                release = sig.credit_reserved;
-                sig.bound_ring = {};
-                sig.credit_reserved = false;
-            }
-            if (release) {
-                release_async_slots(target_ring);
-            }
-            return false;
-        }
-        sig.attached = true;
         return true;
     }
     return false;
@@ -3064,21 +2593,9 @@ auto EventBroker::derive_session_quota_locked(ecs_cap::QuotaId const parent) noe
     return *derived;
 }
 
-auto EventBroker::is_live_entity_locked(ecs_cap::Capability const &cap) const noexcept -> bool {
-    switch (cap.kind) {
-        case ecs_cap::PrimitiveKind::TimerToken:
-            return m_timers
-                .column<TimerMeta>(
-                    TimerId{.index = cap.entity_index, .generation = cap.entity_generation})
-                .has_value();
-        case ecs_cap::PrimitiveKind::SignalToken:
-            return m_signals
-                .column<SignalMeta>(
-                    SignalId{.index = cap.entity_index, .generation = cap.entity_generation})
-                .has_value();
-        default:
-            return false;
-    }
+auto EventBroker::is_live_entity_locked(ecs_cap::Capability const & /*cap*/) const noexcept
+    -> bool {
+    return false;
 }
 
 auto EventBroker::rollback_delegated_payload(DelegatedCapCleanup &cleanup) noexcept -> void {
@@ -3496,48 +3013,6 @@ auto EventBroker::prepare_delegated_payload(DomainId const sender_domain,
     return true;
 }
 
-auto EventBroker::unbind_actors_for_ring_locked(RingId const dead_ring) noexcept -> void {
-    for (u32 i = 0; i < MAX_TIMERS; ++i) {
-        auto &tm = m_timer_runtimes[i];
-        if (tm.fast_generation.load(std::memory_order_acquire) == 0u) {
-            continue;
-        }
-        Guard op_guard{tm.op_lock};
-        bool matched = false;
-        {
-            Guard<sync::SpinLock, IrqSave> const guard{tm.state_lock};
-            matched = (tm.bound_ring == dead_ring);
-        }
-        if (matched) {
-            auto _ = tm.timer.cancel();
-            Guard<sync::SpinLock, IrqSave> const guard{tm.state_lock};
-            tm.bound_ring = {};
-            tm.credit_reserved = false;
-        }
-    }
-    for (u32 i = 0; i < MAX_SIGNALS; ++i) {
-        auto &sig = m_signal_runtimes[i];
-        if (sig.fast_generation.load(std::memory_order_acquire) == 0u) {
-            continue;
-        }
-        Guard op_guard{sig.op_lock};
-        bool matched = false;
-        {
-            Guard<sync::SpinLock, IrqSave> const guard{sig.state_lock};
-            matched = (sig.bound_ring == dead_ring);
-        }
-        if (matched) {
-            if (sig.attached && sig.watched) {
-                auto _ = sig.watched->detach_observer(&sig, nullptr);
-                sig.attached = false;
-            }
-            Guard<sync::SpinLock, IrqSave> const guard{sig.state_lock};
-            sig.bound_ring = {};
-            sig.credit_reserved = false;
-        }
-    }
-}
-
 auto EventBroker::drop_replies_for_ring_locked(RingId const dead_ring) noexcept -> void {
     for (u32 r = 0; r < MAX_RINGS; ++r) {
         auto &rt = m_ring_runtimes[r];
@@ -3568,18 +3043,6 @@ auto EventBroker::sweep_all_locked(DoomedObjects &doomed) noexcept -> void {
     fail_revoked_replies_locked();
 
     auto &scratch = m_sweep_scratch;
-
-    usize nr_tm = 0;
-    auto _ = m_timers.sweep_revoked(m_quotas, [&](u32 const idx) { scratch.tm[nr_tm++] = idx; });
-    for (usize i = 0; i < nr_tm; ++i) {
-        teardown_timer_runtime(scratch.tm[i]);
-    }
-
-    usize nr_sig = 0;
-    auto _ = m_signals.sweep_revoked(m_quotas, [&](u32 const idx) { scratch.sig[nr_sig++] = idx; });
-    for (usize i = 0; i < nr_sig; ++i) {
-        teardown_signal_runtime(scratch.sig[i], doomed);
-    }
 
     usize nr_live_doms = 0;
     m_domains.for_each_live([&](DomainId const id) { scratch.doms[nr_live_doms++] = id; });

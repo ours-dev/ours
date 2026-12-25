@@ -8927,44 +8927,21 @@ auto check_kv_vault_multiprocess(shell::tests::Inputs const &inputs) -> void {
             ok &= drained.has_value() && *drained == 1u && timer_badge_seen == 0x71AEull;
             ok &= ours::uandle_close(timer_cap) == Status::Ok;
 
-            // 3. Supervise child ProcessDispatcher exit via signal source over EventRing, kill
-            // Generation 1 while parked in ring_enter(Wait), and verify O(1) domain sweep.
-            auto const gen1_koid = koid_of(gen1_proc);
-            Uandle proc_sig_cap = Uandle::Invalid;
-            ok &= expect(
-                "shell: event_source_create(gen1_proc signal source) = ",
-                ours::event_source_create(gen1_proc, std::to_underlying(ours::Signals::Terminated),
-                                          ours::EVENT_SOURCE_DEFAULT_RIGHTS, &proc_sig_cap),
-                Status::Ok);
-            ok &= client_ep
-                      .push_sq(event_ring::SubmissionEntry::make_signal_bind(
-                          proc_sig_cap, client_ep.handle(), 0xDEAD'CE11ull))
-                      .has_value();
-            ok &= ours::ring_enter(client_cap, 4, RingEnterOptions::None, &submitted, &cq_ready) ==
-                      Status::Ok &&
-                  submitted == 1u;
-
+            // 3. Supervise child ProcessDispatcher exit via object_wait_one (SignalToken removed),
+            // kill Generation 1 while parked in ring_enter(Wait), and verify handle teardown.
+            ok &= expect("shell: event_source_create(gen1_proc rejected without SignalToken) = ",
+                         ours::event_source_create(gen1_proc,
+                                                   std::to_underlying(ours::Signals::Terminated),
+                                                   ours::EVENT_SOURCE_DEFAULT_RIGHTS, &bad_cap),
+                         Status::BadType);
             ok &= expect("shell: task_kill(kv_vault gen1) = ", ours::task_kill(gen1_proc),
                          Status::Ok);
-            ok &= expect("shell: ring_enter(Wait for gen1 SignalObserved) = ",
-                         ours::ring_enter(client_cap, 0, RingEnterOptions::Wait,
-                                          ours::clock_get_monotonic() + 3'000'000'000, &submitted,
-                                          &cq_ready),
+            ours::Signals gen1_observed = ours::Signals::None;
+            ok &= expect("shell: object_wait_one(kv_vault gen1 Terminated) = ",
+                         ours::object_wait_one(gen1_proc, ours::Signals::Terminated,
+                                               ours::INSTANT_INFINITE, &gen1_observed),
                          Status::Ok);
-            event_ring::SignalObservedPayload proc_exit{};
-            u64 proc_sig_badge = 0;
-            drained = client_ep.drain_cq(4, [&](event_ring::CompletionEntry const &cqe) {
-                if (cqe.kind == event_ring::CompletionKind::SignalObserved) {
-                    proc_sig_badge = cqe.sender_badge;
-                    proc_exit = cqe.read_inline<event_ring::SignalObservedPayload>().value_or(
-                        event_ring::SignalObservedPayload{});
-                }
-            });
-            ok &= drained.has_value() && *drained == 1u && proc_sig_badge == 0xDEAD'CE11ull &&
-                  (proc_exit.asserted_signals & std::to_underlying(ours::Signals::Terminated)) !=
-                      0u &&
-                  proc_exit.canceled == 0u && proc_exit.aux_code == static_cast<i64>(gen1_koid);
-            ok &= ours::uandle_close(proc_sig_cap) == Status::Ok;
+            ok &= (gen1_observed & ours::Signals::Terminated) != ours::Signals::None;
             ok &= ours::uandle_close(ep_alice_send) == Status::Ok;
             ok &= ours::uandle_close(ep_cap) == Status::Ok;
             ok &= ours::uandle_close(gen1_proc) == Status::Ok;
