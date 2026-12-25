@@ -78,7 +78,7 @@ One command builds the kernel and the user programs, runs the host tests and boo
 What it does:
 
 - It builds `out/bringup.x86` with `prebuilt/ninja`. A full build takes about 40 seconds with a cold compiler cache and about 6 with a warm one.
-- It boots the two images side by side under QEMU, an emulator that runs the image as a virtual PC (`scripts/qemu_boot.py` starts it through GRUB, a boot loader, as real hardware would boot), and stops each as soon as its verdict is in. Booting takes about 25 seconds end to end.
+- It boots the two images side by side under QEMU, an emulator that runs the image as a virtual PC (`./ours qemu` starts it through GRUB, a boot loader, as real hardware would boot), and stops each as soon as its verdict is in. Booting takes about 25 seconds end to end.
 - While they boot it runs the host tests.
 - It prints one line per image and one for the host tests, and a last line saying where the serial logs are. Exit code 0 means everything passed.
 
@@ -146,8 +146,8 @@ If `prebuilt/` is empty, start with [00-setup.md](00-setup.md). Then follow [The
 
 ## Sources
 
-- `.agents/skills/verify/scripts/boot_check.py` and the documentation named above: the command, its options, the images, the lines the dev image must print, and the form of its output.
-- `scripts/qemu_boot.py`: how QEMU and GRUB boot an image.
+- `./ours test` and the documentation named above: the command, its options, the images, the lines the dev image must print, and the form of its output.
+- `./ours qemu`: how QEMU and GRUB boot an image.
 - `examples/echo/echo_server.cpp`, `examples/echo/BUILD.gn`, `examples/echo/protocol/include/ours_examples_echo/ours_examples_echo.hpp`: the running example.
 - `kernel/products/image/dev/BUILD.gn`, `kernel/products/image/dev.dbg_1/BUILD.gn`: which program each image starts, and the dev image's root manifest.
 - `system/service/init/test/routing_checks/routing_checks.cpp`: what the client of `echo` checks.

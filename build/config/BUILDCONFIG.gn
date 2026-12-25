@@ -23,7 +23,7 @@ declare_args() {
 
   # The product to build; must match //products/<name>.gni.  The root
   # default target depends on //products/$ours_product:$ours_product.
-  # Selected with: tools/set.py <product>.<arch>
+  # Selected with: ./ours configure <product>.<arch>
   ours_product = "bringup"
 }
 

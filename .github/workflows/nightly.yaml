@@ -29,7 +29,7 @@ jobs:
       - name: python
         run: |
           python3 -m venv .venv
-          .venv/bin/pip install --quiet -r scripts/requirements.txt
+          .venv/bin/pip install --quiet -r tools/ours/setup/requirements.txt
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
 
       - id: prebuilt
@@ -38,9 +38,9 @@ jobs:
           path: prebuilt
           key: prebuilt-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('build/prebuilt.json') }}
       - if: steps.prebuilt.outputs.cache-hit == 'true'
-        run: python3 scripts/fetch_prebuilt.py --check
+        run: ./ours setup prebuilt --check
       - if: steps.prebuilt.outputs.cache-hit != 'true'
-        run: python3 scripts/fetch_prebuilt.py
+        run: ./ours setup prebuilt
       - if: steps.prebuilt.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:

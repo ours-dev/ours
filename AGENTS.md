@@ -15,7 +15,7 @@ Agent-facing resources live under `.agents/`:
 - `.agents/evals/` — Skill-trigger evaluation cases and harness; see
   `.agents/evals/README.md` for how to run them.
 - `.agents/TOOLS.md` — Catalog of ready-made repository tools
-  (`scripts/`, `tools/`, `prebuilt/`, LSP/MCP). Check it before writing
+  (`./ours`, `tools/`, `prebuilt/`, LSP/MCP). Check it before writing
   ad-hoc scripts.
 
 ## Talking Loop

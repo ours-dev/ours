@@ -12,7 +12,7 @@ It describes the one machine the project is built on, and says where it has not 
 
 ## How the build finds its tools
 
-The build never looks for a tool on your `PATH`. It names fixed paths under `prebuilt/` in the checkout, and the scripts that boot an image do the same. A checkout under `.worktrees/` links its `prebuilt/` to the main checkout's (`scripts/new_worktree.py`), so one `prebuilt/` serves every worktree.
+The build never looks for a tool on your `PATH`. It names fixed paths under `prebuilt/` in the checkout, and the scripts that boot an image do the same. A checkout under `.worktrees/` links its `prebuilt/` to the main checkout's (`./ours worktree`), so one `prebuilt/` serves every worktree.
 
 Three rules follow from how the repository is run:
 
@@ -28,16 +28,16 @@ The versions are those on the reference machine, read from the tools themselves.
 
 | Path under `prebuilt/` | What it is | Version | Read by |
 |---|---|---|---|
-| `clang/llvm-23/` | Clang and LLVM for macOS on arm64: `bin/` (`clang`, `clang++`, `ld.lld`, `llvm-ar`, `llvm-strip`, `llvm-readelf`, `llvm-objcopy`, `clang-format`, `clang-tidy` and the rest), the C++ library's headers in `include/c++/v1`, and the compiler runtime in `lib/clang/23/lib/` | 23.1.0-rc3 | `build/config/compiler/clang.gni`, `tools/set.py` |
+| `clang/llvm-23/` | Clang and LLVM for macOS on arm64: `bin/` (`clang`, `clang++`, `ld.lld`, `llvm-ar`, `llvm-strip`, `llvm-readelf`, `llvm-objcopy`, `clang-format`, `clang-tidy` and the rest), the C++ library's headers in `include/c++/v1`, and the compiler runtime in `lib/clang/23/lib/` | 23.1.0-rc3 | `build/config/compiler/clang.gni`, `./ours configure` |
 | `clang/llvm-23/lib/clang/23/lib/x86_64-unknown-none-elf/libclang_rt.builtins.a` | The compiler runtime the x86-64 kernel links; one file, copied in by hand | from the 23.1.0-rc3 release | `build/config/compiler/clang.gni`, the kernel's link |
 | `gn/gn` | The build generator | 2530 (`e0a6ab04a113`) | every script that builds |
 | `ninja/ninja` | The build tool | 1.13.2 | every script that builds |
-| `qemu/` | QEMU and the libraries it needs: `bin/qemu-system-x86_64`, `lib/`, `share/qemu/` | 11.1.1 | `scripts/qemu_boot.py` |
-| `grub/` | GRUB for x86-64 and what it needs: `bin/x86_64-elf-grub-mkimage`, `lib/x86_64-elf/grub/x86_64-efi/`, and the `mtools` that make the boot disk | 2.12 | `scripts/qemu_boot.py` |
+| `qemu/` | QEMU and the libraries it needs: `bin/qemu-system-x86_64`, `lib/`, `share/qemu/` | 11.1.1 | `./ours qemu` |
+| `grub/` | GRUB for x86-64 and what it needs: `bin/x86_64-elf-grub-mkimage`, `lib/x86_64-elf/grub/x86_64-efi/`, and the `mtools` that make the boot disk | 2.12 | `./ours qemu` |
 | `gcc/mac-arm64/.versions/gcc.cipd_version` | A version stamp and nothing else | stamp `gcc-15.2.1-elf` | `build/config/compiler/gcc.gni` |
-| `ccache/ccache` | The compiler cache; optional | pinned by `scripts/fetch_ccache.py` | `tools/set.py`, `build/toolchain/compiler_launcher.gni` |
+| `ccache/ccache` | The compiler cache; optional | pinned by `./ours setup ccache` | `./ours configure`, `build/toolchain/compiler_launcher.gni` |
 
-`prebuilt/` on the reference machine also holds `clang/llvm-22` (links into the container, broken on a Mac) and `rust/stable` (a Rust toolchain). The build on a Mac needs neither: nothing under `kernel/`, `system/`, `examples/` or `benches/` defines a Rust target, and `tools/set.py` skips a `clang` directory that has no `include/c++/v1` beside it.
+`prebuilt/` on the reference machine also holds `clang/llvm-22` (links into the container, broken on a Mac) and `rust/stable` (a Rust toolchain). The build on a Mac needs neither: nothing under `kernel/`, `system/`, `examples/` or `benches/` defines a Rust target, and `./ours configure` skips a `clang` directory that has no `include/c++/v1` beside it.
 
 ## Getting each piece
 
@@ -68,7 +68,7 @@ Each zip holds the executable and a `.cipdpkg/` directory. Copy the executable t
 
 ### QEMU and GRUB
 
-The reference copies are Homebrew packages (bottles), extracted into `prebuilt/qemu/` and `prebuilt/grub/` and never installed. Each directory keeps the formula files of what it holds in `.brew/`. A package's programs record the absolute path `/opt/homebrew/lib` for their libraries, which does not exist where they are extracted; `scripts/qemu_boot.py` sets `DYLD_FALLBACK_LIBRARY_PATH` to the extracted `lib/` directories, which is what the system's loader looks in when a recorded path is missing, so no program needs rewriting.
+The reference copies are Homebrew packages (bottles), extracted into `prebuilt/qemu/` and `prebuilt/grub/` and never installed. Each directory keeps the formula files of what it holds in `.brew/`. A package's programs record the absolute path `/opt/homebrew/lib` for their libraries, which does not exist where they are extracted; `./ours qemu` sets `DYLD_FALLBACK_LIBRARY_PATH` to the extracted `lib/` directories, which is what the system's loader looks in when a recorded path is missing, so no program needs rewriting.
 
 Homebrew can download a bottle without installing it, into a cache you choose, and a bottle is an archive of `<formula>/<version>/...`. Extract each one with its first two directories stripped, into the prefix, so that the files of all of them merge:
 
@@ -79,7 +79,7 @@ mkdir -p prebuilt/qemu
 tar -xzf "$HOMEBREW_CACHE/qemu--<version>" --strip-components=2 -C prebuilt/qemu
 ```
 
-`brew fetch --deps` prints the path of each bottle it fetched; repeat the `tar` line for each of them, `qemu` and every dependency. For GRUB, do the same with the formula `x86_64-elf-grub` into `prebuilt/grub/`, and with two more formulas that the GRUB formula does not depend on and the reference `prebuilt/grub/` holds: `mtools`, whose `mformat` and `mcopy` `scripts/qemu_boot.py` runs to make the boot disk, and `xorriso`. Delete the cache directory afterwards if you do not want it.
+`brew fetch --deps` prints the path of each bottle it fetched; repeat the `tar` line for each of them, `qemu` and every dependency. For GRUB, do the same with the formula `x86_64-elf-grub` into `prebuilt/grub/`, and with two more formulas that the GRUB formula does not depend on and the reference `prebuilt/grub/` holds: `mtools`, whose `mformat` and `mcopy` `./ours qemu` runs to make the boot disk, and `xorriso`. Delete the cache directory afterwards if you do not want it.
 
 What was run while this chapter was written: `brew fetch x86_64-elf-grub` with the cache set as above downloaded the bottle (`x86_64-elf-grub--2.12`, for the macOS release of the writer's machine, which Homebrew chooses), and extracting it with `--strip-components=2` produced the same layout as the reference `prebuilt/grub/` (`bin/x86_64-elf-grub-mkimage`, `lib/x86_64-elf/grub/x86_64-efi/`, `.brew/x86_64-elf-grub.rb`). What differs is the content: the reference copies are older builds of the same upstream versions, so file sizes differ, and Homebrew's dependency lists have moved on since (GRUB now needs `brotli`; QEMU now needs `openssl@4` and `ca-certificates` where the reference holds `openssl@3`). Use the set `brew fetch --deps` reports today. Whether QEMU and GRUB assembled this way boot an image was not tried.
 
@@ -91,7 +91,7 @@ The compiler cache is optional, and is the one piece the tree fetches for you:
 ./ours setup ccache
 ```
 
-It downloads upstream's macOS release, checks it against the SHA-256 pinned in the script, and unpacks it into `prebuilt/ccache/`. It does nothing when the pinned release is already there, and changes nothing until the download matches the hash. `tools/set.py` puts it in front of every compile when `prebuilt/ccache/ccache` exists.
+It downloads upstream's macOS release, checks it against the SHA-256 pinned in the script, and unpacks it into `prebuilt/ccache/`. It does nothing when the pinned release is already there, and changes nothing until the download matches the hash. `./ours configure` puts it in front of every compile when `prebuilt/ccache/ccache` exists.
 
 ### The version stamps
 
@@ -105,13 +105,13 @@ The build reads `prebuilt/clang/llvm-23/.versions/clang.cipd_version` and `prebu
 
 ## Python
 
-The scripts use the Python 3 of the host (3.9.6 on the reference machine) and, for most of them, nothing outside its standard library. Two things need more: `scripts/activate.py` needs PyYAML, and the library scaffolding of `tools/templates/` needs `copier`. `scripts/requirements.txt` lists both:
+The scripts use the Python 3 of the host (3.9.6 on the reference machine) and, for most of them, nothing outside its standard library. Two things need more: `./ours setup artifacts` needs PyYAML, and the library scaffolding of `tools/templates/` needs `copier`. `tools/ours/setup/requirements.txt` lists both:
 
 ```bash
-python3 -m pip install -r scripts/requirements.txt
+python3 -m pip install -r tools/ours/setup/requirements.txt
 ```
 
-`scripts/activate.py` downloads the files that a `prebuilt.yml` lists (each with a `name`, a `url` and an optional `sha256`) into `prebuilt/`, and skips a file that is already there with the right hash. The tree does not ship a `prebuilt.yml`. You may write one for the pieces above, but the build does not need one.
+`./ours setup artifacts` downloads the files that a `prebuilt.yml` lists (each with a `name`, a `url` and an optional `sha256`) into `prebuilt/`, and skips a file that is already there with the right hash. The tree does not ship a `prebuilt.yml`. You may write one for the pieces above, but the build does not need one.
 
 ## Check what you have
 
@@ -150,9 +150,9 @@ Go back to [README.md](README.md), build and boot the dev image, and then read [
 ## Sources
 
 - `build/config/compiler/clang.gni`, `build/config/compiler/gcc.gni`, `build/config/compiler/rust.gni`: which directories are read, and the version stamps.
-- `tools/set.py`: how the compiler directory is chosen.
-- `scripts/qemu_boot.py`: what is read from `prebuilt/qemu` and `prebuilt/grub`, and why the loader path is set.
-- `scripts/fetch_ccache.py`, `scripts/activate.py`, `scripts/requirements.txt`: the downloads the tree provides.
+- `./ours configure`: how the compiler directory is chosen.
+- `./ours qemu`: what is read from `prebuilt/qemu` and `prebuilt/grub`, and why the loader path is set.
+- `./ours setup ccache`, `./ours setup artifacts`, `tools/ours/setup/requirements.txt`: the downloads the tree provides.
 - `prebuilt/clang/llvm-23/lib/clang/23/lib/x86_64-unknown-none-elf/README.md`, `prebuilt/qemu/.brew/`, `prebuilt/grub/.brew/`, and the `--version` of each tool: what the reference machine holds.
 - `docker/dev.dockerfile`: what the development container installs.
 

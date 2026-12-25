@@ -153,7 +153,7 @@ and run it again.
 
 ## Checking
 
-`gen_api_docs.py` checks the slots, their order and their limits. These check
+`./ours docs` checks the slots, their order and their limits. These check
 part of the Never list. Neither can tell whether a sentence is true.
 
 - `./ours check eyesight PATH...` on paths you touch; use

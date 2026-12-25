@@ -30,7 +30,7 @@ declare_args() {
   # argument only decides what the images' command lines say. True by
   # default (.agents/tasks/high-res-timers/DESIGN.md); turn it off like any
   # other argument, through args.gn:
-  #   tools/set.py bringup.x86 --args time_oneshot=false
+  #   ./ours configure bringup.x86 --args time_oneshot=false
   time_oneshot = true
 
   mm_numa = false
@@ -50,7 +50,7 @@ declare_args() {
   # and the low-memory trampoline page -- stays after boot, for a CPU that comes
   # back to start through again; off, it is freed with the rest of the init
   # sections, as at boot, and taking a CPU offline answers NotSupported.
-  #   tools/set.py bringup.x86 --args cpu_hotplug=false
+  #   ./ours configure bringup.x86 --args cpu_hotplug=false
   cpu_hotplug = true
 
   # Whether the kernel shell is linked into the kernel at all.
@@ -64,6 +64,6 @@ declare_args() {
   #
   # True by default so the bring-up images, which are driven over that console,
   # are unchanged. Select it like any other argument here, through args.gn:
-  #   tools/set.py bringup.x86 --args kernel_shell_enabled=false
+  #   ./ours configure bringup.x86 --args kernel_shell_enabled=false
   kernel_shell_enabled = true
 }

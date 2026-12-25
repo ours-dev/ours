@@ -21,8 +21,8 @@ the branch go back.
    intended, and several conflict classes have a standing answer —
    append-only change records concatenate; a deleted file whose job a newer
    mechanism took stays deleted; both sides' enums union.
-2. **Verify the branch whole.** `python3
-   .agents/skills/verify/scripts/boot_check.py` -- both images and the host
+2. **Verify the branch whole.** `./ours test`
+   -- both images and the host
    tests, with the disk if the branch carries disk work (`DISK=<file>`) -- and
    boot the shape each new suite needs. A conflict resolution that compiles
    but changes a walk's semantics passes nothing; run the suites that name the

@@ -10,7 +10,7 @@
 //   crash how=exception      raise an invalid opcode in the kernel
 //   crash how=stack-overflow run off the end of this thread's kernel stack
 //
-// scripts/kshell_run.py knows a `crash` command ends the machine, and checks the report that
+// `./ours ktest` knows a `crash` command ends the machine, and checks the report that
 // follows.
 #include <ours/cpu.hpp>
 #include <ours/ipi_service.hpp>

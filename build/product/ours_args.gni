@@ -8,8 +8,8 @@ declare_args() {
   # It lets one build directory say "this image also carries these user
   # programs, and runs that one at boot", so that several sessions can each
   # build and boot their own image side by side instead of sharing one
-  # out/bringup.x86. tools/set.py writes it from --with/--autorun; it can also
-  # be written into args.gn by hand.
+  # out/bringup.x86. `./ours configure` writes it from --with/--autorun; it can
+  # also be written into args.gn by hand.
   #
   # What boots belongs to the image, and a build only makes more programs
   # available: the image's boot flow -- userboot, init, the shell -- is fixed
@@ -32,7 +32,7 @@ declare_args() {
   #     a build asks for its own program at boot without changing the boot
   #     flow: the flow still runs userboot, init and the shell, and init then
   #     starts this command (system/service/init). The program it names must
-  #     be in the image -- usually through `with` -- which tools/set.py checks
+  #     be in the image -- usually through `with` -- which `./ours configure` checks
   #     after gn gen.
   #
   # Why one scope and not one argument per field: new knobs land as new fields

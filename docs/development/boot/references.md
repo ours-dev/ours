@@ -199,7 +199,7 @@ vmours）。发出 `renamed_source` 条目，由展开脚本解析为对已有�
 
 ### 1.7 `distribution_manifest_copy()`
 
-**做什么**：把一份展开后的清单"摊平"成**目录树**（`distribution-manifest-copy.py`），
+**做什么**：把一份展开后的清单"摊平"成**目录树**（`distribution_manifest_copy.py`），
 供 BootFS 组装/引导介质使用；写 depfile 记录全部输入。
 
 **参数**：`outputs`（必填，单一目录）、`sources`（可选，清单 JSON 路径；
@@ -247,7 +247,7 @@ vmours）。发出 `renamed_source` 条目，由展开脚本解析为对已有�
 
 #### `convert_manifest_to_fini.py`：`--input` JSON → `--output` FINI（`dest=src` 排序行）。
 #### `convert_fini_to_manifest.py`：`--input` FINI → `--output` JSON，`--label` 注入标签。
-#### `distribution-manifest-copy.py`：`--manifest`/`--output`/`--depfile`，目录摊平。
+#### `distribution_manifest_copy.py`：`--manifest`/`--output`/`--depfile`，目录摊平。
 #### `distribution_manifest_unittests.py`：直接 `python3` 运行，14 用例（展开/重命名/冲突）。
 
 ---
@@ -569,7 +569,7 @@ flowchart TD
   SRC["sources + global_symbols（导出白名单）"] --> HSS["hermetic_source_set()"]
   HSS -->|"-r 部分链接（hermetic_source_set.ld）"| LK["hermetic.link.o（非白名单符号局部化）"]
   LK -->|"llvm-objcopy --keep-global-symbol"| OBJ["hermetic.o（ET_REL 仅导出白名单）"]
-  OBJ -->|"llvm-readelf + verify-undefined-symbols.py"| VFY["符号契约校验（未定义符号白名单 / 禁 init-fini）"]
+  OBJ -->|"llvm-readelf + verify_undefined_symbols.py"| VFY["符号契约校验（未定义符号白名单 / 禁 init-fini）"]
   HSS -->|ifs_shared_library_libs| IFS["IFS 生态：generated_ifs_file / ifs_extract / ifs_shared_library"]
   OBJ --> OUT["外层链接使用 hermetic.o"]
 ```
@@ -599,7 +599,7 @@ flowchart TD
 - 内部目标：_hermetic_source_set.<name>.link（-r 链接）、.undefs（符号校验）、
   .libs（IFS as-needed 输入）。
 
-### 4.2 `verify-undefined-symbols.py`
+### 4.2 `verify_undefined_symbols.py`
 
 **做什么**：检查 ET_REL 对象的符号/段契约（llvm-readelf JSON 输入）。
 
@@ -733,7 +733,7 @@ flowchart LR
     T["装配：实例化 kernel_package + kernel_cmdline + obi_input(bootfs) + kernel_image<br/>注入产品 cmdline/bootfs → 产品目录 + product_info.json"]
   end
   subgraph SEL["选择机制"]
-    S1["tools/set.py <product>.<arch>"]
+    S1["./ours configure <product>.<arch>"]
     S2["args.gn: ours_product / target_cpu"]
     S3["根 //:default → //products/$ours_product"]
   end
@@ -796,8 +796,8 @@ product("bringup") { testonly = true; forward_variables_from(product, "*") }
 
 ```
 # 选择产品+架构（对标 fx set product.board）
-tools/set.py bringup.x86            # 或 tools/set.py x86（默认产品 bringup）
-tools/set.py bringup.x86 --variant lto,ubsan-trap
+./ours configure bringup.x86            # 或 ./ours configure x86（默认产品 bringup）
+./ours configure bringup.x86 --variant lto,ubsan-trap
 
 # 或手动 args.gn：
 gn gen out/x --args='target_cpu="x86" ours_product="bringup"'

@@ -57,7 +57,7 @@ namespace {
     }
 
     /// The line a panic report starts with, fixed so tools reading the serial log
-    /// (scripts/kshell_run.py) can tell a panic from other errors. The leading newline ends
+    /// (`./ours ktest`) can tell a panic from other errors. The leading newline ends
     /// whatever line the console was in the middle of.
     constexpr auto BANNER = std::string_view("\nOURS KERNEL PANIC\n");
 

@@ -5,7 +5,7 @@
 先装依赖（只需一次）：
 
 ```
-python3 -m pip install -r scripts/requirements.txt
+python3 -m pip install -r tools/ours/setup/requirements.txt
 ```
 
 ## `cpp_library` — 一个 C++ 库的骨架

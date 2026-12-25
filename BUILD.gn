@@ -3,7 +3,7 @@
 # Products are defined under //products/.  The selected product (ours_product
 # build arg, default "bringup") is built by the default target:
 #
-#   tools/set.py bringup.x86          # writes args.gn + runs gn gen
+#   ./ours configure bringup.x86          # writes args.gn + runs gn gen
 #   ninja -C out/bringup.x86 //products/bringup:bringup
 #   → out/bringup.x86/kernel.dev.obi
 #     out/bringup.x86/kernel.dev.dbg_1.obi
@@ -195,11 +195,12 @@ group("host_tests") {
     # the parts of mm that touch no kernel globals -- the buddy allocator, the
     # protection-range tracker, and resolving an allocation request.
     #
-    # Through the group, not one entry per executable. The two that existed
-    # were named here individually because the group had sat unwired and
+    # Through the group, not one entry per executable. The two that existed were
+    # named here individually because the group had sat unwired and
     # frame-buddy-smoke was built by nothing, but that left two places to
     # remember: a third test added to the group alone compiled, linked and was
-    # never run, because host_tests.py finds only what //:default reaches.
+    # never run, because tools/ours/test/host.py finds only what //:default
+    # reaches.
     "//kernel/mm/tests:tests($host_toolchain)",
 
     # //kernel/lib/acpi is pure table decoding behind a single mapper seam, so
@@ -346,9 +347,9 @@ group("host_tests") {
     # that is torn, flipped or from another version.
     "//kernel/lib/crashlog/test:crashlog($host_toolchain)",
 
-    # The vDSO published-offset table. A Python action, so host_tests.py
-    # does not see it; naming it here is what runs it. Not via
-    # //kernel/lib/userabi: that BUILD.gn is kernel-toolchain only.
+    # The vDSO published-offset table. A Python action, so
+    # tools/ours/test/host.py does not see it; naming it here is what runs it.
+    # Not via //kernel/lib/userabi: that BUILD.gn is kernel-toolchain only.
     "//kernel/lib/userabi/vdso/test:gen_published_offsets_test($host_toolchain)",
 
     # Fixed-point arithmetic, which the scheduler's weighting needs and which
@@ -368,7 +369,7 @@ group("host_tests") {
     # Coverage-guided host fuzz targets. In non-fuzzer builds they link
     # //system/lib/testing/fuzz:smoke_main and run as fast seed-corpus smoke
     # tests; in the host `fuzzer` variant they link libFuzzer directly and are
-    # driven by scripts/fuzz_host.py via fuzzers.json.
+    # driven by `./ours fuzz` via fuzzers.json.
     ":fuzzers",
   ]
 }

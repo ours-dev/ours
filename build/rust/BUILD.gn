@@ -5,7 +5,7 @@
 # Rust build templates and smoke tests for the Ours build.
 #
 # rust-analyzer integration: `gn gen --export-rust-project` (also passed
-# by tools/set.py) writes rust-project.json into the output directory;
+# by `./ours configure`) writes rust-project.json into the output directory;
 # point rust-analyzer's linkedProjects at it.
 
 import("rust_executable.gni")

@@ -46,7 +46,7 @@
 // `3w` or `4w` in front of it when the workers are three or four and not eight. `rounds` is the
 // number of rounds, seven if not given, the warm-up included: six rows of each metric and
 // configuration a boot. A round of one configuration takes 2.7 s of waiting and there are fifteen,
-// so the default is about 284 s, longer than `kshell_run.py`'s default command timeout: pass
+// so the default is about 284 s, longer than `./ours ktest`'s default command timeout: pass
 // `--command-timeout 600`. One round is the warm-up alone and prints no rows.
 //
 // Written for a machine of four CPUs: the controller's, which holds no worker and is in the mean

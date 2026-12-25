@@ -114,8 +114,8 @@ Both are returned through memory today, which is a defect to measure and fix in
 "Zero-cost" is a claim about one compiler on one target, so look before relying
 on it where it matters. Compile a `[[gnu::noinline]]` probe with the kernel's
 flags and read it with `prebuilt/clang/llvm-23/bin/llvm-objdump`: that is how
-`Result` was found to take a hidden pointer. `scripts/code_size.py` sizes what
-an operation runs through, and `scripts/step_count.py` counts its instructions.
+`Result` was found to take a hidden pointer. `./ours perf code-size` sizes what
+an operation runs through, and `./ours perf step-count` counts its instructions.
 Bring numbers to the user before trading clarity for speed.
 
 ## Finishing

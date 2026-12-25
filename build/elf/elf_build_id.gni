@@ -27,7 +27,7 @@ template("elf_build_id") {
                              "testonly",
                              "visibility",
                            ])
-    script = "//build/elf/extract-build-id.py"
+    script = "//build/elf/extract_build_id.py"
     sources = [ invoker.elf ]
     outputs = [ _output ]
     depfile = _depfile

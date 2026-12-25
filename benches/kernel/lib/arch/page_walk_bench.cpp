@@ -223,7 +223,7 @@ class Recorder {
         return (values[middle - 1] + values[middle]) / 2;
     }
 
-    /// One row per sample, in the format scripts/perf_stats.py reads.
+    /// One row per sample, in the format `./ours perf stats` reads.
     auto print_csv() const -> void {
         std::printf("case,metric,unit,value\n");
         for (auto const &sample: m_samples) {
@@ -449,9 +449,9 @@ auto print_row(Recorder const &recorder, char const *const op, char const *const
 } // namespace
 
 /// No argument: a summary of the medians. `csv`: every raw sample, for a
-/// performance report (docs/perf/TEMPLATE.md, scripts/perf_stats.py).
+/// performance report (docs/perf/TEMPLATE.md, `./ours perf stats`).
 /// `spin SECONDS CASE`: one case's work over and over, printing nothing but
-/// `ready`, for a sampling profiler to attach to (scripts/flamegraph.py).
+/// `ready`, for a sampling profiler to attach to (`./ours perf flamegraph`).
 /// CASE is 4k-1, 4k-512, 4k-32768, 2m-512, 2m-32768, bulk-32 or all.
 auto main(int argc, char **argv) -> int {
     auto const csv = argc == 2 && std::strcmp(argv[1], "csv") == 0;
