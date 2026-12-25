@@ -61,13 +61,13 @@ struct ConnectionId {
 inline constexpr auto FIRST_GENERATION = u32{1};
 
 /// The one system call the core needs: GetBackingMemory hands out a
-/// duplicate of a file's VMO. The program passes ours::handle_duplicate; a
+/// duplicate of a file's VMO. The program passes ours::uandle_duplicate; a
 /// host test passes a function of its own, which is how the core stays free
 /// of system calls without leaving GetBackingMemory to the program.
 struct Syscalls {
-    /// ours::handle_duplicate's shape: a new handle to |handle|'s object with
+    /// ours::uandle_duplicate's shape: a new handle to |handle|'s object with
     /// |rights|, written to |out|.
-    auto (*handle_duplicate)(ours::Uandle handle, ours::Rights rights, ours::Uandle *out)
+    auto (*uandle_duplicate)(ours::Uandle handle, ours::Rights rights, ours::Uandle *out)
         -> ours::Status;
 };
 

@@ -120,7 +120,8 @@ auto process_create(ours::Uandle const job, user_copy::UserInPtr<char const> con
 /// is not a user address, OutOfMem for the kernel thread).
 auto process_start(ours::Uandle const process, ours::Uandle const thread, VirtAddr const entry,
                    VirtAddr const stack, ours::Uandle const arg1, usize const arg2) -> Status {
-    auto &table = object::ProcessDispatcher::current()->handle_table();
+    auto *const caller = object::ProcessDispatcher::current();
+    auto &table = caller->handle_table();
 
     ustl::Arc<object::ProcessDispatcher> target;
     ustl::Arc<object::ThreadDispatcher> first;

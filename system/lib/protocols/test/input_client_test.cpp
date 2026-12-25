@@ -11,7 +11,7 @@
 
 /// The walk to /svc is fsio's; these tests open a connection of their own instead.
 auto fsio::connect(std::string_view const /*path*/, ours::Uandle const server) -> ours::Status {
-    auto _ = fake::kernel().handle_close(server);
+    auto _ = fake::kernel().uandle_close(server);
     return ours::Status::NotFound;
 }
 
@@ -103,7 +103,7 @@ TEST_F(KeyboardClientTest, AKeyboardThatCannotBeReachedIsAnError) {
 TEST_F(KeyboardClientTest, ATakeThatCannotAskAgainFails) {
     auto owned = Keyboard::open(m_client).unwrap();
     reply_key(take_read(), 'a');
-    EXPECT_EQ(fake::kernel().handle_close(m_driver), Status::Ok);
+    EXPECT_EQ(fake::kernel().uandle_close(m_driver), Status::Ok);
     auto const reply = owned.take();
     ASSERT_TRUE(reply.is_err());
     EXPECT_EQ(reply.unwrap_err(), Status::PeerClosed);

@@ -63,6 +63,7 @@ user_bootfs("bootfs") {
     # with DEBUG_ASSERT on, so the kill path runs under every assertion it
     # has.
     "//kernel/lib/syscall/test/fault_probe(//build/toolchain/ours:user-${target_cpu})",
+    "//system/service/kv_vault(//build/toolchain/ours:user-${target_cpu})",
     "//kernel/lib/userabi/vdso(//build/toolchain/ours:user-${target_cpu})",
   ]
 }

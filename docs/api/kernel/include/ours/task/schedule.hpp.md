@@ -301,5 +301,5 @@ discipline.
 
 **Behavior**
 
-`sched_normal_discipline` selects the Normal implementation at build time.
-SchedulerState caches the result until the effective profile changes.
+Fair occupies Discipline::Normal. SchedulerState caches the result until the
+effective profile changes.

@@ -30,7 +30,7 @@ auto Keyboard::connect() -> ustl::Result<Keyboard, Status> {
     // connect() takes the server end whatever it answers.
     if (auto const status = fsio::connect("/svc/ours.input.Keyboard", server);
         status != Status::Ok) {
-        auto _ = ours::handle_close(connection);
+        auto _ = ours::uandle_close(connection);
         return ustl::err(status);
     }
     return open(connection);
@@ -51,7 +51,7 @@ auto Keyboard::operator=(Keyboard &&other) noexcept -> Keyboard & {
 
 Keyboard::~Keyboard() {
     if (m_connection != Uandle::Invalid) {
-        auto _ = ours::handle_close(m_connection);
+        auto _ = ours::uandle_close(m_connection);
     }
 }
 

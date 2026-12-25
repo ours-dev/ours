@@ -1,0 +1,37 @@
+# Copyright 2026 The Ours Authors. All rights reserved.
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+import("//build/cpp/cpp_interface.gni")
+import("//build/toolchain/toolchain_environment.gni")
+import("//system/user_executable.gni")
+
+cpp_interface("headers") {
+  public = [ "include/kv_vault/protocol.hpp" ]
+  public_deps = [
+    "//system/lib/event_ring:headers",
+    "//system/lib/svc_coro:headers",
+    "//system/public",
+  ]
+  visibility = [ "*" ]
+}
+
+if (toolchain_environment == "user") {
+  # Standalone Ring-3 capability-actor service multiplexing variadic Protocol
+  # RPCs, in-band HandleTransfer capabilities, SQE-driven interrupt source
+  # suspension, and pointer-free crash-recoverable StateVault storage over a
+  # single shared-memory EventRing.
+  user_executable("kv_vault") {
+    visibility = [
+      ":*",
+      "//kernel/products/image/*",
+      "//system/app/shell:*",
+    ]
+    sources = [ "main.cpp" ]
+    deps = [
+      ":headers",
+      "//system/lib/event_ring:headers",
+      "//system/lib/svc_coro:headers",
+    ]
+  }
+}

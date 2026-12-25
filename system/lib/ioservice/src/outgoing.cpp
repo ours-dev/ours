@@ -81,7 +81,7 @@ namespace {
 Outgoing::Outgoing(Storage &storage, loop::Loop &loop)
     : m_storage(&storage)
     , m_tree(storage.nodes)
-    , m_server(m_tree, loop, Syscalls{.handle_duplicate = ours::handle_duplicate},
+    , m_server(m_tree, loop, Syscalls{.uandle_duplicate = ours::uandle_duplicate},
                LoopServer::Memory{
                    .connections = storage.connections,
                    .bindings = storage.bindings,
@@ -325,7 +325,7 @@ auto Outgoing::connect(u64 const service, Uandle const channel) -> void {
     // a subtree handler's, would be a bug, and its channel only closes.
     if (service >= m_handlers || m_storage->handlers[service].service == nullptr) {
         // Nothing can be done about a close that fails.
-        auto _ = ours::handle_close(channel);
+        auto _ = ours::uandle_close(channel);
         return;
     }
     m_storage->handlers[service].service->connect(channel);
@@ -338,7 +338,7 @@ auto Outgoing::subtree(u64 const value, std::string_view const rest, prot::io::F
     // gave out, and the tree holds no other Subtree node; the same bug as in
     // connect() otherwise, and the same answer.
     if (value >= m_handlers || m_storage->handlers[value].subtree == nullptr) {
-        auto _ = ours::handle_close(channel);
+        auto _ = ours::uandle_close(channel);
         return;
     }
     m_storage->handlers[value].subtree->open(rest, flags, channel);

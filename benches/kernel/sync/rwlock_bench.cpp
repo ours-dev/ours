@@ -107,13 +107,7 @@ namespace {
     constexpr usize MAX_ROUNDS = 1000;
     constexpr u64 SEED = 0x9e3779b97f4a7c15ULL;
 
-    constexpr char const *DISCIPLINE = [] {
-        if constexpr (SCHED_NORMAL_DISCIPLINE_FAIR) {
-            return "fair";
-        } else {
-            return "rr";
-        }
-    }();
+    constexpr char const *DISCIPLINE = "fair";
 
     /// Where the run's lines go, and whether its raw samples do too.
     struct Output {

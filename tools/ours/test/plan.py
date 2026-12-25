@@ -28,14 +28,13 @@ TOOLS_ONLY = ("tools/ours/check/", "tools/ours/coverage/", "tools/ours/perf/",
               ".clang-format", ".clang-tidy", ".clangd")
 # A build or a boot does go through the rest of the tools, so a unit test of
 # them is not enough.
-HARNESS = ("tools/", "ours", "build/profiles.json")
+HARNESS = ("tools/", "ours", "build/profiles.json", "build/test_scopes.json")
 
 C_FAMILY = (".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx", ".inc")
 # One token of `clang -dump-raw-tokens`: kind, spelling, line.
 TOKEN = re.compile(r"^(\w+) +'(.*?)'[ \t]+(?:\[[^\n\]]*\][ \t]*)*Loc=<[^\n]*:(\d+):\d+>[^\n]*$",
                    re.M | re.S)
 BLANK = re.compile(r"(?:\s|\\[ntrfv])*")
-SUITE = re.compile(r"^\s*KTEST(?:_F|_P|_T|_F_P)?\(\s*(\w+)\s*,", re.M)
 
 
 def under(path: str, entries: tuple[str, ...]) -> bool:
@@ -117,6 +116,13 @@ def unchanged_code(root: Path, base: str, path: str) -> bool:
     return old is not None and all(same_code(old, text) for text in {now, staged or now})
 
 
+def boot_paths(root: Path, paths: list[str], base: str = "HEAD") -> list[str]:
+    """The subset of |paths| that require boot verification (excluding docs,
+    tools-only files, and comment-only C/C++ edits)."""
+    return [path for path in paths
+            if BOOT in needs(path) and not unchanged_code(root, base, path)]
+
+
 def make(root: Path, paths: list[str], base: str = "HEAD") -> frozenset[str]:
     needed: set[str] = set()
     for path in paths:
@@ -125,10 +131,3 @@ def make(root: Path, paths: list[str], base: str = "HEAD") -> frozenset[str]:
             these -= {BOOT}
         needed |= these
     return frozenset(needed)
-
-
-def suites_in(root: Path, paths: list[str]) -> set[str]:
-    """The kernel test suites that |paths| define."""
-    return {suite for path in paths
-            if path.endswith(C_FAMILY) and (root / path).is_file()
-            for suite in SUITE.findall((root / path).read_text(errors="ignore"))}

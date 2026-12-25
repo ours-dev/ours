@@ -304,9 +304,6 @@ namespace {
     }
 
     KTEST(FairLag, AThreadPlacedAgainIsOwedTheSame) {
-        if constexpr (!SCHED_NORMAL_DISCIPLINE_FAIR) {
-            KTEST_SKIP("Fair only: round-robin keeps no lag");
-        }
         if (!can_run()) {
             KTEST_SKIP("needs a second CPU");
         }
@@ -354,9 +351,6 @@ namespace {
     }
 
     KTEST(FairLag, AChangeOfWeightCostsNobodyElse) {
-        if constexpr (!SCHED_NORMAL_DISCIPLINE_FAIR) {
-            KTEST_SKIP("Fair only: round-robin keeps no lag");
-        }
         if (!can_run()) {
             KTEST_SKIP("needs a second CPU");
         }
@@ -407,9 +401,6 @@ namespace {
     }
 
     KTEST(FairLag, AParkedThreadIsOwedTheSameAtAnotherWeight) {
-        if constexpr (!SCHED_NORMAL_DISCIPLINE_FAIR) {
-            KTEST_SKIP("Fair only: round-robin keeps no lag");
-        }
         if (!can_run()) {
             KTEST_SKIP("needs a second CPU");
         }
@@ -459,9 +450,6 @@ namespace {
     }
 
     KTEST(FairLag, AShortSleeperDoesNotWaitOutASlice) {
-        if constexpr (!SCHED_NORMAL_DISCIPLINE_FAIR) {
-            KTEST_SKIP("Fair only: round-robin runs a woken thread by its place in the queue");
-        }
         if (!can_run()) {
             KTEST_SKIP("needs a second CPU");
         }

@@ -240,7 +240,7 @@ auto check_live() -> void {
         return;
     }
     auto const after = value_of(CREATES);
-    auto _ = ours::handle_close(vmo);
+    auto _ = ours::uandle_close(vmo);
     if (after.is_some() && *after <= *before) {
         fail("dispatcher.vmo.create did not move when this program made a VMO");
     }

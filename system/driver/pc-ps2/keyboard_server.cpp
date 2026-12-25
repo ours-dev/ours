@@ -55,7 +55,7 @@ auto KeyboardServer::connect(Uandle const channel) -> void {
     auto const entry = std::ranges::find(m_clients, Uandle::Invalid, &Client::channel);
     if (entry == m_clients.end()) {
         report("cannot take a client", Status::NoResource);
-        auto _ = ours::handle_close(channel);
+        auto _ = ours::uandle_close(channel);
         return;
     }
     entry->server = this;
@@ -64,7 +64,7 @@ auto KeyboardServer::connect(Uandle const channel) -> void {
     if (added.is_err()) {
         report("cannot wait on a client", added.unwrap_err());
         entry->channel = Uandle::Invalid;
-        auto _ = ours::handle_close(channel);
+        auto _ = ours::uandle_close(channel);
         return;
     }
     entry->key = added.unwrap();

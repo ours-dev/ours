@@ -48,6 +48,7 @@ class Base(unittest.TestCase):
         program.chmod(0o755)
         self.seen: list[dict] = []  # the machine each kernel run was given
         self.kernel = mock.Mock(side_effect=self.ktest)
+        self.debugger = mock.Mock(return_value=True)
         self.build = mock.Mock(return_value=True)
         self.numa_build = True
         found = ([(PROGRAM, "program")], {PROGRAM: ["S.Host"]}, ["S.Kernel"])
@@ -56,6 +57,7 @@ class Base(unittest.TestCase):
                       mock.patch.object(test_run, "repo_root", return_value=self.out),
                       mock.patch.object(named_tests, "discover", return_value=found),
                       mock.patch.object(test_run, "run_kernel_tests", self.kernel),
+                      mock.patch.object(test_run, "run_debugger_check", self.debugger),
                       mock.patch.object(test_run, "builds_numa", lambda *_: self.numa_build)):
             patch.start()
             self.addCleanup(patch.stop)
@@ -198,7 +200,7 @@ class Profile(Base):
         self.assertEqual((out, options["gn_args"]), (self.out / "verify-numa", ("mm_numa=true",)))
         # No host test in the list, so only what is booted is built.
         self.assertIn("products/bringup:bringup", options["targets"])
-        self.assertEqual(self.kernel.call_count, 1)
+        self.assertEqual((self.kernel.call_count, self.debugger.call_count), (1, 1))
 
     def test_names_run_on_its_machine(self):
         self.main("--profile", "numa", "S.Kernel")
@@ -214,6 +216,173 @@ class Profile(Base):
             self.main("--profile", "nope")
         self.assertIn("small", said.getvalue())
         self.build.assert_not_called()
+
+
+class ScopedAndArtifactCache(Base):
+    """Scoped default ktest, --all/--ktest/--no-ktest flags, and artifact-hash skipping."""
+
+    def setUp(self):
+        super().setUp()
+        self.passes = self.out / "passes"
+        env_patch = mock.patch.dict(os.environ, {"OURS_VERIFIED_DIR": str(self.passes)})
+        env_patch.start()
+        self.addCleanup(env_patch.stop)
+
+        (self.out / "build/test_scopes.json").write_text(json.dumps({
+            "smoke": ["Ktest", "Port"],
+            "userspace_only_paths": ["system/driver/"],
+            "scopes": [
+                {"name": "object", "paths": ["kernel/object/"], "suites": ["Port", "Resource"]},
+                {"name": "mm", "paths": ["kernel/mm/"], "suites": ["VmoZero"]},
+            ],
+        }))
+        self.dbg_img = self.out / "kernel.dev.dbg_1.obi"
+        self.rel_img = self.out / "kernel.dev.obi"
+        self.elf = self.out / named_tests.KERNEL_ELF
+        self.shim = self.out / "kernel.phys_x86.phys.dbg_0/obj/kernel/arch/x86/phys/bootshim/bootshim"
+        for f, body in ((self.dbg_img, b"dbg-v1"), (self.rel_img, b"rel-v1"),
+                        (self.elf, b"elf-v1"), (self.shim, b"shim-v1")):
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_bytes(body)
+
+        self.booted: list[str] = []
+        booted = self.booted
+        out = self.out
+
+        class FakeBoot:
+            def __init__(self, tag, *_):
+                self.tag = tag
+                self.image = out / ("kernel.dev.dbg_1.obi" if tag == "dbg" else "kernel.dev.obi")
+
+            def start(self): booted.append(self.tag)
+            def poll(self): return True
+            def finish(self): pass
+            def report(self): return True
+
+        self.ktest_calls: list[dict] = []
+
+        def fake_ktest(root, out_dir, logdir, timeout, skip, commands=None, expected=None,
+                       suites=None, label=""):
+            self.ktest_calls.append({"skip": list(skip), "suites": suites, "label": label})
+            return True
+
+        self.changed: list[str] = []
+        for patch in (
+            mock.patch.object(test_run, "Boot", FakeBoot),
+            mock.patch.object(test_run, "run_kernel_tests", side_effect=fake_ktest),
+            mock.patch.object(test_run, "boot_changed_paths", lambda root: list(self.changed)),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_clean_tree_defaults_to_smoke_suites(self):
+        status, said = self.main("--no-host-tests")
+        self.assertEqual(status, 0, said)
+        self.assertEqual(self.booted, ["dbg", "rel"])
+        self.assertEqual(len(self.ktest_calls), 1)
+        self.assertEqual(self.ktest_calls[0]["suites"], ["Ktest", "Port"])
+        self.assertEqual(self.debugger.call_count, 1)
+
+    def test_userspace_only_change_skips_ktest(self):
+        self.changed = ["system/driver/pc-ps2/pc_ps2.cpp"]
+        status, said = self.main("--no-host-tests")
+        self.assertEqual(status, 0, said)
+        self.assertEqual(self.ktest_calls, [])
+        self.assertEqual(self.debugger.call_count, 1)
+        self.assertIn("userspace-only", said)
+
+    def test_kernel_module_change_runs_only_module_suites(self):
+        self.changed = ["kernel/object/port.cpp"]
+        status, said = self.main("--no-host-tests")
+        self.assertEqual(status, 0, said)
+        self.assertEqual(self.ktest_calls[0]["suites"], ["Port", "Resource"])
+
+    def test_unchanged_artifacts_and_passed_suites_are_skipped(self):
+        self.changed = ["kernel/object/port.cpp"]
+        self.assertEqual(self.main("--no-host-tests")[0], 0)
+        self.assertEqual(self.booted, ["dbg", "rel"])
+        self.assertEqual(self.ktest_calls[0]["suites"], ["Port", "Resource"])
+
+        # Same artifacts, same module: neither boot nor ktest runs again.
+        self.debugger.reset_mock()
+        self.booted.clear()
+        self.ktest_calls.clear()
+        status, said = self.main("--no-host-tests")
+        self.assertEqual(status, 0, said)
+        self.assertEqual(self.booted, [])
+        self.assertEqual(self.ktest_calls, [])
+        self.assertEqual(self.debugger.call_count, 0)
+
+        # Same ELF, adding another module: only the uncovered suite runs.
+        self.changed = ["kernel/object/port.cpp", "kernel/mm/vmo.cpp"]
+        status, said = self.main("--no-host-tests")
+        self.assertEqual(status, 0, said)
+        self.assertEqual(self.booted, [])
+        self.assertEqual(self.ktest_calls[0]["suites"], ["VmoZero"])
+
+        # Only rel image changed (e.g. userspace driver): only rel boots, dbg & ktest skip.
+        self.booted.clear()
+        self.ktest_calls.clear()
+        self.rel_img.write_bytes(b"rel-v2")
+        self.changed = ["system/driver/pc-ps2/pc_ps2.cpp"]
+        status, said = self.main("--no-host-tests")
+        self.assertEqual(status, 0, said)
+        self.assertEqual(self.booted, ["rel"])
+        self.assertEqual(self.ktest_calls, [])
+
+    def test_the_debugger_check_is_redone_for_a_new_kernel_or_new_commands(self):
+        commands = self.out / "lldb_ours.py"
+        commands.write_text("v1")
+        with mock.patch.object(test_run, "DEBUGGER_SOURCES", (commands,)):
+            for expected in (1, 1):
+                self.assertEqual(self.main("--no-host-tests")[0], 0)
+                self.assertEqual(self.debugger.call_count, expected)
+            commands.write_text("v2")
+            self.assertEqual(self.main("--no-host-tests")[0], 0)
+            self.assertEqual(self.debugger.call_count, 2)
+            self.elf.write_bytes(b"elf-v2")
+            self.assertEqual(self.main("--no-host-tests")[0], 0)
+            self.assertEqual(self.debugger.call_count, 3)
+
+    def test_all_and_force_bypass_artifact_skips(self):
+        self.changed = ["kernel/object/port.cpp"]
+        self.assertEqual(self.main("--no-host-tests")[0], 0)
+
+        self.booted.clear()
+        self.ktest_calls.clear()
+        status, said = self.main("--no-host-tests", "--all")
+        self.assertEqual(status, 0, said)
+        self.assertEqual(self.booted, ["dbg", "rel"])
+        self.assertEqual(self.ktest_calls[0]["suites"], None)
+
+        # After --all passed on this ELF, any scoped suite is covered until --force.
+        self.booted.clear()
+        self.ktest_calls.clear()
+        self.changed = ["kernel/mm/vmo.cpp"]
+        self.assertEqual(self.main("--no-host-tests")[0], 0)
+        self.assertEqual(self.ktest_calls, [])
+
+        self.assertEqual(self.main("--no-host-tests", "--force")[0], 0)
+        self.assertEqual(self.booted, ["dbg", "rel"])
+        self.assertEqual(self.ktest_calls[0]["suites"], ["VmoZero"])
+
+    def test_explicit_ktest_and_no_ktest_flags(self):
+        status, said = self.main("--no-host-tests", "--no-ktest")
+        self.assertEqual(status, 0, said)
+        self.assertEqual(self.ktest_calls, [])
+
+        self.booted.clear()
+        status, said = self.main("--no-host-tests", "--ktest", "VmoZero")
+        self.assertEqual(status, 0, said)
+        self.assertEqual(self.ktest_calls[0]["suites"], ["VmoZero"])
+
+    def test_conflicting_ktest_flags_are_refused(self):
+        for flags in (["--all", "--no-ktest"], ["--all", "--ktest", "Port"],
+                      ["--no-ktest", "--ktest", "Port"], ["--all", "--no-tests"],
+                      ["S.Kernel", "--all"], ["S.Kernel", "--no-ktest"]):
+            with self.subTest(flags=flags), contextlib.redirect_stderr(io.StringIO()), \
+                    self.assertRaises(SystemExit):
+                self.main(*flags)
 
 
 if __name__ == "__main__":

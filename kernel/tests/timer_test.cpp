@@ -1,9 +1,9 @@
 /// SPDX-License-Identifier: MIT
 /// Copyright (c) 2026 ours Developers
 //
-// Timer.ForwardLatenessHoldOffAndRestartCancel: what Timer::forward() does to
-// a deadline, how late a short timer fires, what a slow pass does to the next
-// one, and what cancel() does to a timer that has just restarted.
+// The tests of Timer: what Timer::forward() does to a deadline, that a short
+// timer is armed for and fires, how late it fires, what a slow pass does to
+// the next one, and what cancel() does to a timer that has just restarted.
 //
 // Timer::forward(), the arithmetic a periodic timer keeps its phase by. It
 // moves a deadline on by whole intervals until it is ahead of `now`, and
@@ -16,14 +16,21 @@
 // deadline in place, which is the only way to give a Timer a deadline without
 // leaving it in a queue, and forward() refuses a queued timer.
 //
-// How late a short timer fires. SAMPLES timers of one millisecond each are
-// armed one after another, at phases spread across the tick period, and the
-// time each one fired after its deadline is logged. With the tick device
-// periodic a timer waits for the next tick, so its lateness is spread over
-// the whole period, about half of it at the median. With kernel.time.oneshot
-// on the device is armed for the timer itself, and the median must be well
-// under a tick; that is asserted, and only then. Under QEMU's TCG the
-// figures include the host's scheduling, so the bound is loose.
+// That a short timer is armed for and fires. SAMPLES timers of one millisecond
+// each are armed one after another, at phases spread across the tick period:
+// each fires, none before its deadline, and with kernel.time.oneshot on the
+// device is armed for the deadline, or for the end of a hold-off that runs
+// past it, as soon as the timer is started. That is read from the queue's
+// record, so it holds however slowly the machine runs.
+//
+// How late a short timer fires. The same timers, and the time each one fired
+// after its deadline, which is logged. With the tick device periodic a timer
+// waits for the next tick, so its lateness is spread over the whole period,
+// about half of it at the median. One-shot, the median must be well under a
+// tick. This is the one check of what the device does with what it was armed
+// for, and it measures the host as much as the kernel: under QEMU's TCG the
+// figures include the host's scheduling. A CI runner leaves it out
+// (KTEST_SKIPPED in tools/ours/ci.py).
 //
 // What a slow pass does to the next one. A pass that ran a callback holds the
 // timers off for as long as it took (TimerQueue::m_hold_off_until), so that
@@ -48,10 +55,11 @@
 // in the same pass can cancel it there. Timers A and R restart every two
 // milliseconds; timer B, due after both, cancels A from its handler. Interrupts
 // stay off until all three are due, so the one interrupt that comes runs A, runs
-// R, and runs B in the same pass. A must then have run once and never again,
-// B's cancel() must have found A queued and stopped its next run, R, which
-// nobody cancelled, must have run again, and a timer armed afterwards must
-// still fire.
+// R, and runs B in the same pass. B's cancel() must have found A queued and
+// stopped its next run, R, which nobody cancelled, must run again, and a timer
+// armed after that must still fire. By then A must have run only once: the last
+// timer is due a period after it was armed, later than any run A had left, so
+// how slowly the machine runs does not matter.
 //
 // Why an in-kernel test: Timer's arming goes through the per-CPU TimerQueue,
 // which a host test cannot stand up.
@@ -65,10 +73,12 @@
 #include <array>
 #include <atomic>
 
+#include "timer_queue_test_access.hpp"
 #include <arch/auto_interrupt_disabler.hpp>
 #include <arch/spin_hint.hpp>
 #include <ktest/ktest.hpp>
 #include <logz4/log.hpp>
+#include <ustl/option.hpp>
 
 namespace ours {
 namespace {
@@ -77,6 +87,7 @@ namespace {
     using time::TickDevice;
     using time::Timer;
     using time::TimerQueue;
+    using time::TimerQueueTestAccess;
 
     constexpr auto INTERVAL = Milliseconds(10);
     /// Far enough ahead that the timer cannot fire before the cancel().
@@ -88,8 +99,9 @@ namespace {
     /// Added between samples, so that they land at different phases of the
     /// tick: 410 us against a 10 ms period drifts 4.1 % of it each time.
     constexpr auto PHASE_STEP = Microseconds(410);
-    /// A sample that has not fired by now never will.
-    constexpr auto LOST_AFTER = Milliseconds(200);
+    /// What has not fired this long after it should have is taken for lost. Only a failing run
+    /// waits it out: how late a timer may be is judged by the lateness test alone.
+    constexpr auto LOST_AFTER = Seconds(5);
     /// Where the median of the lateness must lie when the device is one-shot:
     /// a fifth of a tick. Periodic puts it near half a tick.
     constexpr auto ONESHOT_MEDIAN_LIMIT = Milliseconds(2);
@@ -102,15 +114,14 @@ namespace {
     constexpr auto HELD_AT_LEAST = Microseconds(1800);
     /// Of each kind, with the slice ending and without.
     constexpr usize HOLD_OFF_TRIALS = 6;
-    constexpr auto TRIAL_GIVE_UP = Milliseconds(200);
+    /// How far ahead the slice's end is put so that none comes in a trial.
+    constexpr auto NO_SLICE_END_FOR = Milliseconds(400);
     /// The most passes from A's to B's, those for a slice end aside: B's own,
     /// and a few for a device that fires a little before what it was armed for.
     constexpr u64 PASSES_TO_B = 4;
 
-    /// A's period, and how long A is watched after it was cancelled: three
-    /// ticks of a periodic device, so that a timer left queued runs again.
+    /// The period of A and of R.
     constexpr auto RESTART_PERIOD = Milliseconds(2);
-    constexpr auto WATCH_AFTER_CANCEL = Milliseconds(30);
 
     auto idle(Timer *) -> Timer::HandlerResult {
         return Timer::HandlerResult::Handled;
@@ -144,84 +155,152 @@ namespace {
         std::atomic<bool> done{false};
     };
 
-    /// Arms one timer for REQUESTED from now and waits for it. False if it
-    /// had not fired LOST_AFTER past its deadline; |lateness| is then unset.
-    auto sample_lateness(Duration &lateness) -> bool {
+    /// Spins until |done| is set, or |give_up| passes. Whether it was set.
+    auto wait_for(std::atomic<bool> const &done, TimePoint<> const give_up) -> bool {
+        while (!done.load(std::memory_order_acquire)) {
+            if (SteadyClock::now() >= give_up) {
+                return false;
+            }
+            arch::spin_hint();
+        }
+        return true;
+    }
+
+    /// What one short timer did.
+    struct Sample {
+        /// How long after its deadline it fired, none if it had not by LOST_AFTER past it.
+        ustl::Option<Duration> lateness;
+        /// Whether the device, once the timer was started, was armed for its deadline or sooner,
+        /// or for the end of a hold-off that runs past it.
+        bool armed_in_time;
+    };
+
+    /// Arms one timer for REQUESTED from now and waits for it.
+    auto take_sample() -> Sample {
         Fired fired;
         Timer timer;
         auto *const pf = &fired;
-        auto const deadline = SteadyClock::now() + REQUESTED;
-        timer.activate(Deadline::at(deadline), [pf](Timer *) {
-            pf->at = SteadyClock::now();
-            pf->done.store(true, std::memory_order_release);
-            return Timer::HandlerResult::Handled;
-        });
+        Sample sample{.lateness = ustl::NONE, .armed_in_time = false};
+        TimePoint<> deadline;
+        {
+            // The queue read is the one the timer went on, and no pass arms it in between.
+            arch::AutoInterruptDisabler const no_interrupts;
+            deadline = SteadyClock::now() + REQUESTED;
+            timer.activate(Deadline::at(deadline), [pf](Timer *) {
+                pf->at = SteadyClock::now();
+                pf->done.store(true, std::memory_order_release);
+                return Timer::HandlerResult::Handled;
+            });
+            // A slice end nearer than the timer passes this whatever activate() did, which is why
+            // many samples are taken and each must pass.
+            auto const arming = TimerQueueTestAccess::arming_of(Cpu::id());
+            sample.armed_in_time =
+                arming.armed_for && *arming.armed_for <= std::max(deadline, arming.held_off_until);
+        }
 
-        auto const give_up = deadline + LOST_AFTER;
-        auto const arrived = [&] {
-            while (!fired.done.load(std::memory_order_acquire)) {
-                if (SteadyClock::now() >= give_up) {
-                    return false;
-                }
-                arch::spin_hint();
-            }
-            return true;
-        }();
+        auto const arrived = wait_for(fired.done, deadline + LOST_AFTER);
 
         // Either way: waits out a handler still running, after which |fired|
         // and |timer| are the test's again.
         auto _ = timer.cancel();
         if (arrived) {
-            lateness = fired.at - deadline;
+            sample.lateness = fired.at - deadline;
         }
-        return arrived;
+        return sample;
     }
 
-    auto check_lateness() -> void {
-        // A difference and not the count since boot: another test (tickreplace.test)
-        // refuses deadlines on purpose, and would fail this one if it ran first.
-        auto const refused_before = TimerQueue::num_refused_programs();
-
+    /// What SAMPLES short timers did.
+    struct Samples {
+        /// Of the ones that fired, the least late first.
         std::array<Duration, SAMPLES> lateness{};
         usize num_fired = 0;
+        usize num_armed_in_time = 0;
+    };
+
+    auto take_samples() -> Samples {
+        Samples samples;
         for (usize i = 0; i < SAMPLES; ++i) {
             // Moves the next sample to another phase of the tick period.
             auto const until = SteadyClock::now() + PHASE_STEP * static_cast<Duration::rep>(i);
             while (SteadyClock::now() < until) {
                 arch::spin_hint();
             }
-            if (sample_lateness(lateness[num_fired])) {
-                num_fired += 1;
+            auto const sample = take_sample();
+            if (sample.armed_in_time) {
+                samples.num_armed_in_time += 1;
+            }
+            if (sample.lateness) {
+                samples.lateness[samples.num_fired] = *sample.lateness;
+                samples.num_fired += 1;
             }
         }
-        EXPECT_EQ(num_fired, SAMPLES, "every timer fired");
-        if (num_fired == 0) {
-            return;
+        if (samples.num_fired == 0) {
+            return samples;
         }
 
-        std::sort(lateness.begin(), lateness.begin() + static_cast<isize>(num_fired));
-        auto const median = lateness[num_fired / 2];
-        auto const oneshot = TickDevice::Current::is_mode_oneshot();
+        std::sort(samples.lateness.begin(),
+                  samples.lateness.begin() + static_cast<isize>(samples.num_fired));
         char const *device_mode = "periodic";
-        if (oneshot) {
+        if (TickDevice::Current::is_mode_oneshot()) {
             device_mode = "one-shot";
         }
         log::info("timer:   {} us timers fired {} to {} us late, median {} us ({} samples, "
                   "tick device {})",
                   duration_cast<Microseconds>(REQUESTED).count(),
-                  duration_cast<Microseconds>(lateness[0]).count(),
-                  duration_cast<Microseconds>(lateness[num_fired - 1]).count(),
-                  duration_cast<Microseconds>(median).count(), num_fired, device_mode);
-        EXPECT_GE(lateness[0], Duration::zero(), "none fired before its deadline");
+                  duration_cast<Microseconds>(samples.lateness[0]).count(),
+                  duration_cast<Microseconds>(samples.lateness[samples.num_fired - 1]).count(),
+                  duration_cast<Microseconds>(samples.lateness[samples.num_fired / 2]).count(),
+                  samples.num_fired, device_mode);
+        return samples;
+    }
 
-        if (oneshot) {
-            EXPECT_LT(median, ONESHOT_MEDIAN_LIMIT,
-                      "one-shot: the median lateness is under a fifth of a tick");
+    KTEST(Timer, ForwardMovesByWholeIntervals) {
+        auto const deadline = SteadyClock::now() + FAR_AHEAD;
+
+        check_forward("before the deadline: nothing moves", deadline, deadline - Milliseconds(1), 0,
+                      deadline);
+        check_forward("exactly at the deadline: one interval", deadline, deadline, 1,
+                      deadline + INTERVAL);
+        check_forward("half an interval late: one interval", deadline, deadline + INTERVAL / 2, 1,
+                      deadline + INTERVAL);
+        check_forward("exactly on the next deadline: two intervals", deadline, deadline + INTERVAL,
+                      2, deadline + 2 * INTERVAL);
+        check_forward("two and a half intervals late: three intervals", deadline,
+                      deadline + 5 * INTERVAL / 2, 3, deadline + 3 * INTERVAL);
+    }
+
+    KTEST(Timer, ShortTimersArmTheDeviceAndFire) {
+        // A difference and not the count since boot: another test (tickreplace.test)
+        // refuses deadlines on purpose, and would fail this one if it ran first.
+        auto const refused_before = TimerQueue::num_refused_programs();
+
+        auto const samples = take_samples();
+        EXPECT_EQ(samples.num_fired, SAMPLES, "every timer fired");
+        if (samples.num_fired != 0) {
+            EXPECT_GE(samples.lateness[0], Duration::zero(), "none fired before its deadline");
         }
-
+        // In Periodic mode the queue records a deadline the device does not follow.
+        if (TickDevice::Current::is_mode_oneshot()) {
+            EXPECT_EQ(samples.num_armed_in_time, SAMPLES,
+                      "one-shot: the device was armed for each timer's deadline");
+        }
         // On every CPU while this ran, not only for these samples.
         EXPECT_EQ(TimerQueue::num_refused_programs(), refused_before,
                   "no tick device refused a deadline meanwhile");
+    }
+
+    KTEST(Timer, OneShotLatenessIsUnderAFifthOfATick) {
+        if (!TickDevice::Current::is_mode_oneshot()) {
+            KTEST_SKIP("a periodic device fires timers at its ticks");
+        }
+
+        auto const samples = take_samples();
+        EXPECT_EQ(samples.num_fired, SAMPLES, "every timer fired");
+        if (samples.num_fired == 0) {
+            return;
+        }
+        EXPECT_LT(samples.lateness[samples.num_fired / 2], ONESHOT_MEDIAN_LIMIT,
+                  "the median lateness is under a fifth of a tick");
     }
 
     /// Written by the two callbacks, in the timer interrupt, and read by the
@@ -242,17 +321,6 @@ namespace {
         std::atomic<bool> b_done{false};
     };
 
-    /// Spins until |done| is set, or |give_up| passes. Whether it was set.
-    auto wait_for(std::atomic<bool> const &done, TimePoint<> const give_up) -> bool {
-        while (!done.load(std::memory_order_acquire)) {
-            if (SteadyClock::now() >= give_up) {
-                return false;
-            }
-            arch::spin_hint();
-        }
-        return true;
-    }
-
     /// One trial: arms A, which arms B, and waits for B. False if it did not
     /// come.
     auto run_slow_pass(SlowPass &trial) -> bool {
@@ -264,7 +332,7 @@ namespace {
             // No slice ends in the trial but the one it asks for. One that ended in A's pass would
             // have the interrupt's exit reschedule, and that sets a new deadline over the trial's.
             arch::AutoInterruptDisabler const no_interrupts;
-            TimerQueue::get().set_preemption_deadline(SteadyClock::now() + 2 * TRIAL_GIVE_UP);
+            TimerQueue::get().set_preemption_deadline(SteadyClock::now() + NO_SLICE_END_FOR);
         }
         a.activate(Deadline::at(SteadyClock::now() + Milliseconds(1)), [pt](Timer *) {
             auto const began = SteadyClock::now();
@@ -289,7 +357,7 @@ namespace {
             return Timer::HandlerResult::Handled;
         });
 
-        auto const arrived = wait_for(trial.b_done, SteadyClock::now() + TRIAL_GIVE_UP);
+        auto const arrived = wait_for(trial.b_done, SteadyClock::now() + LOST_AFTER);
 
         // Either way: waits out a handler still running. A first: it arms B.
         auto _ = a.cancel();
@@ -297,7 +365,7 @@ namespace {
         return arrived;
     }
 
-    auto check_hold_off() -> void {
+    KTEST(Timer, SlowPassHoldsOffTheNext) {
         // In Periodic mode the device is not armed for a timer's deadline, so
         // nothing comes before the next tick, hold-off or not.
         if (!TickDevice::Current::is_mode_oneshot()) {
@@ -353,14 +421,16 @@ namespace {
         u32 a_runs_seen_by_b = 0;
         u32 r_runs_seen_by_b = 0;
         u64 pass_of_a = 0;
+        /// The pass of R's first run.
         u64 pass_of_r = 0;
         u64 pass_of_b = 0;
         bool cancel_stopped_next_run = false;
         std::atomic<bool> b_done{false};
+        std::atomic<bool> r_ran_again{false};
         std::atomic<bool> c_done{false};
     };
 
-    auto check_restart_cancel() -> void {
+    KTEST(Timer, CancelStopsARestartedTimer) {
         RestartCancel trial;
         auto *const pt = &trial;
         Timer a;
@@ -381,8 +451,11 @@ namespace {
                 return Timer::HandlerResult::Restart;
             });
             r.activate(Deadline::at(a_due + Microseconds(1)), [pt](Timer *self) {
-                pt->pass_of_r = TimerQueue::num_runs(pt->cpu);
-                pt->r_runs.fetch_add(1, std::memory_order_relaxed);
+                if (pt->r_runs.fetch_add(1, std::memory_order_relaxed) == 0) {
+                    pt->pass_of_r = TimerQueue::num_runs(pt->cpu);
+                } else {
+                    pt->r_ran_again.store(true, std::memory_order_release);
+                }
                 auto _ = self->forward(SteadyClock::now(), RESTART_PERIOD);
                 return Timer::HandlerResult::Restart;
             });
@@ -401,7 +474,7 @@ namespace {
             }
         }
 
-        auto const b_ran = wait_for(trial.b_done, SteadyClock::now() + TRIAL_GIVE_UP);
+        auto const b_ran = wait_for(trial.b_done, SteadyClock::now() + LOST_AFTER);
         EXPECT_TRUE(b_ran, "restart: the timer that cancels ran");
         if (b_ran) {
             EXPECT_TRUE(trial.a_runs_seen_by_b == 1 && trial.r_runs_seen_by_b == 1 &&
@@ -412,48 +485,25 @@ namespace {
                         "restart: cancelling the restarted timer stops its next run");
         }
 
-        // A cancelled timer that stayed queued would run again within a period.
-        auto const watch_until = SteadyClock::now() + WATCH_AFTER_CANCEL;
-        while (SteadyClock::now() < watch_until) {
-            arch::spin_hint();
-        }
-        EXPECT_TRUE(trial.a_runs.load(std::memory_order_relaxed) == 1 && !a.is_linked(),
-                    "restart: the cancelled timer is out of the queue and never ran again");
-        EXPECT_GE(trial.r_runs.load(std::memory_order_relaxed), u32{2},
-                  "restart: the timer nobody cancelled ran again");
-
-        // All out of the way before the check that the queue still works.
-        auto _ = a.cancel();
+        EXPECT_TRUE(wait_for(trial.r_ran_again, SteadyClock::now() + LOST_AFTER),
+                    "restart: the timer nobody cancelled ran again");
         auto _ = r.cancel();
         auto _ = b.cancel();
 
+        // Due a whole period from now, so after any deadline A could have restarted for: once this
+        // one has fired, an A left in the queue has run.
         Timer c;
-        c.activate(Deadline::at(SteadyClock::now() + REQUESTED), [pt](Timer *) {
+        c.activate(Deadline::at(SteadyClock::now() + RESTART_PERIOD), [pt](Timer *) {
             pt->c_done.store(true, std::memory_order_release);
             return Timer::HandlerResult::Handled;
         });
-        EXPECT_TRUE(wait_for(trial.c_done, SteadyClock::now() + TRIAL_GIVE_UP),
+        EXPECT_TRUE(wait_for(trial.c_done, SteadyClock::now() + LOST_AFTER),
                     "restart: a timer armed afterwards still fires");
+        EXPECT_TRUE(trial.a_runs.load(std::memory_order_relaxed) == 1 && !a.is_linked(),
+                    "restart: the cancelled timer is out of the queue and never ran again");
+
+        auto _ = a.cancel();
         auto _ = c.cancel();
-    }
-
-    KTEST(Timer, ForwardLatenessHoldOffAndRestartCancel) {
-        auto const deadline = SteadyClock::now() + FAR_AHEAD;
-
-        check_forward("before the deadline: nothing moves", deadline, deadline - Milliseconds(1), 0,
-                      deadline);
-        check_forward("exactly at the deadline: one interval", deadline, deadline, 1,
-                      deadline + INTERVAL);
-        check_forward("half an interval late: one interval", deadline, deadline + INTERVAL / 2, 1,
-                      deadline + INTERVAL);
-        check_forward("exactly on the next deadline: two intervals", deadline, deadline + INTERVAL,
-                      2, deadline + 2 * INTERVAL);
-        check_forward("two and a half intervals late: three intervals", deadline,
-                      deadline + 5 * INTERVAL / 2, 3, deadline + 3 * INTERVAL);
-
-        check_lateness();
-        check_hold_off();
-        check_restart_cancel();
     }
 } // namespace
 } // namespace ours

@@ -44,7 +44,7 @@ ours_syscalls_interrupt = [
       "interrupt_trigger drops it. The driver of a controller behind a root",
       "line makes one for each pin and waits for Idle to unmask the pin it",
       "masked. The client of such an interrupt gets a handle made with",
-      "handle_duplicate from the driver's: Wait, Read, Write and Transfer, no",
+      "uandle_duplicate from the driver's: Wait, Read, Write and Transfer, no",
       "Signal (it cannot raise its own interrupts) and no Duplicate. It can",
       "still interrupt_destroy, which needs no right, and so raise Idle",
       "without an ack: the driver's next interrupt_trigger answers Cancelled,",

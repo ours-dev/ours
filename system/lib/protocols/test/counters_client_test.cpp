@@ -29,7 +29,7 @@
 // one case that walks it asks for.
 auto fsio::connect(std::string_view const /*path*/, ours::Uandle const server) -> ours::Status {
     // |server| is consumed whatever the answer, as the channel write consumes it.
-    auto _ = ours::handle_close(server);
+    auto _ = ours::uandle_close(server);
     return ours::Status::NotFound;
 }
 
@@ -199,11 +199,11 @@ class CountersClient: public testing::Test {
                                               epitaph->bytes.data(),
                                               static_cast<u32>(epitaph->bytes.size()), nullptr, 0),
                           Status::Ok);
-                EXPECT_EQ(ours::handle_close(m_ends[1]), Status::Ok);
+                EXPECT_EQ(ours::uandle_close(m_ends[1]), Status::Ok);
                 return;
             }
             case Mode::Silent:
-                EXPECT_EQ(ours::handle_close(m_ends[1]), Status::Ok);
+                EXPECT_EQ(ours::uandle_close(m_ends[1]), Status::Ok);
                 return;
         }
     }

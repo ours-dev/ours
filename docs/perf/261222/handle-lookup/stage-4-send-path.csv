@@ -1,0 +1,20 @@
+# machine: QEMU TCG, one CPU, -icount shift=0. Not hardware numbers.
+# build: the release images of stage-4-before-icount.csv and stage-4-icount.csv.
+# code: before is the kernel of 5ad3dbc90, after is 7f857dfdf.
+# command: ipc.bench all mode=event-ring suite=standard samples=8, counted by a QEMU plugin that sums the
+#   instructions of every kernel block executed from the command's entry, by the function the block is in.
+#   calls is how often the function's first block ran. The run function is commit_fast_inline_run before
+#   and run_fast_inline after.
+case,metric,unit,value
+enter_ring before,calls,count,10890
+enter_ring before,instructions,instructions,4763520
+enter_ring after,calls,count,10890
+enter_ring after,instructions,instructions,4992510
+send run before,calls,count,11850
+send run before,instructions,instructions,5447230
+send run after,calls,count,11850
+send run after,instructions,instructions,5543260
+whole kernel before,calls,count,1
+whole kernel before,instructions,instructions,30839891
+whole kernel after,calls,count,1
+whole kernel after,instructions,instructions,31165197

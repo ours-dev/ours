@@ -105,7 +105,7 @@ class WaitSource final {
 
     auto disarm(ours::Uandle /*port*/) -> void {
         // The Loop owns the handle, so the close cannot be refused. It ends the wait.
-        auto _ = ours::handle_close(m_handle);
+        auto _ = ours::uandle_close(m_handle);
     }
 
   private:

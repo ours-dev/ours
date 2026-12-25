@@ -291,6 +291,40 @@ None
 2. What goes wrong if a discipline that ranks above another answers null while its thread runs?
 3. What would a new discipline have to change for the build to pass?
 
+## The remote steal test is timed by the thread that was taken (2026-12-24)
+
+**Files**
+- `kernel/tests/steal_test.cpp` — `Spinner::first_on_thief`, `Round::first_run`
+
+**Symptom**
+`Steal.IdleCpuTakesQueuedThreadsByNodeAndAffinity` failed CI runs 51613752957 and 51724205813 on the 8 ms bound of the remote round, with 9411 and 9263 us.
+
+**Cause**
+The time judged was taken by the test thread, which polls with a 1 ms sleep: it holds how late that thread woke, besides how soon the thief ran. Timers on the runner fire a median of 4 ms late (`docs/repairs/261215/ci.md`). Whether the thief was slow there as well could not be told from the two logs, which held the one number.
+
+**Change**
+The thread taken records when it first ran on the thief, and the round judges that. The time of the ask is taken before the call, since a woken thief can run before the call returns. The time the test thread saw is still logged, so a run on a slow host shows both.
+
+**Reference**
+None, this project's own test.
+
+**Verification**
+`ktest` of this one case on the default machine, 8 runs each. As committed: all pass, 0.26 to 0.34 ms. With the test thread's poll sleeping 9 ms: all pass, 0.28 to 0.42 ms, while the watcher saw it after up to 10.1 ms. With the reschedule request removed from `Scheduler::pull_queued()`: 7 fail, one passes at 2.5 ms.
+
+**Deliberately not done**
+The bound stays. A removed wakeup still passes when the halted thief has a timer due within 8 ms; counting the caller's reschedule requests (`IpiService::num_resched_sends()`) would catch it every time.
+
+**How it was found**
+The first CI runs that reached the kernel's tests after the check was added.
+
+**The user's prediction**
+None
+
+**Three questions you should be able to answer**
+1. Why did the watching thread's sleep end up in the latency of another CPU?
+2. Why is the time of the ask taken before the call and not after it?
+3. Which broken kernel would still pass this check now and then?
+
 ## A block may come to the scheduler holding nothing (2026-12-24)
 
 **Files**

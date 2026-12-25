@@ -28,7 +28,7 @@ namespace {
                 continue;
             }
             // Each was this process's; nothing can be done about a close that fails.
-            auto _ = ours::handle_close(handle);
+            auto _ = ours::uandle_close(handle);
         }
     }
 } // namespace
@@ -112,14 +112,14 @@ auto CountersServer::handle(CountersConnection &connection, Signals const observ
     auto counts = Uandle::Invalid;
     auto names = Uandle::Invalid;
     auto reply = prot::counters::GetReply{.status = Status::Ok};
-    if (auto const status = ours::handle_duplicate(m_counts, ours::Rights::SameRights, &counts);
+    if (auto const status = ours::uandle_duplicate(m_counts, ours::Rights::SameRights, &counts);
         status != Status::Ok) {
         reply.status = status;
     } else if (auto const status =
-                   ours::handle_duplicate(m_names, ours::Rights::SameRights, &names);
+                   ours::uandle_duplicate(m_names, ours::Rights::SameRights, &names);
                status != Status::Ok) {
         reply.status = status;
-        auto _ = ours::handle_close(counts);
+        auto _ = ours::uandle_close(counts);
         counts = Uandle::Invalid;
     } else {
         reply.counts = counts;

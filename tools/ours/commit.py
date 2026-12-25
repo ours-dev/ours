@@ -6,19 +6,20 @@
     ./ours commit --full               everything, before merging
     ./ours commit --plan               say what would run
 
-It runs `./ours check`, then what the changed files call for: only the layout
-test for documents and comments, the tools' unit tests for tools, and for
-anything a boot depends on `./ours test` without the slow kernel tests
-(build/profiles.json), but with those of the suites you changed. Neither the
-unit tests nor a boot run again over content that has passed them. --full
-leaves no test out.
+It runs `./ours check`, then only what the changed files call for
+(build/test_scopes.json): the layout test for documents and comments, the
+tools' unit tests for tools, host tests + boots + zero ktest for userspace-only
+changes, only the affected module's ktest suites for kernel module changes, and
+the fast core smoke set for foundational changes. Neither the unit tests nor a
+boot run again over content that has passed them. --full runs every kernel test
+locally; CI always runs --all.
 
 With -m or -F it stages the paths and commits the index; without paths the
 index as it is. Nothing is committed unless everything passed and no file a
 boot depends on changed meanwhile. What is tested is the working tree, so it
 names what is in it and not in the commit.
 
-Design: .agents/tasks/tiered-verify/DESIGN.md.
+Design: .agents/tasks/scoped-verify/DESIGN.md.
 """
 from __future__ import annotations
 
@@ -31,13 +32,15 @@ from pathlib import Path
 
 from ours import ROOT, command
 from ours.common.gitdiff import git_env
-from ours.test import ledger, plan, profiles
+from ours.test import ledger, plan, scopes
 
 DEFAULT_OUT = "out/bringup.x86"
 UNITTEST = [sys.executable, "-m", "unittest", "discover", "-q", "-b", "-s", "tools/ours/tests", "-p"]
 TOOL_TESTS = [*UNITTEST, "test_*.py"]
 # It holds documents to the tools' layout, so any change can break it (1 s).
 LAYOUT_TEST = [*UNITTEST, "test_layout.py"]
+# Holds kernel/tests/*.cpp to build/test_scopes.json (0.08 s).
+SCOPES_TEST = [*UNITTEST, "test_scopes.py"]
 LISTED = 4  # paths named in the line about what is left out of a commit
 
 
@@ -50,34 +53,42 @@ def git(root: Path, *arguments: str) -> subprocess.CompletedProcess:
                           env=git_env())
 
 
-def slow_to_skip(root: Path, changes: list[str]) -> list[str]:
-    """The slow kernel tests, less those of the suites a changed file defines."""
-    changed = plan.suites_in(root, changes)
-    return [name for name in profiles.load(root).slow_ktests
-            if name.split(".")[0] not in changed]
+def ktest_plan_for(root: Path, changes: list[str], base: str, full: bool) -> scopes.KtestPlan:
+    if full:
+        return scopes.KtestPlan("all", (), ("all",))
+    if not (root / scopes.FILE).is_file():
+        return scopes.KtestPlan("all", (), ("all",))
+    return scopes.resolve(root, plan.boot_paths(root, changes, base))
 
 
 def tool_tests(root: Path, force: bool, run: Callable[[list[str]], int]) -> bool:
     content = ledger.digest(root, documents=True)
     name = content and f"tools-{content}"
-    passed = None if force else ledger.covered(name, [])
+    passed = None if force else ledger.covered_plan(name, "all")
     if passed:
         say(f"tool tests not repeated: this tree passed them at {passed['when']} in {passed['root']}")
         return True
     ok = run(TOOL_TESTS) == 0
     if ok and name and ledger.digest(root, documents=True) == content:
-        ledger.record(name, [], root)
+        ledger.record_plan(name, "all", (), root)
     return ok
 
 
-def boot(root: Path, out: str, skip: list[str], force: bool,
+def boot(root: Path, out: str, ktest_plan: scopes.KtestPlan, force: bool,
          run: Callable[[list[str]], int]) -> bool:
     name = ledger.key(ledger.digest(root), root, (root / out).resolve(), os.environ)
-    passed = None if force else ledger.covered(name, skip)
+    passed = None if force else ledger.covered_plan(name, ktest_plan.mode, ktest_plan.suites)
     if passed:
         say(f"boot not repeated: this content passed it at {passed['when']} in {passed['root']}")
         return True
-    flags = [word for test in skip for word in ("--ktest-skip", test)]
+    if ktest_plan.mode == "all":
+        flags = ["--all"]
+    elif ktest_plan.mode == "none":
+        flags = ["--no-ktest"]
+    else:
+        flags = [word for suite in ktest_plan.suites for word in ("--ktest", suite)]
+    if force:
+        flags.append("--force")
     return run(command("test", "--out", out, *flags, root=root)) == 0
 
 
@@ -134,13 +145,18 @@ def main(argv: list[str], root: Path = ROOT,
         say("nothing changed; --base REV judges your commits, --full runs everything")
         return 0
     needed = plan.EVERYTHING if args.full else plan.make(root, changes, args.base)
-    skip = [] if args.full else slow_to_skip(root, changes)
+    ktest_plan = ktest_plan_for(root, changes, args.base, args.full) if plan.BOOT in needed else None
     steps = ["check"] if changes else []
     if plan.TOOLS in needed:
         steps.append("tool tests")
-    if plan.BOOT in needed:
-        kernel = f"kernel tests less {len(skip)} slow ones" if skip else "every kernel test"
-        steps.append(f"host tests, both boots, {kernel}")
+    if plan.BOOT in needed and ktest_plan is not None:
+        if ktest_plan.mode == "all":
+            kernel = "every kernel test"
+        elif ktest_plan.mode == "none":
+            kernel = f"no ktest ({', '.join(ktest_plan.reasons) or 'disabled'})"
+        else:
+            kernel = f"ktest [{', '.join(ktest_plan.reasons)}: {len(ktest_plan.suites)} suite(s)]"
+        steps.append(f"host tests, boots, {kernel}")
     say(f"{len(changes)} changed file(s): {'; '.join(steps)}")
     if args.plan:
         return 0
@@ -154,7 +170,11 @@ def main(argv: list[str], root: Path = ROOT,
         failed = "tool tests"
     elif plan.TOOLS not in needed and changes and run(LAYOUT_TEST) != 0:
         failed = "layout test"
-    elif plan.BOOT in needed and not boot(root, args.out, skip, args.force, run):
+    elif plan.TOOLS not in needed and any(p.startswith(scopes.KERNEL_TESTS_DIR) for p in changes) \
+            and run(SCOPES_TEST) != 0:
+        failed = "scopes test"
+    elif plan.BOOT in needed and ktest_plan is not None \
+            and not boot(root, args.out, ktest_plan, args.force, run):
         failed = "test"
     if failed:
         say(f"FAIL  {failed} failed; nothing committed")

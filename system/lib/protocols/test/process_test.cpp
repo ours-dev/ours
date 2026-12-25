@@ -203,8 +203,8 @@ TEST(OursProcessAddArgs, DecodeRefusals) {
 TEST(OursProcessAddHandles, RoundTrip) {
     Buffer buffer;
     auto const infos = std::array{
-        HandleInfo{.handle = JOB, .id = ours::handle_info(ours::HandleType::JobDefault, 0)},
-        HandleInfo{.handle = handle(1), .id = ours::handle_info(ours::HandleType::User0, 7)},
+        HandleInfo{.handle = JOB, .id = ours::uandle_info(ours::HandleType::JobDefault, 0)},
+        HandleInfo{.handle = handle(1), .id = ours::uandle_info(ours::HandleType::User0, 7)},
     };
     auto const message =
         owned(prot::process::encode_add_handles(buffer.bytes, buffer.handles, infos));
@@ -228,8 +228,8 @@ TEST(OursProcessAddHandles, WhatTheLauncherJudgesStillDecodes) {
     // value decodes.
     Buffer buffer;
     auto const infos = std::array{
-        HandleInfo{.handle = handle(0), .id = ours::handle_info(ours::HandleType::VmaRoot, 0)},
-        HandleInfo{.handle = handle(1), .id = ours::handle_info(ours::HandleType::NsDir, 0)},
+        HandleInfo{.handle = handle(0), .id = ours::uandle_info(ours::HandleType::VmaRoot, 0)},
+        HandleInfo{.handle = handle(1), .id = ours::uandle_info(ours::HandleType::NsDir, 0)},
         HandleInfo{.handle = handle(2), .id = 0xFFFF'FFFF},
     };
     auto const message =

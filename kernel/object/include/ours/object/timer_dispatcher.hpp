@@ -1,0 +1,104 @@
+/// SPDX-License-Identifier: MIT
+/// Copyright (c) 2026 ours Developers
+#ifndef OURS_OBJECT_TIMER_DISPATCHER_HPP
+#define OURS_OBJECT_TIMER_DISPATCHER_HPP 1
+
+#include <ours/lockdep.hpp>
+#include <ours/object/dispatcher.hpp>
+#include <ours/object/handle.hpp>
+#include <ours/sync/mutex.hpp>
+#include <ours/sync/spin_lock.hpp>
+#include <ours/time/timer.hpp>
+#include <ours/types.hpp>
+
+#include <ustl/rc.hpp>
+
+namespace ours::object {
+/// Rights a freshly created timer handle carries. Read and Write arm and cancel the timer;
+/// Destroy permits revoking minted handles when applicable.
+constexpr auto RIGHTS_DEFAULT_TIMER =
+    Rights::Basic | Rights::Read | Rights::Write | Rights::Destroy;
+
+class TimerDispatcher;
+using TimerDispatcherBase = SoloDispatcher<TimerDispatcher, RIGHTS_DEFAULT_TIMER>;
+
+/// A monotonic oneshot timer exposed as a kernel object.
+///
+/// The dispatcher owns a `time::Timer` and an optional opaque `RingSink` delivery target.
+/// Thread-context arm, cancel, and teardown operations serialize on `m_op_lock` so
+/// `time::Timer::cancel()` always runs with `m_state_lock` dropped, preventing deadlocks with
+/// expiration callbacks running in interrupt context.
+class TimerDispatcher final: public TimerDispatcherBase {
+    using Base = TimerDispatcherBase;
+    using Self = TimerDispatcher;
+
+  public:
+    static constexpr auto TYPE_TAG = type_tag(ObjectType::Timer);
+
+    /// Opaque EventRing delivery target armed on this timer.
+    /// `deliver` runs in interrupt context upon expiration after releasing `m_state_lock`, taking
+    /// ownership of the ring's reserved completion slot; `release` returns that slot when the
+    /// timer is cancelled, re-armed, or closed before firing.
+    struct RingSink {
+        using DeliverFn = auto (*)(void *context, u64 ring_id, u64 key, Instant now) -> void;
+        using ReleaseFn = auto (*)(void *context, u64 ring_id) -> void;
+
+        DeliverFn deliver = nullptr;
+        ReleaseFn release = nullptr;
+        void *context = nullptr;
+        u64 ring_id = 0;
+        u64 key = 0;
+
+        [[nodiscard]]
+        auto bound() const noexcept -> bool {
+            return deliver != nullptr && release != nullptr;
+        }
+    };
+
+    /// Creates a new disarmed monotonic `TimerDispatcher` into |out| with default rights in
+    /// |rights|.
+    ///
+    /// Returns:
+    ///   - `Status::Ok`: timer created and written to |out|.
+    ///   - `Status::InvArgs`: |out| or |rights| is null.
+    ///   - `Status::NoMemory`: kernel allocation failed.
+    [[nodiscard]]
+    static auto create(KernelHandle<TimerDispatcher> *out, Rights *rights) -> Status;
+
+    /// Arms this timer for |deadline|, replacing any prior arming and delivering expiration to
+    /// |sink|.
+    ///
+    /// Behavior: cancels any prior arming and invokes its `release` callback before installing
+    /// |sink|.
+    ///
+    /// Returns:
+    ///   - `Status::Ok`: timer armed; ownership of |sink|'s reserved slot transfers to the timer.
+    ///   - `Status::InvArgs`: |sink| lacks a valid `deliver` or `release` callback.
+    ///   - `Status::Cancelled`: the timer's last handle has already closed.
+    [[nodiscard]]
+    auto arm_ring(time::Deadline deadline, RingSink sink) -> Status;
+
+    /// Cancels any pending arming, waits for any in-flight expiration handler to finish, clears
+    /// `Signals::Signaled`, and releases any still-unconsumed `RingSink` credit.
+    auto cancel() -> void;
+
+    /// Marks the timer closed, cancels any armed timer, and releases any unconsumed `RingSink`
+    /// credit when the last user handle closes.
+    auto on_zero_handles() -> void override;
+
+  private:
+    TimerDispatcher() = default;
+    ~TimerDispatcher() override;
+
+    static auto on_timer_expired(Self *self, time::Timer *timer) -> time::Timer::HandlerResult;
+
+    mutable lockdep::Lock<sync::Mutex> m_op_lock{lockdep::lock_class<struct TimerOpMutex>()};
+    mutable lockdep::Lock<sync::SpinLock> m_state_lock{
+        lockdep::lock_class<struct TimerStateSpinLock>()};
+    RingSink m_sink TA_GUARDED(m_state_lock){};
+    bool m_closed TA_GUARDED(m_state_lock) = false;
+    time::Timer m_timer{time::ClockId::Monotonic};
+};
+} // namespace ours::object
+
+#endif // #ifndef OURS_OBJECT_TIMER_DISPATCHER_HPP

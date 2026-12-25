@@ -520,7 +520,6 @@ namespace task {
         // context back into its thread (RunQueue::for_each_thread()).
         friend RunQueue;
         friend Fair;
-        friend RoundRobin;
         friend class object::ProcessDispatcher;
 
         friend WaitQueueBase;

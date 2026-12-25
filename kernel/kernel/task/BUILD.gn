@@ -1,5 +1,3 @@
-import("//kernel/kernel_params.gni")
-
 source_set("task") {
   sources = [
     "cpu_hotplug.cpp",
@@ -37,6 +35,7 @@ source_set("task") {
 source_set("scheduler") {
   sources = [
     "balancer.cpp",
+    "fair.cpp",
     "sched_clock.cpp",
     "scheduler.cpp",
     "scheduler_domains.cpp",
@@ -44,13 +43,6 @@ source_set("scheduler") {
     "scheduler_pi.cpp",
     "steal_policy.cpp",
   ]
-
-  # The selected discipline provides the normal run queue and schedule.
-  if (sched_normal_discipline == "fair") {
-    sources += [ "fair.cpp" ]
-  } else {
-    sources += [ "rr.cpp" ]
-  }
   deps = [
     # ours/task/thread.hpp holds a sampler::StackSampleRequest.
     "//kernel/lib/sampler:request",

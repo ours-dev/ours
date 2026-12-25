@@ -1,0 +1,20 @@
+# Copyright 2026 The Ours Authors. All rights reserved.
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+import("//build/toolchain/toolchain_environment.gni")
+import("//system/user_executable.gni")
+
+# Sends through an endpoint, timed by a process of its own. An image carries it
+# through args.gn's ours.with, and the user shell runs it as `endpoint-bench`.
+if (toolchain_environment == "user") {
+  user_executable("endpoint-bench") {
+    testonly = true
+    visibility = [
+      "//benches:*",
+      "//kernel/products/image/*",
+    ]
+    sources = [ "endpoint_bench.cpp" ]
+    deps = [ "//system/lib/event_ring:headers" ]
+  }
+}

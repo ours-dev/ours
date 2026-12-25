@@ -6,22 +6,14 @@
   layout choice, 2026-11-07). Headers and sources sit in the task
   directories, and GN builds the scheduler as `//kernel/kernel/task:scheduler`.
 - Fair (`kernel/kernel/task/fair.cpp` and `kernel/include/ours/task/fair.hpp`)
-  is the user's own design and off by default (`sched_normal_discipline` is
-  `"rr"`; a lane built with `"fair"` compiles, links and boots). Bring-up
-  runs on a simple round-robin discipline. Do not edit Fair at all. A
+  is the user's own design and the sole `Discipline::Normal` implementation
+  (the bring-up round-robin discipline and `sched_normal_discipline` switch
+  were removed on 2026-12-24). Do not edit Fair at all. A
   refactor whose value depends on changing `fair.cpp` must be put to the
   user. In the generic scheduler machinery (`scheduler.cpp`), ask before any
   fix beyond a plain seeding or ordering defect.
 - The framework around the algorithm may be restructured boldly; what the user
   protects is the scheduling algorithm, not the size of a change.
-- A thread taken out of its run queue only to be placed again
-  (`DequeueOptions::Save`, then `EnqueueOptions::Restore`: a change of its
-  profile) keeps its place under
-  round-robin: the FIFO is kept in the order of stamps of arrival, and a
-  restored thread goes back between the stamps around its own
-  (`RrRunQueue::restore()`, the user's approval of 2026-12-16). Sent to the
-  back, a thread boosted by priority inheritance waited behind every other for
-  having been boosted.
 - A discipline is a plain class with no base class and no virtual function,
   reached through a `ustl::Ref<Schedule>` (`ustl/dyn.hpp`; the user's call of
   2026-11-03, design in `.agents/tasks/sched-facade/DESIGN.md`).
@@ -236,12 +228,10 @@
   reschedules every runnable target and its pick weighs the current thread). The
   caller does not work the answer out from the weights, because what a weight
   means to the order of a queue and what a reschedule does to the running thread
-  are the discipline's to know. A reschedule is not a free comparison here:
-  round-robin rotates the running thread at each, so one by default would switch
-  a lock's owner out the moment it was boosted. Fair's pick weighs the running
+  are the discipline's to know. Fair's pick weighs the running
   thread since 2026-12-22, which keeps the CPU while it is owed service and no
-  waiter that is owed any has an earlier deadline. Round-robin
-  answers never. Fair answers by the pick it would make now, for a waiting
+  waiter that is owed any has an earlier deadline. Fair answers by the pick it
+  would make now, for a waiting
   thread that got heavier and for the running one when it got lighter
   (`Fair::profile_changed_preempt()`); not for the running thread that got
   heavier, since a pick in the middle of its request could name another and take
@@ -262,8 +252,8 @@
   (`Fair::collect_debt()`).
 - Every thread's time slice is `scheduling_period()`, 8 ms, whatever its weight
   and however many share the CPU (the user's decision of 2026-12-22; it was
-  64 ms by a wrong constant until then). Three things follow it: a request and
-  the lag limit of two of them under Fair, round-robin's turn, and how far the
+  64 ms by a wrong constant until then). Two things follow it: a request and
+  the lag limit of two of them under Fair, and how far the
   key of the next item can move a waiter. A test that times turns gives its
   threads a longer slice (`SchedulerTestAccess::set_slice()`) and does not rest
   on the period.

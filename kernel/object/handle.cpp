@@ -171,8 +171,9 @@ namespace {
     // The arena is sized statically, HANDLE_ARENA_SLOTS times this, so a member added to Handle
     // costs every slot at once; pinned here so the cost is a decision. m_account takes the size to
     // 48: 32 KiB across 4096 slots, the price of charging a handle to the process that made it
-    // wherever the handle goes (HANDLE_MAX_PER_PROCESS).
-    static_assert(sizeof(Handle) == 48, "Handle's size is the arena's size; see above");
+    // wherever the handle goes (HANDLE_MAX_PER_PROCESS). m_badge takes it to 56, another 32 KiB,
+    // the price of a badge that travels with the handle.
+    static_assert(sizeof(Handle) == 56, "Handle's size is the arena's size; see above");
 
     /// The account a handle made now is charged to: the calling process's,
     /// or none when the kernel makes it on its own behalf (the root job handle
@@ -211,10 +212,11 @@ auto HandleAccount::refund() -> void {
 }
 
 Handle::Handle(ustl::Arc<Dispatcher> dispatcher, Rights const rights, u32 const base_value,
-               ustl::Arc<HandleAccount> account)
+               ustl::Arc<HandleAccount> account, ustl::Arc<Badge> badge)
     : m_table_koid(0)
     , m_dispatcher(ustl::move(dispatcher))
     , m_account(ustl::move(account))
+    , m_badge(ustl::move(badge))
     , m_rights(rights)
     , m_base_value(base_value) {}
 
@@ -265,12 +267,12 @@ auto Handle::reserve_slot() -> ustl::Option<u32> {
 }
 
 auto Handle::emplace(u32 const base_value, ustl::Arc<Dispatcher> dispatcher, Rights const rights,
-                     ustl::Arc<HandleAccount> account) -> ustl::Box<Self> {
+                     ustl::Arc<HandleAccount> account, ustl::Arc<Badge> badge) -> ustl::Box<Self> {
     dispatcher->increase_handle_count();
     // Placement new rather than std::construct_at: the constructor is
     // private, so only a member of Handle may name it.
     auto *const handle = ::new (HANDLE_ARENA.slot(base_value))
-        Self(ustl::move(dispatcher), rights, base_value, ustl::move(account));
+        Self(ustl::move(dispatcher), rights, base_value, ustl::move(account), ustl::move(badge));
     HANDLE_ARENA.publish(base_value);
     return ustl::Box<Self>::from_raw(handle);
 }
@@ -299,7 +301,7 @@ auto Handle::make(KernelHandle<Dispatcher> kernel_handle, Rights const rights) -
     // release(), not a copy: the reference moves from the KernelHandle into
     // the Handle, and the object must not be told it lost a holder -- it is
     // gaining one.
-    return emplace(*base_value, kernel_handle.release(), rights, ustl::move(account));
+    return emplace(*base_value, kernel_handle.release(), rights, ustl::move(account), {});
 }
 
 auto Handle::make(ustl::Arc<Dispatcher> kernel_handle, Rights const rights) -> ustl::Box<Self> {
@@ -318,7 +320,7 @@ auto Handle::make(ustl::Arc<Dispatcher> kernel_handle, Rights const rights) -> u
         }
         return ustl::Box<Self>();
     }
-    return emplace(*base_value, ustl::move(kernel_handle), rights, ustl::move(account));
+    return emplace(*base_value, ustl::move(kernel_handle), rights, ustl::move(account), {});
 }
 
 auto Handle::make_uncharged(ustl::Arc<Dispatcher> dispatcher, Rights const rights)
@@ -330,12 +332,30 @@ auto Handle::make_uncharged(ustl::Arc<Dispatcher> dispatcher, Rights const right
     if (!base_value) {
         return ustl::Box<Self>();
     }
-    return emplace(*base_value, ustl::move(dispatcher), rights, ustl::Arc<HandleAccount>());
+    return emplace(*base_value, ustl::move(dispatcher), rights, ustl::Arc<HandleAccount>(), {});
 }
 
 auto Handle::clone(Self *const source, Rights const rights) -> ustl::Box<Self> {
     DEBUG_ASSERT(source);
     DEBUG_ASSERT(source->has_rights(rights), "a clone may not widen its source's rights");
+    return copy_of(source->m_dispatcher, rights, source->m_badge);
+}
+
+auto Handle::mint(Self *const source, ustl::Arc<Dispatcher> target, Rights const rights,
+                  ustl::Arc<Badge> badge) -> ustl::Box<Self> {
+    DEBUG_ASSERT(source);
+    DEBUG_ASSERT(target);
+    DEBUG_ASSERT(source->has_rights(rights), "a mint may not widen its source's rights");
+    return copy_of(ustl::move(target), rights, ustl::move(badge));
+}
+
+auto Handle::replace(Self *const source, Rights const rights) -> ustl::Box<Self> {
+    DEBUG_ASSERT(source);
+    return copy_of(source->m_dispatcher, rights, source->m_badge);
+}
+
+auto Handle::copy_of(ustl::Arc<Dispatcher> dispatcher, Rights const rights, ustl::Arc<Badge> badge)
+    -> ustl::Box<Self> {
     auto refused = false;
     auto account = charge_current(&refused);
     if (refused) {
@@ -348,7 +368,8 @@ auto Handle::clone(Self *const source, Rights const rights) -> ustl::Box<Self> {
         }
         return ustl::Box<Self>();
     }
-    return emplace(*base_value, source->m_dispatcher, rights, ustl::move(account));
+    return emplace(*base_value, ustl::move(dispatcher), rights, ustl::move(account),
+                   ustl::move(badge));
 }
 
 auto Handle::from_base_value(u32 const base_value) -> Self * {

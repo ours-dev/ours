@@ -1,0 +1,278 @@
+{
+  "smoke": [
+    "CpuLocal",
+    "Dpc",
+    "Interrupt",
+    "Ktest",
+    "Port",
+    "Preempt",
+    "Timer",
+    "VmoZero",
+    "WaitQueue"
+  ],
+  "userspace_only_paths": [
+    "examples/",
+    "system/app/",
+    "system/component_builtins.py",
+    "system/component_manifest.gni",
+    "system/component_manifest.py",
+    "system/driver/",
+    "system/lib/block-server/",
+    "system/lib/component/",
+    "system/lib/ddk/",
+    "system/lib/eftl/",
+    "system/lib/elfload/",
+    "system/lib/fsio/",
+    "system/lib/hsien/",
+    "system/lib/ioservice/",
+    "system/lib/launch/",
+    "system/lib/loop/",
+    "system/lib/metrics/",
+    "system/lib/nvme/",
+    "system/lib/ort/",
+    "system/lib/ours.btreefs/",
+    "system/lib/ours.gpt/",
+    "system/lib/pci/",
+    "system/lib/protocols/",
+    "system/lib/rpc/",
+    "system/lib/server/",
+    "system/lib/testing/",
+    "system/lib/virtio/",
+    "system/lib/volume/",
+    "system/lib/wire/",
+    "system/service/",
+    "system/test_component_builtins.py",
+    "system/test_component_manifest.py",
+    "system/user_executable.gni",
+    "system/user_program_names.gni",
+    "system/user_program_names.py"
+  ],
+  "scopes": [
+    {
+      "name": "mm",
+      "paths": [
+        "kernel/arch/x86/mm/",
+        "kernel/lib/numa/",
+        "kernel/mm/"
+      ],
+      "suites": [
+        "Bti",
+        "BtiStress",
+        "KernelStack",
+        "LargePage",
+        "MemoryPressure",
+        "PageQueues",
+        "PageReclaim",
+        "PageSource",
+        "Pager",
+        "PmNode",
+        "PmZone",
+        "TlbShootdown",
+        "VmAddress",
+        "VmaPhys",
+        "VmaPhysical",
+        "VmaSeal",
+        "VmaUndo",
+        "VmaWx",
+        "VmoContiguous",
+        "VmoCowStress",
+        "VmoDecommit",
+        "VmoPin",
+        "VmoResize",
+        "VmoRuns",
+        "VmoSnapshot",
+        "VmoZero"
+      ]
+    },
+    {
+      "name": "sched",
+      "paths": [
+        "kernel/include/ours/task/",
+        "kernel/kernel/task/",
+        "kernel/lib/sched_domain/"
+      ],
+      "suites": [
+        "Affinity",
+        "Balancer",
+        "BlockWeight",
+        "BootOptions",
+        "Charge",
+        "FairDebt",
+        "FairLag",
+        "FairPick",
+        "FairProfile",
+        "FairRequest",
+        "Handoff",
+        "Hotplug",
+        "Idle",
+        "Keep",
+        "Placement",
+        "Preempt",
+        "SchedDomains",
+        "SchedStress",
+        "Scheduler",
+        "Steal",
+        "StealPolicy",
+        "ThreadJoin",
+        "WakePlace",
+        "YieldTo"
+      ]
+    },
+    {
+      "name": "sync",
+      "paths": [
+        "kernel/include/ours/sync/",
+        "kernel/include/ours/task/owned_wait_queue.hpp",
+        "kernel/include/ours/task/wait_queue.hpp",
+        "kernel/include/ours/task/wait_queue_base.hpp",
+        "kernel/kernel/sync/",
+        "kernel/kernel/task/owned_wait_queue.cpp",
+        "kernel/kernel/task/scheduler_pi.cpp",
+        "kernel/kernel/task/wait_queue.cpp",
+        "kernel/kernel/task/wait_queue_base.cpp",
+        "kernel/lib/kconcurrent/",
+        "kernel/lib/klockdep/",
+        "system/lib/concurrent/",
+        "system/lib/lockdep/"
+      ],
+      "suites": [
+        "BlockWeight",
+        "ChainLockTransaction",
+        "ChainSpinLock",
+        "MutexHandoff",
+        "MutexPi",
+        "MutexStress",
+        "MutexWake",
+        "OverrideStress",
+        "PiChain",
+        "PiPark",
+        "PiPropagate",
+        "PiResched",
+        "PiStress",
+        "PiWake",
+        "RwLockPi",
+        "RwLockStress",
+        "Semaphore",
+        "WaitKey",
+        "WaitQueue"
+      ]
+    },
+    {
+      "name": "irq",
+      "paths": [
+        "kernel/arch/x86/apic/",
+        "kernel/include/ours/irq/",
+        "kernel/include/ours/task/irq_rcu.hpp",
+        "kernel/kernel/irq/",
+        "kernel/kernel/task/irq_rcu.cpp",
+        "kernel/lib/acpi/"
+      ],
+      "suites": [
+        "Interrupt",
+        "InterruptLine",
+        "Irq",
+        "IrqController",
+        "IrqDomain",
+        "IrqRcu",
+        "IrqRegistry",
+        "IrqRevoke",
+        "PinLines"
+      ]
+    },
+    {
+      "name": "time",
+      "paths": [
+        "kernel/driver/clock/",
+        "kernel/driver/include/ours/driver/i8253.hpp",
+        "kernel/include/ours/time/",
+        "kernel/kernel/task/sched_clock.cpp",
+        "kernel/kernel/time/"
+      ],
+      "suites": [
+        "Sleep",
+        "TickBroadcast",
+        "TickFallback",
+        "TickReplace",
+        "Timer",
+        "TimerShare"
+      ]
+    },
+    {
+      "name": "object",
+      "paths": [
+        "kernel/lib/syscall/",
+        "kernel/lib/userabi/",
+        "kernel/object/",
+        "system/public/"
+      ],
+      "suites": [
+        "EventRing",
+        "HandleRevoke",
+        "Ioport",
+        "Port",
+        "Resource",
+        "ThreadJoin"
+      ]
+    },
+    {
+      "name": "event_ring",
+      "paths": [
+        "kernel/lib/ecs_cap/",
+        "kernel/lib/event_ring_k/",
+        "system/lib/event_ring/"
+      ],
+      "suites": [
+        "EventRing",
+        "HandleRevoke"
+      ]
+    },
+    {
+      "name": "arch",
+      "paths": [
+        "kernel/arch/x86/kernel/",
+        "kernel/arch/x86/lib/",
+        "kernel/lib/arch/",
+        "kernel/lib/code_patching/",
+        "kernel/lib/user_copy/"
+      ],
+      "suites": [
+        "CpuLocal",
+        "KernelStack",
+        "StringPatch",
+        "TlbShootdown",
+        "UserCopy"
+      ]
+    },
+    {
+      "name": "core",
+      "paths": [
+        "kernel/include/ours/cpu.hpp",
+        "kernel/include/ours/dpc.hpp",
+        "kernel/kernel/cpu.cpp",
+        "kernel/kernel/task/dpc.cpp",
+        "kernel/lib/counter_export/",
+        "kernel/lib/sampler/",
+        "system/lib/counters/"
+      ],
+      "suites": [
+        "Counter",
+        "CpuLocal",
+        "Dpc",
+        "SamplerClaim"
+      ]
+    },
+    {
+      "name": "ktest",
+      "paths": [
+        "kernel/lib/ktest/"
+      ],
+      "suites": [
+        "Ktest",
+        "KtestFixture",
+        "KtestParam",
+        "KtestParamFixture",
+        "KtestTyped"
+      ]
+    }
+  ]
+}

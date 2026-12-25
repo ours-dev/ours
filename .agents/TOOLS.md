@@ -35,14 +35,18 @@ manual scans. Run any Python script with `--help` for exact flags.
   `coverage`, `package`, and the commands that run one script, listed by
   `./ours --help`. A new script gets a command there.
 - `./ours commit [-m MSG] [PATH...]` — What a commit needs: `check`, then
-  the tests the changed files call for, then the commit. `--full` before
-  merging.
-- `./ours test` — Standard verification:
-  build, host tests, dual-image QEMU boot (`dbg` + `rel`), and `ktest all`.
-  `./ours test NAME...` runs only the tests named (`Suite.Case` or a host
-  program's `//label`). `--repeat N` stops at the first failing run;
-  `--profile NAME` picks a machine and build of `build/profiles.json`, and
-  `--smp`, `--mem`, `--numa`, `--disk` override the machine.
+  the module-scoped tests the changed files call for (`build/test_scopes.json`),
+  then the commit. `--base baseline/20260824` before merging; `--full` for
+  every kernel test locally.
+- `./ours test` — Scoped verification: build, host tests, changed boots
+  (`dbg` + `rel`), and the `ktest` suites covering your changes (or `smoke`
+  when clean), skipping unchanged images and already-passed suites by artifact
+  hash. `--all` runs full `ktest all`; `--ktest Suite` / `--no-ktest` override
+  kernel tests; `--force` bypasses artifact skips. `./ours test NAME...` runs
+  only the tests named (`Suite.Case` or a host program's `//label`). `--repeat N`
+  stops at the first failing run; `--profile NAME` picks a machine and build of
+  `build/profiles.json`, and `--smp`, `--mem`, `--numa`, `--disk` override the
+  machine.
 - `./ours check [--fix] [--base REV]` — Format, clang-tidy, document and
   comment checks of the files you changed.
 - `ninja -C <out> verify` — Host tests, plain and under sanitizers, and
@@ -65,6 +69,10 @@ manual scans. Run any Python script with `--help` for exact flags.
   age. `out rm DIR...` or `out rm --older-than DAYS` says what it would delete;
   `--yes` deletes. Directories in use are kept, and nothing that is not a build
   directory is removed.
+- `./ours debug --break PLACE --run COMMAND --type LINE` — Boot under the
+  debugger with the kernel commands (`cpus`, `kthread`, `nodes`, `cl`) loaded,
+  type LINE into the kernel shell if given, stop, print, shut down. Without any
+  of the three it boots halted for a debugger to attach.
 - `./ours run vmware` — Boot an image under VMware.
 - `tools/ours/emu/lldb_mcp.py` & `tools/ours/emu/lldb_ours.py` — Live LLDB MCP server
   (configured in `.mcp.json`) and kernel-aware LLDB inspection commands.

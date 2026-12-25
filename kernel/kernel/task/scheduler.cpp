@@ -89,29 +89,11 @@
 using ours::sync::SpinLock;
 
 namespace ours::task {
-namespace {
-    /// The schedule of the discipline that occupies Discipline::Normal, chosen
-    /// at build time the way NormalRunQueue is. A discipline keeps nothing of
-    /// its own, everything per CPU is in the RunQueue it is handed, so there is
-    /// one object of it.
-#if SCHED_NORMAL_DISCIPLINE_FAIR
-    // Fair is defined in fair.cpp, and the reference is made there.
-    auto normal_schedule() -> ustl::Ref<Schedule> {
-        return fair_schedule();
-    }
-#else
-    constinit RoundRobin NORMAL_SCHEDULE;
-
-    auto normal_schedule() -> ustl::Ref<Schedule> {
-        return ustl::Ref<Schedule>{NORMAL_SCHEDULE};
-    }
-#endif
-} // namespace
-
 auto find_schedule(Discipline const discipline) -> ustl::Ref<Schedule> {
     switch (discipline) {
         case Discipline::Normal:
-            return normal_schedule();
+            // Fair is defined in fair.cpp, and the reference is made there.
+            return fair_schedule();
         case Discipline::Deadline:
         case Discipline::Count:
             break;
@@ -506,8 +488,7 @@ auto Scheduler::set_next_thread(Thread *next) -> void {
 
     // The running thread belongs to this CPU. It is not enough to record this
     // at enqueue: a discipline takes the thread it is about to run *off* its
-    // queue (RoundRobin::set_next_thread does), so "running here" is a state
-    // enqueue_thread() never sees.
+    // queue, so "running here" is a state enqueue_thread() never sees.
     ctx.m_placement.mark_running(m_run_queue.m_which_cpu);
     // Under this run queue lock, so whoever takes it sees where the thread is and that it is on a
     // stack together.
@@ -929,9 +910,8 @@ auto Scheduler::pull_queued(CpuNum const source, PullBudgetFor const &budget_for
             return ustl::none();
         }
 
-        // In the order the discipline's queue walks (first in, first out for round-robin, by
-        // deadline for Fair). Only a Ready one: with SCHED_DELAY_DEQUEUE on, Fair's tree also holds
-        // threads that sleep.
+        // In the order the discipline's queue walks (by deadline for Fair). Only a Ready one: with
+        // SCHED_DELAY_DEQUEUE on, Fair's tree also holds threads that sleep.
         usize scanned = 0;
         victim.m_run_queue.for_each_thread([&](Thread &queued) {
             // The walk is cut at MAX_SCAN threads whatever they are: it is done with the source's

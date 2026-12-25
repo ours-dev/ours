@@ -25,7 +25,10 @@
 #include <bootfs/format.hpp>
 #include <bootfs/view.hpp>
 #include <elfload/diagnostics.hpp>
+#include <event_ring/mapped_ring.hpp>
+#include <event_ring/ring_client.hpp>
 #include <fsio/fsio.hpp>
+#include <kv_vault/protocol.hpp>
 #include <launch/launch.hpp>
 #include <launch/program.hpp>
 #include <loop/loop.hpp>
@@ -35,6 +38,9 @@
 #include <prot/process.hpp>
 #include <prot/resource.hpp>
 #include <prot/resource_client.hpp>
+#include <svc_coro/contract.hpp>
+#include <svc_coro/coro_host.hpp>
+#include <svc_coro/state_vault.hpp>
 #include <ustl/option.hpp>
 #include <wire/wire.hpp>
 
@@ -96,8 +102,8 @@ auto check_clock() -> void {
 /// The shell keeps a duplicate of the job for the commands it runs, made
 /// before this; the checks that start processes in the job come before it.
 auto check_handle_close(ours::Uandle const startup) -> void {
-    report("shell: close(startup handle) = ", ours::handle_close(startup));
-    report("shell: close again = ", ours::handle_close(startup));
+    report("shell: close(startup handle) = ", ours::uandle_close(startup));
+    report("shell: close again = ", ours::uandle_close(startup));
 }
 
 /// Prints "<what><got>" and whether that was |want|; answers whether it was.
@@ -177,8 +183,8 @@ auto check_exception_tasks(ours::Uandle const exception) -> bool {
         }
     }
     // Both were charged to this process; they go at once.
-    auto _ = ours::handle_close(thread);
-    auto _ = ours::handle_close(process);
+    auto _ = ours::uandle_close(thread);
+    auto _ = ours::uandle_close(process);
     return ok;
 }
 
@@ -219,7 +225,7 @@ auto bind_thread_channel(ours::Uandle const exception, ThreadChannel *const out)
         again != Status::AlreadyBound) {
         report("shell: a second exception channel on a thread = ", again);
         if (again == Status::Ok) {
-            auto _ = ours::handle_close(second);
+            auto _ = ours::uandle_close(second);
         }
         return false;
     }
@@ -272,7 +278,7 @@ auto check_thread_channel_closed(ThreadChannel const &thread) -> bool {
         bound != Status::BadState) {
         report("shell: an exception channel on a dead thread = ", bound);
         if (bound == Status::Ok) {
-            auto _ = ours::handle_close(again);
+            auto _ = ours::uandle_close(again);
         }
         ok = false;
     }
@@ -300,7 +306,7 @@ auto bind_exception_channel(ours::Uandle const process, ours::Uandle *const out)
             process, ours::ExceptionChannelOptions::None, &second);
         again != Status::AlreadyBound) {
         report("shell: a second exception channel = ", again);
-        auto _ = ours::handle_close(second);
+        auto _ = ours::uandle_close(second);
         ok = false;
     }
 
@@ -352,7 +358,7 @@ auto pass_on_exceptions(ours::Uandle const channel, bool const handle, ProbeRun 
                                              &exception, sizeof(info), 1, &bytes, &handles);
         if (read != Status::Ok || bytes != sizeof(info) || handles != 1) {
             report("shell: reading an exception = ", read);
-            auto _ = ours::handle_close(exception);
+            auto _ = ours::uandle_close(exception);
             return false;
         }
         ++run->exceptions_seen;
@@ -374,7 +380,7 @@ auto pass_on_exceptions(ours::Uandle const channel, bool const handle, ProbeRun 
                 ok = false;
             }
         }
-        auto _ = ours::handle_close(exception);
+        auto _ = ours::uandle_close(exception);
         if (!ok) {
             return false;
         }
@@ -412,7 +418,7 @@ auto read_exception(ours::Uandle const debugger, ours::ExceptionInfo *const info
                                          sizeof(*info), 1, &bytes, &handles);
     if (read != Status::Ok || bytes != sizeof(*info) || handles != 1) {
         report("shell: reading a debugger channel = ", read);
-        auto _ = ours::handle_close(*exception);
+        auto _ = ours::uandle_close(*exception);
         return false;
     }
     return true;
@@ -463,7 +469,7 @@ auto answer_process_starting(std::span<ours::Uandle const> const debuggers,
             if (info.pid == koid) {
                 break;
             }
-            auto _ = ours::handle_close(exception);
+            auto _ = ours::uandle_close(exception);
             if (++others == MAX_OTHERS) {
                 auto _ = ort::debug_line("shell: ProcessStarting: the probe's start never came");
                 return false;
@@ -482,7 +488,7 @@ auto answer_process_starting(std::span<ours::Uandle const> const debuggers,
         ok &= expect("shell: exception_get_process(ProcessStarting) = ",
                      ours::exception_get_process(exception, &task), Status::Ok);
         check(koid_of(task) == koid, "exception_get_process names another process");
-        auto _ = ours::handle_close(task);
+        auto _ = ours::uandle_close(task);
         ok &= expect("shell: exception_get_thread(ProcessStarting) = ",
                      ours::exception_get_thread(exception, &task), Status::Ok);
         check(info.tid != 0 && koid_of(task) == info.tid,
@@ -501,10 +507,10 @@ auto answer_process_starting(std::span<ours::Uandle const> const debuggers,
                      ours::task_create_exception_channel(
                          task, ours::ExceptionChannelOptions::Debugger, &unbound),
                      Status::InvArgs);
-        auto _ = ours::handle_close(task);
+        auto _ = ours::uandle_close(task);
 
         // TryNext, the default: the start goes on whatever the debugger says.
-        auto _ = ours::handle_close(exception);
+        auto _ = ours::uandle_close(exception);
     }
     return ok;
 }
@@ -539,9 +545,9 @@ auto run_probe(ours::Uandle const job, std::string_view const probe, bool const 
     // encode leaves nothing to clean up.
     u8 message[128];
     u32 length = 0;
-    u32 const infos[] = {ours::handle_info(ours::HandleType::User0, 0),
-                         ours::handle_info(ours::HandleType::VmaRoot, 0),
-                         ours::handle_info(ours::HandleType::ProcSelf, 0)};
+    u32 const infos[] = {ours::uandle_info(ours::HandleType::User0, 0),
+                         ours::uandle_info(ours::HandleType::VmaRoot, 0),
+                         ours::uandle_info(ours::HandleType::ProcSelf, 0)};
     std::string_view const args[] = {user_programs::FAULT_PROBE, {probe.data(), probe.size()}};
     if (auto const status = ours::encode_process_args(message, infos, args, {}, {}, &length);
         status != Status::Ok) {
@@ -562,8 +568,8 @@ auto run_probe(ours::Uandle const job, std::string_view const probe, bool const 
             "shell: probe channel_create = ",
             ours::channel_create(ours::ChannelCreateOptions::None, &bootstrap, &bootstrap_there),
             Status::Ok)) {
-        auto _ = ours::handle_close(answer);
-        auto _ = ours::handle_close(answer_there);
+        auto _ = ours::uandle_close(answer);
+        auto _ = ours::uandle_close(answer_there);
         return run;
     }
 
@@ -582,9 +588,9 @@ auto run_probe(ours::Uandle const job, std::string_view const probe, bool const 
     }
     if (status != Status::Ok) {
         report("shell: starting fault_probe = ", status);
-        auto _ = ours::handle_close(bootstrap);
-        auto _ = ours::handle_close(answer);
-        auto _ = ours::handle_close(answer_there);
+        auto _ = ours::uandle_close(bootstrap);
+        auto _ = ours::uandle_close(answer);
+        auto _ = ours::uandle_close(answer_there);
         return run;
     }
     run.started = true;
@@ -599,7 +605,7 @@ auto run_probe(ours::Uandle const job, std::string_view const probe, bool const 
     // every right, since this keeps |process| to watch the probe. One that
     // cannot be made fails the write below, which says so.
     auto self = ours::Uandle::Invalid;
-    if (auto const duplicated = ours::handle_duplicate(process, ours::Rights::SameRights, &self);
+    if (auto const duplicated = ours::uandle_duplicate(process, ours::Rights::SameRights, &self);
         duplicated != Status::Ok) {
         report("shell: duplicating the probe's process handle = ", duplicated);
     }
@@ -612,7 +618,7 @@ auto run_probe(ours::Uandle const job, std::string_view const probe, bool const 
                                  handed, static_cast<u32>(std::size(handed)));
     // This end has nothing more to say, and holding it would keep a handle
     // charged to this process for nothing.
-    auto _ = ours::handle_close(bootstrap);
+    auto _ = ours::uandle_close(bootstrap);
     if (status != Status::Ok) {
         report("shell: writing the probe's processargs = ", status);
     }
@@ -622,13 +628,13 @@ auto run_probe(ours::Uandle const job, std::string_view const probe, bool const 
     ThreadChannel thread{.thread = ours::Uandle::Invalid, .channel = ours::Uandle::Invalid};
     if (exceptions != ours::Uandle::Invalid) {
         run.exception_channel_ok &= pass_on_exceptions(exceptions, handle, &run, &thread);
-        auto _ = ours::handle_close(exceptions);
+        auto _ = ours::uandle_close(exceptions);
     }
     if (thread.channel != ours::Uandle::Invalid) {
         run.exception_channel_ok &= check_thread_channel_closed(thread);
     }
-    auto _ = ours::handle_close(thread.channel);
-    auto _ = ours::handle_close(thread.thread);
+    auto _ = ours::uandle_close(thread.channel);
+    auto _ = ours::uandle_close(thread.thread);
 
     auto observed = Signals::None;
     auto _ = ours::object_wait_one(answer, Signals::Readable | Signals::PeerClosed,
@@ -662,7 +668,7 @@ auto run_probe(ours::Uandle const job, std::string_view const probe, bool const 
         auto _ =
             ours::object_wait_one(answer, Signals::PeerClosed, ours::INSTANT_INFINITE, &observed);
     }
-    auto _ = ours::handle_close(answer);
+    auto _ = ours::uandle_close(answer);
 
     run.process = process;
     return run;
@@ -769,13 +775,13 @@ auto check_object_get_info(ours::Uandle const process, ours::Uandle const job) -
     ours::Uandle blind = ours::Uandle::Invalid;
     constexpr auto WITHOUT_INSPECT =
         ours::Rights::Transfer | ours::Rights::Duplicate | ours::Rights::Wait;
-    if (expect("shell: handle_duplicate(the control, without Inspect) = ",
-               ours::handle_duplicate(process, WITHOUT_INSPECT, &blind), Status::Ok)) {
+    if (expect("shell: uandle_duplicate(the control, without Inspect) = ",
+               ours::uandle_duplicate(process, WITHOUT_INSPECT, &blind), Status::Ok)) {
         ok &= expect(
             "shell: object_get_info(without Inspect) = ",
             ours::object_get_info(blind, InfoTopic::Process, &info, sizeof(info), nullptr, nullptr),
             Status::AccessDenied);
-        auto _ = ours::handle_close(blind);
+        auto _ = ours::uandle_close(blind);
     } else {
         ok = false;
     }
@@ -907,7 +913,7 @@ auto run_probes(ours::Uandle const job, shell::LaunchProgram const launcher,
             return;
         }
         auto const code = return_code_of(run.process);
-        auto _ = ours::handle_close(run.process);
+        auto _ = ours::uandle_close(run.process);
 
         // Each probe faults once, so its channel has to have delivered exactly
         // one exception, of the kind the probe raises.
@@ -995,7 +1001,7 @@ auto run_probes(ours::Uandle const job, shell::LaunchProgram const launcher,
 
     if (control.process != ours::Uandle::Invalid) {
         check_object_get_info(control.process, job);
-        auto _ = ours::handle_close(control.process);
+        auto _ = ours::uandle_close(control.process);
     }
 }
 
@@ -1035,8 +1041,8 @@ auto check_job_debugger(ours::Uandle const job, shell::LaunchProgram const launc
         "shell: task_create_exception_channel(a process, Debugger) = ",
         ours::task_create_exception_channel(process, ExceptionChannelOptions::Debugger, &unbound),
         Status::NotSupported);
-    auto _ = ours::handle_close(region);
-    auto _ = ours::handle_close(process);
+    auto _ = ours::uandle_close(region);
+    auto _ = ours::uandle_close(process);
 
     ours::Uandle debuggers[2] = {ours::Uandle::Invalid, ours::Uandle::Invalid};
     for (auto &debugger: debuggers) {
@@ -1054,16 +1060,16 @@ auto check_job_debugger(ours::Uandle const job, shell::LaunchProgram const launc
                                       " probe was not told, or did not run as any other"});
             ok = false;
         }
-        auto _ = ours::handle_close(run.process);
+        auto _ = ours::uandle_close(run.process);
     };
     if (ok) {
         told(run_probe(job, "none", false, launcher, launcher_context, debuggers), "the first");
-        auto _ = ours::handle_close(debuggers[0]);
+        auto _ = ours::uandle_close(debuggers[0]);
         told(run_probe(job, "none", false, launcher, launcher_context,
                        std::span{debuggers}.subspan(1)),
              "with one reader gone, the second");
     }
-    auto _ = ours::handle_close(debuggers[1]);
+    auto _ = ours::uandle_close(debuggers[1]);
 
     // Nothing starts while these are bound: no one reads them, and a start
     // would wait for each.
@@ -1085,13 +1091,13 @@ auto check_job_debugger(ours::Uandle const job, shell::LaunchProgram const launc
                ours::task_create_exception_channel(job, ExceptionChannelOptions::Debugger, &extra),
                Status::AlreadyBound);
     for (auto const debugger: std::span{BOUND}.first(count)) {
-        auto _ = ours::handle_close(debugger);
+        auto _ = ours::uandle_close(debugger);
     }
     ok &=
         expect("shell: task_create_exception_channel(job, Debugger, after closing them) = ",
                ours::task_create_exception_channel(job, ExceptionChannelOptions::Debugger, &extra),
                Status::Ok);
-    auto _ = ours::handle_close(extra);
+    auto _ = ours::uandle_close(extra);
 
     if (ok) {
         auto _ = ort::debug_line("shell: job debugger checks passed");
@@ -1157,7 +1163,7 @@ auto check_channel_loopback() -> void {
 
     // Closing one end tells the other: PeerClosed goes up, Writable comes
     // down, and every further read or write says so.
-    ok &= expect("shell: close(a) = ", ours::handle_close(a), Status::Ok);
+    ok &= expect("shell: close(a) = ", ours::uandle_close(a), Status::Ok);
     ok &= expect("shell: wait_one(PEER_CLOSED) = ",
                  ours::object_wait_one(b, Signals::PeerClosed, ours::INSTANT_INFINITE, &observed),
                  Status::Ok);
@@ -1170,7 +1176,7 @@ auto check_channel_loopback() -> void {
                  ours::channel_write(b, ours::ChannelWriteOptions::None, PING.data(),
                                      static_cast<u32>(PING.size()), nullptr, 0),
                  Status::PeerClosed);
-    ok &= expect("shell: close(b) = ", ours::handle_close(b), Status::Ok);
+    ok &= expect("shell: close(b) = ", ours::uandle_close(b), Status::Ok);
 
     if (ok) {
         auto _ = ort::debug_line("shell: channel checks passed");
@@ -1259,7 +1265,7 @@ auto check_port() -> void {
                ours::channel_create(ours::ChannelCreateOptions::None, &a, &b), Status::Ok)) {
         ok &=
             expect("shell: port_wait(a channel) = ", ours::port_wait(a, 0, &got), Status::BadType);
-        ok &= ours::handle_close(a) == Status::Ok && ours::handle_close(b) == Status::Ok;
+        ok &= ours::uandle_close(a) == Status::Ok && ours::uandle_close(b) == Status::Ok;
     } else {
         ok = false;
     }
@@ -1269,7 +1275,7 @@ auto check_port() -> void {
                  Status::AccessDenied);
 
     auto _ = ort::debug_line("shell: closing a port with 256 packets queued");
-    ok &= expect("shell: close(port) = ", ours::handle_close(port), Status::Ok);
+    ok &= expect("shell: close(port) = ", ours::uandle_close(port), Status::Ok);
 
     if (ok) {
         auto _ = ort::debug_line("shell: port checks passed");
@@ -1389,7 +1395,7 @@ auto check_wait_async() -> void {
                  ours::channel_write(x, ours::ChannelWriteOptions::None, PING.data(),
                                      static_cast<u32>(PING.size()), &b, 1),
                  Status::Ok);
-    ok &= expect("shell: wait_async close(a) = ", ours::handle_close(a), Status::Ok);
+    ok &= expect("shell: wait_async close(a) = ", ours::uandle_close(a), Status::Ok);
     Uandle received = Uandle::Invalid;
     u32 received_count = 0;
     ok &= expect("shell: wait_async read(y) = ",
@@ -1404,7 +1410,7 @@ auto check_wait_async() -> void {
     ok &= got.key == 10;
     ok &= expect("shell: port_wait(the armed wait ended with b) = ", poll(), Status::TimeOut);
     for (auto const handle: {received, x, y}) {
-        ok &= ours::handle_close(handle) == Status::Ok;
+        ok &= ours::uandle_close(handle) == Status::Ok;
     }
 
     ok &= expect("shell: wait_async(on a port) = ",
@@ -1417,11 +1423,11 @@ auto check_wait_async() -> void {
         ok &= expect("shell: wait_async(port = a channel) = ",
                      ours::object_wait_async(c, d, 13, Signals::Readable, WaitAsyncOptions::None),
                      Status::BadType);
-        ok &= ours::handle_close(c) == Status::Ok && ours::handle_close(d) == Status::Ok;
+        ok &= ours::uandle_close(c) == Status::Ok && ours::uandle_close(d) == Status::Ok;
     } else {
         ok = false;
     }
-    ok &= expect("shell: wait_async close(port) = ", ours::handle_close(port), Status::Ok);
+    ok &= expect("shell: wait_async close(port) = ", ours::uandle_close(port), Status::Ok);
 
     // Three waits armed on an idle channel, then their port closed under them.
     Uandle late = Uandle::Invalid;
@@ -1436,13 +1442,13 @@ auto check_wait_async() -> void {
                 Status::Ok);
         }
         auto _ = ort::debug_line("shell: closing a port with 3 waits armed");
-        ok &= expect("shell: wait_async close(late) = ", ours::handle_close(late), Status::Ok);
+        ok &= expect("shell: wait_async close(late) = ", ours::uandle_close(late), Status::Ok);
         auto _ = ort::debug_line("shell: the port with 3 waits armed is closed");
         ok &= expect("shell: wait_async write(c) after the port went = ",
                      ours::channel_write(c, ours::ChannelWriteOptions::None, PING.data(),
                                          static_cast<u32>(PING.size()), nullptr, 0),
                      Status::Ok);
-        ok &= ours::handle_close(c) == Status::Ok && ours::handle_close(d) == Status::Ok;
+        ok &= ours::uandle_close(c) == Status::Ok && ours::uandle_close(d) == Status::Ok;
     } else {
         ok = false;
     }
@@ -1495,11 +1501,11 @@ auto check_port_observer_limit() -> void {
     ok &= expect("shell: wait_async(b idle) until refused = ", arm_until_refused(b, port, &armed),
                  Status::NoResource);
     ok &= armed == ours::PORT_MAX_OBSERVERS;
-    ok &= expect("shell: limit close(b) = ", ours::handle_close(b), Status::Ok);
+    ok &= expect("shell: limit close(b) = ", ours::uandle_close(b), Status::Ok);
     ok &= expect("shell: wait_async(a) after b's waits were cancelled = ",
                  ours::object_wait_async(a, port, 0, Signals::Readable, WaitAsyncOptions::None),
                  Status::Ok);
-    ok &= ours::handle_close(a) == Status::Ok && ours::handle_close(port) == Status::Ok;
+    ok &= ours::uandle_close(a) == Status::Ok && ours::uandle_close(port) == Status::Ok;
 
     if (!expect("shell: limit port_create again = ",
                 ours::port_create(ours::PortCreateOptions::None, &port), Status::Ok) ||
@@ -1517,7 +1523,7 @@ auto check_port_observer_limit() -> void {
         expect("shell: wait_async(b readable) until refused = ", arm_until_refused(b, port, &armed),
                Status::NoResource);
     ok &= armed == ours::PORT_MAX_OBSERVERS;
-    ok &= expect("shell: limit close(b) with its packets queued = ", ours::handle_close(b),
+    ok &= expect("shell: limit close(b) with its packets queued = ", ours::uandle_close(b),
                  Status::Ok);
     ok &= expect("shell: wait_async(a) with the queue full of packets = ",
                  ours::object_wait_async(a, port, 0, Signals::Readable, WaitAsyncOptions::None),
@@ -1527,7 +1533,7 @@ auto check_port_observer_limit() -> void {
     ok &= expect("shell: wait_async(a) after one packet was read = ",
                  ours::object_wait_async(a, port, 0, Signals::Readable, WaitAsyncOptions::None),
                  Status::Ok);
-    ok &= ours::handle_close(a) == Status::Ok && ours::handle_close(port) == Status::Ok;
+    ok &= ours::uandle_close(a) == Status::Ok && ours::uandle_close(port) == Status::Ok;
 
     if (ok) {
         auto _ = ort::debug_line("shell: port observer limit checks passed");
@@ -1588,7 +1594,7 @@ auto check_profile(bool const component, ours::Uandle const job) -> void {
         return;
     }
     auto const code = return_code_of(spawned.unwrap());
-    auto _ = ours::handle_close(spawned.unwrap());
+    auto _ = ours::uandle_close(spawned.unwrap());
     if (code.is_ok() && code.unwrap() == 0) {
         auto _ = ort::debug_line("shell: profile checks passed");
     } else {
@@ -1623,7 +1629,7 @@ class Received final {
         for (auto index = u32{0}; index < m_num_handles; ++index) {
             if (m_handles[index] != ours::Uandle::Invalid) {
                 // This process's own; a close that fails has no one to tell.
-                auto _ = ours::handle_close(m_handles[index]);
+                auto _ = ours::uandle_close(m_handles[index]);
             }
         }
     }
@@ -1705,7 +1711,7 @@ auto connect_launcher() -> ustl::Result<ours::Uandle, ours::Status> {
         return ustl::err(status);
     }
     if (auto const status = fsio::connect(LAUNCHER_PATH, server); status != ours::Status::Ok) {
-        auto _ = ours::handle_close(client);
+        auto _ = ours::uandle_close(client);
         return ustl::err(status);
     }
     return ustl::ok(client);
@@ -1719,7 +1725,7 @@ auto readable_vmo() -> ustl::Result<ours::Uandle, ours::Status> {
         return ustl::err(file.unwrap_err());
     }
     auto const vmo = fsio::get_backing_memory(file.unwrap(), prot::io::VmoFlags::Read);
-    auto _ = ours::handle_close(file.unwrap());
+    auto _ = ours::uandle_close(file.unwrap());
     return vmo;
 }
 
@@ -1732,9 +1738,9 @@ auto launch_answer(ours::Uandle const launcher, ours::Uandle const executable,
     using ours::Status;
 
     auto launch_job = ours::Uandle::Invalid;
-    if (auto const status = ours::handle_duplicate(job, ours::Rights::SameRights, &launch_job);
+    if (auto const status = ours::uandle_duplicate(job, ours::Rights::SameRights, &launch_job);
         status != Status::Ok) {
-        auto _ = ours::handle_close(executable);
+        auto _ = ours::uandle_close(executable);
         return status;
     }
     // The one two-way request on each connection these checks make.
@@ -1745,8 +1751,8 @@ auto launch_answer(ours::Uandle const launcher, ours::Uandle const executable,
         bytes, handles,
         {.txid = TXID, .info = {.executable = executable, .job = launch_job, .name = "refused"}});
     if (request.is_err()) {
-        auto _ = ours::handle_close(executable);
-        auto _ = ours::handle_close(launch_job);
+        auto _ = ours::uandle_close(executable);
+        auto _ = ours::uandle_close(launch_job);
         return request.unwrap_err();
     }
     // A write that finds the connection closed is not the answer: the
@@ -1778,12 +1784,12 @@ auto add_handles(ours::Uandle const launcher, ours::Uandle const job, usize cons
     std::array<prot::process::HandleInfo, wire::MAX_MESSAGE_HANDLES> infos{};
     auto const close_made = [&infos](usize const made) {
         for (auto index = usize{0}; index < made; ++index) {
-            auto _ = ours::handle_close(infos[index].handle);
+            auto _ = ours::uandle_close(infos[index].handle);
         }
     };
     for (auto made = usize{0}; made < count; ++made) {
         auto handle = ours::Uandle::Invalid;
-        if (auto const status = ours::handle_duplicate(job, ours::Rights::SameRights, &handle);
+        if (auto const status = ours::uandle_duplicate(job, ours::Rights::SameRights, &handle);
             status != ours::Status::Ok) {
             close_made(made);
             return status;
@@ -1792,7 +1798,7 @@ auto add_handles(ours::Uandle const launcher, ours::Uandle const job, usize cons
         if (made == 0) {
             type = first_type;
         }
-        infos[made] = {.handle = handle, .id = ours::handle_info(type, static_cast<u16>(made))};
+        infos[made] = {.handle = handle, .id = ours::uandle_info(type, static_cast<u16>(made))};
     }
     std::array<u8, wire::MAX_MESSAGE_BYTES> bytes{};
     std::array<ours::Uandle, wire::MAX_MESSAGE_HANDLES> handles{};
@@ -1848,7 +1854,7 @@ auto check_launcher_service(bool const component, ours::Uandle const job, ours::
     std::string_view const missing_argv[] = {MISSING};
     auto const missing = fsio::spawn(job, MISSING, missing_argv);
     if (missing.is_ok()) {
-        auto _ = ours::handle_close(missing.unwrap());
+        auto _ = ours::uandle_close(missing.unwrap());
     }
     ok &= expect("shell: spawn(a program /boot does not have) = ", status_of(missing),
                  Status::NotFound);
@@ -1872,7 +1878,7 @@ auto check_launcher_service(bool const component, ours::Uandle const job, ours::
         } else {
             auto _ = ort::debug_line({what, std::string_view{ours::to_string(status)}});
         }
-        auto _ = ours::handle_close(launcher.unwrap());
+        auto _ = ours::uandle_close(launcher.unwrap());
         return status;
     };
     auto const nothing = [](ours::Uandle) { return Status::Ok; };
@@ -1900,7 +1906,7 @@ auto check_launcher_service(bool const component, ours::Uandle const job, ours::
         Received closed;
         ok &= expect("shell: the Launcher's answer to a malformed message = ",
                      closed.receive(launcher.unwrap()), Status::PeerClosed);
-        auto _ = ours::handle_close(launcher.unwrap());
+        auto _ = ours::uandle_close(launcher.unwrap());
     } else {
         ok &= expect("shell: connect(/svc/ours.process.Launcher) = ", launcher.unwrap_err(),
                      Status::Ok);
@@ -1955,7 +1961,7 @@ auto check_spawn(bool const component, ours::Uandle const job) -> void {
         } else {
             ok = false;
         }
-        auto _ = ours::handle_close(process);
+        auto _ = ours::uandle_close(process);
     }
 
     if (ok) {
@@ -2076,6 +2082,87 @@ auto check_vfs(bool const component) -> void {
     }
 }
 
+/// A badge on an object handle, through the system calls: a copy of a VMO's handle is stamped, the
+/// badge revoked, and the revocation reported on a ring. The handle table's own rules are the
+/// kernel's tests (HandleRevoke).
+auto check_object_badge(ours::Uandle const vma) -> void {
+    using ours::Rights;
+    using ours::Status;
+    using ours::Uandle;
+
+    constexpr auto PAGE = ours::EVENT_RING_VMO_BYTES;
+    constexpr auto RW = ours::VmOptions::PermRead | ours::VmOptions::PermWrite;
+    constexpr u64 BADGE = 0xBAD6Eull;
+
+    auto vmo = Uandle::Invalid;
+    auto badged = Uandle::Invalid;
+    auto given = Uandle::Invalid;
+    auto refused = Uandle::Invalid;
+    auto ring = Uandle::Invalid;
+    auto ring_vmo = Uandle::Invalid;
+    ours::VirtAddr ring_addr{};
+    u64 size = 0;
+    auto ok =
+        expect("shell: vmo_create(badge) = ", ours::vmo_create(4096, ours::VmoOptions::None, &vmo),
+               Status::Ok);
+    ok &= expect("shell: event_ring_create(badge notices) = ",
+                 ours::event_ring_create(ours::EventRingCreateOptions::None, &ring, &ring_vmo),
+                 Status::Ok);
+    ok &= expect("shell: vma_map(badge notices) = ",
+                 ours::vma_map(vma, RW, 0, ring_vmo, 0, PAGE, &ring_addr), Status::Ok);
+
+    ok &= expect("shell: uandle_mint(vmo, badge) = ",
+                 ours::uandle_mint(vmo, Rights::SameRights, BADGE, &badged), Status::Ok);
+    ok &= expect("shell: uandle_mint(badged vmo, badge) = ",
+                 ours::uandle_mint(badged, Rights::SameRights, BADGE, &refused),
+                 Status::AccessDenied);
+    ok &= expect(
+        "shell: uandle_mint(badged vmo, no badge) = ",
+        ours::uandle_mint(badged, Rights::Transfer | Rights::Inspect | Rights::Read, 0, &given),
+        Status::Ok);
+    ok &= expect("shell: uandle_revoke(without Destroy) = ",
+                 ours::uandle_revoke(given, Uandle::Invalid), Status::AccessDenied);
+    ok &= expect("shell: uandle_revoke(unbadged vmo) = ", ours::uandle_revoke(vmo, Uandle::Invalid),
+                 Status::InvArgs);
+    ok &= expect("shell: uandle_revoke(badged vmo, notify a vmo) = ",
+                 ours::uandle_revoke(badged, vmo), Status::BadType);
+    ok &= expect("shell: vmo_get_size(before the revoke) = ", ours::vmo_get_size(given, &size),
+                 Status::Ok);
+
+    ok &= expect("shell: uandle_revoke(badged vmo) = ", ours::uandle_revoke(badged, ring),
+                 Status::Ok);
+    ok &= expect("shell: vmo_get_size(revoked copy) = ", ours::vmo_get_size(given, &size),
+                 Status::BadHandle);
+    ok &= expect("shell: uandle_revoke(revoked) = ", ours::uandle_revoke(badged, ring),
+                 Status::BadHandle);
+    ok &= expect("shell: vmo_get_size(the source) = ", ours::vmo_get_size(vmo, &size), Status::Ok);
+
+    u64 badge_seen = 0;
+    if (ring_addr != ours::VirtAddr{0}) {
+        using SharedPage = event_ring::SharedRingPage<ours::EVENT_RING_CAPACITY>;
+        event_ring::MappedRingEndpoint<ours::EVENT_RING_CAPACITY> endpoint{
+            *reinterpret_cast<SharedPage *>(ring_addr), ring};
+        auto const drained = endpoint.drain_cq(4, [&](event_ring::CompletionEntry const &cqe) {
+            if (cqe.kind == event_ring::CompletionKind::BadgeRevoked) {
+                badge_seen = cqe.sender_badge;
+            }
+        });
+        ok &= drained.has_value() && *drained == 1u;
+        ok &= ours::vma_unmap(vma, ring_addr, PAGE) == Status::Ok;
+    }
+    ok &= badge_seen == BADGE;
+
+    for (auto const value: {given, badged, vmo, ring, ring_vmo}) {
+        ok &= ours::uandle_close(value) == Status::Ok;
+    }
+
+    if (ok) {
+        auto _ = ort::debug_line("shell: object badge checks passed");
+    } else {
+        auto _ = ort::debug_line("shell: object badge checks FAILED");
+    }
+}
+
 /// Handles that travel in messages: out of the writer's table, into the
 /// reader's, and consumed whatever the write answers.
 ///
@@ -2108,7 +2195,7 @@ auto check_handle_transfer() -> void {
     ok &= expect("shell: write(a, handles = [d]) = ",
                  ours::channel_write(a, ours::ChannelWriteOptions::None, nullptr, 0, &d, 1),
                  Status::Ok);
-    ok &= expect("shell: close(d) after sending it = ", ours::handle_close(d), Status::BadHandle);
+    ok &= expect("shell: close(d) after sending it = ", ours::uandle_close(d), Status::BadHandle);
     Uandle got = ours::Uandle::Invalid;
     u32 actual_bytes = 0;
     u32 actual_handles = 0;
@@ -2134,7 +2221,7 @@ auto check_handle_transfer() -> void {
     ok &= expect("shell: write(a, handles = [a]) = ",
                  ours::channel_write(a, ours::ChannelWriteOptions::None, nullptr, 0, &a, 1),
                  Status::NotSupported);
-    ok &= expect("shell: close(a) after that = ", ours::handle_close(a), Status::BadHandle);
+    ok &= expect("shell: close(a) after that = ", ours::uandle_close(a), Status::BadHandle);
 
     // One bad value fails the write and takes the good handle anyway.
     Uandle e = ours::Uandle::Invalid;
@@ -2145,7 +2232,7 @@ auto check_handle_transfer() -> void {
     ok &= expect("shell: write(c, handles = [e, bad]) = ",
                  ours::channel_write(c, ours::ChannelWriteOptions::None, nullptr, 0, mixed, 2),
                  Status::BadHandle);
-    ok &= expect("shell: close(e) after that = ", ours::handle_close(e), Status::BadHandle);
+    ok &= expect("shell: close(e) after that = ", ours::uandle_close(e), Status::BadHandle);
 
     // A thousand deep: each end queued in the next channel, then only the
     // last one kept -- and closed.
@@ -2159,10 +2246,10 @@ auto check_handle_transfer() -> void {
             ours::channel_create(ours::ChannelCreateOptions::None, &writer, &holder) == Status::Ok;
         chain_ok &= ours::channel_write(writer, ours::ChannelWriteOptions::None, nullptr, 0, &inner,
                                         1) == Status::Ok;
-        chain_ok &= ours::handle_close(writer) == Status::Ok;
+        chain_ok &= ours::uandle_close(writer) == Status::Ok;
         inner = holder;
     }
-    chain_ok &= ours::handle_close(inner) == Status::Ok;
+    chain_ok &= ours::uandle_close(inner) == Status::Ok;
     ok &= chain_ok;
     if (chain_ok) {
         auto _ = ort::debug_line("shell: a 1000-deep chain of ends, closed");
@@ -2170,9 +2257,9 @@ auto check_handle_transfer() -> void {
         auto _ = ort::debug_line("shell: the 1000-deep chain FAILED");
     }
 
-    ok &= ours::handle_close(b) == Status::Ok;
-    ok &= ours::handle_close(c) == Status::Ok;
-    ok &= ours::handle_close(got) == Status::Ok;
+    ok &= ours::uandle_close(b) == Status::Ok;
+    ok &= ours::uandle_close(c) == Status::Ok;
+    ok &= ours::uandle_close(got) == Status::Ok;
 
     if (ok) {
         auto _ = ort::debug_line("shell: handle transfer checks passed");
@@ -2214,15 +2301,15 @@ auto check_handle_quota() -> void {
         {"shell: ", ort::decimal(count / 2, count_text), " channels made before the quota"});
 
     if (count >= 2) {
-        ok &= ours::handle_close(MADE[count - 1]) == Status::Ok;
-        ok &= ours::handle_close(MADE[count - 2]) == Status::Ok;
+        ok &= ours::uandle_close(MADE[count - 1]) == Status::Ok;
+        ok &= ours::uandle_close(MADE[count - 2]) == Status::Ok;
         ok &= expect("shell: channel_create after closing one = ",
                      ours::channel_create(ours::ChannelCreateOptions::None, &MADE[count - 2],
                                           &MADE[count - 1]),
                      Status::Ok);
     }
     for (u32 i = 0; i < count; ++i) {
-        ok &= ours::handle_close(MADE[i]) == Status::Ok;
+        ok &= ours::uandle_close(MADE[i]) == Status::Ok;
     }
 
     if (ok) {
@@ -2341,10 +2428,10 @@ auto check_bad_pointers(ours::VirtAddr const vdso) -> void {
                                       reinterpret_cast<ours::Uandle *>(vdso), &e),
                  Status::InvArgs);
 
-    ok &= expect("shell: close(a) = ", ours::handle_close(a), Status::Ok);
-    ok &= expect("shell: close(b) = ", ours::handle_close(b), Status::Ok);
-    ok &= expect("shell: close(c) = ", ours::handle_close(c), Status::Ok);
-    ok &= expect("shell: close(d) = ", ours::handle_close(d), Status::Ok);
+    ok &= expect("shell: close(a) = ", ours::uandle_close(a), Status::Ok);
+    ok &= expect("shell: close(b) = ", ours::uandle_close(b), Status::Ok);
+    ok &= expect("shell: close(c) = ", ours::uandle_close(c), Status::Ok);
+    ok &= expect("shell: close(d) = ", ours::uandle_close(d), Status::Ok);
 
     if (ok) {
         auto _ = ort::debug_line("shell: bad-pointer checks passed");
@@ -2453,22 +2540,22 @@ auto check_interrupt_lines(ours::Uandle const irq, ours::Uandle const ioport) ->
                ours::interrupt_create(irq, free_line, InterruptOptions::ModeEdgeHigh, &second),
                Status::Ok)) {
         ok &=
-            expect("shell: close(the destroyed object) = ", ours::handle_close(first), Status::Ok);
+            expect("shell: close(the destroyed object) = ", ours::uandle_close(first), Status::Ok);
         auto third = Uandle::Invalid;
         ok &= expect("shell: interrupt_create(GSI 3, the new owner's) = ",
                      ours::interrupt_create(irq, free_line, InterruptOptions::None, &third),
                      Status::AlreadyBound);
-        ok &= expect("shell: close(the new owner) = ", ours::handle_close(second), Status::Ok);
+        ok &= expect("shell: close(the new owner) = ", ours::uandle_close(second), Status::Ok);
         if (expect("shell: interrupt_create(GSI 3, after the close) = ",
                    ours::interrupt_create(irq, free_line, InterruptOptions::None, &third),
                    Status::Ok)) {
-            ok &= ours::handle_close(third) == Status::Ok;
+            ok &= ours::uandle_close(third) == Status::Ok;
         } else {
             ok = false;
         }
     } else {
         ok = false;
-        auto _ = ours::handle_close(first);
+        auto _ = ours::uandle_close(first);
     }
 
     auto unused = Uandle::Invalid;
@@ -2654,21 +2741,21 @@ auto check_interrupt(ours::Uandle const irq, ours::Uandle const ioport, bool con
     constexpr auto WITHOUT_WAIT =
         (ours::Rights::Basic & ~ours::Rights::Wait) | ours::Rights::Io | ours::Rights::Signal;
     Uandle no_signal = Uandle::Invalid;
-    if (expect("shell: interrupt handle_duplicate(without Signal) = ",
-               ours::handle_duplicate(interrupt, WITHOUT_SIGNAL, &no_signal), Status::Ok)) {
+    if (expect("shell: interrupt uandle_duplicate(without Signal) = ",
+               ours::uandle_duplicate(interrupt, WITHOUT_SIGNAL, &no_signal), Status::Ok)) {
         ok &= expect("shell: interrupt_trigger(no Signal) = ",
                      ours::interrupt_trigger(no_signal, InterruptTriggerOptions::None, 1),
                      Status::AccessDenied);
-        ok &= ours::handle_close(no_signal) == Status::Ok;
+        ok &= ours::uandle_close(no_signal) == Status::Ok;
     } else {
         ok = false;
     }
     Uandle no_wait = Uandle::Invalid;
-    if (expect("shell: interrupt handle_duplicate(without Wait) = ",
-               ours::handle_duplicate(interrupt, WITHOUT_WAIT, &no_wait), Status::Ok)) {
+    if (expect("shell: interrupt uandle_duplicate(without Wait) = ",
+               ours::uandle_duplicate(interrupt, WITHOUT_WAIT, &no_wait), Status::Ok)) {
         ok &= expect("shell: interrupt_wait(no Wait) = ", ours::interrupt_wait(no_wait, nullptr),
                      Status::AccessDenied);
-        ok &= ours::handle_close(no_wait) == Status::Ok;
+        ok &= ours::uandle_close(no_wait) == Status::Ok;
     } else {
         ok = false;
     }
@@ -2683,7 +2770,7 @@ auto check_interrupt(ours::Uandle const irq, ours::Uandle const ioport, bool con
                      Status::BadType);
         ok &= expect("shell: interrupt_destroy(a channel) = ", ours::interrupt_destroy(a),
                      Status::BadType);
-        ok &= ours::handle_close(a) == Status::Ok && ours::handle_close(b) == Status::Ok;
+        ok &= ours::uandle_close(a) == Status::Ok && ours::uandle_close(b) == Status::Ok;
     } else {
         ok = false;
     }
@@ -2706,7 +2793,7 @@ auto check_interrupt(ours::Uandle const irq, ours::Uandle const ioport, bool con
                  Status::Cancelled);
     ok &= expect("shell: interrupt_destroy(again) = ", ours::interrupt_destroy(interrupt),
                  Status::Ok);
-    ok &= expect("shell: close(interrupt) = ", ours::handle_close(interrupt), Status::Ok);
+    ok &= expect("shell: close(interrupt) = ", ours::uandle_close(interrupt), Status::Ok);
 
     if (ok) {
         auto _ = ort::debug_line("shell: interrupt checks passed");
@@ -2756,7 +2843,7 @@ auto check_interrupt_idle() -> void {
     auto const close_all = [&]() {
         for (auto *const handle: {&parent, &child, &driver_port, &client_port}) {
             if (*handle != Uandle::Invalid) {
-                auto _ = ours::handle_close(*handle);
+                auto _ = ours::uandle_close(*handle);
                 *handle = Uandle::Invalid;
             }
         }
@@ -2830,7 +2917,7 @@ auto check_interrupt_idle() -> void {
     ok &= expect("shell: interrupt_trigger(idle, destroyed) = ", trigger(child, 3),
                  Status::Cancelled);
     ok &= idle("shell: object_wait_one(Idle, destroyed, refused trigger) = ", child, true);
-    ok &= ours::handle_close(child) == Status::Ok;
+    ok &= ours::uandle_close(child) == Status::Ok;
     child = Uandle::Invalid;
 
     // The driver's loop. The parent stands for a root line.
@@ -2861,17 +2948,17 @@ auto check_interrupt_idle() -> void {
     constexpr auto CLIENT_RIGHTS =
         ours::Rights::Wait | ours::Rights::Read | ours::Rights::Write | ours::Rights::Transfer;
     Uandle client = Uandle::Invalid;
-    if (expect("shell: handle_duplicate(child, the client's rights) = ",
-               ours::handle_duplicate(child, CLIENT_RIGHTS, &client), Status::Ok)) {
+    if (expect("shell: uandle_duplicate(child, the client's rights) = ",
+               ours::uandle_duplicate(child, CLIENT_RIGHTS, &client), Status::Ok)) {
         Uandle again = Uandle::Invalid;
         ok &= expect("shell: interrupt_trigger(client's handle) = ", trigger(client, 30),
                      Status::AccessDenied);
-        ok &= expect("shell: handle_duplicate(client's handle) = ",
-                     ours::handle_duplicate(client, ours::Rights::SameRights, &again),
+        ok &= expect("shell: uandle_duplicate(client's handle) = ",
+                     ours::uandle_duplicate(client, ours::Rights::SameRights, &again),
                      Status::AccessDenied);
         if (again != Uandle::Invalid) {
             // Only if the refusal failed: do not leave the handle behind.
-            ok &= ours::handle_close(again) == Status::Ok;
+            ok &= ours::uandle_close(again) == Status::Ok;
         }
         ok &= expect(
             "shell: interrupt_bind(client's handle) = ",
@@ -2896,9 +2983,9 @@ auto check_interrupt_idle() -> void {
         ok &= empty("shell: port_wait(owed again) = ", driver_port);
         // The client's other handle closes without an ack: nothing is raised.
         Uandle leaver = Uandle::Invalid;
-        if (expect("shell: handle_duplicate(child, a second client handle, to leave) = ",
-                   ours::handle_duplicate(child, CLIENT_RIGHTS, &leaver), Status::Ok)) {
-            ok &= ours::handle_close(leaver) == Status::Ok;
+        if (expect("shell: uandle_duplicate(child, a second client handle, to leave) = ",
+                   ours::uandle_duplicate(child, CLIENT_RIGHTS, &leaver), Status::Ok)) {
+            ok &= ours::uandle_close(leaver) == Status::Ok;
             ok &= idle("shell: object_wait_one(Idle, a handle closed without an ack) = ", child,
                        false);
             ok &= empty("shell: port_wait(a handle closed without an ack) = ", driver_port);
@@ -2912,14 +2999,14 @@ auto check_interrupt_idle() -> void {
                     PacketType::SignalOne, CHILD_KEY, Signals::Idle);
         ok &= expect("shell: interrupt_trigger(child, destroyed by the client) = ",
                      trigger(child, 50), Status::Cancelled);
-        ok &= ours::handle_close(client) == Status::Ok;
+        ok &= ours::uandle_close(client) == Status::Ok;
     } else {
         ok = false;
     }
 
     ok &= expect("shell: interrupt_ack(parent) = ", ours::interrupt_ack(parent), Status::Ok);
     for (auto const handle: {parent, child, driver_port, client_port}) {
-        ok &= ours::handle_close(handle) == Status::Ok;
+        ok &= ours::uandle_close(handle) == Status::Ok;
     }
 
     if (ok) {
@@ -3027,24 +3114,24 @@ auto check_interrupt_port() -> void {
                  Status::BadState);
     constexpr auto WITHOUT_IO = ours::Rights::Basic | ours::Rights::Signal;
     Uandle no_io = Uandle::Invalid;
-    if (expect("shell: interrupt port handle_duplicate(without Read and Write) = ",
-               ours::handle_duplicate(interrupt, WITHOUT_IO, &no_io), Status::Ok)) {
+    if (expect("shell: interrupt port uandle_duplicate(without Read and Write) = ",
+               ours::uandle_duplicate(interrupt, WITHOUT_IO, &no_io), Status::Ok)) {
         ok &= expect("shell: interrupt_bind(no Read) = ", bind(no_io, KEY), Status::AccessDenied);
         ok &= expect("shell: interrupt_ack(no Write) = ", ours::interrupt_ack(no_io),
                      Status::AccessDenied);
-        ok &= ours::handle_close(no_io) == Status::Ok;
+        ok &= ours::uandle_close(no_io) == Status::Ok;
     } else {
         ok = false;
     }
     constexpr auto WITHOUT_WRITE = (ours::Rights::Basic & ~ours::Rights::Wait) | ours::Rights::Read;
     Uandle read_only_port = Uandle::Invalid;
-    if (expect("shell: interrupt port handle_duplicate(port without Write) = ",
-               ours::handle_duplicate(port, WITHOUT_WRITE, &read_only_port), Status::Ok)) {
+    if (expect("shell: interrupt port uandle_duplicate(port without Write) = ",
+               ours::uandle_duplicate(port, WITHOUT_WRITE, &read_only_port), Status::Ok)) {
         ok &=
             expect("shell: interrupt_bind(a port without Write) = ",
                    ours::interrupt_bind(interrupt, read_only_port, KEY, InterruptBindOptions::Bind),
                    Status::AccessDenied);
-        ok &= ours::handle_close(read_only_port) == Status::Ok;
+        ok &= ours::uandle_close(read_only_port) == Status::Ok;
     } else {
         ok = false;
     }
@@ -3150,7 +3237,7 @@ auto check_interrupt_port() -> void {
     ok &= empty("shell: port_wait(nothing left) = ");
 
     for (auto const handle: {interrupt, other, port, plain_port}) {
-        ok &= ours::handle_close(handle) == Status::Ok;
+        ok &= ours::uandle_close(handle) == Status::Ok;
     }
 
     if (ok) {
@@ -3300,10 +3387,10 @@ auto check_vmo_read() -> void {
     ok &= expect("shell: vmo_read(a channel, far offset) = ",
                  ours::vmo_read(a, buffer, FAR, sizeof(buffer)), Status::BadType);
 
-    ok &= expect("shell: close(b) = ", ours::handle_close(b), Status::Ok);
+    ok &= expect("shell: close(b) = ", ours::uandle_close(b), Status::Ok);
     ok &= expect("shell: vmo_read(closed) = ", ours::vmo_read(b, buffer, 0, sizeof(buffer)),
                  Status::BadHandle);
-    ok &= expect("shell: close(a) = ", ours::handle_close(a), Status::Ok);
+    ok &= expect("shell: close(a) = ", ours::uandle_close(a), Status::Ok);
 
     if (ok) {
         auto _ = ort::debug_line("shell: vmo_read checks passed");
@@ -3346,10 +3433,10 @@ auto check_vmo_write(ours::Uandle const bootfs) -> void {
     ok &= expect("shell: vmo_write(a channel, from the kernel half) = ",
                  ours::vmo_write(a, reinterpret_cast<void const *>(KERNEL), 0, sizeof(buffer)),
                  Status::BadType);
-    ok &= expect("shell: close(b) = ", ours::handle_close(b), Status::Ok);
+    ok &= expect("shell: close(b) = ", ours::uandle_close(b), Status::Ok);
     ok &= expect("shell: vmo_write(closed) = ", ours::vmo_write(b, buffer, 0, sizeof(buffer)),
                  Status::BadHandle);
-    ok &= expect("shell: close(a) = ", ours::handle_close(a), Status::Ok);
+    ok &= expect("shell: close(a) = ", ours::uandle_close(a), Status::Ok);
 
     if (bootfs != ours::Uandle::Invalid) {
         char before[sizeof(buffer)] = {};
@@ -3412,7 +3499,7 @@ auto check_vmo_create() -> void {
     ours::Uandle vmo = ours::Uandle::Invalid;
     if (expect("shell: vmo_create(Resizable) = ",
                ours::vmo_create(PAGE, VmoOptions::Resizable, &vmo), Status::Ok)) {
-        ok &= expect("shell: close(the resizable VMO) = ", ours::handle_close(vmo), Status::Ok);
+        ok &= expect("shell: close(the resizable VMO) = ", ours::uandle_close(vmo), Status::Ok);
     } else {
         ok = false;
     }
@@ -3436,7 +3523,7 @@ auto check_vmo_create() -> void {
                      Status::Ok);
         ok &= expect("shell: vmo_write(empty, 1 byte) = ", ours::vmo_write(empty, &byte, 0, 1),
                      Status::OutOfRange);
-        ok &= expect("shell: close(empty) = ", ours::handle_close(empty), Status::Ok);
+        ok &= expect("shell: close(empty) = ", ours::uandle_close(empty), Status::Ok);
     } else {
         ok = false;
     }
@@ -3489,16 +3576,16 @@ auto check_vmo_create() -> void {
                ours::vmo_write(vmo, reinterpret_cast<void const *>(KERNEL), 0, 8), Status::InvArgs);
 
     ours::Uandle readonly = ours::Uandle::Invalid;
-    if (expect("shell: handle_duplicate(vmo, without Write) = ",
-               ours::handle_duplicate(vmo, Rights::Basic | Rights::Read | Rights::Map, &readonly),
+    if (expect("shell: uandle_duplicate(vmo, without Write) = ",
+               ours::uandle_duplicate(vmo, Rights::Basic | Rights::Read | Rights::Map, &readonly),
                Status::Ok)) {
         ok &= expect("shell: vmo_write(without Write) = ",
                      ours::vmo_write(readonly, written, 0, sizeof(written)), Status::AccessDenied);
-        ok &= expect("shell: close(readonly) = ", ours::handle_close(readonly), Status::Ok);
+        ok &= expect("shell: close(readonly) = ", ours::uandle_close(readonly), Status::Ok);
     } else {
         ok = false;
     }
-    ok &= expect("shell: close(vmo) = ", ours::handle_close(vmo), Status::Ok);
+    ok &= expect("shell: close(vmo) = ", ours::uandle_close(vmo), Status::Ok);
 
     if (ok) {
         auto _ = ort::debug_line("shell: vmo_create checks passed");
@@ -3655,7 +3742,7 @@ auto check_bootfs(ours::Uandle const bootfs, ours::VirtAddr const vdso) -> void 
     }
 }
 
-/// handle_duplicate: a second handle to the same object, never with more
+/// uandle_duplicate: a second handle to the same object, never with more
 /// rights than the first.
 ///
 /// What needs no particular object runs in every image: a value that names
@@ -3671,8 +3758,8 @@ auto check_handle_duplicate(ours::Uandle const bootfs) -> void {
 
     auto ok = true;
     ours::Uandle copy = ours::Uandle::Invalid;
-    ok &= expect("shell: handle_duplicate(Uandle::Invalid) = ",
-                 ours::handle_duplicate(ours::Uandle::Invalid, Rights::SameRights, &copy),
+    ok &= expect("shell: uandle_duplicate(Uandle::Invalid) = ",
+                 ours::uandle_duplicate(ours::Uandle::Invalid, Rights::SameRights, &copy),
                  Status::BadHandle);
 
     ours::Uandle a = ours::Uandle::Invalid;
@@ -3681,16 +3768,16 @@ auto check_handle_duplicate(ours::Uandle const bootfs) -> void {
                 ours::channel_create(ours::ChannelCreateOptions::None, &a, &b), Status::Ok)) {
         return;
     }
-    ok &= expect("shell: handle_duplicate(a channel) = ",
-                 ours::handle_duplicate(a, Rights::SameRights, &copy), Status::AccessDenied);
-    ok &= expect("shell: close(a) = ", ours::handle_close(a), Status::Ok);
-    ok &= expect("shell: close(b) = ", ours::handle_close(b), Status::Ok);
+    ok &= expect("shell: uandle_duplicate(a channel) = ",
+                 ours::uandle_duplicate(a, Rights::SameRights, &copy), Status::AccessDenied);
+    ok &= expect("shell: close(a) = ", ours::uandle_close(a), Status::Ok);
+    ok &= expect("shell: close(b) = ", ours::uandle_close(b), Status::Ok);
 
     if (bootfs == ours::Uandle::Invalid) {
-        auto _ = ort::debug_line("shell: handle_duplicate on a VMO skipped (no BootFS)");
+        auto _ = ort::debug_line("shell: uandle_duplicate on a VMO skipped (no BootFS)");
     } else {
-        ok &= expect("shell: handle_duplicate(bootfs, SameRights) = ",
-                     ours::handle_duplicate(bootfs, Rights::SameRights, &copy), Status::Ok);
+        ok &= expect("shell: uandle_duplicate(bootfs, SameRights) = ",
+                     ours::uandle_duplicate(bootfs, Rights::SameRights, &copy), Status::Ok);
         bootfs::Header original{};
         bootfs::Header copied{};
         ok &= expect("shell: vmo_read(original) = ",
@@ -3699,25 +3786,25 @@ auto check_handle_duplicate(ours::Uandle const bootfs) -> void {
                      Status::Ok);
         ok &= copy != bootfs && same_bytes(&original, &copied, sizeof(original)) &&
               original.magic == bootfs::Header::MAGIC;
-        ok &= expect("shell: close(copy) = ", ours::handle_close(copy), Status::Ok);
+        ok &= expect("shell: close(copy) = ", ours::uandle_close(copy), Status::Ok);
 
         // Never wider: the BootFS is handed out without Write, and bit 31
         // beside another right is not "the same rights".
-        ok &= expect("shell: handle_duplicate(bootfs, Write) = ",
-                     ours::handle_duplicate(bootfs, Rights::Write, &copy), Status::InvArgs);
-        ok &= expect("shell: handle_duplicate(bootfs, SameRights | Read) = ",
-                     ours::handle_duplicate(bootfs, Rights::SameRights | Rights::Read, &copy),
+        ok &= expect("shell: uandle_duplicate(bootfs, Write) = ",
+                     ours::uandle_duplicate(bootfs, Rights::Write, &copy), Status::InvArgs);
+        ok &= expect("shell: uandle_duplicate(bootfs, SameRights | Read) = ",
+                     ours::uandle_duplicate(bootfs, Rights::SameRights | Rights::Read, &copy),
                      Status::InvArgs);
 
         // Narrower: without Read, the copy cannot be read through.
         ours::Uandle unreadable = ours::Uandle::Invalid;
-        ok &= expect("shell: handle_duplicate(bootfs, without Read) = ",
-                     ours::handle_duplicate(bootfs, Rights::Basic | Rights::Map, &unreadable),
+        ok &= expect("shell: uandle_duplicate(bootfs, without Read) = ",
+                     ours::uandle_duplicate(bootfs, Rights::Basic | Rights::Map, &unreadable),
                      Status::Ok);
         u8 byte = 0;
         ok &= expect("shell: vmo_read(the copy without Read) = ",
                      ours::vmo_read(unreadable, &byte, 0, 1), Status::AccessDenied);
-        ok &= expect("shell: close(the copy without Read) = ", ours::handle_close(unreadable),
+        ok &= expect("shell: close(the copy without Read) = ", ours::uandle_close(unreadable),
                      Status::Ok);
 
         // The out pointer is written before the handle is published: one the
@@ -3731,20 +3818,20 @@ auto check_handle_duplicate(ours::Uandle const bootfs) -> void {
         auto leaked = false;
         for (u32 i = 0; i < ours::HANDLE_MAX_PER_PROCESS + 1 && !leaked; ++i) {
             leaked =
-                ours::handle_duplicate(bootfs, Rights::SameRights,
+                ours::uandle_duplicate(bootfs, Rights::SameRights,
                                        reinterpret_cast<ours::Uandle *>(KERNEL)) != Status::InvArgs;
         }
-        ok &= expect("shell: handle_duplicate(out = kernel half), past the quota = ",
+        ok &= expect("shell: uandle_duplicate(out = kernel half), past the quota = ",
                      leaked ? Status::InternalError : Status::InvArgs, Status::InvArgs);
-        ok &= expect("shell: handle_duplicate(bootfs) after that = ",
-                     ours::handle_duplicate(bootfs, Rights::SameRights, &copy), Status::Ok);
-        ok &= expect("shell: close(copy) = ", ours::handle_close(copy), Status::Ok);
+        ok &= expect("shell: uandle_duplicate(bootfs) after that = ",
+                     ours::uandle_duplicate(bootfs, Rights::SameRights, &copy), Status::Ok);
+        ok &= expect("shell: close(copy) = ", ours::uandle_close(copy), Status::Ok);
     }
 
     if (ok) {
-        auto _ = ort::debug_line("shell: handle_duplicate checks passed");
+        auto _ = ort::debug_line("shell: uandle_duplicate checks passed");
     } else {
-        auto _ = ort::debug_line("shell: handle_duplicate checks FAILED");
+        auto _ = ort::debug_line("shell: uandle_duplicate checks FAILED");
     }
 }
 
@@ -3820,8 +3907,8 @@ auto check_vmo_create_child(ours::Uandle const bootfs) -> void {
                  ours::vmo_read(nested, got, PAGE - 1, 1), Status::Ok);
     ok &= expect("shell: vmo_read(nested, one past) = ", ours::vmo_read(nested, got, PAGE, 1),
                  Status::OutOfRange);
-    ok &= expect("shell: close(nested) = ", ours::handle_close(nested), Status::Ok);
-    ok &= expect("shell: close(wide) = ", ours::handle_close(wide), Status::Ok);
+    ok &= expect("shell: close(nested) = ", ours::uandle_close(nested), Status::Ok);
+    ok &= expect("shell: close(wide) = ", ours::uandle_close(wide), Status::Ok);
 
     ours::Uandle refused = ours::Uandle::Invalid;
     ok &= expect("shell: vmo_create_child(unaligned offset) = ",
@@ -3873,19 +3960,19 @@ auto check_vmo_create_child(ours::Uandle const bootfs) -> void {
         ok &= expect("shell: vmo_create_child(a channel) = ",
                      ours::vmo_create_child(a, VmoChildOptions::Slice, 0, PAGE, &refused),
                      Status::BadType);
-        ok &= expect("shell: close(a) = ", ours::handle_close(a), Status::Ok);
-        ok &= expect("shell: close(b) = ", ours::handle_close(b), Status::Ok);
+        ok &= expect("shell: close(a) = ", ours::uandle_close(a), Status::Ok);
+        ok &= expect("shell: close(b) = ", ours::uandle_close(b), Status::Ok);
     } else {
         ok = false;
     }
     ours::Uandle unreadable = ours::Uandle::Invalid;
-    ok &= expect("shell: handle_duplicate(parent, without Read) = ",
-                 ours::handle_duplicate(parent, Rights::Basic | Rights::Map, &unreadable),
+    ok &= expect("shell: uandle_duplicate(parent, without Read) = ",
+                 ours::uandle_duplicate(parent, Rights::Basic | Rights::Map, &unreadable),
                  Status::Ok);
     ok &= expect("shell: vmo_create_child(without Read) = ",
                  ours::vmo_create_child(unreadable, VmoChildOptions::Slice, 0, PAGE, &refused),
                  Status::AccessDenied);
-    ok &= expect("shell: close(the copy without Read) = ", ours::handle_close(unreadable),
+    ok &= expect("shell: close(the copy without Read) = ", ours::uandle_close(unreadable),
                  Status::Ok);
 
     // Snapshots: a copy-on-write clone. Neither side sees the other's writes after
@@ -3945,8 +4032,8 @@ auto check_vmo_create_child(ours::Uandle const bootfs) -> void {
     ours::Uandle readonly = ours::Uandle::Invalid;
     ours::Uandle writable = ours::Uandle::Invalid;
     ok &= expect(
-        "shell: handle_duplicate(source, without Write) = ",
-        ours::handle_duplicate(source, Rights::Basic | Rights::Read | Rights::Map, &readonly),
+        "shell: uandle_duplicate(source, without Write) = ",
+        ours::uandle_duplicate(source, Rights::Basic | Rights::Read | Rights::Map, &readonly),
         Status::Ok);
     ok &= expect("shell: vmo_write(source, through the read-only copy) = ",
                  ours::vmo_write(readonly, mine, 0, sizeof(mine)), Status::AccessDenied);
@@ -3960,7 +4047,7 @@ auto check_vmo_create_child(ours::Uandle const bootfs) -> void {
                  ours::vmo_read(source, got, 0, sizeof(got)), Status::Ok);
     ok &= same_bytes(theirs, got, sizeof(got));
     ok &=
-        expect("shell: close(the writable snapshot) = ", ours::handle_close(writable), Status::Ok);
+        expect("shell: close(the writable snapshot) = ", ours::uandle_close(writable), Status::Ok);
     // SnapshotModified, of an anonymous VMO, is a full snapshot: it gets Write
     // as the others do, and does not see the source's later writes.
     ours::Uandle modified = ours::Uandle::Invalid;
@@ -3975,14 +4062,14 @@ auto check_vmo_create_child(ours::Uandle const bootfs) -> void {
     ok &= same_bytes(theirs, got, sizeof(got));
     ok &= expect("shell: vmo_write(modified snapshot, 0) = ",
                  ours::vmo_write(modified, mine, 0, sizeof(mine)), Status::Ok);
-    ok &= expect("shell: close(modified snapshot) = ", ours::handle_close(modified), Status::Ok);
-    ok &= expect("shell: close(the read-only copy) = ", ours::handle_close(readonly), Status::Ok);
-    ok &= expect("shell: close(on-write snapshot) = ", ours::handle_close(on_write), Status::Ok);
-    ok &= expect("shell: close(snapshot) = ", ours::handle_close(full), Status::Ok);
-    ok &= expect("shell: close(snapshot source) = ", ours::handle_close(source), Status::Ok);
+    ok &= expect("shell: close(modified snapshot) = ", ours::uandle_close(modified), Status::Ok);
+    ok &= expect("shell: close(the read-only copy) = ", ours::uandle_close(readonly), Status::Ok);
+    ok &= expect("shell: close(on-write snapshot) = ", ours::uandle_close(on_write), Status::Ok);
+    ok &= expect("shell: close(snapshot) = ", ours::uandle_close(full), Status::Ok);
+    ok &= expect("shell: close(snapshot source) = ", ours::uandle_close(source), Status::Ok);
 
-    ok &= expect("shell: close(slice) = ", ours::handle_close(slice), Status::Ok);
-    ok &= expect("shell: close(parent) = ", ours::handle_close(parent), Status::Ok);
+    ok &= expect("shell: close(slice) = ", ours::uandle_close(slice), Status::Ok);
+    ok &= expect("shell: close(parent) = ", ours::uandle_close(parent), Status::Ok);
 
     if (bootfs == ours::Uandle::Invalid) {
         auto _ = ort::debug_line("shell: vmo_create_child on the BootFS skipped");
@@ -4026,7 +4113,7 @@ auto check_vmo_create_child(ours::Uandle const bootfs) -> void {
                 ok &= expect("shell: vmo_write(the vdso slice) = ",
                              ours::vmo_write(vdso, magic, 0, 1), Status::AccessDenied);
                 ok &=
-                    expect("shell: close(the vdso slice) = ", ours::handle_close(vdso), Status::Ok);
+                    expect("shell: close(the vdso slice) = ", ours::uandle_close(vdso), Status::Ok);
 
                 // A snapshot of the same entry can be written, though the BootFS
                 // cannot, and what it writes stays its own.
@@ -4047,7 +4134,7 @@ auto check_vmo_create_child(ours::Uandle const bootfs) -> void {
                 ok &= spells(magic, sizeof(magic),
                              "\x7f"
                              "ELF");
-                ok &= expect("shell: close(the vdso snapshot) = ", ours::handle_close(copy),
+                ok &= expect("shell: close(the vdso snapshot) = ", ours::uandle_close(copy),
                              Status::Ok);
             }
         }
@@ -4126,10 +4213,10 @@ auto check_vmo_get_size(ours::Uandle const bootfs) -> void {
                      Status::BadType);
         ok &= expect("shell: vmo_get_size(a channel, into the kernel half) = ",
                      ours::vmo_get_size(a, reinterpret_cast<u64 *>(KERNEL)), Status::BadType);
-        ok &= expect("shell: close(b) = ", ours::handle_close(b), Status::Ok);
+        ok &= expect("shell: close(b) = ", ours::uandle_close(b), Status::Ok);
         ok &= expect("shell: vmo_get_size(closed) = ", ours::vmo_get_size(b, &size),
                      Status::BadHandle);
-        ok &= expect("shell: close(a) = ", ours::handle_close(a), Status::Ok);
+        ok &= expect("shell: close(a) = ", ours::uandle_close(a), Status::Ok);
     } else {
         ok = false;
     }
@@ -4138,7 +4225,7 @@ auto check_vmo_get_size(ours::Uandle const bootfs) -> void {
     if (expect("shell: vmo_create(0 bytes) = ", ours::vmo_create(0, VmoOptions::None, &empty),
                Status::Ok)) {
         ok &= has_size("an empty VMO", empty, 0);
-        ok &= expect("shell: close(empty) = ", ours::handle_close(empty), Status::Ok);
+        ok &= expect("shell: close(empty) = ", ours::uandle_close(empty), Status::Ok);
     } else {
         ok = false;
     }
@@ -4151,14 +4238,14 @@ auto check_vmo_get_size(ours::Uandle const bootfs) -> void {
     ok &= has_size("3 pages + 1 byte", vmo, 4 * PAGE);
 
     ours::Uandle bare = ours::Uandle::Invalid;
-    if (expect("shell: handle_duplicate(vmo, no rights) = ",
-               ours::handle_duplicate(vmo, Rights::None, &bare), Status::Ok)) {
+    if (expect("shell: uandle_duplicate(vmo, no rights) = ",
+               ours::uandle_duplicate(vmo, Rights::None, &bare), Status::Ok)) {
         ok &= has_size("a handle with no rights", bare, 4 * PAGE);
         u8 byte = 0;
         ok &=
             expect("shell: vmo_read(a handle with no rights) = ", ours::vmo_read(bare, &byte, 0, 1),
                    Status::AccessDenied);
-        ok &= expect("shell: close(bare) = ", ours::handle_close(bare), Status::Ok);
+        ok &= expect("shell: close(bare) = ", ours::uandle_close(bare), Status::Ok);
     } else {
         ok = false;
     }
@@ -4176,7 +4263,7 @@ auto check_vmo_get_size(ours::Uandle const bootfs) -> void {
                ours::vmo_create_child(vmo, VmoChildOptions::Slice, PAGE, PAGE + 1, &slice),
                Status::Ok)) {
         ok &= has_size("a slice of 1 page + 1 byte", slice, 2 * PAGE);
-        ok &= expect("shell: close(slice) = ", ours::handle_close(slice), Status::Ok);
+        ok &= expect("shell: close(slice) = ", ours::uandle_close(slice), Status::Ok);
     } else {
         ok = false;
     }
@@ -4185,7 +4272,7 @@ auto check_vmo_get_size(ours::Uandle const bootfs) -> void {
                ours::vmo_create_child(vmo, VmoChildOptions::SnapshotFull, 0, 6 * PAGE, &snapshot),
                Status::Ok)) {
         ok &= has_size("a 6-page snapshot", snapshot, 6 * PAGE);
-        ok &= expect("shell: close(snapshot) = ", ours::handle_close(snapshot), Status::Ok);
+        ok &= expect("shell: close(snapshot) = ", ours::uandle_close(snapshot), Status::Ok);
     } else {
         ok = false;
     }
@@ -4197,7 +4284,7 @@ auto check_vmo_get_size(ours::Uandle const bootfs) -> void {
     ok &=
         expect("shell: vmo_get_size(into the vDSO) = ",
                ours::vmo_get_size(vmo, reinterpret_cast<u64 *>(ort::vdso_base())), Status::InvArgs);
-    ok &= expect("shell: close(vmo) = ", ours::handle_close(vmo), Status::Ok);
+    ok &= expect("shell: close(vmo) = ", ours::uandle_close(vmo), Status::Ok);
 
     if (bootfs == ours::Uandle::Invalid) {
         auto _ = ort::debug_line("shell: vmo_get_size on the BootFS skipped");
@@ -4233,7 +4320,7 @@ auto check_vmo_get_size(ours::Uandle const bootfs) -> void {
                                               file->data_size, &program),
                        Status::Ok)) {
                 ok &= has_size("a slice of a BootFS file", program, rounded);
-                ok &= expect("shell: close(the file slice) = ", ours::handle_close(program),
+                ok &= expect("shell: close(the file slice) = ", ours::uandle_close(program),
                              Status::Ok);
             } else {
                 ok = false;
@@ -4296,8 +4383,8 @@ auto check_vmo_op_range(ours::Uandle const vma, ours::Uandle const bootfs) -> vo
                ours::channel_create(ours::ChannelCreateOptions::None, &a, &b), Status::Ok)) {
         ok &= expect("shell: vmo_op_range(a channel, far offset) = ",
                      ours::vmo_op_range(a, static_cast<VmoOp>(0), FAR, 1), Status::BadType);
-        ok &= expect("shell: close(a) = ", ours::handle_close(a), Status::Ok);
-        ok &= expect("shell: close(b) = ", ours::handle_close(b), Status::Ok);
+        ok &= expect("shell: close(a) = ", ours::uandle_close(a), Status::Ok);
+        ok &= expect("shell: close(b) = ", ours::uandle_close(b), Status::Ok);
     } else {
         ok = false;
     }
@@ -4318,11 +4405,11 @@ auto check_vmo_op_range(ours::Uandle const vma, ours::Uandle const bootfs) -> vo
 
     // The handle without Write is refused before the range is looked at.
     ours::Uandle read_only = ours::Uandle::Invalid;
-    if (expect("shell: handle_duplicate(vmo, Read) = ",
-               ours::handle_duplicate(vmo, Rights::Read, &read_only), Status::Ok)) {
+    if (expect("shell: uandle_duplicate(vmo, Read) = ",
+               ours::uandle_duplicate(vmo, Rights::Read, &read_only), Status::Ok)) {
         ok &= expect("shell: vmo_op_range(a handle without Write) = ",
                      ours::vmo_op_range(read_only, VmoOp::Decommit, FAR, 1), Status::AccessDenied);
-        ok &= expect("shell: close(read_only) = ", ours::handle_close(read_only), Status::Ok);
+        ok &= expect("shell: close(read_only) = ", ours::uandle_close(read_only), Status::Ok);
     } else {
         ok = false;
     }
@@ -4430,7 +4517,7 @@ auto check_vmo_op_range(ours::Uandle const vma, ours::Uandle const bootfs) -> vo
                 auto _ = ort::debug_line("shell: a slice's decommit went outside its window");
             }
         }
-        ok &= expect("shell: close(slice) = ", ours::handle_close(slice), Status::Ok);
+        ok &= expect("shell: close(slice) = ", ours::uandle_close(slice), Status::Ok);
     } else {
         ok = false;
     }
@@ -4444,7 +4531,7 @@ auto check_vmo_op_range(ours::Uandle const vma, ours::Uandle const bootfs) -> vo
                      ours::vmo_op_range(vmo, VmoOp::Decommit, 0, PAGE), Status::NotSupported);
         ok &= expect("shell: vmo_op_range(its snapshot) = ",
                      ours::vmo_op_range(snapshot, VmoOp::Decommit, 0, PAGE), Status::NotSupported);
-        ok &= expect("shell: close(snapshot) = ", ours::handle_close(snapshot), Status::Ok);
+        ok &= expect("shell: close(snapshot) = ", ours::uandle_close(snapshot), Status::Ok);
         ok &= expect("shell: vmo_op_range(the VMO, snapshot closed) = ",
                      ours::vmo_op_range(vmo, VmoOp::Decommit, 0, PAGE), Status::Ok);
     } else {
@@ -4455,7 +4542,7 @@ auto check_vmo_op_range(ours::Uandle const vma, ours::Uandle const bootfs) -> vo
         ok &= expect("shell: vma_unmap(the 4 pages) = ", ours::vma_unmap(vma, at, 4 * PAGE),
                      Status::Ok);
     }
-    ok &= expect("shell: close(vmo) = ", ours::handle_close(vmo), Status::Ok);
+    ok &= expect("shell: close(vmo) = ", ours::uandle_close(vmo), Status::Ok);
 
     if (ok) {
         auto _ = ort::debug_line("shell: vmo_op_range checks passed");
@@ -4505,8 +4592,8 @@ auto check_vmo_set_size(ours::Uandle const vma, ours::Uandle const bootfs) -> vo
                ours::channel_create(ours::ChannelCreateOptions::None, &a, &b), Status::Ok)) {
         ok &= expect("shell: vmo_set_size(a channel) = ", ours::vmo_set_size(a, ~u64{0}),
                      Status::BadType);
-        ok &= expect("shell: close(a) = ", ours::handle_close(a), Status::Ok);
-        ok &= expect("shell: close(b) = ", ours::handle_close(b), Status::Ok);
+        ok &= expect("shell: close(a) = ", ours::uandle_close(a), Status::Ok);
+        ok &= expect("shell: close(b) = ", ours::uandle_close(b), Status::Ok);
     } else {
         ok = false;
     }
@@ -4524,7 +4611,7 @@ auto check_vmo_set_size(ours::Uandle const vma, ours::Uandle const bootfs) -> vo
                      ours::vmo_set_size(fixed, 2 * PAGE), Status::NotSupported);
         ok &= expect("shell: vmo_set_size(not resizable, too big) = ",
                      ours::vmo_set_size(fixed, ~u64{0}), Status::NotSupported);
-        ok &= expect("shell: close(fixed) = ", ours::handle_close(fixed), Status::Ok);
+        ok &= expect("shell: close(fixed) = ", ours::uandle_close(fixed), Status::Ok);
     } else {
         ok = false;
     }
@@ -4538,11 +4625,11 @@ auto check_vmo_set_size(ours::Uandle const vma, ours::Uandle const bootfs) -> vo
 
     // Without Write: refused before the size is looked at.
     ours::Uandle read_only = ours::Uandle::Invalid;
-    if (expect("shell: handle_duplicate(vmo, Read) = ",
-               ours::handle_duplicate(vmo, Rights::Read, &read_only), Status::Ok)) {
+    if (expect("shell: uandle_duplicate(vmo, Read) = ",
+               ours::uandle_duplicate(vmo, Rights::Read, &read_only), Status::Ok)) {
         ok &= expect("shell: vmo_set_size(a handle without Write) = ",
                      ours::vmo_set_size(read_only, ~u64{0}), Status::AccessDenied);
-        ok &= expect("shell: close(read_only) = ", ours::handle_close(read_only), Status::Ok);
+        ok &= expect("shell: close(read_only) = ", ours::uandle_close(read_only), Status::Ok);
     } else {
         ok = false;
     }
@@ -4627,7 +4714,7 @@ auto check_vmo_set_size(ours::Uandle const vma, ours::Uandle const bootfs) -> vo
     }
     ok &= expect("shell: vmo_set_size(0) = ", ours::vmo_set_size(vmo, 0), Status::Ok);
     ok &= has_size("after shrinking to nothing", 0);
-    ok &= expect("shell: close(vmo) = ", ours::handle_close(vmo), Status::Ok);
+    ok &= expect("shell: close(vmo) = ", ours::uandle_close(vmo), Status::Ok);
 
     if (ok) {
         auto _ = ort::debug_line("shell: vmo_set_size checks passed");
@@ -4685,13 +4772,13 @@ auto check_vmo_replace_as_executable(ours::Uandle const bootfs, ours::Uandle con
 
     // A value that names nothing: b's, once b is closed.
     auto const stale = b;
-    ok &= expect("shell: close(b) = ", ours::handle_close(b), Status::Ok);
+    ok &= expect("shell: close(b) = ", ours::uandle_close(b), Status::Ok);
     ok &= refused("shell: vmo_replace_as_executable(vmex = a closed handle) = ", stale,
                   Status::BadHandle);
 
     ok &= expect("shell: vmo_replace_as_executable(vmo = a channel) = ",
                  ours::vmo_replace_as_executable(a, vmex, &exec), Status::BadHandle);
-    ok &= expect("shell: close(the consumed channel) = ", ours::handle_close(a), Status::BadHandle);
+    ok &= expect("shell: close(the consumed channel) = ", ours::uandle_close(a), Status::BadHandle);
 
     if (vmex == ours::Uandle::Invalid || bootfs == ours::Uandle::Invalid) {
         auto _ = ort::debug_line("shell: vmo_replace_as_executable with vmex skipped");
@@ -4714,7 +4801,7 @@ auto check_vmo_replace_as_executable(ours::Uandle const bootfs, ours::Uandle con
             ok &= byte == written;
             ok &= expect("shell: vmo_write(the executable handle) = ",
                          ours::vmo_write(exec, &written, 0, 1), Status::AccessDenied);
-            ok &= expect("shell: close(the executable handle) = ", ours::handle_close(exec),
+            ok &= expect("shell: close(the executable handle) = ", ours::uandle_close(exec),
                          Status::Ok);
         } else {
             ok = false;
@@ -4807,20 +4894,20 @@ auto check_resources(ours::Uandle const irq, ours::Uandle const ioport, ours::Ua
             "shell: object_get_info(a port, Resource) = ",
             ours::object_get_info(port, InfoTopic::Resource, &info, sizeof(info), nullptr, nullptr),
             Status::BadType);
-        ok &= expect("shell: close(the port) = ", ours::handle_close(port), Status::Ok);
+        ok &= expect("shell: close(the port) = ", ours::uandle_close(port), Status::Ok);
     } else {
         ok = false;
     }
 
     ours::Uandle blind = ours::Uandle::Invalid;
     constexpr auto WITHOUT_INSPECT = ours::Rights::Transfer | ours::Rights::Duplicate;
-    if (expect("shell: handle_duplicate(the IRQ root, without Inspect) = ",
-               ours::handle_duplicate(irq, WITHOUT_INSPECT, &blind), Status::Ok)) {
+    if (expect("shell: uandle_duplicate(the IRQ root, without Inspect) = ",
+               ours::uandle_duplicate(irq, WITHOUT_INSPECT, &blind), Status::Ok)) {
         ok &= expect("shell: object_get_info(without Inspect) = ",
                      ours::object_get_info(blind, InfoTopic::Resource, &info, sizeof(info), nullptr,
                                            nullptr),
                      Status::AccessDenied);
-        ok &= expect("shell: close(the duplicate) = ", ours::handle_close(blind), Status::Ok);
+        ok &= expect("shell: close(the duplicate) = ", ours::uandle_close(blind), Status::Ok);
     } else {
         ok = false;
     }
@@ -4938,7 +5025,7 @@ auto check_ioports(ours::Uandle const job, ours::Uandle const ioport, ours::Uand
     auto const probe = run_probe(job, "gp_io_rtc", false, launcher, launcher_context);
     if (probe.started) {
         auto const code = return_code_of(probe.process);
-        auto _ = ours::handle_close(probe.process);
+        auto _ = ours::uandle_close(probe.process);
         auto const killed = code.is_ok() && code.unwrap() == ours::TASK_RETCODE_EXCEPTION_KILL;
         auto const general = probe.exception_channel_ok && probe.exceptions_seen == 1 &&
                              probe.exception_type == ours::ExceptionType::General;
@@ -5048,7 +5135,7 @@ auto check_vma_map(ours::Uandle const vma, ours::Uandle const bootfs, ours::Uand
     }
     ok &= expect("shell: vma_map(R, 2 pages of a 1-page slice) = ",
                  ours::vma_map(vma, R, 0, slice, 0, 2 * PAGE, &sliced), Status::OutOfRange);
-    ok &= expect("shell: close(slice) = ", ours::handle_close(slice), Status::Ok);
+    ok &= expect("shell: close(slice) = ", ours::uandle_close(slice), Status::Ok);
 
     ours::VirtAddr refused{};
     ok &= expect("shell: vma_map(W without R) = ",
@@ -5068,12 +5155,12 @@ auto check_vma_map(ours::Uandle const vma, ours::Uandle const bootfs, ours::Uand
                  ours::vma_map(vma, RX, 0, vmo, 0, PAGE, &refused), Status::AccessDenied);
     ours::Uandle unmappable = ours::Uandle::Invalid;
     ok &=
-        expect("shell: handle_duplicate(vmo, without Map) = ",
-               ours::handle_duplicate(vmo, Rights::Basic | Rights::Read, &unmappable), Status::Ok);
+        expect("shell: uandle_duplicate(vmo, without Map) = ",
+               ours::uandle_duplicate(vmo, Rights::Basic | Rights::Read, &unmappable), Status::Ok);
     ok &= expect("shell: vma_map(R, a handle without Map) = ",
                  ours::vma_map(vma, R, 0, unmappable, 0, PAGE, &refused), Status::AccessDenied);
     ok &=
-        expect("shell: close(the copy without Map) = ", ours::handle_close(unmappable), Status::Ok);
+        expect("shell: close(the copy without Map) = ", ours::uandle_close(unmappable), Status::Ok);
 
     ok &= expect("shell: vma_map(length 0) = ", ours::vma_map(vma, R, 0, vmo, 0, 0, &refused),
                  Status::InvArgs);
@@ -5101,7 +5188,7 @@ auto check_vma_map(ours::Uandle const vma, ours::Uandle const bootfs, ours::Uand
 
     ok &= expect("shell: vma_map(vma = a VMO) = ", ours::vma_map(vmo, R, 0, vmo, 0, PAGE, &refused),
                  Status::BadType);
-    ok &= expect("shell: close(vmo) = ", ours::handle_close(vmo), Status::Ok);
+    ok &= expect("shell: close(vmo) = ", ours::uandle_close(vmo), Status::Ok);
 
     if (bootfs == ours::Uandle::Invalid || vmex == ours::Uandle::Invalid) {
         auto _ = ort::debug_line("shell: vma_map of the BootFS skipped");
@@ -5111,8 +5198,8 @@ auto check_vma_map(ours::Uandle const vma, ours::Uandle const bootfs, ours::Uand
 
         ours::Uandle copy = ours::Uandle::Invalid;
         ours::Uandle executable = ours::Uandle::Invalid;
-        ok &= expect("shell: handle_duplicate(bootfs) = ",
-                     ours::handle_duplicate(bootfs, Rights::SameRights, &copy), Status::Ok);
+        ok &= expect("shell: uandle_duplicate(bootfs) = ",
+                     ours::uandle_duplicate(bootfs, Rights::SameRights, &copy), Status::Ok);
         ok &= expect("shell: vmo_replace_as_executable(the copy) = ",
                      ours::vmo_replace_as_executable(copy, vmex, &executable), Status::Ok);
         ours::VirtAddr code{};
@@ -5127,7 +5214,7 @@ auto check_vma_map(ours::Uandle const vma, ours::Uandle const bootfs, ours::Uand
             }
             ok &= header.magic == bootfs::Header::MAGIC;
         }
-        ok &= expect("shell: close(the executable BootFS) = ", ours::handle_close(executable),
+        ok &= expect("shell: close(the executable BootFS) = ", ours::uandle_close(executable),
                      Status::Ok);
     }
 
@@ -5171,8 +5258,8 @@ auto check_vma_map(ours::Uandle const vma, ours::Uandle const bootfs, ours::Uand
                                          "reached the executable VMO, or did not land");
             }
         }
-        ok &= expect("shell: close(the snapshot) = ", ours::handle_close(snapshot), Status::Ok);
-        ok &= expect("shell: close(the executable VMO) = ", ours::handle_close(executable),
+        ok &= expect("shell: close(the snapshot) = ", ours::uandle_close(snapshot), Status::Ok);
+        ok &= expect("shell: close(the executable VMO) = ", ours::uandle_close(executable),
                      Status::Ok);
     }
 
@@ -5254,7 +5341,7 @@ auto check_vma_allocate(ours::Uandle const vma) -> void {
     ok &= expect("shell: vma_map(into the guard) = ",
                  ours::vma_map(guard, VmOptions::PermRead, 0, vmo, 0, PAGE, &mapped),
                  Status::AccessDenied);
-    ok &= expect("shell: close(guard) = ", ours::handle_close(guard), Status::Ok);
+    ok &= expect("shell: close(guard) = ", ours::uandle_close(guard), Status::Ok);
     ok &=
         expect("shell: vma_map(Specific, over the guard, handle closed) = ",
                ours::vma_map(vma, SPECIFIC_R, SPOT, vmo, 0, PAGE, &mapped), Status::AlreadyExists);
@@ -5265,7 +5352,7 @@ auto check_vma_allocate(ours::Uandle const vma) -> void {
     ok &= expect("shell: vma_map(Specific, over the kernel-placed guard) = ",
                  ours::vma_map(vma, SPECIFIC_R, guard_at - root_base, vmo, 0, PAGE, &mapped),
                  Status::AlreadyExists);
-    ok &= expect("shell: close(the kernel-placed guard) = ", ours::handle_close(guard), Status::Ok);
+    ok &= expect("shell: close(the kernel-placed guard) = ", ours::uandle_close(guard), Status::Ok);
 
     // A sub-region to map into, placed by the kernel: what the launcher reserves
     // for a program's span before it maps each segment at its offset, which is
@@ -5312,7 +5399,7 @@ auto check_vma_allocate(ours::Uandle const vma) -> void {
                  ours::vma_allocate(region, VmOptions::CanMapRead | VmOptions::CanMapExecute, 0,
                                     PAGE, &nested, &nested_at),
                  Status::AccessDenied);
-    ok &= expect("shell: close(the sub-region) = ", ours::handle_close(region), Status::Ok);
+    ok &= expect("shell: close(the sub-region) = ", ours::uandle_close(region), Status::Ok);
     ok &= expect("shell: vma_map(Specific, over the sub-region, handle closed) = ",
                  ours::vma_map(vma, SPECIFIC_R, region_at - root_base, vmo, 0, PAGE, &mapped),
                  Status::AlreadyExists);
@@ -5329,7 +5416,7 @@ auto check_vma_allocate(ours::Uandle const vma) -> void {
                  ours::vma_map(read_only, VmOptions::PermRead | VmOptions::PermWrite, 0, vmo, 0,
                                PAGE, &mapped),
                  Status::AccessDenied);
-    ok &= expect("shell: close(the read-only sub-region) = ", ours::handle_close(read_only),
+    ok &= expect("shell: close(the read-only sub-region) = ", ours::uandle_close(read_only),
                  Status::Ok);
 
     // The kernel places up to a region's last page, each case in a 2-page
@@ -5345,8 +5432,8 @@ auto check_vma_allocate(ours::Uandle const vma) -> void {
                  ours::vma_allocate(outer, VmOptions::CanMapRead, 0, 2 * PAGE, &nested, &nested_at),
                  Status::Ok);
     ok &= nested_at == outer_at;
-    ok &= expect("shell: close(the nested sub-region) = ", ours::handle_close(nested), Status::Ok);
-    ok &= expect("shell: close(its parent) = ", ours::handle_close(outer), Status::Ok);
+    ok &= expect("shell: close(the nested sub-region) = ", ours::uandle_close(nested), Status::Ok);
+    ok &= expect("shell: close(its parent) = ", ours::uandle_close(outer), Status::Ok);
 
     ok &= expect("shell: vma_allocate(CanMapRead | CanMapSpecific, anywhere, 2 pages) = ",
                  ours::vma_allocate(vma, VmOptions::CanMapRead | VmOptions::CanMapSpecific, 0,
@@ -5360,7 +5447,7 @@ auto check_vma_allocate(ours::Uandle const vma) -> void {
     ok &= expect("shell: vma_map(R, anywhere, the sub-region full) = ",
                  ours::vma_map(outer, VmOptions::PermRead, 0, vmo, 0, PAGE, &mapped),
                  Status::NotFound);
-    ok &= expect("shell: close(the full sub-region) = ", ours::handle_close(outer), Status::Ok);
+    ok &= expect("shell: close(the full sub-region) = ", ours::uandle_close(outer), Status::Ok);
 
     // CanMapSpecific: without it a sub-region takes only what the kernel
     // places. A sub-region of it may have it all the same, and then takes a
@@ -5395,23 +5482,23 @@ auto check_vma_allocate(ours::Uandle const vma) -> void {
         auto _ = ort::debug_line("shell: the Specific mapping is not at its offset");
         ok = false;
     }
-    ok &= expect("shell: close(the inner sub-region) = ", ours::handle_close(inner), Status::Ok);
+    ok &= expect("shell: close(the inner sub-region) = ", ours::uandle_close(inner), Status::Ok);
     ok &=
-        expect("shell: close(the sub-region without CanMapSpecific) = ", ours::handle_close(plain),
+        expect("shell: close(the sub-region without CanMapSpecific) = ", ours::uandle_close(plain),
                Status::Ok);
 
     // CanMap bits need the matching right on the parent.
     ours::Uandle no_execute = ours::Uandle::Invalid;
     // The root region's handle has Basic without Wait (RIGHTS_DEFAULT_VMA), so
     // the copy asks for Read and Write and nothing it does not hold.
-    ok &= expect("shell: handle_duplicate(vma, Read | Write only) = ",
-                 ours::handle_duplicate(vma, ours::Rights::Read | ours::Rights::Write, &no_execute),
+    ok &= expect("shell: uandle_duplicate(vma, Read | Write only) = ",
+                 ours::uandle_duplicate(vma, ours::Rights::Read | ours::Rights::Write, &no_execute),
                  Status::Ok);
     ok &= expect("shell: vma_allocate(CanMapExecute, parent handle without Execute) = ",
                  ours::vma_allocate(no_execute, VmOptions::CanMapRead | VmOptions::CanMapExecute, 0,
                                     PAGE, &nested, &nested_at),
                  Status::AccessDenied);
-    ok &= expect("shell: close(the copy without Execute) = ", ours::handle_close(no_execute),
+    ok &= expect("shell: close(the copy without Execute) = ", ours::uandle_close(no_execute),
                  Status::Ok);
 
     constexpr auto ELSEWHERE = SPOT + 16 * PAGE;
@@ -5427,7 +5514,7 @@ auto check_vma_allocate(ours::Uandle const vma) -> void {
         auto _ = ort::debug_line("shell: the Specific sub-region is not at its offset");
         ok = false;
     }
-    ok &= expect("shell: close(the Specific sub-region) = ", ours::handle_close(guard), Status::Ok);
+    ok &= expect("shell: close(the Specific sub-region) = ", ours::uandle_close(guard), Status::Ok);
     ok &= expect("shell: vma_allocate(an offset without Specific) = ",
                  ours::vma_allocate(vma, VmOptions::CanMapRead, PAGE, PAGE, &guard, &at),
                  Status::InvArgs);
@@ -5446,7 +5533,7 @@ auto check_vma_allocate(ours::Uandle const vma) -> void {
             ort::debug_line("shell: the chosen sub-region or its mapping is not at its offset");
         ok = false;
     }
-    ok &= expect("shell: close(the chosen sub-region) = ", ours::handle_close(guard), Status::Ok);
+    ok &= expect("shell: close(the chosen sub-region) = ", ours::uandle_close(guard), Status::Ok);
     ok &=
         expect("shell: vma_allocate(Specific | PermRead) = ",
                ours::vma_allocate(vma, SPECIFIC_R, ELSEWHERE, PAGE, &guard, &at), Status::InvArgs);
@@ -5466,7 +5553,7 @@ auto check_vma_allocate(ours::Uandle const vma) -> void {
     ok &= expect("shell: vma_allocate(the same spot) = ",
                  ours::vma_allocate(vma, VmOptions::Specific, ELSEWHERE, PAGE, &guard, &at),
                  Status::Ok);
-    ok &= expect("shell: close(guard) = ", ours::handle_close(guard), Status::Ok);
+    ok &= expect("shell: close(guard) = ", ours::uandle_close(guard), Status::Ok);
     // A child the kernel cannot write: the handle never reaches the table, and
     // the range goes back the same way.
     ok &= expect("shell: vma_allocate(child = kernel half) = ",
@@ -5476,7 +5563,7 @@ auto check_vma_allocate(ours::Uandle const vma) -> void {
     ok &= expect("shell: vma_allocate(that spot again) = ",
                  ours::vma_allocate(vma, VmOptions::Specific, UNWRITTEN, PAGE, &guard, &at),
                  Status::Ok);
-    ok &= expect("shell: close(guard) = ", ours::handle_close(guard), Status::Ok);
+    ok &= expect("shell: close(guard) = ", ours::uandle_close(guard), Status::Ok);
     // A handle the kernel cannot make: with the table filled to this
     // program's quota, as check_handle_quota() fills it, the sub-region is
     // made and then its handle refused, which vma_allocate answers with
@@ -5491,7 +5578,7 @@ auto check_vma_allocate(ours::Uandle const vma) -> void {
     }
     // A pair needs two slots, so at most one is left; fill it too.
     if (held < ROOM &&
-        ours::handle_duplicate(vmo, ours::Rights::SameRights, &FILLER[held]) == Status::Ok) {
+        ours::uandle_duplicate(vmo, ours::Rights::SameRights, &FILLER[held]) == Status::Ok) {
         held += 1;
     }
     ok &= expect("shell: vma_allocate(at the handle quota) = ",
@@ -5499,16 +5586,16 @@ auto check_vma_allocate(ours::Uandle const vma) -> void {
                  Status::NoResource);
     if (held != 0) {
         held -= 1;
-        ok &= ours::handle_close(FILLER[held]) == Status::Ok;
+        ok &= ours::uandle_close(FILLER[held]) == Status::Ok;
     }
     ok &= expect("shell: vma_allocate(that spot, a handle closed) = ",
                  ours::vma_allocate(vma, VmOptions::Specific, UNHANDLED, PAGE, &guard, &at),
                  Status::Ok);
-    ok &= expect("shell: close(guard) = ", ours::handle_close(guard), Status::Ok);
+    ok &= expect("shell: close(guard) = ", ours::uandle_close(guard), Status::Ok);
     for (u32 i = 0; i < held; ++i) {
-        ok &= ours::handle_close(FILLER[i]) == Status::Ok;
+        ok &= ours::uandle_close(FILLER[i]) == Status::Ok;
     }
-    ok &= expect("shell: close(vmo) = ", ours::handle_close(vmo), Status::Ok);
+    ok &= expect("shell: close(vmo) = ", ours::uandle_close(vmo), Status::Ok);
 
     if (ok) {
         auto _ = ort::debug_line("shell: vma_allocate checks passed");
@@ -5563,19 +5650,19 @@ auto check_process_create(ours::Uandle const job) -> void {
                      ours::process_create(a, NAME.data(), NAME.size(),
                                           ours::ProcessCreateOptions::None, &process, &region),
                      Status::BadType);
-        ok &= expect("shell: close(a) = ", ours::handle_close(a), Status::Ok);
-        ok &= expect("shell: close(b) = ", ours::handle_close(b), Status::Ok);
+        ok &= expect("shell: close(a) = ", ours::uandle_close(a), Status::Ok);
+        ok &= expect("shell: close(b) = ", ours::uandle_close(b), Status::Ok);
     } else {
         ok = false;
     }
     ours::Uandle weak = ours::Uandle::Invalid;
-    ok &= expect("shell: handle_duplicate(job, without ManageProcess) = ",
-                 ours::handle_duplicate(job, Rights::Basic, &weak), Status::Ok);
+    ok &= expect("shell: uandle_duplicate(job, without ManageProcess) = ",
+                 ours::uandle_duplicate(job, Rights::Basic, &weak), Status::Ok);
     ok &= expect("shell: process_create(job without ManageProcess) = ",
                  ours::process_create(weak, NAME.data(), NAME.size(),
                                       ours::ProcessCreateOptions::None, &process, &region),
                  Status::AccessDenied);
-    ok &= expect("shell: close(the weak job) = ", ours::handle_close(weak), Status::Ok);
+    ok &= expect("shell: close(the weak job) = ", ours::uandle_close(weak), Status::Ok);
     ok &=
         expect("shell: process_create(an option bit) = ",
                ours::process_create(job, NAME.data(), NAME.size(),
@@ -5589,17 +5676,17 @@ auto check_process_create(ours::Uandle const job) -> void {
         ok &= process != ours::Uandle::Invalid && region != ours::Uandle::Invalid &&
               process != region;
         ours::Uandle second = ours::Uandle::Invalid;
-        ok &= expect("shell: handle_duplicate(process) = ",
-                     ours::handle_duplicate(process, Rights::SameRights, &second), Status::Ok);
-        ok &= expect("shell: close(region) = ", ours::handle_close(region), Status::Ok);
-        ok &= expect("shell: close(the first process handle) = ", ours::handle_close(process),
+        ok &= expect("shell: uandle_duplicate(process) = ",
+                     ours::uandle_duplicate(process, Rights::SameRights, &second), Status::Ok);
+        ok &= expect("shell: close(region) = ", ours::uandle_close(region), Status::Ok);
+        ok &= expect("shell: close(the first process handle) = ", ours::uandle_close(process),
                      Status::Ok);
         // One handle left: still Initial, so not terminated.
         auto observed = Signals::None;
         ok &= expect("shell: wait_one(process, TERMINATED, poll) with a handle left = ",
                      ours::object_wait_one(second, Signals::Terminated, 0, &observed),
                      Status::TimeOut);
-        ok &= expect("shell: close(the last process handle) = ", ours::handle_close(second),
+        ok &= expect("shell: close(the last process handle) = ", ours::uandle_close(second),
                      Status::Ok);
     } else {
         ok = false;
@@ -5621,13 +5708,13 @@ auto check_process_create(ours::Uandle const job) -> void {
     }
     // A pair needs two slots, so at most one is left; fill it too.
     if (held < ROOM &&
-        ours::handle_duplicate(job, Rights::SameRights, &FILLER[held]) == Status::Ok) {
+        ours::uandle_duplicate(job, Rights::SameRights, &FILLER[held]) == Status::Ok) {
         held += 1;
     }
     ok &= held >= 2;
     if (held >= 2) {
-        ok &= ours::handle_close(FILLER[held - 1]) == Status::Ok;
-        ok &= ours::handle_close(FILLER[held - 2]) == Status::Ok;
+        ok &= ours::uandle_close(FILLER[held - 1]) == Status::Ok;
+        ok &= ours::uandle_close(FILLER[held - 2]) == Status::Ok;
         held -= 2;
         for (u32 i = 0; i < 3; ++i) {
             ok &= expect("shell: process_create(process_out = kernel half), table nearly full = ",
@@ -5640,11 +5727,11 @@ auto check_process_create(ours::Uandle const job) -> void {
                      ours::process_create(job, NAME.data(), NAME.size(),
                                           ours::ProcessCreateOptions::None, &process, &region),
                      Status::Ok);
-        ok &= expect("shell: close(region) = ", ours::handle_close(region), Status::Ok);
-        ok &= expect("shell: close(process) = ", ours::handle_close(process), Status::Ok);
+        ok &= expect("shell: close(region) = ", ours::uandle_close(region), Status::Ok);
+        ok &= expect("shell: close(process) = ", ours::uandle_close(process), Status::Ok);
     }
     for (u32 i = 0; i < held; ++i) {
-        ok &= ours::handle_close(FILLER[i]) == Status::Ok;
+        ok &= ours::uandle_close(FILLER[i]) == Status::Ok;
     }
 
     if (ok) {
@@ -5703,25 +5790,25 @@ auto check_thread_create(ours::Uandle const job) -> void {
                                      ours::ThreadCreateOptions::None, &thread),
                  Status::BadType);
     ours::Uandle weak = ours::Uandle::Invalid;
-    ok &= expect("shell: handle_duplicate(process, without ManageThread) = ",
-                 ours::handle_duplicate(process, Rights::Basic, &weak), Status::Ok);
+    ok &= expect("shell: uandle_duplicate(process, without ManageThread) = ",
+                 ours::uandle_duplicate(process, Rights::Basic, &weak), Status::Ok);
     ok &= expect("shell: thread_create(process without ManageThread) = ",
                  ours::thread_create(weak, NAME.data(), NAME.size(),
                                      ours::ThreadCreateOptions::None, &thread),
                  Status::AccessDenied);
-    ok &= expect("shell: close(the weak process handle) = ", ours::handle_close(weak), Status::Ok);
+    ok &= expect("shell: close(the weak process handle) = ", ours::uandle_close(weak), Status::Ok);
     ok &= expect("shell: thread_create(an option bit) = ",
                  ours::thread_create(process, NAME.data(), NAME.size(),
                                      static_cast<ours::ThreadCreateOptions>(1), &thread),
                  Status::InvArgs);
-    ok &= expect("shell: close(region) = ", ours::handle_close(region), Status::Ok);
+    ok &= expect("shell: close(region) = ", ours::uandle_close(region), Status::Ok);
 
     for (u32 i = 0; i < 4; ++i) {
         if (expect("shell: thread_create = ",
                    ours::thread_create(process, NAME.data(), NAME.size(),
                                        ours::ThreadCreateOptions::None, &thread),
                    Status::Ok)) {
-            ok &= expect("shell: close(the unstarted thread) = ", ours::handle_close(thread),
+            ok &= expect("shell: close(the unstarted thread) = ", ours::uandle_close(thread),
                          Status::Ok);
         } else {
             ok = false;
@@ -5739,12 +5826,12 @@ auto check_thread_create(ours::Uandle const job) -> void {
         held += 2;
     }
     if (held < ROOM &&
-        ours::handle_duplicate(job, Rights::SameRights, &FILLER[held]) == Status::Ok) {
+        ours::uandle_duplicate(job, Rights::SameRights, &FILLER[held]) == Status::Ok) {
         held += 1;
     }
     ok &= held >= 2;
     if (held >= 2) {
-        ok &= ours::handle_close(FILLER[held - 1]) == Status::Ok;
+        ok &= ours::uandle_close(FILLER[held - 1]) == Status::Ok;
         held -= 1;
         for (u32 i = 0; i < 3; ++i) {
             ok &= expect("shell: thread_create(out = kernel half), table nearly full = ",
@@ -5759,12 +5846,12 @@ auto check_thread_create(ours::Uandle const job) -> void {
                      Status::Ok);
     }
     for (u32 i = 0; i < held; ++i) {
-        ok &= ours::handle_close(FILLER[i]) == Status::Ok;
+        ok &= ours::uandle_close(FILLER[i]) == Status::Ok;
     }
 
     // The process's last handle first, with a thread handle still open.
-    ok &= expect("shell: close(the process) = ", ours::handle_close(process), Status::Ok);
-    ok &= expect("shell: close(the thread, after its process) = ", ours::handle_close(thread),
+    ok &= expect("shell: close(the process) = ", ours::uandle_close(process), Status::Ok);
+    ok &= expect("shell: close(the thread, after its process) = ", ours::uandle_close(thread),
                  Status::Ok);
 
     if (ok) {
@@ -5852,11 +5939,11 @@ auto check_process_start(ours::Uandle const job) -> void {
     ok &= expect("shell: process_start(thread = a process) = ",
                  ours::process_start(process, process, ENTRY, STACK, H, 0), Status::BadType);
     ours::Uandle weak = ours::Uandle::Invalid;
-    ok &= expect("shell: handle_duplicate(process, without Write) = ",
-                 ours::handle_duplicate(process, Rights::Basic, &weak), Status::Ok);
+    ok &= expect("shell: uandle_duplicate(process, without Write) = ",
+                 ours::uandle_duplicate(process, Rights::Basic, &weak), Status::Ok);
     ok &= expect("shell: process_start(process without Write) = ",
                  ours::process_start(weak, thread, ENTRY, STACK, H, 0), Status::AccessDenied);
-    ok &= expect("shell: close(the weak process handle) = ", ours::handle_close(weak), Status::Ok);
+    ok &= expect("shell: close(the weak process handle) = ", ours::uandle_close(weak), Status::Ok);
     ok &= expect("shell: process_start(another process's thread) = ",
                  ours::process_start(process, other_thread, ENTRY, STACK, H, 0),
                  Status::AccessDenied);
@@ -5868,7 +5955,7 @@ auto check_process_start(ours::Uandle const job) -> void {
         ok = false;
     } else {
         ours::Uandle stale = b;
-        ok &= expect("shell: close(b) = ", ours::handle_close(b), Status::Ok);
+        ok &= expect("shell: close(b) = ", ours::uandle_close(b), Status::Ok);
         ok &=
             expect("shell: process_start(a handle that names nothing) = ",
                    ours::process_start(process, thread, ENTRY, STACK, stale, 0), Status::BadHandle);
@@ -5879,19 +5966,19 @@ auto check_process_start(ours::Uandle const job) -> void {
         ours::Uandle untransferable = ours::Uandle::Invalid;
         if (expect("shell: vmo_create = ", ours::vmo_create(4096, ours::VmoOptions::None, &vmo),
                    Status::Ok) &&
-            expect("shell: handle_duplicate(vmo, without Transfer) = ",
-                   ours::handle_duplicate(vmo, Rights::Duplicate | Rights::Read, &untransferable),
+            expect("shell: uandle_duplicate(vmo, without Transfer) = ",
+                   ours::uandle_duplicate(vmo, Rights::Duplicate | Rights::Read, &untransferable),
                    Status::Ok)) {
             ok &= expect("shell: process_start(a handle without Transfer) = ",
                          ours::process_start(process, thread, ENTRY, STACK, untransferable, 0),
                          Status::AccessDenied);
             ok &= expect("shell: close(that handle, gone all the same) = ",
-                         ours::handle_close(untransferable), Status::BadHandle);
+                         ours::uandle_close(untransferable), Status::BadHandle);
         } else {
             ok = false;
         }
-        ok &= expect("shell: close(vmo) = ", ours::handle_close(vmo), Status::Ok);
-        ok &= expect("shell: close(a) = ", ours::handle_close(a), Status::Ok);
+        ok &= expect("shell: close(vmo) = ", ours::uandle_close(vmo), Status::Ok);
+        ok &= expect("shell: close(a) = ", ours::uandle_close(a), Status::Ok);
     }
 
     // Consumed and closed on failure, twice: the process is as it was.
@@ -5909,20 +5996,20 @@ auto check_process_start(ours::Uandle const job) -> void {
         ok &= expect("shell: wait_one(the peer, PEER_CLOSED, poll) = ",
                      ours::object_wait_one(d, Signals::PeerClosed, 0, &observed), Status::Ok);
         ok &= !!(observed & Signals::PeerClosed);
-        ok &= expect("shell: close(c, gone) = ", ours::handle_close(c), Status::BadHandle);
-        ok &= expect("shell: close(d) = ", ours::handle_close(d), Status::Ok);
+        ok &= expect("shell: close(c, gone) = ", ours::uandle_close(c), Status::BadHandle);
+        ok &= expect("shell: close(d) = ", ours::uandle_close(d), Status::Ok);
     }
 
     ok &= expect("shell: process_start(arg1 = the thread's own handle) = ",
                  ours::process_start(process, thread, ENTRY, STACK, thread, 0), Status::BadState);
     ok &=
-        expect("shell: close(the thread, gone) = ", ours::handle_close(thread), Status::BadHandle);
+        expect("shell: close(the thread, gone) = ", ours::uandle_close(thread), Status::BadHandle);
 
-    ok &= expect("shell: close(other thread) = ", ours::handle_close(other_thread), Status::Ok);
-    ok &= expect("shell: close(region) = ", ours::handle_close(region), Status::Ok);
-    ok &= expect("shell: close(other region) = ", ours::handle_close(other_region), Status::Ok);
-    ok &= expect("shell: close(process) = ", ours::handle_close(process), Status::Ok);
-    ok &= expect("shell: close(other process) = ", ours::handle_close(other), Status::Ok);
+    ok &= expect("shell: close(other thread) = ", ours::uandle_close(other_thread), Status::Ok);
+    ok &= expect("shell: close(region) = ", ours::uandle_close(region), Status::Ok);
+    ok &= expect("shell: close(other region) = ", ours::uandle_close(other_region), Status::Ok);
+    ok &= expect("shell: close(process) = ", ours::uandle_close(process), Status::Ok);
+    ok &= expect("shell: close(other process) = ", ours::uandle_close(other), Status::Ok);
 
     if (ok) {
         auto _ = ort::debug_line("shell: process_start checks passed");
@@ -5994,7 +6081,7 @@ auto check_thread_start(ours::Uandle const vma) -> void {
                 Status::Ok)) {
         for (auto const handle: {thread, stack, here, there}) {
             if (handle != ours::Uandle::Invalid) {
-                auto _ = ours::handle_close(handle);
+                auto _ = ours::uandle_close(handle);
             }
         }
         if (stack_at != ours::VirtAddr{0}) {
@@ -6005,7 +6092,7 @@ auto check_thread_start(ours::Uandle const vma) -> void {
     }
 
     auto ok = true;
-    ok &= expect("shell: close(the stack's VMO) = ", ours::handle_close(stack), Status::Ok);
+    ok &= expect("shell: close(the stack's VMO) = ", ours::uandle_close(stack), Status::Ok);
 
     auto const entry = ours::VirtAddr{reinterpret_cast<usize>(&second_thread)};
     // As a launcher sets a first thread's: 16-byte aligned, less the return
@@ -6019,11 +6106,11 @@ auto check_thread_start(ours::Uandle const vma) -> void {
     ok &= expect("shell: thread_start(a channel) = ",
                  ours::thread_start(here, entry, sp, channel, VALUE), Status::BadType);
     auto weak = ours::Uandle::Invalid;
-    if (expect("shell: handle_duplicate(the thread, without ManageThread) = ",
-               ours::handle_duplicate(thread, Rights::Basic, &weak), Status::Ok)) {
+    if (expect("shell: uandle_duplicate(the thread, without ManageThread) = ",
+               ours::uandle_duplicate(thread, Rights::Basic, &weak), Status::Ok)) {
         ok &= expect("shell: thread_start(without ManageThread) = ",
                      ours::thread_start(weak, entry, sp, channel, VALUE), Status::AccessDenied);
-        ok &= expect("shell: close(that handle) = ", ours::handle_close(weak), Status::Ok);
+        ok &= expect("shell: close(that handle) = ", ours::uandle_close(weak), Status::Ok);
     } else {
         ok = false;
     }
@@ -6061,9 +6148,9 @@ auto check_thread_start(ours::Uandle const vma) -> void {
     ok &= expect("shell: thread_start(the ended thread) = ",
                  ours::thread_start(thread, entry, sp, channel, VALUE), Status::BadState);
 
-    ok &= expect("shell: close(the thread) = ", ours::handle_close(thread), Status::Ok);
-    ok &= expect("shell: close(here) = ", ours::handle_close(here), Status::Ok);
-    ok &= expect("shell: close(there) = ", ours::handle_close(there), Status::Ok);
+    ok &= expect("shell: close(the thread) = ", ours::uandle_close(thread), Status::Ok);
+    ok &= expect("shell: close(here) = ", ours::uandle_close(here), Status::Ok);
+    ok &= expect("shell: close(there) = ", ours::uandle_close(there), Status::Ok);
     ok &= expect("shell: vma_unmap(the second thread's stack) = ",
                  ours::vma_unmap(vma, stack_at, STACK_SIZE), Status::Ok);
 
@@ -6097,7 +6184,7 @@ auto make_second_thread(ours::Uandle const vma, SecondThread *const out) -> bool
     auto stack = ours::Uandle::Invalid;
     if (!expect("shell: vmo_create(a second thread's stack) = ",
                 ours::vmo_create(SECOND_STACK_SIZE, ours::VmoOptions::None, &stack), Status::Ok)) {
-        auto _ = ours::handle_close(out->thread);
+        auto _ = ours::uandle_close(out->thread);
         return false;
     }
     auto const mapped =
@@ -6105,9 +6192,9 @@ auto make_second_thread(ours::Uandle const vma, SecondThread *const out) -> bool
                ours::vma_map(vma, ours::VmOptions::PermRead | ours::VmOptions::PermWrite, 0, stack,
                              0, SECOND_STACK_SIZE, &out->stack_at),
                Status::Ok);
-    auto _ = ours::handle_close(stack);
+    auto _ = ours::uandle_close(stack);
     if (!mapped) {
-        auto _ = ours::handle_close(out->thread);
+        auto _ = ours::uandle_close(out->thread);
         return false;
     }
     return true;
@@ -6129,7 +6216,7 @@ auto drop_second_thread(ours::Uandle const vma, SecondThread const &second) -> b
     using ours::Status;
 
     auto ok =
-        expect("shell: close(a second thread) = ", ours::handle_close(second.thread), Status::Ok);
+        expect("shell: close(a second thread) = ", ours::uandle_close(second.thread), Status::Ok);
     ok &= expect("shell: vma_unmap(a second thread's stack) = ",
                  ours::vma_unmap(vma, second.stack_at, SECOND_STACK_SIZE), Status::Ok);
     return ok;
@@ -6204,7 +6291,7 @@ auto self_suspending_thread(usize const self, usize const report) -> void {
     auto token = ours::Uandle::Invalid;
     auto const status = static_cast<u64>(ours::task_suspend(to_uandle(self), &token));
     if (token != ours::Uandle::Invalid) {
-        auto _ = ours::handle_close(token);
+        auto _ = ours::uandle_close(token);
     }
     auto _ = ours::channel_write(to_uandle(report), ours::ChannelWriteOptions::None, &status,
                                  sizeof(status), nullptr, 0);
@@ -6279,11 +6366,11 @@ auto check_task_suspend(ours::Uandle const vma) -> void {
         return;
     }
     auto weak = ours::Uandle::Invalid;
-    if (expect("shell: handle_duplicate(a thread, without Write) = ",
-               ours::handle_duplicate(counter.thread, Rights::Basic, &weak), Status::Ok)) {
+    if (expect("shell: uandle_duplicate(a thread, without Write) = ",
+               ours::uandle_duplicate(counter.thread, Rights::Basic, &weak), Status::Ok)) {
         ok &= expect("shell: task_suspend(without Write) = ", ours::task_suspend(weak, &token),
                      Status::AccessDenied);
-        ok &= expect("shell: close(that handle) = ", ours::handle_close(weak), Status::Ok);
+        ok &= expect("shell: close(that handle) = ", ours::uandle_close(weak), Status::Ok);
     } else {
         ok = false;
     }
@@ -6294,8 +6381,8 @@ auto check_task_suspend(ours::Uandle const vma) -> void {
     ok &= expect("shell: task_suspend(a thread not started) = ",
                  ours::task_suspend(counter.thread, &first), Status::Ok);
     auto copy = ours::Uandle::Invalid;
-    ok &= expect("shell: handle_duplicate(a token) = ",
-                 ours::handle_duplicate(first, Rights::SameRights, &copy), Status::AccessDenied);
+    ok &= expect("shell: uandle_duplicate(a token) = ",
+                 ours::uandle_duplicate(first, Rights::SameRights, &copy), Status::AccessDenied);
     ok &= expect("shell: thread_start(a held thread) = ",
                  start_second_thread(counter, &counting_thread, reinterpret_cast<usize>(&COUNTED),
                                      reinterpret_cast<usize>(&STOP_COUNTING)),
@@ -6309,7 +6396,7 @@ auto check_task_suspend(ours::Uandle const vma) -> void {
         ok = false;
     }
 
-    ok &= expect("shell: close(the token) = ", ours::handle_close(first), Status::Ok);
+    ok &= expect("shell: close(the token) = ", ours::uandle_close(first), Status::Ok);
     ok &= expect("shell: wait_one(a released thread, ThreadRunning) = ",
                  ours::object_wait_one(counter.thread, Signals::ThreadRunning,
                                        ours::INSTANT_INFINITE, nullptr),
@@ -6337,7 +6424,7 @@ auto check_task_suspend(ours::Uandle const vma) -> void {
     ok &= expect("shell: task_suspend(a suspended thread, again) = ",
                  ours::task_suspend(counter.thread, &third), Status::Ok);
     ok &=
-        expect("shell: close(the first of two tokens) = ", ours::handle_close(second), Status::Ok);
+        expect("shell: close(the first of two tokens) = ", ours::uandle_close(second), Status::Ok);
     spin(SPIN_ROUNDS);
     if (COUNTED.load(std::memory_order_relaxed) != held_at) {
         auto _ = ort::debug_line("shell: a thread one token still holds ran");
@@ -6346,7 +6433,7 @@ auto check_task_suspend(ours::Uandle const vma) -> void {
     ok &= expect("shell: wait_one(a thread one token holds, ThreadSuspended, poll) = ",
                  ours::object_wait_one(counter.thread, Signals::ThreadSuspended, 0, nullptr),
                  Status::Ok);
-    ok &= expect("shell: close(the last token) = ", ours::handle_close(third), Status::Ok);
+    ok &= expect("shell: close(the last token) = ", ours::uandle_close(third), Status::Ok);
     ok &= expect("shell: wait_one(a released thread, ThreadRunning) = ",
                  ours::object_wait_one(counter.thread, Signals::ThreadRunning,
                                        ours::INSTANT_INFINITE, nullptr),
@@ -6396,7 +6483,7 @@ auto check_task_suspend(ours::Uandle const vma) -> void {
                  ours::object_wait_one(waiter.thread, Signals::ThreadSuspended,
                                        ours::INSTANT_INFINITE, nullptr),
                  Status::Ok);
-    ok &= expect("shell: close(its token) = ", ours::handle_close(waiting), Status::Ok);
+    ok &= expect("shell: close(its token) = ", ours::uandle_close(waiting), Status::Ok);
     ok &= expect("shell: wait_one(the port waiter, ThreadRunning) = ",
                  ours::object_wait_one(waiter.thread, Signals::ThreadRunning,
                                        ours::INSTANT_INFINITE, nullptr),
@@ -6443,9 +6530,9 @@ auto check_task_suspend(ours::Uandle const vma) -> void {
         ok = false;
     }
 
-    ok &= expect("shell: close(the port) = ", ours::handle_close(port), Status::Ok);
-    ok &= expect("shell: close(the report channel) = ", ours::handle_close(report), Status::Ok);
-    ok &= expect("shell: close(its other end) = ", ours::handle_close(report_there), Status::Ok);
+    ok &= expect("shell: close(the port) = ", ours::uandle_close(port), Status::Ok);
+    ok &= expect("shell: close(the report channel) = ", ours::uandle_close(report), Status::Ok);
+    ok &= expect("shell: close(its other end) = ", ours::uandle_close(report_there), Status::Ok);
 
     if (ok) {
         auto _ = ort::debug_line("shell: task_suspend checks passed");
@@ -6508,7 +6595,7 @@ auto check_task_kill(ours::Uandle const job, ours::Uandle const vma) -> void {
                Status::Ok)) {
         ok &=
             expect("shell: task_kill(a thread) = ", ours::task_kill(thread), Status::NotSupported);
-        ok &= expect("shell: close(the thread) = ", ours::handle_close(thread), Status::Ok);
+        ok &= expect("shell: close(the thread) = ", ours::uandle_close(thread), Status::Ok);
     } else {
         ok = false;
     }
@@ -6535,11 +6622,11 @@ auto check_task_kill(ours::Uandle const job, ours::Uandle const vma) -> void {
         return;
     }
     auto weak = ours::Uandle::Invalid;
-    if (expect("shell: handle_duplicate(a process, without Destroy) = ",
-               ours::handle_duplicate(process, Rights::Basic, &weak), Status::Ok)) {
+    if (expect("shell: uandle_duplicate(a process, without Destroy) = ",
+               ours::uandle_duplicate(process, Rights::Basic, &weak), Status::Ok)) {
         ok &= expect("shell: task_kill(without Destroy) = ", ours::task_kill(weak),
                      Status::AccessDenied);
-        ok &= expect("shell: close(that handle) = ", ours::handle_close(weak), Status::Ok);
+        ok &= expect("shell: close(that handle) = ", ours::uandle_close(weak), Status::Ok);
     } else {
         ok = false;
     }
@@ -6549,8 +6636,8 @@ auto check_task_kill(ours::Uandle const job, ours::Uandle const vma) -> void {
                  ours::object_wait_one(process, Signals::Terminated, 0, nullptr), Status::Ok);
     ok &= killed_by_task_kill(process);
     ok &= expect("shell: task_kill(a dead process) = ", ours::task_kill(process), Status::Ok);
-    ok &= expect("shell: close(region) = ", ours::handle_close(region), Status::Ok);
-    ok &= expect("shell: close(process) = ", ours::handle_close(process), Status::Ok);
+    ok &= expect("shell: close(region) = ", ours::uandle_close(region), Status::Ok);
+    ok &= expect("shell: close(process) = ", ours::uandle_close(process), Status::Ok);
 
     if (ok) {
         auto _ = ort::debug_line("shell: task_kill checks passed");
@@ -6624,7 +6711,7 @@ auto check_pager(ours::Uandle const vma) -> void {
     auto const close_all = [&] {
         for (auto const handle: {pager, port, vmo, aux, here, there}) {
             if (handle != ours::Uandle::Invalid) {
-                auto _ = ours::handle_close(handle);
+                auto _ = ours::uandle_close(handle);
             }
         }
     };
@@ -6652,13 +6739,13 @@ auto check_pager(ours::Uandle const vma) -> void {
                  ours::pager_create_vmo(pager, ours::VmoOptions::None, pager, KEY, VMO_SIZE, &vmo),
                  Status::BadType);
     auto weak = ours::Uandle::Invalid;
-    if (expect("shell: handle_duplicate(the port, without Write) = ",
-               ours::handle_duplicate(port, Rights::Read, &weak), Status::Ok)) {
+    if (expect("shell: uandle_duplicate(the port, without Write) = ",
+               ours::uandle_duplicate(port, Rights::Read, &weak), Status::Ok)) {
         ok &=
             expect("shell: pager_create_vmo(a port without Write) = ",
                    ours::pager_create_vmo(pager, ours::VmoOptions::None, weak, KEY, VMO_SIZE, &vmo),
                    Status::AccessDenied);
-        ok &= expect("shell: close(that handle) = ", ours::handle_close(weak), Status::Ok);
+        ok &= expect("shell: close(that handle) = ", ours::uandle_close(weak), Status::Ok);
     } else {
         ok = false;
     }
@@ -6717,8 +6804,8 @@ auto check_pager(ours::Uandle const vma) -> void {
     ok &= expect("shell: pager_supply_pages(an unaligned offset) = ",
                  ours::pager_supply_pages(pager, vmo, 1, PAGE, aux, 0), Status::InvArgs);
     for (auto const which: {&vmo, &aux}) {
-        if (expect("shell: handle_duplicate(a VMO, without Write) = ",
-                   ours::handle_duplicate(*which, Rights::Read, &weak), Status::Ok)) {
+        if (expect("shell: uandle_duplicate(a VMO, without Write) = ",
+                   ours::uandle_duplicate(*which, Rights::Read, &weak), Status::Ok)) {
             auto target = vmo;
             auto source = aux;
             if (which == &vmo) {
@@ -6729,7 +6816,7 @@ auto check_pager(ours::Uandle const vma) -> void {
             ok &= expect("shell: pager_supply_pages(a VMO without Write) = ",
                          ours::pager_supply_pages(pager, target, 0, PAGE, source, 0),
                          Status::AccessDenied);
-            ok &= expect("shell: close(that handle) = ", ours::handle_close(weak), Status::Ok);
+            ok &= expect("shell: close(that handle) = ", ours::uandle_close(weak), Status::Ok);
         } else {
             ok = false;
         }
@@ -6810,12 +6897,12 @@ auto check_pager(ours::Uandle const vma) -> void {
 
     ok &= expect("shell: vma_unmap(the pager VMO) = ", ours::vma_unmap(vma, at, VMO_SIZE),
                  Status::Ok);
-    ok &= expect("shell: close(the pager VMO) = ", ours::handle_close(vmo), Status::Ok);
-    ok &= expect("shell: close(the aux VMO) = ", ours::handle_close(aux), Status::Ok);
-    ok &= expect("shell: close(the pager) = ", ours::handle_close(pager), Status::Ok);
-    ok &= expect("shell: close(the port) = ", ours::handle_close(port), Status::Ok);
-    ok &= expect("shell: close(here) = ", ours::handle_close(here), Status::Ok);
-    ok &= expect("shell: close(there) = ", ours::handle_close(there), Status::Ok);
+    ok &= expect("shell: close(the pager VMO) = ", ours::uandle_close(vmo), Status::Ok);
+    ok &= expect("shell: close(the aux VMO) = ", ours::uandle_close(aux), Status::Ok);
+    ok &= expect("shell: close(the pager) = ", ours::uandle_close(pager), Status::Ok);
+    ok &= expect("shell: close(the port) = ", ours::uandle_close(port), Status::Ok);
+    ok &= expect("shell: close(here) = ", ours::uandle_close(here), Status::Ok);
+    ok &= expect("shell: close(there) = ", ours::uandle_close(there), Status::Ok);
 
     if (ok) {
         auto _ = ort::debug_line("shell: pager checks passed");
@@ -6837,9 +6924,9 @@ auto start_probe(ours::Uandle const job, std::string_view const probe,
 
     u8 message[128];
     u32 length = 0;
-    u32 const infos[] = {ours::handle_info(ours::HandleType::User0, 0),
-                         ours::handle_info(ours::HandleType::VmaRoot, 0),
-                         ours::handle_info(ours::HandleType::ProcSelf, 0)};
+    u32 const infos[] = {ours::uandle_info(ours::HandleType::User0, 0),
+                         ours::uandle_info(ours::HandleType::VmaRoot, 0),
+                         ours::uandle_info(ours::HandleType::ProcSelf, 0)};
     std::string_view const args[] = {user_programs::FAULT_PROBE, {probe.data(), probe.size()}};
     if (auto const status = ours::encode_process_args(message, infos, args, {}, {}, &length);
         status != Status::Ok) {
@@ -6859,8 +6946,8 @@ auto start_probe(ours::Uandle const job, std::string_view const probe,
             "shell: probe channel_create = ",
             ours::channel_create(ours::ChannelCreateOptions::None, &bootstrap, &bootstrap_there),
             Status::Ok)) {
-        auto _ = ours::handle_close(*answer);
-        auto _ = ours::handle_close(answer_there);
+        auto _ = ours::uandle_close(*answer);
+        auto _ = ours::uandle_close(answer_there);
         return false;
     }
 
@@ -6868,23 +6955,23 @@ auto start_probe(ours::Uandle const job, std::string_view const probe,
         launcher(launcher_context, job, user_programs::FAULT_PROBE, bootstrap_there);
     if (started.is_err()) {
         report("shell: starting fault_probe = ", started.unwrap_err());
-        auto _ = ours::handle_close(bootstrap);
-        auto _ = ours::handle_close(*answer);
-        auto _ = ours::handle_close(answer_there);
+        auto _ = ours::uandle_close(bootstrap);
+        auto _ = ours::uandle_close(*answer);
+        auto _ = ours::uandle_close(answer_there);
         return false;
     }
     *process = started.unwrap().process;
 
     // Its handle to itself, with every right, as run_probe() hands it.
     auto self = ours::Uandle::Invalid;
-    if (auto const duplicated = ours::handle_duplicate(*process, ours::Rights::SameRights, &self);
+    if (auto const duplicated = ours::uandle_duplicate(*process, ours::Rights::SameRights, &self);
         duplicated != Status::Ok) {
         report("shell: duplicating the probe's process handle = ", duplicated);
     }
     ours::Uandle handed[] = {answer_there, started.unwrap().root_vma, self};
     auto const written = ours::channel_write(bootstrap, ours::ChannelWriteOptions::None, message,
                                              length, handed, static_cast<u32>(std::size(handed)));
-    auto _ = ours::handle_close(bootstrap);
+    auto _ = ours::uandle_close(bootstrap);
     if (written != Status::Ok) {
         report("shell: writing the probe's processargs = ", written);
     }
@@ -6912,11 +6999,11 @@ auto start_waiting_probe(ours::Uandle const job, shell::LaunchProgram const laun
         launcher(launcher_context, job, user_programs::FAULT_PROBE, bootstrap_there);
     if (started.is_err()) {
         report("shell: starting fault_probe = ", started.unwrap_err());
-        auto _ = ours::handle_close(*bootstrap);
+        auto _ = ours::uandle_close(*bootstrap);
         return false;
     }
     *process = started.unwrap().process;
-    auto _ = ours::handle_close(started.unwrap().root_vma);
+    auto _ = ours::uandle_close(started.unwrap().root_vma);
     return true;
 }
 
@@ -6949,8 +7036,8 @@ auto kill_waiting_probe(ours::Uandle const job, shell::LaunchProgram const launc
     }
     spin(SPIN_ROUNDS);
     auto ok = kill_and_wait(process, "shell: task_kill(a process waiting for its processargs) = ");
-    ok &= expect("shell: close(that process) = ", ours::handle_close(process), Status::Ok);
-    ok &= expect("shell: close(its bootstrap) = ", ours::handle_close(bootstrap), Status::Ok);
+    ok &= expect("shell: close(that process) = ", ours::uandle_close(process), Status::Ok);
+    ok &= expect("shell: close(its bootstrap) = ", ours::uandle_close(bootstrap), Status::Ok);
     return ok;
 }
 
@@ -6977,7 +7064,7 @@ auto kill_suspended_probe(ours::Uandle const job, shell::LaunchProgram const lau
     auto process = ours::Uandle::Invalid;
     auto bootstrap = ours::Uandle::Invalid;
     if (!start_waiting_probe(job, launcher, launcher_context, &process, &bootstrap)) {
-        auto _ = ours::handle_close(debugger);
+        auto _ = ours::uandle_close(debugger);
         return false;
     }
 
@@ -6997,11 +7084,11 @@ auto kill_suspended_probe(ours::Uandle const job, shell::LaunchProgram const lau
                                      "probe's start");
             ok = false;
         }
-        auto _ = ours::handle_close(exception);
+        auto _ = ours::uandle_close(exception);
     } else {
         ok = false;
     }
-    auto _ = ours::handle_close(debugger);
+    auto _ = ours::uandle_close(debugger);
 
     auto token = ours::Uandle::Invalid;
     if (thread != ours::Uandle::Invalid) {
@@ -7018,14 +7105,14 @@ auto kill_suspended_probe(ours::Uandle const job, shell::LaunchProgram const lau
         ok &= kill_and_wait(process, "shell: task_kill(a process whose thread is suspended) = ");
         ok &= expect("shell: wait_one(its thread, Terminated, poll) = ",
                      ours::object_wait_one(thread, Signals::Terminated, 0, nullptr), Status::Ok);
-        ok &= expect("shell: close(the dead thread's token) = ", ours::handle_close(token),
+        ok &= expect("shell: close(the dead thread's token) = ", ours::uandle_close(token),
                      Status::Ok);
     }
     // A probe not killed because something above failed ends itself once its
     // bootstrap closes.
-    auto _ = ours::handle_close(thread);
-    ok &= expect("shell: close(that process) = ", ours::handle_close(process), Status::Ok);
-    ok &= expect("shell: close(its bootstrap) = ", ours::handle_close(bootstrap), Status::Ok);
+    auto _ = ours::uandle_close(thread);
+    ok &= expect("shell: close(that process) = ", ours::uandle_close(process), Status::Ok);
+    ok &= expect("shell: close(its bootstrap) = ", ours::uandle_close(bootstrap), Status::Ok);
     return ok;
 }
 
@@ -7061,8 +7148,8 @@ auto kill_probe_waiting_for_itself(ours::Uandle const job, shell::LaunchProgram 
     }
     spin(SPIN_ROUNDS);
     ok &= kill_and_wait(process, "shell: task_kill(a process waiting for itself) = ");
-    ok &= expect("shell: close(that process) = ", ours::handle_close(process), Status::Ok);
-    ok &= expect("shell: close(its answer channel) = ", ours::handle_close(answer), Status::Ok);
+    ok &= expect("shell: close(that process) = ", ours::uandle_close(process), Status::Ok);
+    ok &= expect("shell: close(its answer channel) = ", ours::uandle_close(answer), Status::Ok);
     return ok;
 }
 
@@ -7087,8 +7174,8 @@ auto probe_killing_itself(ours::Uandle const job, shell::LaunchProgram const lau
     // Its end of the channel went with it, nothing written.
     ok &= expect("shell: wait_one(its answer, Readable, poll) = ",
                  ours::object_wait_one(answer, Signals::Readable, 0, nullptr), Status::TimeOut);
-    ok &= expect("shell: close(that process) = ", ours::handle_close(process), Status::Ok);
-    ok &= expect("shell: close(its answer channel) = ", ours::handle_close(answer), Status::Ok);
+    ok &= expect("shell: close(that process) = ", ours::uandle_close(process), Status::Ok);
+    ok &= expect("shell: close(its answer channel) = ", ours::uandle_close(answer), Status::Ok);
     return ok;
 }
 
@@ -7295,7 +7382,7 @@ auto check_vdso_map(ours::Uandle const job, ours::Uandle const vdso) -> void {
                  Status::Ok);
     ok &= expect("shell: vma_map(the slice, RX) = ",
                  ours::vma_map(s_vma, RX, 0, slice, 0, whole, &again), Status::Ok);
-    ok &= expect("shell: close(the slice) = ", ours::handle_close(slice), Status::Ok);
+    ok &= expect("shell: close(the slice) = ", ours::uandle_close(slice), Status::Ok);
 
     // Sealing is not the vDSO's alone: any mapping may ask for it, and an
     // ordinary VMO's is accepted. What a sealed mapping then refuses is
@@ -7323,7 +7410,7 @@ auto check_vdso_map(ours::Uandle const job, ours::Uandle const vdso) -> void {
     ok &=
         expect("shell: vma_map(an ordinary VMO, sealed, Specific, the same place) = ",
                ours::vma_map(q_vma, SEALED_SPECIFIC_R, PLACE, plain, 0, PAGE, &again), Status::Ok);
-    ok &= expect("shell: close(the VMO) = ", ours::handle_close(plain), Status::Ok);
+    ok &= expect("shell: close(the VMO) = ", ours::uandle_close(plain), Status::Ok);
 
     ours::Uandle t = ours::Uandle::Invalid;
     ok &= expect(
@@ -7334,10 +7421,10 @@ auto check_vdso_map(ours::Uandle const job, ours::Uandle const vdso) -> void {
                  ours::process_start(s, t, ours::VirtAddr{0x400000}, ours::VirtAddr{0x500000},
                                      ours::Uandle::Invalid, 0),
                  Status::BadState);
-    ok &= expect("shell: close(the thread) = ", ours::handle_close(t), Status::Ok);
+    ok &= expect("shell: close(the thread) = ", ours::uandle_close(t), Status::Ok);
 
     for (auto const handle: {p_vma, q_vma, s_vma, p, q, s}) {
-        ok &= ours::handle_close(handle) == Status::Ok;
+        ok &= ours::uandle_close(handle) == Status::Ok;
     }
 
     if (ok) {
@@ -7477,7 +7564,7 @@ auto check_unmap_sealed(ours::Uandle const job, ours::Uandle const vdso) -> bool
     // made answer BadHandle, which is no news by then.
     for (auto const handle: {holder, plain, region, process}) {
         if (handle != ours::Uandle::Invalid) {
-            ok &= ours::handle_close(handle) == Status::Ok;
+            ok &= ours::uandle_close(handle) == Status::Ok;
         }
     }
     return ok;
@@ -7627,13 +7714,13 @@ auto check_vma_unmap(ours::Uandle const vma, ours::Uandle const job, ours::Uandl
         // mappings beside a sub-region and not the sub-region.
         ours::Uandle no_children = ours::Uandle::Invalid;
         ok &= expect(
-            "shell: handle_duplicate(vma, without OpChildren) = ",
-            ours::handle_duplicate(vma, ours::Rights::Read | ours::Rights::Write, &no_children),
+            "shell: uandle_duplicate(vma, without OpChildren) = ",
+            ours::uandle_duplicate(vma, ours::Rights::Read | ours::Rights::Write, &no_children),
             Status::Ok);
         ok &= expect("shell: vma_unmap(the whole sub-region, without OpChildren) = ",
                      ours::vma_unmap(no_children, region_at, 2 * PAGE), Status::InvArgs);
         ok &=
-            expect("shell: close(the copy without OpChildren) = ", ours::handle_close(no_children),
+            expect("shell: close(the copy without OpChildren) = ", ours::uandle_close(no_children),
                    Status::Ok);
         ok &= expect("shell: vma_unmap(the whole sub-region) = ",
                      ours::vma_unmap(vma, region_at, 2 * PAGE), Status::Ok);
@@ -7651,12 +7738,12 @@ auto check_vma_unmap(ours::Uandle const vma, ours::Uandle const job, ours::Uandl
                      Status::Ok);
         ok &= expect("shell: vma_unmap(it) = ", ours::vma_unmap(vma, reserved_at, 2 * PAGE),
                      Status::Ok);
-        ok &= expect("shell: close(it) = ", ours::handle_close(reserved), Status::Ok);
+        ok &= expect("shell: close(it) = ", ours::uandle_close(reserved), Status::Ok);
     } else {
         ok = false;
     }
     ok &=
-        expect("shell: close(the destroyed sub-region) = ", ours::handle_close(region), Status::Ok);
+        expect("shell: close(the destroyed sub-region) = ", ours::uandle_close(region), Status::Ok);
 
     // The arguments, each aimed at the stretch above, which is empty by now.
     ok &= expect("shell: vma_unmap(unaligned address) = ",
@@ -7679,8 +7766,8 @@ auto check_vma_unmap(ours::Uandle const vma, ours::Uandle const job, ours::Uandl
         ok &= check_unmap_sealed(job, vdso);
     }
 
-    ok &= expect("shell: close(the 1-page VMO) = ", ours::handle_close(one), Status::Ok);
-    ok &= expect("shell: close(the 3-page VMO) = ", ours::handle_close(three), Status::Ok);
+    ok &= expect("shell: close(the 1-page VMO) = ", ours::uandle_close(one), Status::Ok);
+    ok &= expect("shell: close(the 3-page VMO) = ", ours::uandle_close(three), Status::Ok);
     if (ok) {
         auto _ = ort::debug_line("shell: vma_unmap checks passed");
     } else {
@@ -7750,8 +7837,8 @@ auto check_start_needs_execute(ours::Uandle const job, ours::Uandle const bootfs
         auto got = Status::Ok;
         if (started.is_ok()) {
             // Started after all: taken down again, and the check fails below.
-            auto _ = ours::handle_close(started.unwrap().process);
-            auto _ = ours::handle_close(started.unwrap().root_vma);
+            auto _ = ours::uandle_close(started.unwrap().process);
+            auto _ = ours::uandle_close(started.unwrap().root_vma);
         } else {
             got = started.unwrap_err();
         }
@@ -7779,7 +7866,7 @@ auto check_start_needs_execute(ours::Uandle const job, ours::Uandle const bootfs
         ok &=
             expect("shell: wait_one(the bootstrap's peer, PeerClosed) = ",
                    ours::object_wait_one(here, ours::Signals::PeerClosed, NOW, &seen), Status::Ok);
-        ok &= expect("shell: close(the bootstrap's peer) = ", ours::handle_close(here), Status::Ok);
+        ok &= expect("shell: close(the bootstrap's peer) = ", ours::uandle_close(here), Status::Ok);
         return ok;
     };
 
@@ -7810,7 +7897,7 @@ auto check_start_needs_execute(ours::Uandle const job, ours::Uandle const bootfs
                                           &probe),
                    Status::Ok)) {
             ok &= refuses("fault_probe, no Execute", probe, Status::AccessDenied);
-            ok &= expect("shell: close(the fault_probe slice) = ", ours::handle_close(probe),
+            ok &= expect("shell: close(the fault_probe slice) = ", ours::uandle_close(probe),
                          Status::Ok);
         } else {
             ok = false;
@@ -7828,17 +7915,17 @@ auto check_start_needs_execute(ours::Uandle const job, ours::Uandle const bootfs
     // (I6); here this shell holds vmex itself.
     auto copy = ours::Uandle::Invalid;
     auto executable = ours::Uandle::Invalid;
-    if (expect("shell: handle_duplicate(the zeros) = ",
-               ours::handle_duplicate(zeros, ours::Rights::SameRights, &copy), Status::Ok) &&
+    if (expect("shell: uandle_duplicate(the zeros) = ",
+               ours::uandle_duplicate(zeros, ours::Rights::SameRights, &copy), Status::Ok) &&
         expect("shell: vmo_replace_as_executable(the zeros) = ",
                ours::vmo_replace_as_executable(copy, vmex, &executable), Status::Ok)) {
         ok &= refuses("a page of zeros, with Execute", executable, Status::InvArgs);
-        ok &= expect("shell: close(the executable zeros) = ", ours::handle_close(executable),
+        ok &= expect("shell: close(the executable zeros) = ", ours::uandle_close(executable),
                      Status::Ok);
     } else {
         ok = false;
     }
-    ok &= expect("shell: close(the zeros) = ", ours::handle_close(zeros), Status::Ok);
+    ok &= expect("shell: close(the zeros) = ", ours::uandle_close(zeros), Status::Ok);
 
     if (ok) {
         auto _ = ort::debug_line("shell: start() Execute checks passed");
@@ -7900,6 +7987,1042 @@ struct LoopClient final: loop::Waiter {
         return loop::Action::Rearm;
     }
 };
+
+struct VaultCounterState {
+    u64 alice_total = 0;
+    u64 bob_total = 0;
+    u32 revocations = 0;
+    u32 reserved = 0;
+};
+
+struct AccumReq {
+    u64 delta = 0;
+};
+
+struct AccumResp {
+    u64 total = 0;
+    u32 generation = 0;
+    u32 reserved = 0;
+};
+
+using KvAccumulate = svc_coro::RpcMethod<"ours.kv.Accumulate", AccumReq, AccumResp>;
+using KvReadTotal = svc_coro::RpcMethod<"ours.kv.ReadTotal", u32, u64>;
+using KvProtocol = svc_coro::Protocol<KvAccumulate, KvReadTotal>;
+using KvVault = svc_coro::StateVault<"ours.kv.StateVault", VaultCounterState>;
+
+/// End-to-end Ring-3 verification of EventRing shared-VMO system calls, one-way badged
+/// capability attenuation, cascading session revocation, stackless C++20 coroutine dispatch,
+/// and crash-only StateVault hot-reattachment without client reconnection.
+auto check_event_ring_service(ours::Uandle const vma) -> void {
+    using ours::EventRingCreateOptions;
+    using ours::EventRingEnterOptions;
+    using ours::Rights;
+    using ours::Status;
+    using ours::Uandle;
+    using ours::VmOptions;
+
+    if (vma == Uandle::Invalid) {
+        auto _ = ort::debug_line("shell: event_ring service checks FAILED (no VmaRoot)");
+        return;
+    }
+
+    constexpr auto PAGE = ours::EVENT_RING_VMO_BYTES;
+    constexpr auto RW = VmOptions::PermRead | VmOptions::PermWrite;
+    constexpr u64 ALICE_BADGE = 0xA11CEull;
+    constexpr u64 BOB_BADGE = 0xB0Bull;
+
+    auto ok = true;
+    Uandle bad_cap = Uandle::Invalid;
+    Uandle bad_vmo = Uandle::Invalid;
+    u32 submitted = 0;
+    u32 cq_ready = 0;
+
+    // Error precedence and rollback checks (design 4.1 & 4.5).
+    ok &= expect(
+        "shell: event_ring_create(unknown option) = ",
+        ours::event_ring_create(static_cast<EventRingCreateOptions>(1u << 7), &bad_cap, &bad_vmo),
+        Status::InvArgs);
+    ok &=
+        expect("shell: event_ring_create(invalid capacity selector) = ",
+               ours::event_ring_create(static_cast<EventRingCreateOptions>(5u), &bad_cap, &bad_vmo),
+               Status::InvArgs);
+    ok &= expect("shell: event_ring_create(ring_out = kernel half) = ",
+                 ours::event_ring_create(EventRingCreateOptions::None,
+                                         reinterpret_cast<Uandle *>(KERNEL), &bad_vmo),
+                 Status::InvArgs);
+    ok &= expect("shell: event_ring_create(vmo_out = unmapped) = ",
+                 ours::event_ring_create(EventRingCreateOptions::None, &bad_cap,
+                                         reinterpret_cast<Uandle *>(UNMAPPED)),
+                 Status::InvArgs);
+    ok &= expect(
+        "shell: event_ring_enter(Uandle::Invalid, bad options/ptrs) = ",
+        ours::event_ring_enter(Uandle::Invalid, 16, static_cast<EventRingEnterOptions>(1u << 7),
+                               reinterpret_cast<u32 *>(KERNEL), reinterpret_cast<u32 *>(KERNEL)),
+        Status::BadHandle);
+    ok &= expect("shell: uandle_mint(Uandle::Invalid, bad mask/ptr) = ",
+                 ours::uandle_mint(Uandle::Invalid, static_cast<Rights>(1u << 27), 1,
+                                   reinterpret_cast<Uandle *>(KERNEL)),
+                 Status::BadHandle);
+
+    Uandle server_cap = Uandle::Invalid;
+    Uandle server_vmo = Uandle::Invalid;
+    Uandle client_cap = Uandle::Invalid;
+    Uandle client_vmo = Uandle::Invalid;
+    Uandle vault_vmo = Uandle::Invalid;
+    if (!expect("shell: event_ring_create(server) = ",
+                ours::event_ring_create(EventRingCreateOptions::None, &server_cap, &server_vmo),
+                Status::Ok) ||
+        !expect("shell: event_ring_create(client) = ",
+                ours::event_ring_create(EventRingCreateOptions::None, &client_cap, &client_vmo),
+                Status::Ok) ||
+        !expect("shell: vmo_create(vault) = ",
+                ours::vmo_create(PAGE, ours::VmoOptions::None, &vault_vmo), Status::Ok)) {
+        auto _ = ort::debug_line("shell: event_ring service checks FAILED");
+        return;
+    }
+
+    // Shared EventRing VMOs are pinned in the kernel and refuse user-space Decommit.
+    ok &= expect("shell: vmo_op_range(pinned ring VMO, Decommit) = ",
+                 ours::vmo_op_range(server_vmo, ours::VmoOp::Decommit, 0, PAGE), Status::BadState);
+
+    ours::VirtAddr server_addr{};
+    ours::VirtAddr client_addr{};
+    ours::VirtAddr vault_addr{};
+    ok &= expect("shell: vma_map(server ring) = ",
+                 ours::vma_map(vma, RW, 0, server_vmo, 0, PAGE, &server_addr), Status::Ok);
+    ok &= expect("shell: vma_map(client ring) = ",
+                 ours::vma_map(vma, RW, 0, client_vmo, 0, PAGE, &client_addr), Status::Ok);
+    ok &= expect("shell: vma_map(state vault) = ",
+                 ours::vma_map(vma, RW, 0, vault_vmo, 0, PAGE, &vault_addr), Status::Ok);
+
+    Uandle server_dup = Uandle::Invalid;
+    ok &= expect("shell: uandle_duplicate(server ring, SameRights) = ",
+                 ours::uandle_duplicate(server_cap, Rights::SameRights, &server_dup), Status::Ok);
+    ok &= expect("shell: uandle_close(server ring duplicate) = ", ours::uandle_close(server_dup),
+                 Status::Ok);
+
+    Uandle alice_send = Uandle::Invalid;
+    Uandle bob_send = Uandle::Invalid;
+    ok &=
+        expect("shell: uandle_mint(alice badge) = ",
+               ours::uandle_mint(server_cap, Rights::Write, ALICE_BADGE, &alice_send), Status::Ok);
+    ok &=
+        expect("shell: uandle_mint(bob badge) = ",
+               ours::uandle_mint(server_cap, Rights::Write | Rights::Destroy, BOB_BADGE, &bob_send),
+               Status::Ok);
+    ok &= expect("shell: uandle_mint(re-badge stripped Mint) = ",
+                 ours::uandle_mint(alice_send, Rights::Write, 0xFA4Eull, &bad_cap),
+                 Status::AccessDenied);
+    ok &= expect("shell: uandle_revoke(unbadged server_cap) = ",
+                 ours::uandle_revoke(server_cap, Uandle::Invalid), Status::InvArgs);
+    ok &= expect("shell: uandle_revoke(alice without Destroy) = ",
+                 ours::uandle_revoke(alice_send, Uandle::Invalid), Status::AccessDenied);
+    ok &= expect("shell: event_ring_enter(Send-only endpoint, bad ptrs) = ",
+                 ours::event_ring_enter(alice_send, 16, static_cast<EventRingEnterOptions>(1u << 7),
+                                        reinterpret_cast<u32 *>(KERNEL),
+                                        reinterpret_cast<u32 *>(KERNEL)),
+                 Status::BadType);
+    ok &= expect("shell: event_ring_enter(server_cap, unknown option) = ",
+                 ours::event_ring_enter(server_cap, 0, static_cast<EventRingEnterOptions>(1u << 7),
+                                        &submitted, &cq_ready),
+                 Status::InvArgs);
+
+    if (ok && server_addr != ours::VirtAddr{0} && client_addr != ours::VirtAddr{0} &&
+        vault_addr != ours::VirtAddr{0}) {
+        using SharedPage = event_ring::SharedRingPage<ours::EVENT_RING_CAPACITY>;
+        auto *const server_page = reinterpret_cast<SharedPage *>(server_addr);
+        auto *const client_page = reinterpret_cast<SharedPage *>(client_addr);
+        std::span<std::byte> const vault_bytes{reinterpret_cast<std::byte *>(vault_addr), PAGE};
+
+        event_ring::MappedRingEndpoint<ours::EVENT_RING_CAPACITY> server_ep{*server_page,
+                                                                            server_cap};
+        event_ring::MappedRingEndpoint<ours::EVENT_RING_CAPACITY> client_ep{*client_page,
+                                                                            client_cap};
+
+        auto const make_handlers = [](KvVault &vault) {
+            return svc_coro::Overloaded{
+                [&vault](svc_coro::MethodTag<KvAccumulate>, svc_coro::HandlerContext & /*ctx*/,
+                         u64 const badge, AccumReq const req) -> svc_coro::SlabTask<AccumResp> {
+                    u64 next = 0;
+                    if (badge == ALICE_BADGE) {
+                        vault.state().alice_total += req.delta;
+                        next = vault.state().alice_total;
+                    } else if (badge == BOB_BADGE) {
+                        vault.state().bob_total += req.delta;
+                        next = vault.state().bob_total;
+                    }
+                    co_return AccumResp{.total = next, .generation = vault.boot_generation()};
+                },
+                [&vault](svc_coro::MethodTag<KvReadTotal>, svc_coro::HandlerContext & /*ctx*/,
+                         u64 const badge, u32 const /*unused*/) -> svc_coro::SlabTask<u64> {
+                    if (badge == ALICE_BADGE) {
+                        co_return vault.state().alice_total;
+                    }
+                    if (badge == BOB_BADGE) {
+                        co_return vault.state().bob_total;
+                    }
+                    co_return 0ull;
+                },
+            };
+        };
+
+        // Generation 1 service boot: handle Alice's initial request.
+        {
+            auto vault_v1 = KvVault::attach_or_init(vault_bytes);
+            svc_coro::CoroServiceHost<4, 256> host_v1{};
+            ok &= vault_v1.has_value() && vault_v1->boot_generation() == 1u;
+
+            ok &= client_ep
+                      .push_sq(event_ring::SubmissionEntry::make_send(
+                          alice_send, client_ep.handle(), KvAccumulate::ORDINAL,
+                          /*correlation_id=*/1, AccumReq{.delta = 40}))
+                      .has_value();
+            ok &= ours::event_ring_enter(client_cap, 16, EventRingEnterOptions::None, &submitted,
+                                         &cq_ready) == Status::Ok &&
+                  submitted == 1u;
+            ok &= ours::event_ring_enter(server_cap, 0, EventRingEnterOptions::Wait, &submitted,
+                                         &cq_ready) == Status::Ok &&
+                  cq_ready == 1u;
+
+            if (vault_v1.has_value()) {
+                host_v1.pump_protocol<KvProtocol>(server_ep, make_handlers(*vault_v1), [](u64) {});
+            }
+            ok &= ours::event_ring_enter(server_cap, 16, EventRingEnterOptions::None, &submitted,
+                                         &cq_ready) == Status::Ok &&
+                  submitted == 1u;
+
+            AccumResp got{};
+            auto const drained =
+                client_ep.drain_cq(16, [&](event_ring::CompletionEntry const &cqe) {
+                    if (auto const r = cqe.read_inline<AccumResp>(); r.has_value()) {
+                        got = *r;
+                    }
+                });
+            ok &=
+                drained.has_value() && *drained == 1u && got.total == 40ull && got.generation == 1u;
+        }
+
+        // Generation 2 crash-only hot-reattach: host_v1 was destroyed, host_v2 attaches to the
+        // surviving StateVault and shared server_ring with zero client capability re-handshake.
+        {
+            auto vault_v2 = KvVault::attach_or_init(vault_bytes);
+            svc_coro::CoroServiceHost<4, 256> host_v2{};
+            ok &= vault_v2.has_value() && vault_v2->boot_generation() == 2u &&
+                  vault_v2->state().alice_total == 40ull;
+
+            ok &= client_ep
+                      .push_sq(event_ring::SubmissionEntry::make_send(
+                          alice_send, client_ep.handle(), KvAccumulate::ORDINAL,
+                          /*correlation_id=*/2, AccumReq{.delta = 2}))
+                      .has_value();
+            ok &= client_ep
+                      .push_sq(event_ring::SubmissionEntry::make_send(
+                          bob_send, client_ep.handle(), KvAccumulate::ORDINAL,
+                          /*correlation_id=*/3, AccumReq{.delta = 100}))
+                      .has_value();
+            ok &= client_ep
+                      .push_sq(event_ring::SubmissionEntry::make_send(
+                          alice_send, client_ep.handle(), KvReadTotal::ORDINAL,
+                          /*correlation_id=*/9, u32{0}))
+                      .has_value();
+            ok &= ours::event_ring_enter(client_cap, 16, EventRingEnterOptions::None, &submitted,
+                                         &cq_ready) == Status::Ok &&
+                  submitted == 3u;
+
+            if (vault_v2.has_value()) {
+                host_v2.pump_protocol<KvProtocol>(server_ep, make_handlers(*vault_v2), [](u64) {});
+            }
+            ok &= ours::event_ring_enter(server_cap, 16, EventRingEnterOptions::None, &submitted,
+                                         &cq_ready) == Status::Ok &&
+                  submitted == 3u;
+
+            u64 alice_after = 0;
+            u64 alice_queried = 0;
+            u64 bob_after = 0;
+            u32 gen_seen = 0;
+            auto const drained =
+                client_ep.drain_cq(16, [&](event_ring::CompletionEntry const &cqe) {
+                    if (cqe.correlation_id == 9u) {
+                        alice_queried = cqe.read_inline<u64>().value_or(0ull);
+                    } else if (auto const r = cqe.read_inline<AccumResp>(); r.has_value()) {
+                        gen_seen = r->generation;
+                        if (cqe.correlation_id == 2u) {
+                            alice_after = r->total;
+                        } else if (cqe.correlation_id == 3u) {
+                            bob_after = r->total;
+                        }
+                    }
+                });
+            ok &= drained.has_value() && *drained == 3u && alice_after == 42ull &&
+                  alice_queried == 42ull && bob_after == 100ull && gen_seen == 2u;
+
+            // Ring-3 FrameSlice delivers a real read-only mappable VMO handle (no FrameObject
+            // import needed).
+            constexpr u64 SLICE_MAGIC = 0x511C'E000'BEEF'CAFEull;
+            constexpr u64 SLICE_OFF = 64u;
+            Uandle slice_src_vmo = Uandle::Invalid;
+            if (expect("shell: vmo_create(frame slice) = ",
+                       ours::vmo_create(PAGE, ours::VmoOptions::None, &slice_src_vmo),
+                       Status::Ok)) {
+                ok &= ours::vmo_write(slice_src_vmo, &SLICE_MAGIC, SLICE_OFF,
+                                      sizeof(SLICE_MAGIC)) == Status::Ok;
+                ok &= client_ep
+                          .push_sq(event_ring::SubmissionEntry::make_frame_slice_send(
+                              alice_send, client_ep.handle(), slice_src_vmo, SLICE_OFF,
+                              sizeof(SLICE_MAGIC), /*ordinal=*/99, /*correlation_id=*/77))
+                          .has_value();
+                ok &= ours::event_ring_enter(client_cap, 4, EventRingEnterOptions::None, &submitted,
+                                             &cq_ready) == Status::Ok &&
+                      submitted == 1u;
+                Uandle borrowed_vmo = Uandle::Invalid;
+                Uandle slice_reply = Uandle::Invalid;
+                auto const slice_drained =
+                    server_ep.drain_cq(4, [&](event_ring::CompletionEntry const &cqe) {
+                        if (cqe.mode == event_ring::PayloadMode::FrameSlice) {
+                            if (auto const s = cqe.read_frame_slice(); s.has_value()) {
+                                borrowed_vmo = s->frame;
+                                slice_reply = cqe.reply;
+                            }
+                        }
+                    });
+                ok &= slice_drained.has_value() && *slice_drained == 1u &&
+                      borrowed_vmo != Uandle::Invalid;
+                if (borrowed_vmo != Uandle::Invalid) {
+                    u64 read_back = 0;
+                    ok &= ours::vmo_read(borrowed_vmo, &read_back, SLICE_OFF, sizeof(read_back)) ==
+                              Status::Ok &&
+                          read_back == SLICE_MAGIC;
+                    ok &= expect(
+                        "shell: vmo_write(borrowed read-only slice) = ",
+                        ours::vmo_write(borrowed_vmo, &read_back, SLICE_OFF, sizeof(read_back)),
+                        Status::AccessDenied);
+                    ours::VirtAddr ro_addr{};
+                    ok &= expect(
+                        "shell: vma_map(borrowed FrameSlice VMO, PermRead) = ",
+                        ours::vma_map(vma, VmOptions::PermRead, 0, borrowed_vmo, 0, PAGE, &ro_addr),
+                        Status::Ok);
+                    if (ro_addr != ours::VirtAddr{0}) {
+                        auto const mapped_val =
+                            *reinterpret_cast<u64 const *>(std::to_underlying(ro_addr) + SLICE_OFF);
+                        ok &= mapped_val == SLICE_MAGIC;
+                        ok &= ours::vma_unmap(vma, ro_addr, PAGE) == Status::Ok;
+                    }
+                    ok &= ours::uandle_close(borrowed_vmo) == Status::Ok;
+                }
+                if (slice_reply != Uandle::Invalid) {
+                    ok &= ours::uandle_close(slice_reply) == Status::Ok;
+                    auto _ = client_ep.drain_cq(4, [](event_ring::CompletionEntry const &) {});
+                }
+                ok &= ours::uandle_close(slice_src_vmo) == Status::Ok;
+            } else {
+                ok = false;
+            }
+
+            // Revoke Bob's badged session handle and notify server_ring.
+            ok &= expect("shell: uandle_revoke(bob badge, notify server_ring) = ",
+                         ours::uandle_revoke(bob_send, server_cap), Status::Ok);
+            ok &= ours::event_ring_enter(server_cap, 0, EventRingEnterOptions::Wait, &submitted,
+                                         &cq_ready) == Status::Ok &&
+                  cq_ready == 1u;
+
+            u64 revoked_badge = 0;
+            if (vault_v2.has_value()) {
+                host_v2.pump_protocol<KvProtocol>(server_ep, make_handlers(*vault_v2),
+                                                  [&](u64 const dead) {
+                                                      revoked_badge = dead;
+                                                      if (dead == BOB_BADGE) {
+                                                          vault_v2->state().bob_total = 0;
+                                                          vault_v2->state().revocations += 1u;
+                                                      }
+                                                  });
+                ok &= revoked_badge == BOB_BADGE && vault_v2->state().bob_total == 0ull &&
+                      vault_v2->state().alice_total == 42ull && vault_v2->state().revocations == 1u;
+            }
+
+            // Submissions targeting the revoked handle are dropped at the capability boundary.
+            ok &= client_ep
+                      .push_sq(event_ring::SubmissionEntry::make_send(
+                          bob_send, client_ep.handle(), KvAccumulate::ORDINAL,
+                          /*correlation_id=*/4, AccumReq{.delta = 5}))
+                      .has_value();
+            ok &= ours::event_ring_enter(client_cap, 16, EventRingEnterOptions::None, &submitted,
+                                         &cq_ready) == Status::Ok &&
+                  submitted == 0u;
+        }
+    }
+
+    if (vault_addr != ours::VirtAddr{0}) {
+        ok &= ours::vma_unmap(vma, vault_addr, PAGE) == Status::Ok;
+    }
+    if (client_addr != ours::VirtAddr{0}) {
+        ok &= ours::vma_unmap(vma, client_addr, PAGE) == Status::Ok;
+    }
+    if (server_addr != ours::VirtAddr{0}) {
+        ok &= ours::vma_unmap(vma, server_addr, PAGE) == Status::Ok;
+    }
+    ok &= ours::uandle_close(vault_vmo) == Status::Ok;
+    ok &= ours::uandle_close(client_vmo) == Status::Ok;
+    ok &= ours::uandle_close(server_vmo) == Status::Ok;
+    ok &= ours::uandle_close(bob_send) == Status::Ok;
+    ok &= ours::uandle_close(alice_send) == Status::Ok;
+    ok &= ours::uandle_close(client_cap) == Status::Ok;
+    ok &= ours::uandle_close(server_cap) == Status::Ok;
+    ok &= expect("shell: uandle_revoke(server_cap again) = ",
+                 ours::uandle_revoke(server_cap, Uandle::Invalid), Status::BadHandle);
+
+    if (ok) {
+        auto _ = ort::debug_line("shell: event_ring service checks passed");
+    } else {
+        auto _ = ort::debug_line("shell: event_ring service checks FAILED");
+    }
+}
+
+constexpr auto KV_VAULT_PATH = [] {
+    std::array<char, BOOT_PREFIX.size() + user_programs::KV_VAULT.size()> path{};
+    std::ranges::copy(BOOT_PREFIX, path.begin());
+    std::ranges::copy(user_programs::KV_VAULT, path.begin() + BOOT_PREFIX.size());
+    return path;
+}();
+
+auto kv_vault_path() -> std::string_view {
+    return {KV_VAULT_PATH.data(), KV_VAULT_PATH.size()};
+}
+
+/// Starts a fresh Ring-3 `kv_vault` service process under `inputs.job`, handing it duplicates of
+/// |ring_vmo| as `User0`, |vault_vmo| as `User1`, and |server_ring| (without `Destroy`) as `User2`
+/// on both `dev` (via `/svc/ours.process.Launcher`) and `dev.dbg_1` (via userboot's BootFS
+/// `launch_program`).
+auto spawn_kv_vault_process(shell::tests::Inputs const &inputs, ours::Uandle const ring_vmo,
+                            ours::Uandle const vault_vmo, ours::Uandle const server_ring)
+    -> ustl::Result<ours::Uandle, ours::Status> {
+    using ours::Rights;
+    using ours::Status;
+    using ours::Uandle;
+
+    if (inputs.job == Uandle::Invalid) {
+        return ustl::err(Status::InvArgs);
+    }
+
+    Uandle dup_ring = Uandle::Invalid;
+    Uandle dup_vault = Uandle::Invalid;
+    Uandle dup_ring_cap = Uandle::Invalid;
+    auto const close_dups = [&]() {
+        if (dup_ring != Uandle::Invalid) {
+            auto _ = ours::uandle_close(dup_ring);
+        }
+        if (dup_vault != Uandle::Invalid) {
+            auto _ = ours::uandle_close(dup_vault);
+        }
+        if (dup_ring_cap != Uandle::Invalid) {
+            auto _ = ours::uandle_close(dup_ring_cap);
+        }
+    };
+    if (auto const st = ours::uandle_duplicate(ring_vmo, Rights::SameRights, &dup_ring);
+        st != Status::Ok) {
+        return ustl::err(st);
+    }
+    if (auto const st = ours::uandle_duplicate(vault_vmo, Rights::SameRights, &dup_vault);
+        st != Status::Ok) {
+        close_dups();
+        return ustl::err(st);
+    }
+    if (auto const st = ours::uandle_duplicate(server_ring,
+                                               Rights::Read | Rights::Write | Rights::Transfer |
+                                                   Rights::Duplicate | Rights::Mint,
+                                               &dup_ring_cap);
+        st != Status::Ok) {
+        close_dups();
+        return ustl::err(st);
+    }
+
+    if (inputs.component) {
+        auto const file = fsio::open(kv_vault_path(),
+                                     prot::io::Flags::PermReadBytes | prot::io::Flags::PermExecute);
+        if (file.is_err()) {
+            close_dups();
+            return ustl::err(file.unwrap_err());
+        }
+        auto const exec_vmo = fsio::get_backing_memory(
+            file.unwrap(), prot::io::VmoFlags::Read | prot::io::VmoFlags::Execute |
+                               prot::io::VmoFlags::PrivateClone);
+        auto _ = ours::uandle_close(file.unwrap());
+        if (exec_vmo.is_err()) {
+            close_dups();
+            return ustl::err(exec_vmo.unwrap_err());
+        }
+
+        auto const launcher = connect_launcher();
+        if (launcher.is_err()) {
+            auto _ = ours::uandle_close(exec_vmo.unwrap());
+            close_dups();
+            return ustl::err(launcher.unwrap_err());
+        }
+
+        std::array<u8, wire::MAX_MESSAGE_BYTES> bytes{};
+        std::array<Uandle, 4> handles{};
+        std::string_view const argv[] = {kv_vault_path()};
+        auto const add_args_msg = prot::process::encode_add_args(bytes, argv);
+        if (add_args_msg.is_err() ||
+            write_message(launcher.unwrap(), add_args_msg.unwrap()) != Status::Ok) {
+            auto _ = ours::uandle_close(launcher.unwrap());
+            auto _ = ours::uandle_close(exec_vmo.unwrap());
+            close_dups();
+            return ustl::err(Status::InternalError);
+        }
+
+        prot::process::HandleInfo const hinfos[] = {
+            {.handle = dup_ring, .id = ours::uandle_info(ours::HandleType::User0, 0)},
+            {.handle = dup_vault, .id = ours::uandle_info(ours::HandleType::User1, 0)},
+            {.handle = dup_ring_cap, .id = ours::uandle_info(ours::HandleType::User2, 0)},
+        };
+        auto const add_handles_msg = prot::process::encode_add_handles(bytes, handles, hinfos);
+        if (add_handles_msg.is_err()) {
+            auto _ = ours::uandle_close(launcher.unwrap());
+            auto _ = ours::uandle_close(exec_vmo.unwrap());
+            close_dups();
+            return ustl::err(add_handles_msg.unwrap_err());
+        }
+        // write_message consumes dup_ring, dup_vault, and dup_ring_cap whatever its return status.
+        if (auto const st = write_message(launcher.unwrap(), add_handles_msg.unwrap());
+            st != Status::Ok) {
+            auto _ = ours::uandle_close(launcher.unwrap());
+            auto _ = ours::uandle_close(exec_vmo.unwrap());
+            return ustl::err(st);
+        }
+
+        Uandle launch_job = Uandle::Invalid;
+        if (auto const st = ours::uandle_duplicate(inputs.job, Rights::SameRights, &launch_job);
+            st != Status::Ok) {
+            auto _ = ours::uandle_close(launcher.unwrap());
+            auto _ = ours::uandle_close(exec_vmo.unwrap());
+            return ustl::err(st);
+        }
+        constexpr u32 TXID = 1;
+        auto const launch_msg = prot::process::encode_launch(
+            bytes, handles,
+            {.txid = TXID,
+             .info = {.executable = exec_vmo.unwrap(), .job = launch_job, .name = "kv_vault"}});
+        if (launch_msg.is_err()) {
+            auto _ = ours::uandle_close(launcher.unwrap());
+            auto _ = ours::uandle_close(exec_vmo.unwrap());
+            auto _ = ours::uandle_close(launch_job);
+            return ustl::err(launch_msg.unwrap_err());
+        }
+        if (auto const st = write_message(launcher.unwrap(), launch_msg.unwrap());
+            st != Status::Ok) {
+            auto _ = ours::uandle_close(launcher.unwrap());
+            return ustl::err(st);
+        }
+
+        Received reply;
+        if (auto const st = reply.receive(launcher.unwrap()); st != Status::Ok) {
+            auto _ = ours::uandle_close(launcher.unwrap());
+            return ustl::err(st);
+        }
+        auto _ = ours::uandle_close(launcher.unwrap());
+        if (auto const ep = reply.epitaph(); ep.is_some()) {
+            return ustl::err(*ep);
+        }
+        auto const decoded = prot::process::decode_launch_reply(reply.message(), TXID);
+        if (decoded.is_err()) {
+            return ustl::err(decoded.unwrap_err());
+        }
+        if (decoded->status != Status::Ok) {
+            return ustl::err(decoded->status);
+        }
+        reply.take(decoded->process);
+        return ustl::ok(decoded->process);
+    }
+
+    if (inputs.launch_program == nullptr) {
+        close_dups();
+        return ustl::err(Status::NotSupported);
+    }
+
+    u8 message[128]{};
+    u32 length = 0;
+    u32 const infos[] = {
+        ours::uandle_info(ours::HandleType::User0, 0),
+        ours::uandle_info(ours::HandleType::User1, 0),
+        ours::uandle_info(ours::HandleType::User2, 0),
+        ours::uandle_info(ours::HandleType::VmaRoot, 0),
+        ours::uandle_info(ours::HandleType::ProcSelf, 0),
+    };
+    std::string_view const args[] = {user_programs::KV_VAULT};
+    if (auto const st = ours::encode_process_args(message, infos, args, {}, {}, &length);
+        st != Status::Ok) {
+        close_dups();
+        return ustl::err(st);
+    }
+
+    Uandle bootstrap = Uandle::Invalid;
+    Uandle bootstrap_there = Uandle::Invalid;
+    if (auto const st =
+            ours::channel_create(ours::ChannelCreateOptions::None, &bootstrap, &bootstrap_there);
+        st != Status::Ok) {
+        close_dups();
+        return ustl::err(st);
+    }
+
+    auto const started = inputs.launch_program(inputs.launcher_context, inputs.job,
+                                               user_programs::KV_VAULT, bootstrap_there);
+    if (started.is_err()) {
+        auto _ = ours::uandle_close(bootstrap);
+        close_dups();
+        return ustl::err(started.unwrap_err());
+    }
+
+    auto const process = started.unwrap().process;
+    auto const root_vma = started.unwrap().root_vma;
+    Uandle self_proc = Uandle::Invalid;
+    if (auto const st = ours::uandle_duplicate(process, Rights::SameRights, &self_proc);
+        st != Status::Ok) {
+        auto _ = ours::uandle_close(bootstrap);
+        auto _ = ours::uandle_close(root_vma);
+        close_dups();
+        auto _ = ours::task_kill(process);
+        auto _ = ours::object_wait_one(process, ours::Signals::Terminated, ours::INSTANT_INFINITE,
+                                       nullptr);
+        auto _ = ours::uandle_close(process);
+        return ustl::err(st);
+    }
+
+    Uandle handed[] = {dup_ring, dup_vault, dup_ring_cap, root_vma, self_proc};
+    auto const wrote = ours::channel_write(bootstrap, ours::ChannelWriteOptions::None, message,
+                                           length, handed, static_cast<u32>(std::size(handed)));
+    auto _ = ours::uandle_close(bootstrap);
+    if (wrote != Status::Ok) {
+        auto _ = ours::task_kill(process);
+        auto _ = ours::object_wait_one(process, ours::Signals::Terminated, ours::INSTANT_INFINITE,
+                                       nullptr);
+        auto _ = ours::uandle_close(process);
+        return ustl::err(wrote);
+    }
+    return ustl::ok(process);
+}
+
+/// End-to-end multi-process Ring-3 verification of `timer_create`, `kv_vault` running in an
+/// isolated child process, blocking `EventRingEnterOptions::Wait`, bidirectional in-band
+/// `HandleTransfer`, SQE interrupt coroutine suspension (`co_await wait_and_ack_irq`) concurrent
+/// with non-blocking RPCs, asynchronous `task_kill` teardown, and Generation-2 hot-respawn.
+auto check_kv_vault_multiprocess(shell::tests::Inputs const &inputs) -> void {
+    using ours::EventRingCreateOptions;
+    using ours::EventRingEnterOptions;
+    using ours::Rights;
+    using ours::Status;
+    using ours::Uandle;
+    using ours::VmOptions;
+
+    if (inputs.vma == Uandle::Invalid || inputs.job == Uandle::Invalid) {
+        auto _ = ort::debug_line("shell: kv_vault multiprocess checks FAILED (no VmaRoot or Job)");
+        return;
+    }
+
+    constexpr auto PAGE = ours::EVENT_RING_VMO_BYTES;
+    constexpr auto RW = VmOptions::PermRead | VmOptions::PermWrite;
+    constexpr u64 ALICE_BADGE = 0xA11CEull;
+    constexpr u64 BOB_BADGE = 0xB0Bull;
+    constexpr u32 IRQ_TAG = 0x55u;
+
+    auto ok = true;
+    Uandle bad_cap = Uandle::Invalid;
+
+    // 1. timer_create argument validation and physical interrupt creation checks.
+    ok &= expect("shell: timer_create(unknown option) = ",
+                 ours::timer_create(static_cast<ours::TimerCreateOptions>(1), &bad_cap),
+                 Status::InvArgs);
+    ok &= expect(
+        "shell: timer_create(out = kernel half) = ",
+        ours::timer_create(ours::TimerCreateOptions::None, reinterpret_cast<Uandle *>(KERNEL)),
+        Status::InvArgs);
+
+    if (!inputs.component && inputs.irq != Uandle::Invalid && inputs.ioport != Uandle::Invalid) {
+        u32 free_line = 0;
+        if (expect("shell: kv_vault interrupt_map(GSI 3) = ",
+                   ours::interrupt_map(inputs.irq, ours::ROOT_INTERRUPT_DOMAIN, 3, &free_line),
+                   Status::Ok)) {
+            ok &= expect("shell: interrupt_create(timer line) = ",
+                         ours::interrupt_create(inputs.irq, free_line - 1,
+                                                ours::InterruptOptions::ModeDefault, &bad_cap),
+                         Status::AccessDenied);
+            Uandle phys_hw = Uandle::Invalid;
+            ok &= expect("shell: interrupt_create(physical GSI 3) = ",
+                         ours::interrupt_create(inputs.irq, free_line,
+                                                ours::InterruptOptions::ModeDefault, &phys_hw),
+                         Status::Ok);
+            ok &= expect("shell: uandle_close(physical GSI 3) = ", ours::uandle_close(phys_hw),
+                         Status::Ok);
+        } else {
+            ok = false;
+        }
+    }
+
+    Uandle server_cap = Uandle::Invalid;
+    Uandle server_vmo = Uandle::Invalid;
+    Uandle client_cap = Uandle::Invalid;
+    Uandle client_vmo = Uandle::Invalid;
+    Uandle vault_vmo = Uandle::Invalid;
+    if (!expect("shell: kv_vault event_ring_create(server) = ",
+                ours::event_ring_create(EventRingCreateOptions::None, &server_cap, &server_vmo),
+                Status::Ok) ||
+        !expect("shell: kv_vault event_ring_create(client) = ",
+                ours::event_ring_create(EventRingCreateOptions::None, &client_cap, &client_vmo),
+                Status::Ok) ||
+        !expect("shell: kv_vault vmo_create(vault) = ",
+                ours::vmo_create(PAGE, ours::VmoOptions::None, &vault_vmo), Status::Ok)) {
+        auto _ = ort::debug_line("shell: kv_vault multiprocess checks FAILED");
+        return;
+    }
+
+    Uandle virt_hw_cap = Uandle::Invalid;
+    ok &= expect(
+        "shell: interrupt_create(Virtual) = ",
+        ours::interrupt_create(Uandle::Invalid, 0, ours::InterruptOptions::Virtual, &virt_hw_cap),
+        Status::Ok);
+
+    Uandle alice_send = Uandle::Invalid;
+    Uandle bob_send = Uandle::Invalid;
+    ok &=
+        expect("shell: kv_vault uandle_mint(alice) = ",
+               ours::uandle_mint(server_cap, Rights::Write, ALICE_BADGE, &alice_send), Status::Ok);
+    ok &=
+        expect("shell: kv_vault uandle_mint(bob) = ",
+               ours::uandle_mint(server_cap, Rights::Write | Rights::Destroy, BOB_BADGE, &bob_send),
+               Status::Ok);
+
+    ours::VirtAddr client_addr{};
+    ok &= expect("shell: kv_vault vma_map(client ring) = ",
+                 ours::vma_map(inputs.vma, RW, 0, client_vmo, 0, PAGE, &client_addr), Status::Ok);
+
+    if (ok && client_addr != ours::VirtAddr{0}) {
+        using SharedPage = event_ring::SharedRingPage<ours::EVENT_RING_CAPACITY>;
+        auto *const client_page = reinterpret_cast<SharedPage *>(client_addr);
+        event_ring::MappedRingEndpoint<ours::EVENT_RING_CAPACITY> client_ep{*client_page,
+                                                                            client_cap};
+        u32 submitted = 0;
+        u32 cq_ready = 0;
+        Uandle alice_sub_send = Uandle::Invalid;
+
+        // 2. Spawn Generation 1 of kv_vault in an isolated child process.
+        auto const gen1 = spawn_kv_vault_process(inputs, server_vmo, vault_vmo, server_cap);
+        ok &= expect("shell: spawn_kv_vault_process(gen1) = ", status_of(gen1), Status::Ok);
+        if (gen1.is_ok()) {
+            auto const gen1_proc = gen1.unwrap();
+
+            // Cross-process blocking RPC: Alice accumulates 40.
+            ok &= client_ep
+                      .push_sq(event_ring::SubmissionEntry::make_send(
+                          alice_send, client_ep.handle(), kv_vault::KvAccumulate::ORDINAL,
+                          /*correlation_id=*/1, kv_vault::AccumReq{.delta = 40}))
+                      .has_value();
+            ok &= ours::event_ring_enter(client_cap, 16, EventRingEnterOptions::Wait, &submitted,
+                                         &cq_ready) == Status::Ok &&
+                  submitted == 1u && cq_ready == 1u;
+            kv_vault::AccumResp accum1{};
+            auto drained = client_ep.drain_cq(16, [&](event_ring::CompletionEntry const &cqe) {
+                if (cqe.correlation_id == 1u) {
+                    accum1 = cqe.read_inline<kv_vault::AccumResp>().value_or(kv_vault::AccumResp{});
+                }
+            });
+            ok &= drained.has_value() && *drained == 1u && accum1.total == 40ull &&
+                  accum1.generation == 1u && accum1.active_sessions == 1u;
+
+            // In-band HandleTransfer in RPC reply: kv_vault mints a badged sub-session handle.
+            ok &= client_ep
+                      .push_sq(event_ring::SubmissionEntry::make_send(
+                          alice_send, client_ep.handle(), kv_vault::KvMintSubSession::ORDINAL,
+                          /*correlation_id=*/2, u32{3}))
+                      .has_value();
+            ok &= ours::event_ring_enter(client_cap, 16, EventRingEnterOptions::Wait, &submitted,
+                                         &cq_ready) == Status::Ok &&
+                  submitted == 1u && cq_ready == 1u;
+            drained = client_ep.drain_cq(16, [&](event_ring::CompletionEntry const &cqe) {
+                if (cqe.correlation_id == 2u &&
+                    cqe.mode == event_ring::PayloadMode::HandleTransfer) {
+                    if (auto const xfer = cqe.read_handle_transfer();
+                        xfer.has_value() && xfer->count == 1u) {
+                        alice_sub_send = xfer->handles[0];
+                    }
+                }
+            });
+            ok &= drained.has_value() && *drained == 1u && alice_sub_send != Uandle::Invalid;
+
+            ok &= client_ep
+                      .push_sq(event_ring::SubmissionEntry::make_send(
+                          alice_sub_send, client_ep.handle(), kv_vault::KvAccumulate::ORDINAL,
+                          /*correlation_id=*/3, kv_vault::AccumReq{.delta = 7}))
+                      .has_value();
+            ok &= ours::event_ring_enter(client_cap, 16, EventRingEnterOptions::Wait, &submitted,
+                                         &cq_ready) == Status::Ok &&
+                  submitted == 1u && cq_ready == 1u;
+            kv_vault::AccumResp sub_accum{};
+            drained = client_ep.drain_cq(16, [&](event_ring::CompletionEntry const &cqe) {
+                if (cqe.correlation_id == 3u) {
+                    sub_accum =
+                        cqe.read_inline<kv_vault::AccumResp>().value_or(kv_vault::AccumResp{});
+                }
+            });
+            ok &= drained.has_value() && *drained == 1u && sub_accum.total == 7ull &&
+                  sub_accum.generation == 1u && sub_accum.active_sessions == 2u;
+
+            // In-band virtual interrupt delegation (Read|Write, without Signal) + coroutine
+            // suspension concurrent with Bob!
+            ok &= client_ep
+                      .push_sq(event_ring::SubmissionEntry::make_handle_transfer_send(
+                          alice_send, client_ep.handle(),
+                          event_ring::HandleTransferDesc::single(
+                              virt_hw_cap, event_ring::HandleTransferOp::Duplicate,
+                              Rights::Read | Rights::Write, static_cast<u8>(IRQ_TAG)),
+                          kv_vault::KvBindIrq::ORDINAL, /*correlation_id=*/4))
+                      .has_value();
+            ok &= ours::event_ring_enter(client_cap, 16, EventRingEnterOptions::Wait, &submitted,
+                                         &cq_ready) == Status::Ok &&
+                  submitted == 1u && cq_ready == 1u;
+            u32 bind_ack = 0;
+            drained = client_ep.drain_cq(16, [&](event_ring::CompletionEntry const &cqe) {
+                if (cqe.correlation_id == 4u) {
+                    bind_ack = cqe.read_inline<u32>().value_or(0u);
+                }
+            });
+            ok &= drained.has_value() && *drained == 1u && bind_ack == 1u;
+
+            // Alice invokes KvAwaitIrq (suspending inside kv_vault); Bob executes concurrently!
+            ok &= client_ep
+                      .push_sq(event_ring::SubmissionEntry::make_send(
+                          alice_send, client_ep.handle(), kv_vault::KvAwaitIrq::ORDINAL,
+                          /*correlation_id=*/5, static_cast<u64>(IRQ_TAG)))
+                      .has_value();
+            ok &= client_ep
+                      .push_sq(event_ring::SubmissionEntry::make_send(
+                          bob_send, client_ep.handle(), kv_vault::KvAccumulate::ORDINAL,
+                          /*correlation_id=*/6, kv_vault::AccumReq{.delta = 100}))
+                      .has_value();
+            ok &= ours::event_ring_enter(client_cap, 16, EventRingEnterOptions::Wait, &submitted,
+                                         &cq_ready) == Status::Ok &&
+                  submitted == 2u && cq_ready == 1u;
+            kv_vault::AccumResp bob_accum{};
+            drained = client_ep.drain_cq(16, [&](event_ring::CompletionEntry const &cqe) {
+                if (cqe.correlation_id == 6u) {
+                    bob_accum =
+                        cqe.read_inline<kv_vault::AccumResp>().value_or(kv_vault::AccumResp{});
+                }
+            });
+            ok &= drained.has_value() && *drained == 1u && bob_accum.total == 100ull &&
+                  bob_accum.active_sessions == 3u;
+
+            // Trigger virtual interrupt source via SQE to resume KvAwaitIrq.
+            constexpr u64 SYNTH_IRQ_TS = 0x7788'99AAull;
+            ok &= client_ep
+                      .push_sq(
+                          event_ring::SubmissionEntry::make_hw_trigger(virt_hw_cap, SYNTH_IRQ_TS))
+                      .has_value();
+            ok &= ours::event_ring_enter(client_cap, 16, EventRingEnterOptions::Wait, &submitted,
+                                         &cq_ready) == Status::Ok &&
+                  submitted == 1u && cq_ready == 1u;
+            kv_vault::IrqWaitResp irq_resp{};
+            drained = client_ep.drain_cq(16, [&](event_ring::CompletionEntry const &cqe) {
+                if (cqe.correlation_id == 5u) {
+                    irq_resp =
+                        cqe.read_inline<kv_vault::IrqWaitResp>().value_or(kv_vault::IrqWaitResp{});
+                }
+            });
+            ok &= drained.has_value() && *drained == 1u && irq_resp.timestamp == SYNTH_IRQ_TS &&
+                  irq_resp.generation == 1u && irq_resp.irq_wakeups == 1u;
+
+            // Revoke Bob's session and synchronize via KvSnapshot before asynchronous kill.
+            ok &= expect("shell: kv_vault uandle_revoke(bob_send, server_cap) = ",
+                         ours::uandle_revoke(bob_send, server_cap), Status::Ok);
+            ok &= client_ep
+                      .push_sq(event_ring::SubmissionEntry::make_send(
+                          alice_send, client_ep.handle(), kv_vault::KvSnapshot::ORDINAL,
+                          /*correlation_id=*/7, u32{0}))
+                      .has_value();
+            ok &= ours::event_ring_enter(client_cap, 16, EventRingEnterOptions::Wait, &submitted,
+                                         &cq_ready) == Status::Ok &&
+                  submitted == 1u && cq_ready == 1u;
+            kv_vault::SnapshotResp snap1{};
+            drained = client_ep.drain_cq(16, [&](event_ring::CompletionEntry const &cqe) {
+                if (cqe.correlation_id == 7u) {
+                    snap1 = cqe.read_inline<kv_vault::SnapshotResp>().value_or(
+                        kv_vault::SnapshotResp{});
+                }
+            });
+            ok &= drained.has_value() && *drained == 1u && snap1.caller_total == 40ull &&
+                  snap1.generation == 1u && snap1.irq_wakeups == 1u && snap1.revocations == 1u &&
+                  snap1.sub_sessions_minted == 1u;
+
+            // 2b. V2 Ring-3 verification: logical Endpoint + Cap32 multi-page OwnedRingClient
+            // 2-line synchronous RPC, EVENT_SOURCE_TIMER TimerExpired CQE, and deadline timeout.
+            Uandle ep_cap = Uandle::Invalid;
+            Uandle ep_alice_send = Uandle::Invalid;
+            ok &=
+                expect("shell: endpoint_create(unknown option) = ",
+                       ours::endpoint_create(static_cast<ours::EndpointCreateOptions>(1), &bad_cap),
+                       Status::InvArgs);
+            ok &= expect("shell: endpoint_create(out = kernel half) = ",
+                         ours::endpoint_create(ours::EndpointCreateOptions::None,
+                                               reinterpret_cast<Uandle *>(KERNEL)),
+                         Status::InvArgs);
+            ok &= expect("shell: endpoint_create = ",
+                         ours::endpoint_create(ours::EndpointCreateOptions::None, &ep_cap),
+                         Status::Ok);
+            ok &=
+                client_ep
+                    .push_sq(event_ring::SubmissionEntry::make_endpoint_attach(ep_cap, server_cap))
+                    .has_value();
+            ok &= ours::event_ring_enter(client_cap, 4, EventRingEnterOptions::None, &submitted,
+                                         &cq_ready) == Status::Ok &&
+                  submitted == 1u;
+            ok &= expect("shell: uandle_mint(endpoint alice) = ",
+                         ours::uandle_mint(ep_cap, Rights::Write, ALICE_BADGE, &ep_alice_send),
+                         Status::Ok);
+            {
+                auto owned_client =
+                    event_ring::OwnedRingClient::create(inputs.vma, EventRingCreateOptions::Cap32);
+                ok &= owned_client.has_value();
+                if (owned_client.has_value()) {
+                    auto const ep_snap =
+                        owned_client->call<kv_vault::KvSnapshot>(ep_alice_send, 0u);
+                    ok &= ep_snap.has_value() && ep_snap->caller_total == 40ull &&
+                          ep_snap->generation == 1u;
+                }
+            }
+
+            // Deadline timeout on empty client CQ + TimerDispatcher oneshot CQE.
+            ok &= expect("shell: event_ring_enter(Wait, immediate deadline 0) = ",
+                         ours::event_ring_enter(client_cap, 0, EventRingEnterOptions::Wait,
+                                                /*deadline=*/0, &submitted, &cq_ready),
+                         Status::TimeOut);
+            Uandle timer_cap = Uandle::Invalid;
+            ok &=
+                expect("shell: timer_create = ",
+                       ours::timer_create(ours::TimerCreateOptions::None, &timer_cap), Status::Ok);
+            auto const fire_at = ours::clock_get_monotonic() + 2'000'000;
+            ok &= client_ep
+                      .push_sq(event_ring::SubmissionEntry::make_timer_arm(
+                          timer_cap, client_ep.handle(), 0x71AEull, fire_at))
+                      .has_value();
+            ok &= ours::event_ring_enter(client_cap, 4, EventRingEnterOptions::Wait,
+                                         ours::clock_get_monotonic() + 2'000'000'000, &submitted,
+                                         &cq_ready) == Status::Ok &&
+                  submitted == 1u && cq_ready == 1u;
+            u64 timer_badge_seen = 0;
+            drained = client_ep.drain_cq(4, [&](event_ring::CompletionEntry const &cqe) {
+                if (cqe.kind == event_ring::CompletionKind::TimerExpired) {
+                    timer_badge_seen = cqe.sender_badge;
+                }
+            });
+            ok &= drained.has_value() && *drained == 1u && timer_badge_seen == 0x71AEull;
+            ok &= ours::uandle_close(timer_cap) == Status::Ok;
+
+            // 3. Supervise child ProcessDispatcher exit via object_wait_one, kill Generation 1
+            // while parked in event_ring_enter(Wait), and verify handle teardown.
+            ok &= expect("shell: task_kill(kv_vault gen1) = ", ours::task_kill(gen1_proc),
+                         Status::Ok);
+            ours::Signals gen1_observed = ours::Signals::None;
+            ok &= expect("shell: object_wait_one(kv_vault gen1 Terminated) = ",
+                         ours::object_wait_one(gen1_proc, ours::Signals::Terminated,
+                                               ours::INSTANT_INFINITE, &gen1_observed),
+                         Status::Ok);
+            ok &= (gen1_observed & ours::Signals::Terminated) != ours::Signals::None;
+            ok &= ours::uandle_close(ep_alice_send) == Status::Ok;
+            ok &= ours::uandle_close(ep_cap) == Status::Ok;
+            ok &= ours::uandle_close(gen1_proc) == Status::Ok;
+
+            // The client's sub-session handle has no Destroy right, so the client cannot revoke it.
+            ok &=
+                expect("shell: uandle_revoke(gen1 sub-session without Destroy) = ",
+                       ours::uandle_revoke(alice_sub_send, Uandle::Invalid), Status::AccessDenied);
+            if (alice_sub_send != Uandle::Invalid) {
+                ok &= ours::uandle_close(alice_sub_send) == Status::Ok;
+            }
+
+            // 4. Hot-respawn Generation 2 onto the surviving EventRing and StateVault VMOs!
+            auto const gen2 = spawn_kv_vault_process(inputs, server_vmo, vault_vmo, server_cap);
+            ok &= expect("shell: spawn_kv_vault_process(gen2) = ", status_of(gen2), Status::Ok);
+            if (gen2.is_ok()) {
+                auto const gen2_proc = gen2.unwrap();
+
+                // Alice uses her original alice_send handle with zero reconnection!
+                ok &= client_ep
+                          .push_sq(event_ring::SubmissionEntry::make_send(
+                              alice_send, client_ep.handle(), kv_vault::KvAccumulate::ORDINAL,
+                              /*correlation_id=*/8, kv_vault::AccumReq{.delta = 2}))
+                          .has_value();
+                ok &= client_ep
+                          .push_sq(event_ring::SubmissionEntry::make_send(
+                              alice_send, client_ep.handle(), kv_vault::KvSnapshot::ORDINAL,
+                              /*correlation_id=*/9, u32{0}))
+                          .has_value();
+
+                u32 collected = 0;
+                kv_vault::AccumResp accum2{};
+                kv_vault::SnapshotResp snap2{};
+                u32 to_submit = 16;
+                while (collected < 2u) {
+                    if (ours::event_ring_enter(client_cap, to_submit, EventRingEnterOptions::Wait,
+                                               &submitted, &cq_ready) != Status::Ok) {
+                        ok = false;
+                        break;
+                    }
+                    to_submit = 0;
+                    auto const step =
+                        client_ep.drain_cq(16, [&](event_ring::CompletionEntry const &cqe) {
+                            if (cqe.correlation_id == 8u) {
+                                accum2 = cqe.read_inline<kv_vault::AccumResp>().value_or(
+                                    kv_vault::AccumResp{});
+                                ++collected;
+                            } else if (cqe.correlation_id == 9u) {
+                                snap2 = cqe.read_inline<kv_vault::SnapshotResp>().value_or(
+                                    kv_vault::SnapshotResp{});
+                                ++collected;
+                            }
+                        });
+                    if (!step.has_value()) {
+                        ok = false;
+                        break;
+                    }
+                }
+                ok &= collected == 2u && accum2.total == 42ull && accum2.generation == 2u &&
+                      snap2.caller_total == 42ull && snap2.generation == 2u &&
+                      snap2.irq_wakeups == 1u && snap2.revocations == 1u &&
+                      snap2.sub_sessions_minted == 1u;
+
+                ok &= expect("shell: task_kill(kv_vault gen2) = ", ours::task_kill(gen2_proc),
+                             Status::Ok);
+                ok &= expect("shell: wait_one(kv_vault gen2, Terminated) = ",
+                             ours::object_wait_one(gen2_proc, ours::Signals::Terminated,
+                                                   ours::INSTANT_INFINITE, nullptr),
+                             Status::Ok);
+                ok &= ours::uandle_close(gen2_proc) == Status::Ok;
+            }
+        }
+    }
+
+    if (client_addr != ours::VirtAddr{0}) {
+        ok &= ours::vma_unmap(inputs.vma, client_addr, PAGE) == Status::Ok;
+    }
+    ok &= ours::uandle_close(vault_vmo) == Status::Ok;
+    ok &= ours::uandle_close(client_vmo) == Status::Ok;
+    ok &= ours::uandle_close(server_vmo) == Status::Ok;
+    if (virt_hw_cap != Uandle::Invalid) {
+        ok &= ours::uandle_close(virt_hw_cap) == Status::Ok;
+    }
+    if (alice_send != Uandle::Invalid) {
+        ok &= ours::uandle_close(alice_send) == Status::Ok;
+    }
+    if (bob_send != Uandle::Invalid) {
+        ok &= ours::uandle_close(bob_send) == Status::Ok;
+    }
+    ok &= ours::uandle_close(client_cap) == Status::Ok;
+    ok &= ours::uandle_close(server_cap) == Status::Ok;
+
+    if (ok) {
+        auto _ = ort::debug_line("shell: kv_vault multiprocess checks passed");
+    } else {
+        auto _ = ort::debug_line("shell: kv_vault multiprocess checks FAILED");
+    }
+}
 } // namespace
 
 namespace shell::tests {
@@ -7922,8 +9045,8 @@ auto check_loop() -> void {
     }
     // A duplicate that can only queue: what forges the packets of step 4. The
     auto forger = Uandle::Invalid;
-    ok &= expect("shell: loop handle_duplicate(port, Write) = ",
-                 ours::handle_duplicate(port, ours::Rights::Write, &forger), Status::Ok);
+    ok &= expect("shell: loop uandle_duplicate(port, Write) = ",
+                 ours::uandle_duplicate(port, ours::Rights::Write, &forger), Status::Ok);
 
     auto const channel = [&](Uandle &near, Uandle &far) -> void {
         ok &=
@@ -7973,7 +9096,7 @@ auto check_loop() -> void {
             if (added.is_err()) {
                 ok = false;
                 report("shell: loop add = ", added.unwrap_err());
-                ok &= ours::handle_close(client.handle) == Status::Ok;
+                ok &= ours::uandle_close(client.handle) == Status::Ok;
                 return;
             }
             ok &= added.unwrap() == want;
@@ -7990,10 +9113,10 @@ auto check_loop() -> void {
 
         // 2. b's peer goes: its Waiter answers Close, and the Loop closes
         //    b1, so that it no longer names anything here.
-        ok &= ours::handle_close(b0) == Status::Ok;
+        ok &= ours::uandle_close(b0) == Status::Ok;
         ok &= expect("shell: loop run(b's peer closed) = ", dispatch.run(0), Status::TimeOut);
         served(log, "abaab");
-        ok &= expect("shell: loop close(b1) after the Loop closed it = ", ours::handle_close(b1),
+        ok &= expect("shell: loop close(b1) after the Loop closed it = ", ours::uandle_close(b1),
                      Status::BadHandle);
 
         // 3. Slot 1 is taken again, in its second life.
@@ -8040,7 +9163,7 @@ auto check_loop() -> void {
         // The Loop closes a1, c1, e1 and the port as it goes.
     }
     for (auto const handle: {a0, c0, d0, d1, e0, forger}) {
-        ok &= ours::handle_close(handle) == Status::Ok;
+        ok &= ours::uandle_close(handle) == Status::Ok;
     }
 
     if (ok) {
@@ -8181,7 +9304,7 @@ auto check_unmatched_ticks(ours::Uandle const sampling) -> bool {
                   ort::decimal(static_cast<u32>(header.num_unmatched), digits), " unmatched ticks",
                   rounds, began);
     ok &= header.num_unmatched > 0;
-    auto _ = ours::handle_close(handle);
+    auto _ = ours::uandle_close(handle);
     return ok;
 }
 
@@ -8251,7 +9374,7 @@ auto check_sampler_stress(ours::Uandle const sampling) -> bool {
         for (auto run = 0; run < RUNS_PER_SESSION && ok; ++run) {
             if (auto const status = ours::sampler_start(handle); status != Status::Ok) {
                 report("shell: sampler stress: sampler_start = ", status);
-                auto _ = ours::handle_close(handle);
+                auto _ = ours::uandle_close(handle);
                 return false;
             }
             ++runs;
@@ -8262,7 +9385,7 @@ auto check_sampler_stress(ours::Uandle const sampling) -> bool {
             for (auto i = 0; i < 20; ++i) {
                 auto vmo = ours::Uandle::Invalid;
                 if (ours::vmo_create(4096, ours::VmoOptions::None, &vmo) == Status::Ok) {
-                    auto _ = ours::handle_close(vmo);
+                    auto _ = ours::uandle_close(vmo);
                 }
                 for (u64 j = 0; j < 2'000; ++j) {
                     SINK = SINK + j;
@@ -8271,7 +9394,7 @@ auto check_sampler_stress(ours::Uandle const sampling) -> bool {
             if (session % 2 == 1 && run == RUNS_PER_SESSION - 1) {
                 // Closing the running session: the release stops it under
                 // the writers, and the next create finds the claim given up.
-                ok &= ours::handle_close(handle) == Status::Ok;
+                ok &= ours::uandle_close(handle) == Status::Ok;
                 closed = true;
                 break;
             }
@@ -8281,7 +9404,7 @@ auto check_sampler_stress(ours::Uandle const sampling) -> bool {
             if (stopped != Status::Ok || read != Status::Ok) {
                 report("shell: sampler stress: sampler_stop = ", stopped);
                 report("shell: sampler stress: sampler_read = ", read);
-                auto _ = ours::handle_close(handle);
+                auto _ = ours::uandle_close(handle);
                 return false;
             }
 
@@ -8316,7 +9439,7 @@ auto check_sampler_stress(ours::Uandle const sampling) -> bool {
             previous_latest = latest;
         }
         if (!closed) {
-            auto _ = ours::handle_close(handle);
+            auto _ = ours::uandle_close(handle);
         }
     }
 
@@ -8364,8 +9487,8 @@ auto check_sampler(ours::Uandle const sampling, ours::Uandle const vmex) -> void
         ok &=
             expect("shell: sampler_read(a channel) = ", ours::sampler_read(a, nullptr, 0, &actual),
                    Status::BadType);
-        auto _ = ours::handle_close(a);
-        auto _ = ours::handle_close(b);
+        auto _ = ours::uandle_close(a);
+        auto _ = ours::uandle_close(b);
     } else {
         ok = false;
     }
@@ -8408,9 +9531,9 @@ auto check_sampler(ours::Uandle const sampling, ours::Uandle const vmex) -> void
                      Status::Ok);
         ok &= expect("shell: sampler_create(a second) = ",
                      ours::sampler_create(sampling, 0, &good, &second), Status::AlreadyExists);
-        ok &= expect("shell: handle_duplicate(the sampler) = ",
-                     ours::handle_duplicate(handle, ours::Rights::SameRights, &dup), Status::Ok);
-        ok &= expect("shell: close(the sampler) = ", ours::handle_close(handle), Status::Ok);
+        ok &= expect("shell: uandle_duplicate(the sampler) = ",
+                     ours::uandle_duplicate(handle, ours::Rights::SameRights, &dup), Status::Ok);
+        ok &= expect("shell: close(the sampler) = ", ours::uandle_close(handle), Status::Ok);
         ok &= expect("shell: sampler_create(its duplicate open) = ",
                      ours::sampler_create(sampling, 0, &good, &second), Status::AlreadyExists);
         handle = dup;
@@ -8418,8 +9541,8 @@ auto check_sampler(ours::Uandle const sampling, ours::Uandle const vmex) -> void
         // The handle's rights gate the calls, before the session's state is
         // looked at: Write to start and stop, Read to read.
         auto blind = ours::Uandle::Invalid;
-        ok &= expect("shell: handle_duplicate(the sampler, without Read and Write) = ",
-                     ours::handle_duplicate(handle,
+        ok &= expect("shell: uandle_duplicate(the sampler, without Read and Write) = ",
+                     ours::uandle_duplicate(handle,
                                             ours::Rights::Transfer | ours::Rights::Duplicate |
                                                 ours::Rights::Inspect,
                                             &blind),
@@ -8431,7 +9554,7 @@ auto check_sampler(ours::Uandle const sampling, ours::Uandle const vmex) -> void
         usize unread = 0;
         ok &= expect("shell: sampler_read(without Read) = ",
                      ours::sampler_read(blind, nullptr, 0, &unread), Status::AccessDenied);
-        ok &= expect("shell: close(the copy without Read and Write) = ", ours::handle_close(blind),
+        ok &= expect("shell: close(the copy without Read and Write) = ", ours::uandle_close(blind),
                      Status::Ok);
 
         usize actual = 0;
@@ -8446,7 +9569,7 @@ auto check_sampler(ours::Uandle const sampling, ours::Uandle const vmex) -> void
             for (auto i = 0; i < 5'000; ++i) {
                 auto vmo = ours::Uandle::Invalid;
                 if (ours::vmo_create(4096, ours::VmoOptions::None, &vmo) == Status::Ok) {
-                    auto _ = ours::handle_close(vmo);
+                    auto _ = ours::uandle_close(vmo);
                 }
             }
         };
@@ -8500,10 +9623,10 @@ auto check_sampler(ours::Uandle const sampling, ours::Uandle const vmex) -> void
         // Closing the last handle while the session runs stops and ends it.
         ok &= expect("shell: sampler_start(again) = ", ours::sampler_start(handle), Status::Ok);
         ok &=
-            expect("shell: close(the running sampler) = ", ours::handle_close(handle), Status::Ok);
+            expect("shell: close(the running sampler) = ", ours::uandle_close(handle), Status::Ok);
         ok &= expect("shell: sampler_create(after the close) = ",
                      ours::sampler_create(sampling, 0, &good, &handle), Status::Ok);
-        ok &= expect("shell: close(the new sampler) = ", ours::handle_close(handle), Status::Ok);
+        ok &= expect("shell: close(the new sampler) = ", ours::uandle_close(handle), Status::Ok);
 
         // A kernel-only session over user arithmetic: the ticks that land in
         // this loop match no target, record nothing, and are counted.
@@ -8569,8 +9692,8 @@ auto check_handle_basic(ours::Uandle const job) -> void {
                  ours::channel_create(ours::ChannelCreateOptions::None, &a, &b), Status::Ok);
     auto blind = ours::Uandle::Invalid;
     constexpr auto WITHOUT_INSPECT = Rights::Transfer | Rights::Wait;
-    ok &= expect("shell: handle_duplicate(a process, without Inspect) = ",
-                 ours::handle_duplicate(process, WITHOUT_INSPECT, &blind), Status::Ok);
+    ok &= expect("shell: uandle_duplicate(a process, without Inspect) = ",
+                 ours::uandle_duplicate(process, WITHOUT_INSPECT, &blind), Status::Ok);
 
     auto const of_job = handle_basic(job);
     auto const of_self = handle_basic(ort::process_self());
@@ -8612,7 +9735,7 @@ auto check_handle_basic(ours::Uandle const job) -> void {
               "the channel's ends are not each related to the other");
         // The peer's koid is fixed when the pair is made, so it outlives the
         // peer.
-        auto _ = ours::handle_close(b);
+        auto _ = ours::uandle_close(b);
         b = ours::Uandle::Invalid;
         auto const after = handle_basic(a);
         check(after.is_ok() && after->related_koid == of_b->koid,
@@ -8620,7 +9743,7 @@ auto check_handle_basic(ours::Uandle const job) -> void {
     }
     for (auto const handle: {blind, a, b, thread, region, process}) {
         if (handle != ours::Uandle::Invalid) {
-            auto _ = ours::handle_close(handle);
+            auto _ = ours::uandle_close(handle);
         }
     }
     auto _ = ort::debug_line(ok ? "shell: handle basic checks passed"
@@ -8650,7 +9773,7 @@ auto check_process_self() -> void {
     if (auto const left = ort::take_startup_handle(ours::HandleType::ProcSelf, 0);
         left != ours::Uandle::Invalid) {
         auto _ = ort::debug_line("shell: ProcSelf was left among the startup handles");
-        auto _ = ours::handle_close(left);
+        auto _ = ours::uandle_close(left);
         ok = false;
     }
     if (ok) {
@@ -8748,13 +9871,13 @@ auto check_process_maps() -> void {
     check(one_actual == 1 && one_avail == avail, "a short buffer does not give one record and all");
 
     auto blind = ours::Uandle::Invalid;
-    ok &= expect("shell: handle_duplicate(self, without Inspect) = ",
-                 ours::handle_duplicate(self, Rights::Transfer | Rights::Wait, &blind), Status::Ok);
+    ok &= expect("shell: uandle_duplicate(self, without Inspect) = ",
+                 ours::uandle_duplicate(self, Rights::Transfer | Rights::Wait, &blind), Status::Ok);
     ok &= expect(
         "shell: object_get_info(without Inspect, ProcessMaps) = ",
         ours::object_get_info(blind, InfoTopic::ProcessMaps, MAPS, sizeof(MAPS), nullptr, nullptr),
         Status::AccessDenied);
-    auto _ = ours::handle_close(blind);
+    auto _ = ours::uandle_close(blind);
 
     auto a = ours::Uandle::Invalid;
     auto b = ours::Uandle::Invalid;
@@ -8764,8 +9887,8 @@ auto check_process_maps() -> void {
         "shell: object_get_info(a channel, ProcessMaps) = ",
         ours::object_get_info(a, InfoTopic::ProcessMaps, MAPS, sizeof(MAPS), nullptr, nullptr),
         Status::BadType);
-    auto _ = ours::handle_close(a);
-    auto _ = ours::handle_close(b);
+    auto _ = ours::uandle_close(a);
+    auto _ = ours::uandle_close(b);
 
     if (ok) {
         auto _ = ort::debug_line("shell: process maps checks passed");
@@ -8848,12 +9971,12 @@ auto check_process_read_memory() -> void {
 
     auto reader = ours::Uandle::Invalid;
     ok &=
-        expect("shell: handle_duplicate(self, without Write) = ",
-               ours::handle_duplicate(self, Rights::Transfer | Rights::Read, &reader), Status::Ok);
+        expect("shell: uandle_duplicate(self, without Write) = ",
+               ours::uandle_duplicate(self, Rights::Transfer | Rights::Read, &reader), Status::Ok);
     ok &= expect("shell: process_read_memory(without Write) = ",
                  ours::process_read_memory(reader, ours::VirtAddr{here}, bytes, 16, &actual),
                  Status::AccessDenied);
-    auto _ = ours::handle_close(reader);
+    auto _ = ours::uandle_close(reader);
 
     auto a = ours::Uandle::Invalid;
     auto b = ours::Uandle::Invalid;
@@ -8862,8 +9985,8 @@ auto check_process_read_memory() -> void {
     ok &= expect("shell: process_read_memory(a channel) = ",
                  ours::process_read_memory(a, ours::VirtAddr{here}, bytes, 16, &actual),
                  Status::BadType);
-    auto _ = ours::handle_close(a);
-    auto _ = ours::handle_close(b);
+    auto _ = ours::uandle_close(a);
+    auto _ = ours::uandle_close(b);
 
     if (ok) {
         auto _ = ort::debug_line("shell: process read memory checks passed");
@@ -8945,8 +10068,8 @@ auto check_job_processes(ours::Uandle const job) -> void {
                                            &actual, nullptr),
                      Status::Ok);
         check(lists(KOIDS, actual, made->koid), "a process made and held is not listed");
-        auto _ = ours::handle_close(region);
-        auto _ = ours::handle_close(process);
+        auto _ = ours::uandle_close(region);
+        auto _ = ours::uandle_close(process);
         ok &= expect("shell: object_get_info(job, JobProcesses, after it) = ",
                      ours::object_get_info(job, InfoTopic::JobProcesses, KOIDS, sizeof(KOIDS),
                                            &actual, nullptr),
@@ -8962,7 +10085,7 @@ auto check_job_processes(ours::Uandle const job) -> void {
     auto const of_child = handle_basic(child);
     check(of_child.is_ok() && of_child->koid == self_koid,
           "object_get_child does not name this shell");
-    auto _ = ours::handle_close(child);
+    auto _ = ours::uandle_close(child);
     ok &= expect("shell: object_get_child(job, this shell, past the job's rights) = ",
                  ours::object_get_child(job, self_koid, Rights::Execute, &child),
                  Status::AccessDenied);
@@ -8972,8 +10095,8 @@ auto check_job_processes(ours::Uandle const job) -> void {
 
     auto blind = ours::Uandle::Invalid;
     ok &=
-        expect("shell: handle_duplicate(job, without Enumerate) = ",
-               ours::handle_duplicate(job, Rights::Transfer | Rights::Inspect, &blind), Status::Ok);
+        expect("shell: uandle_duplicate(job, without Enumerate) = ",
+               ours::uandle_duplicate(job, Rights::Transfer | Rights::Inspect, &blind), Status::Ok);
     ok &= expect("shell: object_get_info(without Enumerate, JobProcesses) = ",
                  ours::object_get_info(blind, InfoTopic::JobProcesses, KOIDS, sizeof(KOIDS),
                                        nullptr, nullptr),
@@ -8981,7 +10104,7 @@ auto check_job_processes(ours::Uandle const job) -> void {
     ok &= expect("shell: object_get_child(without Enumerate) = ",
                  ours::object_get_child(blind, self_koid, Rights::SameRights, &child),
                  Status::AccessDenied);
-    auto _ = ours::handle_close(blind);
+    auto _ = ours::uandle_close(blind);
 
     auto a = ours::Uandle::Invalid;
     auto b = ours::Uandle::Invalid;
@@ -8990,8 +10113,8 @@ auto check_job_processes(ours::Uandle const job) -> void {
     ok &= expect("shell: object_get_child(a channel) = ",
                  ours::object_get_child(a, self_koid, Rights::SameRights, &child),
                  Status::AccessDenied);
-    auto _ = ours::handle_close(a);
-    auto _ = ours::handle_close(b);
+    auto _ = ours::uandle_close(a);
+    auto _ = ours::uandle_close(b);
     ok &= expect("shell: object_get_child(this shell, no such thread) = ",
                  ours::object_get_child(ort::process_self(), self_koid, Rights::SameRights, &child),
                  Status::NotFound);
@@ -9037,7 +10160,7 @@ auto check_root_job(bool const component, ours::Uandle const job) -> void {
             auto _ = ort::debug_line("shell: RootJob lists no process");
             ok = false;
         }
-        auto _ = ours::handle_close(root);
+        auto _ = ours::uandle_close(root);
     }
     if (ok) {
         auto _ = ort::debug_line("shell: root job checks passed");
@@ -9086,9 +10209,11 @@ auto run(Inputs const &inputs) -> void {
     check_profile(inputs.component, inputs.job);
     check_spawn(inputs.component, inputs.job);
     check_vfs(inputs.component);
+    check_kv_vault_multiprocess(inputs);
     check_handle_close(inputs.job);
     check_channel_loopback();
     check_handle_transfer();
+    check_object_badge(inputs.vma);
     check_port();
     check_wait_async();
     check_port_observer_limit();
@@ -9112,6 +10237,7 @@ auto run(Inputs const &inputs) -> void {
     check_resources(inputs.irq, inputs.ioport, inputs.vmex, inputs.component);
     check_vma_map(inputs.vma, inputs.bootfs, inputs.vmex);
     check_vma_allocate(inputs.vma);
+    check_event_ring_service(inputs.vma);
     check_libc(static_cast<u8>(std::to_underlying(ort::vdso_base()) >> 20));
 }
 } // namespace shell::tests

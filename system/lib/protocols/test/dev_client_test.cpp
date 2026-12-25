@@ -120,7 +120,7 @@ class DevClientTest: public testing::Test {
         // The publish's directory handle arrived with the request: the
         // pump is its last owner now.
         for (auto index = u32{0}; index < num_handles; ++index) {
-            auto _ = ours::handle_close(handles[index]);
+            auto _ = ours::uandle_close(handles[index]);
         }
         auto const header =
             wire::decode_header(std::span{bytes}.first(num_bytes), wire::Direction::ToServer);
@@ -237,7 +237,7 @@ TEST_F(DevClientTest, UnpublishOnDeadConnectionReadsPeerClosed) {
     // The provider goes away between two calls: the second reads the peer
     // gone, whatever the first answered.
     EXPECT_EQ(client.unpublish("block", "000"), Status::Ok);
-    EXPECT_EQ(ours::handle_close(ends_[1]), Status::Ok);
+    EXPECT_EQ(ours::uandle_close(ends_[1]), Status::Ok);
     EXPECT_EQ(client.unpublish("block", "000"), Status::PeerClosed);
 }
 
@@ -257,7 +257,7 @@ TEST_F(DevClientTest, PublishOnDeadConnectionReadsPeerClosed) {
     auto client = prot::dev::Client{ends_[0]};
     auto granted = std::array<char, 8>{};
     EXPECT_EQ(client.publish("block", "000", "ours.block.Block", DIRECTORY, granted), Status::Ok);
-    EXPECT_EQ(ours::handle_close(ends_[1]), Status::Ok);
+    EXPECT_EQ(ours::uandle_close(ends_[1]), Status::Ok);
     EXPECT_EQ(client.publish("block", "001", "ours.block.Block", DIRECTORY, granted),
               Status::PeerClosed);
 }

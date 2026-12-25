@@ -30,8 +30,9 @@ from ours import ROOT
 from ours.common import host_gate
 from ours.emu import instances as emu_instances, qemu as qemu_boot
 from ours.emu.logdir import log_directory
-from ours.test import ledger, profiles, selection as named_tests
+from ours.test import ledger, plan, profiles, scopes, selection as named_tests
 from ours.test.boot import Boot
+from ours.test.debugger import SOURCES as DEBUGGER_SOURCES, run_debugger_check
 from ours.test.host import HostTests
 from ours.test.kernel import run_kernel_tests
 from ours.test.serial_log import IMAGES
@@ -47,6 +48,30 @@ MACHINE_FLAGS = (*profiles.MACHINE, "disk")
 
 def repo_root() -> Path:
     return ROOT
+
+
+def boot_changed_paths(root: Path) -> list[str]:
+    """Uncommitted paths that require boot verification (excluding docs,
+    tools-only files, and comment-only C/C++ edits). Empty outside a git repo."""
+    try:
+        paths = plan.changed_files(root)
+    except (subprocess.CalledProcessError, OSError):
+        return []
+    return plan.boot_paths(root, paths)
+
+
+def resolve_ktest_plan(root: Path, args: argparse.Namespace) -> scopes.KtestPlan:
+    if args.all:
+        return scopes.KtestPlan("all", (), ("all",))
+    if args.no_ktest:
+        return scopes.KtestPlan("none", (), ("--no-ktest",))
+    if args.ktest:
+        return scopes.KtestPlan("suites", tuple(dict.fromkeys(args.ktest)), ("--ktest",))
+    if (root / scopes.FILE).is_file():
+        declared = scopes.load(root)
+        changed = boot_changed_paths(root)
+        return scopes.resolve(root, changed, declared) if changed else scopes.smoke_plan(declared)
+    return scopes.KtestPlan("all", (), ("all",))
 
 
 def builds_numa(root: Path, out: Path) -> bool:
@@ -142,7 +167,7 @@ def run_named(root: Path, out: Path, args: argparse.Namespace) -> int:
 
 
 def run_check(root: Path, out: Path, args: argparse.Namespace) -> int:
-    """The whole check: the host tests, both images, the kernel's tests."""
+    """The check: host tests, boots, and the selected kernel tests."""
     # The build slot covers the build and the host tests, both of them work
     # for every core. The boots come after and take QEMU slots, so this script
     # never holds one kind while it waits for the other.
@@ -151,6 +176,10 @@ def run_check(root: Path, out: Path, args: argparse.Namespace) -> int:
             return 1
     logdir = log_directory("ours-verify", out)
     logdir.mkdir(parents=True, exist_ok=True)
+    ktest_plan = getattr(args, "ktest_plan", None) or resolve_ktest_plan(root, args)
+    use_cache = not (getattr(args, "force", False) or getattr(args, "all", False)
+                     or args.repeat > 1)
+    shim = out / qemu_boot.SHIM
 
     def once() -> bool:
         profile = args.chosen
@@ -168,30 +197,80 @@ def run_check(root: Path, out: Path, args: argparse.Namespace) -> int:
                 tests.start()
                 tests.finish()
 
+        passed: dict[str, bool] = {}
+        to_boot: list[tuple[Boot, str | None]] = []
+        for b in boots:
+            b_key = ledger.artifact_key(f"boot-{b.tag}", [b.image, shim], os.environ)
+            if use_cache and ledger.boot_passed(b_key):
+                print(f"{b.tag:<10} SKIP  unchanged image already passed")
+                passed[b.tag] = True
+            else:
+                to_boot.append((b, b_key))
+
         # Both at once: two boots that each held one slot and waited for the
         # other would wait for ever.
-        for b, slot in zip(boots, emu_instances.acquire(len(boots)) if boots else []):
+        for (b, _), slot in zip(to_boot, emu_instances.acquire(len(to_boot)) if to_boot else []):
             b.slots = [slot]
-        for b in boots:
+        for b, _ in to_boot:
             b.start()
-        pending = list(boots)
+        pending = [b for b, _ in to_boot]
         while pending:
             pending = [b for b in pending if not b.poll()]
             time.sleep(0.2)
-        for b in boots:
+        for b, _ in to_boot:
             b.finish()
 
-        passed = {b.tag: b.report() for b in boots}
+        for b, b_key in to_boot:
+            ok = b.report()
+            passed[b.tag] = ok
+            if ok:
+                ledger.record_boot(b_key, root)
+
         results = list(passed.values())
         if tests is not None:
             results.append(tests.report())
         if "dbg" in passed and "ktest" in profile.run and not args.no_tests:
             if not passed["dbg"]:
                 print(f"{'ktest':<10} SKIP  the dbg image did not boot")
+            elif ktest_plan.mode == "none":
+                why = ", ".join(ktest_plan.reasons) or "disabled"
+                print(f"{'ktest':<10} SKIP  {why} (pass --all for full suite)")
             else:
-                results.append(run_kernel_tests(root, out, logdir, args.timeout, args.ktest_skip))
-        if boots:
-            print(f"logs       {logdir}/{{{','.join(b.tag for b in boots)}}}.log")
+                k_key = ledger.artifact_key("ktest", [out / named_tests.KERNEL_ELF, shim],
+                                            os.environ)
+                if ktest_plan.mode == "suites":
+                    wanted = list(ktest_plan.suites)
+                    missing = ledger.ktest_missing(k_key, wanted) if use_cache else wanted
+                    scope_label = f"scope: {', '.join(ktest_plan.reasons)} ({len(missing)} suite(s))"
+                    if not missing:
+                        print(f"{'ktest':<10} SKIP  {', '.join(ktest_plan.reasons)} already passed "
+                              "on this kernel ELF")
+                    else:
+                        ok = run_kernel_tests(root, out, logdir, args.timeout, args.ktest_skip,
+                                              suites=missing, label=scope_label)
+                        results.append(ok)
+                        if ok and not args.ktest_skip:
+                            ledger.record_ktest(k_key, missing, root)
+                else:
+                    ok = run_kernel_tests(root, out, logdir, args.timeout, args.ktest_skip)
+                    results.append(ok)
+                    if ok and not args.ktest_skip:
+                        ledger.record_ktest(k_key, None, root)
+        # The debugger's commands read the kernel's own structures. Which
+        # kernel tests are run says nothing about them, so their check is
+        # remembered on its own: a new kernel or new commands run it again.
+        if passed.get("dbg") and "ktest" in profile.run and not args.no_tests:
+            d_key = ledger.artifact_key(
+                "debugger", [out / named_tests.KERNEL_ELF, shim, *DEBUGGER_SOURCES], os.environ)
+            if use_cache and ledger.boot_passed(d_key):
+                print(f"{'debugger':<10} SKIP  unchanged kernel and commands already passed")
+            else:
+                ok = run_debugger_check(root, out, logdir, args.timeout)
+                results.append(ok)
+                if ok:
+                    ledger.record_boot(d_key, root)
+        if to_boot:
+            print(f"logs       {logdir}/{{{','.join(b.tag for b, _ in to_boot)}}}.log")
         return all(results)
 
     return repeated(args.repeat, once)
@@ -214,6 +293,14 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--no-tests", action="store_true", help="skip the host tests and the kernel tests")
     parser.add_argument("--no-host-tests", action="store_true",
                         help="skip only the host tests, for a caller that runs them itself")
+    parser.add_argument("--all", action="store_true",
+                        help="run every kernel test and bypass artifact-hash skips")
+    parser.add_argument("--no-ktest", action="store_true",
+                        help="run host tests and boots, skip the kernel tests")
+    parser.add_argument("--ktest", action="append", default=[], metavar="Suite",
+                        help="run only this kernel test suite (or pattern) after boots; repeat for several")
+    parser.add_argument("--force", action="store_true",
+                        help="bypass artifact-hash skips and run boots and ktest fresh")
     parser.add_argument("--ktest-skip", action="append", default=[], metavar="Suite.Name",
                         help="leave this kernel test out of the ktest run; repeat for several")
     parser.add_argument("--profile", default="default", metavar="NAME",
@@ -234,9 +321,14 @@ def main(argv: list[str]) -> int:
                         help="run only these tests: Suite.Case, or a host program's //label; "
                              "`*` may stand in either")
     args = parser.parse_intermixed_args(with_numa_counts(argv))
-    if args.names and (args.only or args.no_tests or args.no_host_tests or args.ktest_skip):
-        parser.error("test names do not mix with --only, --no-tests, --no-host-tests "
-                     "or --ktest-skip")
+    if args.names and (args.only or args.no_tests or args.no_host_tests or args.ktest_skip
+                       or args.all or args.no_ktest or args.ktest):
+        parser.error("test names do not mix with --only, --no-tests, --no-host-tests, "
+                     "--all, --no-ktest, --ktest or --ktest-skip")
+    if args.all and (args.no_ktest or args.ktest or args.no_tests):
+        parser.error("--all does not mix with --no-ktest, --ktest or --no-tests")
+    if args.no_ktest and (args.ktest or args.ktest_skip):
+        parser.error("--no-ktest does not mix with --ktest or --ktest-skip")
     if args.repeat < 1:
         parser.error("--repeat takes a number of runs, 1 or more")
 
@@ -284,10 +376,12 @@ def main(argv: list[str]) -> int:
         print(f"{'profile':<10} building in {os.path.relpath(out, root)}")
     # A pass of the whole check is remembered for `./ours commit`, unless the
     # tree changed under it: other sessions edit while it runs.
-    whole = not (args.names or args.only or args.no_tests or args.no_host_tests or args.no_build) \
-        and profile.name == "default"
-    before = ledger.digest(root) if whole else None
+    args.ktest_plan = None if args.names else resolve_ktest_plan(root, args)
+    recordable = not (args.names or args.only or args.no_tests or args.no_host_tests
+                      or args.no_build or args.ktest_skip) and profile.name == "default"
+    before = ledger.digest(root) if recordable else None
     status = (run_named if args.names else run_check)(root, out, args)
     if status == 0 and before and ledger.digest(root) == before:
-        ledger.record(ledger.key(before, root, out, os.environ), args.ktest_skip, root)
+        ledger.record_plan(ledger.key(before, root, out, os.environ),
+                           args.ktest_plan.mode, args.ktest_plan.suites, root)
     return status

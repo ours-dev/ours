@@ -22,6 +22,7 @@ source_set("ddk") {
 cpp_interface("headers") {
   public = [ "include/ddk/ddk.hpp" ]
   public_deps = [
+    "//system/lib/event_ring:headers",
     "//system/lib/loop:headers",
     "//system/lib/ort:headers",
     "//system/lib/protocols",

@@ -21,6 +21,47 @@
   dispatcher is the work to do. For new syscalls, first identify and plan the
   service objects they need, broadly: objects, interfaces and tests.
 
+## Badges and revocation on handles
+
+A departure from the reference system, which cuts a client off only by closing
+the server's end of its channel (user decision, 2026-12-22,
+`.agents/tasks/capability-merge/DESIGN.md`).
+
+- A badged mint stamps a handle; duplicates and transfers keep the badge, and
+  a badged handle is never badged again. So a revocation is one flag.
+- A revoked handle answers `BadHandle` to every use and can still be closed.
+  `HandleTable::lookup_locked` refuses it, so a new path is safe by default;
+  only paths that take a handle away use `lookup_any_locked`.
+- Code that makes a handle from another one must carry the badge
+  (`Handle::clone`, `Handle::replace`), never `Handle::make` on its object:
+  that would hand a revoked holder a fresh handle.
+- An endpoint is a dispatcher that holds numbers its attachers chose and knows
+  nothing of rings; a dead worker is skipped on selection and pruned on attach.
+- Whatever outlives the lookup keeps the badge's serial, and records it under
+  the lock the revoker's pass takes, after checking the flag there
+  (`EventBroker::revoke_badge`).
+
+## Channel + Port vs EventRing
+
+Settled division of labor (user decision, 2026-12-25): the two mechanisms are
+complementary and do not replace each other. Both share one `HandleTable`, one
+`Uandle`/`Rights`/`Badge` model, and the same underlying dispatchers
+(`VmoDispatcher`, `InterruptDispatcher`, `TimerDispatcher`).
+
+- **`Channel` + `Port` (`loop`, `ioservice`, `rpc`)** is the control-plane and
+  general-service IPC layer: service discovery, component bring-up,
+  filesystem/control protocols, exception delivery, pager requests, and
+  variable-length peer-to-peer messages (up to 4 KiB + 64 handles) with no
+  pinned-page footprint or system-wide ring limit. Do not migrate `init`,
+  `loop::Loop`, `ioservice`, or low-rate control services onto `EventRing`.
+- **`EventRing` + `Endpoint` (`event_ring_create`, `event_ring_enter`,
+  `endpoint_create`, `timer_create`)** is the batched high-rate data-plane and
+  async interrupt/timer mechanism: fixed 64-byte SQ/CQ descriptors paired with
+  `FrameSlice` VMO zero-copy transfers, single-trap batching of IRQ ack +
+  submission + wait, and multi-client fan-in distinguished by handle badges. Do
+  not rebuild variable-length channel semantics or general `Port` handle waits
+  inside `EventRing`.
+
 ## Syscalls only through the vDSO
 
 - No user program contains a `syscall` instruction; the vDSO is the only code
