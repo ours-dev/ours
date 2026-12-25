@@ -6,8 +6,9 @@
     ./ours ci artifacts [--out DIR] [--dest DIR]
     ./ours ci all --base REV [--out DIR] [--timeout SECONDS] [--dest DIR]
     ./ours ci release [--out DIR] [--timeout SECONDS] [--dest DIR]
+    ./ours ci nightly [--timeout SECONDS]
 
-The workflow under .github/workflows only checks out, restores caches and calls
+The workflows under .github/workflows only check out, restore caches and call
 this, so a red run is reproduced by running the same command locally.
 
 check: the pre-commit checks, over everything since REV instead of over the
@@ -42,6 +43,10 @@ together; the exit status is 1 if any failed.
 release: verify and artifacts, for a version tag. There is no check: a tag has
 no "before" to diff against, and the commit it names was checked when it was
 pushed.
+
+nightly: the boots too heavy for every push, `./ours test --profile` for each
+of NIGHTLY, each in out/ci-<profile>.x86 and each run whatever the one before
+it found. It leaves out the kernel tests `verify` leaves out.
 """
 from __future__ import annotations
 
@@ -74,6 +79,8 @@ DEFAULT_TIMEOUT = 180
 # the test fails there with nothing wrong in the kernel. It still runs in every
 # local `./ours test`; docs/repairs/261215/ci.md records the gap.
 KTEST_SKIPPED = ("Timer.ForwardLatenessHoldOffAndRestartCancel",)
+# What the nightly run boots, as (profile of build/profiles.json, its flags).
+NIGHTLY = (("high-mem", ("--no-tests",)), ("numa", ()))
 # What GitHub sends as the "before" commit of a branch's first push.
 NO_COMMIT = "0" * 40
 # The lines of history a new branch can have been cut from, as ref prefixes
@@ -219,11 +226,22 @@ def check(base: str) -> bool:
     return all(results)
 
 
-def verify(out: str, timeout: float) -> bool:
+def runner_test(out: str, timeout: float, *flags: str) -> list[str]:
+    """`./ours test` as a CI runner runs it: without KTEST_SKIPPED."""
     skip = [flag for name in KTEST_SKIPPED for flag in ("--ktest-skip", name)]
-    return run_step("verify", [*command("test"),
-                               "--out", out, "--product", PRODUCT,
-                               "--timeout", str(timeout), *skip])
+    return [*command("test"), "--out", out, "--product", PRODUCT,
+            "--timeout", str(timeout), *skip, *flags]
+
+
+def verify(out: str, timeout: float) -> bool:
+    return run_step("verify", runner_test(out, timeout))
+
+
+def nightly(timeout: float) -> bool:
+    # A list, so that every profile runs before any failure is answered.
+    return all([run_step(profile, runner_test(f"out/ci-{profile}.x86", timeout,
+                                              "--profile", profile, *flags))
+                for profile, flags in NIGHTLY])
 
 
 def copy(source: Path, target: Path, missing: list[str]) -> None:
@@ -284,14 +302,14 @@ def artifacts(out: str, dest: str) -> bool:
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
-    for name in ("check", "verify", "artifacts", "all", "release"):
+    for name in ("check", "verify", "artifacts", "all", "release", "nightly"):
         command = sub.add_parser(name)
         if name in ("check", "all"):
             command.add_argument("--base", required=True,
                                  help="the revision the push or pull request starts from")
         if name in ("verify", "artifacts", "all", "release"):
             command.add_argument("--out", default=DEFAULT_OUT, help=f"build directory (default: {DEFAULT_OUT})")
-        if name in ("verify", "all", "release"):
+        if name in ("verify", "all", "release", "nightly"):
             command.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT,
                                  help=f"seconds per boot (default: {DEFAULT_TIMEOUT})")
         if name in ("artifacts", "all", "release"):
@@ -305,5 +323,7 @@ def main(argv: list[str]) -> int:
         results.append(verify(args.out, args.timeout))
     if args.command in ("artifacts", "all", "release"):
         results.append(artifacts(args.out, args.dest))
+    if args.command == "nightly":
+        results.append(nightly(args.timeout))
     return 0 if all(results) else 1
 
