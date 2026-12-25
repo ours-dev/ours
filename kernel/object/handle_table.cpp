@@ -242,14 +242,18 @@ auto HandleTable::mint(ours::Uandle const value, Rights const mask, u64 const ba
         rights = rights & mask;
     }
 
+    auto target = source->dispatcher()->mint_target();
+    if (!target) {
+        target = source->dispatcher();
+    }
     if (badge == 0u) {
-        *out = Handle::clone(source, rights);
+        *out = Handle::mint(source, ustl::move(target), rights, source->badge());
     } else {
         auto made = ustl::Arc<Badge>::adopt(new (mm::ALLOC_KERNEL) Badge(badge));
         if (!made) {
             return Status::NoMemory;
         }
-        *out = Handle::mint(source, rights & ~Rights::Mint, ustl::move(made));
+        *out = Handle::mint(source, ustl::move(target), rights & ~Rights::Mint, ustl::move(made));
     }
     if (!*out) {
         return Status::NoResource;

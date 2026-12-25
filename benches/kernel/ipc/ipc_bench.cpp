@@ -497,6 +497,8 @@ namespace {
 
     struct KernelEventRingFixture {
         ScopedDomainCleanup domain_guard{};
+        ustl::Arc<HandleTable> server_table{};
+        ustl::Arc<HandleTable> client_table{};
         ours::Uandle server_cap = ours::Uandle::Invalid;
         ours::Uandle client_cap = ours::Uandle::Invalid;
         ours::Uandle client_frame_cap = ours::Uandle::Invalid;
@@ -533,6 +535,8 @@ namespace {
                 aspace.unmap_range(client_frame_va, PAYLOAD_FRAME_VMO_BYTES);
                 client_frame_va = VirtAddr{0};
             }
+            server_table.reset();
+            client_table.reset();
             server_vmo.reset(ustl::Arc<VmoDispatcher>());
             client_vmo.reset(ustl::Arc<VmoDispatcher>());
             frame_vmo.reset(ustl::Arc<VmoDispatcher>());
@@ -548,21 +552,50 @@ namespace {
             client_send_caps.fill(ours::Uandle::Invalid);
             totals.fill(0);
 
+            server_table = ustl::Arc<HandleTable>::adopt(new (mm::ALLOC_KERNEL) HandleTable());
+            client_table = ustl::Arc<HandleTable>::adopt(new (mm::ALLOC_KERNEL) HandleTable());
+            if (!server_table || !client_table) {
+                return Status::NoMemory;
+            }
             auto &broker = EventBroker::global();
+            if (auto const st = broker.bind_handle_table(BENCH_SERVER_DOMAIN, server_table);
+                st != Status::Ok) {
+                return st;
+            }
+            if (auto const st = broker.bind_handle_table(BENCH_CLIENT_DOMAIN, client_table);
+                st != Status::Ok) {
+                return st;
+            }
+
+            KernelHandle<object::EventRingDispatcher> server_ring;
+            Rights server_ring_rights = Rights::None;
             Rights s_rights = Rights::None;
+            if (auto const st = broker.create_ring(BENCH_SERVER_DOMAIN, RingCreateOptions::None,
+                                                   &server_ring, &server_ring_rights, &server_vmo,
+                                                   &s_rights, nullptr, &server_sandbox_tok);
+                st != Status::Ok) {
+                return st;
+            }
+            auto server_h = Handle::make_uncharged(server_ring.release(), server_ring_rights);
+            if (!server_h) {
+                return Status::NoResource;
+            }
+            server_cap = server_table->add(ustl::move(server_h));
+
+            KernelHandle<object::EventRingDispatcher> client_ring;
+            Rights client_ring_rights = Rights::None;
             Rights c_rights = Rights::None;
-            if (auto const st =
-                    broker.create_ring(BENCH_SERVER_DOMAIN, RingCreateOptions::None, &server_cap,
-                                       &server_vmo, &s_rights, nullptr, &server_sandbox_tok);
+            if (auto const st = broker.create_ring(BENCH_CLIENT_DOMAIN, RingCreateOptions::None,
+                                                   &client_ring, &client_ring_rights, &client_vmo,
+                                                   &c_rights, nullptr, &client_sandbox_tok);
                 st != Status::Ok) {
                 return st;
             }
-            if (auto const st =
-                    broker.create_ring(BENCH_CLIENT_DOMAIN, RingCreateOptions::None, &client_cap,
-                                       &client_vmo, &c_rights, nullptr, &client_sandbox_tok);
-                st != Status::Ok) {
-                return st;
+            auto client_h = Handle::make_uncharged(client_ring.release(), client_ring_rights);
+            if (!client_h) {
+                return Status::NoResource;
             }
+            client_cap = client_table->add(ustl::move(client_h));
             if (auto const st =
                     aspace.map_prefaulted(server_vmo.dispatcher()->vmo(), EVENT_RING_VMO_BYTES,
                                           /*writable=*/true, &server_ring_va);
@@ -578,20 +611,22 @@ namespace {
 
             for (usize i = 0; i < clients; ++i) {
                 auto const badge = static_cast<u64>(i + 1u);
-                if (auto const st = broker.mint_handle(
-                        BENCH_SERVER_DOMAIN, server_cap,
-                        ours::Rights::Write | (ours::Rights::Transfer | ours::Rights::Duplicate),
-                        badge, &server_session_caps[i], &server_sandbox_tok);
+                ustl::Box<Handle> minted;
+                if (auto const st = server_table->mint(server_cap,
+                                                       Rights::Write | Rights::Transfer |
+                                                           Rights::Duplicate | Rights::Destroy,
+                                                       badge, &minted);
                     st != Status::Ok) {
                     return st;
                 }
-                if (auto const st = broker.grant_cap(BENCH_SERVER_DOMAIN, server_session_caps[i],
-                                                     ours::Rights::Write, /*badge=*/0,
-                                                     BENCH_CLIENT_DOMAIN, &client_send_caps[i],
-                                                     &server_sandbox_tok, &client_sandbox_tok);
+                server_session_caps[i] = server_table->add(ustl::move(minted));
+                ustl::Box<Handle> dup;
+                if (auto const st =
+                        server_table->duplicate(server_session_caps[i], Rights::Write, &dup);
                     st != Status::Ok) {
                     return st;
                 }
+                client_send_caps[i] = client_table->add(ustl::move(dup));
             }
 
             if (with_frame) {
@@ -701,8 +736,8 @@ namespace {
                         }
                     }
                     ++transitions; // uandle_close releasing temporary read-only FrameObject slot
-                    auto _ = broker.revoke_handle(BENCH_SERVER_DOMAIN, ro_cap,
-                                                  ours::Uandle::Invalid, &server_sandbox_tok);
+                    auto _ = broker.revoke_handle(BENCH_SERVER_DOMAIN, ro_cap, nullptr,
+                                                  &server_sandbox_tok);
                     auto const idx = static_cast<usize>(badge - 1u);
                     totals[idx] ^= digest;
                     co_return BenchResp{.result = digest, .echoed_badge = badge};
@@ -1236,34 +1271,52 @@ namespace {
         constexpr usize TOTAL_SESSIONS = LIFECYCLE_CYCLES_PER_ROUND * FAN_IN_CLIENTS;
         u64 revoked_sessions = 0;
 
+        ustl::Arc<object::EventRingDispatcher> server_ring_disp;
+        if (auto const st =
+                fx.server_table->get_dispatcher(fx.server_cap, Rights::Read, &server_ring_disp);
+            st != Status::Ok) {
+            return st;
+        }
         auto const start = time::SteadyClock::now();
         for (usize cycle = 0; cycle < LIFECYCLE_CYCLES_PER_ROUND; ++cycle) {
             for (usize i = 0; i < FAN_IN_CLIENTS; ++i) {
-                ++fx.transitions; // uandle_mint + grant
+                ++fx.transitions; // uandle_mint + duplicate
                 auto const badge = static_cast<u64>(i + 1u);
-                if (auto const st = broker.mint_handle(
-                        BENCH_SERVER_DOMAIN, fx.server_cap,
-                        ours::Rights::Write | (ours::Rights::Transfer | ours::Rights::Duplicate),
-                        badge, &fx.server_session_caps[i], &fx.server_sandbox_tok);
+                ustl::Box<Handle> minted;
+                if (auto const st = fx.server_table->mint(fx.server_cap,
+                                                          Rights::Write | Rights::Transfer |
+                                                              Rights::Duplicate | Rights::Destroy,
+                                                          badge, &minted);
                     st != Status::Ok) {
                     return st;
                 }
-                if (auto const st = broker.grant_cap(
-                        BENCH_SERVER_DOMAIN, fx.server_session_caps[i], ours::Rights::Write,
-                        /*badge=*/0, BENCH_CLIENT_DOMAIN, &fx.client_send_caps[i],
-                        &fx.server_sandbox_tok, &fx.client_sandbox_tok);
+                fx.server_session_caps[i] = fx.server_table->add(ustl::move(minted));
+                ustl::Box<Handle> dup;
+                if (auto const st =
+                        fx.server_table->duplicate(fx.server_session_caps[i], Rights::Write, &dup);
                     st != Status::Ok) {
                     return st;
                 }
+                fx.client_send_caps[i] = fx.client_table->add(ustl::move(dup));
             }
             for (usize i = 0; i < FAN_IN_CLIENTS; ++i) {
-                ++fx.transitions; // sys_uandle_revoke cascading sweep + BadgeRevoked notice
+                ++fx.transitions; // sys_uandle_revoke + BadgeRevoked notice
+                object::RevocationTarget target;
                 if (auto const st =
-                        broker.revoke_handle(BENCH_SERVER_DOMAIN, fx.server_session_caps[i],
-                                             fx.server_cap, &fx.server_sandbox_tok);
+                        fx.server_table->get_revocable(fx.server_session_caps[i], &target);
                     st != Status::Ok) {
                     return st;
                 }
+                auto const badge = target.badge->value();
+                if (auto const st = broker.revoke_badge(target); st != Status::Ok) {
+                    return st;
+                }
+                if (auto const st = broker.post_badge_revoked(*server_ring_disp, badge);
+                    st != Status::Ok) {
+                    return st;
+                }
+                auto _ = fx.server_table->close(fx.server_session_caps[i]);
+                auto _ = fx.client_table->close(fx.client_send_caps[i]);
                 if (((i + 1u) % EVENT_RING_CAPACITY) == 0u) {
                     auto _ = server_ep.drain_cq(
                         EVENT_RING_CAPACITY, [&](::event_ring::CompletionEntry const &cqe) {
@@ -1468,22 +1521,12 @@ namespace {
         ustl::Arc<object::HandleTable> client;
         ours::Uandle endpoint = ours::Uandle::Invalid;
 
-        auto open() -> Status {
-            server =
-                ustl::Arc<object::HandleTable>::adopt(new (mm::ALLOC_KERNEL) object::HandleTable());
-            client =
-                ustl::Arc<object::HandleTable>::adopt(new (mm::ALLOC_KERNEL) object::HandleTable());
+        auto open(ustl::Arc<object::HandleTable> srv, ustl::Arc<object::HandleTable> cli)
+            -> Status {
+            server = ustl::move(srv);
+            client = ustl::move(cli);
             if (!server || !client) {
-                return Status::NoMemory;
-            }
-            auto &broker = EventBroker::global();
-            if (auto const st = broker.bind_handle_table(BENCH_SERVER_DOMAIN, server);
-                st != Status::Ok) {
-                return st;
-            }
-            if (auto const st = broker.bind_handle_table(BENCH_CLIENT_DOMAIN, client);
-                st != Status::Ok) {
-                return st;
+                return Status::InvArgs;
             }
             KernelHandle<object::EndpointDispatcher> made;
             Rights rights = Rights::None;
@@ -1521,7 +1564,7 @@ namespace {
         }
         auto &broker = EventBroker::global();
         BenchEndpoint endpoint;
-        if (auto const st = endpoint.open(); st != Status::Ok) {
+        if (auto const st = endpoint.open(fx.server_table, fx.client_table); st != Status::Ok) {
             return st;
         }
         auto &server_page = *reinterpret_cast<EventBroker::SharedPage *>(fx.server_ring_va);
@@ -1686,18 +1729,24 @@ namespace {
         }
         auto &broker = EventBroker::global();
         BenchEndpoint endpoint;
-        if (auto const st = endpoint.open(); st != Status::Ok) {
+        if (auto const st = endpoint.open(fx.server_table, fx.client_table); st != Status::Ok) {
             return st;
         }
-        ours::Uandle worker2_cap = ours::Uandle::Invalid;
+        KernelHandle<object::EventRingDispatcher> worker2_ring;
+        Rights w2_ring_rights = Rights::None;
         KernelHandle<VmoDispatcher> worker2_vmo{};
         Rights w2_rights = Rights::None;
-        if (auto const st =
-                broker.create_ring(BENCH_SERVER_DOMAIN, RingCreateOptions::None, &worker2_cap,
-                                   &worker2_vmo, &w2_rights, nullptr, &fx.server_sandbox_tok);
+        if (auto const st = broker.create_ring(BENCH_SERVER_DOMAIN, RingCreateOptions::None,
+                                               &worker2_ring, &w2_ring_rights, &worker2_vmo,
+                                               &w2_rights, nullptr, &fx.server_sandbox_tok);
             st != Status::Ok) {
             return st;
         }
+        auto w2_h = Handle::make_uncharged(worker2_ring.release(), w2_ring_rights);
+        if (!w2_h) {
+            return Status::NoResource;
+        }
+        ours::Uandle const worker2_cap = fx.server_table->add(ustl::move(w2_h));
         VirtAddr worker2_va = VirtAddr{0};
         if (auto const st =
                 aspace.map_prefaulted(worker2_vmo.dispatcher()->vmo(), EVENT_RING_VMO_BYTES,

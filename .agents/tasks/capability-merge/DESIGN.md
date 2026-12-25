@@ -149,6 +149,15 @@ A VMO and not a Channel is first (decided 2026-12-22). A channel handle carries 
 - A badge gets a serial number; a pending call records it. Revoking a badge scans the rings and fails the calls under its number, checked again under the server ring's `cq_lock` when a call is recorded. The `pending_calls` counter above is left out until measured.
 - An endpoint with no worker stays `Backpressured`, as today; `PeerClosed` is for step 2b.
 
+### Step 2b, as built (2026-12-25)
+
+- `object::EventRingDispatcher` in `kernel/object` (`ObjectType::EventRing = 65`), with default rights `Basic | Read | Write | Mint | Destroy`, owns the opaque packed ring id, a reference to its built-in `EndpointDispatcher`, a reference to its pinned backing `VmObject`, and an opaque teardown hook called in `on_zero_handles()`.
+- `Dispatcher::mint_target()` redirects `HandleTable::mint()` on an `EventRingDispatcher` handle (with or without a badge) to its built-in `EndpointDispatcher`, while `HandleTable::duplicate()` keeps the receiving `EventRingDispatcher` handle (D2).
+- `uandle_revoke` on an unbadged ring handle returns `Status::InvArgs` (D7); tearing down the ring happens when its last user handle closes via `on_zero_handles()`, which drains `sq_lock` before taking `m_lock` (`sq_lock -> m_lock -> cq_lock`), answers pending calls with `Status::PeerClosed`, unbinds bound actors, and releases the ring slot.
+- `select_endpoint_worker_fast` distinguishes zero live workers (`Rejected` -> `Status::PeerClosed`) from all live workers full (`Backpressured`).
+- `EventBroker` drops `m_rings`, `m_ring_vmos`, `RingMeta`, `find_ring_by_vmo_locked`, `validate_enter_cap`, and ring VMO import via `event_source_create` (D8). `kv_vault` now receives its duplicated `EventRingDispatcher` handle directly as `HandleType::User2`, and `EventBroker::enter_ring` lazily initializes `DomainCapSpace` on cold entry. `HandleTransfer` with `HANDLE_XFER_MINT_BADGE` now works on object handles via `HandleTable::mint()`.
+- The `EventRing` and `HandleRevoke` kernel tests, `shell` checks (`dbg` and `rel`), and `ipc.bench` are updated; `ipc.bench` measurements can follow in a dedicated benchmark pass.
+
 ### Counterparts
 A badge on a shared receiving end is seL4's `seL4_CNode_Mint`, and revoking it is `seL4_CNode_Revoke`. Zircon has neither: a server holds one channel per client and closes it. This is a departure from Zircon, to be recorded in the layering reference if accepted.
 

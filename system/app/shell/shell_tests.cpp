@@ -2124,7 +2124,7 @@ auto check_object_badge(ours::Uandle const vma) -> void {
     ok &= expect("shell: uandle_revoke(unbadged vmo) = ", ours::uandle_revoke(vmo, Uandle::Invalid),
                  Status::InvArgs);
     ok &= expect("shell: uandle_revoke(badged vmo, notify a vmo) = ",
-                 ours::uandle_revoke(badged, vmo), Status::BadHandle);
+                 ours::uandle_revoke(badged, vmo), Status::BadType);
     ok &= expect("shell: vmo_get_size(before the revoke) = ", ours::vmo_get_size(given, &size),
                  Status::Ok);
 
@@ -8100,15 +8100,21 @@ auto check_event_ring_service(ours::Uandle const vma) -> void {
     ok &=
         expect("shell: uandle_mint(alice badge) = ",
                ours::uandle_mint(server_cap, Rights::Write, ALICE_BADGE, &alice_send), Status::Ok);
-    ok &= expect("shell: uandle_mint(bob badge) = ",
-                 ours::uandle_mint(server_cap, Rights::Write, BOB_BADGE, &bob_send), Status::Ok);
+    ok &=
+        expect("shell: uandle_mint(bob badge) = ",
+               ours::uandle_mint(server_cap, Rights::Write | Rights::Destroy, BOB_BADGE, &bob_send),
+               Status::Ok);
     ok &= expect("shell: uandle_mint(re-badge stripped Mint) = ",
                  ours::uandle_mint(alice_send, Rights::Write, 0xFA4Eull, &bad_cap),
                  Status::AccessDenied);
-    ok &= expect("shell: ring_enter(Send-only cap, bad ptrs) = ",
+    ok &= expect("shell: uandle_revoke(unbadged server_cap) = ",
+                 ours::uandle_revoke(server_cap, Uandle::Invalid), Status::InvArgs);
+    ok &= expect("shell: uandle_revoke(alice without Destroy) = ",
+                 ours::uandle_revoke(alice_send, Uandle::Invalid), Status::AccessDenied);
+    ok &= expect("shell: ring_enter(Send-only endpoint, bad ptrs) = ",
                  ours::ring_enter(alice_send, 16, static_cast<RingEnterOptions>(1u << 7),
                                   reinterpret_cast<u32 *>(KERNEL), reinterpret_cast<u32 *>(KERNEL)),
-                 Status::AccessDenied);
+                 Status::BadType);
     ok &= expect("shell: ring_enter(server_cap, unknown option) = ",
                  ours::ring_enter(server_cap, 0, static_cast<RingEnterOptions>(1u << 7), &submitted,
                                   &cq_ready),
@@ -8288,6 +8294,7 @@ auto check_event_ring_service(ours::Uandle const vma) -> void {
     ok &= ours::uandle_close(vault_vmo) == Status::Ok;
     ok &= ours::uandle_close(client_vmo) == Status::Ok;
     ok &= ours::uandle_close(server_vmo) == Status::Ok;
+    ok &= ours::uandle_close(bob_send) == Status::Ok;
     ok &= ours::uandle_close(alice_send) == Status::Ok;
     ok &= ours::uandle_close(client_cap) == Status::Ok;
     ok &= ours::uandle_close(server_cap) == Status::Ok;
@@ -8313,10 +8320,11 @@ auto kv_vault_path() -> std::string_view {
 }
 
 /// Starts a fresh Ring-3 `kv_vault` service process under `inputs.job`, handing it duplicates of
-/// |ring_vmo| as `User0` and |vault_vmo| as `User1` on both `dev` (via `/svc/ours.process.Launcher`)
-/// and `dev.dbg_1` (via userboot's BootFS `launch_program`).
+/// |ring_vmo| as `User0`, |vault_vmo| as `User1`, and |server_ring| (without `Destroy`) as `User2`
+/// on both `dev` (via `/svc/ours.process.Launcher`) and `dev.dbg_1` (via userboot's BootFS
+/// `launch_program`).
 auto spawn_kv_vault_process(shell::tests::Inputs const &inputs, ours::Uandle const ring_vmo,
-                            ours::Uandle const vault_vmo)
+                            ours::Uandle const vault_vmo, ours::Uandle const server_ring)
     -> ustl::Result<ours::Uandle, ours::Status> {
     using ours::Rights;
     using ours::Status;
@@ -8328,13 +8336,33 @@ auto spawn_kv_vault_process(shell::tests::Inputs const &inputs, ours::Uandle con
 
     Uandle dup_ring = Uandle::Invalid;
     Uandle dup_vault = Uandle::Invalid;
+    Uandle dup_ring_cap = Uandle::Invalid;
+    auto const close_dups = [&]() {
+        if (dup_ring != Uandle::Invalid) {
+            auto _ = ours::uandle_close(dup_ring);
+        }
+        if (dup_vault != Uandle::Invalid) {
+            auto _ = ours::uandle_close(dup_vault);
+        }
+        if (dup_ring_cap != Uandle::Invalid) {
+            auto _ = ours::uandle_close(dup_ring_cap);
+        }
+    };
     if (auto const st = ours::uandle_duplicate(ring_vmo, Rights::SameRights, &dup_ring);
         st != Status::Ok) {
         return ustl::err(st);
     }
     if (auto const st = ours::uandle_duplicate(vault_vmo, Rights::SameRights, &dup_vault);
         st != Status::Ok) {
-        auto _ = ours::uandle_close(dup_ring);
+        close_dups();
+        return ustl::err(st);
+    }
+    if (auto const st = ours::uandle_duplicate(server_ring,
+                                               Rights::Read | Rights::Write | Rights::Transfer |
+                                                   Rights::Duplicate | Rights::Mint,
+                                               &dup_ring_cap);
+        st != Status::Ok) {
+        close_dups();
         return ustl::err(st);
     }
 
@@ -8342,8 +8370,7 @@ auto spawn_kv_vault_process(shell::tests::Inputs const &inputs, ours::Uandle con
         auto const file = fsio::open(kv_vault_path(),
                                      prot::io::Flags::PermReadBytes | prot::io::Flags::PermExecute);
         if (file.is_err()) {
-            auto _ = ours::uandle_close(dup_ring);
-            auto _ = ours::uandle_close(dup_vault);
+            close_dups();
             return ustl::err(file.unwrap_err());
         }
         auto const exec_vmo = fsio::get_backing_memory(
@@ -8351,16 +8378,14 @@ auto spawn_kv_vault_process(shell::tests::Inputs const &inputs, ours::Uandle con
                                prot::io::VmoFlags::PrivateClone);
         auto _ = ours::uandle_close(file.unwrap());
         if (exec_vmo.is_err()) {
-            auto _ = ours::uandle_close(dup_ring);
-            auto _ = ours::uandle_close(dup_vault);
+            close_dups();
             return ustl::err(exec_vmo.unwrap_err());
         }
 
         auto const launcher = connect_launcher();
         if (launcher.is_err()) {
             auto _ = ours::uandle_close(exec_vmo.unwrap());
-            auto _ = ours::uandle_close(dup_ring);
-            auto _ = ours::uandle_close(dup_vault);
+            close_dups();
             return ustl::err(launcher.unwrap_err());
         }
 
@@ -8372,24 +8397,23 @@ auto spawn_kv_vault_process(shell::tests::Inputs const &inputs, ours::Uandle con
             write_message(launcher.unwrap(), add_args_msg.unwrap()) != Status::Ok) {
             auto _ = ours::uandle_close(launcher.unwrap());
             auto _ = ours::uandle_close(exec_vmo.unwrap());
-            auto _ = ours::uandle_close(dup_ring);
-            auto _ = ours::uandle_close(dup_vault);
+            close_dups();
             return ustl::err(Status::InternalError);
         }
 
         prot::process::HandleInfo const hinfos[] = {
             {.handle = dup_ring, .id = ours::uandle_info(ours::HandleType::User0, 0)},
             {.handle = dup_vault, .id = ours::uandle_info(ours::HandleType::User1, 0)},
+            {.handle = dup_ring_cap, .id = ours::uandle_info(ours::HandleType::User2, 0)},
         };
         auto const add_handles_msg = prot::process::encode_add_handles(bytes, handles, hinfos);
         if (add_handles_msg.is_err()) {
             auto _ = ours::uandle_close(launcher.unwrap());
             auto _ = ours::uandle_close(exec_vmo.unwrap());
-            auto _ = ours::uandle_close(dup_ring);
-            auto _ = ours::uandle_close(dup_vault);
+            close_dups();
             return ustl::err(add_handles_msg.unwrap_err());
         }
-        // write_message consumes dup_ring and dup_vault whatever its return status.
+        // write_message consumes dup_ring, dup_vault, and dup_ring_cap whatever its return status.
         if (auto const st = write_message(launcher.unwrap(), add_handles_msg.unwrap());
             st != Status::Ok) {
             auto _ = ours::uandle_close(launcher.unwrap());
@@ -8442,8 +8466,7 @@ auto spawn_kv_vault_process(shell::tests::Inputs const &inputs, ours::Uandle con
     }
 
     if (inputs.launch_program == nullptr) {
-        auto _ = ours::uandle_close(dup_ring);
-        auto _ = ours::uandle_close(dup_vault);
+        close_dups();
         return ustl::err(Status::NotSupported);
     }
 
@@ -8452,14 +8475,14 @@ auto spawn_kv_vault_process(shell::tests::Inputs const &inputs, ours::Uandle con
     u32 const infos[] = {
         ours::uandle_info(ours::HandleType::User0, 0),
         ours::uandle_info(ours::HandleType::User1, 0),
+        ours::uandle_info(ours::HandleType::User2, 0),
         ours::uandle_info(ours::HandleType::VmaRoot, 0),
         ours::uandle_info(ours::HandleType::ProcSelf, 0),
     };
     std::string_view const args[] = {user_programs::KV_VAULT};
     if (auto const st = ours::encode_process_args(message, infos, args, {}, {}, &length);
         st != Status::Ok) {
-        auto _ = ours::uandle_close(dup_ring);
-        auto _ = ours::uandle_close(dup_vault);
+        close_dups();
         return ustl::err(st);
     }
 
@@ -8468,8 +8491,7 @@ auto spawn_kv_vault_process(shell::tests::Inputs const &inputs, ours::Uandle con
     if (auto const st =
             ours::channel_create(ours::ChannelCreateOptions::None, &bootstrap, &bootstrap_there);
         st != Status::Ok) {
-        auto _ = ours::uandle_close(dup_ring);
-        auto _ = ours::uandle_close(dup_vault);
+        close_dups();
         return ustl::err(st);
     }
 
@@ -8477,8 +8499,7 @@ auto spawn_kv_vault_process(shell::tests::Inputs const &inputs, ours::Uandle con
                                                user_programs::KV_VAULT, bootstrap_there);
     if (started.is_err()) {
         auto _ = ours::uandle_close(bootstrap);
-        auto _ = ours::uandle_close(dup_ring);
-        auto _ = ours::uandle_close(dup_vault);
+        close_dups();
         return ustl::err(started.unwrap_err());
     }
 
@@ -8489,8 +8510,7 @@ auto spawn_kv_vault_process(shell::tests::Inputs const &inputs, ours::Uandle con
         st != Status::Ok) {
         auto _ = ours::uandle_close(bootstrap);
         auto _ = ours::uandle_close(root_vma);
-        auto _ = ours::uandle_close(dup_ring);
-        auto _ = ours::uandle_close(dup_vault);
+        close_dups();
         auto _ = ours::task_kill(process);
         auto _ = ours::object_wait_one(process, ours::Signals::Terminated, ours::INSTANT_INFINITE,
                                        nullptr);
@@ -8498,7 +8518,7 @@ auto spawn_kv_vault_process(shell::tests::Inputs const &inputs, ours::Uandle con
         return ustl::err(st);
     }
 
-    Uandle handed[] = {dup_ring, dup_vault, root_vma, self_proc};
+    Uandle handed[] = {dup_ring, dup_vault, dup_ring_cap, root_vma, self_proc};
     auto const wrote = ours::channel_write(bootstrap, ours::ChannelWriteOptions::None, message,
                                            length, handed, static_cast<u32>(std::size(handed)));
     auto _ = ours::uandle_close(bootstrap);
@@ -8601,12 +8621,8 @@ auto check_kv_vault_multiprocess(shell::tests::Inputs const &inputs) -> void {
         return;
     }
 
-    ok &= expect("shell: event_source_create(ring VMO with Destroy) = ",
-                 ours::event_source_create(server_vmo, 0, Rights::Destroy,
-                                           reinterpret_cast<Uandle *>(KERNEL)),
-                 Status::AccessDenied);
-    ok &= expect("shell: event_source_create(ring VMO, non-zero aux) = ",
-                 ours::event_source_create(server_vmo, 7, Rights::Read, &bad_cap), Status::InvArgs);
+    ok &= expect("shell: event_source_create(vmo, non-zero aux) = ",
+                 ours::event_source_create(vault_vmo, 7, Rights::Read, &bad_cap), Status::InvArgs);
 
     Uandle imported_frame = Uandle::Invalid;
     ok &= expect(
@@ -8628,8 +8644,10 @@ auto check_kv_vault_multiprocess(shell::tests::Inputs const &inputs) -> void {
     ok &=
         expect("shell: kv_vault uandle_mint(alice) = ",
                ours::uandle_mint(server_cap, Rights::Write, ALICE_BADGE, &alice_send), Status::Ok);
-    ok &= expect("shell: kv_vault uandle_mint(bob) = ",
-                 ours::uandle_mint(server_cap, Rights::Write, BOB_BADGE, &bob_send), Status::Ok);
+    ok &=
+        expect("shell: kv_vault uandle_mint(bob) = ",
+               ours::uandle_mint(server_cap, Rights::Write | Rights::Destroy, BOB_BADGE, &bob_send),
+               Status::Ok);
 
     ours::VirtAddr client_addr{};
     ok &= expect("shell: kv_vault vma_map(client ring) = ",
@@ -8645,7 +8663,7 @@ auto check_kv_vault_multiprocess(shell::tests::Inputs const &inputs) -> void {
         Uandle alice_sub_send = Uandle::Invalid;
 
         // 2. Spawn Generation 1 of kv_vault in an isolated child process.
-        auto const gen1 = spawn_kv_vault_process(inputs, server_vmo, vault_vmo);
+        auto const gen1 = spawn_kv_vault_process(inputs, server_vmo, vault_vmo, server_cap);
         ok &= expect("shell: spawn_kv_vault_process(gen1) = ", status_of(gen1), Status::Ok);
         if (gen1.is_ok()) {
             auto const gen1_proc = gen1.unwrap();
@@ -8898,12 +8916,16 @@ auto check_kv_vault_multiprocess(shell::tests::Inputs const &inputs) -> void {
             ok &= ours::uandle_close(ep_cap) == Status::Ok;
             ok &= ours::uandle_close(gen1_proc) == Status::Ok;
 
-            // Sub-handles minted under gen1's domain quota were swept automatically on death!
-            ok &= expect("shell: uandle_revoke(swept gen1 sub-session) = ",
-                         ours::uandle_revoke(alice_sub_send, Uandle::Invalid), Status::BadHandle);
+            // The client's sub-session handle has no Destroy right, so the client cannot revoke it.
+            ok &=
+                expect("shell: uandle_revoke(gen1 sub-session without Destroy) = ",
+                       ours::uandle_revoke(alice_sub_send, Uandle::Invalid), Status::AccessDenied);
+            if (alice_sub_send != Uandle::Invalid) {
+                ok &= ours::uandle_close(alice_sub_send) == Status::Ok;
+            }
 
             // 4. Hot-respawn Generation 2 onto the surviving EventRing and StateVault VMOs!
-            auto const gen2 = spawn_kv_vault_process(inputs, server_vmo, vault_vmo);
+            auto const gen2 = spawn_kv_vault_process(inputs, server_vmo, vault_vmo, server_cap);
             ok &= expect("shell: spawn_kv_vault_process(gen2) = ", status_of(gen2), Status::Ok);
             if (gen2.is_ok()) {
                 auto const gen2_proc = gen2.unwrap();
@@ -8975,6 +8997,9 @@ auto check_kv_vault_multiprocess(shell::tests::Inputs const &inputs) -> void {
     }
     if (alice_send != Uandle::Invalid) {
         ok &= ours::uandle_close(alice_send) == Status::Ok;
+    }
+    if (bob_send != Uandle::Invalid) {
+        ok &= ours::uandle_close(bob_send) == Status::Ok;
     }
     ok &= ours::uandle_close(client_cap) == Status::Ok;
     ok &= ours::uandle_close(server_cap) == Status::Ok;

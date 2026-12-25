@@ -117,9 +117,12 @@ class Handle final {
     /// had |source| been the last handle. HandleTable::duplicate() is the caller that honours this.
     static auto clone(Self *source, Rights rights) -> ustl::Box<Self>;
 
-    /// clone() under a new badge: |source| carries none. Charged and empty as clone(), and under
-    /// the same rule for |source|.
-    static auto mint(Self *source, Rights rights, ustl::Arc<Badge> badge) -> ustl::Box<Self>;
+    /// Makes a derived handle from |source| pointing to |target| with |rights| and |badge|.
+    ///
+    /// Behavior: charged to the current process, so objects whose mint yields another object (an
+    /// EventRing yielding its endpoint) keep the same quota and badge rules.
+    static auto mint(Self *source, ustl::Arc<Dispatcher> target, Rights rights,
+                     ustl::Arc<Badge> badge) -> ustl::Box<Self>;
 
     /// The handle that takes |source|'s place, with rights the kernel chooses, which may be more
     /// than |source| grants: the same object under the same badge. |source| is the caller's, out
@@ -199,8 +202,9 @@ class Handle final {
     Handle(ustl::Arc<Dispatcher> dispatcher, Rights rights, u32 base_value,
            ustl::Arc<HandleAccount> account, ustl::Arc<Badge> badge);
 
-    /// Another handle to |source|'s object, for clone(), mint() and replace().
-    static auto copy_of(Self *source, Rights rights, ustl::Arc<Badge> badge) -> ustl::Box<Self>;
+    /// Another handle to |dispatcher|, for clone(), mint() and replace().
+    static auto copy_of(ustl::Arc<Dispatcher> dispatcher, Rights rights, ustl::Arc<Badge> badge)
+        -> ustl::Box<Self>;
 
     /// Claims an arena slot for a new handle; none when the arena is full.
     static auto reserve_slot() -> ustl::Option<u32>;

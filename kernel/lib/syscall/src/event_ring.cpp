@@ -6,6 +6,7 @@
 #include <event_ring_k/event_broker.hpp>
 #include <ours/event_ring.hpp>
 #include <ours/object/endpoint_dispatcher.hpp>
+#include <ours/object/event_ring_dispatcher.hpp>
 #include <ours/object/handle.hpp>
 #include <ours/object/handle_table.hpp>
 #include <ours/object/process_dispatcher.hpp>
@@ -88,34 +89,38 @@ auto ring_create(RingCreateOptions const options,
     auto cached_tok = before_tok;
     auto &broker = EventBroker::global();
 
-    ours::Uandle minted = ours::Uandle::Invalid;
+    KernelHandle<object::EventRingDispatcher> ring;
+    Rights ring_rights = Rights::None;
     KernelHandle<VmoDispatcher> vmo;
     Rights vmo_rights = Rights::None;
-    if (auto const st = broker.create_ring(domain_koid, options, &minted, &vmo, &vmo_rights,
-                                           nullptr, &cached_tok);
+    if (auto const st = broker.create_ring(domain_koid, options, &ring, &ring_rights, &vmo,
+                                           &vmo_rights, nullptr, &cached_tok);
         st != Status::Ok) {
         return st;
     }
     sync_sandbox_token(*process, before_tok, cached_tok);
 
-    auto handle =
+    auto ring_handle =
+        object::Handle::make(KernelHandle<object::Dispatcher>(ustl::move(ring)), ring_rights);
+    if (!ring_handle) {
+        return Status::NoResource;
+    }
+    auto vmo_handle =
         object::Handle::make(KernelHandle<object::Dispatcher>(ustl::move(vmo)), vmo_rights);
-    if (!handle) {
-        auto _ = broker.close_cap_handle(domain_koid, minted, &cached_tok);
+    if (!vmo_handle) {
         return Status::NoResource;
     }
 
     auto &table = process->handle_table();
-    if (auto const st = ring_out.copy_to_user(minted); st != Status::Ok) {
-        auto _ = broker.close_cap_handle(domain_koid, minted, &cached_tok);
+    if (auto const st = ring_out.copy_to_user(table.value_of(*ring_handle)); st != Status::Ok) {
         return st;
     }
-    if (auto const st = vmo_out.copy_to_user(table.value_of(*handle)); st != Status::Ok) {
-        auto _ = broker.close_cap_handle(domain_koid, minted, &cached_tok);
+    if (auto const st = vmo_out.copy_to_user(table.value_of(*vmo_handle)); st != Status::Ok) {
         return st;
     }
 
-    auto _ = table.add(ustl::move(handle));
+    auto _ = table.add(ustl::move(ring_handle));
+    auto _ = table.add(ustl::move(vmo_handle));
     return Status::Ok;
 }
 
@@ -149,23 +154,21 @@ namespace {
             return status;
         }
 
-        auto &broker = EventBroker::global();
-        auto const domain_koid = process.koid();
-        auto const before_tok = process.sandbox_token();
-        auto cached_tok = before_tok;
+        ustl::Arc<object::EventRingDispatcher> notify_disp;
         if (notify_ring != ours::Uandle::Invalid) {
-            if (auto const status = broker.check_notify_ring(domain_koid, notify_ring, &cached_tok);
+            if (auto const status =
+                    process.handle_table().get_dispatcher(notify_ring, Rights::Read, &notify_disp);
                 status != Status::Ok) {
                 return status;
             }
         }
 
+        auto &broker = EventBroker::global();
         auto const badge = target.badge->value();
         auto status = broker.revoke_badge(target);
-        if (status == Status::Ok && notify_ring != ours::Uandle::Invalid) {
-            status = broker.post_badge_revoked(domain_koid, notify_ring, badge, &cached_tok);
+        if (status == Status::Ok && notify_disp) {
+            status = broker.post_badge_revoked(*notify_disp, badge);
         }
-        sync_sandbox_token(process, before_tok, cached_tok);
         return status;
     }
 } // namespace
@@ -204,7 +207,7 @@ auto uandle_mint(ours::Uandle const src_handle, Rights const rights_mask, u64 co
         return st;
     }
     if (auto const st = out_handle.copy_to_user(derived); st != Status::Ok) {
-        auto _ = broker.revoke_handle(domain_koid, derived, ours::Uandle::Invalid, &cached_tok);
+        auto _ = broker.revoke_handle(domain_koid, derived, nullptr, &cached_tok);
         return st;
     }
     return Status::Ok;
@@ -219,10 +222,18 @@ auto uandle_revoke(ours::Uandle const target_handle, ours::Uandle const notify_r
     if (!event_ring_k::is_cap_uandle(target_handle)) {
         return revoke_object_badge(*process, target_handle, notify_ring);
     }
+    ustl::Arc<object::EventRingDispatcher> notify_disp;
+    if (notify_ring != ours::Uandle::Invalid) {
+        if (auto const status =
+                process->handle_table().get_dispatcher(notify_ring, Rights::Read, &notify_disp);
+            status != Status::Ok) {
+            return status;
+        }
+    }
     auto const before_tok = process->sandbox_token();
     auto cached_tok = before_tok;
-    auto const st = EventBroker::global().revoke_handle(process->koid(), target_handle, notify_ring,
-                                                        &cached_tok);
+    auto const st = EventBroker::global().revoke_handle(process->koid(), target_handle,
+                                                        notify_disp.as_ptr(), &cached_tok);
     sync_sandbox_token(*process, before_tok, cached_tok);
     return st;
 }
@@ -237,23 +248,12 @@ auto ring_enter(ours::Uandle const ring, u32 const max_submit, RingEnterOptions 
     if (process == nullptr) {
         return Status::BadState;
     }
-    auto const domain_koid = process->koid();
-    auto const before_tok = process->sandbox_token();
-    auto cached_tok = before_tok;
-    auto &broker = EventBroker::global();
 
-    if (auto const st = broker.validate_enter_cap(domain_koid, ring, &cached_tok);
+    ustl::Arc<object::EventRingDispatcher> ring_disp;
+    if (auto const st = process->handle_table().get_dispatcher(ring, Rights::Read, &ring_disp);
         st != Status::Ok) {
-        if (!event_ring_k::is_cap_uandle(ring) && ring != ours::Uandle::Invalid) {
-            ustl::Arc<object::Dispatcher> disp;
-            Rights held = Rights::None;
-            if (process->handle_table().get_untyped(ring, &disp, &held) == Status::Ok) {
-                return Status::BadType;
-            }
-        }
         return st;
     }
-    sync_sandbox_token(*process, before_tok, cached_tok);
 
     if (has_unknown_enter_options(options)) {
         return Status::InvArgs;
@@ -266,10 +266,16 @@ auto ring_enter(ours::Uandle const ring, u32 const max_submit, RingEnterOptions 
         return Status::InvArgs;
     }
 
+    auto const domain_koid = process->koid();
+    auto const before_tok = process->sandbox_token();
+    auto cached_tok = before_tok;
+    auto &broker = EventBroker::global();
+
     u32 submitted = 0;
     u32 cq_ready = 0;
-    auto const st = broker.enter_ring(domain_koid, ring, max_submit, options, deadline, &submitted,
-                                      &cq_ready, &cached_tok);
+    auto const st = broker.enter_ring(domain_koid, *ring_disp, ring, max_submit, options, deadline,
+                                      &submitted, &cq_ready, &cached_tok);
+    sync_sandbox_token(*process, before_tok, cached_tok);
     if (st != Status::Ok && st != Status::TimeOut && st != Status::ShouldWait) {
         return st;
     }

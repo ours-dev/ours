@@ -33,18 +33,10 @@ extern "C" auto main(int /*argc*/, char ** /*argv*/) -> int {
     auto const vma_root = ort::take_startup_handle(ours::HandleType::VmaRoot, 0);
     auto const ring_vmo = ort::take_startup_handle(ours::HandleType::User0, 0);
     auto const vault_vmo = ort::take_startup_handle(ours::HandleType::User1, 0);
+    auto const service_ring = ort::take_startup_handle(ours::HandleType::User2, 0);
     if (vma_root == Uandle::Invalid || ring_vmo == Uandle::Invalid ||
-        vault_vmo == Uandle::Invalid) {
+        vault_vmo == Uandle::Invalid || service_ring == Uandle::Invalid) {
         return 2;
-    }
-
-    // Create this worker's EventRing handle from the supervisor-supplied ring VMO without Destroy.
-    Uandle service_ring = Uandle::Invalid;
-    if (ours::event_source_create(ring_vmo, 0,
-                                  Rights::Read | Rights::Write | Rights::Transfer |
-                                      Rights::Duplicate | Rights::Mint,
-                                  &service_ring) != Status::Ok) {
-        return 3;
     }
 
     ours::VirtAddr ring_addr{};
@@ -54,7 +46,7 @@ extern "C" auto main(int /*argc*/, char ** /*argv*/) -> int {
         return 4;
     }
 
-    // Bootstrap VMO handles are no longer needed once mapped and imported into the CapTable.
+    // Bootstrap VMO handles are no longer needed once mapped.
     auto _ = ours::uandle_close(ring_vmo);
     auto _ = ours::uandle_close(vault_vmo);
 

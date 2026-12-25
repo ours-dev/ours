@@ -10,6 +10,7 @@
 #include <ours/mm/vm_object.hpp>
 #include <ours/object/dispatcher.hpp>
 #include <ours/object/endpoint_dispatcher.hpp>
+#include <ours/object/event_ring_dispatcher.hpp>
 #include <ours/object/handle.hpp>
 #include <ours/object/handle_table.hpp>
 #include <ours/object/observer.hpp>
@@ -107,23 +108,38 @@ class EventBroker final {
     [[nodiscard]]
     auto revoke_badge(object::RevocationTarget &target) -> Status;
 
-    /// Allocates a pinned physically contiguous shared VMO (`16..256` entries selected by
-    /// |options|), initializes its SQ/CQ headers and per-ring runtime state, registers an
-    /// `EventRing` entity under |domain_koid|'s quota, and mints its root `Uandle`.
+    /// Allocates a pinned shared-memory EventRing and its built-in EndpointDispatcher.
+    ///
+    /// Returns:
+    /// - `Status::Ok` with the new ring and VMO kernel handles populated.
+    /// - `Status::InvArgs` if |options| or an output pointer is invalid.
+    /// - `Status::NoResource` or `Status::NoMemory` if ring slots or backing pages are exhausted.
     [[nodiscard]]
-    auto create_ring(KoId domain_koid, RingCreateOptions options, ours::Uandle *out,
-                     object::KernelHandle<object::VmoDispatcher> *vmo_out, Rights *vmo_rights_out,
-                     SharedPage **page_out = nullptr, u64 *token_io = nullptr) -> Status;
+    auto create_ring(KoId domain_koid, RingCreateOptions options,
+                     object::KernelHandle<object::EventRingDispatcher> *ring_out,
+                     Rights *ring_rights_out, object::KernelHandle<object::VmoDispatcher> *vmo_out,
+                     Rights *vmo_rights_out, SharedPage **page_out = nullptr,
+                     u64 *token_io = nullptr) -> Status;
 
-    /// Checks whether |vmo| with |handle_rights| may be imported via `event_source_create` with
-    /// |rights_mask| (`AccessDenied` ahead of `InvArgs`).
+    /// Checks whether |vmo| with |handle_rights| may be imported as a `FrameObject` with
+    /// |rights_mask|.
+    ///
+    /// Returns:
+    /// - `Status::Ok` when the rights check passes.
+    /// - `Status::BadHandle` if |vmo| is null.
+    /// - `Status::AccessDenied` if |handle_rights| lacks `Rights::Read` or |rights_mask| exceeds
+    ///   what |handle_rights| allows.
     [[nodiscard]]
     auto precheck_import_vmo(ustl::Arc<mm::VmObject> const &vmo, Rights handle_rights,
                              Rights rights_mask) -> Status;
 
-    /// Imports |vmo| into |domain_koid| either as an `EventRing` handle (when |vmo| backs a live
-    /// pinned EventRing, capped to `RING_DEFAULT_RIGHTS & ~Rights::Destroy`) or as a `FrameObject`
-    /// handle bounded by |handle_rights|.
+    /// Imports |vmo| into |domain_koid| as a `FrameObject` handle bounded by |handle_rights|.
+    ///
+    /// Returns:
+    /// - `Status::Ok` with the imported capability handle written to |out|.
+    /// - `Status::InvArgs` if an argument or rights bit is invalid.
+    /// - `Status::AccessDenied` if |handle_rights| does not cover |rights_mask|.
+    /// - `Status::NoResource` if the frame pool or capability table is full.
     [[nodiscard]]
     auto import_vmo(KoId domain_koid, ustl::Arc<mm::VmObject> vmo, Rights handle_rights,
                     Rights rights_mask, ours::Uandle *out, u64 *token_io = nullptr) -> Status;
@@ -220,33 +236,48 @@ class EventBroker final {
                            ustl::Arc<mm::VmObject> *vmo_out, Rights *rights_out = nullptr,
                            u64 *token_io = nullptr) -> Status;
 
-    /// Revokes |target_handle| in |domain_koid|, sweeping derived session handles and one-shot
-    /// reply slots and optionally posting a `BadgeRevoked` completion onto |notify_ring|.
+    /// Revokes a `0b01` capability handle |target_handle| in |domain_koid| and optionally posts a
+    /// `BadgeRevoked` completion onto |notify_ring|.
+    ///
+    /// Returns:
+    /// - `Status::Ok` on revocation (and notification if requested).
+    /// - `Status::BadHandle` if |target_handle| or |notify_ring| is not live.
+    /// - `Status::ShouldWait` if |notify_ring|'s completion queue is full.
     [[nodiscard]]
-    auto revoke_handle(KoId domain_koid, ours::Uandle target_handle, ours::Uandle notify_ring,
+    auto revoke_handle(KoId domain_koid, ours::Uandle target_handle,
+                       object::EventRingDispatcher const *notify_ring = nullptr,
                        u64 *token_io = nullptr) -> Status;
 
-    /// Whether |notify_ring| can be told of a revocation: a ring of |domain_koid|'s that it
-    /// receives on. BadHandle > BadType > AccessDenied.
+    /// Posts a `BadgeRevoked` completion for |badge| onto |notify_ring|.
+    ///
+    /// Returns:
+    /// - `Status::Ok` when the notice was queued.
+    /// - `Status::BadHandle` if |notify_ring| is not live.
+    /// - `Status::ShouldWait` if the ring's completion queue is full.
     [[nodiscard]]
-    auto check_notify_ring(KoId domain_koid, ours::Uandle notify_ring, u64 *token_io = nullptr)
-        -> Status;
+    auto post_badge_revoked(object::EventRingDispatcher const &notify_ring, u64 badge) -> Status;
 
-    /// Posts a `BadgeRevoked` completion for |badge| onto |notify_ring|, checked again as
-    /// check_notify_ring() does.
+    /// Commits up to |max_submit| SQ entries from |ring| and optionally waits for send credits or
+    /// completions up to |deadline|.
+    ///
+    /// Returns:
+    /// - `Status::Ok` with delivered and ready counts written to |submitted_out| and
+    ///   |cq_ready_out|.
+    /// - `Status::InvArgs` on unknown |options| or null output pointers.
+    /// - `Status::BadHandle`, `Status::BadState`, `Status::TimeOut`, `Status::ShouldWait`,
+    ///   `Status::PeerClosed`, or `Status::Cancelled` on ring errors, timeouts, or teardown.
     [[nodiscard]]
-    auto post_badge_revoked(KoId domain_koid, ours::Uandle notify_ring, u64 badge,
-                            u64 *token_io = nullptr) -> Status;
+    auto enter_ring(KoId domain_koid, object::EventRingDispatcher const &ring,
+                    ours::Uandle ring_handle, u32 max_submit, RingEnterOptions options,
+                    Instant deadline, u32 *submitted_out, u32 *cq_ready_out,
+                    u64 *token_io = nullptr) -> Status;
 
-    /// Verifies that |ring_handle| in |domain_koid| names a live `EventRing` with `Rights::Read`
-    /// (`BadHandle > BadType > AccessDenied`) without acquiring the broker's global mutex.
-    [[nodiscard]]
-    auto validate_enter_cap(KoId domain_koid, ours::Uandle ring_handle, u64 *token_io = nullptr)
-        -> Status;
-
-    /// Commits up to |max_submit| SQ entries from |ring_handle| without acquiring the global broker
-    /// mutex on hot paths, honoring in-place backpressure (`RingEnterOptions::WaitSend`), atomic
-    /// `SQE_FLAG_CHAIN` transactions, and monotonic `deadline` timeouts (`RingEnterOptions::Wait`).
+    /// Resolves |ring_handle| in |domain_koid|'s handle table and enters it.
+    ///
+    /// Returns:
+    /// - `Status::BadHandle`, `Status::BadType`, or `Status::AccessDenied` if |ring_handle| does
+    ///   not name a readable `EventRingDispatcher`.
+    /// - Otherwise the result of entering the resolved ring.
     [[nodiscard]]
     auto enter_ring(KoId domain_koid, ours::Uandle ring_handle, u32 max_submit,
                     RingEnterOptions options, Instant deadline, u32 *submitted_out,
@@ -348,11 +379,10 @@ class EventBroker final {
         ecs_cap::CapTable<DOMAIN_CAP_SLOTS> caps{};
     };
 
-    struct RingMeta {
+    struct RingSlot {
+        bool occupied = false;
+        u32 generation = 1;
         DomainId owner{};
-        void *base = nullptr;
-        u32 capacity = 0;
-        u32 manage_refs = 1;
     };
 
     struct FrameMeta {
@@ -598,6 +628,18 @@ class EventBroker final {
     [[nodiscard]]
     auto resolve_domain_by_id_fast(DomainId id) const noexcept -> DomainCapSpace *;
 
+    static auto on_ring_zero_handles(void *context, u64 ring_id) -> void;
+
+    auto destroy_ring(u64 packed_ring_id) noexcept -> void;
+
+    TA_REQUIRES(m_lock)
+    [[nodiscard]]
+    auto allocate_ring_slot_locked(DomainId owner) noexcept -> ustl::Option<RingId>;
+
+    TA_REQUIRES(m_lock)
+    [[nodiscard]]
+    auto ring_slot_live_locked(RingId ring_id) const noexcept -> bool;
+
     auto activate_ring_runtime(RingId ring_id, DomainId owner, void *base, u32 capacity) noexcept
         -> void;
     auto teardown_ring_runtime(u32 ring_index) noexcept -> void;
@@ -639,28 +681,33 @@ class EventBroker final {
     auto resolve_endpoint(DomainCapSpace const &sender_space, ours::Uandle handle,
                           EndpointTarget *out) noexcept -> Status;
 
+    /// The live ring |handle| names in the submitter's table with Rights::Read.
+    [[nodiscard]]
+    auto resolve_ring(DomainCapSpace const &sender_space, ours::Uandle handle, RingId *out) noexcept
+        -> Status;
+
+    [[nodiscard]]
+    auto endpoint_has_live_worker(object::EndpointDispatcher const &endpoint) const noexcept
+        -> bool;
+
     [[nodiscard]]
     auto ring_is_live(RingId ring_id) const noexcept -> bool;
 
-    /// The ring |notify_ring| names in the domain of |domain_koid|, for a `BadgeRevoked` notice.
-    [[nodiscard]]
-    TA_REQUIRES(m_lock) auto resolve_notify_ring_locked(KoId domain_koid, ours::Uandle notify_ring,
-                                                        u64 *token_io, RingId *out) -> Status;
-
     /// Queues the `BadgeRevoked` completion for |badge| on the ring |ring_id|.
     [[nodiscard]]
-    TA_REQUIRES(m_lock) auto push_badge_revoked_locked(RingId ring_id, u64 badge) -> Status;
+    auto push_badge_revoked(RingId ring_id, u64 badge) -> Status;
 
     /// Why the Send |sqe| was not delivered.
     [[nodiscard]]
-    auto refusal_of(DomainCapSpace &sender_space, ::event_ring::SubmissionEntry const &sqe,
-                    bool chained) noexcept -> Status;
+    auto refusal_of(DomainCapSpace &sender_space, ours::Uandle source_ring_handle,
+                    ::event_ring::SubmissionEntry const &sqe, bool chained) noexcept -> Status;
 
     /// Answers with a failure every Send among |refused|, entries the kernel consumes without
     /// delivering them; |answered| has a bit for each that already has its completion. False,
     /// with nothing posted, when a reply ring has no slot: the entries must stay queued.
     [[nodiscard]]
     auto fail_refused_sends(DomainCapSpace &sender_space, RingId source_ring,
+                            ours::Uandle source_ring_handle,
                             std::span<::event_ring::SubmissionEntry const> refused, u32 answered,
                             RingId *blocked_ring_out) noexcept -> bool;
 
@@ -699,7 +746,7 @@ class EventBroker final {
 
     [[nodiscard]]
     auto commit_fast_inline_run(DomainCapSpace &sender_space, ecs_cap::QuotaId sender_quota,
-                                RingId source_ring,
+                                RingId source_ring, ours::Uandle source_ring_handle,
                                 std::span<::event_ring::SubmissionEntry const> sqes,
                                 u32 *committed_out, RingId *blocked_ring_out) noexcept
         -> RouteOutcome;
@@ -707,6 +754,7 @@ class EventBroker final {
     [[nodiscard]]
     auto commit_chain_transaction(DomainId sender_domain, DomainCapSpace &sender_space,
                                   ecs_cap::QuotaId sender_quota, RingId source_ring,
+                                  ours::Uandle source_ring_handle,
                                   std::span<::event_ring::SubmissionEntry const> chain,
                                   RingId *blocked_ring_out, u32 *answered_out) noexcept
         -> RouteOutcome;
@@ -734,9 +782,6 @@ class EventBroker final {
     auto drop_replies_for_ring_locked(RingId dead_ring) noexcept -> void;
 
     TA_REQUIRES(m_lock)
-    auto find_ring_by_vmo_locked(mm::VmObject const *vmo) const noexcept -> ustl::Option<RingId>;
-
-    TA_REQUIRES(m_lock)
     auto find_domain_locked(KoId domain_koid, u64 *token_io = nullptr) const noexcept
         -> ustl::Option<DomainId>;
 
@@ -759,7 +804,6 @@ class EventBroker final {
         std::array<u32, MAX_HW_TOKENS> hw{};
         std::array<u32, MAX_TIMERS> tm{};
         std::array<u32, MAX_SIGNALS> sig{};
-        std::array<u32, MAX_RINGS> rings{};
         std::array<u32, MAX_FRAMES> frames{};
         std::array<DomainId, MAX_DOMAINS> doms{};
     };
@@ -778,8 +822,7 @@ class EventBroker final {
     // quota mutations (create_root, derive, revoke, reclaim) serialize under m_lock.
     ecs_cap::QuotaLedger<MAX_QUOTAS> m_quotas{};
     ecs_cap::SoaObjectPool<DomainTag, MAX_DOMAINS, DomainMeta> m_domains TA_GUARDED(m_lock){};
-    ecs_cap::SoaObjectPool<RingTag, MAX_RINGS, RingMeta> m_rings TA_GUARDED(m_lock){};
-    std::array<ustl::Arc<mm::VmObject>, MAX_RINGS> m_ring_vmos TA_GUARDED(m_lock){};
+    std::array<RingSlot, MAX_RINGS> m_ring_slots TA_GUARDED(m_lock){};
     ecs_cap::SoaObjectPool<FrameTag, MAX_FRAMES, FrameMeta> m_frames TA_GUARDED(m_lock){};
     std::array<ustl::Arc<mm::VmObject>, MAX_FRAMES> m_frame_vmos TA_GUARDED(m_lock){};
     ecs_cap::SoaObjectPool<HwTokenTag, MAX_HW_TOKENS, HwTokenMeta> m_hw_tokens TA_GUARDED(m_lock){};

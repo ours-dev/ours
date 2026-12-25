@@ -122,6 +122,15 @@ class Dispatcher: public ustl::RefCounted<Dispatcher, ustl::sync::ThreadSafePoli
 
     virtual auto on_zero_handles() -> void {}
 
+    /// The object a mint from a handle to this one yields a handle to, or empty for this object.
+    ///
+    /// Behavior: an EventRing returns its endpoint so that senders do not keep a dead receiver
+    /// alive.
+    [[nodiscard]]
+    virtual auto mint_target() -> ustl::Arc<Dispatcher> {
+        return {};
+    }
+
     /// The koid of the object this one is bound to from its creation, for
     /// object_get_info(HandleBasic): a process's job, a thread's process, a
     /// channel end's peer. Zero for an object bound to none.

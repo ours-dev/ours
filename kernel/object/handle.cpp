@@ -338,23 +338,23 @@ auto Handle::make_uncharged(ustl::Arc<Dispatcher> dispatcher, Rights const right
 auto Handle::clone(Self *const source, Rights const rights) -> ustl::Box<Self> {
     DEBUG_ASSERT(source);
     DEBUG_ASSERT(source->has_rights(rights), "a clone may not widen its source's rights");
-    return copy_of(source, rights, source->m_badge);
+    return copy_of(source->m_dispatcher, rights, source->m_badge);
 }
 
-auto Handle::mint(Self *const source, Rights const rights, ustl::Arc<Badge> badge)
-    -> ustl::Box<Self> {
+auto Handle::mint(Self *const source, ustl::Arc<Dispatcher> target, Rights const rights,
+                  ustl::Arc<Badge> badge) -> ustl::Box<Self> {
     DEBUG_ASSERT(source);
+    DEBUG_ASSERT(target);
     DEBUG_ASSERT(source->has_rights(rights), "a mint may not widen its source's rights");
-    DEBUG_ASSERT(!source->m_badge, "a badged handle is not badged again");
-    return copy_of(source, rights, ustl::move(badge));
+    return copy_of(ustl::move(target), rights, ustl::move(badge));
 }
 
 auto Handle::replace(Self *const source, Rights const rights) -> ustl::Box<Self> {
     DEBUG_ASSERT(source);
-    return copy_of(source, rights, source->m_badge);
+    return copy_of(source->m_dispatcher, rights, source->m_badge);
 }
 
-auto Handle::copy_of(Self *const source, Rights const rights, ustl::Arc<Badge> badge)
+auto Handle::copy_of(ustl::Arc<Dispatcher> dispatcher, Rights const rights, ustl::Arc<Badge> badge)
     -> ustl::Box<Self> {
     auto refused = false;
     auto account = charge_current(&refused);
@@ -368,7 +368,7 @@ auto Handle::copy_of(Self *const source, Rights const rights, ustl::Arc<Badge> b
         }
         return ustl::Box<Self>();
     }
-    return emplace(*base_value, source->m_dispatcher, rights, ustl::move(account),
+    return emplace(*base_value, ustl::move(dispatcher), rights, ustl::move(account),
                    ustl::move(badge));
 }
 

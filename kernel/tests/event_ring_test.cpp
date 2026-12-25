@@ -6,6 +6,7 @@
 #include <ours/mm/alloc_flags.hpp>
 #include <ours/object/channel_dispatcher.hpp>
 #include <ours/object/endpoint_dispatcher.hpp>
+#include <ours/object/event_ring_dispatcher.hpp>
 #include <ours/object/handle.hpp>
 #include <ours/object/handle_table.hpp>
 #include <ours/object/vmo_dispatcher.hpp>
@@ -34,6 +35,7 @@ namespace ours {
 namespace {
     using event_ring_k::EventBroker;
     using object::EndpointDispatcher;
+    using object::EventRingDispatcher;
     using object::Handle;
     using object::HandleTable;
     using object::KernelHandle;
@@ -87,11 +89,117 @@ namespace {
         return got;
     }
 
-    /// A server ring, and a client ring holding a badged send capability to it: what every test
-    /// of how a call ends starts from.
+    /// Handle tables bound to `SERVER_DOMAIN` and `CLIENT_DOMAIN`, plus helpers for creating
+    /// rings, endpoints, and badged handles in kernel tests.
+    struct DomainTables {
+        ustl::Arc<HandleTable> server;
+        ustl::Arc<HandleTable> client;
+
+        auto open() -> Status {
+            server = ustl::Arc<HandleTable>::adopt(new (mm::ALLOC_KERNEL) HandleTable());
+            client = ustl::Arc<HandleTable>::adopt(new (mm::ALLOC_KERNEL) HandleTable());
+            if (!server || !client) {
+                return Status::NoMemory;
+            }
+            auto &broker = EventBroker::global();
+            if (auto const st = broker.bind_handle_table(SERVER_DOMAIN, server); st != Status::Ok) {
+                return st;
+            }
+            return broker.bind_handle_table(CLIENT_DOMAIN, client);
+        }
+
+        [[nodiscard]]
+        auto table_for(KoId const domain) -> HandleTable & {
+            return domain == SERVER_DOMAIN ? *server : *client;
+        }
+
+        auto create_ring(KoId const domain, RingCreateOptions const options,
+                         ours::Uandle *const ring_out, KernelHandle<VmoDispatcher> *const vmo_out,
+                         Rights *const vmo_rights_out, EventBroker::SharedPage **const page_out)
+            -> Status {
+            KernelHandle<EventRingDispatcher> ring_kh;
+            Rights ring_rights = Rights::None;
+            if (auto const st = EventBroker::global().create_ring(
+                    domain, options, &ring_kh, &ring_rights, vmo_out, vmo_rights_out, page_out);
+                st != Status::Ok) {
+                return st;
+            }
+            auto handle = Handle::make_uncharged(ring_kh.release(), ring_rights);
+            if (!handle) {
+                return Status::NoResource;
+            }
+            *ring_out = table_for(domain).add(ustl::move(handle));
+            return Status::Ok;
+        }
+
+        auto make_endpoint(KoId const domain, ours::Uandle *const out) -> Status {
+            KernelHandle<EndpointDispatcher> made;
+            Rights rights = Rights::None;
+            if (auto const st = EndpointDispatcher::create(&made, &rights); st != Status::Ok) {
+                return st;
+            }
+            auto handle = Handle::make_uncharged(made.release(), rights);
+            if (!handle) {
+                return Status::NoResource;
+            }
+            *out = table_for(domain).add(ustl::move(handle));
+            return Status::Ok;
+        }
+
+        /// Mints a badged handle from |source| in |from| and places a copy in |to|. If |kept| is
+        /// non-null, keeps a revocable handle with `Rights::Destroy` in |from|.
+        auto give(HandleTable &from, ours::Uandle const source, Rights const given_rights,
+                  u64 const badge, HandleTable &to, ours::Uandle *const kept = nullptr)
+            -> ours::Uandle {
+            ustl::Box<Handle> minted;
+            auto const mint_rights =
+                kept != nullptr
+                    ? (given_rights | Rights::Duplicate | Rights::Transfer | Rights::Destroy)
+                    : given_rights;
+            if (from.mint(source, mint_rights, badge, &minted) != Status::Ok) {
+                return ours::Uandle::Invalid;
+            }
+            if (kept == nullptr) {
+                return to.add(ustl::move(minted));
+            }
+            auto const own = from.add(ustl::move(minted));
+            *kept = own;
+            ustl::Box<Handle> dup;
+            if (from.duplicate(own, given_rights, &dup) != Status::Ok) {
+                return ours::Uandle::Invalid;
+            }
+            return to.add(ustl::move(dup));
+        }
+
+        auto revoke_badge(HandleTable &table, ours::Uandle const target_handle,
+                          ours::Uandle const notify_ring = ours::Uandle::Invalid) -> Status {
+            object::RevocationTarget target;
+            if (auto const st = table.get_revocable(target_handle, &target); st != Status::Ok) {
+                return st;
+            }
+            ustl::Arc<EventRingDispatcher> notify_disp;
+            if (notify_ring != ours::Uandle::Invalid) {
+                if (auto const st = table.get_dispatcher(notify_ring, Rights::Read, &notify_disp);
+                    st != Status::Ok) {
+                    return st;
+                }
+            }
+            auto &broker = EventBroker::global();
+            auto const badge = target.badge->value();
+            auto st = broker.revoke_badge(target);
+            if (st == Status::Ok && notify_disp) {
+                st = broker.post_badge_revoked(*notify_disp, badge);
+            }
+            return st;
+        }
+    };
+
+    /// A server ring, and a client ring holding a badged send handle to its built-in endpoint:
+    /// what every test of how a call ends starts from.
     struct CallPair {
         static constexpr u64 BADGE = 0xCA11'BAD6Eull;
 
+        DomainTables tables{};
         ours::Uandle server_cap = ours::Uandle::Invalid;
         ours::Uandle client_cap = ours::Uandle::Invalid;
         ours::Uandle send = ours::Uandle::Invalid;
@@ -101,20 +209,22 @@ namespace {
         EventBroker::SharedPage *client_page = nullptr;
 
         auto open() -> Status {
-            auto &broker = EventBroker::global();
+            if (auto const st = tables.open(); st != Status::Ok) {
+                return st;
+            }
             Rights rights = Rights::None;
-            if (auto const st = broker.create_ring(SERVER_DOMAIN, RingCreateOptions::None,
+            if (auto const st = tables.create_ring(SERVER_DOMAIN, RingCreateOptions::None,
                                                    &server_cap, &server_vmo, &rights, &server_page);
                 st != Status::Ok) {
                 return st;
             }
-            if (auto const st = broker.create_ring(CLIENT_DOMAIN, RingCreateOptions::None,
+            if (auto const st = tables.create_ring(CLIENT_DOMAIN, RingCreateOptions::None,
                                                    &client_cap, &client_vmo, &rights, &client_page);
                 st != Status::Ok) {
                 return st;
             }
-            return broker.grant_cap(SERVER_DOMAIN, server_cap, ours::Rights::Write, BADGE,
-                                    CLIENT_DOMAIN, &send);
+            send = tables.give(*tables.server, server_cap, Rights::Write, BADGE, *tables.client);
+            return send != ours::Uandle::Invalid ? Status::Ok : Status::NoResource;
         }
 
         [[nodiscard]]
@@ -156,58 +266,6 @@ namespace {
         }
     };
 
-    /// A handle table for each of the two made-up domains, which a submission naming an object
-    /// needs, and an endpoint in the server's.
-    struct EndpointHandles {
-        ustl::Arc<HandleTable> server;
-        ustl::Arc<HandleTable> client;
-        ours::Uandle endpoint = ours::Uandle::Invalid;
-
-        auto open() -> Status {
-            server = ustl::Arc<HandleTable>::adopt(new (mm::ALLOC_KERNEL) HandleTable());
-            client = ustl::Arc<HandleTable>::adopt(new (mm::ALLOC_KERNEL) HandleTable());
-            if (!server || !client) {
-                return Status::NoMemory;
-            }
-            auto &broker = EventBroker::global();
-            if (auto const st = broker.bind_handle_table(SERVER_DOMAIN, server); st != Status::Ok) {
-                return st;
-            }
-            if (auto const st = broker.bind_handle_table(CLIENT_DOMAIN, client); st != Status::Ok) {
-                return st;
-            }
-            KernelHandle<EndpointDispatcher> made;
-            Rights rights = Rights::None;
-            if (auto const st = EndpointDispatcher::create(&made, &rights); st != Status::Ok) {
-                return st;
-            }
-            auto handle = Handle::make_uncharged(made.release(), rights);
-            if (!handle) {
-                return Status::NoResource;
-            }
-            endpoint = server->add(ustl::move(handle));
-            return Status::Ok;
-        }
-
-        /// A handle to the endpoint under |badge|, in the client's table. The server keeps its
-        /// own under the same badge, in |kept|, to revoke it with.
-        auto give(u64 const badge, ours::Uandle *const kept = nullptr) -> ours::Uandle {
-            ustl::Box<Handle> minted;
-            if (server->mint(endpoint, Rights::SameRights, badge, &minted) != Status::Ok) {
-                return ours::Uandle::Invalid;
-            }
-            auto const own = server->add(ustl::move(minted));
-            if (kept != nullptr) {
-                *kept = own;
-            }
-            ustl::Box<Handle> given;
-            if (server->duplicate(own, Rights::Write | Rights::Transfer, &given) != Status::Ok) {
-                return ours::Uandle::Invalid;
-            }
-            return client->add(ustl::move(given));
-        }
-    };
-
     auto is_failure(::event_ring::CompletionEntry const &cqe, u32 const corr, Status const status)
         -> bool {
         return cqe.kind == ::event_ring::CompletionKind::RpcResponse &&
@@ -218,12 +276,14 @@ namespace {
     KTEST(EventRing, PinnedSharedVmoAndCrossDomainBadgedRpc) {
         ScopedDomainCleanup const cleanup{CLIENT_DOMAIN, SERVER_DOMAIN};
         auto &broker = EventBroker::global();
+        DomainTables tables;
+        ASSERT_OK(tables.open());
 
         ours::Uandle server_cap = ours::Uandle::Invalid;
         KernelHandle<VmoDispatcher> server_vmo;
         Rights server_vmo_rights = Rights::None;
         EventBroker::SharedPage *server_page = nullptr;
-        ASSERT_OK(broker.create_ring(SERVER_DOMAIN, RingCreateOptions::None, &server_cap,
+        ASSERT_OK(tables.create_ring(SERVER_DOMAIN, RingCreateOptions::None, &server_cap,
                                      &server_vmo, &server_vmo_rights, &server_page));
         ASSERT_NE(ours::Uandle::Invalid, server_cap);
         ASSERT_NONNULL(server_page);
@@ -239,22 +299,26 @@ namespace {
         KernelHandle<VmoDispatcher> client_vmo;
         Rights client_vmo_rights = Rights::None;
         EventBroker::SharedPage *client_page = nullptr;
-        ASSERT_OK(broker.create_ring(CLIENT_DOMAIN, RingCreateOptions::None, &client_cap,
+        ASSERT_OK(tables.create_ring(CLIENT_DOMAIN, RingCreateOptions::None, &client_cap,
                                      &client_vmo, &client_vmo_rights, &client_page));
         ASSERT_NONNULL(client_page);
 
-        // Server grants a one-way badged Send capability to the isolated client domain.
+        // Server mints a one-way badged Endpoint handle from its ring for the client domain.
         constexpr u64 ALICE_BADGE = 0xA11CEull;
-        ours::Uandle client_send_cap = ours::Uandle::Invalid;
-        ASSERT_OK(broker.grant_cap(SERVER_DOMAIN, server_cap, ours::Rights::Write, ALICE_BADGE,
-                                   CLIENT_DOMAIN, &client_send_cap));
+        auto const client_send_cap =
+            tables.give(*tables.server, server_cap, Rights::Write, ALICE_BADGE, *tables.client);
+        ASSERT_NE(ours::Uandle::Invalid, client_send_cap);
 
-        // Client cannot forge or alter its kernel-stamped sender badge because Mint was stripped.
-        ours::Uandle forged = ours::Uandle::Invalid;
+        // Client cannot forge or alter its kernel-stamped sender badge because Mint was stripped,
+        // and cannot enter a minted endpoint handle as a ring (D2).
+        ustl::Box<Handle> forged;
         EXPECT_EQ(Status::AccessDenied,
-                  broker.mint_handle(CLIENT_DOMAIN, client_send_cap, ours::Rights::Write, 0xFA4Eull,
-                                     &forged));
-        EXPECT_EQ(Status::AccessDenied, broker.validate_enter_cap(CLIENT_DOMAIN, client_send_cap));
+                  tables.client->mint(client_send_cap, Rights::Write, 0xFA4Eull, &forged));
+        u32 submitted = 0;
+        u32 cq_ready = 0;
+        EXPECT_EQ(Status::BadType,
+                  broker.enter_ring(CLIENT_DOMAIN, client_send_cap, 0, RingEnterOptions::None,
+                                    &submitted, &cq_ready));
 
         ::event_ring::MappedRingEndpoint client_ep{*client_page, client_cap};
         ::event_ring::MappedRingEndpoint server_ep{*server_page, server_cap};
@@ -265,8 +329,6 @@ namespace {
                             /*ordinal=*/7, /*correlation_id=*/99, EchoReq{.lhs = 19, .rhs = 23}))
                         .has_value());
 
-        u32 submitted = 0;
-        u32 cq_ready = 0;
         ASSERT_OK(broker.enter_ring(CLIENT_DOMAIN, client_cap, 16, RingEnterOptions::None,
                                     &submitted, &cq_ready));
         EXPECT_EQ(1u, submitted);
@@ -328,31 +390,30 @@ namespace {
     KTEST(EventRing, ZeroCopyFrameSliceBorrowingAndSessionRevocation) {
         ScopedDomainCleanup const cleanup{CLIENT_DOMAIN, SERVER_DOMAIN};
         auto &broker = EventBroker::global();
+        DomainTables tables;
+        ASSERT_OK(tables.open());
 
         ours::Uandle server_cap = ours::Uandle::Invalid;
         KernelHandle<VmoDispatcher> server_vmo;
         Rights server_rights = Rights::None;
         EventBroker::SharedPage *server_page = nullptr;
-        ASSERT_OK(broker.create_ring(SERVER_DOMAIN, RingCreateOptions::None, &server_cap,
+        ASSERT_OK(tables.create_ring(SERVER_DOMAIN, RingCreateOptions::None, &server_cap,
                                      &server_vmo, &server_rights, &server_page));
 
         ours::Uandle client_cap = ours::Uandle::Invalid;
         KernelHandle<VmoDispatcher> client_vmo;
         Rights client_rights = Rights::None;
         EventBroker::SharedPage *client_page = nullptr;
-        ASSERT_OK(broker.create_ring(CLIENT_DOMAIN, RingCreateOptions::None, &client_cap,
+        ASSERT_OK(tables.create_ring(CLIENT_DOMAIN, RingCreateOptions::None, &client_cap,
                                      &client_vmo, &client_rights, &client_page));
 
-        // Mint a badged session capability in SERVER_DOMAIN and grant a copy to CLIENT_DOMAIN.
+        // Mint a badged session handle in SERVER_DOMAIN (keeping Destroy) and hand a Write-only
+        // duplicate to CLIENT_DOMAIN.
         constexpr u64 BOB_BADGE = 0xB0Bull;
         ours::Uandle server_session_cap = ours::Uandle::Invalid;
-        ASSERT_OK(broker.mint_handle(SERVER_DOMAIN, server_cap,
-                                     ours::Rights::Write |
-                                         (ours::Rights::Transfer | ours::Rights::Duplicate),
-                                     BOB_BADGE, &server_session_cap));
-        ours::Uandle client_send_cap = ours::Uandle::Invalid;
-        ASSERT_OK(broker.grant_cap(SERVER_DOMAIN, server_session_cap, ours::Rights::Write,
-                                   /*badge=*/0, CLIENT_DOMAIN, &client_send_cap));
+        auto const client_send_cap = tables.give(*tables.server, server_cap, Rights::Write,
+                                                 BOB_BADGE, *tables.client, &server_session_cap);
+        ASSERT_NE(ours::Uandle::Invalid, client_send_cap);
 
         // Allocate a bulk payload VMO in CLIENT_DOMAIN and register it as an ECS FrameObject.
         KernelHandle<VmoDispatcher> bulk_vmo_disp;
@@ -418,9 +479,9 @@ namespace {
                                            (ours::Rights::Transfer | ours::Rights::Duplicate),
                                            &borrowed_vmo));
 
-        // Revoking the badged session capability sweeps client_send_cap, invalidates the pending
+        // Revoking the badged session handle invalidates client_send_cap, cancels the pending
         // one-shot reply handle, and posts BadgeRevoked onto server_ring.
-        ASSERT_OK(broker.revoke_handle(SERVER_DOMAIN, server_session_cap, server_cap));
+        ASSERT_OK(tables.revoke_badge(*tables.server, server_session_cap, server_cap));
 
         u64 revoked_notice_badge = 0;
         auto const notice_drained =
@@ -464,12 +525,14 @@ namespace {
     KTEST(EventRing, UnifiedIrqDeliveryAndCorruptedRingDefense) {
         ScopedDomainCleanup const cleanup{CLIENT_DOMAIN, SERVER_DOMAIN};
         auto &broker = EventBroker::global();
+        DomainTables tables;
+        ASSERT_OK(tables.open());
 
         ours::Uandle ring_cap = ours::Uandle::Invalid;
         KernelHandle<VmoDispatcher> ring_vmo;
         Rights vmo_rights = Rights::None;
         EventBroker::SharedPage *ring_page = nullptr;
-        ASSERT_OK(broker.create_ring(SERVER_DOMAIN, RingCreateOptions::None, &ring_cap, &ring_vmo,
+        ASSERT_OK(tables.create_ring(SERVER_DOMAIN, RingCreateOptions::None, &ring_cap, &ring_vmo,
                                      &vmo_rights, &ring_page));
 
         ASSERT_OK(broker.post_irq(SERVER_DOMAIN, ring_cap, /*irq_vector=*/42,
@@ -521,31 +584,33 @@ namespace {
     KTEST(EventRing, InBandCapabilityTransferAndFullCqRollback) {
         ScopedDomainCleanup const cleanup{CLIENT_DOMAIN, SERVER_DOMAIN};
         auto &broker = EventBroker::global();
+        DomainTables tables;
+        ASSERT_OK(tables.open());
 
         ours::Uandle listener_cap = ours::Uandle::Invalid;
         KernelHandle<VmoDispatcher> listener_vmo;
         Rights listener_rights = Rights::None;
         EventBroker::SharedPage *listener_page = nullptr;
-        ASSERT_OK(broker.create_ring(SERVER_DOMAIN, RingCreateOptions::None, &listener_cap,
+        ASSERT_OK(tables.create_ring(SERVER_DOMAIN, RingCreateOptions::None, &listener_cap,
                                      &listener_vmo, &listener_rights, &listener_page));
 
         ours::Uandle session_ring_cap = ours::Uandle::Invalid;
         KernelHandle<VmoDispatcher> session_vmo;
         Rights session_rights = Rights::None;
         EventBroker::SharedPage *session_page = nullptr;
-        ASSERT_OK(broker.create_ring(SERVER_DOMAIN, RingCreateOptions::None, &session_ring_cap,
+        ASSERT_OK(tables.create_ring(SERVER_DOMAIN, RingCreateOptions::None, &session_ring_cap,
                                      &session_vmo, &session_rights, &session_page));
 
         ours::Uandle client_cap = ours::Uandle::Invalid;
         KernelHandle<VmoDispatcher> client_vmo;
         Rights client_rights = Rights::None;
         EventBroker::SharedPage *client_page = nullptr;
-        ASSERT_OK(broker.create_ring(CLIENT_DOMAIN, RingCreateOptions::None, &client_cap,
+        ASSERT_OK(tables.create_ring(CLIENT_DOMAIN, RingCreateOptions::None, &client_cap,
                                      &client_vmo, &client_rights, &client_page));
 
-        ours::Uandle client_to_listener = ours::Uandle::Invalid;
-        ASSERT_OK(broker.grant_cap(SERVER_DOMAIN, listener_cap, ours::Rights::Write, 0xCA11ull,
-                                   CLIENT_DOMAIN, &client_to_listener));
+        auto const client_to_listener =
+            tables.give(*tables.server, listener_cap, Rights::Write, 0xCA11ull, *tables.client);
+        ASSERT_NE(ours::Uandle::Invalid, client_to_listener);
 
         // Client registers a FrameObject and transfers Read+Write authority in-band to SERVER_DOMAIN.
         KernelHandle<VmoDispatcher> payload_vmo;
@@ -692,24 +757,26 @@ namespace {
     KTEST(EventRing, BlockingWaitWakeupAndTeardownCancellation) {
         ScopedDomainCleanup const cleanup{CLIENT_DOMAIN, SERVER_DOMAIN};
         auto &broker = EventBroker::global();
+        DomainTables tables;
+        ASSERT_OK(tables.open());
 
         ours::Uandle server_cap = ours::Uandle::Invalid;
         KernelHandle<VmoDispatcher> server_vmo;
         Rights server_rights = Rights::None;
         EventBroker::SharedPage *server_page = nullptr;
-        ASSERT_OK(broker.create_ring(SERVER_DOMAIN, RingCreateOptions::None, &server_cap,
+        ASSERT_OK(tables.create_ring(SERVER_DOMAIN, RingCreateOptions::None, &server_cap,
                                      &server_vmo, &server_rights, &server_page));
 
         ours::Uandle client_cap = ours::Uandle::Invalid;
         KernelHandle<VmoDispatcher> client_vmo;
         Rights client_rights = Rights::None;
         EventBroker::SharedPage *client_page = nullptr;
-        ASSERT_OK(broker.create_ring(CLIENT_DOMAIN, RingCreateOptions::None, &client_cap,
+        ASSERT_OK(tables.create_ring(CLIENT_DOMAIN, RingCreateOptions::None, &client_cap,
                                      &client_vmo, &client_rights, &client_page));
 
-        ours::Uandle client_send = ours::Uandle::Invalid;
-        ASSERT_OK(broker.grant_cap(SERVER_DOMAIN, server_cap, ours::Rights::Write, 0xABCDull,
-                                   CLIENT_DOMAIN, &client_send));
+        auto const client_send =
+            tables.give(*tables.server, server_cap, Rights::Write, 0xABCDull, *tables.client);
+        ASSERT_NE(ours::Uandle::Invalid, client_send);
 
         // 1. Spawn a server thread blocking in enter_ring(RingEnterOptions::Wait) on an empty CQ.
         WaiterArgs wake_case{.domain = SERVER_DOMAIN, .ring_cap = server_cap};
@@ -741,8 +808,8 @@ namespace {
         ASSERT_TRUE(
             server_ep.drain_cq(16, [](::event_ring::CompletionEntry const &) {}).has_value());
 
-        // 2. Spawn a second waiter on an empty CQ, then revoke server_cap (Manage) and confirm the
-        // parked thread wakes cleanly with Status::Cancelled!
+        // 2. Spawn a second waiter on an empty CQ, then close the last handle to server_cap and
+        // confirm the parked thread wakes cleanly with Status::Cancelled!
         WaiterArgs cancel_case{.domain = SERVER_DOMAIN, .ring_cap = server_cap};
         auto *const t2 = Thread::spawn("er-wait-cancel", &ring_waiter_thread, &cancel_case,
                                        task::DEFAULT_PRIORITY);
@@ -751,7 +818,7 @@ namespace {
         ASSERT_OK(cancel_case.about_to_enter.wait());
         auto _ = Thread::Current::sleep_for(Milliseconds(5), task::Interruptible::No);
 
-        ASSERT_OK(broker.revoke_handle(SERVER_DOMAIN, server_cap, ours::Uandle::Invalid));
+        ASSERT_TRUE(static_cast<bool>(tables.server->close(server_cap)));
         ASSERT_OK(t2->join(&retcode, time::Deadline::at(time::SteadyClock::now() + Seconds(3))));
         EXPECT_EQ(Status::Cancelled, cancel_case.status.load(std::memory_order_acquire));
     }
@@ -759,31 +826,25 @@ namespace {
     KTEST(EventRing, CapImportVmoAndRingBridge) {
         ScopedDomainCleanup const cleanup{CLIENT_DOMAIN, SERVER_DOMAIN};
         auto &broker = EventBroker::global();
+        DomainTables tables;
+        ASSERT_OK(tables.open());
 
         ours::Uandle server_cap = ours::Uandle::Invalid;
         KernelHandle<VmoDispatcher> server_vmo;
         Rights server_rights = Rights::None;
         EventBroker::SharedPage *server_page = nullptr;
-        ASSERT_OK(broker.create_ring(SERVER_DOMAIN, RingCreateOptions::None, &server_cap,
+        ASSERT_OK(tables.create_ring(SERVER_DOMAIN, RingCreateOptions::None, &server_cap,
                                      &server_vmo, &server_rights, &server_page));
 
-        auto const ring_vmo_arc = server_vmo.dispatcher()->vmo();
-        constexpr auto FULL_IMPORT_RIGHTS = ours::Rights::Read | ours::Rights::Write |
-                                            ours::Rights::Mint |
-                                            (ours::Rights::Transfer | ours::Rights::Duplicate);
-
-        // Manage authority over an EventRing cannot be escalated via VMO handle import, and
-        // importing an EventRing VMO requires Read|Write|Map on the bootstrap handle.
-        EXPECT_EQ(Status::AccessDenied,
-                  broker.precheck_import_vmo(ring_vmo_arc, server_rights, ours::Rights::Destroy));
-        EXPECT_EQ(Status::AccessDenied,
-                  broker.precheck_import_vmo(ring_vmo_arc, Rights::Read | Rights::Map,
-                                             ours::Rights::Read));
-
-        ours::Uandle worker_ring_cap = ours::Uandle::Invalid;
-        ASSERT_OK(broker.import_vmo(CLIENT_DOMAIN, ring_vmo_arc, server_rights, FULL_IMPORT_RIGHTS,
-                                    &worker_ring_cap));
-        ASSERT_OK(broker.validate_enter_cap(CLIENT_DOMAIN, worker_ring_cap));
+        // D8: importing a ring's backing VMO produces a regular FrameObject, never a ring handle.
+        ours::Uandle imported_ring_vmo = ours::Uandle::Invalid;
+        ASSERT_OK(broker.import_vmo(CLIENT_DOMAIN, server_vmo.dispatcher()->vmo(), server_rights,
+                                    Rights::Read, &imported_ring_vmo));
+        u32 submitted = 0;
+        u32 cq_ready = 0;
+        EXPECT_EQ(Status::BadHandle,
+                  broker.enter_ring(CLIENT_DOMAIN, imported_ring_vmo, 0, RingEnterOptions::None,
+                                    &submitted, &cq_ready));
 
         // Non-ring VMOs import as FrameObject capabilities bounded by the handle's Read/Write/Exec.
         KernelHandle<VmoDispatcher> vault_vmo;
@@ -808,13 +869,27 @@ namespace {
                       (ours::Rights::Transfer | ours::Rights::Duplicate),
                   resolved_rights);
 
-        // Once CLIENT_DOMAIN imports Receive authority on server_vmo, in-band CapTransfer sent by
-        // SERVER_DOMAIN lands in CLIENT_DOMAIN's capability table (and requires Grant).
+        // Passing a duplicate of the ring handle (without Destroy) to CLIENT_DOMAIN makes
+        // CLIENT_DOMAIN the active receiver once it enters the ring (D4/D8), so in-band
+        // HandleTransfer sent by SERVER_DOMAIN lands in CLIENT_DOMAIN (and requires Grant).
+        ustl::Box<Handle> worker_ring_h;
+        ASSERT_OK(tables.server->duplicate(server_cap,
+                                           Rights::Read | Rights::Write | Rights::Transfer |
+                                               Rights::Duplicate | Rights::Mint,
+                                           &worker_ring_h));
+        auto const worker_ring_cap = tables.client->add(ustl::move(worker_ring_h));
+        ASSERT_OK(broker.enter_ring(CLIENT_DOMAIN, worker_ring_cap, 0, RingEnterOptions::None,
+                                    &submitted, &cq_ready));
+
+        auto const server_send =
+            tables.give(*tables.server, server_cap, Rights::Write, 0, *tables.server);
+        ASSERT_NE(ours::Uandle::Invalid, server_send);
+
         ours::Uandle sup_ring_cap = ours::Uandle::Invalid;
         KernelHandle<VmoDispatcher> sup_ring_vmo;
         Rights sup_ring_rights = Rights::None;
         EventBroker::SharedPage *sup_ring_page = nullptr;
-        ASSERT_OK(broker.create_ring(SERVER_DOMAIN, RingCreateOptions::None, &sup_ring_cap,
+        ASSERT_OK(tables.create_ring(SERVER_DOMAIN, RingCreateOptions::None, &sup_ring_cap,
                                      &sup_ring_vmo, &sup_ring_rights, &sup_ring_page));
 
         ours::Uandle no_grant_hw = ours::Uandle::Invalid;
@@ -830,14 +905,12 @@ namespace {
         // Without Grant, delegating to a ring whose active receiver is CLIENT_DOMAIN is refused.
         ASSERT_TRUE(sup_ep
                         .push_sq(::event_ring::SubmissionEntry::make_handle_transfer_one_way(
-                            server_cap,
+                            server_send,
                             ::event_ring::HandleTransferDesc::single(
                                 no_grant_hw, ::event_ring::HandleTransferOp::Duplicate,
                                 ours::Rights::Read, static_cast<u8>(0u)),
                             /*ordinal=*/55, /*correlation_id=*/1))
                         .has_value());
-        u32 submitted = 0;
-        u32 cq_ready = 0;
         ASSERT_OK(broker.enter_ring(SERVER_DOMAIN, sup_ring_cap, 16, RingEnterOptions::None,
                                     &submitted, &cq_ready));
         EXPECT_EQ(0u, submitted);
@@ -845,7 +918,7 @@ namespace {
         // With Grant, the delegated HwToken is installed in CLIENT_DOMAIN and binds cleanly!
         ASSERT_TRUE(sup_ep
                         .push_sq(::event_ring::SubmissionEntry::make_handle_transfer_one_way(
-                            server_cap,
+                            server_send,
                             ::event_ring::HandleTransferDesc::single(
                                 grantable_hw, ::event_ring::HandleTransferOp::Duplicate,
                                 ours::Rights::Read, static_cast<u8>(0u)),
@@ -877,12 +950,14 @@ namespace {
     KTEST(EventRing, PhysicalAndVirtualHwTokenSqeLifecycle) {
         ScopedDomainCleanup const cleanup{CLIENT_DOMAIN, SERVER_DOMAIN};
         auto &broker = EventBroker::global();
+        DomainTables tables;
+        ASSERT_OK(tables.open());
 
         ours::Uandle ring_cap = ours::Uandle::Invalid;
         KernelHandle<VmoDispatcher> ring_vmo;
         Rights ring_rights = Rights::None;
         EventBroker::SharedPage *ring_page = nullptr;
-        ASSERT_OK(broker.create_ring(SERVER_DOMAIN, RingCreateOptions::None, &ring_cap, &ring_vmo,
+        ASSERT_OK(tables.create_ring(SERVER_DOMAIN, RingCreateOptions::None, &ring_cap, &ring_vmo,
                                      &ring_rights, &ring_page));
         ::event_ring::MappedRingEndpoint ep{*ring_page, ring_cap};
 
@@ -1023,7 +1098,7 @@ namespace {
         ASSERT_OK(broker.enter_ring(SERVER_DOMAIN, ring_cap, 16, RingEnterOptions::None, &submitted,
                                     &cq_ready));
         EXPECT_EQ(3u, submitted);
-        ASSERT_OK(broker.revoke_handle(SERVER_DOMAIN, phys_hw, ours::Uandle::Invalid));
+        ASSERT_OK(broker.revoke_handle(SERVER_DOMAIN, phys_hw, nullptr));
 
         auto const restored_mode = irq::trigger_mode(free_line);
         mask_state = irq::is_masked_for_test(free_line);
@@ -1035,15 +1110,17 @@ namespace {
         ScopedDomainCleanup const cleanup{CLIENT_DOMAIN, SERVER_DOMAIN};
         auto &broker = EventBroker::global();
 
-        EndpointHandles handles;
-        ASSERT_OK(handles.open());
+        DomainTables tables;
+        ASSERT_OK(tables.open());
+        ours::Uandle ep_slot = ours::Uandle::Invalid;
+        ASSERT_OK(tables.make_endpoint(SERVER_DOMAIN, &ep_slot));
 
         // Allocate two 64-entry (3-page contiguous 12 KiB VMO) worker rings + one control ring.
         ours::Uandle w0_cap = ours::Uandle::Invalid;
         KernelHandle<VmoDispatcher> w0_vmo;
         Rights w0_rights = Rights::None;
         EventBroker::SharedPage *w0_base = nullptr;
-        ASSERT_OK(broker.create_ring(SERVER_DOMAIN, RingCreateOptions::Cap64, &w0_cap, &w0_vmo,
+        ASSERT_OK(tables.create_ring(SERVER_DOMAIN, RingCreateOptions::Cap64, &w0_cap, &w0_vmo,
                                      &w0_rights, &w0_base));
         EXPECT_EQ(ring_vmo_bytes_for_capacity(64), w0_vmo.dispatcher()->size());
 
@@ -1051,14 +1128,14 @@ namespace {
         KernelHandle<VmoDispatcher> w1_vmo;
         Rights w1_rights = Rights::None;
         EventBroker::SharedPage *w1_base = nullptr;
-        ASSERT_OK(broker.create_ring(SERVER_DOMAIN, RingCreateOptions::Cap64, &w1_cap, &w1_vmo,
+        ASSERT_OK(tables.create_ring(SERVER_DOMAIN, RingCreateOptions::Cap64, &w1_cap, &w1_vmo,
                                      &w1_rights, &w1_base));
 
         ours::Uandle client_cap = ours::Uandle::Invalid;
         KernelHandle<VmoDispatcher> client_vmo;
         Rights client_rights = Rights::None;
         EventBroker::SharedPage *client_base = nullptr;
-        ASSERT_OK(broker.create_ring(CLIENT_DOMAIN, RingCreateOptions::Cap64, &client_cap,
+        ASSERT_OK(tables.create_ring(CLIENT_DOMAIN, RingCreateOptions::Cap64, &client_cap,
                                      &client_vmo, &client_rights, &client_base));
 
         ::event_ring::DynamicMappedRing w0_ring{w0_base, 64, w0_cap};
@@ -1066,7 +1143,6 @@ namespace {
         ::event_ring::DynamicMappedRing client_ring{client_base, 64, client_cap};
 
         // Attach both worker rings to the logical Endpoint via SQEs.
-        auto const ep_slot = handles.endpoint;
         ASSERT_TRUE(w0_ring
                         .push_sq(::event_ring::SubmissionEntry::make_endpoint_attach(
                             ep_slot, w0_ring.handle()))
@@ -1081,9 +1157,11 @@ namespace {
                                     &cq_ready));
         EXPECT_EQ(2u, submitted);
 
-        // Grant two badged client capabilities whose low bits hash to worker 0 and worker 1.
-        auto const c_even = handles.give(0x200ull);
-        auto const c_odd = handles.give(0x201ull);
+        // Grant two badged client handles whose low bits hash to worker 0 and worker 1.
+        auto const c_even = tables.give(*tables.server, ep_slot, Rights::Write | Rights::Transfer,
+                                        0x200ull, *tables.client);
+        auto const c_odd = tables.give(*tables.server, ep_slot, Rights::Write | Rights::Transfer,
+                                       0x201ull, *tables.client);
         ASSERT_NE(ours::Uandle::Invalid, c_even);
         ASSERT_NE(ours::Uandle::Invalid, c_odd);
 
@@ -1138,8 +1216,8 @@ namespace {
                         .has_value());
         EXPECT_EQ(20u, replies_seen);
 
-        // Simulate worker crash / replacement: detach w1, revoke w0, attach a fresh w2 ring, and
-        // verify existing client capabilities route seamlessly to w2 without re-granting!
+        // Simulate worker crash / replacement: detach w1, close w0, attach a fresh w2 ring, and
+        // verify existing client handles route seamlessly to w2 without re-granting!
         ASSERT_TRUE(w0_ring
                         .push_sq(::event_ring::SubmissionEntry::make_endpoint_detach(
                             ep_slot, w1_ring.handle()))
@@ -1147,13 +1225,13 @@ namespace {
         ASSERT_OK(broker.enter_ring(SERVER_DOMAIN, w0_cap, 4, RingEnterOptions::None, &submitted,
                                     &cq_ready));
         EXPECT_EQ(1u, submitted);
-        ASSERT_OK(broker.revoke_handle(SERVER_DOMAIN, w0_cap, ours::Uandle::Invalid));
+        ASSERT_TRUE(static_cast<bool>(tables.server->close(w0_cap)));
 
         ours::Uandle w2_cap = ours::Uandle::Invalid;
         KernelHandle<VmoDispatcher> w2_vmo;
         Rights w2_rights = Rights::None;
         EventBroker::SharedPage *w2_base = nullptr;
-        ASSERT_OK(broker.create_ring(SERVER_DOMAIN, RingCreateOptions::None, &w2_cap, &w2_vmo,
+        ASSERT_OK(tables.create_ring(SERVER_DOMAIN, RingCreateOptions::None, &w2_cap, &w2_vmo,
                                      &w2_rights, &w2_base));
         ::event_ring::MappedRingEndpoint w2_ep{*w2_base, w2_cap};
         ASSERT_TRUE(w2_ep
@@ -1185,22 +1263,25 @@ namespace {
 
     KTEST(EventRing, RevokingAnEndpointBadgeCancelsItsPendingCalls) {
         ScopedDomainCleanup const cleanup{CLIENT_DOMAIN, SERVER_DOMAIN};
-        auto &broker = EventBroker::global();
-        EndpointHandles handles;
-        ASSERT_OK(handles.open());
         CallPair pair;
         ASSERT_OK(pair.open());
+        ours::Uandle endpoint = ours::Uandle::Invalid;
+        ASSERT_OK(pair.tables.make_endpoint(SERVER_DOMAIN, &endpoint));
         auto server = pair.server();
         auto client = pair.client();
         ASSERT_TRUE(server
                         .push_sq(::event_ring::SubmissionEntry::make_endpoint_attach(
-                            handles.endpoint, pair.server_cap))
+                            endpoint, pair.server_cap))
                         .has_value());
         ASSERT_EQ(1u, pair.enter_server());
 
         auto kept_seven = ours::Uandle::Invalid;
-        auto const seven = handles.give(7, &kept_seven);
-        auto const eight = handles.give(8);
+        auto const seven =
+            pair.tables.give(*pair.tables.server, endpoint, Rights::Write | Rights::Transfer, 7,
+                             *pair.tables.client, &kept_seven);
+        auto const eight =
+            pair.tables.give(*pair.tables.server, endpoint, Rights::Write | Rights::Transfer, 8,
+                             *pair.tables.client);
         ASSERT_TRUE(pair.call(seven, 1));
         ASSERT_TRUE(pair.call(eight, 2));
         ASSERT_EQ(2u, pair.enter_client());
@@ -1209,9 +1290,7 @@ namespace {
         EXPECT_EQ(7u, requests.at[0].sender_badge);
         EXPECT_EQ(8u, requests.at[1].sender_badge);
 
-        object::RevocationTarget target;
-        ASSERT_OK(handles.server->get_revocable(kept_seven, &target));
-        ASSERT_OK(broker.revoke_badge(target));
+        ASSERT_OK(pair.tables.revoke_badge(*pair.tables.server, kept_seven));
 
         auto const cancelled = take_answers(client);
         ASSERT_EQ(1u, cancelled.count);
@@ -1240,16 +1319,16 @@ namespace {
 
     KTEST(EventRing, ASendThroughAHandleNeedsAnEndpointAndWrite) {
         ScopedDomainCleanup const cleanup{CLIENT_DOMAIN, SERVER_DOMAIN};
-        EndpointHandles handles;
-        ASSERT_OK(handles.open());
         CallPair pair;
         ASSERT_OK(pair.open());
+        ours::Uandle endpoint = ours::Uandle::Invalid;
+        ASSERT_OK(pair.tables.make_endpoint(SERVER_DOMAIN, &endpoint));
         auto client = pair.client();
 
         ustl::Box<Handle> reading;
         ASSERT_OK(
-            handles.server->duplicate(handles.endpoint, Rights::Read | Rights::Transfer, &reading));
-        auto const no_write = handles.client->add(ustl::move(reading));
+            pair.tables.server->duplicate(endpoint, Rights::Read | Rights::Transfer, &reading));
+        auto const no_write = pair.tables.client->add(ustl::move(reading));
         ASSERT_TRUE(pair.call(no_write, 1));
         EXPECT_EQ(0u, pair.enter_client());
         auto const denied = take_answers(client);
@@ -1261,7 +1340,7 @@ namespace {
         ASSERT_OK(VmoDispatcher::create_resident(PAGE_SIZE, vmo, vmo_rights));
         auto memory = Handle::make_uncharged(vmo.release(), vmo_rights);
         ASSERT_TRUE(static_cast<bool>(memory));
-        auto const not_an_endpoint = handles.client->add(ustl::move(memory));
+        auto const not_an_endpoint = pair.tables.client->add(ustl::move(memory));
         ASSERT_TRUE(pair.call(not_an_endpoint, 2));
         EXPECT_EQ(0u, pair.enter_client());
         auto const wrong = take_answers(client);
@@ -1293,24 +1372,26 @@ namespace {
     KTEST(EventRing, ReservedAsyncIrqUnderRpcFloodInPlaceBackpressureAndWaitSend) {
         ScopedDomainCleanup const cleanup{CLIENT_DOMAIN, SERVER_DOMAIN};
         auto &broker = EventBroker::global();
+        DomainTables tables;
+        ASSERT_OK(tables.open());
 
         ours::Uandle server_cap = ours::Uandle::Invalid;
         KernelHandle<VmoDispatcher> server_vmo;
         Rights server_rights = Rights::None;
         EventBroker::SharedPage *server_page = nullptr;
-        ASSERT_OK(broker.create_ring(SERVER_DOMAIN, RingCreateOptions::None, &server_cap,
+        ASSERT_OK(tables.create_ring(SERVER_DOMAIN, RingCreateOptions::None, &server_cap,
                                      &server_vmo, &server_rights, &server_page));
 
         ours::Uandle client_cap = ours::Uandle::Invalid;
         KernelHandle<VmoDispatcher> client_vmo;
         Rights client_rights = Rights::None;
         EventBroker::SharedPage *client_page = nullptr;
-        ASSERT_OK(broker.create_ring(CLIENT_DOMAIN, RingCreateOptions::None, &client_cap,
+        ASSERT_OK(tables.create_ring(CLIENT_DOMAIN, RingCreateOptions::None, &client_cap,
                                      &client_vmo, &client_rights, &client_page));
 
-        ours::Uandle client_send = ours::Uandle::Invalid;
-        ASSERT_OK(broker.grant_cap(SERVER_DOMAIN, server_cap, ours::Rights::Write, 0x700ull,
-                                   CLIENT_DOMAIN, &client_send));
+        auto const client_send =
+            tables.give(*tables.server, server_cap, Rights::Write, 0x700ull, *tables.client);
+        ASSERT_NE(ours::Uandle::Invalid, client_send);
 
         ours::Uandle virt_hw = ours::Uandle::Invalid;
         ASSERT_OK(broker.create_virtual_hw_token(
@@ -1423,19 +1504,21 @@ namespace {
     KTEST(EventRing, TimerTokenSignalTokenAndAtomicSqeChain) {
         ScopedDomainCleanup const cleanup{CLIENT_DOMAIN, SERVER_DOMAIN};
         auto &broker = EventBroker::global();
+        DomainTables tables;
+        ASSERT_OK(tables.open());
 
         ours::Uandle server_cap = ours::Uandle::Invalid;
         KernelHandle<VmoDispatcher> server_vmo;
         Rights server_rights = Rights::None;
         EventBroker::SharedPage *server_page = nullptr;
-        ASSERT_OK(broker.create_ring(SERVER_DOMAIN, RingCreateOptions::None, &server_cap,
+        ASSERT_OK(tables.create_ring(SERVER_DOMAIN, RingCreateOptions::None, &server_cap,
                                      &server_vmo, &server_rights, &server_page));
 
         ours::Uandle client_cap = ours::Uandle::Invalid;
         KernelHandle<VmoDispatcher> client_vmo;
         Rights client_rights = Rights::None;
         EventBroker::SharedPage *client_page = nullptr;
-        ASSERT_OK(broker.create_ring(CLIENT_DOMAIN, RingCreateOptions::None, &client_cap,
+        ASSERT_OK(tables.create_ring(CLIENT_DOMAIN, RingCreateOptions::None, &client_cap,
                                      &client_vmo, &client_rights, &client_page));
 
         ::event_ring::MappedRingEndpoint server_ep{*server_page, server_cap};
@@ -1532,9 +1615,9 @@ namespace {
         EXPECT_EQ(static_cast<i64>(watched_koid), sig_payload.aux_code);
 
         // 3. SQE_FLAG_CHAIN: all-or-nothing multi-capability transaction.
-        ours::Uandle client_to_server = ours::Uandle::Invalid;
-        ASSERT_OK(broker.grant_cap(SERVER_DOMAIN, server_cap, ours::Rights::Write, 0xCA77ull,
-                                   CLIENT_DOMAIN, &client_to_server));
+        auto const client_to_server =
+            tables.give(*tables.server, server_cap, Rights::Write, 0xCA77ull, *tables.client);
+        ASSERT_NE(ours::Uandle::Invalid, client_to_server);
 
         KernelHandle<VmoDispatcher> vmo1;
         KernelHandle<VmoDispatcher> vmo2;
@@ -1625,7 +1708,7 @@ namespace {
         ASSERT_TRUE(pair.call(pair.send, 2));
         ASSERT_EQ(2u, pair.enter_client());
 
-        ASSERT_OK(EventBroker::global().close_cap_handle(SERVER_DOMAIN, pair.server_cap));
+        ASSERT_TRUE(static_cast<bool>(pair.tables.server->close(pair.server_cap)));
 
         auto client = pair.client();
         auto const got = take_answers(client);
@@ -1680,7 +1763,7 @@ namespace {
         EXPECT_TRUE(is_failure(chain.at[1], 3, Status::BadHandle));
         EXPECT_EQ(0u, take_answers(server).count);
 
-        ASSERT_OK(EventBroker::global().close_cap_handle(SERVER_DOMAIN, pair.server_cap));
+        ASSERT_TRUE(static_cast<bool>(pair.tables.server->close(pair.server_cap)));
         ASSERT_TRUE(pair.call(pair.send, 4));
         EXPECT_EQ(0u, pair.enter_client());
         auto const closed = take_answers(client);
@@ -1724,23 +1807,28 @@ namespace {
     KTEST(EventRing, FailedChainRollsBackItsReplyHandlesWithoutDeadlock) {
         ScopedDomainCleanup const cleanup{CLIENT_DOMAIN, SERVER_DOMAIN};
         auto &broker = EventBroker::global();
+        DomainTables tables;
+        ASSERT_OK(tables.open());
 
         ours::Uandle server_cap = ours::Uandle::Invalid;
         KernelHandle<VmoDispatcher> server_vmo;
         Rights server_vmo_rights = Rights::None;
         EventBroker::SharedPage *server_page = nullptr;
-        ASSERT_OK(broker.create_ring(SERVER_DOMAIN, RingCreateOptions::None, &server_cap,
+        ASSERT_OK(tables.create_ring(SERVER_DOMAIN, RingCreateOptions::None, &server_cap,
                                      &server_vmo, &server_vmo_rights, &server_page));
         ours::Uandle client_cap = ours::Uandle::Invalid;
         KernelHandle<VmoDispatcher> client_vmo;
         Rights client_vmo_rights = Rights::None;
         EventBroker::SharedPage *client_page = nullptr;
         // Large enough to keep an answer's slot for every call the server can hold.
-        ASSERT_OK(broker.create_ring(CLIENT_DOMAIN, RingCreateOptions::Cap128, &client_cap,
+        ASSERT_OK(tables.create_ring(CLIENT_DOMAIN, RingCreateOptions::Cap128, &client_cap,
                                      &client_vmo, &client_vmo_rights, &client_page));
-        ours::Uandle client_send = ours::Uandle::Invalid;
-        ASSERT_OK(broker.grant_cap(SERVER_DOMAIN, server_cap, ours::Rights::Write, 0xC4A1ull,
-                                   CLIENT_DOMAIN, &client_send));
+        auto const client_send =
+            tables.give(*tables.server, server_cap, Rights::Write, 0xC4A1ull, *tables.client);
+        ASSERT_NE(ours::Uandle::Invalid, client_send);
+        auto const server_self_send =
+            tables.give(*tables.server, server_cap, Rights::Write, 0, *tables.server);
+        ASSERT_NE(ours::Uandle::Invalid, server_self_send);
         ::event_ring::MappedRingEndpoint server_ep{*server_page, server_cap};
         ::event_ring::DynamicMappedRing client_ep{client_page, 128, client_cap};
 
@@ -1758,7 +1846,7 @@ namespace {
         };
 
         // The reply check: a ring sends to itself and then replies with a handle already used up.
-        ASSERT_TRUE(server_ep.push_sq(request(server_cap, server_cap, 1)).has_value());
+        ASSERT_TRUE(server_ep.push_sq(request(server_self_send, server_cap, 1)).has_value());
         ASSERT_OK(broker.enter_ring(SERVER_DOMAIN, server_cap, 8, RingEnterOptions::None,
                                     &submitted, &cq_ready));
         ASSERT_EQ(1u, submitted);
@@ -1774,7 +1862,8 @@ namespace {
         ASSERT_TRUE(
             server_ep.drain_cq(8, [](::event_ring::CompletionEntry const &) {}).has_value());
 
-        ASSERT_TRUE(server_ep.push_sq(request(server_cap, server_cap, 2).with_chain()).has_value());
+        ASSERT_TRUE(
+            server_ep.push_sq(request(server_self_send, server_cap, 2).with_chain()).has_value());
         ASSERT_TRUE(server_ep.push_sq(response(spent)).has_value());
         ASSERT_OK(broker.enter_ring(SERVER_DOMAIN, server_cap, 8, RingEnterOptions::None,
                                     &submitted, &cq_ready));
@@ -1830,10 +1919,10 @@ namespace {
             EXPECT_EQ(Status::AlreadyBound, broker.create_physical_hw_token(
                                                 CLIENT_DOMAIN, free_line,
                                                 ours::Rights::Read | ours::Rights::Destroy, &hw2));
-            ASSERT_OK(broker.revoke_handle(SERVER_DOMAIN, hw1, ours::Uandle::Invalid));
+            ASSERT_OK(broker.revoke_handle(SERVER_DOMAIN, hw1, nullptr));
             ASSERT_OK(broker.create_physical_hw_token(
                 CLIENT_DOMAIN, free_line, ours::Rights::Read | ours::Rights::Destroy, &hw2));
-            ASSERT_OK(broker.revoke_handle(CLIENT_DOMAIN, hw2, ours::Uandle::Invalid));
+            ASSERT_OK(broker.revoke_handle(CLIENT_DOMAIN, hw2, nullptr));
         }
     }
 } // namespace
