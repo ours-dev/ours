@@ -411,14 +411,6 @@ kernel_test("fair_request") {
   deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
 }
 
-kernel_test("rr_place") {
-  sources = [
-    "rr_place_test.cpp",
-    "scheduler_test_access.hpp",
-  ]
-  deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
-}
-
 kernel_test("wait_queue_key") {
   sources = [ "wait_queue_key_test.cpp" ]
   deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
@@ -605,7 +597,6 @@ source_set("kernel.tests") {
     ":fair_pick",
     ":fair_profile",
     ":fair_request",
-    ":rr_place",
     ":wait_queue_key",
     ":page_reclaim",
     ":page_source",

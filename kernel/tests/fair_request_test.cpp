@@ -290,9 +290,6 @@ namespace {
     }
 
     KTEST(FairRequest, AThreadKeepsItsRequestWhenItLosesTheCpu) {
-        if constexpr (!SCHED_NORMAL_DISCIPLINE_FAIR) {
-            KTEST_SKIP("Fair only: round-robin has no virtual deadline");
-        }
         if (!can_run()) {
             KTEST_SKIP("needs a second CPU");
         }
@@ -339,9 +336,6 @@ namespace {
     }
 
     KTEST(FairRequest, AChangeOfWeightKeepsTheRequest) {
-        if constexpr (!SCHED_NORMAL_DISCIPLINE_FAIR) {
-            KTEST_SKIP("Fair only: round-robin has no virtual deadline");
-        }
         if (!can_run()) {
             KTEST_SKIP("needs a second CPU");
         }
@@ -375,9 +369,6 @@ namespace {
     }
 
     KTEST(FairRequest, ASleepEndsTheRequest) {
-        if constexpr (!SCHED_NORMAL_DISCIPLINE_FAIR) {
-            KTEST_SKIP("Fair only: round-robin has no virtual deadline");
-        }
         if (!can_run()) {
             KTEST_SKIP("needs a second CPU");
         }
@@ -399,9 +390,6 @@ namespace {
     }
 
     KTEST(FairRequest, AYieldAsksForNoMoreThanOne) {
-        if constexpr (!SCHED_NORMAL_DISCIPLINE_FAIR) {
-            KTEST_SKIP("Fair only: round-robin has no virtual deadline");
-        }
         if (!can_run()) {
             KTEST_SKIP("needs a second CPU");
         }
@@ -434,9 +422,6 @@ namespace {
     }
 
     KTEST(FairRequest, AThreadAsksForAPeriodUnlessToldOtherwise) {
-        if constexpr (!SCHED_NORMAL_DISCIPLINE_FAIR) {
-            KTEST_SKIP("Fair only: round-robin has no virtual deadline");
-        }
         if (!can_run()) {
             KTEST_SKIP("needs a second CPU");
         }
@@ -472,9 +457,6 @@ namespace {
     }
 
     KTEST(FairRequest, AThreadThatOwesALittleWaitsThatLongOnly) {
-        if constexpr (!SCHED_NORMAL_DISCIPLINE_FAIR) {
-            KTEST_SKIP("Fair only: round-robin runs a woken thread by its place in the queue");
-        }
         if (!can_run()) {
             KTEST_SKIP("needs a second CPU");
         }

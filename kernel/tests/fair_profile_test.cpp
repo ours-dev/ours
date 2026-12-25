@@ -283,9 +283,6 @@ namespace {
     }
 
     KTEST(FairProfile, AWaitingThreadMadeHeavierRunsAtOnce) {
-        if constexpr (!SCHED_NORMAL_DISCIPLINE_FAIR) {
-            KTEST_SKIP("Fair only: round-robin reads no weight");
-        }
         if (!can_run()) {
             KTEST_SKIP("needs a second CPU");
         }
@@ -295,9 +292,6 @@ namespace {
     }
 
     KTEST(FairProfile, TheRunningThreadMadeLighterGivesWay) {
-        if constexpr (!SCHED_NORMAL_DISCIPLINE_FAIR) {
-            KTEST_SKIP("Fair only: round-robin reads no weight");
-        }
         if (!can_run()) {
             KTEST_SKIP("needs a second CPU");
         }
@@ -307,9 +301,6 @@ namespace {
     }
 
     KTEST(FairProfile, TheRunningThreadMadeHeavierGoesOn) {
-        if constexpr (!SCHED_NORMAL_DISCIPLINE_FAIR) {
-            KTEST_SKIP("Fair only: round-robin reads no weight");
-        }
         if (!can_run()) {
             KTEST_SKIP("needs a second CPU");
         }
@@ -319,9 +310,6 @@ namespace {
     }
 
     KTEST(FairProfile, AWaitingThreadMadeLighterWaits) {
-        if constexpr (!SCHED_NORMAL_DISCIPLINE_FAIR) {
-            KTEST_SKIP("Fair only: round-robin reads no weight");
-        }
         if (!can_run()) {
             KTEST_SKIP("needs a second CPU");
         }
@@ -331,9 +319,6 @@ namespace {
     }
 
     KTEST(FairProfile, AWaitingThreadThatOwesWaits) {
-        if constexpr (!SCHED_NORMAL_DISCIPLINE_FAIR) {
-            KTEST_SKIP("Fair only: round-robin reads no weight");
-        }
         if (!can_run()) {
             KTEST_SKIP("needs a second CPU");
         }
@@ -343,9 +328,6 @@ namespace {
     }
 
     KTEST(FairProfile, TheTimeBeforeAChangeCountsAtTheOldWeight) {
-        if constexpr (!SCHED_NORMAL_DISCIPLINE_FAIR) {
-            KTEST_SKIP("Fair only: round-robin reads no weight");
-        }
         if (!can_run()) {
             KTEST_SKIP("needs a second CPU");
         }

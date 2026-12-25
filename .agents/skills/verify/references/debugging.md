@@ -4,8 +4,41 @@ Use the `lldb` MCP server (`.mcp.json`, served by
 `tools/ours/emu/lldb_mcp.py`): its `command` tool runs one lldb command in a
 live debugger and returns the output. The debugger already has
 `tools/ours/emu/lldb_ours.py` loaded, so `cl`, `cpus`, `nodes` and `kthread`
-work from the first command. `./ours debug` and `tools/ours/emu/lldb_ours.py`
-document themselves; read their docstrings for detail.
+work from the first command. `./ours test` runs each of them against the booted
+dbg image (`tools/ours/test/debugger.py`), so a renamed kernel field fails
+there; a `?` in their output means a field they could not read. `./ours debug`
+and `tools/ours/emu/lldb_ours.py` document themselves; read their docstrings
+for detail.
+
+## One command
+
+For one look at one place, no server and no second terminal:
+
+```bash
+./ours debug --break vpanic --run cpus --run kthread
+./ours debug --run nodes
+./ours debug --type 'ktest sel=Steal.*' --break vpanic
+./ours debug --type 'crash how=panic' --break vpanic --run kthread
+./ours debug bringup x86 dbg.0 --break start_kernel --run 'p $rip'
+```
+
+It boots, attaches with the kernel commands loaded, stops at the first
+`--break` hit (a function or `file:line`; with none, at the end of the boot),
+prints a backtrace and what each `--run` printed, and shuts the machine down.
+Exit 0 means the stop was reached and every command succeeded; a place never
+hit prints where each CPU is instead. `{cpu}` in a command runs it for every
+CPU (`--run 'kthread {cpu}'`). For anything that takes stepping, use the live
+debugger below.
+
+`--type LINE` types one line into the kernel shell (dbg only) once the boot is
+over, with the `--break` places set just before, so a test or command that
+panics stops with its backtrace. What the guest said to the line is printed,
+debug lines left out. With no `--break` it stops when the line has finished; a
+panic then ends the machine, and the report it printed is all there is. A long
+`ktest` may need a larger `--timeout`.
+
+`./ours test` prints the line to run under a kernel test that failed and a
+boot that panicked, as `look:`, with the build directory and machine filled in.
 
 ## Attach and stop where you want
 

@@ -61,13 +61,7 @@ namespace {
     constexpr auto POLL_INTERVAL = Milliseconds(10);
     constexpr auto GIVE_UP_AFTER = Seconds(300);
 
-    constexpr char const *DISCIPLINE = [] {
-        if constexpr (SCHED_NORMAL_DISCIPLINE_FAIR) {
-            return "fair";
-        } else {
-            return "rr";
-        }
-    }();
+    constexpr char const *DISCIPLINE = "fair";
 
     struct State {
         std::atomic<bool> stop{false};

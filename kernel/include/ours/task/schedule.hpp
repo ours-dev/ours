@@ -207,8 +207,8 @@ using Schedule = ustl::Dyn<
 
 /// The implementation of |discipline|, or an empty reference for an unsupported discipline.
 ///
-/// Behavior: `sched_normal_discipline` selects the Normal implementation at build time.
-/// SchedulerState caches the result until the effective profile changes.
+/// Behavior: Fair occupies Discipline::Normal. SchedulerState caches the result until the
+/// effective profile changes.
 auto find_schedule(Discipline discipline) -> ustl::Ref<Schedule>;
 
 } // namespace ours::task

@@ -41,6 +41,7 @@ from pathlib import Path
 
 from ours import command
 from ours.emu import instances as emu_instances
+from ours.test import hint
 from ours.test.serial_log import (ANSI, END_MARKER, ERROR_LINE, FAILED_LINE, IMAGES, NOISE,
                                   PANIC_BANNER, QUIET, RECENT_END, REPORT_GRACE, SILENCE)
 
@@ -171,6 +172,7 @@ class Boot:
         self.nmi_quiet = 0.0  # how long the console had been silent then
         self.lockup_report: list[str] = []  # the lockup report, from its header to the banner
         self.in_report = False
+        self.panicked = False
         self.end_at: float | None = None
         self.stop_after: float | None = None  # monotonic deadline once verdict is known
         self.timed_out = False
@@ -303,6 +305,7 @@ class Boot:
         if not self.lockup_report and REPORT_HEADER.search(line):
             self.in_report = True
         if PANIC_BANNER in line:
+            self.panicked = True
             self.in_report = False
         if self.in_report and len(self.lockup_report) < REPORT_LINES and line.strip() \
                 and not NOISE.search(line):
@@ -405,4 +408,7 @@ class Boot:
                     print(f"  {title}:")
                     for l in lines:
                         print(f"    {l[:200]}")
+            # A hang is read off the lockup report, which no breakpoint adds to.
+            if self.panicked and not self.lockup_report:
+                print(f"  look: {hint.boot(self.root, self.out, self.tag)}")
         return ok

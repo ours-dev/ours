@@ -11,6 +11,9 @@ nothing is listening on fails the whole launch.
 Usable on its own too:
 
     ./ours debug                         # bringup x86 dbg.1
+    ./ours debug --break vpanic --run cpus --run kthread
+                                         # once, by itself: see below
+    ./ours debug --type 'ktest sel=Steal.*' --break vpanic
     ./ours debug bringup x86 dbg.0
     PORT=1235 ./ours debug
     IMAGE=/path/to.obi ELF=/path/to/elf ./ours debug   # off-manifest
@@ -21,6 +24,16 @@ then in another terminal:
          -o 'target create out/.debug/kernel.elf' \\
          -o 'target modules load --file kernel.elf --slide 0xffffff8840000000' \\
          -o 'gdb-remote localhost:1234'
+
+With --break, --run or --type it needs no other terminal: it boots, attaches, loads the
+kernel commands, stops at the first --break hit (or, with none, at the end of
+the boot), prints a backtrace and what each --run printed, and shuts the machine
+down. --run takes any lldb command, `{cpu}` in one running it for every CPU. It
+exits 0 only if the stop was reached and every command succeeded.
+
+--type types a line into the kernel shell (dbg only) once the boot is over, with
+the --break places set just before, prints what the guest said to it, and with
+no --break stops when the line has finished.
 
 The import is not optional: cl/cpus/nodes/kthread come from that script, F5 gets
 it from the launch configuration's initCommands, and a bare lldb does not look
@@ -48,15 +61,14 @@ import sys
 import time
 from pathlib import Path
 
-from ours.emu import instances as emu_instances
+from ours.emu import gdb_session, instances as emu_instances
+from ours.emu.gdb_session import SLIDE
+from ours.emu.logdir import log_directory
+from ours.test.console import refusal
+from ours.test.serial_log import PANIC_BANNER
+from ours.test.verdict import show
 
 SWITCH_SET = "//build/switch/set/"
-
-# Where physboot loads the kernel: KERNEL_ASPACE_BASE + ARCH_PHYSMAP_SIZE +
-# 1 GiB. Printed rather than left for the reader to look up; it moves if KASLR
-# is ever switched on, and the boot log's "Reserve area k:head" line is the
-# authority then.
-SLIDE = "0xffffff8840000000"
 
 
 def die(*lines: str) -> "typing.NoReturn":  # noqa: F821
@@ -239,6 +251,36 @@ def wait_for_stub(port: int, qemu: subprocess.Popen, deadline: float) -> None:
         f"{int(deadline - time.monotonic() + 60)}s")
 
 
+def once(out: Path, image: Path, elf: Path, breaks: list[str], runs: list[str],
+         typed: str | None, timeout: float) -> int:
+    """--break, --run and --type: the whole session by itself, printed."""
+    stops = [{"breaks": breaks, "commands": (["bt"] if breaks else []) + runs}]
+    if typed:
+        # The breakpoints go in once the boot is over, so they catch what the
+        # line does and not the boot on the way there.
+        stops = [{"breaks": [], "commands": []}, dict(stops[0], type=typed)]
+    report = gdb_session.session(ROOT, out, image, elf, log_directory("ours-debug", out),
+                                 stops=stops, timeout=timeout)
+    if isinstance(report, str):
+        note(report)
+        return 1
+    if report.get("guest"):
+        show(typed, report["guest"], False)
+    if "error" in report:
+        note(report["error"])
+        if PANIC_BANNER in report.get("guest", ""):
+            note("the kernel panicked; add --break vpanic to stop there")
+        return 1
+    reached = report["stops"][-1]
+    note(f"{'stopped' if reached['reached'] else 'not reached'}: {reached['why']}")
+    for asked, _, text in reached["runs"]:
+        print(f"(lldb) {asked}\n{text.rstrip()}")
+    failed = [asked for asked, succeeded, _ in reached["runs"] if not succeeded]
+    if failed:
+        note(f"failed: {', '.join(failed)}")
+    return 0 if reached["reached"] and not failed else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Boot an ours kernel halted with the gdbstub open.")
@@ -246,7 +288,19 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("arch", nargs="?", default=os.environ.get("ARCH", "x86"))
     parser.add_argument("switchset", nargs="?",
                         default=os.environ.get("SWITCHSET", "dbg.1"))
+    parser.add_argument("--break", dest="breaks", action="append", default=[], metavar="PLACE",
+                        help="run to this function or file:line, the first of several hit")
+    parser.add_argument("--run", dest="runs", action="append", default=[], metavar="COMMAND",
+                        help="an lldb command to run there; repeat for several")
+    parser.add_argument("--type", dest="typed", metavar="LINE",
+                        help="type this into the kernel shell once the boot is over")
+    parser.add_argument("--timeout", type=float, default=60.0,
+                        help="seconds to reach the stop (with --break, --run or --type)")
     args = parser.parse_args(argv)
+    if args.typed and args.switchset != "dbg.1":
+        die("only the dbg image (dbg.1) has a kernel shell to --type into")
+    if args.typed and (refused := refusal(args.typed)):
+        die(refused)
 
     port = int(os.environ.get("PORT", "1234"))
 
@@ -286,6 +340,11 @@ def main(argv: list[str] | None = None) -> int:
         die(f"no image at {image} -- build it first")
     if not elf.is_file():
         die(f"no kernel ELF at {elf} -- build it first")
+
+    # Before the fixed path below is touched: a session of its own names its ELF
+    # itself, and takes a free port, so it disturbs no debugger already up.
+    if args.breaks or args.runs or args.typed:
+        return once(out.resolve(), image, elf, args.breaks, args.runs, args.typed, args.timeout)
 
     # The fixed path the debugger attaches to. Publishing it here, from the same
     # place that chose the image, is what makes "wrong symbols for this boot"

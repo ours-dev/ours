@@ -8,8 +8,7 @@
 //   - the CPU's deadline is set whenever a spinner runs, never more than a slice ahead, and the
 //     device is armed for it or for something earlier: a CPU whose deadline has passed picks anew
 //     before a thread runs on;
-//   - a spinner goes on after its slice only while the one that waits owes service. Under
-//     round-robin nobody owes any, so the CPU is handed over every time;
+//   - a spinner goes on after its slice only while the one that waits owes service;
 //   - the two take turns, and most turns are a whole slice long;
 //   - a timer due before the slice ends has the device armed for it, and fires;
 //   - no other CPU passes preemption deadlines at the rate of its slices: an idle thread has no

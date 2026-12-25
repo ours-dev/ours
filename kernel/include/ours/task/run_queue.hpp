@@ -4,15 +4,8 @@
 #define OURS_TASK_RUN_QUEUE_HPP 1
 
 #include <ours/sync/spin_lock.hpp>
-#include <ours/task/sched_clock.hpp>
-
-// Whichever discipline occupies Discipline::Normal brings its own queue type
-// with it, so only that one's header is pulled in.
-#if SCHED_NORMAL_DISCIPLINE_FAIR
 #include <ours/task/fair.hpp>
-#else
-#include <ours/task/rr_run_queue.hpp>
-#endif
+#include <ours/task/sched_clock.hpp>
 #include <ours/task/scheduler_state.hpp>
 #include <ours/task/scheduler_types.hpp>
 #include <ours/task/thread.hpp>
@@ -24,14 +17,6 @@
 #include <ustl/mem/container_of.hpp>
 
 namespace ours::task {
-/// The run queue of the discipline that occupies `Discipline::Normal`: round-robin's or Fair's, of
-/// which only one is built. `sched_normal_discipline` in //kernel/kernel_params.gni chooses.
-#if SCHED_NORMAL_DISCIPLINE_FAIR
-using NormalRunQueue = FairRunQueue;
-#else
-using NormalRunQueue = RrRunQueue;
-#endif
-
 /// One CPU's run queue: the lock, the CPU's identity, the scheduler clock, the discipline's queue,
 /// and the bookkeeping a scheduling decision is made from. A discipline is handed it, and the
 /// annotations of Schedule's methods name its lock.
@@ -100,8 +85,8 @@ class RunQueue {
     /// The time the running thread has run since it was last charged, which counts as charged from
     /// here on.
     ///
-    /// Behavior: the discipline applies the answer. Round-robin adds it to the thread's execution
-    /// time, and Fair also scales it by the weight into its virtual time.
+    /// Behavior: the discipline applies the answer: Fair adds it to the thread's execution time
+    /// and scales it by the weight into its virtual time.
     ///
     /// Returns:
     ///   - Zero: the clock has not moved. The mark stays where it is.
@@ -236,7 +221,7 @@ class RunQueue {
         lockdep::lock_class<struct MigratingThreadsLock>()};
     Thread::MigratingList m_migrating_threads;
 
-    NormalRunQueue m_normal_queue;
+    FairRunQueue m_normal_queue;
 
     SchedTime m_last_updated_time;
     SchedDuration m_total_expected_runtime;
