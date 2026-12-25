@@ -6,3 +6,4 @@ Written by `./ours ticket`; do not edit.
 |---|---|---|---|---|---|---|
 | T-0001 | Low | done | 2027-02-23 | agents/claude/fadcc1d8 | tools/check | The tasks template names Status values the document lint refuses |
 | T-0002 | Medium | open | 2027-01-08 | - | system/lib/eftl | Fix 6 bitrotted eftl host tests and re-enable in //:host_tests |
+| T-0003 | Medium | open | 2027-01-08 | - | system/lib/metrics | Fix metrics::MetricArena protected constructor compile error and wire //system/lib/metrics:tests |
