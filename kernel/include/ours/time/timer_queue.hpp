@@ -46,18 +46,22 @@ class TimerQueue: public mm::CpuLocal::Current<TimerQueue> {
     INIT_CODE
     auto init(CpuNum cpunum) -> void;
 
-    /// Runs every timer on this CPU whose deadline has passed, across all clocks, unless they are
-    /// held off (m_hold_off_until), then reprograms the tick device for the earliest one left.
-    /// Called from the tick, in interrupt context, on this CPU only. A preemption deadline that has passed is taken first: the slot is emptied and
-    /// the scheduler told (Scheduler::Current::on_preemption_deadline()), which asks for a
-    /// reschedule at the interrupt's exit; the reschedule sets the next one. Returns how many
-    /// timers expired.
+    /// Runs every timer on this CPU whose deadline has passed, then reprograms the tick.
+    ///
+    /// Behavior: across all clocks, unless they are held off (m_hold_off_until).
+    /// Called from the tick, in interrupt context, on this CPU only. A passed
+    /// preemption deadline is taken first: the slot is emptied and
+    /// Scheduler::on_preemption_deadline() asks for a reschedule at the
+    /// interrupt's exit; the reschedule sets the next one.
+    ///
+    /// Returns:
+    ///   - The number of timers that expired.
     auto run_expired_timers() -> usize;
 
     /// Sets this CPU's preemption deadline, the end of the running thread's slice, and arms the
     /// device for it if it is now the earliest thing on the queue; INFINITE_TIME empties the slot,
     /// for a CPU running its idle thread. Called by the scheduler each time it picks a thread
-    /// (Scheduler::set_next_thread()), on this CPU, with interrupts off and its run queue lock
+    /// (Scheduler::set_slice_deadline()), on this CPU, with interrupts off and its run queue lock
     /// held.
     ///
     /// A refusal by the device is counted and passed on by a timer IPI to this CPU, whose handler
@@ -135,6 +139,7 @@ class TimerQueue: public mm::CpuLocal::Current<TimerQueue> {
 
   private:
     friend class Timer;
+    friend struct TimerQueueTestAccess;
 
     /// One clock's worth of timers: the timers themselves plus the offset that maps this clock onto
     /// the monotonic time the tick device is programmed in.

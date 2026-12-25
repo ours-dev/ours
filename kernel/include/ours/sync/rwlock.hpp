@@ -6,8 +6,8 @@
 #include <ours/compiler.hpp>
 #include <ours/sync/spin_lock.hpp>
 #include <ours/sync/types.hpp>
+#include <ours/task/owned_wait_queue.hpp>
 #include <ours/task/types.hpp>
-#include <ours/task/wait_queue.hpp>
 
 #include <atomic>
 
@@ -23,19 +23,25 @@ namespace ours::sync {
 /// (`acquire_shared()` / `release_shared()`), writers hold it exclusively through `Guard`
 /// (`acquire()` / `release()`).
 ///
-/// Uncontended fast paths are one atomic operation on `m_state`, with no spin lock. Contended
-/// callers park on separate reader and writer wait queues serialized by `m_slow_lock`; while a
-/// writer is queued (`WRITER_WAITING`), newly arriving readers take the slow path.
+/// Uncontended paths are one atomic operation on the state word, with no spin lock. Contended
+/// callers park in one owned wait queue, whose owner is the writer that holds the lock: it inherits
+/// the weight of every waiter, and passes it on down the chain. Readers that hold the lock are not
+/// recorded and inherit nothing.
 ///
-/// Neither side starves the other. A releasing writer gives the lock to the readers that wait: they
-/// wake holding it. A woken writer takes the lock itself, and until it has, `WRITER_WAITING` stays
-/// set so no new reader gets in ahead of it, while another writer still may.
+/// Neither side starves the other. A releasing writer gives the lock to the readers that wait, and
+/// the last reader to a writer that waits. A thread woken from the queue holds the lock already, so
+/// nobody can get in ahead of it.
 class TA_CAPABILITY("RwLock") RwLock final {
     using Self = RwLock;
 
   public:
     RwLock() = default;
-    ~RwLock() = default;
+
+    /// Waits until no release is still letting go of the queue's lock.
+    ///
+    /// Pre:
+    ///   - nobody holds the lock or waits for it.
+    ~RwLock();
     USTL_NO_MOVEABLE_AND_COPYABLE(RwLock);
 
     TA_ACQUIRE() auto acquire() -> void;
@@ -63,34 +69,58 @@ class TA_CAPABILITY("RwLock") RwLock final {
     /// Diagnostic snapshot: number of active shared readers.
     [[nodiscard]]
     auto num_readers() const -> usize {
-        return static_cast<usize>(m_state.load(std::memory_order_relaxed) & READER_MASK);
+        auto const state = m_state.load(std::memory_order_relaxed);
+        // Under a writer the bits below the flags are its address.
+        if ((state & WRITER_ACTIVE) != 0) {
+            return 0;
+        }
+        return static_cast<usize>(state & HOLDERS_MASK);
     }
 
   private:
+    /// The state word:
+    ///
+    ///     WRITER_ACTIVE   a writer holds the lock, and the bits below the flags are its address
+    ///                     shifted right by three; otherwise they count the readers that hold it
+    ///     HAS_WAITERS     a release that leaves nobody holding takes the queue's lock: threads
+    ///                     wait in the queue
+    ///     WRITER_WAITING  a writer among them: a new reader parks
+    ///
+    /// A flag set with nobody holding means that release is on its way.
     static constexpr u64 WRITER_ACTIVE = u64{1} << 63;
     static constexpr u64 HAS_WAITERS = u64{1} << 62;
     static constexpr u64 WRITER_WAITING = u64{1} << 61;
-    static constexpr u64 READER_MASK = (u64{1} << 61) - 1;
+    static constexpr u64 HOLDERS_MASK = WRITER_WAITING - 1;
+    static constexpr u32 WRITER_SHIFT = 3;
 
-    /// How the hold that brought release_wake_slowpath() was taken.
-    enum class Held : u8 {
-        Exclusive,
-        Shared,
-    };
-
-    auto acquire_exclusive_slowpath() -> void;
-    auto acquire_shared_slowpath() -> void;
-    auto release_wake_slowpath(Held released) -> void;
-
+    /// The word of a lock |writer| holds and nobody waits for.
     [[nodiscard]]
-    TA_REQUIRES(m_slow_lock) auto waiter_bits_locked() -> u64;
+    static auto held_by(task::Thread const *writer) -> u64 {
+        return WRITER_ACTIVE | (reinterpret_cast<usize>(writer) >> WRITER_SHIFT);
+    }
+
+    /// The writer a word with WRITER_ACTIVE names.
+    [[nodiscard]]
+    static auto writer_of(u64 state) -> task::Thread * {
+        return reinterpret_cast<task::Thread *>(
+            static_cast<usize>((state & HOLDERS_MASK) << WRITER_SHIFT));
+    }
+
+    /// Takes the lock as |mode| says, or parks until a release hands it over, as one transaction.
+    ///
+    /// Post:
+    ///   - the running thread holds the lock.
+    auto acquire_slowpath(task::WaitMode mode) -> void;
+
+    /// By the release that left nobody holding a lock threads wait for: gives it to those the
+    /// policy puts first. |released| is how the releaser held it.
+    auto serve_waiters(task::WaitMode released) -> void;
 
     gktl::Canary m_canary{this};
     std::atomic<u64> m_state{0};
-    std::atomic<task::Thread *> m_writer{nullptr};
-    lockdep::Lock<SpinLock> m_slow_lock{lockdep::lock_class<struct RwLockSlowLock>()};
-    task::WaitQueue m_reader_waiters;
-    task::WaitQueue m_writer_waiters;
+    task::OwnedWaitQueue m_waiters;
+    /// The writers among the queue's waiters.
+    TA_GUARDED(m_waiters.get_lock()) usize m_queued_writers = 0;
 };
 
 struct RwLockPolicy {

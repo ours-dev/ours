@@ -13,7 +13,7 @@
 //     again;
 //   - a pinned VMO's pages are pinned;
 //   - pages a page source supplied are reclaimable, owned by the VMO's node;
-//   - once every VMO here is gone, every queue holds what it held before.
+//   - once every VMO here is gone, no page it filed is still on a queue.
 //
 // And that they age (step 2):
 //
@@ -47,6 +47,7 @@
 #include <ours/time/clock.hpp>
 
 #include <array>
+#include <span>
 
 #include <heap/new.hpp>
 #include <ktest/ktest.hpp>
@@ -94,59 +95,92 @@ namespace {
         return vmo.cow_pages().as_ptr();
     }
 
-    /// Every queue's count on node 0, the one node of the default build.
-    auto counts() -> std::array<usize, 5> {
-        auto &queues = mm::find_node(0)->page_queues();
-        return {queues.count(Kind::None), queues.count(Kind::Pinned), queues.count(Kind::Anonymous),
-                queues.count(Kind::AnonymousZeroFork), queues.count(Kind::Reclaimable)};
-    }
+    /// The pages the checks saw filed, to ask once their VMOs are gone whether
+    /// they left the queues. Asked of these pages and not of the queues'
+    /// counts: a queue is its whole node's, every kernel stack and vmalloc
+    /// area a pinned VMO on it, made and destroyed by threads this test knows
+    /// nothing of.
+    class FiledPages {
+      public:
+        /// filed_at(), remembered when there is a page.
+        auto at(mm::VmObjectPaged &vmo, u64 const offset) -> Filed {
+            auto const filed = filed_at(vmo, offset);
+            if (filed.page) {
+                ASSERT(m_count < m_pages.size(), "no room to remember another page");
+                m_pages[m_count++] = filed;
+            }
+            return filed;
+        }
+
+        /// How many are still on a queue as they were seen: the same owner,
+        /// index and kind. A frame freed and filed again differs in one of
+        /// them unless a later VMO took the same node, frame and place, so
+        /// ask before making another VMO.
+        [[nodiscard]]
+        auto still_queued() const -> usize {
+            usize queued = 0;
+            for (auto const &filed: std::span{m_pages}.first(m_count)) {
+                auto const *const vmm = filed.page->try_as<mm::page::VmmBody>();
+                if (vmm && vmm->owner == filed.owner && vmm->pgoff == filed.index &&
+                    mm::find_node(filed.page->nid())->page_queues().kind_of(*filed.page) ==
+                        filed.kind) {
+                    queued += 1;
+                }
+            }
+            return queued;
+        }
+
+      private:
+        std::array<Filed, 32> m_pages{};
+        usize m_count = 0;
+    };
 
     auto write_word(mm::VmObjectPaged &vmo, u64 const offset, u64 const value) -> bool {
         return vmo.write(&value, offset, sizeof(value)) == Status::Ok;
     }
 
-    auto check_anonymous() -> void {
+    auto check_anonymous(FiledPages &filings) -> void {
         ustl::Arc<mm::VmObjectPaged> vmo;
         if (mm::VmObjectPaged::create(mm::ALLOC_USER_VMO, 4 * P, mm::VmoFlags::Lazy, &vmo) !=
             Status::Ok) {
             FAIL("allocate an anonymous VMO");
         }
         auto const written = write_word(*vmo, P, 0x0123'4567'89ab'cdef);
-        auto const first = filed_at(*vmo, P);
+        auto const first = filings.at(*vmo, P);
         EXPECT_TRUE(written && first.page && first.kind == Kind::AnonymousZeroFork &&
                         first.owner == node_of(*vmo) && first.index == 1,
                     "a page written into a hole is anonymous zero-fork, the VMO's, at its index");
 
         ustl::Arc<mm::VmObjectPaged> clone;
         auto const cloned = vmo->create_clone(0, 4 * P, &clone) == Status::Ok;
-        auto const hidden = filed_at(*vmo, P);
+        auto const hidden = filings.at(*vmo, P);
         EXPECT_TRUE(cloned && hidden.page == first.page && hidden.kind == Kind::AnonymousZeroFork &&
                         hidden.owner != node_of(*vmo) && hidden.owner != nullptr &&
                         hidden.index == 1,
                     "cloned, the page moves to the hidden node and keeps its kind");
 
         auto const clone_wrote = cloned && write_word(*clone, P, 0x5eed);
-        auto const copy = filed_at(*clone, P);
+        auto const copy = filings.at(*clone, P);
         EXPECT_TRUE(clone_wrote && copy.page && copy.page != first.page &&
                         copy.kind == Kind::Anonymous && copy.owner == node_of(*clone) &&
                         copy.index == 1,
                     "the clone's copy of the page is anonymous and the clone's");
 
         auto const original_wrote = write_word(*vmo, P, 0xfeed);
-        auto const taken = filed_at(*vmo, P);
+        auto const taken = filings.at(*vmo, P);
         EXPECT_TRUE(original_wrote && taken.page == first.page &&
                         taken.kind == Kind::AnonymousZeroFork && taken.owner == node_of(*vmo) &&
                         taken.index == 1,
                     "the last viewer takes the hidden node's page, which is its own again");
     }
 
-    auto check_pinned() -> void {
+    auto check_pinned(FiledPages &filings) -> void {
         ustl::Arc<mm::VmObjectPaged> vmo;
         auto const made = mm::VmObjectPaged::create(mm::ALLOC_KERNEL, 2 * P, mm::VmoFlags::Pinned,
                                                     &vmo) == Status::Ok;
         auto page = Filed{};
         if (made) {
-            page = filed_at(*vmo, P);
+            page = filings.at(*vmo, P);
         }
         EXPECT_TRUE(made && page.page && page.kind == Kind::Pinned && page.owner == node_of(*vmo) &&
                         page.index == 1,
@@ -206,11 +240,11 @@ namespace {
         return vmo;
     }
 
-    auto check_reclaimable() -> void {
+    auto check_reclaimable(FiledPages &filings) -> void {
         auto vmo = supplied_vmo();
         auto page = Filed{};
         if (vmo) {
-            page = filed_at(*vmo, P);
+            page = filings.at(*vmo, P);
         }
         EXPECT_TRUE(vmo && page.page && page.kind == Kind::Reclaimable &&
                         page.owner == node_of(*vmo) && page.index == 1,
@@ -242,7 +276,7 @@ namespace {
     }
 #endif
 
-    auto check_aging() -> void {
+    auto check_aging(FiledPages &filings) -> void {
         // Every node rotated first, before the pages are supplied: that puts
         // each aging thread's next rotation a period away, so none of its own
         // lands between the checks below, whichever node the pages come from.
@@ -252,7 +286,7 @@ namespace {
         auto vmo = supplied_vmo();
         auto page = Filed{};
         if (vmo) {
-            page = filed_at(*vmo, P);
+            page = filings.at(*vmo, P);
         }
         if (!page.page || page.kind != Kind::Reclaimable) {
             FAIL("allocate a supplied page to age");
@@ -272,7 +306,7 @@ namespace {
 
         // Push past NUM_RECLAIMABLE rotations so full-ring folding runs; an
         // unaccessed page clamps to NUM_RECLAIMABLE - 1 rather than wrapping.
-        auto const older = filed_at(*vmo, 0);
+        auto const older = filings.at(*vmo, 0);
         for (usize i = 0; i < mm::PageQueues::NUM_RECLAIMABLE + 2; ++i) {
             queues.rotate();
         }
@@ -286,8 +320,8 @@ namespace {
         EXPECT_TRUE(read_first && queues.age_of(*older.page) == 0,
                     "marking a folded page accessed immediately resets its age to 0");
         auto const freed = queues.reclaim(1);
-        auto const first_after = filed_at(*vmo, 0);
-        auto const second_after = filed_at(*vmo, P);
+        auto const first_after = filings.at(*vmo, 0);
+        auto const second_after = filings.at(*vmo, P);
         EXPECT_TRUE(freed == 1 && first_after.page == older.page && second_after.page == nullptr,
                     "reclaim lazily promotes a lock-free accessed page and evicts the older one");
     }
@@ -319,7 +353,7 @@ namespace {
     /// the test's own; the second read through the mapping. A read of a
     /// present page takes no fault and so no lookup, and no software mark:
     /// only the hardware's accessed bit records it.
-    auto check_harvest() -> void {
+    auto check_harvest(FiledPages &filings) -> void {
         ustl::Arc<mm::VmAspace> aspace;
         auto vmo = supplied_vmo();
         if (!vmo ||
@@ -332,8 +366,8 @@ namespace {
         auto mapping =
             root->map_vmo(VirtAddr::Anywhere, 2 * P, 0, mm::MmuFlags::Readable | mm::MmuFlags::User,
                           mm::VmaFlags::PermMask, vmo, mm::MapOptions::Resident, "pagequeues.test");
-        auto const first = filed_at(*vmo, 0);
-        auto const second = filed_at(*vmo, P);
+        auto const first = filings.at(*vmo, 0);
+        auto const second = filings.at(*vmo, P);
         auto const mapped = mapping.is_ok() && first.page && second.page;
         EXPECT_TRUE(mapped, "the VMO is mapped");
         if (mapped) {
@@ -376,7 +410,7 @@ namespace {
     /// Reverse-mapping harvest leaves anonymous PTE.A bits untouched while
     /// harvesting sparse reads across both a direct mapping and a sibling slice
     /// view of a source-backed VMO.
-    auto check_rmap_harvest_skips_anonymous_and_tracks_views() -> void {
+    auto check_rmap_harvest_skips_anonymous_and_tracks_views(FiledPages &filings) -> void {
         ustl::Arc<mm::VmAspace> aspace;
         ustl::Arc<mm::VmObjectPaged> anon_vmo;
         auto reclaim_vmo = supplied_vmo(4);
@@ -409,7 +443,7 @@ namespace {
 
             std::array<Filed, 4> pages{};
             for (usize i = 0; i < pages.size(); ++i) {
-                pages[i] = filed_at(*reclaim_vmo, i * P);
+                pages[i] = filings.at(*reclaim_vmo, i * P);
                 ASSERT(pages[i].page != nullptr, "reclaimable page missing");
             }
 
@@ -417,6 +451,8 @@ namespace {
             auto const anon0 = user_copy::copy_from_user(&word, anon_base, sizeof(word));
             auto const anon1 = user_copy::copy_from_user(&word, anon_base + P, sizeof(word));
             EXPECT_TRUE(anon0 == Status::Ok && anon1 == Status::Ok, "touch anonymous pages");
+            auto _ = filings.at(*anon_vmo, 0);
+            auto _ = filings.at(*anon_vmo, P);
 
             // First rotation clears initial PTE.A bits on both reclaimable
             // mappings while leaving the anonymous mapping's PTE.A bits intact.
@@ -443,27 +479,27 @@ namespace {
         EXPECT_TRUE(aspace->destroy() == Status::Ok, "the address space is destroyed");
     }
 
+    /// Runs |check|, whose VMOs are all gone when it returns, and asks whether
+    /// the pages it saw filed left the queues with them.
+    auto leaves_nothing_filed(char const *const name, auto (*const check)(FiledPages &)->void)
+        -> void {
+        FiledPages filings;
+        check(filings);
+        EXPECT_EQ(usize{0}, filings.still_queued(),
+                  "{}: with its VMOs gone, no page they filed is still on a queue", name);
+    }
+
     KTEST(PageQueues, FilesPagesByKindAndAgesThem) {
-        auto const before = counts();
-        check_anonymous();
-        check_pinned();
-        check_reclaimable();
+        leaves_nothing_filed("anonymous", check_anonymous);
+        leaves_nothing_filed("pinned", check_pinned);
+        leaves_nothing_filed("reclaimable", check_reclaimable);
         check_aging_thread();
 #if MM_TEST_ALLOC_FAILURE
         check_aging_start_failure();
 #endif
-        check_aging();
-        check_harvest();
-        check_rmap_harvest_skips_anonymous_and_tracks_views();
-        auto const after = counts();
-        EXPECT_TRUE(before == after,
-                    "with every VMO here gone, every queue holds what it held before");
-        if (before != after) {
-            log::error("pagequeues: pinned {} -> {}, anonymous {} -> {}, zero-fork {} -> {}, "
-                       "reclaimable {} -> {}",
-                       before[1], after[1], before[2], after[2], before[3], after[3], before[4],
-                       after[4]);
-        }
+        leaves_nothing_filed("aging", check_aging);
+        leaves_nothing_filed("harvest", check_harvest);
+        leaves_nothing_filed("rmap", check_rmap_harvest_skips_anonymous_and_tracks_views);
     }
 } // namespace
 } // namespace ours

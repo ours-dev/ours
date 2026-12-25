@@ -46,7 +46,7 @@ A server is spread over seven places. The table lists them in the order you meet
 | 4 | The root's manifest: a child entry, then an offer | `kernel/products/image/dev/BUILD.gn` | add two entries modelled on echo's | 1 and 2b |
 | 5 | The client's manifest: a `use`, and a dependency on your library | `system/service/init/test/routing_checks/BUILD.gn` | add | 2b |
 | 6 | The client's check | `system/service/init/test/routing_checks/routing_checks.cpp` | write, by copying echo's | 2b to 4 |
-| 7 | The lines a boot must print | `REQUIRED` in `.agents/skills/verify/scripts/boot_check.py` | add two lines | 5 |
+| 7 | The lines a boot must print | `REQUIRED` in `tools/ours/test/boot.py` | add two lines | 5 |
 
 The client is `routing_checks`, the dev image's test component, which already acts as echo's client. Every `file:line` in this chapter is a file of the tree as it stands, so you can open it, and code under a `file:line` is copied exactly from there. The code you write yourself is not in the tree. It is shown in blocks that carry no `file:line`, and it is what was built and booted for this chapter: the `main` of level 1, the stub class of level 2a, and the client's check in levels 2b, 3 and 4 (a few dozen lines in all). Everything else you paste is echo's, renamed.
 
@@ -609,7 +609,7 @@ This level makes a regression fail the boot. The checks of levels 2b to 4 fail l
 
 The boot check passes only if every line in `REQUIRED` appeared. This is its list for the dev image:
 
-`.agents/skills/verify/scripts/boot_check.py:90-100`:
+`tools/ours/test/boot.py:63-77`:
 
 ```python
 REQUIRED = {
@@ -660,11 +660,11 @@ Then read your server once against [the checklist](06-checklist.md#what-a-first-
 - `examples/echo/echo_server.cpp`, `examples/echo/BUILD.gn`, `examples/echo/protocol/` (`BUILD.gn`, the header): the program, its targets and its protocol library, which `hello` copies.
 - `system/lib/loop/include/loop/loop.hpp`, `system/lib/ioservice/include/ioservice/outgoing.hpp`: `Waiter`, `Loop::add`, `Handler`.
 - `kernel/products/image/dev/BUILD.gn`, `system/service/init/test/routing_checks/BUILD.gn`, `system/service/init/test/routing_checks/routing_checks.cpp`: the root's manifest, the client's manifest and the client's checks.
-- `.agents/skills/verify/scripts/boot_check.py`: the lines a boot requires.
+- `./ours test`: the lines a boot requires.
 - `system/lib/wire/include/wire/wire.hpp`: `wire::method()`, which computes a method's number from its selector.
 - `system/component_manifest.gni`, `system/component_manifest.py`, `system/user_executable.gni`: the manifest and program templates, the `.cm` name, `startup`, and where a program is installed.
 - `system/lib/ort/include/ort/main.hpp`, `system/lib/ort/include/ort/debug.hpp`, `system/lib/ort/src/start.cpp`, `system/lib/ustl/include/ustl/lazy_init.hpp`: the runtime's `main`, its debug line, and why storage is `constinit`.
-- `scripts/new_worktree.py`: the copy of the checkout to work in. `scripts/format_cpp.py`, `scripts/format_gn.py`: the formatters.
+- `./ours worktree`: the copy of the checkout to work in. `./ours fmt cpp`, `./ours fmt gn`: the formatters.
 - `examples/hello`, `BUILD.gn`, `examples/BUILD.gn`: the finished result, and how the default build names it.
 
 Checked against commit `10dd8149` on 2026-10-30.

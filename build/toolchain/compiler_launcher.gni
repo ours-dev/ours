@@ -11,7 +11,7 @@
 # relative_paths), so one worktree's object is the right object for every
 # other worktree: the cache is shared by all of them.
 #
-# The cache is ccache (scripts/fetch_ccache.py puts it at
+# The cache is ccache (`./ours setup ccache` puts it at
 # prebuilt/ccache/ccache). Its settings are in //build/ccache.conf, a file of
 # the repository rather than of the machine, so every build directory uses the
 # same cache with the same limits. Two settings cannot be in that file and are
@@ -33,8 +33,8 @@
 declare_args() {
   # The ccache binary every C, C++ and assembly compile runs through, as a GN
   # path ("//prebuilt/ccache/ccache") or an absolute one. Empty, the default,
-  # runs the compiler directly and leaves every command as it would be
-  # without this argument. tools/set.py writes the prebuilt one into args.gn
+  # runs the compiler directly and leaves every command as it would be without
+  # this argument. `./ours configure` writes the prebuilt one into args.gn
   # whenever prebuilt/ccache/ccache exists.
   compiler_launcher = ""
 }

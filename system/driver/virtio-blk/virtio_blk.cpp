@@ -441,7 +441,7 @@ constinit ustl::LazyInit<virtio::Device> DEVICE_STORAGE;
 /// Control.Rescan run.
 class Driver final {
   public:
-    Driver(std::span<u8> window, Uandle const vma, Uandle const ioport, Uandle const iommu,
+    Driver(std::span<u8 volatile> window, Uandle const vma, Uandle const ioport, Uandle const iommu,
            Uandle const irq)
         : m_window(window)
         , m_vma(vma)
@@ -659,7 +659,7 @@ class Driver final {
     }
 
     /// The ECAM window, sliced per bus: one Config per pci::BUS_BYTES.
-    std::span<u8> m_window;
+    std::span<u8 volatile> m_window;
     virtio::IoArena m_arena{IO_ARENA_BASE, IO_ARENA_LIMIT};
     Uandle m_vma;
     Uandle m_ioport;
@@ -792,8 +792,9 @@ auto main(int, char **) -> int {
         return 1;
     }
     auto &mapped_window = *WINDOW_STORAGE.init(std::move(ecam_window).unwrap());
-    auto window_bytes = std::span<u8>{
-        reinterpret_cast<u8 *>(std::to_underlying(mapped_window.addr())), usize{ecam->size}};
+    auto window_bytes = std::span<u8 volatile>{
+        reinterpret_cast<u8 volatile *>(std::to_underlying(mapped_window.addr())),
+        usize{ecam->size}};
     // The machine: the port, the Loop, the outgoing, the block server, the
     // control. All of it stands up before the first rescan, because the
     // driver is resident -- the routes exist whether or not a device does.

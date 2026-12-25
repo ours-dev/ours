@@ -1,5 +1,196 @@
 # kernel-task-sched changes
 
+## One preemption question, idle CPUs told, busy CPUs balanced (2026-12-23)
+
+**Files**
+- `schedule.hpp`, `fair.cpp`, `rr.cpp`, `rr.hpp` — `evaluate_preempt()`
+- `scheduler.cpp`, `scheduler.hpp`, `balancer.cpp`, `balancer.hpp` — `cpus_to_tell()`, `idle_cpu_for()`, `balance_if_due()`
+- `sched_domain.hpp`, `options.hpp`, `scheduler_domains.hpp` — the `balance-period-ms` knob
+- `balancer_test.cpp`, `steal_test.cpp`, `sched_domain_test.cpp`
+
+**Symptom**
+Repair items 22 and 23 of `docs/repairs/261103/kernel-task-sched.md`, and two entries of the discipline interface for one question.
+
+**Cause**
+Nothing told a halted CPU that a thread waited, and a CPU looked for a busier one only when idle.
+
+**Change**
+`unpark_preempt` and `profile_changed_preempt` are `evaluate_preempt`, with the old weight for a reweight; the answers are unchanged. A thread that comes to a busy queue, or whose affinity widens there, wakes an idle CPU that may take it. A preemption, at most once in `balance-period-ms` (32), runs `steal_work()` for its CPU.
+
+**Reference**
+`kernel.sched.steal.balance-period-ms`, 0 for never.
+
+**Verification**
+`Balancer.AThreadLetOntoAnIdleCpuIsTakenWithoutBeingProdded` and `Balancer.ABusyCpuTakesFromABusierOne` failed before. `./ours test`: SMP=4, Fair ktest 211 passed, 17 skipped, default 188 and 40; SMP=1, 138 and 90 on both; no failures. Four nodes (`NUMA=1`, `mm_numa=true`): the first of those two tests failed on both builds, having assumed that its two CPUs share a node. It now starts as many threads as the tier between them asks for, and `Balancer.*` passed three runs on each; the full suites were not rerun. SMP=8: `ktest sel=all` once per build, one failure each, `ABusyCpuTakesFromABusierOne` (repair item 22). An earlier eight-CPU Fair run failed twelve timing tests, which did not reproduce; that laptop was on battery with another measurement running and reported a thermal emergency minutes later. The repeated eight-CPU rounds stopped at `Handoff.*`, since the shell drops what follows 127 characters of a line, so `Charge`, `Balancer`, `Steal` and `Hotplug` ran once per build there. Run on their own five times per build, those four failed `ABusyCpuTakesFromABusierOne` every time and passed the rest. clang-tidy: nothing on changed lines. `./ours docs`: no findings. No benchmark.
+
+**Deliberately not done**
+No quiet wake under Fair: a throwaway count found 0 to 6 of about 4500 arrivals a second on busy CPUs could have stayed quiet. The enqueue and dequeue option sets are not replaced by reason enums, which would drop combined and unused values. The guard does not collect reschedule requests. The mean a look aims at counts CPUs that may not run the waiting threads, so affinity can leave a split.
+
+**How it was found**
+The scheduler review.
+
+**The user's prediction**
+None
+
+**Three questions you should be able to answer**
+1. Why does the steal test turn balancing off?
+2. Which thread's affinity picks the idle CPU when the running one gives way?
+3. Why is no run queue lock held around a periodic look?
+
+## A pick of the running thread leaves it in place (2026-12-23)
+
+**Files**
+- `kernel/kernel/task/scheduler.cpp`, `scheduler.hpp` — `evaluate_next_thread()` takes the mode; `set_slice_deadline()`; `num_kept()`
+- `kernel/kernel/task/rr.cpp`, `rr.hpp` — `update_thread()`
+- `schedule.hpp`, `scheduler_state.hpp`, `timer_queue.hpp` — the contracts
+- `kernel/tests/keep_test.cpp` — `Keep.*`
+
+**Symptom**
+Finding F3 of `DESIGN.md`: a reschedule that chose the running thread again still put it back and took it up.
+
+**Cause**
+The pick's two halves ran whatever the answer was.
+
+**Change**
+A running thread picked again keeps its placement and on_cpu; only its slice deadline is set again. A yield runs both halves, as `set_next_thread()` is where Fair clears `has_yielded`. Round-robin, which started a slice in `set_next_thread()` alone and charged nothing while a thread ran, charges in `update_thread()` and starts another slice when one is spent. `fair.cpp` is unchanged.
+
+**Reference**
+None.
+
+**Verification**
+`Keep.ARescheduleThatPicksTheRunningThreadLeavesItThere` counted 0 kept of 20000 before and 20000 after. `Keep.ALoneThreadIsInterruptedOnceASlice` passed before, failed with the core change alone under round-robin (7360 and 7860 preemption deadlines in 25 slices) and passes with `update_thread()`. `./ours test`: default ktest 186 passed, 40 skipped; Fair 209, 17 skipped; one CPU, 138 and 88, both builds; no failures. The scheduling tests on eight CPUs, five rounds each build, no failures. A reschedule that keeps the thread: Fair 2912 ns against 3151, medians of 10 alternating runs, ranges 2507 to 3467 and 2811 to 3587.
+
+**Deliberately not done**
+No rename to `evaluate_preempt` and no reason arguments: they change `fair.cpp`. A wake in the running thread's discipline still always asks for a reschedule. The comment on `TimerQueue::set_preemption_deadline()` was not put into slots; only the function it names changed.
+
+**How it was found**
+The scheduler review.
+
+**The user's prediction**
+None
+
+**Three questions you should be able to answer**
+1. Why does a yield still run `put_prev_thread()` and `set_next_thread()`?
+2. Why did a spent slice under round-robin end the next deadline as soon as it was set?
+3. What keeps another CPU off the stack of a thread that was kept?
+
+## Balancer chooses a thread's CPU; the scheduler moves it (2026-12-23)
+
+**Files**
+- `kernel/include/ours/task/balancer.hpp`, `kernel/kernel/task/balancer.cpp` — new: `select_target_cpu()`, `steal_work()`, the steal counters
+- `kernel/include/ours/task/scheduler.hpp`, `kernel/kernel/task/scheduler.cpp` — `pull_queued()` is what is left of `steal_work_from()`
+- `idle_thread.cpp`, `steal_policy.cpp`, `steal_bench.cpp`, `steal_test.cpp`, `thread.hpp` (a friend), `BUILD.gn`
+- comments and documents that named the old functions
+- `kernel/tests/balancer_test.cpp` — `Balancer.*`
+
+**Symptom**
+Finding F7 of `DESIGN.md`: where a thread should run, and how much to steal, were members of the class that switches contexts.
+
+**Cause**
+`steal_work_from()` chose and moved in one function.
+
+**Change**
+`Balancer` reads counts and loads and owns no queue. `Scheduler::pull_queued()` takes the threads that may move from a source and queues them on itself; the balancer hands it a function that, under the source's lock, answers how much may go. The counter names are unchanged.
+
+**Reference**
+None.
+
+**Verification**
+`Balancer.AWokenThreadGoesToTheLeastLoadedCpuItMayUse` passed before the split and after, and failed 6 runs of 6 with the choice changed to the first allowed CPU. `./ours test`: default ktest 184 passed, 40 skipped; Fair 207, 17 skipped; one CPU, 137 and 87, both builds; no failures. Stealing, placement and hotplug tests on eight CPUs, four rounds, 15 of 15; on four NUMA nodes, two rounds, 6 of 6. clang-tidy reports nothing on the changed lines.
+
+**Deliberately not done**
+No new balancing policy: items 22, 23 and 36 of `docs/repairs/261103/kernel-task-sched.md` stay open. The idle thread's look goes through one indirect call per tier, not measured. The path where a thief goes offline between the two steps has no test. The comment on `CpuLocal::Current::get()` was not put into slots; only the function it names changed.
+
+**How it was found**
+The scheduler review.
+
+**The user's prediction**
+None
+
+**Three questions you should be able to answer**
+1. Why does the source's lock have to be held when the budget is asked for?
+2. Which of the two, `Balancer` or `Scheduler`, would a periodic push change?
+3. Why does `pull_queued()` hold preemption off itself, though its caller already does?
+
+## A context switch carries no PI lock; `on_cpu` keeps a stack to one CPU (2026-12-23)
+
+**Files**
+- `kernel/include/ours/task/scheduler_state.hpp` — `on_cpu()`
+- `kernel/kernel/task/scheduler.cpp` — the pick takes no PI lock; `switch_context()` lets a blocking thread's lock go around the switch; wake, affinity move and steal wait for or pass over `on_cpu`; `interrupt_if_running()`
+- `kernel/kernel/task/thread.cpp`, `thread.hpp` — preempt, reschedule and yield take no PI lock; `suspend_or_kill()` asks the scheduler to interrupt; thread states are read once
+- `kernel/kernel/task/scheduler_migrator.cpp`, `scheduler_pi.cpp` — the move waits; a comment
+- comments that described the hand-off: `owned_wait_queue`, `chain_spin_lock`, `spin_lock.hpp`, `schedule.hpp`; `.agents/skills/kernel-design/references/task.md`
+- `kernel/tests/handoff_test.cpp` — `Handoff.*`; `rr_place_test.cpp` loses the case of a pick that waits
+- `.agents/tasks/sched-core/model.py` — the model
+
+**Symptom**
+Finding F4 of `DESIGN.md`: every preemption took a PI lock, and the pick had to let go of the run queue lock and put the picked thread back when it could not take the next one's.
+
+**Cause**
+The next thread's PI lock was what kept a second CPU off a stack still in use.
+
+**Change**
+`SchedulerState::m_on_cpu`, set by the pick and cleared by the CPU once it has switched away, before anything that takes a lock. A wake and an affinity move wait for it, a steal passes the thread over, a reaper finds it clear. A preemption takes the run queue lock alone. A block holds its own PI lock from the reason to the switch and takes it again when it runs, so callers are unchanged.
+
+`suspend_or_kill()` relied on a running thread not leaving its CPU while its PI lock was held. It reads the CPU under the run queue lock instead.
+
+**Reference**
+Linux `task_struct::on_cpu`, `finish_task()` and the wait for it in `try_to_wake_up()`.
+
+**Verification**
+`model.py` passes over 2,408,146 states, and each of its six mutations fails. `Handoff.*` failed before and passes. `./ours test`: default ktest 183 passed, 40 skipped; Fair 206, 17 skipped; no failures, nor on one CPU (137, 86 skipped, both builds) nor on the UBSan variant. The concurrency tests on eight CPUs, six rounds on Fair: 30 or 31 of 31, the one failure being item 5 of `docs/repairs/261222/kernel-task-sched.md`, which fails as often without this change. `switch.bench`, Fair, dbg: 12.8 µs a yield, median of 5 runs from 10.4 to 14.0, against 15.0 µs before: not slower, and too noisy to claim more. `--variant up` did not run: the script found no `gen/build/verify` directory.
+
+**Deliberately not done**
+The wake of an owned queue still takes a waiter's lock without waiting where it did (`lock_for_wake_operation_locked()`), though the switch that was the reason takes no lock. A wake spins on `on_cpu` with no remote queue of wakes.
+
+**How it was found**
+The scheduler review.
+
+**The user's prediction**
+None
+
+**Three questions you should be able to answer**
+1. Why can a CPU waiting for `on_cpu` not deadlock with the CPU that will clear it?
+2. Why must a thread that was on the migrating list be placed without its PI lock?
+3. Why does `suspend_or_kill()` need the run queue lock to send its interrupt?
+
+## One place decides whether a change to a queue asks for a reschedule (2026-12-23)
+
+**Files**
+- `kernel/include/ours/task/scheduler.hpp`, `kernel/kernel/task/scheduler.cpp` — `Scheduler::preempt_if_needed()` replaces `unpark_preempt()`; `do_unpark_thread()` and `finish_transition()` answer it, and their callers send the request
+- `kernel/kernel/task/scheduler_pi.cpp` — `Pi::common()` asks it in place of its own comparison
+- `kernel/kernel/task/scheduler_migrator.cpp` — `move_queued_thread()` answers it
+- `docs/api/kernel/include/ours/task/scheduler.hpp.md` — regenerated
+
+**Symptom**
+None seen. Finding F3 of `.agents/tasks/sched-core/DESIGN.md`, from reading the code.
+
+**Cause**
+A wake, a move and a change of weight each decided on their own whether the CPU should pick again, and the wake and the moves sent the request whatever the answer was.
+
+**Change**
+`preempt_if_needed()` answers for all three under the run queue lock: an idle CPU or a lower running discipline, yes; a higher one, no; the same one, `profile_changed_preempt` for a change of weight, and yes for a thread that came in. The caller sends the request after it lets the lock go. No behaviour change is intended.
+
+**Reference**
+Linux `wakeup_preempt()` and `prio_changed()`, one test by scheduling class before the class is asked.
+
+**Verification**
+`./ours test`: default build ktest 183 passed, 0 failed, 40 skipped; Fair build 205 passed, 0 failed, 18 skipped. No new test, as nothing is meant to behave differently. One earlier run of the default build failed `PageQueues.FilesPagesByKindAndAgesThem` and `MemoryPressure.TheGateIsNeverShutOnALevelNoLongerInForce` while the host was sleeping and waking; both passed three times alone and in the full rerun.
+
+**Deliberately not done**
+The pick is not handed the running thread and `put_prev`/`set_next` still run when the pick answers it (D3, `DESIGN.md`). `unpark_preempt` keeps its name and signature, as `fair.cpp` implements it, so a wake in the running thread's own discipline still always reschedules.
+
+**How it was found**
+The scheduler review.
+
+**The user's prediction**
+None
+
+**Three questions you should be able to answer**
+1. Why is a yes returned to the caller and not sent from inside `preempt_if_needed()`?
+2. Why does a woken thread of the running discipline reschedule even when `unpark_preempt` would answer no?
+3. What would stop working if `Fair::set_next_object()` did not run for a thread picked again?
+
 ## Fair keeps the lag of a thread it places in the queue again, so a woken thread that is owed service runs (2026-12-22)
 
 **Files**
@@ -834,3 +1025,264 @@ None: the user has paused predictions.
 1. Why can 55 requests for a reschedule end in two interrupts?
 2. Why does no change of weight put the waiting thread ahead while the running one is owed service?
 3. Why did taking the best of four rounds not help?
+
+## A wake can no longer queue a thread on a CPU that stopped taking threads (2026-12-22)
+
+**Files**
+- `kernel/include/ours/task/scheduler.hpp` — `Scheduler::with_target_rq()` and `with_thread_rq()`, the two ways to a remote run queue
+- `kernel/kernel/task/scheduler.cpp` — wake-up, hand-over, steal fallback and deactivate place through `with_target_rq()`; `do_unpark_thread()` expects the lock held; `with_target_scheduler` removed
+- `kernel/kernel/task/scheduler_pi.cpp` — the priority walk uses `with_thread_rq()`
+- `kernel/tests/wake_place_test.cpp` — `WakePlace.*`
+
+**Symptom**
+A thread woken as its CPU went offline was left Ready on a queue nothing serves until the CPU came back. Reproduced by `WakePlace.AWakeLeavesACpuThatStoppedTakingThreads` before the change.
+
+**Cause**
+The CPU is selected from the Active mask without a lock, and `deactivate()` clears Active and drains its queue under the run queue lock, once. Only a test of Active made under that same lock can tell whether the insert comes before the drain. The paths that move threads made it; the wake-up path, written earlier, took the lock and inserted. The cause under that is that each caller opened its own way to a remote queue, so the check was each caller's to remember.
+
+**Change**
+One function per question a caller can have: "place this thread" (`with_target_rq()`) and "act where this thread is" (`with_thread_rq()`). Both lock, check, and retry. `with_target_rq()` takes the first candidate from the caller, so `UnparkOptions::ThisCpu` is a preference that an inactive CPU refuses.
+
+When no active CPU may run the thread (all allowed CPUs going offline, or none active yet), it is queued where it was first put. The old helper spun for ever in that case (260903 scheduler item 6).
+
+The design sketched a returned guard; a callback was kept because `Guard` cannot be returned and the existing helper already had this shape.
+
+**Reference**
+Zircon `Scheduler::UnblockCommon()` (the retry on `IsSchedulerActiveLocked()`), Linux `task_rq_lock()` (the re-check of the CPU and of a move in progress).
+
+**Verification**
+`WakePlace.*` failed 1 of 2 before and passes after. `./ours test`: dbg 48 passed / 5 skipped, rel 46 / 8, host 198, ktest 176 / 40 skipped, 0 failed. clang-tidy reports nothing in the changed files. The window itself was not raced: the test holds it open with `set_active(false)`.
+
+**Deliberately not done**
+`set_cpu_affinity()` and `migrate_thread()` (item 25) are not wired to the new functions; that is a later step of `.agents/tasks/sched-core/`. No discipline implements `select_target_cpu`; one that answered an inactive CPU every time would make `with_target_rq()` loop, as it would have looped the old helper.
+
+**How it was found**
+By reading, during a review of the scheduler (`.agents/tasks/sched-core/DESIGN.md`).
+
+**The user's prediction**
+None
+
+**Three questions you should be able to answer**
+1. Why must Active be tested under the run queue lock and not only when the CPU is selected?
+2. Why does `with_target_rq()` terminate when every allowed CPU is inactive?
+3. Why does `with_thread_rq()` release the lock before trying again when the thread is Migrating?
+
+## Narrowing a hard affinity now moves the thread (2026-12-23)
+
+**Files**
+- `kernel/kernel/task/scheduler.cpp` — `set_cpu_affinity()` under the PI lock; `migrate_thread()` and `finish_transition()` written; `reschedule_common()` lists a misplaced running thread and `complete_context_switch()` places it
+- `kernel/include/ours/task/scheduler.hpp` — `is_misplaced()` and the three contracts
+- `kernel/tests/affinity_test.cpp` — `Affinity.*`
+
+**Symptom**
+A thread queued or running on a CPU its new hard affinity excluded stayed and ran there; `Thread::Current::migrate_to()` did nothing. An idle CPU that went looking for work could take a queued one, which hid it. `Affinity.*` failed 3 of 3 before.
+
+**Cause**
+`migrate_thread()` was a stub, and the mask was installed under no lock, so nothing ordered it against a wake, a block or a move.
+
+**Change**
+The mask is installed under the thread's PI lock, which holds off wake and block. A queued thread is moved at once through `with_thread_rq()` and `with_target_rq()`. A running one cannot be queued elsewhere while it is on its stack: its CPU is asked to reschedule, takes it off its queue and lists it in `m_migrating_threads`, and places it after the switch. The list is the scaffolding that was already there, with `finish_transition()` as the placing step.
+
+A thread picked and waiting for the PI lock held here is in no queue; its CPU is asked to reschedule, which it sees after the switch.
+
+A nomination by directed yield is cleared when the nominated thread is moved away.
+
+**Reference**
+Linux `affine_move_task()` and `migration_cpu_stop()`: the queued thread is moved by the caller, the running one by its own CPU.
+
+**Verification**
+`Affinity.*` passes. `./ours test`: dbg 48 passed / 5 skipped, rel 46 / 8, host 198, ktest 179 / 40 skipped, 0 failed. The same on a `sched_normal_discipline="fair"` build, ktest 201 / 18 skipped, 0 failed. clang-tidy reports nothing in the changed files. Not raced: a new mask during a `steal()` or `deactivate()` move, and during a pick that waits for a PI lock.
+
+**Deliberately not done**
+A soft affinity moves nothing. `set_cpu_affinity()` returns before a thread running on another CPU has left it. `Placement` (the rest of S2) waits for a decision: the disciplines, Fair included, write the queue state it was to replace.
+
+**How it was found**
+Repair item 25, by reading.
+
+**The user's prediction**
+None
+
+**Three questions you should be able to answer**
+1. Why can a queued thread be moved by the caller and a running one only by its own CPU?
+2. Why is the list needed, when the thread's Migrating state says it left?
+3. What keeps another CPU from running the thread before its stack is free?
+
+## A thread's placement is one value (2026-12-23)
+
+**Files**
+- `kernel/include/ours/task/scheduler_state.hpp` — `Placement` (state and CPU in one atomic) replaces `TransientState` and `m_curr_cpu`
+- `kernel/include/ours/task/scheduler.hpp` — `with_thread_rq()` reads the two in one load
+- `kernel/kernel/task/scheduler.cpp` — `activate_thread()`, `deactivate_thread()`, `put_prev_thread()`, `set_next_thread()` and `init_first_thread()` write it
+- `kernel/tests/placement_test.cpp`, `scheduler_test_access.hpp` — `Placement.*`
+
+**Symptom**
+None seen. `with_thread_rq()` read the CPU and then the transient state, both plain fields: a move on another CPU between the two reads could leave it holding the old CPU's lock and believing the thread was still there.
+
+**Cause**
+Two fields, written under different run queue locks, read as if they were one.
+
+**Change**
+One `std::atomic<Placement::Value>`. A write that names a CPU, or moves a thread away from it, is made under that CPU's run queue lock, so holding the lock makes "at this CPU and not Migrating" stable. `OffQueue` and `Running` are recorded, which nothing did before. `enqueue_thread()` and `dequeue_thread()` write nothing: they re-place a thread where it is. `put_prev_thread()` asks the discipline whether the thread is still in its queue, so a delayed dequeue needs no state of its own. `Rescheduling` and `DequeueDelayed` are gone; nothing read them.
+
+`RunQueueState::is_active()`, `on_enqueue()` and `on_dequeue()` stay: Fair and round-robin write them, and they are true of the running thread.
+
+**Reference**
+Linux keeps `p->on_rq`, `p->on_cpu` and `task_cpu()` apart and orders them with barriers; one value needs none.
+
+**Verification**
+`Placement.*` did not compile before and passes. `./ours test`: dbg 48 passed / 5 skipped, rel 46 / 8, host 198, ktest 182 / 40 skipped, 0 failed; on the Fair build ktest 204 / 18 skipped, 0 failed. clang-tidy reports nothing on changed lines. The torn read was not reproduced.
+
+**Deliberately not done**
+`Thread::State` still says Ready or Running. `curr_cpu` and `last_cpu` still start at 0.
+
+**How it was found**
+Reading `with_thread_rq()` while planning the replacement.
+
+**The user's prediction**
+None
+
+**Three questions you should be able to answer**
+1. Why is a relaxed load enough in `with_thread_rq()`?
+2. Why must `enqueue_thread()` not write the placement?
+3. What is the placement of a thread that a pick has taken out of the queue to wait for its PI lock?
+
+## The run queue guard charges; skip-clock is gone (2026-12-23)
+
+**Files**
+- `kernel/include/ours/task/scheduler.hpp` — `RunQueueGuard`; `with_target_rq()` / `with_thread_rq()` hand it to their caller; `Mode::Yield`
+- `kernel/kernel/task/scheduler.cpp`, `scheduler_pi.cpp`, `scheduler_migrator.cpp` — every change of a queue is made under one
+- `kernel/include/ours/task/sched_clock.hpp`, `sched_clock.cpp`, `schedule.hpp` — the skip flags, the request state machine and `SkipClock` removed
+- `kernel/tests/charge_test.cpp`, `scheduler_test_access.hpp` — `Charge.*`
+
+**Symptom**
+A wake that found a reschedule already owed asked the next one not to read the clock. A thread that went on running until it enabled preemption was not charged for that time; the next thread was, and its slice came out shorter. `Charge.*` failed 3 of 3 on both builds before.
+
+**Cause**
+The clock was read by whichever operation remembered to, with flags to stop the second reading. A skip asked for at the wake lasted until the next reschedule, however far off.
+
+**Change**
+`RunQueueGuard` takes the lock and calls `update_runtime()`: it reads the clock and, through the discipline's `update_thread`, charges the running thread. `enqueue_thread()` and `dequeue_thread()` read nothing. A yield is made inside the reschedule's own guard, so it takes the lock once and not twice. `Scheduler::Current::yield_to_thread()` keeps a plain lock: it changes no queue.
+
+Round-robin has no `update_thread`; it charges at its next queue operation, against the reading the guard took.
+
+**Reference**
+Linux `rq_lock()` with one `update_rq_clock()` per critical section, checked by `rq_clock_skip_update` for the same saving; the saving is dropped here.
+
+**Verification**
+`./ours test`: dbg 48 passed / 5 skipped, rel 46 / 8, host 198, ktest 183 / 40 skipped, 0 failed; on the Fair build ktest 205 / 18 skipped, 0 failed. clang-tidy reports nothing on changed lines. `switch.bench` under Fair on the dbg image, median of 5 runs: 20.0 µs a yield before, 15.0 µs after. Emulated, with lockdep on. A wake that preempts now reads the clock once more, which was not measured.
+
+**Deliberately not done**
+The guard does not collect the reschedule requests or send them after the unlock: that is S4's `preempt_if_needed`. A pick that lets go of the lock to wait for a PI lock does not charge again when it takes it back.
+
+**How it was found**
+Writing the test for F5.
+
+**The user's prediction**
+None
+
+**Three questions you should be able to answer**
+1. Why did the skipped reading charge the wrong thread and not merely charge late?
+2. Why must `enqueue_thread()` not read the clock when a thread is re-placed after a weight change?
+3. Why is a yield made inside `reschedule_common()`?
+## Walks that do not park run as transactions, and a disown gives way (2026-12-22)
+
+**Files**
+- `kernel/include/ours/sync/chain_spin_lock.hpp` — the four forms `kconcurrent::ChainLockGuard` asks of a lock
+- `kernel/kernel/task/owned_wait_queue.cpp` — `disown_all_queues()`, `wake_threads()`, `assign_owner()` and `override_thread_base_profile()` run under `until_done()`
+- `kernel/kernel/task/thread.cpp` — `suspend_or_kill()` runs under `until_done()`
+- `kernel/kernel/task/wait_queue_base.cpp` — `handle_timeout()` runs under `until_done()`
+- `kernel/kernel/sync/mutex.cpp` — the contended release runs under `until_done()`
+- `kernel/kernel/sync/BUILD.gn`, `kernel/kernel/task/BUILD.gn` — the dependency on `kconcurrent`, and its stale comment
+- `kernel/tests/pi_chain_test.cpp` — `PiWake.ADisownGivesWayToAnOlderWalk`
+
+**Symptom**
+`disown_all_queues()` held the thread's PI lock and waited for each queue's lock with a Guard. An older walk holding the queue and wanting that PI lock waits for it, and both wait for ever. Latent: the function has no caller. Separately, `override_thread_base_profile()`, `suspend_or_kill()` and `handle_timeout()` drew a new token at every retry, so a retry never grew older than what it met.
+
+**Cause**
+Each site wrote its own retry loop, or none. A Guard cannot back off and cannot keep a token.
+
+**Change**
+Each site is one attempt given to `ChainLockTransaction::until_done()`, which keeps the token, saves and restores the CPU state, and waits between two attempts. A lock that is held by an older walk is `Action::Backoff`.
+
+```cpp
+// before
+Guard<sync::ChainSpinLock, IrqSave> guard{thread->get_pi_lock()};
+Guard<sync::ChainSpinLock, IrqSave> queue_guard{owq.get_lock()};
+// after, inside an attempt
+ChainGuard const guard{node_lock(*thread)};
+ChainGuard queue_guard{node_lock(owq), ChainGuard::DEFER};
+if (!queue_guard.acquire_or_backoff()) {
+    return Transaction::Action::Backoff;
+}
+```
+
+`disown_all_queues()` is one transaction a queue, so no attempt backs off after it has written.
+
+| option | why not |
+|---|---|
+| One transaction for the whole drain, with `restart()` after each queue | An attempt would back off after writing earlier queues, which `until_done()` does not allow |
+| Take every queue's lock before writing any | The list is what says which are held, and `reset_owner()` unlinks from it |
+
+**Reference**
+`zircon/kernel/kernel/owned_wait_queue.cc`, the transactions of `OwnedWaitQueue::WakeThreads()`, `AssignOwner()` and `DisownAllQueues()`.
+
+**Verification**
+- `PiWake.ADisownGivesWayToAnOlderWalk` failed before the change (the walk never got the PI lock in 2 s) and passes after it.
+- `./ours test`, both images: host tests 199 passed, `ktest` 177 passed, 41 skipped.
+- `ktest sel=all` with 8 CPUs: 177 passed, 41 skipped. With 1 CPU: 136 passed, 82 skipped. The boots also pass with 8 CPUs.
+- `clang-tidy` reports nothing on the changed lines.
+- Not measured: hardware, and the cost of saving the CPU state through the transaction.
+
+**Deliberately not done**
+- The two `park_and_assign_owner()` and `Mutex::take_or_park()` keep their own loops: a transaction has to be handed across a context switch first.
+- `disown_all_queues()` still has no caller (`docs/repairs/261215/kernel-sync.md` item 3).
+- The converted sites no longer tell lockdep about the locks they take, as the other walks already did not.
+- `finalize()` is not called in `suspend_or_kill()` and `handle_timeout()`, whose locks are completed inside `try_unpark_thread()`.
+
+**How it was found**
+The deadlock was on record with item 3 of the repair list; the test reproduces it.
+
+**The user's prediction**
+None: the user has paused predictions.
+
+**Three questions you should be able to answer**
+1. Why does the disown back off on the queue's lock and not on the thread's PI lock?
+2. What goes wrong if an attempt returns `Backoff` after it has written?
+3. Why must no attempt switch threads before the next step of this work?
+
+## The chain lock transaction meets `on_cpu` (2026-12-23)
+
+**Files**
+- `scheduler.cpp` — `switch_context()`, without `TransactionAcrossSwitch`
+- `chain_lock_transaction.hpp` of `kconcurrent` — `set_aside()`, `put_back()`
+- `chain_spin_lock.hpp`, `chain_spin_lock.cpp` — `sync_token()` removed
+- `handoff_test.cpp`, `chain_lock_transaction_test.cpp`, `steal_test.cpp`
+
+**Symptom**
+The baseline and this branch each replaced how a reschedule meets PI locks: the one handed two of them across the switch under a reserved token, the other held none.
+
+**Cause**
+The two were made side by side from one base.
+
+**Change**
+The switch holds no PI lock. A thread that blocks lets its own go, sets its transaction aside, and after the switch puts it back and takes the lock again under the same token.
+
+**Reference**
+`docs/design/261222/chain-lock-transaction.md`, "Across a context switch".
+
+**Verification**
+In the merge commit.
+
+**Deliberately not done**
+The reserved tokens stay in `system/lib/concurrent`, which has its own tests. `AWalkBacksOffFromAThreadThatIsSwitchingOut` is replaced by `AWalkTakesTheLockOfAParkedThread`, as no switch can be held in the middle by a PI lock.
+
+**How it was found**
+Merging the baseline.
+
+**The user's prediction**
+None
+
+**Three questions you should be able to answer**
+1. Why may a transaction be set aside only with no chain lock held?
+2. Why is it put back after the switch is completed, not before?
+3. Which token does the lock a woken thread takes again carry?

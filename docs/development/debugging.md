@@ -32,7 +32,7 @@
 
 一个 bug 在一个镜像里断言、在另一个里静默，所以两个都要能调。
 
-`arm` 列在菜单里是因为工具链认识它；`out/bringup.arm` 要先跑 `tools/set.py bringup.arm`
+`arm` 列在菜单里是因为工具链认识它；`out/bringup.arm` 要先跑 `./ours configure bringup.arm`
 才存在，没跑的话脚本会直接把这条命令告诉你。
 
 `fake`（`//kernel/tests/fake-kernel` 那条 phys 链）**不属于任何产品**——它是 `//:default`
@@ -40,7 +40,7 @@
 `Invalid kernel package: 4`，见 `docs/repairs/260909/products.md`。
 
 调试面板的下拉框里另有一个 `Kernel: attach to a QEMU I started myself`，用于终端里已经
-跑着 `./scripts/qemu_debug.py` 的场合，它不重启 QEMU。
+跑着 `./ours debug` 的场合，它不重启 QEMU。
 
 ## 三层名单从哪来
 
@@ -51,7 +51,7 @@
 | 层 | 出处 |
 |---|---|
 | 产品 | `products/*.gni` |
-| 构建目录 | `out/<产品>.<架构>`，就是 `tools/set.py <产品>.<架构>` 写的那个 |
+| 构建目录 | `out/<产品>.<架构>`，就是 `./ours configure <产品>.<架构>` 写的那个 |
 | 该产品有哪些镜像 | 该目录里的 `product_info.json` |
 | 镜像属于哪个 switchset | 镜像自己的 `<镜像名>.debug.json`，从内核 ELF 的 toolchain label 读出来 |
 
@@ -85,7 +85,7 @@ switchset 也从这里读——内核那条 label 的 toolchain 部分就是
 放在 `.obi` 旁边而不是 `gen/` 深处，是为了"枚举镜像 = 一次 glob"，不需要任何索引，也就
 不需要再维护一张"有哪些镜像"的表。
 
-`scripts/qemu_debug.py` 读它，启对应镜像，并把解析出来的 ELF 链到
+`./ours debug` 读它，启对应镜像，并把解析出来的 ELF 链到
 `out/.debug/kernel.elf`；调试器永远只打开这一个路径。于是"符号和启动的内核
 对不上"这件事**没法表达**。
 
@@ -97,46 +97,46 @@ switchset 也从这里读——内核那条 label 的 toolchain 部分就是
 构建目标了（`ninja -t query` 报 unknown），是个不会再被重建的陈旧文件。
 
 三个下拉框的选项是**生成的**。VS Code 没法动态计算 `pickString` 的选项（不装第三方扩展
-做不到），所以它们必须是工作区文件里的字面列表——那就让 `tools/gen_debug_menu.py` 来写，
+做不到），所以它们必须是工作区文件里的字面列表——那就让 `./ours debug-menu` 来写，
 而不是人来写：
 
 | 层 | 它从哪儿读 |
 |---|---|
 | 产品 | `products/*.gni` |
-| 架构 | `tools/set.py` 的 `VALID_CPUS` |
+| 架构 | `./ours configure` 的 `VALID_CPUS` |
 | switchset | `build/switch/set/*/BUILD.gn` 里实例化了 `kernel_switchset` 的那些 |
 
 第三条是**筛**出来的不是 glob 出来的：`//build/switch/set` 下还有 phys 的 switchset
 （`phys.dbg_0`），而内核镜像的内核永远不在那里面编译。判据是这个目录实例化的是哪个模板，
 和 GN 自己的判据一样。
 
-`tools/set.py` 每次 `gn gen` 成功后会顺手跑一遍，所以**新增一个产品或 switchset，重新
-`tools/set.py` 一下菜单就有了**；没变化就不写文件，不制造 git 噪音。手动跑：
+`./ours configure` 每次 `gn gen` 成功后会顺手跑一遍，所以**新增一个产品或 switchset，重新
+`./ours configure` 一下菜单就有了**；没变化就不写文件，不制造 git 噪音。手动跑：
 
 ```bash
-tools/gen_debug_menu.py            # 需要就改写
-tools/gen_debug_menu.py --check    # 只检查，过期则退出码 1
+./ours debug-menu            # 需要就改写
+./ours debug-menu --check    # 只检查，过期则退出码 1
 ```
 
 它**不看任何 `out/` 目录**：菜单是"可以问什么"的列表，而一个构建目录只知道自己被配置成
 的那一个产品和架构，拿它生成会把菜单缩成"上次配了什么"。某个具体组合到底存不存在是
-`scripts/qemu_debug.py` 的事，它答不上来时会把真的有的列出来：
+`./ours debug` 的事，它答不上来时会把真的有的列出来：
 
 ```
-$ ./scripts/qemu_debug.py bringup x86 dbg.2
+$ ./ours debug bringup x86 dbg.2
 qemu-debug: product 'bringup' has no image built in switchset 'dbg.2'
 qemu-debug: it offers: dbg.0 (kernel.dev), dbg.1 (kernel.dev.dbg_1)
 
-$ ./scripts/qemu_debug.py bringup arm dbg.1
+$ ./ours debug bringup arm dbg.1
 qemu-debug: no build directory at .../out/bringup.arm
-qemu-debug: configure it with:  tools/set.py bringup.arm
+qemu-debug: configure it with:  ./ours configure bringup.arm
 qemu-debug: products the tree defines: bringup
 ```
 
 ## 新增了一个 kernel_image / kernel_package 会怎样
 
 **镜像清单这一侧全自动**：`kernel_image()` 模板自己写 `<镜像名>.debug.json`，新镜像不需要
-碰任何脚本。菜单那一侧跑一次 `tools/set.py` 就跟上。剩下三种情况脚本会明确告诉你，而不是
+碰任何脚本。菜单那一侧跑一次 `./ours configure` 就跟上。剩下三种情况脚本会明确告诉你，而不是
 装作没看见：
 
 **新镜像加进了产品，但和已有镜像撞了 switchset**——第三层不再能唯一确定一个镜像：
@@ -175,7 +175,7 @@ qemu-debug: a bootable image is expected to carry exactly one kernel; a second k
 （`kernel/mm/include/ours/mm/cpu_local.hpp`）。`p` 打出来的是模板，通常一片零，
 永远不是你正在看的那个 CPU。
 
-`scripts/lldb_ours.py` 提供 `cl`，F5 会自动加载（launch 配置的 `initCommands`）：
+`tools/ours/emu/lldb_ours.py` 提供 `cl`，F5 会自动加载（launch 配置的 `initCommands`）：
 
 ```
 (lldb) cl CURRENT_CPUNUM
@@ -341,8 +341,8 @@ QEMU 用 `-S` 启动。这不是保守，是必要的：等到一个**正在运�
 同一套东西不进 VS Code 也能用：
 
 ```bash
-./scripts/qemu_debug.py                    # bringup x86 dbg.1
-./scripts/qemu_debug.py bringup x86 dbg.0
+./ours debug                    # bringup x86 dbg.1
+./ours debug bringup x86 dbg.0
 ```
 
 它清掉上一次会话残留的 QEMU/lldb（**两个进程抢同一个端口会互相打死**，而活下来的不一定
@@ -352,7 +352,7 @@ QEMU 用 `-S` 启动。这不是保守，是必要的：等到一个**正在运�
 另开一个终端：
 
 ```bash
-lldb -o 'command script import scripts/lldb_ours.py' \
+lldb -o 'command script import tools/ours/emu/lldb_ours.py' \
      -o 'target create out/.debug/kernel.elf' \
      -o 'target modules load --file kernel.elf --slide 0xffffff8840000000' \
      -o 'gdb-remote localhost:1234'
@@ -371,7 +371,7 @@ echo 'settings set target.load-cwd-lldbinit true' >> ~/.lldbinit
 了，它也会把真实路径打在 `qemu-debug: symbols ...` 那一行上。**这个路径里没有产品和架构**，
 是固定的一处：一个 checkout、一个 gdbstub 端口、一个正在调的内核。
 
-换端口：`PORT=1235`。启一个构建没描述的镜像：`IMAGE=... ELF=... ./scripts/qemu_debug.py`
+换端口：`PORT=1235`。启一个构建没描述的镜像：`IMAGE=... ELF=... ./ours debug`
 ——**两个必须一起给**，只给镜像不给符号正是这一整套要防的那个错。
 
 ## 那个 slide 是什么
@@ -395,7 +395,7 @@ Reserve area k:head: [FFFFFF8840000000, FFFFFF8840007000)
 内核不退出，所以看日志是：
 
 ```bash
-( IMAGE=$PWD/out/bringup.x86/kernel.dev.dbg_1.obi ./scripts/qemu_boot.py > /tmp/boot.log 2>&1 & \
+( IMAGE=$PWD/out/bringup.x86/kernel.dev.dbg_1.obi ./ours qemu > /tmp/boot.log 2>&1 & \
   pid=$!; sleep 30; kill $pid 2>/dev/null; wait $pid 2>/dev/null )
 grep -a "..." /tmp/boot.log
 ```

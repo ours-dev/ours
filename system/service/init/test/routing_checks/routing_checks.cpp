@@ -2081,7 +2081,7 @@ auto check_block_write(prot::block::Client &client) -> void;
 /// The block device through its protocol, when the image carries a disk:
 /// GetInfo names a 512-byte block size, and Read brings block 0 back, whose
 /// first bytes the image was written with. The route answers NotFound while
-/// there is no disk, which is the image boot_check boots, so the check skips
+/// there is no disk, which is the image `./ours test` boots, so the check skips
 /// rather than fails there.
 auto check_block() -> void {
     auto const connection = connect_or_fail(BLOCK);
@@ -2090,7 +2090,7 @@ auto check_block() -> void {
     }
     // GetInfo is the probe: a route to a disk that is not there answers
     // NotFound (an epitaph on this connection, or the connection closed
-    // outright), and the check skips -- the images boot_check boots carry no
+    // outright), and the check skips -- the images `./ours test` boots carry no
     // disk. Anything else is the disk's to answer.
     auto client = prot::block::Client{connection};
     auto geometry = client.get_info();
@@ -2314,7 +2314,7 @@ auto check_dev_tree() -> u32 {
 /// names a 512-byte block and a namespace with blocks in it, and a pattern
 /// written to the scratch LBA 5 reads back over it and its untouched
 /// neighbour. The route answers NotFound while there is no NVMe disk -- the
-/// images boot_check boots carry none -- so the check skips there, as
+/// images `./ours test` boots carry none -- so the check skips there, as
 /// check_block does. snapshot=on drops the pattern with the boot.
 auto check_nvme() -> void {
     auto const connection = connect_or_fail(NVME);
@@ -2424,7 +2424,7 @@ auto check_nvme() -> void {
 
 /// The disk's partition table, when the disk carries one: ours.gpt reads the
 /// GPT through the block connection, and the ours-fs partition it names must
-/// carry the superblock scripts/make_gpt_disk.py lays at its first block. Skips
+/// carry the superblock `./ours disk gpt` lays at its first block. Skips
 /// on a disk with no GPT -- most disks the checks see are the plain image --
 /// and on no disk at all, as check_block does.
 /// The filesystem on the disk's ours-fs partition, through the directory
@@ -3485,7 +3485,7 @@ auto check_counters(Uandle const vma) -> void {
 ///     program already maps QEMU's window at, and no other segment is listed.
 /// The kernel's own translation is checked against its own table by
 /// pinlines.test, which a person runs from the kernel shell and
-/// boot_check.py does not.
+/// `./ours test` does not.
 auto check_acpi_route() -> void {
     constexpr auto NUM_ISA_IRQS = u32{16};
     constexpr auto CASCADE = u32{2};

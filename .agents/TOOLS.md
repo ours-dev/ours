@@ -30,28 +30,43 @@ manual scans. Run any Python script with `--help` for exact flags.
 
 ## Boot, Test & Debug
 
-- `./ours` — The one command line: `build`, `test` (`--all`, `--full`,
-  `--variant NAME` for one sanitizer or machine, `--list` for their names),
+- `./ours` — The one command line: `build`, `test` (`--profile NAME` for a
+  machine, build or set of `build/profiles.json`, `--list` for their names),
   `coverage`, `package`, and the commands that run one script, listed by
   `./ours --help`. A new script gets a command there.
-- `.agents/skills/verify/scripts/boot_check.py` — Standard verification:
+- `./ours commit [-m MSG] [PATH...]` — What a commit needs: `check`, then
+  the tests the changed files call for, then the commit. `--full` before
+  merging.
+- `./ours test` — Standard verification:
   build, host tests, dual-image QEMU boot (`dbg` + `rel`), and `ktest all`.
+  `./ours test NAME...` runs only the tests named (`Suite.Case` or a host
+  program's `//label`). `--repeat N` stops at the first failing run;
+  `--profile NAME` picks a machine and build of `build/profiles.json`, and
+  `--smp`, `--mem`, `--numa`, `--disk` override the machine.
+- `./ours check [--fix] [--base REV]` — Format, clang-tidy, document and
+  comment checks of the files you changed.
 - `ninja -C <out> verify` — Host tests, plain and under sanitizers, and
   the boot matrix as build steps (`build/verify/BUILD.gn`); `verify_full` adds
   large memory and NUMA. `ninja -C <out> coverage` reports coverage.
-- `scripts/host_tests.py` — Run host-side unit tests for a build dir.
+- `tools/ours/test/host.py` — Run host-side unit tests for a build dir.
 - `./ours fuzz` — Build and run coverage-guided libFuzzer targets
   declared with `ours_fuzzer()` (`//build/testing/fuzzer.gni`) in
   `out/fuzz-host`.
 - `./ours ktest` — Boot a dev image in QEMU and run kernel
   shell or `ktest` commands; `./ours ktest-icount` runs the
   same under deterministic `-icount`.
-- `./ours run qemu` / `./ours run vmware` — Boot an image
-  under QEMU or VMware. `GUI=1` with `qemu_boot.py` opens a window, to type
-  on the PS/2 keyboard.
-- `./ours debug qemu` — Boot halted with gdbstub open for live
-  debugging; `./ours debug add-disk` hot-adds a block device via QMP.
-- `scripts/lldb_mcp.py` & `scripts/lldb_ours.py` — Live LLDB MCP server
+- `./ours emu` — The emulators, like Fuchsia's `ffx emu`: `start` (in the
+  background; `--console` for the serial line, `--debug` for a halted boot
+  with the gdbstub open, `--gui` for a window to type in), `console` to type at
+  one in the background and leave it running (Ctrl-] detaches), `list`, `show`,
+  `stop`, and `add-disk` to hot-plug a block device over QMP. Every worktree's
+  builds and boots queue for machine-wide slots (`tools/ours/common/host_gate.py`).
+- `./ours out` — The build directories of every worktree with their size and
+  age. `out rm DIR...` or `out rm --older-than DAYS` says what it would delete;
+  `--yes` deletes. Directories in use are kept, and nothing that is not a build
+  directory is removed.
+- `./ours run vmware` — Boot an image under VMware.
+- `tools/ours/emu/lldb_mcp.py` & `tools/ours/emu/lldb_ours.py` — Live LLDB MCP server
   (configured in `.mcp.json`) and kernel-aware LLDB inspection commands.
 - `./ours disk gpt` / `./ours disk volume-group` — Build raw
   GPT or volume-manager test disk images.

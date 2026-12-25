@@ -22,7 +22,7 @@ import("//system/component_manifest.gni")
 
 # The user programs this image carries: its boot flow first, then whatever
 # the build adds through `ours.with` (//build/product/ours_args.gni;
-# tools/set.py --with).
+# ./ours configure --with).
 #
 # The boot flow is this image's own and is not a per-build choice -- userboot
 # starts init, init starts what meta/root.cm names -- so that what boots

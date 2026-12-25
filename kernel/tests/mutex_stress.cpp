@@ -126,8 +126,6 @@ namespace {
             // One CPU each, skipping CPU 0 when there are enough to spare, so
             // the contention is real parallelism and not time-slicing.
             thread->set_cpu_affinity_hard(CpuMask::of(static_cast<CpuNum>((i + 1) % num_cpus)));
-            // detach() and resume() separately: detach_and_resume() is declared
-            // but has no definition yet.
             auto _ = thread->detach();
             auto _ = thread->resume();
         }

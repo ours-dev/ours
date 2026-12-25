@@ -49,7 +49,7 @@ out/bringup.x86/host/obj/system/lib/loop/test/loop
 
 The binary of `//system/lib/<library>/test:<name>` is `host/obj/system/lib/<library>/test/<name>` under the build directory, and `prebuilt/gn/gn outputs <out> '<label>(//build/toolchain/ours:host)'` prints it. The binary is an ordinary googletest program, so `--gtest_filter=<pattern>` runs the tests whose names match and `--gtest_list_tests` lists them. A test's name is `<fixture>.<test>`, for example `LoopServerTest.OpenOfAMissingNameAnswersNotFound`.
 
-To run all of them, run the verify script, `boot_check.py`, which [README.md](README.md#build-and-boot-the-dev-image) describes. While the images boot it runs every host test, and a passing run prints a line like this one (your count and time will differ):
+To run all of them, run the verify script, `./ours test`, which [README.md](README.md#build-and-boot-the-dev-image) describes. While the images boot it runs every host test, and a passing run prints a line like this one (your count and time will differ):
 
 ```text
 host-tests PASS  148 passed, 0 failed · 0.7s · log <dir>/host-tests.log
@@ -57,7 +57,7 @@ host-tests PASS  148 passed, 0 failed · 0.7s · log <dir>/host-tests.log
 
 The count is the number of test programs, one for each executable. A failing test fails the check, and its last lines are printed. `host-tests.log` holds all of its output, under a line `=== <label>: <status>` for each program. To run one failing program alone, run its binary from the build directory: `cd out/bringup.x86 && ./host/obj/<path>`.
 
-How a program comes to count as a host test is one rule, in `scripts/host_tests.py`, shared by every script that runs tests, so a test is run by all of them or by none:
+How a program comes to count as a host test is one rule, in `tools/ours/test/host.py`, shared by every script that runs tests, so a test is run by all of them or by none:
 
 1. A host test is an executable that GN, the tool that generates the build files, marks `testonly = true` and builds in the host toolchain, `//build/toolchain/ours:host`. `testonly` is GN's own mark: only another `testonly` target may depend on such a target. It is not a label that says "test", so benchmarks carry it too, and `//benches` is left out because a benchmark reports timings and does not pass or fail.
 2. Of those, only the ones `//:default` builds count. `//:default` is the target the build makes when you name none. Its list of dependencies in the root `BUILD.gn` is written by hand, so a test runs only when it is reachable from that list.
@@ -101,7 +101,7 @@ A test can also look inside the model: whether a handle is still open, how many 
 
 There are two fakes, one per test directory, and they differ in how much they model.
 
-- `system/lib/loop/test/fake_kernel.*` models only the three calls the Loop makes, `port_wait`, `object_wait_async` and `uandle_close`. Because its tests have no real client, it gives them ways to make things happen: queue messages on an object, take one off, close the peer, queue a packet by hand, and make the next wait fail (`system/lib/loop/test/fake_kernel.hpp:57-76`). That last one produces a failure the real kernel does not produce on demand. It also answers `BadState` to a wait with no deadline on an empty port, which no real `port_wait` does, so that a test that would block for ever fails instead (`system/lib/loop/test/fake_kernel.hpp:97-100`).
+- `system/lib/loop/test/fake_kernel.*` models only the calls the Loop and its sources make: `port_wait`, `object_wait_async`, `uandle_close`, `interrupt_bind` and `interrupt_ack`. Because its tests have no real client, it gives them ways to make things happen: queue messages on an object, take one off, close the peer, queue a packet by hand, and make the next wait fail (`system/lib/loop/test/fake_kernel.hpp:89-104`). That last one produces a failure the real kernel does not produce on demand. It also answers `BadState` to a wait with no deadline on an empty port, which no real `port_wait` does, so that a test that would block for ever fails instead (`system/lib/loop/test/fake_kernel.hpp:125-128`).
 - `system/lib/ioservice/test/fake_kernel.*` models the channel and port calls, `uandle_close` and `debug_write`; its `uandle_duplicate` only answers `NotSupported` (`system/lib/ioservice/test/fake_kernel.cpp:254-258`). Its tests need no helpers to move state, because they act as a client through the same calls the server uses: `ours::channel_create`, `ours::channel_write` and `ours::channel_read`, which land in the fake.
 
 A test of a server on a Loop, such as `system/lib/ioservice/test/loop_server_test.cpp`, goes in five steps:
@@ -200,14 +200,14 @@ group("tests") {
     "//system/lib/loop:tests",
 ```
 
-A `tests` group is not found by anything on its own: a test that is not reachable from `//:default` is not built by the default build and not found by `scripts/host_tests.py`, so it is never run, and the boot check says nothing. [03-protocols.md](03-protocols.md) scaffolds a library with its test target; the wiring above is what makes that test run.
+A `tests` group is not found by anything on its own: a test that is not reachable from `//:default` is not built by the default build and not found by `tools/ours/test/host.py`, so it is never run, and the boot check says nothing. [03-protocols.md](03-protocols.md) scaffolds a library with its test target; the wiring above is what makes that test run.
 
 To see whether your test is found, ask GN what the rule asks (`prebuilt/gn/gn ls out/bringup.x86 --testonly=true --type=executable`) and look for your label ending in `(//build/toolchain/ours:host)`, or watch the count of the `host-tests` line rise by one.
 
 Where this is stated:
 
-- How a test is found: `scripts/host_tests.py:4-13`, `:22`, `:24` and `:44-50`; `build/config/BUILDCONFIG.gn:159` (the host toolchain); `BUILD.gn:12` (`//:default`).
-- The boot check runs each test from the build directory and passes it on exit 0: `.agents/skills/verify/scripts/boot_check.py:214-221`.
+- How a test is found: `tools/ours/test/host.py:4-13`, `:29`, `:31` and `:50-55`; `build/config/BUILDCONFIG.gn:159` (the host toolchain); `BUILD.gn:12` (`//:default`).
+- The boot check runs each test from the build directory and passes it on exit 0: `tools/ours/test/host.py:111-122`.
 - `--gtest_filter` and `--gtest_list_tests`: googletest's own documentation, `vendor/googletest/docs/advanced.md`.
 
 ## Tests in a boot
@@ -220,9 +220,9 @@ Build and boot as [README.md](README.md#build-and-boot-the-dev-image) says, from
 ./ours test
 ```
 
-When you are checking a server, boot only the dev image with `--only rel`. The dev image is `kernel.dev.obi`, which the script calls `rel`: it runs `init`, the program of the root, and the root starts the example components. The other image, `kernel.dev.dbg_1.obi`, is the debug image, which the script calls `dbg`. It starts the shell with no root, so it has no routing and none of the example components (`.agents/skills/verify/scripts/boot_check.py:86-87`).
+When you are checking a server, boot only the dev image with `--only rel`. The dev image is `kernel.dev.obi`, which the script calls `rel`: it runs `init`, the program of the root, and the root starts the example components. The other image, `kernel.dev.dbg_1.obi`, is the debug image, which the script calls `dbg`. It starts the shell with no root, so it has no routing and none of the example components (`tools/ours/test/serial_log.py:10-17`).
 
-A boot passes when all of these hold (`.agents/skills/verify/scripts/boot_check.py:15-20`):
+A boot passes when all of these hold (`tools/ours/test/boot.py:3-8`):
 
 - the shell printed its closing `--- end ---` line;
 - every line the image requires appeared. For `rel` there are six, which the `rel` line of the output counts as `6/6 required`: the two that this guide's example produces, `routing_checks: passed` and `init: echo exited with 0`, and four that other components of the image print (the root's line that it holds the interrupt and I/O port resources, and three from the keyboard driver);
@@ -241,7 +241,7 @@ If the check fails, its summary says why. The summaries that concern a server ar
 
 ### Read the boot log
 
-The last line of the output names the directory of the logs, `<dir>/{dbg,rel}.log`. The directory is `ours-verify-<name of the build directory>-<ten hex digits>` under the temporary directory (`.agents/skills/verify/scripts/boot_check.py:560` and `:588`; `scripts/boot_logdir.py:30-31`). The digits come from the whole path of the build directory, so two checkouts of the repository that both use `out/bringup.x86` have directories of their own. `host-tests.log` is beside them.
+The last line of the output names the directory of the logs, `<dir>/{dbg,rel}.log`. The directory is `ours-verify-<name of the build directory>-<ten hex digits>` under the temporary directory (`tools/ours/test/run.py:125` and `:152`; `tools/ours/emu/logdir.py:30-31`). The digits come from the whole path of the build directory, so two checkouts of the repository that both use `out/bringup.x86` have directories of their own. `host-tests.log` is beside them.
 
 A log holds the kernel's lines and the shell's self-checks as well, and can hold a stray NUL byte that makes `grep` treat it as a binary file, so search it for markers with `grep -a`. The root's lines start with `init:`, and a server's start with whatever prefix it prints, as echo's start with `echo:`:
 
@@ -268,7 +268,7 @@ init: routing_checks exited with 0
 
 Two kinds of line in it look like failures and are not. The two `routes nowhere` lines are the refusals that the next section sets up, and the `launch failed` line is `routing_checks` asking the Launcher (`ours.process.Launcher`, which starts programs) to start something it must refuse. A failure has `FAILED` in it.
 
-A server prints with `ort::debug_line`, which writes one line to the kernel's debug console, which the scripts read from QEMU's serial port (`system/lib/ort/include/ort/debug.hpp:16-40`; `scripts/qemu_boot.py:265`). The runtime has no formatted printing: the C library a program links is only the memory and string functions, so a line is built from pieces, and a number goes through `ort::decimal` (`system/lib/ort/include/ort/debug.hpp:45-52`). A line longer than one system call may carry can be split by another program's output, so keep a line short (`system/lib/ort/include/ort/debug.hpp:38-39`).
+A server prints with `ort::debug_line`, which writes one line to the kernel's debug console, which the scripts read from QEMU's serial port (`system/lib/ort/include/ort/debug.hpp:16-40`; `tools/ours/emu/qemu.py:389`). The runtime has no formatted printing: the C library a program links is only the memory and string functions, so a line is built from pieces, and a number goes through `ort::decimal` (`system/lib/ort/include/ort/debug.hpp:45-52`). A line longer than one system call may carry can be split by another program's output, so keep a line short (`system/lib/ort/include/ort/debug.hpp:38-39`).
 
 `examples/echo/echo_server.cpp` shows the habit worth copying: one `report(what, status)` function that prints `echo: <what>: <Status>`, called wherever the server gives up (`examples/echo/echo_server.cpp:63-66`). With the program's name first, `grep` finds every line of one component, and with the status last the line says why.
 
@@ -279,7 +279,7 @@ The root prints two lines about every component's life. It starts the children o
 
 If there is no `init: started <your component>` line, the component did not start; look for `init: cannot resolve`, `init: cannot start` and `init: launch failed` above its place in the log.
 
-To make a boot depend on your server, give a component the job of connecting to it and checking what it answers, the way `routing_checks` does; [02-first-server.md](02-first-server.md) shows a client's exchange with echo. Have that component print a line when all of its checks passed, and add the line to the `REQUIRED` list of the `rel` image (`.agents/skills/verify/scripts/boot_check.py:90-100`). Then a server that does not start, or does not answer, fails the check.
+To make a boot depend on your server, give a component the job of connecting to it and checking what it answers, the way `routing_checks` does; [02-first-server.md](02-first-server.md) shows a client's exchange with echo. Have that component print a line when all of its checks passed, and add the line to the `REQUIRED` list of the `rel` image (`tools/ours/test/boot.py:63-77`). Then a server that does not start, or does not answer, fails the check.
 
 ### How `routing_checks` makes a negative case
 
@@ -325,9 +325,9 @@ init: routing_checks's use of "ours.test.Echo" routes nowhere: NotFound at echo 
 
 A negative case you have never seen fail proves nothing, because a check that cannot fail looks the same as one that passes. Break the thing it checks, reboot, and watch it fail, then restore it. For example, change the status that `check_unoffered` expects, `Status::NotFound` in the snippet above, to `Status::Ok`, and boot: the check prints a line of the shape `routing_checks: <what> = <got> (expected <expected>) FAILED`, which `fail()` builds, and `rel` fails with a `FAILED line(s)` summary. A check that prints nothing when broken guards nothing.
 
-### The kernel shell and `kshell_run.py`
+### The kernel shell and `./ours ktest`
 
-The kernel has a shell of its own, with commands that test the kernel, such as `vmosnapshot.test`. They do not run at boot. Only the `dbg` image has this shell, since the user shell holds the serial port on `rel` (`scripts/kshell_run.py:9-11`). `scripts/kshell_run.py` boots the `dbg` image in `--out`, types the commands you name once the boot ends, and exits with 0 if each passed (`scripts/kshell_run.py:1-35`). You need it when you change the kernel. A server is checked with the verify script.
+The kernel has a shell of its own, with commands that test the kernel, such as `vmosnapshot.test`. They do not run at boot. Only the `dbg` image has this shell, since the user shell holds the serial port on `rel` (`tools/ours/test/kshell.py:6-8`). `./ours ktest` boots the `dbg` image in `--out`, types the commands you name once the boot ends, and exits with 0 if each passed (`tools/ours/test/kshell.py:1-57`). You need it when you change the kernel. A server is checked with the verify script.
 
 ## What went wrong: what a client sees
 
@@ -467,8 +467,8 @@ The lines about a component's life (`started`, `exited with`) are described in "
 
 ## Debugging further
 
-- **A boot that hangs or goes silent.** `boot_check.py` sends QEMU an `nmi` after 15 seconds without a line, and the kernel prints a report of what every CPU was doing and panics (`.agents/skills/verify/scripts/boot_check.py:27-39` and `:125`). The report is kept in the log and printed under the verdict. The verify script's documentation, named above, explains how to read it.
-- **A debugger.** `docs/development/debugging.md` describes starting the machine under the debugger from the editor with F5. It is written in Chinese, and this guide does not copy it. The verify script's documentation links an English note on attaching `lldb` to a machine halted before its first instruction, setting breakpoints and inspecting the machine. The one-click session and the manual one both start the machine through `scripts/qemu_debug.py` (`scripts/qemu_debug.py:1-9`). Both are written for the kernel; this guide has not tried them on a server's own program.
+- **A boot that hangs or goes silent.** `./ours test` sends QEMU an `nmi` after 15 seconds without a line, and the kernel prints a report of what every CPU was doing and panics (`tools/ours/test/boot.py:15-27` and `tools/ours/test/serial_log.py`). The report is kept in the log and printed under the verdict. The verify script's documentation, named above, explains how to read it.
+- **A debugger.** `docs/development/debugging.md` describes starting the machine under the debugger from the editor with F5. It is written in Chinese, and this guide does not copy it. The verify script's documentation links an English note on attaching `lldb` to a machine halted before its first instruction, setting breakpoints and inspecting the machine. The one-click session and the manual one both start the machine through `./ours debug` (`tools/ours/emu/debug.py:1-9`). Both are written for the kernel; this guide has not tried them on a server's own program.
 - **Your own lines.** The most direct debugging of a server is a line at each place it gives up, in the style above, and a boot of the dev image (`--only rel`).
 
 ## Where to look next
@@ -481,8 +481,8 @@ The lines about a component's life (`started`, `exited with`) are described in "
 
 ## Sources
 
-- `scripts/host_tests.py`, `scripts/kshell_run.py`, `scripts/qemu_boot.py`, `scripts/qemu_debug.py`, `build/config/BUILDCONFIG.gn`, `BUILD.gn` (the root)
-- the verify script, `.agents/skills/verify/scripts/boot_check.py`, and the documentation beside it
+- `tools/ours/test/host.py`, `./ours ktest`, `./ours qemu`, `./ours debug`, `build/config/BUILDCONFIG.gn`, `BUILD.gn` (the root)
+- the verify script, `./ours test`, and the documentation beside it
 - `system/lib/ioservice/` (`README.md`, `BUILD.gn`, `src/server.cpp`, `src/tree.cpp`, `src/loop_server.cpp`, `src/outgoing.cpp`, `test/BUILD.gn`, `test/fake_kernel.hpp`, `test/fake_kernel.cpp`, `test/server_test.cpp`, `test/loop_server_test.cpp`, `test/outgoing_test.cpp`)
 - `system/lib/loop/` (`README.md`, `BUILD.gn`, `include/loop/loop.hpp`, `test/BUILD.gn`, `test/fake_kernel.hpp`, `test/loop_test.cpp`)
 - `system/service/init/` (`realm.cpp`, `init.cpp`, `pools.hpp`, `launcher_server.cpp`, `resource_server.cpp`, `BUILD.gn`, `test/routing_checks/BUILD.gn`, `test/routing_checks/routing_checks.cpp`)

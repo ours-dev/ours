@@ -210,7 +210,7 @@ namespace {
 
         // Zero bindings is otherwise a silent success: the walk simply never
         // calls back, every entry of the firmware placement table keeps its
-        // sentinel, and the only trace of it is pmnode.test reporting that no
+        // sentinel, and the only trace of it is the PmNode tests reporting that no
         // CPU was placed by firmware -- with nothing anywhere saying why.
         log::info("numa: the ACPI SRAT places {} CPU(s)", count);
         return status;

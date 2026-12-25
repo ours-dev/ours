@@ -96,16 +96,16 @@ namespace {
     }
 } // namespace
 
-auto run_command(int const argc, char **const argv) -> void {
+auto run_command(int const argc, char **const argv) -> bool {
     if (argc <= 0 || argv == nullptr || argv[0] == nullptr) {
-        return;
+        return false;
     }
 
     build_radix_tree();
 
     auto const *command = TREE.find(argv[0]);
     if (command == nullptr || command->callback == nullptr) {
-        return;
+        return false;
     }
 
     // The one place the console's C shape exists: the count and the pointers become the
@@ -121,6 +121,7 @@ auto run_command(int const argc, char **const argv) -> void {
     auto const invocation = Invocation{argv[0], {words.data(), count}};
 
     auto _ = command->callback(invocation);
+    return true;
 }
 
 } // namespace gktl

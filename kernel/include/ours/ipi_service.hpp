@@ -5,6 +5,7 @@
 
 #include <ours/cpu_mask.hpp>
 #include <ours/ipi_event.hpp>
+#include <ours/types.hpp>
 
 namespace ours {
 class IpiService {
@@ -23,6 +24,13 @@ class IpiService {
     static auto send_resched(CpuNum dest) -> void;
 
     static auto send_resched(CpuMask const &dest) -> void;
+
+    /// How many times |cpu| has sent reschedule requests.
+    ///
+    /// Behavior: one for each send, to however many CPUs, a CPU woken by a write to its monitor
+    /// word rather than by an interrupt included.
+    [[nodiscard]]
+    static auto num_resched_sends(CpuNum cpu) -> u64;
 
     /// Runs |task| on every online CPU in |targets| and returns once all have finished. An IPI
     /// carries only its vector, so the payload lives in the target's mailbox, which this fills in

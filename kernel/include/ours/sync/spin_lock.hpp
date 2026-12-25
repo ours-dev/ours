@@ -123,9 +123,9 @@ namespace spinlock {
         auto disable_preemption() -> void;
         auto enable_preemption() -> void;
 
-        /// Move this CPU's count of spin locks held (SpinLock::num_held_cpu()). For a lock held
-        /// like a spin lock without being one (ChainSpinLock), so what reads the count (page fault
-        /// path, lockup report, the reschedule's "a lock is held" assertion) still sees it.
+        /// Moves this CPU's count of spin locks held (SpinLock::num_held_cpu()), for a lock held
+        /// like a spin lock without being one (ChainSpinLock), so that the page fault path and the
+        /// lockup report see it.
         auto note_lock_taken() -> void;
         auto note_lock_dropped() -> void;
     } // namespace priv

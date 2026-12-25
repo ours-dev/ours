@@ -1604,7 +1604,7 @@ auto run_ring_lifecycle(EventRingRealFixture &fx) -> RunResult {
 }
 
 // ===========================================================================
-// Suite orchestration & CSV output (scripts/perf_stats.py compatible)
+// Suite orchestration & CSV output (`./ours perf stats` compatible)
 // ===========================================================================
 
 enum class ScenarioKind : u8 {

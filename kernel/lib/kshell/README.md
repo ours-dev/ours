@@ -9,15 +9,19 @@ and backspace) and dispatches them through `gktl::run_command`.
 
 - One thread (`kshell`), spawned at `gktl::InitLevel::Platform`, sleeping
   between polls so it does not pollute profiles.
-- No line editing beyond backspace, 16-argument cap, 128-byte lines —
-  bring-up scope by design.
+- No line editing beyond backspace, at most `gktl::MAX_OPTIONS` (16)
+  arguments, lines of at most `LineBuffer::CAPACITY` (127) characters —
+  bring-up scope by design. A line past either limit runs nothing and logs
+  an error saying so.
+- `./ours ktest` reads both constants from the headers that declare
+  them and refuses such a command before it boots.
 
 Drive it interactively over QEMU's serial console, or from scripts: a
 kernel test such as `vmosnapshot.test`, or `mutex.stress`.
 
-`scripts/kshell_run.py` does the typing for you: it boots an image, waits for
+`./ours ktest` does the typing for you: it boots an image, waits for
 the boot to end, types each command and reports what it printed, for example
-`python3 scripts/kshell_run.py --out out/mine --image rel vmosnapshot.test`.
+`./ours ktest --out out/mine --image rel vmosnapshot.test`.
 A `*.test` command is done at its `<name>: ok` or `FAILED` line, any other at
 the next prompt. The prompt is written a byte at a time, outside the log's
 lock, so on the dbg image other CPUs' log lines break it up: there only a
@@ -38,4 +42,4 @@ the serial line, so it is switched at two levels:
   (`//kernel/kernel_params.gni`) leaves this library and `//kernel/commands`
   out of the link, whatever the command line says.
 
-      tools/set.py bringup.x86 --args kernel_shell_enabled=false
+      ./ours configure bringup.x86 --args kernel_shell_enabled=false

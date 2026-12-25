@@ -15,40 +15,17 @@ using task::Thread;
 /// it standing until unsignal().
 auto Event::wait_etc(time::Deadline deadline, task::Interruptible interruptible,
                      task::ThreadSignals sigmask) -> Status {
-    // Interrupts and preemption both off, not just the lock: this guard is carried into
-    // reschedule_common() through park_thread(), which requires and asserts that state. Same shape
-    // as Thread::Current::sleep_etc().
-    auto const current_thread = Thread::Current::get();
-    Guard<sync::ChainSpinLock, lockdep::IrqSaveAndPreemptDisable> guard{
-        current_thread->get_pi_lock()};
-
-    // m_result belongs to the wait queue's lock, not the PI lock: signal() and unsignal() write it
-    // under the queue lock. The scope ends before park_thread(), which takes the same lock on its
-    // way to enqueue_waiter() (SpinLock does not nest); the queue lock under the PI lock is the
-    // direction the rest of the tree uses (WaitQueueBase::enqueue_waiter). The queue lock is held
-    // from the check through the enqueue, so a signal() either lands before the check and is seen,
-    // or after the enqueue and finds this thread to wake
-    // (WaitQueue::park_thread_preamble_locked()).
-    {
-        // IrqSave although the PI guard above already has interrupts off; see
-        // Mutex::acquire_slowpath().
-        Guard<sync::ChainSpinLock, IrqSave> queue_guard{m_wq.get_lock()};
-        if (m_result.is_some()) {
-            auto const result = *m_result;
-            if (!!(m_options & Options::AutoUnsignal)) {
-                m_result.reset();
-            }
-            return result;
+    // m_result belongs to the wait queue's lock: signal() and unsignal() write it under that lock,
+    // and the park looks at it under the same hold that enqueues, so a signal() either lands
+    // before the look and is seen, or finds this thread queued.
+    auto const consume = [this]() TA_REQUIRES(m_wq.get_lock()) -> ustl::Option<Status> {
+        auto const result = m_result;
+        if (result.is_some() && !!(m_options & Options::AutoUnsignal)) {
+            m_result.reset();
         }
-
-        auto const status =
-            m_wq.park_thread_preamble_locked(current_thread, deadline, sigmask, interruptible);
-        if (Status::Ok != status) {
-            return status;
-        }
-    }
-
-    return m_wq.park_thread_postamble(current_thread, deadline);
+        return result;
+    };
+    return m_wq.park_thread(Thread::Current::get(), deadline, sigmask, interruptible, consume);
 }
 
 /// Puts the event back into the unsignalled state, so a later wait() blocks again. Takes the wait

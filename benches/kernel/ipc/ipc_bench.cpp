@@ -1953,7 +1953,7 @@ namespace {
     auto ipc_bench_command(gktl::Invocation const &invocation) -> int {
         auto options = gktl::Options{"ipc.bench"};
         options.add<bool>("all").help("run timing metrics on an emulator too (e.g. -icount)");
-        options.add<bool>("csv").help("emit raw CSV samples for scripts/perf_stats.py");
+        options.add<bool>("csv").help("emit raw CSV samples for ./ours perf stats");
         options.add<u64>("samples")
             .defaults_to(u64{DEFAULT_SAMPLES})
             .help("number of measured rounds");

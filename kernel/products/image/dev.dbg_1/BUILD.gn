@@ -38,8 +38,8 @@ kernel_package("ours") {
     # Built against dbg.0 it was a byte-for-byte policy twin of kernel.dev.
     #
     # The suffix is empty unless the build selected one variant by name
-    # (`tools/set.py --variant coverage-kernel`), in which case this kernel, the
-    # one with a console to ask for the result, is built in that variant's
+    # (`./ours configure --variant coverage-kernel`), in which case this kernel,
+    # the one with a console to ask for the result, is built in that variant's
     # toolchain.
     "//kernel/products/bin:vmours.with-tests(//build/switch/set/dbg.1:kernel_${target_cpu}.dbg.1${ours_variant_suffix})",
   ]
@@ -102,7 +102,7 @@ kernel_cmdline("cmdline") {
     # A panic resets the machine once its report and crash record are out,
     # so that the next boot reports the record. Only here: the dev image
     # halts on a panic, as every image did before the option. Under
-    # scripts/qemu_boot.py the reset ends QEMU unless REBOOT=1.
+    # `./ours qemu` the reset ends QEMU unless REBOOT=1.
     "kernel.panic.reboot=true",
   ]
 

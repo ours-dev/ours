@@ -5,6 +5,7 @@
 #include <ours/koid.hpp>
 #include <ours/lockdep.hpp>
 #include <ours/task/auto_preempt_disabler.hpp>
+#include <ours/task/balancer.hpp>
 #include <ours/task/cpu_hotplug.hpp>
 #include <ours/task/idle_thread.hpp>
 #include <ours/task/scheduler.hpp>
@@ -159,15 +160,8 @@ auto IdleThread::init(CpuNum cpunum) -> void {
     char buffer[24];
     auto const name = ktl::format_name(buffer, "Idle/{}", m_cpu);
 
-    // TODO(SmallHuaZi) Assign the idle thread an unique Tid.
-    //
-    // |m_cpu| is handed over as the target CPU because an idler's CPU is not a
-    // placement decision to be made for it: there is one per CPU and this is
-    // that CPU's. Letting the scheduler choose was both wrong and unanswerable
-    // -- wrong because the running CPU is the boot CPU for every iteration of
-    // task::init()'s loop, so all of them landed on the BSP, and unanswerable
-    // because selection only ever names an online CPU while this loop runs
-    // over cpu_possible_mask() before the secondaries are up.
+    // Pinned to |m_cpu|: there is one idle thread per CPU, and selection names only active or
+    // online CPUs, which the secondaries are not yet.
     [[maybe_unused]]
     auto const status = Thread::spawn_etc(KoIdGenerator::generate(), name, dummy_start_routine,
                                           nullptr, BaseProfile(IDLE_PRIORITY),
@@ -186,21 +180,20 @@ auto IdleThread::init(CpuNum cpunum) -> void {
 }
 
 auto IdleThread::run() -> void {
-    // The idler is Running from the moment it runs: a state machine left at {Booting, Running}
-    // would have the loop reschedule on every iteration with interrupts and preemption disabled,
-    // where Scheduler::Current::reschedule() only records a pending request, so the CPU would spin
-    // with interrupts off and no tick could arrive.
+    // Running from here on: while the state is Booting, transition() answers BadState, so the CPU
+    // could not be taken offline.
     m_states.store({.current = State::Running, .target = State::Running},
                    std::memory_order_release);
     loop();
 }
 
 auto IdleThread::loop() -> void {
-    auto &scheduler = Scheduler::Current::get();
+    auto &scheduler = Scheduler::current();
     for (;;) {
         // Whether there is work is decided with interrupts off, so a wakeup cannot land between the
         // check and the halt and be slept through: idle() re-enables interrupts only as part of the
-        // halt itself (`sti; hlt`), which is atomic against a pending interrupt.
+        // halt itself (`sti; hlt` or `sti; mwait`), which a pending interrupt or a waker's write
+        // (ArchIdleThread::wake()) ends.
         {
             arch::AutoInterruptDisabler irq_disabler;
             // Before anything else: the scheduler switched here because a transition is due,
@@ -216,18 +209,18 @@ auto IdleThread::loop() -> void {
             //   - before the halt, what was seen here would go stale. A pending transition brings
             //     this thread back with threads still queued, and it would halt on them, the
             //     interrupt that announced the request already taken. A preemption asked for
-            //     before the halt comes with an interrupt, which ends the halt at once;
+            //     before the halt comes with an interrupt or a write to the monitored word
+            //     (ArchIdleThread::wake()), and either ends the halt at once;
             //   - on the way out of it, the time read would be the end of whatever ran next, not
             //     the halt's.
             //
             // A preemption asked for meanwhile is taken as this goes, after the count.
             AutoPreemptDisabler const no_preemption;
-            // Nothing queued here: before sleeping, take a thread that waits behind another on a
-            // busier CPU. A CPU looks when it goes idle and when it has just come back (come_back()
-            // enters this loop without picking a thread). One that has already halted takes no tick
-            // and looks again only when an interrupt wakes it (item 23 of
-            // docs/repairs/261103/kernel-task-sched.md).
-            if (!scheduler.num_runnable() && 0 == scheduler.steal_work_from(Cpu::online_mask())) {
+            // Before halting, take a thread that waits behind another on a busier CPU. A CPU gets
+            // here when it goes idle, comes back (come_back(), with no pick) or is woken from a
+            // halt (Balancer::idle_cpu_for()).
+            if (!scheduler.num_runnable() &&
+                0 == Scheduler::Balancer::steal_work(Cpu::id(), Cpu::online_mask())) {
                 auto const now = start_halt();
                 m_arch.idle(m_last_halt, until_next_deadline(now));
                 m_last_halt = end_halt();
@@ -236,9 +229,9 @@ auto IdleThread::loop() -> void {
             }
         }
 
-        // Something is runnable. Reschedule with interrupts and preemption enabled, since
-        // Scheduler::Current::reschedule() only records a pending request from a non-preemptible
-        // context; we are back here when it is our turn again.
+        // Something is runnable. Outside the scope above, since Thread::Current::reschedule() only
+        // records a request while interrupts or preemption are off; we are back here when it is our
+        // turn again.
         Thread::Current::reschedule();
     }
 }
@@ -306,13 +299,13 @@ auto IdleThread::transition(State const target, time::Deadline const deadline) -
 ///
 /// Then the halt, whose flag is the last thing written: the control thread resets the CPU with an
 /// INIT once it sees it, and a CPU reset while it held a lock, here in the signal or the log, would
-/// hold it for ever. The state is Leaving throughout, from run()'s claim: transition() can no
-/// longer withdraw, and waits for the signal below.
+/// hold it for ever. The state is Leaving from loop()'s claim until Offline is stored: transition()
+/// can no longer withdraw, and waits for the signal below.
 auto IdleThread::go_offline_and_halt() -> void {
     DEBUG_ASSERT(arch::irqs_disabled());
     DEBUG_ASSERT(Cpu::id() == m_cpu);
 
-    Scheduler::Current::deactivate();
+    Scheduler::deactivate();
     Cpu::set_state(Cpu::State::Online, false);
     run_offline_hooks();
     m_states.store({.current = State::Offline, .target = State::Offline},
@@ -342,7 +335,7 @@ auto IdleThread::come_back() -> void {
     }
     run_online_hooks();
     Cpu::set_state(Cpu::State::Online, true);
-    Scheduler::Current::reactivate();
+    Scheduler::reactivate();
     m_states.store({.current = State::Running, .target = State::Running},
                    std::memory_order_release);
     log::info("CPU[{}] is online", m_cpu);

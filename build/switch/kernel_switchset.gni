@@ -5,7 +5,7 @@ import("//build/toolchain/ours/ours_toolchain_suite.gni")
 # per supported CPU.  Toolchain definitions are cheap GN metadata; GN only
 # loads BUILD files into a toolchain when a dependency edge reaches it.
 #
-# `target_cpu` (set via `tools/set.py <arch>` or `gn args`) selects which
+# `target_cpu` (set via `./ours configure <arch>` or `gn args`) selects which
 # architecture the build graph targets, but all toolchains remain available
 # for cross-compile validation and multi-arch CI checks.
 #
@@ -93,6 +93,10 @@ template("kernel_switchset") {
         # directly, and it is reached from ours/task/thread.hpp, which holds a
         # thread's PI lock in it: the same broad reach as lockdep above.
         "//system/lib/concurrent:headers.config",
+
+        # The Guards of that lock are chain lock transactions, so its header
+        # includes <kconcurrent/chain_lock_transaction.hpp>: the same reach.
+        "//kernel/lib/kconcurrent:headers.config",
 
         # <logz4/log.hpp> is reached from unrelated corners of kernel-proper
         # (kernel/lib/ktl, kernel/kernel/task, ...) that don't otherwise

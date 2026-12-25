@@ -108,7 +108,7 @@ namespace {
     /// shares are reported at their best and at their median.
     ///
     /// A test that runs for more than about four seconds on the dbg image
-    /// is not seen to finish by scripts/kshell_run.py, which loses its prompt
+    /// is not seen to finish by `./ours ktest`, which loses its prompt
     /// in the log lines of the threads that log forever (mutex.stress 4500
     /// does the same). Three points of this size take about two.
     constexpr usize REPEATS = 5;
@@ -300,8 +300,6 @@ namespace {
             return false;
         }
         thread->set_cpu_affinity_hard(CpuMask::of(cpu));
-        // detach() and resume() separately: detach_and_resume() is declared
-        // but has no definition yet.
         auto _ = thread->detach();
         auto _ = thread->resume();
 

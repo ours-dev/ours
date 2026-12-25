@@ -2,7 +2,7 @@
 /// Copyright (c) 2026 ours Developers
 //
 // The rules a `ktest` line must follow, in the order the command applies
-// them. Each refusal's text is the host's contract: kshell_run.py judges a
+// them. Each refusal's text is the host's contract: `./ours ktest` judges a
 // run by its error lines, and the change records pin them.
 #include <ktest/command_line.hpp>
 

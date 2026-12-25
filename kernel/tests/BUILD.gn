@@ -45,7 +45,10 @@ kernel_test("irq_domain") {
 }
 
 kernel_test("tick_broadcast") {
-  sources = [ "tick_broadcast_test.cpp" ]
+  sources = [
+    "tick_broadcast_test.cpp",
+    "tick_broadcast_test_access.hpp",
+  ]
   deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
 }
 
@@ -55,8 +58,22 @@ kernel_test("vma_phys") {
 }
 
 kernel_test("preempt") {
-  sources = [ "preempt_test.cpp" ]
+  sources = [
+    "preempt_test.cpp",
+    "scheduler_test_access.hpp",
+    "timer_queue_test_access.hpp",
+  ]
   deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
+}
+
+kernel_test("keep") {
+  sources = [ "keep_test.cpp" ]
+  deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
+}
+
+kernel_test("yield_to") {
+  sources = [ "yield_to_test.cpp" ]
+  deps = _HEADER_DEPS
 }
 
 kernel_test("sleep") {
@@ -150,6 +167,39 @@ kernel_test("hotplug") {
            "//kernel/lib/arch:headers",
            "//kernel/lib/lockup_detector:headers",
          ]
+}
+
+kernel_test("affinity") {
+  sources = [ "affinity_test.cpp" ]
+  deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
+}
+
+kernel_test("balancer") {
+  sources = [ "balancer_test.cpp" ]
+  deps = _HEADER_DEPS + [
+           "//kernel/lib/arch:headers",
+           "//kernel/lib/sched_domain",
+         ]
+}
+
+kernel_test("placement") {
+  sources = [ "placement_test.cpp" ]
+  deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
+}
+
+kernel_test("handoff") {
+  sources = [ "handoff_test.cpp" ]
+  deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
+}
+
+kernel_test("charge") {
+  sources = [ "charge_test.cpp" ]
+  deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
+}
+
+kernel_test("wake_place") {
+  sources = [ "wake_place_test.cpp" ]
+  deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
 }
 
 kernel_test("steal") {
@@ -246,12 +296,35 @@ kernel_test("mutex_stress") {
   deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
 }
 
+kernel_test("sched_stress") {
+  sources = [
+    "sched_stress.cpp",
+    "scheduler_test_access.hpp",
+  ]
+  deps = _HEADER_DEPS + [
+           "//kernel/lib/arch:headers",
+           "//kernel/lib/gktl:headers",
+           "//kernel/lib/sched_domain:headers",
+         ]
+}
+
 kernel_test("mutex_handoff") {
   sources = [
     "mutex_handoff_test.cpp",
     "mutex_test_access.hpp",
   ]
   deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
+}
+
+kernel_test("chain_lock_transaction") {
+  sources = [
+    "chain_lock_transaction_test.cpp",
+    "wait_queue_test_access.hpp",
+  ]
+  deps = _HEADER_DEPS + [
+           "//kernel/lib/arch:headers",
+           "//kernel/lib/kconcurrent:headers",
+         ]
 }
 
 kernel_test("chain_spin_lock") {
@@ -262,7 +335,17 @@ kernel_test("chain_spin_lock") {
 kernel_test("pi_chain") {
   sources = [
     "mutex_test_access.hpp",
+    "owned_wait_queue_test_access.hpp",
     "pi_chain_test.cpp",
+  ]
+  deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
+}
+
+kernel_test("pi_chain_stress") {
+  sources = [
+    "mutex_test_access.hpp",
+    "owned_wait_queue_test_access.hpp",
+    "pi_chain_stress_test.cpp",
   ]
   deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
 }
@@ -272,10 +355,23 @@ kernel_test("override_stress") {
   deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
 }
 
+kernel_test("block_weight") {
+  sources = [
+    "block_weight_test.cpp",
+    "scheduler_test_access.hpp",
+  ]
+  deps = _HEADER_DEPS + [
+           "//kernel/lib/arch:headers",
+           "//kernel/lib/kconcurrent:headers",
+         ]
+}
+
 kernel_test("fair_debt") {
   sources = [
     "fair_debt_test.cpp",
     "scheduler_test_access.hpp",
+    "timer_queue_test_access.hpp",
+    "turn_log.hpp",
   ]
   deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
 }
@@ -292,6 +388,7 @@ kernel_test("fair_pick") {
   sources = [
     "fair_pick_test.cpp",
     "scheduler_test_access.hpp",
+    "timer_queue_test_access.hpp",
   ]
   deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
 }
@@ -300,6 +397,8 @@ kernel_test("fair_profile") {
   sources = [
     "fair_profile_test.cpp",
     "scheduler_test_access.hpp",
+    "timer_queue_test_access.hpp",
+    "turn_log.hpp",
   ]
   deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
 }
@@ -323,6 +422,14 @@ kernel_test("rr_place") {
 kernel_test("wait_queue_key") {
   sources = [ "wait_queue_key_test.cpp" ]
   deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
+}
+
+kernel_test("rwlock_pi") {
+  sources = [
+    "owned_wait_queue_test_access.hpp",
+    "rwlock_pi_test.cpp",
+  ]
+  deps = _HEADER_DEPS
 }
 
 kernel_test("rwlock_stress") {
@@ -463,6 +570,8 @@ source_set("kernel.tests") {
     ":ktest_fixture",
     ":ktest_param",
     ":sampler_claim",
+    ":sched_stress",
+    ":yield_to",
     ":semaphore",
     ":sched_domain",
     ":steal_policy",
@@ -473,8 +582,10 @@ source_set("kernel.tests") {
     ":cpu_local",
     ":pin_lines",
     ":bti",
+    ":chain_lock_transaction",
     ":chain_spin_lock",
     ":pi_chain",
+    ":pi_chain_stress",
     ":hotplug",
     ":idle",
     ":interrupt",
@@ -502,11 +613,20 @@ source_set("kernel.tests") {
     ":pm_node",
     ":port",
     ":handle_revoke",
+    ":rwlock_pi",
     ":rwlock_stress",
     ":preempt",
     ":resource",
     ":sleep",
     ":steal",
+    ":wake_place",
+    ":affinity",
+    ":placement",
+    ":balancer",
+    ":block_weight",
+    ":keep",
+    ":charge",
+    ":handoff",
     ":thread_join",
     ":tick_replace",
     ":timer",

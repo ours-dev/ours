@@ -7,6 +7,7 @@
 #include <map>
 #include <vector>
 
+#include <ours/interrupt.hpp>
 #include <ours/object.hpp>
 #include <ours/port.hpp>
 #include <ours/signals.hpp>
@@ -50,6 +51,15 @@ struct WaitAsync {
     ours::Status status;
 };
 
+/// One interrupt_bind call.
+struct Bind {
+    ours::Uandle interrupt;
+    ours::Uandle port;
+    u64 key;
+    ours::InterruptBindOptions options;
+    ours::Status status;
+};
+
 class Kernel final {
   public:
     /// Forgets every object, packet, wait and record.
@@ -58,6 +68,23 @@ class Kernel final {
     /// A new port, or a new channel end with nothing queued.
     auto make_port() -> ours::Uandle;
     auto make_object() -> ours::Uandle;
+
+    /// A new interrupt object, which queues nothing by itself: a test queues its packets.
+    auto make_interrupt() -> ours::Uandle;
+
+    /// The next interrupt_bind, or interrupt_ack, answers |status| and does nothing.
+    auto fail_next_bind(ours::Status status) -> void;
+    auto fail_next_ack(ours::Status status) -> void;
+
+    [[nodiscard]]
+    auto binds() const -> std::vector<Bind> const &;
+    /// The interrupt of every interrupt_ack call, oldest first.
+    [[nodiscard]]
+    auto acks() const -> std::vector<ours::Uandle> const &;
+
+    auto interrupt_bind(ours::Uandle interrupt, ours::Uandle port, u64 key,
+                        ours::InterruptBindOptions options) -> ours::Status;
+    auto interrupt_ack(ours::Uandle interrupt) -> ours::Status;
 
     /// Queues |count| messages on |object|: Readable.
     auto write(ours::Uandle object, u32 count) -> void;
@@ -116,6 +143,7 @@ class Kernel final {
     enum class Kind : u8 {
         Port,
         Channel,
+        Interrupt,
     };
 
     struct Object {
@@ -139,6 +167,10 @@ class Kernel final {
     std::map<ours::Uandle, Object> m_objects;
     std::vector<Armed> m_armed;
     ours::Status m_fail_next = ours::Status::Ok;
+    ours::Status m_fail_bind = ours::Status::Ok;
+    ours::Status m_fail_ack = ours::Status::Ok;
+    std::vector<Bind> m_binds;
+    std::vector<ours::Uandle> m_acks;
     std::vector<Close> m_closes;
     std::vector<WaitAsync> m_waits;
     std::vector<ours::Instant> m_deadlines;

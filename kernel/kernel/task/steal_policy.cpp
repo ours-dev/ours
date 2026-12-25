@@ -1,0 +1,90 @@
+/// SPDX-License-Identifier: MIT
+/// Copyright (c) 2026 ours Developers
+///
+/// Where the policy that steers the Balancer's walk lives: the value of each knob, its first value
+/// from the boot options.
+#include <ours/assert.hpp>
+#include <ours/boot/options.hpp>
+#include <ours/task/steal_policy.hpp>
+
+#include <array>
+#include <atomic>
+#include <string_view>
+#include <utility>
+
+#include <gktl/init_hook.hpp>
+#include <logz4/log.hpp>
+
+namespace ours::task {
+namespace {
+    using sched_domain::Knob;
+
+    /// The value of each knob, indexed by sched_domain::Knob. Zero from the first instruction,
+    /// which for `enabled` is off, so a look for work before the hook below has run finds nothing.
+    /// Each is a word of its own; see StealPolicy.
+    constinit std::array<std::atomic<usize>, sched_domain::NUM_KNOBS> KNOBS{};
+
+    /// The boot options are the knobs, one for one and in the knobs' order: `kernel.sched.steal.`
+    /// and the knob's name. The options are parsed by index where the knobs are not known, so a
+    /// mismatch would give a value to the wrong knob silently; hence a compile-time check.
+    constexpr auto options_match_knobs() -> bool {
+        constexpr std::string_view PREFIX{"kernel.sched.steal."};
+        if (boot::BootOptions::NUM_STEAL_OPTIONS != sched_domain::NUM_KNOBS) {
+            return false;
+        }
+        for (usize i = 0; i < sched_domain::NUM_KNOBS; ++i) {
+            auto const option = boot::BootOptions::STEAL_OPTIONS[i];
+            auto const name = sched_domain::knob_info(static_cast<Knob>(i)).name;
+            if (!option.starts_with(PREFIX) || option.substr(PREFIX.size()) != name) {
+                return false;
+            }
+        }
+        return true;
+    }
+    static_assert(options_match_knobs(),
+                  "BootOptions::STEAL_OPTIONS must name the sched_domain knobs, in their order");
+    /// The boot options read the first one as a boolean and the rest as counts.
+    static_assert(std::to_underlying(Knob::Enabled) == 0, "the boolean option is the first");
+
+    /// The first value of every knob: its default, then what the image's command line says of it,
+    /// if that is a value the knob accepts; one that is not is said and left at the default. The
+    /// defaults are first guesses to be measured (item 24 of
+    /// docs/repairs/261103/kernel-task-sched.md).
+    auto init_knobs() -> void {
+        auto const &options = boot::options();
+        for (usize i = 0; i < sched_domain::NUM_KNOBS; ++i) {
+            auto const knob = static_cast<Knob>(i);
+            auto const info = sched_domain::knob_info(knob);
+            KNOBS[i].store(info.default_value, std::memory_order_relaxed);
+
+            auto const given = options.steal_option(i);
+            if (given.is_none()) {
+                continue;
+            }
+            if (!StealPolicy::set(knob, given.value())) {
+                log::error("boot: {}={} is not between {} and {}, keeping {}",
+                           boot::BootOptions::STEAL_OPTIONS[i], given.value(), info.lowest,
+                           info.highest, info.default_value);
+            }
+        }
+    }
+
+    /// The boot options were parsed before any level.
+    GKTL_INIT_HOOK(InitStealPolicy, init_knobs, gktl::InitLevel::Threading);
+} // namespace
+
+auto StealPolicy::get(sched_domain::Knob const knob) -> usize {
+    DEBUG_ASSERT(std::to_underlying(knob) < sched_domain::NUM_KNOBS, "not a knob");
+    return KNOBS[std::to_underlying(knob)].load(std::memory_order_relaxed);
+}
+
+auto StealPolicy::set(sched_domain::Knob const knob, usize const value) -> bool {
+    // A value that is not a knob's is refused too: nothing is in the range of
+    // a knob that does not exist.
+    if (!sched_domain::knob_accepts(knob, value)) {
+        return false;
+    }
+    KNOBS[std::to_underlying(knob)].store(value, std::memory_order_relaxed);
+    return true;
+}
+} // namespace ours::task

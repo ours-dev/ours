@@ -1,15 +1,35 @@
 ---
 name: verify
-description: Build the ours kernel and boot both dev images in QEMU to prove a change works, and debug a boot that fails (breakpoints and backtraces through the lldb MCP server). Use after any change to kernel, phys, userboot, init, shell or build files, before every commit, whenever the user says verify, build and boot, "验证一下", "跑一下", "启动看看", or asks whether something still boots, and when a boot panics, asserts or hangs ("panic 了", "卡住了", "看下调用栈"). A clean compile is not verification in this repo.
+description: Build the ours kernel and boot both dev images in QEMU to prove a change works, and debug a boot that fails (breakpoints and backtraces through the lldb MCP server). Use after any change to kernel, phys, userboot, init, shell or build files, before every commit (`./ours commit`), whenever the user says verify, build and boot, "验证一下", "跑一下", "启动看看", or asks whether something still boots, and when a boot panics, asserts or hangs ("panic 了", "卡住了", "看下调用栈"). A clean compile is not verification in this repo.
 ---
 
 # Verify an ours change
 
-Done means it builds, the host tests pass, **both** images boot, the shell
-finishes its self-checks, and the kernel's tests pass. "It compiles" is not
-done, and neither is booting one image.
+A booted change is done when it builds, the host tests pass, **both** images
+boot, the shell finishes its self-checks, and the kernel's tests pass. "It
+compiles" is not done, and neither is booting one image. How much of that a
+commit has to run follows from what it changes.
 
-## Run it
+## What to run
+
+| When | Command |
+|---|---|
+| while changing code | `./ours test 'Steal.*'`: the tests by name |
+| to commit | `./ours commit -m MSG PATH...` |
+| before merging into the baseline | `./ours commit --full` |
+
+`./ours commit` runs `./ours check`, then what the changed files call for:
+only the layout test for documents and comments, the unit tests for tools, and
+for anything a boot depends on `./ours test` without the kernel tests in
+`slow_ktests` of `build/profiles.json`, except those of a suite a changed file
+defines. It repeats neither over content that has passed. So do not run
+`./ours test` or `./ours check` just before it, and do not add `git add` or
+`git commit` after it. `--plan` says what it would run. A change to what a slow
+test covers, made outside the test's file, is first caught by `--full`: name
+that suite in `./ours test` when you know of one. A new kernel test that takes
+over a second goes into `slow_ktests`.
+
+## The whole check
 
 From the repo root:
 
@@ -22,16 +42,16 @@ and `kernel.dev.obi` side by side, stops QEMU once each verdict is in (about
 25 seconds end to end), and prints one line per image. Exit code 0 means both
 passed. Paste those lines to the user as the evidence.
 
-While the images boot it also runs the host tests and prints a `host-tests`
-line: every executable `//:default` builds in the host toolchain with
-`testonly = true`, except `//benches`, asked of GN on each run (`gn ls`,
+After the build and before the boots it runs the host tests and prints a
+`host-tests` line: every executable `//:default` builds in the host toolchain
+with `testonly = true`, except `//benches`, asked of GN on each run (`gn ls`,
 `gn desc //:default deps --all`, `gn outputs`), so a new test runs as soon
 as it is in `//:default`. Each runs from the build directory and passes when
 it exits 0; one failing fails the check, with its last lines printed. All of
 their output is in `host-tests.log` beside the boot logs.
 
 Last, it boots the dbg image once more and runs `ktest sel=all` in it through
-`scripts/kshell_run.py`, and prints a `ktest` line; the serial log of that boot
+`./ours ktest`, and prints a `ktest` line; the serial log of that boot
 is `ktest.log` beside the others. It runs after the other boots, not beside
 them, because some tests count what other CPUs do in a window of time. It is
 skipped when the dbg boot failed, and by `--only rel` and `--no-tests`.
@@ -52,26 +72,69 @@ the end, so QEMU was sent nmi: lockup report, ...`, with the report printed
 under it and kept in the log (see "Reading a lockup report" below). A boot
 already quiet when its timeout comes is let run until it is NMI'd.
 
+Names after the flags run only those tests, for the loop while a change is
+being made; `./ours commit` decides what a commit needs.
+
+```bash
+./ours test 'Steal.*'                          # Suite.Case
+./ours test //kernel/mm/tests:address-smoke    # a host program, by its label
+```
+
+A `Suite.Case` name is looked for among the kernel's tests and the gtest cases
+of the host programs; a host program with its own `main` is named by label
+only. Quote a name with `*` in it. It builds first, boots QEMU only when a name
+means a kernel test (the dbg image alone, for `ktest`), and a name that matches
+nothing fails the run before anything runs.
+
 Flags: `--out out/<dir>` (configured automatically if new), `--no-build`,
 `--only dbg|rel`, `--timeout N`, `--no-tests` (skip the host and kernel tests,
-for a loop of boots only; never for the check before a commit). `SMP=1`,
-`NUMA=1` and the other `scripts/qemu_boot.py` variables pass through.
+for a loop of boots only; a run with it is not remembered as a pass).
+
+`--repeat N` runs the tests, named or all of them, up to N times after one
+build and stops at the first run that fails, so the logs left are that run's.
+Use it for a flaky test instead of a shell loop:
+
+```bash
+./ours test 'Steal.*' --repeat 50
+./ours test --smp 1 --repeat 20
+```
+
+`--profile NAME` picks a profile of `build/profiles.json`: the machine, the
+build and what is run there. `./ours test --list` names them; without it,
+`default`. `up`, `low-mem`, `high-mem`, `kernel-ubsan`, `numa` and
+`numa-truncated` boot, run directly and take the flags and names above; `asan`,
+`tsan`, `lsan` and `tysan` are sanitized host tests; the sets `verify` and
+`full` run several as ninja steps (below). Add a machine or a build there, not
+in a command or a CI file.
+
+```bash
+./ours test --profile up
+./ours test --profile numa 'Steal.*' --repeat 20
+./ours emu start --profile numa
+```
+
+A profile's machine wins over environment variables of `./ours qemu`,
+and a flag wins over both: `--smp N`, `--mem MB`, `--numa [N]`, `--memless K`,
+`--slit`, `--disk FILE`. A profile or flag that needs other build arguments
+builds in a directory of its own inside `--out`, such as
+`out/bringup.x86/verify-numa`.
 
 `NUMA=1` is what builds the four-node machine, and it decides the topology on
-its own: it is read from the environment by `scripts/qemu_boot.py` and nothing
+its own: it is read from the environment by `./ours qemu` and nothing
 derives it from the out directory or from the build's own `mm_numa`. The two
 are needed together and act at different times -- `mm_numa = true` is a GN
 argument that sets `MAX_NODES` and compiles the SRAT parse, and changes no
 byte of QEMU's command line; `NUMA=1` makes the firmware present the tables
 that parse reads. Either one alone gives a single node, and so does forgetting
-it on the second of two commands: it has to be on `kshell_run.py` too, which
+it on the second of two commands: it has to be on `./ours ktest` too, which
 passes the environment through rather than inferring it.
 
+The `numa` profile does both. `./ours ktest` takes no profile, so a command on
+that machine needs the variable and the directory the profile built:
+
 ```bash
-./ours configure bringup.x86 --out out/numa.x86 --args 'mm_numa=true'
-NUMA=1 ./ours test \
-  --out out/numa.x86
-NUMA=1 ./ours ktest --out out/numa.x86 pmnode.test
+./ours test --profile numa
+NUMA=1 ./ours ktest --out out/bringup.x86/verify-numa 'ktest sel=PmNode.*'
 ```
 
 A four-node boot is the only way to exercise the fallback order, a node's hard
@@ -98,11 +161,12 @@ cheapest way to run the clamp in `srat.cpp`.
 the CPUs dealt out in blocks over every node. It is the only machine with a
 CPU on a proximity domain that owns no memory, the case
 `NodePlacement::seed_from_firmware()` in `kernel/mm/node_placement.cpp` (reached
-through `claim_unplaced_cpus()`) and the `pmnode.test` verdict "every CPU the
+through `claim_unplaced_cpus()`) and the `PmNode.MatchesTheMachineItRunsOn`
+verdict "every CPU the
 firmware placed on a node with no memory runs from one that exists" are for:
 
 ```bash
-NUMA=2 MEMLESS=1 python3 scripts/kshell_run.py --out out/numa.x86 pmnode.test
+NUMA=2 MEMLESS=1 ./ours ktest --out out/bringup.x86/verify-numa 'ktest sel=PmNode.*'
 ```
 
 Run it with and without `SLIT=1`. With the existence check in
@@ -111,13 +175,44 @@ was claimed by node 1, which does not exist`) in both forms, while the rel
 image boots without a symptom: its assertions are compiled out, so only the
 dbg image can tell.
 
-All of these need the `mm_numa = true` build above. On the default build they
-boot, pass and test nothing, because `MAX_NODES` is 1 and the SRAT parse is not
-compiled in. A NUMA boot whose `dbg.log` has no `numa: the ACPI SRAT
-describes` line was not one.
+All of these need the `mm_numa = true` build of the `numa` profile. On the
+default build they boot, pass and test nothing, because `MAX_NODES` is 1 and
+the SRAT parse is not compiled in. A NUMA boot whose `dbg.log` has no
+`numa: the ACPI SRAT describes` line was not one.
 
 For C++ edits, `cpp-write-and-verify` (clang-format and clang-tidy) comes
-first; this skill checks behaviour, that one checks the source.
+first; this skill checks behaviour, that one checks the source. `./ours check`
+runs those, the document and comment checks over everything you changed;
+`--fix` rewrites layout, `--base REV` also takes your commits since REV.
+
+## One machine, many sessions
+
+Builds and boots of every worktree queue for slots, one build (`-j8` on 15
+cores) and four QEMUs, so the desktop stays responsive
+(`tools/ours/common/host_gate.py`). A command that has to wait prints
+`gate: waiting for a ... slot` with who holds them; the wait does not count
+against any boot timeout. It can be minutes, so **run `./ours test` and
+`./ours ktest` in the background**. Build with `./ours build`, not by calling
+ninja, which queues for nothing.
+
+`./ours emu` manages the emulators, in the manner of `ffx emu`:
+
+```bash
+./ours emu start --name <lane>   # boots in the background, returns at the shell
+./ours emu console <lane>        # type at it; Ctrl-] detaches and leaves it running
+./ours emu list                  # every worktree's, running and queued
+./ours emu show <lane>           # image, CPUs, memory, serial log
+./ours emu stop <lane>
+```
+
+`console` is for a person at a terminal: it takes one client at a time, shows
+the last lines printed, then what comes. `--image dbg` at `start` gives the
+kernel shell, the default rel image the user shell.
+
+A started emulator holds a slot until it is stopped, so stop what you start,
+by name. `stop --all` and another session's names end other sessions' runs:
+never use them. `OURS_GATE=0` skips the queue;
+`OURS_QEMU_SLOTS` and `OURS_BUILD_JOBS` change the limits.
 
 ## Every variant from the build
 
@@ -125,16 +220,17 @@ first; this skill checks behaviour, that one checks the source.
 prebuilt/ninja/ninja -C out/bringup.x86 verify
 ```
 
-runs, as build steps, the host tests (plain, under ASan with UBSan, under TSan
-and under LSan) and the dbg and rel boots with 4 CPUs, 1 CPU, 128 MiB and the
-kernel UBSan build. `verify_full` adds 3 GiB and the two NUMA machines. A step
-that passed is not run again until what it reads changes.
-`build/verify/BUILD.gn` is the list. One step of it
-runs alone as `./ours test --variant <name>` (`tsan`, `kernel-ubsan`, `up`;
-`./ours test --list` names them). It takes several boots, so it is for the
-end of a change; `boot_check.py` above stays the quick loop. `ninja -C <out>
+runs, as build steps, the profiles of the `verify` set: the host tests (plain,
+under ASan with UBSan, under TSan and under LSan) and the boots with 4 CPUs,
+1 CPU, 128 MiB and the kernel UBSan build. `./ours test --profile verify` is
+the same command; `full` (`verify_full`) adds 3 GiB and the two NUMA machines.
+A step that passed is not run again until what it reads changes.
+`build/verify/BUILD.gn` makes a step of each profile that boots, chained in the
+file's order, so a set's boots are the first of the file. It takes several
+boots, so it is for the end of a change; `./ours test` above stays the quick
+loop. `ninja -C <out>
 coverage` prints the line coverage of the host tests and of the kernel's
-tests. The sanitizer runtimes come from `scripts/fetch_llvm_runtimes.py --only
+tests. The sanitizer runtimes come from `./ours setup llvm-runtimes --only
 asan --only ubsan --only tsan --only lsan --only tysan`.
 
 The host toolchain also builds under ThreadSanitizer (data races),
@@ -150,11 +246,11 @@ rather than its exit status. MemorySanitizer does not exist for macOS.
 Every worktree's compiles share one ccache, so a source another worktree has
 compiled at the same commit is copied out, not compiled again: a full build of
 `out/bringup.x86` takes about 6 seconds from a warm cache against about 40
-cold. `tools/set.py` turns it on, writing
+cold. `./ours configure` turns it on, writing
 `compiler_launcher = "//prebuilt/ccache/ccache"` into `args.gn`, whenever
-`prebuilt/ccache/ccache` exists, and `scripts/new_worktree.py` and an
-unconfigured `--out` both go through `tools/set.py`. A build directory
-configured before 2026-10-07 has no such line: re-run `tools/set.py` on it.
+`prebuilt/ccache/ccache` exists, and `./ours worktree` and an
+unconfigured `--out` both go through `./ours configure`. A build directory
+configured before 2026-10-07 has no such line: re-run `./ours configure` on it.
 
 - Fetch the binary, once per machine: `./ours setup ccache`.
 - Hits and size, from the checkout root:
@@ -170,9 +266,9 @@ cache.
 
 ## CI
 
-GitHub Actions runs `scripts/ci.py all` (`./ours ci`) on every push to `main` or
+GitHub Actions runs `./ours ci all` on every push to `main` or
 `baseline/**` and on every pull request into them
-(`.github/workflows/ci.yaml`). That is this skill's `boot_check.py`, with a
+(`.github/workflows/ci.yaml`). That is this skill's `./ours test`, with a
 180-second timeout and `--out out/ci.x86`, plus the pre-commit checks over
 every file changed since the merge base, plus the scripts' unit tests. The
 workflow only checks out, restores caches and calls the script, so a red run
@@ -188,6 +284,10 @@ check. `check`, `verify` and `artifacts` also run on their own. Every run
 uploads the images, the boot shim and the logs as an artifact; a failed run
 also uploads the unstripped ELFs.
 
+`.github/workflows/nightly.yaml` runs `./ours ci nightly` once a day on the
+default branch: the `high-mem` boot and the `numa` boot with its kernel tests,
+leaving out what `ci` leaves out.
+
 A new machine gets `prebuilt/` with `./ours setup prebuilt`: it
 downloads exactly the versions pinned in `build/prebuilt.json`, checks their
 sha256, and leaves alone a tool directory it did not install. `--check` only
@@ -201,39 +301,19 @@ and booted by the same job. Booting one needs no build directory:
 gh release download <tag> -R ours-dev/ours -D rel
 (cd rel && shasum -a 256 -c SHA256SUMS)
 SHIM=$PWD/rel/bootshim IMAGE=$PWD/rel/kernel.dev.obi \
-  ./ours run qemu
+  ./ours emu start --console
 ```
 
 CI runs on `macos-15`, the oldest macOS the pinned tools run on. Host
 executables link the compiler's own static libc++
 (`//build/config:mac_host_libcxx`), so `otool -L` on one lists no
 `libc++.1.dylib`; one that does was built from a `prebuilt/` without
-`lib/libc++.a`, which `fetch_prebuilt.py --check` reports.
+`lib/libc++.a`, which `./ours setup prebuilt --check` reports.
 
 ## Kernel tests
 
-The kernel's `*.test` commands (`//kernel/commands`) do not run at boot.
-After a change to what one covers, run it on the dbg image, after the build:
-
-```bash
-./ours ktest --out out/<dir> vmosnapshot.test
-```
-
-Only the dbg image has a kernel shell. Since the interactive user shell
-(`ead5d12f`), the rel image's COM1 belongs to the user shell
-(`kernel.shell=false`), which takes `vmosnapshot.test` for a program in
-`bin/` and answers "no such program". dbg is also the image with the
-assertions a test relies on.
-
-It boots the image in `--out` without building it, types the commands once
-the boot ends, and exits 0 if every one passed: no FAILED or error line, and
-a test's own `<name>: ok` line. A misspelt test name is a FAIL, after
-`--command-timeout`. Logs go to `$TMPDIR/ours-kshell-<out>-<hash>/`, where
-the hash is of the build directory's full path, so worktrees that all build
-into `out/bringup.x86` do not share one; the run prints the path.
-
-The kernel test interface (`//kernel/lib/ktest`) is run the same way, with
-the same script; nothing about the image or the console changes:
+The kernel's tests (`KTEST`, `//kernel/lib/ktest`) do not run at boot. After
+a change to what one covers, run it on the dbg image, after the build:
 
 ```bash
 ./ours ktest --out out/<dir> 'ktest sel=list'
@@ -241,13 +321,26 @@ the same script; nothing about the image or the console changes:
 ./ours ktest --out out/<dir> 'ktest sel=Sched.*:-Sched.Slow'
 ```
 
+Only the dbg image has a kernel shell. Since the interactive user shell
+(`ead5d12f`), the rel image's COM1 belongs to the user shell
+(`kernel.shell=false`), which takes `ktest` for a program in `bin/` and
+answers "no such program". dbg is also the image with the assertions a test
+relies on.
+
+It boots the image in `--out` without building it, types the commands once
+the boot ends, and exits 0 if every one passed. A command fails on a FAILED or
+error line, and the shell logs one for a name it does not know. Logs go to
+`$TMPDIR/ours-kshell-<out>-<hash>/`, where the hash is of the build
+directory's full path, so worktrees that all build into `out/bringup.x86` do
+not share one; the run prints the path.
+
 The script knows that grammar: a run ends at its `ktest: SUMMARY` line and
 passes only if the summary is present, `failed=0` and at least one test ran;
 for a run of everything it first types `ktest sel=list` and requires the
 summary's `ran=` to equal the number of tests listed, so a test that stops
 being linked in fails the run. A `ktest` command that hangs is NMI'd like
 `lockup spin all` and the lockup report is the diagnosis.
-`scripts/cov_kernel.py` asks `ktest sel=list` too and runs each test by name.
+`./ours coverage kernel` asks `ktest sel=list` too and runs each test by name.
 
 It sends the same `nmi` after 15 seconds of silence (`--silence N`, 0 for
 never): on dbg until the run ends, since its debug threads never stop
@@ -267,7 +360,7 @@ through the script's `nmi`, which is the test of that path.
 | `no "--- end ---" within Ns` | hang or livelock | `reached:` shows the last stage; rerun with `SMP=1` to test for an SMP race |
 | `console silent for Ns before the end, so QEMU was sent nmi` | every CPU stopped, most likely each with interrupts off | read the report printed under it: [Reading a lockup report](#reading-a-lockup-report) |
 | `lockup report, lockup: cpuN took no tick for 10 s` | cpuN stopped taking its tick, and another CPU found it | the same; cpuN's block is printed last |
-| `no "<line>" within Ns` | the shell finished, but a line the image requires (`REQUIRED` in `boot_check.py`) never came: on rel, `routing_checks: passed`, from the root's test component, or a `pc-ps2:` line, from the keyboard driver | read the `init:` and `pc-ps2:` lines in `rel.log`: a component that did not start, or a use that routes nowhere or cannot be served, is logged there, and so is a driver that could not take its ports or line; for a missing `pc-ps2: key` line, `rel.monitor.log` shows whether QEMU took the keys |
+| `no "<line>" within Ns` | the shell finished, but a line the image requires (`REQUIRED` in `./ours test`) never came: on rel, `routing_checks: passed`, from the root's test component, or a `pc-ps2:` line, from the keyboard driver | read the `init:` and `pc-ps2:` lines in `rel.log`: a component that did not start, or a use that routes nowhere or cannot be served, is logged there, and so is a driver that could not take its ports or line; for a missing `pc-ps2: key` line, `rel.monitor.log` shows whether QEMU took the keys |
 | `"routing_checks: disk checks not run" with DISK attached` | the boot had `DISK=<file>` but routing_checks mounted no volume, so its pass is not a disked pass: the block stack between the disk and btreefs broke, or the manager served no disk | read the `volume-manager:`, `btreefs:` and `routing_checks:` lines in `rel.log` (with `grep -a`): which of them gave up, and why |
 | `host-tests FAIL` | a host test exited non-zero, or GN could not list them | the failing test's last lines are printed; `host-tests.log` has all of its output. Run the binary from the build directory to reproduce: `cd out/<dir> && ./host/obj/<path>` |
 | `QEMU exited` | reset or triple fault (`-no-reboot` turns a reset into an exit) | debug under the gdbstub |
@@ -327,10 +420,11 @@ address order. The walk follows frame pointers within the running thread's
 kernel stack, so it misses a leaf function's caller and stops at a stack it
 cannot see.
 
-To hunt an intermittent hang, loop `kshell_run.py` over the commands the hang
-was seen in, capped, stopping at the first run that fails: a run that hangs
-is NMI'd and leaves its report in the log. Each run writes over the last
-one's log, which is why the loop stops at the first failure.
+To hunt an intermittent hang in a ktest or a host program, use `./ours test
+NAME --repeat N`. For another kernel-shell command, loop `./ours ktest` over
+it, capped, stopping at the first run that fails. A run that hangs is NMI'd
+and leaves its report in the log; each run writes over the last one's log,
+which is why both stop at the first failure.
 
 ## Gotchas
 
@@ -338,9 +432,10 @@ one's log, which is why the loop stops at the first failure.
   `dev-common` container, never build the `ours-dev` image, never install into
   system directories. If a prebuilt tool is missing, say so and stop rather
   than substituting something close and calling it verified.
-- `qemu-system-x86_64` is not on PATH (qemu_boot.py uses `prebuilt/qemu`),
-  there is no `timeout` command, and the kernel never exits. Never start
-  qemu_boot.py in the foreground; it hangs the session.
+- `qemu-system-x86_64` is not on PATH (`./ours qemu` uses `prebuilt/qemu`),
+  there is no `timeout` command, and the kernel never exits. Never run `./ours
+  emu start --console` in the foreground; it hangs the session. Without
+  `--console` the command returns and leaves the machine running.
 - **The boot logs are not text files, and plain `grep` lies about them.** They
   are raw serial capture and carry a few NUL bytes, so BSD grep calls them
   binary and then reports **no matches at all** -- no output, exit status 1,

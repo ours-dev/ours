@@ -3,7 +3,7 @@
 //
 // The `ktest` command line's rules, each with the console line its refusal
 // prints. The booted command prints exactly refusal() after `ktest: ERROR `,
-// so these texts are the host's contract that kshell_run.py reads.
+// so these texts are the host's contract that `./ours ktest` reads.
 #include <ktest/command_line.hpp>
 
 #include <initializer_list>

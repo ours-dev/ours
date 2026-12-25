@@ -41,9 +41,8 @@ struct Word {
     bool has_value{false};
 };
 
-/// The words one command line can carry: the console splits a line into at
-/// most sixteen arguments including the command itself, so fifteen remain for
-/// the options; sixteen leaves slack for a host test driving the full table.
+/// The most arguments a command takes, its name not counted. The console
+/// refuses a line with more (kshell::CommandWords).
 inline constexpr usize MAX_OPTIONS = 16;
 
 /// Splits one token on its first `=`. None when the name is empty (`=x`,

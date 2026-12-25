@@ -1,5 +1,6 @@
 # Extended kernel boot checks that are too heavy for every pull request:
-# high-memory (>4 GiB PCI hole) boot and 4-node NUMA boot + pmnode.test.
+# high-memory (>4 GiB PCI hole) boot and 4-node NUMA boot + ktest. As in
+# ci.yaml, what runs is in ./ours ci, so a red run reproduces locally.
 #
 # Actions are pinned by commit, not tag, because a tag can be moved.
 name: nightly
@@ -29,7 +30,7 @@ jobs:
       - name: python
         run: |
           python3 -m venv .venv
-          .venv/bin/pip install --quiet -r scripts/requirements.txt
+          .venv/bin/pip install --quiet -r tools/ours/setup/requirements.txt
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
 
       - id: prebuilt
@@ -38,9 +39,9 @@ jobs:
           path: prebuilt
           key: prebuilt-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('build/prebuilt.json') }}
       - if: steps.prebuilt.outputs.cache-hit == 'true'
-        run: python3 scripts/fetch_prebuilt.py --check
+        run: ./ours setup prebuilt --check
       - if: steps.prebuilt.outputs.cache-hit != 'true'
-        run: python3 scripts/fetch_prebuilt.py
+        run: ./ours setup prebuilt
       - if: steps.prebuilt.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
@@ -56,16 +57,7 @@ jobs:
             ccache-baseline/
             ccache-main-
 
-      # Exercises RAM above the 4 GiB PCI hole (boot shim, physload, AP trampoline).
-      - name: high-memory boot (MEM=3072)
-        run: |
-          MEM=3072 python3 .agents/skills/verify/scripts/boot_check.py \
-            --out out/ci-highmem.x86 --timeout 180 --no-tests
-
-      # Exercises 4-node NUMA topology, fallback order, affinity, and watermarks.
-      - name: four-node NUMA boot and pmnode.test
-        run: |
-          python3 tools/set.py bringup.x86 --out out/ci-numa.x86 --args 'mm_numa=true'
-          NUMA=1 python3 .agents/skills/verify/scripts/boot_check.py \
-            --out out/ci-numa.x86 --timeout 180 --no-tests
-          NUMA=1 python3 scripts/kshell_run.py --out out/ci-numa.x86 pmnode.test
+      # RAM above the 4 GiB PCI hole (boot shim, physload, AP trampoline), then
+      # a four-node NUMA boot with its kernel tests.
+      - name: ci
+        run: ./ours ci nightly

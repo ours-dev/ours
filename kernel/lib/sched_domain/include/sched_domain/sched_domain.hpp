@@ -130,10 +130,13 @@ enum class Knob : u32 {
 
     /// The same, from a CPU on another node.
     MaxBatchOtherNode,
+
+    /// How often, in milliseconds, a CPU that stays busy looks for a busier one: 0 for never.
+    BalancePeriodMs,
 };
 
 /// How many knobs there are.
-inline constexpr usize NUM_KNOBS = 5;
+inline constexpr usize NUM_KNOBS = 6;
 
 /// The most a threshold may be: a number of threads no run queue holds.
 inline constexpr usize MAX_MIN_RUNNABLE = 1024;
@@ -177,6 +180,10 @@ constexpr auto knob_info(Knob const knob) -> KnobInfo {
                     .default_value = 4,
                     .lowest = 1,
                     .highest = MAX_BATCH};
+        case Knob::BalancePeriodMs:
+            // Several slices, so that a look is a small part of the time.
+            return {
+                .name = "balance-period-ms", .default_value = 32, .lowest = 0, .highest = 10000};
     }
     // Not a knob: a range nothing is in.
     return {.name = {}, .default_value = 0, .lowest = 1, .highest = 0};
@@ -303,15 +310,21 @@ constexpr auto pull_amount(Load const &here, Load const &busiest, Load const &av
 /// a mean that is a fraction of one thread (many idle CPUs share the machine's
 /// load), or one raised by load that cannot be taken (a heavy thread elsewhere,
 /// pinned threads of a nearer tier), would make it. A CPU that is running
-/// something has no such claim: every thread it takes must fit. Every thread
+/// something has no such claim: its first thread fits the amount, or leaves the
+/// victim no lighter than the CPU itself, which is so when it weighs at most
+/// half of |gap|, what the victim holds above this CPU. Without the second rule
+/// a CPU short of the mean by less than a thread takes nothing, and a
+/// difference of two threads stays. It cannot send a thread to and fro: each
+/// such move lessens the sum of the squares of the two loads. Every thread
 /// after the first fits what is left, so that a heavy thread is not carried
 /// past the mean for the sake of a light one behind it, and at most
 /// |max_batch| are taken in all (at least one: 0 is read as 1).
 template <typename Load>
 class PullBudget {
   public:
-    constexpr PullBudget(Load const &amount, usize const max_batch, bool const first_is_free)
-        : m_left(amount), m_max_batch(max_batch), m_first_is_free(first_is_free) {
+    constexpr PullBudget(Load const &amount, usize const max_batch, bool const first_is_free,
+                         Load const &gap = Load{})
+        : m_left(amount), m_gap(gap), m_max_batch(max_batch), m_first_is_free(first_is_free) {
         if (m_max_batch < 1) {
             m_max_batch = 1;
         }
@@ -324,7 +337,8 @@ class PullBudget {
         if (m_taken >= m_max_batch) {
             return false;
         }
-        if ((m_taken > 0 || !m_first_is_free) && m_left < load) {
+        auto const first = m_taken == 0;
+        if (!(first && m_first_is_free) && m_left < load && !(first && fits_the_gap(load))) {
             return false;
         }
         if (load < m_left) {
@@ -340,8 +354,12 @@ class PullBudget {
     /// something was taken and nothing is left to move.
     [[nodiscard]]
     constexpr auto done() const -> bool {
+        if (m_taken >= m_max_batch) {
+            return true;
+        }
         auto const spent = !(Load{} < m_left);
-        return m_taken >= m_max_batch || (spent && (m_taken > 0 || !m_first_is_free));
+        // Before the first, a free claim or a gap may still take one.
+        return spent && (m_taken > 0 || (!m_first_is_free && !(Load{} < m_gap)));
     }
 
     [[nodiscard]]
@@ -350,7 +368,13 @@ class PullBudget {
     }
 
   private:
+    /// Whether the victim would still hold at least as much as this CPU after |load| moved.
+    constexpr auto fits_the_gap(Load const &load) const -> bool {
+        return !(m_gap < load) && !(m_gap - load < load);
+    }
+
     Load m_left;
+    Load m_gap;
     usize m_max_batch;
     bool m_first_is_free;
     usize m_taken = 0;

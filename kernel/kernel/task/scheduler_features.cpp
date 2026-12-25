@@ -3,10 +3,6 @@
 #include <ours/task/scheduler_features.hpp>
 
 namespace ours::task {
-/// The runtime form of the question the SCHED_* switches answer at compile time. Each feature is
-/// wired to the switch that already gates it, so the two cannot disagree
-/// (Fair::try_to_delay_dequeue() asks this, and its only caller is guarded by `if constexpr
-/// (SCHED_DELAY_DEQUEUE)`).
 auto has_feature(Feature features) -> bool {
     auto enabled = Feature{};
 
@@ -14,9 +10,8 @@ auto has_feature(Feature features) -> bool {
         enabled |= Feature::DelayDequeue;
     }
 
-    // TODO(SmallHuaZi): Feature::HpTick has no switch of its own. It is
-    // deliberately not tied to SCHED_NOHZ, which answers a different
-    // question -- whether the tick stops while idle, not how precise it is.
+    // TODO(SmallHuaZi): Feature::HpTick does not follow its switch, SCHED_HPTICK, and so is never
+    // on.
 
     return (enabled & features) == features;
 }

@@ -2,7 +2,7 @@
 /// Copyright (c) 2026 ours Developers
 //
 // Steal.IdleCpuTakesQueuedThreadsByNodeAndAffinity: a CPU with nothing to run
-// takes a queued thread from a busier CPU (Scheduler::steal_work_from(),
+// takes a queued thread from a busier CPU (Balancer::steal_work(),
 // called by the idle thread before it halts, or by any CPU on another's
 // scheduler), and where the NUMA node boundary falls. With one CPU holding
 // the queue (the victim) and another idle and halted (the thief), each of a
@@ -29,8 +29,8 @@
 //     call may take from, and a thief that is running something takes only what
 //     fits.
 //
-// The thief's own counts of looks and takes (Scheduler::Current::
-// num_steal_looks(), num_steals()) tell a thief that looked and declined from
+// The thief's own counts of looks and takes (Balancer::num_steal_looks(),
+// Balancer::num_steals()) tell a thief that looked and declined from
 // one that was never woken, which no thread's position can.
 //
 // Steal.IdleThreadPreemptedInItsLookLooksAgain: an idle thread that is preempted
@@ -45,10 +45,11 @@
 #include <ours/mm/alloc_flags.hpp>
 #include <ours/mm/cpu_node_map.hpp>
 #include <ours/task/auto_preempt_disabler.hpp>
+#include <ours/task/balancer.hpp>
 #include <ours/task/cpu_hotplug.hpp>
 #include <ours/task/scheduler.hpp>
 #include <ours/task/scheduler_common.hpp>
-#include <ours/task/scheduler_domains.hpp>
+#include <ours/task/steal_policy.hpp>
 #include <ours/task/thread.hpp>
 #include <ours/time/clock.hpp>
 #include <ours/time/clock_source.hpp>
@@ -63,6 +64,7 @@
 namespace ours {
 namespace {
     using task::AutoPreemptDisabler;
+    using Balancer = task::Scheduler::Balancer;
     using task::Scheduler;
     using task::StealPolicy;
     using task::Thread;
@@ -177,7 +179,7 @@ namespace {
         usize on_thief = 0;
 
         /// How the thief is told to look: by a reschedule request, as a wakeup
-        /// would, or by this test calling steal_work_from() on its scheduler
+        /// would, or by this test calling steal_work() on its scheduler
         /// from another CPU, for the CPUs of |victims|.
         enum class Look { Ipi, Remote };
         Look look = Look::Ipi;
@@ -250,18 +252,24 @@ namespace {
         }
         EXPECT_TRUE(kept_off, "none runs on the other CPU while its affinity keeps it off");
 
-        for (usize i = 0; i < round.movable; ++i) {
-            if (threads[i] != nullptr) {
-                threads[i]->set_cpu_affinity_hard(CpuMask::of(pair.victim) |
-                                                  CpuMask::of(pair.thief));
+        {
+            // Off while the masks widen: a waiting thread let onto an idle CPU wakes it, and the
+            // round is one look, asked for below.
+            KnobSetting const quiet{sched_domain::Knob::Enabled, 0};
+            EXPECT_TRUE(quiet.took(), "stealing off");
+            for (usize i = 0; i < round.movable; ++i) {
+                if (threads[i] != nullptr) {
+                    threads[i]->set_cpu_affinity_hard(CpuMask::of(pair.victim) |
+                                                      CpuMask::of(pair.thief));
+                }
             }
         }
 
         // An idle thief is halted, with no tick: it looks at the queues when
         // something wakes it, so the test wakes it, as the reschedule request a
         // real wakeup would send.
-        auto const looks_before = Scheduler::Current::num_steal_looks(pair.thief);
-        auto const steals_before = Scheduler::Current::num_steals(pair.thief);
+        auto const looks_before = Balancer::num_steal_looks(pair.thief);
+        auto const steals_before = Balancer::num_steals(pair.thief);
         if (round.look == Round::Look::Ipi) {
             IpiService::send_resched(pair.thief);
         } else {
@@ -271,7 +279,7 @@ namespace {
             // on.
             AutoPreemptDisabler const no_preemption;
             round.caller = Cpu::id();
-            round.taken = Scheduler::Current::get(pair.thief).steal_work_from(round.victims);
+            round.taken = Balancer::steal_work(pair.thief, round.victims);
         }
 
         auto const asked_at = time::SteadyClock::now();
@@ -296,8 +304,8 @@ namespace {
         for (usize i = round.movable; i < foreign; ++i) {
             round.pinned_seen_on_thief |= seen_on(state->spinners[i], pair.thief);
         }
-        round.looks = Scheduler::Current::num_steal_looks(pair.thief) - looks_before;
-        round.steals = Scheduler::Current::num_steals(pair.thief) - steals_before;
+        round.looks = Balancer::num_steal_looks(pair.thief) - looks_before;
+        round.steals = Balancer::num_steals(pair.thief) - steals_before;
 
         state->stop.store(true, std::memory_order_release);
         auto joined = true;
@@ -366,7 +374,7 @@ namespace {
 
         usize cpus = 1;
         usize batch = 1;
-        for (auto const &domain: task::domains_of(pair.thief).view()) {
+        for (auto const &domain: Balancer::Current::get(pair.thief).domains().view()) {
             cpus += (domain.span & Cpu::online_mask()).count();
             if (domain.span.test(pair.victim)) {
                 batch = StealPolicy::max_batch(domain.kind);
@@ -395,7 +403,7 @@ namespace {
     /// |except|: the first one in the tiers up to the one with the victim.
     /// INVALID_CPU_NUM when there is none.
     auto third_cpu(Pair const pair, CpuNum const except = INVALID_CPU_NUM) -> CpuNum {
-        for (auto const &domain: task::domains_of(pair.thief).view()) {
+        for (auto const &domain: Balancer::Current::get(pair.thief).domains().view()) {
             auto others = domain.span & Cpu::online_mask();
             others.set(pair.victim, false);
             others.set(pair.thief, false);
@@ -483,7 +491,8 @@ namespace {
     /// another take work. Four rounds: the thief is idle and the victim is
     /// named; the mean is over the set the call may take from, not over the
     /// machine; the victim is not among the CPUs it may take from; the thief is
-    /// running something, and so must take no more than the mean leaves it.
+    /// running something, and so takes only what leaves the victim no lighter
+    /// than itself.
     auto remote_rounds(Pair const pair) -> void {
         auto const caller_cpu = third_cpu(pair);
         if (caller_cpu == INVALID_CPU_NUM) {
@@ -557,31 +566,20 @@ namespace {
         }
 
         {
-            // The thief runs a thread of its own, and every CPU is in view.
-            // Of four threads on two CPUs the mean is two and the thief is one
-            // short, so it takes one that fits. With more CPUs in view the
-            // mean is above the thief by less than one thread, and it takes
-            // none. An idle thief would take one in both.
+            // The thief runs a thread of its own, and every CPU is in view. It
+            // holds two fewer than the victim, so it takes one, however little
+            // the mean of the CPUs in view leaves it short; a second would make
+            // the victim the lighter one. The thief's own periodic look may get
+            // there before the call, so what counts is what moved in all.
             Round round{
                 .movable = 3, .on_thief = 1, .watch = NOT_TAKEN_FOR, .stop_at_first = false};
             round.look = Round::Look::Remote;
             run_round(pair, round);
-
-            usize cpus = 1;
-            for (auto const &domain: task::domains_of(pair.thief).view()) {
-                cpus += (domain.span & Cpu::online_mask()).count();
-                if (domain.span.test(pair.victim)) {
-                    break;
-                }
-            }
-            usize most = 0;
-            if (cpus == 2) {
-                most = 1;
-            }
-            log::info("steal: a busy thief with {} CPUs in view took {} of 3, at most {}", cpus,
-                      round.taken, most);
-            EXPECT_TRUE(round.taken <= most && round.looks >= 1,
-                        "a thief that is running something takes only what fits the mean");
+            log::info("steal: a busy thief took {} of 3, {} by the call", round.movable_seen_count,
+                      round.taken);
+            EXPECT_TRUE(round.movable_seen_count == 1 && round.taken <= 1 && round.looks >= 1,
+                        "a thief that is running something takes what evens the two out, "
+                        "and no more");
         }
     }
 
@@ -637,8 +635,8 @@ namespace {
         EXPECT_TRUE(deep.movable_seen_on_thief, "an idle CPU takes a thread that waits");
         EXPECT_GE(deep.steals, u64{1}, "and counts it");
         // The time it spent: some, and the longest call no longer than all of them.
-        auto const in_all = Scheduler::Current::steal_nanoseconds(pair.thief);
-        auto const longest = Scheduler::Current::longest_steal_nanoseconds(pair.thief);
+        auto const in_all = Balancer::steal_nanoseconds(pair.thief);
+        auto const longest = Balancer::longest_steal_nanoseconds(pair.thief);
         EXPECT_TRUE(in_all > 0 && longest > 0 && longest <= in_all, "and times its looks");
 
         // One waits behind the one running: taken on the same node only.
@@ -688,6 +686,9 @@ namespace {
         auto const default_of = [](sched_domain::Knob const knob) -> usize {
             return sched_domain::knob_info(knob).default_value;
         };
+        // Each round measures one look, so a busy CPU is not to look again by itself.
+        KnobSetting const no_balance{sched_domain::Knob::BalancePeriodMs, 0};
+        EXPECT_TRUE(no_balance.took(), "periodic balancing off");
         KnobSetting const enabled{sched_domain::Knob::Enabled,
                                   default_of(sched_domain::Knob::Enabled)};
         KnobSetting const same_min{sched_domain::Knob::MinRunnableSameNode,
@@ -768,12 +769,12 @@ namespace {
     /// the time it has run, and the waker would then not ask for its preemption.
     auto resume_in_look(CpuNum const cpu, Thread *const thread) -> bool {
         AutoPreemptDisabler const no_preemption;
-        auto const looks = Scheduler::Current::num_steal_looks(cpu);
+        auto const looks = Balancer::num_steal_looks(cpu);
         auto const give_up = time::SteadyClock::now() + LOOK_WITHIN;
         IpiService::send_event(cpu, IpiService::Event::Generic);
         auto seen = false;
         while (!seen && time::SteadyClock::now() < give_up) {
-            seen = Scheduler::Current::num_steal_looks(cpu) != looks;
+            seen = Balancer::num_steal_looks(cpu) != looks;
         }
         auto _ = thread->resume();
         return seen;

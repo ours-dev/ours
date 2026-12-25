@@ -363,7 +363,7 @@ group("tests") {
 
 The `test/BUILD.gn` the template writes already has the right shape: a `testonly` executable that depends on the library and on googletest (`examples/echo/protocol/test/BUILD.gn:4-13`). Its dependency label is the one that change 1 makes resolve.
 
-The repository formats a GN file you change with `./ours fmt gn <path>`, and never with plain `gn format`, which sorts the lists in the file and so changes the order of the link line and of the include path (`scripts/format_gn.py:6-11`).
+The repository formats a GN file you change with `./ours fmt gn <path>`, and never with plain `gn format`, which sorts the lists in the file and so changes the order of the link line and of the include path (`tools/ours/check/format.py:15-27`).
 
 ### 4. Write the header
 
@@ -461,7 +461,7 @@ From `examples/echo/protocol/test/ours_examples_echo_test.cpp:96-103`:
 
 ### 7. Wire the tests into the default build
 
-The host tests that run are the `testonly` executables in the host toolchain that `//:default` builds (`scripts/host_tests.py:5-12`). So the library's `tests` group, change 5 of step 3, has to be named in the `default` group of the root `BUILD.gn`. Echo's entry is `"//examples/echo/protocol:tests"` there (`BUILD.gn:222-224`).
+The host tests that run are the `testonly` executables in the host toolchain that `//:default` builds (`tools/ours/test/host.py:4-13`). So the library's `tests` group, change 5 of step 3, has to be named in the `default` group of the root `BUILD.gn`. Echo's entry is `"//examples/echo/protocol:tests"` there (`BUILD.gn:222-224`).
 
 Without that line nothing builds your test, and nothing runs it. [Adding a host test of your own](05-testing-and-debugging.md#adding-a-host-test-of-your-own) shows the line and how to check that your test is found.
 
@@ -782,7 +782,7 @@ Once echo's two methods are clear, read these.
 - `examples/echo/protocol/` (`BUILD.gn`, the header, the source, `test/`), `examples/echo/echo_server.cpp`, `examples/echo/BUILD.gn`
 - `system/lib/ours.process/include/ours_process/ours_process.hpp`, `system/lib/ours.resource/` (header, `src/ours_resource.cpp`, `src/client.cpp`, `BUILD.gn`), `system/lib/ours.io/include/ours_io/ours_io.hpp`
 - `system/lib/ioservice/include/ioservice/server.hpp`, `system/lib/ioservice/src/server.cpp`
-- `tools/templates/cpp_library/` (`copier.yml`, the `.jinja` files), `scripts/host_tests.py`, `scripts/format_gn.py`, `build/cpp/cpp_interface.gni`, root `BUILD.gn`
+- `tools/templates/cpp_library/` (`copier.yml`, the `.jinja` files), `tools/ours/test/host.py`, `./ours fmt gn`, `build/cpp/cpp_interface.gni`, root `BUILD.gn`
 - `system/public/ours/status.hpp`, `system/public/ours/syscall.hpp`, `system/public/ours/syscalls.gni`, `kernel/lib/syscall/src/channel.cpp`, `kernel/object/include/ours/object/channel_dispatcher.hpp`
 - `system/component_manifest.gni`, `kernel/products/image/dev/BUILD.gn`, `system/service/init/test/routing_checks/BUILD.gn`, `system/service/init/realm.cpp`, `system/lib/component/include/component/route.hpp`
 

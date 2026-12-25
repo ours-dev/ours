@@ -8,7 +8,7 @@
 # 什么策略"。本 scope 是 //products/bringup/BUILD.gn 中 product()
 # 模板的输入，由 product() 一次性
 # 装配出该产品的全部产物（镜像 .obi + product_info.json）。
-# 选择：tools/set.py bringup.<arch> 或 args.gn: ours_product = "bringup"
+# 选择：./ours configure bringup.<arch> 或 args.gn: ours_product = "bringup"
 #
 # 本产品选择两个内核镜像（镜像本体定义在
 # kernel/products/image/，对标 Fuchsia

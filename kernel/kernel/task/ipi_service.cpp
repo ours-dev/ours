@@ -14,9 +14,13 @@
 
 #include <arch/auto_interrupt_disabler.hpp>
 #include <arch/spin_hint.hpp>
+#include <gktl/counter.hpp>
 #include <ustl/collections/intrusive/list.hpp>
 
 namespace ours {
+// NOLINTNEXTLINE(readability-identifier-naming): named like every other GKTL_COUNTER in the tree.
+GKTL_COUNTER(RESCHED_SENDS, "ipi.resched_sends");
+
 namespace {
     /// One sync_exec() request, as the CPUs being asked see it. It lives on the caller's stack and
     /// is linked into every target's mailbox from there: sync_exec() does not return until
@@ -105,7 +109,12 @@ auto IpiService::send_resched(CpuMask const &mask) -> void {
         return;
     }
 
+    RESCHED_SENDS.add(1);
     arch_mp_reschedule_mask(targets);
+}
+
+auto IpiService::num_resched_sends(CpuNum const cpu) -> u64 {
+    return static_cast<u64>(RESCHED_SENDS.get(cpu));
 }
 
 auto IpiService::suspend_others() -> void {

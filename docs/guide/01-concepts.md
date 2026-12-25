@@ -92,17 +92,17 @@ Two properties of an async wait decide how a server must be written:
 - **It is one-shot.** One packet per call; to wait again, call again.
 - **It is level-triggered.** If the signal is already up when you ask, the packet is queued at once; and while the cause is still there, every new wait fires at once. A server that waits again without reading the message that raised `Readable` is woken for the same message for ever.
 
-You will not call these two yourself; the Loop of the next section does. This is how it arms one wait (`system/lib/loop/src/loop.cpp:65`):
+You will not call these two yourself; the Loop of the next section does. This is how it arms the wait on a handle (`system/lib/loop/include/loop/source.hpp:87`):
 
 ```cpp
-auto Loop::arm(u32 const index) -> ours::Status {
-    auto const &slot = m_slots[index];
-    return ours::object_wait_async(slot.m_handle, m_port, Key{index, slot.m_generation}.raw(),
-                                   slot.m_signals, ours::WaitAsyncOptions::None);
+[[nodiscard]]
+auto arm(ours::Uandle const port, u64 const key) -> ours::Status {
+    return ours::object_wait_async(m_handle, port, key, m_signals,
+                                   ours::WaitAsyncOptions::None);
 }
 ```
 
-And this is the top of its `run`, which calls `port_wait` once for every packet it handles (`system/lib/loop/src/loop.cpp:75`):
+And this is the top of its `run`, which calls `port_wait` once for every packet it handles (`system/lib/loop/src/loop.cpp:132`):
 
 ```cpp
 auto Loop::run(ours::Instant const deadline) -> ours::Status {
@@ -124,9 +124,9 @@ Where this is stated:
 
 Waiting on a port is the same few lines in every server: arm a wait for each handle, take a packet, find which handle it belongs to, handle it, arm the wait again. The *Loop* (`loop::Loop`, in `system/lib/loop`) is that code, written once.
 
-A program here has no heap, so the Loop does not allocate ([the next section](#where-a-servers-memory-comes-from) says what that costs). You give it a port and a fixed table of `loop::Slot`, sized when you build. A *slot* holds one wait: the handle it waits on, the signals it waits for, the *waiter* to call, and a generation count. A slot is free while its handle is `Invalid`. `Loop::add(handle, signals, waiter)` puts a handle in the lowest free slot and arms its wait, or answers `NoResource` if every slot is taken. `Loop::run` is the loop itself.
+A program here has no heap, so the Loop does not allocate ([the next section](#where-a-servers-memory-comes-from) says what that costs). You give it a port and a fixed table of `loop::Slot`, sized when you build. A *slot* holds one *source* of packets, the *waiter* to call, and a generation count. The source says how to ask for the next packet and how to let go of its handle: a handle and the signals to wait for are one, and an interrupt object is the other (`loop::InterruptSource`, which the Loop binds and acks where it would arm a wait). A slot is free while it holds no source. `Loop::add(handle, signals, waiter)` puts a handle in the lowest free slot and arms its wait, `Loop::add(source, waiter)` does the same for any source, or answers `NoResource` if every slot is taken. `Loop::run` is the loop itself.
 
-A *waiter* is an object of your own that derives from `loop::Waiter` and has two virtual functions, `on_signals`, which you define, and `on_rearm_failed`, which you may. This is the whole class (`system/lib/loop/include/loop/loop.hpp:106-117`):
+A *waiter* is an object of your own that derives from `loop::Waiter` and has two virtual functions, `on_signals`, which you define, and `on_rearm_failed`, which you may. This is the whole class (`system/lib/loop/include/loop/loop.hpp:127-138`):
 
 ```cpp
 class Waiter {
@@ -199,8 +199,8 @@ static_assert(SLOTS <= ours::PORT_MAX_OBSERVERS);
 
 Where this is stated:
 
-- The Loop's whole specification, including the order of the steps above: the comment on `Loop::run` in `system/lib/loop/include/loop/loop.hpp:238`.
-- The rules for a waiter (one unit of work, never closes its own handle, `Rearm` only after reading): the comment on `Waiter`, `system/lib/loop/include/loop/loop.hpp:44-61`. When `on_rearm_failed` is called and what it must do: the same comment, `system/lib/loop/include/loop/loop.hpp:63-89`.
+- The Loop's whole specification, including the order of the steps above: the comment on `class Loop` in `system/lib/loop/include/loop/loop.hpp:234`.
+- The rules for a waiter (one unit of work, never closes its own handle, `Rearm` only after reading): the comment on `Waiter`, `system/lib/loop/include/loop/loop.hpp:60-78`. When `on_rearm_failed` is called and what it must do: the same comment, `system/lib/loop/include/loop/loop.hpp:94-113`.
 - One thread, nothing locked: `system/lib/ioservice/include/ioservice/outgoing.hpp:51`.
 
 ## Where a server's memory comes from

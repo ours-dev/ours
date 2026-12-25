@@ -185,8 +185,6 @@ namespace task {
         /// Makes the thread runnable or running; paired with Thread::suspend.
         auto resume() -> Status;
 
-        auto detach_and_resume() -> Status;
-
         auto suspend() -> Status {
             return suspend_or_kill(SuspendOrKillOp::Suspend);
         }
@@ -305,47 +303,47 @@ namespace task {
 
         FORCE_INLINE
         auto is_state_dead() const -> bool {
-            return m_state == State::Dead;
+            return ktl::read_once(m_state) == State::Dead;
         }
 
         FORCE_INLINE
         auto is_state_initial() const -> bool {
-            return m_state == State::Initial;
+            return ktl::read_once(m_state) == State::Initial;
         }
 
         FORCE_INLINE
         auto is_state_ready() const -> bool {
-            return m_state == State::Ready;
+            return ktl::read_once(m_state) == State::Ready;
         }
 
         FORCE_INLINE
         auto is_state_sleeping() const -> bool {
-            return m_state == State::Sleeping;
+            return ktl::read_once(m_state) == State::Sleeping;
         }
 
         FORCE_INLINE
         auto is_state_parked() const -> bool {
-            return m_state == State::Parked;
+            return ktl::read_once(m_state) == State::Parked;
         }
 
         FORCE_INLINE
         auto is_state_running() const -> bool {
-            return m_state == State::Running;
+            return ktl::read_once(m_state) == State::Running;
         }
 
         FORCE_INLINE
         auto is_state_suspend() const -> bool {
-            return m_state == State::Suspend;
+            return ktl::read_once(m_state) == State::Suspend;
         }
 
         FORCE_INLINE
         auto is_state_special() const -> bool {
-            return !!(m_state & State::Special);
+            return !!(ktl::read_once(m_state) & State::Special);
         }
 
         FORCE_INLINE
         auto is_state_runnable() const -> bool {
-            return !!(m_state & State::Runnable);
+            return !!(ktl::read_once(m_state) & State::Runnable);
         }
 
         /// Reads m_flags without its lock, on purpose: Idle is set once, before the thread is
@@ -547,9 +545,8 @@ namespace task {
         gktl::Canary m_canary{this};
 
         /// Written once by spawn_etc()/init_first() before the thread is published, then touched
-        /// only by the context switch, which runs on the CPU that owns the thread and is serialised
-        /// by the runqueue lock hand-off (switch_context). No lock is taken by any reader, and none
-        /// is needed.
+        /// only by the context switch, which one CPU at a time does to a thread
+        /// (SchedulerState::on_cpu()). No lock is taken by any reader, and none is needed.
         ArchThread m_arch_thread;
         Name m_name;
 
@@ -588,23 +585,24 @@ namespace task {
         /// SampleStack is raised (request_stack_sample()).
         sampler::StackSampleRequest m_stack_sample;
 
-        /// Held with interrupts off by every holder: the tick's Thread::Current::preempt() takes
-        /// the running thread's from interrupt context, and a sleep's timeout takes the sleeper's
-        /// from its timer callback. A holder whose scope reaches reschedule_common() or wakes a
-        /// thread holds preemption off as well (IrqSaveAndPreemptDisable), so the reschedule the
-        /// wake asks for waits until the lock is dropped.
+        /// Held with interrupts off by every holder: a sleep's timeout takes the sleeper's from its
+        /// timer callback. A holder whose scope reaches reschedule_common(), or that may ask this
+        /// CPU for a reschedule under the lock, holds preemption off as well
+        /// (IrqSaveAndPreemptDisable), so that request waits until the lock is dropped; one for
+        /// another CPU is sent at once, or at the end of the interrupt the holder runs in.
+        /// Scheduler::unpark_thread(UnparkList) asks after its last lock is dropped and holds only
+        /// interrupts off.
         lockdep::Lock<sync::ChainSpinLock> m_pi_lock{
             lockdep::lock_class<struct ThreadPiLock,
                                 lockdep::ValidationOptions::ActiveListDisabled>()};
 
-        /// Owned by the runqueue: the lock of the scheduler this thread is on
-        /// (`Scheduler::get_lock()` on `Current::get(curr_cpu())`) protects it. The scheduler reads
-        /// and writes it under that lock throughout (enqueue/dequeue, evaluate_next_thread,
-        /// put_prev/set_next); the PI paths that touch the profile do so while the thread is off a
-        /// runqueue or with the runqueue lock also held. Not TA_GUARDED, because the analysis needs
-        /// a capability expression and "whichever runqueue this thread is on" is a value read out
-        /// of the context itself; the gap is closed at run time by asserting that the runqueue's
-        /// lock is held.
+        /// Written under two locks. What the scheduler queues, picks and charges by is the run
+        /// queue lock's of the CPU the thread is on (`Scheduler::get_lock()` on
+        /// `Scheduler::of(curr_cpu())`). The base and inherited profile and the affinity are the PI
+        /// lock's, and the effective profile is written under both (Scheduler::Pi::common()).
+        /// Placement and on_cpu() are atomics with rules of their own. Not TA_GUARDED: the analysis
+        /// needs a capability expression, and which run queue this thread is on is a value read out
+        /// of the state itself.
         SchedulerState m_scheduler_state;
         PreemptionState m_preemption_state;
 
@@ -656,7 +654,7 @@ namespace task {
         /// PI-locked section. If spawn_etc() on the same CPU held this lock with interrupts on, a
         /// tick could preempt it mid-section and the exiting thread would spin on a lock whose
         /// holder sits in this CPU's run queue, which never reschedules while it spins. Another CPU
-        /// taking the holder (Scheduler::steal_work_from()) does not save this. Once any holder
+        /// taking the holder (Scheduler::Balancer::steal_work()) does not save this. Once any holder
         /// runs with interrupts off, all of them must.
         static lockdep::Lock<sync::SpinLock> SPAWNED_THREADS_LOCK;
 
@@ -714,6 +712,16 @@ namespace task {
 
         static auto yield() -> void;
 
+        /// Gives the CPU to |next|, which is queued on this one.
+        ///
+        /// Behavior: |next| is picked at the reschedule this call makes, ahead
+        /// of what the discipline would choose. The caller stays queued. |next|
+        /// must stay a valid thread for the length of the call.
+        ///
+        /// Returns:
+        /// - Ok: |next| ran before the caller ran again.
+        /// - BadState: |next| is the caller, not queued on this CPU, or of another
+        ///   discipline. Nothing was done.
         static auto yield_to(Self *next) -> Status;
 
         static auto migrate_to(CpuNum dest) -> void;

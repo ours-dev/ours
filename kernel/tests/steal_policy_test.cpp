@@ -16,7 +16,7 @@
 // the knob must not fail on that. What is checked is the contract, and each
 // knob is put back as the test found it.
 #include <ours/boot/options.hpp>
-#include <ours/task/scheduler_domains.hpp>
+#include <ours/task/steal_policy.hpp>
 
 #include <string_view>
 

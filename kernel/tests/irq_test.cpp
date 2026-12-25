@@ -1184,8 +1184,6 @@ namespace {
             return false;
         }
         dispatcher->set_cpu_affinity_hard(CpuMask::of(cpu));
-        // detach() and resume() separately: detach_and_resume() is declared
-        // but has no definition yet.
         auto _ = dispatcher->detach();
         auto _ = dispatcher->resume();
 
@@ -1276,8 +1274,6 @@ namespace {
         // rather than take turns with them.
         auto const cpu = static_cast<CpuNum>((Cpu::id() + 1) % num_cpus);
         dispatcher->set_cpu_affinity_hard(CpuMask::of(cpu));
-        // detach() and resume() separately: detach_and_resume() is declared
-        // but has no definition yet.
         auto _ = dispatcher->detach();
         auto _ = dispatcher->resume();
 

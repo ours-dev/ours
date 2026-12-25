@@ -1,5 +1,5 @@
 # Build, test and boot every push to the baseline and main, and every pull
-# request into them. Everything the run does is in scripts/ci.py, so a red run
+# request into them. Everything the run does is in ./ours ci, so a red run
 # is reproduced locally with the command in the "ci" step; this file only
 # checks out, restores caches and uploads what the run produced.
 #
@@ -63,7 +63,7 @@ jobs:
       - name: python
         run: |
           python3 -m venv .venv
-          .venv/bin/pip install --quiet -r scripts/requirements.txt
+          .venv/bin/pip install --quiet -r tools/ours/setup/requirements.txt
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
 
       # Saved as soon as it is fetched, not at the end of the job, so a red
@@ -75,9 +75,9 @@ jobs:
           path: prebuilt
           key: prebuilt-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('build/prebuilt.json') }}
       - if: steps.prebuilt.outputs.cache-hit == 'true'
-        run: python3 scripts/fetch_prebuilt.py --check
+        run: ./ours setup prebuilt --check
       - if: steps.prebuilt.outputs.cache-hit != 'true'
-        run: python3 scripts/fetch_prebuilt.py
+        run: ./ours setup prebuilt
       - if: steps.prebuilt.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
@@ -105,9 +105,9 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before || inputs.base || 'HEAD~1' }}
         run: |
           if [ "$MODE" = release ]; then
-            python3 scripts/ci.py release
+            ./ours ci release
           else
-            python3 scripts/ci.py all --base "$BASE"
+            ./ours ci all --base "$BASE"
           fi
 
       - if: always() && github.event_name == 'push'
@@ -119,7 +119,7 @@ jobs:
       # Images, logs and SHA256SUMS every run (a few MB); the unstripped ELFs
       # (about 140 MB) only when the run failed and someone will debug it.
       - if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f3646cd9  # v7.0.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: ours-${{ github.sha }}
           path: |
@@ -128,7 +128,7 @@ jobs:
           retention-days: 14
           if-no-files-found: warn
       - if: failure()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f3646cd9  # v7.0.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: ours-${{ github.sha }}-debug
           path: out/ci-artifacts/debug

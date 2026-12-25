@@ -17,7 +17,7 @@
 /// when it carries none yet -- a blank partition is a filesystem waiting to
 /// be made, not an error. Without a disk, or without the partition, this
 /// program exits having served nothing, which is an answer and not a
-/// failure: the images boot_check boots carry no disk.
+/// failure: the images `./ours test` boots carry no disk.
 ///
 /// The objects:
 ///   - the Client, ours.block's, one call at a time on its channel;

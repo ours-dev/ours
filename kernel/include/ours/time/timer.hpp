@@ -141,7 +141,7 @@ enum class ClockId {
 /// A one-shot callback at a deadline, on the CPU that armed it.
 ///
 /// The object is meant to live on the stack of the thread that waits on it
-/// (Thread::Current::sleep_etc(), WaitQueue::park_thread_postamble()), which
+/// (Thread::Current::sleep_etc(), WaitQueueBase::park_thread_postamble()), which
 /// fixes the one rule everything below serves: **when cancel() returns, the
 /// handler is not running and will not run**, so the Timer may be destroyed.
 /// A cancel that merely set a flag -- what this class did at first -- left
@@ -149,15 +149,15 @@ enum class ClockId {
 ///
 /// Three pieces of state, and the protocol around them, keep that promise:
 ///
-///  * m_queue: the TimerQueue the timer was last put on. It is the lock to
+///  - m_queue: the TimerQueue the timer was last put on. It is the lock to
 ///    take for any change to the timer, found by load, lock, re-check
 ///    (TimerQueue::with_queue_locked()).
 ///
-///  * m_active_cpu: the CPU whose TimerQueue is running the handler right
+///  - m_active_cpu: the CPU whose TimerQueue is running the handler right
 ///    now, or INVALID_CPU_NUM. cancel() spins on it after unqueueing, which
 ///    is what makes "not running" true and not just likely.
 ///
-///  * m_cancelled: set by cancel() before anything else. A handler that
+///  - m_cancelled: set by cancel() before anything else. A handler that
 ///    needs a lock the cancelling thread holds cannot just take it -- the
 ///    canceller is spinning on m_active_cpu, so both would wait forever --
 ///    and trylock_or_cancel() is the way out: try the lock, and give up as
@@ -231,17 +231,18 @@ class Timer {
     /// through trylock_or_cancel(), or the two deadlock.
     auto cancel() -> bool;
 
-    /// For handlers: spin on |lock| until it is taken (returns false, lock
-    /// held) or until cancel() has marked this timer (returns true, lock not
-    /// held -- the handler should return at once, because the thread that
-    /// owns |lock| is waiting for it to).
+    /// For handlers: takes |guard|'s lock, or gives up because this timer is being cancelled.
     ///
-    /// TA_TRY_ACQUIRE's first argument is the return value that means
-    /// "acquired". Here that is false -- the inverse of a try_acquire() -- so
-    /// the annotation has to say so, or the analysis reads the caller's
-    /// `if (trylock_or_cancel(lock)) return;` as the success branch and
-    /// reports the release that follows as releasing a lock never taken.
-    TA_TRY_ACQUIRE(false, lock) auto trylock_or_cancel(sync::ChainSpinLock &lock) -> bool;
+    /// Behavior: spins until the guard holds the lock or cancel() has marked the timer. A handler
+    /// that gave up returns at once, because the thread that owns the lock is waiting for it to.
+    ///
+    /// Returns:
+    ///   - false: the guard holds the lock.
+    ///   - true: the timer is being cancelled, and the lock is not held.
+    ///
+    /// Pre:
+    ///   - an attempt of a chain lock transaction of the handler's is running.
+    auto trylock_or_cancel(sync::ChainGuard &guard) -> bool;
 
     FORCE_INLINE
     auto on_expired() -> HandlerResult {

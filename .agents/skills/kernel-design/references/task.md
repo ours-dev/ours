@@ -16,8 +16,8 @@
   protects is the scheduling algorithm, not the size of a change.
 - A thread taken out of its run queue only to be placed again
   (`DequeueOptions::Save`, then `EnqueueOptions::Restore`: a change of its
-  profile, or a pick that waits for the picked thread's PI lock) keeps its place
-  under round-robin: the FIFO is kept in the order of stamps of arrival, and a
+  profile) keeps its place under
+  round-robin: the FIFO is kept in the order of stamps of arrival, and a
   restored thread goes back between the stamps around its own
   (`RrRunQueue::restore()`, the user's approval of 2026-12-16). Sent to the
   back, a thread boosted by priority inheritance waited behind every other for
@@ -38,40 +38,71 @@
   supplied run queue, and concrete methods can use `TA_REQUIRES(rq.lock())`
   to check their bodies. One discipline outranks another if its enumerator
   is later (Deadline over Normal), not by address.
-- Work stealing is a pull by a CPU for itself, made by its idle thread before it
-  halts (`Scheduler::steal_work_from()`, a member of the thief's scheduler,
-  called from `IdleThread::run()`; the user's call of 2026-11-05) and callable
-  by any CPU on any CPU's scheduler, so that a load balancer can make one CPU
-  take work for another (the user's call of 2026-11-06). It holds preemption off
-  for the whole call, takes no lock on entry, and two calls at once for one
-  thief are not serialised (repair item 36). Not in `pick_next_thread()`, which
-  is where Zircon puts it: a CPU that comes back online enters the idle loop
-  through `IdleThread::come_back()` and never picks, and a pull from the pick
-  would have to drop the CPU's own run queue lock in the middle of the pick. It
-  moves a thread in two steps, each under one run queue lock and never both, as
-  `Scheduler::Current::deactivate()` does; no order of run queue locks is
-  defined. What the scheduler looks at is a table, not a question to the memory
-  manager: `domains_of(cpu)` (`kernel/lib/sched_domain`, built once from the
-  node table in `kernel/kernel/task/scheduler_domains.cpp`, the one file of the
-  scheduler that knows `mm::CpuNodeMap`), the CPU's tiers nearest first, each of
-  a kind (the user's call of 2026-11-05; it is the role of Linux's
-  `sched_domain` and Zircon's `CpuSearchSet`). A new kind of distance is one
-  more kind of tier, built there, and its knobs. The numbers that say how deep a
-  queue must be to be worth taking from and how many threads one look takes are
-  knobs, named by `sched_domain::Knob` with a default and a range, kept by
-  `task::StealPolicy` as relaxed atomics (each is valid alone, so no
-  snapshot is needed), given a first value by `kernel.sched.steal.<name>` boot
-  options and changed while the machine runs by the `steal.policy` console
-  command (the user's call of 2026-11-05). A user-space interface to them waits
-  for a user-space consumer that needs one. How many threads a look takes is a
-  load-balancing calculation, not a constant (the user's call of 2026-11-05):
-  enough to bring the CPU up to the mean load of itself and the tiers so far,
-  and no more than the victim holds above that mean
-  (`sched_domain::pull_amount()`, after Linux's `calculate_imbalance()`), the
-  first thread whatever it weighs for a CPU with nothing to run, and every
-  thread while it fits for a CPU running something (`sched_domain::PullBudget`).
-  Load is the run queue's weight sum for now; the calculation reads one
-  `load()`, so a sampled load can replace it.
+- A thread that comes to a busy CPU makes it pick again under Fair, rather than
+  being weighed first: the pick is how the CPU sets its deadline for the new
+  waiter, and a count found next to no arrival that changed neither
+  (2026-12-23).
+- A CPU that stays busy balances from a preemption, rate-limited: there is no
+  tick to do it from, and a pull at the pick was decided against on 2026-11-05.
+- A pick of the running thread leaves it where it is: neither
+  `put_prev_thread()` nor `set_next_thread()` runs, except after a yield, and a
+  discipline renews a spent slice in `update_thread()` (2026-12-23; not a change
+  to each discipline's `set_next_thread()`, which would have meant editing
+  `fair.cpp`).
+- Which CPU a thread should be on is `Scheduler::Balancer`'s to decide
+  (`select_target_cpu()`, `steal_work()`), and it keeps each CPU's time of its
+  next look. It is nested in `Scheduler` as `Pi` is, and defined in
+  `balancer.hpp` for its callers outside; not a by-value member of
+  `Scheduler`, which would put its whole definition in `scheduler.hpp` (the
+  user's call of 2026-12-24). Taking a thread off one queue and
+  onto another is `Scheduler`'s (`pull_queued()`), which alone knows which
+  threads may move (2026-12-23; not a balancer that walks run queues itself,
+  which would have to keep `on_cpu` and placement right a second time). Work
+  stealing is a pull by a CPU for itself, made by its idle thread before it
+  halts (`Scheduler::Balancer::steal_work()`, from `IdleThread::run()`; the
+  user's call of 2026-11-05) and callable by any CPU for any CPU, so that a load
+  balancer can make one CPU take work for another (the user's call of
+  2026-11-06). It holds preemption off for the whole call, takes no lock on
+  entry, and two calls at once for one thief are not serialised (repair item
+  36). Not in `pick_next_thread()`, which is where Zircon puts it: a CPU that
+  comes back online enters the idle loop through `IdleThread::come_back()` and
+  never picks, and a pull from the pick would have to drop the CPU's own run
+  queue lock in the middle of the pick. It moves a thread in two steps, each
+  under one run queue lock and never both, as `Scheduler::Current::deactivate()`
+  does; no order of run queue locks is defined. What the scheduler looks at is a
+  table, not a question to the memory manager: each CPU's
+  `Scheduler::Balancer` holds its tiers nearest first, each of a kind
+  (`domains()`), built once from the node table in
+  `kernel/kernel/task/scheduler_domains.cpp`, the one file of the scheduler that
+  knows `mm::CpuNodeMap`; the pure part is `kernel/lib/sched_domain` (the
+  user's call of 2026-11-05; it is the role of Linux's `sched_domain` and
+  Zircon's `CpuSearchSet`). Every walk of the tiers goes through the one in
+  `Balancer` (2026-12-24, the user's call; not a shared table behind a free
+  function). A new kind of distance is one more kind of tier,
+  built there, and its knobs. The numbers that say how deep a queue must be to
+  be worth taking from and how many threads one look takes are knobs, named by
+  `sched_domain::Knob` with a default and a range, kept by `task::StealPolicy`
+  as relaxed atomics (each is valid alone, so no snapshot is needed), given a
+  first value by `kernel.sched.steal.<name>` boot options and changed while the
+  machine runs by the `steal.policy` console command (the user's call of
+  2026-11-05). A user-space interface to them waits for a user-space consumer
+  that needs one. How many threads a look takes is a load-balancing calculation,
+  not a constant (the user's call of 2026-11-05): enough to bring the CPU up to
+  the mean load of itself and the tiers so far, and no more than the victim
+  holds above that mean (`sched_domain::pull_amount()`, after Linux's
+  `calculate_imbalance()`), the first thread whatever it weighs for a CPU with
+  nothing to run, and every thread while it fits for a CPU running something
+  (`sched_domain::PullBudget`). A CPU running something may also take one that
+  does not fit if the victim still holds at least as much as it does afterwards
+  (2026-12-23, without which 3, 1, 1, 1 never evened out; not comparing the two
+  CPUs alone, which would drop the mean that sizes a batch). Load is the run
+  queue's weight sum for now; the calculation reads one `load()`, so a sampled
+  load can replace it.
+- A woken thread is placed from the CPU it was last on (the user's call of
+  2026-12-24; not the waker's, which crowds busy wakers and interrupt CPUs, and
+  which Zircon takes only for a synchronous wake): that CPU if idle, else the
+  first idle CPU of its tiers, else the fewest threads, with another node only
+  for two fewer. The discipline's preference is still asked first.
 - Numerics follow Zircon: weights and times are `ffl::Fixed`
   (`SchedWeight` is `ffl::Fixed<int64_t, 10>`, a fraction in (0, 1]). No Linux
   integer weights, no `wmult` reciprocal table. Read
@@ -96,59 +127,79 @@
   `zircon/kernel/lib/kconcurrent/docs/chainlock.md`). The
   `OwnedWaitQueue::lock_pi_chain_*` stubs are reserved for it, and the empty
   `system/lib/concurrent` exists to hold it.
+- A chain lock is taken and released only in the transaction active on the CPU
+  (`kconcurrent::ChainLockTransaction`), which gives it its token and counts
+  it, after Zircon (the user's decision of 2026-12-22, over call sites that pass
+  a token: a `Guard`'s lock was then accounted nowhere). Transactions do not
+  nest, so a second lock is never waited for without a way to give way; a
+  `Guard` is a transaction of its own lock. A call site writes one attempt for
+  `until_done()`, which owns the retry. A thread that blocks takes its
+  transaction off the CPU with it and gets it back when it is switched to
+  (`set_aside()`, `put_back()`); it keeps no chain lock across the switch, so no
+  token is reserved (2026-12-23, over the hand-off of two PI locks under a
+  reserved token; see the entry on `on_cpu` below). Tests stand in for a second
+  holder through `concurrent::ChainLockTestAccess`, the only other draw of a
+  token. The design is
+  `docs/design/261222/chain-lock-transaction.md`.
 - `m_pi_lock` is a `ChainSpinLock` (`ours/sync/chain_spin_lock.hpp`, the
   user's decision of 2026-12-15, "follow Zircon with ChainLock"), wrapped in
   lockdep as before. A site that takes it with nothing else held uses the
-  ordinary `Guard`: the lock draws a token and waits, and never backs off. A
-  walk along a chain (`OwnedWaitQueue::lock_pi_chain_common()`) takes the locks
-  under one shared token (`acquire_in_chain()`) and backs off for an older
-  one. A wait queue's lock (`WaitQueueBase::m_lock`) is a `ChainSpinLock` too,
-  since a lock that cannot say "back off" deadlocks a walk (the user's
-  decision of 2026-12-15). The walk's locks bypass lockdep, which reports
-  same-class nesting as a cycle; the token order is what rules a cycle out.
-  No site may hold a PI lock and then wait for an owned queue's lock without
-  giving way, because an older walk that holds the queue and waits for that PI
-  lock deadlocks with it; the parks, the wakes and the `Mutex` slow paths take
-  their locks under a token and give way, and `disown_all_queues()`, which still
-  waits, has no caller. A plain `WaitQueue` (`Event`, `Semaphore`, `RwLock`)
-  ends every chain, so its sites are safe. The wake of one parked thread
-  (`handle_timeout()`, `suspend_or_kill()`, through `try_unpark_thread()`) walks
-  from the thread under the token its PI lock was taken under: the queue, then
-  for an owned queue the owner's chain, waiting for a younger holder; false
-  means an older one held a lock on the way, and the caller lets go of the PI
-  lock and begins again from looking at the thread. A cycle in the chain is
-  refused or stopped at, as the caller asks (`LockingBehavior`), and the walk
-  says whether it took the node the loop closes on itself or it is the caller's
-  (`PiChainLock::walk_took_cycle_node`, `stop_point()`), which decides who lets
-  go of it. A thread's blocking queue is set under the thread's PI lock and the
-  queue's. Every wake of an owned queue clears it with both held too, but a
-  plain queue's notify clears it under the queue's alone, so the walk reads it
-  again once it holds the queue, and a thread gone from it ends the chain (the
-  user's choice of 2026-12-16, over taking the PI lock before the dequeue).
+  ordinary `Guard`, which is a transaction of that one lock: it waits and
+  never backs off. A walk along a chain
+  (`OwnedWaitQueue::lock_pi_chain_common()`) takes the locks in the caller's
+  transaction (`acquire_in_chain()`) and backs off for an older one. A wait
+  queue's lock (`WaitQueueBase::m_lock`) is a `ChainSpinLock` too, since a
+  lock that cannot say "back off" deadlocks a walk (the user's decision of
+  2026-12-15). The walk's locks bypass lockdep, which reports same-class
+  nesting as a cycle; the token order is what rules a cycle out. No site may
+  hold a PI lock and then wait for an owned queue's lock without giving way,
+  because an older walk that holds the queue and waits for that PI lock
+  deadlocks with it; the parks, the wakes and the `Mutex` slow paths take
+  their locks in one transaction and give way, as does `disown_all_queues()`.
+  A plain `WaitQueue` (`Event`, `Semaphore`) ends every chain, so its sites
+  are safe. `RwLock` waits in one owned queue whose owner is the writer that
+  holds it, and hands the lock over before every wake: a woken writer left to
+  compete for it has no owner to boost until it has run, and could be
+  overtaken (the user's decision of 2026-12-23, `Mutex`'s choice against
+  convoys notwithstanding). A writer's release wakes every waiting reader, not
+  only those ahead of the first writer as Zircon's `BrwLockPi` does, which was
+  predicted to cost a third of a mixed load's reads.
+  The wake of one parked thread (`handle_timeout()`,
+  `suspend_or_kill()`, through `try_unpark_thread()`) walks from the thread in
+  the transaction that holds its PI lock: the queue, then for an owned queue
+  the owner's chain, waiting for a younger holder; false means an older one
+  held a lock on the way, and the caller lets go of the PI lock and begins
+  again from looking at the thread. A cycle in the chain is refused or stopped
+  at, as the caller asks (`LockingBehavior`), and the walk says whether it
+  took the node the loop closes on itself or it is the caller's
+  (`PiChainLock::walk_took_cycle_node`, `stop_point()`), which decides who
+  lets go of it. A thread's blocking queue is set under the thread's PI lock
+  and the queue's. Every wake of an owned queue clears it with both held too,
+  but a plain queue's notify clears it under the queue's alone, so the walk
+  reads it again once it holds the queue, and a thread gone from it ends the
+  chain (the user's choice of 2026-12-16, over taking the PI lock before the
+  dequeue).
 - Parking with an owner (`park_and_assign_owner(curr, new_owner, ...)` and
   its two halves, `lock_for_park_and_assign_owner_or_backoff()`/`_locked()`
   then `park_and_assign_owner_locked()` or
-  `cancel_park_and_assign_owner_locked()`) is one transaction under a token
-  kept across retries: the parking thread's PI lock first
+  `cancel_park_and_assign_owner_locked()`) is one transaction, its token kept
+  across retries: the parking thread's PI lock first
   (`ChainSpinLock::acquire_first_in_chain()`), then the queue's, then the new
   owner's chain, then the old owner's as far as it meets the new one or the
   parking thread (`lock_for_owner_replacement()`); on back-off everything goes
   and it begins again. The old owner's chain is taken without waiting for
   anybody (`Waiting::Never`): a transaction may wait for a younger holder only
   while what it holds is no lock a site that never gives way waits for, and
-  the end of the first chain can be one (the PI lock of a thread a CPU is
-  switching to, a plain queue a thread is entering), which a single walk only
-  ever takes last. PI lock before queue is a departure from Zircon, which
-  takes the queue first: it is the direction a walk goes, so every site that
-  cannot back off keeps one order (the user's choice of 2026-12-16). The old
-  owner goes before the thread is enqueued and its edge added, then the new
-  owner. An owner that would close a loop is left out for a park, which never
-  fails for it, and is `Status::BadState` for `assign_owner()` (the user's
-  choice). `release()` takes no
-  token and is checked by CPU, because a context switch hands two PI locks
-  across and the thread on the far side releases the one it left behind. The
-  lock counts as a spin lock held (`spinlock::priv::note_lock_taken()`),
-  which the page-fault path and `reschedule_common()` read.
+  the end of the first chain can be one (a plain queue a thread is
+  entering), which a single walk only ever takes last. PI lock before queue is a
+  departure from Zircon, which takes the queue first: it is the direction a walk
+  goes, so every site that cannot back off keeps one order (the user's choice of
+  2026-12-16). The old owner goes before the thread is enqueued and its edge
+  added, then the new owner. An owner that would close a loop is left out for a
+  park, which never fails for it, and is `Status::BadState` for `assign_owner()`
+  (the user's choice). `release()` takes no token and is checked by CPU. The
+  lock counts as a spin lock held (`spinlock::priv::note_lock_taken()`), which
+  the page-fault path reads.
 - Inherited weight is a sum (`effective = base + inherited`, the user's
   decision): an owned queue's `m_ipv` is the sum of its waiters' effective
   weights, and a thread's `inherited` is the sum of `m_ipv` over the queues
@@ -160,7 +211,10 @@
   `split_node_from_pi_graph()`, `upstream_thread_base_profile_changed()`;
   `thread_base_profile_changed()` for a thread's own base), which share
   `Scheduler::Pi::common()` and re-place the thread in its run queue if it is
-  in one. Each
+  in one. Whether it is, the queue says under its lock, and not the thread's
+  state: a thread says that it is asleep or Dead before it leaves its queue, and
+  one taken to be off it by then left the queue's total wrong for good
+  (2026-12-24, as Linux `task_on_rq_queued()`). Each
   waiter keeps a record of what it has added to its queue
   (`WaiterState::pi_contribution()`, zero when it has added nothing), and
   removing the edge takes the record back and not the thread's weight now,
@@ -224,7 +278,7 @@
   priority every scheduling class maps to, and Zircon, whose key is a stored
   `finish_time` that a fair thread's weight does not move).
 - `Mutex` takes part in priority inheritance through its `OwnedWaitQueue`. A
-  contended acquire is one transaction under a kept token: its PI lock
+  contended acquire is one transaction: its PI lock
   (`acquire_first_in_chain()`), the queue's, Contended set in the state word
   under that lock, then `lock_for_park_and_assign_owner_locked()` naming the
   holder the state word names; Contended is set before the owner's chain is
@@ -242,6 +296,15 @@
   this way may release the mutex by the fast path and free it before the release
   has let go of the queue's lock, so `~Mutex()` waits until that lock is free,
   as Zircon's does.
+- A context switch takes and carries no PI lock. A thread's `on_cpu`, set by the
+  pick and cleared once the switch away from it is over, keeps its stack to one
+  CPU: a wake, a mover and a reaper wait for it, a steal passes it by, and a
+  CPU takes no lock between unlocking its run queue and clearing it, so anyone
+  may wait with any lock held. A preemption takes the run queue lock alone; a
+  block holds its PI lock from the reason to the switch. This is Linux's
+  `p->on_cpu`, not Zircon's chain-lock hand-off (2026-12-23, model in
+  `.agents/tasks/sched-core/model.py`): the hand-off put a PI lock on every
+  preemption and a lock-order inversion into the pick.
 - `Thread`'s two locks follow Linux's `task_struct`, not Zircon:
   `m_pi_lock` is `p->pi_lock` (PI edges, state transitions, wakeup
   serialisation; nests outside the run-queue lock), and `m_resource_lock` is

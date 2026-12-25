@@ -6,7 +6,7 @@
 Low: under Fair only, which is not the default discipline, and only for a thread that is moved in the middle of a request. Its deadline moves out by what it had used of the request, at most one request.
 
 **Symptom**
-From reading, not seen in a run. A waiting thread that an idle CPU pulls to itself, or that is moved because its CPU goes offline, comes into the new queue with a whole request, though it had used a part of one. It then waits behind threads whose deadlines its own came before.
+From reading, not seen in a run. A waiting thread that a CPU pulls to itself, idle or balancing, or that is moved because its CPU goes offline, comes into the new queue with a whole request, though it had used a part of one. It then waits behind threads whose deadlines its own came before.
 
 **Cause**
 `Scheduler::deactivate_thread()` and `Scheduler::activate_thread()` move a thread with `EnqueueOptions::Migrated` and without `Restore`. `Fair::adjust_vlag()` goes on with a request only for `Restore` (`kernel/kernel/task/fair.cpp`). What is left of the request is recorded at every dequeue already (`FairState::request_left`), as service, so it means the same on another CPU.
@@ -60,27 +60,7 @@ None, this project's own test.
 **Acceptance**
 The test passes 20 runs in a row on a `time_oneshot=false` build.
 
-## 4. The `FairPick` tests fail in some orders of a shuffled run
-
-**Severity**
-Low: a test that does not get the state it needs. Only under Fair and only in a shuffled run (`shuffle=`); in the listed order they pass.
-
-**Symptom**
-`ktest sel=all shuffle=2` and `shuffle=3` on a Fair build. In six runs, up to two of the four `FairPick` tests failed in five of them, with a time slice of 64 ms as with one of 8 ms, and none failed with `shuffle=1`. `wrong <= SPOILT_TRIALS_ALLOWED`, 2 to 6 of the 6 trials wrong.
-
-**Cause**
-Not traced. The trials that fail take 2.9 s where 0.13 s is usual. That is `wait_for_a_turn()` (`kernel/tests/fair_pick_test.cpp`) giving up after 2000 samples: it waits for a turn whose thread is owed between a third and eleven twentieths of a request, and the two spinners take turns from another start in those runs. A CPU left with a lag by an earlier test is one way to such a start, and two threads that begin at different times are another. Neither was checked.
-
-**Change**
-First log the lag at the start of each turn in a run that fails. If the two spinners settle into turns that are never owed that much, the test sets the lag it needs and does not wait for it. If something else runs on that CPU, the test that left it there is at fault.
-
-**Reference**
-None, this project's own test.
-
-**Acceptance**
-`ktest sel=all shuffle=N` on a Fair build passes for N from 1 to 5, the `FairPick` tests among them.
-
-## 5. A thread whose hard affinity names no online CPU takes the kernel down
+## 4. A thread whose hard affinity names no online CPU takes the kernel down
 
 **Severity**
 Medium: the machine panics. Only kernel code sets affinity today, no system call does.

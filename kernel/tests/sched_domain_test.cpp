@@ -2,7 +2,7 @@
 /// Copyright (c) 2026 ours Developers
 //
 // SchedDomains.MatchTheNodeTable: the scheduling domains the kernel built at
-// boot (domains_of()) are what sched_domain::build_domains() makes of the node
+// boot (Balancer::domains()) are what sched_domain::build_domains() makes of the node
 // table the memory manager holds. The builder is checked on the host, against
 // tables written by hand; this checks the part that only a booted kernel can,
 // the glue in domains.cpp -- that the init hook ran after the possible CPUs
@@ -17,7 +17,7 @@
 #include <ours/cpu.hpp>
 #include <ours/cpu_mask.hpp>
 #include <ours/mm/cpu_node_map.hpp>
-#include <ours/task/scheduler_domains.hpp>
+#include <ours/task/balancer.hpp>
 
 #include <ktest/ktest.hpp>
 
@@ -28,7 +28,7 @@ namespace {
         ASSERT_TRUE(possible.any(), "the possible CPUs are known");
 
         possible.for_each([&](CpuNum const cpu) {
-            auto const &domains = task::domains_of(cpu);
+            auto const &domains = task::Scheduler::Balancer::Current::get(cpu).domains();
 
             CpuMask expected = possible;
             expected.set(cpu, false);

@@ -1,6 +1,6 @@
 # kernel-task-sched outstanding repairs
 
-Fair (`fair.hpp`, `fair.cpp`) is the author's, and off by default (`sched_normal_discipline` is `"rr"`). It was renamed onto the current framework on 2026-11-03, mechanically, and its two `deadline()` lines were then given the virtual-clock reading the author chose (`docs/changes/261103/kernel-task-sched.md`). The direction of the weights, the scale of the average, the clock the run queue reads, the queue's zero and its running thread were fixed on 2026-11-03 (`docs/changes/261103/kernel-task-sched.md`); their items 1, 2, 3, 5, 6, 15 and 16 are gone (item 5 is the three helpers that now take their `RunQueue`, item 15 the exact `WeightedTime` sum), and items 4 and 12, `FairRunQueue::for_each` and the preemption-timer block, were fixed on 2026-11-04. The numbers are not reused, because the change records cite them (so they are not contiguous, and items 13, 14 and 17, which those fixes left open (items 9 and 18, the request that every pick restarted and the lag that was not rescaled at a placement, were fixed on 2026-12-22, `docs/changes/261222/kernel-task-sched.md`), item 20, found while the Fair lane was brought up, and items 22 to 26, 30, 31 and 33 to 38, left by the idle-thread steal (item 27, the audit of the callers of `CpuLocal::access()`, was done and became items 28 to 33; items 28, 29 and 32 were fixed the same day in their own commits), are at the end; item 21, work stealing, was fixed on 2026-11-05). What is left is below. With `SCHED_NORMAL_DISCIPLINE_FAIR` on, `fair.cpp` and `scheduler.cpp` have no diagnostics: Fair compiles, links and boots in a lane built with `--args 'sched_normal_discipline="fair"'` (`tools/set.py bringup.x86 --out out/fair-on ...`). Items 7 to 11 compile; they are wrong or missing, or (item 8) a question for the author. Every claim below was read off the code, and the arithmetic was recomputed from the constants, except those marked observed, which were run in that lane.
+Fair (`fair.hpp`, `fair.cpp`) is the author's, and off by default (`sched_normal_discipline` is `"rr"`). It was renamed onto the current framework on 2026-11-03, mechanically, and its two `deadline()` lines were then given the virtual-clock reading the author chose (`docs/changes/261103/kernel-task-sched.md`). The direction of the weights, the scale of the average, the clock the run queue reads, the queue's zero and its running thread were fixed on 2026-11-03 (`docs/changes/261103/kernel-task-sched.md`); their items 1, 2, 3, 5, 6, 15 and 16 are gone (item 5 is the three helpers that now take their `RunQueue`, item 15 the exact `WeightedTime` sum), and items 4 and 12, `FairRunQueue::for_each` and the preemption-timer block, were fixed on 2026-11-04. The numbers are not reused, because the change records cite them (so they are not contiguous, and items 13, 14 and 17, which those fixes left open (items 9 and 18, the request that every pick restarted and the lag that was not rescaled at a placement, were fixed on 2026-12-22, `docs/changes/261222/kernel-task-sched.md`), item 20, found while the Fair lane was brought up, and items 23, 24, 30, 33 to 37, 39 and 40, left by the idle-thread steal and the looks of a busy CPU (item 27, the audit of the callers of `CpuLocal::access()`, was done and became items 28 to 33; items 28, 29 and 32 were fixed the same day in their own commits), are at the end; item 21, work stealing, was fixed on 2026-11-05, and item 22, a busy CPU short of the mean by less than a thread, on 2026-12-23). What is left is below. With `SCHED_NORMAL_DISCIPLINE_FAIR` on, `fair.cpp` and `scheduler.cpp` have no diagnostics: Fair compiles, links and boots in a lane built with `--args 'sched_normal_discipline="fair"'` (`tools/set.py bringup.x86 --out out/fair-on ...`). Items 7 to 11 compile; they are wrong or missing, or (item 8) a question for the author. Every claim below was read off the code, and the arithmetic was recomputed from the constants, except those marked observed, which were run in that lane.
 
 ## 7. A thread that was never enqueued has a slice of zero
 
@@ -42,16 +42,16 @@ Linux EEVDF, `pick_task_fair()` calls `update_curr()` before the pick (`kernel/s
 **Acceptance**
 `Fair::on_thread_tick()` and the interface entries with no caller are removed or called from somewhere, any `add_pending()` that stays in them is `mark_preempt_pending()`, and `preempt.test` still passes on the Fair lane (it does since 2026-11-04).
 
-## 10. The queue count drifts, and `unpark_preempt` has its parameters reversed
+## 10. The queue count drifts
 
 **Severity**
-Low to Medium: both are older than the adaptation.
+Low to Medium: older than the adaptation.
 
 **Symptom**
-(a) `FairRunQueue::m_num_queued` gains one for every park of a running thread: a woken thread does `inc_queued()`; `set_next_object()` takes the running one off the tree without `dec_queued()`; when it parks, `Fair::dequeue_thread()` sees it is current and skips `dec_queued()`, but `Scheduler::dequeue_thread()` still subtracts one. `num_queued()` and the scheduler's count then differ, so the fast path in `pick_next_thread()` goes false. The guard in `yield_thread()` (`!rq.num_queued()`) is unreliable for a second reason: `m_num_queued` counts the running thread, which `RoundRobin`'s count does not, so for an enqueued running thread the guard cannot mean "nothing else is queued". (b) `Fair::unpark_preempt()` takes its two `Thread *` in the reverse of the interface's order (item 2 of `docs/repairs/260917/kernel-task-sched.md`).
+`FairRunQueue::m_num_queued` gains one for every park of a running thread: a woken thread does `inc_queued()`; `set_next_object()` takes the running one off the tree without `dec_queued()`; when it parks, `Fair::dequeue_thread()` sees it is current and skips `dec_queued()`, but `Scheduler::dequeue_thread()` still subtracts one. `num_queued()` and the scheduler's count then differ. A shortcut in `pick_next_thread()` compared the two; it was removed on 2026-12-24. The guard in `yield_thread()` (`!rq.num_queued()`) is unreliable for a second reason: `m_num_queued` counts the running thread, which `RoundRobin`'s count does not, so for an enqueued running thread the guard cannot mean "nothing else is queued".
 
 **Cause**
-(a) The count is kept in two places that the dequeue path updates unequally.
+The count is kept in two places that the dequeue path updates unequally.
 
 **Change**
 The author's.
@@ -60,7 +60,7 @@ The author's.
 None, this project's own design.
 
 **Acceptance**
-A host-style test of `FairRunQueue` for (a); the parameters in the interface's order for (b).
+A host-style test of `FairRunQueue`.
 
 ## 11. `override_thread_base_profile()` charges the wrong thread
 
@@ -128,13 +128,13 @@ A report in `docs/perf/` with the raw samples of the baseline and of each stage.
 Low to Medium: none of the paths is reachable today (Fair is off, `SCHED_DELAY_DEQUEUE` is off, nothing calls `override_thread_base_profile()`), and each corrupts the run queue's sums once it is.
 
 **Symptom**
-`put_prev_thread()`, `set_next_object()` and `override_thread_base_profile()` use `runqueue_state().is_active()` for "this thread is in the tree", but it is also true of the running thread and of a thread queued on another CPU. (a) `Fair::yield_to_thread()` accepts any active thread and `pick_next_thread()` returns the nomination without `evaluate_next_thread()`; `set_next_object()` then calls `dequeue_object()` on this CPU's tree for a node that may be in no tree or in another CPU's, which corrupts `weight_sum_` and `total_vruntime_`, and `set_current()` then points `current_` at a thread that is not running here, which `sums()` adds. (b) A delayed dequeue returns `Status::Delayed` and leaves the thread active and in the tree; `put_prev_thread()` inserts it again, and a later wake runs `adjust_vlag()` on it, rewriting `vruntime` while it is in the tree, and then `enqueue_object()` a second time. `adjust_vlag()` is the one writer of the clock that `exec_runtime` did not have, so the new clock is safe only for a thread that is out of the tree. (c) Called on the running thread, `override_thread_base_profile()` would erase a node that is not in the tree (item 11 has the charge) and then insert it, leaving `current_` set: the thread is in `sums()` twice. (d) `Scheduler::Pi::common()` on a running thread calls `put_prev_thread()`, which inserts it with its old weight, changes the effective profile, and calls `set_next_thread()`, which removes it with the new one: `weight_sum_` and `total_vruntime_` end wrong by the difference. A model with the weight changed from 0.0389 to a larger one left `weight_sum_` negative. Nothing calls `Pi::common()` and `recompute_effective_profile()` has no definition.
+`put_prev_thread()`, `set_next_object()` and `override_thread_base_profile()` use `runqueue_state().is_active()` for "this thread is in the tree", but it is also true of the running thread and of a thread queued on another CPU. (a) `Fair::yield_to_thread()` accepts any active thread and `pick_next_thread()` returns the nomination without `evaluate_next_thread()`; `set_next_object()` then calls `dequeue_object()` on this CPU's tree for a node that may be in no tree or in another CPU's, which corrupts `weight_sum_` and `total_vruntime_`, and `set_current()` then points `current_` at a thread that is not running here, which `sums()` adds. (b) A delayed dequeue returns `Status::Delayed` and leaves the thread active and in the tree; `put_prev_thread()` inserts it again, and a later wake runs `adjust_vlag()` on it, rewriting `vruntime` while it is in the tree, and then `enqueue_object()` a second time. `adjust_vlag()` is the one writer of the clock that `exec_runtime` did not have, so the new clock is safe only for a thread that is out of the tree. (c) Called on the running thread, `override_thread_base_profile()` would erase a node that is not in the tree (item 11 has the charge) and then insert it, leaving `current_` set: the thread is in `sums()` twice. (d) With `sched_delay_dequeue` on, `Fair::evaluate_next_thread()` picks a delayed sleeper as if it were runnable: it is Parked and still in its wait queue, `set_next_thread()` writes it Running, and it returns from a park nobody ended. No code passes `DequeueOptions::Delayed`, which is how a pick would finish the dequeue (Linux does so in `pick_next_entity()`). (e) With it on, `reschedule_common()` dequeues a thread that exits with `DequeueOptions::Sleep` too, so its dequeue can be delayed: the Dead thread stays in the tree, and its Dpc, or the joiner that the Dpc wakes, frees it there. (d) and (e) were read on 2026-12-24. The same day a build with `sched_normal_discipline = "fair"` and `sched_delay_dequeue = true` was found to panic while booting: in the dbg image, on the insert into a wait queue's set, which is what a second park under (d) would give; the sequence was not traced, and the rel image does not boot either. (b)'s second insert is now caught in a debug build, by the assertion in `Scheduler::enqueue_thread()`.
 
 **Cause**
 `is_active()` says the thread is on this discipline's accounting, not that its node is in this CPU's tree, and nothing else records the second.
 
 **Change**
-The author's: a state that says "in this CPU's tree", or a check of the intrusive hook, and the delayed-dequeue wake needs a decision before the feature is enabled, and so does the offline walk, which would hand a delayed sleeper to `Scheduler::Current::deactivate()` (`deactivate_thread()` asserts the thread is not sleeping).
+The author's: a state that says "in this CPU's tree", or a check of the intrusive hook, and the delayed-dequeue wake needs a decision before the feature is enabled, and so does the offline walk, which would hand a delayed sleeper to `Scheduler::Current::deactivate()` (`deactivate_thread()` asserts the thread is not sleeping). `SchedulerState::placement()` now tells a running thread from a queued one, and its CPU.
 
 **Reference**
 Linux EEVDF tracks `se->on_rq` and `cfs_rq->curr` separately for this (from memory, not checked). Its `reweight_entity()` takes the entity off the sums and puts it back around a weight change.
@@ -162,47 +162,25 @@ None, this project's own design.
 **Acceptance**
 No reference to `SCHED_NOHZ` or `sched_nohz` outside the history.
 
-## 22. Busy CPUs are never balanced against each other
+## 23. An idle CPU tries only the busiest CPU of a tier
 
 **Severity**
-Medium: an idle CPU is served now, but a split among CPUs that all have work stays as it is; round-robin and Fair alike.
+Low: a thread waits a slice behind another while a CPU that could run it halts.
 
 **Symptom**
-`Scheduler::steal_work_from()` runs only when a CPU has nothing to run (the idle loop), so a CPU that runs one thread never looks at the others. In `hotplug.test`, eight spinners on four CPUs, one CPU offline and back: the survivors hold 3, 3 and 2, the returning CPU takes one and the counts are 2, 3, 2, 1 (by inference from the code, not observed: the test does not print them), and they stay so for as long as the spinners run, where an even split is 2, 2, 2, 2. There is no pull in `pick_next_thread()`, and the user decided on 2026-11-05 not to put one there (the pick holds the CPU's run queue lock, a take needs the victim's, and a CPU that comes back never picks).
+`Balancer::steal_work()` tries only the busiest eligible CPU of each tier, so a queue of threads that may not run here (all pinned to it) hides a shallower one that has a thread to give. Seen on 2026-11-05 in `steal.test` with four highest-priority threads pinned to a third CPU of the thief's node: that CPU was the busiest, nothing on it could move, and `took 0 of 3` from the real victim (with one such thread the CPU does not qualify, and the round passes). A CPU woken for a waiting thread (`Balancer::idle_cpu_for()`) halts again for the same reason. One such thread is enough when a short one wakes beside it: the CPU then holds two and qualifies. `Steal.IdleCpuTakesQueuedThreadsByNodeAndAffinity` failed that way at `heavy_round()` (`took 0 of 3`) once on 2026-12-24, on eight CPUs under round-robin, in a run of every test. The cause of that one failure is inferred: 225 rounds by themselves did not repeat it, and with a thread that wakes every 5 ms on the third CPU 29 of 100 rounds did.
 
 **Cause**
-The idle loop was chosen as the place for a pull because it holds no run queue lock and is entered on every path a CPU becomes idle (including `IdleThread::come_back()`). That serves the CPU that has nothing; it does not serve one that has less than its neighbour.
+One victim is chosen per tier, by load alone, before its threads are looked at.
 
 **Change**
-The author's, with options to put to the user: a periodic balance from the tick (Linux `sched_balance_domains()` and `sched_balance_rq()`), or a push when a queue grows; each a tick-side or enqueue-side step with its own cost, and none is chosen, but both would call `Scheduler::steal_work_from()` or its two-step move. A pull at the pick (Zircon `Scheduler::DequeueThread()` calls `StealWork()` inside `queue_guard.CallUnlocked(...)`, with its own queue lock dropped) was decided against by the user on 2026-11-05.
+Try the next busiest CPU of the tier when the first gives nothing, bounded.
 
 **Reference**
-Linux `sched_balance_domains()` and `sched_balance_rq()` (`kernel/sched/fair.c`, local checkout; names confirmed, bodies not read for this item); Zircon `Scheduler::StealWork()` (`scheduler.cc`).
+None, this project's own design.
 
 **Acceptance**
-In `hotplug.test`, after `bring_cpu_online()` the spinner counts per online CPU differ by at most one (2, 2, 2, 2) within a second; `steal.test` still passes.
-
-## 23. An idle CPU that found nothing looks again only when something wakes it
-
-**Severity**
-Low: a queue that reaches the threshold after the CPU halted is served late, not never, since a CPU's own wakeups and the first timer tick bring it back.
-
-**Symptom**
-An idle CPU that finds no queue deep enough halts with no tick (`IdleThread::run()`) and looks again only when an interrupt wakes it. `steal.test` sends the reschedule request by hand for that reason: after the test widens the spinners' affinity, nothing else tells the thief that the victim's queue is now stealable. Read off the code, shown by the test, not measured for how long a real case waits. `steal.policy` no longer wakes the other CPUs after it sets a knob (2026-11-06), so a CPU that halted before the change uses the new value from the next time something wakes it.
-
-**Cause**
-`steal()` is called once per pass through the idle loop, and the loop blocks in `hlt`. Nothing wakes an idle CPU when another CPU's queue grows past the threshold: placement (`select_target_cpu()`) prefers the least loaded CPU, so new threads go to idle CPUs, and the remaining cases are a thread whose affinity was widened, a thread that wakes onto a busy CPU because it last ran there, and threads that were pinned.
-
-`steal()` also tries only the busiest eligible CPU of each tier, so a queue of threads that may not run here (all pinned to it) hides a shallower one that has a thread to give: the idle CPU halts with that thread waiting a slice behind the other CPU's running one. Seen on 2026-11-05 in `steal.test` with four highest-priority threads pinned to a third CPU of the thief's node: that CPU was the busiest, nothing on it could move, and `took 0 of 3` from the real victim (with one such thread the CPU does not qualify, and the round passes). A fix tries the next busiest CPU of the tier when the first gives nothing, bounded.
-
-**Change**
-The author's: when a thread is queued on a CPU that already runs one, kick an idle CPU that could take it (Linux has a kick for idle balance, `nohz_balancer_kick()`, from memory; Zircon sends a reschedule IPI from `Scheduler::Insert()` to a CPU picked by `FindTargetCpu()` for the same purpose, from memory), or poll from a tick that the idle CPU keeps while another CPU has a queue. Neither is chosen.
-
-**Reference**
-Linux `nohz_balancer_kick()`; Zircon `Scheduler::Insert()`, `Scheduler::FindTargetCpu()` (names from memory, not read for this item).
-
-**Acceptance**
-A test that widens the affinity of a waiting thread with no reschedule request sent by hand sees the thread on the idle CPU within a bounded time, and says what the bound is.
+A ktest holds the busiest CPU of a tier full of pinned threads and sees the idle CPU take a thread from the next.
 
 ## 24. The steal thresholds and the node preference are first guesses, unmeasured
 
@@ -224,46 +202,6 @@ Zircon `Scheduler::StealWork()` and its search set ordered by cache distance (`s
 **Acceptance**
 The report exists, shows the throughput and the latency distribution per threshold on hardware with at least two nodes, and names the value kept.
 
-## 25. A thread whose affinity is narrowed while it is queued stays where it is
-
-**Severity**
-Medium: a hard affinity can be broken, for a time, by a thread that is queued or in the middle of a move.
-
-**Symptom**
-`Scheduler::set_cpu_affinity()` installs the new mask without any run queue lock and, if the CPU the thread is on is no longer allowed, calls `Scheduler::migrate_thread()`, which is an empty stub. A thread that is queued on a CPU its new hard affinity excludes therefore stays queued and runs there. The same hole is wider since `steal()`: the affinity is checked once under the victim's lock, and a mask installed after that, before the thread is queued on the thief, leaves it on a CPU the mask excludes. `deactivate()` has it too (it re-selects the destination, so the window is shorter). Read off the code, not run.
-
-**Cause**
-`migrate_thread()` was never written, and affinity is not under a lock that the run queue lock orders against.
-
-**Change**
-The author's: write `migrate_thread()` for a Ready thread (take it off its queue, place it again) and for a Running one (a reschedule request), and decide how a thread in the Migrating window is told about a new mask, for instance by re-checking the mask under the thief's lock in `steal()` and handing the thread to `find_active_scheduler_for()` when it fails.
-
-**Reference**
-Zircon `Scheduler::ChangeCpuAffinity` path (names from memory); Linux `__set_cpus_allowed_ptr()` and `affine_move_task()` (names from memory).
-
-**Acceptance**
-A test narrows the hard affinity of a queued spinner to another CPU and sees it run there and never again on the first, with `steal.test` and `hotplug.test` passing.
-
-## 26. The priority-inheritance walk does not ask whether the thread is queued where its CPU says
-
-**Severity**
-Medium: not reached today, since nothing calls `Scheduler::Pi::common()`.
-
-**Symptom**
-Latent, cannot be triggered today: nothing calls `Scheduler::Pi::common()`. (A drift in `m_num_queued_threads` or `m_total_weight` hurts more since `steal()`: they used to be written and not read to decide anything, and now choose a victim and an amount. The window is also up to `MAX_BATCH` threads wide, and a thread waits there for the ones before it to be queued on the thief.) It reads the thread's `curr_cpu()`, takes that CPU's run queue lock and, for a Ready thread, dequeues and re-enqueues it. A thread in the Migrating window (taken off a queue by `deactivate_thread()` and not yet queued again) still names its old CPU, and is Ready, so the walk would dequeue it from a queue it is not in: `Scheduler::dequeue_thread()` decrements `m_num_queued_threads` and `m_total_weight` without a membership test, and the re-enqueue would put the thread on the old CPU's queue while it is activated on another. Read off the code, not run. The window is `deactivate()`'s and `steal()`'s.
-
-**Cause**
-`assert_thread_in_scheduler()` checks the CPU, not the queue, and the Migrating transient state is not looked at.
-
-**Change**
-Look at the transient state under the lock (the thread's `RunQueueState`) and skip the dequeue and re-enqueue when it is Migrating, leaving the new priority to be read when the thread is activated.
-
-**Reference**
-None, this project's own design.
-
-**Acceptance**
-A test changes the priority of a thread while another CPU moves it (a stress with `steal()` running) and ends with the queue counts equal to the queues' contents.
-
 ## 30. `DpcRunner::enqueue()` resolves the CPU twice
 
 **Severity**
@@ -284,33 +222,13 @@ None, this project's own design.
 **Acceptance**
 `enqueue()` does not depend on its caller's context; `dpc.test` passes.
 
-## 31. `ChainLockTransaction::current()` reads a per-CPU slot with no protection
-
-**Severity**
-Medium: not reached today, nothing calls it.
-
-**Symptom**
-Latent, cannot be triggered today: nothing calls it. `ChainLockTransaction::current()` (`kernel/lib/kconcurrent/src/chain_lock_transaction.cpp`) is documented for an assertion in code handed no transaction, which is the caller that is not inside one and may be preemptible. It uses the two-load `CpuLocal::access()`, so such a caller can be moved between the loads and read another CPU's transaction. The constructor and destructor are safe (the interrupt disabler is their first member). A reviewer's reading, not run.
-
-**Cause**
-The function does not say, or make, the context it needs.
-
-**Change**
-Document that it needs interrupts off, or take the disabler.
-
-**Reference**
-None, this project's own design.
-
-**Acceptance**
-The function states or enforces its context, with a caller of it as the reason.
-
 ## 33. A remote write of a CPU's preemption state is not atomic
 
 **Severity**
 Low: speculative, Fair lane only as far as the reviewer found, and a few instructions wide.
 
 **Symptom**
-In the Fair lane, `Fair::dequeue_thread()` calls `update_thread()` on the victim's running thread, whose deadline test can call `RunQueue::mark_preempt_pending()`, which calls `PreemptionState::add_pending()` on that thread: a load, an or and a store with no atomic read-modify-write (`preemption_state.hpp`). The thread's own CPU, outside the run queue lock, can be doing the same on another bit (a remote wakeup that requests an IPI); the interleaving loses one bit, and a lost bit is a reschedule request that is never sent, so a woken thread waits for the next interrupt. Needs the Fair lane, a steal from a CPU whose running thread has spent its request, and a remote wakeup by that thread in the same few instructions. A reviewer's reading, not run; round-robin never calls `mark_preempt_pending()` from a dequeue.
+In the Fair lane, `Fair::dequeue_thread()` calls `update_thread()` on the victim's running thread, whose deadline test can call `RunQueue::mark_preempt_pending()`, which calls `PreemptionState::add_pending()` on that thread: a load, an or and a store with no atomic read-modify-write (`preemption_state.hpp`). The thread's own CPU, outside the run queue lock, can be doing the same on another bit (a remote wakeup that requests an IPI); the interleaving loses one bit, and a lost bit is a reschedule request that is never sent, so a woken thread waits for the next interrupt. Needs the Fair lane, another CPU taking the run queue lock of one that is idle or whose running thread has spent its request, and a remote wakeup by that thread in the same few instructions. A reviewer's reading, not run; round-robin never calls `mark_preempt_pending()` from a dequeue. Every `RunQueueGuard` taken on another CPU does the same, as it charges the thread running there: a wake, and since 2026-12-24 a change of a parked thread's weight (`Scheduler::Pi::common()`), which took no run queue lock before. An idle thread has no slice, so each such charge of an idle CPU makes the write.
 
 **Cause**
 `add_pending()` was written for the CPU that owns the state. The existing remote callers (`unpark_preempt()` on a waker's behalf) use the same function.
@@ -350,7 +268,7 @@ None, this project's own tests.
 Medium: not reached today, since nothing moves a CPU between nodes at run time.
 
 **Symptom**
-Latent, cannot be triggered today: nothing calls `PmNode::set_cpu_node()`. `domains_of(cpu)` (`kernel/kernel/task/sched/domains.cpp`) is built once, at `InitLevel::Threading`, from `mm::CpuNodeMap`. `PmNode::set_cpu_node()` (`kernel/mm/pm_node.cpp`) moves a CPU between two live nodes at run time and updates the node table; it has no caller, and nothing tells the scheduler. After such a move a CPU would still be in the tier its old node gave it: `steal()` would count a CPU as near that is far, and the other way round. Read off the code, not run.
+Latent, cannot be triggered today: nothing calls `PmNode::set_cpu_node()`. A CPU's tiers (`Scheduler::Balancer::domains()`, filled by `kernel/kernel/task/scheduler_domains.cpp`) are built once, at `InitLevel::Threading`, from `mm::CpuNodeMap`. `PmNode::set_cpu_node()` (`kernel/mm/pm_node.cpp`) moves a CPU between two live nodes at run time and updates the node table; it has no caller, and nothing tells the scheduler. After such a move a CPU would still be in the tier its old node gave it: `steal()` would count a CPU as near that is far, and the other way round. Read off the code, not run.
 
 **Cause**
 The table is read-only after boot, so that `steal()` takes no lock to read it, and the memory manager has no hook through which a move could tell the scheduler (a call from `kernel/mm` into the scheduler would be a new edge; mm already includes task headers, `ours/task/thread.hpp` for one).
@@ -364,13 +282,13 @@ Linux rebuilds its sched domains on a topology change with `rebuild_sched_domain
 **Acceptance**
 A test moves a CPU to another node through `PmNode::set_cpu_node()` and `steal.test` sees the new tier of that CPU, or the item is closed by the first caller of `set_cpu_node()` doing so.
 
-## 36. Two calls of `steal_work_from()` for one thief at once can take twice the mean
+## 36. Two calls of `steal_work()` for one thief at once can take twice the mean
 
 **Severity**
-Medium: not reached today, since the only caller outside the tests is the thief's own idle thread, which runs one call at a time.
+Medium: not reached today, since outside the tests the calls for a thief come from its own CPU, from its idle thread or from a preemption of another thread, one at a time.
 
 **Symptom**
-Latent, cannot be triggered today. `Scheduler::steal_work_from()` reads the thief's load once, at its start, without the thief's lock, and takes from the victim as much as brings the thief up to the mean from that reading. Two calls for one thief at once (its idle thread, and a balancer on another CPU, or two balancers) both read the load as it was before either took anything. Example: four CPUs, a victim with eight threads (mean two), the thief idle: both calls compute a pull of two and both take it, and the thief ends with four threads, the victim with four, and two other CPUs with none, against two each. The second call's victim check under the victim's lock re-reads the victim's load, so the victim is not drawn below the mean, but nothing re-reads the thief's. Read off the code and reasoned, not run (the review of the member-function conversion, 2026-11-06).
+Latent, cannot be triggered today. `Balancer::steal_work()` reads the thief's load once, at its start, without the thief's lock, and takes from the victim as much as brings the thief up to the mean from that reading. Two calls for one thief at once (its idle thread, and a balancer on another CPU, or two balancers) both read the load as it was before either took anything. Example: four CPUs, a victim with eight threads (mean two), the thief idle: both calls compute a pull of two and both take it, and the thief ends with four threads, the victim with four, and two other CPUs with none, against two each. The second call's victim check under the victim's lock re-reads the victim's load, so the victim is not drawn below the mean, but nothing re-reads the thief's. Read off the code and reasoned, not run (the review of the member-function conversion, 2026-11-06).
 
 **Cause**
 The function was written for one caller per thief: the idle thread of the CPU itself, with interrupts off. It became callable on any CPU's scheduler by any CPU (2026-11-06) without a rule for callers that overlap. The two steps are done under one run queue lock each and never both, so the thief's lock is not held across the look, and the thief's load cannot be checked at the point where it matters (after the victim step, where undoing the take is not possible).
@@ -382,7 +300,7 @@ The author's, with options: serialise per thief, with a flag in the scheduler th
 Linux `sched_balance_rq()` is called for one `this_rq` by that CPU's own softirq or idle path, and `should_we_balance()` picks one CPU of a domain to balance it, which is the serialisation per group; it is not per thief.
 
 **Acceptance**
-A test calls `steal_work_from()` on one thief from two CPUs at once (or the thief's idle thread and a caller) and the thief ends within one thread of the mean, or the item is closed by the first balancer stating how it avoids overlap.
+A test calls `steal_work()` on one thief from two CPUs at once (or the thief's idle thread and a caller) and the thief ends within one thread of the mean, or the item is closed by the first balancer stating how it avoids overlap.
 
 ## 37. `mutex.stress` hung once on the four-node machine, with work stealing on, and has not been reproduced
 
@@ -390,7 +308,7 @@ A test calls `steal_work_from()` on one thief from two CPUs at once (or the thie
 Medium, for want of a cause: one observation. It would be high if it is a lost wake-up or a thread left on no queue, which is what a bug in the steal would look like, and nothing if it is the emulator's load.
 
 **Symptom**
-In one batch of console tests on the four-node lane (`NUMA=1`, eight CPUs, `out/numa.x86`), `mutex.stress` did not finish within its command timeout and the run was reported as a hang. Nothing else about it was kept: the log was overwritten by the next run, so there is no lockup report and no list of what each CPU was doing. Repeated afterwards: 12 runs with the machine otherwise idle and 30 with a second QEMU holding a host core, all with stealing on, did not hang. A comparison with stealing off was started and abandoned, because the `steal.policy` command that switched it off woke every CPU with an IPI and the runner then misread the console (since removed, 2026-11-06), so no run with stealing off says anything. The batch was run before the member-function conversion of `steal_work_from()`; the runs that did not reproduce it were run before and after.
+In one batch of console tests on the four-node lane (`NUMA=1`, eight CPUs, `out/numa.x86`), `mutex.stress` did not finish within its command timeout and the run was reported as a hang. Nothing else about it was kept: the log was overwritten by the next run, so there is no lockup report and no list of what each CPU was doing. Repeated afterwards: 12 runs with the machine otherwise idle and 30 with a second QEMU holding a host core, all with stealing on, did not hang. A comparison with stealing off was started and abandoned, because the `steal.policy` command that switched it off woke every CPU with an IPI and the runner then misread the console (since removed, 2026-11-06), so no run with stealing off says anything. The batch was run before the member-function conversion of `steal_work()`; the runs that did not reproduce it were run before and after.
 
 **Cause**
 Not established. Candidates, none read or run: a thread left Migrating or on no queue by the window between the two steps of a take (items 25 and 26 are open for that window); a take that moved a thread a mutex owner or a waiter depends on to a CPU that then did not run it (item 23, a halted CPU looks only when woken); load on the host. The test is the one that creates the most contention on blocked and woken threads, which is why it is the one that would show a lost thread.
@@ -404,22 +322,88 @@ None, this project's own test.
 **Acceptance**
 Either 100 runs on the four-node lane with stealing on and none hangs (and the item is closed as unreproduced, with the count), or a run hangs and the lockup report is read into this item's Cause.
 
-## 38. A thread woken as its CPU goes offline can be queued on a CPU that no longer runs it
+## 39. A look made from a preemption counts the thread whose wake caused it
 
 **Severity**
-Low: a window of microseconds per CPU going offline, and the thread is served again when that CPU returns or another wake-up moves it; it would matter for a thread that is the only one doing something (a balancing worker).
+Low: balance comes late, or not at all while the wake repeats; round-robin and Fair alike.
 
 **Symptom**
-Latent, found by reading, not run. `Scheduler::unpark_thread()` (`scheduler.cpp`) asks `select_target_cpu()` for a CPU, which reads the Active mask, and then `do_unpark_thread()` takes that CPU's lock and queues the thread with `activate_thread()`. Nothing re-checks, under that lock, that the CPU is still Active. `Scheduler::Current::deactivate()` clears Active under the same lock and then drains the queue, once. A wake that picks the CPU before `deactivate()` clears Active and takes the lock after it has drained leaves the thread Ready on a queue that nothing will serve until the CPU is brought back online; `reschedule_mask()` skips an inactive CPU, so no IPI is sent either. A comment at the end of `select_target_cpu()` says `do_unpark_thread()` "re-selects through `find_active_scheduler_for()` when the thread actually becomes runnable"; the code does not.
+A busy CPU looks for a busier one as it is preempted (`Scheduler::balance_if_due()`). On a CPU where a short thread wakes every few milliseconds, the preemption that finds the look due is that wake's, the waker is in the CPU's load, and a victim two threads heavier looks one heavier. Observed on 2026-12-23 under round-robin, on four CPUs after one came back online: a test thread that polled every 5 ms from that CPU held it at one spinner beside two CPUs with three, with a look every 32 ms and no take, for a second. With the polling thread on another CPU and asleep, the CPUs differ by at most one.
 
 **Cause**
-`deactivate()` and the two paths that move a thread to another CPU (`Scheduler::Current::deactivate()`'s own hand-over and `steal_work_from()`'s fallback) go through `find_active_scheduler_for()`, which takes the target's lock and tests Active under it. The wake-up path was written before that existed and was left with the comment of the plan.
+The load a look compares is the weight queued at that instant, and the instant is not independent of it: a wake is what preempts.
 
 **Change**
-The author's, with options: place the thread through `find_active_scheduler_for()` in `unpark_thread()` and `do_unpark_thread()`, as the other two paths do (the lambda queues it and `unpark_preempt()`s it under the target's lock); or test `is_state_active()` under the lock in `do_unpark_thread()` and re-select on a miss. None is chosen.
+The author's, with options to put to the user: look before the woken thread is counted, or compare a sampled load in place of the queue's weight (`Scheduler::load()` is the one place a look reads it).
 
 **Reference**
-Zircon `Scheduler::UnblockCommon()` (`kernel/kernel/scheduler.cc`, local checkout) loops: `FindTargetCpu()`, take that scheduler's lock, insert the thread only `if (target->IsSchedulerActiveLocked())`, otherwise count a retry (`IncFindTargetCpuRetriesKcounter()`) and choose again. That is the re-check under the lock that the wake-up path here lacks.
+Linux balances from the tick on a decayed average (`sched_balance_trigger()`, PELT), not from a wake's preemption; bodies not read for this item.
 
 **Acceptance**
-`hotplug.test` with a thread that wakes every few hundred microseconds on the CPU being taken offline never leaves it unserved (a counter of wakes against runs), or the item is closed by the wake-up path using `find_active_scheduler_for()`.
+The observation above, with the polling thread left on the CPU that came back: the CPUs differ by at most one within a second.
+
+## 40. An idle CPU took one thread of twenty where its share was two, once
+
+**Severity**
+Low: one failure of a test, not reproduced.
+
+**Symptom**
+`Steal.IdleCpuTakesQueuedThreadsByNodeAndAffinity` failed at "the idle CPU takes its share of the mean" (`took 1 of 20, the mean over 8 CPUs allows 2 to 2, batch 4`), on 2026-12-23, Fair build, eight CPUs, in the fifth round of a batch. 60 runs in a row afterwards did not repeat it. The baseline records the same test failing now and then under Fair (`docs/changes/261223/kernel-task.md`). On 2026-12-24 it failed the other way, under round-robin on four CPUs (`took 3 of 8, the mean over 4 CPUs allows 2 to 2`), once in about 21 runs of every test, and not in 80 runs of the steal tests alone. Not item 36: only the thief's own idle thread looks in that round.
+
+**Cause**
+Not established. A thread running on the thief as it looks would give this figure: the thief is then not idle, and what it is short of the mean rounds down to one thread. Item 39 is the same reading of an instant.
+
+**Change**
+Log the thief's load and the mean the look used when the count is out, and run until it fails.
+
+**Reference**
+None, this project's own test.
+
+**Acceptance**
+A failing run whose figures name the cause, or 500 runs on eight CPUs without one.
+
+## 41. A test reschedules while it holds its own PI lock
+
+**Severity**
+Low: a test, which fails only if the CPU has another thread to switch to at that instant.
+
+**Symptom**
+None seen. `ChainLockTransaction.AGuardOnAChainLockIsATransaction` calls `Scheduler::Current::reschedule()` inside a guard on the caller's PI lock. A running thread keeps that lock into `switch_context()`, where `ChainLockTransaction::set_aside()` asserts that no chain lock is held. Read on 2026-12-24, not run.
+
+**Cause**
+The test is older than the rule that a switch carries no held chain lock, or the rule was written without it: `reschedule()` asks for no chain lock, and only this test holds one.
+
+**Change**
+Drop the half of the test about a reschedule. Step 4 of `.agents/tasks/sched-block-unlocked/DESIGN.md` already plans that.
+
+**Reference**
+None, this project's own test.
+
+**Acceptance**
+No test calls `reschedule()` with a chain lock held.
+
+## 42. A second discipline would find the scheduler taking there to be one
+
+**Severity**
+Low: nothing implements Deadline, so none of this can happen today.
+
+**Symptom**
+Read on 2026-12-24, not run.
+- A thread nominated by a directed yield is picked before any rank is asked, and that pick also answers the request a higher thread raised.
+- A running thread moved to a lower discipline is compared with itself by `preempt_if_needed()`, so a higher thread that waits is not looked for.
+- A running thread that changes discipline is never taken off the old one's notion of the running thread, and is enqueued with `Restore` in one that saved nothing for it.
+- `Fair::enqueue_thread()` and `dequeue_thread()` charge the running thread whatever its discipline.
+- `RunQueue::for_each_thread()` walks the Normal queue only, so taking a CPU offline and stealing pass the others by, while stealing chooses its victim by a load that counts them.
+- A wait queue is ordered without rank.
+
+**Cause**
+Each was written with one discipline in the build.
+
+**Change**
+To be settled by the design of the second discipline. Priority inheritance across disciplines is F6 in `.agents/tasks/sched-core/DESIGN.md`.
+
+**Reference**
+None looked up.
+
+**Acceptance**
+Tests with a running and a waiting thread of each discipline, for each operation above.

@@ -47,8 +47,8 @@
 
 #include <arch/auto_interrupt_disabler.hpp>
 #include <arch/spin_hint.hpp>
-#include <concurrent/chain_lock.hpp>
 #include <heap/new.hpp>
+#include <kconcurrent/chain_lock_transaction.hpp>
 #include <ktest/ktest.hpp>
 #include <logz4/log.hpp>
 
@@ -85,6 +85,55 @@ namespace {
                   duration_cast<Microseconds>(elapsed).count());
         EXPECT_EQ(status, Status::TimeOut, "a wait that nothing signals times out");
         EXPECT_TRUE(elapsed >= TIMEOUT, "and not before its deadline");
+    }
+
+    /// What a park's check saw when it ran.
+    struct CheckSeen {
+        task::WaitQueue &queue;
+        task::Thread &current;
+        usize runs = 0;
+        bool under_both_locks = false;
+    };
+
+    TA_NO_THREAD_SAFETY_ANALYSIS
+    auto look(CheckSeen &seen) -> void {
+        ++seen.runs;
+        seen.under_both_locks =
+            seen.queue.get_lock().lock().is_held() && seen.current.get_pi_lock().lock().is_held();
+    }
+
+    KTEST(WaitQueue, AParkWhoseCheckAnswersDoesNotPark) {
+        task::WaitQueue queue;
+        auto *const current = task::Thread::Current::get();
+        CheckSeen seen{queue, *current};
+        auto const status =
+            queue.park_thread(current, time::Deadline::infinite(), task::ThreadSignals::None,
+                              task::Interruptible::No, [&seen]() -> ustl::Option<Status> {
+                                  look(seen);
+                                  return ustl::some(Status::ShouldWait);
+                              });
+
+        EXPECT_EQ(status, Status::ShouldWait, "the wait ends with what the check answered");
+        EXPECT_EQ(seen.runs, 1u);
+        EXPECT_TRUE(seen.under_both_locks, "the check runs under both locks");
+        EXPECT_TRUE(current->waiter_state().wait_queue() == nullptr, "nothing was queued");
+    }
+
+    KTEST(WaitQueue, AParkWhoseCheckAnswersNothingParks) {
+        task::WaitQueue queue;
+        auto *const current = task::Thread::Current::get();
+        CheckSeen seen{queue, *current};
+        auto const deadline = time::Deadline::at(time::SteadyClock::now() + TIMEOUT);
+        auto const status =
+            queue.park_thread(current, deadline, task::ThreadSignals::None, task::Interruptible::No,
+                              [&seen]() -> ustl::Option<Status> {
+                                  look(seen);
+                                  return ustl::none();
+                              });
+
+        EXPECT_EQ(status, Status::TimeOut, "the wait ends at its deadline");
+        EXPECT_EQ(seen.runs, 1u);
+        EXPECT_TRUE(current->waiter_state().wait_queue() == nullptr, "the back-pointer is clear");
     }
 
     KTEST(WaitQueue, OwnedWaitTimesOut) {
@@ -151,8 +200,6 @@ namespace {
             delete c;
             FAIL("spawn the waiter");
         }
-        // detach() and resume() separately: detach_and_resume() is declared
-        // but has no definition yet.
         auto _ = waiter->detach();
         auto _ = waiter->resume();
 
@@ -258,20 +305,20 @@ namespace {
     }
 
     /// The older walk of a chain that goes through the waiter: its queue
-    /// first, then the waiter's own PI lock, both under a token drawn before
+    /// first, then the waiter's own PI lock, both in a transaction begun before
     /// the wake's own. It waits, with both CPUs' interrupts as they are, for
     /// the wake to find the queue held, so that "the wake gave way" is what
     /// let it have the thread's lock and not luck.
     auto older_walk(void *arg) -> i32 {
         auto &c = *static_cast<GiveWayCase *>(arg);
-        auto const token = concurrent::ChainLockTokenGenerator::next();
 
         {
             arch::AutoInterruptDisabler const no_interrupts;
+            kconcurrent::ChainLockTransaction transaction;
             auto &queue_lock = c.queue.get_lock().lock();
             auto &thread_lock = c.waiter->get_pi_lock().lock();
 
-            c.queue_result = queue_lock.acquire_in_chain(token);
+            c.queue_result = queue_lock.acquire_in_chain();
             c.walk_began.store(true, std::memory_order_release);
 
             if (c.queue_result == Result::Ok) {
@@ -285,9 +332,9 @@ namespace {
 
                 // The wake holds this lock and has asked for the queue, or
                 // is about to hold it. It is younger, so it must give way.
-                c.thread_result = thread_lock.acquire_in_chain(token);
+                c.thread_result = thread_lock.acquire_in_chain();
                 if (c.thread_result == Result::Ok) {
-                    c.thread_lock_is_the_walks = thread_lock.held_token() == token;
+                    c.thread_lock_is_the_walks = thread_lock.is_held_by_transaction();
                     release_lock(thread_lock);
                 }
                 release_lock(queue_lock);

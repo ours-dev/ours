@@ -3,14 +3,16 @@
 //
 // Under Fair, a change of a thread's weight makes its CPU pick again if the change is what puts a
 // waiting thread ahead of the running one, and otherwise leaves the CPU alone
-// (Fair::profile_changed_preempt()). What everyone is owed is kept across the change, so only the
+// (Fair::evaluate_preempt()). What everyone is owed is kept across the change, so only the
 // thread's own deadline moves: nearer when it gets heavier, farther when it gets lighter.
 //
 // Two threads of the same weight that never stop share a CPU, and take turns of a whole request. A
 // thread that starts its turn owed nothing owes from then on, and goes on all the same: the other
 // one has had the CPU before and waits for its turn. A thread that starts owed half a request is
 // owed until its turn ends, and the other one owes. In the middle of a turn of either kind one of
-// the two gets another weight, from another CPU.
+// the two gets another weight, from another CPU. What the running thread does then is judged by the
+// CPU time it goes on for, not by the clock: a machine may let either CPU stand still for longer
+// than a slice.
 //
 //   FairProfile.AWaitingThreadMadeHeavierRunsAtOnce: it is owed service. This is the owner of a
 //   lock that a heavier thread has come to wait for on another CPU.
@@ -39,19 +41,23 @@
 #include <ours/task/thread.hpp>
 #include <ours/time/clock.hpp>
 
+#include <algorithm>
 #include <atomic>
 
 #include "scheduler_test_access.hpp"
+#include "turn_log.hpp"
 #include <arch/spin_hint.hpp>
 #include <heap/new.hpp>
 #include <ktest/ktest.hpp>
 #include <logz4/log.hpp>
+#include <ustl/option.hpp>
 
 namespace ours {
 namespace {
     using task::SchedDuration;
     using task::SchedulerTestAccess;
     using task::Thread;
+    using task::TurnLog;
     using time::SteadyClock;
 
     constexpr CpuNum WORKERS_CPU = 1;
@@ -62,17 +68,15 @@ namespace {
 
     constexpr usize SPINNERS = 2;
     constexpr usize TRIALS = 4;
-    /// How many trials a machine that stood still may spoil.
-    constexpr usize SPOILT_TRIALS_ALLOWED = 1;
-    constexpr auto JOIN_WITHIN = Seconds(20);
-
-    constexpr auto BETWEEN_SAMPLES = Milliseconds(1);
-    /// Many turns of a slice each.
-    constexpr usize SAMPLES_FOR_A_TURN = 2000;
+    /// How many trials are run at most to have TRIALS of them fit to be judged.
+    constexpr usize ATTEMPTS = 8 * TRIALS;
+    constexpr auto WAIT_WITHIN = Seconds(20);
+    constexpr auto POLL_INTERVAL = Milliseconds(1);
     /// Into a turn of 64 ms, so that the running thread has used a quarter of its request and the
     /// CPU does not pick by itself before the trial is over.
     constexpr auto INTO_THE_TURN = Milliseconds(16);
-    /// Far more than a reschedule takes, far less than what is left of the turn.
+    /// CPU time for the running thread to go on for: far more than a reschedule takes, far less than
+    /// what is left of the turn.
     constexpr auto AT_ONCE = Milliseconds(4);
 
     /// At equal weights half of what a thread runs is more than its share. At the heavier weight it
@@ -95,14 +99,14 @@ namespace {
 
     struct Case {
         std::atomic<bool> stop{false};
+        TurnLog turns{WORKERS_CPU};
         Thread *spinners[SPINNERS]{};
         usize num_spinners = 0;
     };
 
     /// What a change of weight came to.
     struct Outcome {
-        bool is_judged = false;
-        bool has_switched = false;
+        TurnLog::Response response = TurnLog::Response::Unclear;
         usize reschedules = 0;
         /// CPU time by which the running thread's debt grew from the start of its turn until just
         /// after the change.
@@ -110,15 +114,16 @@ namespace {
     };
 
     auto spinner_routine(void *const arg) -> i32 {
-        auto const &c = *static_cast<Case const *>(arg);
+        auto &c = *static_cast<Case *>(arg);
         while (!c.stop.load(std::memory_order_acquire)) {
+            c.turns.look();
             arch::spin_hint();
         }
         return 0;
     }
 
     auto join(Thread *const thread) -> bool {
-        return thread->join(nullptr, time::Deadline::at(SteadyClock::now() + JOIN_WITHIN)) ==
+        return thread->join(nullptr, time::Deadline::at(SteadyClock::now() + WAIT_WITHIN)) ==
                Status::Ok;
     }
 
@@ -163,77 +168,114 @@ namespace {
         return lag >= REQUEST / 3 && lag <= REQUEST * 11 / 20;
     }
 
-    /// Waits for a turn of the kind |turn| to start. |thread| is null if none came.
-    auto wait_for_a_turn(Turn const turn) -> SchedulerTestAccess::Running {
-        auto last = SchedulerTestAccess::running(WORKERS_CPU);
-        for (usize sample = 0; sample < SAMPLES_FOR_A_TURN; ++sample) {
-            sleep_for(BETWEEN_SAMPLES);
-            auto const now = SchedulerTestAccess::running(WORKERS_CPU);
-            if (now.thread != nullptr && last.thread != nullptr && now.thread != last.thread &&
-                now.switches == last.switches + 1 && is_a_start_of(turn, now.lag)) {
-                return now;
+    template <typename Condition>
+    auto poll_until(Condition const &condition) -> bool {
+        auto const deadline = SteadyClock::now() + WAIT_WITHIN;
+        while (!condition()) {
+            if (SteadyClock::now() >= deadline) {
+                return false;
             }
-            last = now;
+            sleep_for(POLL_INTERVAL);
         }
-        return {};
+        return true;
     }
 
-    /// Gives one of the two the weight of |priority| in the middle of a turn, and looks at the CPU
-    /// AT_ONCE after.
-    auto change_in_a_turn(Turn const turn, Who const who, usize const priority) -> Outcome {
-        auto *const c = start();
-        if (c == nullptr) {
-            return {};
+    /// Waits for a turn of the kind |turn| to start, and answers which it is.
+    auto wait_for_a_turn(TurnLog const &turns, Turn const turn) -> ustl::Option<usize> {
+        return turns.spin_until_a_start(
+            [turn](SchedDuration const lag) { return is_a_start_of(turn, lag); }, WAIT_WITHIN);
+    }
+
+    /// Gives |thread| the weight of |priority|, and waits for what the running thread does. Nothing
+    /// if the turn |index| was over before, or no longer what |kind| has it: late in a turn that
+    /// started owed, the running thread owes and the one that waits is owed.
+    auto change(TurnLog const &turns, usize const index, Turn const kind, Thread &thread,
+                usize const priority) -> ustl::Option<Outcome> {
+        Outcome outcome;
+        auto const sent = SchedulerTestAccess::num_profile_reschedules(WORKERS_CPU);
+        auto const before = turns.mark();
+        thread.override_base_profile(task::BaseProfile(static_cast<i32>(priority)));
+        auto const changed = SchedulerTestAccess::running(WORKERS_CPU);
+        auto const after = turns.mark();
+        outcome.reschedules = SchedulerTestAccess::num_profile_reschedules(WORKERS_CPU) - sent;
+        if (before.turn != index) {
+            return ustl::NONE;
+        }
+        if (kind == Turn::Owed &&
+            turns.owed_at({.turn = index, .at = after.at}) <= SchedDuration{0}) {
+            return ustl::NONE;
         }
 
-        Outcome outcome;
-        auto const started = wait_for_a_turn(turn);
-        if (c->num_spinners == SPINNERS && started.thread != nullptr) {
-            sleep_for(INTO_THE_TURN);
-            auto *thread = started.thread;
-            if (who == Who::Waiting) {
-                thread = c->spinners[0];
-                if (thread == started.thread) {
-                    thread = c->spinners[1];
-                }
+        auto const &turn = turns.turn(index);
+        if (changed.thread == turn.thread) {
+            outcome.debt_added =
+                task::to_real_time(turn.lag, task::priority_to_weight(task::DEFAULT_PRIORITY)) -
+                task::to_real_time(changed.lag, changed.weight);
+        }
+        auto _ = poll_until([&turns, &before, &after, &outcome] {
+            auto const response = turns.response(before, after, AT_ONCE);
+            if (response) {
+                outcome.response = *response;
             }
-            auto const sent = task::Scheduler::Current::num_profile_reschedules(WORKERS_CPU);
-            auto const before = SchedulerTestAccess::running(WORKERS_CPU);
-            thread->override_base_profile(task::BaseProfile(static_cast<i32>(priority)));
-            auto const changed = SchedulerTestAccess::running(WORKERS_CPU);
-            sleep_for(AT_ONCE);
-            auto const after = SchedulerTestAccess::running(WORKERS_CPU);
+            return static_cast<bool>(response);
+        });
+        return outcome;
+    }
 
-            outcome.is_judged = before.switches == started.switches;
-            if (changed.thread == started.thread) {
-                outcome.debt_added = task::to_real_time(started.lag, started.weight) -
-                                     task::to_real_time(changed.lag, changed.weight);
+    /// Gives one of the two the weight of |priority| in the middle of a turn. Nothing if there was
+    /// no such turn, or the change came too late in it.
+    auto change_in_a_turn(Turn const turn, Who const who, usize const priority)
+        -> ustl::Option<Outcome> {
+        auto *const c = start();
+        if (c == nullptr) {
+            return ustl::NONE;
+        }
+
+        ustl::Option<Outcome> outcome;
+        if (c->num_spinners == SPINNERS) {
+            auto const index = wait_for_a_turn(c->turns, turn);
+            if (index && c->turns.spin_into(*index, INTO_THE_TURN)) {
+                auto const is_the_one = [c, who, index](Thread const *const spinner) {
+                    return (spinner == c->turns.turn(*index).thread) == (who == Who::Running);
+                };
+                auto *const thread = *std::ranges::find_if(c->spinners, is_the_one);
+                outcome = change(c->turns, *index, turn, *thread, priority);
             }
-            outcome.has_switched = after.switches != before.switches;
-            outcome.reschedules =
-                task::Scheduler::Current::num_profile_reschedules(WORKERS_CPU) - sent;
         }
         // One that does not end is reported as no outcome; its state is leaked.
         if (!finish(c)) {
-            return {};
+            return ustl::NONE;
         }
         return outcome;
     }
 
-    /// Makes the change TRIALS times, and says whether the CPU did as |switches| has it.
+    /// Makes the change until TRIALS trials were fit to be judged, ATTEMPTS times at most, and says
+    /// whether the CPU did as |expected| in every one of them.
     auto judge(char const *const what, Turn const turn, Who const who, usize const priority,
-               bool const switches) -> bool {
-        usize as_expected = 0;
-        for (usize trial = 0; trial < TRIALS; ++trial) {
+               TurnLog::Response const expected) -> bool {
+        auto const gives_way = expected == TurnLog::Response::GaveWay;
+        usize judged = 0;
+        usize right = 0;
+        for (usize attempt = 0; attempt < ATTEMPTS && judged < TRIALS; ++attempt) {
             auto const outcome = change_in_a_turn(turn, who, priority);
-            log::info("fairprofile: {}: judged {}, {} reschedules, switched {}", what,
-                      outcome.is_judged, outcome.reschedules, outcome.has_switched);
-            if (outcome.is_judged && outcome.has_switched == switches &&
-                outcome.reschedules == static_cast<usize>(switches)) {
-                as_expected += 1;
+            if (!outcome) {
+                log::info("fairprofile: {}: the change came too late in the turn", what);
+                continue;
+            }
+            log::info("fairprofile: {}: {} reschedules, the running thread {}", what,
+                      outcome->reschedules, TurnLog::name_of(outcome->response));
+            if (outcome->response == TurnLog::Response::Unclear) {
+                continue;
+            }
+            judged += 1;
+            if (outcome->response == expected &&
+                outcome->reschedules == static_cast<usize>(gives_way)) {
+                right += 1;
             }
         }
-        return as_expected + SPOILT_TRIALS_ALLOWED >= TRIALS;
+        log::info("fairprofile: {}: {} trials were fit to be judged, {} went right", what, judged,
+                  right);
+        return right == TRIALS;
     }
 
     auto can_run() -> bool {
@@ -247,7 +289,8 @@ namespace {
         if (!can_run()) {
             KTEST_SKIP("needs a second CPU");
         }
-        EXPECT_TRUE(judge("waiting, owed, heavier", Turn::Even, Who::Waiting, HEAVY_PRIORITY, true),
+        EXPECT_TRUE(judge("waiting, owed, heavier", Turn::Even, Who::Waiting, HEAVY_PRIORITY,
+                          TurnLog::Response::GaveWay),
                     "a thread that is owed service takes the CPU when it gets heavier");
     }
 
@@ -258,9 +301,9 @@ namespace {
         if (!can_run()) {
             KTEST_SKIP("needs a second CPU");
         }
-        EXPECT_TRUE(
-            judge("running, owing, lighter", Turn::Even, Who::Running, LIGHT_PRIORITY, true),
-            "a thread that owes service gives the CPU up when it gets lighter");
+        EXPECT_TRUE(judge("running, owing, lighter", Turn::Even, Who::Running, LIGHT_PRIORITY,
+                          TurnLog::Response::GaveWay),
+                    "a thread that owes service gives the CPU up when it gets lighter");
     }
 
     KTEST(FairProfile, TheRunningThreadMadeHeavierGoesOn) {
@@ -270,9 +313,9 @@ namespace {
         if (!can_run()) {
             KTEST_SKIP("needs a second CPU");
         }
-        EXPECT_TRUE(
-            judge("running, owing, heavier", Turn::Even, Who::Running, HEAVY_PRIORITY, false),
-            "a thread keeps its turn when it gets heavier");
+        EXPECT_TRUE(judge("running, owing, heavier", Turn::Even, Who::Running, HEAVY_PRIORITY,
+                          TurnLog::Response::WentOn),
+                    "a thread keeps its turn when it gets heavier");
     }
 
     KTEST(FairProfile, AWaitingThreadMadeLighterWaits) {
@@ -282,9 +325,9 @@ namespace {
         if (!can_run()) {
             KTEST_SKIP("needs a second CPU");
         }
-        EXPECT_TRUE(
-            judge("waiting, owed, lighter", Turn::Even, Who::Waiting, LIGHT_PRIORITY, false),
-            "a thread that gets lighter waits for its turn");
+        EXPECT_TRUE(judge("waiting, owed, lighter", Turn::Even, Who::Waiting, LIGHT_PRIORITY,
+                          TurnLog::Response::WentOn),
+                    "a thread that gets lighter waits for its turn");
     }
 
     KTEST(FairProfile, AWaitingThreadThatOwesWaits) {
@@ -294,9 +337,9 @@ namespace {
         if (!can_run()) {
             KTEST_SKIP("needs a second CPU");
         }
-        EXPECT_TRUE(
-            judge("waiting, owing, heavier", Turn::Owed, Who::Waiting, HEAVY_PRIORITY, false),
-            "a thread that owes service does not run by getting heavier");
+        EXPECT_TRUE(judge("waiting, owing, heavier", Turn::Owed, Who::Waiting, HEAVY_PRIORITY,
+                          TurnLog::Response::WentOn),
+                    "a thread that owes service does not run by getting heavier");
     }
 
     KTEST(FairProfile, TheTimeBeforeAChangeCountsAtTheOldWeight) {
@@ -307,16 +350,21 @@ namespace {
             KTEST_SKIP("needs a second CPU");
         }
 
+        usize judged = 0;
         usize in_full = 0;
-        for (usize trial = 0; trial < TRIALS; ++trial) {
+        for (usize attempt = 0; attempt < ATTEMPTS && judged < TRIALS; ++attempt) {
             auto const outcome = change_in_a_turn(Turn::Even, Who::Running, HEAVY_PRIORITY);
-            log::info("fairprofile: judged {}, the change found a debt of {} us", outcome.is_judged,
-                      outcome.debt_added.raw() / 1000);
-            if (outcome.is_judged && outcome.debt_added >= DEBT_AT_THE_OLD_WEIGHT) {
+            if (!outcome || outcome->response != TurnLog::Response::WentOn) {
+                continue;
+            }
+            log::info("fairprofile: the change found a debt of {} us",
+                      outcome->debt_added.raw() / 1000);
+            judged += 1;
+            if (outcome->debt_added >= DEBT_AT_THE_OLD_WEIGHT) {
                 in_full += 1;
             }
         }
-        EXPECT_GE(in_full + SPOILT_TRIALS_ALLOWED, TRIALS,
+        EXPECT_EQ(in_full, TRIALS,
                   "what the thread ran before the change is not charged at the new weight");
     }
 } // namespace

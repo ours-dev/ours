@@ -1,162 +1,202 @@
 /// SPDX-License-Identifier: MIT
 /// Copyright (c) 2026 ours Developers
 //
-// Preempt.SlicesEndAtTheDeadline: a slice ends at its CPU's preemption
-// deadline, a slot in the CPU's timer queue, and nothing else ends it (step 3
-// of .agents/tasks/archive/2610/idle-power/PLAN.md). What it checks, over one second on a
-// quiet machine:
+// Preempt.SlicesEndAtTheDeadline: a slice ends at its CPU's preemption deadline, a slot in the
+// CPU's timer queue, and nothing else ends it. Two threads spin on the highest online CPU for a
+// second, and each looks around all the while, with interrupts off. What it checks:
 //
-//   - two threads spinning on the highest online CPU take turns, and every
-//     turn ends within a little of one slice: none runs on, which no tick
-//     would stop now, and most are a whole slice long;
-//   - a timer armed as a turn begins, due long before the slice ends, fires on
-//     time: the device is armed for the earlier of the two;
-//   - no other CPU passes preemption deadlines at the rate of its slices: an
-//     idle thread has no slice, so an idle CPU is woken by its timers alone;
-//   - two threads handing a token back and forth on that CPU set its
-//     deadline once per switch: a switch consumes the request for it, and no
-//     second reschedule follows to pick the same thread again.
+//   - the CPU's deadline is set whenever a spinner runs, never more than a slice ahead, and the
+//     device is armed for it or for something earlier: a CPU whose deadline has passed picks anew
+//     before a thread runs on;
+//   - a spinner goes on after its slice only while the one that waits owes service. Under
+//     round-robin nobody owes any, so the CPU is handed over every time;
+//   - the two take turns, and most turns are a whole slice long;
+//   - a timer due before the slice ends has the device armed for it, and fires;
+//   - no other CPU passes preemption deadlines at the rate of its slices: an idle thread has no
+//     slice, so an idle CPU is woken by its timers alone;
+//   - two threads handing a token back and forth on that CPU set its deadline once per switch: a
+//     switch consumes the request for it, and no second reschedule follows to pick the same thread
+//     again.
 //
-// A turn is seen from inside the spinner: a jump of more than GAP between two
-// readings of the clock is a time it did not run, and the stretch between two
-// jumps is one turn.
+// How long a turn lasts at most is not judged. It ends once the timer interrupt has come, and how
+// late that is is the machine's doing: a host puts off the timers of an emulated CPU, or lets it
+// stand still for longer than a slice. Under Fair what one spinner ran too long is given back to
+// the other, so that one is late by both. How late a timer fires is the Timer suite's to judge.
 //
-// Why an in-kernel test: the preemption deadline is the scheduler's and the
-// timer queue's own counters, and the turns are only visible from a thread
-// that the scheduler in question preempts -- a host test can neither see the
-// counters nor be preempted by them.
+// Why an in-kernel test: the preemption deadline is the scheduler's and the timer queue's own, and
+// what holds at each moment of a turn is only visible from a thread that the scheduler in question
+// preempts.
 #include <ours/cpu.hpp>
 #include <ours/cpu_mask.hpp>
 #include <ours/mm/alloc_flags.hpp>
 #include <ours/sync/semaphore.hpp>
 #include <ours/task/scheduler_common.hpp>
 #include <ours/task/thread.hpp>
-#include <ours/time/cfg.hpp>
 #include <ours/time/clock.hpp>
-#include <ours/time/tick_device.hpp>
 #include <ours/time/timer.hpp>
 #include <ours/time/timer_queue.hpp>
 
 #include <algorithm>
 #include <atomic>
 
+#include "scheduler_test_access.hpp"
+#include "timer_queue_test_access.hpp"
+#include <arch/auto_interrupt_disabler.hpp>
+#include <arch/spin_hint.hpp>
 #include <heap/new.hpp>
 #include <ktest/ktest.hpp>
 #include <logz4/log.hpp>
 
 namespace ours {
 namespace {
+    using task::SchedulerTestAccess;
     using task::Thread;
+    using time::TimerQueueTestAccess;
 
     constexpr auto WINDOW = Milliseconds(1000);
     constexpr auto LOST_AFTER = Seconds(5);
-    /// A jump in the clock longer than this, seen by a spinner, is a time it
-    /// did not run. Far above an interrupt's cost, far below a slice.
-    constexpr auto GAP = Milliseconds(1);
-    /// How much later than the slice a turn may end with a one-shot device:
-    /// the interrupt's latency, the switch, and the host's own lateness in
-    /// waking an emulated CPU. A turn that missed its end runs a second slice,
-    /// which the bound stays under.
-    constexpr auto LATE_ONESHOT = Milliseconds(6);
-    /// How much shorter than its slices a turn may be and still count as a
-    /// whole one.
+    /// How much shorter than a slice a turn may be and still count as a whole one.
     constexpr auto EARLY = Milliseconds(1);
-    /// How many slices one spinner may run in a row: the CPU is handed over at
-    /// every slice's end. Under Fair the spinner that waits may owe a sliver of
-    /// service then, the difference between two timer latencies, and the one
-    /// running goes on until it no longer does (Fair::slice_left()), which the
-    /// lateness allowed below covers.
-    constexpr usize MAX_SLICES_IN_A_ROW = 1;
-    /// How far ahead the probe timer is due when a turn begins, and how late
-    /// it may fire with a one-shot device. A device armed for the slice's end
-    /// instead would make it late by the rest of the slice, a slice less
-    /// PROBE_IN, which the bound stays under.
+    /// How far ahead the probe timer is due. It is armed only while the slice has at least
+    /// PROBE_BEFORE left, so that it is the earlier of the two by far.
     constexpr auto PROBE_IN = Milliseconds(1);
-    constexpr auto PROBE_LATE = Milliseconds(4);
-    static_assert(LATE_ONESHOT + EARLY < task::TARGETED_LATENCY,
-                  "a turn of two slices would pass as one that ended late");
-    static_assert(PROBE_IN + PROBE_LATE < task::TARGETED_LATENCY,
-                  "a timer held to the slice's end would pass as one on time");
+    constexpr auto PROBE_BEFORE = Milliseconds(4);
+    static_assert(PROBE_IN < PROBE_BEFORE && PROBE_BEFORE < task::TARGETED_LATENCY,
+                  "the probe is due within a slice");
     /// How many preemption deadlines another CPU may pass in the window: what
     /// runs there may outlast a slice now and then. An idle thread given a
     /// slice would pass one every slice.
     constexpr auto MAX_OTHER_PASSES = static_cast<u64>(WINDOW / task::TARGETED_LATENCY / 8);
-    constexpr usize MAX_TURNS = 256;
     constexpr usize NUM_SPINNERS = 2;
 
-    /// One spinner's turns, in the order it had them. Written by the spinner
-    /// only, read once it is joined.
-    struct Spinner {
-        Duration turns[MAX_TURNS];
-        usize num_turns = 0;
+    constexpr auto SLICE = Nanoseconds(task::scheduling_period().raw());
+
+    /// What a spinner sees of its CPU at one moment.
+    struct Look {
+        TimePoint<> at;
+        TimePoint<> deadline;
+        /// What the CPU's timer device is armed for.
+        TimePoint<> armed_for;
+        u64 num_passed = 0;
+        usize num_switches = 0;
     };
 
-    /// The test's state, on the heap and freed only once every thread and
-    /// the timer that read it are done with it.
+    /// What the spinners saw over the window.
+    struct Findings {
+        usize num_turns = 0;
+        usize num_whole = 0;
+        /// Looks that found no deadline, or one more than a slice ahead.
+        usize num_unbounded = 0;
+        /// Looks that found the device armed for later than the deadline.
+        usize num_unarmed = 0;
+        /// Deadlines that passed with a spinner going on, and those of them after which the one
+        /// that waits owed nothing.
+        usize num_went_on = 0;
+        usize num_kept_waiting = 0;
+    };
+
+    struct Probe {
+        std::atomic<bool> wanted{false};
+        time::Timer timer;
+        TimePoint<> due;
+        /// What the device was armed for once the timer was.
+        TimePoint<> armed_for = INFINITE_TIME;
+        std::atomic<bool> fired{false};
+        TimePoint<> fired_at;
+    };
+
+    /// The test's state, on the heap and freed only once every thread and the timer that read it
+    /// are done with it.
     struct State {
         std::atomic<bool> stop{false};
-        Spinner spinners[NUM_SPINNERS];
+        CpuNum cpu = INVALID_CPU_NUM;
+        Thread *spinners[NUM_SPINNERS]{};
+        Probe probe;
 
-        /// Set once: the next spinner to begin a turn arms the probe.
-        std::atomic<bool> probe_wanted{false};
-        time::Timer probe;
-        TimePoint<> probe_due;
-        std::atomic<bool> probe_fired{false};
-        TimePoint<> probe_fired_at;
+        /// Below: written by the spinners with interrupts off. They share a CPU, so one look is
+        /// over before another begins. Read once both are joined.
+        Findings findings;
+        Thread const *runner = nullptr;
+        TimePoint<> turn_began;
+        Look last;
     };
 
-    struct SpinnerArg {
-        State *state;
-        Spinner *spinner;
-    };
-    SpinnerArg SPINNER_ARGS[NUM_SPINNERS];
-
-    auto probe_expired(State *const state, time::Timer *) -> time::Timer::HandlerResult {
-        state->probe_fired_at = time::SteadyClock::now();
-        state->probe_fired.store(true, std::memory_order_release);
+    auto probe_expired(Probe *const probe, time::Timer *) -> time::Timer::HandlerResult {
+        probe->fired_at = time::SteadyClock::now();
+        probe->fired.store(true, std::memory_order_release);
         return time::Timer::HandlerResult::Handled;
     }
 
-    /// Arms the probe on the calling CPU's queue.
-    auto arm_probe(State *const state) -> void {
-        state->probe_due = time::SteadyClock::now() + PROBE_IN;
-        state->probe.activate(time::Deadline::at(state->probe_due), probe_expired, state);
+    /// Arms the probe on the calling CPU's queue, with interrupts off.
+    auto arm_probe(Probe &probe) -> void {
+        probe.due = time::SteadyClock::now() + PROBE_IN;
+        probe.timer.activate(time::Deadline::at(probe.due), probe_expired, &probe);
+        probe.armed_for = time::TimerQueue::get().armed_deadline();
     }
 
-    /// Records a turn each time it comes back after a jump: the one that
-    /// ended at the last reading before the jump.
-    auto spinner_routine(void *const arg) -> i32 {
-        auto &[state, spinner] = *static_cast<SpinnerArg *>(arg);
-        auto turn_began = time::SteadyClock::now();
-        auto last = turn_began;
-        while (!state->stop.load(std::memory_order_acquire)) {
-            auto const now = time::SteadyClock::now();
-            if (now - last > GAP) {
-                if (spinner->num_turns < MAX_TURNS) {
-                    spinner->turns[spinner->num_turns] = last - turn_began;
-                    spinner->num_turns += 1;
-                }
-                turn_began = now;
-                // With the whole slice ahead, so that the probe is due far
-                // from its end.
-                if (state->probe_wanted.exchange(false, std::memory_order_acq_rel)) {
-                    arm_probe(state);
+    /// Whether a spinner waits on the CPU that does not owe service, as of the last charge.
+    auto is_one_kept_waiting(State const &state) -> bool {
+        auto const waiting = SchedulerTestAccess::waiting_requests(state.cpu);
+        return std::any_of(waiting.entries, waiting.entries + waiting.count,
+                           [&state](auto const &entry) {
+                               return std::ranges::contains(state.spinners, entry.thread) &&
+                                      entry.lag >= task::SchedDuration{0};
+                           });
+    }
+
+    /// Looks at the CPU from |self|, the spinner that runs, and adds to the findings.
+    auto look_around(State &state, Thread const *const self) -> void {
+        // The CPU takes no interrupt and picks no thread here, so all that is read belongs to one
+        // moment.
+        arch::AutoInterruptDisabler const no_interrupts;
+        auto &findings = state.findings;
+        auto const last = state.last;
+        Look const look{.at = time::SteadyClock::now(),
+                        .deadline = TimerQueueTestAccess::preemption_deadline(state.cpu),
+                        .armed_for = time::TimerQueue::get().armed_deadline(),
+                        .num_passed = time::TimerQueue::num_preemption_deadlines_passed(state.cpu),
+                        .num_switches = SchedulerTestAccess::num_switches(state.cpu)};
+        state.last = look;
+
+        if (look.deadline > look.at + SLICE) {
+            findings.num_unbounded += 1;
+        }
+        if (look.armed_for > look.deadline) {
+            findings.num_unarmed += 1;
+        }
+
+        if (state.runner != self) {
+            if (state.runner != nullptr) {
+                findings.num_turns += 1;
+                if (last.at - state.turn_began >= SLICE - EARLY) {
+                    findings.num_whole += 1;
                 }
             }
-            last = now;
+            state.runner = self;
+            state.turn_began = look.at;
+        } else if (look.num_passed != last.num_passed && look.num_switches == last.num_switches) {
+            // A switch in between is the other's turn: a CPU that stood still can end one before
+            // its spinner has looked.
+            findings.num_went_on += 1;
+            if (is_one_kept_waiting(state)) {
+                findings.num_kept_waiting += 1;
+            }
         }
-        return 0;
+
+        if (look.deadline > look.at + PROBE_BEFORE &&
+            state.probe.wanted.exchange(false, std::memory_order_acq_rel)) {
+            arm_probe(state.probe);
+        }
     }
 
-    auto spawn_pinned(SpinnerArg *const arg, CpuNum const cpu) -> Thread * {
-        auto *const thread =
-            Thread::spawn("preempt.test/spin", spinner_routine, arg, task::DEFAULT_PRIORITY);
-        if (thread == nullptr) {
-            return nullptr;
+    auto spinner_routine(void *const arg) -> i32 {
+        auto &state = *static_cast<State *>(arg);
+        auto const *const self = Thread::Current::get();
+        while (!state.stop.load(std::memory_order_acquire)) {
+            look_around(state, self);
+            arch::spin_hint();
         }
-        thread->set_cpu_affinity_hard(CpuMask::of(cpu));
-        auto _ = thread->resume();
-        return thread;
+        return 0;
     }
 
     /// The hand-off: |ping| takes the token to the second thread, |pong| back.
@@ -227,88 +267,66 @@ namespace {
         auto target = INVALID_CPU_NUM;
         online.for_each([&target](CpuNum const cpu) { target = cpu; });
 
-        auto const slice = Nanoseconds(task::scheduling_period().raw());
-        // A periodic tick finds a passed deadline at the next tick, not at it.
-        auto late = Duration(LATE_ONESHOT);
-        auto probe_late = Duration(PROBE_LATE);
-        if (time::TickDevice::Current::is_mode_periodic()) {
-            late += time::NSEC_PER_TICK;
-            probe_late += time::NSEC_PER_TICK;
-        }
-        log::info("preempt: CPU {}, slice {} us, late by at most {} us", target,
-                  slice.count() / 1000, late.count() / 1000);
-
         auto *const state = new (mm::ALLOC_KERNEL) State();
-        // On failure the state is never allocated, so there is nothing to
-        // unwind; on a later failure the test's state is leaked, which the
-        // old command's non-zero exit said too.
         ASSERT_NONNULL(state, "allocate the test's state");
+        state->cpu = target;
 
         u64 preempts_before[MAX_CPU];
         online.for_each([&preempts_before](CpuNum const cpu) {
             preempts_before[cpu] = time::TimerQueue::num_preemption_deadlines_passed(cpu);
         });
 
-        Thread *threads[NUM_SPINNERS]{};
-        auto spawned = true;
-        for (usize i = 0; i < NUM_SPINNERS; ++i) {
-            SPINNER_ARGS[i] = SpinnerArg{state, &state->spinners[i]};
-            threads[i] = spawn_pinned(&SPINNER_ARGS[i], target);
-            spawned &= threads[i] != nullptr;
+        // Both exist before either runs, so each can tell the other in the queue.
+        for (auto *&spinner: state->spinners) {
+            spinner =
+                Thread::spawn("preempt.test/spin", spinner_routine, state, task::DEFAULT_PRIORITY);
+            ASSERT_NONNULL(spinner, "spawn a spinner");
+            spinner->set_cpu_affinity_hard(CpuMask::of(target));
         }
-        EXPECT_TRUE(spawned, "two spinners start on the CPU");
+        for (auto *const spinner: state->spinners) {
+            auto _ = spinner->resume();
+        }
 
         // Halfway through, so that the two are taking turns by then.
         auto _ = Thread::Current::sleep_for(WINDOW / 2, task::Interruptible::No);
-        state->probe_wanted.store(true, std::memory_order_release);
+        state->probe.wanted.store(true, std::memory_order_release);
         auto _ = Thread::Current::sleep_for(WINDOW / 2, task::Interruptible::No);
 
         state->stop.store(true, std::memory_order_release);
         auto joined = true;
-        for (auto *const thread: threads) {
+        for (auto *const spinner: state->spinners) {
             joined &=
-                thread != nullptr &&
-                thread->join(nullptr, time::Deadline::at(time::SteadyClock::now() + LOST_AFTER)) ==
-                    Status::Ok;
+                spinner->join(nullptr, time::Deadline::at(time::SteadyClock::now() + LOST_AFTER)) ==
+                Status::Ok;
         }
-        EXPECT_TRUE(joined, "the spinners are joined");
+        // A spinner that did not end still uses the state, so it is leaked then.
+        ASSERT_TRUE(joined, "the spinners are joined");
 
-        // Each spinner's first turn is cut short by the other's arrival, a
-        // wakeup on its CPU, so only the later ones count.
-        auto num_turns = usize{0};
-        auto num_whole = usize{0};
-        auto longest = Duration::zero();
-        for (auto const &spinner: state->spinners) {
-            for (usize i = 1; i < spinner.num_turns; ++i) {
-                auto const turn = spinner.turns[i];
-                num_turns += 1;
-                auto is_whole = false;
-                for (usize slices = 1; slices <= MAX_SLICES_IN_A_ROW; ++slices) {
-                    auto const count = static_cast<i64>(slices);
-                    is_whole |= turn >= slice * count - EARLY && turn <= (slice + late) * count;
-                }
-                if (is_whole) {
-                    num_whole += 1;
-                }
-                longest = std::max(longest, turn);
-            }
-        }
-        log::info("preempt: {} turns, {} of them a whole number of slices, the longest {} us",
-                  num_turns, num_whole, longest.count() / 1000);
-        EXPECT_GE(num_turns, 4u, "the spinners take turns");
-        EXPECT_TRUE(longest <= (slice + late) * static_cast<i64>(MAX_SLICES_IN_A_ROW),
-                    "no turn runs past its slices");
-        EXPECT_TRUE(num_whole * 2 >= num_turns, "most turns are a whole number of slices");
+        auto const &findings = state->findings;
+        log::info("preempt: CPU {}, slice {} us: {} turns, {} of them a whole slice", target,
+                  SLICE.count() / 1000, findings.num_turns, findings.num_whole);
+        log::info("preempt: {} looks found no deadline within a slice, {} the device not armed",
+                  findings.num_unbounded, findings.num_unarmed);
+        log::info("preempt: a spinner went on after its slice {} times, {} of them with the other "
+                  "owing nothing",
+                  findings.num_went_on, findings.num_kept_waiting);
+        EXPECT_EQ(findings.num_unbounded, 0u,
+                  "a deadline within a slice is set whenever a spinner runs");
+        EXPECT_EQ(findings.num_unarmed, 0u, "the device is armed for the end of the slice");
+        EXPECT_EQ(findings.num_kept_waiting, 0u,
+                  "a spinner goes on after its slice only while the other owes service");
+        EXPECT_GE(findings.num_turns, 4u, "the spinners take turns");
+        EXPECT_TRUE(findings.num_whole * 2 >= findings.num_turns, "most turns are a whole slice");
 
-        auto const fired = state->probe_fired.load(std::memory_order_acquire);
-        auto probe_lateness = Duration{};
+        auto const &probe = state->probe;
+        auto const fired = probe.fired.load(std::memory_order_acquire);
         if (fired) {
-            probe_lateness = state->probe_fired_at - state->probe_due;
-            log::info("preempt: the probe timer fired {} us late", probe_lateness.count() / 1000);
+            log::info("preempt: the probe timer fired {} us late",
+                      (probe.fired_at - probe.due).count() / 1000);
         }
-        EXPECT_TRUE(fired && probe_lateness <= probe_late,
-                    "a timer due before the slice ends fires on time");
-        auto _ = state->probe.cancel();
+        EXPECT_TRUE(fired && probe.armed_for <= probe.due,
+                    "the device is armed for a timer due before the slice ends");
+        auto _ = state->probe.timer.cancel();
 
         auto others_quiet = true;
         online.for_each([&](CpuNum const cpu) {

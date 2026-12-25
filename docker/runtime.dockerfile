@@ -1,5 +1,5 @@
 # Boots ours under QEMU, for someone with Docker and nothing else. The disk and
-# the firmware come from `python3 tools/ours.py package`, which builds the
+# the firmware come from `./ours package`, which builds the
 # context this is run in.
 #
 #   docker run -it --rm ours:dev        Ctrl-A x leaves QEMU
@@ -13,7 +13,7 @@ RUN apt-get update \
 
 COPY code.fd vars.fd esp.img /ours/
 
-# The machine of scripts/qemu_boot.py. Arguments to `docker run` are added to
+# The machine of `./ours qemu`. Arguments to `docker run` are added to
 # QEMU's.
 ENTRYPOINT ["qemu-system-x86_64", \
     "-M", "q35", "-cpu", "Nehalem", "-m", "512", "-smp", "4", \

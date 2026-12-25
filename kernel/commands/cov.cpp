@@ -2,7 +2,7 @@
 /// Copyright (c) 2026 ours Developers
 //
 // `cov dump`: prints the kernel's source-based coverage counters as a raw profile, in text lines
-// that scripts/cov_kernel.py turns back into a file llvm-profdata reads. The profile is built by
+// that `./ours coverage kernel` turns back into a file llvm-profdata reads. The profile is built by
 // //system/lib/profdata; this file is the console's side of it.
 //
 // Other CPUs log to the shared console meanwhile, so every line is tagged `COV` and carries its
@@ -176,4 +176,4 @@ auto cov_command(gktl::Invocation const &invocation) -> int {
 
 GKTL_COMMAND(CovDump, "cov", cov_command,
              "cov verb=dump: print the kernel's coverage counters as a raw profile, for "
-             "scripts/cov_kernel.py to turn into a file llvm-profdata reads")
+             "`./ours coverage kernel` to turn into a file llvm-profdata reads")

@@ -16,8 +16,16 @@
 #include <lockdep/lock_class.hpp>
 #include <ustl/collections/intrusive/set.hpp>
 #include <ustl/collections/intrusive/set_hook.hpp>
+#include <ustl/function/function.hpp>
+#include <ustl/option.hpp>
 
 namespace ours::task {
+/// Whether a waiter waits for what it waits for alone, or to share it with others that do.
+enum class WaitMode : u8 {
+    Exclusive,
+    Shared,
+};
+
 class WaiterState {
     using Self = WaiterState;
 
@@ -37,6 +45,14 @@ class WaiterState {
     }
 
     auto sleep(Thread *, Interruptible, Status) -> void;
+
+    /// The mode of the last park in an owned queue, for whoever chooses whom to wake under that
+    /// queue's lock.
+    [[nodiscard]]
+    FORCE_INLINE
+    auto wait_mode() const -> WaitMode {
+        return m_wait_mode;
+    }
 
     /// Answers the CPU the thread was put on (Scheduler::unpark_thread()).
     auto unsleep(Thread *, Status status) -> CpuNum;
@@ -110,6 +126,7 @@ class WaiterState {
     /// When the thread parked, which a change of its weight re-keys it from.
     SchedTime m_arrived;
     Weight m_pi_contribution{};
+    WaitMode m_wait_mode = WaitMode::Exclusive;
     ustl::collections::intrusive::SetMemberHook<> m_managed_hook;
 
   public:
@@ -121,6 +138,10 @@ class WaiterState {
 using WaiterOrder = decltype([](WaiterState const &lhs, WaiterState const &rhs) noexcept {
     return lhs.queue_key() < rhs.queue_key();
 });
+
+/// What a park looks at before it parks, under the queue's lock: the status the wait ends with
+/// when there is nothing to wait for, or nothing.
+using ParkCheck = ustl::function::Function<auto()->ustl::Option<Status>>;
 
 /// Shared wait queue storage and operations for both concrete queue types.
 class WaitQueueBase {
@@ -189,24 +210,30 @@ class WaitQueueBase {
 
     ~WaitQueueBase() = default;
 
-    /// Parks the current thread until a wake or the deadline.
+    /// Parks the current thread until a wake or the deadline, unless |check| finds nothing to wait
+    /// for.
+    ///
+    /// Behavior: one transaction, which takes the thread's PI lock and then this queue's. |check|
+    /// is called once, under both, and the thread is enqueued under the same hold, so a notify
+    /// that follows what |check| saw finds the thread queued. An empty |check| parks.
+    ///
+    /// Returns:
+    ///   - what |check| answered, without parking.
+    ///   - TimeOut, or the signal's status, when one of them stops the park before it starts.
+    ///   - otherwise the status the thread was woken with.
+    ///
+    /// Pre:
+    ///   - the thread holds no chain lock.
+    ///   - |check| takes no chain lock and does not block: it runs in the finalized transaction,
+    ///     with interrupts and preemption off.
     auto park_thread(Thread *, time::Deadline = time::Deadline::infinite(),
-                     ThreadSignals = ThreadSignals::None, Interruptible = Interruptible::Yes)
-        -> Status;
+                     ThreadSignals = ThreadSignals::None, Interruptible = Interruptible::Yes,
+                     ParkCheck const &check = {}) -> Status;
 
-    /// The two halves of park_thread(), for a waiter that must look at the condition it is waiting
-    /// for under this queue's lock. park_thread() takes the queue lock only to enqueue, so a waiter
-    /// that checks its condition under the lock, releases it, then parks leaves a gap in which a
-    /// notify finds an empty queue and wakes nobody. Enqueue before the lock is let go:
-    ///
-    ///     Guard<sync::ChainSpinLock, IrqSave> guard{queue.get_lock()};
-    ///     if (condition) { ...return; }
-    ///     status = queue.park_thread_preamble_locked(...);   // enqueued
-    ///     guard.unlock();
-    ///     status = queue.park_thread_postamble(...);         // parks
-    ///
-    /// A notify after the unlock finds the waiter queued, and the wake it issues waits on the
-    /// waiter's PI lock, which the waiter holds until it has actually parked.
+    /// The two halves of a park, for OwnedWaitQueue, which writes ownership edges between them.
+    /// The caller is in a transaction that holds the thread's PI lock, and this queue's for the
+    /// first half. A notify after the queue's lock goes finds the waiter queued, and its wake
+    /// waits on the PI lock, which the waiter holds until it has parked.
     ///
     /// |place| puts the waiter where an earlier park in this queue had it, not at the back.
     TA_REQUIRES(get_lock())
@@ -233,16 +260,11 @@ class WaitQueueBase {
   private:
     friend class WaitQueue;
     friend class OwnedWaitQueue;
+    friend struct WaitQueueTestAccess;
 
     explicit WaitQueueBase(Type type);
 
-    auto park_thread_preamble(Thread *, time::Deadline, ThreadSignals, Interruptible) -> Status;
-
-    /// Both expect the caller to hold |waiter|'s thread PI lock; the queue's own spin lock is taken
-    /// underneath it.
-    auto enqueue_waiter(WaiterState &waiter) -> void;
-
-    /// enqueue_waiter() for a caller already holding the queue lock.
+    /// Puts |waiter| in the queue. The caller holds |waiter|'s thread PI lock too.
     TA_REQUIRES(get_lock())
     auto enqueue_waiter_locked(WaiterState &waiter, WaiterState::Place const *place = nullptr)
         -> void;
