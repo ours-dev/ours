@@ -363,3 +363,39 @@ None
 1. A timeout is armed before `sleep_etc()` writes its state: why can it not fire in between?
 2. Why may `exit()` take locks between its unlock and its park, when a waiter may not?
 3. A waker finds a suspending thread after its unlock and before its switch: what does it wait for?
+
+## No lock and no transaction crosses a context switch (2026-12-25)
+
+**Files**
+- `scheduler.cpp`, `scheduler.hpp` — `switch_context()` neither lets a PI lock go nor takes one back; `reschedule_common()` asserts that no transaction is active
+- `kconcurrent/chain_lock_transaction.hpp` — `set_aside()` and `put_back()` are gone
+- `chain_lock_transaction_test.cpp`, `block_weight_test.cpp` — their parks hold nothing; the reschedule inside a `Guard` is gone from the first
+
+**Symptom**
+None
+
+**Cause**
+Since the waits let go of their locks before parking, the only users of a switch that carried a PI lock and a transaction were tests.
+
+**Change**
+The mechanism goes, and the assertion that replaces it is for every switch, not only a block: every chain lock is held in a transaction, so no transaction is also no PI lock.
+
+**Reference**
+None looked up.
+
+**Verification**
+With the assertion alone, the test that rescheduled inside a `Guard` panicked. After the removal the kernel's tests pass under it on both disciplines.
+
+**Deliberately not done**
+The library keeps `restart()` and its reserved tokens, which its own tests cover. The timer handlers still only try the PI lock. How long a block takes was not measured.
+
+**How it was found**
+Step 4 of the design.
+
+**The user's prediction**
+None
+
+**Three questions you should be able to answer**
+1. Why is "no transaction is active" enough to say that no PI lock goes into the switch?
+2. Why may a preemption be asserted to be outside any transaction?
+3. What would a new wait have to do to park, and what would tell it that it kept a lock?

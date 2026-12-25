@@ -33,7 +33,7 @@ namespace {
 // Thread forward-declared (thread.hpp includes it, not the other way round),
 // and a capability expression needs the complete type. assert_held() is the
 // substitute -- it is TA_ASSERT, so from that line on the analysis treats
-// the lock as held and checks the park/unpark calls beneath it, and at run
+// the lock as held and checks the unpark calls beneath it, and at run
 // time it is a real check of the same precondition. owned_wait_queue.cpp
 // uses the same pattern for the same reason.
 auto WaiterState::prepare_sleep(Thread *thread, Interruptible interruptible, Status status)
@@ -154,8 +154,8 @@ auto WaitQueueBase::try_unpark_thread(Thread *thread, Status status) -> bool {
     // end in wake_dequeued_thread(), which takes that lock again. SpinLock
     // does not nest: in dbg_1 that is SpinLock::acquire()'s !is_held()
     // assertion, and without assertions the CPU spins for good, interrupts
-    // off, on a lock it holds itself. See WaiterState::sleep() for why this
-    // is an assert and not TA_REQUIRES.
+    // off, on a lock it holds itself. See the note above
+    // WaiterState::prepare_sleep() for why this is an assert and not TA_REQUIRES.
     thread->get_pi_lock().assert_held();
     DEBUG_ASSERT(!!(thread->state() & Thread::State::Parked));
 
@@ -293,12 +293,10 @@ auto WaitQueueBase::wake_dequeued_thread_locked(Thread *thread, Status status) -
 
 /// Wakes a waiter whose deadline has passed, with Status::TimeOut.
 ///
-/// A thread that parked keeping its PI lock (only tests do) holds it
-/// again when it calls Timer::cancel(), which spins until this handler has
-/// returned. If this handler simply took the PI lock it would spin on that
-/// thread, which spins on us: deadlock.
-/// So the lock is only tried, and the attempt ends once cancel() has marked the
-/// timer -- there is nothing left to time out, the thread is already awake.
+/// The PI lock is only tried, and the attempt ends once cancel() has marked the
+/// timer: there is nothing left to time out, and the woken thread, which spins
+/// in cancel() until this handler returns, does not wait for whoever holds its
+/// lock.
 ///
 /// The queue's lock is the other half. While an older walk holds it and waits
 /// for this thread's PI lock, this handler must not wait for the queue with

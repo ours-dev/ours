@@ -17,7 +17,7 @@ Names what WaitQueueBase keeps from a waiter, for the tests.
 static auto enqueue_locked(WaitQueue &queue, Thread *thread) -> Status;
 ```
 
-The first half of a park that keeps its lock: queues |thread| on |queue|.
+What a park() attempt does under its locks: queues |thread| on |queue|.
 
 **Returns**
 
@@ -46,8 +46,8 @@ The park that holds nothing while it waits.
 static auto park_queued(Thread *current, time::Deadline deadline) -> Status;
 ```
 
-The second half of a park by itself: for a test that keeps the CPU between the
-halves, or the PI lock across the switch.
+The second half of a park by itself, for a test that keeps the CPU between the
+halves.
 
 **Returns**
 

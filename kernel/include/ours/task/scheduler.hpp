@@ -114,8 +114,7 @@ class Scheduler {
     /// Pre:
     ///   - |curr| is the caller, and has written itself Parked, Sleeping, Suspend or Dead.
     ///   - Interrupts and preemption are off.
-    ///   - |curr| holds its PI lock and no other chain lock, or holds none and is in no
-    ///     transaction.
+    ///   - |curr| holds no chain lock and is in no transaction.
     static auto park_thread(Thread *curr) -> void;
 
     /// Makes |thread| ready and returns the CPU it was queued on.
@@ -358,10 +357,8 @@ class Scheduler {
     /// that holds it deadlocks.
     ///
     /// Pre:
-    ///   - Interrupts and preemption are off.
+    ///   - Interrupts and preemption are off, and no chain lock transaction is active.
     ///   - |curr| is this CPU's running thread.
-    ///   - A |curr| that blocks, its state no longer Running, holds what park_thread() allows.
-    ///     One that is preempted or yields does not hold its PI lock.
     TA_EXCLUDES(get_lock())
     auto reschedule_common(Thread *curr, Mode mode) -> void;
 
@@ -372,10 +369,9 @@ class Scheduler {
 
     /// Drop the current scheduler's lock, and then switch context from |curr|'s to |next|'s.
     ///
-    /// Behavior: no PI lock goes across the switch. |next| is kept from other CPUs by its on_cpu,
+    /// Behavior: no lock goes across the switch. |next| is kept from other CPUs by its on_cpu,
     /// which the pick set, and |curr| keeps its own until complete_context_switch() on the far
-    /// side. A |curr| that holds its PI lock lets go of it before the switch and takes it again
-    /// when it runs, so that its caller has it on both sides.
+    /// side.
     ///
     /// The runqueue lock is held on entry -- reschedule_common() took it with a Guard and
     /// unguard()ed that Guard so it will not release -- and is released here.

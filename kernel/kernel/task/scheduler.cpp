@@ -609,28 +609,12 @@ auto Scheduler::switch_context(Thread *curr, Thread *next) -> void {
     mm::VmAspace::switch_aspace(curr->aspace(), next->aspace());
 
     get_lock().lock().release();
-    // A block that came in holding its PI lock lets go of it before the switch: whoever takes it
-    // finds the thread blocked, and waits for on_cpu before doing anything that needs its stack.
-    auto const holds_pi_lock = curr->get_pi_lock().lock().is_held();
-    if (holds_pi_lock) {
-        curr->get_pi_lock().lock().release();
-    }
-    // Such a block is inside its caller's chain lock transaction, which is the CPU's while it runs
-    // and goes with it. It holds no lock by now, so no walk can wait for this switch.
-    auto *const transaction = Transaction::set_aside();
     Thread::switch_thread(curr, next);
 
     // A parked thread can resume on a different CPU. Complete the switch
     // using the scheduler of that CPU. A thread running for the first
     // time reaches the same completion from trampoline_handoff().
     Self::complete_context_switch();
-    // After the completion, which may take locks of its own: a CPU has one transaction at a time.
-    Transaction::put_back(transaction);
-    if (holds_pi_lock) {
-        Transaction::restart();
-        curr->get_pi_lock().lock().acquire_first_in_chain();
-        Transaction::finalize();
-    }
 }
 
 auto Scheduler::update_runtime() -> void {
@@ -665,9 +649,10 @@ auto Scheduler::reschedule_common(Thread *curr, Mode mode) -> void {
     DEBUG_ASSERT(is_blocking == (mode == Mode::Block),
                  "thread {} is {}blocking and came in as if not", curr->name(),
                  is_blocking ? "" : "not ");
-    DEBUG_ASSERT(!is_blocking || curr->get_pi_lock().lock().is_held() ||
-                     Transaction::active() == nullptr,
-                 "thread {} blocks in a transaction that does not hold its PI lock", curr->name());
+    // Every chain lock is held in a transaction, so this is also that no switch carries |curr|'s PI
+    // lock, or any other chain lock, off with it.
+    DEBUG_ASSERT(Transaction::active() == nullptr,
+                 "thread {} switches inside a chain lock transaction", curr->name());
 
     // IrqSave over interrupts the entry assertion has already seen off, so it
     // saves and later restores "off". The saver belongs to this frame, not to

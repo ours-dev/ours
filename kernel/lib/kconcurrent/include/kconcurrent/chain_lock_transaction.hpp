@@ -44,32 +44,6 @@ class ChainLockTransaction: public concurrent::ChainLockTransaction<ChainLockTra
     ///   - the caller cannot migrate, or the answer is another CPU's.
     static auto active() -> ChainLockTransaction *;
 
-    /// Takes the active transaction out of this CPU's slot, for a thread about to be switched away
-    /// from inside it.
-    ///
-    /// Returns:
-    ///   - what put_back() takes; null when none was active.
-    ///
-    /// Pre:
-    ///   - interrupts are off.
-    ///   - it holds no chain lock.
-    [[nodiscard]]
-    static auto set_aside() -> ChainLockTransaction * {
-        auto *const transaction = active();
-        DEBUG_ASSERT(transaction == nullptr || transaction->num_locks_held() == 0);
-        set_active(nullptr);
-        return transaction;
-    }
-
-    /// After the switch back, on whatever CPU that is: |transaction| is the active one again.
-    ///
-    /// Pre:
-    ///   - none is active.
-    static auto put_back(ChainLockTransaction *const transaction) -> void {
-        DEBUG_ASSERT(active() == nullptr);
-        set_active(transaction);
-    }
-
   private:
     static auto set_active(ChainLockTransaction *transaction) -> void;
 };

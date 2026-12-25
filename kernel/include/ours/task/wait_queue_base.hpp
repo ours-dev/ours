@@ -300,7 +300,7 @@ class WaitQueueBase {
     ///
     /// Pre:
     ///   - |curr| is the caller, Parked, with interrupts and preemption off.
-    ///   - it holds its PI lock and no other chain lock, or no chain lock and no transaction.
+    ///   - it holds no chain lock and is in no transaction.
     static auto park_queued(Thread *curr, time::Deadline deadline) -> Status;
 
     /// Puts |waiter| in the queue. The caller holds |waiter|'s thread PI lock too.

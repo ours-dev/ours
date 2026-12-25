@@ -105,8 +105,7 @@ A Dead thread is not woken.
 - |curr| is the caller, and has written itself Parked, Sleeping, Suspend or
   Dead.
 - Interrupts and preemption are off.
-- |curr| holds its PI lock and no other chain lock, or holds none and is in no
-  transaction.
+- |curr| holds no chain lock and is in no transaction.
 
 ## ours::task::Scheduler::unpark_thread
 

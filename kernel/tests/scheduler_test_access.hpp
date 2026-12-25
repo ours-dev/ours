@@ -203,12 +203,6 @@ struct SchedulerTestAccess {
         Scheduler::reschedule_mask(CpuMask::of(cpu));
     }
 
-    /// The local reschedule while the caller already holds |curr|'s PI lock.
-    /// Thread::Current::reschedule() would only record a pending request.
-    static auto reschedule(Thread *curr) -> void {
-        Scheduler::reschedule(curr);
-    }
-
     /// The number of picks on |cpu| that have left the running thread where it was.
     [[nodiscard]]
     static auto num_kept(CpuNum const cpu) -> u64 {

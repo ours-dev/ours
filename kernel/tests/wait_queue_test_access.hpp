@@ -8,7 +8,7 @@
 namespace ours::task {
 /// Names what WaitQueueBase keeps from a waiter, for the tests.
 struct WaitQueueTestAccess {
-    /// The first half of a park that keeps its lock: queues |thread| on |queue|.
+    /// What a park() attempt does under its locks: queues |thread| on |queue|.
     ///
     /// Returns:
     ///   - as WaitQueueBase::park_thread_preamble_locked().
@@ -30,8 +30,7 @@ struct WaitQueueTestAccess {
         return WaitQueueBase::park(current, deadline, static_cast<Attempt &&>(attempt));
     }
 
-    /// The second half of a park by itself: for a test that keeps the CPU between the halves, or
-    /// the PI lock across the switch.
+    /// The second half of a park by itself, for a test that keeps the CPU between the halves.
     ///
     /// Returns:
     ///   - as WaitQueueBase::park_queued().
