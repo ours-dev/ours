@@ -552,7 +552,7 @@ namespace {
             Rights server_ring_rights = Rights::None;
             Rights s_rights = Rights::None;
             if (auto const st =
-                    broker.create_ring(server_table, RingCreateOptions::None, &server_ring,
+                    broker.create_ring(server_table, EventRingCreateOptions::None, &server_ring,
                                        &server_ring_rights, &server_vmo, &s_rights);
                 st != Status::Ok) {
                 return st;
@@ -567,7 +567,7 @@ namespace {
             Rights client_ring_rights = Rights::None;
             Rights c_rights = Rights::None;
             if (auto const st =
-                    broker.create_ring(client_table, RingCreateOptions::None, &client_ring,
+                    broker.create_ring(client_table, EventRingCreateOptions::None, &client_ring,
                                        &client_ring_rights, &client_vmo, &c_rights);
                 st != Status::Ok) {
                 return st;
@@ -655,7 +655,7 @@ namespace {
                 u32 sub = 0;
                 u32 rdy = 0;
                 if (auto const st = broker.enter_ring(server_table, server_cap, 4,
-                                                      RingEnterOptions::None, &sub, &rdy);
+                                                      EventRingEnterOptions::None, &sub, &rdy);
                     st != Status::Ok) {
                     return st;
                 }
@@ -671,7 +671,7 @@ namespace {
             u32 sub = 0;
             u32 rdy = 0;
             return EventBroker::global().enter_ring(client_table, client_cap, max_submit,
-                                                    RingEnterOptions::None, &sub, &rdy);
+                                                    EventRingEnterOptions::None, &sub, &rdy);
         }
 
         auto enter_server(u32 const max_submit) -> Status {
@@ -679,7 +679,7 @@ namespace {
             u32 sub = 0;
             u32 rdy = 0;
             return EventBroker::global().enter_ring(server_table, server_cap, max_submit,
-                                                    RingEnterOptions::None, &sub, &rdy);
+                                                    EventRingEnterOptions::None, &sub, &rdy);
         }
 
         auto pump_coroutines() -> void {
@@ -1551,7 +1551,7 @@ namespace {
         u32 sub = 0;
         u32 rdy = 0;
         if (auto const st = broker.enter_ring(fx.server_table, fx.server_cap, 4,
-                                              RingEnterOptions::None, &sub, &rdy);
+                                              EventRingEnterOptions::None, &sub, &rdy);
             st != Status::Ok) {
             return st;
         }
@@ -1713,7 +1713,7 @@ namespace {
         KernelHandle<VmoDispatcher> worker2_vmo{};
         Rights w2_rights = Rights::None;
         if (auto const st =
-                broker.create_ring(fx.server_table, RingCreateOptions::None, &worker2_ring,
+                broker.create_ring(fx.server_table, EventRingCreateOptions::None, &worker2_ring,
                                    &w2_ring_rights, &worker2_vmo, &w2_rights);
             st != Status::Ok) {
             return st;
@@ -1743,7 +1743,7 @@ namespace {
         u32 sub = 0;
         u32 rdy = 0;
         if (auto const st = broker.enter_ring(fx.server_table, fx.server_cap, 4,
-                                              RingEnterOptions::None, &sub, &rdy);
+                                              EventRingEnterOptions::None, &sub, &rdy);
             st != Status::Ok) {
             aspace.unmap_range(worker2_va, EVENT_RING_VMO_BYTES);
             return st;
@@ -1818,7 +1818,7 @@ namespace {
                 ++fx.transitions;
                 if (auto const st = broker.enter_ring(fx.server_table, worker2_cap,
                                                       static_cast<u32>(BATCH_SIZE),
-                                                      RingEnterOptions::None, &sub, &rdy);
+                                                      EventRingEnterOptions::None, &sub, &rdy);
                     st != Status::Ok) {
                     aspace.unmap_range(worker2_va, EVENT_RING_VMO_BYTES);
                     return st;

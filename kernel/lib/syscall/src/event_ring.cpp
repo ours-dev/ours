@@ -9,6 +9,7 @@
 #include <ours/object/handle.hpp>
 #include <ours/object/handle_table.hpp>
 #include <ours/object/process_dispatcher.hpp>
+#include <ours/object/timer_dispatcher.hpp>
 #include <ours/object/vmo_dispatcher.hpp>
 #include <ours/status.hpp>
 #include <ours/types.hpp>
@@ -17,14 +18,15 @@ namespace ours::syscall {
 using event_ring_k::EventBroker;
 using object::KernelHandle;
 using object::ProcessDispatcher;
+using object::TimerDispatcher;
 using object::VmoDispatcher;
 
 namespace {
-    constexpr u32 VALID_RING_ENTER_OPTIONS =
-        std::to_underlying(RingEnterOptions::Wait) | std::to_underlying(RingEnterOptions::WaitSend);
+    constexpr u32 VALID_RING_ENTER_OPTIONS = std::to_underlying(EventRingEnterOptions::Wait) |
+                                             std::to_underlying(EventRingEnterOptions::WaitSend);
 
     [[nodiscard]]
-    constexpr auto has_unknown_enter_options(RingEnterOptions const options) noexcept -> bool {
+    constexpr auto has_unknown_enter_options(EventRingEnterOptions const options) noexcept -> bool {
         return (std::to_underlying(options) & ~VALID_RING_ENTER_OPTIONS) != 0u;
     }
 } // namespace
@@ -60,12 +62,40 @@ auto endpoint_create(EndpointCreateOptions const options,
     return Status::Ok;
 }
 
+/// Allocates a disarmed monotonic `TimerDispatcher` and writes its `Uandle` into |out|.
+auto timer_create(TimerCreateOptions const options, user_copy::UserOutPtr<ours::Uandle> const out)
+    -> Status {
+    if (options != TimerCreateOptions::None ||
+        !user_copy::is_user_range(out.address(), sizeof(ours::Uandle))) {
+        return Status::InvArgs;
+    }
+    auto *const process = ProcessDispatcher::current();
+    if (process == nullptr) {
+        return Status::BadState;
+    }
+    KernelHandle<TimerDispatcher> timer;
+    Rights rights = Rights::None;
+    if (auto const status = TimerDispatcher::create(&timer, &rights); status != Status::Ok) {
+        return status;
+    }
+    auto handle = object::Handle::make(KernelHandle<object::Dispatcher>(ustl::move(timer)), rights);
+    if (!handle) {
+        return Status::NoResource;
+    }
+    auto &table = process->handle_table();
+    if (auto const status = out.copy_to_user(table.value_of(*handle)); status != Status::Ok) {
+        return status;
+    }
+    auto _ = table.add(ustl::move(handle));
+    return Status::Ok;
+}
+
 /// Allocates a pinned physically contiguous shared-memory EventRing (`16..256` entries) and
 /// publishes both its ring `Uandle` and its mappable VMO `Uandle` in rollback-safe order.
-auto ring_create(RingCreateOptions const options,
-                 user_copy::UserOutPtr<ours::Uandle> const ring_out,
-                 user_copy::UserOutPtr<ours::Uandle> const vmo_out) -> Status {
-    if (ring_capacity_from_options(options) == 0u ||
+auto event_ring_create(EventRingCreateOptions const options,
+                       user_copy::UserOutPtr<ours::Uandle> const ring_out,
+                       user_copy::UserOutPtr<ours::Uandle> const vmo_out) -> Status {
+    if (event_ring_capacity_from_options(options) == 0u ||
         !user_copy::is_user_range(ring_out.address(), sizeof(ours::Uandle)) ||
         !user_copy::is_user_range(vmo_out.address(), sizeof(ours::Uandle))) {
         return Status::InvArgs;
@@ -165,11 +195,12 @@ auto uandle_revoke(ours::Uandle const target_handle, ours::Uandle const notify_r
 }
 
 /// Enters |ring| to flush up to |max_submit| SQ descriptors and optionally block for send credits
-/// (`RingEnterOptions::WaitSend`) or ready CQ completions (`RingEnterOptions::Wait`) up to
-/// |deadline|.
-auto ring_enter(ours::Uandle const ring, u32 const max_submit, RingEnterOptions const options,
-                Instant const deadline, user_copy::UserOutPtr<u32> const submitted_out,
-                user_copy::UserOutPtr<u32> const cq_ready_out) -> Status {
+/// (`EventRingEnterOptions::WaitSend`) or ready CQ completions (`EventRingEnterOptions::Wait`) up
+/// to |deadline|.
+auto event_ring_enter(ours::Uandle const ring, u32 const max_submit,
+                      EventRingEnterOptions const options, Instant const deadline,
+                      user_copy::UserOutPtr<u32> const submitted_out,
+                      user_copy::UserOutPtr<u32> const cq_ready_out) -> Status {
     auto *const process = ProcessDispatcher::current();
     if (process == nullptr) {
         return Status::BadState;

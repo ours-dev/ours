@@ -21,8 +21,8 @@
 #include <svc_coro/coro_host.hpp>
 
 extern "C" auto main(int /*argc*/, char ** /*argv*/) -> int {
+    using ours::EventRingEnterOptions;
     using ours::Rights;
-    using ours::RingEnterOptions;
     using ours::Status;
     using ours::Uandle;
     using ours::VmOptions;
@@ -140,8 +140,8 @@ extern "C" auto main(int /*argc*/, char ** /*argv*/) -> int {
     for (;;) {
         u32 submitted = 0;
         u32 cq_ready = 0;
-        auto const st =
-            ours::ring_enter(service_ring, 16, RingEnterOptions::Wait, &submitted, &cq_ready);
+        auto const st = ours::event_ring_enter(service_ring, 16, EventRingEnterOptions::Wait,
+                                               &submitted, &cq_ready);
         if (st != Status::Ok) {
             return 0;
         }

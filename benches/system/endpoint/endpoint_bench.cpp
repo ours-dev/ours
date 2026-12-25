@@ -49,8 +49,8 @@ struct Fixture {
 auto submit(Ring const &ring, u32 const count) -> bool {
     u32 submitted = 0;
     u32 ready = 0;
-    auto const status =
-        ours::ring_enter(ring.handle(), count, ours::RingEnterOptions::None, &submitted, &ready);
+    auto const status = ours::event_ring_enter(
+        ring.handle(), count, ours::EventRingEnterOptions::None, &submitted, &ready);
     return status == Status::Ok && submitted == count;
 }
 
@@ -147,7 +147,7 @@ auto print(std::string_view const threads, Samples const &samples) -> void {
 auto map_ring(Uandle const vma, Uandle *const cap, Page **const page) -> bool {
     Uandle vmo = Uandle::Invalid;
     ours::VirtAddr at{};
-    if (ours::ring_create(ours::RingCreateOptions::None, cap, &vmo) != Status::Ok) {
+    if (ours::event_ring_create(ours::EventRingCreateOptions::None, cap, &vmo) != Status::Ok) {
         return false;
     }
     auto const mapped = ours::vma_map(vma, ours::VmOptions::PermRead | ours::VmOptions::PermWrite,

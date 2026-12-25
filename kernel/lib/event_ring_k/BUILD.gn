@@ -1,9 +1,9 @@
 import("//build/cpp/cpp_interface.gni")
 import("//build/toolchain/toolchain_environment.gni")
 
-# Kernel-resident EventRing router backing the ring_create, endpoint_create,
-# uandle_mint, uandle_revoke, and ring_enter system calls on top of
-# object::HandleTable.
+# Kernel-resident EventRing router backing the event_ring_create,
+# endpoint_create, timer_create, uandle_mint, uandle_revoke, and
+# event_ring_enter system calls on top of object::HandleTable.
 cpp_interface("headers") {
   public = [
     "include/event_ring_k/cap_uandle.hpp",

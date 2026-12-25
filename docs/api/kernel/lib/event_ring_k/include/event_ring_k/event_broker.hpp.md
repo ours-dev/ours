@@ -60,7 +60,7 @@ Revokes the badge of |target| and answers every call still pending under it with
 
 ```cpp
 [[nodiscard]]
-auto create_ring(ustl::Arc<object::HandleTable> owner_table, RingCreateOptions options,
+auto create_ring(ustl::Arc<object::HandleTable> owner_table, EventRingCreateOptions options,
                  object::KernelHandle<object::EventRingDispatcher> *ring_out,
                  Rights *ring_rights_out, object::KernelHandle<object::VmoDispatcher> *vmo_out,
                  Rights *vmo_rights_out, SharedPage **page_out = nullptr) -> Status;
@@ -116,8 +116,8 @@ Posts a `BadgeRevoked` completion for |badge| onto |notify_ring|.
 [[nodiscard]]
 auto enter_ring(ustl::Arc<object::HandleTable> caller_table,
                 object::EventRingDispatcher const &ring, ours::Uandle ring_handle,
-                u32 max_submit, RingEnterOptions options, Instant deadline, u32 *submitted_out,
-                u32 *cq_ready_out) -> Status;
+                u32 max_submit, EventRingEnterOptions options, Instant deadline,
+                u32 *submitted_out, u32 *cq_ready_out) -> Status;
 ```
 
 Commits up to |max_submit| SQ entries from |ring| using |caller_table| to
@@ -139,8 +139,8 @@ to |deadline|.
 ```cpp
 [[nodiscard]]
 auto enter_ring(ustl::Arc<object::HandleTable> caller_table, ours::Uandle ring_handle,
-                u32 max_submit, RingEnterOptions options, Instant deadline, u32 *submitted_out,
-                u32 *cq_ready_out) -> Status;
+                u32 max_submit, EventRingEnterOptions options, Instant deadline,
+                u32 *submitted_out, u32 *cq_ready_out) -> Status;
 ```
 
 Resolves |ring_handle| in |caller_table| and enters it.
@@ -157,8 +157,8 @@ Resolves |ring_handle| in |caller_table| and enters it.
 [[nodiscard]]
 FORCE_INLINE
 auto enter_ring(ustl::Arc<object::HandleTable> caller_table, ours::Uandle const ring_handle,
-                u32 const max_submit, RingEnterOptions const options, u32 *const submitted_out,
-                u32 *const cq_ready_out) -> Status;
+                u32 const max_submit, EventRingEnterOptions const options,
+                u32 *const submitted_out, u32 *const cq_ready_out) -> Status;
 ```
 
 Convenience overload waiting without a deadline (`INSTANT_INFINITE`).
@@ -173,7 +173,7 @@ auto post_irq(object::HandleTable &caller_table, ours::Uandle ring_handle, u64 i
 
 Delivers a synthetic IRQ completion directly onto |ring_handle| in
 |caller_table| and wakes any thread sleeping in `enter_ring(...,
-RingEnterOptions::Wait)`.
+EventRingEnterOptions::Wait)`.
 
 **Returns**
 
