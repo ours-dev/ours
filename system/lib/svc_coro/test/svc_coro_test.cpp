@@ -11,9 +11,9 @@
 #include <svc_coro/state_vault.hpp>
 
 namespace {
-using event_ring::HandleTransferDesc;
 using event_ring::RingRouter;
-using event_ring::SubmissionEntry;
+using ours::HandleTransferDesc;
+using ours::SubmissionEntry;
 using svc_coro::CoroServiceHost;
 using svc_coro::CoroSlabPool;
 using svc_coro::HandlerContext;
@@ -187,7 +187,7 @@ TEST(SvcCoroHostSpec, SuspendsOnIrqCancelsRevokedClientFrameAndDeliversTypedRepl
     usize a_got = 0;
     ASSERT_TRUE(router
                     .drain_completions(*client_a_ring, 4,
-                                       [&](event_ring::CompletionEntry const &cqe) {
+                                       [&](ours::CompletionEntry const &cqe) {
                                            ++a_got;
                                            EXPECT_EQ(cqe.correlation_id, 101u);
                                            auto const resp = cqe.read_inline<IoReadResp>();
@@ -297,7 +297,7 @@ TEST(SvcCoroProtocolSpec, DispatchesMultiMethodProtocolWithNestedSubRpcAndCapTra
     IoReadResp received_io{};
     ASSERT_TRUE(router
                     .drain_completions(*client_ring, 4,
-                                       [&](event_ring::CompletionEntry const &cqe) {
+                                       [&](ours::CompletionEntry const &cqe) {
                                            if (cqe.correlation_id == 22u) {
                                                auto const xfer = cqe.read_handle_transfer();
                                                ASSERT_TRUE(xfer.has_value());
@@ -478,7 +478,7 @@ TEST(SvcCoroV2Spec, SuspendsOnTimerExpiredAndSignalObservedCompletions) {
     // 2. Child process exit signal arrives -> coroutine completes and emits reply!
     ASSERT_TRUE(router
                     .post_signal(sup_ring->ring_id, 0x9001ull,
-                                 event_ring::SignalObservedPayload{
+                                 ours::SignalObservedPayload{
                                      .asserted_signals = 1u << 3u,
                                      .canceled = 0u,
                                      .aux_code = 42,

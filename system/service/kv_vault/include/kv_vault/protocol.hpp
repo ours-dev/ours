@@ -3,11 +3,11 @@
 #ifndef KV_VAULT_PROTOCOL_HPP
 #define KV_VAULT_PROTOCOL_HPP 1
 
+#include <ours/event_ring.hpp>
 #include <ours/types.hpp>
 
 #include <array>
 
-#include <event_ring/descriptor.hpp>
 #include <svc_coro/contract.hpp>
 #include <svc_coro/state_vault.hpp>
 
@@ -96,10 +96,10 @@ struct IrqWaitResp {
 
 using KvAccumulate = svc_coro::RpcMethod<"ours.kv_vault.Accumulate", AccumReq, AccumResp>;
 using KvSnapshot = svc_coro::RpcMethod<"ours.kv_vault.Snapshot", u32, SnapshotResp>;
-using KvBindIrq = svc_coro::RpcMethod<"ours.kv_vault.BindIrq", event_ring::HandleTransferDesc, u32>;
+using KvBindIrq = svc_coro::RpcMethod<"ours.kv_vault.BindIrq", ours::HandleTransferDesc, u32>;
 using KvAwaitIrq = svc_coro::RpcMethod<"ours.kv_vault.AwaitIrq", u64, IrqWaitResp>;
 using KvMintSubSession =
-    svc_coro::RpcMethod<"ours.kv_vault.MintSubSession", u32, event_ring::HandleTransferDesc>;
+    svc_coro::RpcMethod<"ours.kv_vault.MintSubSession", u32, ours::HandleTransferDesc>;
 
 using KvServiceProtocol =
     svc_coro::Protocol<KvAccumulate, KvSnapshot, KvBindIrq, KvAwaitIrq, KvMintSubSession>;

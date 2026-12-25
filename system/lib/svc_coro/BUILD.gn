@@ -9,10 +9,7 @@ cpp_interface("headers") {
     "include/svc_coro/coro_host.hpp",
     "include/svc_coro/state_vault.hpp",
   ]
-  public_deps = [
-    "//system/lib/event_ring:headers",
-    "//system/public",
-  ]
+  public_deps = [ "//system/public" ]
   visibility = [ "*" ]
 }
 

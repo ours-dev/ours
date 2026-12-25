@@ -52,8 +52,6 @@
 
 #include <bench/run.hpp>
 #include <ecs_cap/capability.hpp>
-#include <event_ring/descriptor.hpp>
-#include <event_ring/mapped_ring.hpp>
 #include <event_ring_k/event_broker.hpp>
 #include <gktl/command.hpp>
 #include <gktl/options.hpp>
@@ -132,7 +130,7 @@ namespace {
 
     using BenchAccumulate = svc_coro::RpcMethod<"ours.kbench.Accumulate", BenchReq, BenchResp>;
     using BenchBulkDigest =
-        svc_coro::RpcMethod<"ours.kbench.BulkDigest", ::event_ring::FrameSliceDesc, BenchResp>;
+        svc_coro::RpcMethod<"ours.kbench.BulkDigest", ours::FrameSliceDesc, BenchResp>;
     using BenchAsyncIo = svc_coro::RpcMethod<"ours.kbench.AsyncIo", BenchReq, BenchResp>;
     using BenchProtocol = svc_coro::Protocol<BenchAccumulate, BenchBulkDigest, BenchAsyncIo>;
 
@@ -472,7 +470,7 @@ namespace {
     };
 
     // =========================================================================
-    // EventRing Kernel Stack: EventBroker + MappedRingEndpoint +
+    // EventRing Kernel Stack: EventBroker + EventRingView +
     // FrameSlice + HwToken + CoroServiceHost
     // =========================================================================
 
@@ -649,8 +647,8 @@ namespace {
                 }
                 server_hw_cap = server_table->add(ustl::move(irq_h));
                 auto &server_page = *reinterpret_cast<EventBroker::SharedPage *>(server_ring_va);
-                ::event_ring::MappedRingEndpoint server_ep{server_page, server_cap};
-                auto _ = server_ep.push_sq(::event_ring::SubmissionEntry::make_hw_bind(
+                ours::EventRingView server_ep{server_page, server_cap};
+                auto _ = server_ep.push_sq(ours::SubmissionEntry::make_interrupt_bind(
                     server_hw_cap, server_ep.handle(), BENCH_IRQ_KEY));
                 u32 sub = 0;
                 u32 rdy = 0;
@@ -684,7 +682,7 @@ namespace {
 
         auto pump_coroutines() -> void {
             auto &server_page = *reinterpret_cast<EventBroker::SharedPage *>(server_ring_va);
-            ::event_ring::MappedRingEndpoint server_ep{server_page, server_cap};
+            ours::EventRingView server_ep{server_page, server_cap};
             auto const hw_slot = server_hw_cap;
 
             auto handlers = svc_coro::Overloaded{
@@ -696,7 +694,7 @@ namespace {
                 },
                 [this](svc_coro::MethodTag<BenchBulkDigest>, svc_coro::HandlerContext & /*ctx*/,
                        u64 const badge,
-                       ::event_ring::FrameSliceDesc const slice) -> svc_coro::SlabTask<BenchResp> {
+                       ours::FrameSliceDesc const slice) -> svc_coro::SlabTask<BenchResp> {
                     auto const ro_cap = slice.frame;
                     ustl::Arc<VmoDispatcher> borrowed_vmo_disp;
                     u64 digest = 0;
@@ -723,7 +721,7 @@ namespace {
                                 u64 const badge,
                                 BenchReq const req) -> svc_coro::SlabTask<BenchResp> {
                     auto _ = ctx.submit_one_way(
-                        ::event_ring::SubmissionEntry::make_hw_trigger(hw_slot, req.value + 1000u));
+                        ours::SubmissionEntry::make_interrupt_trigger(hw_slot, req.value + 1000u));
                     auto const irq_ts = co_await ctx.wait_and_ack_irq(hw_slot, BENCH_IRQ_KEY);
                     auto const idx = static_cast<usize>(badge - 1u);
                     totals[idx] += (irq_ts ^ req.value);
@@ -845,7 +843,7 @@ namespace {
             return st;
         }
         auto &client_page = *reinterpret_cast<EventBroker::SharedPage *>(fx.client_ring_va);
-        ::event_ring::MappedRingEndpoint client_ep{client_page, fx.client_cap};
+        ours::EventRingView client_ep{client_page, fx.client_cap};
 
         auto const batches = INLINE_RPCS_PER_ROUND / batch;
         u64 checksum = 0;
@@ -858,7 +856,7 @@ namespace {
                 auto const c_idx =
                     clients == 1 ? usize{0}
                                  : static_cast<usize>(order[(base + j) & (ORDER_LENGTH - 1u)]);
-                auto _ = client_ep.push_sq(::event_ring::SubmissionEntry::make_send(
+                auto _ = client_ep.push_sq(ours::SubmissionEntry::make_send(
                     fx.client_send_caps[c_idx], client_ep.handle(), BenchAccumulate::ORDINAL,
                     corr++, BenchReq{.value = static_cast<u64>((j & 7u) + 1u)}));
             }
@@ -869,7 +867,7 @@ namespace {
             if (auto const st = fx.enter_server(static_cast<u32>(batch)); st != Status::Ok) {
                 return st;
             }
-            auto _ = client_ep.drain_cq(batch, [&](::event_ring::CompletionEntry const &cqe) {
+            auto _ = client_ep.drain_cq(batch, [&](ours::CompletionEntry const &cqe) {
                 if (auto const resp = cqe.read_inline<BenchResp>(); resp.has_value()) {
                     checksum ^= (resp->result + resp->echoed_badge);
                 }
@@ -981,13 +979,13 @@ namespace {
             frame_words[w] = 0xA5A5'0000'0000'0000ull ^ (w * 1315423911ull);
         }
         auto &client_page = *reinterpret_cast<EventBroker::SharedPage *>(fx.client_ring_va);
-        ::event_ring::MappedRingEndpoint client_ep{client_page, fx.client_cap};
+        ours::EventRingView client_ep{client_page, fx.client_cap};
         u64 checksum = 0;
 
         auto const start = time::SteadyClock::now();
         for (usize i = 0; i < BULK_RPCS_PER_ROUND; ++i) {
             frame_words[i % PAYLOAD_4K_WORDS] ^= static_cast<u64>(i + 1u);
-            auto _ = client_ep.push_sq(::event_ring::SubmissionEntry::make_frame_slice_send(
+            auto _ = client_ep.push_sq(ours::SubmissionEntry::make_frame_slice_send(
                 fx.client_send_caps[0], client_ep.handle(), fx.client_frame_cap, /*offset=*/0,
                 PAYLOAD_4K_BYTES, BenchBulkDigest::ORDINAL, static_cast<u32>(i + 1u)));
             if (auto const st = fx.enter_client(4); st != Status::Ok) {
@@ -997,7 +995,7 @@ namespace {
             if (auto const st = fx.enter_server(4); st != Status::Ok) {
                 return st;
             }
-            auto _ = client_ep.drain_cq(4, [&](::event_ring::CompletionEntry const &cqe) {
+            auto _ = client_ep.drain_cq(4, [&](ours::CompletionEntry const &cqe) {
                 if (auto const resp = cqe.read_inline<BenchResp>(); resp.has_value()) {
                     checksum ^= (resp->result + resp->echoed_badge);
                 }
@@ -1131,28 +1129,28 @@ namespace {
             return st;
         }
         auto &client_page = *reinterpret_cast<EventBroker::SharedPage *>(fx.client_ring_va);
-        ::event_ring::MappedRingEndpoint client_ep{client_page, fx.client_cap};
+        ours::EventRingView client_ep{client_page, fx.client_cap};
         u64 checksum = 0;
 
         auto const start = time::SteadyClock::now();
         for (usize i = 0; i < IRQ_RPCS_PER_ROUND; ++i) {
-            auto _ = client_ep.push_sq(::event_ring::SubmissionEntry::make_send(
+            auto _ = client_ep.push_sq(ours::SubmissionEntry::make_send(
                 fx.client_send_caps[0], client_ep.handle(), BenchAsyncIo::ORDINAL,
                 static_cast<u32>(i + 1u), BenchReq{.value = static_cast<u64>(i + 1u)}));
             if (auto const st = fx.enter_client(4); st != Status::Ok) {
                 return st;
             }
-            // Spawn SlabTask -> enqueue HwTokenOp::Trigger -> suspend on CompletionTicket::irq.
+            // Spawn SlabTask -> enqueue InterruptOp::Trigger -> suspend on CompletionTicket::irq.
             fx.pump_coroutines();
             if (auto const st = fx.enter_server(4); st != Status::Ok) {
                 return st;
             }
-            // Wake on IrqFired -> batch HwTokenOp::Ack + Reply in one enter_server!
+            // Wake on IrqFired -> batch InterruptOp::Ack + Reply in one enter_server!
             fx.pump_coroutines();
             if (auto const st = fx.enter_server(4); st != Status::Ok) {
                 return st;
             }
-            auto _ = client_ep.drain_cq(4, [&](::event_ring::CompletionEntry const &cqe) {
+            auto _ = client_ep.drain_cq(4, [&](ours::CompletionEntry const &cqe) {
                 if (auto const resp = cqe.read_inline<BenchResp>(); resp.has_value()) {
                     checksum ^= (resp->result + resp->echoed_badge);
                 }
@@ -1244,7 +1242,7 @@ namespace {
         }
         auto &broker = EventBroker::global();
         auto &server_page = *reinterpret_cast<EventBroker::SharedPage *>(fx.server_ring_va);
-        ::event_ring::MappedRingEndpoint server_ep{server_page, fx.server_cap};
+        ours::EventRingView server_ep{server_page, fx.server_cap};
         constexpr usize TOTAL_SESSIONS = LIFECYCLE_CYCLES_PER_ROUND * FAN_IN_CLIENTS;
         u64 revoked_sessions = 0;
 
@@ -1296,8 +1294,8 @@ namespace {
                 auto _ = fx.client_table->close(fx.client_send_caps[i]);
                 if (((i + 1u) % EVENT_RING_CAPACITY) == 0u) {
                     auto _ = server_ep.drain_cq(
-                        EVENT_RING_CAPACITY, [&](::event_ring::CompletionEntry const &cqe) {
-                            if (cqe.kind == ::event_ring::CompletionKind::BadgeRevoked) {
+                        EVENT_RING_CAPACITY, [&](ours::CompletionEntry const &cqe) {
+                            if (cqe.kind == ours::CompletionKind::BadgeRevoked) {
                                 ++revoked_sessions;
                             }
                         });
@@ -1545,9 +1543,9 @@ namespace {
             return st;
         }
         auto &server_page = *reinterpret_cast<EventBroker::SharedPage *>(fx.server_ring_va);
-        ::event_ring::MappedRingEndpoint server_ep{server_page, fx.server_cap};
-        auto _ = server_ep.push_sq(::event_ring::SubmissionEntry::make_endpoint_attach(
-            endpoint.endpoint, server_ep.handle()));
+        ours::EventRingView server_ep{server_page, fx.server_cap};
+        auto _ = server_ep.push_sq(
+            ours::SubmissionEntry::make_endpoint_attach(endpoint.endpoint, server_ep.handle()));
         u32 sub = 0;
         u32 rdy = 0;
         if (auto const st = broker.enter_ring(fx.server_table, fx.server_cap, 4,
@@ -1561,7 +1559,7 @@ namespace {
         }
 
         auto &client_page = *reinterpret_cast<EventBroker::SharedPage *>(fx.client_ring_va);
-        ::event_ring::MappedRingEndpoint client_ep{client_page, fx.client_cap};
+        ours::EventRingView client_ep{client_page, fx.client_cap};
         fx.transitions = 0;
         fx.heap_allocs = 0;
         u64 checksum = 0;
@@ -1576,7 +1574,7 @@ namespace {
 
         auto const start = time::SteadyClock::now();
         for (usize i = 0; i < INLINE_RPCS_PER_ROUND; ++i) {
-            auto _ = client_ep.push_sq(::event_ring::SubmissionEntry::make_send(
+            auto _ = client_ep.push_sq(ours::SubmissionEntry::make_send(
                 client_ep_send, client_ep.handle(), BenchAccumulate::ORDINAL, corr++,
                 BenchReq{.value = 1u}));
             if (auto const st = fx.enter_client(1); st != Status::Ok) {
@@ -1586,7 +1584,7 @@ namespace {
             if (auto const st = fx.enter_server(1); st != Status::Ok) {
                 return st;
             }
-            auto _ = client_ep.drain_cq(1, [&](::event_ring::CompletionEntry const &cqe) {
+            auto _ = client_ep.drain_cq(1, [&](ours::CompletionEntry const &cqe) {
                 if (auto const resp = cqe.read_inline<BenchResp>(); resp.has_value()) {
                     checksum ^= (resp->result + resp->echoed_badge);
                 }
@@ -1733,13 +1731,13 @@ namespace {
 
         auto &w0_page = *reinterpret_cast<EventBroker::SharedPage *>(fx.server_ring_va);
         auto &w1_page = *reinterpret_cast<EventBroker::SharedPage *>(worker2_va);
-        ::event_ring::MappedRingEndpoint w0_ep{w0_page, fx.server_cap};
-        ::event_ring::MappedRingEndpoint w1_ep{w1_page, worker2_cap};
+        ours::EventRingView w0_ep{w0_page, fx.server_cap};
+        ours::EventRingView w1_ep{w1_page, worker2_cap};
         auto const ep_slot = endpoint.endpoint;
-        auto _ = w0_ep.push_sq(
-            ::event_ring::SubmissionEntry::make_endpoint_attach(ep_slot, w0_ep.handle()));
-        auto _ = w0_ep.push_sq(
-            ::event_ring::SubmissionEntry::make_endpoint_attach(ep_slot, w1_ep.handle()));
+        auto _ =
+            w0_ep.push_sq(ours::SubmissionEntry::make_endpoint_attach(ep_slot, w0_ep.handle()));
+        auto _ =
+            w0_ep.push_sq(ours::SubmissionEntry::make_endpoint_attach(ep_slot, w1_ep.handle()));
         u32 sub = 0;
         u32 rdy = 0;
         if (auto const st = broker.enter_ring(fx.server_table, fx.server_cap, 4,
@@ -1765,7 +1763,7 @@ namespace {
         }
 
         auto &client_page = *reinterpret_cast<EventBroker::SharedPage *>(fx.client_ring_va);
-        ::event_ring::MappedRingEndpoint client_ep{client_page, fx.client_cap};
+        ours::EventRingView client_ep{client_page, fx.client_cap};
         fx.transitions = 0;
         fx.heap_allocs = 0;
 
@@ -1781,9 +1779,7 @@ namespace {
                 co_return BenchResp{.result = fx.totals[idx], .echoed_badge = badge};
             },
             [](svc_coro::MethodTag<BenchBulkDigest>, svc_coro::HandlerContext &, u64,
-               ::event_ring::FrameSliceDesc) -> svc_coro::SlabTask<BenchResp> {
-                co_return BenchResp{};
-            },
+               ours::FrameSliceDesc) -> svc_coro::SlabTask<BenchResp> { co_return BenchResp{}; },
             [](svc_coro::MethodTag<BenchAsyncIo>, svc_coro::HandlerContext &, u64,
                BenchReq) -> svc_coro::SlabTask<BenchResp> { co_return BenchResp{}; },
         };
@@ -1793,7 +1789,7 @@ namespace {
             auto const base = b * BATCH_SIZE;
             for (usize j = 0; j < BATCH_SIZE; ++j) {
                 auto const c_idx = static_cast<usize>(order[(base + j) & (ORDER_LENGTH - 1u)]);
-                auto _ = client_ep.push_sq(::event_ring::SubmissionEntry::make_send(
+                auto _ = client_ep.push_sq(ours::SubmissionEntry::make_send(
                     fx.client_send_caps[c_idx], client_ep.handle(), BenchAccumulate::ORDINAL,
                     corr++, BenchReq{.value = static_cast<u64>((j & 7u) + 1u)}));
             }
@@ -1825,7 +1821,7 @@ namespace {
                 }
             }
 
-            auto _ = client_ep.drain_cq(BATCH_SIZE, [&](::event_ring::CompletionEntry const &cqe) {
+            auto _ = client_ep.drain_cq(BATCH_SIZE, [&](ours::CompletionEntry const &cqe) {
                 if (auto const resp = cqe.read_inline<BenchResp>(); resp.has_value()) {
                     checksum ^= (resp->result + resp->echoed_badge);
                 }

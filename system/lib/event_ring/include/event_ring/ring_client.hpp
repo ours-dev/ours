@@ -15,51 +15,49 @@
 #include <type_traits>
 #include <utility>
 
-#include <event_ring/descriptor.hpp>
-#include <event_ring/mapped_ring.hpp>
-
 namespace event_ring {
 template <typename M>
 concept TypedRpcMethod = requires {
     { M::ORDINAL } -> std::convertible_to<u64>;
     typename M::Request;
     typename M::Response;
-} && InlinePayload<typename M::Request> && InlinePayload<typename M::Response>;
+} && ours::InlinePayload<typename M::Request> && ours::InlinePayload<typename M::Response>;
 
 namespace detail {
-    template <InlinePayload T>
+    template <ours::InlinePayload T>
     [[nodiscard]]
     inline auto make_typed_send(ours::Uandle const target, ours::Uandle const reply_ring,
                                 u64 const ordinal, u32 const corr, T const &req) noexcept
-        -> SubmissionEntry {
-        if constexpr (std::is_same_v<T, HandleTransferDesc>) {
-            return SubmissionEntry::make_handle_transfer_send(target, reply_ring, req, ordinal,
-                                                              corr);
-        } else if constexpr (std::is_same_v<T, FrameSliceDesc>) {
-            return SubmissionEntry::make_frame_slice_send(target, reply_ring, req.frame, req.offset,
-                                                          req.length, ordinal, corr);
+        -> ours::SubmissionEntry {
+        if constexpr (std::is_same_v<T, ours::HandleTransferDesc>) {
+            return ours::SubmissionEntry::make_handle_transfer_send(target, reply_ring, req,
+                                                                    ordinal, corr);
+        } else if constexpr (std::is_same_v<T, ours::FrameSliceDesc>) {
+            return ours::SubmissionEntry::make_frame_slice_send(
+                target, reply_ring, req.frame, req.offset, req.length, ordinal, corr);
         } else {
-            return SubmissionEntry::make_send(target, reply_ring, ordinal, corr, req);
+            return ours::SubmissionEntry::make_send(target, reply_ring, ordinal, corr, req);
         }
     }
 
-    template <InlinePayload T>
+    template <ours::InlinePayload T>
     [[nodiscard]]
     inline auto make_typed_one_way(ours::Uandle const target, u64 const ordinal, u32 const corr,
-                                   T const &req) noexcept -> SubmissionEntry {
-        if constexpr (std::is_same_v<T, HandleTransferDesc>) {
-            return SubmissionEntry::make_handle_transfer_one_way(target, req, ordinal, corr);
+                                   T const &req) noexcept -> ours::SubmissionEntry {
+        if constexpr (std::is_same_v<T, ours::HandleTransferDesc>) {
+            return ours::SubmissionEntry::make_handle_transfer_one_way(target, req, ordinal, corr);
         } else {
-            return SubmissionEntry::make_one_way(target, ordinal, corr, req);
+            return ours::SubmissionEntry::make_one_way(target, ordinal, corr, req);
         }
     }
 
-    template <InlinePayload T>
+    template <ours::InlinePayload T>
     [[nodiscard]]
-    inline auto decode_typed_cqe(CompletionEntry const &cqe) noexcept -> std::expected<T, RingErr> {
-        if constexpr (std::is_same_v<T, HandleTransferDesc>) {
+    inline auto decode_typed_cqe(ours::CompletionEntry const &cqe) noexcept
+        -> std::expected<T, ours::RingErr> {
+        if constexpr (std::is_same_v<T, ours::HandleTransferDesc>) {
             return cqe.read_handle_transfer();
-        } else if constexpr (std::is_same_v<T, FrameSliceDesc>) {
+        } else if constexpr (std::is_same_v<T, ours::FrameSliceDesc>) {
             return cqe.read_frame_slice();
         } else {
             return cqe.read_inline<T>();
@@ -78,10 +76,10 @@ namespace detail {
     };
 } // namespace detail
 
-/// Ergonomic typed synchronous RPC client operating over any mapped EventRing (`DynamicMappedRing`
-/// or `MappedRingEndpoint<Capacity>`), collapsing submission + completion wait into a single
-/// deadline-bounded `event_ring_enter` transition.
-template <typename Ring = DynamicMappedRing, typename EnterFn = detail::VdsoRingEnter>
+/// Ergonomic typed synchronous RPC client operating over any mapped EventRing (`ours::EventRingView`),
+/// collapsing submission + completion wait into a single deadline-bounded `event_ring_enter`
+/// transition.
+template <typename Ring = ours::EventRingView, typename EnterFn = detail::VdsoRingEnter>
 class RingClient final {
   public:
     constexpr RingClient() = default;
@@ -139,11 +137,11 @@ class RingClient final {
 
             bool matched = false;
             auto failure = ours::Status::Ok;
-            std::expected<typename Method::Response, RingErr> decoded =
-                std::unexpected(RingErr::PayloadMismatch);
+            std::expected<typename Method::Response, ours::RingErr> decoded =
+                std::unexpected(ours::RingErr::PayloadMismatch);
             auto const drained =
-                m_ring.drain_cq(m_ring.capacity(), [&](CompletionEntry const &cqe) {
-                    if (!matched && cqe.kind == CompletionKind::RpcResponse &&
+                m_ring.drain_cq(m_ring.capacity(), [&](ours::CompletionEntry const &cqe) {
+                    if (!matched && cqe.kind == ours::CompletionKind::RpcResponse &&
                         cqe.correlation_id == corr) {
                         matched = true;
                         failure = static_cast<ours::Status>(cqe.status);
@@ -220,7 +218,7 @@ class OwnedRingClient final {
         : m_vma_root(std::exchange(other.m_vma_root, ours::Uandle::Invalid))
         , m_mapped_addr(std::exchange(other.m_mapped_addr, ours::VirtAddr{}))
         , m_mapped_bytes(std::exchange(other.m_mapped_bytes, 0u))
-        , m_client(std::exchange(other.m_client, RingClient<DynamicMappedRing>{})) {}
+        , m_client(std::exchange(other.m_client, RingClient<ours::EventRingView>{})) {}
 
     auto operator=(OwnedRingClient &&other) noexcept -> OwnedRingClient & {
         if (this != &other) {
@@ -228,7 +226,7 @@ class OwnedRingClient final {
             m_vma_root = std::exchange(other.m_vma_root, ours::Uandle::Invalid);
             m_mapped_addr = std::exchange(other.m_mapped_addr, ours::VirtAddr{});
             m_mapped_bytes = std::exchange(other.m_mapped_bytes, 0u);
-            m_client = std::exchange(other.m_client, RingClient<DynamicMappedRing>{});
+            m_client = std::exchange(other.m_client, RingClient<ours::EventRingView>{});
         }
         return *this;
     }
@@ -264,9 +262,9 @@ class OwnedRingClient final {
             return std::unexpected(map_st);
         }
 
-        DynamicMappedRing mapped{reinterpret_cast<void *>(std::to_underlying(addr)),
-                                 static_cast<u32>(cap_count), ring};
-        return OwnedRingClient{vma_root, addr, map_bytes, RingClient<DynamicMappedRing>{mapped}};
+        ours::EventRingView mapped{reinterpret_cast<void *>(std::to_underlying(addr)),
+                                   static_cast<u32>(cap_count), ring};
+        return OwnedRingClient{vma_root, addr, map_bytes, RingClient<ours::EventRingView>{mapped}};
     }
 
     [[nodiscard]]
@@ -275,7 +273,7 @@ class OwnedRingClient final {
     }
 
     [[nodiscard]]
-    constexpr auto client() noexcept -> RingClient<DynamicMappedRing> & {
+    constexpr auto client() noexcept -> RingClient<ours::EventRingView> & {
         return m_client;
     }
 
@@ -306,12 +304,12 @@ class OwnedRingClient final {
         m_vma_root = ours::Uandle::Invalid;
         m_mapped_addr = ours::VirtAddr{};
         m_mapped_bytes = 0u;
-        m_client = RingClient<DynamicMappedRing>{};
+        m_client = RingClient<ours::EventRingView>{};
     }
 
   private:
     constexpr OwnedRingClient(ours::Uandle const vma_root, ours::VirtAddr const addr,
-                              usize const bytes, RingClient<DynamicMappedRing> client) noexcept
+                              usize const bytes, RingClient<ours::EventRingView> client) noexcept
         : m_vma_root(vma_root)
         , m_mapped_addr(addr)
         , m_mapped_bytes(bytes)
@@ -320,7 +318,7 @@ class OwnedRingClient final {
     ours::Uandle m_vma_root = ours::Uandle::Invalid;
     ours::VirtAddr m_mapped_addr{};
     usize m_mapped_bytes = 0;
-    RingClient<DynamicMappedRing> m_client{};
+    RingClient<ours::EventRingView> m_client{};
 };
 } // namespace event_ring
 

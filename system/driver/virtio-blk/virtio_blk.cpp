@@ -66,9 +66,6 @@
 
 #include <block_server/block_server.hpp>
 #include <ddk/ddk.hpp>
-#include <event_ring/descriptor.hpp>
-#include <event_ring/mapped_ring.hpp>
-#include <event_ring/ring_buffer.hpp>
 #include <fsio/fsio.hpp>
 #include <ioservice/outgoing.hpp>
 #include <loop/loop.hpp>
@@ -154,14 +151,14 @@ constexpr auto MAX_INFLIGHT = usize{1};
 constexpr auto VIRTIO_IRQ_KEY = u64{1};
 
 /// The physical interrupt ring for a claimed virtio-blk function: a
-/// shared-memory EventRing bound to the line's exclusive HwToken capability.
+/// shared-memory EventRing bound to the line's exclusive Interrupt handle.
 /// PCI INTx is level-triggered and active low, and virtio::Device::submit
 /// reads the ISR register to clear the device's level immediately after
 /// park() returns. Therefore wait() keeps the kernel Oneshot line masked on
-/// return and fuses HwTokenOp::Ack into the subsequent event_ring_enter wait.
+/// return and fuses InterruptOp::Ack into the subsequent event_ring_enter wait.
 class IrqRing final {
   public:
-    IrqRing(event_ring::SharedRingPage<ours::EVENT_RING_CAPACITY> &page, Uandle const ring_handle,
+    IrqRing(ours::SharedRingPage<ours::EVENT_RING_CAPACITY> &page, Uandle const ring_handle,
             Uandle const irq_source)
         : m_ring(page, ring_handle), m_irq_source(irq_source) {}
 
@@ -183,14 +180,10 @@ class IrqRing final {
             auto _ = ours::uandle_close(ring_handle);
             return ustl::err(mapped);
         }
-        auto *const page =
-            reinterpret_cast<event_ring::SharedRingPage<ours::EVENT_RING_CAPACITY> *>(
-                std::to_underlying(ring_addr));
+        auto *const page = reinterpret_cast<ours::SharedRingPage<ours::EVENT_RING_CAPACITY> *>(
+            std::to_underlying(ring_addr));
         auto irq_ring = IrqRing{*page, ring_handle, irq_source};
-        if (!irq_ring.m_ring
-                 .push_sq(event_ring::SubmissionEntry::make_hw_bind(
-                     irq_source, irq_ring.m_ring.handle(), VIRTIO_IRQ_KEY))
-                 .has_value()) {
+        if (!irq_ring.m_ring.bind_interrupt(irq_source, VIRTIO_IRQ_KEY).has_value()) {
             auto _ = ours::uandle_close(ring_handle);
             return ustl::err(Status::NoSpace);
         }
@@ -208,8 +201,7 @@ class IrqRing final {
     auto wait() -> Status {
         u32 pending_submit = 0;
         if (m_need_ack) {
-            if (!m_ring.push_sq(event_ring::SubmissionEntry::make_hw_ack(m_irq_source))
-                     .has_value()) {
+            if (!m_ring.ack_interrupt(m_irq_source).has_value()) {
                 return Status::NoSpace;
             }
             pending_submit = 1;
@@ -230,9 +222,9 @@ class IrqRing final {
             pending_submit = 0;
 
             bool fired = false;
-            auto const drained = m_ring.drain_cq(
-                ours::EVENT_RING_CAPACITY, [&](event_ring::CompletionEntry const &cqe) {
-                    if (cqe.kind == event_ring::CompletionKind::IrqFired &&
+            auto const drained =
+                m_ring.drain_cq(ours::EVENT_RING_CAPACITY, [&](ours::CompletionEntry const &cqe) {
+                    if (cqe.kind == ours::CompletionKind::IrqFired &&
                         cqe.sender_badge == VIRTIO_IRQ_KEY) {
                         fired = true;
                     }
@@ -248,7 +240,7 @@ class IrqRing final {
     }
 
   private:
-    event_ring::MappedRingEndpoint<ours::EVENT_RING_CAPACITY> m_ring;
+    ours::EventRingView m_ring;
     Uandle m_irq_source = Uandle::Invalid;
     bool m_need_ack = false;
 };

@@ -9,7 +9,6 @@ import("//system/user_executable.gni")
 cpp_interface("headers") {
   public = [ "include/kv_vault/protocol.hpp" ]
   public_deps = [
-    "//system/lib/event_ring:headers",
     "//system/lib/svc_coro:headers",
     "//system/public",
   ]
@@ -30,7 +29,6 @@ if (toolchain_environment == "user") {
     sources = [ "main.cpp" ]
     deps = [
       ":headers",
-      "//system/lib/event_ring:headers",
       "//system/lib/svc_coro:headers",
     ]
   }
