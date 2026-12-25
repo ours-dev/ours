@@ -52,7 +52,7 @@ inline constexpr auto NAME_UNITS = usize{36};
 /// textually 5E3C4A9D-2B71-4F08-9A3D-6CE1F042B867, whose on-disk bytes are
 /// the mixed-endian order the specification lays a GUID down in. A partition
 /// of any other type parses all the same; this is the one an ours filesystem
-/// is expected to sit in, and scripts/make_gpt_disk.py writes it.
+/// is expected to sit in, and `./ours disk gpt` writes it.
 inline constexpr auto OURS_FS_TYPE_BYTES = std::array<u8, 16>{
     0x9d, 0x4a, 0x3c, 0x5e, 0x71, 0x2b, 0x08, 0x4f, 0x9a, 0x3d, 0x6c, 0xe1, 0xf0, 0x42, 0xb8, 0x67};
 

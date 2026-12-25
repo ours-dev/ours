@@ -21,19 +21,18 @@ import subprocess
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent.parent
-sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 
-import fetch_llvm_runtimes as runtimes  # noqa: E402
-import host_tests  # noqa: E402
-import profiles  # noqa: E402
+from ours import ROOT, command  # noqa: E402
+from ours.setup import llvm_runtimes as runtimes  # noqa: E402
+from ours.test import host as host_tests  # noqa: E402
+from ours.test import profiles  # noqa: E402
 
 TEST_TIMEOUT = 300
 IMAGES = ("kernel.dev.dbg_1.obi", "kernel.dev.obi")
 SHIM = "kernel.phys_x86.phys.dbg_0/obj/kernel/arch/x86/phys/bootshim/bootshim"
 # What QEMU is given: a boot is stale when any of these changes.
 BOOTED = IMAGES + (SHIM,)
-BOOT_CHECK = ".agents/skills/verify/scripts/boot_check.py"
 
 
 def sanitizer_env() -> dict[str, str]:
@@ -123,9 +122,9 @@ def boot(out: Path, profile: str, stamp: Path) -> bool:
     machine is: what the shell running ninja has set for it is dropped."""
     machine = {name.upper() for name in profiles.MACHINE}
     env = {name: value for name, value in os.environ.items() if name not in machine}
-    command = [sys.executable, str(ROOT / BOOT_CHECK), "--out", str(out), "--profile", profile,
-               "--no-build", "--no-host-tests", "--timeout", "90"]
-    return run_command(command, stamp, env, ROOT)
+    test = command("test", "--out", out, "--profile", profile, "--no-build", "--no-host-tests",
+                   "--timeout", "90")
+    return run_command(test, stamp, env, ROOT)
 
 
 def nested(out: Path, product: str, name: str) -> bool:
@@ -179,7 +178,7 @@ def main(argv: list[str]) -> int:
     if args.sanitize:
         if missing := missing_runtimes(args.sanitize):
             print("missing host sanitizer runtimes:", *missing,
-                  "install them with: python3 scripts/fetch_llvm_runtimes.py "
+                  "install them with: ./ours setup llvm-runtimes "
                   " ".join(f"--only {kind}" for kind in args.sanitize), sep="\n  ")
             return 1
         env.update(sanitizer_env())

@@ -23,7 +23,7 @@ template("elf_raw_image") {
                              "testonly",
                              "visibility",
                            ])
-    script = "//build/elf/elf-to-raw.py"
+    script = "//build/elf/elf_to_raw.py"
     sources = [ invoker.elf ]
     outputs = [ invoker.output ]
     depfile = _depfile

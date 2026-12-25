@@ -4,7 +4,7 @@
 
 # C++-free-smoke for the hermetic link subsystem (hermetic_source_set):
 # exercises the -r partial link, llvm-objcopy symbol localization and
-# verify-undefined-symbols.py on a tiny libc-free TU in the host toolchain.
+# verify_undefined_symbols.py on a tiny libc-free TU in the host toolchain.
 #
 #   ninja -C out/x86 tests/hermetic-smoke:hermetic
 # The output object (out/x86/obj/tests/hermetic-smoke/hermetic.o) has only

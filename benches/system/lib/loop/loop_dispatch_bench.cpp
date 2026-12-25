@@ -329,7 +329,7 @@ class Recorder {
         return (values[middle - 1] + values[middle]) / 2;
     }
 
-    /// One row per sample, in the format scripts/perf_stats.py reads.
+    /// One row per sample, in the format `./ours perf stats` reads.
     auto print_csv() const -> void {
         std::printf("case,metric,unit,value\n");
         for (auto const &sample: m_samples) {

@@ -9,12 +9,12 @@ produces stories.
 - **Library logic**: the host test binary, run from the build directory.
 - **One kernel path**:
   `./ours ktest --out out/<lane> 'ktest sel=Suite.Name'`
-- **The boot**: `boot_check.py --out out/<lane> --no-tests`, in
+- **The boot**: `./ours test --out out/<lane> --no-tests`, in
   `.agents/skills/verify/scripts/`.
 - **"It used to work"**: `git bisect run` with one of the above.
 
-`kshell_run.py` boots what is already built, so build first. Bisect in a
-separate worktree (`scripts/new_worktree.py`), and `git bisect skip` a commit
+`./ours ktest` boots what is already built, so build first. Bisect in a
+separate worktree (`./ours worktree`), and `git bisect skip` a commit
 that does not build, which would otherwise read as bad. What each tool prints
 and how to read a lockup report is in [verify](../../verify/SKILL.md).
 

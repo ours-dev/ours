@@ -7,7 +7,7 @@
 #   1. a relocatable link (-r) resolves COMDAT groups and localizes every
 #      symbol except an explicit global_symbols whitelist;
 #   2. llvm-objcopy keeps only the global symbols;
-#   3. verify-undefined-symbols.py enforces the undefined-symbol contract
+#   3. verify_undefined_symbols.py enforces the undefined-symbol contract
 #      (only whitelisted / builtins symbols may remain undefined) and
 #      rejects SHT_INIT_ARRAY/SHT_FINI_ARRAY unless allowed.
 # The resulting ET_REL object is contributed to the outer link via the
@@ -326,7 +326,7 @@ template("hermetic_source_set") {
     toolchain_utils_action(undefs_target) {
       visibility = [ ":$export_target" ]
       forward_variables_from(invoker, [ "testonly" ])
-      script = "//build/toolchain/verify-undefined-symbols.py"
+      script = "//build/toolchain/verify_undefined_symbols.py"
       utils = [ "llvm-readelf" ]
       deps = [
         ":$hermetic_target",

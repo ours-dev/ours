@@ -6,7 +6,7 @@
         {
             "label": "Activate prebuilt artifacts",
             "type": "shell",
-            "command": "python3 scripts/activate.py --config prebuilt.yml",
+            "command": "./ours setup artifacts --config prebuilt.yml",
             "options": {
                 "cwd": "${workspaceFolder}"
             },

@@ -673,7 +673,7 @@ namespace {
     auto tlb_shootdown_bench_command(gktl::Invocation const &invocation) -> int {
         auto options = gktl::Options{"tlbshootdown.bench"};
         options.add<bool>("all").help("run hardware-only metrics on an emulator too");
-        options.add<bool>("csv").help("emit raw CSV samples for scripts/perf_stats.py");
+        options.add<bool>("csv").help("emit raw CSV samples for `./ours perf stats`");
         options.add<u64>("samples")
             .defaults_to(u64{DEFAULT_SAMPLES})
             .help("number of measured rounds");

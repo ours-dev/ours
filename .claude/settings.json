@@ -9,19 +9,19 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/scripts/format_cpp.py\" --claude-hook",
+            "command": "\"$CLAUDE_PROJECT_DIR/ours\" fmt cpp --claude-hook",
             "timeout": 30,
             "statusMessage": "clang-format"
           },
           {
             "type": "command",
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/scripts/format_gn.py\" --claude-hook",
+            "command": "\"$CLAUDE_PROJECT_DIR/ours\" fmt gn --claude-hook",
             "timeout": 30,
             "statusMessage": "gn format"
           },
           {
             "type": "command",
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/scripts/lint_docs.py\" --claude-hook",
+            "command": "\"$CLAUDE_PROJECT_DIR/ours\" check docs --claude-hook",
             "timeout": 30,
             "statusMessage": "lint_docs"
           }
@@ -33,7 +33,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/scripts/install_hooks.py\" --claude-hook",
+            "command": "\"$CLAUDE_PROJECT_DIR/ours\" setup hooks --claude-hook",
             "timeout": 15,
             "statusMessage": "git hooks"
           }
