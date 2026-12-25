@@ -59,7 +59,7 @@ Under QEMU TCG with 4 CPUs, on a developer's Mac.
 - With the emulator in the background priority class (`taskpolicy -b`; 1 ms timers a median of 29 to 58 ms late, several times a CI runner's) the four tests CI runs, 20 runs: all passed. The lateness test fails there, as it should.
 - With the re-arm taken out of `enqueue_locked()`, the arming check fails: 6 of 24 samples armed in time.
 - With the cancel taken out of the restart test, its last check fails, on the default machine and on the slowed one.
-- Not yet run on a CI runner.
+- On a CI runner (run 51755540742, `ci/timer-criteria`): `ktest` 215 passed, 0 failed, 40 skipped, 1 left out. One run.
 
 **Deliberately not done**
 - CI does not check what the device does with what it was armed for.
