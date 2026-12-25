@@ -214,7 +214,8 @@ not called when a pick keeps the running thread, unless it yielded.
 USTL_DYN_MEMBER_OR(UpdateThread, update_thread, ustl::dyn::Ignore{},);
 ```
 
-[Optional, does nothing] Charges |curr|, the running thread, up to the clock.
+[Optional, does nothing] Applies |elapsed| of real execution time to |curr|, the
+running thread.
 
 **Behavior**
 

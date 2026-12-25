@@ -78,15 +78,22 @@ class RunQueue {
     }
 
     FORCE_INLINE
-    auto clock() -> SchedTime {
+    auto clock() const -> SchedTime {
         return m_clock_source.clock();
+    }
+
+    /// Whether the running thread has been charged up to the last clock reading.
+    [[nodiscard]]
+    FORCE_INLINE
+    auto is_current_charged() const -> bool {
+        return m_curr_started_time == m_clock_source.clock();
     }
 
     /// The time the running thread has run since it was last charged, which counts as charged from
     /// here on.
     ///
-    /// Behavior: the discipline applies the answer: Fair adds it to the thread's execution time
-    /// and scales it by the weight into its virtual time.
+    /// Behavior: Scheduler::update_runtime() adds the answer to the running thread's execution time
+    /// and passes it to a non-idle thread's discipline.
     ///
     /// Returns:
     ///   - Zero: the clock has not moved. The mark stays where it is.

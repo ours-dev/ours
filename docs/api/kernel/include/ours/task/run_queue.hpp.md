@@ -90,6 +90,16 @@ auto queue() -> auto &;
 
 This CPU's queue of the discipline |Disci|.
 
+## ours::task::RunQueue::is_current_charged
+
+```cpp
+[[nodiscard]]
+FORCE_INLINE
+auto is_current_charged() const -> bool;
+```
+
+Whether the running thread has been charged up to the last clock reading.
+
 ## ours::task::RunQueue::charge_current
 
 ```cpp
@@ -103,8 +113,8 @@ charged from here on.
 
 **Behavior**
 
-the discipline applies the answer: Fair adds it to the thread's execution time
-and scales it by the weight into its virtual time.
+Scheduler::update_runtime() adds the answer to the running thread's execution
+time and passes it to a non-idle thread's discipline.
 
 **Returns**
 

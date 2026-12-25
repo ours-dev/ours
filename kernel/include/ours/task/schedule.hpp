@@ -153,7 +153,8 @@ USTL_DYN_MEMBER_OR(PutPrevThread, put_prev_thread, ustl::dyn::Ignore{}, TA_REQUI
 /// Behavior: not called when a pick keeps the running thread, unless it yielded.
 USTL_DYN_MEMBER_OR(SetNextThread, set_next_thread, ustl::dyn::Ignore{}, TA_REQUIRES(first.lock()));
 
-/// [Optional, does nothing] Charges |curr|, the running thread, up to the clock.
+/// [Optional, does nothing] Applies |elapsed| of real execution time to |curr|, the running
+/// thread.
 ///
 /// Behavior: a slice or request found spent is renewed here, as slice_left() is asked of a
 /// kept thread with no set_next_thread() before it.
@@ -196,7 +197,7 @@ using Schedule = ustl::Dyn<
     ustl::Method<EvaluatePreempt, auto(RunQueue &, Thread *, Thread *, ustl::Option<Weight>)->bool>,
     ustl::Method<PutPrevThread, auto(RunQueue &, Thread *)->void>,
     ustl::Method<SetNextThread, auto(RunQueue &, Thread *)->void>,
-    ustl::Method<UpdateThread, auto(RunQueue &, Thread *)->void>,
+    ustl::Method<UpdateThread, auto(RunQueue &, Thread *, SchedDuration)->void>,
     ustl::Method<OverrideThreadBaseProfile,
                  auto(RunQueue &, Thread *, BaseProfile const &)->Status>,
     ustl::Method<OnThreadInit, auto(RunQueue &, Thread *)->void>,

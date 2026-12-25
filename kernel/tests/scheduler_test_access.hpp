@@ -35,6 +35,20 @@ struct SchedulerTestAccess {
         return Scheduler::state_of(thread).exec_runtime();
     }
 
+    static auto vruntime(Thread &thread) -> SchedDuration {
+        return Scheduler::state_of(thread).vruntime();
+    }
+
+    static auto virtual_deadline(Thread &thread) -> SchedTime {
+        return Scheduler::state_of(thread).virtual_deadline();
+    }
+
+    /// Takes |cpu|'s run queue lock through RunQueueGuard, charging its running thread.
+    static auto charge_cpu(CpuNum const cpu) -> void {
+        auto &scheduler = Scheduler::of(cpu);
+        task::RunQueueGuard guard{scheduler};
+    }
+
     /// The calling thread's switch counts, sampled without a preemption between them.
     static auto current_switches() -> SchedulerState::Metrics {
         arch::AutoInterruptDisabler const no_interrupts;

@@ -441,14 +441,20 @@ FORCE_INLINE
 auto Scheduler::put_prev_thread(Thread *prev) -> void {
     DEBUG_ASSERT(prev == m_run_queue.m_curr_thread);
 
+    auto &ctx = prev->scheduler_state();
     if (prev == m_idle_thread) {
         set_state(State::Idling, false);
+        if (prev->is_state_running()) {
+            prev->set_state_ready();
+        }
+        ctx.m_last_cpu = m_run_queue.m_which_cpu;
+        ctx.m_placement.mark_off_queue();
+        return;
     }
+
     if (prev->is_state_running()) {
         prev->set_state_ready();
     }
-
-    auto &ctx = prev->scheduler_state();
 
     ctx.m_last_cpu = m_run_queue.m_which_cpu;
 
@@ -479,12 +485,17 @@ auto Scheduler::set_slice_deadline(Thread *thread) -> void {
 }
 
 auto Scheduler::set_next_thread(Thread *next) -> void {
+    auto &ctx = next->scheduler_state();
     if (next == m_idle_thread) {
         set_state(State::Idling, true);
+        next->set_state_running();
+        ctx.m_placement.mark_running(m_run_queue.m_which_cpu);
+        ctx.m_on_cpu.store(true, std::memory_order_relaxed);
+        m_run_queue.clear_preemption_deadline();
+        return;
     }
-    next->set_state_running();
 
-    auto &ctx = next->scheduler_state();
+    next->set_state_running();
 
     // The running thread belongs to this CPU. It is not enough to record this
     // at enqueue: a discipline takes the thread it is about to run *off* its
@@ -496,7 +507,7 @@ auto Scheduler::set_next_thread(Thread *next) -> void {
 
     ctx.required_schedule()->set_next_thread(m_run_queue, next);
 
-    set_slice_deadline(next);
+    m_run_queue.set_preemption_deadline(ctx.required_schedule()->slice_left(m_run_queue, next));
 }
 
 auto Scheduler::prepare_next_thread(Thread *curr, Mode const mode) -> Thread * {
@@ -602,9 +613,18 @@ auto Scheduler::update_runtime() -> void {
     m_run_queue.m_clock_source.update_clock();
 
     // Null only before init_first_thread(), which task::init() calls for every possible CPU.
-    if (auto *const curr = m_run_queue.m_curr_thread; curr != nullptr) {
-        if (auto const schedule = curr->scheduler_state().schedule_or_null()) {
-            schedule->update_thread(m_run_queue, curr);
+    auto *const curr = m_run_queue.m_curr_thread;
+    if (curr == nullptr) [[unlikely]] {
+        return;
+    }
+
+    auto const elapsed = m_run_queue.charge_current();
+    auto &ctx = curr->scheduler_state();
+    ctx.m_exec_runtime += elapsed;
+
+    if (curr != m_idle_thread) {
+        if (auto const schedule = ctx.schedule_or_null()) {
+            schedule->update_thread(m_run_queue, curr, elapsed);
         }
     }
 }
@@ -1031,7 +1051,7 @@ auto Scheduler::yield_to_thread(Thread *curr, Thread *next) -> Status {
 
     Status yielded = Status::BadState;
     {
-        Guard<SpinLock, IrqSave> guard{self.get_lock()};
+        RunQueueGuard guard{self};
 
         // A thread read as queued here stays so while this lock is held: every way off this queue
         // takes it, and Placement is one value, so no move under way can be read half done. The

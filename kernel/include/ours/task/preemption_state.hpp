@@ -111,6 +111,13 @@ class PreemptionState {
         return !m_counter.get<Tag::NoReschedPreempt>();
     }
 
+    /// Whether a reschedule request for |cpu| is queued in this state.
+    [[nodiscard]]
+    FORCE_INLINE
+    auto has_pending(CpuNum const cpu) const -> bool {
+        return m_pendings.load(std::memory_order_relaxed).test(cpu);
+    }
+
     /// Consumes the local CPU's pending preemption: clears its bit in the mask and the request
     /// flag, and says whether there was one. The two live apart (add_pending() sets both), so
     /// clearing the mask bit alone would leave has_preempt_request() true forever. The answer goes

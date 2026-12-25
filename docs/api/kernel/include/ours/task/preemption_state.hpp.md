@@ -30,6 +30,16 @@ There is no interrupt or NMI term: an interrupt handler is covered by the two
 disable counts irq::enter_trap() raises, and an NMI takes no bookkeeping by
 design (see Tag).
 
+## ours::task::PreemptionState::has_pending
+
+```cpp
+[[nodiscard]]
+FORCE_INLINE
+auto has_pending(CpuNum const cpu) const -> bool;
+```
+
+Whether a reschedule request for |cpu| is queued in this state.
+
 ## ours::task::PreemptionState::take_pending_local
 
 ```cpp
