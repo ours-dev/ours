@@ -510,7 +510,7 @@ def cpus(debugger: lldb.SBDebugger, command: str, exe_ctx: lldb.SBExecutionConte
             if bad:
                 notes.append(f"scheduler {bad}")
             queue = sched.GetChildMemberWithName("m_run_queue")
-            queued = _shown(_word(queue.GetChildMemberWithName("m_num_queued_threads")))
+            queued = _shown(_word(_child(queue, "m_normal_queue", "m_num_queued")))
             total = _fixed(queue.GetChildMemberWithName("m_total_weight"))
             weight = "?" if total is None else f"{total:.4f}"
             current = _word(queue.GetChildMemberWithName("m_curr_thread"))
@@ -671,6 +671,12 @@ def _placement(target: lldb.SBTarget, state: lldb.SBValue) -> tuple[str, str]:
     return _shown(_word(_child(pair, "cpu"))), _enum(_child(pair, "state"))
 
 
+def _flag(value: lldb.SBValue, bit: int) -> str:
+    """Whether |bit| is set in a flags word, or ? if it cannot be read."""
+    word = _word(value)
+    return "?" if word is None else "yes" if word & bit else "no"
+
+
 def _thread_report(target: lldb.SBTarget, address: int, found_on: int | None) -> str:
     thread = _at(target, address, "ours::task::Thread")
     if thread is None:
@@ -709,7 +715,7 @@ def _thread_report(target: lldb.SBTarget, address: int, found_on: int | None) ->
         f" wake={_shown(_word(_child(context, 'm_wake_cpu')))}",
         f"  sched    weight={'?' if weight is None else f'{weight:.4f} (raw {raw_weight})'}"
         f"  discipline={_enum(_child(effective, 'discipline'))}"
-        f"  queue={_enum(_child(context, 'm_runqueue_state', 'm_queue_state'))}",
+        f"  active={_flag(_child(context, 'm_runqueue_state', 'm_flags'), 1)}",
         f"  blocked  waitqueue={_hex(queue_at)}"
         f"  status={_enum(_child(waiter, 'm_blocked_status'))}"
         f"  interruptible={_enum(_child(waiter, 'm_interruptible'))}",
