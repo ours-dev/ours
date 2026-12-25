@@ -93,7 +93,8 @@ auto RwLock::acquire_slowpath(WaitMode const mode) -> void {
     auto *const curr = Thread::Current::get();
     bool const exclusive = mode == WaitMode::Exclusive;
 
-    auto const attempt = [&]() TA_NO_THREAD_SAFETY_ANALYSIS -> Transaction::Result<> {
+    auto const attempt =
+        [&]() TA_NO_THREAD_SAFETY_ANALYSIS -> Transaction::Result<ustl::Option<Status>> {
         ChainGuard const pi_guard{curr->get_pi_lock().lock()};
         auto &queue_lock = m_waiters.get_lock().lock();
         if (auto const result = queue_lock.acquire_in_chain();
@@ -114,7 +115,7 @@ auto RwLock::acquire_slowpath(WaitMode const mode) -> void {
                 if (m_state.compare_exchange_weak(state, held, std::memory_order_acquire,
                                                   std::memory_order_relaxed)) {
                     queue_lock.release();
-                    return Transaction::Done{};
+                    return ustl::some(Status::Ok);
                 }
                 continue;
             }
@@ -143,13 +144,12 @@ auto RwLock::acquire_slowpath(WaitMode const mode) -> void {
         if (exclusive) {
             ++m_queued_writers;
         }
-        // Only serve_waiters() ends this wait, and it has made this thread a holder.
-        auto const status = m_waiters.park_and_assign_owner_locked(
-            curr, time::Deadline::infinite(), *locked, Interruptible::No, nullptr, mode);
-        ASSERT(status == Status::Ok, "a wait with no deadline failed to start");
-        return Transaction::Done{};
+        return m_waiters.enqueue_and_assign_owner_locked(curr, time::Deadline::infinite(), *locked,
+                                                         Interruptible::No, nullptr, mode);
     };
-    Transaction::until_done(lockdep::IrqSaveAndPreemptDisable{}, attempt);
+    // Only serve_waiters() ends a wait here, and it has made this thread a holder.
+    auto const status = OwnedWaitQueue::park(curr, time::Deadline::infinite(), attempt);
+    ASSERT(status == Status::Ok, "a wait with no deadline failed to start");
 }
 
 auto RwLock::release() -> void {

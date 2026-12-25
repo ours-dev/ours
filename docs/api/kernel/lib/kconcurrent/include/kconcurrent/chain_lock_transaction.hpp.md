@@ -35,38 +35,6 @@ The transaction active on this CPU, or null.
 
 - the caller cannot migrate, or the answer is another CPU's.
 
-## kconcurrent::ChainLockTransaction::set_aside
-
-```cpp
-[[nodiscard]]
-static auto set_aside() -> ChainLockTransaction *;
-```
-
-Takes the active transaction out of this CPU's slot, for a thread about to be
-switched away from inside it.
-
-**Returns**
-
-- what put_back() takes; null when none was active.
-
-**Preconditions**
-
-- interrupts are off.
-- it holds no chain lock.
-
-## kconcurrent::ChainLockTransaction::put_back
-
-```cpp
-static auto put_back(ChainLockTransaction *const transaction) -> void;
-```
-
-After the switch back, on whatever CPU that is: |transaction| is the active one
-again.
-
-**Preconditions**
-
-- none is active.
-
 ## kconcurrent::ChainLockTransaction::StateSaver
 
 ```cpp

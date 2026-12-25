@@ -102,11 +102,10 @@ A Dead thread is not woken.
 
 **Preconditions**
 
-- `TA_REQUIRES(curr->get_pi_lock())`
 - |curr| is the caller, and has written itself Parked, Sleeping, Suspend or
   Dead.
-- Interrupts and preemption are off, and |curr| holds its PI lock and no other
-  chain lock.
+- Interrupts and preemption are off.
+- |curr| holds no chain lock and is in no transaction.
 
 ## ours::task::Scheduler::unpark_thread
 

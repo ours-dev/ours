@@ -210,6 +210,7 @@ Read from the code while preparing step 2 (2026-12-22):
 
 - D4 says handles go to the table the receiving handle was last added to, "as today". Today it is the process that last entered the ring, or was last given a receiving capability; the last `ring_enter` is what is kept.
 - `kv_vault` is given its ring as a memory handle and exchanges it with `event_source_create`. That is the import D8 removes.
+## Testing and verification
 Kernel tests for mint and revoke on a VMO: badge kept by duplicate and transfer, `Mint` stripped, a revoked handle refused and closable, a wait ended; from step 2, a pending call answered `Cancelled`. The existing `EventRing` tests move from made-up domain numbers to handle tables and keep their expectations, apart from the changes named above. `ipc.bench` before and after each of steps 2 to 4, on an emulator; hardware numbers cannot be had yet.
 
 ## Open questions

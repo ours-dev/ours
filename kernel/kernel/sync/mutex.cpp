@@ -220,8 +220,8 @@ Mutex::acquire_slowpath(Duration spining_duration, task::Thread *current_thread,
 /// waits in to that queue's owner. Each lock but the first is given up to an
 /// older walk that holds it and may be waiting for one this thread holds; the
 /// first is waited for, with nothing else held. Interrupts and preemption are
-/// off in an attempt, because the park carries the PI lock into
-/// reschedule_common(), and as the caller had them between two.
+/// off in an attempt and from a park's last unlock to its switch, and as the
+/// caller had them between two attempts.
 ///
 /// Whether to take or to park is decided under the queue's lock, which the
 /// release that wakes holds while it decides what to publish: a release
@@ -229,7 +229,10 @@ Mutex::acquire_slowpath(Duration spining_duration, task::Thread *current_thread,
 TA_NO_THREAD_SAFETY_ANALYSIS
 auto Mutex::take_or_park(task::Thread *current_thread, WokenFrom &woken_from, bool const may_spin)
     -> Attempt {
-    auto const attempt = [&]() TA_NO_THREAD_SAFETY_ANALYSIS -> Transaction::Result<Attempt> {
+    // What an attempt came to when it ended without queuing the thread.
+    ustl::Option<Attempt> settled;
+    auto const attempt =
+        [&]() TA_NO_THREAD_SAFETY_ANALYSIS -> Transaction::Result<ustl::Option<Status>> {
         auto &pi_lock = current_thread->get_pi_lock().lock();
         auto &queue_lock = m_waiters.get_lock().lock();
 
@@ -257,7 +260,8 @@ auto Mutex::take_or_park(task::Thread *current_thread, WokenFrom &woken_from, bo
                 queue_lock.release();
                 if (taken) {
                     record_initial_assigned_cpu();
-                    return Attempt::Taken;
+                    settled = ustl::some(Attempt::Taken);
+                    return ustl::some(Status::Ok);
                 }
                 count_give_way();
                 return Transaction::Action::Backoff;
@@ -287,7 +291,8 @@ auto Mutex::take_or_park(task::Thread *current_thread, WokenFrom &woken_from, bo
             state = wanted;
             if (spins_on) {
                 queue_lock.release();
-                return Attempt::Again;
+                settled = ustl::some(Attempt::Again);
+                return ustl::some(Status::Ok);
             }
             break;
         }
@@ -321,22 +326,26 @@ auto Mutex::take_or_park(task::Thread *current_thread, WokenFrom &woken_from, bo
             kept = &place;
         }
 
-        auto const status = m_waiters.park_and_assign_owner_locked(
-            current_thread, time::Deadline::infinite(), *locked, task::Interruptible::No, kept);
-        pi_guard.release();
-        if (status != Status::Ok) {
-            return Attempt::CouldNotPark;
-        }
-
-        // A release that hands over names the new holder before it wakes it, and
-        // nothing else names a thread that is in no hold of the Mutex.
-        if (holder() == current_thread) {
-            return Attempt::Taken;
-        }
-        woken_from = ustl::some(current_thread->waiter_state().place());
-        return Attempt::Woken;
+        return m_waiters.enqueue_and_assign_owner_locked(current_thread, time::Deadline::infinite(),
+                                                         *locked, task::Interruptible::No, kept);
     };
-    return Transaction::until_done(lockdep::IrqSaveAndPreemptDisable{}, attempt);
+
+    auto const status =
+        task::OwnedWaitQueue::park(current_thread, time::Deadline::infinite(), attempt);
+    if (settled) {
+        return *settled;
+    }
+    if (status != Status::Ok) {
+        return Attempt::CouldNotPark;
+    }
+
+    // Parked and woken. A release that hands over names the new holder before it wakes it, and
+    // nothing else names a thread that is in no hold of the Mutex.
+    if (holder() == current_thread) {
+        return Attempt::Taken;
+    }
+    woken_from = ustl::some(current_thread->waiter_state().place());
+    return Attempt::Woken;
 }
 
 /// The queue gets its owner before the state names the holder: a lock on the
@@ -409,9 +418,10 @@ auto Mutex::try_release(Thread *current_thread) -> State {
 /// comes, carrying what the rest still waiting weigh, before it is woken.
 /// Otherwise the queue has no owner until the Mutex is taken.
 ///
-/// The woken thread is woken with its PI lock held, which is what keeps it
-/// from running before it is out of the queue in every figure; the queue's
-/// lock goes last, after which nothing here touches the mutex (see ~Mutex()).
+/// The woken thread is made runnable last, once it is out of the queue in every
+/// figure: it takes no lock back on waking, so nothing of it is written after
+/// that. The queue's lock goes last, after which nothing here touches the mutex
+/// (see ~Mutex()).
 TA_NO_THREAD_SAFETY_ANALYSIS
 auto Mutex::release_slowpath(Thread *current_thread, State old_mutex_state) -> void {
     DEBUG_ASSERT(get_holder_from(old_mutex_state) == current_thread,

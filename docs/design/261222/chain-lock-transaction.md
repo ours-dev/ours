@@ -85,28 +85,25 @@ There is no nesting: constructing a transaction while one is active asserts. So 
 | `sleep_etc` timer handler, `trylock_or_cancel` users | `try_acquire` with no transaction | inside `until_done` |
 | every other `Guard` on a PI or queue lock | Guard | unchanged |
 
-The park happens inside the attempt, after `finalize()`, with only the running thread's PI lock
-held.
+A park happens after the attempt, not inside it: the attempt queues the thread and ends
+(`WaitQueueBase::park()`).
 
 ### Across a context switch
 
-A switch takes no PI lock and carries none: a thread's `on_cpu` keeps its stack to one CPU. What
-crosses a switch is the per-CPU slot, which follows a thread that blocks inside a transaction:
+No lock and no transaction crosses a switch. A thread's `on_cpu` keeps its stack to one CPU:
 
 ```text
-switch_context (entry: the run queue lock, and curr's PI lock if curr blocks)
-  release the run queue lock; release curr's PI lock
-  saved = set_aside()                           the slot is empty
-  switch
+park()                                          interrupts and preemption off
+  until_done_under(saver, attempt)              queued, or answered; every lock let go
+  park_queued() -> park_thread()
+    switch_context (entry: the run queue lock)
+      release the run queue lock
+      switch
 ---- on the incoming thread's stack ----
-  complete_context_switch()                     the slot is still empty
-  put_back(saved)                               its own transaction and token
-  restart(); curr.acquire_first_in_chain(); finalize()      only if it blocked
-first run (trampoline_handoff)
-  complete_context_switch()
+      complete_context_switch()
 ```
 
-A preempted thread is in no transaction, so `set_aside()` finds none. The reserved tokens of
+`reschedule_common()` asserts that no transaction is active. The reserved tokens of
 `concurrent::ChainLockTransaction`, made for a lock held across a switch, have no user in the
 kernel: the reserved rows below describe the library.
 

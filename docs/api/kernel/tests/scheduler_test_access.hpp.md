@@ -115,15 +115,6 @@ static auto num_switches(CpuNum const cpu) -> usize;
 
 How many times |cpu| has switched threads.
 
-## ours::task::SchedulerTestAccess::reschedule
-
-```cpp
-static auto reschedule(Thread *curr) -> void;
-```
-
-The local reschedule while the caller already holds |curr|'s PI lock.
-Thread::Current::reschedule() would only record a pending request.
-
 ## ours::task::SchedulerTestAccess::num_kept
 
 ```cpp

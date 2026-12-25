@@ -78,11 +78,11 @@ class Timer
 A one-shot callback at a deadline, on the CPU that armed it.
 
 The object is meant to live on the stack of the thread that waits on it
-(Thread::Current::sleep_etc(), WaitQueueBase::park_thread_postamble()), which
-fixes the one rule everything below serves: **when cancel() returns, the handler
-is not running and will not run**, so the Timer may be destroyed. A cancel that
-merely set a flag -- what this class did at first -- left the node in the queue
-after the stack frame was gone.
+(Thread::Current::sleep_etc(), WaitQueueBase::park_queued()), which fixes the
+one rule everything below serves: **when cancel() returns, the handler is not
+running and will not run**, so the Timer may be destroyed. A cancel that merely
+set a flag -- what this class did at first -- left the node in the queue after
+the stack frame was gone.
 
 Three pieces of state, and the protocol around them, keep that promise:
 

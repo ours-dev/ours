@@ -8,11 +8,11 @@
 // before the transaction's, and letting it go from between the two attempts.
 // The library's own host test covers the protocol; this one covers what only
 // the kernel has: the CPU's slot, its interrupt flag and its preemption state,
-// and the context switch a park inside an attempt makes.
+// and what a park leaves of them.
 //
-// A park takes the CPU's slot with it: the thread switched to finds none
-// active, and the parked one finds its own again, on whatever CPU wakes it.
-// A switch takes no PI lock and keeps none, so a walk takes a parked thread's.
+// A park ends its transaction before it leaves the CPU: the thread switched to
+// finds none active, the parked one comes back holding nothing, and a walk
+// takes its PI lock while it is away.
 #include <ours/cpu.hpp>
 #include <ours/lockdep.hpp>
 #include <ours/mm/alloc_flags.hpp>
@@ -166,11 +166,6 @@ namespace {
     using task::Thread;
     using Result = sync::ChainSpinLock::Result;
 
-    TA_NO_THREAD_SAFETY_ANALYSIS
-    auto reschedule_under_its_own_lock(Thread *curr) -> void {
-        task::SchedulerTestAccess::reschedule(curr);
-    }
-
     KTEST(ChainLockTransaction, AChainLockCountsItselfInTheTransaction) {
         sync::ChainSpinLock lock;
         u32 held = 0;
@@ -202,14 +197,6 @@ namespace {
                         "which holds the lock under its token");
             EXPECT_EQ(transaction->num_locks_held(), 1u, "counted in it");
             EXPECT_TRUE(transaction->is_finalized(), "as the whole of its set");
-
-            // Across a reschedule, whoever had the CPU in between.
-            reschedule_under_its_own_lock(curr);
-            EXPECT_TRUE(ChainLockTransaction::active() == transaction,
-                        "it is still the active one");
-            EXPECT_TRUE(transaction->token() == token, "under the same token");
-            EXPECT_TRUE(sync::ChainSpinLockTestAccess::token_of(lock.lock()) == token,
-                        "which the lock is back under");
         }
         EXPECT_FALSE(observe().transaction_active, "and none after it");
     }
@@ -221,16 +208,15 @@ namespace {
     /// meanwhile are elsewhere or come after it.
     constexpr CpuNum PARK_CPU = 1;
 
-    /// A thread that parks inside a transaction, and what it found afterwards.
+    /// A thread that parks on a queue, and what it found afterwards.
     struct Park {
         task::WaitQueue queue;
         std::atomic<bool> go{false};
         std::atomic<bool> done{false};
 
         /// Written by the parker before |done|.
-        bool kept_its_transaction = false;
-        bool kept_its_token = false;
-        bool holds_its_lock = false;
+        bool came_back_holding_nothing = false;
+        Status status = Status::ShouldWait;
     };
 
     TA_NO_THREAD_SAFETY_ANALYSIS
@@ -241,29 +227,27 @@ namespace {
         }
 
         auto *const curr = Thread::Current::get();
-        auto const attempt = [&]() TA_NO_THREAD_SAFETY_ANALYSIS -> ChainLockTransaction::Result<> {
-            auto &pi_lock = curr->get_pi_lock().lock();
-            ChainGuard const pi_guard{pi_lock};
-            {
-                ChainGuard queue_guard{park.queue.get_lock().lock(), ChainGuard::DEFER};
-                if (!queue_guard.acquire_or_backoff()) {
-                    return ChainLockTransaction::Action::Backoff;
-                }
-                // What a reschedule asks of its caller: the set is complete.
-                ChainLockTransaction::finalize();
-                auto _ = task::WaitQueueTestAccess::enqueue_locked(park.queue, curr);
+        auto const enqueue =
+            [&]()
+                TA_NO_THREAD_SAFETY_ANALYSIS -> ChainLockTransaction::Result<ustl::Option<Status>> {
+            ChainGuard const pi_guard{curr->get_pi_lock().lock()};
+            ChainGuard queue_guard{park.queue.get_lock().lock(), ChainGuard::DEFER};
+            if (!queue_guard.acquire_or_backoff()) {
+                return ChainLockTransaction::Action::Backoff;
             }
-            auto *const transaction = &ChainLockTransaction::active_ref();
-            auto const token = transaction->token();
-
-            auto _ = task::WaitQueueTestAccess::park(park.queue, curr);
-
-            park.kept_its_transaction = ChainLockTransaction::active() == transaction;
-            park.kept_its_token = transaction->token() == token;
-            park.holds_its_lock = pi_lock.is_held_by_transaction();
-            return ChainLockTransaction::Done{};
+            ChainLockTransaction::finalize();
+            auto const status = task::WaitQueueTestAccess::enqueue_locked(park.queue, curr);
+            if (status != Status::Ok) {
+                return ustl::some(status);
+            }
+            return ustl::none();
         };
-        ChainLockTransaction::until_done(IrqSaveAndPreemptDisable{}, attempt);
+        park.status = task::WaitQueueTestAccess::park(curr, time::Deadline::infinite(), enqueue);
+        {
+            arch::AutoInterruptDisabler const no_interrupts;
+            park.came_back_holding_nothing =
+                ChainLockTransaction::active() == nullptr && !curr->get_pi_lock().lock().is_held();
+        }
 
         park.done.store(true, std::memory_order_release);
         return 0;
@@ -330,7 +314,7 @@ namespace {
         return 0;
     }
 
-    KTEST(ChainLockTransaction, AParkTakesItsTransactionOffTheCpuAndBringsItBack) {
+    KTEST(ChainLockTransaction, AParkedThreadLeavesNoTransactionBehind) {
         if (!Cpu::is_online(PARK_CPU)) {
             KTEST_SKIP("needs a second CPU");
         }
@@ -349,15 +333,14 @@ namespace {
         if (!eventually([&] { return visitor->done.load(std::memory_order_acquire); })) {
             FAIL("the visitor ends; leaking the case");
         }
-        EXPECT_TRUE(visitor->found_the_slot_empty, "the parked thread's transaction left with it");
+        EXPECT_TRUE(visitor->found_the_slot_empty, "none is left on the CPU the parker parked on");
 
         wake(*park);
         if (!eventually([&] { return park->done.load(std::memory_order_acquire); })) {
             FAIL("the parker comes back; leaking the case");
         }
-        EXPECT_TRUE(park->kept_its_transaction, "its own transaction is active again");
-        EXPECT_TRUE(park->kept_its_token, "under the token it left with");
-        EXPECT_TRUE(park->holds_its_lock, "which its PI lock is held under");
+        EXPECT_TRUE(park->came_back_holding_nothing, "no transaction and no PI lock");
+        EXPECT_EQ(park->status, Status::Ok, "and the park ends with the wake");
         delete visitor;
         delete park;
     }
@@ -385,7 +368,7 @@ namespace {
             }
             return ChainLockTransaction::Done{};
         };
-        // Not at once: the waiter is in the queue a little before its CPU has let its lock go.
+        // Not at once: the waiter is in the queue a little before its attempt has let its lock go.
         auto const taken = eventually([&] {
             ChainLockTransaction::until_done(IrqSaveAndPreemptDisable{}, attempt);
             return answer == Result::Ok;
@@ -396,7 +379,7 @@ namespace {
         if (!eventually([&] { return park->done.load(std::memory_order_acquire); })) {
             FAIL("the parker comes back; leaking the case");
         }
-        EXPECT_TRUE(park->holds_its_lock, "the parker holds its lock again");
+        EXPECT_TRUE(park->came_back_holding_nothing, "the parker comes back with nothing");
         delete park;
     }
 } // namespace
