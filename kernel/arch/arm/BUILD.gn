@@ -35,7 +35,7 @@ config("kernel") {
 
 cpp_interface("headers") {
   include_dir = "lib/arch/include"
-  public = [
+  headers = [
     "arch/arm/halt.hpp",
     "arch/arm/spin_hint.hpp",
     "arch/arm/interrupt.hpp",

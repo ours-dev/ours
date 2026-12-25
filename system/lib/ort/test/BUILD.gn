@@ -15,7 +15,7 @@ executable("process_args") {
 
 # A user program on the runtime, built only to be linked and inspected; see
 # ort_smoke.cpp. User toolchain only, like the runtime itself.
-if (!is_host_toolchain && toolchain_environment == "user") {
+if (is_user_toolchain) {
   import("//system/user_executable.gni")
 
   user_executable("ort_smoke") {

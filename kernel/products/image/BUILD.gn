@@ -41,7 +41,7 @@ group("common_package_items") {
   # a copy of the sample program, and which one to run was left for the
   # kernel to guess from the package.
   deps = [
-    "//kernel/lib/userabi/userboot(//build/toolchain/ours:user-${target_cpu})",
-    "//kernel/lib/userabi/vdso(//build/toolchain/ours:user-${target_cpu})",
+    "//kernel/lib/userabi/userboot($user_toolchain)",
+    "//kernel/lib/userabi/vdso($user_toolchain)",
   ]
 }

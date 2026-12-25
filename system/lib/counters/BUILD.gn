@@ -30,10 +30,8 @@ source_set("counters") {
 
 # The client of the directory the counters service serves (counters/client.hpp):
 # the calls that open and read, so it exists only in the user toolchains, as
-# fsio does (keyed on is_host_toolchain as well, since toolchain_environment
-# reads "user" in the host toolchain too). The text it speaks is above, and
-# is tested on the host.
-if (!is_host_toolchain && toolchain_environment == "user") {
+# fsio does. The text it speaks is above, and is tested on the host.
+if (is_user_toolchain) {
   source_set("client") {
     sources = [ "src/client.cpp" ]
     public_deps = [

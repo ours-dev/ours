@@ -2,30 +2,117 @@ import("//build/cpp/cpp_interface.gni")
 
 cpp_interface("headers") {
   public = [
-    "include/ustl/option.hpp",
-    "include/ustl/result.hpp",
-    "include/ustl/rc.hpp",
-    "include/ustl/bitfields.hpp",
     "include/ustl/bit.hpp",
+    "include/ustl/bitfields.hpp",
     "include/ustl/bitset.hpp",
     "include/ustl/box.hpp",
-    "include/ustl/dyn.hpp",
     "include/ustl/chrono/duration.hpp",
-    "include/ustl/io/direct_memory.hpp",
+    "include/ustl/collections/allocator.hpp",
+    "include/ustl/collections/btree.hpp",
+    "include/ustl/collections/detail/btree.hpp",
+    "include/ustl/collections/detail/btree_node_algorithms.hpp",
+    "include/ustl/collections/error.hpp",
+    "include/ustl/collections/intrusive/any_hook.hpp",
+    "include/ustl/collections/intrusive/avl_set.hpp",
+    "include/ustl/collections/intrusive/avl_set_hook.hpp",
+    "include/ustl/collections/intrusive/avltree.hpp",
+    "include/ustl/collections/intrusive/avltree_algorithms.hpp",
+    "include/ustl/collections/intrusive/bs_set.hpp",
+    "include/ustl/collections/intrusive/bs_set_hook.hpp",
+    "include/ustl/collections/intrusive/bstree.hpp",
+    "include/ustl/collections/intrusive/bstree_algorithms.hpp",
+    "include/ustl/collections/intrusive/circular_list_algorithms.hpp",
+    "include/ustl/collections/intrusive/circular_slist_algorithms.hpp",
+    "include/ustl/collections/intrusive/derivation_value_traits.hpp",
+    "include/ustl/collections/intrusive/detail/any_node_and_algorithms.hpp",
+    "include/ustl/collections/intrusive/detail/assert.hpp",
+    "include/ustl/collections/intrusive/detail/avltree_node.hpp",
+    "include/ustl/collections/intrusive/detail/bstree_algorithms_base.hpp",
+    "include/ustl/collections/intrusive/detail/common_slist_algorithms.hpp",
+    "include/ustl/collections/intrusive/detail/config_begin.hpp",
+    "include/ustl/collections/intrusive/detail/config_end.hpp",
+    "include/ustl/collections/intrusive/detail/hashtable_node.hpp",
+    "include/ustl/collections/intrusive/detail/iiterator.hpp",
+    "include/ustl/collections/intrusive/detail/key_node_ptr_compare.hpp",
+    "include/ustl/collections/intrusive/detail/list_iterator.hpp",
+    "include/ustl/collections/intrusive/detail/list_node.hpp",
+    "include/ustl/collections/intrusive/detail/parent_from_member.hpp",
+    "include/ustl/collections/intrusive/detail/rbtree_node.hpp",
+    "include/ustl/collections/intrusive/detail/reverse_iter.hpp",
+    "include/ustl/collections/intrusive/detail/slist_iterator.hpp",
+    "include/ustl/collections/intrusive/detail/slist_node.hpp",
+    "include/ustl/collections/intrusive/detail/tree_iterator.hpp",
+    "include/ustl/collections/intrusive/detail/tree_node.hpp",
+    "include/ustl/collections/intrusive/hashtable.hpp",
+    "include/ustl/collections/intrusive/intrusive_fwd.hpp",
+    "include/ustl/collections/intrusive/linear_slist_algorithms.hpp",
+    "include/ustl/collections/intrusive/link_mode.hpp",
+    "include/ustl/collections/intrusive/list.hpp",
+    "include/ustl/collections/intrusive/list_hook.hpp",
+    "include/ustl/collections/intrusive/member_value_traits.hpp",
+    "include/ustl/collections/intrusive/options.hpp",
+    "include/ustl/collections/intrusive/pack_options.hpp",
+    "include/ustl/collections/intrusive/parent_from_member.hpp",
+    "include/ustl/collections/intrusive/pointer_plus_bits.hpp",
+    "include/ustl/collections/intrusive/pointer_rebind.hpp",
+    "include/ustl/collections/intrusive/pointer_traits.hpp",
+    "include/ustl/collections/intrusive/priority_compare.hpp",
+    "include/ustl/collections/intrusive/rbtree.hpp",
+    "include/ustl/collections/intrusive/rbtree_algorithms.hpp",
+    "include/ustl/collections/intrusive/set.hpp",
+    "include/ustl/collections/intrusive/set_hook.hpp",
+    "include/ustl/collections/intrusive/sg_set.hpp",
+    "include/ustl/collections/intrusive/sgtree.hpp",
+    "include/ustl/collections/intrusive/sgtree_algorithms.hpp",
+    "include/ustl/collections/intrusive/slist.hpp",
+    "include/ustl/collections/intrusive/slist_hook.hpp",
+    "include/ustl/collections/intrusive/splay_set.hpp",
+    "include/ustl/collections/intrusive/splay_set_hook.hpp",
+    "include/ustl/collections/intrusive/splaytree.hpp",
+    "include/ustl/collections/intrusive/splaytree_algorithms.hpp",
+    "include/ustl/collections/intrusive/treap.hpp",
+    "include/ustl/collections/intrusive/treap_algorithms.hpp",
+    "include/ustl/collections/intrusive/treap_set.hpp",
+    "include/ustl/collections/intrusive/trivial_value_traits.hpp",
+    "include/ustl/collections/intrusive/unordered_set.hpp",
+    "include/ustl/collections/intrusive/unordered_set_hook.hpp",
+    "include/ustl/collections/memory_resource.hpp",
+    "include/ustl/collections/pmr/btree_map.hpp",
+    "include/ustl/collections/pmr/btree_set.hpp",
+    "include/ustl/collections/static_vec.hpp",
+    "include/ustl/collections/vec.hpp",
+    "include/ustl/detail/deallocate.hpp",
+    "include/ustl/dyn.hpp",
+    "include/ustl/fmt/format_args.hpp",
+    "include/ustl/fmt/format_to.hpp",
+    "include/ustl/fmt/formatter.hpp",
+    "include/ustl/fmt/make_format_args.hpp",
+    "include/ustl/function/bind.hpp",
+    "include/ustl/function/function.hpp",
+    "include/ustl/function/invoke.hpp",
     "include/ustl/io/binary_reader.hpp",
     "include/ustl/io/circular_buffer.hpp",
+    "include/ustl/io/direct_memory.hpp",
+    "include/ustl/iterator/function.hpp",
+    "include/ustl/iterator/reverse_iterator.hpp",
+    "include/ustl/iterator/traits.hpp",
     "include/ustl/lazy_init.hpp",
-    "include/ustl/mem/align.hpp",
+    "include/ustl/limits.hpp",
     "include/ustl/mem/address_of.hpp",
+    "include/ustl/mem/align.hpp",
     "include/ustl/mem/container_of.hpp",
     "include/ustl/mem/lifetime.hpp",
     "include/ustl/mem/object.hpp",
-    "include/ustl/traits/integral_constant.hpp",
+    "include/ustl/option.hpp",
+    "include/ustl/rc.hpp",
+    "include/ustl/result.hpp",
+    "include/ustl/source_location.hpp",
     "include/ustl/traits/conditional.hpp",
     "include/ustl/traits/cv.hpp",
     "include/ustl/traits/integral.hpp",
-    "include/ustl/traits/is_base_of.hpp",
+    "include/ustl/traits/integral_constant.hpp",
     "include/ustl/traits/invoke_args.hpp",
+    "include/ustl/traits/is_base_of.hpp",
     "include/ustl/traits/is_invocable.hpp",
     "include/ustl/traits/is_same.hpp",
     "include/ustl/traits/ptr.hpp",
@@ -33,102 +120,15 @@ cpp_interface("headers") {
     "include/ustl/util/enum_bits.hpp",
     "include/ustl/util/enum_sequence.hpp",
     "include/ustl/util/move.hpp",
-    "include/ustl/util/pair.hpp",
-    "include/ustl/util/tuple.hpp",
-    "include/ustl/util/type_map.hpp",
-    "include/ustl/util/type_list.hpp",
     "include/ustl/util/nonconstructible.hpp",
     "include/ustl/util/noncopyable.hpp",
+    "include/ustl/util/pair.hpp",
+    "include/ustl/util/tuple.hpp",
+    "include/ustl/util/type_list.hpp",
+    "include/ustl/util/type_map.hpp",
     "include/ustl/variant.hpp",
-    "include/ustl/limits.hpp",
-    "include/ustl/iterator/function.hpp",
-    "include/ustl/iterator/reverse_iterator.hpp",
-    "include/ustl/iterator/traits.hpp",
-    "include/ustl/function/function.hpp",
-    "include/ustl/function/bind.hpp",
-    "include/ustl/function/invoke.hpp",
-    "include/ustl/fmt/format_args.hpp",
-    "include/ustl/fmt/format_to.hpp",
-    "include/ustl/fmt/formatter.hpp",
-    "include/ustl/fmt/make_format_args.hpp",
-    "include/ustl/source_location.hpp",
     "include/ustl/views/span.hpp",
     "include/ustl/views/string_view.hpp",
-    "include/ustl/collections/allocator.hpp",
-    "include/ustl/collections/btree.hpp",
-    "include/ustl/collections/detail/btree.hpp",
-    "include/ustl/collections/detail/btree_node_algorithms.hpp",
-    "include/ustl/collections/error.hpp",
-    "include/ustl/collections/intrusive/any_hook.hpp",
-    "include/ustl/collections/intrusive/avl_set_hook.hpp",
-    "include/ustl/collections/intrusive/avl_set.hpp",
-    "include/ustl/collections/intrusive/avltree_algorithms.hpp",
-    "include/ustl/collections/intrusive/avltree.hpp",
-    "include/ustl/collections/intrusive/bstree_algorithms.hpp",
-    "include/ustl/collections/intrusive/bstree.hpp",
-    "include/ustl/collections/intrusive/bs_set.hpp",
-    "include/ustl/collections/intrusive/bs_set_hook.hpp",
-    "include/ustl/collections/intrusive/circular_list_algorithms.hpp",
-    "include/ustl/collections/intrusive/circular_slist_algorithms.hpp",
-    "include/ustl/collections/intrusive/derivation_value_traits.hpp",
-    "include/ustl/collections/intrusive/detail/assert.hpp",
-    "include/ustl/collections/intrusive/detail/any_node_and_algorithms.hpp",
-    "include/ustl/collections/intrusive/detail/avltree_node.hpp",
-    "include/ustl/collections/intrusive/detail/bstree_algorithms_base.hpp",
-    "include/ustl/collections/intrusive/detail/config_begin.hpp",
-    "include/ustl/collections/intrusive/detail/config_end.hpp",
-    "include/ustl/collections/intrusive/detail/common_slist_algorithms.hpp",
-    "include/ustl/collections/intrusive/detail/hashtable_node.hpp",
-    "include/ustl/collections/intrusive/detail/iiterator.hpp",
-    "include/ustl/collections/intrusive/detail/list_node.hpp",
-    "include/ustl/collections/intrusive/detail/parent_from_member.hpp",
-    "include/ustl/collections/intrusive/detail/list_iterator.hpp",
-    "include/ustl/collections/intrusive/detail/key_node_ptr_compare.hpp",
-    "include/ustl/collections/intrusive/detail/rbtree_node.hpp",
-    "include/ustl/collections/intrusive/detail/reverse_iter.hpp",
-    "include/ustl/collections/intrusive/rbtree_algorithms.hpp",
-    "include/ustl/collections/intrusive/rbtree.hpp",
-    "include/ustl/collections/intrusive/detail/slist_node.hpp",
-    "include/ustl/collections/intrusive/detail/slist_iterator.hpp",
-    "include/ustl/collections/intrusive/detail/tree_node.hpp",
-    "include/ustl/collections/intrusive/detail/tree_iterator.hpp",
-    "include/ustl/collections/intrusive/intrusive_fwd.hpp",
-    "include/ustl/collections/intrusive/hashtable.hpp",
-    "include/ustl/collections/intrusive/link_mode.hpp",
-    "include/ustl/collections/intrusive/list.hpp",
-    "include/ustl/collections/intrusive/list_hook.hpp",
-    "include/ustl/collections/intrusive/member_value_traits.hpp",
-    "include/ustl/collections/intrusive/linear_slist_algorithms.hpp",
-    "include/ustl/collections/intrusive/options.hpp",
-    "include/ustl/collections/intrusive/pack_options.hpp",
-    "include/ustl/collections/intrusive/parent_from_member.hpp",
-    "include/ustl/collections/intrusive/pointer_rebind.hpp",
-    "include/ustl/collections/intrusive/pointer_plus_bits.hpp",
-    "include/ustl/collections/intrusive/pointer_traits.hpp",
-    "include/ustl/collections/intrusive/priority_compare.hpp",
-    "include/ustl/collections/intrusive/set.hpp",
-    "include/ustl/collections/intrusive/set_hook.hpp",
-    "include/ustl/collections/intrusive/sg_set.hpp",
-    "include/ustl/collections/intrusive/sgtree_algorithms.hpp",
-    "include/ustl/collections/intrusive/sgtree.hpp",
-    "include/ustl/collections/intrusive/splay_set_hook.hpp",
-    "include/ustl/collections/intrusive/splay_set.hpp",
-    "include/ustl/collections/intrusive/splaytree_algorithms.hpp",
-    "include/ustl/collections/intrusive/splaytree.hpp",
-    "include/ustl/collections/intrusive/slist.hpp",
-    "include/ustl/collections/intrusive/slist_hook.hpp",
-    "include/ustl/collections/intrusive/trivial_value_traits.hpp",
-    "include/ustl/collections/intrusive/treap_algorithms.hpp",
-    "include/ustl/collections/intrusive/treap.hpp",
-    "include/ustl/collections/intrusive/treap_set.hpp",
-    "include/ustl/collections/intrusive/unordered_set_hook.hpp",
-    "include/ustl/collections/intrusive/unordered_set.hpp",
-    "include/ustl/collections/memory_resource.hpp",
-    "include/ustl/collections/pmr/btree_map.hpp",
-    "include/ustl/collections/pmr/btree_set.hpp",
-    "include/ustl/collections/static_vec.hpp",
-    "include/ustl/collections/vec.hpp",
-    "include/ustl/detail/deallocate.hpp",
   ]
 }
 
@@ -136,672 +136,679 @@ group("ustl") {
   public_deps = [ ":headers" ]
 }
 
-executable("enum-bits-test") {
-  testonly = true
-  sources = [ "test/enum_bits_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("bitfields-test") {
-  testonly = true
-  sources = [ "test/bitfields_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("bitset-test") {
-  testonly = true
-  sources = [ "test/bitset_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("binary-reader-test") {
-  testonly = true
-  sources = [ "test/binary_reader_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-# Option<T &> widening to Option<T const &>. Largely static_assert and
-# overload checks, so building it is most of the test.
-executable("option-test") {
-  testonly = true
-  sources = [ "test/option_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("lazy-init-test") {
-  testonly = true
-  sources = [ "test/lazy_init_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("set-test") {
-  testonly = true
-  sources = [ "test/set_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("set-any-hook-test") {
-  testonly = true
-  sources = [ "test/set_any_hook_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-# Every const accessor that hands out an element from List, Slist, Sgtree,
-# Treap and Hashtable, and the const lookups of Bstree, RBTree, Avltree and
-# Splaytree, called on a const container. Mostly a compile-time test: those
-# accessors only compile because Option<T &> widens to Option<T const &>.
-executable("intrusive-const-accessors-test") {
-  testonly = true
-  sources = [ "test/intrusive_const_accessors_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("rc-test") {
-  testonly = true
-  sources = [ "test/rc_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("rc-race-test") {
-  testonly = true
-  sources = [ "test/rc_race_test.cpp" ]
-  deps = [ ":headers" ]
-  libs = [ "pthread" ]
-}
-
-executable("rc-doc-examples-test") {
-  testonly = true
-  sources = [ "test/rc_doc_examples_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-# Function's 24-byte limit is checked by static_asserts on
-# std::is_constructible_v, so building it is half the test.
-executable("function-test") {
-  testonly = true
-  sources = [ "test/function_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("dyn-test") {
-  testonly = true
-  sources = [ "test/dyn_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("box-test") {
-  testonly = true
-  sources = [ "test/box_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("box-doc-examples-test") {
-  testonly = true
-  sources = [ "test/box_doc_examples_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("rbtree-augment-test") {
-  testonly = true
-  sources = [ "test/rbtree_augment_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("rbtree-instrument-test") {
-  testonly = true
-  sources = [ "test/rbtree_instrument_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("btree-extension-test") {
-  testonly = true
-  sources = [ "test/btree_extension_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-# The *-headers-test executables below include one header, or one family of
-# headers, and do nothing else: each stops building when its header no longer
-# compiles on its own, which a test that includes it after other headers
-# cannot notice.
-executable("any-hook-headers-test") {
-  testonly = true
-  sources = [ "test/any_hook_headers_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("any-hook-test") {
-  testonly = true
-  sources = [ "test/any_hook_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("avltree-test") {
-  testonly = true
-  sources = [ "test/avltree_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("bstree-algorithms-base-headers-test") {
-  testonly = true
-  sources = [ "test/bstree_algorithms_base_headers_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("bstree-algorithms-base-test") {
-  testonly = true
-  sources = [ "test/bstree_algorithms_base_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("bstree-algorithms-headers-test") {
-  testonly = true
-  sources = [ "test/bstree_algorithms_headers_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("bstree-algorithms-test") {
-  testonly = true
-  sources = [ "test/bstree_algorithms_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("bstree-test") {
-  testonly = true
-  sources = [ "test/bstree_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("btree-allocation-test") {
-  testonly = true
-  sources = [ "test/btree_allocation_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("btree-erase-test") {
-  testonly = true
-  sources = [ "test/btree_erase_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("btree-map-test") {
-  testonly = true
-  sources = [ "test/btree_map_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("btree-test") {
-  testonly = true
-  sources = [ "test/btree_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("circular-list-algorithms-headers-test") {
-  testonly = true
-  sources = [ "test/circular_list_algorithms_headers_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("circular-list-algorithms-test") {
-  testonly = true
-  sources = [ "test/circular_list_algorithms_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("circular-slist-algorithms-headers-test") {
-  testonly = true
-  sources = [ "test/circular_slist_algorithms_headers_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("circular-slist-algorithms-test") {
-  testonly = true
-  sources = [ "test/circular_slist_algorithms_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("common-slist-algorithms-headers-test") {
-  testonly = true
-  sources = [ "test/common_slist_algorithms_headers_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("common-slist-algorithms-test") {
-  testonly = true
-  sources = [ "test/common_slist_algorithms_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("foundation-headers-test") {
-  testonly = true
-  sources = [ "test/foundation_headers_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("foundation-test") {
-  testonly = true
-  sources = [ "test/foundation_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("iiterator-headers-test") {
-  testonly = true
-  sources = [ "test/iiterator_headers_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("iiterator-test") {
-  testonly = true
-  sources = [ "test/iiterator_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("intrusive-avltree-nodes-headers-test") {
-  testonly = true
-  sources = [ "test/intrusive_avltree_nodes_headers_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("intrusive-avltree-nodes-test") {
-  testonly = true
-  sources = [ "test/intrusive_avltree_nodes_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("intrusive-avltree-parity-test") {
-  testonly = true
-  sources = [ "test/intrusive_avltree_parity_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("intrusive-bstree-parity-test") {
-  testonly = true
-  sources = [ "test/intrusive_bstree_parity_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("intrusive-core-headers-test") {
-  testonly = true
-  sources = [ "test/intrusive_core_headers_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("intrusive-core-test") {
-  testonly = true
-  sources = [ "test/intrusive_core_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("intrusive-key-node-ptr-compare-test") {
-  testonly = true
-  sources = [ "test/intrusive_key_node_ptr_compare_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("intrusive-list-nodes-headers-test") {
-  testonly = true
-  sources = [ "test/intrusive_list_nodes_headers_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("intrusive-list-nodes-test") {
-  testonly = true
-  sources = [ "test/intrusive_list_nodes_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("intrusive-list-parity-test") {
-  testonly = true
-  sources = [ "test/intrusive_list_parity_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("intrusive-pointer-plus-bits-headers-test") {
-  testonly = true
-  sources = [ "test/intrusive_pointer_plus_bits_headers_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("intrusive-pointer-plus-bits-test") {
-  testonly = true
-  sources = [ "test/intrusive_pointer_plus_bits_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("intrusive-pointer-traits-headers-test") {
-  testonly = true
-  sources = [ "test/intrusive_pointer_traits_headers_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("intrusive-pointer-traits-test") {
-  testonly = true
-  sources = [ "test/intrusive_pointer_traits_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("intrusive-rbtree-nodes-headers-test") {
-  testonly = true
-  sources = [ "test/intrusive_rbtree_nodes_headers_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("intrusive-rbtree-nodes-test") {
-  testonly = true
-  sources = [ "test/intrusive_rbtree_nodes_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("intrusive-rbtree-parity-test") {
-  testonly = true
-  sources = [ "test/intrusive_rbtree_parity_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("intrusive-slist-parity-test") {
-  testonly = true
-  sources = [ "test/intrusive_slist_parity_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("intrusive-splaytree-parity-test") {
-  testonly = true
-  sources = [ "test/intrusive_splaytree_parity_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("intrusive-tree-node-headers-test") {
-  testonly = true
-  sources = [ "test/intrusive_tree_node_headers_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("intrusive-tree-node-test") {
-  testonly = true
-  sources = [ "test/intrusive_tree_node_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("intrusive-value-traits-access-test") {
-  testonly = true
-  sources = [ "test/intrusive_value_traits_access_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("linear-slist-algorithms-headers-test") {
-  testonly = true
-  sources = [ "test/linear_slist_algorithms_headers_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("linear-slist-algorithms-test") {
-  testonly = true
-  sources = [ "test/linear_slist_algorithms_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("list-hook-headers-test") {
-  testonly = true
-  sources = [ "test/list_hook_headers_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("list-hook-test") {
-  testonly = true
-  sources = [ "test/list_hook_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("list-iterator-headers-test") {
-  testonly = true
-  sources = [ "test/list_iterator_headers_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("list-iterator-test") {
-  testonly = true
-  sources = [ "test/list_iterator_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("list-test") {
-  testonly = true
-  sources = [ "test/list_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("memory-resource-test") {
-  testonly = true
-  sources = [ "test/memory_resource_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("parent-from-member-test") {
-  testonly = true
-  sources = [ "test/parent_from_member_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("pmr-btree-test") {
-  testonly = true
-  sources = [ "test/pmr_btree_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("rbtree-algorithms-headers-test") {
-  testonly = true
-  sources = [ "test/rbtree_algorithms_headers_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("rbtree-algorithms-test") {
-  testonly = true
-  sources = [ "test/rbtree_algorithms_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("rbtree-test") {
-  testonly = true
-  sources = [ "test/rbtree_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("set-hook-headers-test") {
-  testonly = true
-  sources = [ "test/set_hook_headers_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("set-hook-test") {
-  testonly = true
-  sources = [ "test/set_hook_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("sgtree-test") {
-  testonly = true
-  sources = [ "test/sgtree_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("slist-cache-last-test") {
-  testonly = true
-  sources = [ "test/slist_cache_last_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("slist-hook-headers-test") {
-  testonly = true
-  sources = [ "test/slist_hook_headers_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("slist-hook-test") {
-  testonly = true
-  sources = [ "test/slist_hook_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("slist-iterator-headers-test") {
-  testonly = true
-  sources = [ "test/slist_iterator_headers_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("slist-iterator-test") {
-  testonly = true
-  sources = [ "test/slist_iterator_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("slist-test") {
-  testonly = true
-  sources = [ "test/slist_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("splaytree-test") {
-  testonly = true
-  sources = [ "test/splaytree_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("static-vec-test") {
-  testonly = true
-  sources = [ "test/static_vec_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("vec-test") {
-  testonly = true
-  sources = [ "test/vec_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("treap-test") {
-  testonly = true
-  sources = [ "test/treap_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("tree-iterator-headers-test") {
-  testonly = true
-  sources = [ "test/tree_iterator_headers_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("tree-iterator-test") {
-  testonly = true
-  sources = [ "test/tree_iterator_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("unordered-set-test") {
-  testonly = true
-  sources = [ "test/unordered_set_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-executable("value-traits-test") {
-  testonly = true
-  sources = [ "test/value_traits_test.cpp" ]
-  deps = [ ":headers" ]
-}
-
-group("tests") {
-  testonly = true
-  deps = [
-    ":any-hook-headers-test",
-    ":any-hook-test",
-    ":avltree-test",
-    ":binary-reader-test",
-    ":bitfields-test",
-    ":bitset-test",
-    ":box-doc-examples-test",
-    ":box-test",
-    ":bstree-algorithms-base-headers-test",
-    ":bstree-algorithms-base-test",
-    ":bstree-algorithms-headers-test",
-    ":bstree-algorithms-test",
-    ":bstree-test",
-    ":btree-allocation-test",
-    ":btree-erase-test",
-    ":btree-extension-test",
-    ":btree-map-test",
-    ":btree-test",
-    ":circular-list-algorithms-headers-test",
-    ":circular-list-algorithms-test",
-    ":circular-slist-algorithms-headers-test",
-    ":circular-slist-algorithms-test",
-    ":common-slist-algorithms-headers-test",
-    ":common-slist-algorithms-test",
-    ":dyn-test",
-    ":enum-bits-test",
-    ":foundation-headers-test",
-    ":foundation-test",
-    ":function-test",
-    ":iiterator-headers-test",
-    ":iiterator-test",
-    ":intrusive-avltree-nodes-headers-test",
-    ":intrusive-avltree-nodes-test",
-    ":intrusive-avltree-parity-test",
-    ":intrusive-bstree-parity-test",
-    ":intrusive-const-accessors-test",
-    ":intrusive-core-headers-test",
-    ":intrusive-core-test",
-    ":intrusive-key-node-ptr-compare-test",
-    ":intrusive-list-nodes-headers-test",
-    ":intrusive-list-nodes-test",
-    ":intrusive-list-parity-test",
-    ":intrusive-pointer-plus-bits-headers-test",
-    ":intrusive-pointer-plus-bits-test",
-    ":intrusive-pointer-traits-headers-test",
-    ":intrusive-pointer-traits-test",
-    ":intrusive-rbtree-nodes-headers-test",
-    ":intrusive-rbtree-nodes-test",
-    ":intrusive-rbtree-parity-test",
-    ":intrusive-slist-parity-test",
-    ":intrusive-splaytree-parity-test",
-    ":intrusive-tree-node-headers-test",
-    ":intrusive-tree-node-test",
-    ":intrusive-value-traits-access-test",
-    ":lazy-init-test",
-    ":linear-slist-algorithms-headers-test",
-    ":linear-slist-algorithms-test",
-    ":list-hook-headers-test",
-    ":list-hook-test",
-    ":list-iterator-headers-test",
-    ":list-iterator-test",
-    ":list-test",
-    ":memory-resource-test",
-    ":option-test",
-    ":parent-from-member-test",
-    ":pmr-btree-test",
-    ":rbtree-algorithms-headers-test",
-    ":rbtree-algorithms-test",
-    ":rbtree-augment-test",
-    ":rbtree-instrument-test",
-    ":rbtree-test",
-    ":rc-doc-examples-test",
-    ":rc-race-test",
-    ":rc-test",
-    ":set-any-hook-test",
-    ":set-hook-headers-test",
-    ":set-hook-test",
-    ":set-test",
-    ":sgtree-test",
-    ":slist-cache-last-test",
-    ":slist-hook-headers-test",
-    ":slist-hook-test",
-    ":slist-iterator-headers-test",
-    ":slist-iterator-test",
-    ":slist-test",
-    ":splaytree-test",
-    ":static-vec-test",
-    ":vec-test",
-    ":treap-test",
-    ":tree-iterator-headers-test",
-    ":tree-iterator-test",
-    ":unordered-set-test",
-    ":value-traits-test",
-  ]
+if (is_host_toolchain) {
+  executable("enum-bits-test") {
+    testonly = true
+    sources = [ "test/enum_bits_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("bitfields-test") {
+    testonly = true
+    sources = [ "test/bitfields_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("bitset-test") {
+    testonly = true
+    sources = [ "test/bitset_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("binary-reader-test") {
+    testonly = true
+    sources = [ "test/binary_reader_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  # Option<T &> widening to Option<T const &>. Largely static_assert and
+  # overload checks, so building it is most of the test.
+  executable("option-test") {
+    testonly = true
+    sources = [ "test/option_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("lazy-init-test") {
+    testonly = true
+    sources = [ "test/lazy_init_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("set-test") {
+    testonly = true
+    sources = [ "test/set_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("set-any-hook-test") {
+    testonly = true
+    sources = [ "test/set_any_hook_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  # Every const accessor that hands out an element from List, Slist, Sgtree,
+  # Treap and Hashtable, and the const lookups of Bstree, RBTree, Avltree and
+  # Splaytree, called on a const container. Mostly a compile-time test: those
+  # accessors only compile because Option<T &> widens to Option<T const &>.
+  executable("intrusive-const-accessors-test") {
+    testonly = true
+    sources = [ "test/intrusive_const_accessors_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("rc-test") {
+    testonly = true
+    sources = [ "test/rc_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("rc-race-test") {
+    testonly = true
+    sources = [ "test/rc_race_test.cpp" ]
+    deps = [ ":headers" ]
+    libs = [ "pthread" ]
+  }
+
+  executable("rc-doc-examples-test") {
+    testonly = true
+    sources = [ "test/rc_doc_examples_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  # Function's 24-byte limit is checked by static_asserts on
+  # std::is_constructible_v, so building it is half the test.
+  executable("function-test") {
+    testonly = true
+    sources = [ "test/function_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("dyn-test") {
+    testonly = true
+    sources = [ "test/dyn_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("box-test") {
+    testonly = true
+    sources = [ "test/box_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("box-doc-examples-test") {
+    testonly = true
+    sources = [ "test/box_doc_examples_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("rbtree-augment-test") {
+    testonly = true
+    sources = [ "test/rbtree_augment_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("rbtree-instrument-test") {
+    testonly = true
+    sources = [ "test/rbtree_instrument_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("btree-extension-test") {
+    testonly = true
+    sources = [ "test/btree_extension_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  # The *-headers-test executables below include one header, or one family of
+  # headers, and do nothing else: each stops building when its header no longer
+  # compiles on its own, which a test that includes it after other headers
+  # cannot notice.
+  executable("any-hook-headers-test") {
+    testonly = true
+    sources = [ "test/any_hook_headers_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("any-hook-test") {
+    testonly = true
+    sources = [ "test/any_hook_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("avltree-test") {
+    testonly = true
+    sources = [ "test/avltree_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("bstree-algorithms-base-headers-test") {
+    testonly = true
+    sources = [ "test/bstree_algorithms_base_headers_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("bstree-algorithms-base-test") {
+    testonly = true
+    sources = [ "test/bstree_algorithms_base_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("bstree-algorithms-headers-test") {
+    testonly = true
+    sources = [ "test/bstree_algorithms_headers_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("bstree-algorithms-test") {
+    testonly = true
+    sources = [ "test/bstree_algorithms_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("bstree-test") {
+    testonly = true
+    sources = [ "test/bstree_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("btree-allocation-test") {
+    testonly = true
+    sources = [ "test/btree_allocation_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("btree-erase-test") {
+    testonly = true
+    sources = [ "test/btree_erase_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("btree-map-test") {
+    testonly = true
+    sources = [ "test/btree_map_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("btree-test") {
+    testonly = true
+    sources = [ "test/btree_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("circular-list-algorithms-headers-test") {
+    testonly = true
+    sources = [ "test/circular_list_algorithms_headers_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("circular-list-algorithms-test") {
+    testonly = true
+    sources = [ "test/circular_list_algorithms_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("circular-slist-algorithms-headers-test") {
+    testonly = true
+    sources = [ "test/circular_slist_algorithms_headers_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("circular-slist-algorithms-test") {
+    testonly = true
+    sources = [ "test/circular_slist_algorithms_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("common-slist-algorithms-headers-test") {
+    testonly = true
+    sources = [ "test/common_slist_algorithms_headers_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("common-slist-algorithms-test") {
+    testonly = true
+    sources = [ "test/common_slist_algorithms_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("foundation-headers-test") {
+    testonly = true
+    sources = [ "test/foundation_headers_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("foundation-test") {
+    testonly = true
+    sources = [ "test/foundation_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("iiterator-headers-test") {
+    testonly = true
+    sources = [ "test/iiterator_headers_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("iiterator-test") {
+    testonly = true
+    sources = [ "test/iiterator_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("intrusive-avltree-nodes-headers-test") {
+    testonly = true
+    sources = [ "test/intrusive_avltree_nodes_headers_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("intrusive-avltree-nodes-test") {
+    testonly = true
+    sources = [ "test/intrusive_avltree_nodes_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("intrusive-avltree-parity-test") {
+    testonly = true
+    sources = [ "test/intrusive_avltree_parity_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("intrusive-bstree-parity-test") {
+    testonly = true
+    sources = [ "test/intrusive_bstree_parity_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("intrusive-core-headers-test") {
+    testonly = true
+    sources = [ "test/intrusive_core_headers_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("intrusive-core-test") {
+    testonly = true
+    sources = [ "test/intrusive_core_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("intrusive-key-node-ptr-compare-test") {
+    testonly = true
+    sources = [ "test/intrusive_key_node_ptr_compare_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("intrusive-list-nodes-headers-test") {
+    testonly = true
+    sources = [ "test/intrusive_list_nodes_headers_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("intrusive-list-nodes-test") {
+    testonly = true
+    sources = [ "test/intrusive_list_nodes_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("intrusive-list-parity-test") {
+    testonly = true
+    sources = [ "test/intrusive_list_parity_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("intrusive-pointer-plus-bits-headers-test") {
+    testonly = true
+    sources = [ "test/intrusive_pointer_plus_bits_headers_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("intrusive-pointer-plus-bits-test") {
+    testonly = true
+    sources = [ "test/intrusive_pointer_plus_bits_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("intrusive-pointer-traits-headers-test") {
+    testonly = true
+    sources = [ "test/intrusive_pointer_traits_headers_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("intrusive-pointer-traits-test") {
+    testonly = true
+    sources = [ "test/intrusive_pointer_traits_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("intrusive-rbtree-nodes-headers-test") {
+    testonly = true
+    sources = [ "test/intrusive_rbtree_nodes_headers_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("intrusive-rbtree-nodes-test") {
+    testonly = true
+    sources = [ "test/intrusive_rbtree_nodes_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("intrusive-rbtree-parity-test") {
+    testonly = true
+    sources = [ "test/intrusive_rbtree_parity_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("intrusive-slist-parity-test") {
+    testonly = true
+    sources = [ "test/intrusive_slist_parity_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("intrusive-splaytree-parity-test") {
+    testonly = true
+    sources = [ "test/intrusive_splaytree_parity_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("intrusive-tree-node-headers-test") {
+    testonly = true
+    sources = [ "test/intrusive_tree_node_headers_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("intrusive-tree-node-test") {
+    testonly = true
+    sources = [ "test/intrusive_tree_node_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("intrusive-value-traits-access-test") {
+    testonly = true
+    sources = [ "test/intrusive_value_traits_access_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("linear-slist-algorithms-headers-test") {
+    testonly = true
+    sources = [ "test/linear_slist_algorithms_headers_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("linear-slist-algorithms-test") {
+    testonly = true
+    sources = [ "test/linear_slist_algorithms_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("list-hook-headers-test") {
+    testonly = true
+    sources = [ "test/list_hook_headers_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("list-hook-test") {
+    testonly = true
+    sources = [ "test/list_hook_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("list-iterator-headers-test") {
+    testonly = true
+    sources = [ "test/list_iterator_headers_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("list-iterator-test") {
+    testonly = true
+    sources = [ "test/list_iterator_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("list-test") {
+    testonly = true
+    sources = [ "test/list_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("memory-resource-test") {
+    testonly = true
+    sources = [ "test/memory_resource_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("parent-from-member-test") {
+    testonly = true
+    sources = [ "test/parent_from_member_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("pmr-btree-test") {
+    testonly = true
+    sources = [ "test/pmr_btree_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("rbtree-algorithms-headers-test") {
+    testonly = true
+    sources = [ "test/rbtree_algorithms_headers_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("rbtree-algorithms-test") {
+    testonly = true
+    sources = [ "test/rbtree_algorithms_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("rbtree-test") {
+    testonly = true
+    sources = [ "test/rbtree_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("set-hook-headers-test") {
+    testonly = true
+    sources = [ "test/set_hook_headers_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("set-hook-test") {
+    testonly = true
+    sources = [ "test/set_hook_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("sgtree-test") {
+    testonly = true
+    sources = [ "test/sgtree_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("slist-cache-last-test") {
+    testonly = true
+    sources = [ "test/slist_cache_last_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("slist-hook-headers-test") {
+    testonly = true
+    sources = [ "test/slist_hook_headers_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("slist-hook-test") {
+    testonly = true
+    sources = [ "test/slist_hook_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("slist-iterator-headers-test") {
+    testonly = true
+    sources = [ "test/slist_iterator_headers_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("slist-iterator-test") {
+    testonly = true
+    sources = [ "test/slist_iterator_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("slist-test") {
+    testonly = true
+    sources = [ "test/slist_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("splaytree-test") {
+    testonly = true
+    sources = [ "test/splaytree_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("static-vec-test") {
+    testonly = true
+    sources = [ "test/static_vec_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("vec-test") {
+    testonly = true
+    sources = [ "test/vec_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("treap-test") {
+    testonly = true
+    sources = [ "test/treap_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("tree-iterator-headers-test") {
+    testonly = true
+    sources = [ "test/tree_iterator_headers_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("tree-iterator-test") {
+    testonly = true
+    sources = [ "test/tree_iterator_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("unordered-set-test") {
+    testonly = true
+    sources = [ "test/unordered_set_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  executable("value-traits-test") {
+    testonly = true
+    sources = [ "test/value_traits_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  group("tests") {
+    testonly = true
+    deps = [
+      ":any-hook-headers-test",
+      ":any-hook-test",
+      ":avltree-test",
+      ":binary-reader-test",
+      ":bitfields-test",
+      ":bitset-test",
+      ":box-doc-examples-test",
+      ":box-test",
+      ":bstree-algorithms-base-headers-test",
+      ":bstree-algorithms-base-test",
+      ":bstree-algorithms-headers-test",
+      ":bstree-algorithms-test",
+      ":bstree-test",
+      ":btree-allocation-test",
+      ":btree-erase-test",
+      ":btree-extension-test",
+      ":btree-map-test",
+      ":btree-test",
+      ":circular-list-algorithms-headers-test",
+      ":circular-list-algorithms-test",
+      ":circular-slist-algorithms-headers-test",
+      ":circular-slist-algorithms-test",
+      ":common-slist-algorithms-headers-test",
+      ":common-slist-algorithms-test",
+      ":dyn-test",
+      ":enum-bits-test",
+      ":foundation-headers-test",
+      ":foundation-test",
+      ":function-test",
+      ":iiterator-headers-test",
+      ":iiterator-test",
+      ":intrusive-avltree-nodes-headers-test",
+      ":intrusive-avltree-nodes-test",
+      ":intrusive-avltree-parity-test",
+      ":intrusive-bstree-parity-test",
+      ":intrusive-const-accessors-test",
+      ":intrusive-core-headers-test",
+      ":intrusive-core-test",
+      ":intrusive-key-node-ptr-compare-test",
+      ":intrusive-list-nodes-headers-test",
+      ":intrusive-list-nodes-test",
+      ":intrusive-list-parity-test",
+      ":intrusive-pointer-plus-bits-headers-test",
+      ":intrusive-pointer-plus-bits-test",
+      ":intrusive-pointer-traits-headers-test",
+      ":intrusive-pointer-traits-test",
+      ":intrusive-rbtree-nodes-headers-test",
+      ":intrusive-rbtree-nodes-test",
+      ":intrusive-rbtree-parity-test",
+      ":intrusive-slist-parity-test",
+      ":intrusive-splaytree-parity-test",
+      ":intrusive-tree-node-headers-test",
+      ":intrusive-tree-node-test",
+      ":intrusive-value-traits-access-test",
+      ":lazy-init-test",
+      ":linear-slist-algorithms-headers-test",
+      ":linear-slist-algorithms-test",
+      ":list-hook-headers-test",
+      ":list-hook-test",
+      ":list-iterator-headers-test",
+      ":list-iterator-test",
+      ":list-test",
+      ":memory-resource-test",
+      ":option-test",
+      ":parent-from-member-test",
+      ":pmr-btree-test",
+      ":rbtree-algorithms-headers-test",
+      ":rbtree-algorithms-test",
+      ":rbtree-augment-test",
+      ":rbtree-instrument-test",
+      ":rbtree-test",
+      ":rc-doc-examples-test",
+      ":rc-race-test",
+      ":rc-test",
+      ":set-any-hook-test",
+      ":set-hook-headers-test",
+      ":set-hook-test",
+      ":set-test",
+      ":sgtree-test",
+      ":slist-cache-last-test",
+      ":slist-hook-headers-test",
+      ":slist-hook-test",
+      ":slist-iterator-headers-test",
+      ":slist-iterator-test",
+      ":slist-test",
+      ":splaytree-test",
+      ":static-vec-test",
+      ":treap-test",
+      ":tree-iterator-headers-test",
+      ":tree-iterator-test",
+      ":unordered-set-test",
+      ":value-traits-test",
+      ":vec-test",
+    ]
+  }
+} else {
+  group("tests") {
+    testonly = true
+    public_deps = [ ":tests($host_toolchain)" ]
+  }
 }

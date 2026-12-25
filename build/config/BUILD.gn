@@ -15,7 +15,6 @@
 
 import("//build/config/compiler/clang.gni")
 import("//build/config/cxx_version.gni")
-import("//build/toolchain/toolchain_environment.gni")
 
 # --- Language standard ---
 
@@ -45,7 +44,7 @@ config("compiler") {
     ":color_diagnostics",
     ":no_common",
   ]
-  if (is_kernel) {
+  if (is_freestanding_kernel) {
     configs += [ ":freestanding_libcxx_include" ]
   }
 }
@@ -126,7 +125,7 @@ config("color_diagnostics") {
   if (is_clang) {
     cflags = [ "-fcolor-diagnostics" ]
     asmflags = cflags
-    if (is_kernel) {
+    if (is_freestanding_kernel) {
       ldflags = [ "-Wl,--color-diagnostics" ]
     }
   } else {
@@ -270,7 +269,7 @@ config("relative_paths") {
 # --- Frame pointers ---
 
 config("default_frame_pointers") {
-  if (!is_host_toolchain && toolchain_environment == "user") {
+  if (is_user_toolchain) {
     configs = [ ":frame_pointers_in_leaves" ]
   } else {
     configs = [ ":frame_pointers" ]
@@ -340,7 +339,7 @@ config("default_include_dirs") {
     "//",
     root_gen_dir,
   ]
-  if (is_kernel) {
+  if (is_freestanding_kernel) {
     configs = [ "//system/lib/libc:headers.after" ]
   }
 }

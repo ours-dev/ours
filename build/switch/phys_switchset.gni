@@ -29,7 +29,7 @@ template("phys_switchset") {
          "phys_switchset($target_name) must be instantiated in $_expected_dir")
 
   assert(defined(invoker.debug_level),
-         "phys_switchset($target_name) requires lk_debug_level")
+         "phys_switchset($target_name) requires debug_level")
   _debug_level = invoker.debug_level
   _allowed_debug_levels = [
     0,
@@ -49,17 +49,18 @@ template("phys_switchset") {
       os = target_os
       environment = "kernel.phys"
 
-      # Link with the target GNU ld rather than the Clang driver.  The
-      # driver hands an ELF-target link off to the host `gcc`, which
-      # rejects the cross-architecture flags outright on a non-x86 host
-      # (same reason kernel_switchset.gni sets this).
+      # Link with ld.lld directly via elf_link.py rather than through the
+      # Clang driver, which would invoke the host linker for ELF triples.
       elf_linker = true
       tool_dir = clang_tool_dir
+      strip = ours_strip_phys_binaries
       tags = [
+        "kernel",
         "custom-abi",
         "no-floating-point",
         "standalone",
       ]
+      exclude_variant_tags = [ "instrumentation-runtime" ]
 
       configs = [
         "//build/config:frame_pointers",

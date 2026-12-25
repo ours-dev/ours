@@ -36,7 +36,6 @@ if (target_cpu == "") {
   # Ours' target architecture defaults to x86 (the 64-bit x86 directory).
   target_cpu = "x86"
 }
-target_platform = "${target_cpu}-${target_os}"
 
 if (current_cpu == "") {
   # The default toolchain carries TARGET identity: GN ignores toolchain_args
@@ -51,7 +50,6 @@ if (current_cpu == "") {
 if (current_os == "") {
   current_os = target_os
 }
-current_platform = "${current_cpu}-${current_os}"
 
 # ---- Build arguments ----
 #
@@ -61,9 +59,6 @@ current_platform = "${current_cpu}-${current_os}"
 # value rather than the default.
 
 declare_args() {
-  # Controls which kernel assertions are enabled.
-  kernel_assert_level = 2
-
   # Whether to treat warnings as errors.
   deny_warnings = true
 
@@ -74,9 +69,17 @@ declare_args() {
   # surface.  Switchsets override this; ordinary toolchains leave it disabled.
   kernel_unit_tests_enabled = false
 
-  # Runtime environment of the artifact currently being described. This is
-  # distinct from the build host and from target_os.
-  runtime_environment = "host"
+  # Runtime environment of the current toolchain:
+  #   "default"     -- meta/action graph only (no compiler tools)
+  #   "host"        -- build-host binaries, tools, tests, and sanitizers
+  #   "user"        -- ring-3 userspace ELF binaries and vDSO
+  #   "kernel"      -- freestanding vmours kernel
+  #   "kernel.phys" -- early-boot physload, physboot, and bootshim
+  #
+  # GN ignores toolchain_args for the default toolchain, so it retains
+  # "default". Every secondary toolchain sets this explicitly in
+  # toolchain_args via ours_toolchain().
+  toolchain_environment = "default"
 
   # Keep an unstripped `.debug` ELF while using a stripped runtime image.
   ours_strip_kernel_binaries = false
@@ -88,10 +91,6 @@ declare_args() {
   # libc++ include directory derived by ours_toolchain() for secondary
   # toolchains. Empty leaves Clang's standard discovery in place.
   ours_clang_cxx_include_dir = ""
-
-  # Set to false by non-default toolchains.  Used to detect whether
-  # BUILDCONFIG.gn is executing in the default toolchain context.
-  in_default_toolchain = true
 
   # The toolchain variant configuration.  Toolchains override this via
   # toolchain_args to select variant-specific configs (sanitizers, LTO, etc.).
@@ -115,51 +114,35 @@ declare_args() {
     link_deps = []
   }
 
-  # Identifies local kernel toolchains. Set by toolchain_args
-  # to a scope with .cpu, .target_triple, .environment, .link_output_suffix.
-  # Host (non-kernel) toolchains leave this as `false`.
+  # Identifies non-host Ours ELF toolchains (kernel, kernel.phys, user).
+  # Set by toolchain_args to a scope with .cpu, .target_triple, .environment,
+  # and .link_output_suffix. The default and host toolchains leave this false.
   ours_toolchain = false
-
-  # Logical tool names used by toolchain_actions(). The default toolchain is
-  # LLVM; secondary toolchains replace the directory through toolchain_args.
-  toolchain_tools = {
-    directory = ""
-    prefix = "llvm-"
-  }
 }
 
-# Import after declare_args so toolchain_environment.gni can inspect the default
-# versus secondary toolchain context.
-import("//build/toolchain/toolchain_environment.gni")
+# ---- Toolchain environment predicates ----
+#
+# Five mutually-exclusive predicates derived from the single authoritative
+# `toolchain_environment` argument above.
+in_default_toolchain = toolchain_environment == "default"
+is_host_toolchain = toolchain_environment == "host"
+is_user_toolchain = toolchain_environment == "user"
+is_kernel = toolchain_environment == "kernel"
+is_phys = toolchain_environment == "kernel.phys"
 
-# Resolve the runtime environment only after the build arguments above exist.
-# The default toolchain is the kernel toolchain; secondary toolchains carry
-# their concrete environment through ours_toolchain.
+# Kernel and phys share the same freestanding kernel-family defaults.
+is_freestanding_kernel = is_kernel || is_phys
 
-# Compiler identity (is_clang / is_gcc) comes from the
-# //build/config/compiler/compiler.gni import above; it is driven by the
-# cxx_compiler build argument, not by variant tags.
-
-# A kernel build is defined by where the artifact runs, not by whether a
-# toolchain happened to attach a variant tag. Keep the kernel and phys
-# environments in the same freestanding/default-config family.
-is_kernel =
-    toolchain_environment == "kernel" || toolchain_environment == "kernel.phys"
-
-# ---- Default toolchain ----
-# The DEFAULT toolchain carries target identity, so current_cpu/current_os
-# name the product's target machine in the default context (see the fallback
-# above) and every label suffix can use $current_cpu uniformly across
-# contexts.  GN ignores toolchain_args for the default toolchain, so the
-# default context also keeps ours_toolchain = false / toolchain_environment =
-# "host": it describes the action and metadata graph (is_kernel = false
-# there), never compiled artifacts.  Host binaries (build-time tools like
-# obit) are built in the secondary host toolchain below via ($host_toolchain)
-# references.
+# ---- Canonical toolchain labels & default toolchain ----
+#
+# The default toolchain is a compiler-less basic_toolchain("default") with
+# only stamp/copy tools: it describes the action, packaging, and metadata
+# graph and structurally prevents accidental compilation without an explicit
+# environment toolchain.
 host_toolchain = "//build/toolchain/ours:host"
 
-# The sanitizer toolchains are host toolchains too: inside one $host_toolchain
-# names it, so a test group's ($host_toolchain) labels stay sanitized.
+# The sanitizer toolchains are host toolchains too: inside one, $host_toolchain
+# names it so a test group's ($host_toolchain) labels stay sanitized.
 foreach(sanitized,
         [
           "host-asan",
@@ -171,14 +154,11 @@ foreach(sanitized,
     host_toolchain = toolchain_variant.base
   }
 }
-target_toolchain = "//build/toolchain/ours:kernel-$target_cpu"
+user_toolchain = "//build/toolchain/ours:user-$target_cpu"
+phys_toolchain =
+    "//build/switch/set/phys.dbg_0:kernel.phys_${target_cpu}.phys.dbg_0"
 
-# True only inside the host toolchain context, where build-time tools are
-# compiled for the build machine.  toolchain_variant.base is set per
-# toolchain via toolchain_args; in the default context it stays empty.
-is_host_toolchain = toolchain_variant.base == host_toolchain
-
-set_default_toolchain(target_toolchain)
+set_default_toolchain("//build/toolchain/ours:default")
 
 # ---- Default config lists ----
 # These compute the configs that apply to each target type based on
@@ -200,8 +180,8 @@ default_common_binary_configs = toolchain_variant.prefix_configs + [
                                   "//build/config:cpu_baseline",
                                 ]
 
-# Kernel-specific additions.
-if (is_kernel) {
+# Kernel and phys freestanding additions.
+if (is_freestanding_kernel) {
   default_common_binary_configs += [
     "//build/config:default_linker_gc",
     "//build/config:no_exceptions",
@@ -241,7 +221,7 @@ if (deny_warnings) {
 # Host executables use the native compiler driver's startup files and runtime;
 # freestanding kernel and phys executables provide every symbol themselves.
 default_executable_configs = default_common_binary_configs
-if (is_kernel) {
+if (is_freestanding_kernel) {
   default_executable_configs += [
     "//build/config:build_id",
     "//build/config:executable_config",
