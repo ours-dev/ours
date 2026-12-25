@@ -17,23 +17,5 @@ cpp_interface("headers") {
     "include/lib/code_patching/code_patching.hpp",
   ]
 }
-
-source_set("self-test") {
-  testonly = true
-  public_deps = [ ":headers" ]
-}
-
 # To run the assembly macro tests manually:
 #   kernel/lib/code_patching/test/run_tests.sh
-
-foreach(test_target,
-        [
-          "tests",
-          "kernel-tests",
-          "phys-tests",
-          "boot_tests",
-        ]) {
-  group(test_target) {
-    testonly = true
-  }
-}

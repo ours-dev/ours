@@ -47,7 +47,3 @@ cpp_interface("headers") {
   # abstractions, MmuFlags, ...) that this arm-specific set doesn't override.
   public_deps = [ "//kernel/lib/arch:headers" ]
 }
-
-group("kernel-tests") {
-  testonly = true
-}

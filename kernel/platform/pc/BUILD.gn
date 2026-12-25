@@ -4,11 +4,11 @@ source_set("pc") {
     # the AcpiInit hook that fills it never got linked in.
     "acpi.cpp",
     "debug_console.cpp",
-    "init.cpp",
-    "memory.cpp",
     "hpet.cpp",
+    "init.cpp",
     "interrupt.cpp",
     "ioport.cpp",
+    "memory.cpp",
     "pic.cpp",
     "power.cpp",
   ]
@@ -21,12 +21,8 @@ source_set("pc") {
     "//kernel/lib/acpi",
     "//kernel/lib/gktl",
     "//kernel/lib/ktl:headers",
-    "//system/lib/logz4:headers",
     "//kernel/mm:headers",
     "//kernel/object:headers",
+    "//system/lib/logz4:headers",
   ]
-}
-
-group("kernel-tests") {
-  testonly = true
 }

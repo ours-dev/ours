@@ -44,7 +44,3 @@ cpp_interface("headers") {
   # abstractions, MmuFlags, ...) that this riscv-specific set doesn't
   public_deps = [ "//kernel/lib/arch:headers" ]
 }
-
-group("kernel-tests") {
-  testonly = true
-}

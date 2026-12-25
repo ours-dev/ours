@@ -14,12 +14,8 @@
 # PROVENANCE: adapted from Fuchsia //build/toolchain/ifs_shared_library.gni
 # (Copyright 2021 The Fuchsia Authors, BSD-style license).
 
-import("//build/config/current_target_tuple.gni")
 import("//build/config/ours/standard.gni")
-import("//build/config/compiler/clang.gni")
-import("//build/config/compiler/ifs.gni")
-
-_llvm_ifs = "$clang_tool_dir/llvm-ifs"
+import("//build/toolchain/c_utils.gni")
 
 # Putting this in lib_dirs early in the configs resolution order preempts the
 # lib_dirs in each ifs_shared_library() `.as-needed` target's implied config().
@@ -109,8 +105,17 @@ template("ifs_shared_library") {
   stub_target = "$target_name.stub"
   config_target = "$target_name.config"
 
+  _triple_cpu = ""
+  foreach(target, standard_ours_targets) {
+    if (target.cpu == current_cpu) {
+      _triple_cpu = target.triple_cpu
+    }
+  }
+  assert(_triple_cpu != "",
+         "ifs_shared_library($target_name): unsupported CPU '$current_cpu'")
+
   gen_target_base = "_ifs_shared_library.$target_name."
-  gen_target = "$gen_target_base$clang_cpu"
+  gen_target = "$gen_target_base$_triple_cpu"
   gen_label = ":$gen_target($default_toolchain)"
   gen_dir_base = get_label_info(gen_label, "target_gen_dir") + "/$target_name."
 
@@ -120,7 +125,7 @@ template("ifs_shared_library") {
     output_name = target_name
   }
 
-  gen_dir = "$gen_dir_base$clang_cpu"
+  gen_dir = "$gen_dir_base$_triple_cpu"
   gen_stub_file = "$gen_dir/lib$output_name.so"
   public_stub_file = "$target_out_dir/lib$output_name.so"
 
@@ -266,7 +271,7 @@ template("ifs_shared_library") {
       gen_stub_file = "$gen_dir/lib$output_name.so"
       gen_stub_as_needed_file = "$gen_dir.as-needed/lib$output_name.so"
 
-      action(gen_target) {
+      toolchain_utils_action(gen_target) {
         forward_variables_from(invoker,
                                [
                                  "deps",
@@ -280,11 +285,13 @@ template("ifs_shared_library") {
           ]
         }
 
-        script = _llvm_ifs
+        script = true
+        utils = [ "ifs" ]
         sources = [ invoker.abi ]
         outputs = [ gen_stub_file ]
         args = [
           "--input-format=IFS",
+
           # The Ours kernel ELF triple, matching the one
           # ours_toolchain() passes to the compiler.
           "--target=${cpu}-${ours_vendor}-${ours_os}-elf",
@@ -412,6 +419,7 @@ template("ifs_shared_library_libs") {
     forward_variables_from(invoker, [ "testonly" ])
 
     deps = [ ":$prologue_target" ]
+
     # NOTE(ours): deps is optional; guard for callers (e.g.
     # hermetic_source_set smoke tests) without any.
     if (defined(invoker.deps)) {

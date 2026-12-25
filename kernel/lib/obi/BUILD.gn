@@ -52,14 +52,3 @@ group("tests") {
   # BootFS model is covered by phys::KernelPackage / phys::BootObi
   # (//kernel/phys) and phys::KernelPackageLoader.
 }
-
-foreach(test_target,
-        [
-          "kernel-tests",
-          "phys-tests",
-          "boot_tests",
-        ]) {
-  group(test_target) {
-    testonly = true
-  }
-}

@@ -219,7 +219,7 @@ template("hermetic_source_set") {
                              "global_symbols",
                              "metadata",
                              "objfile_metadata",
-                             "ouput_dir",
+                             "output_dir",
                              "output_extension",
                              "output_name",
                              "visibility",

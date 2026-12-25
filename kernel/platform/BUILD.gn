@@ -40,8 +40,3 @@ cpp_interface("headers") {
     "//system/lib/ustl:headers",
   ]
 }
-
-group("kernel-tests") {
-  testonly = true
-  deps = [ "//kernel/platform/$ours_cpu:kernel-tests" ]
-}

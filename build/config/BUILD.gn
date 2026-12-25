@@ -140,28 +140,8 @@ config("default_optimize") {
   configs = [ ":optimize_moderate" ]
 }
 
-config("optimize_none") {
-  cflags = [ "-O0" ]
-  ldflags = cflags
-}
-
-config("optimize_debug") {
-  cflags = [ "-Og" ]
-  ldflags = cflags
-}
-
 config("optimize_moderate") {
   cflags = [ "-O2" ]
-  ldflags = cflags
-}
-
-config("optimize_size") {
-  cflags = [ "-Oz" ]
-  ldflags = cflags
-}
-
-config("optimize_speed") {
-  cflags = [ "-O3" ]
   ldflags = cflags
 }
 
@@ -169,14 +149,6 @@ config("optimize_speed") {
 
 config("default_debuginfo") {
   configs = [ ":debuginfo_debug" ]
-}
-
-config("debuginfo_none") {
-  cflags = [ "-g0" ]
-}
-
-config("debuginfo_backtrace") {
-  cflags = [ "-g1" ]
 }
 
 config("debuginfo_debug") {
@@ -298,11 +270,6 @@ config("frame_pointers") {
   ldflags = cflags
 }
 
-config("no_frame_pointers") {
-  cflags = [ "-fomit-frame-pointer" ]
-  ldflags = cflags
-}
-
 # --- Symbol visibility ---
 
 config("symbol_visibility_hidden") {
@@ -357,12 +324,6 @@ config("executable_config") {
     # standard library; GCC links none unless asked.
     ldflags += [ "-nostdlib++" ]
   }
-}
-
-config("default_libs") {
-  # Kernel links against nothing — all symbols must be provided by the
-  # kernel's own code (including compiler builtins resolved through
-  # libclang_rt).
 }
 
 # Content-derived ELF identity used by symbol and artifact indexing tools.
@@ -485,15 +446,6 @@ config("thread_safety_annotations") {
   }
 }
 
-# --- Release/Debug ---
-
-config("release") {
-  defines = [ "NDEBUG=1" ]
-}
-
-config("debug") {
-}
-
 # --- CPU architecture baseline ---
 # Delegates to the arch-specific config at //build/config/$current_cpu
 
@@ -522,29 +474,17 @@ config("pie-link") {
   ldflags = [ "-Wl,--pie" ]
 }
 
-config("pic-link") {
-  ldflags = [ "-Wl,--pic" ]
-}
-
 config("static-link") {
   ldflags = [ "-static" ]
 }
 
 # ---- Concurrency pools ----
-# Used by toolchain link/compile tools for memory-intensive actions
-# (see //build/toolchain/concurrent_jobs.gni).  Depths are computed from
-# host memory at gen time; the exec_script probe and the pools are only
-# defined in the default toolchain, because the pools must exist exactly
-# once for the whole build.
+# Used by toolchain link tools for memory-intensive actions (e.g. LTO links).
+# Depths are computed from host memory at gen time; the exec_script probe and
+# pool are defined once in the default toolchain.
 if (current_toolchain == default_toolchain) {
   import("//build/toolchain/default_concurrent_jobs.gni")
 
-  pool("local") {
-    depth = default_concurrent_jobs.local
-  }
-
-  # For actions that consume exceptionally large amounts of memory
-  # (the largest LTO link actions may fall into this category).
   pool("highmem") {
     depth = default_concurrent_jobs.highmem
   }

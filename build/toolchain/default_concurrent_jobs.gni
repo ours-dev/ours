@@ -20,10 +20,9 @@ assert(
 # (Copyright 2019 The Fuchsia Authors, BSD-style license).
 # NOTE(ours): the repo .gn sets script_executable = "python3", so GN already
 # invokes the script through python3 and the arguments name no interpreter.
-_args = [ "--reserve-memory=1GB" ]
-_args += [
+_args = [
+  "--reserve-memory=1GB",
   "--memory-per-job",
-  "local=1GB",
   "highmem=32GB",
 ]
 

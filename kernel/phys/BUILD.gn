@@ -1,19 +1,9 @@
 import("//build/config/link_config.gni")
-import("//build/config/ours/standard.gni")
 import("//build/cpp/cpp_interface.gni")
 import("//build/ours/cpu.gni")
-import("//build/toolchain/ours/ours_toolchain_suite.gni")
-
-import("//kernel/kernel_package.gni")
 import("kernel_elf_interp.gni")
 import("phys_executable.gni")
 import("physload_module.gni")
-
-declare_args() {
-  # Expand this phys boot-test rollup for every supported Ours CPU.  The
-  # targets remain structural until the boot-test runner is implemented.
-  all_cpu_phys_boot_tests = false
-}
 
 config("phys.config") {
   configs = [

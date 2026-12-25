@@ -11,7 +11,3 @@ source_set("kernel") {
     "//kernel/lib/libc",
   ]
 }
-
-group("kernel-tests") {
-  testonly = true
-}

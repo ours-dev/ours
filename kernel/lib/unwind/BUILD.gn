@@ -32,10 +32,3 @@ group("tests") {
     "test:unwind($host_toolchain)",
   ]
 }
-
-group("kernel-tests") {
-}
-group("phys-tests") {
-}
-group("boot_tests") {
-}

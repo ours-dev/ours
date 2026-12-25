@@ -23,6 +23,7 @@ if (toolchain_environment == "kernel.phys") {
     # `-mabi=lp64d` as an emulation name. The assembler still gets the
     # integer ABI from :abi below.
     configs -= [
+      "//kernel/products:kernel.config",
       "//kernel/phys:phys.config",
       "//build/config:cpu_baseline",
     ]
@@ -37,14 +38,11 @@ if (toolchain_environment == "kernel.phys") {
   }
 } else if (current_toolchain == default_toolchain) {
   group("entry") {
-    public_deps = [ ":entry(//build/toolchain/ours:kernel-phys-riscv)" ]
+    public_deps =
+        [ ":entry(//build/switch/set/phys.dbg_0:kernel.phys_riscv.phys.dbg_0)" ]
   }
 }
 
 cpp_interface("headers") {
   public = []
-}
-
-group("tests") {
-  testonly = true
 }
