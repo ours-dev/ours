@@ -2,121 +2,101 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-# Layer 3 of the three-layer distribution manifest system: the user-facing
-# template that produces a FINI (INI) manifest file from a dependency tree.
+# Generates a collision-checked FINI text manifest (`destination=source` lines)
+# from `distribution_entries` and `distribution_entries_files` metadata
+# collected across `deps`.
 #
-# It wraps distribution_manifest() (expansion + collision detection) and then
-# converts the resulting JSON into `destination=source` lines with
-# convert_manifest_to_fini.py.  An optional `prefix` is prepended verbatim
-# to every destination.
-#
-# This is a full-semantics rewrite of the previous simplified local version
-# (which wrote .fini directly from flat "resource_sources" strings, with no
-# collision detection).  `obi_input()` in //build/obi consumes this template
-# and keeps working unchanged -- the .fini output path is the same.
-#
-# PROVENANCE: adapted from Fuchsia's //build/dist/fini_manifest.gni
-# (Copyright 2020 The Fuchsia Authors, BSD-style license).  Verbatim port
-# of the template logic; only the header, the manifest-format doc reference,
-# this note and some comments differ.
-
-import("distribution_manifest.gni")
-
-# Generates a manifest in the FINI text format.
-#
-# This format maps a source file to its destination in a container with the
-# following line:
-# ```
-# target=source
-# ```
-#
-# The output of this template is a manifest file that lists all packageable
-# elements encountered within `deps`. For more details, see
-# //docs/development/build/gn_concepts/internals/manifest_formats.md
+# Pipeline (two GN targets, one Python process):
+#   1. generated_file("${target_name}_generate") walks metadata into
+#      `$manifest_file.partial` (JSON) at `gn gen` time.
+#   2. action(target_name) expands referenced manifest files, resolves
+#      renamed_binary() entries, checks destination collisions, applies
+#      `prefix`, and writes `$manifest_file` plus `$manifest_file.d`.
 #
 # Parameters
 #
-#   * deps, data_deps
-#     - Optional: The targets to generate a manifest for. See generated_file().
-#     - Default: []
-#     - Type: list(label)
+#   * deps, data_deps (optional, default [])
+#     Targets whose `distribution_entries` metadata is collected.
 #
-#   * outputs
-#     - Optional: Singleton list containing the path to the manifest file.
-#     - Default: [ "$target_gen_dir/$target_name.fini" ]
-#     - Type: list(path)
+#   * outputs (optional, default [ "$target_gen_dir/$target_name.fini" ])
+#     Singleton list containing the path to the output FINI manifest.
 #
-#   * prefix
-#     - Optional: Path prefix for destination paths in the manifest.
-#       If this is not "", then it's prepended with a "/" separator.
-#     - Default: ""
-#     - Type: path
+#   * prefix (optional, default "")
+#     Path prefix prepended to every destination with a "/" separator.
 #
-#   * testonly, visibility, metadata
-#     - Optional: See `gn help`.
+#   * testonly, visibility, metadata (optional)
 template("fini_manifest") {
-  main_target = target_name
-  generate_target = "${target_name}_dist"
+  _main_target = target_name
+  _generate_target = "${target_name}_generate"
 
-  # Build the name of the output files.
   if (defined(invoker.outputs)) {
     _outputs = invoker.outputs
-    assert(_outputs == [ _outputs[0] ],
-           "Output list must have exactly one element.")
-    manifest_file = _outputs[0]
+    assert(_outputs != [] && _outputs == [ _outputs[0] ],
+           "Outputs list must have exactly one element.")
+    _manifest_file = _outputs[0]
   } else {
-    manifest_file = "$target_gen_dir/$target_name.fini"
+    _manifest_file = "$target_gen_dir/$target_name.fini"
   }
-  intermediate_file = "$manifest_file.dist"
+  _partial_file = "$_manifest_file.partial"
 
-  # Get a JSON manifest of all runtime objects.
-  distribution_manifest(generate_target) {
+  generated_file(_generate_target) {
     forward_variables_from(invoker,
                            [
-                             "applicable_licenses",
-                             "data_deps",
                              "deps",
-
-                             # Metadata needs to be added on this target so that
-                             # any barrier it defines is properly reflected in
-                             # the target's deps.
-                             "metadata",
-                             "prefix",
                              "testonly",
                            ])
-
-    visibility = [ ":$main_target" ]
-
-    outputs = [ intermediate_file ]
+    visibility = [ ":$_main_target" ]
+    outputs = [ _partial_file ]
+    data_keys = [
+      "distribution_entries",
+      "distribution_entries_files",
+    ]
+    walk_keys = [ "distribution_entries_barrier" ]
+    output_conversion = "json"
   }
 
-  # Generate a manifest file with the FINI format.
-  action(main_target) {
+  action(_main_target) {
     forward_variables_from(invoker,
                            [
-                             "applicable_licenses",
+                             "data_deps",
+                             "deps",
                              "testonly",
                              "visibility",
                            ])
 
-    script = "//build/dist/convert_manifest_to_fini.py"
-
-    # NOTE(ours): this build does not trace actions for undeclared writes;
-    # the script only writes its declared outputs.
-
-    sources = [ intermediate_file ]
-    outputs = [ manifest_file ]
+    script = "//build/python/modules/distribution_manifest/expand_and_find_conflicting_dist_entries.py"
+    sources = [ _partial_file ]
+    outputs = [ _manifest_file ]
     inputs = [
       "//build/python/modules/distribution_manifest/distribution_manifest.py",
     ]
+    depfile = "$_manifest_file.d"
 
     args = [
       "--input",
-      rebase_path(intermediate_file, root_build_dir),
+      rebase_path(_partial_file, root_build_dir),
       "--output",
-      rebase_path(manifest_file, root_build_dir),
+      rebase_path(_manifest_file, root_build_dir),
+      "--depfile",
+      rebase_path(depfile, root_build_dir),
     ]
+    if (defined(invoker.prefix) && invoker.prefix != "") {
+      args += [ "--prefix=${invoker.prefix}/" ]
+    }
 
-    deps = [ ":$generate_target" ]
+    if (!defined(deps)) {
+      deps = []
+    }
+    deps += [ ":$_generate_target" ]
+
+    metadata = {
+      # Barrier stops an outer fini_manifest() from double-collecting entries
+      # already packaged by this manifest.
+      distribution_entries_barrier = []
+
+      if (defined(invoker.metadata)) {
+        forward_variables_from(invoker.metadata, "*")
+      }
+    }
   }
 }

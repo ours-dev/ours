@@ -8,6 +8,10 @@ import("//build/obi/obi.gni")
 # images, paired with a `<output_name>.debug.json` metadata manifest listing
 # every unstripped ELF packaged into the image.
 #
+# Also publishes `obi_image` metadata on the image target itself (with a
+# `product_info_barrier = []`), so product() derives product_info.json from
+# real build outputs without guessing filename prefixes.
+#
 # Parameters:
 #   deps (required)     — obi_input / kernel_package / kernel_cmdline targets.
 #   output_name          — basename of the output .obi (default: target_name).
@@ -38,19 +42,21 @@ template("kernel_image") {
 
   _debug_id_target = ":$target_name.debug_id"
   _image_label = get_label_info(":$target_name", "label_no_toolchain")
+  _obi_image_meta = {
+    image = _output_name
+    obi = rebase_path("$_output_dir/$_output_name.obi", root_build_dir)
+    debug_manifest =
+        rebase_path("$_output_dir/$_output_name.debug.json", root_build_dir)
+    rsp = rebase_path("$target_gen_dir/$target_name.obi.rsp", root_build_dir)
+    label = _image_label
+  }
 
   group("$target_name.debug_id") {
     forward_variables_from(invoker, [ "testonly" ])
     visibility = [ ":*" ]
 
     metadata = {
-      obi_image = [
-        {
-          image = _output_name
-          obi = rebase_path("$_output_dir/$_output_name.obi", root_build_dir)
-          label = _image_label
-        },
-      ]
+      obi_image = [ _obi_image_meta ]
     }
   }
 
@@ -61,9 +67,13 @@ template("kernel_image") {
     data_keys = [
       "obi_image",
       "binaries",
+      "user_bootfs_manifest",
     ]
     outputs = [ "$_output_dir/$_output_name.debug.json" ]
     output_conversion = "json"
+    metadata = {
+      obi_input_args_barrier = []
+    }
   }
 
   obi(target_name) {
@@ -73,6 +83,7 @@ template("kernel_image") {
                              "testonly",
                              "visibility",
                            ])
+    data_deps = [ ":$target_name.debug" ]
     output_name = _output_name
     output_dir = _output_dir
     compressed = "lz4"
@@ -80,5 +91,9 @@ template("kernel_image") {
       compressed = invoker.compressed
     }
     bootable = _bootable
+    metadata = {
+      obi_image = [ _obi_image_meta ]
+      product_info_barrier = []
+    }
   }
 }

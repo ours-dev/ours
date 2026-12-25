@@ -17,11 +17,7 @@
 #   first user program).
 
 group("common_package_items") {
-  visibility = [
-    "./*",
-    "//products/*",
-    "//tests/*",
-  ]
+  visibility = [ "./*" ]
 
   # userboot is user-space payload every image carries, so it hangs off the
   # shared part rather than being declared again in each image -- which is

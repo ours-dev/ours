@@ -1,0 +1,121 @@
+# Copyright 2026 The Ours Authors. All rights reserved.
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+import("//build/config/ours/variants.gni")
+import("//build/obi/kernel_cmdline.gni")
+import("//build/obi/kernel_image.gni")
+import("//build/obi/kernel_package.gni")
+import("//build/obi/user_bootfs.gni")
+import("//kernel/kernel_params.gni")
+
+# dev_kernel_image() — shared assembly recipe for the dev kernel image family
+# (//kernel/products/image/dev and //kernel/products/image/dev.dbg_1).
+#
+# Creates four targets in the caller's directory:
+#   :ours          — kernel_package() holding common_package_items + kernel ELF
+#   :bootfs        — user_bootfs() holding vdso + bootfs_deps + user_programs
+#   :cmdline       — kernel_cmdline() combining image args + common boot options
+#   :$target_name  — kernel_image() assembling bootfs, cmdline, ours, physload,
+#                    and physboot into $root_out_dir/<output_name>.obi
+#
+# Parameters:
+#   output_name (required)       — OBI basename (e.g. "kernel.dev").
+#   kernel_binary (required)     — target name under //kernel/products/bin.
+#   switchset (required)         — switchset name under //build/switch/set/.
+#   cmdline_args (required)      — image-specific kernel cmdline tokens.
+#   user_programs (required)     — plain user-executable labels (built in
+#                                  $user_toolchain; toolchain suffixes rejected).
+#   bootfs_deps (optional)       — extra BootFS deps (e.g. [ ":root.cm" ]).
+#   extra_cmdline_args (optional)— trailing cmdline tokens appended last (e.g.
+#                                  ours.autorun.boot, where init takes the last).
+#   kernel_testonly (optional)   — whether kernel_package("ours") is testonly.
+#   testonly (optional)          — whether bootfs and kernel_image are testonly.
+template("dev_kernel_image") {
+  assert(defined(invoker.output_name),
+         "dev_kernel_image($target_name) requires `output_name`")
+  assert(defined(invoker.kernel_binary),
+         "dev_kernel_image($target_name) requires `kernel_binary`")
+  assert(defined(invoker.switchset),
+         "dev_kernel_image($target_name) requires `switchset`")
+  assert(defined(invoker.cmdline_args),
+         "dev_kernel_image($target_name) requires `cmdline_args`")
+  assert(defined(invoker.user_programs),
+         "dev_kernel_image($target_name) requires `user_programs`")
+
+  _switchset = invoker.switchset
+  _kernel_toolchain = "//build/switch/set/$_switchset:kernel_${target_cpu}.$_switchset${ours_variant_suffix}"
+
+  kernel_package("ours") {
+    visibility = [
+      ":*",
+      "//products/*",
+    ]
+    if (defined(invoker.kernel_testonly) && invoker.kernel_testonly) {
+      testonly = true
+    }
+    prefix = ""
+    deps = [
+      "..:common_package_items",
+      "//kernel/products/bin:${invoker.kernel_binary}($_kernel_toolchain)",
+    ]
+  }
+
+  user_bootfs("bootfs") {
+    visibility = [ ":*" ]
+    forward_variables_from(invoker, [ "testonly" ])
+    deps = []
+    if (defined(invoker.bootfs_deps)) {
+      deps += invoker.bootfs_deps
+    }
+    deps += [ "//kernel/lib/userabi/vdso($user_toolchain)" ]
+
+    # Toolchain suffix is added once here: plain labels are expected and a
+    # label that already names a toolchain is rejected rather than double-
+    # suffixed.
+    foreach(program, invoker.user_programs) {
+      assert(
+          get_label_info(program, "toolchain") == current_toolchain,
+          "user_programs takes plain labels without a toolchain suffix: $program")
+      deps += [ "$program($user_toolchain)" ]
+    }
+  }
+
+  kernel_cmdline("cmdline") {
+    visibility = [
+      ":*",
+      "//products/*",
+    ]
+    args = invoker.cmdline_args + [
+             # 16 KiB at 64 MiB for the panic crash record. Phys reserves it on
+             # every boot; it lies above OVMF's DXE unpack range (from 9 MiB)
+             # and far below top of RAM. See
+             # .agents/tasks/archive/2610/panic-crashlog/DESIGN.md.
+             "kernel.crashlog=0x4000@0x4000000",
+           ]
+
+    # Each CPU's tick device runs one-shot (//kernel/kernel_params.gni).
+    if (time_oneshot) {
+      args += [ "kernel.time.oneshot=true" ]
+    }
+    if (defined(invoker.extra_cmdline_args)) {
+      args += invoker.extra_cmdline_args
+    }
+  }
+
+  kernel_image(target_name) {
+    visibility = [ "//products/*" ]
+    forward_variables_from(invoker, [ "testonly" ])
+    output_name = invoker.output_name
+
+    # physload is item 0 (--bootable enforces this topology), followed by the
+    # image cmdline, BootFS, kernel storage, and physboot module.
+    deps = [
+      ":bootfs",
+      ":cmdline",
+      ":ours",
+      "//kernel/phys:physload($phys_toolchain)",
+      "//kernel/phys/image/physboot($phys_toolchain)",
+    ]
+  }
+}
