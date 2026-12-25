@@ -58,6 +58,10 @@ manual scans. Run any Python script with `--help` for exact flags.
   one in the background and leave it running (Ctrl-] detaches), `list`, `show`,
   `stop`, and `add-disk` to hot-plug a block device over QMP. Every worktree's
   builds and boots queue for machine-wide slots (`tools/ours/common/host_gate.py`).
+- `./ours out` — The build directories of every worktree with their size and
+  age. `out rm DIR...` or `out rm --older-than DAYS` says what it would delete;
+  `--yes` deletes. Directories in use are kept, and nothing that is not a build
+  directory is removed.
 - `./ours run vmware` — Boot an image under VMware.
 - `tools/ours/emu/lldb_mcp.py` & `tools/ours/emu/lldb_ours.py` — Live LLDB MCP server
   (configured in `.mcp.json`) and kernel-aware LLDB inspection commands.
