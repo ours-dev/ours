@@ -15,6 +15,9 @@ enum class Feature {
 };
 USTL_ENABLE_ENUM_BITMASK(Feature);
 
+/// Whether every one of |features| is on.
+///
+/// Behavior: Feature::DelayDequeue follows SCHED_DELAY_DEQUEUE.
 auto has_feature(Feature features) -> bool;
 
 } // namespace ours::task

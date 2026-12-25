@@ -6,10 +6,6 @@
 #include <atomic>
 
 namespace ours::task {
-/// Asks the scheduler to let this thread run a little past the end of its slice.
-/// Mutex::acquire_common() sets one before spinning so a thread about to take a lock is not
-/// preempted while holding it, and cancels it the moment the spin fails. Returns whether an
-/// extension is now in effect.
 auto PreemptionState::set_timeslice_extension(Duration duration) -> bool {
     if (duration <= Duration::zero()) {
         cancel_timeslice_extension();

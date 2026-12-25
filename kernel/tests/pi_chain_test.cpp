@@ -2816,7 +2816,7 @@ namespace {
                 break;
             }
             // Nothing else sends this CPU one while the spinners keep it busy.
-            auto const before = task::Scheduler::Current::num_profile_reschedules(SPINNERS_CPU);
+            auto const before = SchedulerTestAccess::num_profile_reschedules(SPINNERS_CPU);
             for (usize i = 0; i < 2 * PROFILE_CHANGES; ++i) {
                 auto priority = task::DEFAULT_PRIORITY;
                 // Ends raised, so that the last change of each is seen in its
@@ -2827,8 +2827,7 @@ namespace {
                 c->spinner[i % 2].thread->override_base_profile(
                     task::BaseProfile(static_cast<i32>(priority)));
             }
-            auto const sent =
-                task::Scheduler::Current::num_profile_reschedules(SPINNERS_CPU) - before;
+            auto const sent = SchedulerTestAccess::num_profile_reschedules(SPINNERS_CPU) - before;
             auto const end = SchedulerTestAccess::running(SPINNERS_CPU);
             // The round waits for nothing the spinners' CPU does, so it is judged as well if the
             // host lets that CPU stand still.

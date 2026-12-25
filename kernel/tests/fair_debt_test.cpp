@@ -364,7 +364,7 @@ namespace {
             return ustl::NONE;
         }
         auto &owner = waiter_of(c, *index);
-        auto const sent = task::Scheduler::Current::num_profile_reschedules(WORKERS_CPU);
+        auto const sent = SchedulerTestAccess::num_profile_reschedules(WORKERS_CPU);
         if (!ask_for_the_mutex_of(c, owner)) {
             return ustl::NONE;
         }
@@ -372,7 +372,7 @@ namespace {
         // after the waiter sleeps, or not at all if the owner has come to run by itself.
         auto const has_asked = poll_until([&c, index, sent] {
             return c.has_asked.load(std::memory_order_acquire) &&
-                   (task::Scheduler::Current::num_profile_reschedules(WORKERS_CPU) != sent ||
+                   (SchedulerTestAccess::num_profile_reschedules(WORKERS_CPU) != sent ||
                     c.turns.num_turns() > *index + 1);
         });
         auto const after = c.turns.mark();

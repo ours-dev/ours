@@ -17,51 +17,53 @@
 namespace ours::task {
 /// [[=bits::Enumask]]
 enum class EnqueueOptions {
-    /// Semantics.
     None,
 
     /// Paired with DequeueOptions::Sleep. Make thread runnable.
     WakeUp = 1_bit,
 
-    /// Paired with DequeueOptions::Migrating.
+    /// The thread comes from another run queue. Scheduler::attach_thread() adds it for one that
+    /// is Migrating.
     Migrated = 2_bit,
 
     /// Paired with DequeueOptions::Save
     Restore = 3_bit,
 
-    /// Paired with DequeueOptions::Simulate. Simulate a time of enqueue action
-    /// without really insertion action.
+    /// Paired with DequeueOptions::Simulate. An enqueue that inserts nothing. Read by no
+    /// discipline.
     Simulate = 4_bit,
 
-    /// Requires that the given thread is placed at front of runqueue.
+    /// The thread goes to the front of the queue. Read by no discipline.
     Front = 10_bit,
 
     Initial = 11_bit,
 
-    /// Forcelly require the given thread to run on current CPU.
+    /// The thread stays on this CPU. Read by no discipline: a wakeup is kept on the calling CPU
+    /// with UnparkOptions::ThisCpu.
     ThisCpu = 12_bit,
 };
 USTL_ENABLE_ENUM_BITMASK(EnqueueOptions);
 
 /// [[=bits::Enumask]]
 enum class DequeueOptions {
-    /// Semantics.
     None,
 
     /// Paired with EnqueueOptions::WakeUp. Make thread no longer runnable.
     Sleep = 1_bit,
 
-    /// Paired with EnqueueOptions::Migrated
+    /// The thread leaves for another run queue. Passed by no caller: Scheduler::detach_thread()
+    /// is called with None.
     Migrating = 2_bit,
 
     /// Paired with EnqueueOptions::Restore
     Save = 3_bit,
 
-    /// Paired with EnqueueOptions::Simulate. Simulate a time of dequeue action
-    /// without really erasing action.
+    /// Paired with EnqueueOptions::Simulate. A dequeue that takes nothing out. Read by no
+    /// discipline.
     Simulate = 4_bit,
 
-    ///
+    /// The thread leaves the queue now: the discipline may not answer Status::Delayed. Passed by no
+    /// caller.
     Delayed = 10_bit,
 };
 USTL_ENABLE_ENUM_BITMASK(DequeueOptions);
@@ -71,11 +73,10 @@ USTL_ENABLE_ENUM_BITMASK(DequeueOptions);
 /// with no base class and no virtual function, and the Scheduler reaches it
 /// through a ustl::Ref<Schedule>.
 ///
-/// Six methods are required, because no discipline can do without them:
-/// enqueue_thread, dequeue_thread, evaluate_next_thread, slice_left,
-/// on_thread_tick and num_queued. Every other method is optional. A discipline
-/// without it gets the answer written beside the method below -- nothing, or a
-/// status -- once, where the method is declared, instead of in every discipline.
+/// Six methods have no default, so a discipline must have them: enqueue_thread, dequeue_thread,
+/// evaluate_next_thread, slice_left, on_thread_tick and num_queued. Every other method is optional.
+/// A discipline without it gets the answer written beside the method below -- nothing, or a status
+/// -- once, where the method is declared, instead of in every discipline.
 ///
 /// The named accessors check the caller's lock before the erased call. In their
 /// annotations |first| is the RunQueue argument. A discipline can also declare
@@ -94,6 +95,10 @@ USTL_DYN_MEMBER(DequeueThread, dequeue_thread, TA_REQUIRES(first.lock()));
 
 /// [Required] The thread that should run next on |rq|'s CPU, or null if this
 /// discipline has none.
+///
+/// Behavior: the disciplines are asked in order of rank (DISCIPLINES_BY_RANK), and the first answer
+/// is taken. A discipline that ranks above another answers |curr|, the running thread, while that
+/// is its own and can run on; after a null the CPU may go to a lower one.
 USTL_DYN_MEMBER(EvaluateNextThread, evaluate_next_thread, TA_REQUIRES(first.lock()));
 
 /// [Required] How long |next| may run before |rq|'s CPU has to pick again.
@@ -104,18 +109,15 @@ USTL_DYN_MEMBER(EvaluateNextThread, evaluate_next_thread, TA_REQUIRES(first.lock
 /// where a discipline says when a waiting thread gets the CPU with nothing happening to it.
 USTL_DYN_MEMBER(SliceLeft, slice_left, TA_REQUIRES(first.lock()));
 
-/// [Required] The scheduling clock ticked while |curr| ran; |queued| says
-/// whether it is on the run queue.
+/// [Required] A scheduling tick came while |curr| ran; |queued| says whether it is on the run
+/// queue.
+///
+/// Behavior: called by nobody, as a slice ends at the CPU's preemption deadline.
 USTL_DYN_MEMBER(OnThreadTick, on_thread_tick, TA_REQUIRES(first.lock()));
 
 /// [Required] Number of threads queued on |rq|'s CPU for this discipline.
 ///
-/// The RunQueue is the parameter every other entry point takes, and it is what
-/// says *which CPU* is being asked about. Without it the only implementation a
-/// discipline can write is "the CPU I happen to be running on" -- which is
-/// precisely the assumption that broke every cross-CPU wakeup, since
-/// Scheduler::do_unpark_thread() runs on the waker and manipulates the
-/// target's queues.
+/// Behavior: a wake can query a remote queue, so the count is for |rq|, not the waker's CPU.
 USTL_DYN_MEMBER(NumQueued, num_queued, TA_REQUIRES(first.lock()));
 
 /// [Optional, does nothing] |curr| yields the CPU.
@@ -161,11 +163,13 @@ USTL_DYN_MEMBER_OR(UpdateThread, update_thread, ustl::dyn::Ignore{}, TA_REQUIRES
 USTL_DYN_MEMBER_OR(OverrideThreadBaseProfile, override_thread_base_profile,
                    ustl::dyn::Returns<Status::Unimplemented>{}, TA_REQUIRES(first.lock()));
 
-/// [Optional, does nothing] |thread| was created, or is the thread a CPU booted
-/// on, and belongs to this discipline.
+/// [Optional, does nothing] |thread| was created, or is an idle thread its CPU adopts
+/// (Scheduler::init_first_thread()), and belongs to this discipline.
 USTL_DYN_MEMBER_OR(OnThreadInit, on_thread_init, ustl::dyn::Ignore{});
 
 /// [Optional, does nothing] |thread| is gone.
+///
+/// Behavior: not called, as Scheduler::on_thread_dead() does not pass it on.
 USTL_DYN_MEMBER_OR(OnThreadDead, on_thread_dead, ustl::dyn::Ignore{});
 
 /// [Optional, does nothing] |thread| was just woken and enqueued.
@@ -201,14 +205,10 @@ using Schedule = ustl::Dyn<
     ustl::Method<SelectTargetCpu, auto(Thread *, CpuMask const &)->CpuNum>,
     ustl::Method<MigrateThread, auto(Thread *, CpuNum)->Status>>;
 
-/// The schedule that implements |discipline|, or an empty reference when none
-/// does -- Deadline has none today. It is the one place that knows which class
-/// each discipline is; a thread's SchedulerState holds the answer for its own
-/// discipline (SchedulerState::schedule()), so a call on a thread does not ask
-/// again.
+/// The implementation of |discipline|, or an empty reference for an unsupported discipline.
 ///
-/// Defined in scheduler.cpp, where the choice of the normal discipline is made
-/// at build time (`sched_normal_discipline`).
+/// Behavior: `sched_normal_discipline` selects the Normal implementation at build time.
+/// SchedulerState caches the result until the effective profile changes.
 auto find_schedule(Discipline discipline) -> ustl::Ref<Schedule>;
 
 } // namespace ours::task

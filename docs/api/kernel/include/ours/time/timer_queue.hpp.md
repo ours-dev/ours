@@ -44,13 +44,19 @@ instruction.
 auto run_expired_timers() -> usize;
 ```
 
-Runs every timer on this CPU whose deadline has passed, across all clocks,
-unless they are held off (m_hold_off_until), then reprograms the tick device for
-the earliest one left. Called from the tick, in interrupt context, on this CPU
-only. A preemption deadline that has passed is taken first: the slot is emptied
-and the scheduler told (Scheduler::Current::on_preemption_deadline()), which
-asks for a reschedule at the interrupt's exit; the reschedule sets the next one.
-Returns how many timers expired.
+Runs every timer on this CPU whose deadline has passed, then reprograms the
+tick.
+
+**Behavior**
+
+across all clocks, unless they are held off (m_hold_off_until). Called from the
+tick, in interrupt context, on this CPU only. A passed preemption deadline is
+taken first: the slot is emptied and Scheduler::on_preemption_deadline() asks
+for a reschedule at the interrupt's exit; the reschedule sets the next one.
+
+**Returns**
+
+- The number of timers that expired.
 
 ## ours::time::TimerQueue::set_preemption_deadline
 

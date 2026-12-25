@@ -40,7 +40,7 @@ auto WaiterState::sleep(Thread *thread, Interruptible interruptible, Status stat
     thread->get_pi_lock().assert_held();
     m_blocked_status = status;
     m_interruptible = interruptible;
-    Scheduler::Current::park_thread(thread);
+    Scheduler::park_thread(thread);
 }
 
 auto WaiterState::unsleep(Thread *thread, Status status) -> CpuNum {
@@ -144,7 +144,7 @@ auto WaitQueueBase::park_thread_postamble(Thread *thread, time::Deadline deadlin
 
     // See WaiterState::sleep() for why this is an assert and not TA_REQUIRES.
     thread->get_pi_lock().assert_held();
-    Scheduler::Current::park_thread(thread);
+    Scheduler::park_thread(thread);
 
     if (use_timer) {
         timer.cancel();

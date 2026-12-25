@@ -26,6 +26,7 @@
 #include <atomic>
 
 #include "chain_spin_lock_test_access.hpp"
+#include "scheduler_test_access.hpp"
 #include "wait_queue_test_access.hpp"
 #include <arch/auto_interrupt_disabler.hpp>
 #include <arch/interrupt.hpp>
@@ -167,7 +168,7 @@ namespace {
 
     TA_NO_THREAD_SAFETY_ANALYSIS
     auto reschedule_under_its_own_lock(Thread *curr) -> void {
-        Scheduler::Current::reschedule(curr);
+        task::SchedulerTestAccess::reschedule(curr);
     }
 
     KTEST(ChainLockTransaction, AChainLockCountsItselfInTheTransaction) {

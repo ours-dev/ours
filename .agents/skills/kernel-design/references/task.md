@@ -98,6 +98,11 @@
   CPUs alone, which would drop the mean that sizes a batch). Load is the run
   queue's weight sum for now; the calculation reads one `load()`, so a sampled
   load can replace it.
+- A woken thread is placed from the CPU it was last on (the user's call of
+  2026-12-24; not the waker's, which crowds busy wakers and interrupt CPUs, and
+  which Zircon takes only for a synchronous wake): that CPU if idle, else the
+  first idle CPU of its tiers, else the fewest threads, with another node only
+  for two fewer. The discipline's preference is still asked first.
 - Numerics follow Zircon: weights and times are `ffl::Fixed`
   (`SchedWeight` is `ffl::Fixed<int64_t, 10>`, a fraction in (0, 1]). No Linux
   integer weights, no `wmult` reciprocal table. Read
@@ -206,7 +211,10 @@
   `split_node_from_pi_graph()`, `upstream_thread_base_profile_changed()`;
   `thread_base_profile_changed()` for a thread's own base), which share
   `Scheduler::Pi::common()` and re-place the thread in its run queue if it is
-  in one. Each
+  in one. Whether it is, the queue says under its lock, and not the thread's
+  state: a thread says that it is asleep or Dead before it leaves its queue, and
+  one taken to be off it by then left the queue's total wrong for good
+  (2026-12-24, as Linux `task_on_rq_queued()`). Each
   waiter keeps a record of what it has added to its queue
   (`WaiterState::pi_contribution()`, zero when it has added nothing), and
   removing the edge takes the record back and not the thread's weight now,

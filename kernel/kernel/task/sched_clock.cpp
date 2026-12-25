@@ -7,9 +7,8 @@ using time::SteadyClock;
 using time::TimerQueue;
 
 auto SchedClock::update_clock() -> SchedTime {
-    // The kernel clock is typed; the scheduler's arithmetic is not. One of the three places the
-    // boundary is crossed (see to_sched_time in sched/types.hpp), here rather than deeper so every
-    // expression below stays in a single arithmetic.
+    // The kernel clock is typed and the scheduler's arithmetic is not. Converted here
+    // (to_sched_time()), so that every expression below stays in one arithmetic.
     auto const now = to_sched_time(SteadyClock::now());
     if (now > m_sched_clock) {
         m_sched_clock = now;
