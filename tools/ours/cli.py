@@ -85,6 +85,7 @@ FORWARDS = {
     ("coverage", "host"): ("coverage.host", ()),
     ("coverage", "kernel"): ("coverage.kernel", ()),
     ("run", "vmware"): ("emu.vmware", ()),
+    ("out",): ("build.outdirs", ()),
     ("emu",): ("emu.manage", ()),
     ("qemu",): ("emu.qemu", ()),
     ("debug",): ("emu.debug", ()),
