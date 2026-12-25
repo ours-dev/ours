@@ -14,6 +14,7 @@
     ./ours test --list        name the profiles and sets
     ./ours test --repeat 20   up to 20 runs, stopping at the first that fails
     ./ours test --smp 1       the machine: also --mem, --numa, --disk, ...
+    ./ours commit [-m MSG]    check, test what the changes call for, commit
     ./ours check [--fix]      format, clang-tidy, documents and comments of
                               the files you changed; `--base REV` for commits
     ./ours coverage           what the tests reach
@@ -63,6 +64,10 @@ Runner = Callable[..., int]
 TEST_FLAGS = """\
 with a profile that boots or runs plain host tests (not a set), also:
   NAME ...             only these tests: Suite.Case, or a host program's //label
+  --all                run every kernel test and bypass artifact-hash skips
+  --ktest Suite        run only this kernel test suite after boots (repeatable)
+  --no-ktest           skip kernel tests after boots
+  --force              bypass artifact-hash skips
   --repeat N           up to N runs, stopping at the first that fails
   --smp CPUS  --mem MB  --disk FILE
   --numa [NODES]  --memless NODES  --slit
@@ -105,6 +110,7 @@ FORWARDS = {
     ("fmt", "cpp"): ("check.format", ("cpp",)),
     ("fmt", "gn"): ("check.format", ("gn",)),
     ("ci",): ("ci", ()),
+    ("commit",): ("commit", ()),
     ("docs",): ("check.api_docs", ()),
     ("worktree",): ("setup.worktree", ()),
 }

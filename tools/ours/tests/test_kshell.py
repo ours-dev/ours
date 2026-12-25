@@ -14,6 +14,7 @@ import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
@@ -70,6 +71,28 @@ class EndPattern(unittest.TestCase):
         self.assertTrue(KTEST_END.search("x ktest: SUMMARY ran=1 passed=1 failed=0 skipped=0\n"))
         self.assertTrue(KTEST_END.search("x ktest: ERROR no tests are linked into this kernel\n"))
         self.assertFalse(KTEST_END.search("x ktest: RUN Ktest.Foo\n"))
+
+
+class Settle(unittest.TestCase):
+    """After a verdict the console waits for the prompt, not for a fixed time."""
+
+    def settle(self, after: str, *reads: str) -> int:
+        console = Console.__new__(Console)
+        console.after, console.gone = after, False
+        pending = list(reads)
+        console._pump = lambda wait: pending.pop(0) if pending else ""
+        with mock.patch("ours.test.console.AFTER_VERDICT", 0.05):
+            console.settle()
+        return len(reads) - len(pending)
+
+    def test_a_prompt_behind_the_verdict_ends_it_at_once(self):
+        self.assertEqual(self.settle("kshell> ", "unread"), 0)
+
+    def test_a_prompt_split_over_two_reads_is_seen(self):
+        self.assertEqual(self.settle("", "noise ksh", "ell> ", "unread"), 2)
+
+    def test_without_one_it_gives_up(self):
+        self.assertEqual(self.settle("", "noise"), 1)
 
 
 class Summaries(unittest.TestCase):

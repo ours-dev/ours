@@ -24,9 +24,13 @@ a later set only restricts it.
 CpuAffinity(Self const &) = delete;
 ```
 
-The pointers aim into this object, so a copy or move would leave the copy
-pointing at its own masks. A CpuAffinity lives inside a Thread's scheduling
-context and is built in place with it, so neither is needed.
+Not copied or moved, as the pointers aim into this object and the copy's would
+aim at the original's masks.
+
+**Behavior**
+
+neither is needed. A CpuAffinity lives inside a Thread's scheduling context and
+is built in place with it.
 
 ## ours::task::CpuAffinity::set_affinity_soft
 
@@ -62,9 +66,10 @@ Where a thread is among the run queues: a CPU and what the thread is there, read
 and written as one value.
 
 Every write that names a CPU, and every write that moves a thread away from it,
-is made under that CPU's run queue lock. So with the lock of CPU X held, "it is
-at X and not Migrating" stays true, and anything read without the lock is a hint
-to be checked again under it.
+is made under that CPU's run queue lock, except
+Scheduler::init_first_thread()'s, made before the CPU schedules. So with the
+lock of CPU X held, "it is at X and not Migrating" stays true, and anything read
+without the lock is a hint to be checked again under it.
 
 ## ours::task::Placement::mark_migrating
 
@@ -91,40 +96,21 @@ Keeps the CPU, which is where the thread was last.
 class RunQueueState
 ```
 
-Whether a thread competes for a CPU, as its discipline records it. Not where it
-is, which is Placement's: this stays true for the running thread.
+A thread's membership in its scheduling discipline, protected by the run queue
+lock.
 
 ## ours::task::RunQueueState::is_active
 
 ```cpp
-auto is_active() const -> bool;
+[[nodiscard]]
+constexpr auto is_active() const -> bool;
 ```
 
-Is it able to enqueue itself?
+Whether the thread competes for the CPU, including while it runs.
 
-## ours::task::FairState
+**Behavior**
 
-```cpp
-struct FairState
-```
-
-The Fair discipline's private per-thread state, owned by the discipline that
-reads it. Nothing outside `fair.*` reads these except through two accessors:
-`virtual_deadline()` (Fair's run-queue comparator) and `vruntime()` (Fair's run
-queue). SchedulerState holds one such sub-struct per discipline that has private
-per-thread state.
-
-## ours::task::RrState
-
-```cpp
-struct RrState
-```
-
-The round-robin discipline's per-thread state: where the thread stands in its
-CPU's FIFO. Owned by RrRunQueue, which stamps a thread as it joins the back of
-the queue and keeps the queue in the order of the stamps, so that a thread taken
-out only to be placed again (DequeueOptions::Save, then EnqueueOptions::Restore)
-goes back where it was rather than to the back.
+a profile change can remove and restore membership without changing Placement.
 
 ## ours::task::SchedulerState::SchedulerState
 
@@ -135,43 +121,6 @@ SchedulerState(BaseProfile profile);
 Every member, in declaration order, so a fresh context carries no indeterminate
 values.
 
-## ours::task::SchedulerState::schedule
-
-```cpp
-FORCE_INLINE
-auto schedule() const -> ustl::Ref<Schedule>;
-```
-
-The schedule of this thread's discipline, to call through. Held here, not looked
-up from discipline() at each call, since the lookup is a function in another
-translation unit when the discipline is Fair. It is always the schedule of
-discipline(): both are set where the effective profile is, the constructor and
-recompute_profile(). Empty for a discipline nothing implements (Deadline), and a
-call through an empty one traps, which the assertion here says in words first.
-
-## ours::task::SchedulerState::schedule_if_any
-
-```cpp
-FORCE_INLINE
-auto schedule_if_any() const -> ustl::Ref<Schedule>;
-```
-
-The same, for a caller that has an answer for a discipline nothing implements:
-the reference is empty then, and is tested before it is called.
-
-## ours::task::SchedulerState::recompute_profile
-
-```cpp
-FORCE_INLINE
-auto recompute_profile() -> void;
-```
-
-Works the effective profile out again and takes the schedule of the discipline
-it comes out as: the base profile can name another discipline
-(Thread::override_base_profile()), and the thread has to be called through the
-new one from then on. Called with the thread off its run queue, if it was on
-one: a queue holds a thread by its weight and is the discipline's.
-
 ## ours::task::SchedulerState::virtual_deadline
 
 ```cpp
@@ -179,13 +128,7 @@ FORCE_INLINE
 auto virtual_deadline() const -> SchedTime;
 ```
 
-The virtual deadline this thread is ordered by in Fair's run queue. Reaches into
-FairState because both of its readers are Fair's own (the run-queue comparator
-and the preemption test) and have only a SchedulerState. It returns `vdeadline`,
-which Fair maintains, not `deadline`. A wait queue does not read it: its key is
-in a unit every discipline shares (see WaiterState::QueueKey).
-`FairState::deadline` has no accessor: it is the field a future Deadline
-discipline would want, and belongs in that discipline's state.
+The virtual deadline that orders this thread in Fair's run queue.
 
 ## ours::task::SchedulerState::vruntime
 
@@ -214,23 +157,6 @@ discipline's virtual time. Not comparable with Fair's `vruntime()`, the same
 quantity in virtual time: this one starts at zero and is not scaled by the
 weight.
 
-## ours::task::SchedulerState::remaining_slice
-
-```cpp
-[[nodiscard]]
-FORCE_INLINE
-auto remaining_slice() const -> SchedDuration;
-```
-
-The length of the running slice less the time charged since it started, never
-below zero.
-
-**Behavior**
-
-for a discipline that starts a slice by moving m_prev_exec_runtime, as
-round-robin does; Fair's slice is a request, kept across picks in its virtual
-deadline (Fair::slice_left()).
-
 ## ours::task::SchedulerState::last_cpu
 
 ```cpp
@@ -238,8 +164,12 @@ FORCE_INLINE
 auto last_cpu() const -> CpuNum;
 ```
 
-The CPU this thread last ran on, or INVALID_CPU_NUM if it never has. Written
-when it leaves a CPU, in Scheduler::put_prev_thread().
+The CPU this thread last left (Scheduler::put_prev_thread()).
+
+**Behavior**
+
+one that has left none answers its own CPU if it is an idle thread, else 0,
+which is also a CPU's number.
 
 ## ours::task::SchedulerState::on_cpu
 
@@ -257,9 +187,9 @@ switch away from it is over, on the far side.
 it says the thread may not be run, moved or freed yet, whatever its placement
 says. A thread it is set on is in no queue but that CPU's, and the CPU takes no
 lock between letting go of its run queue lock and clearing it, so anyone may
-wait for it with any lock held. Set under that CPU's run queue lock; the clear
-is a release and this an acquire, so what the CPU wrote while it was on the
-stack is seen.
+wait for it with any lock held. Set under that CPU's run queue lock, or by
+init_first_thread() before the CPU schedules; the clear is a release and this an
+acquire, so what the CPU wrote while it was on the stack is seen.
 
 ## ours::task::SchedulerState::curr_cpu
 

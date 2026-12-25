@@ -34,12 +34,19 @@ manual scans. Run any Python script with `--help` for exact flags.
   machine, build or set of `build/profiles.json`, `--list` for their names),
   `coverage`, `package`, and the commands that run one script, listed by
   `./ours --help`. A new script gets a command there.
-- `./ours test` — Standard verification:
-  build, host tests, dual-image QEMU boot (`dbg` + `rel`), and `ktest all`.
-  `./ours test NAME...` runs only the tests named (`Suite.Case` or a host
-  program's `//label`). `--repeat N` stops at the first failing run;
-  `--profile NAME` picks a machine and build of `build/profiles.json`, and
-  `--smp`, `--mem`, `--numa`, `--disk` override the machine.
+- `./ours commit [-m MSG] [PATH...]` — What a commit needs: `check`, then
+  the module-scoped tests the changed files call for (`build/test_scopes.json`),
+  then the commit. `--base baseline/20260824` before merging; `--full` for
+  every kernel test locally.
+- `./ours test` — Scoped verification: build, host tests, changed boots
+  (`dbg` + `rel`), and the `ktest` suites covering your changes (or `smoke`
+  when clean), skipping unchanged images and already-passed suites by artifact
+  hash. `--all` runs full `ktest all`; `--ktest Suite` / `--no-ktest` override
+  kernel tests; `--force` bypasses artifact skips. `./ours test NAME...` runs
+  only the tests named (`Suite.Case` or a host program's `//label`). `--repeat N`
+  stops at the first failing run; `--profile NAME` picks a machine and build of
+  `build/profiles.json`, and `--smp`, `--mem`, `--numa`, `--disk` override the
+  machine.
 - `./ours check [--fix] [--base REV]` — Format, clang-tidy, document and
   comment checks of the files you changed.
 - `ninja -C <out> verify` — Host tests, plain and under sanitizers, and

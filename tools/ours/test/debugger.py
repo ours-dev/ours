@@ -21,6 +21,10 @@ from ours.test.serial_log import IMAGES
 EARLY = "start_kernel"
 TYPED = "help"
 COMMANDS = ["cpus", "nodes", "kthread {cpu}", "cl CpuLocal::CURRENT_CPUNUM {cpu}"]
+# What the check reads besides the kernel: a pass is of these bytes too.
+SOURCES = tuple(Path(gdb_session.__file__).with_name(name)
+                for name in ("lldb_ours.py", "lldb_probe.py", "gdb_session.py", "debug.py")) + (
+    Path(__file__),)
 CPU_ROW = re.compile(r"\s*\d+  '.*?\s\d+\s+[\d.]+\s*")  # queued, rqweight, no note
 
 

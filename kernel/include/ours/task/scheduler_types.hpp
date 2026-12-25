@@ -12,13 +12,14 @@
 #include <ustl/util/enum_bits.hpp>
 
 namespace ours::task {
-/// A task's weight: a fixed-point fraction in (0.0, 1.0]. A weight is a share, not a count: only
+/// A task's weight, in fixed point. The weight of a priority is in (0.0, 1.0]; one with what the
+/// thread inherits, and a sum over a queue, can be more. A weight is a share, not a count: only
 /// ratios mean anything (a thread gets `weight / total_weight` of the CPU), so normalising the top
 /// of the range to exactly 1.0 makes every value readable as "this fraction of the best thread on
 /// the machine". Signed although never negative, since SchedDuration and SchedTime are signed and a
 /// single unsigned operand would promote a subtraction that should go slightly negative to an
-/// enormous value. Sixteen fractional bits: the weight table's largest entry is 65536, so its
-/// numbers are already raw values of this format.
+/// enormous value. Sixteen fractional bits keep the weights of the thirty-two priorities apart (the
+/// assertions in scheduler_common.hpp).
 using Weight = ffl::Fixed<i64, 16>;
 /// The scheduler's time and duration, in nanoseconds: fixed-point with zero fractional bits so they
 /// share one arithmetic with Weight (`duration * weight` and `vruntime / weight_sum` are ordinary

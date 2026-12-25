@@ -48,7 +48,7 @@ Linux EEVDF, `pick_task_fair()` calls `update_curr()` before the pick (`kernel/s
 Low to Medium: older than the adaptation.
 
 **Symptom**
-`FairRunQueue::m_num_queued` gains one for every park of a running thread: a woken thread does `inc_queued()`; `set_next_object()` takes the running one off the tree without `dec_queued()`; when it parks, `Fair::dequeue_thread()` sees it is current and skips `dec_queued()`, but `Scheduler::dequeue_thread()` still subtracts one. `num_queued()` and the scheduler's count then differ, so the fast path in `pick_next_thread()` goes false. The guard in `yield_thread()` (`!rq.num_queued()`) is unreliable for a second reason: `m_num_queued` counts the running thread, which `RoundRobin`'s count does not, so for an enqueued running thread the guard cannot mean "nothing else is queued".
+`FairRunQueue::m_num_queued` gains one for every park of a running thread: a woken thread does `inc_queued()`; `set_next_object()` takes the running one off the tree without `dec_queued()`; when it parks, `Fair::dequeue_thread()` sees it is current and skips `dec_queued()`, but `Scheduler::dequeue_thread()` still subtracts one. `num_queued()` and the scheduler's count then differ. A shortcut in `pick_next_thread()` compared the two; it was removed on 2026-12-24. The guard in `yield_thread()` (`!rq.num_queued()`) is unreliable for a second reason: `m_num_queued` counts the running thread, which `RoundRobin`'s count does not, so for an enqueued running thread the guard cannot mean "nothing else is queued".
 
 **Cause**
 The count is kept in two places that the dequeue path updates unequally.
@@ -128,7 +128,7 @@ A report in `docs/perf/` with the raw samples of the baseline and of each stage.
 Low to Medium: none of the paths is reachable today (Fair is off, `SCHED_DELAY_DEQUEUE` is off, nothing calls `override_thread_base_profile()`), and each corrupts the run queue's sums once it is.
 
 **Symptom**
-`put_prev_thread()`, `set_next_object()` and `override_thread_base_profile()` use `runqueue_state().is_active()` for "this thread is in the tree", but it is also true of the running thread and of a thread queued on another CPU. (a) `Fair::yield_to_thread()` accepts any active thread and `pick_next_thread()` returns the nomination without `evaluate_next_thread()`; `set_next_object()` then calls `dequeue_object()` on this CPU's tree for a node that may be in no tree or in another CPU's, which corrupts `weight_sum_` and `total_vruntime_`, and `set_current()` then points `current_` at a thread that is not running here, which `sums()` adds. (b) A delayed dequeue returns `Status::Delayed` and leaves the thread active and in the tree; `put_prev_thread()` inserts it again, and a later wake runs `adjust_vlag()` on it, rewriting `vruntime` while it is in the tree, and then `enqueue_object()` a second time. `adjust_vlag()` is the one writer of the clock that `exec_runtime` did not have, so the new clock is safe only for a thread that is out of the tree. (c) Called on the running thread, `override_thread_base_profile()` would erase a node that is not in the tree (item 11 has the charge) and then insert it, leaving `current_` set: the thread is in `sums()` twice. (d) `Scheduler::Pi::common()` on a running thread calls `put_prev_thread()`, which inserts it with its old weight, changes the effective profile, and calls `set_next_thread()`, which removes it with the new one: `weight_sum_` and `total_vruntime_` end wrong by the difference. A model with the weight changed from 0.0389 to a larger one left `weight_sum_` negative. Nothing calls `Pi::common()` and `recompute_effective_profile()` has no definition.
+`put_prev_thread()`, `set_next_object()` and `override_thread_base_profile()` use `runqueue_state().is_active()` for "this thread is in the tree", but it is also true of the running thread and of a thread queued on another CPU. (a) `Fair::yield_to_thread()` accepts any active thread and `pick_next_thread()` returns the nomination without `evaluate_next_thread()`; `set_next_object()` then calls `dequeue_object()` on this CPU's tree for a node that may be in no tree or in another CPU's, which corrupts `weight_sum_` and `total_vruntime_`, and `set_current()` then points `current_` at a thread that is not running here, which `sums()` adds. (b) A delayed dequeue returns `Status::Delayed` and leaves the thread active and in the tree; `put_prev_thread()` inserts it again, and a later wake runs `adjust_vlag()` on it, rewriting `vruntime` while it is in the tree, and then `enqueue_object()` a second time. `adjust_vlag()` is the one writer of the clock that `exec_runtime` did not have, so the new clock is safe only for a thread that is out of the tree. (c) Called on the running thread, `override_thread_base_profile()` would erase a node that is not in the tree (item 11 has the charge) and then insert it, leaving `current_` set: the thread is in `sums()` twice. (d) With `sched_delay_dequeue` on, `Fair::evaluate_next_thread()` picks a delayed sleeper as if it were runnable: it is Parked and still in its wait queue, `set_next_thread()` writes it Running, and it returns from a park nobody ended. No code passes `DequeueOptions::Delayed`, which is how a pick would finish the dequeue (Linux does so in `pick_next_entity()`). (e) With it on, `reschedule_common()` dequeues a thread that exits with `DequeueOptions::Sleep` too, so its dequeue can be delayed: the Dead thread stays in the tree, and its Dpc, or the joiner that the Dpc wakes, frees it there. (d) and (e) were read on 2026-12-24. The same day a build with `sched_normal_discipline = "fair"` and `sched_delay_dequeue = true` was found to panic while booting: in the dbg image, on the insert into a wait queue's set, which is what a second park under (d) would give; the sequence was not traced, and the rel image does not boot either. (b)'s second insert is now caught in a debug build, by the assertion in `Scheduler::enqueue_thread()`.
 
 **Cause**
 `is_active()` says the thread is on this discipline's accounting, not that its node is in this CPU's tree, and nothing else records the second.
@@ -168,7 +168,7 @@ No reference to `SCHED_NOHZ` or `sched_nohz` outside the history.
 Low: a thread waits a slice behind another while a CPU that could run it halts.
 
 **Symptom**
-`Balancer::steal_work()` tries only the busiest eligible CPU of each tier, so a queue of threads that may not run here (all pinned to it) hides a shallower one that has a thread to give. Seen on 2026-11-05 in `steal.test` with four highest-priority threads pinned to a third CPU of the thief's node: that CPU was the busiest, nothing on it could move, and `took 0 of 3` from the real victim (with one such thread the CPU does not qualify, and the round passes). A CPU woken for a waiting thread (`Balancer::idle_cpu_for()`) halts again for the same reason.
+`Balancer::steal_work()` tries only the busiest eligible CPU of each tier, so a queue of threads that may not run here (all pinned to it) hides a shallower one that has a thread to give. Seen on 2026-11-05 in `steal.test` with four highest-priority threads pinned to a third CPU of the thief's node: that CPU was the busiest, nothing on it could move, and `took 0 of 3` from the real victim (with one such thread the CPU does not qualify, and the round passes). A CPU woken for a waiting thread (`Balancer::idle_cpu_for()`) halts again for the same reason. One such thread is enough when a short one wakes beside it: the CPU then holds two and qualifies. `Steal.IdleCpuTakesQueuedThreadsByNodeAndAffinity` failed that way at `heavy_round()` (`took 0 of 3`) once on 2026-12-24, on eight CPUs under round-robin, in a run of every test. The cause of that one failure is inferred: 225 rounds by themselves did not repeat it, and with a thread that wakes every 5 ms on the third CPU 29 of 100 rounds did.
 
 **Cause**
 One victim is chosen per tier, by load alone, before its threads are looked at.
@@ -228,7 +228,7 @@ None, this project's own design.
 Low: speculative, Fair lane only as far as the reviewer found, and a few instructions wide.
 
 **Symptom**
-In the Fair lane, `Fair::dequeue_thread()` calls `update_thread()` on the victim's running thread, whose deadline test can call `RunQueue::mark_preempt_pending()`, which calls `PreemptionState::add_pending()` on that thread: a load, an or and a store with no atomic read-modify-write (`preemption_state.hpp`). The thread's own CPU, outside the run queue lock, can be doing the same on another bit (a remote wakeup that requests an IPI); the interleaving loses one bit, and a lost bit is a reschedule request that is never sent, so a woken thread waits for the next interrupt. Needs the Fair lane, a steal from a CPU whose running thread has spent its request, and a remote wakeup by that thread in the same few instructions. A reviewer's reading, not run; round-robin never calls `mark_preempt_pending()` from a dequeue.
+In the Fair lane, `Fair::dequeue_thread()` calls `update_thread()` on the victim's running thread, whose deadline test can call `RunQueue::mark_preempt_pending()`, which calls `PreemptionState::add_pending()` on that thread: a load, an or and a store with no atomic read-modify-write (`preemption_state.hpp`). The thread's own CPU, outside the run queue lock, can be doing the same on another bit (a remote wakeup that requests an IPI); the interleaving loses one bit, and a lost bit is a reschedule request that is never sent, so a woken thread waits for the next interrupt. Needs the Fair lane, another CPU taking the run queue lock of one that is idle or whose running thread has spent its request, and a remote wakeup by that thread in the same few instructions. A reviewer's reading, not run; round-robin never calls `mark_preempt_pending()` from a dequeue. Every `RunQueueGuard` taken on another CPU does the same, as it charges the thread running there: a wake, and since 2026-12-24 a change of a parked thread's weight (`Scheduler::Pi::common()`), which took no run queue lock before. An idle thread has no slice, so each such charge of an idle CPU makes the write.
 
 **Cause**
 `add_pending()` was written for the CPU that owns the state. The existing remote callers (`unpark_preempt()` on a waker's behalf) use the same function.
@@ -348,7 +348,7 @@ The observation above, with the polling thread left on the CPU that came back: t
 Low: one failure of a test, not reproduced.
 
 **Symptom**
-`Steal.IdleCpuTakesQueuedThreadsByNodeAndAffinity` failed at "the idle CPU takes its share of the mean" (`took 1 of 20, the mean over 8 CPUs allows 2 to 2, batch 4`), on 2026-12-23, Fair build, eight CPUs, in the fifth round of a batch. 60 runs in a row afterwards did not repeat it. The baseline records the same test failing now and then under Fair (`docs/changes/261223/kernel-task.md`).
+`Steal.IdleCpuTakesQueuedThreadsByNodeAndAffinity` failed at "the idle CPU takes its share of the mean" (`took 1 of 20, the mean over 8 CPUs allows 2 to 2, batch 4`), on 2026-12-23, Fair build, eight CPUs, in the fifth round of a batch. 60 runs in a row afterwards did not repeat it. The baseline records the same test failing now and then under Fair (`docs/changes/261223/kernel-task.md`). On 2026-12-24 it failed the other way, under round-robin on four CPUs (`took 3 of 8, the mean over 4 CPUs allows 2 to 2`), once in about 21 runs of every test, and not in 80 runs of the steal tests alone. Not item 36: only the thief's own idle thread looks in that round.
 
 **Cause**
 Not established. A thread running on the thief as it looks would give this figure: the thief is then not idle, and what it is short of the mean rounds down to one thread. Item 39 is the same reading of an instant.
@@ -361,3 +361,49 @@ None, this project's own test.
 
 **Acceptance**
 A failing run whose figures name the cause, or 500 runs on eight CPUs without one.
+
+## 41. A test reschedules while it holds its own PI lock
+
+**Severity**
+Low: a test, which fails only if the CPU has another thread to switch to at that instant.
+
+**Symptom**
+None seen. `ChainLockTransaction.AGuardOnAChainLockIsATransaction` calls `Scheduler::Current::reschedule()` inside a guard on the caller's PI lock. A running thread keeps that lock into `switch_context()`, where `ChainLockTransaction::set_aside()` asserts that no chain lock is held. Read on 2026-12-24, not run.
+
+**Cause**
+The test is older than the rule that a switch carries no held chain lock, or the rule was written without it: `reschedule()` asks for no chain lock, and only this test holds one.
+
+**Change**
+Drop the half of the test about a reschedule. Step 4 of `.agents/tasks/sched-block-unlocked/DESIGN.md` already plans that.
+
+**Reference**
+None, this project's own test.
+
+**Acceptance**
+No test calls `reschedule()` with a chain lock held.
+
+## 42. A second discipline would find the scheduler taking there to be one
+
+**Severity**
+Low: nothing implements Deadline, so none of this can happen today.
+
+**Symptom**
+Read on 2026-12-24, not run.
+- A thread nominated by a directed yield is picked before any rank is asked, and that pick also answers the request a higher thread raised.
+- A running thread moved to a lower discipline is compared with itself by `preempt_if_needed()`, so a higher thread that waits is not looked for.
+- A running thread that changes discipline is never taken off the old one's notion of the running thread, and is enqueued with `Restore` in one that saved nothing for it.
+- `Fair::enqueue_thread()` and `dequeue_thread()` charge the running thread whatever its discipline.
+- `RunQueue::for_each_thread()` walks the Normal queue only, so taking a CPU offline and stealing pass the others by, while stealing chooses its victim by a load that counts them.
+- A wait queue is ordered without rank.
+
+**Cause**
+Each was written with one discipline in the build.
+
+**Change**
+To be settled by the design of the second discipline. Priority inheritance across disciplines is F6 in `.agents/tasks/sched-core/DESIGN.md`.
+
+**Reference**
+None looked up.
+
+**Acceptance**
+Tests with a running and a waiting thread of each discipline, for each operation above.

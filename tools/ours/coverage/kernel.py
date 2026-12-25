@@ -56,7 +56,7 @@ from typing import Optional
 from ours.coverage import host as cov_host  # noqa: E402
 from ours.setup import llvm_coverage as tools  # noqa: E402
 from ours.common import host_gate  # noqa: E402
-from ours.test.console import AFTER_VERDICT, Console, SETTLE  # noqa: E402
+from ours.test.console import Console, SETTLE  # noqa: E402
 from ours.test.serial_log import END_MARKER, KTEST_END, PROMPT, SILENCE  # noqa: E402
 from ours.test.verdict import is_ktest, ktest_summaries  # noqa: E402
 from ours.emu.logdir import log_directory  # noqa: E402
@@ -222,7 +222,7 @@ def type_command(console: Console, command: str) -> bool:
         verdict = re.compile(re.escape(PROMPT))
     ended = console.wait_for(verdict, time.monotonic() + COMMAND_TIMEOUT, through=True)
     text = console.kept()
-    console.drain(AFTER_VERDICT)
+    console.settle()
     if name.endswith(".test"):
         return ended and f"{name}: ok" in text
     if ktest:

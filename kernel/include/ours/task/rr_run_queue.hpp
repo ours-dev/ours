@@ -29,10 +29,10 @@ class RrRunQueue {
     auto dequeue(SchedulerState &ctx) -> void;
 
     /// Puts back a context that dequeue() took out only to place it again (DequeueOptions::Save,
-    /// then EnqueueOptions::Restore), where it stood: before the first context that arrived after
-    /// it, by its stamp, so it does not lose its turn. A walk from the head as far as its place:
-    /// the head for a pick's thread, unless a directed yield named it, and anywhere for a change of
-    /// profile.
+    /// then EnqueueOptions::Restore), where it stood.
+    ///
+    /// Behavior: it goes before the first context that arrived after it, by its stamp, so it does
+    /// not lose its turn. Walks from the head as far as that place.
     auto restore(SchedulerState &ctx) -> void;
 
     /// The context at the head of the FIFO, or null when it is empty.

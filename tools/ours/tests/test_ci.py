@@ -214,6 +214,37 @@ class VerifyTest(unittest.TestCase):
         skipped = [command[i + 1] for i, word in enumerate(command) if word == "--ktest-skip"]
         self.assertEqual(skipped, list(ci.KTEST_SKIPPED))
         self.assertIn("Timer.ForwardLatenessHoldOffAndRestartCancel", skipped)
+        self.assertIn("--all", command)
+
+
+class NightlyTest(unittest.TestCase):
+    def nightly(self, *results):
+        """The exit status of `./ours ci nightly` and each boot's flags by
+        profile, with the steps answering |results| in turn."""
+        with mock.patch.object(ci, "run_step", side_effect=results) as run_step:
+            status = ci.main(["nightly"])
+        boots = {}
+        for call in run_step.call_args_list:
+            command = call.args[1]
+            boots[command[command.index("--profile") + 1]] = command
+        return status, boots
+
+    def test_boots_both_profiles_and_leaves_out_what_ci_leaves_out(self):
+        status, boots = self.nightly(True, True)
+        self.assertEqual(status, 0)
+        self.assertEqual(list(boots), ["high-mem", "numa"])
+        self.assertIn("--no-tests", boots["high-mem"])
+        self.assertNotIn("--all", boots["high-mem"])
+        self.assertNotIn("--no-tests", boots["numa"])
+        self.assertIn("--all", boots["numa"])
+        skipped = [boots["numa"][i + 1] for i, word in enumerate(boots["numa"])
+                   if word == "--ktest-skip"]
+        self.assertEqual(skipped, list(ci.KTEST_SKIPPED))
+
+    def test_a_failed_profile_does_not_stop_the_next(self):
+        status, boots = self.nightly(False, True)
+        self.assertEqual(status, 1)
+        self.assertEqual(list(boots), ["high-mem", "numa"])
 
 
 if __name__ == "__main__":

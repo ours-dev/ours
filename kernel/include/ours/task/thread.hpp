@@ -585,22 +585,24 @@ namespace task {
         /// SampleStack is raised (request_stack_sample()).
         sampler::StackSampleRequest m_stack_sample;
 
-        /// Held with interrupts off by every holder: a sleep's timeout takes the sleeper's from
-        /// its timer callback. A holder whose scope reaches reschedule_common() or wakes a
-        /// thread holds preemption off as well (IrqSaveAndPreemptDisable), so the reschedule the
-        /// wake asks for waits until the lock is dropped.
+        /// Held with interrupts off by every holder: a sleep's timeout takes the sleeper's from its
+        /// timer callback. A holder whose scope reaches reschedule_common(), or that may ask this
+        /// CPU for a reschedule under the lock, holds preemption off as well
+        /// (IrqSaveAndPreemptDisable), so that request waits until the lock is dropped; one for
+        /// another CPU is sent at once, or at the end of the interrupt the holder runs in.
+        /// Scheduler::unpark_thread(UnparkList) asks after its last lock is dropped and holds only
+        /// interrupts off.
         lockdep::Lock<sync::ChainSpinLock> m_pi_lock{
             lockdep::lock_class<struct ThreadPiLock,
                                 lockdep::ValidationOptions::ActiveListDisabled>()};
 
-        /// Owned by the runqueue: the lock of the scheduler this thread is on
-        /// (`Scheduler::get_lock()` on `Current::get(curr_cpu())`) protects it. The scheduler reads
-        /// and writes it under that lock throughout (enqueue/dequeue, evaluate_next_thread,
-        /// put_prev/set_next); the PI paths that touch the profile do so while the thread is off a
-        /// runqueue or with the runqueue lock also held. Not TA_GUARDED, because the analysis needs
-        /// a capability expression and "whichever runqueue this thread is on" is a value read out
-        /// of the context itself; the gap is closed at run time by asserting that the runqueue's
-        /// lock is held.
+        /// Written under two locks. What the scheduler queues, picks and charges by is the run
+        /// queue lock's of the CPU the thread is on (`Scheduler::get_lock()` on
+        /// `Scheduler::of(curr_cpu())`). The base and inherited profile and the affinity are the PI
+        /// lock's, and the effective profile is written under both (Scheduler::Pi::common()).
+        /// Placement and on_cpu() are atomics with rules of their own. Not TA_GUARDED: the analysis
+        /// needs a capability expression, and which run queue this thread is on is a value read out
+        /// of the state itself.
         SchedulerState m_scheduler_state;
         PreemptionState m_preemption_state;
 

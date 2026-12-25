@@ -39,7 +39,8 @@ namespace {
         decltype(time::SteadyClock::now()) m_start;
     };
 
-    /// What a tier's look asks of its victim, read again under the victim's lock.
+    /// What a tier's look has settled before it takes the victim's lock. The victim's count and
+    /// load, read again under it, are held against this.
     struct Terms {
         Weight thief_load;
         bool thief_is_idle;
@@ -67,7 +68,6 @@ auto Scheduler::Balancer::balance_if_due() -> void {
     if (period.count() == 0 || now < m_next_balance) {
         return;
     }
-    // Set first: the look lets a preemption in as it ends, which comes back here.
     m_next_balance = now + period;
     auto _ = steal_work(Cpu::id(), Cpu::online_mask());
 }
@@ -80,45 +80,81 @@ auto Scheduler::Balancer::select_target_cpu(Thread *thread) -> CpuNum {
     // Only ask a discipline that is implemented. "No discipline" and "the discipline has no
     // preference" want the same answer, and the fallback below already is that answer.
     auto target_cpu = INVALID_CPU_NUM;
-    if (auto const schedule = se.schedule_if_any()) {
+    if (auto const schedule = se.schedule_or_null()) {
         target_cpu = schedule->select_target_cpu(thread, Cpu::online_mask());
     }
     if (target_cpu != INVALID_CPU_NUM) {
         return target_cpu;
     }
 
-    // Another CPU's count is read without its run queue lock: it is a hint that a move or a
-    // re-selection may make stale a moment later anyway, and taking every remote lock to place one
-    // thread would cost more than the occasional misplacement.
-    auto const pick_least_loaded = [](CpuMask const &candidates) -> CpuNum {
-        auto best_cpu = INVALID_CPU_NUM;
-        auto best_load = usize{0};
-        // The incumbent's count is carried, not read again: each read pulls in a cacheline its
-        // owner dirties on every enqueue and dequeue.
-        candidates.for_each([&best_cpu, &best_load](CpuNum cpunum) {
-            auto const load = Scheduler::Current::get(cpunum).num_runnable();
-            if (best_cpu == INVALID_CPU_NUM || load < best_load) {
-                best_cpu = cpunum;
-                best_load = load;
-            }
-        });
-        return best_cpu;
-    };
-
+    // Where the thread's caches are warmest. One that never ran has no such CPU, and its memory was
+    // written by whoever is placing it.
+    auto const from = thread->is_state_initial() ? Cpu::id() : se.curr_cpu();
     auto &affinity = se.cpu_affinity();
 
     // The Active mask first: with_target_rq() selects again until it locks a scheduler that takes
     // the thread, so choosing an inactive CPU over and over could livelock it.
-    target_cpu = pick_least_loaded(affinity.get_available_mask(Scheduler::peek_active_mask()));
+    target_cpu = pick_near(from, affinity.get_available_mask(Scheduler::peek_active_mask()));
     if (target_cpu != INVALID_CPU_NUM) {
         return target_cpu;
     }
 
-    // Nothing is Active anywhere, which on the boot path is the ordinary state: task::init() builds
-    // every CPU's idle thread before any CPU is set active.
-    target_cpu = pick_least_loaded(affinity.get_available_mask(Cpu::online_mask()));
+    // No active CPU may run it. One that is going offline or coming back is online for a moment
+    // without being active.
+    target_cpu = pick_near(from, affinity.get_available_mask(Cpu::online_mask()));
     DEBUG_ASSERT(target_cpu != INVALID_CPU_NUM, "no online CPU the thread may run on");
     return target_cpu;
+}
+
+auto Scheduler::Balancer::pick_near(CpuNum const from, CpuMask const &candidates) -> CpuNum {
+    /// A CPU and the threads it was seen to hold.
+    struct Choice {
+        CpuNum cpu = INVALID_CPU_NUM;
+        usize held = 0;
+    };
+
+    // Another CPU's count is read without its run queue lock: it is a hint that a move or a
+    // re-selection may make stale a moment later anyway, and taking every remote lock to place one
+    // thread would cost more than the occasional misplacement.
+    auto best = Choice{};
+    if (candidates.test(from)) {
+        best = Choice{from, Scheduler::of(from).num_runnable()};
+        if (best.held == 0) {
+            return from;
+        }
+    }
+
+    auto const idle = Current::get(from).first_of_tiers(
+        candidates,
+        [&best](sched_domain::TierKind const kind, CpuMask const &tier) -> ustl::Option<CpuNum> {
+            ustl::Option<CpuNum> found;
+            auto least = Choice{};
+            tier.for_each([&](CpuNum const cpu) {
+                if (found) {
+                    return;
+                }
+                // Read once: each read pulls in a cacheline its owner dirties on every enqueue
+                // and dequeue.
+                auto const held = Scheduler::of(cpu).num_runnable();
+                if (held == 0) {
+                    found = cpu;
+                } else if (least.cpu == INVALID_CPU_NUM || held < least.held) {
+                    least = Choice{cpu, held};
+                }
+            });
+            // A nearer CPU stays unless this tier's holds fewer: by one on the same node, and by
+            // two on another, where the thread's memory stays behind.
+            auto const margin = kind == sched_domain::TierKind::OtherNode ? usize{2} : usize{1};
+            if (least.cpu != INVALID_CPU_NUM &&
+                (best.cpu == INVALID_CPU_NUM || least.held + margin <= best.held)) {
+                best = least;
+            }
+            return found;
+        });
+    if (idle) {
+        return *idle;
+    }
+    return best.cpu;
 }
 
 auto Scheduler::Balancer::idle_cpu_for(Thread &waiter, CpuNum const busy, CpuMask const &except)
@@ -126,13 +162,13 @@ auto Scheduler::Balancer::idle_cpu_for(Thread &waiter, CpuNum const busy, CpuMas
     if (!StealPolicy::enabled()) {
         return ustl::none();
     }
-    // One word read is the whole cost on a machine with every CPU at work.
+    // With every CPU at work this ends here, before any other CPU's run queue is read.
     auto const idle = waiter.scheduler_state().cpu_affinity().get_available_mask(
         Scheduler::peek_idle_mask() & Scheduler::peek_active_mask());
     if (idle.none()) {
         return ustl::none();
     }
-    auto const num_runnable = Scheduler::Current::get(busy).num_runnable();
+    auto const num_runnable = Scheduler::of(busy).num_runnable();
     return Current::get(busy).first_of_tiers(
         idle, [&](sched_domain::TierKind const kind, CpuMask const &tier) -> ustl::Option<CpuNum> {
             ustl::Option<CpuNum> found;
@@ -141,7 +177,7 @@ auto Scheduler::Balancer::idle_cpu_for(Thread &waiter, CpuNum const busy, CpuMas
             }
             tier.for_each([&](CpuNum const cpu) {
                 // Idle and not yet given a thread: one placed there is about to run.
-                if (!found && !except.test(cpu) && !Scheduler::Current::get(cpu).num_runnable()) {
+                if (!found && !except.test(cpu) && !Scheduler::of(cpu).num_runnable()) {
                     found = cpu;
                 }
             });
@@ -150,7 +186,7 @@ auto Scheduler::Balancer::idle_cpu_for(Thread &waiter, CpuNum const busy, CpuMas
 }
 
 auto Scheduler::Balancer::steal_work(CpuNum const thief, CpuMask const &victims) -> usize {
-    auto &here = Scheduler::Current::get(thief);
+    auto &here = Scheduler::of(thief);
     // A CPU that is not active takes nothing: it is going offline, or has not started, and what it
     // took would wait on a queue nobody serves.
     if (!StealPolicy::enabled() || !here.is_state_active()) {
@@ -186,7 +222,7 @@ auto Scheduler::Balancer::steal_work(CpuNum const thief, CpuMask const &victims)
             auto victim_cpu = INVALID_CPU_NUM;
             Weight busiest{};
             (tier & Scheduler::peek_active_mask()).for_each([&](CpuNum const cpu) {
-                auto const &other = Scheduler::Current::get(cpu);
+                auto const &other = Scheduler::of(cpu);
                 auto const load = other.load();
                 total += load;
                 cpus += 1;

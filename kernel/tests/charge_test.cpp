@@ -41,6 +41,33 @@ namespace {
         return 0;
     }
 
+    KTEST(Charge, SwitchesCountAgainstTheThreadThatLeavesTheCpu) {
+        auto *const next =
+            Thread::spawn("charge/next", do_nothing, nullptr, task::DEFAULT_PRIORITY);
+        ASSERT_NONNULL(next, "a thread to yield to");
+        bool counted_yield = false;
+        {
+            // Keep the target queued here until the directed yield picks it.
+            task::AutoPreemptDisabler const no_preemption;
+            next->set_cpu_affinity_hard(CpuMask::of(Cpu::id()));
+            auto _ = next->resume();
+            auto const before = SchedulerTestAccess::current_switches();
+            auto const status = Thread::Current::yield_to(next);
+            auto const after = SchedulerTestAccess::current_switches();
+            counted_yield = status == Status::Ok && after.blocking == before.blocking &&
+                            after.nonblocking == before.nonblocking + 1;
+        }
+        auto const deadline = time::Deadline::at(time::SteadyClock::now() + LOST_AFTER);
+        EXPECT_TRUE(next->join(nullptr, deadline) == Status::Ok, "the target finishes");
+        EXPECT_TRUE(counted_yield, "yielding keeps the caller runnable and counts one switch");
+
+        auto const before = SchedulerTestAccess::current_switches();
+        auto const status = Thread::Current::sleep_for(Milliseconds(1), task::Interruptible::No);
+        auto const after = SchedulerTestAccess::current_switches();
+        EXPECT_EQ(status, Status::Ok, "the caller wakes");
+        EXPECT_EQ(after.blocking, before.blocking + 1, "sleeping counts one blocking switch");
+    }
+
     /// Wakes TO_WAKE with preemption off and a reschedule owed, runs on, and records what it was
     /// charged from before the wake until it was switched back in.
     auto wake_and_run_on(void *) -> i32 {
