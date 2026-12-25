@@ -127,6 +127,32 @@ between two.
 
 - no transaction is active and no chain lock of this one is held.
 
+## concurrent::ChainLockTransaction::until_done_under
+
+```cpp
+template <typename Saver, typename Attempt>
+static auto until_done_under(Saver &saver, Attempt &&attempt);
+```
+
+until_done() under state that the caller has saved, for one whose next step
+needs it saved.
+
+**Behavior**
+
+|saver|'s relax() restores the state between two attempts and saves it again.
+
+**Returns**
+
+- as until_done().
+
+**Preconditions**
+
+- as until_done(), and |saver| holds the state saved.
+
+**Postconditions**
+
+- as until_done(), and the state is still saved: |saver| restores it.
+
 ## concurrent::ChainLockTransaction::active_ref
 
 ```cpp

@@ -198,6 +198,11 @@ check them.
    none and is still `ResourceDispatcher`'s. A question about another module's
    data belongs to that module (`platform::touches_kernel_ioports()`).
 
+1. **A step that one function takes is a lambda in that function, not a
+   member** (the user's rule, 2026-12-25). It gets a member of its own when
+   more than one caller needs it, or when the caller cannot do it itself for
+   lack of access to what it writes.
+
 1. Encapsulate implementation details in a private nested type rather than
    leaking storage/bookkeeping into the public interface. Prefer a private
    nested `struct`/`class` (or a `detail`/`priv` sub-namespace for free

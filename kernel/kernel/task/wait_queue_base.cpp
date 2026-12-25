@@ -33,14 +33,14 @@ namespace {
 // Thread forward-declared (thread.hpp includes it, not the other way round),
 // and a capability expression needs the complete type. assert_held() is the
 // substitute -- it is TA_ASSERT, so from that line on the analysis treats
-// the lock as held and checks the park/unpark calls beneath it, and at run
+// the lock as held and checks the unpark calls beneath it, and at run
 // time it is a real check of the same precondition. owned_wait_queue.cpp
 // uses the same pattern for the same reason.
-auto WaiterState::sleep(Thread *thread, Interruptible interruptible, Status status) -> void {
+auto WaiterState::prepare_sleep(Thread *thread, Interruptible interruptible, Status status)
+    -> void {
     thread->get_pi_lock().assert_held();
     m_blocked_status = status;
     m_interruptible = interruptible;
-    Scheduler::park_thread(thread);
 }
 
 auto WaiterState::unsleep(Thread *thread, Status status) -> CpuNum {
@@ -73,32 +73,30 @@ auto WaitQueueBase::park_thread(Thread *thread, time::Deadline deadline, ThreadS
     using Transaction = kconcurrent::ChainLockTransaction;
     using sync::ChainGuard;
 
-    auto const attempt = [&]() TA_NO_THREAD_SAFETY_ANALYSIS -> Transaction::Result<Status> {
+    auto const attempt =
+        [&]() TA_NO_THREAD_SAFETY_ANALYSIS -> Transaction::Result<ustl::Option<Status>> {
         ChainGuard const pi_guard{thread->get_pi_lock().lock()};
-        {
-            ChainGuard queue_guard{m_lock.lock(), ChainGuard::DEFER};
-            if (!queue_guard.acquire_or_backoff()) {
-                return Transaction::Action::Backoff;
-            }
-            Transaction::finalize();
+        ChainGuard queue_guard{m_lock.lock(), ChainGuard::DEFER};
+        if (!queue_guard.acquire_or_backoff()) {
+            return Transaction::Action::Backoff;
+        }
+        Transaction::finalize();
 
-            if (check) {
-                if (auto const answer = check(); answer.is_some()) {
-                    return *answer;
-                }
-            }
-
-            // TimeOut here for a deadline already passed, before anything is queued: a wait
-            // with a past deadline is a poll.
-            auto const status =
-                park_thread_preamble_locked(thread, deadline, sigmask, interruptible);
-            if (Status::Ok != status) {
-                return status;
+        if (check) {
+            if (auto const answer = check(); answer.is_some()) {
+                return ustl::some(*answer);
             }
         }
-        return park_thread_postamble(thread, deadline);
+
+        // TimeOut here for a deadline already passed, before anything is queued: a wait
+        // with a past deadline is a poll.
+        auto const status = park_thread_preamble_locked(thread, deadline, sigmask, interruptible);
+        if (Status::Ok != status) {
+            return ustl::some(status);
+        }
+        return ustl::none();
     };
-    return Transaction::until_done(lockdep::IrqSaveAndPreemptDisable{}, attempt);
+    return park(thread, deadline, attempt);
 }
 
 auto WaitQueueBase::park_thread_preamble_locked(Thread *thread, time::Deadline deadline,
@@ -128,7 +126,7 @@ auto WaitQueueBase::park_thread_preamble_locked(Thread *thread, time::Deadline d
     return Status::Ok;
 }
 
-auto WaitQueueBase::park_thread_postamble(Thread *thread, time::Deadline deadline) -> Status {
+auto WaitQueueBase::park_queued(Thread *thread, time::Deadline deadline) -> Status {
     using namespace time;
     DEBUG_ASSERT(Thread::Current::get() == thread);
 
@@ -142,17 +140,12 @@ auto WaitQueueBase::park_thread_postamble(Thread *thread, time::Deadline deadlin
         });
     }
 
-    // See WaiterState::sleep() for why this is an assert and not TA_REQUIRES.
-    thread->get_pi_lock().assert_held();
     Scheduler::park_thread(thread);
 
     if (use_timer) {
         timer.cancel();
     }
-
-    auto &waiter_state = thread->waiter_state();
-    waiter_state.m_interruptible = Interruptible::No;
-    return waiter_state.status();
+    return thread->waiter_state().status();
 }
 
 TA_NO_THREAD_SAFETY_ANALYSIS
@@ -161,8 +154,8 @@ auto WaitQueueBase::try_unpark_thread(Thread *thread, Status status) -> bool {
     // end in wake_dequeued_thread(), which takes that lock again. SpinLock
     // does not nest: in dbg_1 that is SpinLock::acquire()'s !is_held()
     // assertion, and without assertions the CPU spins for good, interrupts
-    // off, on a lock it holds itself. See WaiterState::sleep() for why this
-    // is an assert and not TA_REQUIRES.
+    // off, on a lock it holds itself. See the note above
+    // WaiterState::prepare_sleep() for why this is an assert and not TA_REQUIRES.
     thread->get_pi_lock().assert_held();
     DEBUG_ASSERT(!!(thread->state() & Thread::State::Parked));
 
@@ -300,13 +293,10 @@ auto WaitQueueBase::wake_dequeued_thread_locked(Thread *thread, Status status) -
 
 /// Wakes a waiter whose deadline has passed, with Status::TimeOut.
 ///
-/// The thread that armed this timer parked with its PI lock held, as
-/// park_thread_postamble() requires, and holds it again when it calls
-/// Timer::cancel() there. cancel() then spins until this handler has returned.
-/// If this handler simply took the PI lock it would spin on the parked thread,
-/// which spins on us: deadlock.
-/// So the lock is only tried, and the attempt ends once cancel() has marked the
-/// timer -- there is nothing left to time out, the thread is already awake.
+/// The PI lock is only tried, and the attempt ends once cancel() has marked the
+/// timer: there is nothing left to time out, and the woken thread, which spins
+/// in cancel() until this handler returns, does not wait for whoever holds its
+/// lock.
 ///
 /// The queue's lock is the other half. While an older walk holds it and waits
 /// for this thread's PI lock, this handler must not wait for the queue with

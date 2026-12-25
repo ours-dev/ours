@@ -640,59 +640,60 @@ auto Thread::Current::sleep_etc(time::Deadline const &deadline, Interruptible in
     Timer timer;
     Status woken_status;
     {
-        // Preemption off as well as interrupts: this guard is held into
-        // reschedule_common() through WaiterState::sleep(), and that is the
-        // state reschedule_common() requires and asserts. With interrupts
-        // alone, the first sleep_for() of the boot -- inside x86_bring_aps()
-        // -- died on "Enter reschedule_common() with preempt enabled" the
-        // moment Guard began honouring its options.
-        Guard<sync::ChainSpinLock, lockdep::IrqSaveAndPreemptDisable> guard{
-            current_thread->get_pi_lock()};
-        DEBUG_ASSERT(current_thread->state() == Thread::State::Running);
+        // Off from before the PI lock goes until the switch: the timeout's handler, on this CPU,
+        // would wait in unpark_thread() for a switch that cannot happen until it returns.
+        arch::AutoInterruptDisabler const no_interrupts;
+        AutoPreemptDisabler const no_preemption;
+        {
+            Guard<sync::ChainSpinLock, lockdep::IrqSaveAndPreemptDisable> const guard{
+                current_thread->get_pi_lock()};
+            DEBUG_ASSERT(current_thread->state() == Thread::State::Running);
 
-        if (Interruptible::Yes == interruptible &&
-            current_thread->signals() != ThreadSignals::None) {
-            /// Throw up to the caller who make decision
-            if (current_thread->check_kill_signal()) {
-                return Status::InternalIrqKilled;
+            if (Interruptible::Yes == interruptible &&
+                current_thread->signals() != ThreadSignals::None) {
+                /// Throw up to the caller who make decision
+                if (current_thread->check_kill_signal()) {
+                    return Status::InternalIrqKilled;
+                }
+                return Status::InternalIrqRetry;
             }
-            return Status::InternalIrqRetry;
+
+            // The timeout wakes the thread under its PI lock, exactly as
+            // WaitQueueBase::handle_timeout() does: unsleep() requires the lock, and
+            // trylock_or_cancel() stops trying as soon as cancel() has marked the
+            // timer, when there is nothing left to time out. Interrupts are off
+            // already: timer handlers run from the tick.
+            timer.activate(deadline, [current_thread](Timer *timer) {
+                using Transaction = kconcurrent::ChainLockTransaction;
+                using sync::ChainGuard;
+
+                auto const attempt = [&]() TA_NO_THREAD_SAFETY_ANALYSIS -> Transaction::Result<> {
+                    ChainGuard pi_guard{current_thread->get_pi_lock().lock(), ChainGuard::DEFER};
+                    if (timer->trylock_or_cancel(pi_guard)) {
+                        return Transaction::Done{};
+                    }
+                    Transaction::finalize();
+                    // Winning the lock does not mean the thread still sleeps. A
+                    // suspend or kill may have woken it early (suspend_or_kill()'s
+                    // Sleeping branch); it then stays armed until the thread runs
+                    // and reaches timer.cancel() below, and a thread woken onto a
+                    // busy CPU can wait a whole time slice for that. Unsleeping it
+                    // again would put a Ready or Running thread back on a run queue.
+                    if (current_thread->is_state_sleeping()) {
+                        current_thread->m_waiter_state.unsleep(current_thread, Status::Ok);
+                    }
+                    return Transaction::Done{};
+                };
+                Transaction::until_done(ours::sync::NoIrqSave{}, attempt);
+                return Timer::HandlerResult::Handled;
+            });
+
+            current_thread->set_state_sleeping();
+            current_thread->m_waiter_state.prepare_sleep(current_thread, interruptible,
+                                                         Status::ShouldWait);
         }
 
-        // The timeout wakes the thread under its PI lock, exactly as
-        // WaitQueueBase::handle_timeout() does: unsleep() requires the lock, and
-        // trylock_or_cancel() is how a timer handler may take a lock that the
-        // thread cancelling the timer might be holding -- it gives up as soon
-        // as cancel() has marked the timer, instead of deadlocking against a
-        // canceller that is spinning on this handler to finish. Interrupts are
-        // off already: timer handlers run from the tick.
-        timer.activate(deadline, [current_thread](Timer *timer) {
-            using Transaction = kconcurrent::ChainLockTransaction;
-            using sync::ChainGuard;
-
-            auto const attempt = [&]() TA_NO_THREAD_SAFETY_ANALYSIS -> Transaction::Result<> {
-                ChainGuard pi_guard{current_thread->get_pi_lock().lock(), ChainGuard::DEFER};
-                if (timer->trylock_or_cancel(pi_guard)) {
-                    return Transaction::Done{};
-                }
-                Transaction::finalize();
-                // Winning the lock does not mean the thread still sleeps. A
-                // suspend or kill may have woken it early (suspend_or_kill()'s
-                // Sleeping branch); it then stays armed until the thread runs
-                // and reaches timer.cancel() below, and a thread woken onto a
-                // busy CPU can wait a whole time slice for that. Unsleeping it
-                // again would put a Ready or Running thread back on a run queue.
-                if (current_thread->is_state_sleeping()) {
-                    current_thread->m_waiter_state.unsleep(current_thread, Status::Ok);
-                }
-                return Transaction::Done{};
-            };
-            Transaction::until_done(ours::sync::NoIrqSave{}, attempt);
-            return Timer::HandlerResult::Handled;
-        });
-
-        current_thread->set_state_sleeping();
-        current_thread->m_waiter_state.sleep(current_thread, interruptible, Status::ShouldWait);
+        Scheduler::park_thread(current_thread);
         woken_status = current_thread->m_waiter_state.status();
     }
     DEBUG_ASSERT(current_thread->state() == State::Running, "Woken ahead");
@@ -722,24 +723,32 @@ auto Thread::Current::do_suspend() -> void {
 
     auto need_exit = false;
     {
-        // Interrupts and preemption off, as park_thread() requires. It returns with the PI lock
-        // held, and the guard's release turns both back on, which exit() below asserts.
-        Guard<sync::ChainSpinLock, lockdep::IrqSaveAndPreemptDisable> guard{
-            current_thread->get_pi_lock()};
+        // Off from before the PI lock goes until the switch, as park_thread() requires, and back
+        // on by the end of this block, which exit() below asserts.
+        arch::AutoInterruptDisabler const no_interrupts;
+        AutoPreemptDisabler const no_preemption;
 
-        if (current_thread->check_kill_signal()) {
-            need_exit = true;
-        } else if (!!(current_thread->signals() & ThreadSignals::Suspend)) {
-            ktl::write_once(current_thread->m_signals,
-                            current_thread->m_signals & ~ThreadSignals::Suspend);
-
-            current_thread->set_state_suspend();
-
-            Scheduler::park_thread(current_thread);
+        auto parks = false;
+        {
+            Guard<sync::ChainSpinLock, lockdep::IrqSaveAndPreemptDisable> const guard{
+                current_thread->get_pi_lock()};
 
             if (current_thread->check_kill_signal()) {
                 need_exit = true;
+            } else if (!!(current_thread->signals() & ThreadSignals::Suspend)) {
+                ktl::write_once(current_thread->m_signals,
+                                current_thread->m_signals & ~ThreadSignals::Suspend);
+                current_thread->set_state_suspend();
+                parks = true;
             }
+        }
+
+        if (parks) {
+            Scheduler::park_thread(current_thread);
+
+            Guard<sync::ChainSpinLock, lockdep::IrqSaveAndPreemptDisable> const guard{
+                current_thread->get_pi_lock()};
+            need_exit = current_thread->check_kill_signal();
         }
     }
 
@@ -908,9 +917,8 @@ auto Thread::Current::exit(i32 retcode) -> void {
 
     auto ending = Ending::Zombie;
     {
-        // The disablers above already hold interrupts and preemption off, and
-        // this guard says the same of itself: it is carried into
-        // park_thread() on the Kept path, which needs both.
+        // Ends with this block: no lock goes into the scheduler. The disablers above keep
+        // interrupts and preemption off from here to the switch.
         Guard<sync::ChainSpinLock, lockdep::IrqSaveAndPreemptDisable> guard{
             current_thread->get_pi_lock()};
         current_thread->set_state_dead();
@@ -936,11 +944,13 @@ auto Thread::Current::exit(i32 retcode) -> void {
         // each joiner's PI lock inside this one, and nothing orders two PI
         // locks without a chain-lock backoff
         // (.agents/tasks/thread-join/DESIGN.md, option B).
+    }
 
-        if (ending == Ending::Kept) {
-            Scheduler::park_thread(current_thread);
-            unreachable();
-        }
+    // Nothing wakes a Dead thread, so nobody waits for this one to be off its CPU with a lock
+    // held: what follows may take any lock it needs.
+    if (ending == Ending::Kept) {
+        Scheduler::park_thread(current_thread);
+        unreachable();
     }
 
     // Captureless lambdas, so they convert to plain function pointers and
@@ -979,9 +989,7 @@ auto Thread::Current::exit(i32 retcode) -> void {
     DEBUG_ASSERT(Status::Ok == status);
 
     // Not through Thread::Current::reschedule(), which would only note a request here and return:
-    // preemption is off. park_thread() wants the PI lock, which the block above dropped.
-    Guard<sync::ChainSpinLock, lockdep::IrqSaveAndPreemptDisable> guard{
-        current_thread->get_pi_lock()};
+    // preemption is off.
     Scheduler::park_thread(current_thread);
     panic("Thread |{}| fell through exit()", current_thread->name());
 }

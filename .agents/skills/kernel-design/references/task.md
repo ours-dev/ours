@@ -125,13 +125,14 @@
   a token: a `Guard`'s lock was then accounted nowhere). Transactions do not
   nest, so a second lock is never waited for without a way to give way; a
   `Guard` is a transaction of its own lock. A call site writes one attempt for
-  `until_done()`, which owns the retry. A thread that blocks takes its
-  transaction off the CPU with it and gets it back when it is switched to
-  (`set_aside()`, `put_back()`); it keeps no chain lock across the switch, so no
-  token is reserved (2026-12-23, over the hand-off of two PI locks under a
-  reserved token; see the entry on `on_cpu` below). Tests stand in for a second
-  holder through `concurrent::ChainLockTestAccess`, the only other draw of a
-  token. The design is
+  `until_done()`, which owns the retry. No transaction crosses a switch: a
+  thread that blocks ends its attempt first and then parks
+  (`WaitQueueBase::park()`), and `reschedule_common()` asserts that none is
+  active (2026-12-25, over taking the transaction off the CPU and back with
+  `set_aside()` and `put_back()`: nothing needed the PI lock held to the
+  switch, and each block paid a second acquisition of it). Tests stand in for a
+  second holder through `concurrent::ChainLockTestAccess`, the only other draw
+  of a token. The design is
   `docs/design/261222/chain-lock-transaction.md`.
 - `m_pi_lock` is a `ChainSpinLock` (`ours/sync/chain_spin_lock.hpp`, the
   user's decision of 2026-12-15, "follow Zircon with ChainLock"), wrapped in
@@ -173,7 +174,7 @@
   dequeue).
 - Parking with an owner (`park_and_assign_owner(curr, new_owner, ...)` and
   its two halves, `lock_for_park_and_assign_owner_or_backoff()`/`_locked()`
-  then `park_and_assign_owner_locked()` or
+  then `enqueue_and_assign_owner_locked()` or
   `cancel_park_and_assign_owner_locked()`) is one transaction, its token kept
   across retries: the parking thread's PI lock first
   (`ChainSpinLock::acquire_first_in_chain()`), then the queue's, then the new
@@ -290,8 +291,10 @@
   pick and cleared once the switch away from it is over, keeps its stack to one
   CPU: a wake, a mover and a reaper wait for it, a steal passes it by, and a
   CPU takes no lock between unlocking its run queue and clearing it, so anyone
-  may wait with any lock held. A preemption takes the run queue lock alone; a
-  block holds its PI lock from the reason to the switch. This is Linux's
+  may wait with any lock held. A preemption takes the run queue lock alone, and
+  so does a block: it writes why under its PI lock, lets every lock go, and has
+  interrupts off from that unlock to the switch (revised 2026-12-25 from the PI
+  lock held to the switch). This is Linux's
   `p->on_cpu`, not Zircon's chain-lock hand-off (2026-12-23, model in
   `.agents/tasks/sched-core/model.py`): the hand-off put a PI lock on every
   preemption and a lock-order inversion into the pick.

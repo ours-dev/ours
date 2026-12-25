@@ -32,6 +32,19 @@ auto place() const -> Place;
 The place of the last park. A thread woken from a queue that parks in it again,
 to wait for the same thing, gives this back and stands where it stood.
 
+## ours::task::WaiterState::prepare_sleep
+
+```cpp
+auto prepare_sleep(Thread *, Interruptible, Status) -> void;
+```
+
+Writes what a sleep is woken by.
+
+**Preconditions**
+
+- the caller holds the thread's PI lock. It lets it go, and then parks
+  (Scheduler::park_thread()).
+
 ## ours::task::WaiterState::wait_mode
 
 ```cpp

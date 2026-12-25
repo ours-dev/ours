@@ -44,7 +44,12 @@ class WaiterState {
         return Place{m_arrived, m_queue_key.seq};
     }
 
-    auto sleep(Thread *, Interruptible, Status) -> void;
+    /// Writes what a sleep is woken by.
+    ///
+    /// Pre:
+    ///   - the caller holds the thread's PI lock. It lets it go, and then parks
+    ///     (Scheduler::park_thread()).
+    auto prepare_sleep(Thread *, Interruptible, Status) -> void;
 
     /// The mode of the last park in an owned queue, for whoever chooses whom to wake under that
     /// queue's lock.
@@ -230,17 +235,43 @@ class WaitQueueBase {
                      ThreadSignals = ThreadSignals::None, Interruptible = Interruptible::Yes,
                      ParkCheck const &check = {}) -> Status;
 
-    /// The two halves of a park, for OwnedWaitQueue, which writes ownership edges between them.
-    /// The caller is in a transaction that holds the thread's PI lock, and this queue's for the
-    /// first half. A notify after the queue's lock goes finds the waiter queued, and its wake
-    /// waits on the PI lock, which the waiter holds until it has parked.
+    /// Waits for what |attempt| queues the current thread for, holding nothing while it waits.
+    ///
+    /// Behavior: |attempt| returns a Transaction::Result<ustl::Option<Status>> and runs as in
+    /// Transaction::until_done(). It answers a status to end the wait without parking, or nothing
+    /// once it has queued the thread, and lets go of its locks as it returns.
+    ///
+    /// Returns:
+    ///   - what |attempt| answered, without parking.
+    ///   - otherwise the status the thread was woken with.
+    ///
+    /// Pre:
+    ///   - |curr| is the caller, in no transaction.
+    ///   - an attempt that answers nothing has left |curr| Parked and queued
+    ///     (park_thread_preamble_locked()).
+    ///
+    /// Post:
+    ///   - the caller holds no chain lock: what one guards is to be read again under it.
+    template <typename Attempt>
+    static auto park(Thread *curr, time::Deadline deadline, Attempt &&attempt) -> Status {
+        using Transaction = kconcurrent::ChainLockTransaction;
+        // Kept until the thread runs again: a wake raised on this CPU between the attempt's unlock
+        // and the switch would wait for a switch that cannot happen until its handler returns.
+        Transaction::StateSaver<lockdep::IrqSaveAndPreemptDisable> saver;
+        if (auto const answer = Transaction::until_done_under(saver, attempt); answer.is_some()) {
+            return *answer;
+        }
+        return park_queued(curr, deadline);
+    }
+
+    /// Queues the thread: what a park() attempt does under its locks. The caller's transaction
+    /// holds the thread's PI lock and this queue's. A notify after those go finds the waiter
+    /// queued, and its wake waits for the waiter to be off its CPU.
     ///
     /// |place| puts the waiter where an earlier park in this queue had it, not at the back.
     TA_REQUIRES(get_lock())
     auto park_thread_preamble_locked(Thread *, time::Deadline, ThreadSignals, Interruptible,
                                      WaiterState::Place const *place = nullptr) -> Status;
-
-    auto park_thread_postamble(Thread *, time::Deadline) -> Status;
 
     /// Removes the head waiter and returns its thread; notify_one/notify_all and the two-phase
     /// lock_for_notify_* pair differ only in what they do after this.
@@ -263,6 +294,14 @@ class WaitQueueBase {
     friend struct WaitQueueTestAccess;
 
     explicit WaitQueueBase(Type type);
+
+    /// The part of a park after its thread is queued: arms the deadline, leaves the CPU, and says
+    /// what woke it.
+    ///
+    /// Pre:
+    ///   - |curr| is the caller, Parked, with interrupts and preemption off.
+    ///   - it holds no chain lock and is in no transaction.
+    static auto park_queued(Thread *curr, time::Deadline deadline) -> Status;
 
     /// Puts |waiter| in the queue. The caller holds |waiter|'s thread PI lock too.
     TA_REQUIRES(get_lock())

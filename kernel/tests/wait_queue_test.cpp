@@ -34,17 +34,24 @@
 // waited for it, on two CPUs, with nothing in the kernel to end it but the
 // lockup detector. The wake must instead let go of the PI lock, and finish
 // once the walk has done.
+//
+// WaitQueue.*HoldsNothing* and AWakeThatBeatsTheSwitch: the park that lets go of
+// every lock before it enters the scheduler. A wake may then take the waiter's PI
+// lock while the waiter is still on its CPU, and has to wait for the CPU to be
+// off its stack before it writes anything.
 #include <ours/cpu.hpp>
 #include <ours/lockdep.hpp>
 #include <ours/mm/alloc_flags.hpp>
 #include <ours/sync/chain_spin_lock.hpp>
 #include <ours/sync/event.hpp>
+#include <ours/task/auto_preempt_disabler.hpp>
 #include <ours/task/owned_wait_queue.hpp>
 #include <ours/task/thread.hpp>
 #include <ours/time/clock.hpp>
 
 #include <atomic>
 
+#include "wait_queue_test_access.hpp"
 #include <arch/auto_interrupt_disabler.hpp>
 #include <arch/spin_hint.hpp>
 #include <heap/new.hpp>
@@ -491,6 +498,141 @@ namespace {
         check_give_way(outcome);
         EXPECT_EQ(outcome.woken_status, Status::InternalIrqRetry,
                   "and the wait still ends in the suspend, after the walk");
+    }
+
+    using ParkAnswer = kconcurrent::ChainLockTransaction::Result<ustl::Option<Status>>;
+
+    /// One attempt of a park that holds nothing while it waits: the current thread onto |queue|.
+    TA_NO_THREAD_SAFETY_ANALYSIS
+    auto queue_current(task::WaitQueue &queue) -> ParkAnswer {
+        using Transaction = kconcurrent::ChainLockTransaction;
+        auto *const current = task::Thread::Current::get();
+        sync::ChainGuard const pi_guard{current->get_pi_lock().lock()};
+        sync::ChainGuard queue_guard{queue.get_lock().lock(), sync::ChainGuard::DEFER};
+        if (!queue_guard.acquire_or_backoff()) {
+            return Transaction::Action::Backoff;
+        }
+        Transaction::finalize();
+        auto const status = task::WaitQueueTestAccess::enqueue_locked(queue, current);
+        if (status != Status::Ok) {
+            return ustl::some(status);
+        }
+        return ustl::none();
+    }
+
+    /// Whether the caller has no PI lock of its own and no transaction, with interrupts on.
+    TA_NO_THREAD_SAFETY_ANALYSIS
+    auto holds_nothing() -> bool {
+        task::AutoPreemptDisabler const no_preemption;
+        return !task::Thread::Current::get()->get_pi_lock().lock().is_held() &&
+               kconcurrent::ChainLockTransaction::active() == nullptr && !arch::irqs_disabled();
+    }
+
+    KTEST(WaitQueue, AParkThatHoldsNothingAndIsAnsweredDoesNotPark) {
+        auto *const current = task::Thread::Current::get();
+        auto const status = task::WaitQueueTestAccess::park(
+            current, time::Deadline::infinite(),
+            []() -> ParkAnswer { return ustl::some(Status::ShouldWait); });
+
+        EXPECT_EQ(status, Status::ShouldWait, "the wait ends with what the attempt answered");
+        EXPECT_TRUE(holds_nothing());
+    }
+
+    KTEST(WaitQueue, AParkThatHoldsNothingEndsAtItsDeadline) {
+        task::WaitQueue queue;
+        auto *const current = task::Thread::Current::get();
+        auto const deadline = time::Deadline::at(time::SteadyClock::now() + TIMEOUT);
+        auto const status = task::WaitQueueTestAccess::park(
+            current, deadline, [&queue] { return queue_current(queue); });
+
+        EXPECT_EQ(status, Status::TimeOut, "the timer takes the waiter out");
+        EXPECT_TRUE(holds_nothing(), "and it comes back holding nothing");
+        EXPECT_TRUE(current->waiter_state().wait_queue() == nullptr, "the back-pointer is clear");
+    }
+
+    /// The longest a thread keeps its CPU, interrupts off, for a waker that does not come.
+    constexpr auto HELD_AT_MOST = Seconds(1);
+    /// Long enough for a waker that did not wait for the CPU to have written its thread's state.
+    constexpr auto TIME_TO_WRITE = Milliseconds(1);
+
+    /// On the heap: a thread that never comes back still points at it, so then it is leaked.
+    struct EarlyWake {
+        task::WaitQueue queue;
+        std::atomic<bool> queued{false};
+        std::atomic<bool> woken{false};
+        std::atomic<bool> notified{false};
+        /// Written by the parker before |woken|.
+        bool waker_had_the_lock = false;
+        bool stayed_parked = false;
+        Status status = Status::ShouldWait;
+    };
+
+    /// Parks in the halves that park() is made of and keeps its CPU between them, so that the wake
+    /// finds it asleep, holding nothing, and not yet switched out.
+    TA_NO_THREAD_SAFETY_ANALYSIS
+    auto early_parker(void *arg) -> i32 {
+        auto &park = *static_cast<EarlyWake *>(arg);
+        auto *const current = task::Thread::Current::get();
+        {
+            // As park() keeps them, from its attempt's unlock to the switch.
+            arch::AutoInterruptDisabler const no_interrupts;
+            task::AutoPreemptDisabler const no_preemption;
+
+            auto _ = kconcurrent::ChainLockTransaction::until_done(
+                ours::sync::NoIrqSave{}, [&park] { return queue_current(park.queue); });
+            park.queued.store(true, std::memory_order_release);
+
+            auto const &pi_lock = current->get_pi_lock().lock();
+            auto const give_up = time::SteadyClock::now() + HELD_AT_MOST;
+            while (!pi_lock.is_locked() && time::SteadyClock::now() < give_up) {
+                arch::spin_hint();
+            }
+            park.waker_had_the_lock = pi_lock.is_locked();
+            auto const written_by = time::SteadyClock::now() + TIME_TO_WRITE;
+            while (time::SteadyClock::now() < written_by) {
+                arch::spin_hint();
+            }
+            park.stayed_parked = current->is_state_parked();
+
+            park.status =
+                task::WaitQueueTestAccess::park_queued(current, time::Deadline::infinite());
+        }
+        park.woken.store(true, std::memory_order_release);
+        return 0;
+    }
+
+    auto early_waker(void *arg) -> i32 {
+        auto &park = *static_cast<EarlyWake *>(arg);
+        while (!park.queued.load(std::memory_order_acquire)) {
+            arch::spin_hint();
+        }
+        park.queue.notify_one(Status::Ok);
+        park.notified.store(true, std::memory_order_release);
+        return 0;
+    }
+
+    KTEST(WaitQueue, AWakeThatBeatsTheSwitchWaitsForIt) {
+        if (Cpu::num_online_cpus() < 2) {
+            KTEST_SKIP("needs at least two online CPUs");
+        }
+        auto *const park = new (mm::ALLOC_KERNEL) EarlyWake{};
+        ASSERT_TRUE(park != nullptr);
+        auto *const waker = spawn_on("early-waker", early_waker, park, static_cast<CpuNum>(0));
+        auto *const parker = spawn_on("early-parker", early_parker, park, static_cast<CpuNum>(1));
+        ASSERT_TRUE(waker != nullptr && parker != nullptr);
+        auto _ = waker->resume();
+        auto _ = parker->resume();
+
+        ASSERT_TRUE(poll_until([park] {
+                        return park->woken.load(std::memory_order_acquire) &&
+                               park->notified.load(std::memory_order_acquire);
+                    }),
+                    "the wake is not lost");
+        EXPECT_TRUE(park->waker_had_the_lock, "nothing keeps the sleeper's PI lock from its waker");
+        EXPECT_TRUE(park->stayed_parked,
+                    "which writes nothing while a CPU is on the thread's stack");
+        EXPECT_EQ(park->status, Status::Ok, "and the park ends with that wake");
+        delete park;
     }
 
 } // namespace

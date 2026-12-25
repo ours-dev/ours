@@ -1,7 +1,7 @@
 # sched-block-unlocked: a thread that blocks lets go of its PI lock before it enters the scheduler
 
 **Date**: 2026-12-24
-**Status**: Proposed
+**Status**: Accepted; all four steps done (2026-12-25)
 
 ## Problem
 A thread that blocks takes its own PI lock to decide (look for a signal, write its state, join a wait queue) and keeps it into `reschedule_common()`. `switch_context()` therefore has a flag for it, `holds_pi_lock`, lets the lock go before the switch, and takes it back afterwards for the caller's guard to release. The lock belongs to the caller's chain lock transaction, so that crosses the switch as well: `set_aside()`, `put_back()`, `restart()`, `acquire_first_in_chain()`, `finalize()`.
@@ -47,7 +47,7 @@ I4 was broken by an exit until step 1 (below). I5 is new: with the lock held to 
 In place of the old sentence: *asleep, and `on_cpu` clear, means off every run queue*, while no dequeue is delayed.
 
 ### Contracts
-**To block**: `Scheduler::Current::park_thread()`, called by T for itself. `reschedule()` is for a thread that stays runnable.
+**To block**: `Scheduler::park_thread()`, called by T for itself. `reschedule()` is for a thread that stays runnable.
 
 | | Now | After |
 |---|---|---|
@@ -115,20 +115,20 @@ W parks on M: T inherits 2, weight 3, written with T still counted on its CPU as
 T leaves its run queue: the total loses 3 where it had gained 1, for good
 ```
 
-It asks the run queue, as Linux does with `task_on_rq_queued()`: under the run queue lock, `runqueue_state().is_active()` says whether to take the thread out, write, and put it back. This makes one case of the three it had. `preempt_if_needed()` is asked for a runnable thread only.
+It asks the run queue, as Linux does with `task_on_rq_queued()`: under the run queue lock, `runqueue_state().is_active()` says whether to take the thread out, write, and put it back. This makes one case of the three it had. `evaluate_preempt()` is asked for a runnable thread only.
 
 The fault existed already for a thread in `exit()`, which is Dead with its lock free before it leaves the queue (`dying` in the model): a test that changes the weight of an exiting thread found the total wrong after the first exit. Nothing outside the tests changes the weight of such a thread.
 
 ### Waiting for `on_cpu`
-From the unlock to the clear the blocking CPU takes two locks: its timer queue's, to arm the timeout and again for the next thread's deadline, and its run queue's, which it holds that second time. No holder of them waits for this thread's `on_cpu`. A timer's handler runs with the timer queue unlocked, and `migrate_thread()`, which does wait with a run queue lock held, first returns for a thread that is not runnable. A waker does not wait longer than now: it spends the same time spinning on the PI lock.
+From the unlock to the clear the blocking CPU takes two locks: its timer queue's, to arm the timeout and again for the next thread's deadline, and its run queue's, which it holds that second time. No holder of them waits for this thread's `on_cpu`. A timer's handler runs with the timer queue unlocked, and `enforce_affinity()`, which does wait with a run queue lock held, first returns for a thread that is not runnable. A waker does not wait longer than now: it spends the same time spinning on the PI lock.
 
 ### Steps
 1. `Pi::common()` asks the run queue. Right by itself, and fixes `exit()`. **Done 2026-12-24**, `docs/changes/261224/kernel-task-sched.md`.
-2. `until_done()` with the caller's saver, and `park()`.
-3. The sites, one commit each. `switch_context()` meanwhile asks the lock (`is_held()`) in place of the flag.
-4. `switch_context()`, `set_aside()`, `put_back()` and the assertions.
+2. `until_done_under()`, which runs a transaction under state the caller keeps, and `park()`. The scheduler accepts a block with no PI lock and no transaction, and `switch_context()` asks the lock (`is_held()`, which answers for this CPU) in place of the flag: without that `park()` could not be run, so it moved here from step 3. **Done 2026-12-24**.
+3. The sites, one commit each. **Done 2026-12-25**: no wait keeps a PI lock. `park_thread_postamble()` went: only tests park keeping theirs now, through `park_queued()`, until step 4.
+4. `switch_context()`, `set_aside()`, `put_back()` and the assertions. **Done 2026-12-25**.
 
-Four comments lean on the lock being held to the switch and go with the sites of step 3: `Scheduler::set_cpu_affinity()`, that it holds off a block; `park_thread_preamble_locked()`, that the waiter holds its lock until it has parked; and `WaitQueueBase::handle_timeout()` and the timer in `sleep_etc()`, that the thread cancels its timer with its lock held, which is why their handlers only try the lock. Whether they still have to is asked then.
+The four comments that leant on the lock being held to the switch are rewritten. No thread cancels its timer holding its PI lock now, so the two timer handlers could simply take it. They still only try it (`trylock_or_cancel()`): a woken thread spins in `cancel()` until the handler returns, and the try lets the handler give up rather than wait for whoever holds that thread's lock.
 
 With step 4, "a block holds its PI lock from the reason to the switch" and the entry on `set_aside()` in `kernel-design` (`references/task.md`, both of 2026-12-23), and "The park happens inside the attempt" and "Across a context switch" in `docs/design/261222/chain-lock-transaction.md`, are rewritten.
 
@@ -141,7 +141,7 @@ With step 4, "a block holds its PI lock from the reason to the switch" and the e
 ## Decisions
 | Decision | Options | Recommendation | User's prediction | Decided |
 |---|---|---|---|---|
-| When a blocking thread lets go of its PI lock; revises 2026-12-23 | once it has decided; at the switch, as now | once it has decided | None | |
+| When a blocking thread lets go of its PI lock; revises 2026-12-23 | once it has decided; at the switch, as now | once it has decided | None | once it has decided (2026-12-24) |
 | What says that a thread is on a run queue, for a weight change | the run queue; its state, after waiting for `on_cpu` | the run queue | None | the run queue (2026-12-24) |
 | A wake that finds the thread not yet switched out | waits; turns it back in place | waits, and measure | None | |
 
@@ -165,4 +165,4 @@ In the kernel, before each step:
 - The time of a block and a wake between two threads, before and after. `benches/kernel/sched/switch_bench.cpp` measures only a yield, so this needs a case of its own. Expected: not slower. It has not been measured.
 
 ## Open questions
-- `sched_delay_dequeue` has no wake for a thread whose dequeue was delayed (`activate_thread()` would queue it twice), picks one as if it were runnable, and can delay an exit. Not made worse here; to be settled before the option is turned on (`docs/repairs/261103/kernel-task-sched.md`, item 17).
+- `sched_delay_dequeue` has no wake for a thread whose dequeue was delayed (`attach_thread()` would queue it twice), picks one as if it were runnable, and can delay an exit. Not made worse here; to be settled before the option is turned on (`docs/repairs/261103/kernel-task-sched.md`, item 17).
