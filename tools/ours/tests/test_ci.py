@@ -213,7 +213,7 @@ class VerifyTest(unittest.TestCase):
         command = run_step.call_args.args[1]
         skipped = [command[i + 1] for i, word in enumerate(command) if word == "--ktest-skip"]
         self.assertEqual(skipped, list(ci.KTEST_SKIPPED))
-        self.assertIn("Timer.ForwardLatenessHoldOffAndRestartCancel", skipped)
+        self.assertIn("Timer.OneShotLatenessIsUnderAFifthOfATick", skipped)
 
 
 class NightlyTest(unittest.TestCase):

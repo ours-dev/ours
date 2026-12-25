@@ -73,12 +73,12 @@ PRODUCT = "bringup.x86"
 DEFAULT_TIMEOUT = 180
 # The kernel tests CI leaves out of `ktest`, and why. This one measures how late
 # a timer fires against a fixed bound, which is what tells a one-shot timer from
-# a periodic one (a 5 ms tick). On a CI runner the same code is about fifteen
-# times slower than on a developer's machine -- a median of 4189 us against
-# 281 us -- so the bound cannot be placed where it still tells them apart, and
-# the test fails there with nothing wrong in the kernel. It still runs in every
-# local `./ours test`; docs/repairs/261215/ci.md records the gap.
-KTEST_SKIPPED = ("Timer.ForwardLatenessHoldOffAndRestartCancel",)
+# a periodic one (a median of about 5 ms, with the 10 ms tick). On a CI runner
+# timers are a median of 4 to 8 ms late, against under 1 ms on a developer's
+# machine, so no bound tells the two apart, and the test fails there with
+# nothing wrong in the kernel. It still runs in every local `./ours test`;
+# docs/repairs/261215/ci.md records the gap.
+KTEST_SKIPPED = ("Timer.OneShotLatenessIsUnderAFifthOfATick",)
 # What the nightly run boots, as (profile of build/profiles.json, its flags).
 NIGHTLY = (("high-mem", ("--no-tests",)), ("numa", ()))
 # What GitHub sends as the "before" commit of a branch's first push.
